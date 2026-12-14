@@ -54,6 +54,19 @@ func shortBudgetListenerBinary(t testing.TB) string {
 	return listenerTestBinary(t, " -X main.sendRequestBudgetBuild=350ms")
 }
 
+// heldBoundsListenerBinary builds the listener with promptListenerBuildFlags and with
+// storeRequestWaitBuild and sendRequestBudgetBuild at processStoreRequestWait, for rows whose
+// control needs a route answered however late a loaded runner's server answers it: no route
+// budget, store wait or bound a route scales with its budget (the known-session record's 1 s
+// write among them, knownRecordWriteBound) ends a call such a row needs at its production value.
+// A refusal that does not wait on the server, such as a missing bucket's, still answers at once.
+// Tests must not decide their verdict by any of their values.
+func heldBoundsListenerBinary(t testing.TB) string {
+	t.Helper()
+	wait := processStoreRequestWait.String()
+	return listenerTestBinary(t, " -X main.storeRequestWaitBuild="+wait+" -X main.sendRequestBudgetBuild="+wait)
+}
+
 // heldWindowsListenerBinary builds the listener with promptListenerBuildFlags and with
 // laneForwardTimeoutBuild, claimReadTimeoutBuild and sendRequestBudgetBuild at 1000h, far longer
 // than any test binary runs and far inside what a time.Duration can hold, for

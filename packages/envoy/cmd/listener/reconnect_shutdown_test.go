@@ -27,7 +27,8 @@ import (
 
 // listenerRelay can withhold client traffic after a trigger, drop the links so the clients
 // reconnect through the same relay, and replay the held request through a test connection.
-// cut instead refuses new connections for the rest of the test.
+// cut instead refuses new connections for the rest of the test. withholdEach keeps single
+// requests from the server and forwards the rest of the link's traffic.
 type listenerRelay struct {
 	listener net.Listener
 	target   string
@@ -48,6 +49,10 @@ type listenerRelay struct {
 	hookAfter   int
 	links       []*listenerRelayLink
 	heldBy      *listenerRelayLink // first link to swallow traffic in this arm
+	// withheldTrigger is what withholdEach armed: each later whole client operation that begins
+	// with it is kept from the server for the rest of the test, and withheld counts them.
+	withheldTrigger []byte
+	withheld        int
 
 	swallowed chan struct{}
 }
@@ -56,6 +61,11 @@ type listenerRelayLink struct {
 	client, server net.Conn
 	held           []byte // bytes from the triggering occurrence on
 	seen           []byte
+	// operation is the client's bytes since the end of its last whole protocol operation
+	// (natsOperationLength), and sent how many of them went to the server. The boundaries are
+	// tracked from the link's first byte, so a withholdEach armed mid-stream starts at one.
+	operation []byte
+	sent      int
 }
 
 func startListenerRelay(t *testing.T, uri string) *listenerRelay {
@@ -120,14 +130,92 @@ func (r *listenerRelay) relay(client net.Conn) {
 	for {
 		n, err := client.Read(buffer)
 		if n > 0 && !r.shouldSwallow(link, buffer[:n]) {
-			if _, writeErr := server.Write(buffer[:n]); writeErr != nil {
-				return
+			if out := r.forwardable(link, buffer[:n]); len(out) > 0 {
+				if _, writeErr := server.Write(out); writeErr != nil {
+					return
+				}
 			}
 		}
 		if err != nil {
 			return
 		}
 	}
+}
+
+// forwardable is what goes on to the server now of data, a read of the client's that
+// shouldSwallow passed. With no withholdEach armed it is data as it came. Once one is armed, each
+// whole protocol operation that begins with its trigger is counted and never sent, and the start
+// of an operation not yet whole waits for the read that completes it; an operation that had begun
+// to go out before the arm goes out whole.
+func (r *listenerRelay) forwardable(link *listenerRelayLink, data []byte) []byte {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	link.operation = append(link.operation, data...)
+	if r.withheldTrigger == nil {
+		for size := natsOperationLength(link.operation); size > 0; size = natsOperationLength(link.operation) {
+			link.operation = link.operation[size:]
+		}
+		link.sent = len(link.operation)
+		return data
+	}
+	var out []byte
+	for size := natsOperationLength(link.operation); size > 0; size = natsOperationLength(link.operation) {
+		operation := link.operation[:size]
+		switch {
+		case link.sent > 0:
+			out = append(out, operation[link.sent:]...)
+		case bytes.HasPrefix(operation, r.withheldTrigger):
+			r.withheld++
+		default:
+			out = append(out, operation...)
+		}
+		link.operation, link.sent = link.operation[size:], 0
+	}
+	if link.sent > 0 {
+		out = append(out, link.operation[link.sent:]...)
+		link.sent = len(link.operation)
+	}
+	return out
+}
+
+// natsOperationLength is the length of the whole client protocol operation stream begins with,
+// or 0 while stream holds none yet: a line through its CR LF and, for PUB and HPUB, the payload
+// the line's last field sizes and that payload's CR LF.
+func natsOperationLength(stream []byte) int {
+	line, _, whole := bytes.Cut(stream, []byte("\r\n"))
+	if !whole {
+		return 0
+	}
+	length := len(line) + 2
+	if !bytes.HasPrefix(line, []byte("PUB ")) && !bytes.HasPrefix(line, []byte("HPUB ")) {
+		return length
+	}
+	fields := bytes.Fields(line)
+	size, err := strconv.Atoi(string(fields[len(fields)-1]))
+	if err != nil || size < 0 {
+		return length
+	}
+	if len(stream) < length+size+2 {
+		return 0
+	}
+	return length + size + 2
+}
+
+// withholdEach keeps from the server, for the rest of the test, each later whole operation of a
+// client of the relay that begins with trigger, and forwards the rest of the link's traffic as it
+// comes. Unlike arm, it holds nothing else, so the client's pings and its other requests still
+// reach the server and the client never finds the link stale.
+func (r *listenerRelay) withholdEach(trigger string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.withheldTrigger = []byte(trigger)
+}
+
+// withheldCount is how many operations withholdEach has kept from the server.
+func (r *listenerRelay) withheldCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.withheld
 }
 
 // shouldSwallow stops forwarding at the read that completes the trigger. It keeps the
@@ -183,11 +271,18 @@ func (r *listenerRelay) arm(trigger string, occurrence int) {
 	}
 }
 
+// durableLookup is the start of the request a client sends to look up consumer, the listener's
+// durable on the stream: the startup check, each bind and each recovery's restore of the bind
+// send it.
+func durableLookup(consumer string) string {
+	return "PUB $JS.API.CONSUMER.INFO." + bus.Stream + "." + consumer + " "
+}
+
 // watchDurable counts the listener's durable lookups from startup without holding any.
 func (r *listenerRelay) watchDurable(consumer string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.trigger = []byte("PUB $JS.API.CONSUMER.INFO." + bus.Stream + "." + consumer + " ")
+	r.trigger = []byte(durableLookup(consumer))
 }
 
 // holdNextBind arms the second lookup of a bind. The startup check is lookup 1, then each
@@ -293,7 +388,9 @@ func (r *listenerRelay) close() {
 
 // During a deploy, the replacement reconnects while its durable lookup is held. Recovery
 // must leave the bind in flight while the role lane forwards messages. After a recovery
-// attempt leaves the bind alone, SIGTERM and the released lookup let startup shut down in order.
+// attempt leaves the bind alone, SIGTERM and the released lookup let startup shut down in order,
+// with every later durable lookup kept from the server, so no recovery's bind of the durable the
+// old task holds is refused before the drain stops the client.
 func TestListenerReconnectWithBindInFlightShutsDownAfterForwardingRoles(t *testing.T) {
 	t.Parallel()
 	const (
@@ -324,6 +421,11 @@ func TestListenerReconnectWithBindInFlightShutsDownAfterForwardingRoles(t *testi
 	})
 	relay.watchDurable(consumer)
 	listener := startListenerProcess(t, promptListenerBinary(t), relay.relayed, machineID)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the listener's output:\n%s", listener.Output.String())
+		}
+	})
 	listener.WaitForOutput(t, "subscribe failed, retrying")
 
 	holder, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
@@ -416,9 +518,7 @@ func TestListenerReconnectWithBindInFlightShutsDownAfterForwardingRoles(t *testi
 		}
 	}
 
-	// Wait for a new recovery attempt to leave the bind in flight. Sending SIGTERM and
-	// releasing just after that restore gives shutdown the full backoff before recovery can
-	// try to bind the durable itself in the gap between the lookup returning and client close.
+	// Wait for a new recovery attempt to leave the bind in flight, as the reconnect's restore did.
 	const recoveryAttempt = `envoy nats recovery attempt name="envoy-listener `
 	attempts := strings.Count(listener.Output.String(), recoveryAttempt)
 	testwait.Until(t, "the next main client recovery attempt to finish its restore", func() (string, bool) {
@@ -429,9 +529,20 @@ func TestListenerReconnectWithBindInFlightShutsDownAfterForwardingRoles(t *testi
 		tail := out[strings.LastIndex(out, recoveryAttempt):]
 		return out, strings.Contains(tail, leftToBind+` name="envoy-listener `) || firstErrorLine(out) != ""
 	})
+	// The released lookup ends the bind, and the main client's recovery keeps its attempts until the
+	// shutdown's drain stops the client (bus.Client.Drain), seconds later on a loaded runner. An
+	// attempt in that gap binds the durable itself; the old task holds it, so the server refuses the
+	// bind and the bus logs that at ERROR (recoverUntilHealthy), as it does for every refused restore.
+	// From here the relay keeps every durable lookup from the server, so such a bind is still in
+	// flight when the drain closes the connection, after the stop, and the bus logs its end at INFO.
+	// Such a bind waits for its lookup's answer the main client's JetStream wait (bus.RequestTimeout,
+	// 10 s), so the drain has that long from the attempt to come, not the recovery's 1 s backoff:
+	// the row reads the shutdown, not whether the shutdown beat that backoff.
+	relay.withholdEach(durableLookup(consumer))
 	listener.Terminate(t)
 	relay.release(t, publisher)
 	listener.WaitExit(t, "SIGTERM with the bind held until after the signal")
+	t.Logf("the relay kept %d durable lookup(s) from the server after the signal", relay.withheldCount())
 	output = listener.Output.String()
 	for _, line := range []string{"received signal, shutting down", "envoy-listener shutdown complete"} {
 		if !strings.Contains(output, line) {
@@ -440,6 +551,11 @@ func TestListenerReconnectWithBindInFlightShutsDownAfterForwardingRoles(t *testi
 	}
 	if line := firstErrorLine(output); line != "" {
 		t.Fatalf("the ordered SIGTERM shutdown logged ERROR: %s", line)
+	}
+	// The relay keeps the durable lookup alone from the server. A hold of the drain's own traffic
+	// would end the drain on a reconnecting connection, which the listener reports at WARN only.
+	if strings.Contains(output, "nats drain error") {
+		t.Fatalf("the ordered SIGTERM shutdown did not drain the main client:\n%s", output)
 	}
 	if !durable.IsValid() {
 		t.Fatal("the old task's durable subscription was lost when the replacement stopped")
