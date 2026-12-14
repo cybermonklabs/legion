@@ -1038,10 +1038,14 @@ job_steps_test(
 #   copies whole, the package proxyrulestest below it included (internal/cipher/proxyrules' tree);
 # - the other code paths the manifest lists: modelreplay/fixturelock/lock.go (that package's
 #   all_files) and the whole package internal/fold (its all_files);
+# - the stall-notice model's code paths in the daemon's classify, record, workflow and daemon
+#   packages, and the two Go package directories its comparisons run in, each by its package's
+#   all_files; its directory, faults and traces are under //tests/models:tree;
 # - the airlock's axioms script, and the models command's Go sources, module files and the root
 #   workspace it runs a model's Go comparison under.
-# The unit's Go comparison targets (fixturelock_test, proxyrules_airlock_test and
-# proxyrules_fuzz_test) hold the closure of each package a comparison compiles.
+# The unit's Go comparison targets (fixturelock_test, proxyrules_airlock_test, proxyrules_fuzz_test,
+# workflow_stall_notice_test and daemon_stall_notice_test) hold the closure of each package a
+# comparison compiles.
 go_srcs(
     name = "formal_models_go_srcs",
     deps = ["//tools/models/cmd/models"],
@@ -1058,6 +1062,10 @@ job_steps_test(
         ":formal_models_go_srcs",
         ":postgres_service_settings",
         "//:go_work",
+        "//packages/daemon/internal/classify:all_files",
+        "//packages/daemon/internal/daemon:all_files",
+        "//packages/daemon/internal/record:all_files",
+        "//packages/daemon/internal/workflow:all_files",
         "//packages/envoy/internal/cipher/proxyrules:tree",
         "//packages/envoy/internal/fold:all_files",
         "//packages/envoy/modelreplay/fixturelock:all_files",

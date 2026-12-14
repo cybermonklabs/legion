@@ -1037,7 +1037,10 @@ go_test(
     # job's tests are daemon_plugin_pack_test's.
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + PLUGIN_PACK),
+        anchored(GROUPS[0] + GROUPS[1] + PLUGIN_PACK + [
+            "TestStallNoticeDeliveryAgreesWithTheModel",
+            "TestStallNoticeReadsAgreeWithTheModel",
+        ]),
     ],  # keep
     data = _DAEMON_TEST_DATA,  # keep
     embed = [":daemon"],
@@ -1193,6 +1196,21 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+# These comparisons need the pinned Quint and run through formal-models, not daemon-go.
+# keep
+go_test_part(
+    name = "daemon_stall_notice_test",
+    of = "daemon_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestStallNoticeDeliveryAgreesWithTheModel",
+            "TestStallNoticeReadsAgreeWithTheModel",
+        ]),
+    ],
+    data = _DAEMON_TEST_DATA + ["//tests/models:tree"],
 )
 
 # The race legs' first two groups of the package's tests (test_groups.bzl); daemon_test runs the rest.

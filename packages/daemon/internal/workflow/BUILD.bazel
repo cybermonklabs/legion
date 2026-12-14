@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
@@ -451,6 +451,15 @@ go_test(
         "working_copy_name_test.go",
         "workspace_after_release_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored([
+            "TestStallNoticeAgreesWithTheModel",
+            "TestStallNoticeCapturedTraceAgreesWithTheModel",
+            "TestStallNoticeModelControls",
+            "TestStallNoticeReadmeNamesEveryClaim",
+        ]),
+    ],  # keep
     data = [
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
         "//packages/daemon/cmd/legion:main.go",  # keep
@@ -462,6 +471,7 @@ go_test(
         "//packages/daemon/internal/intake:all_files",  # keep
         "//packages/daemon/internal/phase:phase.go",  # keep
         "//packages/daemon/internal/record:all_files",  # keep
+        "//tests/models:tree",  # keep
     ],
     embed = [":workflow"],
     # Its tests start NATS containers through the runner's Docker (testnats).
@@ -509,6 +519,22 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+# These comparisons need the pinned Quint and run through formal-models, not daemon-go.
+# keep
+go_test_part(
+    name = "workflow_stall_notice_test",
+    of = "workflow_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestStallNoticeAgreesWithTheModel",
+            "TestStallNoticeCapturedTraceAgreesWithTheModel",
+            "TestStallNoticeModelControls",
+            "TestStallNoticeReadmeNamesEveryClaim",
+        ]),
     ],
 )
 

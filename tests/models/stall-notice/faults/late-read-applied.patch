@@ -1,0 +1,11 @@
+--- a/tests/models/stall-notice/stall_notice.qnt
++++ b/tests/models/stall-notice/stall_notice.qnt
+@@ -1154,7 +1154,7 @@
+       val rest = m.inflight.slice(k + 1, m.inflight.length())
+       // Relative read times are a finite order-preserving renaming, independent of which reads
+       // the daemon retained. A late-read fault changes `remaining`, never this observation.
+-      val remaining = if (a.head != x.head) m.inflight.slice(0, k).concat(rest) else rest
++      val remaining = m.inflight.slice(0, k).concat(rest)
+       val applied = if (a.head == x.head) a.readAt else watch.lastApplied.get(i)
+       val times = remaining.foldl(Set(applied), (ts, b) => ts.union(Set(b.readAt)))
+       def rank(t) = times.filter(v => v < t).size()

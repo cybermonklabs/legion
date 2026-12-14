@@ -216,6 +216,14 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 - Role-lane delivery failures are liveness information for the daemon, not a worker's recovery task.
   Its outbox keeps and retries a notice when the listener reports `no_holder`, `holder_lapsed` or `delivery_failed`; the supervisor resumes a released claim on its next wake (`internal/daemon/notice_exceptions.go`, `internal/supervise`).
 
+## Conflict model
+
+`tests/models/stall-notice/` states the conflict-notification protocol.
+Its Go replays stay in `internal/workflow` and `internal/daemon`, where they can drive the engine, delivery and read scheduler without exposing test-only APIs.
+They use `packages/envoy/modelreplay` for Quint traces and PostgreSQL for transactional state and rollback probes.
+The captured run of `scripts/e2e/conflict-no-takeover.sh` checks the reverse direction: observations from the daemon must be a behavior of the model.
+The `formal-models` CI legs run these comparisons with the pinned Quint; ordinary daemon suites leave those named comparisons to that job.
+
 ## Component notes
 
 The notes in `.dispatch/architecture/` at the repository root that describe this module:
