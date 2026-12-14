@@ -33,7 +33,6 @@ func TestARowReadAsTheRowOfNoStepIsWrittenBackThere(t *testing.T) {
 	}
 }
 
-
 // A task the step starts gets its branch first, as the engine's start of a ready task gives it: the
 // one task of the plan, waiting with no branch, takes the issue's own branch when the step starts
 // it waiting for its join.

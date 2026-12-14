@@ -24,7 +24,7 @@ import (
 // neither is carried.
 func (c Core) Carry(ctx context.Context, tx pgx.Tx, subject string, _ core.Time, f workflow.Effect) error {
 	switch f.Kind {
-	case workflow.EffectOweTask:
+	case workflow.EffectOweTask, workflow.EffectAwaitAgent:
 		return c.oweTask(ctx, tx, subject, f)
 	case workflow.EffectTakeMerge:
 		return c.queueTakeMerge(ctx, tx, subject, f)
@@ -189,7 +189,9 @@ type start struct {
 
 // start runs s: the engine's move into s's place where s enters it (Engine.EnterStep), else the
 // start of the step where the task stands (Engine.StartStep), each naming the owe effect; then the
-// check that the run it opened holds the entry owed (raised).
+// check that the run it opened holds the entry owed (raised). An await_agent start owes nothing:
+// the engine's start finds the step's agent busy and keeps the start whole on the task's row for
+// the start after the wait (waitForAgent, KeepWaitedStart), opening no run.
 func (c Core) start(ctx context.Context, tx pgx.Tx, s start) error {
 	issue, err := c.issue(ctx, tx, s.subject)
 	if err != nil {
@@ -198,13 +200,16 @@ func (c Core) start(ctx context.Context, tx pgx.Tx, s start) error {
 	if s.owe.Kind == workflow.EffectTakeMerge {
 		return c.takeMerge(ctx, tx, issue, s)
 	}
-	o := s.owe.Owe
-	if s.enters {
-		err = c.flow.EnterStep(ctx, tx, issue, o.Task, s.on.place, s.on.line.phases[o.Place-1], s.handoff, o.MovedBack, s.reason, int64(s.owe.ID))
-	} else {
-		err = c.flow.StartStep(ctx, tx, issue, o.Task, claim.Role(o.Role), s.handoff, s.from, o.MovedBack, s.reason, int64(s.owe.ID))
+	o, owed := s.owe.Owe, int64(s.owe.ID)
+	if s.owe.Kind == workflow.EffectAwaitAgent {
+		owed = 0
 	}
-	if err != nil {
+	if s.enters {
+		err = c.flow.EnterStep(ctx, tx, issue, o.Task, s.on.place, s.on.line.phases[o.Place-1], s.handoff, o.MovedBack, s.reason, owed)
+	} else {
+		err = c.flow.StartStep(ctx, tx, issue, o.Task, claim.Role(o.Role), s.handoff, s.from, o.MovedBack, s.reason, owed)
+	}
+	if err != nil || s.owe.Kind == workflow.EffectAwaitAgent {
 		return err
 	}
 	return c.raised(ctx, tx, s.on, o)
