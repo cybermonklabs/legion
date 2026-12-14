@@ -309,7 +309,8 @@
 //
 // Before every rule below, r.ReturnTo below 0 is refused 400 INVALID_RETURN_TO with the words of
 // intake.InvalidReturnTo, unspent, the state as it was: no step has a place below 1, and the route
-// refuses such a report before the fact.
+// refuses such a report before the fact. r.ReturnTo 0 names no step: a fail returns to the first
+// step before it that implements (To return, below).
 //
 //  1. Applied holds r.Key: with r.Body, no effect; with another body, refuse 409
 //     HANDOFF_RETRY_CHANGED, the state as it was.

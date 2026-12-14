@@ -800,7 +800,7 @@ func sequences() []sequence {
 			},
 		},
 		{
-			name:    "a fail naming a returnTo below 1 is refused unspent and changes nothing",
+			name:    "a fail naming a returnTo below 0 is refused unspent and changes nothing",
 			control: "the returnTo guard removed (Step panics on the line index, or returns the work nowhere)",
 			start:   atTesting(),
 			steps: []step{
@@ -808,6 +808,17 @@ func sequences() []sequence {
 					r.Key, r.Verdict, r.Summary, r.Body, r.ReturnTo = "tester-back", VerdictFail, "tests fail", failBody, -1
 				})), refused(atTesting(), 1), []Effect{refuse(1, 400, "INVALID_RETURN_TO",
 					"returnTo is -1, and it names a step of the task by its place, 1 for its first; nothing was recorded")}},
+			},
+		},
+		{
+			name:    "a fail naming returnTo 0 names no step and returns to the first earlier step that implements",
+			control: "the returnTo guard refuses 0, or 0 is read as a place to return to",
+			start:   atTesting(),
+			steps: []step{
+				{NewReport(200, func() Report { r := fail; r.ReturnTo = 0; return r }()), with(atTesting(), func(s *State) { sentBack(s, 200) }),
+					[]Effect{{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 2, Phase: Implementing,
+						Entry: 2, MovedBack: true, Report: testHandoff(VerdictFail, "tests fail", failBody)}}, openStep(2, "LEG-7/a/2/implementer/2", 1),
+						finished(3, "a", 3, Tester, Testing, "tests fail", VerdictFail), testerEnd(4, 1, ResultFailed, 2)}},
 			},
 		},
 		{
