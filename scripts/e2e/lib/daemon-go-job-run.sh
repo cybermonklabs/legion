@@ -102,6 +102,7 @@ daemon_go_main() {
     gcloud storage cp "$out/step-$n.stderr.log" "$destination/step-$n.stderr.log"
     daemon_go_results "$out/step-$n.log" "$names" "$module" > "$out/step-$n.verdict" || return 3
     while IFS=$'\t' read -r name result where; do
+      if [ "$status" -eq 0 ]; then result=PASS; fi
       printf -v row '%s\t%s\t%s\t%s' "$n" "$name" "$result" "$where"
       verdict_rows+=("$row")
     done < "$out/step-$n.verdict"
