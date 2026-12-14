@@ -85,7 +85,7 @@ func validateAskWording(question string, options []model.AskOption) error {
 
 // validateAskOptions checks the options a write sends, trims each label, and empties each
 // option's id. An option's id is read-only: it is the part the index minted for that option
-// (attachAskPartIDs), so a caller sending an option back as it read it neither mints a part id
+// (applyAskPartIDs), so a caller sending an option back as it read it neither mints a part id
 // nor moves one, and the id never reaches the ask's row.
 func validateAskOptions(options []model.AskOption) error {
 	if len(options) > maxAskOptions {
@@ -1480,7 +1480,7 @@ var (
 
 // queryOwnerAsks returns an owner's asks, oldest first, filtered by state ("all",
 // "open", or "answered"), each with its opening event id, its block document, the part ids of its
-// options and answer with its part revision (attachAskPartIDs), its rewrite (queueAskRewrites)
+// options and answer with its part revision (applyAskPartIDs), its rewrite (queueAskRewrites)
 // and WaitingOn when open. The newest reply in each ask's thread is returned keyed by ask id; an
 // ask nobody has replied to has no entry. The issue detail's `open_asks` and the issue's own ask
 // list read through it.

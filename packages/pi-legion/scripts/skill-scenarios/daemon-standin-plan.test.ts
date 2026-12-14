@@ -177,6 +177,8 @@ test("register_plan reads the version from Dispatch and answers what the label's
   const dispatchToken = fixtureSecret("dsp");
   const tokenFile = path.join(dir, "dispatch-token");
   writeFileSync(tokenFile, `${dispatchToken}\n`, { mode: 0o600 });
+  const writesFile = path.join(dir, "dispatch-writes.jsonl");
+  writeFileSync(writesFile, '{"fault":"kept"}\n{"write":"kept"}\n{"partial":');
   try {
     await withStandin(
       dir,
@@ -192,6 +194,8 @@ test("register_plan reads the version from Dispatch and answers what the label's
         "--dispatch",
         dispatch.url,
         tokenFile,
+        "--dispatch-writes",
+        writesFile,
       ],
       async (standin) => {
         const claim = await register(standin);
@@ -229,6 +233,19 @@ test("register_plan reads the version from Dispatch and answers what the label's
           status: planted.status,
           grantId,
           body,
+        });
+        expect(lineOf(standin, "/legion/v1/plans/register").dispatchWrites).toBeUndefined();
+        writeFileSync(
+          path.join(entryDir, "planted-answer.json"),
+          JSON.stringify({ status: 200, body: "{}" })
+        );
+        const accepted = await post(standin, "/legion/v1/plans/register", body);
+        expect(accepted.status).toBe(200);
+        writeFileSync(writesFile, '{"fault":"kept"}\n{"write":"kept"}\n{"write":"late"}\n');
+        expect(logLines(standin).at(-1)).toMatchObject({
+          path: "/legion/v1/plans/register",
+          status: 200,
+          dispatchWrites: 2,
         });
       }
     );

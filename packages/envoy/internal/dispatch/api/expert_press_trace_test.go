@@ -92,10 +92,16 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// document's stored history, loads it in the read-only transaction above and weighs it again
 	// (docs.Preparation.Again), and the attempt checks the prepared read against the stored head
 	// under the document's lock before it writes (docs' currentPrepared).
+	// The ask GET reads its inbound count and its parts' ids in one batch, after the setting that
+	// takes the count's generic plan (attachAskReadFields).
+	// The comment list read once the writes changed it builds from the list its cold read kept: the
+	// session and the validator, then one read-only snapshot (its begin, the marks past the kept
+	// watermark, the marked rows, their side tables and its commit), then the trees of the new rows.
 	rig.wantStatements = map[string]int{
-		"cookie-get-ask":             11,
-		"bearer-get-ask":             9,
+		"cookie-get-ask":             12,
+		"bearer-get-ask":             10,
 		expertPressColdComments:      5,
+		expertPressKeptComments:      8,
 		"cookie-post-answer":         41,
 		"cookie-post-comment":        38,
 		expertPressSendName:          36,
@@ -104,9 +110,10 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		expertPressAskReply:          40,
 	}
 	rig.wantRoundTrips = map[string]int{
-		"cookie-get-ask":             11,
-		"bearer-get-ask":             9,
+		"cookie-get-ask":             10,
+		"bearer-get-ask":             8,
 		expertPressColdComments:      5,
+		expertPressKeptComments:      8,
 		"cookie-post-answer":         15,
 		"cookie-post-comment":        12,
 		expertPressSendName:          21,
@@ -122,6 +129,29 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	}
 	t.Run(expertPressSendName, func(t *testing.T) { rig.send(t, expertPressSession) })
 	rig.runPreparedWrites(t, issueKey, nil)
+	// A comment of a text no other test writes, posted without display trees, leaves the kept read
+	// a new row whose tree is in no process cache, however the parallel tests that write the
+	// cases' texts have run, so the read reads the new rows' trees.
+	response = sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/comments", map[string]any{
+		"body":  unshownText("A **kept** list's new comment for the statement count."),
+		"actor": map[string]string{"kind": "session", "id": expertPressSession},
+	})
+	if response.Code != http.StatusCreated {
+		t.Fatalf("create the kept list's new comment: status=%d body=%s", response.Code, response.Body.String())
+	}
+	// The comment list read again once the writes above changed it builds from the list its cold
+	// read kept (comment_list_rows.go): in one snapshot it reads the comments marked since, with
+	// their side tables, and keeps every other row.
+	t.Run(expertPressKeptComments, func(t *testing.T) { rig.readKeptComments(t, issueKey) })
+}
+
+// readKeptComments reads issueKey's comment list again once writes changed it, after the
+// background work those writes handed the server has run.
+func (rig *expertPressRig) readKeptComments(t *testing.T, issueKey string) *httptest.ResponseRecorder {
+	t.Helper()
+	awaitQuietDatabase(t, rig.database, false)
+	return rig.request(t, expertPressCase{name: expertPressKeptComments, method: http.MethodGet,
+		path: "/api/v1/issues/" + issueKey + "/comments", status: http.StatusOK})
 }
 
 // documentLockStatement is the statement that takes a document's advisory lock in a transaction
@@ -173,6 +203,7 @@ const (
 	expertPressSendName        = "cookie-keyed-send"
 	expertPressCommentsTree    = "0.body_tree"
 	expertPressColdComments    = "cookie-get-comments-cold"
+	expertPressKeptComments    = "cookie-get-comments-kept"
 	expertPressSession         = "s1"
 	expertPressStoredComment   = "A **stored** comment for the expert press trace."
 	expertPressBaselineComment = expertPressStoredComment + " (1)"
