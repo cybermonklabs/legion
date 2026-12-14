@@ -8086,7 +8086,7 @@ It retains the wire word `older` and includes independent stale-pass and placeme
 This is the legacy/count subset, not a claim that node-mode, approval-digest, deferred-version or placement coverage is complete.
 `TestNodeReadRollout/legacy-response` runs baseline and head on one database, compares retained issue, document and comment answers byte for byte on routes both builds serve, writes through both builds, and reads the head's unswitched tree.
 It checks the baseline's named `404 NOT_FOUND` answer for the new route rather than skipping it.
-`TestNodeReadTreeDefaultMatchesRU1` (`node_read_tree_default_test.go`) runs separately with `BASELINE_SHA=47c4815299d1bc7a5828dbde03ce914e2ce0fe32` and a baseline binary built from that commit.
+`TestNodeReadTreeDefaultMatchesRU1` (`node_read_tree_default_test.go`) runs separately with `BASELINE_SHA=b931dd7baae1c83cf48241e50c14afda6472fb57` and a baseline binary built from that commit.
 It compares the default tree, with and without display trees, on one owned database containing the original fixture plus real own/descendant results, a child issue and a standing constraint.
 Membership, order, tuples and all retained fields must match; only the explicitly added optional node, decision and ask fields may be absent from the baseline.
 It also checks `kind=result` keeps each result under its check and `kind=constraint` selects the standing node.
