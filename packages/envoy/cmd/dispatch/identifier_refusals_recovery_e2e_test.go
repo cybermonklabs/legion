@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"os"
@@ -1036,11 +1037,19 @@ func recoveryStartSidecarAndCheckVersions(t *testing.T, dbURL string, in recover
 	}
 
 	health = testwait.Until(t, in.targetLabel()+" /healthz ready", func() (dispatchHealthzSnapshot, bool) {
-		ans, _, _ := recoverySend(t, client, in.URL, http.MethodGet, "/healthz", "", http.Header{})
-		if ans.status != http.StatusOK {
+		resp, requestErr := client.Get(in.URL + "/healthz")
+		if requestErr != nil {
 			return dispatchHealthzSnapshot{}, false
 		}
-		snap, parseErr := parseDispatchHealthz(ans.body)
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return dispatchHealthzSnapshot{}, false
+		}
+		body, readErr := io.ReadAll(resp.Body)
+		if readErr != nil {
+			return dispatchHealthzSnapshot{}, false
+		}
+		snap, parseErr := parseDispatchHealthz(body)
 		if parseErr != nil {
 			return dispatchHealthzSnapshot{}, false
 		}
