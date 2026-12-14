@@ -2477,6 +2477,7 @@ function ComposerControls({
       ) : null}
       <ComposerFoot
         compact={compact}
+        docked={docked}
         footId={controls.footId}
         footTone={tones.foot}
         held={controls.sending}
