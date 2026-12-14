@@ -4535,6 +4535,66 @@ test("each reading of the labels is one `issue-header-labels` measure", async ()
   }
 });
 
+// `e2e/issue-page-n-header.e2e.ts` reads the main thread's CPU time of each measure from a Chrome
+// trace of the load, where the measure's own events carry no thread clock and a mark's instant
+// event does (`e2e/span-thread-time.ts`). So each measure runs from a start mark to an end mark,
+// both set round the same work, or the row has no span to read.
+test("each `issue-header-labels` measure runs from a start mark to an end mark set round its reading", async () => {
+  performance.clearMeasures(LABELS_MEASURE);
+  const marks = spyOn(performance, "mark");
+  const measures = spyOn(performance, "measure");
+  const sizes = installLabelResizeObserver();
+  const room = { width: 60 };
+  const layout = layOutLabels(room);
+  const restore = stubHeader({ ...issue, labels: [...TWENTY_LABELS] });
+  const view = renderHeader("/issues/CORE-1", headerClient());
+  try {
+    const box = await screen.findByTestId("issue-header-labels");
+    marks.mockClear();
+    measures.mockClear();
+    sizes.resize(box);
+    sizes.resize(box);
+    expect(labelMeasureDetails(), "a reading and a check of the count").toEqual([
+      "reading",
+      "check",
+    ]);
+    const labelled = marks.mock.calls
+      .map(([name]) => name)
+      .filter((name) => name.startsWith(LABELS_MEASURE));
+    expect(labelled, "each measure has a start mark, then an end mark").toEqual([
+      `${LABELS_MEASURE}:start`,
+      `${LABELS_MEASURE}:end`,
+      `${LABELS_MEASURE}:start`,
+      `${LABELS_MEASURE}:end`,
+    ]);
+    expect(
+      measures.mock.calls.filter(([name]) => name === LABELS_MEASURE),
+      "each measure is from its start mark to its end mark"
+    ).toEqual([
+      [
+        LABELS_MEASURE,
+        { detail: "reading", end: `${LABELS_MEASURE}:end`, start: `${LABELS_MEASURE}:start` },
+      ],
+      [
+        LABELS_MEASURE,
+        { detail: "check", end: `${LABELS_MEASURE}:end`, start: `${LABELS_MEASURE}:start` },
+      ],
+    ]);
+    expect(
+      performance.getEntriesByType("mark").filter(({ name }) => name.startsWith(LABELS_MEASURE)),
+      "no mark stays in the page's timeline"
+    ).toEqual([]);
+  } finally {
+    view.unmount();
+    restore();
+    layout.restore();
+    sizes.restore();
+    marks.mockRestore();
+    measures.mockRestore();
+    performance.clearMeasures(LABELS_MEASURE);
+  }
+});
+
 // A commit that lays the line out for a reading draws neither the labels' box nor the count until
 // the `ResizeObserver` notification that takes the reading draws its fit: both carry `invisible`
 // (`visibility: hidden`, which keeps every box where it is laid out), so a check of the page run
