@@ -14,7 +14,8 @@ import (
 
 // LateCountKept is how long a late count (LateCount) waits for the final totals it lacks. The
 // daemon writes a launch's final totals within 30 s of its shim sending them, so a count still
-// waiting after this has lost them, and the next count kept drops it.
+// waiting after this has lost them: the next count kept or counted drops it (DropStaleLateCounts),
+// and its record keeps saying that it does not know its calls.
 const LateCountKept = 10 * time.Minute
 
 // LateCount is what the end of a run counted where a launch of its agent had ended with no final
@@ -48,12 +49,8 @@ type AwaitedEnd struct {
 	Generation uint64 `json:"generation"`
 }
 
-// KeepLateCount keeps count, or replaces the one kept under its record's id, and first drops each
-// count kept more than LateCountKept ago, whose final totals no longer come.
+// KeepLateCount keeps count, or replaces the one kept under its record's id.
 func (s *Postgres) KeepLateCount(ctx context.Context, tx pgx.Tx, count LateCount) error {
-	if _, err := tx.Exec(ctx, `delete from step_late_counts where kept_at < now() - make_interval(secs => $1)`, LateCountKept.Seconds()); err != nil {
-		return fmt.Errorf("drop the late counts older than %s: %w", LateCountKept, err)
-	}
 	encoded, err := json.Marshal(count)
 	if err != nil {
 		return fmt.Errorf("keep the late count of %s: %w", count.Record.ID, err)
@@ -71,6 +68,30 @@ func (s *Postgres) KeepLateCount(ctx context.Context, tx pgx.Tx, count LateCount
 		return fmt.Errorf("keep the late count of %s: %w", count.Record.ID, err)
 	}
 	return nil
+}
+
+// DropStaleLateCounts drops each late count kept more than LateCountKept ago, whose final totals
+// no longer come, and answers them, so the caller says what it dropped.
+func (s *Postgres) DropStaleLateCounts(ctx context.Context, tx pgx.Tx) ([]LateCount, error) {
+	rows, err := tx.Query(ctx, `delete from step_late_counts where kept_at < now() - make_interval(secs => $1) returning count`,
+		LateCountKept.Seconds())
+	if err != nil {
+		return nil, fmt.Errorf("drop the late counts older than %s: %w", LateCountKept, err)
+	}
+	defer rows.Close()
+	var dropped []LateCount
+	for rows.Next() {
+		var encoded []byte
+		if err := rows.Scan(&encoded); err != nil {
+			return nil, fmt.Errorf("read a late count older than %s: %w", LateCountKept, err)
+		}
+		var count LateCount
+		if err := json.Unmarshal(encoded, &count); err != nil {
+			return nil, fmt.Errorf("decode a late count older than %s: %w", LateCountKept, err)
+		}
+		dropped = append(dropped, count)
+	}
+	return dropped, rows.Err()
 }
 
 // LateCountsAwaiting is each late count that awaits the final totals of the launch key, locked

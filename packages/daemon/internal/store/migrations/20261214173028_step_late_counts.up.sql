@@ -3,7 +3,8 @@
 -- write of those final totals, when it lands, counts the run and writes its calls onto the record
 -- that ended (workflow's CountLateFinal). id is the step record's id, agent the step's agent, and
 -- awaits each generation of that agent whose final totals the count still lacks. A row whose final
--- totals never land is dropped once it is older than record.LateCountKept.
+-- totals never land is dropped, with a log line naming it, once it is older than
+-- record.LateCountKept.
 --
 -- A release that does not read this table leaves its rows unchanged; they count nothing there. To
 -- roll back, with the daemon stopped, run this transaction:

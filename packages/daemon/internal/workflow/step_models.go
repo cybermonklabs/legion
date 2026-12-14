@@ -499,6 +499,9 @@ func (e *Engine) writeCounts(ctx context.Context, tx pgx.Tx, issue string, place
 	}
 	write.Answers = answers
 	if count, ok := lateCountOf(issue, *write, spans, awaits); ok {
+		if err := e.dropStaleLateCounts(ctx, tx); err != nil {
+			return err
+		}
 		if err := e.store.KeepLateCount(ctx, tx, count); err != nil {
 			return err
 		}

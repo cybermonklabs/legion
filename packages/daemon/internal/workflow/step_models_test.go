@@ -2,9 +2,12 @@ package workflow
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,6 +20,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
 const (
@@ -349,5 +354,52 @@ func TestAnEndKeepsALateCountOnlyForMissingFinalTotals(t *testing.T) {
 				t.Fatalf("lateCountOf = %+v, want the record's identity alone, the set model written, the awaited span with no end", count)
 			}
 		})
+	}
+}
+
+// A late count still waiting past record.LateCountKept is dropped the next time final totals are
+// counted (CountLateFinal), even those it awaited, with one Warn line naming its step, its agent,
+// the generations it awaited and the bound. Nothing is written onto its record, which keeps saying
+// that it does not know its calls.
+func TestAStaleLateCountIsDroppedWithALine(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	logged := &testlog.Buffer{}
+	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(logged, nil)))
+	const agent = "legion-legion-legion-208-planner"
+	stale := record.LateCount{Issue: "LEGION-208",
+		Record: record.StepRecord{ID: "0ff864dd-db8d-5414-a33b-b9edaf2d05bd", Task: "default", Step: 1, Kind: "step", Role: "planner", Agent: agent, Generation: 1},
+		Spans:  []record.CountSpan{{SetModel: modelA, Start: &shimwire.Totals{}}}, Awaits: []record.AwaitedEnd{{Span: 0, Generation: 2}}}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		if err := record.NewStore().KeepLateCount(t.Context(), tx, stale); err != nil {
+			return err
+		}
+		_, err := tx.Exec(t.Context(), `update step_late_counts set kept_at = now() - make_interval(secs => $1)`, record.LateCountKept.Seconds()+1)
+		return err
+	})
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return engine.CountLateFinal(ctx, tx, record.LaunchKey{Claim: agent, Generation: 2}, record.LaunchRead{Totals: *totalsOf(modelA, calls(modelA, 3))})
+	}); err != nil {
+		t.Fatalf("count the final totals: %v", err)
+	}
+	var lines []map[string]any
+	for line := range strings.SplitSeq(logged.String(), "\n") {
+		var entry map[string]any
+		if line == "" || json.Unmarshal([]byte(line), &entry) != nil || entry["msg"] != LateCountDroppedLine {
+			continue
+		}
+		lines = append(lines, entry)
+	}
+	if len(lines) != 1 || lines[0]["level"] != "WARN" || lines[0]["step"] != stale.Record.ID || lines[0]["agent"] != agent ||
+		!reflect.DeepEqual(lines[0]["awaited"], []any{float64(2)}) || lines[0]["bound"] != float64(record.LateCountKept) {
+		t.Fatalf("the drop logged %v, want one Warn line naming step %s, agent %s, awaited [2] and the bound %s", lines, stale.Record.ID, agent, record.LateCountKept)
+	}
+	var kept, written int
+	if err := pool.QueryRow(t.Context(), `select (select count(*) from step_late_counts), (select count(*) from outbox where kind = $1)`,
+		string(record.OutboxKindStepRecord)).Scan(&kept, &written); err != nil {
+		t.Fatalf("read the late counts and the step records: %v", err)
+	}
+	if kept != 0 || written != 0 {
+		t.Fatalf("after the drop %d late counts stay and %d step records are queued, want none of either", kept, written)
 	}
 }

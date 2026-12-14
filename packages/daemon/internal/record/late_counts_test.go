@@ -12,7 +12,8 @@ import (
 
 // A late count is found by the launch it awaits, and only by it: its agent and a generation its
 // awaits name. Kept again under its record's id it replaces what it awaits. Dropped, it is gone. A
-// count kept more than LateCountKept ago is dropped by the next count kept.
+// count kept more than LateCountKept ago is dropped by DropStaleLateCounts, which answers it, and a
+// younger count stays.
 func TestALateCountIsFoundByTheLaunchItAwaits(t *testing.T) {
 	st := migratedStore(t)
 	store := NewStore()
@@ -74,8 +75,13 @@ func TestALateCountIsFoundByTheLaunchItAwaits(t *testing.T) {
 			t.Fatalf("age the late count: %v", err)
 		}
 		must(t, store.KeepLateCount(t.Context(), tx, count(second, 2)))
+		dropped, err := store.DropStaleLateCounts(t.Context(), tx)
+		must(t, err)
+		if want := count(first, 2); len(dropped) != 1 || !reflect.DeepEqual(dropped[0], want) {
+			t.Fatalf("the stale counts dropped = %+v, want the count older than %s alone: %+v", dropped, LateCountKept, want)
+		}
 		if got := awaiting(t, tx, LaunchKey{Claim: agent, Generation: 2}); !reflect.DeepEqual(got, []string{second}) {
-			t.Fatalf("after a count older than %s, the counts awaiting launch 2 are %v, want the new one alone", LateCountKept, got)
+			t.Fatalf("after the drop of a count older than %s, the counts awaiting launch 2 are %v, want the younger one alone", LateCountKept, got)
 		}
 	})
 }

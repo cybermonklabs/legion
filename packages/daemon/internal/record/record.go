@@ -4630,8 +4630,10 @@ type Store interface {
 	// ("" for none known), which a later claim write of the launch leaves as it stands.
 	KeepFinal(ctx context.Context, tx pgx.Tx, key LaunchKey, final LaunchRead, profile string) error
 	// KeepLateCount keeps what the end of a run counted where it lacked a launch's final totals,
-	// replacing the count kept under the same record id, and drops each count past LateCountKept.
+	// replacing the count kept under the same record id.
 	KeepLateCount(ctx context.Context, tx pgx.Tx, count LateCount) error
+	// DropStaleLateCounts drops each late count kept more than LateCountKept ago and answers them.
+	DropStaleLateCounts(ctx context.Context, tx pgx.Tx) ([]LateCount, error)
 	// LateCountsAwaiting is each late count that awaits the final totals of the launch key, locked
 	// for the rest of tx.
 	LateCountsAwaiting(ctx context.Context, tx pgx.Tx, key LaunchKey) ([]LateCount, error)
