@@ -1,7 +1,7 @@
 // The driver of verification-results.sh: it drives a real envoy-dispatch over HTTP as one session
 // (the run's agent token, each write naming the session as `actor`, but for the role holders it
-// publishes as the Legion daemon of the issue's project, `holdRoles`) and one person (the dev
-// sign-in cookie), seeds the run's fake GitHub, publishes each pull-request event as the
+// publishes as the Legion daemon of the issue's project, `publishRoleHolders`) and one person
+// (the dev sign-in cookie), seeds the run's fake GitHub, publishes each pull-request event as the
 // normalized `pull_request` envelope on the run's own NATS, the one path Dispatch's delivery
 // intake reads, and reads two of its answers back through the `dispatch results` command as well
 // as through the API. Three more cases run the `dispatch` command as a process against the same
@@ -52,10 +52,23 @@ import type {
   IssuePullRequestAttributionEventPayload,
   IssueSummaryPage,
 } from "@legion/contracts";
-import { connect, StringCodec } from "nats";
+import { connect } from "nats";
 // By path: the root package does not depend on @legion/contracts, so bun resolves no value from
 // it here. The type import above is erased before the driver runs.
 import { MAX_ISSUE_PAGE_LIMIT } from "../../packages/contracts/src/dispatch-api-constants";
+import {
+  awaitDeliveryIntake,
+  type DispatchRun,
+  devSignIn,
+  dispatchCall,
+  issuePath,
+  type Json,
+  note,
+  psql,
+  publishPullRequestEnvelope,
+  publishRoleHolders,
+  runDispatchCommand,
+} from "./lib/dispatch-results-rig";
 
 const [dispatchUrl, natsUrl, githubUrl] = process.argv.slice(2);
 const agentToken = process.env.VERIFICATION_RESULTS_E2E_AGENT_TOKEN ?? "";
@@ -187,33 +200,14 @@ const commits = {
   unheld: "a".repeat(40),
 };
 
-type Json = Record<string, unknown>;
-
-const codec = StringCodec();
 const nats = await connect({ name: "verification-results", servers: natsUrl });
-
-async function call(
-  method: string,
-  path: string,
-  headers: Record<string, string>,
-  body?: Json
-): Promise<unknown> {
-  const response = await fetch(new URL(path, dispatchUrl), {
-    body: body === undefined ? undefined : JSON.stringify(body),
-    headers: body === undefined ? headers : { ...headers, "Content-Type": "application/json" },
-    method,
-  });
-  const text = await response.text();
-  if (!response.ok) throw new Error(`${method} ${path}: ${response.status} ${text}`);
-  return text === "" ? undefined : JSON.parse(text);
-}
 
 /** The session's request: the shared agent token, and on a write the session as its `actor`. */
 function asSession(method: string, path: string, body?: Json): Promise<unknown> {
   const headers = { Authorization: `Bearer ${agentToken}` };
   const payload =
     body === undefined ? undefined : { ...body, actor: { id: session, kind: "session" } };
-  return call(method, path, headers, payload);
+  return dispatchCall(dispatchUrl, method, path, headers, payload);
 }
 
 /** A write the server refuses, as the case that asserts the refusal reads it: `answer` is its
@@ -244,29 +238,18 @@ async function refusal(method: string, path: string, body: Json): Promise<Refusa
   return { answer: `${response.status} ${code}`, error };
 }
 
-async function signIn(login: string): Promise<string> {
-  const path = `/auth/_dev/signin?login=${encodeURIComponent(login)}`;
-  const response = await fetch(new URL(path, dispatchUrl), { redirect: "manual" });
-  const cookie = response.headers
-    .getSetCookie()
-    .find((header) => header.startsWith("dsession="))
-    ?.split(";")[0];
-  if (response.status !== 302 || cookie === undefined) {
-    throw new Error(`GET ${path}: ${response.status} ${await response.text()}`);
-  }
-  return cookie;
-}
-
 function setupFailed(step: string, error: unknown): never {
   process.stderr.write(`setup ${step} failed: ${error instanceof Error ? error.message : error}\n`);
   process.exit(2);
 }
 
-const personCookie = await signIn(person).catch((error: unknown) => setupFailed("sign-in", error));
+const personCookie = await devSignIn(dispatchUrl, person).catch((error: unknown) =>
+  setupFailed("sign-in", error)
+);
 
 /** The person's request: the session cookie, and the dashboard origin every cookie write needs. */
 function asPerson(method: string, path: string, body?: Json): Promise<unknown> {
-  return call(method, path, { Cookie: personCookie, Origin: origin }, body);
+  return dispatchCall(dispatchUrl, method, path, { Cookie: personCookie, Origin: origin }, body);
 }
 
 /** Mints an agent token of the run's person, scoped `person` and named `name`, so a `dispatch`
@@ -277,28 +260,6 @@ async function personToken(name: string): Promise<string> {
     scopes: ["person"],
   })) as { token: string };
   return credential.token;
-}
-
-function issuePath(key: string, rest = ""): string {
-  return `/api/v1/issues/${encodeURIComponent(key)}${rest}`;
-}
-
-/** Publishes the session that holds each Legion role of `key`, the issue's whole set, as the
- *  Legion daemon of its project publishes it: `PUT /api/v1/issues/{key}/role-holders` over the
- *  agent token, naming the session `legion-daemon:<PROJECT>`, `<PROJECT>` the key up to its first
- *  `-`. The run's server takes it from that token because the token names the daemon's session
- *  and its projects record no proven sessions. Dispatch stores, as a result's role, the role its
- *  recording session holds on the issue it is recorded on. */
-async function holdRoles(key: string, holders: Record<string, string>): Promise<void> {
-  await call(
-    "PUT",
-    issuePath(key, "/role-holders"),
-    { Authorization: `Bearer ${agentToken}` },
-    {
-      actor: { id: `legion-daemon:${key.slice(0, key.indexOf("-"))}`, kind: "session" },
-      holders: Object.entries(holders).map(([role, holder]) => ({ role, session: holder })),
-    }
-  );
 }
 
 /** The checks of an issue's Verification document, each with the commits and branches its results
@@ -411,28 +372,15 @@ async function record(key: string, input: Json): Promise<CheckResultRecorded> {
  *  `notifications.github.<owner>.<repo>.pr.<number>` with each segment's dots written `_`. */
 async function publishPullRequest(
   payload: Record<string, string>,
-  eventID = `verification-results-pr-${payload.number}-${payload.action}-${payload.head_sha.slice(0, 7)}`
+  eventID?: string
 ): Promise<string> {
-  const [owner, name] = (payload.repo ?? repo).split("/");
-  const subject = `notifications.github.${String(owner).replaceAll(".", "_")}.${String(name).replaceAll(".", "_")}.pr.${payload.number}`;
-  nats.publish(
-    subject,
-    codec.encode(
-      JSON.stringify({
-        dedupe_key: eventID,
-        event_id: eventID,
-        issued_at: Date.now(),
-        payload: JSON.stringify(payload),
-        payload_summary: subject,
-        source: "github",
-        source_event_id: eventID,
-        topic: subject,
-        trace_id: eventID,
-      })
-    )
+  return publishPullRequestEnvelope(
+    nats,
+    payload.repo ?? repo,
+    payload,
+    "verification-results-pr",
+    eventID
   );
-  await nats.flush();
-  return subject;
 }
 
 /** Publishes the merge of pull request `number` of `repo`, whose head branch, body and title
@@ -492,19 +440,9 @@ const dispatchCommand =
     ? join(import.meta.dir, "../../packages/envoy-client/bin/dispatch.ts")
     : dispatchCommandInput;
 
-/** What one run of the `dispatch` command answered: its exit code and what it printed. */
-interface DispatchRun {
-  readonly code: number;
-  readonly stdout: string;
-  readonly stderr: string;
-}
-
-/** Runs the `dispatch` command with `argv` against the run's own server, as the run's session,
- *  and answers its exit code and what it printed, whatever the code. The command is given a home
- *  of its own and the variables that name its host, its session and the server, so no
- *  envoy.json, token file or session state of the caller's is read. Its standard input holds
- *  `stdin`, or nothing when that is absent, and it runs in `cwd`, or in the driver's working
- *  directory when that is absent. */
+/** Runs the `dispatch` command with `argv` against the run's own server, as the run's session
+ *  (runDispatchCommand, which gives it a home of its own and nothing of the caller's), with
+ *  `stdin` on its standard input, in `cwd` and with `token` where a step names them. */
 async function runDispatch(
   argv: readonly string[],
   {
@@ -513,31 +451,13 @@ async function runDispatch(
     token,
   }: { readonly stdin?: string; readonly cwd?: string; readonly token?: string } = {}
 ): Promise<DispatchRun> {
-  const home = mkdtempSync(join(tmpdir(), "verification-results-cli-"));
-  try {
-    const child = Bun.spawn([process.execPath, dispatchCommand, ...argv], {
-      cwd,
-      env: {
-        DISPATCH_HOST: "omp",
-        DISPATCH_SESSION_ID: session,
-        DISPATCH_TOKEN: token ?? agentToken,
-        DISPATCH_URL: dispatchUrl,
-        HOME: home,
-        PATH: process.env.PATH ?? "",
-      },
-      stderr: "pipe",
-      stdin: stdin === undefined ? "ignore" : new Blob([stdin]),
-      stdout: "pipe",
-    });
-    const [code, stdout, stderr] = await Promise.all([
-      child.exited,
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-    ]);
-    return { code, stderr, stdout };
-  } finally {
-    rmSync(home, { force: true, recursive: true });
-  }
+  return runDispatchCommand([process.execPath, dispatchCommand], argv, {
+    cwd,
+    session,
+    stdin,
+    token: token ?? agentToken,
+    url: dispatchUrl,
+  });
 }
 
 /** One word of a command line as a shell reads it back: bare when it holds no character a shell
@@ -602,25 +522,16 @@ function commandHeadLines(printed: string): string[] {
  *  one retained event with its issue sequence; reads inspect those rows, applied deliveries,
  *  events and fixture issue/link isolation. withoutDeliveryReconcile holds the advisory lease
  *  through a separate psql connection. */
-async function sql(statement: string): Promise<string> {
-  const child = Bun.spawn(
-    ["psql", databaseUrl, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-tA", "-c", statement],
-    { stderr: "pipe", stdout: "pipe" }
-  );
-  const [code, stdout, stderr] = await Promise.all([
-    child.exited,
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-  ]);
-  if (code !== 0) throw new Error(`psql exited ${code}: ${stderr.trim()}`);
-  return stdout.trim();
+function sql(statement: string): Promise<string> {
+  return psql(databaseUrl, statement);
 }
 
 /** One stored pull request row, as pull_request_heads holds it: the issue it credits, the
  *  source that decided that issue, its state, the head commit and the attribution rule that
  *  judged it. "absent" where no row is stored yet. */
 async function storedHead(number: number): Promise<string> {
-  const row = await sql(
+  const row = await psql(
+    databaseUrl,
     `select coalesce(issue_key, 'nobody'), attribution_source, state, head_sha, attribution_rule
      from pull_request_heads where repo = '${repo}' and number = ${number}`
   );
@@ -669,10 +580,6 @@ async function awaitAttributionMoves(key: string, want: number): Promise<string[
   return seen;
 }
 
-function note(line: string): void {
-  console.log(`   ${line}`);
-}
-
 /** Every case the driver declares, in the order it runs them; `runCase` takes no other name. It
  *  is the one list VERIFICATION_RESULTS_E2E_CASES is read against, at the early stop as at the
  *  end, since at the early stop no case after the first has been reached yet. */
@@ -704,7 +611,6 @@ const selectedCases: readonly string[] = (process.env.VERIFICATION_RESULTS_E2E_C
   .split(",")
   .map((name) => name.trim())
   .filter((name) => name !== "");
-
 const results: { name: string; ok: boolean }[] = [];
 
 /** Runs one case, unless VERIFICATION_RESULTS_E2E_CASES names cases and not this one: such a
@@ -860,35 +766,17 @@ for (const [key, name, defaultRepo] of [
 // The delivery intake binds its durable at boot, with no delivery settings saved, and its first
 // bind starts at the stream's next message, so an envelope published before that bind is never
 // delivered: the setup waits for the durable to be push-bound before any case publishes one.
-{
-  const manager = await nats.jetstreamManager();
-  const deadline = Date.now() + intakeBindWaitMs;
-  let state = "not read";
-  for (;;) {
-    try {
-      const info = await manager.consumers.info("ENVOY_NOTIFICATIONS", "delivery-events");
-      if (info.push_bound) break;
-      state = "created, not push-bound";
-    } catch (error) {
-      state = error instanceof Error ? error.message : String(error);
-    }
-    if (Date.now() >= deadline) {
-      setupFailed(
-        "the delivery intake's bind",
-        `delivery-events is ${state} after ${intakeBindWaitMs} ms`
-      );
-    }
-    await Bun.sleep(pollMs);
-  }
-}
+await awaitDeliveryIntake(nats, intakeBindWaitMs, pollMs).catch((error: unknown) =>
+  setupFailed("the delivery intake's bind", error)
+);
 
 /** Seeds one issue with a spec that marks one requirement and a Verification document holding
  *  `checks`, whose `%KEY%` is the issue's own key — a `serves` is refused unless it names a block
  *  that exists, so the requirement is written with the issue, before any check points at it — and
  *  answers that key. `parent` makes it the child of another issue, which the attribution case
  *  needs: a child's pull request answers for the child's own checks and for no check above it.
- *  The run's session is given the tester role of the issue (`holdRoles`), so each result it
- *  records there is stored as the tester's, which the cases read back.
+ *  The run's session is given the tester role of the issue (`publishRoleHolders`), so each result
+ *  it records there is stored as the tester's, which the cases read back.
  *
  *  `force` is what every seed here needs: the run's issues are all about checks and pull
  *  requests, so a create of the next one is answered 409 POSSIBLE_DUPLICATE naming the issues
@@ -911,7 +799,7 @@ async function seedIssue(
     content: `How ${key} is proved.\n\n${checks.replaceAll("%KEY%", key)}`,
     name: "verification.md",
   });
-  await holdRoles(key, { tester: session });
+  await publishRoleHolders(dispatchUrl, agentToken, key, { tester: session });
   return key;
 }
 
@@ -2110,7 +1998,8 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
     { head: commits.attributionStoredMerged, number: 46, state: "merged" },
   ];
   for (const row of stored) {
-    await sql(
+    await psql(
+      databaseUrl,
       `insert into pull_request_heads
          (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
           title, url, attribution_rule)
@@ -2419,25 +2308,91 @@ async function assertMove(number: number, from: string, to: string): Promise<voi
   requireProof(failures.length === 0, failures.join("; "));
 }
 
-async function standingProof(key: string, check: string, sha: string, want: string): Promise<void> {
+type StandingWant =
+  | { readonly stands: "at_basis"; readonly pullRequest: number; readonly merged: boolean }
+  | { readonly stands: "other_commit" };
+
+async function standingProof(
+  key: string,
+  check: string,
+  sha: string,
+  want: StandingWant
+): Promise<void> {
   const answer = await checkOf(key, check);
   const row = (answer.results ?? []).find((result) => result.commit_sha === sha);
-  const actual = row === undefined ? "absent" : standsOf(row);
   note(`${key} API result standing ${JSON.stringify(answer)}`);
+  requireProof(row !== undefined, `${key} API has no ${check} result at ${sha}`);
+
+  const jsonRun = await runDispatch(["results", "--issue", key, "--json"]);
+  requireProof(jsonRun.code === 0, `${key} CLI JSON exited ${jsonRun.code}: ${jsonRun.stderr}`);
+  const json = JSON.parse(jsonRun.stdout) as { checks: CheckBlock[] };
+  const cliCheck = json.checks.find((candidate) => candidate.block_id === check);
+  requireProof(cliCheck !== undefined, `${key} CLI JSON has no check ${check}`);
+  const cliRow = (cliCheck.results ?? []).find((result) => result.commit_sha === sha);
+  requireProof(
+    cliRow?.id === row.id,
+    `${key} CLI JSON names a different ${check} result at ${sha}`
+  );
+
+  const matchesFixture = (basis: CheckBasis): boolean =>
+    want.stands === "at_basis" &&
+    basis.kind === "pull_request" &&
+    basis.commit === sha &&
+    basis.pull_request === want.pullRequest &&
+    (basis.repo ?? repo) === repo &&
+    (basis.merged ?? false) === want.merged;
+  for (const [surface, foundCheck, foundRow] of [
+    ["API", answer, row],
+    ["CLI JSON", cliCheck, cliRow],
+  ] as const) {
+    requireProof(
+      foundRow.commit_stands?.answer === want.stands,
+      `${key} ${surface} ${check} result stands ${standsOf(foundRow)}, want ${want.stands}`
+    );
+    if (want.stands === "at_basis") {
+      const basis = foundRow.commit_stands.basis;
+      requireProof(
+        basis !== undefined && matchesFixture(basis),
+        `${key} ${surface} ${check} result basis differs from fixture ${JSON.stringify(want)}`
+      );
+      requireProof(
+        (foundCheck.compared_with ?? []).some(matchesFixture),
+        `${key} ${surface} ${check} compared_with omits the fixture basis`
+      );
+      requireProof(
+        foundCheck.pass_stands.answer === "yes",
+        `${key} ${surface} ${check} has no standing pass`
+      );
+    }
+  }
+
   const printed = await resultsCommand(key);
   note(`dispatch results --issue ${key}:\n${printed}`);
-  requireProof(actual === want, `${key} result stands ${actual}, want ${want}`);
-  requireProof(
-    printed.includes(
-      want === "at_basis"
-        ? `That commit is the head of pull request #`
-        : "is none of the compared commits"
-    ),
-    `${key} CLI does not show ${want}`
+  const lines = printed.split("\n");
+  const start = lines.findIndex((line) => line.startsWith(`- ${check} (`));
+  requireProof(start !== -1, `${key} CLI text has no check ${check}`);
+  const following = lines.findIndex((line, index) => index > start && line.startsWith("- "));
+  const block = lines.slice(start, following === -1 ? undefined : following);
+  const resultLine = block.find(
+    (line) => line.startsWith(`  - ${row.verdict} by `) && line.endsWith(`Result ${row.id}.`)
   );
-  if (want === "at_basis") {
-    requireProof(answer.pass_stands.answer === "yes", `${key} has no standing pass`);
-    requireProof(printed.includes("A pass stands: yes"), `${key} CLI has no standing pass`);
+  requireProof(resultLine !== undefined, `${key} CLI ${check} omits result ${row.id}`);
+  requireProof(
+    resultLine.includes(` at ${sha}. `),
+    `${key} CLI ${check} result names another commit`
+  );
+  const offBasis = resultLine.includes("is none of the compared commits");
+  if (want.stands === "at_basis") {
+    requireProof(
+      new RegExp(`#${want.pullRequest}(?:\\D|$)`).test(resultLine) && !offBasis,
+      `${key} CLI ${check} result does not name fixture PR #${want.pullRequest}`
+    );
+    requireProof(
+      block[0]?.includes("A pass stands: yes") === true,
+      `${key} CLI ${check} has no standing pass`
+    );
+  } else {
+    requireProof(offBasis, `${key} CLI ${check} result does not read other_commit`);
   }
 }
 
@@ -2610,7 +2565,11 @@ await runCase("k-explicit-trailer-ownership", async () => {
     );
   });
   await recordProof(a, "head", pull.head_sha);
-  await standingProof(a, "head", pull.head_sha, "at_basis");
+  await standingProof(a, "head", pull.head_sha, {
+    stands: "at_basis",
+    pullRequest: number,
+    merged: false,
+  });
   const before = JSON.stringify([await movePayloads(a, number), await movePayloads(b, number)]);
   for (const edit of [1, 2]) {
     pull = {
@@ -2629,7 +2588,11 @@ await runCase("k-explicit-trailer-ownership", async () => {
         "prose edit was satisfied by the reconcile"
       );
     });
-    await standingProof(a, "head", pull.head_sha, "at_basis");
+    await standingProof(a, "head", pull.head_sha, {
+      stands: "at_basis",
+      pullRequest: number,
+      merged: false,
+    });
     requireProof(
       JSON.stringify([await movePayloads(a, number), await movePayloads(b, number)]) === before,
       "a prose-only edit appended an attribution move"
@@ -2637,14 +2600,22 @@ await runCase("k-explicit-trailer-ownership", async () => {
   }
   await refreshProof(number, pull);
   await expectProofOwner(number, a);
-  await standingProof(a, "head", pull.head_sha, "at_basis");
+  await standingProof(a, "head", pull.head_sha, {
+    stands: "at_basis",
+    pullRequest: number,
+    merged: false,
+  });
   const failures: string[] = [];
   await deliveryProof(number, pull, b, a, async (path, body) => {
     note(`path ${path}`);
     try {
       await body();
       await expectProofOwner(number, a);
-      await standingProof(a, "head", pull.head_sha, "at_basis");
+      await standingProof(a, "head", pull.head_sha, {
+        stands: "at_basis",
+        pullRequest: number,
+        merged: true,
+      });
     } catch (error) {
       failures.push(`${path}: ${error instanceof Error ? error.message : error}`);
     }
@@ -2694,8 +2665,12 @@ await runCase("k-attribution-move-explains-text", async () => {
       await recordProof(b, "head", initial.head_sha);
       if (path === "get-missing-merge-commit-refresh")
         await recordProof(a, "after", initial.head_sha);
-      await standingProof(a, "head", initial.head_sha, "at_basis");
-      await standingProof(b, "head", initial.head_sha, "other_commit");
+      await standingProof(a, "head", initial.head_sha, {
+        stands: "at_basis",
+        pullRequest: number,
+        merged: false,
+      });
+      await standingProof(b, "head", initial.head_sha, { stands: "other_commit" });
       // Only the deciding body line changes. The real PR's identity, head and other text stay.
       const moved: FakePullRequest = {
         ...initial,
@@ -2787,8 +2762,12 @@ await runCase("k-attribution-move-explains-text", async () => {
         });
       }
       await expectProofOwner(number, b);
-      await standingProof(a, "head", initial.head_sha, "other_commit");
-      await standingProof(b, "head", initial.head_sha, "at_basis");
+      await standingProof(a, "head", initial.head_sha, { stands: "other_commit" });
+      await standingProof(b, "head", initial.head_sha, {
+        stands: "at_basis",
+        pullRequest: number,
+        merged: path === "get-merged-time-refresh" || path === "get-missing-merge-commit-refresh",
+      });
       await assertMove(number, a, b);
 
       const before = JSON.stringify([await movePayloads(a, number), await movePayloads(b, number)]);
