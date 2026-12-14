@@ -178,7 +178,7 @@ func TestTheBlockIndexTickRechecksAResetBeforeCapturingItsCursor(t *testing.T) {
 	oldTop := blockIndexEventCursor(t, database, "")
 	var comment string
 	between.Arm(func() {
-		if _, err := database.Pool.Exec(context.Background(), `truncate events restart identity cascade`); err != nil {
+		if _, err := database.Pool.Exec(context.Background(), `truncate events restart identity cascade;`+storetest.ClearEventHistory); err != nil {
 			t.Fatalf("reset the log after the pool check: %v", err)
 		}
 		comment, _ = commentAsThePreviousRelease(t, database, model.Actor{Kind: "user", ID: "Alice"}, "", "A comment committed between check and capture.")
@@ -451,7 +451,7 @@ func resetUnderTheCursor(t *testing.T, database *store.Store, service *Service) 
 	if err := database.Pool.QueryRow(ctx, `select created_at from events where id = $1`, oldTop).Scan(&oldAt); err != nil {
 		t.Fatalf("read the old event at cursor %d: %v", oldTop, err)
 	}
-	if _, err := database.Pool.Exec(ctx, `truncate events restart identity cascade`); err != nil {
+	if _, err := database.Pool.Exec(ctx, `truncate events restart identity cascade;`+storetest.ClearEventHistory); err != nil {
 		t.Fatalf("reset the event log: %v", err)
 	}
 	return oldTop, oldAt

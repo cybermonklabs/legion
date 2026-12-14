@@ -1128,7 +1128,7 @@ func TestTheSpecVectorPassWritesNothingOnceItsHoldIsLost(t *testing.T) {
 
 	t.Run("a batch and a sweep to the end over a log reset under the cursor write nothing", func(t *testing.T) {
 		ctx := t.Context()
-		if _, err := database.Pool.Exec(ctx, `truncate events restart identity cascade`); err != nil {
+		if _, err := database.Pool.Exec(ctx, `truncate events restart identity cascade;`+storetest.ClearEventHistory); err != nil {
 			t.Fatalf("reset the event log: %v", err)
 		}
 		fill.holder = uuid.Nil

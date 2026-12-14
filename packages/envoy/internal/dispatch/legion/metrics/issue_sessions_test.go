@@ -1117,11 +1117,14 @@ func deleteScenario(t *testing.T, ctx context.Context, db *store.Store) findings
 	if err != nil {
 		t.Fatal(err)
 	}
-	mustExec(t, ctx, db.Pool, "delete the pair's oldest event", `
+	if _, err := storetest.DeleteEvents(ctx, db.Pool, `
 		delete from events where id = (
 			select id from events
 			 where issue_key = $1 and actor->>'kind' = 'session' and actor->>'id' = $2
-			 order by created_at, id limit 1)`, issue, session)
+			 order by created_at, id limit 1)
+		returning id`, issue, session); err != nil {
+		t.Fatalf("delete the pair's oldest event: %v", err)
+	}
 	var second time.Time
 	if err := db.Pool.QueryRow(ctx, `
 		select min(created_at) from events
@@ -1147,7 +1150,7 @@ func deleteScenario(t *testing.T, ctx context.Context, db *store.Store) findings
 		if err := insertEvent(ctx, tx, issue, seq, sessionActor("s-insert-delete"), after(30)); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `delete from events where issue_key = $1 and seq = $2`, issue, seq)
+		_, err := storetest.DeleteEvents(ctx, tx, `delete from events where issue_key = $1 and seq = $2 returning id`, issue, seq)
 		return err
 	}); err != nil {
 		t.Fatalf("insert and delete one event in one transaction: %v", err)
@@ -1162,7 +1165,9 @@ func deleteScenario(t *testing.T, ctx context.Context, db *store.Store) findings
 	}
 
 	// evals/independent/read_test.go:18's own delete, which names no table but events and issues.
-	mustExec(t, ctx, db.Pool, "delete the events of project DELA", `delete from events e using issues i where e.issue_key = i.key and i.project_key = $1`, "DELA")
+	if _, err := storetest.DeleteEvents(ctx, db.Pool, `delete from events e using issues i where e.issue_key = i.key and i.project_key = $1 returning e.id`, "DELA"); err != nil {
+		t.Fatalf("delete the events of project DELA: %v", err)
+	}
 	if n := pairsOf("DELA"); n != 0 {
 		found.addf("project delete: %d pairs of the deleted project remain, want 0", n)
 	}
@@ -1217,7 +1222,7 @@ func truncateScenario(t *testing.T, ctx context.Context, db *store.Store) findin
 	if diff := pairsDiff(t, ctx, db.Pool); diff != "" {
 		t.Fatalf("issue_sessions differs from main's group by after the seed, before the truncate: %s", diff)
 	}
-	mustExec(t, ctx, db.Pool, "reset the event log", `truncate events restart identity cascade`)
+	mustExec(t, ctx, db.Pool, "reset the event log", `truncate events restart identity cascade;`+storetest.ClearEventHistory)
 	if n := countOf(t, ctx, db.Pool, `select count(*) from issue_sessions`); n != 0 {
 		found.addf("truncate: issue_sessions holds %d pairs after the truncate of events, want none", n)
 	}

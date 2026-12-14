@@ -256,6 +256,20 @@ const tablesIfPresent = [
   "merge_bot_outcomes",
   "merge_bot_queue_reads",
   "merge_bot_run_causes",
+  // No foreign key ties these rows to events, whose IDs the reset reuses.
+  // Older server builds have no typed history.
+  "issues_history",
+  "issue_links_history",
+  "issue_external_links_history",
+  "issue_components_history",
+  "projects_history",
+  "asks_history",
+  "ask_followers_history",
+  "comments_history",
+  "messages_history",
+  "comment_deliveries_history",
+  "message_deliveries_history",
+  "artifacts_history",
 ];
 
 // `tables` and `kept` also cover older server builds. A version in public.schema_migrations

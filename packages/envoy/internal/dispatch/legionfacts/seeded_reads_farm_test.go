@@ -198,7 +198,7 @@ func appendFarmRetitle(t *testing.T, m *farmMeasurement) {
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		if _, err := m.run.database.Pool.Exec(ctx, `delete from events where id = any($1)`, ids); err != nil {
+		if _, err := storetest.DeleteEvents(ctx, m.run.database.Pool, `delete from events where id = any($1) returning id`, ids); err != nil {
 			t.Errorf("remove the measurement's retitle events: %v", err)
 		}
 		if _, err := m.run.database.Pool.Exec(ctx, `
