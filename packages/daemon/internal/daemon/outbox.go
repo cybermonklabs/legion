@@ -6574,18 +6574,17 @@ func (r *outbox) designGateClosed(ctx context.Context, issue record.Issue) (bool
 // without acting (finished), in the order the start executor asks it (supervise):
 //
 //  1. A start queued for news alone (record.SuperviseRequest.News) reaches only a claim such a
-//     start may reach as the claim stands now (newsOnlyRefusal): one that exists and was given the
-//     entry the start's claim stands on (startEntry), has not ended, and that no suspension that
-//     holds (the operator's or the controller's) is over. A phase worker's entry is that of the
-//     run the start's claim runs at the issue's generation (record.Store.RunOfClaim), as the
-//     reconcile weighed the claim against its own run's entry (record.ReadOwedHolders), so another
-//     task's run of the role at a later entry is never read. A root's architect is read from its
-//     phases row (record.ArchitectRow), since that row states the work it is owed, as a phase
-//     worker's run does (dispatch://INFRA-2614): an architect behind its row's entry is owed that
-//     entry's start, which carries its summary. It never creates a claim, revives one or resumes an
-//     agent such a suspension holds, and one it may not reach finishes it, since the start that
-//     brings that agent back carries the news. The generation, the phase, the workflow and the
-//     linger have fenced it before this, as they fence any start.
+//     start may reach as the claim stands now (newsOnlyRefusal): one that exists, was given the
+//     entry the start's claim stands on (startEntry), and has not ended. A phase worker's entry is
+//     that of the run the start's claim runs at the issue's generation (record.Store.RunOfClaim),
+//     as the reconcile weighed the claim against its own run's entry (record.ReadOwedHolders), so
+//     another task's run of the role at a later entry is never read. A root's architect is read
+//     from its phases row (record.ArchitectRow), since that row states the work it is owed, as a
+//     phase worker's run does (dispatch://INFRA-2614): an architect behind its row's entry is owed
+//     that entry's start, which carries its summary. It never creates a claim or revives one, and
+//     one it may not reach finishes it, since the start that brings that agent back carries the
+//     news. The generation, the phase, the workflow and the linger have fenced it before this, as
+//     they fence any start.
 //  2. A start the design gate holds waits while the gate reads closed, on the record or in a read
 //     of Dispatch (designGateHoldsStart), after the refusal, so a news-only start that reaches no
 //     claim finishes rather than waits: a merger's start waits too while its news is not recorded

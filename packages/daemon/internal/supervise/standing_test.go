@@ -138,7 +138,7 @@ func TestARequestRefusedForItsStandingCutsNoStartInFlight(t *testing.T) {
 			t.Fatalf("the suspension that cut the start = %v after %d reads of its standing, want it decided on the check at the cancel", err, reads)
 		}
 		if c := h.claim(); c.State != StateSuspended || c.SuspendedBy != SuspendedByDaemon || reads != 1 {
-			t.Fatalf("the claim is %s by %q after %d reads, want it suspended by the controller on the one read made at the cancel", c.State, c.SuspendedBy, reads)
+			t.Fatalf("the claim is %s by %q after %d reads, want it suspended by the daemon on the one read made at the cancel", c.State, c.SuspendedBy, reads)
 		}
 	})
 }

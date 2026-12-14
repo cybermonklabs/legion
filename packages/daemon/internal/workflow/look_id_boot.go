@@ -26,13 +26,11 @@ import (
 // (record.SuperviseRequest.LookReissue). Where the issue's newest read of its checks is not
 // usable, the task names why, and a fresh read is asked for before that row, as startLook asks
 // for it (lookChecks). The look keeps its number, its wake and its bound: the check_look row its
-// start queued still ends it. The new task takes the place of the old one,
-// which gives no look id, or one that is not the current look's, and so never holds (supervise's
-// queue and its send), and the old start row finishes at its fence for the same reason (the
-// outbox's checkLookHolds). The start row of a look whose issue runs again finishes there too,
-// since no look runs while the run holds the issue. A start row so marked that meets a hold of the
-// operator's or the controller's waits for the resume, as a phase start does, and does not end the
-// look (the outbox's start executor).
+// start queued still ends it. The new task takes the place of the old one, which gives no look id,
+// or one that is not the current look's, and so never holds (supervise's queue and its send), and
+// the old start row finishes at its fence for the same reason (the outbox's checkLookHolds). The
+// start row of a look whose issue runs again finishes there too, since no look runs while the run
+// holds the issue.
 //
 // An open look that has an id of its own, of an issue whose work does not run again
 // (record.RunsAgain: one out of the workflow or waiting in verifying), gets a new id and the same

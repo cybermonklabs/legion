@@ -986,8 +986,8 @@ func queueWaitingKeptRow(t *testing.T, st *Store, payload record.OutboxPayload) 
 // its role, that claim is the role's own for a hook prompt and a phase-ended message, and
 // for the review round cap's prompt the claim the row carries, the planner's, which works the
 // implementer's step here (keptRoleMessageRows). A claim that is missing, or that failed, was
-// retired or was suspended for another cause, comes back only by a start or a resume, the
-// operator's or the controller's, and either brings a pod of its own, so such a row holds no pod
+// retired or was suspended for another cause, comes back only by a start, an operator's task or
+// retry, or a fresh session, and each brings a pod of its own, so such a row holds no pod
 // and cancels no release (idleWaitingRow). The rows are each other's control: a term that let
 // every such row go would fail the rows that hold, and the predicate before the term, which held
 // the pod for every such row, fails the rest. The cap's prompt's rows are the control of the claim
