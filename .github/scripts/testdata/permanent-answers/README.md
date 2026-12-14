@@ -50,6 +50,16 @@ Each run below was against a local Python stand-in on `127.0.0.1` that answered 
 | `playwright-404.permanent.stderr` | Playwright 1.64.1 | `PLAYWRIGHT_DOWNLOAD_HOST=http://127.0.0.1:<port> node /tmp/playwright-core/cli.js install webkit`, the archive answered 404: Playwright made five requests; the stack lines name the module at `/tmp/playwright-core/`, where the worker image's webkit-check stage puts it, in place of the pod's own path |
 | `playwright-504.transient.stderr` | Playwright 1.64.1 | the same, the archive answered 504 |
 
+## Captured on this issue's pod on 2026-12-14
+
+Both runs used apt 3.0.3 with the private `Dir::` options of `apt-404.permanent.stderr`, and one source without `[trusted=yes]`, `deb http://127.0.0.1:<port>/debian bookworm main`, as CI's sources are signed.
+Each file holds the run's standard output and error together, as each retried `apt-get update` sends them: `sh -c 'exec apt-get update -o APT::Update::Error-Mode=any >&2'`.
+
+| File | Tool | Command |
+| --- | --- | --- |
+| `apt-signed-404.permanent.stderr` | apt 3.0.3 | the stand-in answering 404 for every path: two requests, `InRelease` then `Release`; stderr alone holds only `E: The repository … Release' does not have a Release file.` |
+| `apt-signed-release-503.transient.stderr` | apt 3.0.3 | the stand-in answering 404 for `InRelease` and 503 for `Release`: two requests, and the same stderr line, so only the `Err:` detail line tells it from the 404 |
+
 ## Captured on this issue's pod on 2026-12-06
 
 Go 1.27.3 matches `packages/daemon/docker/worker.Dockerfile#ARG GO_VERSION` and the golang row of `.github/ci-images.yaml`.

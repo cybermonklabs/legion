@@ -221,8 +221,14 @@ fi
 #   npm            `npm error code E404` and `npm error code EINTEGRITY` (npm 11.19.1), with npm
 #                  10's `npm ERR!` and E401, E403, E410.
 #   apt            `E: Failed to fetch <url>  404  Not Found [IP: …]`, and 401, 403, 410 (apt
-#                  3.0.3). `Hash Sum mismatch` is not in it: that is a mirror caught mid-sync,
-#                  which a later attempt reads whole.
+#                  3.0.3), and the detail line `  404  Not Found [IP: …]` under an `Err:` line.
+#                  A signed source whose InRelease and Release both answer 404 prints only
+#                  `E: The repository '<url> <suite> Release' does not have a Release file.` on
+#                  stderr, and so does one whose InRelease answers 404 and Release 503, so that
+#                  line decides nothing; the Release's own status is on the detail line, which
+#                  apt-get update prints on stdout, so each retried update sends its stdout to
+#                  stderr (`sh -c 'exec apt-get update … >&2'`). `Hash Sum mismatch` is not in it:
+#                  that is a mirror caught mid-sync, which a later attempt reads whole.
 #   git            `fatal: repository '<url>' not found` (a 404), `fatal: unable to access
 #                  '<url>': The requested URL returned error: 403` (and 401, 404, 410), and the
 #                  two lines of a 401 git can offer no credential for or a refused one. And
@@ -348,7 +354,7 @@ retry_fetch() {
   # npm
   permanent_default=$permanent_default'|^npm (ERR!|error) code (E401|E403|E404|E410|EINTEGRITY)$'
   # apt
-  permanent_default=$permanent_default'|^E: Failed to fetch [^ ]+ +(401|403|404|410) '
+  permanent_default=$permanent_default'|^E: Failed to fetch [^ ]+ +(401|403|404|410) |^  (401|403|404|410)  [^[]*\[IP: '
   # git
   permanent_default=$permanent_default'|^fatal: repository [^ ]+ not found$|^fatal: unable to access [^ ]+: The requested URL returned error: (401|403|404|410)$|^fatal: (Authentication failed for|could not read (Username|Password) for) |^fatal: remote error: upload-pack: not our ref [0-9a-f]+$'
   # sha256sum

@@ -1,0 +1,5 @@
+Ign:1 http://127.0.0.1:20997/debian bookworm InRelease
+Err:2 http://127.0.0.1:20997/debian bookworm Release
+  503  Service Unavailable [IP: 127.0.0.1 20997]
+Reading package lists...
+E: The repository 'http://127.0.0.1:20997/debian bookworm Release' does not have a Release file.

@@ -1,0 +1,5 @@
+Ign:1 http://127.0.0.1:60349/debian bookworm InRelease
+Err:2 http://127.0.0.1:60349/debian bookworm Release
+  404  Not Found [IP: 127.0.0.1 60349]
+Reading package lists...
+E: The repository 'http://127.0.0.1:60349/debian bookworm Release' does not have a Release file.
