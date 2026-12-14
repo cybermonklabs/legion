@@ -698,9 +698,9 @@ func sequences() []sequence {
 			},
 		},
 		{
-			name: "a stale entry owes the current entry's task at every refusal, as the engine re-sends it, and opens its wait once",
+			name: "a stale entry owes the current entry's task at every refusal, as the engine re-sends it, marked as a re-send while its wait stands, and opens its wait once",
 			control: "the stale-entry branch emits the refusal alone; or, at the second event, owe_entry is not sent again " +
-				"while Owed still holds that claim's task of the entry; or it opens a second wait",
+				"while Owed still holds that claim's task of the entry; or it opens a second wait; or the re-send is not marked",
 			start: staleTester(),
 			steps: []step{
 				{NewReport(200, stale), with(staleTester(), func(s *State) {
@@ -710,7 +710,7 @@ func sequences() []sequence {
 				{NewReport(300, stale), with(staleTester(), func(s *State) {
 					s.Owed = []Owed{{Effect: 1, Claim: cTester, Task: "a", Place: 3, Role: Tester, Entry: 2}}
 					s.LastEffect = 5
-				}), []Effect{oweStale(4), refuse(5, 409, "HANDOFF_STALE_ENTRY", staleWords)}},
+				}), []Effect{func() Effect { e := oweStale(4); e.Owe.Resent = true; return e }(), refuse(5, 409, "HANDOFF_STALE_ENTRY", staleWords)}},
 				{NewDelivered(350, 1), refused(staleTester(), 6), []Effect{closeStep(6, staleSubject, 1, OutcomeDelivered)}},
 				{NewReport(400, stale), with(staleTester(), func(s *State) {
 					s.Owed = []Owed{{Effect: 7, Claim: cTester, Task: "a", Place: 3, Role: Tester, Entry: 2}}

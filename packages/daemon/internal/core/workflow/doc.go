@@ -212,7 +212,7 @@
 //     and the Head it failed at, and the review's head and body.
 //   - owe_entry: the task of the entry the reporting claim is behind, the run's own given task, is
 //     owed to that claim again: Owe names the run (Role, Task, Place, Phase, Entry, MovedBack) and
-//     carries no Report.
+//     carries no Report; Resent marks one Owed still holds, which opens no wait.
 //   - stop: a task stopped: Notice tells To (the Owner) of Kind "task-stopped" why, naming the Task
 //     and Place.
 //   - notice: Notice tells To of Kind "pull-request-missing", "review-stuck" or "pr-blocked" why. A

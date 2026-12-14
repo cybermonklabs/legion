@@ -128,6 +128,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 			step, _ := stepAt(t, entry.Place)
 			owe := Owe{Claim: r.Claim, Role: entry.Role, Task: entry.Task, Place: entry.Place, Phase: step.Phase, Entry: entry.Entry, MovedBack: entry.MovedBack}
 			if owes(s.Owed, r.Claim, entry) {
+				owe.Resent = true
 				st.emit(Effect{Kind: EffectOweEntry, Owe: owe})
 			} else {
 				st.owe(EffectOweEntry, owe)

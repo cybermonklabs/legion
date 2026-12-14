@@ -417,6 +417,9 @@ type Owe struct {
 	Report    Handoff
 	Reason    string
 	Failed    FailedInput
+	// Resent marks an owe_entry that sends again a task Owed still holds (rule 8c): it opens no
+	// wait, so the runner keeps no second owed copy of it.
+	Resent bool
 }
 
 // Handoff is the report a next task carries: the record's word and version, its author's role and
