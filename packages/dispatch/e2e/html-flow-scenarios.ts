@@ -46,7 +46,7 @@ import {
   savePathCalls,
 } from "./priority-delivery";
 import { sql } from "./psql";
-import { engineReadBack } from "./read-back";
+import { type DocumentShape, engineReadBack } from "./read-back";
 import { spendPageClock } from "./round-trips";
 
 export const HTML_FLOW_MAIN = "2a5eadb3a7f3ad2ebe366222dd3cd577d55c2e9b";
@@ -661,6 +661,115 @@ export async function assertWriters(
   expect(headlessRead, "the existing complete canonical headless-writer comparison").toEqual(
     headlessExpected
   );
+}
+
+/** Both writers' bytes for the reported fixture after the native `text/plain` drop of
+ *  `sources.words`; a writer change derives its own. */
+const TEXT_DROP_MARKDOWN =
+  "* z\n* a\n\n  * \\*\\*First words\\*\\*\n\n    \\*Second words\\*\n\n\n\n    <pre>\n    code\n    </pre>\n";
+
+/** Immutable main's selection and marks at the same checkpoints of the same native drop. */
+const TEXT_DROP_MAIN = {
+  drop: { from: 13, to: 46, marks: null, effectiveMarks: [] },
+  redo: { from: 48, to: 48, marks: null, effectiveMarks: [] },
+} as const;
+
+type ShapeNode = { type?: string; attrs?: Record<string, unknown>; content?: ShapeNode[] };
+
+/** `expected` without the empty paragraph at `at` in the node at `path`, and with that node's
+ *  looseness left to the reader's default: the only two ways a reading of the dropped text may
+ *  differ from the live model, since the writers leave that empty paragraph out. */
+function withoutDroppedEmpty(expected: DocumentShape, path: number[], at: number): DocumentShape {
+  const copy = structuredClone(expected) as ShapeNode;
+  let holder = copy;
+  for (const index of path) holder = holder.content?.[index] ?? {};
+  expect(holder.content?.[at], "the slice's empty paragraph in the canonical live model").toEqual({
+    type: "paragraph",
+  });
+  holder.content?.splice(at, 1);
+  if (holder.attrs !== undefined) {
+    delete holder.attrs.spread;
+    if (Object.keys(holder.attrs).length === 0) delete holder.attrs;
+  }
+  return copy as DocumentShape;
+}
+
+/**
+ * The reported fixture after the native drop of `sources.words` as `text/plain` alone. ProseMirror
+ * parses its final line feed into a third, empty paragraph, and the drop indicator inserts the
+ * slice at the block boundary before the HTML paragraph, as immutable main does, so the item
+ * holds both literal word paragraphs, that empty paragraph and the original HTML paragraph. The
+ * readings may leave out only that empty paragraph and read the item with default looseness.
+ */
+export async function expectOriginalTextDrop(
+  editor: Locator,
+  fixture: FlowFixture,
+  evidence: FlowEvidence,
+  before: FlowSnapshot,
+  when: string,
+  checkpoint: keyof typeof TEXT_DROP_MAIN
+): Promise<FlowSnapshot> {
+  const state = await evidence.capture(editor, when);
+  const written = bothWriters(state);
+  evidence.add(`${when}:writers`, written);
+  const html = occurrences(before.doc).find((one) => one.value === fixture.html);
+  if (html === undefined) throw new Error("the HTML occurrence disappeared");
+  const path = html.path.slice(0, -2);
+  const at = html.path.at(-2) ?? 0;
+  const holderAt = (doc: DocumentJSON) => {
+    let holder = doc;
+    for (const index of path) holder = holder.content?.[index] ?? { type: "missing" };
+    return holder;
+  };
+  const added = (holderAt(state.doc).content ?? [])
+    .slice(at, at + 3)
+    .map((node) => node.attrs?.blockId);
+  const known = new Set(blockIds(before.doc));
+  expect(
+    new Set(added.filter((id) => typeof id === "string" && !known.has(id))).size,
+    `${when}: the three dropped paragraphs carry new block ids of their own`
+  ).toBe(3);
+  const expected = structuredClone(before.doc);
+  holderAt(expected).content?.splice(
+    at,
+    0,
+    {
+      type: "paragraph",
+      attrs: { blockId: added[0] },
+      content: [{ type: "text", text: "**First words**" }],
+    },
+    {
+      type: "paragraph",
+      attrs: { blockId: added[1] },
+      content: [{ type: "text", text: "*Second words*" }],
+    },
+    { type: "paragraph", attrs: { blockId: added[2] } }
+  );
+  expect(
+    state.doc,
+    `${when}: both literal word paragraphs and the slice's empty paragraph stand before the original HTML paragraph, and nothing else changed`
+  ).toEqual(expected);
+  expect(state.markdown, `${when}: the live writer's bytes`).toBe(TEXT_DROP_MARKDOWN);
+  expect(written.headless, `${when}: the headless writer's bytes`).toBe(TEXT_DROP_MARKDOWN);
+  expect(
+    { from: state.from, to: state.to, marks: state.marks, effectiveMarks: state.effectiveMarks },
+    `${when}: immutable main's selection and marks at this checkpoint`
+  ).toEqual(TEXT_DROP_MAIN[checkpoint]);
+  const [liveExpected, liveRead] = engineReadBack(state.doc, state.markdown);
+  const [headlessExpected, headlessRead] = engineReadBack(state.doc, written.headless);
+  evidence.add(`${when}:canonical comparison`, {
+    liveExpected,
+    liveRead,
+    headlessExpected,
+    headlessRead,
+  });
+  expect(liveRead, `${when}: the live reading`).toEqual(
+    withoutDroppedEmpty(liveExpected, path, at + 2)
+  );
+  expect(headlessRead, `${when}: the headless reading`).toEqual(
+    withoutDroppedEmpty(headlessExpected, path, at + 2)
+  );
+  return state;
 }
 
 export async function nativeDrop(
@@ -2809,6 +2918,7 @@ export async function priorityScenario(
         ).toEqual([newer?.description, newer?.descriptionTree, newer?.descriptionTreeExact]);
       }
     }
+    // Every event before the end command is logged by now, so this count is where settlement starts.
     const settlementEventStart = (await editorEvents(page)).length;
     const heldRoot = controlled ? await editor.elementHandle() : undefined;
     if (scenario.end === "commit" || scenario.end === "cancel") {
