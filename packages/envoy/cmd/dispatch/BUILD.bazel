@@ -539,6 +539,7 @@ go_test(
         "//packages/envoy/testnatsstream",
         "//packages/envoy/testparallel",
         "//packages/envoy/testpool",
+        "//packages/envoy/topology",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgx_v5//:pgx",
