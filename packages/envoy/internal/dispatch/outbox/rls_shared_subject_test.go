@@ -893,13 +893,18 @@ func TestBusAdvancesFollowThePriorityNodeReadRule(t *testing.T) {
 			if string(fields["advances"]) != want {
 				t.Errorf("the session's advances = %s, want %s", fields["advances"], want)
 			}
-			topic := carried(t, publisher, event, onTheTopic)
-			if len(topic) != 1 {
-				t.Fatalf("the topic got %d copies, want one", len(topic))
-			}
-			fields = requireBusIssueMask(t, topic[0], "", nil)
-			if string(fields["advances"]) != advances {
-				t.Errorf("the open topic reader lost advances: %s", topic[0])
+			for _, subject := range []string{
+				"notifications.dispatch.issue.PUBA-2.issue.updated",
+				"notifications.dispatch.issue.PUBA.PUBA-2.issue.updated",
+			} {
+				topic := carried(t, publisher, event, func(topic string) bool { return topic == subject })
+				if len(topic) != 1 {
+					t.Fatalf("the topic got %d copies on %s, want one", len(topic), subject)
+				}
+				fields = requireBusIssueMask(t, topic[0], "", nil)
+				if string(fields["advances"]) != advances {
+					t.Errorf("the open topic reader on %s lost advances: %s", subject, topic[0])
+				}
 			}
 		})
 	}

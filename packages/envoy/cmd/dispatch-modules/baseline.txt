@@ -70,7 +70,6 @@ internal/dispatch/redeliver internal/dispatch/githubreads dispatch-module-order-
 internal/dispatch/refs internal/dispatch/displaymodel dispatch-module-order-graph INFRA-7499
 internal/dispatch/refs internal/dispatch/model dispatch-module-order-graph INFRA-7499
 internal/dispatch/routes internal/ciphertoken dispatch-cipher-published-only INFRA-6724
-internal/dispatch/routes internal/dispatch/access dispatch-module-order-platform INFRA-7489
 internal/dispatch/routes internal/dispatch/agentstream dispatch-module-order-platform INFRA-7489
 internal/dispatch/routes internal/dispatch/api dispatch-module-order-platform INFRA-7489
 internal/dispatch/routes internal/dispatch/architecture dispatch-module-order-platform INFRA-7489
@@ -81,7 +80,6 @@ internal/dispatch/routes internal/dispatch/githubapi dispatch-module-order-platf
 internal/dispatch/routes internal/dispatch/githubapp dispatch-module-order-platform INFRA-7489
 internal/dispatch/routes internal/dispatch/identity dispatch-module-order-platform INFRA-7489
 internal/dispatch/routes internal/dispatch/mergewindow dispatch-module-order-platform INFRA-7489
-internal/dispatch/routes internal/dispatch/model dispatch-module-order-platform INFRA-7489
 internal/dispatch/routes internal/dispatch/refs dispatch-module-order-platform INFRA-7489
 internal/dispatch/routes internal/dispatch/reviewer dispatch-module-order-platform INFRA-7489
 internal/dispatch/routes internal/dispatch/sessionanswers dispatch-module-order-platform INFRA-7489

@@ -21,7 +21,6 @@ go_library(
     deps = [
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/ciphertoken",
-        "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/api",
@@ -37,7 +36,6 @@ go_library(
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/mergewindow",
-        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/sessionanswers",
