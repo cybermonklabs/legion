@@ -277,27 +277,17 @@ function spacingAfterList(scope: Scope, list: Block, next: Block): [Block | unde
 function afterList(scope: Scope, list: Block, next: Block, parent: Block): number | undefined {
   const last = lastChild(list);
   if (definitionEndsItem(scope, last)) return afterDefinitionItem(scope, last as Block, next);
-  // In a definition outside a quote, the reader ends an empty item at a blank line after it, so
-  // after a list that ends in one the line spreads the item holding the list: a spread item
-  // writes it, as outside a definition.
-  if (
-    scope.definition &&
-    scope.quotes === 0 &&
-    parent.type === "listItem" &&
-    parent.spread === true &&
-    holdsOnlyAnEmptyParagraph(spacedAfter(list, false))
-  ) {
-    return undefined;
-  }
   const [spaced, spacing] = spacingAfterList(scope, list, next);
   if (spaced?.spread === true) return spacing;
   // A blank line inside a definition can spread the list item around it even when the next
-  // block interrupts its list. No such line is needed to separate those blocks.
+  // block interrupts its list. No such line is needed to separate those blocks, but a spread item
+  // holding both keeps the one that spreads it.
   const blankSpreads =
     (spaced !== undefined && spacing === 1) ||
     (scope.definition &&
       (scope.typed || scope.nested) &&
       scope.quotes === 0 &&
+      !(parent.type === "listItem" && parent.spread === true) &&
       spacedAfter(list, false).spread !== true);
   const opens = isList(next) || opensAfterParagraph(next) || !endsInParagraph(list);
   if (opens && blankSpreads) return 0;

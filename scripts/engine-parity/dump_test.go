@@ -13,9 +13,10 @@ package pmdoc
 //
 // A text input is read under every registered read policy, every registered fact is asked of it,
 // and the tree "parse" reads is written and its rendering read back. A tree input is written and
-// read back. Each call is recovered: a panic is the call's refusal, marked as one. A block id the
-// text a tree was read from does not hold is dropped from that tree, since no two readers mint
-// ids alike (canonical.ts, dropMintedIds).
+// read back, with the facts of a write of a tree a client built besides. Each call is recovered: a
+// panic is the call's refusal, marked as one. A block id the text a tree was read from does not
+// hold is dropped from that tree, since no two readers mint ids alike (canonical.ts,
+// dropMintedIds).
 //
 // With ENGINE_PARITY_SERVE=1 the test answers requests instead of one input file: the production
 // read's long-lived step (serve.ts). It prints `engine-parity-ready <usage>`, then for each line
@@ -58,10 +59,12 @@ func parityResult(fn any, args ...any) (any, error) {
 }
 
 // parityRender writes a tree as Markdown; parityWriteFacts answer what a writing records beside
-// its bytes (block offsets, layout).
+// its bytes (block offsets, layout), and parityTreeWriteFacts what a write of a tree input alone
+// answers: a write of a tree a client built, which no stored text reaches.
 var (
-	parityRender     func(tree *Node) (string, error)
-	parityWriteFacts = map[string]func(tree *Node) (any, error){}
+	parityRender         func(tree *Node) (string, error)
+	parityWriteFacts     = map[string]func(tree *Node) (any, error){}
+	parityTreeWriteFacts = map[string]func(tree *Node) (any, error){}
 )
 
 // parityResetIDs makes the block ids a parse mints start again from one counter, so two runs of
@@ -217,9 +220,9 @@ func paritySorted[V any](registry map[string]V) []string {
 	return names
 }
 
-// parityWriteOf writes tree, with each registered writing fact, reads the bytes back under the
+// parityWriteOf writes tree, with each writing fact of registries, reads the bytes back under the
 // policy "parse" and writes that read-back again.
-func parityWriteOf(tree *Node) *parityWrite {
+func parityWriteOf(tree *Node, registries ...map[string]func(tree *Node) (any, error)) *parityWrite {
 	if parityRender == nil {
 		return nil
 	}
@@ -228,8 +231,10 @@ func parityWriteOf(tree *Node) *parityWrite {
 		return &parityWrite{Refusal: refusal}
 	}
 	write := &parityWrite{Markdown: &markdown, Facts: map[string]parityFact{}}
-	for _, name := range paritySorted(parityWriteFacts) {
-		write.Facts[name] = parityFactOf(func() (any, error) { return parityWriteFacts[name](tree) })
+	for _, registry := range registries {
+		for _, name := range paritySorted(registry) {
+			write.Facts[name] = parityFactOf(func() (any, error) { return registry[name](tree) })
+		}
 	}
 	read := parityReaders["parse"]
 	if read == nil {
@@ -258,7 +263,7 @@ func parityRecordOf(input parityInput) parityRecord {
 			record.Decode = refusal
 			return record
 		}
-		record.Write = parityWriteOf(tree)
+		record.Write = parityWriteOf(tree, parityWriteFacts, parityTreeWriteFacts)
 		return record
 	}
 	markdown := *input.MD
@@ -273,7 +278,7 @@ func parityRecordOf(input parityInput) parityRecord {
 	if read := parityReaders["parse"]; read != nil {
 		var tree *Node
 		if parityCall(func() (err error) { tree, err = read(markdown); return err }) == nil {
-			record.Write = parityWriteOf(tree)
+			record.Write = parityWriteOf(tree, parityWriteFacts)
 		}
 	}
 	return record

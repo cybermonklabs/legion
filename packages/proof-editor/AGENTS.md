@@ -44,7 +44,8 @@ Dispatch's document editor.
   It needs `curl` and a network to download the CommonMark examples into `$TMPDIR`, unless an earlier run left them there.
 
 - The touching-marks probe, run in `packages/proof-editor`, writes 24,058 paragraphs of touching and nested strong, emphasis and strikethrough marks from a fixed seed with Go's writer and both browser writers at the commit a scratch copy holds, and reads each back with both readers.
-  `bun scripts/touching-marks-probe/gen-trees.ts <out>/trees.json` writes the paragraphs.
-  `bash scripts/touching-marks-probe/run.sh writers <copy> <label> <out>` writes them at one commit, and `bash scripts/touching-marks-probe/run.sh readers <copy> <out>` reads what `bun scripts/touching-marks-probe/collect.ts <out> <label>...` gathered.
+  Two smaller fixed sets hold marks beside U+0085, U+000B or a symbol outside the Basic Multilingual Plane.
+  `bun scripts/touching-marks-probe/gen-trees.ts <out>/trees.json` writes the paragraphs, and `gen-u0085-trees.ts` and `gen-first-set.ts` write the smaller sets likewise.
+  `bash scripts/touching-marks-probe/run.sh writers <copy> <label> <out> [<set>]` writes one set at one commit, where `<set>` is `trees` (the default), `u0085-trees` or `first-set`, and `bash scripts/touching-marks-probe/run.sh readers <copy> <out>` reads what `bun scripts/touching-marks-probe/collect.ts <out> <label>...` gathered.
   `bun scripts/touching-marks-probe/compare.ts <out> <head> [<base>]` holds each reading to its paragraph, and exits 1 when the check fails.
   `docs/touching-marks-probe.md` says how to make the copy, what each step writes and what the check allows.
