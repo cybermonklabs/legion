@@ -1,0 +1,165 @@
+package sessions
+
+import (
+	"cmp"
+	"slices"
+
+	"github.com/sjawhar/legion/daemon/internal/core"
+)
+
+// Outcomes and withdrawals of a wait's obligation this core names itself; Close's other outcomes
+// are the causes wait_ended carries.
+const (
+	waitNewWait      = "new_wait"
+	waitWoken        = "woken"
+	waitRunEnd       = "run end"
+	waitBacklog      = "backlog"
+	waitProjectPause = "project pause"
+)
+
+func (st *stepping) waitOf(agent string) (int, bool) {
+	return slices.BinarySearchFunc(st.s.Waits, agent, func(w Wait, a string) int { return cmp.Compare(w.Agent, a) })
+}
+
+func (st *stepping) waitDeclared(ev WaitDeclared) {
+	if ev.For <= 0 {
+		return
+	}
+	if _, ok := st.agentAt(ev.Agent); !ok {
+		return
+	}
+	if j, ok := st.waitOf(ev.Agent); ok {
+		st.endWait(j, waitNewWait)
+	}
+	w := Wait{ID: ev.Wait, Agent: ev.Agent, Run: ev.Run, Until: st.s.Now + ev.For}
+	w.Episode = st.openWait(w)
+	st.s.Waits = put(st.s.Waits, w, func(x, y Wait) int { return cmp.Compare(x.Agent, y.Agent) })
+}
+
+// openWait opens an obligation of w until w.Until, owed to its issue's first owner, and answers its
+// episode.
+func (st *stepping) openWait(w Wait) int64 {
+	owner := ownerOperator
+	if i, ok := st.agentAt(w.Agent); ok && st.s.Agents[i].Issue != "" {
+		owner = st.ownerOfIssue(st.s.Agents[i].Issue)
+	}
+	st.s.LastEpisode++
+	st.emit(Effect{Kind: EffectOpen, Open: core.Open{Kind: KindWait, Subject: w.ID, Episode: st.s.LastEpisode, Owner: owner, Until: w.Until}})
+	return st.s.LastEpisode
+}
+
+func (st *stepping) waitEnded(ev WaitEnded) {
+	j, ok := st.waitOf(ev.Agent)
+	if ev.Wait != "" {
+		j = slices.IndexFunc(st.s.Waits, func(w Wait) bool { return w.ID == ev.Wait && (ev.Agent == "" || w.Agent == ev.Agent) })
+		ok = j >= 0
+	}
+	if !ok {
+		return
+	}
+	switch ev.Cause {
+	case WaitEndedFresh:
+		st.s.Waits[j].Due = st.s.Waits[j].Due || st.s.Waits[j].Until <= st.s.Now
+	case WaitEndedRunEnd:
+		w := st.s.Waits[j]
+		st.s.Waits = removed(st.s.Waits, j)
+		st.moot(w, waitRunEnd)
+	default:
+		st.endWait(j, ev.Cause)
+	}
+}
+
+// endWait removes wait j and closes its obligation, where one is open, with outcome.
+func (st *stepping) endWait(j int, outcome string) {
+	w := st.s.Waits[j]
+	st.s.Waits = removed(st.s.Waits, j)
+	if w.Episode != 0 {
+		st.emit(Effect{Kind: EffectClose, Close: core.Close{Kind: KindWait, Subject: w.ID, Episode: w.Episode, Outcome: outcome}})
+	}
+}
+
+func (st *stepping) moot(w Wait, by string) {
+	if w.Episode != 0 {
+		st.emit(Effect{Kind: EffectMoot, Moot: core.Moot{Kind: KindWait, Subject: w.ID, Episode: w.Episode, By: by}})
+	}
+}
+
+// workPoint wakes a wanted agent whose wait reached its work point. The wait of an agent not wanted
+// stays open, so the composed step tells its owner, and is woken once the agent is wanted again.
+func (st *stepping) workPoint(ev WorkPoint) {
+	if ev.Kind != KindWait || ev.Episode == 0 {
+		return
+	}
+	j := slices.IndexFunc(st.s.Waits, func(w Wait) bool { return w.ID == ev.Subject && w.Episode == ev.Episode })
+	if j < 0 {
+		return
+	}
+	if !st.wake(j) {
+		st.s.Waits[j].Due = true
+	}
+}
+
+// wakeDue wakes each due wait whose agent is wanted again, in agent order.
+func (st *stepping) wakeDue() {
+	for j := 0; j < len(st.s.Waits); {
+		if st.s.Waits[j].Due && st.wake(j) {
+			continue
+		}
+		j++
+	}
+}
+
+// wake ends wait j with a wake task when its agent is wanted, and says whether it did.
+func (st *stepping) wake(j int) bool {
+	w := st.s.Waits[j]
+	i, ok := st.agentAt(w.Agent)
+	if !ok || !st.wanted(st.s.Agents[i]) {
+		return false
+	}
+	st.emit(Effect{Kind: EffectWake, Wake: Wake{Task: "wait:" + w.ID, Agent: w.Agent, Run: w.Run, Wait: w.ID}})
+	st.endWait(j, waitWoken)
+	return true
+}
+
+// mootWaits withdraws the open waits of the agents in, by by, and keeps them to open again; one
+// whose time has passed is due.
+func (st *stepping) mootWaits(in func(Agent) bool, by string) {
+	for j := range st.s.Waits {
+		w := &st.s.Waits[j]
+		i, ok := st.agentAt(w.Agent)
+		if !ok || st.s.Agents[i].Issue == "" || !in(st.s.Agents[i]) || w.Episode == 0 {
+			continue
+		}
+		st.moot(*w, by)
+		w.Episode = 0
+		w.Due = w.Due || w.Until <= st.s.Now
+	}
+}
+
+// reopenWaits opens again, until the same time, the kept waits of the agents in that neither a
+// backlog nor a pause still holds.
+func (st *stepping) reopenWaits(in func(Agent) bool) {
+	for j := range st.s.Waits {
+		w := st.s.Waits[j]
+		i, ok := st.agentAt(w.Agent)
+		if !ok || st.s.Agents[i].Issue == "" || !in(st.s.Agents[i]) || w.Episode != 0 {
+			continue
+		}
+		if b := st.blocked(st.s.Agents[i]); b == BlockedBacklog || b == BlockedPaused {
+			continue
+		}
+		st.s.Waits[j].Episode = st.openWait(w)
+	}
+}
+
+func (st *stepping) pauseSet(paused bool) {
+	was := st.s.Paused
+	st.s.Paused = paused
+	all := func(Agent) bool { return true }
+	switch {
+	case paused && !was:
+		st.mootWaits(all, waitProjectPause)
+	case !paused && was:
+		st.reopenWaits(all)
+	}
+}

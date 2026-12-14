@@ -42,6 +42,7 @@ const (
 	EventProgress        EventKind = "progress"
 	EventWork            EventKind = "work"
 	EventTick            EventKind = "tick"
+	EventWorkPoint       EventKind = "work_point"
 	EventRestart         EventKind = "restart"
 )
 
@@ -73,12 +74,14 @@ type Event struct {
 	StartRefused    StartRefused
 	Stopped         Stopped
 	Frozen          Frozen
+	Thawed          Thawed
 	Saved           Saved
 	Released        Released
 	Restored        Restored
 	Replace         ReplaceAsked
 	Fail            Fail
 	Work            Work
+	WorkPoint       WorkPoint
 }
 
 type Desired struct {
@@ -274,6 +277,16 @@ type Frozen struct {
 	Effect core.EffectID
 	OK     bool
 	Cause  string
+	Moved  bool
+	Live   Target
+}
+
+// Thawed is the result of a thaw_pod; Moved says the executor found another pod than the target,
+// the one it found being Live (Pod "" when none).
+type Thawed struct {
+	Effect core.EffectID
+	Moved  bool
+	Live   Target
 }
 
 type Saved struct {
@@ -281,6 +294,8 @@ type Saved struct {
 	OK       bool
 	Cause    string
 	Manifest []SavedCopy
+	Moved    bool
+	Live     Target
 }
 
 // Outcomes of a release_pod effect.
@@ -288,12 +303,14 @@ const (
 	ReleaseReleased = "released"
 	ReleaseUnsaved  = "unsaved"
 	ReleaseFailed   = "failed"
+	ReleaseMoved    = "moved"
 )
 
 type Released struct {
 	Effect  core.EffectID
 	Outcome string
 	Cause   string
+	Live    Target
 }
 
 type Restored struct {
@@ -318,6 +335,14 @@ type Fail struct {
 	Agent  string
 	Launch int64
 	Cause  string
+}
+
+// WorkPoint is the work point of the obligation (Kind, Subject, Episode) this core opened, which the
+// composed step sends before it tells any owner of it.
+type WorkPoint struct {
+	Kind    string
+	Subject string
+	Episode int64
 }
 
 func NewDesired(at core.Time, d Desired) Event {
@@ -424,8 +449,8 @@ func NewFrozen(at core.Time, f Frozen) Event {
 	return Event{Kind: EventFrozen, At: at, Frozen: f}
 }
 
-func NewThawed(at core.Time, effect core.EffectID) Event {
-	return Event{Kind: EventThawed, At: at, Effect: effect}
+func NewThawed(at core.Time, t Thawed) Event {
+	return Event{Kind: EventThawed, At: at, Thawed: t}
 }
 
 func NewSaved(at core.Time, s Saved) Event {
@@ -458,6 +483,10 @@ func NewProgress(at core.Time, agent string) Event {
 
 func NewWork(at core.Time, agent string, w Work) Event {
 	return Event{Kind: EventWork, At: at, Agent: agent, Work: w}
+}
+
+func NewWorkPoint(at core.Time, kind, subject string, episode int64) Event {
+	return Event{Kind: EventWorkPoint, At: at, WorkPoint: WorkPoint{Kind: kind, Subject: subject, Episode: episode}}
 }
 
 func NewTick(at core.Time) Event {

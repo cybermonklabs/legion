@@ -1,0 +1,230 @@
+package delivery
+
+import "github.com/sjawhar/legion/daemon/internal/core"
+
+func openTwice(step stepper) stepper {
+	return func(l Limits, s State, e Event) (State, []Effect) {
+		next, effects := step(l, s, e)
+		var doubled []Effect
+		for _, eff := range effects {
+			doubled = append(doubled, eff)
+			if eff.Kind == EffectOpen {
+				doubled = append(doubled, eff)
+			}
+		}
+		return next, doubled
+	}
+}
+
+func waitEnded(id core.EffectID, agent, task string) Effect {
+	return Effect{ID: id, Kind: EffectWaitEnded, WaitEnded: WaitEnded{Agent: agent, Cause: "task", Task: task}}
+}
+
+func assignmentAt(entry int64) Assignment {
+	return Assignment{Phase: "implementing", Generation: 3, Entry: entry}
+}
+
+func readyAt(task, run string, entry int64) TaskReady {
+	return TaskReady{Task: task, Agent: agentA, Run: run, Role: "implementer", Entry: entry, Assignment: assignmentAt(entry)}
+}
+
+func taskAt(task, run string, seq, entry int64) Task {
+	return Task{ID: task, Agent: agentA, Seq: seq, Run: run, Role: "implementer", Entry: entry, Assignment: assignmentAt(entry), Phase: TaskQueued}
+}
+
+func obligations() []sequence {
+	// The supersession case: taskB, entry 2 of the same run and role, comes while taskA waits.
+	superseded := with(queuedBehindTurn(), func(s *State) {
+		s.Now, s.LastSeq = 2100, 2
+		s.Sessions[0].Entries = []RoleEntry{{Role: "implementer", Given: 2}}
+		s.Tasks = []Task{taskAt(taskB, runA, 2, 2)}
+		s.Owed = []Owed{{Kind: KindDeliver, Subject: taskA, Episode: 1, Carrier: taskB}}
+	})
+	supersederRendering := with(superseded, func(s *State) {
+		s.Now, s.LastEffect, s.Alarm = 3000, 6, 0
+		a := &s.Sessions[0]
+		a.Activity, a.Seen, a.Told = ActivityIdle, obs(1, 1), Work{Busy: true, Owes: true}
+		u := &s.Tasks[0]
+		u.Phase, u.Effect, u.Inv = TaskRendering, 4, Invocation{ID: 1, Launch: 1}
+		s.Pending = []Pending{{ID: 4, Kind: EffectRender}}
+	})
+	supersederPrompting := with(supersederRendering, func(s *State) {
+		s.Now, s.LastEffect = 3100, 7
+		u := &s.Tasks[0]
+		u.Phase, u.Effect, u.Sends = TaskPrompting, 7, 1
+		u.Inv.Rendered, u.Inv.Digest, u.Inv.LastSend = true, "dB", 1
+		s.Pending = []Pending{{ID: 7, Kind: EffectPrompt}}
+	})
+	supersederEnded := with(supersederPrompting, func(s *State) {
+		s.Now, s.LastEffect = 3200, 11
+		a := &s.Sessions[0]
+		a.Seen, a.Told, a.Entries = obs(1, 2), Work{Quiet: true}, []RoleEntry{{Role: "implementer", Given: 2, Served: 2}}
+		s.Tasks, s.Owed, s.Pending = nil, nil, nil
+	})
+	resultB := PromptResult{Agent: agentA, Launch: 1, Obs: obs(1, 2), Task: taskB, Send: 1, AgentInvoked: true, Completed: true}
+
+	// The wait case: agentA's facts say it has a declared wait.
+	waitingA := with(idleA(), func(s *State) { s.Sessions[0].Facts.Waiting = true })
+	resend := readyA()
+	resend.Resend = true
+	waitEndedRendering := with(renderingA(), func(s *State) {
+		s.Now, s.LastEffect = 2100, 4
+		s.Sessions[0].Facts.Waiting = true
+		s.Tasks[0].Effect = 3
+		s.Pending = []Pending{{ID: 3, Kind: EffectRender}}
+	})
+
+	// The entries case: agentA was given entry 2 of its role, and is in a turn of its own.
+	given2 := with(busyA(), func(s *State) { s.Sessions[0].Entries = []RoleEntry{{Role: "implementer", Given: 2}} })
+	news := func(task string) TaskReady {
+		return TaskReady{Task: task, Agent: agentA, Run: runA, Role: "implementer", NewsOnly: true}
+	}
+	newsQueued := with(given2, func(s *State) {
+		s.Now, s.LastEffect, s.LastSeq, s.LastEpisode = 2100, 2, 1, 1
+		s.Sessions[0].Told = Work{Busy: true, Owes: true, Queued: true}
+		s.Tasks = []Task{{ID: "news:1", Agent: agentA, Seq: 1, Run: runA, Role: "implementer", NewsOnly: true, Phase: TaskQueued}}
+		s.Owed = []Owed{{Kind: KindDeliver, Subject: "news:1", Episode: 1, Carrier: "news:1"}}
+	})
+	newsSuperseded := with(newsQueued, func(s *State) {
+		s.Now, s.LastSeq = 2200, 2
+		s.Sessions[0].Entries = []RoleEntry{{Role: "implementer", Given: 3}}
+		s.Tasks = []Task{taskAt(taskB, runA, 2, 3)}
+		s.Owed[0].Carrier = taskB
+	})
+	resendTaken := with(newsSuperseded, func(s *State) {
+		s.Now, s.LastEffect, s.LastSeq, s.LastEpisode = 2400, 3, 3, 2
+		s.Tasks = append(s.Tasks, taskAt(taskA, runA, 3, 1))
+		s.Owed = append(s.Owed, Owed{Kind: KindDeliver, Subject: taskA, Episode: 2, Carrier: taskA})
+	})
+
+	// The block case: a pause blocks agentA while taskA waits behind its turn.
+	blockedFacts := readyFacts("implementer", 1)
+	blockedFacts.Sendable, blockedFacts.Recipient, blockedFacts.Blocked = false, false, "paused"
+	blocked := with(queuedBehindTurn(), func(s *State) {
+		s.Now, s.LastEffect = 3000, 3
+		s.Sessions[0].Facts = blockedFacts
+		s.Owed = nil
+	})
+	blockedB := with(blocked, func(s *State) {
+		s.Now, s.LastSeq = 3100, 2
+		s.Sessions[0].Entries = []RoleEntry{{Role: "implementer", Given: 2}}
+		s.Tasks = append(s.Tasks, taskAt(taskB, "run-2", 2, 2))
+	})
+	unblocked := with(blockedB, func(s *State) {
+		s.Now, s.LastEffect, s.LastEpisode = 3200, 5, 3
+		s.Sessions[0].Facts = readyFacts("implementer", 1)
+		s.Owed = []Owed{{Kind: KindDeliver, Subject: taskA, Episode: 2, Carrier: taskA}, {Kind: KindDeliver, Subject: taskB, Episode: 3, Carrier: taskB}}
+	})
+
+	// The ended-launch case: taskA's invocation was sent once on launch 1 and waits behind a turn.
+	sentOnce := with(queuedBehindTurn(), func(s *State) {
+		s.LastEffect = 5
+		u := &s.Tasks[0]
+		u.Sends, u.Inv = 1, Invocation{ID: 1, LastSend: 1, Launch: 1, Rendered: true, Digest: "d1"}
+	})
+	launchEnded := with(sentOnce, func(s *State) {
+		s.Now, s.LastEffect, s.Alarm = 4000, 6, 0
+		a := &s.Sessions[0]
+		a.Up, a.Activity = false, ActivityUnknown
+		u := &s.Tasks[0]
+		u.Closed, u.Inv = 1, Invocation{}
+	})
+	launch2Up := with(launchEnded, func(s *State) {
+		s.Now, s.LastEffect = 5000, 7
+		a := &s.Sessions[0]
+		a.Launch, a.Up, a.Activity, a.Turn, a.Told = 2, true, ActivityIdle, 0, Work{Owes: true, Queued: true, Quiet: true}
+	})
+	launch2Rendering := with(launch2Up, func(s *State) {
+		s.LastEffect = 9
+		a := &s.Sessions[0]
+		a.Facts, a.Told = readyFacts("implementer", 2), Work{Busy: true, Owes: true}
+		u := &s.Tasks[0]
+		u.Phase, u.Effect, u.Inv = TaskRendering, 8, Invocation{ID: 2, LastSend: 1, Launch: 2}
+		s.Pending = []Pending{{ID: 8, Kind: EffectRender}}
+	})
+
+	// The unknown-agent case: a task comes for an agent the sessions core has told nothing of.
+	unknownQueued := State{Now: 2000, LastEffect: 1, LastSeq: 1,
+		Sessions: []Session{{Agent: agentA, Activity: ActivityUnknown, Entries: []RoleEntry{{Role: "implementer", Given: 1}},
+			Told: Work{Busy: true, Owes: true, Queued: true}}},
+		Tasks: []Task{queuedA()}}
+	booting := Facts{Launch: 1, Recipient: true, Owner: owner, Owners: []string{owner}, Role: "implementer"}
+	unknownKnown := with(unknownQueued, func(s *State) {
+		s.Now, s.LastEffect, s.LastEpisode = 2100, 2, 1
+		s.Sessions[0].Known, s.Sessions[0].Facts = true, booting
+		s.Owed = []Owed{{Kind: KindDeliver, Subject: taskA, Episode: 1, Carrier: taskA}}
+	})
+
+	return []sequence{
+		{
+			name:    "a later entry of the same run and role supersedes a queued task and takes over its open deliver record",
+			control: "a superseding task opens an obligation of its own and the superseded task's stays open",
+			start:   busyA(),
+			steps: []step{
+				{NewTaskReady(2000, readyA()), queuedBehindTurn(), queuedBehindTurnEffects()},
+				{NewTaskReady(2100, readyAt(taskB, runA, 2)), superseded, nil},
+				{NewTurnEnded(3000, turnOf(obs(1, 1))), supersederRendering, []Effect{progress(3, agentA), render(4, agentA, taskB, 1),
+					work(5, agentA, Work{Busy: true, Owes: true}), alarm(6, 0)}},
+				{NewRendered(3100, Rendered{Effect: 4, Digest: "dB"}), supersederPrompting, []Effect{
+					{ID: 7, Kind: EffectPrompt, Prompt: Prompt{Agent: agentA, Launch: 1, Task: taskB, Invocation: 1, Send: 1, Digest: "dB"}}}},
+				{NewPromptResult(3200, resultB), supersederEnded, []Effect{closeDeliver(8, taskA, 1), started(9, agentA, taskB, 1),
+					ended(10, agentA, taskB, 1, true, assignmentAt(2)), work(11, agentA, Work{Quiet: true})}},
+			},
+		},
+		{
+			name:    "a resend for a waiting agent is ignored, and a ready task for it ends its wait",
+			control: "a ready task for a waiting agent leaves its wait standing; or a resend for a waiting agent is taken",
+			start:   waitingA,
+			steps: []step{
+				{NewTaskReady(2000, resend), with(waitingA, func(s *State) { s.Now = 2000 }), nil},
+				{NewTaskReady(2100, readyA()), waitEndedRendering, []Effect{waitEnded(1, agentA, taskA),
+					openDeliver(2, taskA, 1, core.DeliverBound), render(3, agentA, taskA, 1), work(4, agentA, Work{Busy: true, Owes: true})}},
+			},
+		},
+		{
+			name: "an entry already given is ignored unless resent, and a news-only task is ignored beside another task " +
+				"and superseded by a later one",
+			control: "the given entry is not read, so an entry the agent was already given is queued again",
+			start:   given2,
+			steps: []step{
+				{NewTaskReady(2000, readyA()), with(given2, func(s *State) { s.Now = 2000 }), nil},
+				{NewTaskReady(2100, news("news:1")), newsQueued, []Effect{openDeliver(1, "news:1", 1, core.DeliverBound),
+					work(2, agentA, Work{Busy: true, Owes: true, Queued: true})}},
+				{NewTaskReady(2200, readyAt(taskB, runA, 3)), newsSuperseded, nil},
+				{NewTaskReady(2300, news("news:2")), with(newsSuperseded, func(s *State) { s.Now = 2300 }), nil},
+				{NewTaskReady(2400, resend), resendTaken, []Effect{openDeliver(3, taskA, 2, core.DeliverBound)}},
+			},
+		},
+		{
+			name:    "a block moots the agent's deliver obligations, and an unblock opens new episodes for its waiting tasks",
+			control: "an unblock opens nothing, so a paused agent's tasks are owed to no one after the resume",
+			start:   queuedBehindTurn(),
+			steps: []step{
+				{NewFacts(3000, agentA, blockedFacts), blocked, []Effect{mootDeliver(3, taskA, 1, "paused")}},
+				{NewTaskReady(3100, readyAt(taskB, "run-2", 2)), blockedB, nil},
+				{NewFacts(3200, agentA, readyFacts("implementer", 1)), unblocked, []Effect{openDeliver(4, taskA, 2, core.DeliverBound),
+					openDeliver(5, taskB, 3, core.DeliverBound)}},
+			},
+		},
+		{
+			name:    "a down closes the open invocation of a queued task on the launch it ends, and the next launch renders a new one",
+			control: "a down closes only the invocations of tasks beyond the queue, so the next launch sends under the dead launch's invocation",
+			start:   sentOnce,
+			steps: []step{
+				{NewDown(4000, Down{Agent: agentA, Launch: 1}), launchEnded, []Effect{alarm(6, 0)}},
+				{NewUp(5000, Up{Agent: agentA, Launch: 2}), launch2Up, []Effect{work(7, agentA, Work{Owes: true, Queued: true, Quiet: true})}},
+				{NewFacts(5000, agentA, readyFacts("implementer", 2)), launch2Rendering, []Effect{render(8, agentA, taskA, 2),
+					work(9, agentA, Work{Busy: true, Owes: true})}},
+			},
+		},
+		{
+			name:    "a task for an agent the core has no facts of opens its wait at the agent's first facts, on the start bound",
+			control: "a wait opens before the agent's first facts, owed by no owner the core knows",
+			start:   State{Now: 1000},
+			steps: []step{
+				{NewTaskReady(2000, readyA()), unknownQueued, []Effect{work(1, agentA, Work{Busy: true, Owes: true, Queued: true})}},
+				{NewFacts(2100, agentA, booting), unknownKnown, []Effect{openDeliver(2, taskA, 1, core.StartBound)}},
+			},
+		},
+	}
+}

@@ -1,6 +1,3 @@
-// Package sessions is the pure step of the daemon's agent sessions: which agents run, their starts,
-// stops and relaunches, their pods and the operations on them (a backlog's park, a pod's
-// replacement), and declared waits.
 package sessions
 
 import "github.com/sjawhar/legion/daemon/internal/core"
@@ -175,6 +172,7 @@ type Facts struct {
 	Owner      string
 	Owners     []string
 	Waiting    bool
+	Role       string
 }
 
 type Agent struct {
@@ -233,12 +231,15 @@ type PodHold struct {
 	Until  core.Time
 }
 
-// Wait is a worker's declared wait: nothing is owed to it before WakeAt.
+// Wait is a worker's declared wait. Until is its obligation's time, which a re-open after a backlog
+// or a pause opens with again; Episode is 0 while no obligation of it is open. Due says its time came
+// while the agent was not wanted: the agent is woken once it is wanted again.
 type Wait struct {
 	ID      string
 	Agent   string
 	Run     string
-	WakeAt  core.Time
+	Until   core.Time
+	Due     bool
 	Episode int64
 }
 
