@@ -343,14 +343,31 @@ func TestARebuildADeletionAndAPruneClearTheRecordsOfTheRowsTheyRemove(t *testing
 }
 
 // A guarded landing that leaves an item with no leading paragraph is repaired in the landing's
-// commit, which the room stores with the repair's record and relays to its pages.
+// commit, which the room stores with the repair's record and relays to its pages once stored. A
+// page puts a paragraph at the item's start, deletes the item's two paragraphs after it, and then
+// deletes its own paragraph, and sends that last deletion first: it waits, guarded, for the
+// paragraph, and once the room holds the paragraph and the item's other deletions it lands on its
+// own, leaving the item its sublist alone.
 func TestAGuardedLandingThatLeavesAnItemWithNoLeadingParagraphIsRepaired(t *testing.T) {
 	t.Parallel()
 	r := openRepairRoom(t, repairSeed("[x] "))
-	sendAnswered(t, r.a, itemChildDeletion(t, r.base, 901, 0))
-	if err := r.s.srv.GetDoc(r.room).ApplyGuardedUpdateV1(itemChildDeletion(t, r.base, 902, 1)); err != nil {
+	writer := copyPageDocument(t, r.base, 925)
+	item := listItemOf(t, writer.GetXmlFragment(fragmentName), 0)
+	insert := docspeer.Transact(writer, func(tx *crdt.Transaction) {
+		paragraph := crdt.NewYXmlElement("paragraph")
+		paragraph.SetAttributeValue(tx, pmdoc.BlockIDAttr, pmdoc.MintBlockID())
+		item.InsertElement(tx, 0, paragraph)
+	})
+	others := docspeer.Transact(writer, func(tx *crdt.Transaction) { item.Delete(tx, 1, 2) })
+	own := docspeer.Transact(writer, func(tx *crdt.Transaction) { item.Delete(tx, 0, 1) })
+	held, err := mergeUpdates([][]byte{insert, others})
+	if err != nil {
 		t.Fatal(err)
 	}
+	answered := len(r.a.statuses)
+	r.a.sendSync(ygsync.EncodeUpdate(own))
+	r.a.sendSync(ygsync.EncodeUpdate(held))
+	r.a.readUntil("the room's answers to both frames", func() bool { return len(r.a.statuses) >= answered+2 })
 	waitForLandedAppends(t, r.s, r.room)
 	requireRepairedItem(t, "the room", roomCopy(t, r.s, r.room), true, 1)
 	requireRepairedItem(t, "the stored document", storedCopy(t, r.s, r.room), true, 1)

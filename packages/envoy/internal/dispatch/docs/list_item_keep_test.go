@@ -159,7 +159,15 @@ func TestAReconnectTheRoomCannotCatchUpForKeepsTheItemAndBothDeletions(t *testin
 			})
 			pair.taskA.roomQueries.wait = time.Millisecond
 			offline := offlineCleanup(t, base, 935, order.own, other)
-			sendGuarded(t, pageA, reconnectStep2(offline, pair.taskA.srv.GetDoc(room)))
+			answered := len(pageA.statuses)
+			pageA.sendSync(reconnectStep2(offline, pair.taskA.srv.GetDoc(room)))
+			testwait.Until(t, "A's room to apply the reconnect's frame", func() (int, bool) {
+				children := roomItemChildren(t, pair.taskA, room)
+				return children, children == 2
+			})
+			// B's held flush keeps the document's lock A's store waits for.
+			pair.gateB.release()
+			requireAnsweredThenClosed(t, pageA, answered)
 			waitForLandedAppends(t, pair.taskA, room)
 			requireRepairedItem(t, "A's room", roomCopy(t, pair.taskA, room), nil, 1)
 			requireRepairedItem(t, "the stored document", storedCopy(t, pair.taskA, room), nil, 1)

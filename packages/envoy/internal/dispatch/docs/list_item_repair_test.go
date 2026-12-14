@@ -452,14 +452,21 @@ func requireRecordsName(t *testing.T, state []byte, records []repairRecord, adde
 	}
 }
 
-// sendGuarded sends message, a frame the guard narrows, and reads p to its socket's end. It fails
-// unless the room answered the frame as taken and only then closed the socket with the schema
-// close: the answer has the page drop the edit it holds, so it never sends the deletion again, and
-// the close has it read the document again, the item it deleted with it.
+// sendGuarded sends message, a frame the guard narrows, and reads p to its socket's end, failing
+// as requireAnsweredThenClosed does.
 func sendGuarded(t *testing.T, p *statusFramePage, message []byte) {
 	t.Helper()
 	answered := len(p.statuses)
 	p.sendSync(message)
+	requireAnsweredThenClosed(t, p, answered)
+}
+
+// requireAnsweredThenClosed reads p to its socket's end and fails unless the room answered the one
+// frame p sent after it held answered answers as taken, and only then closed the socket with the
+// schema close: the answer has the page drop the edit it holds, so it never sends the deletion
+// again, and the close has it read the document again, the item it deleted with it.
+func requireAnsweredThenClosed(t *testing.T, p *statusFramePage, answered int) {
+	t.Helper()
 	p.readToTheEnd("the guard's close")
 	var closed *gws.CloseError
 	if !errors.As(p.ended, &closed) || closed.Code != contracts.DocumentSchemaCloseCode {
