@@ -19,7 +19,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -521,7 +520,7 @@ func TestPrepushRecorderRequiresAbsoluteTool(t *testing.T) {
 	strace := func(dir string, mode os.FileMode) string {
 		t.Helper()
 		path := filepath.Join(dir, "strace")
-		if err := testexec.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), mode); err != nil {
+		if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), mode); err != nil {
 			t.Fatal(err)
 		}
 		return path
