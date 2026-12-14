@@ -53,6 +53,7 @@ import {
   personCaret,
   sameBlocks,
   sameItems,
+  terminalItemRunsDropped,
   terminalLinkBreakDropped,
   wordsAndHtmlOnOneLine,
   wordsBeforeHtml,
@@ -1066,6 +1067,7 @@ async function compare(args: Args) {
     leadingBreaks: ["LINUX-3468", "an item's words that begin with blank lines, written as they are"],
     oneLine: ["LINUX-3729", "words written onto an HTML block's first line"],
     terminalLinkBreak: ["LINUX-3425", "R4 final break: a hard break that ends a link's words, not written"],
+    terminalBreakRun: ["LINUX-3425", "R4 final hard-break run not written"],
   } as const;
   const terminalLinkBreakTexts = new Set<string>();
   // Plan v98 item 31's checked HTML reading, tallied over every comparison it met.
@@ -1294,8 +1296,10 @@ async function compare(args: Args) {
               : []),
             ...(document.reading.leadingBreaks > 0 ? [WRITER_PATHS.leadingBreaks] : []),
             ...(typedBeforeHtml.read.some((tail) => wordsAndHtmlOnOneLine(markdown, tail)) ? [WRITER_PATHS.oneLine] : []),
-            ...(items !== null && document.stored !== null && terminalLinkBreakDropped({ blocks: docBlocks, items: docItems }, { blocks: document.stored, items })
-              ? [WRITER_PATHS.terminalLinkBreak]
+            ...(items !== null && document.stored !== null && terminalItemRunsDropped({ blocks: docBlocks, items: docItems }, { blocks: document.stored, items })
+              ? [terminalLinkBreakDropped({ blocks: docBlocks, items: docItems }, { blocks: document.stored, items })
+                ? WRITER_PATHS.terminalLinkBreak
+                : WRITER_PATHS.terminalBreakRun]
               : []),
           ];
     if (carriedPaths.includes(WRITER_PATHS.terminalLinkBreak)) terminalLinkBreakTexts.add(record.textId);

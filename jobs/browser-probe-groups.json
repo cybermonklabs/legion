@@ -287,6 +287,8 @@
       "newline follows the agreed item intent: O1-later-paragraph-end",
       "newline follows the agreed item intent: O2-later-paragraph-start",
       "newline follows the agreed item intent: O2-later-numbered-paragraph-start",
+      "newline preserves a completed hard-break run: O2-hard-break-carrier",
+      "newline closes a prior fence without dropping separators: O7-closing-fence",
       "newline keeps a contained paragraph out of the outer split: quote",
       "newline keeps a contained paragraph out of the outer split: nested item",
       "newline preserves adjacent list scopes when splitting a marker chain: bullet",

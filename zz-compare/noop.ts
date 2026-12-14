@@ -395,14 +395,16 @@ interface PlainMove {
    *  intended destination and the units it holds, not a raw-before empty item. */
   readonly heldLift?: MdNode;
   readonly splitEmpty?: boolean;
+  readonly closingFence?: { readonly line: number; readonly text: string };
 }
 
 /** The plain move's lines as the read-back reads them, each with its original source line:
  *  removed lines and difference (2)'s inserted blanks dropped, R7's separators added. */
-function plainLinesOf(reading: BoxReading, { lines, removed, separators, inserted }: PlainMove): { readonly text: string; readonly source: number | undefined }[] {
+function plainLinesOf(reading: BoxReading, { lines, removed, separators, inserted, closingFence }: PlainMove): { readonly text: string; readonly source: number | undefined }[] {
   const result: { readonly text: string; readonly source: number | undefined }[] = [];
   for (const [index, line] of lines.entries()) {
     const source = reading.sourceLines[index];
+    if (closingFence !== undefined && index === closingFence.line) result.push({ source: undefined, text: closingFence.text });
     if (source !== undefined && !removed.has(index)) for (const text of line.split("\n")) result.push({ source, text });
     const next = inserted.get(index);
     if (next !== undefined) for (const text of next.split("\n")) result.push({ source: undefined, text });
@@ -874,13 +876,19 @@ function keyModel(
   if (kept.length !== places.length) throw new Error(`items and places differ in count in ${JSON.stringify(text)}`);
   // The item the box alone reads where a place stands on a line that continues an item's words, a
   // continuation place or an exact caret (`at-<offset>`): the innermost one that starts on the
-  // place's line, such as the empty item of a marker line under words; else the one whose first
-  // paragraph, which opens under its marker line, holds the place (`C` of `- A` / `  - ` / `    C`).
+  // place's line, such as the empty item of a marker line under words, but for the newline key the
+  // outermost one where the place stands before that item's own marker ends; else the one whose
+  // first paragraph, which opens under its marker line, holds the place (`C` of `- A` / `  - ` /
+  // `    C`).
   const ownItem = (place: Place) => {
     if (!place.name.startsWith("cont-") && !place.name.startsWith("at-")) return undefined;
     const offset = offsetOf(places, place);
     const onLine = reading.added.get(reading.lineAt(offset));
-    if (onLine !== undefined) return onLine;
+    if (onLine !== undefined) {
+      if (spec.key !== "Enter") return onLine;
+      const outer = items.findIndex((item) => item.startLine === items[onLine].startLine);
+      return reading.offsetIn(offset) <= items[outer].markerAt + items[outer].token.length ? outer : onLine;
+    }
     const at = reading.offsetIn(offset);
     if (spec.key !== "Enter") return [...reading.ownItems].findLast((index) => {
       const first = items[index].node.children?.[0];
@@ -1037,7 +1045,7 @@ export function plainMoveAt(
   const decision = newlineChoice(model, move, parse);
   if (decision === undefined) return text;
   const form = decision.form === undefined ? decision.structural
-    : newlineFormAt(decision.structural, decision.form, relevantRun(model, decision.operation))!;
+    : newlineFormAt(decision.structural, decision.form, formRunLines(model, decision.operation, decision.structural))!;
   return form.text;
 }
 
@@ -1339,6 +1347,22 @@ function removedMarkerLine(lines: readonly string[], items: readonly ListItem[],
   return `${written}${" ".repeat(widthOf(lines[parent.startLine].slice(0, parent.markerIndex)) + parent.width - quoteContent)}`;
 }
 
+function fenceBeforeRemoval(reading: BoxReading, item: ListItem): PlainMove["closingFence"] {
+  const owner = reading.items.find((each) => each.list === item.list && each.index === item.index - 1);
+  const block = owner?.node.children?.at(-1);
+  const from = block?.position?.start.offset;
+  const end = block?.position?.end?.offset;
+  if (owner === undefined || block?.type !== "code" || from === undefined || end === undefined || end > item.markerAt) return undefined;
+  const fence = /^(`{3,}|~{3,})/.exec(reading.text.slice(from))?.[0];
+  if (fence === undefined) return undefined;
+  const starts = lineStarts(reading.text);
+  const first = lineOf(starts, from);
+  const last = lineOf(starts, Math.max(from, end - 1));
+  if (last > first && !reading.literalLines.has(last)) return undefined;
+  const { lead, column } = newItemStart(reading.text.split("\n"), reading.items, owner);
+  return { line: item.startLine, text: `${lead}${" ".repeat(column + owner.width)}${fence}` };
+}
+
 /** A lazy continuation needs a new column only when the new marker line has no words to
  *  continue; after an inside-word split its relative indentation keeps it in that paragraph. */
 function moveLaterLines(
@@ -1374,22 +1398,28 @@ function moveLaterLines(
 function splitMarks(
   text: string,
   words: MdNode | undefined,
-  offset: number
-): { readonly at: number; readonly cut: readonly { readonly open: string; readonly close: string; readonly code: boolean }[] } {
+  offset: number,
+  quotes: number
+): { readonly at: number; readonly cut: readonly { readonly open: string; readonly close: string; readonly code: boolean; readonly from: number }[] } {
   const runs = words === undefined ? [] : markRuns(text, words);
   const marks = runs.flatMap((open, index) => (index % 2 === 0 ? [{ close: runs[index + 1], open }] : []));
+  const structural = new RegExp(`^(?:[ \\t]*>[ \\t]?){0,${quotes}}[ \\t]*`);
   let at = offset;
   for (const { close, open } of [...marks].reverse()) {
     if (open.from < at && at <= open.to) at = open.from;
     else if (close.from <= at && at < close.to) at = close.to;
   }
-  const written = (run: MarkRun) =>
-    run.type === "inlineCode" ? text.slice(run.from, run.to).replace(/\n[ \t>]*/g, " ") : text.slice(run.from, run.to);
+  const written = (run: MarkRun) => {
+    if (run.type === "inlineCode") return text.slice(run.from, run.to).replace(/\n[ \t>]*/g, " ");
+    // A closer after a soft break starts on the next line, whose quotes and indent are structure.
+    const from = text[run.from - 1] === "\n" ? run.from + (structural.exec(text.slice(run.from, run.to))?.[0].length ?? 0) : run.from;
+    return text.slice(from, run.to);
+  };
   return {
     at,
     cut: marks
       .filter(({ close, open }) => open.from < at && at < close.to)
-      .map(({ close, open }) => ({ close: written(close), code: open.type === "inlineCode", open: written(open) })),
+      .map(({ close, open }) => ({ close: written(close), code: open.type === "inlineCode", from: open.from, open: written(open) })),
   };
 }
 
@@ -1591,11 +1621,37 @@ function splitCandidate(
   const originalLines = reading.text.split("\n");
   const lines = [...originalLines];
   const starts = lineStarts(reading.text);
-  const { at: offset, cut } = splitMarks(reading.text, words, caret);
+  const { at: offset, cut } = splitMarks(reading.text, words, caret, reading.units.find((unit) => unit.node === words)?.quotes ?? 0);
   const caretLine = lineOf(starts, offset);
   let head = lines[caretLine].slice(0, offset - starts[caretLine]);
   let rest = lines[caretLine].slice(offset - starts[caretLine]);
-  if (cut.length > 0) {
+  const { column, lead, token: next } = newItemStart(lines, reading.items, item);
+  const inline = words === undefined ? [] : markdownLeaves(reading.text, words.children ?? [], reading.definitions);
+  const precedingIndex = inline.findLastIndex((leaf) => leaf.start < offset);
+  const preceding = inline[precedingIndex];
+  const completedRun = preceding?.kind === "atom" && preceding.value === HARD_BREAK && preceding.end <= offset;
+  if (completedRun) {
+    let firstBreak = precedingIndex;
+    while (firstBreak > 0 && inline[firstBreak - 1].kind === "atom" && inline[firstBreak - 1].value === HARD_BREAK) firstBreak--;
+    const runStart = inline[firstBreak].start;
+    for (const mark of [...cut].reverse()) {
+      if (mark.from < runStart) continue;
+      const line = lineOf(starts, mark.from);
+      const column = mark.from - starts[line];
+      lines[line] = `${lines[line].slice(0, column)}${lines[line].slice(column + mark.open.length)}`;
+    }
+    const close = cut.filter((mark) => mark.from < runStart).map((mark) => mark.close).reverse().join("");
+    const runLine = lineOf(starts, runStart);
+    const runColumn = runStart - starts[runLine];
+    // Native breaks have no mark extent; closing after a backslash would escape the closer.
+    lines[runLine] = `${lines[runLine].slice(0, runColumn)}${close}${lines[runLine].slice(runColumn)}`;
+    // The empty link emits no leaf, but keeps the completed break run inside its paragraph.
+    head = `${indentOf(head).rest === "" ? `${lead}${" ".repeat(column + item.width)}` : head}[]()`;
+    if (cut.length > 0) {
+      const leading = /^\s*/.exec(rest)?.[0] ?? "";
+      rest = `${leading}${cut.map((mark) => mark.open).join("")}${rest.slice(leading.length)}`;
+    }
+  } else if (cut.length > 0) {
     const code = cut[cut.length - 1].code;
     const close = cut.map((mark) => mark.close).reverse().join("");
     if (code && caretLine > item.startLine && indentOf(head).rest === "") {
@@ -1620,7 +1676,6 @@ function splitCandidate(
     : undefined;
   const first = Math.max(originalFirst, taskLead === undefined ? originalFirst : item.markerAt + taskLead.length);
   const emptied = words === item.node.children?.[0] && offset <= first;
-  const { column, lead, token: next } = newItemStart(lines, reading.items, item);
   const broken = emptied && thematicMarkerLine(head);
   const other = next === "-" ? "*" : "-";
   const prefix = broken && adjacentListUses(reading, item, other);
@@ -1721,8 +1776,9 @@ function splitCandidate(
       written = readAsWords(written, leftMarker, item.markerIndex, { column: leftCol, line: leftWords }, parse, escapeRepair, isTask);
     }
   }
-  const firstLeaf = words === undefined ? undefined : markdownLeaves(reading.text, words.children ?? [], reading.definitions).find((leaf) => leaf.end > first);
-  const opener = emptied && firstLeaf !== undefined ? Math.max(0, firstLeaf.start - first) : 0;
+  const firstLeaf = inline.find((leaf) => leaf.end > first);
+  const opener = emptied && firstLeaf !== undefined ? Math.max(0, firstLeaf.start - first)
+    : leadRest === 0 && (completedRun || cut.every((mark) => !mark.code)) ? cut.reduce((length, mark) => length + mark.open.length, 0) : 0;
   const keptBox = emptied && typeof item.node.checked === "boolean"
     ? first - (item.markerAt + item.token.length + (/^[ \t]*/.exec(reading.text.slice(item.markerAt + item.token.length))?.[0].length ?? 0))
     : 0;
@@ -1987,6 +2043,7 @@ function plainMoveFor(
   let splitEmpty = false;
   let above = false;
   let heldLift: MdNode | undefined;
+  let closingFence: PlainMove["closingFence"];
   const adopted: number[] = [];
   let continued: { readonly column: number; readonly lead: string; readonly marker: number } | undefined;
   if (spec.key === "Tab") {
@@ -2020,7 +2077,9 @@ function plainMoveFor(
     const last = item.index === (item.list.children ?? []).length - 1;
     const source = reading.sourceLines[item.startLine];
     const markerOnly = originalLines[item.startLine].slice(reading.items[index].markerIndex + item.token.length).trim() === "";
-    const holdsList = markerOnly && content[0]?.type !== "paragraph" && content.some((block) => block.type === "list") && last &&
+    // Later markers on the box's marker-only line are this item's own empty descendants, not words.
+    const ownWordless = /^(?:[ \t]+(?:[-+*]|\d{1,9}[.)]))*[ \t]*$/.test(originalLines[item.startLine].slice(reading.items[index].markerIndex + item.token.length));
+    const holdsList = ownWordless && content[0]?.type !== "paragraph" && content.some((block) => block.type === "list") && last &&
       source !== undefined && reading.ownLines.has(source);
     const holdsBlocks = markerOnly && content.length > 0 && lineOf(lineStarts(reading.text), Math.max(0, offset)) === item.startLine;
     if (holdsBlocks && !holdsList) {
@@ -2088,6 +2147,8 @@ function plainMoveFor(
         if (holdsList) heldLift = item.node;
       } else {
         lines[item.startLine] = item.depth > 1 ? removedMarkerLine(lines, items, item) : indentOf(lines[item.startLine]).lead.trimEnd();
+        // Blank separators would otherwise become content of the preceding item's open fence.
+        if (item.parent === -1) closingFence = fenceBeforeRemoval(reading, item);
         moved.add(item.startLine);
         separators.add(item.startLine);
       }
@@ -2165,6 +2226,7 @@ function plainMoveFor(
   }
   return {
     above,
+    closingFence,
     heldLift,
     inserted,
     lines: final,
@@ -2272,36 +2334,89 @@ function runBefore(reading: BoxReading, item: Pick<ListItem, "node">): number | 
   return top;
 }
 
-function relevantRun(model: KeyModel, operation: NewlineDecision["operation"]): number | undefined {
+/** The source lines that check 2's prior-absorption clause protects from a form's blank line: an
+ *  untouched difference-(2) line that Dispatch's reading before the key absorbed into the words of
+ *  an affected unit or of the block just before one. */
+function absorbedLines(model: KeyModel, operation: NewlineDecision["operation"]): Set<number> {
+  const { reading } = model;
+  const old = reading.units.find((unit) => unit.node === reading.items[model.touched[0]].node);
+  if (old === undefined) return new Set();
+  const affected = new Set([old]);
+  if (operation === "O1" || operation === "O2") {
+    const end = model.paragraph?.position?.end?.offset ?? Infinity;
+    for (const unit of reading.units) if (unit.container === old.id && (unit.node.position?.start.offset ?? 0) > end) affected.add(unit);
+  }
+  const touching = new Set([...affected].map((unit) => unit.id));
+  for (const unit of affected) {
+    const at = unit.node.position?.start.offset ?? 0;
+    const previous = reading.units.filter((each) => each.container === unit.container && (each.node.position?.start.offset ?? 0) < at).at(-1);
+    if (previous !== undefined) touching.add(previous.id);
+  }
+  const { raw } = reading;
+  const starts = lineStarts(raw.text);
+  const lines = new Set<number>();
+  for (const block of raw.units) {
+    if (block.kind !== "paragraph" && !block.kind.startsWith("heading-")) continue;
+    const from = lineOf(starts, block.node.position?.start.offset ?? 0);
+    const to = lineOf(starts, Math.max(0, (block.node.position?.end?.offset ?? 0) - 1));
+    const ownerNode = raw.units.find((unit) => unit.id === block.container)?.node;
+    const ownerIndex = raw.items.findIndex((each) => each.node === ownerNode);
+    const owner = ownerIndex === -1 ? undefined : reading.units.find((unit) => unit.node === reading.items[reading.kept[ownerIndex]]?.node);
+    const own = reading.units.find((unit) => unit.kind === block.kind && unit.line === from);
+    if ((owner === undefined || !touching.has(owner.id)) && (own === undefined || !touching.has(own.id))) continue;
+    for (let line = from + 1; line <= to; line++)
+      if (reading.ownLines.has(line) && !reading.units.some((unit) => unit.kind === "item" && unit.line === line && affected.has(unit))) lines.add(line);
+  }
+  return lines;
+}
+
+/** The topmost source lines of the difference-(2) runs that hold the empty marker's place, are
+ *  affected or stand just before an affected item in its holder, in source order. */
+function relevantRuns(model: KeyModel, operation: NewlineDecision["operation"]): number[] {
   const { reading, touched } = model;
   const item = reading.items[touched[0]];
+  const runs: (number | undefined)[] = [];
   if (operation === "O4" || operation === "O5") {
     const parent = reading.items[item.parent];
     const parentUnit = reading.units.find((unit) => unit.node === parent?.node);
     const destination = reading.units.find((unit) => unit.id === parentUnit?.container);
-    const outer = destination === undefined ? undefined : runBefore(reading, destination);
-    if (outer !== undefined) return outer;
+    if (destination !== undefined) runs.push(runBefore(reading, destination));
   }
-  const own = runBefore(reading, item);
-  if (own !== undefined) return own;
+  runs.push(runBefore(reading, item));
   const holder = reading.items[item.parent];
-  if (holder !== undefined) {
-    const held = runBefore(reading, holder);
-    if (held !== undefined) return held;
-  }
+  if (holder !== undefined) runs.push(runBefore(reading, holder));
   const container = reading.units.find((unit) => unit.node === item.node)?.container;
   const previous = reading.items.findLast((each) => each.endLine < item.startLine &&
     reading.units.find((unit) => unit.node === each.node)?.container === container);
-  const preceding = previous === undefined ? undefined : runBefore(reading, previous);
-  if (preceding !== undefined) return preceding;
-  if (operation !== "O1" && operation !== "O2") return undefined;
-  const caretLine = lineOf(lineStarts(reading.text), model.caret);
-  for (const moved of reading.items) {
-    if (moved.startLine <= caretLine || moved.endLine > item.endLine) continue;
-    const run = runBefore(reading, moved);
-    if (run !== undefined) return run;
+  if (previous !== undefined) runs.push(runBefore(reading, previous));
+  if (operation === "O1" || operation === "O2") {
+    const old = reading.units.find((unit) => unit.node === item.node);
+    const end = model.paragraph?.position?.end?.offset ?? Infinity;
+    for (const moved of reading.units)
+      if (moved.kind === "item" && moved.container === old?.id && (moved.node.position?.start.offset ?? 0) > end)
+        runs.push(runBefore(reading, moved));
   }
-  return undefined;
+  const absorbed = absorbedLines(model, operation);
+  return [...new Set(runs.filter((run): run is number => run !== undefined && !absorbed.has(run)))].sort((a, b) => a - b);
+}
+
+/** Form 3's lines in `form`: the mapped topmost line of each relevant run, except a run whose top
+ *  is the empty marker's line, whose blank line is form 2's, and one whose top stands directly under
+ *  that line as the first block of the marker's item, which a blank line would end before it. */
+function formRunLines(model: KeyModel, operation: NewlineDecision["operation"], form: NewlineForm): number[] {
+  const { reading } = model;
+  const item = reading.items[model.touched[0]];
+  const emptied = operation === "O6" || operation === "O7" ? reading.sourceLines[item.startLine] : undefined;
+  const old = reading.units.find((unit) => unit.node === item.node);
+  const end = operation === "O1" || operation === "O2" ? model.paragraph?.position?.end?.offset ?? Infinity : -1;
+  const firstBlock = ((operation === "O1" || operation === "O2") && model.wordless !== undefined) || operation === "O4" || operation === "O5"
+    ? reading.units.find((unit) => unit.container === old?.id && (unit.node.position?.start.offset ?? 0) > end)
+    : undefined;
+  return relevantRuns(model, operation).flatMap((run) => {
+    const line = form.sources.indexOf(run);
+    const heldFirst = form.markerLine !== undefined && line === form.markerLine + 1 && firstBlock?.kind === "item" && firstBlock.line === run;
+    return line < 0 || line === form.markerLine || run === emptied || heldFirst ? [] : [line];
+  });
 }
 
 function spacedForm(form: NewlineForm, blanks: readonly number[]): NewlineForm {
@@ -2357,9 +2472,13 @@ function paragraphParts(model: KeyModel): readonly [string, string] {
   if (paragraph === undefined) return ["", ""];
   const leaves = markdownLeaves(reading.text, paragraph.children ?? [], reading.definitions);
   const first = paragraph.children?.[0]?.position?.start.offset ?? model.caret;
-  const split = splitMarks(reading.text, paragraph, Math.max(first, model.caret));
+  const split = splitMarks(reading.text, paragraph, Math.max(first, model.caret), reading.units.find((unit) => unit.node === paragraph)?.quotes ?? 0);
   const offset = inlineOffset(leaves, split.at);
   const [left, right] = cutLeaves(leaves, offset);
+  if (split.cut.length > 0) {
+    for (let index = left.length - 1; index >= 0 && left[index].kind === "atom" && left[index].value === HARD_BREAK; index--)
+      left[index] = { ...left[index], marks: [] };
+  }
   for (const [part, edge] of [[left, "end"], [right, "start"]] as const) {
     const index = edge === "end" ? part.length - 1 : 0;
     const leaf = part[index];
@@ -2603,6 +2722,13 @@ function formFailure(model: KeyModel, form: NewlineForm, operation: NewlineDecis
     const previous = siblings.at(-1);
     if (previous !== undefined) required.add(previous);
   }
+  if (operation === "O6" || operation === "O7") {
+    // Check 2 also names the block just before the removed item, which has no unit in the form.
+    const at = old.node.position?.start.offset ?? 0;
+    const previous = before.filter((unit) => unit.container === old.container && (unit.node.position?.start.offset ?? 0) < at).at(-1);
+    const kept = previous === undefined ? undefined : view.units.find((unit) => ids.get(unit.node) === previous.id);
+    if (kept !== undefined) required.add(kept);
+  }
   const absorbing = new Set<Unit>();
   const supplied = new Set<Unit>();
   // An unrelated ancestor's absorption cannot license a required item.
@@ -2710,14 +2836,13 @@ function newlineKeyForm(model: KeyModel, structural: NewlineForm): NewlineForm {
   };
 }
 
-function newlineFormAt(base: NewlineForm, number: 1 | 2 | 3 | 4, run: number | undefined): NewlineForm | undefined {
+function newlineFormAt(base: NewlineForm, number: 1 | 2 | 3 | 4, runLines: readonly number[]): NewlineForm | undefined {
   if (number === 1) return base;
   const marker = number === 2 || number === 4;
   const chain = number === 3 || number === 4;
   if (marker && base.markerLine === undefined) return undefined;
-  const runLine = run === undefined ? -1 : base.sources.indexOf(run);
-  if (chain && runLine < 0) return undefined;
-  return spacedForm(base, [...(marker ? [base.markerLine!] : []), ...(chain ? [runLine] : [])]);
+  if (chain && runLines.length === 0) return undefined;
+  return spacedForm(base, [...(marker ? [base.markerLine!] : []), ...(chain ? runLines : [])]);
 }
 
 function newlineChoice(model: KeyModel, move: PlainMove, parse: (text: string) => MdNode): NewlineDecision | undefined {
@@ -2765,13 +2890,13 @@ function newlineChoice(model: KeyModel, move: PlainMove, parse: (text: string) =
       return { form: undefined, operation, refusal, result: base, structural };
     }
   }
-  const run = relevantRun(model, operation);
-  const candidates = operation === "O6" || operation === "O7" ? [1] as const : [1, 2, 3, 4] as const;
+  const runLines = formRunLines(model, operation, base);
+  const candidates = operation === "O6" || operation === "O7" ? [1, 3] as const : [1, 2, 3, 4] as const;
   const rejected: { form: number; failure: ReadBackRefusal; frame: boolean }[] = [];
   let typed: ReadBackRefusal | undefined;
   let tried = 0;
   for (const number of candidates) {
-    const form = newlineFormAt(base, number, run);
+    const form = newlineFormAt(base, number, runLines);
     if (form === undefined) continue;
     tried++;
     const frame = move.moved.size === 0 && move.inserted.size === 0 ? undefined : readBack(reading, parse, move, model.wordless !== undefined,

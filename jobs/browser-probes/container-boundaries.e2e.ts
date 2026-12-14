@@ -801,9 +801,28 @@ function rawBlocks(text: string): readonly RawBlock[] {
   return (gfmTree(text).children ?? []).map(visit);
 }
 
-type RawReading =
+function rawParagraphInlines(text: string): readonly (readonly unknown[])[] {
+  const paragraphs: unknown[][] = [];
+  // Source positions move with the split; inline kinds, attributes and children must not disappear.
+  const inline = (node: MarkdownNode): unknown => Object.fromEntries(
+    Object.entries(node)
+      .filter(([key]) => key !== "position")
+      .map(([key, value]) => [key, key === "children" ? (value as readonly MarkdownNode[]).map(inline) : value])
+  );
+  const visit = (node: MarkdownNode) => {
+    if (node.type === "paragraph") paragraphs.push((node.children ?? []).map(inline));
+    for (const child of node.children ?? []) visit(child);
+  };
+  visit(gfmTree(text));
+  return paragraphs;
+}
+
+type RawReading = (
   | { readonly items: ItemDepths; readonly blocks?: readonly RawBlock[] }
-  | { readonly items?: ItemDepths; readonly blocks: readonly RawBlock[] };
+  | { readonly items?: ItemDepths; readonly blocks: readonly RawBlock[] }
+) & {
+  readonly inlines?: readonly (readonly unknown[])[];
+};
 
 type RawContextRow = RawReading & {
   readonly id: string;
@@ -841,7 +860,8 @@ async function newlineInRawContext(field: Locator, row: RawContextRow) {
     focused: element.ownerDocument.activeElement === element,
   }));
   const read = rawItemDepths(reading.actual);
-  console.log("RAW_CONTEXT_NEWLINE " + JSON.stringify({ id, before, at, ...reading, items: read }));
+  const inlines = row.inlines === undefined ? undefined : rawParagraphInlines(reading.actual);
+  console.log("RAW_CONTEXT_NEWLINE " + JSON.stringify({ id, before, at, ...reading, items: read, inlines }));
   expect(reading.actual).toBe(after);
   if (unchangedSuffix !== undefined) expect(reading.actual.slice(-unchangedSuffix.length)).toBe(unchangedSuffix);
   expect(reading.selection).toEqual([placed, placed]);
@@ -850,6 +870,7 @@ async function newlineInRawContext(field: Locator, row: RawContextRow) {
   await keydown.dispose();
   if (items !== undefined) expect(read).toEqual(items);
   if (row.blocks !== undefined) expect(rawBlocks(reading.actual)).toEqual(row.blocks);
+  if (row.inlines !== undefined) expect(inlines).toEqual(row.inlines);
   expect(rawHeadings(reading.actual)).toEqual(row.headings ?? rawHeadings(before));
   if (typed !== null) {
     for (const key of typed.keys) await field.press(key);
@@ -857,13 +878,15 @@ async function newlineInRawContext(field: Locator, row: RawContextRow) {
     await field.page().keyboard.type("Zed");
     const text = await field.inputValue();
     const typedItems = rawItemDepths(text);
-    console.log("RAW_CONTEXT_TYPED " + JSON.stringify({ id, keys: typed.keys, at: typed.at, typed: text, typedItems }));
+    const typedInlines = typed.inlines === undefined ? undefined : rawParagraphInlines(text);
+    console.log("RAW_CONTEXT_TYPED " + JSON.stringify({ id, keys: typed.keys, at: typed.at, typed: text, typedItems, inlines: typedInlines }));
     expect(text).toBe(after.slice(0, typed.at) + "Zed" + after.slice(typed.at));
     if (unchangedSuffix !== undefined) expect(text.slice(-unchangedSuffix.length)).toBe(unchangedSuffix);
     await expect(field).toBeFocused();
     expect(await selection()).toEqual([typed.at + 3, typed.at + 3]);
     if (typed.items !== undefined) expect(typedItems).toEqual(typed.items);
     if (typed.blocks !== undefined) expect(rawBlocks(text)).toEqual(typed.blocks);
+    if (typed.inlines !== undefined) expect(typedInlines).toEqual(typed.inlines);
     expect(rawHeadings(text)).toEqual(typed.headings ?? row.headings ?? rawHeadings(before));
     // React's write of the controlled box's defaultValue ends each run of typing, so every typed
     // character is a native undo step of its own, before the Enter's one step.
@@ -1064,6 +1087,115 @@ for (const [id, markedBefore, markedAfter, blocks, typedBlocks, headings] of int
     });
   });
 }
+
+// SLOW(>=2s): The real textarea owns the split, typed caret and native Undo history.
+test("newline preserves a completed hard-break run: O2-hard-break-carrier", async ({ page }) => {
+  const world = await seedWritingBoxes();
+  const { field } = await openBox(page, world, "comment");
+  const before = "- Alpha\n  - Zed\\\n    \\\n    More\n\n    - Bravo\n\n    Para\n- Charlie\n";
+  const retained = [
+    { type: "text", value: "Zed" },
+    { type: "break" },
+    { type: "break" },
+    { type: "link", title: null, url: "", children: [] },
+  ];
+  expect(rawParagraphInlines(before)).toEqual([
+    [{ type: "text", value: "Alpha" }],
+    [{ type: "text", value: "Zed" }, { type: "break" }, { type: "break" }, { type: "text", value: "More" }],
+    [{ type: "text", value: "Bravo" }],
+    [{ type: "text", value: "Para" }],
+    [{ type: "text", value: "Charlie" }],
+  ]);
+  await newlineInRawContext(field, {
+    id: "O2-hard-break-carrier",
+    before,
+    at: 23,
+    after: "- Alpha\n  - Zed\\\n    \\\n    []()\n  - More\n\n    - Bravo\n\n    Para\n- Charlie\n",
+    placed: 36,
+    unchangedSuffix: "\n\n    - Bravo\n\n    Para\n- Charlie\n",
+    items: [["Alpha", 1], ["Zed", 2], ["More", 2], ["Bravo", 3], ["Charlie", 1]],
+    blocks: [bullets(
+      item(paragraph("Alpha"), bullets(
+        item(paragraph("Zed")),
+        item(paragraph("More"), bullets(item(paragraph("Bravo"))), paragraph("Para")),
+      )),
+      item(paragraph("Charlie")),
+    )],
+    inlines: [
+      [{ type: "text", value: "Alpha" }],
+      retained,
+      [{ type: "text", value: "More" }],
+      [{ type: "text", value: "Bravo" }],
+      [{ type: "text", value: "Para" }],
+      [{ type: "text", value: "Charlie" }],
+    ],
+    typed: {
+      keys: [],
+      at: 36,
+      items: [["Alpha", 1], ["Zed", 2], ["ZedMore", 2], ["Bravo", 3], ["Charlie", 1]],
+      blocks: [bullets(
+        item(paragraph("Alpha"), bullets(
+          item(paragraph("Zed")),
+          item(paragraph("ZedMore"), bullets(item(paragraph("Bravo"))), paragraph("Para")),
+        )),
+        item(paragraph("Charlie")),
+      )],
+      inlines: [
+        [{ type: "text", value: "Alpha" }],
+        retained,
+        [{ type: "text", value: "ZedMore" }],
+        [{ type: "text", value: "Bravo" }],
+        [{ type: "text", value: "Para" }],
+        [{ type: "text", value: "Charlie" }],
+      ],
+    },
+  });
+});
+
+// SLOW(>=2s): Only the real textarea can prove the returned root caret and native Undo steps.
+test("newline closes a prior fence without dropping separators: O7-closing-fence", async ({ page }) => {
+  const world = await seedWritingBoxes();
+  const { field } = await openBox(page, world, "comment");
+  const before = "* [ ] Zero\n  * [ ] Alpha\n  *\n  [x]   ```\n    x\n    ```\n*\n* [x] ZedBravo\n";
+  // The later `[x]` paragraph sets Zero's pre-key task state in this reader.
+  const zero: RawBlock = ["item", true, [
+    paragraph("Zero"),
+    bullets(["item", false, [paragraph("Alpha")]], item()),
+    paragraph("   ```\nx"),
+    ["code", ""],
+  ]];
+  const later: RawBlock = ["item", true, [paragraph("ZedBravo")]];
+  expect(rawBlocks(before)).toEqual([bullets(zero, item(), later)]);
+  await newlineInRawContext(field, {
+    id: "O7-closing-fence",
+    before,
+    at: 55,
+    after: "* [ ] Zero\n  * [ ] Alpha\n  *\n  [x]   ```\n    x\n    ```\n  ```\n\n\n\n* [x] ZedBravo\n",
+    placed: 62,
+    unchangedSuffix: "\n* [x] ZedBravo\n",
+    items: [["Zero", 1], ["Alpha", 2], ["", 2], ["ZedBravo", 1]],
+    blocks: [bullets(zero, later)],
+    inlines: [
+      [{ type: "text", value: "Zero" }],
+      [{ type: "text", value: "Alpha" }],
+      [{ type: "text", value: "   ```\nx" }],
+      [{ type: "text", value: "ZedBravo" }],
+    ],
+    typed: {
+      keys: [],
+      at: 62,
+      items: [["Zero", 1], ["Alpha", 2], ["", 2], ["ZedBravo", 1]],
+      blocks: [bullets(zero), paragraph("Zed"), bullets(later)],
+      inlines: [
+        [{ type: "text", value: "Zero" }],
+        [{ type: "text", value: "Alpha" }],
+        [{ type: "text", value: "   ```\nx" }],
+        [{ type: "text", value: "Zed" }],
+        [{ type: "text", value: "ZedBravo" }],
+      ],
+    },
+  });
+});
 
 for (const [kind, before, after, unchangedSuffix] of [
   ["bullet", "- - - Bravo\n    - Charlie\n    * Delta", "- - \n    - \n    - Bravo\n    - Charlie\n    * Delta", "\n    - Charlie\n    * Delta"],

@@ -72,8 +72,8 @@ import {
   seededPlaces,
   withPlaceholders,
 } from "./cases.ts";
-import { boxEmptySinkColumns, movedEmptyMarkersAt, movedLinesAt, movedQuoteLinesAt, newItemLineAt, noOpOf, plainMoveAt, plainNewlineAt, READ_BACK_REASONS, readBackRefusalAt, splitColumnKept, wordlessNewLine } from "./noop.ts";
-import { editorBlocks, editorItems, editorPlaceOf, loadEditor, type MarksEditor } from "./editor.ts";
+import { boxEmptySinkColumns, independentTypingAt, movedEmptyMarkersAt, movedLinesAt, movedQuoteLinesAt, newItemLineAt, newlineFormRefusalAt, newlineIntentAt, noOpOf, plainMoveAt, plainNewlineAt, READ_BACK_REASONS, readBackRefusalAt, splitColumnKept, wordlessNewLine } from "./noop.ts";
+import { editorBlocks, editorItems, editorPlaceOf, loadEditor, type MarksEditor, type PmNode } from "./editor.ts";
 import {
   holdsShapesAndPaths,
   newItemAbove,
@@ -3320,7 +3320,7 @@ const planById = new Map(allPlans.map((plan) => [plan.spec.id, plan]));
 want(
   "M every kind × shape × dimension cell names a generated text: 3 × 16 × 16 cells, 48 + 6 + 3 reused, 711 appended",
   [matrix.cells.length, matrix.cells.filter((cell) => !planById.has(cell.textId)).length, matrix.cells.filter((cell) => cell.reused).length,
-    dimensionPlans.length - tabAfterPlans.length - item34Plans.length - dimensionPlans.filter((plan) => /\/(reviewer-item37|empty-first-block|pieces|reviewer-v10|reviewer-v12|reviewer-v14|spec-v84|reviewer-v15|reviewer-v17|spec-v92|same-line-quote|definition-quote|h-chain|raw-intent)\//.test(plan.spec.id)).length],
+    dimensionPlans.length - tabAfterPlans.length - item34Plans.length - dimensionPlans.filter((plan) => /\/(reviewer-item37|empty-first-block|pieces|reviewer-v10|reviewer-v12|reviewer-v14|spec-v84|reviewer-v15|reviewer-v17|spec-v92|same-line-quote|definition-quote|h-chain|raw-intent|newline-intent|thematic-marker)\//.test(plan.spec.id)).length],
   [768, 0, 57, 711]
 );
 want(
@@ -3871,8 +3871,9 @@ for (const plan of dimensionPlans) {
 console.log(`dimension baselines through the checked HTML reading: ${JSON.stringify(baselineReading)}; baseline-differs ${JSON.stringify(dimensionBaselines)}`);
 console.log(`item 37 family baselines through the checked HTML reading: ${JSON.stringify(item37Reading)}; baseline-differs ${JSON.stringify(item37Baselines)}`);
 // Plan v101 item 33: the 14 bullet and numbered HTML blocks after an empty last item differ only by
-// their first line's indentation; the seven task texts' writer ejection has carrier LINUX-3425.
-want("M every dimension baseline reads as GFM's through the checked HTML reading", [dimensionBaselines, baselineReading.carried], [[], 7]);
+// their first line's indentation. The checkout's writers keep an emptied task's box on its marker
+// line, so no baseline is carried as a writer ejection.
+want("M every dimension baseline reads as GFM's through the checked HTML reading", [dimensionBaselines, baselineReading.carried], [[], 0]);
 want("P every item 37 family baseline reads as GFM's through the checked HTML reading", item37Baselines, []);
 want("P no baseline is admitted through plan v129's leading-blank-lines writer path", [baselineReading.leadingBreaks, item37Reading.leadingBreaks], [0, 0]);
 // Plan v137 (architect 7151d363): the joined-link reading covers a hard break that ends a link's
@@ -4373,10 +4374,13 @@ want("H v129 the leading-break loss alone: another stored item's word, mark or d
   leadingReading(`${breaksHtml.stored}\nextra\n`),
   leadingReading(breaksHtml.stored, breaksHtml.blocks, breaksBox, null),
 ], [leadingAdmitted, leadingAdmitted, leadingRefused, leadingRefused, leadingRefused, leadingRefused, leadingRefused, leadingRefused, leadingRefused]);
-// Plan v101 item 33: an emptied task's HTML that the writer ejects through LINUX-3425's exact
-// path is judged against the editor document. A document that already differs from GFM, or any
-// other writer loss, still fails the comparison.
+// Plan v101 item 33: an emptied task's HTML that a writer ejects through LINUX-3425's exact path
+// is judged against the editor document. A document that already differs from GFM, or any other
+// writer loss, still fails the comparison. The checkout's writer keeps that HTML in the item (it
+// writes the task's marker without its box, a writer loss the item reading judges), so the exact
+// ejection the comparison carries is the earlier writer's output, `ejectedTask`.
 const taskHtml = "- [ ] Alpha\n- [x] Bravo\n- [ ] \n\n  <pre>\n  literal\n  </pre>";
+const ejectedTask = "* [ ] Alpha\n* [x] Bravo\n*\n[ ] \n  <pre>\n  literal\n  </pre>\n";
 const taskPlan = adHoc(taskHtml);
 let taskDocument: { blocks: Block[]; items: GfmItem[]; stored: string } = { blocks: [], items: [], stored: "" };
 await editor.open(withPlaceholders(taskHtml, taskPlan.items), ({ view, handle }) => {
@@ -4384,15 +4388,16 @@ await editor.open(withPlaceholders(taskHtml, taskPlan.items), ({ view, handle })
 });
 const taskReading = (document: readonly Block[], stored: string, items = taskDocument.items) => checkedHtmlBlocks(document, readBlocks(taskHtml), readBlocks(stored), stored, items, [], readStored);
 const taskCases = [
-  ["carried writer ejection", taskReading(taskDocument.blocks, taskDocument.stored)],
-  ["task document already differs from GFM", taskReading(taskDocument.blocks.map((block): Block => [block[0], block[1].replace("literal", "other"), block[2], block[3], block[4], block[5]]), taskDocument.stored)],
-  ["another writer loss", taskReading(taskDocument.blocks, taskDocument.stored.replace("\n[ ] \n  <pre>\n  literal\n  </pre>", "\n\n<pre>\nliteral\n</pre>"))],
+  ["carried writer ejection", taskReading(taskDocument.blocks, ejectedTask)],
+  ["task document already differs from GFM", taskReading(taskDocument.blocks.map((block): Block => [block[0], block[1].replace("literal", "other"), block[2], block[3], block[4], block[5]]), ejectedTask)],
+  ["another writer loss", taskReading(taskDocument.blocks, ejectedTask.replace("\n[ ] \n  <pre>\n  literal\n  </pre>", "\n\n<pre>\nliteral\n</pre>"))],
 ] as const;
 want(
-  "M item 33's task-text reading: only the exact writer ejection is carried",
-  [taskDocument.stored, ...taskCases.map(([name, { reading }]) => [name, reading])],
+  "M item 33's task-text reading: the checkout's writer keeps the HTML in the item; only the exact writer ejection is carried",
+  [taskDocument.stored, taskReading(taskDocument.blocks, taskDocument.stored).reading, ...taskCases.map(([name, { reading }]) => [name, reading])],
   [
-    "* [ ] Alpha\n* [x] Bravo\n*\n[ ] \n  <pre>\n  literal\n  </pre>\n",
+    "* [ ] Alpha\n* [x] Bravo\n*\n  <pre>\n  literal\n  </pre>\n",
+    { admitted: 1, carried: 0, leadingBreaks: 0, notHtmlOnly: 0, roundTripDiffers: 0, valueDiffers: 0 },
     ["carried writer ejection", { admitted: 1, carried: 1, leadingBreaks: 0, notHtmlOnly: 0, roundTripDiffers: 0, valueDiffers: 0 }],
     ["task document already differs from GFM", { admitted: 0, carried: 0, leadingBreaks: 0, notHtmlOnly: 0, roundTripDiffers: 0, valueDiffers: 1 }],
     ["another writer loss", { admitted: 0, carried: 0, leadingBreaks: 0, notHtmlOnly: 0, roundTripDiffers: 1, valueDiffers: 0 }],
@@ -4401,7 +4406,7 @@ want(
 want(
   "M the carried task loss is editor-defect, not difference (3); the two task controls fail",
   taskCases.map(([, { blocks, reading }]) =>
-    classOf({ box: taskHtml, docBlocks: blocks, docItems: taskDocument.items, editor: taskDocument.stored, htmlReading: reading })
+    classOf({ box: taskHtml, docBlocks: blocks, docItems: taskDocument.items, editor: ejectedTask, htmlReading: reading })
   ),
   ["editor-defect", "differs", "differs"]
 );
@@ -4409,16 +4414,16 @@ want(
 // stored Markdown: its ejected bytes, its box state, and its place (more items before it, or a
 // block between the box and the HTML). None is the carried path.
 const ejectionControls = [
-  ["ejected HTML bytes changed", taskDocument.stored.replace("  literal", "  other")],
-  ["box state changed", taskDocument.stored.replace("*\n[ ] \n", "*\n[x] \n")],
-  ["more items before the ejected box", taskDocument.stored.replace("*\n[ ] \n", "* Extra\n*\n[ ] \n")],
-  ["a block between the box and the HTML", taskDocument.stored.replace("[ ] \n  <pre>", "[ ] \n\n  Para\n\n  <pre>")],
+  ["ejected HTML bytes changed", ejectedTask.replace("  literal", "  other")],
+  ["box state changed", ejectedTask.replace("*\n[ ] \n", "*\n[x] \n")],
+  ["more items before the ejected box", ejectedTask.replace("*\n[ ] \n", "* Extra\n*\n[ ] \n")],
+  ["a block between the box and the HTML", ejectedTask.replace("[ ] \n  <pre>", "[ ] \n\n  Para\n\n  <pre>")],
 ] as const;
 want(
   "M a changed ejection with the writer pattern present is no carried path",
   ejectionControls.map(([name, stored]) => {
     const { blocks, reading } = taskReading(taskDocument.blocks, stored);
-    return [name, stored !== taskDocument.stored && WRITER_EJECTION.test(stored), reading,
+    return [name, stored !== ejectedTask && WRITER_EJECTION.test(stored), reading,
       classOf({ box: taskHtml, docBlocks: blocks, docItems: taskDocument.items, editor: stored, htmlReading: reading })];
   }),
   ejectionControls.map(([name]) => [name, true, { admitted: 0, carried: 0, leadingBreaks: 0, notHtmlOnly: 0, roundTripDiffers: 1, valueDiffers: 0 }, "differs"])
@@ -4779,6 +4784,467 @@ const enterAt = (text: string, caret: number): KeySpec => {
   const items = adHoc(text).items;
   return { from: { item: items.findLastIndex((each) => each.lineStart <= caret), name: `at-${caret}` }, key: "Enter", scope: "caret" };
 };
+for (const row of [
+  {
+    name: "plain",
+    before: "- A\n  1.\n\n  2. \n  3. C",
+    caret: 10,
+    after: "- A\n\n  1.\n\n  \n\n  3. C",
+    afterCaret: 13,
+    typed: "- A\n\n  1.\n\n  Zed\n\n  3. C",
+    quote: false,
+  },
+  {
+    name: "quoted",
+    before: "> - A\n>   1.\n>\n>   2. \n>   3. C",
+    caret: 15,
+    after: "> - A\n>\n>   1.\n>\n>   \n>\n>   3. C",
+    afterCaret: 21,
+    typed: "> - A\n>\n>   1.\n>\n>   Zed\n>\n>   3. C",
+    quote: true,
+  },
+] as const) {
+  const plan = adHoc(row.before);
+  const spec = enterAt(row.before, row.caret);
+  const expected: readonly GfmItem[] = [["A", null, 1, null], ["", "A", 2, null], ["C", "A", 2, null]];
+  const typedBlocks: readonly Block[] = [
+    ...(row.quote ? [["blockquote", "", null, 0, 0, 0] as const] : []),
+    ["paragraph", "Zed", "A", 1, row.quote ? 1 : 0, 2],
+  ];
+  want(`v23 O6 ${row.name}: only form 3 may follow the row's mandatory separators`, [
+    newlineIntentAt(row.before, parse, plan.items, spec),
+    plainNewlineAt(row.before, parse, plan.items, spec),
+    readBackRefusalAt(row.before, parse, plan.items, spec),
+    read(row.after),
+    independentTypingAt(row.after, row.afterCaret, "Zed", parse),
+    read(row.typed), readBlocks(row.typed),
+  ], [{ operation: "O6", form: 3 }, { text: row.after, caret: row.afterCaret }, undefined, expected, row.typed, expected, typedBlocks]);
+  const withoutPredecessor = row.after.replace(row.quote ? ">   1.\n" : "  1.\n", "");
+  want(`v23 O6 ${row.name}: a missing predecessor is not the eligible-run blank`, sameItems(read(withoutPredecessor), expected), false);
+}
+const unrelatedRunRemoval = "- Parent\n  *\n- \n- Tail";
+want("v23 O7 does not normalize an unrelated run held inside the preceding item", [
+  newlineIntentAt(unrelatedRunRemoval, parse, adHoc(unrelatedRunRemoval).items, enterAt(unrelatedRunRemoval, 13)),
+  plainNewlineAt(unrelatedRunRemoval, parse, adHoc(unrelatedRunRemoval).items, enterAt(unrelatedRunRemoval, 13)),
+], [{ operation: "O7", form: 1 }, { text: "- Parent\n  *\n\n\n\n- Tail", caret: 14 }]);
+const logicalEmptyHolder = "- a\n  - - \n  b\n  - - \n  b";
+const logicalEmptyPlan = adHoc(logicalEmptyHolder);
+const logicalOuter = logicalEmptyPlan.items.findIndex((item) => item.lineStart === 4);
+assert.ok(logicalOuter !== -1, "the logical-empty holder has its own original line-start place");
+for (const spec of [
+  enterAt(logicalEmptyHolder, 4),
+  { key: "Enter", scope: "caret", from: { item: logicalOuter, name: "line-start" } } satisfies KeySpec,
+]) {
+  const refusal = readBackRefusalAt(logicalEmptyHolder, parse, logicalEmptyPlan.items, spec);
+  want(`O4 at ${spec.from.name} uses the box's empty outer holder, then X2 protects its parent's later paragraph`, [
+    newlineIntentAt(logicalEmptyHolder, parse, logicalEmptyPlan.items, spec),
+    refusal?.reason,
+    refusal !== undefined && refusal.actual !== refusal.expected,
+  ], [{ operation: "O4", form: undefined }, "outside-block-changed", true]);
+}
+for (const row of [
+  {
+    name: "plain",
+    before: "- a\n\n  b\n  - - \n  c\n  - - \n  d",
+    caret: 3,
+    after: "- a\n\n- \n  b\n\n  - - \n  c\n\n  - - \n  d",
+    afterCaret: 7,
+    firstRun: "  b\n\n",
+    secondRun: "  c\n\n",
+    blocks: [["paragraph", "c", "b", 1, 0, 4], ["paragraph", "d", "b", 1, 0, 6]],
+  },
+  {
+    name: "quoted",
+    before: "> - a\n>\n>   b\n>   - - \n>   c\n>   - - \n>   d",
+    caret: 5,
+    after: "> - a\n>\n> - \n>   b\n>\n>   - - \n>   c\n>\n>   - - \n>   d",
+    afterCaret: 12,
+    firstRun: ">   b\n>\n",
+    secondRun: ">   c\n>\n",
+    blocks: [["blockquote", "", null, 0, 0, 0], ["paragraph", "c", "b", 1, 1, 4], ["paragraph", "d", "b", 1, 1, 6]],
+  },
+] as const) {
+  const plan = adHoc(row.before);
+  const spec = enterAt(row.before, row.caret);
+  const items: readonly GfmItem[] = [["a", null, 1, null], ["b", null, 1, null], ["", "b", 2, null], ["", "", 3, null], ["", "b", 2, null], ["", "", 3, null]];
+  want(`v24 O1 ${row.name}: form 3 writes one blank before each moved run`, [
+    newlineIntentAt(row.before, parse, plan.items, spec),
+    plainNewlineAt(row.before, parse, plan.items, spec),
+    readBackRefusalAt(row.before, parse, plan.items, spec),
+    read(row.after), readBlocks(row.after),
+  ], [{ operation: "O1", form: 3 }, { text: row.after, caret: row.afterCaret }, undefined, items, row.blocks]);
+  for (const [missing, blank] of [["first", row.firstRun], ["second", row.secondRun]] as const) {
+    const without = row.after.replace(blank, blank.slice(0, blank.indexOf("\n") + 1));
+    want(`v24 O1 ${row.name}: without the ${missing} run blank Dispatch absorbs that moved run`, sameItems(read(without), items), false);
+  }
+}
+const alternatingWitness = "- a\n  - - \n  b\n  - - \n  b\n  - - \n  b";
+const alternatingPlan = adHoc(alternatingWitness);
+const alternatingSpec = enterAt(alternatingWitness, 3);
+const alternatingAfter = "- a\n- \n  - - \n  b\n\n  - - \n  b\n\n  - - \n  b";
+const alternatingV24 = "- a\n- \n\n  - - \n  b\n\n  - - \n  b\n\n  - - \n  b";
+const alternatingItems: readonly GfmItem[] = [
+  ["a", null, 1, null], ["", null, 1, null], ["", "", 2, null], ["", "", 3, null], ["", "", 2, null], ["", "", 3, null], ["", "", 2, null], ["", "", 3, null],
+];
+const alternatingRefusal = newlineFormRefusalAt(alternatingWitness, parse, alternatingPlan.items, alternatingSpec, {
+  caret: 6, left: undefined, madeLine: 1, madeMarker: 0, markerLine: 1, oldLine: 0, oldMarker: 0,
+  sources: [0, 0, undefined, 1, 2, undefined, 3, 4, undefined, 5, 6], text: alternatingV24,
+});
+want("v25 O1 alternating witness: no blank ends the new empty item before its first held run", [
+  newlineIntentAt(alternatingWitness, parse, alternatingPlan.items, alternatingSpec),
+  plainNewlineAt(alternatingWitness, parse, alternatingPlan.items, alternatingSpec),
+  readBackRefusalAt(alternatingWitness, parse, alternatingPlan.items, alternatingSpec),
+  read(alternatingAfter),
+  sameItems(read(alternatingV24), alternatingItems),
+  alternatingRefusal?.reason,
+  alternatingRefusal !== undefined && alternatingRefusal.actual !== alternatingRefusal.expected,
+], [{ operation: "O1", form: 3 }, { text: alternatingAfter, caret: 6 }, undefined, alternatingItems, false, "moved-item-not-preserved", true]);
+const untouchedQuoteRun = "- a\n\n  > B\n  >   *\n  >     - C";
+want("v24 a moved quote keeps its untouched internal run in the passing plain form", [
+  newlineIntentAt(untouchedQuoteRun, parse, adHoc(untouchedQuoteRun).items, enterAt(untouchedQuoteRun, 3)),
+  plainNewlineAt(untouchedQuoteRun, parse, adHoc(untouchedQuoteRun).items, enterAt(untouchedQuoteRun, 3)),
+], [{ operation: "O1", form: 1 }, { text: "- a\n\n- \n  > B\n  >   *\n  >     - C", caret: 7 }]);
+const ordinaryTwoMarkers = "- - Bravo";
+want("an ordinary two-marker line with real words still splits as O3", [
+  newlineIntentAt(ordinaryTwoMarkers, parse, adHoc(ordinaryTwoMarkers).items, enterAt(ordinaryTwoMarkers, 4)),
+  plainNewlineAt(ordinaryTwoMarkers, parse, adHoc(ordinaryTwoMarkers).items, enterAt(ordinaryTwoMarkers, 4)),
+], [{ operation: "O3", form: 1 }, { text: "- - \n  - Bravo", caret: 9 }]);
+const quotedPipe = "> - [Bold|\n> ](https://x.y)";
+const quotedPipeAfter = "> - [B](https://x.y)\n> - [old|\n> ](https://x.y)";
+const quotedPipePlan = adHoc(quotedPipe);
+const quotedPipeSpec = enterAt(quotedPipe, 6);
+const quotedPipeItems: readonly GfmItem[] = [["[B](https://x.y)", null, 1, null], ["[old| ](https://x.y)", null, 1, null]];
+want("a relocated quoted-link closer contains only delimiters, never the structural quote prefix", [
+  plainNewlineAt(quotedPipe, parse, quotedPipePlan.items, quotedPipeSpec),
+  readBackRefusalAt(quotedPipe, parse, quotedPipePlan.items, quotedPipeSpec),
+  sameItems(read(quotedPipeAfter), quotedPipeItems),
+], [{ text: quotedPipeAfter, caret: 26 }, undefined, true]);
+await editor.open(quotedPipe, ({ view }) => {
+  const at = editorPlaceOf(quotedPipe, quotedPipePlan.items, editorItems(view.state.doc), quotedPipeSpec.from, "Enter", quotedPipeSpec.scope, true);
+  editor.select(view, at, at);
+  editor.pressKey(view, "Enter");
+  const docItems = editorItems(view.state.doc).map((each) => each.item);
+  const docBlocks = editorBlocks(view.state.doc);
+  want("native Enter keeps linked B and linked old-pipe; a leaked quote is a real word mismatch", [
+    sameItems(docItems, quotedPipeItems),
+    classOf({ beforeKey: quotedPipe, box: quotedPipeAfter, docItems, docBlocks, editor: quotedPipeAfter }),
+    classOf({ beforeKey: quotedPipe, box: quotedPipeAfter.replace("[B](", "[B> ]("), docItems, docBlocks, editor: quotedPipeAfter }),
+  ], [true, "same", "differs"]);
+});
+const hardBreakContentTree = (node: PmNode): unknown => {
+  if (node.isLeaf || node.isText) return node.toJSON();
+  const children: unknown[] = [];
+  node.forEach((child) => children.push(hardBreakContentTree(child)));
+  return [node.type.name, ...children];
+};
+const completedBreakRuns: readonly {
+  readonly name: string;
+  readonly before: string;
+  readonly caret: number;
+  readonly after: string;
+  readonly afterCaret: number;
+  readonly stored: string;
+  readonly indent: string;
+  readonly items: readonly GfmItem[];
+  readonly blocks: readonly Block[];
+  readonly tree: unknown;
+}[] = [
+  {
+    name: "full ownership",
+    before: "- Alpha\n  - Zed\\\n    \\\n    More\n\n    - Bravo\n\n    Para\n- Charlie\n",
+    caret: 23,
+    after: "- Alpha\n  - Zed\\\n    \\\n    []()\n  - More\n\n    - Bravo\n\n    Para\n- Charlie\n",
+    afterCaret: 36,
+    stored: "* Alpha\n  * Zed\n  * More\n\n    * Bravo\n\n    Para\n* Charlie\n",
+    indent: "    ",
+    items: [["Alpha", null, 1, null], ["Zed\\\n\\\n", "Alpha", 2, null], ["More", "Alpha", 2, null], ["Bravo", "More", 3, null], ["Charlie", null, 1, null]],
+    blocks: [["paragraph", "Para", "More", 2, 0, 4]],
+    tree: ["doc", ["bullet_list",
+      ["list_item",
+        ["paragraph", { type: "text", text: "Alpha" }],
+        ["bullet_list",
+          ["list_item", ["paragraph",
+            { type: "text", text: "Zed" },
+            { type: "hardbreak", attrs: { isInline: false } },
+            { type: "hardbreak", attrs: { isInline: false } },
+          ]],
+          ["list_item",
+            ["paragraph", { type: "text", text: "More" }],
+            ["bullet_list", ["list_item", ["paragraph", { type: "text", text: "Bravo" }]]],
+            ["paragraph", { type: "text", text: "Para" }],
+          ],
+        ],
+      ],
+      ["list_item", ["paragraph", { type: "text", text: "Charlie" }]],
+    ]],
+  },
+  {
+    name: "reduced",
+    before: "- Zed\\\n  \\\n  More\n",
+    caret: 13,
+    after: "- Zed\\\n  \\\n  []()\n- More\n",
+    afterCaret: 20,
+    stored: "* Zed\n* More\n",
+    indent: "  ",
+    items: [["Zed\\\n\\\n", null, 1, null], ["More", null, 1, null]],
+    blocks: [],
+    tree: ["doc", ["bullet_list",
+      ["list_item", ["paragraph",
+        { type: "text", text: "Zed" },
+        { type: "hardbreak", attrs: { isInline: false } },
+        { type: "hardbreak", attrs: { isInline: false } },
+      ]],
+      ["list_item", ["paragraph", { type: "text", text: "More" }]],
+    ]],
+  },
+];
+for (const row of completedBreakRuns) {
+  const plan = adHoc(row.before);
+  const spec = enterAt(row.before, row.caret);
+  want(`completed breaks ${row.name}: O2 uses the plain empty-link spelling and mapped caret`, [
+    newlineIntentAt(row.before, parse, plan.items, spec),
+    plainNewlineAt(row.before, parse, plan.items, spec),
+    readBackRefusalAt(row.before, parse, plan.items, spec),
+  ], [{ form: 1, operation: "O2" }, { caret: row.afterCaret, text: row.after }, undefined]);
+  want(`completed breaks ${row.name}: the parsed carrier keeps both breaks and original ownership`, [
+    read(row.after), readBlocks(row.after),
+  ], [row.items, row.blocks]);
+  await editor.open(row.before, ({ view, handle }) => {
+    const at = editorPlaceOf(row.before, plan.items, editorItems(view.state.doc), spec.from, "Enter", spec.scope, true);
+    editor.select(view, at, at);
+    editor.pressKey(view, "Enter");
+    const docItems = editorItems(view.state.doc).map((each) => each.item);
+    const docBlocks = editorBlocks(view.state.doc);
+    want(`completed breaks ${row.name}: native Enter keeps the independent tree, while R4 omits the terminal run`, [
+      hardBreakContentTree(view.state.doc), docItems, docBlocks,
+      sameItems(read(handle.getMarkdown()), read(row.stored)) && sameBlocks(readBlocks(handle.getMarkdown()), readBlocks(row.stored)),
+      classOf({ beforeKey: row.before, box: row.after, docItems, docBlocks, editor: handle.getMarkdown() }),
+    ], [row.tree, row.items, row.blocks, true, "editor-defect"]);
+  });
+  const token = `\\\n${row.indent}`;
+  const first = row.after.indexOf(token);
+  const second = row.after.indexOf(token, first + token.length);
+  assert.ok(first !== -1 && second !== -1, `${row.name} has two complete break tokens`);
+  const missingFirst = row.after.slice(0, first) + row.after.slice(first + token.length);
+  const missingSecond = row.after.slice(0, second) + row.after.slice(second + token.length);
+  want(`completed breaks ${row.name}: first and second deletions are one unique source`, missingFirst, missingSecond);
+  const controls = [
+    ["both breaks", row.after, true],
+    ["one break removed", missingFirst, false],
+    ["both breaks removed", missingFirst.replace(token, ""), false],
+    ["added HTML", row.after.replace("[]()", "[]()<br>"), false],
+    ["added image", row.after.replace("[]()", "[]()![](x)"), false],
+    ["changed mark", row.after.replace("Zed", "**Zed**"), false],
+  ] as const;
+  for (const [name, source, accepted] of controls) {
+    want(`completed breaks ${row.name} ${name}: real Markdown items stay strict`, sameItems(read(source), row.items) && sameBlocks(readBlocks(source), row.blocks), accepted);
+    want(`completed breaks ${row.name} ${name}: writer comparison cannot hide a textarea loss`, classOf({
+      beforeKey: row.before, box: source, docItems: row.items, docBlocks: row.blocks, editor: row.stored,
+    }), accepted ? "editor-defect" : "differs");
+    await editor.open(source, ({ view }) => {
+      const docItems = editorItems(view.state.doc).map((each) => each.item);
+      const docBlocks = editorBlocks(view.state.doc);
+      want(`completed breaks ${row.name} ${name}: actual native parsing faces the independent tree`, [
+        JSON.stringify(hardBreakContentTree(view.state.doc)) === JSON.stringify(row.tree),
+        sameItems(docItems, row.items) && sameBlocks(docBlocks, row.blocks),
+        classOf({ beforeKey: row.before, box: source, docItems: row.items, docBlocks: row.blocks, editor: row.after }),
+      ], [accepted, accepted, accepted ? "same" : "differs"]);
+    });
+  }
+}
+for (const row of [
+  {
+    name: "strong",
+    before: "- **Zed\\\n  \\\n  More**\n",
+    caret: 15,
+    after: "- **Zed**\\\n  \\\n  []()\n- **More**\n",
+    afterCaret: 26,
+    left: "**Zed**\\\n\\\n",
+    right: "**More**",
+    mark: "strong",
+  },
+  {
+    name: "emphasis",
+    before: "- *Zed\\\n  \\\n  More*\n",
+    caret: 14,
+    after: "- *Zed*\\\n  \\\n  []()\n- *More*\n",
+    afterCaret: 23,
+    left: "*Zed*\\\n\\\n",
+    right: "*More*",
+    mark: "emphasis",
+  },
+  {
+    name: "link",
+    before: "- [Zed\\\n  \\\n  More](/u)\n",
+    caret: 14,
+    after: "- [Zed](/u)\\\n  \\\n  []()\n- [More](/u)\n",
+    afterCaret: 27,
+    left: "[Zed](/u)\\\n\\\n",
+    right: "[More](/u)",
+    mark: "link:/u",
+  },
+] as const) {
+  const plan = adHoc(row.before);
+  const spec = enterAt(row.before, row.caret);
+  const expectedItems: readonly GfmItem[] = [[row.left, null, 1, null], [row.right, null, 1, null]];
+  const expectedLeaves: readonly (readonly Leaf[])[] = [
+    [
+      { kind: "text", value: "Zed", marks: [row.mark] },
+      { kind: "atom", value: HARD_BREAK, marks: [] },
+      { kind: "atom", value: HARD_BREAK, marks: [] },
+    ],
+    [{ kind: "text", value: "More", marks: [row.mark] }],
+  ];
+  want(`completed marked breaks ${row.name}: O2 retains the native mark scopes and both atoms in form 1`, [
+    newlineIntentAt(row.before, parse, plan.items, spec),
+    plainNewlineAt(row.before, parse, plan.items, spec),
+    readBackRefusalAt(row.before, parse, plan.items, spec),
+    read(row.after),
+    leaves(row.after).map((paragraph) => paragraph.map(({ kind, value, marks }) => ({ kind, value, marks }))),
+  ], [{ form: 1, operation: "O2" }, { caret: row.afterCaret, text: row.after }, undefined, expectedItems, expectedLeaves]);
+  await editor.open(row.before, ({ view, handle }) => {
+    const at = editorPlaceOf(row.before, plan.items, editorItems(view.state.doc), spec.from, "Enter", spec.scope, true);
+    editor.select(view, at, at);
+    editor.pressKey(view, "Enter");
+    const nativeLeaves: Leaf[][] = [];
+    const breakAttrs: unknown[] = [];
+    const visit = (node: PmNode) => {
+      if (node.type.name === "paragraph") {
+        const paragraph: Leaf[] = [];
+        node.forEach((child) => {
+          paragraph.push({
+            kind: child.isText ? "text" : "atom",
+            value: child.isText ? child.text ?? "" : child.type.name === "hardbreak" ? HARD_BREAK : `{${child.type.name}}`,
+            marks: child.marks.map((mark) => mark.type.name === "link" ? `link:${String(mark.attrs.href ?? "")}` : mark.type.name),
+          });
+          if (child.type.name === "hardbreak") breakAttrs.push(child.attrs.isInline);
+        });
+        nativeLeaves.push(paragraph);
+      } else node.forEach(visit);
+    };
+    visit(view.state.doc);
+    const docItems = editorItems(view.state.doc).map((each) => each.item);
+    const docBlocks = editorBlocks(view.state.doc);
+    const stored = handle.getMarkdown();
+    want(`completed marked breaks ${row.name}: actual native Enter has marked words and two unmarked breaks`, [
+      nativeLeaves, breakAttrs, docItems, docBlocks,
+      classOf({ beforeKey: row.before, box: row.after, docItems, docBlocks, editor: stored }),
+      classOf({ beforeKey: row.before, box: row.after.replace("\\\n  ", ""), docItems, docBlocks, editor: stored }),
+      classOf({ beforeKey: row.before, box: row.after.replace(row.right, "More"), docItems, docBlocks, editor: stored }),
+    ], [expectedLeaves, [false, false], expectedItems, [], "editor-defect", "differs", "differs"]);
+  });
+}
+const openFenceEnds: readonly {
+  readonly name: string;
+  readonly before: string;
+  readonly caret: number;
+  readonly after: string;
+  readonly afterCaret: number;
+  readonly typed: string;
+  readonly items: readonly GfmItem[];
+  readonly blocks: readonly Block[];
+  readonly typedBlocks: readonly Block[];
+  readonly closing: string;
+}[] = [
+  {
+    name: "full task-aware ownership",
+    before: "* [ ] Zero\n  * [ ] Alpha\n  *\n  [x]   ```\n    x\n    ```\n*\n* [x] ZedBravo\n",
+    caret: 55,
+    after: "* [ ] Zero\n  * [ ] Alpha\n  *\n  [x]   ```\n    x\n    ```\n  ```\n\n\n\n* [x] ZedBravo\n",
+    afterCaret: 62,
+    typed: "* [ ] Zero\n  * [ ] Alpha\n  *\n  [x]   ```\n    x\n    ```\n  ```\n\nZed\n\n* [x] ZedBravo\n",
+    items: [["Zero", null, 1, true], ["Alpha", "Zero", 2, false], ["", "Zero", 2, null], ["ZedBravo", null, 1, true]],
+    blocks: [["paragraph", "   \\`\\`\\`\nx", "Zero", 1, 0, 3], ["code", "", "Zero", 1, 0, 3]],
+    typedBlocks: [["paragraph", "   \\`\\`\\`\nx", "Zero", 1, 0, 3], ["code", "", "Zero", 1, 0, 3], ["paragraph", "Zed", null, 0, 0, 3]],
+    closing: "  ```",
+  },
+  {
+    name: "reduced with protected outside blocks",
+    before: "- Alpha\n  ```\n-\n- Bravo\n\n# Protected\n\noutside\n",
+    caret: 14,
+    after: "- Alpha\n  ```\n  ```\n\n\n\n- Bravo\n\n# Protected\n\noutside\n",
+    afterCaret: 21,
+    typed: "- Alpha\n  ```\n  ```\n\nZed\n\n- Bravo\n\n# Protected\n\noutside\n",
+    items: [["Alpha", null, 1, null], ["Bravo", null, 1, null]],
+    blocks: [["code", "", "Alpha", 1, 0, 1], ["heading-1", "Protected", null, 0, 0, 2], ["paragraph", "outside", null, 0, 0, 2]],
+    typedBlocks: [["code", "", "Alpha", 1, 0, 1], ["paragraph", "Zed", null, 0, 0, 1], ["heading-1", "Protected", null, 0, 0, 2], ["paragraph", "outside", null, 0, 0, 2]],
+    closing: "  ```",
+  },
+  {
+    name: "long tilde fence at its owner's content column",
+    before: "- Alpha\n    ~~~~~lang\n    body\n-\n- Bravo\n",
+    caret: 31,
+    after: "- Alpha\n    ~~~~~lang\n    body\n  ~~~~~\n\n\n\n- Bravo\n",
+    afterCaret: 40,
+    typed: "- Alpha\n    ~~~~~lang\n    body\n  ~~~~~\n\nZed\n\n- Bravo\n",
+    items: [["Alpha", null, 1, null], ["Bravo", null, 1, null]],
+    blocks: [["code", "body", "Alpha", 1, 0, 1]],
+    typedBlocks: [["code", "body", "Alpha", 1, 0, 1], ["paragraph", "Zed", null, 0, 0, 1]],
+    closing: "  ~~~~~",
+  },
+];
+for (const row of openFenceEnds) {
+  const plan = adHoc(row.before);
+  const spec = enterAt(row.before, row.caret);
+  want(`O7 open fence ${row.name}: source-derived closure keeps every separator in plain form`, [
+    newlineIntentAt(row.before, parse, plan.items, spec),
+    plainNewlineAt(row.before, parse, plan.items, spec),
+    readBackRefusalAt(row.before, parse, plan.items, spec),
+  ], [{ form: 1, operation: "O7" }, { caret: row.afterCaret, text: row.after }, undefined]);
+  want(`O7 open fence ${row.name}: only the removed marker span changes`, row.after, `${row.before.slice(0, row.caret)}${row.closing}\n\n\n${row.before.slice(row.caret + 1)}`);
+  want(`O7 open fence ${row.name}: real task-aware readers keep original code, state and holders`, [
+    read(row.after), readBlocks(row.after),
+    independentTypingAt(row.after, row.afterCaret, "Zed", parse),
+    read(row.typed), readBlocks(row.typed),
+  ], [row.items, row.blocks, row.typed, row.items, row.typedBlocks]);
+  await editor.open(row.before, ({ view }) => {
+    const at = editorPlaceOf(row.before, plan.items, editorItems(view.state.doc), spec.from, "Enter", spec.scope, true);
+    editor.select(view, at, at);
+    editor.pressKey(view, "Enter");
+    const docItems = editorItems(view.state.doc).map((each) => each.item);
+    const docBlocks = editorBlocks(view.state.doc);
+    want(`O7 open fence ${row.name}: native Enter preserves the same independent content and ownership`, [
+      docItems, sameBlocks(docBlocks, row.blocks),
+      classOf({ beforeKey: row.before, box: row.after, docItems, docBlocks, editor: row.after }),
+    ], [row.items, true, "same"]);
+    editor.put(view, "keys", "Zed");
+    want(`O7 open fence ${row.name}: native typed Zed is a root paragraph, not code or a child`, [
+      editorItems(view.state.doc).map((each) => each.item),
+      sameBlocks(editorBlocks(view.state.doc), row.typedBlocks),
+    ], [row.items, true]);
+  });
+  for (const [name, closing] of [
+    ["absent closer", ""],
+    ["wrong delimiter", row.closing.replace(/`/g, "~").replace(/^  (~{5})$/, "  `````")],
+  ] as const) {
+    const wrong = row.after.replace(`${row.closing}\n\n\n\n`, `${closing}\n\n\n\n`);
+    want(`O7 open fence ${row.name}: ${name} does not preserve the actual parsed blocks`, [
+      sameBlocks(readBlocks(wrong), row.blocks),
+      classOf({ beforeKey: row.before, box: wrong, docItems: row.items, docBlocks: row.blocks, editor: row.after }),
+    ], [false, "differs"]);
+  }
+}
+const alreadyClosedFence = "- Alpha\n  ```\n  ```\n-\n- Bravo\n";
+want("O7 an already closed fence gets only the ordinary separators, never another delimiter", [
+  plainNewlineAt(alreadyClosedFence, parse, adHoc(alreadyClosedFence).items, enterAt(alreadyClosedFence, 20)),
+  readBackRefusalAt(alreadyClosedFence, parse, adHoc(alreadyClosedFence).items, enterAt(alreadyClosedFence, 20)),
+], [{ caret: 21, text: "- Alpha\n  ```\n  ```\n\n\n\n- Bravo\n" }, undefined]);
+const fenceOutsideDamage = "- ```\n- \n\n  - \n  ```\n- Charlie";
+for (const caret of [6, 7, 8]) {
+  const spec = enterAt(fenceOutsideDamage, caret);
+  const refused = readBackRefusalAt(fenceOutsideDamage, parse, adHoc(fenceOutsideDamage).items, spec);
+  want(`O7 fence${caret}: closing a preceding fence cannot waive later outside damage`, [
+    newlineIntentAt(fenceOutsideDamage, parse, adHoc(fenceOutsideDamage).items, spec),
+    refused?.reason,
+    refused !== undefined && refused.actual !== refused.expected,
+  ], [{ form: undefined, operation: "O7" }, "outside-block-changed", true]);
+}
+for (const [before, caret, after, afterCaret] of [
+  ["- Zed\n  More", 8, "- Zed\n- More", 8],
+  ["- Zed\\\n  More", 11, "- Zed\\\n  Mo\n- re", 14],
+] as const) {
+  want(`completed-break boundary ${JSON.stringify(before)} at ${caret} needs no carrier`, plainNewlineAt(before, parse, adHoc(before).items, enterAt(before, caret)), { caret: afterCaret, text: after });
+}
 for (const [name, text, caret, plain, refusal] of [
   ["newline-empty-number-tab", "-  Zed\n\n      2.\t\n         kid", 6, "-  Zed\n- 2. \n     kid", undefined],
   ["outside capture", "-   a\n\n    - x\n\n  b", 5, "-   a\n- \n  - x\n\n  b", "outside-block-changed"],

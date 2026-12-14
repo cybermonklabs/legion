@@ -132,6 +132,31 @@ export function terminalLinkBreakDropped(
   return JSON.stringify(stored.items) === JSON.stringify(document.items.map(([words, parent, depth, checked]) => [drop(words), parent === null ? null : drop(parent), depth, checked]));
 }
 
+/** R4's exact terminal-run loss identifies the writer path without normalizing a textarea's
+ *  missing native breaks into equality. Every other item value and block must remain exact. */
+export function terminalItemRunsDropped(
+  document: { readonly items: readonly GfmItem[]; readonly blocks: readonly Block[] },
+  stored: { readonly items: readonly GfmItem[]; readonly blocks: readonly Block[] }
+): boolean {
+  if (!document.items.some(([words]) => words.endsWith(HARD_BREAK)) || !sameBlocks(document.blocks, stored.blocks)) return false;
+  let dropped = false;
+  const withoutRun = (words: string): string => {
+    let end = words.length;
+    while (words.endsWith(HARD_BREAK, end)) {
+      const start = end - HARD_BREAK.length;
+      let escaped = false;
+      for (let at = start - 1; at >= 0 && words[at] === "\\"; at--) escaped = !escaped;
+      if (escaped) break;
+      end = start;
+    }
+    dropped ||= end < words.length;
+    return words.slice(0, end);
+  };
+  const items = document.items.map(([words, parent, depth, checked]): GfmItem =>
+    [withoutRun(words), parent === null ? null : withoutRun(parent), depth, checked]);
+  return dropped && JSON.stringify(items) === JSON.stringify(stored.items);
+}
+
 /** A block of a text that is no list item's first paragraph: a later block of an item (a paragraph
  *  after its first, a quote, a code block) or a block outside every list. Its kind (`paragraph`,
  *  `heading-<level>`, `blockquote`, `code`, `html`, `thematicBreak`), its words (a paragraph's or

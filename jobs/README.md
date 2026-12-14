@@ -179,7 +179,16 @@ Steps 1 to 4 end the run at the first failure; steps 5 and 6 run every row.
    Two further boundary rows keep quoted and nested-item paragraphs separate from the outer item's split.
    Four adjacent-list rows cover both bullet directions and three- and four-marker prefixes, keeping the existing lists separate, their later bytes unchanged and the returned caret before the split words.
    Three absorbed-child rows split at the start of star, numbered and mixed-marker items whose unchanged descendant lines were already part of Dispatch's paragraph or setext heading; they keep that exact reading and descendant bytes, type at the returned caret and restore the original selection with native Undo.
-   The container group freezes 195 non-timing titles; its six topic timings, two alternating timings, sixteen quoted-chain observations and eight old-client observations keep their own identities and thresholds.
+   `newline preserves a completed hard-break run: O2-hard-break-carrier` drives the reported full input at caret 23 and requires the ordinary `[]()` carrier, with caret 36 before More.
+   Its exact nested blocks keep Alpha as ancestor, both breaks in Zed's old paragraph, Bravo and Para in More's new item, and Charlie at the root.
+   The paragraph-inline comparison keeps every raw inline property except source positions: both parsed `break` nodes and the exact zero-child empty link remain visible, and no HTML, image, mark or nonempty wrapper is ignored.
+   Typing `Zed` changes only More's paragraph to ZedMore; both breaks, the carrier and all later blocks remain.
+   `newline closes a prior fence without dropping separators: O7-closing-fence` presses Enter at 55 on the bare root marker and requires its replacement by `  ```\n\n\n`, keeping the original newline too, with caret 62.
+   Its preceding code stays empty in the Zero item, the later checked ZedBravo item stays at the root, and typing `Zed` creates a root paragraph between the lists without changing their content.
+   Both rows use the existing trusted-key, exact-text, focus, collapsed-selection, typed-ownership and native-Undo checks; the browser Job must observe their outcomes.
+   Two `control-intent-o2-hard-break-carrier` and `control-intent-o7-closing-fence` rows select those exact titles against the already-built `dist-pre-intent-contract`, with expected assertion failures rather than setup errors.
+   The historical split has no empty-link carrier, and its empty-root-item removal adds no closing fence; these source differences motivate the controls, not a claim that their browser failures have been observed.
+   The container group freezes 197 non-timing titles; its six topic timings, two alternating timings, sixteen quoted-chain observations and eight old-client observations keep their own identities and thresholds.
 
 Each row (`row-<label>`) is one spec file, with the grep after `::` in its entry, run by `bunx playwright test --workers=1 --retries=0 --reporter=line,json` on a database of its own.
 `row_verdict` of `scripts/e2e/lib/dispatch-browser-rows-job.py` in the tools checkout checks the exit and line report.
