@@ -998,3 +998,45 @@ func TestTheCatchUpReadKeepsAGenericPlanThatReadsEachTableThroughAnIndex(t *test
 		t.Errorf("the catch-up's generic plan reads %v, which no index condition keys:\n%s", unkeyed, plan)
 	}
 }
+
+// The catch-up's function sets its own plan_cache_mode (doc_catch_up_rows), so a session plans the
+// function's statement once and keeps that generic plan whatever plan_cache_mode the session runs
+// under: a session that planned it on each call would pay more for the planning than for the read.
+// A kept generic plan is a CachedPlan memory context of the session that names its statement's
+// text; a custom plan's context goes when its call ends. The session here asks for a custom plan
+// on every call, which only the function's own setting overrides.
+func TestTheCatchUpReadKeepsOneGenericPlanWhateverTheSessionsPlanMode(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	room := createIssueDocument(t, database, 1, "A paragraph.\n")
+	appendUpdates(t, NewPgVersioned(database), room, paragraphUpdate())
+	pooled, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a connection: %v", err)
+	}
+	// The session's setting must reach no other test's statement, so the connection leaves the
+	// pool and closes when the test ends.
+	conn := pooled.Hijack()
+	testcleanup.Add(t, func() { _ = conn.Close(context.Background()) })
+	if _, err := conn.Exec(ctx, "set plan_cache_mode = force_custom_plan"); err != nil {
+		t.Fatalf("set the session's plan_cache_mode: %v", err)
+	}
+	const calls = 8
+	for range calls {
+		if _, _, rows, err := readCatchUp(ctx, conn, room, 0); err != nil || len(rows) == 0 {
+			t.Fatalf("catch up the document from 0: %d rows, %v", len(rows), err)
+		}
+	}
+	// The pattern is a parameter: written in this query's text, it would match the plan of this
+	// query, which takes no parameter and so keeps a generic plan in any plan_cache_mode.
+	var kept int
+	if err := conn.QueryRow(ctx, `
+		select count(*) from pg_backend_memory_contexts where name = 'CachedPlan' and ident like $1
+	`, "%artifact_id = room%").Scan(&kept); err != nil {
+		t.Fatalf("read the session's cached plans: %v", err)
+	}
+	if kept != 1 {
+		t.Errorf("after %d catch-ups in a session whose plan_cache_mode is force_custom_plan, the session keeps %d generic plans of the catch-up function's statement, want 1", calls, kept)
+	}
+}

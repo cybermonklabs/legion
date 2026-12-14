@@ -100,7 +100,7 @@ var statusFrameShapes = []statusFrameShape{
 		expect: []string{frameAcknowledged, frameAcknowledged},
 		arrange: func(t *testing.T) *statusFramePage {
 			_, artifactID, serverURL := statusFrameRoom(t)
-			socket := dialStatusFramePage(t, serverURL, artifactID, writableStatusFramePage())
+			socket := dialWritableStatusFramePage(t, serverURL, artifactID)
 			socket.handshake()
 			socket.sendSync(ygsync.EncodeUpdate(typedParagraph(t, "An edit the room answers.")))
 			socket.readUntil("the room's SyncStatus for the edit", func() bool { return len(socket.statuses) == 2 })
@@ -126,7 +126,7 @@ var statusFrameShapes = []statusFrameShape{
 		expect: []string{frameAcknowledged},
 		arrange: func(t *testing.T) *statusFramePage {
 			_, artifactID, serverURL := statusFrameRoom(t)
-			socket := dialStatusFramePage(t, serverURL, artifactID, writableStatusFramePage())
+			socket := dialWritableStatusFramePage(t, serverURL, artifactID)
 			socket.handshake()
 			before := socket.awareness
 			socket.send(documentMessage(artifactID, hocuspocusQueryAwarenessType, nil))
@@ -140,11 +140,11 @@ var statusFrameShapes = []statusFrameShape{
 		expect: []string{frameAcknowledged},
 		arrange: func(t *testing.T) *statusFramePage {
 			_, artifactID, serverURL := statusFrameRoom(t)
-			socket := dialStatusFramePage(t, serverURL, artifactID, writableStatusFramePage())
+			socket := dialWritableStatusFramePage(t, serverURL, artifactID)
 			socket.handshake()
 			before := socket.updates
-			other := mustDialPage(t, serverURL, artifactID, writableStatusFramePage())
-			sendUpdate(t, other, artifactID, typedParagraph(t, "An edit another page of the room makes."))
+			other := dialWritableStatusFramePage(t, serverURL, artifactID)
+			other.sendSync(ygsync.EncodeUpdate(typedParagraph(t, "An edit another page of the room makes.")))
 			socket.readUntil("the other page's edit, relayed by the room", func() bool { return socket.updates > before })
 			return socket
 		},
@@ -156,7 +156,7 @@ var statusFrameShapes = []statusFrameShape{
 		expect: []string{frameAcknowledged, frameNoAnswer},
 		arrange: func(t *testing.T) *statusFramePage {
 			service, artifactID, serverURL := statusFrameRoom(t)
-			socket := dialStatusFramePage(t, serverURL, artifactID, writableStatusFramePage())
+			socket := dialWritableStatusFramePage(t, serverURL, artifactID)
 			socket.handshake()
 			// Every store before the edit's has landed, so the room's next durable append is the
 			// edit's own.
@@ -183,7 +183,7 @@ var statusFrameShapes = []statusFrameShape{
 		expect: []string{frameAcknowledged, frameAcknowledged, frameNotStored},
 		arrange: func(t *testing.T) *statusFramePage {
 			_, artifactID, serverURL := statusFrameRoom(t)
-			socket := dialStatusFramePage(t, serverURL, artifactID, writableStatusFramePage())
+			socket := dialWritableStatusFramePage(t, serverURL, artifactID)
 			socket.handshake()
 			// The page's client types a paragraph before the list, so the refusal names a clock past
 			// that edit's, and packages/proof-editor/tests/refusal-trace.test.ts plays both edits to
@@ -204,7 +204,7 @@ var statusFrameShapes = []statusFrameShape{
 		expect: []string{frameAcknowledged, frameAcknowledged},
 		arrange: func(t *testing.T) *statusFramePage {
 			service, artifactID, serverURL := statusFrameRoom(t)
-			socket := dialStatusFramePage(t, serverURL, artifactID, writableStatusFramePage())
+			socket := dialWritableStatusFramePage(t, serverURL, artifactID)
 			socket.handshake()
 			// The history's update types into a requirement its predecessor creates, on a base this
 			// room never held.
@@ -227,7 +227,10 @@ var statusFrameShapes = []statusFrameShape{
 			// both edits, so the trace carries the document the edits build on, which
 			// packages/proof-editor/tests/refusal-trace.test.ts builds its page on, and the SyncStep2
 			// still holds both. A page that held the document before it dialed is sent none of it.
+			// It holds that SyncStep1 from before its token, since the room can send it with its
+			// answer to the token.
 			socket.holdStep1 = true
+			socket.answerToken()
 			socket.sendSync(ygsync.EncodeSyncStep1(socket.doc))
 			socket.readUntil("the room's SyncStep1 and its document", func() bool { return socket.heldStep1 != nil && socket.step2s == 1 })
 			docspeer.Transact(socket.doc, typeParagraph(socket.doc, "An edit the SyncStep2 holds beside the list."))
@@ -392,15 +395,21 @@ func dialStatusFramePage(t *testing.T, serverURL, artifactID string, query url.V
 }
 
 // dialWritableStatusFramePage opens a page's socket as dialStatusFramePage does, presenting this
-// build's schema versions, and sends its token as the editor's provider does as its socket opens,
-// reading until the room answers it: a socket joins its room read-only, and that answer is what
-// makes it writable (Service.authorizeSchemaVersion).
+// build's schema versions, and makes it writable (answerToken).
 func dialWritableStatusFramePage(t *testing.T, serverURL, artifactID string) *statusFramePage {
 	t.Helper()
 	page := dialStatusFramePage(t, serverURL, artifactID, writableStatusFramePage())
-	page.send(hocuspocusTokenMessage(artifactID, strconv.Itoa(pmdoc.SchemaVersion())))
-	page.readUntil("the room's answer to the page's token", func() bool { return page.tokenAnswers == 1 })
+	page.answerToken()
 	return page
+}
+
+// answerToken sends the page's token as the editor's provider does as its socket opens, and reads
+// until the room answers it: a socket joins its room read-only, and that answer is what makes it
+// writable (Service.authorizeSchemaVersion).
+func (s *statusFramePage) answerToken() {
+	s.t.Helper()
+	s.send(hocuspocusTokenMessage(s.artifactID, strconv.Itoa(pmdoc.SchemaVersion())))
+	s.readUntil("the room's answer to the page's token", func() bool { return s.tokenAnswers == 1 })
 }
 
 // send writes message to the room and records it.
