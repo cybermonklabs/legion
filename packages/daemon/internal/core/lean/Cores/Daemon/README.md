@@ -3,7 +3,7 @@
 The composed step (`internal/core/daemon`) holds the one table of obligations that every pure core opens, closes and withdraws through the effects `Open`, `Close` and `Moot` of `internal/core`.
 Its generic part is the table: `StepTable` in `internal/core/daemon/table.go`.
 This directory holds its exact Lean copy, the copy's theorems, their witnesses and their planted faults.
-The routing of the delivery core's events into the composed step, `StepDelivery`, and its copy are described under "The delivery core's place" below; each other core's routing comes with that core's own files.
+The routing of the delivery core's events into the composed step, `StepDelivery`, and of the sessions core's, `StepSessions`, with their copies, are described under "The delivery core's place" and "The sessions core's place" below; each other core's routing comes with that core's own files.
 
 ## Files
 
@@ -108,9 +108,53 @@ The Go planted faults, subtests of `TestDeliveryStepAgreesWithLean`, each first 
 
 What the comparison does not show:
 
-- That either copy is right: it shows the Go and the Lean agree on the sequences drawn. No theorem is stated over `stepDelivery` yet.
+- That either copy is right: it shows the Go and the Lean agree on the sequences drawn. `DeliveryC5.lean` proves that the delivery core gives the table only Opens it takes and Moots by its withdrawal words.
 - The table's `refuse_open` and `refuse_end` after a routed event: the delivery core opens only the three named bounds, each episode above every one before it, and ends only episodes it opened, so no sequence reaches them.
-- That the delivery core's withdrawals end the table's entries: a Moot passes to the table with the delivery core's `By`, and only the table's withdrawing words end an entry. The delivery core moots by the producer's reason (`task_withdrawn`, `notice_withdrawn`), by `nothing left to say`, and by the sessions core's `Blocked` value, so an entry it withdrew stays in the table, reaches its points and tells its owner, until a Telling of it is carried.
+- That the delivery core's withdrawals end the table's entries beyond the fixed sequences: `TestEveryDeliveryMootEndsItsEntry` counts, on those sequences, each delivery Moot that names an entry and requires it to end it.
 - What happens to a Telling whose obligation ends first: the Telling stays, and its notice goes on, until a turn carries it; the table then hears a carried notice of no entry, which changes nothing.
 - The deep run of the routed comparison: the entry names one fuzz target, `FuzzStepAgreesWithLean`, so `FuzzDeliveryStepAgreesWithLean` runs only its seed corpus in CI.
 - The events of the delivery core's own generator that name an effect follow its own state, whose effect identities part from the routed state's at the first work point or telling, so after that most of them name no pending effect; the routed generator's own answers carry the routed state forward.
+
+## The sessions core's place
+
+`StepSessions` (`internal/core/daemon/sessions.go`) is the composed step of the sessions core (`internal/core/sessions`), the delivery core's place (`StepDelivery`, with the delivery core, the table and the `Tellings`) and the table.
+It gives each event to the core that owns it, and each request of one core to the other in the same step:
+
+- A `sessions` event goes to `sessions.Step`. Its `open`, `close` and `moot` (a declared wait's obligation) go to the table at the core's time (`State.Now` after its step); its `up`, `down`, `facts`, `tell` (as `notice_ready`) and `wake` (as `task_ready`) go to the delivery core at that time; every other effect passes out as a `sessions` effect.
+- A `delivery` event goes to `StepDelivery`, the delivery core's place. Its `need`, `no_need`, `replace`, `fail`, `progress`, `work` and `wait_ended` go to the sessions core at the delivery core's time after that step; every other effect of the place passes out as it is (`delivery` or `table`).
+- A `point` event goes to the table. `work_point` of a `deliver` or `notice` obligation goes to the delivery core's place as its `work_point` event, of a `wait` obligation to the sessions core, and of any other kind passes out; then the table hears the owner check of that obligation, so a wait the sessions core wakes at its work point tells no one, and one whose agent is not wanted stays open and tells its owner. `owner_notice` and `controller_notice` become a Telling of the delivery core's place, as in `StepDelivery`.
+
+Each core's effects are taken in the order the core makes them, each request at once, depth first.
+The chain of requests one event starts is bounded by `SessionsLimits.Depth` (`DefaultSessionsDepth`, 16): a request made with no requests left passes out as an effect of its core, and the runner gives it back as an event of the core it names.
+So the routing ends under every state, and its Lean copy recurses on the requests left.
+On the fixed sequences the longest chain under the default depth is four requests.
+
+Files:
+
+- `Sessions.lean`: the copy of `sessions.go`: `SessionsLimits`, `SessionsState`, `SessionsEvent`, `SessionsEffect`, `toDelivery`, `toSessions`, the routing (`Composing`, whose `route` recurses on the requests left) and `stepSessions`.
+- `SessionsWire.lean`: the byte encoding of those types, reusing `Cores/Sessions/Codec.lean`'s and `DeliveryWire.lean`'s instances, each law proved, and their round-trip marks.
+- `SessionsLink.lean`: the exports `cores_daemon_sessions_load`, `cores_daemon_sessions_step` and `cores_daemon_sessions_roundtrip`; `Link.lean` imports it and `Cores.Sessions.Link`, so the daemon package's test binary links one archive.
+
+The Go side:
+
+- `internal/core/daemon/sessions_test.go`: `TestStepSessionsRoutes`, a fixed case for the wait's wake at its work point (the wait ends, the wake's deliver obligation opens in the same step, no one is told) and for the `up`, `facts`, `down`, `tell`, `need`, `no_need`, `work` and `wait_ended` routes and a request at the depth; each case's control runs the same events under a wrong rule of the routing, and the check must fail there.
+- `internal/core/daemon/sessions_findings_test.go`: the two runs where a wait closes woken while no deliver obligation of its wake opens (below).
+- `internal/core/daemon/sessions_faults_test.go`: a copy of the routing, built from the cores' exported steps, that takes one wrong rule and names each branch it takes; `TestComposedCopyIsTheStepWithoutItsFault` pins the copy with no wrong rule to `StepSessions` and requires each wrong rule to change an answer of the fixed sequences.
+- `internal/core/daemon/sessions_generate_test.go`: the composed generator, which draws the sessions core's events with `internal/core/sessions/leancopy`'s generator and a drive that brings agents to ready, declares their waits and moves their issues to backlog and back, the delivery core's events of producers, the stream and executors over the same agents, the point events the table asked for (on time, early, late and twice), restarts of either core, point events that are no point and events of no kind; under the default and short table limits, a depth of 1, 2 or 16, and one start in three holding another core's obligation. `TestComposedSeedsReachEveryBranch` fails when the 12 fixed sequences stop reaching a branch of the routing, each request kind of each core and each work point rule among them.
+- `internal/core/daemon/sessions_lean_test.go`: `TestSessionsStepAgreesWithLean` compares the bytes of the whole next state and of every effect after each event of the fixed sequences, with the empty-not-nil check; `FuzzSessionsStepAgreesWithLean`; `TestSessionsCodecRoundTrip`.
+- `internal/core/daemon/leancopy/sessions.go`, `sessions_stub.go` and `sessions_codec.go`.
+
+The Go planted faults, subtests of `TestSessionsStepAgreesWithLean`, each first differing from the copy at the first event it changes: the routing drops the sessions core's wake; it drops the delivery core's work; it drops the sessions core's Open; it gives the delivery core a wake as a `notice_ready`; a request passes out although its call had requests left; a declared wait's work point goes to the delivery core; the owner check runs before a declared wait's work point.
+A request or an obligation given twice, or a Moot given as a Close, leaves the same answer, since each consumer ignores a repeat and the table ends a held entry by either; no comparison of answers sees it, and the Lean route theorems over the routing's calls refute it.
+
+Two rules of the cores make a declared wait close woken while no deliver obligation of its wake opens:
+
+- The sessions core reads an agent whose task a person stopped as wanted for its step (`eligible` does not read `TaskStopped`), so it wakes the agent's wait; the agent's facts say `task_stopped`, so the delivery core opens no obligation of the wake's task (`TestAStoppedTasksWorkerIsWokenWithNoObligation`).
+- The wake's task id is `wait:<agent>/<wait id>`: a second wake of the same wait id while the first wake's task is held is a repeat to the delivery core, which opens nothing; the second wait's work then rests on the first wake's obligation, which the table ends once a turn of its owner carries a notice of it (`TestASecondWakeOfOneWaitIDOpensNoObligation`).
+
+Each case fails once its core's rule changes so the wake's obligation opens.
+
+What the comparison does not show:
+
+- The deep run of the composed comparison: the entry names one fuzz target, `FuzzStepAgreesWithLean`, so `FuzzSessionsStepAgreesWithLean` runs only its seed corpus in CI.
+- A runner that gives a passed-out request back: `TestRunnerKeepsObligations` waits for the runner in `internal/corerun`.
