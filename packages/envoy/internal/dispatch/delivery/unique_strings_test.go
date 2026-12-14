@@ -10,8 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/citebody"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/distinct"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // appendUniqueByScan is how delivery kept each value once before distinct.Strings: a scan of the
@@ -30,7 +28,7 @@ func appendUniqueByScan(list []string, values ...string) []string {
 // fixed seed (pools of 1 to 5,000 values, so from all repeats to all distinct; values that differ
 // only in case, in a trailing space or in a two-byte letter; the empty string), and over the
 // values delivery's finders read from generated text (issue keys, body and commit Dispatch
-// trailers, session trailers and canonical cited URLs), distinct.Strings keeps what the scan
+// trailers, session trailers and cited URLs), distinct.Strings keeps what the scan
 // kept, in the same order. Subjects beginning with dispatch: remain mentions, not trailers;
 // repeats and mixed case keep their old answers. Every finder answers a non-nil empty list.
 func TestUniqueStringsAnswersAsTheScanDid(t *testing.T) {
@@ -78,7 +76,6 @@ func TestUniqueStringsAnswersAsTheScanDid(t *testing.T) {
 		}
 		trailerTexts++
 	}
-	renames := refs.NewRenames([]store.RepoRename{{From: "acme/old", To: "acme/widgets"}})
 	for range 500 {
 		var body strings.Builder
 		var commits []string
@@ -117,14 +114,14 @@ func TestUniqueStringsAnswersAsTheScanDid(t *testing.T) {
 		slices.SortStableFunc(citations, func(a, b wholeBodyCitation) int { return cmp.Compare(a.at, b.at) })
 		wantURLs := []string{}
 		for _, citation := range citations {
-			wantURLs = appendUniqueByScan(wantURLs, renames.CanonicalURL(citation.url))
+			wantURLs = appendUniqueByScan(wantURLs, citation.url)
 		}
-		if got := citedIssues(renames, "acme/old", citebody.New(text, nil)); !slices.Equal(got, wantURLs) {
+		if got := citedIssues("acme/old", citebody.New(text, nil)); !slices.Equal(got, wantURLs) {
 			t.Fatalf("citedIssues keeps %v, want the scan's %v", got, wantURLs)
 		}
 	}
-	if uniqueKeys("") == nil || uniqueKeys() == nil || trailerKeys("") == nil || commitTrailerKeys(nil) == nil || sessionTrailers(nil) == nil || citedIssues(refs.Renames{}, "acme/widgets", citebody.New("", nil)) == nil {
+	if uniqueKeys("") == nil || uniqueKeys() == nil || trailerKeys("") == nil || commitTrailerKeys(nil) == nil || sessionTrailers(nil) == nil || citedIssues("acme/widgets", citebody.New("", nil)) == nil {
 		t.Errorf("a reading that finds nothing answers nil, want an empty list: a nil stored input means it was never read")
 	}
-	t.Logf("%d sequences, %d key texts, %d session trailer texts, 500 Dispatch trailer bodies and commit lists, 500 canonical citation bodies compared with the scan", sequences, keyTexts, trailerTexts)
+	t.Logf("%d sequences, %d key texts, %d session trailer texts, 500 Dispatch trailer bodies and commit lists, 500 citation bodies compared with the scan", sequences, keyTexts, trailerTexts)
 }

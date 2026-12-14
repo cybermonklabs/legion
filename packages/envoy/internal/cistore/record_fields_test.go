@@ -84,7 +84,7 @@ func TestAFieldPreservingWriterSettlesEachVerifiedClaimOnOneAnswer(t *testing.T)
 			}
 			z, pub := testSummarizer(s, 0), &recPub{}
 			pass := func() {
-				z.pass(pub, logging.New("test"), fake.Now().UnixMilli())
+				z.pass(t.Context(), pub, logging.New("test"), fake.Now().UnixMilli())
 			}
 			captureRequest := func() (State, contracts.CIVerifyRequest) {
 				t.Helper()
@@ -619,5 +619,163 @@ func TestRecordMetadataLeavesTheSnapshotUnchanged(t *testing.T) {
 	st.SettledHash = before
 	if st.Hash() != before {
 		t.Fatal("the saved settled hash moved the snapshot")
+	}
+}
+
+// concludedHashHead is a record with runs, a suite and a status and no concluded run.
+func concludedHashHead() State {
+	return State{
+		Owner: "acme", Repo: "widgets", Number: "7", SHA: "0123456789abcdef0123456789abcdef01234567",
+		Checks: map[string]Check{
+			"build":    {Name: "build", CheckRunID: 11, AppID: "15368", URL: "https://github.com/acme/widgets/runs/11", Status: "completed", Conclusion: "success", ObservedAt: "2026-11-17T06:00:00Z"},
+			"go-tests": {Name: "go-tests", CheckRunID: 300, AppID: "15368", URL: "https://github.com/acme/widgets/runs/300", Status: "completed", Conclusion: "skipped", ObservedAt: "2026-11-17T06:02:00Z"},
+			"lint":     {Name: "lint", CheckRunID: 12, URL: "https://github.com/acme/widgets/runs/12", Status: "in_progress", ObservedAt: "2026-11-17T06:01:00Z"},
+		},
+		Suites:     map[string]Suite{"900": {ID: "900", AppID: "15368", Status: "completed", Conclusion: "failure", ObservedAt: "2026-11-17T06:00:00Z"}},
+		Statuses:   map[string]Status{"ci/x": {Context: "ci/x", State: "failure", CreatedAt: "2026-11-17T06:00:00Z"}},
+		Generation: 3,
+	}
+}
+
+// concludedHashGolden is concludedHashHead's snapshot as the listener of the release before
+// Check.Concluded wrote it, computed on that release's State.Hash.
+const concludedHashGolden = "cad568f917434a8b622f4ceb0d1717189c656f10a9d5fc42bec834e394b6a625"
+
+// concludedHeadWith is concludedHashHead with go-tests keeping run as its concluded run.
+func concludedHeadWith(run ConcludedRun) State {
+	st := concludedHashHead()
+	check := st.Checks["go-tests"]
+	check.Concluded = run
+	st.Checks["go-tests"] = check
+	return st
+}
+
+// concludedFailure is the failed run concludedHeadWith's go-tests keeps below its skipped run.
+var concludedFailure = ConcludedRun{CheckRunID: 200, Conclusion: "failure", URL: "https://github.com/acme/widgets/runs/200", ObservedAt: "2026-11-17T06:01:30Z"}
+
+// A record that keeps no concluded run hashes byte for byte as the release before the field
+// hashed it, so no deployed record's snapshot moves when this release reads it. A concluded run
+// moves the snapshot, and so does a new id or conclusion of it, so the head settles again; a new
+// link or time of it alone does not, as a run's does not.
+func TestARecordWithoutAConcludedRunHashesAsTheReleaseBefore(t *testing.T) {
+	if got := concludedHashHead().Hash(); got != concludedHashGolden {
+		t.Fatalf("the snapshot of a record with no concluded run is %s, want the release before's %s", got, concludedHashGolden)
+	}
+	withFailure := concludedHeadWith(concludedFailure).Hash()
+	if withFailure == concludedHashGolden {
+		t.Fatal("a concluded run left the snapshot as it was")
+	}
+	for _, tc := range []struct {
+		name  string
+		edit  func(run *ConcludedRun)
+		moves bool
+	}{
+		{"a new conclusion", func(run *ConcludedRun) { run.Conclusion = "timed_out" }, true},
+		{"a new id", func(run *ConcludedRun) { run.CheckRunID = 201 }, true},
+		{"a new link", func(run *ConcludedRun) { run.URL = "https://github.com/acme/widgets/runs/200/attempts/2" }, false},
+		{"a new time", func(run *ConcludedRun) { run.ObservedAt = "2026-11-17T06:01:40Z" }, false},
+	} {
+		run := concludedFailure
+		tc.edit(&run)
+		if moved := concludedHeadWith(run).Hash() != withFailure; moved != tc.moves {
+			t.Errorf("%s of the concluded run moved the snapshot %v, want %v", tc.name, moved, tc.moves)
+		}
+	}
+}
+
+// deployedCheck is Check as the release before Check.Concluded declares it: the shape that
+// release's listener reads a record's checks in.
+type deployedCheck struct {
+	Name        string     `json:"name,omitempty"`
+	CheckRunID  checkRunID `json:"check_run_id,omitempty"`
+	AppID       string     `json:"app_id,omitempty"`
+	MergeWindow bool       `json:"merge_window,omitempty"`
+	URL         string     `json:"url"`
+	Status      string     `json:"status"`
+	Conclusion  string     `json:"conclusion"`
+	ObservedAt  string     `json:"observed_at"`
+}
+
+// deployedSummary is Summary as the release before Summary.ConcludedRuns declares it: the shape
+// a consumer built on that release reads a settlement in.
+type deployedSummary struct {
+	Kind                 string         `json:"kind"`
+	Repo                 string         `json:"repo"`
+	Number               string         `json:"number"`
+	SHA                  string         `json:"sha"`
+	CheckRuns            []CheckRunRef  `json:"check_runs"`
+	Generation           uint64         `json:"generation"`
+	Snapshot             string         `json:"snapshot"`
+	SupersededSettlement string         `json:"superseded_settlement,omitempty"`
+	Failed               StatusGroup    `json:"failed"`
+	Running              StatusGroup    `json:"running"`
+	Passed               StatusGroup    `json:"passed"`
+	Queued               StatusGroup    `json:"queued"`
+	Cancelled            StatusGroup    `json:"cancelled"`
+	Skipped              StatusGroup    `json:"skipped"`
+	FailingChecks        []FailingCheck `json:"failing_checks"`
+	Statuses             []StatusRef    `json:"statuses,omitempty"`
+}
+
+// A reader of the release before reads a record that keeps a concluded run, and a settlement that
+// names one, with every field it knows as written, and ignores the new one: its listener writes
+// the check again without it, as it drops a later listener's AppID, and its consumer decides by
+// check_runs and the groups, which the concluded run does not change.
+func TestAReaderOfTheReleaseBeforeIgnoresTheConcludedRun(t *testing.T) {
+	st := concludedHeadWith(concludedFailure)
+	raw, err := json.Marshal(st)
+	if err != nil {
+		t.Fatalf("encode the record: %v", err)
+	}
+	var wire struct {
+		Checks map[string]map[string]json.RawMessage `json:"checks"`
+	}
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		t.Fatalf("decode the record's wire checks: %v", err)
+	}
+	if _, ok := wire.Checks["go-tests"]["concluded"]; !ok {
+		t.Fatalf("the record does not write the concluded run: %s", raw)
+	}
+	var deployed struct {
+		Checks map[string]deployedCheck `json:"checks"`
+	}
+	if err := json.Unmarshal(raw, &deployed); err != nil {
+		t.Fatalf("the release before's listener cannot read a record with a concluded run: %v", err)
+	}
+	for name, check := range st.Checks {
+		want := deployedCheck{Name: check.Name, CheckRunID: check.CheckRunID, AppID: check.AppID, MergeWindow: check.MergeWindow, URL: check.URL, Status: check.Status, Conclusion: check.Conclusion, ObservedAt: check.ObservedAt}
+		if got := deployed.Checks[name]; got != want {
+			t.Errorf("the release before reads %s as %+v, want %+v", name, got, want)
+		}
+	}
+	rewritten, err := json.Marshal(deployed.Checks["go-tests"])
+	if err != nil {
+		t.Fatalf("encode the check as the release before writes it: %v", err)
+	}
+	var again Check
+	if err := json.Unmarshal(rewritten, &again); err != nil || again.Concluded != (ConcludedRun{}) {
+		t.Fatalf("the release before writes the check again as %s (%v), want it without its concluded run", rewritten, err)
+	}
+
+	sum := SummaryOf(st)
+	if want := []ConcludedRunRef{{Name: "go-tests", ID: 200, Conclusion: "failure", Group: "failed"}}; !slices.Equal(sum.ConcludedRuns, want) {
+		t.Fatalf("the settlement names concluded runs %+v, want %+v", sum.ConcludedRuns, want)
+	}
+	payload, err := json.Marshal(sum)
+	if err != nil {
+		t.Fatalf("encode the settlement: %v", err)
+	}
+	var read deployedSummary
+	if err := json.Unmarshal(payload, &read); err != nil {
+		t.Fatalf("a consumer of the release before cannot read a settlement with concluded_runs: %v\n%s", err, payload)
+	}
+	want := deployedSummary{
+		Kind: sum.Kind, Repo: sum.Repo, Number: sum.Number, SHA: sum.SHA, CheckRuns: sum.CheckRuns, Generation: sum.Generation,
+		Snapshot: sum.Snapshot, SupersededSettlement: sum.SupersededSettlement, Failed: sum.Failed, Running: sum.Running,
+		Passed: sum.Passed, Queued: sum.Queued, Cancelled: sum.Cancelled, Skipped: sum.Skipped, FailingChecks: sum.FailingChecks,
+		Statuses: sum.Statuses,
+	}
+	if !reflect.DeepEqual(read, want) {
+		t.Fatalf("a consumer of the release before reads the settlement as\n%+v\nwant\n%+v", read, want)
 	}
 }

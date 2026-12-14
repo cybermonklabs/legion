@@ -58,6 +58,7 @@ go_test(
         "person_standing_test.go",
         "person_subject_test.go",
         "project_standing_test.go",
+        "refresh_tokens_redeemable_test.go",
         "signin_status_test.go",
         "store_test.go",
         "token_issuer_test.go",

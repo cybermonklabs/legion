@@ -3,7 +3,7 @@
 A proof's last line, and the mark it rests on: the one rule for every script here whose `EXIT` trap prints PASS.
 Sourced by each of them, never run.
 Every other `EXIT` trap here that prints a verdict prints FAIL only, from a mark of its own, and its script does not source the lib.
-[`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh) and [`lib/two-builds.sh`](./two-builds.md#libtwo-buildssh) source it for the proofs that make their runs, and `burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `cache-remake-kind.sh`, `issue-pod-start-kind.sh`, `dispatch-claimant-delivery.sh`, `dispatch-served-addresses.sh`, `verification-results.sh`, `typed-block-parity.sh`, `plan-pointer-drive.sh`, `dispatch-session-settings.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, `hook-prompt-two-builds.sh` and `tar-pin.sh` source it themselves.
+[`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh) and [`lib/two-builds.sh`](./two-builds.md#libtwo-buildssh) source it for the proofs that make their runs, and `burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `cache-remake-kind.sh`, `issue-pod-start-kind.sh`, `claude-plugin-layout-kind.sh`, `dispatch-claimant-delivery.sh`, `dispatch-served-addresses.sh`, `verification-results.sh`, `typed-block-parity.sh`, `plan-pointer-drive.sh`, `dispatch-session-settings.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, `hook-prompt-two-builds.sh` and `tar-pin.sh` source it themselves.
 
 ```sh
 . "$root/scripts/e2e/lib/run-verdict.sh"     # sourced, never run
@@ -66,5 +66,7 @@ A `run_end` put last in `controller-sweep-kind.sh`'s `left()`, which the script 
 A call of `busy-relaunch-delivery.sh`'s `negative_control` with `&& note x` after it on its line fails it too, since `note x` runs after the call.
 A one-line `if …; then …; fi` in an `else` branch, with more after its `fi` or not, closes its own `if`, and so does a `fi` before a comment, so the line after the outer `fi` is still read.
 `lib/approved-version-news-runs.test.ts` drives the real `approved-version-news.sh --part one` over stand-ins of `go`, the `nats-server`, `python3` and the driver (`lib/live-daemon-proof-fixture.ts`), killed in its setup and in its driver by a signal to the whole process group, and run to its end.
-It also drives both parts over the same stand-ins, from a scratch checkout whose first commit is its base, whose next commit is the change, and whose `HEAD` names that change in its copy of the script's `news_change`.
+It also drives both parts over the same stand-ins, from a scratch checkout whose first commit is its base, whose next commit is the change, and whose `HEAD` names that change in its copy of the script's `news_change`, with prompt inputs this harness owns.
+Part two receives that base's prompt files rather than `HEAD`'s.
 It also drives the script, both parts and `--control`, from a branch merged forward past main's commit that brings the change, where the base is that commit's parent and the merge base of `HEAD` and `origin/main` holds the change, and from a clone that holds no commit `news_change` names, a `HEAD` that does not descend from it and a clone that lacks its parent, which the script refuses.
+An explicit `--base-commit` bypasses `news_base` for that control.

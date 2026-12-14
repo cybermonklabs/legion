@@ -527,7 +527,7 @@ func toggleAskInDocument(t *testing.T, service *Service, serverURL, artifactID s
 // returns the peer's client id once the peer has sent its first update and the room is resident.
 func runPeerRounds(t *testing.T, service *Service, serverURL, artifactID string, gap time.Duration, label string, round func(*crdt.YXmlFragment) []func(*crdt.Transaction)) crdt.ClientID {
 	t.Helper()
-	peer := connectPeer(t, serverURL, artifactID, "alice")
+	peer := connectWriter(t, serverURL, artifactID, "alice")
 	fragment := peer.Doc.GetXmlFragment(fragmentName)
 	stopped := make(chan struct{})
 	first := make(chan struct{})
@@ -628,10 +628,11 @@ func keepUp(service *Service, artifactID string, peer *crdt.Doc, stopped <-chan 
 	}
 }
 
-// awaitPeerApplied waits until the room holds every update peer has made, or until peer's reader
-// has stopped, and fails the test in the second case, naming what stopped it. The wait has no
-// bound but the test binary's own (waitFor), so only a fact may end it: the room applying the
-// updates, or the reader ending, after which nothing the peer does reaches this wait again.
+// awaitPeerApplied waits until the room has applied and counted for the store every update peer
+// has made, or until peer's reader has stopped, and fails the test in the second case, naming what
+// stopped it. The wait has no bound but the test binary's own (waitFor), so only a fact may end
+// it: the room applying the updates, or the reader ending, after which nothing the peer does
+// reaches this wait again.
 // Waiting for the first fact alone holds a soak whose peer the server has closed until the
 // binary's deadline: a planted close did so at 150.03 s under -timeout 3m, and under CI's 60m it
 // would hold the leg for most of an hour. In job 140239891619, before waitFor lost its span, the
@@ -662,6 +663,32 @@ func awaitPeerApplied(t *testing.T, service *Service, artifactID string, peer *d
 		return present && clock >= sent
 	})
 	if !ended {
+		// The clock does not move for a deletion, and the room renders an update before its
+		// observers have counted it for the store, which the caller's wait for the room's appends
+		// reads (ygo fires observers once the commit has released the document). The room takes
+		// the peer's messages one at a time, applying each and running its observers before it
+		// reads the next, so its answer to an ask sent after the peer's last update is the fact;
+		// an ask that cannot be sent, or a reader that ends first, leaves the clock read above.
+		for drained := false; !drained; {
+			select {
+			case <-peer.Answers:
+			default:
+				drained = true
+			}
+		}
+		if err := peer.AskForDocument(); err != nil {
+			return
+		}
+		waitFor(t, 0, "the room to answer the peer's ask sent after its last update, or the peer's reader to end", func() bool {
+			select {
+			case <-peer.Answers:
+				return true
+			case <-peer.Ended:
+				return true
+			default:
+				return false
+			}
+		})
 		return
 	}
 	// An update the room applied as the reader ended still counts.

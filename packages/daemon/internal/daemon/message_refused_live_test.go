@@ -86,7 +86,7 @@ const (
 	// (earlierNoticeFor) for a few rungs of its backoff.
 	refusedWithin = 5 * time.Minute
 	// refusedSettle is how long after the last first refusal the step counts the publishes again: a
-	// row the daemon retried is due again a second after its failure (record.RetryBackoff), and its
+	// row the daemon retried is due again a second after its failure (fault.Backoff), and its
 	// lane runs it at its timer or at the outbox's next sweep at the latest, so a retried row is
 	// published again well inside two sweeps.
 	refusedSettle = 2*outboxLease + 10*time.Second

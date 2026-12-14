@@ -32,6 +32,7 @@ import (
 func TestOwedKeysRecordWhatEachDestinationStillOwes(t *testing.T) {
 	t.Parallel()
 	topic := "notifications.dispatch.issue.T-1.message.created"
+	projectTopic := contracts.DispatchIssueSubject("TT", "T-1", "message.created")
 	s1 := contracts.LegacyAgentSubject("s1")
 	roleTopic := contracts.RoleTopicPrefix + "reviewer"
 	for _, row := range []struct {
@@ -43,8 +44,16 @@ func TestOwedKeysRecordWhatEachDestinationStillOwes(t *testing.T) {
 	}{
 		{
 			name:  "the topic family and a session's subject, neither reached",
-			event: batchEvent{destinationsOf: []destination{{subject: topic}, {subject: s1}}},
+			event: batchEvent{destinationsOf: []destination{{subject: topic}, {subject: projectTopic}, {subject: s1}}},
 			want:  []string{model.OwedTopicFamily, s1},
+		},
+		{
+			name: "the legacy subject reached but the project subject still owed",
+			event: batchEvent{
+				delivered:      map[string]struct{}{topic: {}},
+				destinationsOf: []destination{{subject: topic}, {subject: projectTopic}},
+			},
+			want: []string{model.OwedTopicFamily},
 		},
 		{
 			name: "a role route resolved to a holder, recorded as its role topic",

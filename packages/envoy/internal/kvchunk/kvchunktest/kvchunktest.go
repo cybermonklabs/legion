@@ -13,6 +13,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -24,10 +25,12 @@ import (
 const MaxPayload = 64 << 10
 
 // SmallPayloadNATS starts a NATS server of the test's own, with JetStream, whose max payload is
-// MaxPayload (SmallPayloadURL), and connects to it.
+// MaxPayload (SmallPayloadURL), and connects to it. The connection is a fixture's
+// (bustest.Fixture), so a store opened on it creates the copied bucket it finds missing,
+// since no listener creates one.
 func SmallPayloadNATS(t *testing.T) *natsgo.Conn {
 	t.Helper()
-	conn := testnats.Connect(t, SmallPayloadURL(t))
+	conn := bustest.Fixture(testnats.Connect(t, SmallPayloadURL(t)))
 	t.Cleanup(conn.Close)
 	if got := conn.MaxPayload(); got != MaxPayload {
 		t.Fatalf("the server's max payload is %d bytes, want %d", got, MaxPayload)

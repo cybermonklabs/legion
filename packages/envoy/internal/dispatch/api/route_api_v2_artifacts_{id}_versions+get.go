@@ -20,6 +20,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Query:    artifactVersionsV2Query{},
 		Shape:    routeShape{Status: http.StatusOK, Response: page[model.Version]{}},
 		IDs:      v2DocumentIDs(),
-		Refusals: listRefusals(documentMissingRefusal),
+		Refusals: listRefusals(documentMissingRefusal, documentDeletedRefusal),
 	}
 })

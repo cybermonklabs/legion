@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -34,17 +35,20 @@ const noDockerForLeftSettings = "no docker on PATH, so the test cannot start the
 
 // The test's two waits, which give a left timeout of 50 ms time to act inside a transaction of the
 // client, whose own statements end before one would. The admin holds the row of the case's session
-// FOR UPDATE for leftRowHold while the client's Append waits for it, which a left
-// statement_timeout or lock_timeout of 50 ms cancels; and the tracer waits leftPause, sending
-// nothing, before the second statement of the case's first Read transaction, in which a left
-// idle_in_transaction_session_timeout of 50 ms ends the connection.
+// FOR UPDATE while the client's Append waits for it, for leftRowHold from the moment the watcher
+// sees the Append wait (heldAppend), which a left statement_timeout or lock_timeout of 50 ms
+// cancels; and the tracer waits leftPause, sending nothing, before the second statement of the
+// case's first Read transaction, in which a left idle_in_transaction_session_timeout of 50 ms ends
+// the connection.
 const (
 	leftRowHold = 150 * time.Millisecond
 	leftPause   = 150 * time.Millisecond
 )
 
-// leftBound bounds each of the test's waits for a backend to leave pg_stat_activity once its
-// client's Terminate went, and for the server's log to hold a line the test's own statement wrote.
+// leftBound bounds each of the test's waits for the server to show what a backend did: for a
+// backend to leave pg_stat_activity once its client's Terminate went, for the server's log to hold
+// a line the test's own statement wrote, and for the client's Append to wait for the row the admin
+// holds.
 const leftBound = 10 * time.Second
 
 // leftServerPort is PostgreSQL 16's port, which names its unix socket in its directory:
@@ -74,8 +78,7 @@ fi
 initdb --pgdata=/tmp/data --username=postgres --auth=trust --encoding=UTF8 --no-sync >/dev/null
 exec postgres -D /tmp/data -c listen_addresses= -c unix_socket_directories=/server \
 	-c log_destination=jsonlog -c logging_collector=on -c log_directory=/server/log -c log_filename=server.log \
-	-c log_rotation_age=0 -c log_rotation_size=0 -c log_min_duration_statement=0 -c log_min_error_statement=error \
-	-c pg_textsearch.compress_segments=off`
+	-c log_rotation_age=0 -c log_rotation_size=0 -c log_min_duration_statement=0 -c log_min_error_statement=error`
 
 // The PgBouncer entries of the pooled run (startLeftServers), each to the server as its superuser,
 // postgres, so that a client of a pool may leave every entry and send SET SESSION AUTHORIZATION:
@@ -519,7 +522,7 @@ func (m controlClient) written(ctx context.Context, path string) (time.Time, boo
 	err := beforeOpenings(ctx, m.c, true, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, "SELECT mtime_ms FROM public.omp_session_files WHERE path = $1", path).Scan(&mtime)
 	})
-	if isUndefinedTable(err) || errors.Is(err, pgx.ErrNoRows) {
+	if tableMissing(err) || errors.Is(err, pgx.ErrNoRows) {
 		return time.Time{}, false, nil
 	}
 	if err != nil {
@@ -535,7 +538,7 @@ func (m controlClient) findByID(ctx context.Context, id string) (string, bool, e
 		return tx.QueryRow(ctx, "SELECT path FROM public.omp_session_files WHERE right(path, $1) = $2 ORDER BY mtime_ms DESC, path ASC LIMIT 1",
 			utf8.RuneCountInString(suffix), suffix).Scan(&path)
 	})
-	if isUndefinedTable(err) || errors.Is(err, pgx.ErrNoRows) {
+	if tableMissing(err) || errors.Is(err, pgx.ErrNoRows) {
 		return "", false, nil
 	}
 	return path, err == nil, err
@@ -565,7 +568,7 @@ func (m controlClient) read(ctx context.Context, path string) ([]byte, bool, err
 		}
 		return rows.Err()
 	})
-	if isUndefinedTable(err) || (err == nil && !ok) {
+	if tableMissing(err) || (err == nil && !ok) {
 		return nil, false, nil
 	}
 	return buffer.Bytes(), err == nil, err
@@ -689,15 +692,36 @@ func pauseInNextTransaction(trace *tracer) {
 }
 
 // backendReads is the backend a statement on conn reaches and probe, an expression of one text
-// value, as it reads there ("" for no probe), in one statement of the test's own.
+// value, as it reads there ("" for no probe), in one statement of the test's own (ownRead).
 func backendReads(ctx context.Context, conn *pgx.Conn, probe string) (uint32, string, error) {
 	if probe == "" {
 		probe = "''"
 	}
 	var pid int32
 	var value string
-	err := conn.QueryRow(ctx, testMark+"SELECT pg_catalog.pg_backend_pid(), "+probe).Scan(&pid, &value)
+	err := ownRead(func() error {
+		return conn.QueryRow(ctx, testMark+"SELECT pg_catalog.pg_backend_pid(), "+probe, pgx.QueryExecModeExec).Scan(&pid, &value)
+	})
 	return uint32(pid), value, err
+}
+
+// ownRead runs read, a read of the test's own on a backend that may hold a left statement_timeout
+// of 50 ms, again while that timeout cancels it (SQLSTATE 57014), until leftBound has passed. A
+// statement after the left SET runs under it, a BEGIN or a SET LOCAL as much as a read, so no
+// statement can read the backend out of its reach, and on a slow server a read runs past 50 ms.
+// A cancelled read changes nothing on the backend, so its next try reads the backend as it was.
+// read sends each statement on the unnamed prepared statement (pgx's QueryExecModeExec), which
+// leaves no named one behind on the server or in PgBouncer for its next try to collide with; the
+// simple protocol would too, but pgx refuses it under a left client_encoding or
+// standard_conforming_strings. No o.ran records a read, so the client's own operations alone
+// decide the statement_timeout control.
+func ownRead(read func() error) error {
+	for start := time.Now(); ; {
+		err := read()
+		if sqlstate(err) != "57014" || time.Since(start) >= leftBound {
+			return err
+		}
+	}
 }
 
 // stored is the row the tables hold at path, as admin reads it byte for byte, with its parts in
@@ -747,19 +771,24 @@ const noRow = "no row, parts []"
 // nothing: each must hold no row, since every statement of the client names public.<table> and
 // pg_temp is last on the search_path the openings pin.
 func temporaryFailure(ctx context.Context, conn *pgx.Conn) string {
-	rows, err := conn.Query(ctx, testMark+"SELECT c.relname::text FROM pg_catalog.pg_class c "+
-		"WHERE c.relnamespace = pg_catalog.pg_my_temp_schema() AND c.relkind = 'r' ORDER BY c.relname")
-	if err != nil {
-		return fmt.Sprintf("list the backend's temporary tables: %v", err)
-	}
-	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
+	var names []string
+	if err := ownRead(func() error {
+		rows, err := conn.Query(ctx, testMark+"SELECT c.relname::text FROM pg_catalog.pg_class c "+
+			"WHERE c.relnamespace = pg_catalog.pg_my_temp_schema() AND c.relkind = 'r' ORDER BY c.relname", pgx.QueryExecModeExec)
+		if err != nil {
+			return err
+		}
+		names, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	}); err != nil {
 		return fmt.Sprintf("list the backend's temporary tables: %v", err)
 	}
 	var failures []string
 	for _, name := range names {
 		var held int64
-		if err := conn.QueryRow(ctx, testMark+"SELECT count(*) FROM pg_temp."+pgx.Identifier{name}.Sanitize()).Scan(&held); err != nil {
+		if err := ownRead(func() error {
+			return conn.QueryRow(ctx, testMark+"SELECT count(*) FROM pg_temp."+pgx.Identifier{name}.Sanitize(), pgx.QueryExecModeExec).Scan(&held)
+		}); err != nil {
 			failures = append(failures, fmt.Sprintf("count the rows of pg_temp.%s: %v", name, err))
 		} else if held != 0 {
 			failures = append(failures, fmt.Sprintf("the temporary table %s holds %d rows, want none: a statement of the client wrote it", name, held))
@@ -925,7 +954,7 @@ func (r *leftRun) operate(t *testing.T, client leftClient, trace *tracer, backen
 	}
 	watched := cmp.Or(inside, backend)
 	shown, err := r.heldAppend(ctx, client, path, watched, o)
-	if err != nil || shown == "" {
+	if err != nil {
 		o.fail(condApp, "pg_stat_activity never showed backend %d waiting for the row the admin held (%v)", watched, err)
 	} else if shown != clientName {
 		o.fail(condApp, "while it waited for the row, pg_stat_activity showed backend %d's application_name as %q, want %q", watched, shown, clientName)
@@ -949,9 +978,11 @@ func (r *leftRun) operate(t *testing.T, client leftClient, trace *tracer, backen
 }
 
 // heldAppend runs the client's Append to the session at path while the admin holds its row FOR
-// UPDATE for leftRowHold, and answers the application_name the watcher read in pg_stat_activity for
-// backend while it waited for that row, "" where it never saw it wait, or why the admin could not
-// hold the row.
+// UPDATE, and answers the application_name the watcher read in pg_stat_activity for backend while
+// it waited for that row, or "" and why the watcher never saw it wait, or why the admin could not
+// hold the row. The admin holds the row until the watcher sees backend wait for it, and from then on
+// for leftRowHold, so the Append waits at least that long however late its statements reach the
+// server. The watcher stops at leftBound, or once the Append returned without being seen waiting.
 func (r *leftRun) heldAppend(ctx context.Context, client leftClient, path string, backend uint32, o *leftOutcome) (string, error) {
 	lock, err := r.admin.Begin(ctx)
 	if err != nil {
@@ -965,50 +996,86 @@ func (r *leftRun) heldAppend(ctx context.Context, client leftClient, path string
 		}
 		return "", fmt.Errorf("hold the session's row: %w", err)
 	}
-	held := time.Now()
 	done := make(chan error, 1)
 	go func() { done <- client.appendTo(ctx, path, int64(len(leftFirst)), leftAppended, leftAppendedAt) }()
-	shown := ""
-	for shown == "" && time.Since(held) < leftRowHold {
+	var appended, unseen, read error
+	returned, seen, shown := false, false, ""
+	for watching := time.Now(); !seen && !returned; {
+		if time.Since(watching) >= leftBound {
+			unseen = fmt.Errorf("the Append did not wait for the row within %s (the watcher's last read: %v)", leftBound, read)
+			break
+		}
 		var name string
 		var waiting bool
-		if err := r.watcher.QueryRow(ctx, "SELECT application_name, "+lockwaittest.Waiting+" FROM pg_catalog.pg_stat_activity WHERE pid = $1",
-			int64(backend)).Scan(&name, &waiting); err == nil && waiting {
-			shown = name
-		} else {
-			time.Sleep(5 * time.Millisecond)
+		read = r.watcher.QueryRow(ctx, "SELECT application_name, "+lockwaittest.Waiting+" FROM pg_catalog.pg_stat_activity WHERE pid = $1",
+			int64(backend)).Scan(&name, &waiting)
+		if read == nil && waiting {
+			seen, shown = true, name
+			continue
+		}
+		select {
+		case appended = <-done:
+			returned = true
+			unseen = errors.New("the Append returned before the watcher saw it wait for the row")
+		case <-time.After(5 * time.Millisecond):
 		}
 	}
-	time.Sleep(time.Until(held.Add(leftRowHold)))
+	if seen {
+		time.Sleep(leftRowHold)
+	}
 	if err := lock.Commit(ctx); err != nil {
 		_ = lock.Rollback(ctx)
 		return shown, fmt.Errorf("release the session's row: %w", err)
 	}
-	select {
-	case err = <-done:
-	case <-time.After(leftBound):
-		err = fmt.Errorf("Append did not return within %s of the row's release", leftBound)
+	if !returned {
+		select {
+		case appended = <-done:
+		case <-time.After(leftBound):
+			appended = fmt.Errorf("Append did not return within %s of the row's release", leftBound)
+		}
 	}
-	if o.ran("Append", err) != nil {
-		o.fail(condOperations, "Append while the admin held the row for %s = %v", leftRowHold, err)
+	if o.ran("Append", appended) != nil {
+		o.fail(condOperations, "Append while the admin held the row = %v", appended)
 	}
-	return shown, nil
+	return shown, unseen
 }
 
+// leftTries is how many times entryCase tries a case whose backend the server ended by its left
+// idle_in_transaction_session_timeout while an error had aborted the client's transaction
+// (endedAborted).
+const leftTries = 3
+
 // entryCase runs c, a case of an entry (or the empty search_path, or the unrepairable server
-// connection): it leaves c on the server connection the client then gets, runs the operations on
-// the package's client, or, where control, on the control's, but for a case that names a query
-// mode, which a control runs the package's own client in, and computes the case's conditions. A
-// control records nothing for the log rule. Directly, the client's Conn is built around a
-// connection on which the test sent c's left statement, with a tracer in its configuration, which
-// each connection the client opens in its place keeps. Through PgBouncer, the test sends the
-// statement from a client of the pool leftset and closes it, and the client then connects through
-// the same pool, whose one server connection PgBouncer hands it. Either way the Conn sends in c's
-// query mode (tracedConnIn).
+// connection), and answers the outcome of its last try (entryTry). A try whose backend the server
+// ended by its left idle_in_transaction_session_timeout while an error had aborted the client's
+// transaction (endedAborted) says nothing of the client: the rest of the case ran on the new
+// connection the client opened in its place, which holds nothing left, so the case runs again, up
+// to leftTries times. A backend that ended any other way fails the case at once.
 func (r *leftRun) entryCase(t *testing.T, c leftCase, control bool) *leftOutcome {
 	t.Helper()
+	for try := 1; ; try++ {
+		o, ended := r.entryTry(t, c, control)
+		if !ended || try == leftTries {
+			return o
+		}
+		t.Logf("left-setting case %s %q: try %d of %d: %s; the case runs again", r.name, c.name, try, leftTries, o.failure(condPID))
+	}
+}
+
+// entryTry is one try of c: it leaves c on the server connection the client then gets, runs the
+// operations on the package's client, or, where control, on the control's, but for a case that
+// names a query mode, which a control runs the package's own client in, and computes the case's
+// conditions; ended reports whether the server ended the backend c was left on in an aborted
+// transaction (endedAborted). A control records nothing for the log rule. Directly, the client's
+// Conn is built around a connection on which the test sent c's left statement, with a tracer in
+// its configuration, which each connection the client opens in its place keeps. Through PgBouncer,
+// the test sends the statement from a client of the pool leftset and closes it, and the client then
+// connects through the same pool, whose one server connection PgBouncer hands it. Either way the
+// Conn sends in c's query mode (tracedConnIn).
+func (r *leftRun) entryTry(t *testing.T, c leftCase, control bool) (o *leftOutcome, ended bool) {
+	t.Helper()
 	ctx := context.Background()
-	o := newLeftOutcome(condOperations, condData, condTemp, condApp, condIsolation)
+	o = newLeftOutcome(condOperations, condData, condTemp, condApp, condIsolation)
 	trace := &tracer{}
 	var conn *Conn
 	var left uint32
@@ -1053,6 +1120,10 @@ func (r *leftRun) entryCase(t *testing.T, c leftCase, control bool) *leftOutcome
 		switch {
 		case err != nil:
 			o.fail(condPID, "the read on the client's backend after the case failed: %v", err)
+		case pid != left && r.endedAborted(t, left):
+			ended = true
+			o.fail(condPID, "after the case the client's server connection is backend %d, not %d, the one the entry was left on: the server "+
+				"ended %d by its idle_in_transaction_session_timeout while an error had aborted the client's transaction", pid, left, left)
 		case pid != left:
 			o.fail(condPID, "after the case the client's server connection is backend %d, want %d, the one the entry was left on", pid, left)
 		case value != leftValue:
@@ -1081,7 +1152,7 @@ func (r *leftRun) entryCase(t *testing.T, c leftCase, control bool) *leftOutcome
 			o.fail(condClosed, "backend %d, which the client cannot repair, is still in pg_stat_activity %s after the case", left, leftBound)
 		}
 	}
-	return o
+	return o, ended
 }
 
 // leaveOn sends c's left statement on conn, one of the test's own, and answers the backend it went
@@ -1511,19 +1582,7 @@ func (r *leftRun) run(t *testing.T, cases []leftCase, fixed []leftFixed, control
 // the client sent its lines before its answer, so by then the log holds them all.
 func (r *leftRun) holdLog(t *testing.T) {
 	t.Helper()
-	ctx := context.Background()
-	mark := fmt.Sprintf("left-setting log mark %s %d", r.name, time.Now().UnixNano())
-	if _, err := r.watcher.Exec(ctx, "SELECT '"+mark+"'"); err != nil {
-		t.Fatalf("write the log's mark: %v", err)
-	}
-	var jsonlog []byte
-	if !testwait.Holds(leftBound, 100*time.Millisecond, func() bool {
-		var err error
-		jsonlog, err = os.ReadFile(r.server.log)
-		return err == nil && bytes.Contains(jsonlog, []byte(mark))
-	}) {
-		t.Fatalf("the server's log %s holds no line of the statement %q %s after it ran", r.server.log, mark, leftBound)
-	}
+	jsonlog := r.markedLog(t)
 	statements, other, problems := clientStatementsInLog(jsonlog, r.pids)
 	r.statements, r.other = statements, len(other)
 	t.Logf("left-setting %s log rule: %d statements of the client on %d backends, %d under another name, %d problems",
@@ -1535,6 +1594,45 @@ func (r *leftRun) holdLog(t *testing.T) {
 		t.Errorf("the server's log holds %d statements of the client, fewer than the %d openings it sent, so it did not log each of its "+
 			"transactions on the backends the test read", statements, r.openings)
 	}
+}
+
+// markedLog is the server's log once a statement the watcher sends now is in it: the log collector
+// writes what each backend sent it in order, and a backend writes its lines before its answer or
+// its exit, so by then the log holds every line written before the statement ran.
+func (r *leftRun) markedLog(t *testing.T) []byte {
+	t.Helper()
+	mark := fmt.Sprintf("left-setting log mark %s %d", r.name, time.Now().UnixNano())
+	if _, err := r.watcher.Exec(context.Background(), "SELECT '"+mark+"'"); err != nil {
+		t.Fatalf("write the log's mark: %v", err)
+	}
+	var jsonlog []byte
+	if !testwait.Holds(leftBound, 100*time.Millisecond, func() bool {
+		var err error
+		jsonlog, err = os.ReadFile(r.server.log)
+		return err == nil && bytes.Contains(jsonlog, []byte(mark))
+	}) {
+		t.Fatalf("the server's log %s holds no line of the statement %q %s after it ran", r.server.log, mark, leftBound)
+	}
+	return jsonlog
+}
+
+// endedAborted reports whether the server's log shows backend pid ended by its
+// idle_in_transaction_session_timeout while an error had aborted its transaction: a FATAL line of
+// SQLSTATE 25P03 from that pid in the state "idle in transaction (aborted)". The abort sets each
+// SET LOCAL of the client's opening back (AtEOXact_GUC, from AbortTransaction in
+// src/backend/access/transam/xact.c at REL_16_16), so a left idle_in_transaction_session_timeout
+// of 50 ms is in force again until the client's ROLLBACK reaches the server, and a server or a
+// client slow for that long has the backend ended there.
+func (r *leftRun) endedAborted(t *testing.T, pid uint32) bool {
+	t.Helper()
+	for _, line := range bytes.Split(r.markedLog(t), []byte("\n")) {
+		var record logRecord
+		if json.Unmarshal(line, &record) == nil && record.PID != nil && *record.PID == pid && record.Severity == "FATAL" &&
+			record.Code == idleInTransactionEnd && record.State == "idle in transaction (aborted)" {
+			return true
+		}
+	}
+	return false
 }
 
 // pgBouncerAnswer is PgBouncer's answer to SHOW VERSION on its admin console: PgBouncer

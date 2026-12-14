@@ -155,16 +155,12 @@ type Deps struct {
 	// fetches one project twice at once. The source row, not this sharing, orders every process's
 	// writes (architecture.Importer).
 	Architecture *architecture.Importer
-	// Renames is the rename pairs the boot read (store.ReadRepoRenames). The results routes name
-	// a check's repository by its canonical name under them, and GET /api/v1/issues/resolve finds
-	// a link stored under either name of a pair. The zero value holds no pairs.
-	Renames refs.Renames
 	// Attributor attributes the pull requests a results read or a recorded result reads through
 	// for (delivery.Attributor.ReadThroughCommitPulls), owes the merge window the reads of the
 	// pull requests whose links an issue write changes (delivery.Attributor.QueueLinkedReads), and
 	// marks their head rows after the write (delivery.Attributor.LeaveLinkedHeadsUnread). NewDeps
-	// builds it of Renames and MergeWindowRepos, so it attributes by the same pairs renamedRepo and
-	// resolveIssueRef read, and owes the merge window the reads the process's own Attributor does.
+	// builds it of MergeWindowRepos, so it owes the merge window the reads the process's own
+	// Attributor does.
 	Attributor *delivery.Attributor
 	// MergeWindowRepos is the repositories the merge window runs for in this process, as DepsInput
 	// names them, and none where it does not run; MergeWindowQueueCaps is each one's configured cap
@@ -452,9 +448,6 @@ type DepsInput struct {
 	TestModels               map[string]reviewer.Model
 	Events                   *events.Broker
 	ResolveWriteDestinations WriteDestinationResolver
-	// Renames is the rename pairs the boot read; see Deps.Renames. The zero value holds none.
-	// NewDeps builds Deps.Attributor of them.
-	Renames refs.Renames
 	// MergeWindowRepos is the repositories the merge window runs for, as the boot reads
 	// DISPATCH_MERGE_WINDOW_REPOS, and none where the window does not run (cmd/dispatch's main):
 	// Deps.Attributor owes the window a read of an open pull request of one of them whose link an
@@ -624,8 +617,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		ResolveWriteDestinations: input.ResolveWriteDestinations,
 		GitHub:                   github,
 		Architecture:             architecture.NewImporter(input.Store, github, input.Events),
-		Renames:                  input.Renames,
-		Attributor:               delivery.NewAttributor(input.Renames).WithMergeWindow(input.MergeWindowRepos),
+		Attributor:               delivery.NewAttributor().WithMergeWindow(input.MergeWindowRepos),
 		MergeWindowRepos:         input.MergeWindowRepos,
 		MergeWindowQueueCaps:     input.MergeWindowQueueCaps,
 		ConflictWorker:           input.ConflictWorker,
@@ -1323,9 +1315,10 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	// than the path (withMountedRoute).
 	served := compressAnswers(handler)
 	if route.tagsItsAnswers() {
-		// Just outside compression, so the ETag of a /api/v2 read's JSON answer is the hash of the
-		// bytes sent, one tag for each content coding (RFC 9110 §8.8.3.3), and inside the
-		// access-log line, so the line records the 304 a reader holding that tag is answered
+		// Just outside compression, so the ETag of a tagged read's JSON answer - each /api/v2
+		// read's, and each /api/v1 read's whose row names TaggedAtV1 - is the hash of the bytes
+		// sent, one tag for each content coding (RFC 9110 §8.8.3.3), and inside the access-log
+		// line, so the line records the 304 a reader holding that tag is answered
 		// (conditional_reads.go).
 		served = tagAnswers(served)
 	}
@@ -1417,6 +1410,12 @@ func TagGitHubCalls(handler http.HandlerFunc) http.HandlerFunc {
 // context of its own for the pool (store.ErrNestedAcquire), and it resolves on a context detached
 // from the access-log line, which names the caller the socket was admitted as (accesslog.Detached).
 // StreamHeartbeat defaults to fifteen seconds (defaultStreamHeartbeat).
+//
+// From the cancel on, whatever its cause - the refusal's, which has none, or the expiry's below - a
+// document socket carries no room update, only the remaining payload of a frame already admitted
+// and, when the cause sends one, the close. No message its page completes reaches the room,
+// whenever it began: the document service reads this request's context itself, as well as the
+// socket's own, each time it decides a frame either way (docs/socket_end.go).
 //
 // Under DISPATCH_IDENTITY=iap a websocket is the one request whose assertion ages. IAP signs a
 // fresh assertion for every request it passes. Google gives an assertion at most ten minutes.
@@ -1559,14 +1558,15 @@ func parseQueryInt(query url.Values, field string, min, max int) (value int, pre
 // parseQueryBool reads one query parameter as true or false, as parseQueryInt reads one as an
 // integer: present is false when the request carried no value the route reads, and a value that
 // is neither "true" nor "false" is present with valid false, so each route writes its own code
-// and message around it. Three handlers read such a parameter, in two ways: search's
+// and message around it. Four handlers read such a parameter, in three ways: search's
 // ?keywords_only= (GET /api/v1/search and GET /api/v1/search/results), the ?keywords_only= of GET
-// /api/v1/projects/{key}/related, and the ?planned_or_rated= of GET /api/v1/projects/{key}/plans.
-// Both readings are carried here rather than either being changed: trim cuts the value's
-// surrounding whitespace before it is read, which search does and the related and plans routes do
-// not, and readFirst reads the parameter as url.Values.Get does - the first value, however many
+// /api/v1/projects/{key}/related, the ?planned_or_rated= of GET /api/v1/projects/{key}/plans, and
+// the /api/v1 document lists' ?include_deleted= (includeDeletedQuery). Every reading is carried
+// here rather than one being changed to match another: trim cuts the value's surrounding
+// whitespace before it is read, which search does and the related, plans and document-list routes
+// do not; readFirst reads the parameter as url.Values.Get does - the first value, however many
 // were sent, and a blank one as no value at all - which the related and plans routes do where
-// search refuses a repeated or a blank one.
+// search and the document-list routes refuse a repeated or a blank one.
 func parseQueryBool(query url.Values, field string, trim, readFirst bool) (value, present, valid bool) {
 	values, ok := query[field]
 	if !ok {
@@ -2615,12 +2615,13 @@ type actorInput struct {
 
 // decodeJSON decodes r's body, one JSON value of at most maxJSONRequestBytes, into value. A member
 // value does not declare is ignored, because two builds of Dispatch serve one database while a
-// release rolls out, and a body a newer build's client sends can reach the older build. A member
-// whose loss would change what a request does therefore ships as a new route, never as a member.
-// The ignored top-level members are logged at debug with the route (logUndeclaredMembers); the
-// test hooks, which no other build calls, refuse them instead (decodeJSONTestHook, and
-// refuseUndeclaredMembers for a hook that reads its body itself). A string the body holds
-// anywhere that carries U+0000 is refused, naming where it stands (unstorableJSON).
+// release rolls out, and a body a newer build's client sends can reach the older build.
+// cmd/dispatch/README.md, "Two builds at once", "Request bodies", says how a member whose loss
+// would change what a request does ships, and its exceptions. The ignored top-level members are
+// logged at debug with the route (logUndeclaredMembers); the test hooks, which no other build
+// calls, refuse them instead (decodeJSONTestHook, and refuseUndeclaredMembers for a hook that
+// reads its body itself). A string the body holds anywhere that carries U+0000 is refused, naming
+// where it stands (unstorableJSON).
 func decodeJSON(r *http.Request, value any) error {
 	return decodeJSONWithin(r, value, maxJSONRequestBytes, errJSONTooLarge)
 }

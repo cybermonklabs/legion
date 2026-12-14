@@ -31,6 +31,27 @@ export function documentTexts(nodes: Locator): Promise<string[]> {
   );
 }
 
+/** The block's text a caret can enter, in runs, each with the person its authorship mark names
+ *  (`data-by`), or null where no authorship mark covers it. The editor draws an authorship mark as
+ *  `<span data-proof="authored" data-by="…">`, and the server's canonical Markdown holds none
+ *  (e2e/authored-input-rules.e2e.ts), so a row reads authorship from the editor. */
+export function authorship(block: Locator): Promise<[string, string | null][]> {
+  return block.evaluate((root) => {
+    const runs: [string, string | null][] = [];
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      const text = node.textContent ?? "";
+      if (node.parentElement?.isContentEditable !== true || text === "") continue;
+      const by =
+        node.parentElement.closest('[data-proof="authored"]')?.getAttribute("data-by") ?? null;
+      const last = runs.at(-1);
+      if (last !== undefined && last[1] === by) last[0] += text;
+      else runs.push([text, by]);
+    }
+    return runs;
+  });
+}
+
 /** The document's connection dot once it is connected. Its accessible name is its `title`
  * (ConnectionDot.tsx), which reads "connected" only in that state, so this matches nothing while
  * the document connects and none of the shell skeleton's loading statuses. */

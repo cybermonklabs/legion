@@ -75,3 +75,16 @@ func TestEveryConclusionGitHubDocumentsHasOneClass(t *testing.T) {
 		t.Errorf("an undocumented conclusion is known %v with class %s, want unknown with class %s", known, undocumented.Class(), ClassFail)
 	}
 }
+
+// A skipped run ran nothing. Every other conclusion, neutral included, decides its check, and an
+// empty or undocumented conclusion is not evidence that the run skipped.
+func TestOnlyASkippedConclusionRanNothing(t *testing.T) {
+	for word := range documentedConclusions {
+		if got, want := Conclusion(word).RanNothing(), word == "skipped"; got != want {
+			t.Errorf("conclusion %q RanNothing = %t, want %t", word, got, want)
+		}
+	}
+	if Conclusion("concluded_somehow").RanNothing() {
+		t.Error("an undocumented conclusion says the run ran nothing")
+	}
+}

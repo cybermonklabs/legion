@@ -29,7 +29,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"adds its own such branches after them, each carrying repo. " +
 			"Repository applicability restricts every check class to that repository's actual heads or branches, " +
 			"including the merge required on a branch and the current deploy of a production or graph check. " +
-			"Names ignore case, strip one trailing .git and follow configured repository renames. " +
+			"Names ignore case and strip one trailing .git. " +
 			"A result of another repository never counts, even at the same SHA. Missing applicable heads " +
 			"or invalid nonempty scope do not fall back to the issue's repository. A blank ci_repo retains " +
 			"all unscoped required-head obligations. Ordinary checks derive no CI result. " +
@@ -46,7 +46,24 @@ var _ = declareRow(func(s *server) routeRow {
 			"alone: yes, no for fail or no_result, or unknown for pass_and_fail (a pass and a fail at that commit) or " +
 			"read_failed (a check CI proves whose check runs at that head could not be read). A pass of the check " +
 			"stands only where one stands at each subject; where Dispatch cannot tell which merged pull request " +
-			"merged last, it names no subject and answers unknown for read_failed. Each result carries commit_stands " +
+			"merged last, it names no subject and answers unknown for read_failed. A before_merge check whose " +
+			"heads a failed discovery of a result commit's pull requests could add to also answers unknown for " +
+			"read_failed, whatever its subjects answer, except a subject holding a pass and a fail keeps " +
+			"pass_and_fail; each subject keeps its own state and each result no basis names is unknown for " +
+			"read_failed, except a result of an unreadable linked repository keeps repository_unreadable. " +
+			"For an after_merge or default_branch check with no known merge in any repository, a failed " +
+			"discovery in any repository leaves every result and pass_stands unknown for read_failed, also where " +
+			"the check holds no result, except a result of an unreadable linked repository keeps " +
+			"repository_unreadable; the check keeps every basis it would name, and an after_merge check, which " +
+			"names none then, carries compared_nothing read_failed in place of not_merged. A branch check whose " +
+			"ci_repo names the issue's own repository counts only that repository's merges and failed discoveries. " +
+			"With a known merge, only results of a repository whose discovery failed become unknown for " +
+			"read_failed, while other repositories' results and checks with none in the failed repository keep " +
+			"their answers, and pass_stands follows the newest deciding result unless a newer unknown precedes " +
+			"it (not_placed). A result left unknown for read_failed by a failed discovery names a linked " +
+			"repository in repo only where the result is of that repository and its discovery failed, " +
+			"and names none for the issue's own repository. " +
+			"Each result carries commit_stands " +
 			"(at_basis, other_commit, or unknown). A result whose commit the record took to be of a linked " +
 			"repository is decided by that repository: a before_merge one by the pull request heads compared with, and " +
 			"an after_merge or default_branch one by that repository's branches (for after_merge the branch its merged " +

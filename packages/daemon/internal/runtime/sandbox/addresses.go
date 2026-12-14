@@ -436,7 +436,7 @@ func (r *Runtime) movedEnrollment(pod *corev1.Pod, role claim.Role, lacked bool)
 	if broker == nil {
 		return movedAddress{}, false
 	}
-	want, keyDir := brokerTokenProjection(broker), roleVolume(agentSecretsKeyVolume, role)
+	want, keyDir := brokerTokenProjection(broker), roleVolume(claim.SlotVolumeAgentSecretsKey, role)
 	var held *corev1.ServiceAccountTokenProjection
 	hasKeyDir := false
 	for _, volume := range pod.Spec.Volumes {
@@ -486,16 +486,17 @@ func sameTokenProjection(held, want *corev1.ServiceAccountTokenProjection) bool 
 // (exchangeTokenProjection, for AgentSecrets.ExchangeAudience) with what pod carries; ok is whether
 // pod lacks it. A role started now in a pod that lacks it is told no identity (tradesIn), and so
 // trades nothing for as long as it runs there; a pod's volumes are fixed when it is created, so
-// turning the exchange on, or moving its audience, leaves every enrolled pod lacking it until the
-// pod is replaced, which is its update round's to do once its workers have pushed, as the
-// enrollment's is (movedEnrollment). It compares the three fields the token file depends on, as
-// movedEnrollment does. A runtime that names no exchange audience, or enrolls no pod, lacks
-// nothing: a pod that still carries a token is no pod to replace for a generation told of none.
-func (r *Runtime) movedExchangeIdentity(pod *corev1.Pod) (movedAddress, bool) {
-	broker := r.agentSecrets
-	if broker == nil || broker.ExchangeAudience == "" {
+// turning the exchange on, or moving its audience, leaves each pod the exchange reaches (exchangeIn)
+// lacking it until the pod is replaced, which is its update round's to do once its workers have
+// pushed, as the enrollment's is (movedEnrollment). It compares the three fields the token file
+// depends on, as movedEnrollment does. A runtime that names no exchange audience, enrolls no pod,
+// or does not reach the role's pod lacks nothing: a pod that still carries a token is no pod to
+// replace for a generation told of none.
+func (r *Runtime) movedExchangeIdentity(pod *corev1.Pod, role claim.Role) (movedAddress, bool) {
+	if !r.exchangeIn(podKindFor(role)) {
 		return movedAddress{}, false
 	}
+	broker := r.agentSecrets
 	want := exchangeTokenProjection(broker)
 	held := heldExchangeToken(pod.Spec, want)
 	if sameTokenProjection(held, want) {
@@ -632,7 +633,7 @@ func (r *Runtime) driftedFacets(pod *corev1.Pod, role claim.Role, lacked bool) [
 	if enrollment, ok := r.movedEnrollment(pod, role, lacked); ok {
 		facets = append(facets, driftedFacet{runtime.DriftEnrollment, enrollment})
 	}
-	if exchange, ok := r.movedExchangeIdentity(pod); ok {
+	if exchange, ok := r.movedExchangeIdentity(pod, role); ok {
 		kind := runtime.DriftExchangeIdentityServed
 		if !lacked && r.awaitsPodRound(r.tradesIn(&pod.Spec, role)) {
 			kind = runtime.DriftExchangeIdentity
@@ -720,7 +721,7 @@ func (r *Runtime) movedGhDirs(pod *corev1.Pod, role claim.Role) (movedAddress, b
 // an owner the daemon newly serves and the pod lacks drains (runtime.DriftGhOwner), since every
 // repository the pod already works keeps its token.
 func (r *Runtime) movedGhDirsOfKind(pod *corev1.Pod, role claim.Role) (movedAddress, runtime.DriftKind, bool) {
-	name := roleVolume(ghVolume, role)
+	name := roleVolume(claim.SlotVolumeGH, role)
 	projected, found := ghProjectionOf(pod, role)
 	if !found {
 		return movedAddress{}, "", false
@@ -744,10 +745,10 @@ func (r *Runtime) movedGhDirsOfKind(pod *corev1.Pod, role claim.Role) (movedAddr
 			handed: "the same directories beside the configured renames the wrappers route by"}, runtime.DriftGhNoPairs, true
 	}
 	repo, _ := fetchRepository(pod)
-	apps, err := podAppRoles(r.deploymentApps, podKindFor(role).roles(r.issueRoles))
+	apps, err := podAppRoles(r.roleApps.Deployed, podKindFor(role).roles(r.issueRoles))
 	if err != nil {
 		// No pod reaches this: a kind's roles are Legion's and the keys of the runtime's
-		// deploymentApps (issueRolesOf), each of which AppRoleFor answers. Were one to, the error
+		// roleApps.Deployed (issueRolesOf), each of which AppRoleFor answers. Were one to, the error
 		// would be the daemon's own and not the pod's, read alike for every pod of the kind, so it
 		// moves no pod.
 		return movedAddress{}, "", false
@@ -780,7 +781,7 @@ type ghProjection struct {
 // single-role form mounts the volume at GHConfigDir and the roles-dir form under the controller's
 // directory of RolesDir.
 func ghProjectionOf(pod *corev1.Pod, role claim.Role) (ghProjection, bool) {
-	name := roleVolume(ghVolume, role)
+	name := roleVolume(claim.SlotVolumeGH, role)
 	at := slices.IndexFunc(pod.Spec.Volumes, func(v corev1.Volume) bool { return v.Name == name })
 	if at < 0 {
 		return ghProjection{}, false
@@ -804,13 +805,13 @@ func ghProjectionOf(pod *corev1.Pod, role claim.Role) (ghProjection, bool) {
 // podAppRoles are the GitHub Apps a pod whose roles are roles holds a bundle of under a deployment
 // that defines the roles of deployed, each named once (appauth.AppRoleFor over deployed): both of
 // them for an issue pod, whose roles run as one or the other, and the review App alone for the
-// project controller's. It is what the record of the directories a mint found GitHub refuses is
-// read for (movedGhDirs, appauth.LeftOut). A role of the pod that acts as no App is AppRoleFor's
-// error.
+// project controller's. A role of an issue's plan adds no App to its pod: it acts as one of the
+// two. It is what the record of the directories a mint found GitHub refuses is read for
+// (movedGhDirs, appauth.LeftOut). A role of the pod that acts as no App is AppRoleFor's error.
 func podAppRoles(deployed appauth.DeploymentApps, roles []claim.Role) ([]appauth.AppRole, error) {
 	apps := make([]appauth.AppRole, 0, len(appauth.Roles))
 	for _, role := range roles {
-		app, err := appauth.AppRoleFor(role, deployed)
+		app, err := appauth.AppRoleFor(role, deployed, appauth.Planned{})
 		if err != nil {
 			return nil, err
 		}
@@ -942,7 +943,7 @@ func carriesEnrollment(pod corev1.PodSpec, role claim.Role) bool {
 		switch volume.Name {
 		case agentSecretsTokenVolume:
 			token = volume.Projected != nil
-		case roleVolume(agentSecretsKeyVolume, role):
+		case roleVolume(claim.SlotVolumeAgentSecretsKey, role):
 			key = true
 		}
 	}

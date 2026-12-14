@@ -102,7 +102,7 @@ func routeIndexV2Entries(routes []apiRoute) []routeIndexV2Entry {
 // routeIndexV2Docs is the docs member of GET /api/v2 and of `envoy-dispatch routes --version 2`:
 // the agent-facing guide named as a skill, which resolves in any repository where the plugin is
 // loaded, where routeIndexDocs, the path GET /api/v1 keeps until it ends, opens only in this one.
-const routeIndexV2Docs = "skill://dispatch"
+const routeIndexV2Docs = "skill://using-dispatch"
 
 // routeIndexV2Body is the page query asks for of the rendered routes, in the body GET /api/v2
 // answers: every route, limit the whole list, where the query names no limit (pageOf), which is

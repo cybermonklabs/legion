@@ -24,7 +24,7 @@ import (
 // subject. Where none is open, the subject is the final head of the merged one that merged last
 // (mergedInOrder). Where Dispatch cannot tell which of them merged last, it names no subject and
 // marks the comparison unordered, and each merged head stays a basis. An issue with no pull
-// request compares with nothing, and nothingReason says which of the three kinds of nothing it is.
+// request compares with nothing, and nothingReason says which of the four kinds of nothing it is.
 //
 // scope is the repository an ordinary or CI-derived check names in `ci_repo` (ciRepoScope),
 // and "" where it names none. Scoped heads are the issue's pull requests in that
@@ -38,6 +38,13 @@ import (
 // Dispatch holds is a fact about the work whatever the App can see today, so a result at one
 // stands at it, and only a result at no head of the list needs the repository read at all
 // (commitStands).
+//
+// Where this read's discovery of a result commit's pull requests failed for the issue, in a
+// repository the check reads (discoveryFailedFor: any, for a check of no scope, and that one, for
+// a check scoped to one), the pull request the discovery missed may be a head of the check, open
+// and so a subject, so the comparison is unread for model.ReasonReadFailed: beside the bases where
+// there are any, each keeping its state, and beside the reason where there are none, since a head
+// the discovery missed would have been one.
 func (c *comparisonReader) headBases(ctx context.Context, issueKey, scope string) comparison {
 	heads, err := c.server.deps.Attributor.HeadsAttributedTo(ctx, c.server.deps.Store.Pool, issueKey, c.answers)
 	if err != nil {
@@ -55,11 +62,16 @@ func (c *comparisonReader) headBases(ctx context.Context, issueKey, scope string
 	ordered := open || c.mergedInOrder(ctx, heads)
 	bases, subjects := pullRequestBases(heads, issueRepo, open, ordered)
 	unread := ""
+	if c.discoveryFailedFor(issueKey, scope) {
+		unread = model.ReasonReadFailed
+	}
 	switch {
 	case len(bases) > 0:
 		return comparison{bases: bases, unread: unread, subjects: subjects, unordered: !ordered}
 	case unread != "":
-		return noBases(unread)
+		compared := noBases(unread)
+		compared.unread = unread
+		return compared
 	}
 	return noBases(c.nothingReason(ctx, issueKey))
 }
@@ -137,9 +149,9 @@ func pullRequestBases(heads []delivery.AttributedHead, issueRepo *string, open, 
 // beside its number, compared without case (R18); a head of the issue's own repository names
 // none, and nor does any head where Dispatch cannot name the issue's repository (a nil issueRepo),
 // so each prints with its number alone, as before. The head of a pull request the issue links in
-// a repository it does not resolve to names that repository under the canonical name the link is
-// read by (AttributedHead.LinkedRepo), whatever issueRepo is, so a reader can tell it from a pull
-// request of the same number in the issue's own repository.
+// a repository it does not resolve to names that repository as its link names it, lowercased
+// (AttributedHead.LinkedRepo), whatever issueRepo is, so a reader can tell it from a pull request
+// of the same number in the issue's own repository.
 func headBasis(head delivery.AttributedHead, issueRepo *string) model.CheckBasis {
 	number := head.Number
 	basis := model.CheckBasis{Kind: model.CheckBasisPullRequest, Commit: head.HeadSHA, PullRequest: &number, Merged: !head.Open}
