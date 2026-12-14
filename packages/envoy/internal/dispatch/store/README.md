@@ -46,16 +46,16 @@ The check reports that refusal in its own words, with the object, its owner and 
 It never uses `SET ROLE`, which a migration could undo with `RESET ROLE`.
 `platform`'s migrations run as `platform`'s role too.
 
-A statement that the rules admit and that PostgreSQL refuses the migration's role only because the role does not own an object runs through one function of the check that a superuser owns.
-The function takes the statement and a one-time token, which the check wrote and committed before on a connection of its own.
-These statements are a drop, rename, comment or extension dependency of a trigger on another owner's table whose function the migration's owner owns, a change by its owner of a function with an execution role (see below), an `ALTER TABLE` that changes an owner among other subcommands, and, for `platform`, a `CREATE EXTENSION` of a version that is not trusted, a change of an extension that a superuser made and each statement of an event trigger.
+A statement that the rules admit and that PostgreSQL refuses the migration's role only because the role does not own an object runs through one function of the check that a superuser owns, where only a statement that evaluates no stored text goes.
+The function takes the statement and a one-time token, which the check wrote and committed before on a connection of its own, and it runs the statement with event triggers off.
+These statements are a drop, rename, comment or extension dependency of a trigger on another owner's table whose function the migration's owner owns, and, for `platform`, a `CREATE EXTENSION` of a version that is not trusted, a change of an extension that a superuser made and each statement of an event trigger; an extension statement runs the extension's own script from the server.
 The check decides it from the statement and the catalog before the statement runs, never from a refusal, so a statement that PostgreSQL refused never runs again with a superuser's rights.
+A change by its owner of a function with an execution role (see below) runs as the migration's role: the check gives the function to that role for the statement, and gives it back to its execution role, as `SECURITY DEFINER`, after it.
 A publication for all tables also needs a superuser; the rules refuse it for every owner.
 
 The check judges `ALTER … OWNER TO` against the object's current owner.
 A statement made only of owner changes does not run.
-A mixed `ALTER TABLE` runs its other subcommands too.
-The check then gives the relation back the owner mark it had before the statement.
+A mixed `ALTER TABLE` runs its other subcommands, without its owner changes, as the migration's role, so the relation keeps its owner mark.
 `ALTER SEQUENCE … OWNED BY NONE` makes a free sequence of the owner file that names it.
 
 After each statement, the check compares definition catalogs with their earlier rows.

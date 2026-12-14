@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
 	pg "github.com/pganalyze/pg_query_go/v6"
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -218,8 +217,11 @@ type fileRules interface {
 // owner's rights (definers), and the backstop refuses each change to an object of another owner that
 // no rule attributed to the file's owner. An error PostgreSQL raises refuses the file, a refused
 // privilege in the check's words (session.postgresRefusal). A statement that changes an owner alone
-// does not run, so the marks stay the records'; one that the role may run only with a superuser's
-// rights runs through the run's token (tokenStatement).
+// does not run, so the marks stay the records', and an ALTER TABLE that changes the owner among other
+// subcommands runs without them (withoutOwnerChanges). A statement the role may run only with a
+// superuser's rights, and that runs no stored code, runs through the run's token (tokenStatement); a
+// change of a function an execution role owns runs as the file's role on the function lent to it
+// (lentFunctions).
 func (r *scratchRun) judge(ctx context.Context, f addedFile, rules func(*session) fileRules) (err error) {
 	return r.judgeAs(ctx, f, f.owner, rules)
 }
@@ -247,9 +249,9 @@ func (r *scratchRun) judgeAs(ctx context.Context, f addedFile, login string, rul
 		if skip {
 			continue
 		}
-		var restore object
+		source := statementSource(stmt, f.migration.SQL)
 		if mixed != nil {
-			if restore, err = s.relation(relationOf(mixed.Relation), 0); err != nil {
+			if source, err = withoutOwnerChanges(mixed); err != nil {
 				return err
 			}
 		}
@@ -257,22 +259,23 @@ func (r *scratchRun) judgeAs(ctx context.Context, f addedFile, login string, rul
 		if err != nil {
 			return err
 		}
-		source := statementSource(stmt, f.migration.SQL)
+		lent, err := s.lentFunctions(stmt)
+		if err != nil {
+			return err
+		}
+		if err := s.lend(lent); err != nil {
+			return err
+		}
 		if token {
 			err = s.runToken(source)
-			if err == nil {
-				err = s.executedDefiners()
-			}
 		} else {
 			err = s.exec(source)
 		}
 		if err != nil {
 			return s.postgresRefusal(i+1, err)
 		}
-		if role := r.roles[restore.owner]; restore.found() && restore.table == nil && role != "" {
-			if err := s.asSuperuser("alter table " + restore.name.quoted() + " owner to " + pgx.Identifier{role}.Sanitize()); err != nil {
-				return fmt.Errorf("give %s its mark back: %w", restore.name, err)
-			}
+		if err := s.giveBack(lent); err != nil {
+			return err
 		}
 		after, err := s.snapshot()
 		if err != nil {

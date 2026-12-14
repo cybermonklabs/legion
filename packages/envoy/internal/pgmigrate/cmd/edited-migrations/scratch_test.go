@@ -388,8 +388,8 @@ func TestTheHeadRecordsMatchTheDatabaseAfterTheLastFile(t *testing.T) {
 	})
 }
 
-// An owner change does not run, so the mark stays the record's; one among other subcommands runs
-// them and gives the relation its mark back.
+// An owner change does not run, so the mark stays the record's; an ALTER TABLE that holds one among
+// other subcommands runs the others without it.
 func TestAnOwnerChangeKeepsTheMark(t *testing.T) {
 	t.Parallel()
 	all := loadTestRecords(t)

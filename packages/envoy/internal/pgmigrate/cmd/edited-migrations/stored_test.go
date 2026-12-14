@@ -571,6 +571,17 @@ func TestTheFunctionsBaselineAdmitsAKnownWriteOfAnotherOwnersTrigger(t *testing.
 		{"a write the baselines list", known, records, records, insert, ""},
 		{"a write the baselines do not list", unlisted, records, records, insert, `owner "search" cannot write or alter table "events", owned by "platform"`},
 	})
+	// Its owner's change of the function runs as the owner's role on the function lent to it, which
+	// then goes back to its execution role as SECURITY DEFINER, so a later write that fires it keeps
+	// the listed write.
+	const change = "20000000000001_change.up.sql"
+	const write = "20000000000002_insert.up.sql"
+	checkFiles(t, known, records, records, []filesRow{
+		{"its owner changes it, and it keeps its listed write", map[string]string{
+			change: "-- owner: search\nalter function public.messages_search_items_queue() cost 101;",
+			write:  insert,
+		}, map[string]string{change: "", write: ""}},
+	})
 	t.Run("a write the head's baseline alone lists", func(t *testing.T) {
 		result := checkAddedMigrations(t.Context(), testDir, known, loadTestMigrations(t, map[string]string{testFile: insert}), records, records,
 			functionBaselines{head: treeBaselines.head}, nil)

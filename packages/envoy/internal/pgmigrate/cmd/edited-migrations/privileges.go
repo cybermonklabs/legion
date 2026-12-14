@@ -13,6 +13,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	pg "github.com/pganalyze/pg_query_go/v6"
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
+	pgquery "github.com/wasilibs/go-pgquery"
+	"google.golang.org/protobuf/proto"
 )
 
 // PostgreSQL itself refuses each write of another owner's table: each judged file runs logged in as
@@ -38,7 +40,7 @@ revoke all on schema ` + checkSchema + ` from public;
 grant usage on schema ` + checkSchema + ` to public;
 create table ` + checkSchema + `.tokens (token text primary key, statement text not null);
 revoke all on table ` + checkSchema + `.tokens from public;
-create function ` + checkSchema + `.run(token text) returns void language plpgsql security definer as $run$
+create function ` + checkSchema + `.run(token text) returns void language plpgsql security definer set event_triggers = off as $run$
 declare
 	stmt text;
 begin
@@ -301,36 +303,28 @@ func (r *scratchRun) ownerOfNamed(ctx context.Context, kind, name string) string
 }
 
 // tokenStatement reports whether stmt, which the rules admitted, runs through the run's token
-// (runToken) rather than as the file's role, and the acts that follow it there. It is decided from
-// the statement and the catalog before it runs, never from a refusal, so a statement PostgreSQL
-// refused for a write the rules did not see is never run again with a superuser's rights. Such a
-// statement is one that PostgreSQL refuses the role only for ownership while R3 gives it to the
-// file's owner, or one of platform's that needs a superuser:
+// (runToken) rather than as the file's role. It is decided from the statement and the catalog before
+// it runs, never from a refusal, so a statement PostgreSQL refused for a write the rules did not see
+// is never run again with a superuser's rights. Each such statement evaluates no stored text: with
+// event triggers off in the token's function, a trigger statement calls no function, and an
+// extension statement runs the extension's own script from the server. They are:
 //   - a drop, rename, comment or extension dependency of a trigger on another owner's table, which R3
 //     gives to its function's owner (TRIGGER covers its create, and the rest need the table's owner);
-//   - a change by its owner of a function that an execution role owns (executionRoles), after which
-//     the function runs as SECURITY DEFINER again;
-//   - an ALTER TABLE that changes the owner among other subcommands (ownerChange), whose relation then
-//     takes its mark back (judge);
 //   - for platform, a CREATE EXTENSION of an extension version that is not trusted, a change of an
 //     extension that platform's role does not own, and each statement of an event trigger.
+//
+// A statement that changes the owner among other subcommands runs without its owner changes
+// (withoutOwnerChanges), and a change of a function that an execution role owns runs as the file's
+// role on the function lent to it (lentFunctions): each of those can make PostgreSQL run stored code,
+// which must run with the file's rights.
 func (s *session) tokenStatement(stmt *pg.RawStmt) (bool, error) {
 	switch n := stmt.Stmt.Node.(type) {
-	case *pg.Node_AlterTableStmt:
-		_, mixed := ownerChange(stmt)
-		return mixed != nil, nil
 	case *pg.Node_DropStmt:
 		switch kind := n.DropStmt.RemoveType; {
 		case kind == pg.ObjectType_OBJECT_TRIGGER:
 			for _, object := range n.DropStmt.Objects {
 				if theirs, err := s.othersTable(memberTarget(object)); theirs || err != nil {
 					return theirs, err
-				}
-			}
-		case functionObject(kind):
-			for _, object := range n.DropStmt.Objects {
-				if executed, err := s.executedFunction(object.GetObjectWithArgs()); executed || err != nil {
-					return executed, err
 				}
 			}
 		case s.login == "platform" && kind == pg.ObjectType_OBJECT_EXTENSION:
@@ -346,8 +340,6 @@ func (s *session) tokenStatement(stmt *pg.RawStmt) (bool, error) {
 		switch kind := n.RenameStmt.RenameType; {
 		case kind == pg.ObjectType_OBJECT_TRIGGER:
 			return s.othersTable(relationOf(n.RenameStmt.Relation), relation{})
-		case functionObject(kind):
-			return s.executedFunction(n.RenameStmt.Object.GetObjectWithArgs())
 		case s.login == "platform" && kind == pg.ObjectType_OBJECT_EVENT_TRIGGER:
 			return true, nil
 		}
@@ -362,21 +354,6 @@ func (s *session) tokenStatement(stmt *pg.RawStmt) (bool, error) {
 		return s.namedObjectToken(n.AlterObjectDependsStmt.ObjectType, n.AlterObjectDependsStmt.Object)
 	case *pg.Node_AlterObjectSchemaStmt:
 		return s.namedObjectToken(n.AlterObjectSchemaStmt.ObjectType, n.AlterObjectSchemaStmt.Object)
-	case *pg.Node_AlterFunctionStmt:
-		return s.executedFunction(n.AlterFunctionStmt.Func)
-	case *pg.Node_CreateFunctionStmt:
-		if !n.CreateFunctionStmt.Replace {
-			return false, nil
-		}
-		return s.executedFunction(&pg.ObjectWithArgs{Objname: n.CreateFunctionStmt.Funcname, ArgsUnspecified: true})
-	case *pg.Node_GrantStmt:
-		if functionObject(n.GrantStmt.Objtype) {
-			for _, object := range n.GrantStmt.Objects {
-				if executed, err := s.executedFunction(object.GetObjectWithArgs()); executed || err != nil {
-					return executed, err
-				}
-			}
-		}
 	case *pg.Node_CreateExtensionStmt:
 		if s.login == "platform" {
 			return s.untrustedExtension(n.CreateExtensionStmt)
@@ -400,8 +377,6 @@ func (s *session) namedObjectToken(kind pg.ObjectType, object *pg.Node) (bool, e
 	switch {
 	case kind == pg.ObjectType_OBJECT_TRIGGER:
 		return s.othersTable(memberTarget(object))
-	case functionObject(kind):
-		return s.executedFunction(object.GetObjectWithArgs())
 	case s.login == "platform" && kind == pg.ObjectType_OBJECT_EXTENSION:
 		return s.extensionOfSuperuser(object.GetString_().GetSval())
 	case s.login == "platform" && kind == pg.ObjectType_OBJECT_EVENT_TRIGGER:
@@ -422,52 +397,149 @@ func (s *session) othersTable(table, _ relation) (bool, error) {
 	return o.owner != s.login, nil
 }
 
-// executedFunction reports whether a function that function names, of any overload, belongs to an
-// execution role (executionRoles).
-func (s *session) executedFunction(function *pg.ObjectWithArgs) (bool, error) {
-	name := qualifiedName(function.GetObjname())
-	if name.name == "" {
-		return false, nil
-	}
-	rows, err := s.q().Query(s.ctx, `select p.proowner from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid = p.pronamespace
-		where p.proname = $1 and case when $2 = '' then n.nspname = any (pg_catalog.current_schemas(true)) else n.nspname = $2 end`, name.name, name.schema)
+// withoutOwnerChanges is the text of an ALTER TABLE that changes the owner among other
+// subcommands (ownerChange), without those owner changes: the check judged them, and PostgreSQL
+// runs the rest as the file's role, so the relation keeps its owner's mark.
+func withoutOwnerChanges(stmt *pg.AlterTableStmt) (string, error) {
+	rest := proto.Clone(stmt).(*pg.AlterTableStmt)
+	rest.Cmds = slices.DeleteFunc(rest.Cmds, func(cmd *pg.Node) bool {
+		return cmd.GetAlterTableCmd().GetSubtype() == pg.AlterTableType_AT_ChangeOwner
+	})
+	text, err := pgquery.Deparse(&pg.ParseResult{Stmts: []*pg.RawStmt{{Stmt: &pg.Node{Node: &pg.Node_AlterTableStmt{AlterTableStmt: rest}}}}})
 	if err != nil {
-		return false, fmt.Errorf("read the catalog: %w", err)
+		return "", fmt.Errorf("write the ALTER TABLE without its owner changes: %w", err)
 	}
-	owners, err := pgx.CollectRows(rows, pgx.RowTo[uint32])
-	if err != nil {
-		return false, fmt.Errorf("read the catalog: %w", err)
-	}
-	return slices.ContainsFunc(owners, func(owner uint32) bool { return s.run.execution[owner] }), nil
+	return text, nil
 }
 
-// executedDefiners makes each function an execution role owns SECURITY DEFINER again, after a
-// statement of its owner that ran through the token may have replaced its definition.
-func (s *session) executedDefiners() error {
-	if len(s.run.execution) == 0 {
-		return nil
+// lentFunction is a function an execution role owns (executionRoles), which a statement of its
+// owner changes: the check lends it to the file's role for that statement (lend) and gives it back
+// to its role after (giveBack).
+type lentFunction struct {
+	oid  uint32
+	role string // the execution role, as regrole's text
+}
+
+// lentFunctions are the functions an execution role owns that stmt changes: a drop, rename, comment,
+// extension dependency, schema move, ALTER FUNCTION, CREATE OR REPLACE of any overload of the name,
+// or GRANT or REVOKE. The rules judged the statement as the function's owner's. A superuser's
+// session, which the backstop's tests take, borrows nothing.
+func (s *session) lentFunctions(stmt *pg.RawStmt) ([]lentFunction, error) {
+	if s.login == "" {
+		return nil, nil
 	}
-	rows, err := s.q().Query(s.ctx, `select p.oid::regprocedure::text from pg_catalog.pg_proc p where p.proowner = any ($1) and not p.prosecdef`,
-		slices.Collect(func(yield func(uint32) bool) {
-			for oid := range s.run.execution {
-				if !yield(oid) {
-					return
-				}
+	var named []*pg.ObjectWithArgs
+	switch n := stmt.Stmt.Node.(type) {
+	case *pg.Node_DropStmt:
+		if functionObject(n.DropStmt.RemoveType) {
+			for _, object := range n.DropStmt.Objects {
+				named = append(named, object.GetObjectWithArgs())
 			}
-		}))
-	if err != nil {
-		return fmt.Errorf("read the catalog: %w", err)
+		}
+	case *pg.Node_RenameStmt:
+		if functionObject(n.RenameStmt.RenameType) {
+			named = append(named, n.RenameStmt.Object.GetObjectWithArgs())
+		}
+	case *pg.Node_CommentStmt:
+		if functionObject(n.CommentStmt.Objtype) {
+			named = append(named, n.CommentStmt.Object.GetObjectWithArgs())
+		}
+	case *pg.Node_SecLabelStmt:
+		if functionObject(n.SecLabelStmt.Objtype) {
+			named = append(named, n.SecLabelStmt.Object.GetObjectWithArgs())
+		}
+	case *pg.Node_AlterObjectDependsStmt:
+		if functionObject(n.AlterObjectDependsStmt.ObjectType) {
+			named = append(named, n.AlterObjectDependsStmt.Object.GetObjectWithArgs())
+		}
+	case *pg.Node_AlterObjectSchemaStmt:
+		if functionObject(n.AlterObjectSchemaStmt.ObjectType) {
+			named = append(named, n.AlterObjectSchemaStmt.Object.GetObjectWithArgs())
+		}
+	case *pg.Node_AlterFunctionStmt:
+		named = append(named, n.AlterFunctionStmt.Func)
+	case *pg.Node_CreateFunctionStmt:
+		if n.CreateFunctionStmt.Replace {
+			named = append(named, &pg.ObjectWithArgs{Objname: n.CreateFunctionStmt.Funcname, ArgsUnspecified: true})
+		}
+	case *pg.Node_GrantStmt:
+		if functionObject(n.GrantStmt.Objtype) {
+			for _, object := range n.GrantStmt.Objects {
+				named = append(named, object.GetObjectWithArgs())
+			}
+		}
 	}
-	functions, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return fmt.Errorf("read the catalog: %w", err)
+	var lent []lentFunction
+	for _, function := range named {
+		name := qualifiedName(function.GetObjname())
+		if name.name == "" {
+			continue
+		}
+		rows, err := s.q().Query(s.ctx, `select p.oid, p.proowner, p.proowner::pg_catalog.regrole::text from pg_catalog.pg_proc p
+			join pg_catalog.pg_namespace n on n.oid = p.pronamespace
+			where p.proname = $1 and case when $2 = '' then n.nspname = any (pg_catalog.current_schemas(true)) else n.nspname = $2 end
+			order by p.oid`, name.name, name.schema)
+		if err != nil {
+			return nil, fmt.Errorf("read the catalog: %w", err)
+		}
+		var f lentFunction
+		var owner uint32
+		_, err = pgx.ForEachRow(rows, []any{&f.oid, &owner, &f.role}, func() error {
+			if s.run.execution[owner] && !slices.ContainsFunc(lent, func(l lentFunction) bool { return l.oid == f.oid }) {
+				lent = append(lent, f)
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, fmt.Errorf("read the catalog: %w", err)
+		}
 	}
-	for _, function := range functions {
-		if err := s.runToken("alter function " + function + " security definer"); err != nil {
-			return fmt.Errorf("give function %s its execution role's rights back: %w", function, err)
+	return lent, nil
+}
+
+// lend gives each function of lent to the file's role, an act of the check through the token.
+func (s *session) lend(lent []lentFunction) error {
+	for _, f := range lent {
+		signature, _, err := s.signature(f.oid)
+		if err == nil {
+			err = s.runToken("alter function " + signature + " owner to " + pgx.Identifier{s.run.roles[s.login]}.Sanitize())
+		}
+		if err != nil {
+			return fmt.Errorf("lend function %d to the file's role: %w", f.oid, err)
 		}
 	}
 	return nil
+}
+
+// giveBack gives each function of lent that still exists back to its execution role, as SECURITY
+// DEFINER, under whatever name and schema the statement left it.
+func (s *session) giveBack(lent []lentFunction) error {
+	for _, f := range lent {
+		signature, found, err := s.signature(f.oid)
+		if err == nil && found {
+			err = s.runToken("alter function " + signature + " owner to " + f.role)
+			if err == nil {
+				err = s.runToken("alter function " + signature + " security definer")
+			}
+		}
+		if err != nil {
+			return fmt.Errorf("give function %d back to its execution role: %w", f.oid, err)
+		}
+	}
+	return nil
+}
+
+// signature is the regprocedure text of the function oid, and whether it exists.
+func (s *session) signature(oid uint32) (string, bool, error) {
+	var signature string
+	err := s.q().QueryRow(s.ctx, "select oid::pg_catalog.regprocedure::text from pg_catalog.pg_proc where oid = $1", oid).Scan(&signature)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("read the catalog: %w", err)
+	}
+	return signature, true, nil
 }
 
 // extensionOfSuperuser reports whether the extension named name exists and belongs to another role

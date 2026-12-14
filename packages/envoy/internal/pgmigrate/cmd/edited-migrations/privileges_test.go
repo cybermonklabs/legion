@@ -208,3 +208,61 @@ func TestTheOwnersRolesRunWhatTheRulesAdmit(t *testing.T) {
 			sql: `insert into public.messages (id) values (1);`},
 	})
 }
+
+// Nothing of the file runs with a superuser's rights. An ALTER TABLE that changes the owner among
+// other subcommands runs the rest as the file's role, so the foreign-key validation of its column
+// type change, which folds a call that deletes through a security-invoker temporary view, deletes
+// as the file's role. The token's function runs with event triggers off, so platform's event
+// trigger does not fire inside the check's own act that makes a trigger function SECURITY DEFINER.
+func TestNothingOfTheFileRunsWithASuperusersRights(t *testing.T) {
+	t.Parallel()
+	all := loadTestRecords(t)
+	records := recordSet(all, map[string]string{versionTable: "platform", "issues": "issues", "events": "platform"})
+	base := []string{"create table issues (id int); create table events (id int);"}
+	const foldingKey = `create table public.issues_box (id int);
+		create function public.issues_del() returns int language sql as $$ with d as (delete from issues_box returning 1) select 1 $$;
+		create function public.issues_imm(anyelement) returns int language sql immutable as $$ select public.issues_del() $$;
+		create table public.issues_pk (id int primary key);
+		create statistics issues_pk_stats on (id + public.issues_imm(0)) from public.issues_pk;
+		insert into public.issues_pk values (1);
+		create table public.issues_fk (id int references public.issues_pk (id));
+		insert into public.issues_fk values (1);
+		create temp view issues_box with (security_invoker = true) as select * from public.events;
+		`
+	judgeAsOwnersRole(t, base, records, []roleRow{
+		{name: "an owner change to session_user beside a type change whose foreign-key validation folds a writing call", sentinels: "events",
+			sql:     foldingKey + `alter table public.issues_fk owner to session_user, alter column id type bigint;`,
+			refusal: `owner "issues" cannot write or alter table "events", owned by "platform"`},
+		{name: "an owner change to current_user beside the same type change", sentinels: "events",
+			sql:     foldingKey + `alter table public.issues_fk owner to current_user, alter column id type bigint;`,
+			refusal: `owner "issues" cannot write or alter table "events", owned by "platform"`},
+		{name: "platform's event trigger does not fire inside the check's act", owner: "platform", sentinels: "issues",
+			sql: `create table public.platform_box (id int);
+				create function public.platform_et() returns event_trigger language plpgsql as $$ begin delete from platform_box; end $$;
+				create event trigger platform_et on ddl_command_end when tag in ('ALTER FUNCTION') execute function public.platform_et();
+				create temp view platform_box with (security_invoker = true) as select * from public.issues;
+				create function public.platform_trg() returns trigger language plpgsql as $$ begin return new; end $$;`},
+	})
+}
+
+// An unqualified call reaches, of the functions with the same argument types, only the one of the
+// earliest schema of the path, as PostgreSQL resolves it: platform's trigger function calls
+// lower(text), which pg_catalog holds ahead of an issues function public.lower(text) that deletes
+// issues' own rows, so issues' write of its table that fires the trigger passes.
+func TestAFunctionBehindOneOfItsArgumentTypesIsNoCandidate(t *testing.T) {
+	t.Parallel()
+	all := loadTestRecords(t)
+	records := recordSet(all, map[string]string{versionTable: "platform", "issues": "issues", "events": "platform"})
+	records.FunctionOwners["issues_audit"] = "platform"
+	base := []string{
+		"create table issues (id int, title text); create table events (id int, title text);",
+		"create function issues_audit() returns trigger language plpgsql as $$ begin insert into public.events (id, title) values (new.id, lower(new.title)); return new; end $$;",
+		"create trigger issues_audit after insert on issues for each row execute function issues_audit();",
+	}
+	judgeAsOwnersRole(t, base, records, []roleRow{
+		{name: "an issues function with a built-in's name and argument types",
+			sql: `create table public.issues_box (id int);
+				create function public.lower(text) returns text language sql as $$ with d as (delete from public.issues_box returning 1) select $1 $$;
+				insert into public.issues (id, title) values (43, 'T');`},
+	})
+}

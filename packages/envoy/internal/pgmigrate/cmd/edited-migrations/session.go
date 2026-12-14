@@ -365,10 +365,17 @@ func (s *session) function(name relation, args []string) (object, error) {
 // functions reads the functions outside pg_catalog and every extension that a call of name can
 // reach: each of that name in the schema the call names, the session's temporary schema for
 // pg_temp, or, for an unqualified call, in each schema of the session's search_path but the
-// temporary one, which PostgreSQL never searches for a function (FuncnameGetCandidates).
+// temporary one, which PostgreSQL never searches for a function (FuncnameGetCandidates). Of an
+// unqualified call's functions with the same argument types, PostgreSQL considers only the one of
+// the earliest schema of the path, pg_catalog's where the path does not name pg_catalog, so a
+// function behind another of its argument types is no candidate.
 func (s *session) functions(name sqltree.FunctionName) ([]routine, error) {
 	routines, err := s.routines(`p.proname = $1 and n.nspname <> 'pg_catalog' and case
 		when $2 = '' then n.nspname = any (pg_catalog.current_schemas(true)) and n.oid <> pg_catalog.pg_my_temp_schema()
+			and not exists (select from pg_catalog.pg_proc q join pg_catalog.pg_namespace m on m.oid = q.pronamespace
+				where q.proname = p.proname and q.proargtypes = p.proargtypes and m.oid <> pg_catalog.pg_my_temp_schema()
+					and pg_catalog.array_position(pg_catalog.current_schemas(true), m.nspname)
+						< pg_catalog.array_position(pg_catalog.current_schemas(true), n.nspname))
 		when $2 = 'pg_temp' then n.oid = pg_catalog.pg_my_temp_schema()
 		else n.nspname = $2 end`, name.Name, name.Schema)
 	var schemaRoutines []routine
