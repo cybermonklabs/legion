@@ -116,7 +116,7 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 - The plan is the issue's `plan.md` document, not its primary document or its plan handoff receipt.
   `register_plan` reads one version of a document's `plan_task` blocks (`internal/api/plan.go`, `internal/plan/blocks.go`).
   The planner's elements guide later steps but are not tasks Legion carries out (`internal/plan/plan.go`, `Element`).
-  The plan validator refuses a tester, reviewer or owner-acceptance step with no implementer before it, because those steps read the pull request the implementer opens (`internal/plan/validate.go`).
+  The plan validator refuses a tester, reviewer or owner-acceptance step with no implementer before it, because those steps read the pull request the implementer opens (`internal/plan/validate_steps.go`).
 
 - `plan.Places` distinguishes top-level tasks, parts and planner elements (`internal/plan/place.go`).
   A part is a `plan_task` whose `parent` names a task with `owner`.
