@@ -1,0 +1,13 @@
+go: downloading github.com/google/uuid v1.6.0
+go: downloading github.com/cybermonklabs/ygo v1.55.1-legion.17
+go: downloading golang.org/x/text v0.44.0
+go: downloading golang.org/x/sys v0.50.0
+go: downloading github.com/tommie/v8go v0.45.0
+go: downloading github.com/pmezard/go-difflib v1.0.1-0.20181226105442-5d4384ee4fb2
+go: downloading golang.org/x/net v0.63.0
+go: downloading github.com/tommie/v8go/deps/linux_amd64 v0.0.0-20261205081245-0b015d583a76
+=== RUN   TestZZWitnessSeeds
+    zz_witness_seeds_test.go:98: wrote 59 seeds to /work/out/seeds.jsonl
+--- PASS: TestZZWitnessSeeds (0.41s)
+PASS
+ok  	github.com/sjawhar/envoy/internal/dispatch/pmdoc	0.443s
