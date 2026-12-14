@@ -68,6 +68,10 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 - Two processes serve one database, and while a release rolls they are of two builds (`cmd/dispatch/README.md`, "Running more than one process" and "Two builds at once").
   So state that a later request needs lives in Postgres or in a signed cookie, never in one process's memory.
 
+- A document room repairs a list item that an apply leaves with no leading paragraph, in the apply's own transaction, by inserting an empty paragraph at the item's start (`internal/dispatch/docs/list_item_repair.go`).
+  Each repair is recorded by the Yjs IDs of the item and the paragraph, in `doc_list_item_repairs`, with the row that stores it, and every room reads the record at its load and with each catch-up.
+  The record guards the item: a page's update that deletes it and none of its recorded paragraphs applies without that deletion, and the page is closed with the schema close, `4409`.
+
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 
 - `internal/dispatch/text` is a leaf: it imports no other package of the server.

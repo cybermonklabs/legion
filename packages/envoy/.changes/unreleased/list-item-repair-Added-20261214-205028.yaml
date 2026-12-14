@@ -1,0 +1,23 @@
+kind: Added
+body: |-
+  A Dispatch document room now repairs a list item that an apply leaves with no leading
+  paragraph, as two concurrent deletions of an item's paragraphs can: in the same locked apply it
+  inserts one empty paragraph, with a block ID of its own, at the item's start, and every child of
+  the item keeps its Yjs item. It does so for a page's update, a catch-up of another process's
+  stored updates, the room's apply of the server's own committed write and a guarded landing, and
+  checks only the list items the apply changed. Every page of the room, the sending page
+  included, receives the update with its repair, and the repair is stored with it: in the page's
+  own row, or, for a catch-up and a committed write, as a row the room appends itself.
+
+  Each repair is recorded by the Yjs IDs of the item and of the paragraph it inserted, in
+  `doc_list_item_repairs`, in the transaction that stores the paragraph. A room reads the record
+  as it loads and, with the rows a catch-up takes in, through `doc_catch_up_rows_repairs`. A
+  page's update that deletes a recorded item, or a type above it, and none of the item's recorded
+  paragraphs, as an earlier page that never saw the repair cleans the item up, applies without
+  that deletion, and the page is closed with the schema close `4409` so that it reads the item
+  again. The rest of the update applies. A rebuild, a deletion of stored history and a prune
+  delete the record with the rows it names. Migration `20261214204013` adds the table and the
+  function; the release before this one neither reads nor writes them.
+time: 2026-12-14T20:50:28Z
+custom:
+    Issue: list-item-repair

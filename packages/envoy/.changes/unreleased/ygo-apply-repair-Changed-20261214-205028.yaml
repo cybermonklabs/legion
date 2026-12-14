@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  Dispatch pins ygo at the fork member `sjawhar/ygo`
+  `v1.55.1-sami.14.0.20261214204256-a47f24240313` in place of `cybermonklabs/ygo`
+  `v1.55.1-legion.18`. The member holds every capability of `v1.55.1-legion.20` and adds three
+  opt-in APIs: a repair that writes in a remote apply's own transaction
+  (`crdt.Doc.SetApplyRepair`), a filter of a remote update's delete set
+  (`crdt.Doc.SetDeleteFilter`), and `websocket.Server.RelayRewrittenApplies`, which sends a page's
+  update that a repair wrote to, or a filter narrowed, to every peer, its sender included.
+time: 2026-12-14T20:50:28Z
+custom:
+    Issue: ygo-apply-repair

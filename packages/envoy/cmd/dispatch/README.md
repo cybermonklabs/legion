@@ -2450,6 +2450,15 @@ Postgres is the only channel between the rooms (`docs/room_sync.go`), so the mes
   Every other process that holds a room of the document reads the stored rows its room does not hold from `doc_updates` and applies them as one batch.
   The room stays open, and its browsers see the edit on the socket they already have.
 
+- **Repairs.**
+  An apply that leaves a list item with no leading paragraph - a page's update, a catch-up batch, the room's apply of the server's own committed write, a guarded landing - gets an empty paragraph at the item's start in the same locked apply, and every child keeps its Yjs item (`docs/list_item_repair.go`).
+  Every page of the room, the sending page included, receives the apply with its repair.
+  A page's own row stores the repair with the page's update; a catch-up's or a committed write's repair is cut from the commit and stored as a row the room appends itself.
+  Each repair is recorded by Yjs IDs in `doc_list_item_repairs` with the row that stores it, and each process's room reads the record at its load and with the rows a catch-up takes in (`doc_catch_up_rows_repairs`).
+  So two processes that each apply the other's half of one merge can each repair it: the item then holds two empty leading paragraphs, both recorded.
+  A page's update that deletes a recorded item, or a type above it, and none of its recorded paragraphs applies without that deletion, and the page is closed with `4409` (reason `DOC_SCHEMA`), on which it reads the document again.
+  A rebuild, a deletion of stored history and a prune delete the record with the rows it names.
+
 - **Closes.**
   The stored-history catch-up closes and reloads a room only when its stored history is replaced:
   a rebuild, a prune, a delete of stored history, or a compaction that folds rows the room has not taken in yet.
