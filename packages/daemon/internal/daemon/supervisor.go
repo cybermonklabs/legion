@@ -694,6 +694,14 @@ func (s *supervisor) helloResolver(tokens *api.BootTokens, timeout time.Duration
 		if _, supervised := s.Machine(launch.Claim); !supervised {
 			return "", 0, false, false, nil
 		}
+		// Under a pane user, a shim of a pane an earlier daemon left waits until the runtime has
+		// read that its agent runs as that user, or replaced it (runtime.PaneUserHelloChecker):
+		// the error closes the connection unacked, and the shim redials.
+		if checker, ok := s.deps.Runtime.(runtime.PaneUserHelloChecker); ok {
+			if err := checker.CheckPaneUserHello(launch.Claim); err != nil {
+				return "", 0, false, false, err
+			}
+		}
 		return launch.Claim, launch.Generation, launch.Stale, true, nil
 	}
 }

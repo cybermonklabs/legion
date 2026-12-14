@@ -56,7 +56,7 @@ func TestAttributionRuleNamesTheDecidingInput(t *testing.T) {
 			t.Parallel()
 			facts := tc.facts
 			facts.Repo = "acme/gadgets"
-			got, err := unrenamed().headAttribution(ctx, silentLog, pool, facts, tc.headRepo)
+			got, err := NewAttributor().headAttribution(ctx, silentLog, pool, facts, tc.headRepo)
 			if err != nil {
 				t.Fatalf("attribute the head: %v", err)
 			}

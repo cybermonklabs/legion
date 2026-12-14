@@ -491,7 +491,7 @@ const commentValidation: NonNullable<DispatchToolSpec["validation"]> = {
 };
 
 const ISSUE_UPDATE_FIELDS_RULE =
-  "Issue update requires at least one field besides issue: status, title, labels, labels_add, priority, assignee, external_links, remove_external_link, route, parent, blocked_by, advances, components, repo, due_date, before, or after.";
+  "Issue update requires at least one field besides issue: status, title, labels, labels_add, priority, assignee, external_links, remove_external_link, route, parent, advances, components, repo, due_date, before, or after.";
 const ISSUE_UPDATE_DONE_RULE =
   "status done requires reason, a non-empty note saying why the issue is closing, posted on the issue before it closes so the close carries its note";
 const ISSUE_UPDATE_REASON_RULE = "reason goes only with status done";
@@ -531,7 +531,6 @@ export const ISSUE_UPDATE_PATCH_FIELDS = [
   "remove_external_link",
   "route",
   "parent",
-  "blocked_by",
   "advances",
   "advances_revision",
   "components",
@@ -542,14 +541,11 @@ export const ISSUE_UPDATE_PATCH_FIELDS = [
 ] as const;
 
 const ISSUE_UPDATE_OPTIONS_RULE =
-  "include_children, unlink_children and include_parent go with status, with reason when the status is done, with expected_sequence when it is not, and with no other field. include_children does not go with unlink_children, or with status done.";
+  "include_children, unlink_children and include_parent go with status, with reason when the status is done, with expected_sequence when it is not, and with no other field. include_children does not go with unlink_children.";
 const ISSUE_UPDATE_RULE = `${ISSUE_UPDATE_FIELDS_RULE} ${ISSUE_UPDATE_DONE_RULE}; ${ISSUE_UPDATE_REASON_RULE}; ${ISSUE_UPDATE_FENCE_RULE}; ${ISSUE_UPDATE_LABELS_RULE}. ${ISSUE_UPDATE_REMOVE_LINK_RULE}. ${ISSUE_UPDATE_OPTIONS_RULE}`;
 
 /** The refusal of the parts of the options' rule `input` breaks, or undefined when it keeps it or
- *  sets no option to true. An option set to false asks for nothing, so the rule does not read it.
- *  include_children with done closes the open issues under the issue, which Dispatch takes only
- *  from a person signed in at a browser: a call of this tool presents a token, so it is refused
- *  here, before its reason is posted. */
+ *  sets no option to true. An option set to false asks for nothing, so the rule does not read it. */
 function issueStatusOptionsProblem(input: Readonly<Record<string, unknown>>): string | undefined {
   const options = issueStatusOptionsOf(input);
   const optionInput = input as {
@@ -564,10 +560,6 @@ function issueStatusOptionsProblem(input: Readonly<Record<string, unknown>>): st
     [
       !(optionInput.include_children === true && optionInput.unlink_children === true),
       "include_children does not go with unlink_children. The open children move with the issue or leave it, so name one of the two.",
-    ],
-    [
-      !(optionInput.include_children === true && optionInput.status === "done"),
-      "include_children does not go with status done. Only a person who is signed in at a browser can close the open issues under an issue together with it, and this call presents a token. That person does it on the issue's page in Dispatch: Close issue, then Move them with it.",
     ],
     [
       typeof optionInput.status === "string",
@@ -625,7 +617,6 @@ function issueUpdateProblem(value: unknown): string | undefined {
     readonly remove_external_link?: unknown;
     readonly route?: unknown;
     readonly parent?: unknown;
-    readonly blocked_by?: unknown;
     readonly advances?: unknown;
     readonly components?: unknown;
     readonly repo?: unknown;
@@ -667,7 +658,6 @@ function issueUpdateProblem(value: unknown): string | undefined {
     typeof input.route === "string" ||
     typeof input.parent === "string" ||
     input.parent === null ||
-    Array.isArray(input.blocked_by) ||
     Array.isArray(input.advances) ||
     (typeof input.components === "object" && input.components !== null) ||
     typeof input.repo === "string" ||
@@ -851,13 +841,23 @@ const BODY_BLOCK_RULE =
   "message: ask the question in the issue's own document, as an ask block there, or open an " +
   "ask with `dispatch ask`.";
 
-/** How dispatch_resolve_comment, dispatch_edit_comment, dispatch_delete_comment,
- *  dispatch_follow, dispatch_unfollow and dispatch_followers each name the comment they act on,
- *  written once so the six say it the same way. */
+/** How dispatch_resolve_comment, dispatch_reopen_comment, dispatch_accept_suggestion,
+ *  dispatch_reject_suggestion, dispatch_edit_comment, dispatch_delete_comment, dispatch_follow,
+ *  dispatch_unfollow and dispatch_followers each name the comment they act on, written once so the
+ *  nine say it the same way. */
 const COMMENT_ARGUMENT =
   "Comment id (uuid), or a dispatch://KEY/comment/<id> or " +
   "dispatch://PROJECT/artifact/<slug>/comment/<id> reference; a reference accepts an " +
   "8+ character id prefix that is unique on its owner.";
+
+/** Who may decide a suggestion and what refuses the decision, which dispatch_accept_suggestion
+ *  and dispatch_reject_suggestion each say, written once so the two say it the same way. */
+const SUGGESTION_DECISION_RULE =
+  "Any session or human may decide any suggestion on an open issue or project document, once: " +
+  "a suggestion already accepted or rejected is refused 409 ALREADY_ACTIONED, a comment that is " +
+  "no suggestion 400 INVALID_SUGGESTION, a deleted suggestion 409 POST_DELETED, one whose quoted " +
+  "text the document no longer holds 409 ANCHOR_ORPHANED (close its thread with dispatch " +
+  "resolve-comment), and one on a closed issue 409 ISSUE_CLOSED.";
 
 const FOLLOW_TARGET_RULE =
   "Name exactly one of ask and comment: ask for an ask, comment for a comment thread.";
@@ -1482,7 +1482,7 @@ export const dispatchToolSpecs = [
       blocked_by: z
         .array(z.string({ min: 1 }), { max: MAX_ISSUE_BLOCKERS })
         .describe(
-          "Issue keys this issue waits on; a key of any project, so work tracked elsewhere can be named. Dispatch refuses a dependency cycle."
+          "The first list of issue keys a new issue waits on; a key of any project, so work tracked elsewhere can be named. Dispatch refuses a dependency cycle. After the issue exists, dispatch issue blocker add and dispatch issue blocker remove change only the named links."
         )
         .optional(),
       advances: z
@@ -1560,8 +1560,7 @@ export const dispatchToolSpecs = [
       "replace its labels, set " +
       "its priority, set or clear its assignee, link or remove a URL (the pull request that " +
       "delivers it, a run, a document), set its " +
-      "route, set or clear its parent (--clear-parent clears it), replace the issues it is " +
-      "blocked by, replace the priorities it advances, attach it to " +
+      "route, set or clear its parent (--clear-parent clears it), replace the priorities it advances, attach it to " +
       "architecture components, set the repository it targets, set or clear its due date, or move " +
       "it on its project's board. expected_sequence, the issue's last_seq as your own read of it " +
       "gave it, makes Dispatch refuse the write with 409 ISSUE_CHANGED when the issue has had an " +
@@ -1569,18 +1568,12 @@ export const dispatchToolSpecs = [
       "include_children, unlink_children or include_parent, the status change route checks it " +
       "again at each step, so another writer's event on the issue between steps stops the call " +
       "at the next step with 409 ISSUE_CHANGED, and the steps that committed before it stay, " +
-      "which the refusal names. expected_sequence suits blocked_by, which replaces the whole " +
-      "list, and it never goes with reason or status done. Status is one of " +
+      "which the refusal names. expected_sequence never goes with reason or status done. " +
+      "Change blocked-by links with dispatch issue blocker add and dispatch issue blocker remove. Status is one of " +
       `${ISSUE_STATUSES.join(", ")}; outside Legion, move it yourself as the work advances; inside ` +
       "Legion the daemon moves it. labels_add adds labels and keeps every label the issue holds; " +
       "labels replaces the whole set, so a label it does not name is removed, and the two never " +
-      "go together. On a Legion issue, where Dispatch runs with " +
-      "DISPATCH_LEGION_STATUS_SCOPE on, it refuses a status write, the removal of the legion label, " +
-      "and a move out from under every labelled issue (403 LEGION_STATUS_SCOPE_REQUIRED) unless the " +
-      "credential holds the person or legion-status scope. The one exception is an architect of an " +
-      "issue above, once its claim is ready: its own broker token writes the status done, backlog, " +
-      "icebox or triage (not done with include_children, and with neither unlink_children nor " +
-      "include_parent). A non-empty external_links is " +
+      "go together. A non-empty external_links is " +
       "merged into the issue's existing links by URL, so linking the pull request you just opened " +
       "keeps every earlier link; an empty external_links removes every link instead. " +
       "remove_external_link removes one linked URL, matched exactly, and keeps every other link, " +
@@ -1605,9 +1598,8 @@ export const dispatchToolSpecs = [
       "PARENT_STATUS_CONFLICT, which names each issue that holds it. include_children, " +
       "unlink_children and include_parent tell Dispatch what to do with those issues. Each goes " +
       "with status alone, with reason when the status is done, and with expected_sequence when " +
-      "it is not. include_children does not go " +
-      "with done: only a person signed in at a browser closes the open issues under an issue " +
-      "together with it, on the issue's page. " +
+      "it is not, and include_children does not go with unlink_children. With status done, " +
+      "include_children closes the open issues under the issue together with it. " +
       "A closed issue still takes messages and comments, though not asks or artifacts; of this " +
       "tool's fields it takes only a board move " +
       "(before, after), components, " +
@@ -1637,7 +1629,7 @@ export const dispatchToolSpecs = [
       include_children: z
         .boolean()
         .describe(
-          "With status, also write that status on each open issue under this issue, at any depth, whose status is in another group. Not with status done, which this tool refuses before anything is sent: only a person who is signed in at a browser can close the open issues under an issue together with it, on the issue's page in Dispatch (Close issue, then Move them with it)."
+          "With status, also write that status on each open issue under this issue, at any depth, whose status is in another group: with status done, it closes them together with this issue. Not with unlink_children."
         )
         .optional(),
       unlink_children: z
@@ -1722,12 +1714,6 @@ export const dispatchToolSpecs = [
             "controller of the moved issue's project uses its own broker credential. The controller's credential must prove " +
             "the registered session. A move that leaves priorities unchanged or sets no parent needs neither."
         ),
-      blocked_by: z
-        .array(z.string({ min: 1 }), { max: MAX_ISSUE_BLOCKERS })
-        .describe(
-          "Replacement list of issue keys this issue waits on, of any project; [] clears it. Dispatch refuses a dependency cycle."
-        )
-        .optional(),
       advances: z
         .array(z.string({ min: 1 }), { max: MAX_ISSUE_ADVANCES })
         .describe(
@@ -1743,7 +1729,7 @@ export const dispatchToolSpecs = [
       expected_sequence: z
         .number({ int: true, min: 1 })
         .describe(
-          "The issue's last event sequence (last_seq) as your own read of the issue gave it; dispatch api --path /api/v1/issues/<KEY> answers it. Dispatch makes the write only when the issue has had no event since that read, and otherwise refuses it with 409 ISSUE_CHANGED: read the issue again and decide again. A sequence that is stale when the call arrives changes nothing. With include_children, unlink_children or include_parent, the status change route checks the sequence again at each step, so another writer's event on the issue between steps stops the call at the next step with 409 ISSUE_CHANGED; the steps that committed before it stay, and the refusal names them. It suits blocked_by, which replaces the whole list, so the write never drops a link another session added after your read. It goes with every field of the update, and with include_children, unlink_children and include_parent. It does not go with reason or status done: a close posts its reason as a message before the close is sent, and that message moves the sequence. Alone it changes nothing."
+          "The issue's last event sequence (last_seq) as your own read of the issue gave it; dispatch api --path /api/v1/issues/<KEY> answers it. Dispatch makes the write only when the issue has had no event since that read, and otherwise refuses it with 409 ISSUE_CHANGED: read the issue again and decide again. A sequence that is stale when the call arrives changes nothing. With include_children, unlink_children or include_parent, the status change route checks the sequence again at each step, so another writer's event on the issue between steps stops the call at the next step with 409 ISSUE_CHANGED; the steps that committed before it stay, and the refusal names them. It goes with every field of the update, and with include_children, unlink_children and include_parent. It does not go with reason or status done: a close posts its reason as a message before the close is sent, and that message moves the sequence. Alone it changes nothing."
         )
         .optional(),
       components: componentsArgument(z).optional(),
@@ -1782,6 +1768,54 @@ export const dispatchToolSpecs = [
     strict: true,
   },
   {
+    name: "dispatch_issue_blocker_add",
+    example: { issue: "DSP-1", blocked_by: ["DSP-2"] },
+    description:
+      "Add the named blocked-by links to an issue; it changes only those links, and every other " +
+      "link of the issue stays. Dispatch applies the change inside its own write, so a writer " +
+      "changing the issue's links at the same time loses nothing. A key the issue is already " +
+      "blocked by changes nothing. It prints the issue's whole list after the write, the keys it " +
+      "added, and each named key the issue was already blocked by. 400 BLOCKED_BY_INPUT: a named " +
+      "key is the issue itself, names no issue or one the credential cannot see, or the write " +
+      `would leave more than ${MAX_ISSUE_BLOCKERS} links. 409 DEPENDENCY_CYCLE: a named key ` +
+      "would make the issue wait on itself. 409 ISSUE_CLOSED: the issue is closed; reopen it " +
+      "first. A refusal changes no link. On a Dispatch server older than this command it exits 1 " +
+      "and changes nothing. To move a wait to another issue, add the new link first, then remove " +
+      `the old one with dispatch issue blocker remove. ${ISSUE_REFERENCE}`,
+    arguments: (z) => ({
+      issue: z.string().describe(ISSUE_REFERENCE),
+      blocked_by: z
+        .array(z.string({ min: 1 }), { min: 1, max: MAX_ISSUE_BLOCKERS })
+        .describe(
+          `Issue keys whose blocked-by links to add, from 1 to ${MAX_ISSUE_BLOCKERS}; a key already linked changes nothing.`
+        ),
+    }),
+    strict: true,
+  },
+  {
+    name: "dispatch_issue_blocker_remove",
+    example: { issue: "DSP-1", blocked_by: ["DSP-2"] },
+    description:
+      "Remove the named blocked-by links from an issue; it changes only those links, and every " +
+      "other link of the issue stays. Dispatch applies the change inside its own write, so a " +
+      "writer changing the issue's links at the same time loses nothing. A key the issue is not " +
+      "blocked by changes nothing, and Dispatch checks no removed key. It prints the issue's whole " +
+      "list after the write, the keys it removed, and each named key the issue was not blocked " +
+      "by. 409 ISSUE_CLOSED: the issue is closed; reopen it first. A refusal changes no link. On " +
+      "a Dispatch server older than this command it exits 1 and changes nothing. To move a wait " +
+      "to another issue, add the new link with dispatch issue blocker add first, then remove the " +
+      `old one. ${ISSUE_REFERENCE}`,
+    arguments: (z) => ({
+      issue: z.string().describe(ISSUE_REFERENCE),
+      blocked_by: z
+        .array(z.string({ min: 1 }), { min: 1, max: MAX_ISSUE_BLOCKERS })
+        .describe(
+          `Issue keys whose blocked-by links to remove, from 1 to ${MAX_ISSUE_BLOCKERS}; a key not linked changes nothing.`
+        ),
+    }),
+    strict: true,
+  },
+  {
     name: "dispatch_claim",
     example: { issue: "DSP-1" },
     description:
@@ -1794,7 +1828,7 @@ export const dispatchToolSpecs = [
       "comment still reaches you directly; a mention whose receipt timed out can arrive twice, and the " +
       "second copy is the same comment); an agent's events and every other change on the issue still " +
       "need a subscription to it, except in an ask you follow: anyone else's answer, hand-back, " +
-      "resolution or edit of it (other than a quiet edit), and every reply there (new, edited, resolved " +
+      "resolution or edit of it (other than a quiet one), and every reply there (new, edited, resolved " +
       "or reopened), reach you " +
       "as its follower. Claiming is refused with 409 ISSUE_CLAIMED " +
       "when another session holds the issue and is still running; the refusal names that session, so talk to " +
@@ -1805,13 +1839,8 @@ export const dispatchToolSpecs = [
       "the issue and decide again. A claim whose session is no longer running may be " +
       "taken: the takeover is recorded on the issue and the session that lost it is told. A claim is not the " +
       "issue's status — claiming moves nothing, and the result names who moves the status: you, with " +
-      "dispatch issue-update, or Legion's daemon on an issue it runs. On such an issue, where " +
-      "Dispatch runs with DISPATCH_LEGION_STATUS_SCOPE on, it refuses a status write from a " +
-      "credential that holds neither the person nor the legion-status scope " +
-      "(403 LEGION_STATUS_SCOPE_REQUIRED), but an architect of an issue above writes done, backlog, " +
-      "icebox or triage with its own broker token once its claim is ready. Otherwise the daemon " +
-      "undoes a status that anyone else " +
-      "writes. A claim is released by its holder or any human, and by " +
+      "dispatch issue-update, or Legion's daemon on an issue it runs, which undoes a status that " +
+      "anyone else writes there. A claim is released by its holder or any human, and by " +
       "any agent once the holder's session is no longer running. " +
       ISSUE_REFERENCE,
     arguments: (z) => ({
@@ -2089,9 +2118,22 @@ export const dispatchToolSpecs = [
     description:
       "Resolve a review comment thread once it has been addressed - typically your own comment " +
       "after the document was fixed. Any session or human may resolve any open comment on an " +
-      "open issue or project document. To reopen a resolved comment, the credential must hold " +
-      "the person scope: a browser sign-in, or a personal token that holds it. " +
+      "open issue or project document; dispatch reopen-comment reopens a resolved thread. " +
       "Not for asks: use dispatch resolve-ask.",
+    arguments: (z) => ({
+      comment: z.string().describe(COMMENT_ARGUMENT),
+    }),
+    strict: true,
+  },
+  {
+    name: "dispatch_reopen_comment",
+    example: { comment: "01234567-0000-4000-8000-000000000001" },
+    description:
+      "Reopen a resolved comment thread, so it reads as open again, as this session's write. Any " +
+      "session or human may reopen any resolved thread on an open issue or project document; a " +
+      "thread of a closed issue is refused 409 ISSUE_CLOSED. Name the thread's first comment: a " +
+      "reply, or a comment in an ask's thread, is refused 400 INVALID_COMMENT. " +
+      "dispatch resolve-comment resolves the thread again.",
     arguments: (z) => ({
       comment: z.string().describe(COMMENT_ARGUMENT),
     }),
@@ -2269,6 +2311,32 @@ export const dispatchToolSpecs = [
         .optional(),
     }),
     validation: documentOwnerValidation(true, true),
+  },
+  {
+    name: "dispatch_accept_suggestion",
+    example: { comment: "01234567-0000-4000-8000-000000000001" },
+    description:
+      "Accept a suggestion made with dispatch suggest: Dispatch writes its replacement in place " +
+      "of the quoted text, as a new version of the document named after the suggestion, and " +
+      `resolves its thread, as this session's write. ${SUGGESTION_DECISION_RULE} The result ` +
+      "says so when a change made at the same time has already taken the accepted text out of " +
+      "the live document.",
+    arguments: (z) => ({
+      comment: z.string().describe(COMMENT_ARGUMENT),
+    }),
+    strict: true,
+  },
+  {
+    name: "dispatch_reject_suggestion",
+    example: { comment: "01234567-0000-4000-8000-000000000001" },
+    description:
+      "Reject a suggestion made with dispatch suggest: Dispatch takes it out of the document, " +
+      "which keeps the text the suggestion would have replaced, and resolves its thread, as this " +
+      `session's write. ${SUGGESTION_DECISION_RULE}`,
+    arguments: (z) => ({
+      comment: z.string().describe(COMMENT_ARGUMENT),
+    }),
+    strict: true,
   },
   {
     name: "dispatch_edit_comment",
@@ -3090,7 +3158,9 @@ export const dispatchToolSpecs = [
       "A before_merge check with an open pull request prints `- <id> (before_merge). Compared " +
       "with the heads of <n> open pull requests. A pass stands: <answer>.`, where the answer is " +
       "`yes, from <roles>`; `no, as <k> of <h> heads read yes`; `not known, as <k> of <h> heads " +
-      "read yes` where a pass and a fail count at one head; or `not known` alone where Dispatch " +
+      "read yes` where a pass and a fail count at one head; `not known, as a read Dispatch made " +
+      "did not answer, so a head may be missing; <k> of the <h> heads Dispatch knows read yes` " +
+      "where a read of the heads failed; or `not known` alone where Dispatch " +
       "gives no reason, such as a pass at a commit it could not place. A head is one commit of " +
       "one repository, so pull requests at that commit in that repository are one head, and <h> " +
       "can be less than <n>. A pass stands " +
@@ -3250,6 +3320,82 @@ export const dispatchToolSpecs = [
       message: `${ARTIFACT_OWNER_AND_SOURCE_RULE} ${ARTIFACT_CONTENT_NAME_RULE}`,
       refusal: (value) => artifactProblem(value) ?? ARTIFACT_OWNER_AND_SOURCE_RULE,
     },
+  },
+  {
+    name: "dispatch_artifact_delete",
+    example: { issue: "DSP-1", artifact: "design.md" },
+    description:
+      "Delete a document of an issue or of a project, on an open or a closed issue, written in or not. " +
+      "Dispatch keeps every row of it - its versions, comments, asks, reviews, check results and links - and marks it deleted with who deleted it and when, " +
+      "and appends artifact.removed to the issue's history, or to a project document's own events. " +
+      "The delete withdraws each open block ask of the document and each open approval request of it; an answered ask stays answered. " +
+      "Every later read or write of the document, dispatch doc-read among them, is refused 410 ARTIFACT_DELETED, naming who deleted it and when, " +
+      "while its events, comments, asks, reviews, check results and links still read as for a live document; " +
+      "dispatch artifact-restore brings it back, and no upload can take its name or its slug until then. " +
+      "A second delete of a deleted document changes nothing and prints who deleted it and when. " +
+      "The issue's primary document and a document that plays a role, such as the issue's plan.md, are refused 409 ARTIFACT_NOT_DELETABLE, saying which; " +
+      "a file or an image is refused 400 ARTIFACT_KIND_MISMATCH. " +
+      OWNER_REFERENCE,
+    arguments: (z) => ({
+      issue: z.string().describe(ISSUE_REFERENCE).optional(),
+      project: z.string().describe("Project key owning the document.").optional(),
+      artifact: z
+        .string()
+        .describe(
+          "The document's artifact id, slug, or filename; a deleted one is found by each too."
+        ),
+    }),
+    validation: documentOwnerValidation(true),
+    strict: true,
+  },
+  {
+    name: "dispatch_artifact_restore",
+    example: { issue: "DSP-1", artifact: "design.md" },
+    description:
+      "Restore a deleted document of an issue or of a project, on an open or a closed issue, and print it. " +
+      "It reads again with every version, comment, ask, review, check result and link it kept: the asks its delete withdrew open again on an open issue, " +
+      "and on a closed issue stay withdrawn until the issue reopens. It appends artifact.restored to the issue's history, or to a project document's own events. " +
+      "A restore of a live document changes nothing and prints the document. " +
+      "Name the deleted document by its artifact id, slug, or filename, as before its delete. While it is deleted, reads of events, comments, asks, reviews, check results and links answer as for a live document. " +
+      "Other reads and writes are refused 410 ARTIFACT_DELETED, naming who deleted it and when. " +
+      "dispatch artifact-delete deletes one, and refuses the issue's primary document and a document that plays a role 409 ARTIFACT_NOT_DELETABLE; " +
+      "a file or an image is refused 400 ARTIFACT_KIND_MISMATCH. " +
+      OWNER_REFERENCE,
+    arguments: (z) => ({
+      issue: z.string().describe(ISSUE_REFERENCE).optional(),
+      project: z.string().describe("Project key owning the document.").optional(),
+      artifact: z.string().describe("The deleted document's artifact id, slug, or filename."),
+    }),
+    validation: documentOwnerValidation(true),
+    strict: true,
+  },
+  {
+    name: "dispatch_artifact_rename",
+    example: { issue: "DSP-1", artifact: "plan.md", name: "Rollout plan.md" },
+    description:
+      "Correct the name of an issue's or a project's document, the title a reader sees, and " +
+      "nothing else: its slug, the dispatch:// reference it gives and the part it plays (an " +
+      "issue's plan or Verification document) do not move, so every reference to it still " +
+      "reads it. The rename is this session's write. Dispatch refuses a name another document " +
+      "of the owner holds, as its name or as the slug it gives (409 ARTIFACT_NAME_TAKEN); a " +
+      "name whose slug is that of an issue's plan or Verification document, on a document that " +
+      "is not that one (400 ARTIFACT_ROLE_NAME); a name whose slug is a decisions document's, " +
+      "on an issue's document that is not one (409 DECISIONS_ARE_NODES: a decision is a " +
+      "`decision` block in the spec); the " +
+      "issue's spec, whose name does not change (400 ARTIFACT_PRIMARY); an uploaded file or " +
+      "picture (400 ARTIFACT_KIND_MISMATCH); a name that is blank or too long (400 " +
+      "INVALID_ARTIFACT); and a document of a closed issue (409 ISSUE_CLOSED). To change a " +
+      `document's text, use dispatch doc-edit. ${OWNER_REFERENCE}`,
+    arguments: (z) => ({
+      issue: z.string().describe(ISSUE_REFERENCE).optional(),
+      project: z.string().describe("Project key owning the document.").optional(),
+      artifact: z.string().describe("The document to rename: its artifact id, slug, or filename."),
+      name: z
+        .string({ min: 1 })
+        .describe("The document's new name; its slug and its dispatch:// reference stay."),
+    }),
+    validation: documentOwnerValidation(true),
+    strict: true,
   },
   {
     name: "dispatch_read",
@@ -3646,9 +3792,8 @@ export const dispatchToolSpecs = [
     name: "dispatch_project_update",
     example: { project: "CORE", proven_sessions: "on" },
     description:
-      "Turn a project's proven-sessions setting on or off. With it on, an architect's write of an " +
-      "issue's spec or Verification document passes only on a credential that proves the " +
-      "architect's session. A role-holder publication then passes only on a credential that " +
+      "Turn a project's proven-sessions setting on or off. With it on, a role-holder publication " +
+      "passes only on a credential that " +
       "proves legion-daemon:<project>, or legion-daemon:<P> of another project's daemon on a " +
       "broker token that names P. A result recorded on an issue of the project then stores the " +
       "role its session holds only on a credential that proves that session, and no role on any " +
@@ -3660,8 +3805,8 @@ export const dispatchToolSpecs = [
       "person scope. A token scoped to one project gets 403 PROJECT_SCOPE for a project that " +
       "does not exist and for a private project that it does not name. Only the project's " +
       "roll-out issue turns it on, once the project's daemon and pods write with their own " +
-      "tokens. Turned on before that, it stops every architect write and every role-holder " +
-      "publication on the shared token, and stores every result recorded on the shared token " +
+      "tokens. Turned on before that, it stops every role-holder publication on the shared " +
+      "token, and stores every result recorded on the shared token " +
       "with no role, until a person turns it off. The answer names the " +
       "project and the setting as Dispatch stored it.",
     arguments: (z) => ({
@@ -3863,7 +4008,7 @@ export const dispatchToolSpecs = [
     name: "dispatch_api",
     example: { path: "/api/v1/issues/DSP-1/events?limit=200" },
     description:
-      "Send one request of a route of Dispatch's HTTP API under /api/v1, with this session's own credential, and print the answer's body: Dispatch's JSON, indented, for jq to read; any other body of a 2xx, such as a file version's bytes or a document version's Markdown, as it came. It sends a GET of path unless method names another: path is a route beginning /api/v1, with its query after ?; dispatch api --path /api/v1 lists every route. With method it sends POST, PUT, PATCH or DELETE instead, and body, when given, as the request's JSON body (Content-Type: application/json), read from a file with --body-file <file> or from stdin with --body-file -; a body goes only with a method. A write that a named dispatch command makes goes through that command (dispatch --help lists them), or, for an issue comment POST that carries an Idempotency-Key, through dispatch proxy: dispatch api is for a route no command sends. When AskGate reviews this session's Dispatch writes, dispatch api sends GET and the exact POST /api/v1/markdown/round-trip with no query. That POST writes nothing and reads no row. It refuses every other request with method, exits 1, and names the dispatch command that makes the write. When Dispatch answers 429 OVERLOADED or 429 EDIT_QUEUE_FULL, which it sends before anything ran, or answers a GET 503 DATABASE_BUSY or 503 REQUEST_TIMEOUT, it waits the Retry-After the answer names and sends the same request again, at most three sends for these answers, with no wait that ends past the command's deadline. It sends the request once more after Dispatch answers that the token it presented is not live (Dispatch then authenticated nothing, so nothing ran). It follows no redirect and sends no Idempotency-Key. A write sent with method may or may not have taken effect when it failed in transport after it went out, its answer's body broke off after the status came, the command's deadline ended it in flight or it got Dispatch's own 5xx: the command exits 1 saying so, and you read what the write would have changed before you send it again. On a 2xx answer it exits 0 and prints Dispatch's JSON as above, and any other body unchanged, with nothing added: an answer with Content-Disposition: attachment (a file version, a ?download=true read) is stored content, printed byte for byte whatever its type, JSON included. When Dispatch answers a GET as of a past time, under a token that carries one or with as_of in path, the command writes to standard error the Left out at <time>: line that every read at a past time prints, naming each field the answer left out, so standard output stays the answer alone. A 2xx whose body holds a credential the command presented (its token or its request's DPoP proof) is not printed: it exits 1 with CREDENTIAL_ECHOED, naming the status and saying a write may have been made. Any other answer exits 1 with its code: when Dispatch refuses the request, the command prints Dispatch's error with its code and, where Dispatch gives one, its hint, but a GET refused with 503 SEARCH_BUSY or 503 SEARCH_TIMEOUT prints the advice dispatch search prints in place of Dispatch's own; an answer that is neither a 2xx nor Dispatch's JSON, such as a proxy's page, is named by its status. A usage error, such as a path outside /api/v1 or a body with no method, exits 2. Where no host runs the command, as in a GitHub Actions job, it reads Dispatch from the environment alone, and a broker trade names the session of DISPATCH_SESSION_ID, else of AGENT_SECRETS_SESSION. Under Claude Code, a JSON answer longer than the output limit is written to a file the output names; a body printed as it came is written whole.",
+      "Send one request of a route of Dispatch's HTTP API under /api/v1, with this session's own credential, and print the answer's body: Dispatch's JSON, indented, for jq to read; any other body of a 2xx, such as a file version's bytes or a document version's Markdown, as it came. It sends a GET of path unless method names another: path is a route beginning /api/v1, with its query after ?; dispatch api --path /api/v1 lists every route. With method it sends POST, PUT, PATCH or DELETE instead, and body, when given, as the request's JSON body (Content-Type: application/json), read from a file with --body-file <file> or from stdin with --body-file -; a body goes only with a method. A write that a named dispatch command makes goes through that command (dispatch --help lists them), or, for an issue comment POST that carries an Idempotency-Key, through dispatch proxy: dispatch api is for a route no command sends. When Dispatch answers 429 OVERLOADED or 429 EDIT_QUEUE_FULL, which it sends before anything ran, or answers a GET 503 DATABASE_BUSY or 503 REQUEST_TIMEOUT, it waits the Retry-After the answer names and sends the same request again, at most three sends for these answers, with no wait that ends past the command's deadline. It sends the request once more after Dispatch answers that the token it presented is not live (Dispatch then authenticated nothing, so nothing ran). It follows no redirect and sends no Idempotency-Key. A write sent with method may or may not have taken effect when it failed in transport after it went out, its answer's body broke off after the status came, the command's deadline ended it in flight or it got Dispatch's own 5xx: the command exits 1 saying so, and you read what the write would have changed before you send it again. On a 2xx answer it exits 0 and prints Dispatch's JSON as above, and any other body unchanged, with nothing added: an answer with Content-Disposition: attachment (a file version, a ?download=true read) is stored content, printed byte for byte whatever its type, JSON included. When Dispatch answers a GET as of a past time, under a token that carries one or with as_of in path, the command writes to standard error the Left out at <time>: line that every read at a past time prints, naming each field the answer left out, so standard output stays the answer alone. A 2xx whose body holds a credential the command presented (its token or its request's DPoP proof) is not printed: it exits 1 with CREDENTIAL_ECHOED, naming the status and saying a write may have been made. Any other answer exits 1 with its code: when Dispatch refuses the request, the command prints Dispatch's error with its code and, where Dispatch gives one, its hint, but a GET refused with 503 SEARCH_BUSY or 503 SEARCH_TIMEOUT prints the advice dispatch search prints in place of Dispatch's own; an answer that is neither a 2xx nor Dispatch's JSON, such as a proxy's page, is named by its status. A usage error, such as a path outside /api/v1 or a body with no method, exits 2. Where no host runs the command, as in a GitHub Actions job, it reads Dispatch from the environment alone, and a broker trade names the session of DISPATCH_SESSION_ID, else of AGENT_SECRETS_SESSION. Under Claude Code, a JSON answer longer than the output limit is written to a file the output names; a body printed as it came is written whole.",
     arguments: (z) => ({
       path: z
         .string({ min: 1 })

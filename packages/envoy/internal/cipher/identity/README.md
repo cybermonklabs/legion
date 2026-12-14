@@ -46,8 +46,10 @@ Each provider is two things, and nothing else in the module names it:
 
 `internal/cipher/config` imports no provider package outside its tests. It holds the registry's
 `boot.Settings` and asks it: `Settings.Serves`, `Settings.Check`, and `boot.ParseAccount` for an
-account a setting names. A test that needs one provider's settings reads them with
-`boot.ConfigOf`.
+account a setting names. A setting or a decision that admits only a pod's account (a
+proof-frontier entry of `BROKER_NATS_SERVICES`, in `config` and `natscallout`) asks
+`boot.IsPodKind` of the account's kind, which is false for every kind in a build with no pod
+provider. A test that needs one provider's settings reads them with `boot.ConfigOf`.
 
 ## What holds this
 

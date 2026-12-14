@@ -1689,7 +1689,9 @@ type Deps struct {
 	// launches into — this package cannot read the configuration a role is launched from — so it
 	// states the fact here, as it states its plugin contract and whether it can relaunch at all.
 	// nil is a daemon whose every launch installs a plugin, which is what every caller that
-	// states nothing means.
+	// states nothing means. Under Kubernetes the daemon's answer reads the plan of the claim's
+	// issue from its store for a role that is none of Legion's, bounded by ctx, the context of the
+	// call that asks, so StaleRefusesCalls asks it only of a claim its cheap terms find stale.
 	//
 	// A claim it answers true for, at any contract, is never relaunched by the stale-plugin lane
 	// and never charged for its stale registration (staleRegistration): the relaunch would keep
@@ -1698,7 +1700,27 @@ type Deps struct {
 	// what carries it: its role is asked the steps of UpdateTask like any other, on its own Envoy
 	// topic (internal/daemon's openPodUpdate), and the replacement brings it up on a new image
 	// (internal/daemon's refreshStalePlugins).
-	NoPluginInstall func(c Claim) bool
+	//
+	// An error is a read that failed, and the answer beside it says nothing of the claim: a reader
+	// logs the error once and decides nothing on it — it refuses nothing, relaunches nothing,
+	// charges nothing and reports no fact of the claim's launch — and asks again at its next call
+	// (staleRegistration, staleRefusesClaim, internal/api's staleClaim).
+	NoPluginInstall func(ctx context.Context, c Claim) (bool, error)
+	// PaneDataDirs are the directories under which c's own agent keeps the data of the harness
+	// it runs, where the deployment runs its agents as a Unix user of their own: that user's
+	// HOME, the XDG_DATA_HOME its processes are given, and, for a Claude Code claim, that
+	// claim's own Claude Code directory and no other claim's. The daemon reads them from the
+	// runtime that launched the claim and the backend its role runs on
+	// (runtime.PaneDataDirsNamer, internal/daemon's paneDataDirs). A registration whose session
+	// file stands under none of them, and one that names no session file at all, is refused
+	// (checkSessionNames): the file a claim records is the path its own agent registered, and
+	// under such a user that agent is that user, so a file anywhere else is one the agent named
+	// and did not write.
+	//
+	// It answers no directory, and nil asks nothing, where the deployment runs its agents as
+	// the daemon's own user or in pods of their own: nothing of a registration is refused here
+	// then, and a claim may record a session file wherever its harness wrote one.
+	PaneDataDirs func(c Claim) []string
 	// TaskConfirmed is told of each claim whose pending delivery a turn has just confirmed: the
 	// agent took the work the daemon gave it. Admission owes a pass on that, and the owed pass
 	// decides what a root still owes its architect (admission's ReconcileAwaiting) within one
@@ -1803,7 +1825,7 @@ type Deps struct {
 	// decision, once the claim write that records the run's count has landed or failed owed, and
 	// never for a write the store refused (tellOfProviderErrors), so it returns at once.
 	ProviderErrorRunReached func(c Claim, reason string)
-	// ClaimWriteRefused is told of each claim write the rule refuses (SortClaimWriteFailure,
+	// ClaimWriteRefused is told of each claim write the policy refuses (fault.ClaimWrite,
 	// refusedWrite), once for each refusal, with the claim as memory held it and the fields of
 	// RefusedWriteLine: the store, the server or the driver judged the row memory holds, which is
 	// a defect of the daemon or of its schema that a person has to read. Nil tells no one. It is
@@ -1837,7 +1859,7 @@ type Deps struct {
 	// internal/daemon's projectPause.stopped is the implementation, and it owns what the
 	// transaction writes beside the claim and in what order.
 	//
-	// Its error is read by the rule a plain write's is (SortClaimWriteFailure), and the store's
+	// Its error is read by the same policy as a plain write's (fault.ClaimWrite), and the store's
 	// own refusals of the stop's records carry the refusal type it reads (RowRefusedError,
 	// RulePauseStop). A failure the rule owes leaves the stop owed on the machine
 	// (owedClaimWrite.stops), and every later claim write comes back here with that same stop
@@ -1938,7 +1960,7 @@ func (d Deps) check() error {
 // the BEGIN (5.0 s before this retry), and at most two tries of 37 s. A dial, a queue wait or a
 // BEGIN the bound cut is owed at once.
 // The write a second cut leaves is not lost: a bare context deadline is a write the server never
-// answered, which the rule owes (SortClaimWriteFailure), so the claim write is marked and made
+// answered, which the policy owes (fault.ClaimWrite), so the claim write is marked and made
 // again at the claim's next decision (claimWriteFailed, repair).
 //
 // It counts the write and not the wait in the pool's queue (Deps.BoundWrite). Counted from before
@@ -3213,7 +3235,7 @@ var errOutsideRow = errors.New("outside the states its row names")
 // launch's own write leaves the claim stored queued at that generation, which ReleasedLaunch tells
 // apart.
 //
-// A release whose write the rule owes (SortClaimWriteFailure) stands, as every decision whose
+// A release whose write the policy owes (fault.ClaimWrite) stands, as every decision whose
 // write is owed stands: the claim stays queued in memory, the write is owed, and the call answers
 // true with no error, so its caller launches. The launch's own write makes the owed one good, or is
 // owed with it, and the repair at the head of the launch's decision makes it first. A release the
@@ -3247,7 +3269,7 @@ func (m *Machine) ReleaseUncertainLaunch(ctx context.Context) (bool, error) {
 		return false, writesHeldUntil(until)
 	}
 	m.claim.State = StateQueued
-	if err := m.persist(ctx); err != nil && SortClaimWriteFailure(err) == WriteRefused {
+	if err := m.persist(ctx); err != nil && writeFailureOf(err) == WriteRefused {
 		m.claim.State = StateLaunchUncertain
 		return false, err
 	}
@@ -3355,7 +3377,7 @@ const (
 //     UpdateAskDelivered with the store's error: the row stays queued, its next attempt makes the
 //     owed write at its head (repair), finds the mark and publishes nothing, and it answers an
 //     error for as long as the write stays owed. A write the rule refuses is not owed
-//     (SortClaimWriteFailure): the section ends by building the machine again over the claim's
+//     (fault.ClaimWrite): the section ends by building the machine again over the claim's
 //     row read again (settleRefusal), which holds no mark, so the call answers UpdateAskDelivered
 //     with no error, the publish having happened, and the row ends. The machine keeps that the
 //     ask of round reached the role (Machine.askDelivered) across that rebuild, and a later ask of
@@ -3456,7 +3478,7 @@ func (m *Machine) markRound(ctx context.Context, round string, mark **time.Time)
 	}
 	at := m.deps.Clock.Now()
 	*mark = &at
-	if err := m.persist(ctx); err != nil && SortClaimWriteFailure(err) == WriteRefused {
+	if err := m.persist(ctx); err != nil && writeFailureOf(err) == WriteRefused {
 		*mark = nil
 		return false, err
 	}
@@ -5084,7 +5106,7 @@ func (m *Machine) writeTry(starting context.Context, l launchTry) (token string,
 // replaced one, and relaunches a row that names a launch no process carries (rebuild).
 func (m *Machine) tryUnwritten(starting context.Context, l launchTry, err error) error {
 	switch {
-	case SortClaimWriteFailure(err) == WriteRefused:
+	case writeFailureOf(err) == WriteRefused:
 		return err
 	case errors.Is(err, errWritesWait):
 		if m.previous != nil {
@@ -5128,7 +5150,8 @@ func (m *Machine) launchFromTop(l launchTry) func(context.Context) error {
 // than the one bound that still applies to it (runtime.PromptTooLarge): the start frame a pod's
 // launcher reads, which the sandbox runtime measures before anything starts. Nothing was
 // started, and every later try would compose the same text from the same files and be refused
-// the same way until the deployment changes them, which takes a restart of the daemon. So it is
+// the same way until the deployment changes them, which takes a restart of the daemon, or, for a
+// role of the issue's plan, until a later version of the plan changes its prompt. So it is
 // charged no launch failure and not tried again: the claim fails at once, under the cause the
 // charged path at its limit would name (launchTries), with the refusal's sentence — the role, the
 // prompt's size and the limit — as its failure and as LastStartFailure, which read_state serves as
@@ -7432,7 +7455,7 @@ func (m *Machine) forgetSend() {
 // bounded. A second cut is owed as every write the database did not take is (claimWriteFailed,
 // repair). Any other failure is answered at once and is not made
 // again here. What a failure is, owed or refused, is read by the caller of each write, where what
-// the decision does with it is known (SortClaimWriteFailure, sortWriteFailure): write itself reads
+// the decision does with it is known (writeFailureOf, sortWriteFailure): write itself reads
 // no rule.
 //
 // A decision in which the store has refused a claim write makes no other write: while the refusal
@@ -7547,7 +7570,7 @@ func (m *Machine) putClaim(ctx context.Context) error {
 // read, since the decision ends by building the machine again over the claim's row
 // (settleRefusal). A write that landed or is owed publishes what memory holds.
 func (m *Machine) publishAnswered(err error) {
-	if err == nil || SortClaimWriteFailure(err) != WriteRefused {
+	if err == nil || writeFailureOf(err) != WriteRefused {
 		m.publish()
 	}
 }

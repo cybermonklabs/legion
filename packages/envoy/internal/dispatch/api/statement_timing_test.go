@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -245,17 +246,21 @@ func TestStatementTimings(t *testing.T) {
 	// the bm25 read, over pgx's simple protocol with its values written into its text (readBM25),
 	// and then its statement, which takes the read's answer as arguments. So its side of each pair
 	// is that series (PairSeries), the read first and the statement after it, the statement bound
-	// to the read's answer on this database, read once here (bm25ReadAnswered).
+	// to the read's answer on this database, read once here (bm25ReadAnswered). The read runs under
+	// searchBM25ReadPlanSettings, which beginSearchRead applies before a present search, and the
+	// page after searchBM25ReadPlanReset, which readBM25 sends after the read.
 	database := benchtime.OpenStore(t, os.Getenv(benchtime.DatabaseURLEnv))
 	present := searchKinds(0).statements()
 	engine, err := readSearchEngine(context.Background(), database.Pool, afterParameters.text)
 	if err != nil {
 		t.Fatalf("read %q: %v", afterParameters.text, err)
 	}
-	read := benchtime.Statement{SQL: present.bm25Read, Args: searchBM25ReadArguments(afterParameters, engine, present.bm25ReadNames)}
+	read := benchtime.Statement{SQL: present.bm25Read, Args: searchBM25ReadArguments(afterParameters, engine, present.bm25ReadNames),
+		Setup: []string{searchBM25ReadPlanSettings}}
+	readReset := []string{searchBM25ReadPlanReset}
 	runner.PairSeries(t, "searchQuery, keywords only",
 		benchtime.Statement{SQL: mainSearchQuery, Args: searchArguments},
-		[]benchtime.Statement{read, {SQL: present.keyword,
+		[]benchtime.Statement{read, {SQL: present.keyword, Setup: readReset,
 			Args: bm25ReadAnswered(t, context.Background(), database, afterParameters, afterSearchArguments)}})
 	// The before side is main's meaning statement at 497581c7 (mainAt4975SearchQueryMeaningScoped),
 	// written out whole, not the older main's frozen meaning text: this release moved meaning
@@ -266,10 +271,15 @@ func TestStatementTimings(t *testing.T) {
 	// binds the broadened run's two values beside this release's own (mainAt4975Arguments).
 	//
 	// Both sides are the scoped shape: afterSearchMeaningArguments binds the subject's project,
-	// and that is the statement search sends for one (runMeaningSearch, meaningProjectScope).
+	// and that is the statement search sends for one (runMeaningSearch, meaningProjectScope). Both
+	// run under meaningSetup, as every meaning statement does; the after side also applies the BM25
+	// plan settings before the read, as beginSearchRead does for a present search.
+	meaningRead := read
+	meaningRead.Setup = slices.Concat(meaningSetup, read.Setup)
 	runner.PairSeries(t, "searchQueryMeaning, main's at 497581c7",
-		benchtime.Statement{SQL: mainAt4975SearchQueryMeaningScoped, Args: mainAt4975Arguments(afterSearchMeaningArguments, true)},
-		[]benchtime.Statement{read, {SQL: present.meaningScoped,
+		benchtime.Statement{SQL: mainAt4975SearchQueryMeaningScoped, Args: mainAt4975Arguments(afterSearchMeaningArguments, true),
+			Setup: meaningSetup},
+		[]benchtime.Statement{meaningRead, {SQL: present.meaningScoped, Setup: readReset,
 			Args: bm25ReadAnswered(t, context.Background(), database, afterParameters, afterSearchMeaningArguments)}})
 	// relatedKeywordQuery and relatedMeaningQuery are gated on the document arm they share
 	// rather than on either whole statement. The arm is the piece whose text differs, and it is
@@ -289,7 +299,7 @@ func TestStatementTimings(t *testing.T) {
 	// the gate asks for next. The after side of each report is the excluding shape, the text a
 	// write runs; each report's name is its before text's, which is what a reader lines up
 	// against the Before branch's reading on the older schema.
-	documentLegArguments := []any{lexemeQuery, subjects.Project, lexemes, weights}
+	documentLegArguments := []any{lexemeQuery, subjects.Project, lexemes, weights, access.VisibilityArgument(everyProjectViewer)}
 	runner.Pair(t, "the document arm relatedKeywordQuery and relatedMeaningQuery share",
 		benchtime.Statement{
 			SQL:  documentLegStatement(mainRelatedDocumentKeywordLeg, mainRelatedTermWeights),
@@ -728,15 +738,17 @@ func logNewestEventWalk(t *testing.T, text, memberIssueSubplan string, plan benc
 // have a gap, having no type for the one nothing reads. q.term is a literal for the same
 // reason, no arm reading it.
 //
-// q's other columns are relatedQOpener's: no issue named by key, and search's three filters,
-// each as no filter at all. This release's arm reads the three (searchRowFilters) and main's
-// reads none of them, so both sides run over the one q the check's own statements open with.
+// q's other columns are relatedQOpener's: no issue named by key, search's three filters, each
+// as no filter at all, and the server's viewer, which sees every project. This release's arm
+// reads the three filters (searchRowFilters) and the viewer (searchReadable), and main's reads
+// none of them, so both sides run over the one q the check's own statements open with.
 //
-// Parameters: $1 the tsquery, $2 the project, $3 the chosen lexemes, $4 their idf.
+// Parameters: $1 the tsquery, $2 the project, $3 the chosen lexemes, $4 their idf, $5 the viewer.
 func documentLegStatement(documentLeg string, termWeights func(lexemes int) string) string {
 	return `
 with q as materialized (select $1::tsquery as tsq, ''::text as term, '{}'::text[] as own_keys,
-                               ''::text as status_filter, ''::text as author_filter, null::timestamptz as updated_since),
+                               ''::text as status_filter, ''::text as author_filter, null::timestamptz as updated_since,
+                               $5::jsonb as viewer),
 ` + termWeights(3) + `document_arm as (
 ` + documentLeg + `
 )

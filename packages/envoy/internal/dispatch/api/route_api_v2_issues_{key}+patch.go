@@ -6,7 +6,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -34,6 +33,16 @@ var _ = declareRow(func(s *server) routeRow {
 			"named twice, "+
 			"or an empty artifact_id, and refuse_open_foreign_children beside any other status, are "+
 			"400 INVALID_ISSUE. "+
+			"needs_add and needs_remove are each a list of issue keys (at most %d) whose blocked-by links "+
+			"the write adds or removes when it commits, keeping every other link the issue holds. Neither goes with a "+
+			"non-null needs or blocked_by, and a key in both, or a write that would leave the issue more than %d links, is 400 "+
+			"BLOCKED_BY_INPUT. Only an added key is checked: a key no issue holds or that the request's credential "+
+			"does not see, and the issue itself, are 400 BLOCKED_BY_INPUT, and a key that would make the issue wait "+
+			"on itself is 409 ISSUE_CYCLE; a removed key is not checked. A closed issue refuses both (409 "+
+			"ISSUE_CLOSED), and so do status-change options (400 STATUS_CHANGE_INPUT). A write of either alone that "+
+			"changes no link appends no event. The answer to a write that carries either holds needs_change "+
+			"{added, removed}: the keys the write added and the keys it removed, each sorted, [] when none, also when "+
+			"the write changed nothing. The answer to any other write has no needs_change. "+
 			"Closing the issue (status done) withdraws the open asks it holds, each recorded resolved with resolution "+
 			"kind withdrawn naming the closer, and releases its claim; reopening it opens those asks again. "+
 			"expected_sequence makes the write conditional: 409 ISSUE_CHANGED when the issue's last event is no longer "+
@@ -51,32 +60,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"the plan, then changes each affected issue in a separate transaction, keeping the sequence fence and "+
 			"the progress of a keyed attempt. A dry run returns the plan without writing. "+
 			"A refusal of the status change carries the changes that committed before it, but one "+
-			"answered before the options are read carries no changed. Closing with include_children "+
-			"requires a browser sign-in. On an issue Legion runs, a close, a reopen and a labels or parent write that "+
-			"takes the issue out of Legion (unlink_children among them) are 403 DOCUMENT_WRITER_NOT_ARCHITECT from a "+
-			"session that is no person, no architect of the issue or of an issue above it, and not the session of the "+
-			"project's Legion daemon. A move under a parent, after which Legion runs the issue, is 403 "+
-			"DOCUMENT_WRITER_NOT_ARCHITECT from a session that is no person and no architect of the new parent or of "+
-			"an issue above it; a move under a parent of another project is judged as a root of the issue's own "+
-			"project, which this check does not judge. When Legion runs the issue, or an issue under it, before the "+
-			"move, the move is 403 DOCUMENT_WRITER_NOT_ARCHITECT too, wherever the new parent is, from a session that "+
-			"is no person and no architect of each such issue or of an issue above it where it stands. Neither check "+
-			"of a move passes the session of the project's Legion daemon. These checks hold only once a "+
-			"role-holder publication has marked the issue's project, and while the project's proven_sessions is on "+
-			"it also refuses an architect's or the daemon's session on a credential that does not prove it. With "+
-			"DISPATCH_LEGION_STATUS_SCOPE on, "+
-			"writes of a Legion issue (one that carries the legion label in any case, or is under an issue of its own "+
-			"project that does) need a credential that holds the person scope or legion-status: a "+
-			"status write (the status the issue holds included) where the issue is a Legion issue before the call or "+
-			"after it, the removal of its legion label, and a move after which it is no longer a Legion issue. A "+
-			"credential that holds neither is 403 LEGION_STATUS_SCOPE_REQUIRED, with an insufficient_scope challenge "+
-			"naming legion-status, decided before PARENT_STATUS_CONFLICT and before the write's first field or event "+
-			"(in the status-change form, before its first step), though in the plain form a refused close can still "+
-			"have settled the issue's documents. The "+
-			"exception is the owning architect's status write: a broker-issued token whose session the Legion "+
-			"daemon's own token published as the architect of an issue above, of the issue's own project, before the "+
-			"call and after it, writes done, backlog, icebox or triage, with neither unlink_children nor "+
-			"include_parent and not done with include_children. When the request's credential names one project, "+
+			"answered before the options are read carries no changed. A close with include_children is taken "+
+			"from every credential that may write the project, and the parent-status rule judges it. "+
+			"When the request's credential names one project, "+
 			"the status-change form leaves out each issue of a private project that the credential does not name, "+
 			"and each issue that it reaches only through such an issue (a descendant below it, or an ancestor above "+
 			"it): it does not move or unlink those issues, and neither its answer nor its dry run names them, and "+
@@ -105,12 +91,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"the documents and then be refused. A write that keeps "+
 			"priority 0 on an issue that holds it, lowers it or sets 1 to 3 needs no scope; a priority that an issue "+
 			"above the issue has is none of its own. "+
-			"404 ISSUE_NOT_FOUND.", contracts.IssueTitleMax),
+			"404 ISSUE_NOT_FOUND.", contracts.IssueTitleMax, contracts.MaxIssueBlockers, contracts.MaxIssueBlockers),
 		Handler:  s.patchIssueV2,
 		Resource: "issues", Kind: kindItem, Key: "{key}",
 		Body: requestBody{Kind: bodyJSON, Type: patchIssueV2Input{}},
 		Shape: routeShape{
-			Status: http.StatusOK, Response: model.Issue{}, Advice: writeAdvice{},
+			Status: http.StatusOK, Response: issuePatchAnswer{}, Advice: writeAdvice{},
 			Also: []routeAnswer{{Status: http.StatusOK, Body: statusChangeAnswer{}}},
 			Refusals: []routeAnswer{
 				{Status: http.StatusConflict, Body: foreignChildOpenError{}},
@@ -144,14 +130,11 @@ var _ = declareRow(func(s *server) routeRow {
 			issueStatusInvalidRefusal,
 			parentStatusConflictRefusal,
 			apicode.Refusal{Condition: apicode.StatusChangeOptionsInvalid, Code: apicode.StatusChangeInput},
-			apicode.Refusal{Condition: apicode.StatusCascadeNeedsBrowser, Code: apicode.BrowserSignInRequired},
 			apicode.Refusal{Condition: apicode.ExternalURLInvalid, Code: apicode.InvalidURL},
 			apicode.Refusal{Condition: apicode.IssueSequenceMoved, Code: apicode.IssueChanged},
 			apicode.Refusal{Condition: apicode.ParentLockContended, Code: apicode.ParentContended},
 			rankInvalidRefusal,
 			apicode.Refusal{Condition: apicode.IssueRouteInvalid, Code: apicode.RouteInvalid},
-			specWriterNotArchitectRefusal,
-			apicode.Refusal{Condition: apicode.LegionStatusWriteWithoutScope, Code: apicode.LegionStatusScopeRequired},
 		)...),
 	}
 })
