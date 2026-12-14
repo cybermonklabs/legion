@@ -27,6 +27,12 @@ description: >-
   `bazel --bazelrc="$RUNNER_TEMP/runtime.bazelrc" test --config=ci` reads, which no step writes
   yet. Connection addresses never identify a service, and these keys grant no cache eligibility.
 
+  In a job that builds or tests, it allows unprivileged user namespaces and writes to ~/.bazelrc
+  that Bazel runs its sandboxed actions under linux-sandbox, so an action tagged block-network
+  reaches no network; it fails where the runner refuses a user namespace, rather than let Bazel
+  fall back to processwrapper-sandbox. A container job, which cannot get one, runs them under
+  processwrapper-sandbox and says so.
+
   In a job that builds or tests (`restore-cache` is not 'false'), it
   reads and writes the remote cache in S3 when its three cache inputs (`cache-bucket`,
   `cache-region` and `cache-role`) are set and the run is not from a fork: it signs in with the
@@ -165,6 +171,33 @@ runs:
         # (.github/ci-notes/ci-caches.md#why-the-caches-are-at-tmplegion-bazel).
         echo "common --repository_cache=/tmp/legion-bazel/repository-cache" > "$HOME/.bazelrc"
         echo "setup-bazel: bazelisk $(ci_tools_field "$bazelisk_row" version) as bazel, Bazel $version from its row, repository cache under /tmp/legion-bazel"
+
+    # A job that builds or tests runs Bazel's sandboxed actions under linux-sandbox, which gives an
+    # action tagged block-network, every target with services among them, a network namespace of
+    # its own. Bazel registers linux-sandbox only where the runner grants unprivileged user
+    # namespaces, which Ubuntu 24.04's AppArmor refuses until the sysctl below, and otherwise runs
+    # those actions under processwrapper-sandbox, where block-network blocks nothing. So the step
+    # fails where it cannot get a user namespace, and pins the strategies, so that Bazel refuses to
+    # start rather than fall back. A container job's steps cannot set the host's sysctl, and
+    # Docker's seccomp profile refuses them a user namespace: there the step says so and pins
+    # processwrapper-sandbox, and no target tagged block-network may run in such a job.
+    # why: .github/ci-notes/ci-caches.md#the-sandbox
+    - if: inputs.restore-cache != 'false'
+      name: Run sandboxed actions under linux-sandbox
+      shell: bash
+      run: |
+        set -euo pipefail
+        sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+        if unshare --user --map-root-user true; then
+          echo "build --spawn_strategy=worker,linux-sandbox,local" >> "$HOME/.bazelrc"
+          echo "setup-bazel: sandboxed actions run under linux-sandbox"
+        elif [ -f /.dockerenv ]; then
+          echo "build --spawn_strategy=worker,processwrapper-sandbox,local" >> "$HOME/.bazelrc"
+          echo "::notice::setup-bazel: this container job gets no user namespace, so its sandboxed actions run under processwrapper-sandbox, where block-network blocks nothing"
+        else
+          echo "::error::setup-bazel: the runner refuses an unprivileged user namespace, so Bazel cannot run linux-sandbox and block-network would block nothing" >&2
+          exit 1
+        fi
 
     # The shared repository cache for this OS and architecture (.github/workflows/ci-caches.yaml's
     # bazel-repository job saves it under this key). At the exact commit a fill saved (a branch

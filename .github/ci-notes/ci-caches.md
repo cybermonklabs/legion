@@ -970,8 +970,12 @@ That `external` may come from the target's own declaration, from the target a pa
 A part (`bazel/go/defs.bzl#go_test_part`) takes its target's tags unless it gives its own, which replace them, and either set passes through `test_tags`.
 So a part whose tests use the service and that gives its own tags still carries `external`, named among them or added by `test_tags` for a `no-sandbox` or `requires-network` tag among them.
 A part of such a target whose own tests use no service gives an empty list, `tags = []`, so that its result may still be reused.
-A test of a server the job starts becomes eligible for reuse only if both of these hold: its target owns that server's lifecycle, starting the server from inputs its action holds and stopping it, as the linked NATS rig does; and that target's own results from a daily execution that reads no cached test result match the results `main` reused.
-Until both hold, the test stays `external`.
+A test whose target starts its servers itself is eligible for reuse on the terms of every other test: its target names them in `services` (`bazel/go/services.bzl`), its action starts them from the pinned binaries in its runfiles and stops them, and it runs under linux-sandbox with `block-network` ([The sandbox](#the-sandbox)), so it reaches no server and no address outside its declared inputs.
+Such a target reads no job's server: one that names `job_services` keeps `external` (`bazel/go/defs.bzl#service_test_tags`), and so does one tagged `no-sandbox` or `requires-network`.
+Neither a test's duration nor a comparison of its own results is a condition of its eligibility.
+The daily run with no cache on `main` runs every target and fails naming each one whose result differs from the cached one: it watches the whole set, and no target waits on it to become eligible.
+No test of a server drops `external` before that daily run has run once on `main`; after it, a target moves by naming its `services` and deleting its `no-sandbox` and `requires-network` tags.
+`no-sandbox` alone exempts no test for good: a test that reads files outside its runfiles declares them instead, and only a test whose purpose is to observe something outside the tree, a live service or the runner itself, keeps `external`.
 
 The additional service-input contract uses three variables, each `v1:sha256:<64 lowercase hex>`.
 The digest is SHA-256 of UTF-8 JSON with recursively sorted object keys, compact separators and ASCII escaping, including a `schema: 1` field.
@@ -1007,14 +1011,33 @@ The digest is SHA-256 of UTF-8 JSON with recursively sorted object keys, compact
 Service JSON must be well-formed Unicode: invalid UTF-8 and unpaired UTF-16 surrogate escapes are refused before decoding can replace them.
 
 These keys invalidate inputs but confer no cache eligibility.
-The `cacheable` argument of the Go macros and shell `harness_test` and `step_test` macros is a per-target opt-out of automatic `external`, and no current target uses it.
-Job-service tests keep their current tags until their lifecycle belongs to the target and their scheduled pair matches.
+The `cacheable` argument of the Go macros and shell `harness_test` and `step_test` macros is a per-target opt-out of the `external` that `no-sandbox` and `requires-network` add, and no current target uses it; it does not lift the `external` of a target that names `job_services`.
+A test of a job's server keeps `external` until its target starts that server itself.
 
 The BEP artifact retains reused logs but records their provenance in `test-results.jsonl`.
 Only results with neither `cachedLocally` nor `executionInfo.cachedRemotely` become this run's Go execution events.
 The CPU wrapper is not executed on a cache hit, and its old CPU evidence is not replayed.
 `docs/testing/which-tests-a-ci-job-ran.md` explains the distinction.
 A reused result keeps its undeclared outputs: on a local hit and on a disk-cache hit in a new output base, Bazel 8.9.0 lists `test.outputs/<file>` among the result's `testActionOutput` and writes it under the target's testlogs directory, so the pack targets' tarballs are under `test.outputs` whether the result ran or was reused.
+
+### The sandbox
+
+Each job that builds or tests through `.github/actions/setup-bazel` runs Bazel's sandboxed actions under linux-sandbox.
+The action allows unprivileged user namespaces, which Ubuntu 24.04's AppArmor refuses until `kernel.apparmor_restrict_unprivileged_userns=0`, and writes `build --spawn_strategy=worker,linux-sandbox,local` to `~/.bazelrc`.
+linux-sandbox gives each action namespaces of its own, and an action tagged `block-network` a network namespace whose one interface is its own loopback.
+Such an action reaches no address outside the runner, nor a server a job runs on the runner's loopback, such as the job's Postgres on 127.0.0.1:5432, and each port its own servers take is free whatever else runs on the runner.
+An action tagged `no-sandbox` or `local` runs under `local`.
+
+Bazel registers linux-sandbox only where it can make those namespaces.
+With no strategy named, it then runs sandboxed actions under processwrapper-sandbox, which ignores `block-network`, and says nothing.
+The pin turns that fallback into a refusal: Bazel 8.9.0 stops before the build with `'linux-sandbox' was requested for explicit default strategies but no strategy with that identifier was registered`.
+`setup-bazel` fails earlier still, where `unshare --user` fails on a bare runner.
+A container job, the browser shards and alone legs, cannot set the host's sysctl, and Docker's default seccomp profile refuses it a user namespace.
+There `setup-bazel` pins processwrapper-sandbox and prints a notice, and no target tagged `block-network` may run in such a job.
+
+`//tools/testservices/sandboxcanary:sandboxcanary_test` is tagged `block-network` and fails where its action shares a network namespace.
+It fails when an interface other than loopback is up, when it reaches an address or a resolver outside the runner, and when 127.0.0.1:5432 answers before it listens there itself.
+It is also tagged `external`, since what it observes is the runner, which no key holds; text-checks runs it as part of `//tools/...`.
 
 ### Native evidence readers
 
