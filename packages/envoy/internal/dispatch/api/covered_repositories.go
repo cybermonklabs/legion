@@ -24,7 +24,7 @@ type coveredRepositoriesQuery struct {
 
 // coveredRepository is one covered repository.
 type coveredRepository struct {
-	Repo string `json:"repo" description:"The repository's owner/name in lower case, under the new name of its rename pair where one renames it away."`
+	Repo string `json:"repo" description:"The repository's owner/name in lower case."`
 }
 
 // coveredRepositoriesStatement is the route's one read: the distinct repositories of the stored
@@ -89,17 +89,13 @@ func provesServiceAlone(caller model.Actor) bool {
 	return caller.Credential.ProjectScope == ciphertoken.ProjectScopeNamed && len(caller.Credential.Projects) == 0
 }
 
-// coveredRepositories is every covered repository once, under its canonical name
-// (refs.Renames.Canonical over Deps.Renames, the pairs the boot read), sorted by name. The set is
+// coveredRepositories is every covered repository once, in lower case, sorted by name. The set is
 // a repository for each project and each repository a pull request was seen in, so it is held
 // whole and paged in memory.
 func (s *server) coveredRepositories(ctx context.Context) ([]coveredRepository, error) {
 	names, err := specFormStrings(ctx, s.deps.Store.Pool, coveredRepositoriesStatement)
 	if err != nil {
 		return nil, fmt.Errorf("read the covered repositories: %w", err)
-	}
-	for i, name := range names {
-		names[i] = s.deps.Renames.Canonical(name)
 	}
 	slices.Sort(names)
 	names = slices.Compact(names)

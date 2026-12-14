@@ -31,7 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -185,7 +184,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	app := &auth.AppConfig{ID: 4242, ClientID: "Iv1.callers", PEM: pemText}
 	boot := resolveWith(t, map[string]string{"DISPATCH_GITHUB_API_BASE": server.URL})
 	broker := events.NewBroker()
-	attributor := delivery.NewAttributor(refs.Renames{})
+	attributor := delivery.NewAttributor()
 	appCtx, err := appContextFor(t, boot, routes.AppContextOptions{
 		Store: database, App: app, GitHubRate: counter, Events: broker, Lifetime: t.Context(),
 	})
@@ -289,7 +288,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		t.Helper()
 		requests := newCIVerifyWatch()
 		t.Cleanup(func() { endCIVerifyWatch(requests.End, time.Time{}) })
-		reconciler, err := ciReconciler(natsClient, database, app, server.URL, "", time.Minute, &registeredInstance{}, counter, requests, refs.Renames{})
+		reconciler, err := ciReconciler(natsClient, database, app, server.URL, "", time.Minute, &registeredInstance{}, counter, requests)
 		if err != nil || reconciler == nil {
 			t.Fatalf("build the CI reconcile: %v, %v", reconciler, err)
 		}

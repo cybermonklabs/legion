@@ -2,9 +2,9 @@ package api
 
 // covered_repositories_test.go holds GET /api/v2/covered-repositories (covered_repositories.go) to
 // what it answers and to whom: the set is every repository of a stored pull request head, in any
-// state, and every project's default repository, each in lower case and under its canonical name,
-// sorted and paged; and only a verified service-account token and the broker token of an account
-// entry that names no person and no project read it.
+// state, and every project's default repository, each in lower case, sorted and paged; and only a
+// verified service-account token and the broker token of an account entry that names no person and
+// no project read it.
 
 import (
 	"fmt"
@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // coveredRepos is the repositories of a page the route answers, in the order it answers them.
@@ -43,19 +41,15 @@ func readCoveredRepositories(t *testing.T, handler http.Handler, target, token s
 
 // The covered repositories are the distinct repositories of the stored heads, open, merged and
 // closed alike, and of the projects' default repositories, a project with none adding nothing.
-// Each is answered once, in lower case and under the new name of its rename pair, sorted by name:
-// Acme/Gadgets, a head, and acme/gadgets, another head and a project's default, are one
-// repository; acme/Old-Widgets, a head, and acme/old-widgets, a default a build before the rename
-// rule stored, are acme/widgets, which a closed head names too; beta/merged-only and
-// zeta/closed-only are named by a merged and a closed head alone, and omega/defaults-only by a
-// default alone.
+// Each is answered once, in lower case and as stored, sorted by name: Acme/Gadgets, a head, and
+// acme/gadgets, another head and a project's default, are one repository; acme/Old-Widgets, a
+// head, and acme/old-widgets, a project's default, are one repository; acme/widgets, a closed head,
+// is another; beta/merged-only and zeta/closed-only are named by a merged and a closed head alone,
+// and omega/defaults-only by a default alone.
 func TestTheCoveredRepositoriesAreTheRepositoriesOfHeadsAndProjectDefaults(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
-	handler, database, _ := newTestServer(t, testServerOptions{
-		oidc:    issuer.verifier(t),
-		renames: refs.NewRenames([]store.RepoRename{{From: "acme/old-widgets", To: "acme/widgets"}}),
-	})
+	handler, database, _ := newTestServer(t, testServerOptions{oidc: issuer.verifier(t)})
 	writePullRequestHeads(t, database,
 		pullRequestHead{repo: "Acme/Gadgets", number: 1, state: "open"},
 		pullRequestHead{repo: "acme/gadgets", number: 2, state: "merged"},
@@ -65,15 +59,14 @@ func TestTheCoveredRepositoriesAreTheRepositoriesOfHeadsAndProjectDefaults(t *te
 		pullRequestHead{repo: "acme/widgets", number: 6, state: "closed"},
 	)
 	createTestProject(t, handler, "GADGETS", "OMEGA", "NODEFAULT", "OLDNAME")
-	// The defaults are written by SQL, as a build before the rename rule wrote one, so a project
-	// can hold a name a rename pair renames away; NODEFAULT keeps none.
+	// The defaults are written by SQL, as an earlier build stored them; NODEFAULT keeps none.
 	for _, project := range []struct{ key, repo string }{
 		{"GADGETS", "acme/gadgets"}, {"OMEGA", "omega/defaults-only"}, {"OLDNAME", "acme/old-widgets"},
 	} {
 		seedExec(t, database, "the default repository of "+project.key, `update projects set default_repo = $1 where key = $2`, project.repo, project.key)
 	}
 
-	want := []string{"acme/gadgets", "acme/widgets", "beta/merged-only", "omega/defaults-only", "zeta/closed-only"}
+	want := []string{"acme/gadgets", "acme/old-widgets", "acme/widgets", "beta/merged-only", "omega/defaults-only", "zeta/closed-only"}
 	token := issuer.mint(t, serviceTokenAudience)
 	for _, version := range []string{"/api/v2", "/api/v1"} {
 		answer := readCoveredRepositories(t, handler, version+"/covered-repositories", token)
