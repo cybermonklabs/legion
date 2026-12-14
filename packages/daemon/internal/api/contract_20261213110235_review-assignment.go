@@ -15,11 +15,12 @@ package api
 // (`LEGION_REVIEW_HEAD`, `LEGION_REVIEW_BASE`), else the issue's own merged or closed pull request.
 // An assigned pull request GitHub answers at another head waits, charged nothing, for the
 // architect's next assignment for at most three hours and five minutes from the launch, then fails
-// the launch, charged; the route retries a failed reviewer of the issue once it records an
-// assignment. A reviewer's process at another head is started again at the assigned one at the end
-// of its turn and before the daemon hands it a task. The route takes an architect's grant alone
-// (`403 ARCHITECT_REQUIRED`, the reviewer's own grant among them), whose claim is an architect of
-// the issue's tree now (`403 ISSUE_OUTSIDE_TREE`; `404 ISSUE_NOT_FOUND` where the daemon records no
+// the launch, charged; once it records an assignment the route retries a reviewer of the issue that
+// failed so, and no other failed reviewer. A reviewer's process at another head is started again
+// at the assigned one at the end of its turn and before the daemon hands it a task. The route takes
+// an architect's grant alone (`403 ARCHITECT_REQUIRED`, the reviewer's own grant among them), whose
+// claim is an architect of the issue's tree now (`403 ISSUE_OUTSIDE_TREE`; `404 ISSUE_NOT_FOUND`
+// where the daemon records no
 // such issue), and refuses, among others, a head that is no full commit ID (`400 INVALID_HEAD`), no
 // pull request (`400 INVALID_PULL_REQUEST`), a repository other than the issue's own (`409
 // REVIEW_REPOSITORY_MISMATCH`), an issue whose own pull request is open (`409

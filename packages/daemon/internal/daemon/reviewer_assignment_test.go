@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
+	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -297,6 +298,9 @@ func TestAnAssignedReviewerWhosePullRequestMovedFailsAtTheKeepsBound(t *testing.
 		if !strings.Contains(got.Failure, said) {
 			t.Errorf("the reviewer's failure %q does not say %q", got.Failure, said)
 		}
+	}
+	if !reviewround.FailedOnMovedHead(got.Failure) {
+		t.Errorf("the reviewer's failure %q is not one the assignment route retries (reviewround.FailedOnMovedHead): the fix it names would launch nothing", got.Failure)
 	}
 	if spawns := rig.rt.CallsOf("Spawn"); len(spawns) != 0 {
 		t.Fatalf("the reviewer whose assigned pull request moved was launched %+v, want never", spawns)

@@ -11,12 +11,15 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/reviewround"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -82,6 +85,20 @@ func newReviewAssignHarness(t *testing.T) *harness {
 // harness's pool, once, inside the route's GitHub read (reviewAssignGitHub).
 func newReviewAssignHarnessDuring(t *testing.T, during func(pool *store.Pool)) *harness {
 	t.Helper()
+	return reviewAssignHarness(t, during, context.Background())
+}
+
+// newReviewAssignHarnessStopping is newReviewAssignHarness whose daemon's stop is stopping
+// (Options.Stopping): the test begins the stop by cancelling it.
+func newReviewAssignHarnessStopping(t *testing.T, stopping context.Context) *harness {
+	t.Helper()
+	return reviewAssignHarness(t, nil, stopping)
+}
+
+// reviewAssignHarness is newReviewAssignHarness whose GitHub runs during, where it is not nil, and
+// whose daemon's stop is stopping.
+func reviewAssignHarness(t *testing.T, during func(pool *store.Pool), stopping context.Context) *harness {
+	t.Helper()
 	h := newHarness(t)
 	var hook func()
 	if during != nil {
@@ -90,7 +107,7 @@ func newReviewAssignHarnessDuring(t *testing.T, during func(pool *store.Pool)) *
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject,
 		OperatorToken: testOperatorToken, Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(),
-		Record: record.NewStore(), Tokens: handoffTokens{}, GitHubAPI: reviewAssignGitHub(t, hook),
+		Record: record.NewStore(), Tokens: handoffTokens{}, GitHubAPI: reviewAssignGitHub(t, hook), Stopping: stopping,
 		Log: slog.New(slog.NewTextHandler(h.serverLog, nil)),
 	}).Handler
 	seedTree(t, h, "LEGION-208", "LEGION-209")
@@ -349,9 +366,28 @@ func TestAnAssignmentRacingATreeReadmissionIsRefused(t *testing.T) {
 	refused(t, recorder, http.StatusConflict, "REVIEW_ASSIGNMENT_STALE")
 }
 
-// failedReviewer is the reviewer of issue, of tree, failed on its launch budget: the runtime
-// refused each of the harness's three launches, so the claim's window of failed launches is full.
+// movedHeadRefusal is the refusal of the launch of a reviewer whose assigned pull request GitHub
+// answers at another head, past the bound of the wait for a new assignment, worded as the daemon's
+// readReviewBase words it: it ends with the clause the route reads (reviewround.MovedHeadFix),
+// which the daemon's TestAnAssignedReviewerWhosePullRequestMovedFailsAtTheKeepsBound holds its own
+// failure to carry. otherRefusal is a launch the runtime refused for any other cause.
+var (
+	movedHeadRefusal = fmt.Errorf("GitHub answers acme/widgets#42 at head %q, not at %s, the head its architect assigned this reviewer, "+
+		"and no new assignment came within 3h5m0s of the launch, so the reviewer does not launch: %s", movedOnHead, sideHead, reviewround.MovedHeadFix)
+	otherRefusal = errors.New("the runtime refused the launch")
+)
+
+// failedReviewer is the reviewer of issue, of tree, failed on the refusal of a reviewer whose
+// assigned pull request moved (movedHeadRefusal), the one failure the route retries.
 func failedReviewer(t *testing.T, h *harness, tree, issue string) (*supervise.Machine, claim.Token) {
+	t.Helper()
+	return failedReviewerOn(t, h, tree, issue, movedHeadRefusal)
+}
+
+// failedReviewerOn is the reviewer of issue, of tree, failed on its launch budget: the runtime
+// refused each of the harness's three launches with refusal, so the claim's window of failed
+// launches is full and its failure ends with refusal's text.
+func failedReviewerOn(t *testing.T, h *harness, tree, issue string, refusal error) (*supervise.Machine, claim.Token) {
 	t.Helper()
 	token, err := claim.NewToken(testProject, issue, claim.RoleReviewer)
 	if err != nil {
@@ -360,7 +396,7 @@ func failedReviewer(t *testing.T, h *harness, tree, issue string) (*supervise.Ma
 	if _, err := h.store.OpenTreeLifecycle(h.ctx, testProject, tree, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatalf("open the lifecycle of %s: %v", tree, err)
 	}
-	refusedLaunch := fake.SpawnResult{Err: errors.New("the runtime refused the launch")}
+	refusedLaunch := fake.SpawnResult{Err: refusal}
 	h.runtime.ScriptSpawn(refusedLaunch, refusedLaunch, refusedLaunch)
 	m, _, err := h.supervisor.Create(h.ctx, supervise.Claim{Token: token, Project: testProject, Tree: tree, Issue: issue,
 		Role: claim.RoleReviewer, State: supervise.StateQueued}, "role prompt")
@@ -368,16 +404,43 @@ func failedReviewer(t *testing.T, h *harness, tree, issue string) (*supervise.Ma
 		t.Fatalf("create %s: %v", token, err)
 	}
 	_ = m.Handle(h.ctx, supervise.RequestSpawn{Claim: token})
-	if c := m.Claim(); c.State != supervise.StateFailed || len(c.LaunchFailureTimes) != 3 {
-		t.Fatalf("setup: the reviewer is %s counting the failed launches %v, want failed with the harness's limit of three", c.State, c.LaunchFailureTimes)
+	if c := m.Claim(); c.State != supervise.StateFailed || len(c.LaunchFailureTimes) != 3 || !strings.HasSuffix(c.Failure, refusal.Error()) {
+		t.Fatalf("setup: the reviewer is %s counting the failed launches %v, failed %q; want failed with the harness's limit of three on %q",
+			c.State, c.LaunchFailureTimes, c.Failure, refusal)
 	}
 	return m, token
 }
 
+// crashedReviewer is the reviewer of issue, of tree, failed as a crash-looping one fails: its
+// process came up, died, and the runtime refused each relaunch, so the claim failed on the death
+// (supervise.CauseDied), whose relaunches spent the launch budget.
+func crashedReviewer(t *testing.T, h *harness, tree, issue string) (*supervise.Machine, claim.Token) {
+	t.Helper()
+	token, _ := h.launchIn(tree, issue, claim.RoleReviewer)
+	h.ready(token, "ses_reviewer", 1)
+	refused := fake.SpawnResult{Err: errors.New("the runtime refused the relaunch")}
+	h.runtime.ScriptSpawn(refused, refused, refused)
+	h.runtime.ScriptResume(refused, refused, refused)
+	m, ok := h.supervisor.Machine(token)
+	if !ok {
+		t.Fatalf("no machine for %s", token)
+	}
+	_ = m.Handle(h.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *m.Claim().Locator, Kind: runtime.Gone}})
+	if c := m.Claim(); c.State != supervise.StateFailed || c.FailureCause != supervise.CauseDied {
+		t.Fatalf("setup: the reviewer whose process died is %s, failed %q for %q; want failed for %q", c.State, c.Failure, c.FailureCause, supervise.CauseDied)
+	}
+	return m, token
+}
+
+// launchesOf counts every start the harness's runtime was asked for, fresh or resumed.
+func launchesOf(h *harness) int {
+	return len(h.runtime.CallsOf("Spawn")) + len(h.runtime.CallsOf("Resume"))
+}
+
 // The architect's assignment is its fix for a reviewer that failed on an assigned pull request's
-// moved head, so the route that records it retries a failed reviewer of the issue: the claim's
-// window of failed launches is emptied and the workflow's retry launches it at once, with no
-// controller's step. An assignment the route refuses retries nothing.
+// moved head, so the route that records it retries a reviewer of the issue that failed on that
+// refusal: the claim's window of failed launches is emptied and the workflow's retry launches it at
+// once, with no controller's step. An assignment the route refuses retries nothing.
 func TestAnAssignmentRetriesTheIssuesFailedReviewer(t *testing.T) {
 	for _, tc := range []struct {
 		name, head string
@@ -409,5 +472,144 @@ func TestAnAssignmentRetriesTheIssuesFailedReviewer(t *testing.T) {
 					token, got.State, got.Locator, got.LaunchFailureTimes, len(h.runtime.CallsOf("Spawn"))-spawns)
 			}
 		})
+	}
+}
+
+// The route retries a failed reviewer only where it failed on the refusal the assignment fixes
+// (reviewround.FailedOnMovedHead). A reviewer that failed for any other cause — a crash loop, whose
+// process died until the relaunches ran out, or a launch the runtime refused — is left as it
+// stands however often its architect assigns it: its window of failed launches is not emptied,
+// nothing is launched, and the claim stays failed on the failure it had, for the retries every
+// failed worker has. Each assignment is still recorded. The control is the route that retried a
+// reviewer failed for any cause: it relaunches both.
+func TestAnAssignmentLeavesAReviewerThatFailedForAnotherCause(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		failed func(t *testing.T, h *harness) *supervise.Machine
+	}{
+		{name: "a crash-looping reviewer", failed: func(t *testing.T, h *harness) *supervise.Machine {
+			m, _ := crashedReviewer(t, h, "LEGION-208", "LEGION-209")
+			return m
+		}},
+		{name: "a reviewer whose launches the runtime refused", failed: func(t *testing.T, h *harness) *supervise.Machine {
+			m, _ := failedReviewerOn(t, h, "LEGION-208", "LEGION-209", otherRefusal)
+			return m
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newReviewAssignHarness(t)
+			architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+			m := tc.failed(t, h)
+			before, launches := m.Claim(), launchesOf(h)
+			if reviewround.FailedOnMovedHead(before.Failure) {
+				t.Fatalf("setup: the reviewer's failure %q is the moved head's", before.Failure)
+			}
+			for _, assigned := range []struct {
+				number int
+				head   string
+			}{{42, sideHead}, {43, nextSideHead}, {42, sideHead}} {
+				recorder := h.request(http.MethodPost, reviewAssignRoute, map[string]any{"grantId": architect.grant(t), "issue": "LEGION-209",
+					"repo": "acme/widgets", "pullRequest": assigned.number, "head": assigned.head}, nil)
+				if recorder.Code != http.StatusOK {
+					t.Fatalf("the assignment of #%d = %d %s, want 200", assigned.number, recorder.Code, recorder.Body)
+				}
+				if got := reviewAssignmentOf(t, h, "LEGION-209"); got == nil || got.Number != assigned.number || got.Head != assigned.head {
+					t.Fatalf("after the assignment of #%d at %s the record holds %+v", assigned.number, assigned.head, got)
+				}
+				got := m.Claim()
+				if got.State != supervise.StateFailed || got.Failure != before.Failure || got.FailureCause != before.FailureCause ||
+					!reflect.DeepEqual(got.LaunchFailureTimes, before.LaunchFailureTimes) || launchesOf(h) != launches {
+					t.Fatalf("after the assignment of #%d the reviewer is %s, failed %q for %q, counting the failed launches %v, launched %d more times; "+
+						"want it left failed %q for %q, counting %v, launched no more",
+						assigned.number, got.State, got.Failure, got.FailureCause, got.LaunchFailureTimes, launchesOf(h)-launches,
+						before.Failure, before.FailureCause, before.LaunchFailureTimes)
+				}
+			}
+		})
+	}
+}
+
+// A reviewer an operator stopped is retired, and stays so: the route retries a failed reviewer and
+// no other, even one that failed on the moved head before the operator stopped it and so still
+// carries that failure (supervise.Claim.FailureCause's doc). The assignment is recorded and nothing
+// is launched. The control is the route whose guard took a retired claim too
+// (supervise.FailedOrRetired), as the machine's retry row does: it relaunches the stopped reviewer.
+func TestAnAssignmentLeavesAReviewerTheOperatorStopped(t *testing.T) {
+	h := newReviewAssignHarness(t)
+	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+	m, token := failedReviewer(t, h, "LEGION-208", "LEGION-209")
+	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil); recorder.Code != http.StatusOK {
+		t.Fatalf("stop %s = %d, want 200; body %s", token, recorder.Code, recorder.Body)
+	}
+	before, launches := m.Claim(), launchesOf(h)
+	if before.State != supervise.StateRetired || !reviewround.FailedOnMovedHead(before.Failure) {
+		t.Fatalf("setup: the stopped reviewer is %s, failed %q; want retired, still carrying the moved head's failure", before.State, before.Failure)
+	}
+	recorder := h.request(http.MethodPost, reviewAssignRoute, map[string]any{"grantId": architect.grant(t), "issue": "LEGION-209",
+		"repo": "acme/widgets", "pullRequest": 42, "head": sideHead}, nil)
+	if recorder.Code != http.StatusOK || reviewAssignmentOf(t, h, "LEGION-209") == nil {
+		t.Fatalf("the assignment = %d %s, recorded %+v; want 200 and recorded", recorder.Code, recorder.Body, reviewAssignmentOf(t, h, "LEGION-209"))
+	}
+	if got := m.Claim(); got.State != supervise.StateRetired || launchesOf(h) != launches {
+		t.Fatalf("after the assignment the stopped reviewer is %s, launched %d more times; want it retired, launched no more", got.State, launchesOf(h)-launches)
+	}
+}
+
+// The route's retry is a start a route asks for, so it answers once the start is under way, as
+// every such route does (startUnderWay, dispatch://INFRA-5649 R4): a start that hangs on its pod
+// holds no architect. The route answers 200 within the bound while the reviewer's start still
+// hangs, the reviewer was written launching, and once the start is let go the reviewer is
+// launched, once. The control is the route that waited for the whole start (Machine.Handle): it
+// answers nothing until the start is let go.
+func TestAnAssignmentAnswersWhileTheReviewersStartRuns(t *testing.T) {
+	h := newReviewAssignHarness(t)
+	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+	m, token := failedReviewer(t, h, "LEGION-208", "LEGION-209")
+	spawns := len(h.runtime.CallsOf("Spawn"))
+	hung := hangStarts(t, h, nil)
+
+	recorder := answerWithinTime(t, "the assignment that retries the failed reviewer", 5*time.Second, func() *httptest.ResponseRecorder {
+		return h.request(http.MethodPost, reviewAssignRoute, map[string]any{"grantId": architect.grant(t), "issue": "LEGION-209",
+			"repo": "acme/widgets", "pullRequest": 42, "head": sideHead}, nil)
+	})
+	if recorder.Code != http.StatusOK || reviewAssignmentOf(t, h, "LEGION-209") == nil {
+		t.Fatalf("the assignment = %d %s, want 200 and recorded", recorder.Code, recorder.Body)
+	}
+	if state := m.View().Claim.State; state != supervise.StateLaunching {
+		t.Fatalf("while its start hangs the reviewer reads %s, want launching", state)
+	}
+
+	hung.release()
+	got := startEnded(h, token)
+	if got.State == supervise.StateFailed || got.Locator == nil || len(got.LaunchFailureTimes) != 0 || len(h.runtime.CallsOf("Spawn")) != spawns+1 {
+		t.Fatalf("once its start was let go the reviewer is %s over %+v counting the failed launches %v, launched %d more times; want it launched once, counting none",
+			got.State, got.Locator, got.LaunchFailureTimes, len(h.runtime.CallsOf("Spawn"))-spawns)
+	}
+}
+
+// A daemon that is stopping begins no start (startUnderWay's stopRefusal), and the route's retry
+// is one: the assignment is recorded and answered 200 as before, the reviewer stays failed, nothing
+// is launched, and the server logs the refusal. The control is the route that posted the retry past
+// that check: it launches the reviewer while the daemon stops.
+func TestAStoppingDaemonRefusesTheAssignmentsRetry(t *testing.T) {
+	stopping, stop := context.WithCancel(context.Background())
+	t.Cleanup(stop)
+	h := newReviewAssignHarnessStopping(t, stopping)
+	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+	m, _ := failedReviewer(t, h, "LEGION-208", "LEGION-209")
+	launches := launchesOf(h)
+	stop()
+
+	recorder := h.request(http.MethodPost, reviewAssignRoute, map[string]any{"grantId": architect.grant(t), "issue": "LEGION-209",
+		"repo": "acme/widgets", "pullRequest": 42, "head": sideHead}, nil)
+	if recorder.Code != http.StatusOK || reviewAssignmentOf(t, h, "LEGION-209") == nil {
+		t.Fatalf("the assignment while the daemon stops = %d %s, want 200 and recorded", recorder.Code, recorder.Body)
+	}
+	if got := m.Claim(); got.State != supervise.StateFailed || launchesOf(h) != launches {
+		t.Fatalf("while the daemon stops the assignment left the reviewer %s, launched %d more times; want it failed, launched no more",
+			got.State, launchesOf(h)-launches)
+	}
+	if logged := h.serverLog.String(); !strings.Contains(logged, "the daemon is stopping") {
+		t.Errorf("the server logged no refusal of the retry for the daemon's stop:\n%s", logged)
 	}
 }

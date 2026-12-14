@@ -404,7 +404,8 @@ export interface LegionDaemonClient {
    * review-assignment): the reviewer of an issue of its tree reviews one pull request of the
    * issue's repository at one head, while the issue's own pull request is not open. The daemon
    * records it in place of the issue's last assignment and retries the issue's reviewer where its
-   * claim failed; a push to that pull request needs another assignment. */
+   * claim failed on a moved head of an earlier assignment; a push to that pull request needs
+   * another assignment. */
   readonly reviewAssign: (
     input: z.input<typeof LegionReviewAssignRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;

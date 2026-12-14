@@ -1193,8 +1193,9 @@ export function createLegionTool(deps: {
         "assignment: after each push to that pull request, assign_review its new head again; a launch at a head GitHub no " +
         "longer answers waits up to 3 hours 5 minutes for that assignment and then fails, and your notice of that failure " +
         "names the head GitHub answers. An assign_review the daemon records also retries the issue's reviewer where its " +
-        "claim failed. A later assign_review of the issue replaces it, and a next change of the issue drops it. The daemon " +
-        "refuses, recording nothing, among others an issue whose own " +
+        "claim failed on that moved head, and no reviewer that failed for another cause. A later assign_review of the " +
+        "issue replaces it, and a next change of the issue drops it. The daemon refuses, recording nothing, among others " +
+        "an issue whose own " +
         "pull request is open (OWN_PULL_REQUEST_OPEN: its reviewer reviews that one), a pull request an issue records or links " +
         "(PULL_REQUEST_RECORDED), one GitHub does not know (PULL_REQUEST_NOT_FOUND), one from a fork (PULL_REQUEST_FROM_FORK) " +
         "or that GitHub answers at another head (HEAD_NOT_CURRENT: assign the head GitHub answers), another repository " +
