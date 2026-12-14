@@ -495,7 +495,7 @@ func TestANoticeHeldForOneArchitectHoldsNoOtherArchitectsNotice(t *testing.T) {
 
 // A sub-architect the workflow suspended (a person moved its child out of the workflow) is not
 // coming back for a notice: only its child's next first phase start, after a todo (a person's, or
-// the rerun_child of the architect above), or an operator's resume or delivery starts it again. A
+// the rerun_child of the architect above), or an operator's task or fresh session starts it again. A
 // notice that would reach it goes to the architect above instead, and so does the child's close,
 // which starts at the parent; neither waits on the suspended claim, and neither holds up the
 // tree's later notices.

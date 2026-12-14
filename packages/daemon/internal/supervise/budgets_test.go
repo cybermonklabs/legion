@@ -408,7 +408,7 @@ func TestATurnThatEndsClearsTheDeathsEvenWhenItNeverRanTheTask(t *testing.T) {
 // A task that ends some other way than its turn's end — the daemon's suspension a transition or a
 // close sends, held for the turn and run when the process dies first — takes its deaths with it:
 // the claim's next round starts its count afresh. (An operator's forced stop does not end the task:
-// it goes back interrupted for the operator's resume.)
+// it goes back interrupted for the claim's next launch.)
 func TestATaskThatEndsTakesItsDeathsWithIt(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateReady)

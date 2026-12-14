@@ -76,7 +76,8 @@ const (
 // turn where the claim is in one over a process the daemon does not hold gone (holdSuspension),
 // and landing where it arrives otherwise. An event the machine answers with an error is allowed.
 // The walk closes with the faults cleared, the replay still owed, one report read neither way, the
-// relaunch's turn, the operator's resume where the claim is suspended, and the relaunch's ready.
+// relaunch's turn, the fresh session's resume where the claim is suspended, and the relaunch's
+// ready.
 //
 // After every step, with the seed and the steps walked in each failure:
 //
@@ -272,9 +273,9 @@ type outsideWalk struct {
 	// acknowledgement comes before a random step where one can (readRunning, lateAck), drawn
 	// apart for the reason more is.
 	extra *rand.Rand
-	// kinds is a fifth stream from the seed, of whether an idle turn end or an operator's
-	// suspension comes before a random step where one can (idleTurnEnd, suspend), drawn apart for
-	// the reason more is.
+	// kinds is a fifth stream from the seed, of whether an idle turn end or a daemon suspension
+	// comes before a random step where one can (idleTurnEnd, suspend), drawn apart for the reason
+	// more is.
 	kinds *rand.Rand
 	h     *harness
 	// ended and generation are the process the end ended and its launch, task the task the claim
@@ -1039,7 +1040,7 @@ func (w *outsideWalk) relaunch() {
 		w.step("the relaunch's turn", func() error { h.advanceToTurn(h.m); return nil })
 	}
 	if h.claim().State == StateSuspended {
-		w.step("the operator's resume", func() error {
+		w.step("the fresh session's resume", func() error {
 			return h.handle(RequestResume{Claim: h.token, By: AskedByOperator})
 		})
 		if h.m.View().WakeWaiting != nil {

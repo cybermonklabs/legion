@@ -389,12 +389,48 @@ func TestATaskWhoseAcknowledgedPromptCarriedTheStartCommandCarriesItAcrossARelau
 	}
 	h.reach(StateReady)
 
-	prompts := h.prompts()
-	if len(prompts) < 2 {
-		t.Fatalf("prompts %+v, want the task sent again to the relaunched process", prompts)
-	}
-	if again := prompts[len(prompts)-1]; !opensWith(again.Message, startCommand) || !strings.HasSuffix(again.Message, "implement the next change") {
+	prompts := h.wantPrompts(2)
+	if again := prompts[1]; !opensWith(again.Message, startCommand) || !strings.HasSuffix(again.Message, "implement the next change") {
 		t.Fatalf("the task went to the relaunched process as %q, want it to open with %s", again.Message, startCommand)
+	}
+	if len(mark.writes) != 0 {
+		t.Fatalf("the mark was written %v, want no write: no turn of the task began", mark.writes)
+	}
+}
+
+// A death decided while the prompt that carried the start command is in flight keeps the task,
+// and the prompt's acknowledgement that comes after it still marks the task carried (keepCarried
+// runs before the fence), so the relaunched process is sent the task with the command though a
+// turn of another task of the generation raised the issue's mark meanwhile.
+func TestATaskWhosePromptIsAcknowledgedAfterItsProcessDiedCarriesTheStartCommand(t *testing.T) {
+	mark := &branchMark{}
+	h := markedHarness(t, queuedClaim(), mark)
+	gated := newGatedConn()
+	h.conns.Register(testToken, gated)
+	if err := h.m.Handle(h.ctx, nextChangeTask()); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the prompt that carries the start command", gated.entered)
+	generation := h.claimOf(h.m).Generation
+	// Handled directly: the harness's dies settles, which waits on the gated send.
+	if err := h.m.Handle(h.ctx, RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now()}}); err != nil {
+		t.Fatal(err)
+	}
+	h.conns.Register(testToken, h.conn)
+	mark.generation = 6
+	gated.release <- struct{}{}
+	h.settle(h.m)
+	if sent := gated.Prompts(); len(sent) != 1 || !opensWith(sent[0].Message, startCommand) {
+		t.Fatalf("the first send was %+v, want the task with its start command", sent)
+	}
+	if now := h.claimOf(h.m).Generation; now == generation {
+		t.Fatalf("the death left the claim at generation %d, want a relaunch", now)
+	}
+	h.reach(StateReady)
+
+	prompts := h.wantPrompts(1)
+	if again := prompts[0]; !opensWith(again.Message, startCommand) || !strings.HasSuffix(again.Message, "implement the next change") {
+		t.Fatalf("the task went again to the relaunched process as %q, want it to open with %s", again.Message, startCommand)
 	}
 }
 

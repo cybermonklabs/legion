@@ -238,7 +238,7 @@ func TestAPodBuiltBeforeARoleDriftsOnItsRoles(t *testing.T) {
 	}
 }
 
-// A launch the supervisor makes itself — an operator's resume of a deployment role's claim, which
+// A launch the supervisor makes itself — a fresh session's resume of a deployment role's claim, which
 // reaches the runtime with no outbox row to wait on — meets the same refusal through
 // Resume, and its text names the pod and the role, so the operator who reads the claim's last
 // start failure can tell which pod holds the role back. The resume runs under refusalBound.

@@ -82,7 +82,7 @@ var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prom
 // A kept role message, a row the daemon publishes with keep and no source session, whose claim
 // the issue does not have, or whose claim failed, was retired or was suspended for any cause but an
 // idle release (heldMessageForNoClaimThisPodAnswers, which says which claim each such row is for).
-// Such a claim comes back only by a start, an operator's task or retry, or a fresh session, and
+// Such a claim comes back only by a start, an operator's task, a retry, or a fresh session, and
 // each brings a pod of its own, so a release under the row loses it nothing: the row waits on and
 // ends undelivered once its hour has passed, as its executor ends it (the daemon's
 // keptRoleMessageEnded). A claim that runs or is starting holds the pod, since its session is in

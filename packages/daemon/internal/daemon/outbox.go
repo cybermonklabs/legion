@@ -6582,7 +6582,7 @@ func (r *outbox) designGateClosed(ctx context.Context, issue record.Issue) (bool
 //     from its phases row (record.ArchitectRow), since that row states the work it is owed, as a
 //     phase worker's run does (dispatch://INFRA-2614): an architect behind its row's entry is owed
 //     that entry's start, which carries its summary. It never creates a claim or revives one, and
-//     one it may not reach finishes it, since the start that brings that agent back carries the
+//     one it may not reach finishes it, since the start that brings its agent back carries the
 //     news. The generation, the phase, the workflow and the linger have fenced it before this, as
 //     they fence any start.
 //  2. A start the design gate holds waits while the gate reads closed, on the record or in a read
