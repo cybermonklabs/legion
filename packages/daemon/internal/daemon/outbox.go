@@ -6075,10 +6075,11 @@ func (r *outbox) readApprovals(ctx context.Context, root string) ([]intake.Appro
 // one, and the document's latest review where it is a person's (latestReview). Dispatch's approval
 // read answers the version where it shows a person's approval, `stale` included, since a later
 // draft replaces no approved version; where it shows no review, nothing is approved. Where it
-// shows another review, a changes request or an approval that is no person's, an older approval by
-// a person is read from the document's reviews, whose time is its mark, since the list carries no
-// sequence. Each approval that is no person's is logged (intake.NotAPersonsApprovalLine) once and
-// approves nothing.
+// shows another review, a changes request, an approval that is no person's or an open approval
+// request, the document's reviews are read: the review an open request masks is found among them
+// (latestReview), and an older approval by a person is read from them, whose time is its mark,
+// since the list carries no sequence. Each approval that is no person's is logged
+// (intake.NotAPersonsApprovalLine) once and approves nothing.
 func (r *outbox) approvedByPerson(ctx context.Context, root string, step record.DesignStep, artifact string) (intake.ApprovalDocument, error) {
 	document := intake.ApprovalDocument{Step: step, ArtifactID: artifact}
 	approval, err := r.dispatch.Approval(ctx, artifact)
@@ -6087,7 +6088,7 @@ func (r *outbox) approvedByPerson(ctx context.Context, root string, step record.
 	}
 	approval.IssueKey = cmp.Or(approval.IssueKey, root)
 	intake.LogRefusedApproval(r.log, artifact, approval, "read", "approval_seed")
-	document.Review = latestReview(approval)
+	document.Review = latestReview(approval, nil)
 	if document.Review != nil && document.Review.Kind == intake.DispatchArtifactApproved {
 		document.ApprovedVersion, document.Mark, document.Actor = document.Review.Version, document.Review.Mark, document.Review.Actor
 		return document, nil
@@ -6098,6 +6099,12 @@ func (r *outbox) approvedByPerson(ctx context.Context, root string, step record.
 	reviews, err := r.dispatch.Reviews(ctx, artifact)
 	if err != nil {
 		return intake.ApprovalDocument{}, fmt.Errorf("read Dispatch reviews of %s, the %s document of %s: %w", artifact, step, root, err)
+	}
+	if approval.State == "awaiting" {
+		document.Review = latestReview(approval, reviews)
+		if document.Review != nil && document.Review.Kind == intake.DispatchArtifactApproved {
+			document.ApprovedVersion, document.Mark, document.Actor = document.Review.Version, document.Review.Mark, document.Review.Actor
+		}
 	}
 	for _, review := range reviews {
 		if !approval.Shows(review) {
@@ -6113,14 +6120,27 @@ func (r *outbox) approvedByPerson(ctx context.Context, root string, step record.
 // latestReview is the latest review approval, Dispatch's read of a document's approval, shows,
 // where it is a person's (dispatch.Approval.ByPerson): a person's approval in `approved` or `stale`,
 // or a person's changes request in `changes_requested`, each at the version it reviewed and at
-// Dispatch's mark of it. It is nil in every other state, since none of them names the latest
-// review's kind: `awaiting` keeps its reviewer but not whether it approved, and `draft` has none.
-func latestReview(approval dispatch.Approval) *intake.ApprovalReview {
+// Dispatch's mark of it. An open approval request (`awaiting`) keeps every field of the review it
+// follows but its state, so the state is the one of the review of reviews, the document's list, that
+// the approval names (dispatch.Approval.Names); the mark stays the approval's, since the list
+// carries no sequence. It is nil where no review names its kind: `awaiting` whose review the list
+// does not show, and `draft`, which has none.
+func latestReview(approval dispatch.Approval, reviews []dispatch.Review) *intake.ApprovalReview {
 	if !approval.ByPerson() || approval.Version == nil {
 		return nil
 	}
+	state := approval.State
+	if state == "awaiting" {
+		state = ""
+		for _, review := range reviews {
+			if approval.Names(review) {
+				state = review.State
+				break
+			}
+		}
+	}
 	var kind intake.DispatchArtifactKind
-	switch approval.State {
+	switch state {
 	case "approved", "stale":
 		kind = intake.DispatchArtifactApproved
 	case "changes_requested":

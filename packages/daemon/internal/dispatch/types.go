@@ -701,13 +701,21 @@ func (a Approval) ByPerson() bool {
 	return ByPerson(a.By, a.Kind)
 }
 
-// Shows says whether review is the review the approval shows: the same version, state, actor,
-// kind, carries_version and time. The approval read and the reviews list are two requests that
-// share no review id, so a review that agrees in every field the rule of who approved reads is
-// taken as the one the approval shows.
+// Shows says whether review is the review the approval shows: the same state, and every field
+// Names compares. The approval read and the reviews list are two requests that share no review
+// id, so a review that agrees in every field the rule of who approved reads is taken as the one
+// the approval shows.
 func (a Approval) Shows(review Review) bool {
-	return a.Version != nil && *a.Version == review.Version && a.State == review.State && a.By == review.Actor &&
-		equalPointed(a.Kind, review.Kind) && equalPointed(a.CarriesVersion, review.CarriesVersion) && a.At.Equal(review.At)
+	return a.State == review.State && a.Names(review)
+}
+
+// Names says whether review is the latest review the approval keeps, whatever its state shows:
+// the same version, actor, kind, carries_version and time. An open approval request (`awaiting`)
+// replaces the state of the review it follows and keeps every other field of it, so the review
+// the approval names is the one whose state the read no longer shows.
+func (a Approval) Names(review Review) bool {
+	return a.Version != nil && *a.Version == review.Version && a.By == review.Actor && equalPointed(a.Kind, review.Kind) &&
+		equalPointed(a.CarriesVersion, review.CarriesVersion) && a.At.Equal(review.At)
 }
 
 // equalPointed says whether a and b are both nil or point to equal values.

@@ -337,13 +337,25 @@ func (h *approvalReads) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) (in
 	return intake.Result{}, nil
 }
 
+// reviewsDispatch is outboxDispatch whose document's list of reviews is reviews, newest first.
+type reviewsDispatch struct {
+	*outboxDispatch
+	reviews []dispatch.Review
+}
+
+func (d *reviewsDispatch) Reviews(context.Context, string) ([]dispatch.Review, error) {
+	return d.reviews, nil
+}
+
 // The approval seed's read carries a document's latest review, as Dispatch's read of the
 // document's approval shows it, where that review is a person's (dispatch.ByPerson): a changes
 // request with the reason the person gave, or an approval, a stale one among them, each at
 // Dispatch's mark of it. The workflow applies it where the review's live event found no record of
-// the document. A review that is no person's (a session's changes request, a plan review's
-// approval) is carried by no read, and neither is one Dispatch shows no kind of: an open approval
-// request names no latest review's kind, and a document nobody reviewed has none.
+// the document. An open approval request after the review shows the review's every field but its
+// state, so the read takes the state from the review of the document's list those fields name. A
+// review that is no person's (a session's changes request, a plan review's approval) is carried by
+// no read, and neither is one whose kind no read names: an open request whose review the list does
+// not show, and a document nobody reviewed.
 func TestTheApprovalSeedsReadCarriesTheLatestReviewWhereItIsAPersons(t *testing.T) {
 	t.Parallel()
 	reviewedAt := time.Date(2026, 12, 14, 8, 0, 0, 0, time.UTC)
@@ -351,9 +363,13 @@ func TestTheApprovalSeedsReadCarriesTheLatestReviewWhereItIsAPersons(t *testing.
 	reason := "name the rollback path"
 	session := dispatch.Actor{Kind: "session", ID: "ses_architect"}
 	planReview := "plan_review"
+	listedChanges := dispatch.Review{Version: 4, State: "changes_requested", Actor: approvalSeedReviewer, At: reviewedAt, Reason: reason}
+	listedApproval := dispatch.Review{Version: 3, State: "approved", Actor: approvalSeedReviewer, At: reviewedAt}
+	olderApproval := dispatch.Review{Version: 2, State: "approved", Actor: approvalSeedReviewer, At: reviewedAt.Add(-time.Hour)}
 	for _, tc := range []struct {
 		name     string
 		approval dispatch.Approval
+		reviews  []dispatch.Review
 		// approved is the version the read says a person approved, and want its latest review.
 		approved int
 		want     *intake.ApprovalReview
@@ -367,6 +383,17 @@ func TestTheApprovalSeedsReadCarriesTheLatestReviewWhereItIsAPersons(t *testing.
 		{name: "a person's approval a later draft left stale", approval: dispatch.Approval{State: "stale", LatestVersion: 5, Version: new(3), Seq: 10,
 			At: reviewedAt, By: approvalSeedReviewer}, approved: 3,
 			want: &intake.ApprovalReview{Kind: intake.DispatchArtifactApproved, Version: 3, Mark: mark, Actor: approvalSeedReviewer}},
+		{name: "a person's changes request an approval request followed", approval: dispatch.Approval{State: "awaiting", LatestVersion: 5,
+			Version: new(4), Reason: &reason, Seq: 10, At: reviewedAt, By: approvalSeedReviewer},
+			reviews: []dispatch.Review{listedChanges, olderApproval}, approved: 2,
+			want: &intake.ApprovalReview{Kind: intake.DispatchArtifactChangesRequested, Version: 4, Reason: reason, Mark: mark, Actor: approvalSeedReviewer}},
+		{name: "a person's approval an approval request followed", approval: dispatch.Approval{State: "awaiting", LatestVersion: 5, Version: new(3),
+			Seq: 10, At: reviewedAt, By: approvalSeedReviewer},
+			reviews: []dispatch.Review{listedApproval, olderApproval}, approved: 3,
+			want: &intake.ApprovalReview{Kind: intake.DispatchArtifactApproved, Version: 3, Mark: mark, Actor: approvalSeedReviewer}},
+		{name: "an approval request after a review the list does not show", approval: dispatch.Approval{State: "awaiting", LatestVersion: 5,
+			Version: new(4), Reason: &reason, Seq: 10, At: reviewedAt, By: approvalSeedReviewer},
+			reviews: []dispatch.Review{{Version: 4, State: "changes_requested", Actor: approvalSeedReviewer, At: reviewedAt.Add(time.Second), Reason: reason}}},
 		{name: "a session's changes request", approval: dispatch.Approval{State: "changes_requested", LatestVersion: 4, Version: new(4), Reason: &reason,
 			Seq: 10, At: reviewedAt, By: session}},
 		{name: "a plan review's approval", approval: dispatch.Approval{State: "approved", LatestVersion: 4, Version: new(4), Seq: 10, At: reviewedAt,
@@ -379,8 +406,8 @@ func TestTheApprovalSeedsReadCarriesTheLatestReviewWhereItIsAPersons(t *testing.
 			t.Parallel()
 			pool := isolatedOutboxPool(t)
 			reads := &approvalReads{}
-			client := &outboxDispatch{approval: tc.approval, issue: dispatch.Issue{Key: approvalSeedRoot, Project: "LEGION", Status: "in_progress",
-				PrimaryArtifactID: approvalSeedDoc, LastSeq: 12}}
+			client := &reviewsDispatch{outboxDispatch: &outboxDispatch{approval: tc.approval, issue: dispatch.Issue{Key: approvalSeedRoot, Project: "LEGION",
+				Status: "in_progress", PrimaryArtifactID: approvalSeedDoc, LastSeq: 12}}, reviews: tc.reviews}
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: record.NewStore(), dispatch: client,
 				handlers: []intake.Handler{reads}, now: time.Now}
 			if err := runner.execute(context.Background(), mustOutboxRow(t, approvalSeedRoot,
