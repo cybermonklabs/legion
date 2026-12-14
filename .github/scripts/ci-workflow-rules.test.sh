@@ -5,14 +5,12 @@
 # key and path
 # pairs between the fill workflows and every restore (14), no merge-group workflow but ci.yaml
 # (15), the job shapes ci-ok's accounting reads, and the verdict jobs' cancellation condition (16),
-# the browser-binaries fill's texts (17), the go test lines of a job that runs the results action
-# (18) and the results workflows (19).
+# the go test lines of a job that runs the results action (18) and the results workflows (19).
 #
-# Rule 17's cases are written for the table the rule holds itself. Each case builds a miniature
-# repository under a temporary directory, the router fixture() writes, and runs the real
-# check-workflow-files.sh in it, so the script under test is the file CI runs; the check's own
-# rules 1 to 11 hold the fixture too, and it passes them. The boundary harnesses are described
-# in .github/ci-notes/README.md.
+# Each case builds a miniature repository under a temporary directory, the router fixture()
+# writes, and runs the real check-workflow-files.sh in it, so the script under test is the file CI
+# runs; the check's own rules 1 to 11 hold the fixture too, and it passes them. The boundary
+# harnesses are described in .github/ci-notes/README.md.
 #
 # It needs python3 with PyYAML, and jq, which rule 16 runs ci-ok-classes.jq with.
 #
@@ -1246,11 +1244,9 @@ check "fails" "$(is "$status" 1)"
 check "names the job, the key and what to save under instead" \
   "$(contains "$out" "job fill saves under .*hashFiles('mod/go.mod').*, which holds hashFiles(): the save evaluates it after the build.*save under the key the lookup computed")"
 
-# A job of ci.yaml that calls a local workflow gives it its steps, cache steps among them: the
-# real dispatch-browser job restores go-browser-binaries, go-envoy and go-envoy-test in the
-# binaries, multiprocess, embedder and visual jobs of dispatch-browser.yaml. So the rule reads those jobs' restores as it
-# reads ci.yaml's own, and names the file that holds them. Read over ci.yaml alone, the fill below
-# would be a family nothing restores.
+# A job of ci.yaml that calls a local workflow gives it its steps, cache steps among them, so the
+# rule reads those jobs' restores as it reads ci.yaml's own, and names the file that holds them.
+# Read over ci.yaml alone, the fill below would be a family nothing restores.
 #
 # suite_cache <root>: a second family, go-suite, that ci-caches.yaml's fill job saves and only
 # the called workflow's `rows` job restores. Call it after cache_workflow and calls_workflow.
@@ -2180,172 +2176,20 @@ check "fails when no line of the job is on the list" "$(is "$status" 1)"
 check "naming the job and the list" \
   "$(has "$out" "::error file=.github/workflows/results.yaml::.github/workflows/results.yaml job go-checks runs ./.github/actions/dispatch-results, and no run: step of it runs a line of the list a job that runs it $list")"
 
-# binaries_case <name>: a router whose ci-caches.yaml (cache_workflow's) holds the browser-binaries
-# job, beside a dispatch-browser.yaml whose binaries job is that fill's reader, neither with its
-# cache steps: each sets Go up from packages/envoy/go.mod and then runs, in packages/envoy, the two
-# texts rule 17's table (ci_workflow_rules.BINARIES_FILLS) gives its pairs. Sets root.
-binaries_steps() { # binaries_steps <the suffix of each step's name>
-  cat <<YAML
-      - uses: ./.github/actions/install-llvm
-        with:
-          export-go-env: 'false'
-      - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/envoy/go.mod
-      - name: Build the binaries the browser suite runs$1
-        run: |
-          mkdir -p "\$RUNNER_TEMP/dispatch-e2e-bin"
-          CGO_ENABLED=1 CC=/tmp/legion-llvm/bin/clang CXX=/tmp/legion-llvm/bin/clang++ CGO_CXXFLAGS='-O2 -g -nostdinc++' CGO_LDFLAGS='-O2 -g -fuse-ld=lld -nostdlib++' go build -ldflags='-s -w' -o "\$RUNNER_TEMP/dispatch-e2e-bin/" ./cmd/dispatch
-          CGO_ENABLED=0 go build -ldflags='-s -w' -o "\$RUNNER_TEMP/dispatch-e2e-bin/" ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd
-          CGO_ENABLED=0 go build -ldflags='-s -w' -o "\$RUNNER_TEMP/dispatch-e2e-bin/broker" ./cmd/cipherd
-        working-directory: packages/envoy
-      - name: Read the connections each stack's Postgres must allow$1
-        run: |
-          connections=\$(go run ./internal/dispatch/store/cmd/connections)
-          [[ "\$connections" =~ ^[1-9][0-9]*\$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '\$connections', not a positive whole number"; exit 1; }
-          echo "connections=\$connections" >> "\$GITHUB_OUTPUT"
-        working-directory: packages/envoy
-YAML
-}
-binaries_case() {
-  root=$(fixture "$1")
-  cache_workflow "$root"
-  { printf '  browser-binaries:\n    runs-on: ubuntu-24.04\n    steps:\n'; binaries_steps ", as the binaries job does"; } \
-    >> "$root/.github/workflows/ci-caches.yaml"
-  { printf 'name: Dispatch browser\non: workflow_call\nenv:\n  GOPROXY: https://proxy.golang.org|direct\njobs:\n'
-    printf '  binaries:\n    runs-on: ubuntu-24.04\n    steps:\n'; binaries_steps ""; } \
-    > "$root/.github/workflows/dispatch-browser.yaml"
-}
-
-# The refusal of each side's build step, up to the first thing it names.
-fill_build="::error file=.github/workflows/ci-caches.yaml::job browser-binaries's step \"Build the binaries the browser suite runs, as the binaries job does\" is not what .github/scripts/ci_workflow_rules.py's BINARIES_FILLS gives its pair: "
-reader_build="::error file=.github/workflows/dispatch-browser.yaml::job binaries's step \"Build the binaries the browser suite runs\" is not what .github/scripts/ci_workflow_rules.py's BINARIES_FILLS gives its pair: "
-broker_line=$'          CGO_ENABLED=0 go build -ldflags=\'-s -w\' -o "$RUNNER_TEMP/dispatch-e2e-bin/broker" ./cmd/cipherd'
-fill_dir=$'./cmd/cipherd\n        working-directory: packages/envoy\n      - name: Read the connections each stack\'s Postgres must allow, as'
-
-echo "case: the browser-binaries fill runs its reader's two texts in its reader's directory"
-binaries_case binaries-fill
-run_check "$root"
-check "exits 0" "$(is "$status" 0)"
-check "and refuses no step of either side" "$(is "$(contains "$out" "BINARIES_FILLS")" false)"
-
-echo "case: the fill's build line with a GOFLAGS= prefix is another text"
-binaries_case binaries-fill-shape
-replace "$root/.github/workflows/ci-caches.yaml" "$broker_line" "${broker_line/CGO_ENABLED=0/GOFLAGS=-trimpath CGO_ENABLED=0}"
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "naming the file, the step, the table and the line that differs" "$(contains "$out" "${fill_build}its line 4 reads ")"
-check "and not the reader, whose step is its text" "$(is "$(contains "$out" "file=.github/workflows/dispatch-browser.yaml::job binaries")" false)"
-
-echo "case: the reader's build drifts from the text while the fill keeps it"
-binaries_case binaries-reader-drift
-replace "$root/.github/workflows/dispatch-browser.yaml" "$broker_line" "$broker_line ./cmd/dispatch"
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "naming the reader's step" "$(contains "$out" "${reader_build}its line 4 reads ")"
-
-echo "case: the fill's build step runs in another directory"
-binaries_case binaries-fill-workdir
-replace "$root/.github/workflows/ci-caches.yaml" "$fill_dir" "${fill_dir/working-directory: packages\/envoy/working-directory: packages/envoy/cmd}"
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "naming both directories" "$(contains "$out" "${fill_build}it runs in packages/envoy/cmd, the pair's in packages/envoy\.")"
-
-echo "case: the fill's build step sets a variable go reads, or GOCACHE"
-for name in CGO_ENABLED GOCACHE; do
-  binaries_case "binaries-fill-env-$name"
-  replace "$root/.github/workflows/ci-caches.yaml" "$fill_dir" \
-    "${fill_dir/working-directory: packages\/envoy/working-directory: packages/envoy
-        env:
-          $name: '1'}"
-  run_check "$root"
-  check "$name: fails" "$(is "$status" 1)"
-  case $name in
-    CGO_ENABLED) want="step \"Build the binaries the browser suite runs, as the binaries job does\"'s env sets CGO_ENABLED" ;;
-    GOCACHE) want="its own env sets GOCACHE, which moves go's build cache off the ~/.cache/go-build" ;;
-  esac
-  check "$name: names it" "$(has "$out" "$want")"
-done
-
-echo "case: a step before the fill's build writes the job's environment"
-binaries_case binaries-fill-env-write
-replace "$root/.github/workflows/ci-caches.yaml" $'      - name: Build the binaries the browser suite runs, as' \
-  $'      - name: Export a setting\n        run: echo "GOFLAGS=-trimpath" >> "$GITHUB_ENV"\n      - name: Build the binaries the browser suite runs, as'
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the step that writes it" "$(has "$out" "step \"Export a setting\" runs \`\$GITHUB_ENV\`, which every later step inherits")"
-
-echo "case: the fill's build step, or the reader's, runs under an if:"
-for side in ci-caches dispatch-browser; do
-  binaries_case "binaries-if-$side"
-  replace "$root/.github/workflows/$side.yaml" "$broker_line" "$broker_line
-        if: always()"
-  run_check "$root"
-  check "$side: fails" "$(is "$status" 1)"
-  check "$side: names the if:" "$(has "$out" "it runs under \`if: always()\`, so it may run nothing at all")"
-done
-
-echo "case: the fill job, or the reader job, is gone"
-binaries_case binaries-fill-gone
-replace "$root/.github/workflows/ci-caches.yaml" "  browser-binaries:" "  other-binaries:"
-run_check "$root"
-check "fill gone: names the file and the table" \
-  "$(has "$out" "::error file=.github/workflows/ci-caches.yaml::this workflow has no job browser-binaries, which .github/scripts/ci_workflow_rules.py's BINARIES_FILLS names")"
-binaries_case binaries-reader-gone
-replace "$root/.github/workflows/dispatch-browser.yaml" "  binaries:" "  build:"
-run_check "$root"
-check "reader gone: names the file and the table" \
-  "$(has "$out" "::error file=.github/workflows/dispatch-browser.yaml::this workflow has no job binaries, which .github/scripts/ci_workflow_rules.py's BINARIES_FILLS names")"
-
-echo "case: the fill's connections step is renamed"
-binaries_case binaries-fill-renamed
-replace "$root/.github/workflows/ci-caches.yaml" "must allow, as the binaries job does" "must allow"
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the step it lacks" \
-  "$(has "$out" "job browser-binaries has no step \"Read the connections each stack's Postgres must allow, as the binaries job does\", which .github/scripts/ci_workflow_rules.py's BINARIES_FILLS pairs with")"
-
-echo "case: the fill sets Go up from another file than the reader's, or sets none up, or under an if:"
-binaries_case binaries-go-file
-replace "$root/.github/workflows/ci-caches.yaml" "go-version-file: packages/envoy/go.mod" "go-version-file: packages/daemon/go.mod"
-run_check "$root"
-check "another file: names both setups" \
-  "$(has "$out" "job browser-binaries's last actions/setup-go step before \"Build the binaries the browser suite runs, as the binaries job does\" gives \`go-version-file: packages/daemon/go.mod\`, where .github/workflows/dispatch-browser.yaml's binaries job's last before")"
-binaries_case binaries-go-none
-replace "$root/.github/workflows/ci-caches.yaml" "          go-version-file: packages/envoy/go.mod" "          cache: false"
-run_check "$root"
-check "none: names the job and the step" \
-  "$(has "$out" "::error file=.github/workflows/ci-caches.yaml::job browser-binaries has no actions/setup-go step that gives a go-version-file or go-version before \"Build the binaries the browser suite runs, as the binaries job does\"")"
-binaries_case binaries-go-if
-replace "$root/.github/workflows/ci-caches.yaml" $'        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0\n        with:\n          go-version-file: packages/envoy/go.mod\n      - name: Build the binaries the browser suite runs, as' \
-  $'        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0\n        if: always()\n        with:\n          go-version-file: packages/envoy/go.mod\n      - name: Build the binaries the browser suite runs, as'
-run_check "$root"
-check "under an if:: names it" "$(has "$out" "job browser-binaries's last actions/setup-go step before \"Build the binaries the browser suite runs, as the binaries job does\", a step .github/scripts/ci_workflow_rules.py's BINARIES_FILLS pairs, has an \`if:\` of its own")"
-
-echo "case: the reader job runs a go command no pair names"
-binaries_case binaries-unpaired
-printf '      - name: Build the seed\n        run: go build -o seed ./cmd/dispatch\n        working-directory: packages/envoy\n' \
-  >> "$root/.github/workflows/dispatch-browser.yaml"
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the step and its command" \
-  "$(has "$out" "::error file=.github/workflows/dispatch-browser.yaml::job binaries's step \"Build the seed\" runs \`go build -o seed ./cmd/dispatch\`, and no pair of .github/scripts/ci_workflow_rules.py's BINARIES_FILLS names it")"
-
 echo "case: a job that builds a Markdown engine command runs install-llvm before setup-go"
-binaries_case engine-no-llvm
+root=$(fixture engine-no-llvm)
 printf 'name: engine\non:\n  workflow_dispatch:\njobs:\n  seed:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0\n      - name: Build the seed\n        run: go -C packages/envoy build -o seed ./cmd/dispatch-seed\n' \
   > "$root/.github/workflows/engine.yaml"
 run_check "$root"
 check "fails without the action" "$(is "$status" 1)"
 check "names the job, the step and its command" \
   "$(has "$out" "::error file=.github/workflows/engine.yaml::job seed's step Build the seed runs \`go -C packages/envoy build -o seed ./cmd/dispatch-seed\`, which links the Markdown engine, and ./.github/actions/install-llvm does not run before actions/setup-go and that step")"
-binaries_case engine-llvm-late
+root=$(fixture engine-llvm-late)
 printf 'name: engine\non:\n  workflow_dispatch:\njobs:\n  seed:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0\n      - uses: ./.github/actions/install-llvm\n      - name: Build the seed\n        run: go -C packages/envoy build -o seed ./cmd/dispatch-seed\n' \
   > "$root/.github/workflows/engine.yaml"
 run_check "$root"
 check "fails with the action after setup-go" "$(is "$status" 1)"
-binaries_case engine-llvm-first
+root=$(fixture engine-llvm-first)
 printf 'name: engine\non:\n  workflow_dispatch:\njobs:\n  seed:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: ./.github/actions/install-llvm\n      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0\n      - name: Build the seed\n        run: go -C packages/envoy build -o seed ./cmd/dispatch-seed\n      - name: Build a command that links no engine\n        run: go -C packages/envoy build ./cmd/dispatch-readme-guard\n' \
   > "$root/.github/workflows/engine.yaml"
 run_check "$root"

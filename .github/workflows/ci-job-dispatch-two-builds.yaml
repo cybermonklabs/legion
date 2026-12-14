@@ -207,10 +207,25 @@ jobs:
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
       - uses: ./.github/actions/setup-bun
+      - &setup_bazel
+        name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+          export-go-env: 'true'
       # The current build's CLI is the bundle the two-build tests make from the tree with
       # packages/envoy-client/scripts/build-dispatch-cli.sh, whose bun build resolves the CLI's
-      # imports from this install.
-      - run: bun install --frozen-lockfile --ignore-scripts
+      # imports from this install. It is the declared install Bazel already fetches for the
+      # browser unit's data (//packages/dispatch:web_dist), so the job installs once
+      # (.github/ci-notes/dispatch-browser.md#one-install).
+      - name: Publish the declared Bun checkout install
+        run: bazel run --config=ci //bazel/tools:publish_bun_checkout
       # A named commit is held to the script's refusals as a release is: in the history of HEAD,
       # and no older than its floor release. The line after it names the release tags that commit
       # carries, for the reader of this log.
@@ -251,18 +266,6 @@ jobs:
           path: |
             ${{ runner.temp }}/dispatch-previous
           key: dispatch-previous-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.previous.outputs.commit }}
-      - &setup_bazel
-        name: Set up Bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
-          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
-          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
-          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
-          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
-          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
-          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
-          export-go-env: 'true'
       # The first-rollout build: the newest release before the first that registers its schema
       # numbers (FIRST_ROLLOUT_COMMIT above, and firstRolloutRelease in
       # packages/envoy/cmd/dispatch/twobuild_harness_test.go, which holds the same commit). The
@@ -487,28 +490,11 @@ jobs:
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['browser'] != null
         run: bun run build:dispatch
         working-directory: packages/contracts
-      - name: Build the dashboard
-        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['browser'] != null
-        run: bun run build:web
-        working-directory: packages/dispatch
-      - name: Build the Dispatch server
-        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['browser'] != null
-        run: go build -o ./dispatch-e2e ./cmd/dispatch
-        working-directory: packages/envoy
       - name: Install Playwright Chromium
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['browser'] != null
         timeout-minutes: 4
         run: bunx playwright install chromium
         working-directory: packages/dispatch
-      - name: Read the connections the two-build stack's Postgres must allow
-        id: connections
-        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['browser'] != null
-        timeout-minutes: 2
-        run: |
-          connections=$(go run ./internal/dispatch/store/cmd/connections)
-          [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
-          echo "connections=$connections" >> "$GITHUB_OUTPUT"
-        working-directory: packages/envoy
       # The Chromium the install step above put under the runner's HOME, which the test reads with
       # --test_env=HOME, as dispatch-browser.yaml's multiprocess and embedder steps do.
       # --local_test_jobs=1 runs the two browser targets sequentially,
@@ -518,7 +504,6 @@ jobs:
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['browser'] != null
         env:
           DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:6e383185baa532af15fbb15864460f4fad3d990e41f52c1f9c247ce1ac0accd5
-          DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
         uses: ./.github/actions/bazel-test

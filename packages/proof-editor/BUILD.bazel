@@ -104,6 +104,8 @@ exports_files(
     visibility = ["//:__pkg__"],
 )
 
+<<<<<<< conflict 1 of 1
++++++++ pzyxmrsk 4f778736 "Merge main a1394b1a into legion/LINUX-3461 (LINUX-3461)"
 # The inventory of inline marks beside Unicode whitespace, the inline writer trees, the trees of
 # touching and nested marks, and the later-slash trees, which readers outside this package share
 # with this package's tests: pmdoc's Go tests, which read them by relative path, the Dispatch
@@ -132,6 +134,16 @@ exports_files(
     ],
 )
 
+%%%%%%% diff from: puwmnqku a1394b1a "ci: keep per-run values and unread files out of test cache keys (#9456)"
+\\\\\\\        to: xnqukkmk b595a87a "ci(dispatch-browser): build the web app and binaries in Bazel, so one tree keys one browser result (#9454)"
++# The license the Dispatch web app's build copies into its dist/THIRD_PARTY_NOTICES.txt, since the
++# app bundles the editor (scripts/third-party-notices.ts reads each bundled package's license).
++exports_files(
++    ["LICENSE"],
++    visibility = ["//packages/dispatch:__pkg__"],
++)
++
+>>>>>>> conflict 1 of 1 ends
 # The file: tarball the manifest installs, which //:bun_install_inputs holds.
 filegroup(
     name = "sdk_tarballs",

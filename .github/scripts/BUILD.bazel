@@ -830,17 +830,6 @@ harness_test(
     ],
 )
 
-# Job test: the browser lane's second read of its binaries (a stand-in GitHub). The stand-in
-# answers on 127.0.0.1.
-harness_test(
-    name = "dispatch_browser_fetch_binaries_test",
-    src = "dispatch-browser-fetch-binaries.test.sh",
-    data = [
-        "dispatch-browser-fetch-artifact.sh",
-        "test-lib.sh",
-    ],
-)
-
 # Job test: the browser lane's reading of its rows. Cases read the browser lane's workflow.
 harness_test(
     name = "dispatch_browser_reading_rows_test",
@@ -867,8 +856,17 @@ harness_test(
     name = "dispatch_browser_shard_record_test",
     src = "dispatch-browser-shard-record.test.sh",
     data = [
+        "dispatch-browser-run-identity.sh",
         "dispatch-browser-shard-record.sh",
+        "dispatch-browser-shard-outputs.sh",
+        "dispatch-browser-shard-suite.sh",
+        "dispatch-browser-shard-suite.test.sh",
+        "dispatch-browser-wait-for-store.sh",
         "test-lib.sh",
+        "//bazel/sh:checkout.sh",
+        "//bazel/tools:with-tools.sh",
+        "//packages/envoy/internal/tests3:one-collection.sh",
+        "//scripts/e2e/lib:process-tree.sh",
     ],
 )
 
@@ -1257,11 +1255,12 @@ filegroup(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# The shard job's wait script, named in its step target's data.
+# The shard target owns the wait and declares the script beside its preparation helper.
 exports_files(
     ["dispatch-browser-wait-for-store.sh"],
     visibility = [
         "//.github/ci/jobs:__pkg__",
+        "//packages/dispatch:__pkg__",
     ],
 )
 
@@ -1272,6 +1271,8 @@ exports_files(
 # go_build_tags.py and go-vet-tool.sh, which the darwin vets of the Go modules run (their
 # go_vet_darwin targets), and ci_ok_classes.py with its jq program, which bazel/coverage-list.py
 # reads ci-ok's classes with.
+# The root package's //:dispatch_browser_runtime_inputs also reads ci-tools.sh and
+# dispatch-browser-shard-by-name.sh.
 exports_files(
     [
         "build-envoy-command.sh",
@@ -1300,7 +1301,7 @@ exports_files(
         "disk_watch.py",
         "dispatch-browser-alone-record.sh",
         "dispatch-browser-alone-suite.sh",
-        "dispatch-browser-fetch-artifact.sh",
+        "dispatch-browser-built-inputs.sh",
         "dispatch-browser-latest-blobs.sh",
         "dispatch-browser-merge-reports.sh",
         "dispatch-browser-postgres.sh",
@@ -1308,9 +1309,12 @@ exports_files(
         "dispatch-browser-reading-leg-exits.sh",
         "dispatch-browser-reading-row-durations.sh",
         "dispatch-browser-reading-rows.sh",
+        "dispatch-browser-run-identity.sh",
         "dispatch-browser-run-reads.sh",
         "dispatch-browser-samples.sh",
+        "dispatch-browser-shard-by-name.sh",
         "dispatch-browser-shard-record.sh",
+        "dispatch-browser-shard-outputs.sh",
         "dispatch-browser-shard-suite.sh",
         "dispatch-browser-verdict.sh",
         "dispatch-browser-visual-suite.sh",
@@ -1354,6 +1358,7 @@ exports_files(
         "workflow_paths.py",
     ],
     visibility = [
+        "//:__pkg__",
         "//.github/ci/jobs:__pkg__",
         "//bazel:__pkg__",
         "//docs/site:__pkg__",

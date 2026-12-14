@@ -64,7 +64,7 @@ Only `refill-superseded`, `envoy-infra-superseded`, `dispatch-builds-superseded`
 
 ## The Go families, their readers and their runners
 
-Nine Go families, each one a restore step of ci.yaml's run names, keyed on the runner's
+Eight Go families, each one a restore step of ci.yaml's run names, keyed on the runner's
 architecture and on the Go version the family's own module installs (go-envoy-infra on the hash
 of its module files too, for the reason its job gives): go-notices (lint's notices step),
 go-daemon (typecheck, text-checks, daemon-go, step-models-chain and pi-legion), go-envoy
@@ -83,11 +83,20 @@ out of that same set, the dispatch-memory job of .github/workflows/ci-job-dispat
 dispatch-multiprocess, whose ceiling step and tests read its modules and objects, and pi-legion,
 after its go-daemon restore, for its suite's Dispatch server, listener and connections builds,
 .github/ci-notes/ci-job-pi-legion.md#why-pi-legion-restores-go-envoy-test-after-go-daemon),
-go-browser-binaries (the binaries job of
-.github/workflows/dispatch-browser.yaml, which runs for every caller of the file and on every
-lane, with cgo and the pinned clang for the Dispatch server and `CGO_ENABLED=0` for the other
-four binaries, so the family holds the objects of those exact commands and no others;
-.github/ci-notes/ci-caches.md#the-go-browser-binaries-family), go-envoy-smoke
+<<<<<<< conflict 1 of 7
+%%%%%%% diff from: puwmnqku a1394b1a "ci: keep per-run values and unread files out of test cache keys (#9456)"
+\\\\\\\        to: pzyxmrsk 4f778736 "Merge main a1394b1a into legion/LINUX-3461 (LINUX-3461)"
+ go-browser-binaries (the binaries job of
+ .github/workflows/dispatch-browser.yaml, which runs for every caller of the file and on every
+-lane, and whose `CGO_ENABLED=0` builds share most of their cache keys with a cgo build: net and
+-os/user build other files without cgo, so they and every package above them have other keys, and
+-on a go-envoy-test entry 427 of the 1,034 packages of the job's closure were stale;
++lane, with cgo and the pinned clang for the Dispatch server and `CGO_ENABLED=0` for the other
++four binaries, so the family holds the objects of those exact commands and no others;
+ .github/ci-notes/ci-caches.md#the-go-browser-binaries-family), go-envoy-smoke
++++++++ xnqukkmk b595a87a "ci(dispatch-browser): build the web app and binaries in Bazel, so one tree keys one browser result (#9454)"
+go-envoy-smoke
+>>>>>>> conflict 1 of 7 ends
 (envoy-smoke, whose three go commands build in the root workspace: the smoke test, and
 envoy-infra's host live tests and plugin; .github/ci-notes/ci-caches.md#the-envoy-smoke-family),
 go-envoy-race (every leg of
@@ -104,6 +113,8 @@ plugin-pack's tests run Oh My Pi, `bun pm pack` and tar;
 its host go runs `go env` and bazel-test's `go tool test2json`, which reads no module and builds the standard library's cmd/test2json into an empty build cache in each run, so the job pays for that build rather than for a restore of the whole go-daemon entry.
 envoy-go-checks' unit holds no go_test, and its harnesses that name go put a stand-in go on PATH, so its host go runs `go env` and nothing else.
 
+<<<<<<< conflict 2 of 7
++++++++ pzyxmrsk 4f778736 "Merge main a1394b1a into legion/LINUX-3461 (LINUX-3461)"
 The key carries `runner.arch` because Go's build cache holds the objects of the architecture that compiled them:
 an entry an x86_64 runner filled gives an arm64 job its modules and none of its objects.
 So each family is filled on every architecture one of its readers runs on, one matrix leg per runner:
@@ -114,12 +125,52 @@ and go-envoy-smoke, go-envoy-darwin-vet and go-browser-binaries on ubuntu-24.04 
 A leg builds what that runner's readers build and no more:
 go-daemon's arm64 readers are typecheck and text-checks, whose host-go tests load the daemon module against the export data typecheck's vet compiles, so its arm64 leg runs typecheck's vet and leaves the test and race builds to the x86_64 leg;
 go-envoy-test's x86_64 leg leaves both agent-secrets' builds (#why-the-go-envoy-test-fill-builds-agent-secrets) and the API's counted test binary (#why-the-go-envoy-test-fill-builds-the-apis-counted-test-binary) to the arm64 leg, where their envoy-go readers run.
+%%%%%%% diff from: puwmnqku a1394b1a "ci: keep per-run values and unread files out of test cache keys (#9456)"
+\\\\\\\        to: xnqukkmk b595a87a "ci(dispatch-browser): build the web app and binaries in Bazel, so one tree keys one browser result (#9454)"
+ The key carries `runner.arch` because Go's build cache holds the objects of the architecture that
+ compiled them: an entry an x86_64 runner filled gives an arm64 job its modules and none of its
+ objects. So each family is filled on every architecture one of its readers runs on, one matrix
+ leg per runner: go-notices and go-envoy-race on ubuntu-24.04-arm alone, where lint and the race
+ lane run; go-daemon, go-envoy, go-envoy-test and go-envoy-infra on ubuntu-24.04-arm and on
+ ubuntu-24.04 both, since each has a reader on each (typecheck, text-checks and the envoy lanes but one on the
+ first; daemon-go, step-models-chain, pi-legion, envoy-go-build,
+ the browser lane, the two-build jobs and the release builds on the second);
+-and go-envoy-smoke, go-envoy-darwin-vet and go-browser-binaries on ubuntu-24.04 alone, where
+-envoy-smoke, envoy-go-build and the binaries job run. A leg builds what that
++and go-envoy-smoke and go-envoy-darwin-vet on ubuntu-24.04 alone, where envoy-smoke and
++envoy-go-build run. A leg builds what that
+ runner's readers build and no more: go-daemon's arm64 readers are typecheck and text-checks, whose
+ host-go tests load the daemon module against the export data typecheck's vet compiles, so its arm64 leg
+ runs typecheck's vet and leaves the test and race builds to the x86_64 leg; go-envoy-test's
+ x86_64 leg leaves both agent-secrets' builds
+ (#why-the-go-envoy-test-fill-builds-agent-secrets) and the API's counted test binary
+ (#why-the-go-envoy-test-fill-builds-the-apis-counted-test-binary) to the arm64 leg, where
+ their envoy-go readers run.
+>>>>>>> conflict 2 of 7 ends
 
+<<<<<<< conflict 3 of 7
++++++++ pzyxmrsk 4f778736 "Merge main a1394b1a into legion/LINUX-3461 (LINUX-3461)"
 go-notices carries the architecture before the OS (go-notices-<arch>-<os>-go<version>) and the other eight after it:
 the go-notices entry holds go-licenses, a program lint's notices step runs, and a run of a workflow file older than the architecture in the key restores by go-notices-<os>-, which an <os>-<arch> key starts with (ci-job-lint.yaml's restore step says what that did).
 One Go setup per leg, since the key carries the version that module's go.mod names:
 the daemon's go.mod for go-daemon and for go-notices, which lint installs the daemon's Go for;
 the envoy module's for go-envoy, go-envoy-test, go-envoy-smoke, go-envoy-race, go-envoy-darwin-vet and go-browser-binaries (go-envoy-smoke builds in the infra module's workspace too, on that same Go, as envoy-smoke does); the infra module's for go-envoy-infra.
+%%%%%%% diff from: puwmnqku a1394b1a "ci: keep per-run values and unread files out of test cache keys (#9456)"
+\\\\\\\        to: xnqukkmk b595a87a "ci(dispatch-browser): build the web app and binaries in Bazel, so one tree keys one browser result (#9454)"
+ go-notices carries the architecture before the OS (go-notices-<arch>-<os>-go<version>) and the
+-other eight after it: the go-notices entry holds go-licenses, a program lint's notices step runs,
++other seven after it: the go-notices entry holds go-licenses, a program lint's notices step runs,
+ and a run of a workflow file older than the architecture in the key restores by go-notices-<os>-,
+ which an <os>-<arch> key starts with (ci-job-lint.yaml's restore step says what that did). One Go
+ setup per leg, since the key carries the version that module's go.mod names: the daemon's go.mod
+ for go-daemon and for go-notices, which lint installs the daemon's Go for; the envoy module's for
+-go-envoy, go-envoy-test, go-envoy-smoke, go-envoy-race, go-envoy-darwin-vet and
+-go-browser-binaries (go-envoy-smoke builds in the infra module's workspace too, on that same Go,
+-as envoy-smoke does); the infra module's for go-envoy-infra.
++go-envoy, go-envoy-test, go-envoy-smoke, go-envoy-race and go-envoy-darwin-vet (go-envoy-smoke
++builds in the infra module's workspace too, on that same Go, as envoy-smoke does); the infra
++module's for go-envoy-infra.
+>>>>>>> conflict 3 of 7 ends
 
 A fill's restore asks for the readers' key, with that key and a `-` as its restore-keys.
 GitHub matches the key itself as a prefix too, so an entry of another Go version is restored only when that version's text starts with this one's (go1.27.30 for go1.27.3), and Go keys every object of its build cache on the toolchain that compiled it, so such an entry costs only its download.
@@ -141,11 +192,24 @@ actions/cache/restore warns and the job goes on, compiling what the entry would 
 
 ## Why each fill keeps only what its own build used
 
+<<<<<<< conflict 4 of 7
++++++++ pzyxmrsk 4f778736 "Merge main a1394b1a into legion/LINUX-3461 (LINUX-3461)"
 Each fill keeps in the build cache only what its own build used:
 a step before the build marks every restored entry unused, the build marks what it reads or writes, and a step after it deletes the rest (.github/scripts/go-cache-working-set.sh).
 Without that, an entry grew with each fill:
 a build adds the objects of every package that changed and nothing takes the replaced ones out, since Go's own trim deletes only what no build has used for five days and every fill was within that.
 go-envoy-test grew from 690 MB on 2026-11-22 to 2,039 MB by 19:18Z on 2026-11-23, and its restore in dispatch-browser's binaries job from 15.5 s to 59 s at the median.
+%%%%%%% diff from: puwmnqku a1394b1a "ci: keep per-run values and unread files out of test cache keys (#9456)"
+\\\\\\\        to: xnqukkmk b595a87a "ci(dispatch-browser): build the web app and binaries in Bazel, so one tree keys one browser result (#9454)"
+ Each fill keeps in the build cache only what its own build used: a step before the build marks
+ every restored entry unused, the build marks what it reads or writes, and a step after it deletes
+ the rest (.github/scripts/go-cache-working-set.sh). Without that, an entry grew with each fill: a
+ build adds the objects of every package that changed and nothing takes the replaced ones out, since
+ Go's own trim deletes only what no build has used for five days and every fill was within that.
+-go-envoy-test grew from 690 MB on 2026-11-22 to 2,039 MB by 19:18Z on 2026-11-23, and its restore
+-in dispatch-browser's binaries job from 15.5 s to 59 s at the median.
++go-envoy-test grew from 690 MB on 2026-11-22 to 2,039 MB by 19:18Z on 2026-11-23, and its restore from 15.5 s to 59 s at the median, measured in a dispatch-browser job that restored it before it built the suite's Go binaries.
+>>>>>>> conflict 4 of 7 ends
 The module cache keeps every extracted module version it has downloaded, with its adjacent metadata.
 `end` deletes unused build objects and module zips, not old extracted versions or their `.info`, `.mod` and `.ziphash` files.
 Those versions can accumulate across fills.
@@ -513,6 +577,8 @@ through go-vet-tool.sh the first set vetted them and each later set only the 3 t
 
 ## Why the fills delete the module zips
 
+<<<<<<< conflict 5 of 7
++++++++ pzyxmrsk 4f778736 "Merge main a1394b1a into legion/LINUX-3461 (LINUX-3461)"
 Go reads a module it has extracted from its tree, ~/go/pkg/mod/<module>@<version>.
 The zip that tree came from, under ~/go/pkg/mod/cache/download/<module>/@v/, is read only to extract the tree again when it is missing, and by `go mod download` and `go mod verify`:
 a build checks that the tree and its .ziphash exist (cmd/go/internal/modfetch/fetch.go, DownloadDir), and the .info, .mod and .ziphash files beside the zip stay.
@@ -526,6 +592,31 @@ the end command of .github/scripts/go-cache-working-set.sh does it for go-daemon
 The go-envoy-darwin-vet fill runs end too, on the go-envoy entry it restores for its module cache;
 its save holds only its own darwin build cache directory, so the zips it deletes are in no entry and the delete changes nothing it saves.
 A job that does need a zip downloads it again, as it downloads a module the entry never held.
+%%%%%%% diff from: puwmnqku a1394b1a "ci: keep per-run values and unread files out of test cache keys (#9456)"
+\\\\\\\        to: xnqukkmk b595a87a "ci(dispatch-browser): build the web app and binaries in Bazel, so one tree keys one browser result (#9454)"
+ Go reads a module it has extracted from its tree, ~/go/pkg/mod/<module>@<version>. The zip that
+ tree came from, under ~/go/pkg/mod/cache/download/<module>/@v/, is read only to extract the tree
+ again when it is missing, and by `go mod download` and `go mod verify`: a build checks that the
+ tree and its .ziphash exist (cmd/go/internal/modfetch/fetch.go, DownloadDir), and the .info, .mod
+ and .ziphash files beside the zip stay. No job that restores these entries runs `go mod verify`.
+ One script ran `go mod download` on a module they hold: packages/envoy/scripts/forced-order.sh,
+ in daemon-go's leg 2, which restores go-daemon, and in envoy-go-race's two forced-order steps,
+ which restore go-envoy-race. The script took nats-server's tree from
+ `go mod download -json`, which fetches the zip whenever the cache holds none
+ (cmd/go/internal/modcmd/download.go calls DownloadZip), so on an entry without zips it would have
+ fetched that zip on every run. The script now reads the tree's directory from `go list -m -json`,
+ which fetches nothing, and keeps `go mod download` for a version no cache holds (its -server
+ 2.15.3 and -server 2.10.29 runs). So every fill that saves a module cache deletes its
+ zips before the save: the end command of .github/scripts/go-cache-working-set.sh does it
+-for go-daemon, go-notices, go-envoy, go-envoy-test, go-envoy-smoke, go-envoy-race and
+-go-browser-binaries, and its zips command alone for go-envoy-infra, which builds from nothing and
++for go-daemon, go-notices, go-envoy, go-envoy-test, go-envoy-smoke and go-envoy-race, and its
++zips command alone for go-envoy-infra, which builds from nothing and
+ runs no begin. The go-envoy-darwin-vet fill runs end too, on the go-envoy entry it restores for its
+ module cache; its save holds only its own darwin build cache directory, so the zips it deletes
+ are in no entry and the delete changes nothing it saves. A job that does need a zip downloads it
+ again, as it downloads a module the entry never held.
+>>>>>>> conflict 5 of 7 ends
 
 go-envoy-test's were measured first, in its scratch runs above:
 160 zips and 272 MB of the arm64 entry's module cache (150 and 210 MB on x64), stored as they are, since a zip does not compress again.
@@ -586,6 +677,8 @@ No entry holds the Playwright browsers or the browser suite's apt packages: disp
 shard and alone jobs run in the image this repository builds, which carries both, and
 check-workflow-files.sh rule 14 refuses a save whose restore no job makes.
 
+<<<<<<< conflict 6 of 7
++++++++ pzyxmrsk 4f778736 "Merge main a1394b1a into legion/LINUX-3461 (LINUX-3461)"
 ## The go-browser-binaries family
 
 What dispatch-browser.yaml's binaries job compiles, and nothing else: its cgo build of the Dispatch
@@ -624,8 +717,48 @@ The family starts with no module cache, so its builds download only the 106 modu
 A fill from nothing with the zips kept, run 45468247148, saved 523,275,050 B, so an entry is less than that by its zips.
 It runs on ubuntu-24.04 alone, the runner the binaries job runs on; from nothing the job took 138 s in that run, its builds 98 s of it.
 
+%%%%%%% diff from: puwmnqku a1394b1a "ci: keep per-run values and unread files out of test cache keys (#9456)"
+\\\\\\\        to: xnqukkmk b595a87a "ci(dispatch-browser): build the web app and binaries in Bazel, so one tree keys one browser result (#9454)"
+-## The go-browser-binaries family
+-
+-What dispatch-browser.yaml's binaries job compiles, and nothing else: the two `CGO_ENABLED=0`
+-builds (five binaries, natsd, the bus of the alone job's `chromium-bus` leg, among them) of its
+-"Build the binaries the browser suite runs" step and the `go run` of its connections step. The
+-job runs for every caller of that file - ci.yaml's dispatch-browser and
+-dispatch-browser-pr jobs and dispatch-browser-nightly.yaml - and on
+-every lane. Each of the fill's two steps runs the text of the job's step whose name it starts
+-with, in its directory, so the entry holds each object under the key that job asks for:
+-`.github/scripts/ci_workflow_rules.py#BINARIES_FILLS` gives the two texts, and rule 17 of
+-check-workflow-files.sh fails the check when a step of either side runs another text, in another
+-directory or under an env or an earlier step that can move what go compiles, when the two jobs set
+-Go up from another go-version-file, go-version, go-download-base-url or architecture, which the
+-readers' restore-keys do not carry (they carry `runner.arch`, not the architecture of the Go
+-setup-go installs, whose default GOARCH changes the key of every object), and when the job runs a go
+-command in a step no pair names. So a change to the job's step changes the table and the fill with
+-it.
+-
+-The job restored go-envoy-test before, whose objects are compiled with cgo on. With
+-`CGO_ENABLED=0`, net and os/user build other files, so every package above them has other cache
+-keys: on a go-envoy-test entry, 427 of the 1,034 packages of the job's closure were stale (`go
+-list -deps -f {{.Stale}}`), against 4 with cgo on. In one 4-CPU build-cluster pod (main
+-1cd586b462b, three runs each), the job's builds took 94-103 s on no build cache, 77-80 s on
+-go-envoy-test (423 compiles) and 7.5 s on this family's entry (0 compiles). On CI the build step
+-took 64-108 s on go-envoy-test over 22 binaries jobs of 2026-11-27, and the job's restore 12-27 s
+-of a 721 MB entry (it was 3.18 GB, and 6 min 37 s of untar, in job 138563907113, before the fills
+-stopped saving module zips).
+-
+-The family starts with no module cache, so its builds download only the 106 modules this closure
+-reads, and the fill deletes their zips as every fill does
+-(.github/ci-notes/ci-caches.md#why-the-fills-delete-the-module-zips). A fill from nothing with the
+-zips kept, run 45468247148, saved 523,275,050 B, so an entry is less than that by its zips. It
+-runs on ubuntu-24.04 alone, the runner the binaries job runs on; from nothing the job took 138 s
+-in that run, its builds 98 s of it.
+-
+>>>>>>> conflict 6 of 7 ends
 ## What the refill-superseded job deletes, and why it is a job of its own
 
+<<<<<<< conflict 7 of 7
++++++++ pzyxmrsk 4f778736 "Merge main a1394b1a into legion/LINUX-3461 (LINUX-3461)"
 The entries of go-daemon, go-notices, go-envoy, go-envoy-test, go-envoy-smoke, go-envoy-race, go-envoy-darwin-vet and go-browser-binaries, and lint's two Bazel caches, that the fills replaced, deleted once each fill has saved its new one.
 Each fill saves a new entry, over a gigabyte for most families, so without this the entries would pile up:
 GitHub drops an entry only after seven days unread, and over the repository's cache limit it evicts the least recently used entries, which can be another family's live one.
@@ -636,6 +769,26 @@ A job that is downloading a deleted entry at that moment gets a cache miss:
 actions/cache/restore warns and the job goes on, compiling what the entry would have given it, slower but not failed.
 An entry of another runner or another Go is no such entry and stays.
 None is deleted unless the new key is among this ref's entries, so a save that did not land leaves the old entries in place.
+%%%%%%% diff from: puwmnqku a1394b1a "ci: keep per-run values and unread files out of test cache keys (#9456)"
+\\\\\\\        to: xnqukkmk b595a87a "ci(dispatch-browser): build the web app and binaries in Bazel, so one tree keys one browser result (#9454)"
+-The entries of go-daemon, go-notices, go-envoy, go-envoy-test, go-envoy-smoke, go-envoy-race,
+-go-envoy-darwin-vet and go-browser-binaries, and lint's two Bazel caches, that the fills replaced,
++The entries of go-daemon, go-notices, go-envoy, go-envoy-test, go-envoy-smoke, go-envoy-race and
++go-envoy-darwin-vet, and lint's two Bazel caches, that the fills replaced,
+ deleted once each fill has saved its new one. Each fill saves a new entry, over a
+ gigabyte for most families, so without this the entries would pile up: GitHub drops an entry only
+ after seven days unread, and over the repository's cache limit it evicts the least recently used
+ entries, which can be another family's live one. For each family and architecture this keeps one
+ entry of this ref, the one the fill just saved, and deletes every other one of that family, runner
+ and Go: those whose key is the readers' key followed by `-`, and the one under the readers' key
+ itself, which the fills saved before they named the commit and which would otherwise win every
+ reader's restore as an exact match. The family then holds what it held before this change, one
+ entry per runner, in a repository near its cache limit. A job that is downloading a deleted entry
+ at that moment gets a cache miss: actions/cache/restore warns and the job goes on, compiling what
+ the entry would have given it, slower but not failed. An entry of another runner or another Go is
+ no such entry and stays. None is deleted unless the new key is among this ref's entries, so a save
+ that did not land leaves the old entries in place.
+>>>>>>> conflict 7 of 7 ends
 
 A job of its own, so the token that may delete caches is in no job that builds code.
 Its legs, and those of envoy-infra-superseded, dispatch-builds-superseded and codeql.yaml's gomod-superseded, run .github/scripts/cache-superseded.sh, which took the three step bodies out of ci-caches.yaml when that file came near its 64,000 bytes (a file at that size moves its bodies to .github/scripts).
@@ -854,11 +1007,14 @@ The digest is SHA-256 of UTF-8 JSON with recursively sorted object keys, compact
   With `--bazelrc <absolute path>` it prints nothing and writes the two identities to that file as `test:ci --test_env=NAME=value` lines, replacing the file only when both are computed.
   A step that starts a job's services runs it as `bazel run //tools/bazelci/cmd/runtime-inputs -- services --bazelrc "$RUNNER_TEMP/runtime.bazelrc" …`, and each test step then runs `bazel --bazelrc="$RUNNER_TEMP/runtime.bazelrc" test --config=ci …`.
   The lines are `test:ci`, not `test`: `--config=ci` on the command line expands the `test:ci --test_env=NAME` line in `.bazelrc`, which takes the client's value, after every plain `test` line of every rc file, and before the `test:ci` lines of a `--bazelrc` file; so the file applies only to a command that passes `--config=ci`.
-  No CI step calls `services` yet, so each job's two service keys are the identities of no services that `runner` wrote.
+  Browser shard jobs build the program in their own step, with or without the remote cache, and call `browser <lane>`, which reads the contracts and generated API documents the job builds, the container image and options, the leg's tools and the container's PostgreSQL server, and prints the same two assignments `services` prints.
+  They write those `LEGION_SERVICE_IMAGES` and `LEGION_SERVICE_SETTINGS` assignments to `GITHUB_ENV` before the browser step; `.bazelrc` forwards those client values into the tests.
+  Other jobs keep the identities of no services until they declare their own service inputs.
 
 - `--images-json` and `--settings-json` take named JSON objects for services outside `job.services`.
   Those declarations name immutable image bytes and effective settings, never connection coordinates.
   Names must not duplicate a job service.
+  The Dispatch browser shard job writes its service `dispatch-browser` with the same program's `browser <lane>` kind, which reads the contracts, the generated API files, the leg's tools and the container's PostgreSQL server with the same readers as `runner`; the web app and the Go programs the legs run are Bazel outputs the targets declare, so no projection reads them.
 
 - `.bazelrc` passes all three keys under `--config=ci`.
   The API targets inherit `LEGION_RUNNER_TOOLS` too (`env_inherit`), and not the two service keys: Bazel takes an `env_inherit` variable from the client environment over a `--bazelrc` file's value, and `runner` writes the identities of no services into the client environment.
