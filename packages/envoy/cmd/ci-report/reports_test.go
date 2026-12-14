@@ -18,8 +18,9 @@ import (
 
 // The reporter takes the job's go test -json files, one --report each: it reads each on its own
 // and joins their outcomes, so the probe's report cut in two files, the package claims in one and
-// every other event in the other, writes what the whole report writes, and the probe's report given
-// twice holds two runs of each test, which gets no result.
+// every other event in the other, writes what the whole report writes, and the probe's report in
+// two files, named as two targets' files of one leg, holds two runs of each test, which gets no
+// result, and whose line fails the run naming both files.
 func TestEachReportIsReadOnItsOwnAndJoined(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "ci-report")
@@ -63,30 +64,44 @@ func TestEachReportIsReadOnItsOwnAndJoined(t *testing.T) {
 		expectCalls(t, stub, p.wantCalls(t, commit))
 	})
 
-	t.Run("a test in two of the files ran twice and gets no result", func(t *testing.T) {
+	t.Run("a test two targets' reports hold writes no result, and its line fails the run naming both reports", func(t *testing.T) {
 		t.Parallel()
+		report, err := os.ReadFile(p.report)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := filepath.Join(t.TempDir(), "bazel-legs-1-example.com-acme-probe-claims-claims_test-1-0-1.jsonl")
+		b := filepath.Join(t.TempDir(), "forced-order-probe.claims.claims_order_test-AbCdEf.jsonl")
+		writeFile(t, a, string(report))
+		writeFile(t, b, string(report))
 		dir, _ := checkout(t, probeSpec)
 		stub := newStub(t)
-		got := runReporter(t, binary, dir, stub.env("store"), append(p.args(stub.path), "--report", p.report)...)
-		if got.code != 0 {
-			t.Fatalf("exit %d, want 0; stderr:\n%s", got.code, got.stderr)
+		args := p.args(stub.path)
+		at := slices.Index(args, p.report)
+		args = slices.Concat(args[:at], []string{a, "--report", b}, args[at+1:])
+		got := runReporter(t, binary, dir, stub.env("store"), args...)
+		if got.code != 1 {
+			t.Fatalf("exit %d, want 1; stderr:\n%s", got.code, got.stderr)
 		}
 		want := p.lines(nil, nil, nil, nil)
-		runs := map[string]int{
-			"a-read-of-many-claims-ends-in-time": 2,
-			"the-claim-has-one-name":             4,
-			"the-claim-stays-after-a-restart":    2,
-			"the-daemon-waits-for-the-database":  2,
-			"the-owner-stays-after-a-restart":    2,
+		runs := []string{
+			"a-read-of-many-claims-ends-in-time",
+			"the-claim-has-one-name",
+			"the-claim-stays-after-a-restart",
+			"the-daemon-waits-for-the-database",
+			"the-owner-stays-after-a-restart",
 		}
 		for i := range want {
-			if count, matched := runs[want[i].Check]; matched {
-				want[i].Outcome = "two_tests"
-				want[i].Why = fmt.Sprintf("the report holds %d runs of the test, and a result is the result of one test", count)
+			if slices.Contains(runs, want[i].Check) {
+				want[i].Outcome, want[i].Exit, want[i].Stored = "two_tests", new(-1), new(false)
+				want[i].Why = fmt.Sprintf("the test %s ran in 2 reports of this job's leg, %s, %s; Dispatch keys a result by job and leg and not by the target, run, shard or attempt a file holds, so no result is written", want[i].Test, filepath.Base(a), filepath.Base(b))
 			}
 		}
 		expectLines(t, got.stdout, want)
 		expectCalls(t, stub, nil)
+		if summary := "; 0 results written, 0 calls failed; 5 tests ran in two reports\n"; !strings.HasSuffix(got.stderr, summary) {
+			t.Errorf("stderr does not end with %q:\n%s", summary, got.stderr)
+		}
 	})
 }
 

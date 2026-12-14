@@ -46,8 +46,10 @@ description: >-
   token it holds would not outlast, ci-report asks GitHub for a new token of that audience and
   masks it before any call presents it. It writes one JSON line for each check of the job to
   $RUNNER_TEMP/dispatch-results.jsonl and to the log, prints each check whose call stored no
-  result, a write Dispatch refused, one that failed or one not made for want of a new token, as an
-  error annotation that names the check and why, and fails after every write was tried.
+  result, a write Dispatch refused, one that failed, one not made for want of a new token, or one
+  whose test two report files hold, whose names say which target, run, shard or attempt each
+  holds, as an error annotation that names the check and why, and fails after every write was
+  tried.
 
   The calling job checks out this repository and installs a Go at least as new as the go line of
   packages/envoy/go.mod, since the action builds spec-check and ci-report with that Go, in
@@ -343,11 +345,12 @@ runs:
     # each file of the report as a --report of its own, and on pull_request_review the file the run
     # entered through, which the step plan read, as its --caller-workflow. Every line it prints goes
     # to the log and to $RUNNER_TEMP/dispatch-results.jsonl; each line whose stored is false, a call
-    # that stored no result (a refused or a failed write, one that printed no stored result, or one
-    # not made for want of a new token), becomes one error annotation that names the check and the
-    # line's why, and the step ends with ci-report's status once every check got its call: 1 for a
-    # failed call, 2 for an input it could not read, with one error that says so where no line says
-    # a call stored nothing.
+    # that stored no result (a refused or a failed write, one that printed no stored result, one
+    # not made for want of a new token, or one whose test two report files hold, whose names say
+    # which target, run, shard or attempt each holds), becomes one error annotation that names the
+    # check and the line's why, and the step ends with ci-report's status once every check got its
+    # call: 1 for a failed call or a test two report files hold, 2 for an input it could not read,
+    # with one error that says so where no line says a call stored nothing.
     - id: report
       name: Write one result for each check of the job
       if: steps.plan.outputs.join == 'true'

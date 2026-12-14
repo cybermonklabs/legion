@@ -36,8 +36,11 @@
 // It takes the outcomes of the job's tests one of two ways. With --report, given once for each
 // go test -json file of the job, it reads each file on its own with specgraph.ReadGoTestJSON and
 // joins their outcomes in the order given, and specreport.PlanReports decides the outcome of each
-// check of the job: a test that ran in two of the files ran twice, and gets no result, as one that
-// ran twice in one file does. An empty --report names no file, so a flag given empty reads as one
+// check of the job: a test that ran twice gets no result. A test that two of the files hold gets
+// no result, and its line has exit -1, stored false and a why that names the test and each file
+// that holds it, since Dispatch keys a result by job and leg and not by the target, run, shard or
+// attempt a file holds, so the run exits 1; two runs in one file get no result and do not fail
+// the run. An empty --report names no file, so a flag given empty reads as one
 // left out. A test's verdict is the Action of its own end event, pass, fail or skip, and never a
 // line of its output, so a test that prints go test's pass line of its own name, PASS and ok and
 // then fails gets fail, and a test that did not run gets no result whatever another test prints
@@ -60,9 +63,9 @@
 // keeps the start and the end of a text longer than a result keeps, with a note between them, and
 // sends a NUL as U+FFFD. <dispatch-cli> is split at white space, with no quoting, and is
 // "dispatch" when the flag is left out. A skip, a test the report does not hold and a test that
-// ran twice get no call. A test of a package that go test replayed from its test cache gets the
-// call of the outcome go test replayed, since that reuse counts as a run at the commit (The Spec
-// R48). Each run writes its results again: a second run of the step at one
+// ran twice, in one file or in two, get no call. A test of a package that go test replayed from
+// its test cache gets the call of the outcome go test replayed, since that reuse counts as a run
+// at the commit (The Spec R48). Each run writes its results again: a second run of the step at one
 // commit stores a second result of each check, and Dispatch keeps each and decides the state from
 // all of them. At one commit, a pass and a failure of one check make its state unknown, and a
 // later pass does not end the report of the failure (R7).
@@ -70,8 +73,9 @@
 // It prints one JSON line on standard output for each check of the job, in the tree's order, and
 // then, for an outcomes file, one for each listed id that is no check of the job, in the file's:
 // {"check","test","outcome","exit","result_id","why"}, and "stored" on the line of each check due
-// a call. exit is the command's exit status, -1 when it could not start, a signal ended it or the
-// call was not made for want of a new token (below), and null for a check due no call. stored says
+// a call and of each test that two of the files hold. exit is the command's exit status, -1 when
+// it could not start, a signal ended it or the call was not made for want of a new token (below),
+// or when two of the files hold the test, and null for a check due no call. stored says
 // whether the call stored the result. result_id is
 // the id of the stored result, the one part of a stored call's output that it reads and prints,
 // since Dispatch answers the row itself (`dispatch results --project`). A write that landed with its
@@ -129,10 +133,11 @@
 // the line starts no workflow command of a runner's log. Every other line goes to standard error
 // through runnerlog.Say with the prefix
 // "ci-report: ", ending with "<n> checks of <dir> at <sha> name job <job>; <n> results written,
-// <n> calls failed", or, for a check run that maps to no job, with the line that says why.
+// <n> calls failed", then "; <n> tests ran in two reports" where two of the files hold a test of a
+// check, or, for a check run that maps to no job, with the line that says why.
 //
 // It exits as help names: 0 when each call stored its result, 1 when a call failed or was not made
-// for want of a new token, or a line could
+// for want of a new token, two of the files hold a test of a check, or a line could
 // not be written, and 2, with no call, for arguments it does not take, a commit it cannot read, a
 // spec directory, a report, an outcomes file or a workflow file it cannot read, and a tree that
 // Judge refuses or that
@@ -180,7 +185,8 @@ spec files in <dir> whose job is <job>, or the job of the check run <name> by th
 workflow file <file> that the job ran, after the name of the caller workflow file's job that
 calls ci.yaml where --caller-workflow names that file, and whose test ran in the go test -json reports <file>,
 one --report for each file, read each on its own and joined in the order given (a test that
-ran in two of them ran twice, and gets no result), or whose outcome the outcomes file <file>
+two of them hold gets no result, and its line has stored false and names both files, so the
+run exits 1; two runs in one file get no result), or whose outcome the outcomes file <file>
 lists, one line <check id>=<step outcome> each: success gives pass, failure and an outcome
 GitHub does not document give fail, and cancelled and skipped give could_not_run.
 It reads the spec files at the commit <sha>, or at the commit of the checkout (git rev-parse
@@ -194,7 +200,8 @@ Exit status:
      outcome, or the check run maps to no job
   1  a call of the dispatch command failed, or a line could not be written on standard
      output: each result stored before it stays stored, and no later check gets a call;
-     a call not made for want of a new token of the job is a failed call
+     a call not made for want of a new token of the job is a failed call, and a test that
+     two of the reports hold fails the run
   2  no call was made: an argument it does not take, a workflow file it cannot read, or a
      commit, a spec directory, a report, an outcomes file or a tree of spec files that it
      cannot read, that is over a bound of the spec set, or that the graph logic refuses`
@@ -208,7 +215,7 @@ var commitSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 // checkLine is the JSON line printed for one check. Stored is set on the line of each check due a
 // call, so a reader tells a failed call that exited 0 from a write that landed with its id
-// unknown without reading Why.
+// unknown without reading Why, and on the line of a test that two of the files hold.
 type checkLine struct {
 	Check    string `json:"check"`
 	Test     string `json:"test"`
@@ -280,11 +287,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	var ran []specgraph.TestOutcome
+	var files map[string][]string
 	var listed []listedOutcome
 	if fromOutcomes {
 		listed, err = loadOutcomes(*outcomesFlag)
 	} else {
-		ran, err = loadReports(reports)
+		ran, files, err = loadReports(reports)
 	}
 	if err != nil {
 		say(stderr, "%s", err)
@@ -324,7 +332,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	calls := caller{cli: cli, project: *project, commit: commit, env: callEnv(os.Environ()), bound: callBound, waitDelay: callWaitDelay}
 	token := newJobToken(os.Getenv, http.DefaultClient)
-	written, failed := 0, 0
+	written, failed, twice := 0, 0, 0
 	for _, p := range planned {
 		l := checkLine{Check: p.Check, Test: p.Test, Outcome: p.Outcome, Why: p.Why}
 		if specreport.Recorded(p.Outcome) {
@@ -344,6 +352,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 			} else {
 				failed++
 			}
+		} else if held := files[p.Test]; p.Outcome == "two_tests" && len(held) > 1 {
+			code, stored := -1, false
+			l.Exit, l.Stored = &code, &stored
+			l.Why = fmt.Sprintf("the test %s ran in %d reports of this job's leg, %s; Dispatch keys a result by job and leg and not by the target, run, shard or attempt a file holds, so no result is written", p.Test, len(held), strings.Join(held, ", "))
+			twice++
 		}
 		l.Why = token.redact(l.Why)
 		if err := writeLine(stdout, l); err != nil {
@@ -351,8 +364,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 	}
-	say(stderr, "%d checks of %s at %s name job %s; %d results written, %d calls failed", named, dir, commit, *job, written, failed)
-	if failed > 0 {
+	inTwo := ""
+	if twice > 0 {
+		inTwo = fmt.Sprintf("; %d tests ran in two reports", twice)
+	}
+	say(stderr, "%d checks of %s at %s name job %s; %d results written, %d calls failed%s", named, dir, commit, *job, written, failed, inTwo)
+	if failed > 0 || twice > 0 {
 		return 1
 	}
 	return 0
@@ -488,18 +505,29 @@ func readTree(stderr io.Writer, dir, commit string) (specgraph.Tree, bool) {
 }
 
 // loadReports is the outcomes of the go test -json files at paths, each read on its own by
-// loadReport, joined in the order of paths. A test that ran in two of the files is two entries,
-// which specreport.PlanReports reads as two runs of one test, as it reads two in one file.
-func loadReports(paths []string) ([]specgraph.TestOutcome, error) {
+// loadReport, joined in the order of paths, and, by each test's package and name as a check's
+// selector writes them (specreport.Planned.Test), the base name of each file that holds a run of
+// it, in the order of paths and each file once. A test that ran in two of the files is two
+// entries, which specreport.PlanReports reads as two runs of one test, as it reads two in one file.
+func loadReports(paths []string) ([]specgraph.TestOutcome, map[string][]string, error) {
 	var ran []specgraph.TestOutcome
+	files := map[string][]string{}
+	seen := map[[2]string]bool{} // a test and a path that holds a run of it
 	for _, path := range paths {
 		outcomes, err := loadReport(path)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
+		}
+		for _, o := range outcomes {
+			test := o.Package + " " + o.Test
+			if !seen[[2]string{test, path}] {
+				seen[[2]string{test, path}] = true
+				files[test] = append(files[test], filepath.Base(path))
+			}
 		}
 		ran = append(ran, outcomes...)
 	}
-	return ran, nil
+	return ran, files, nil
 }
 
 // loadReport is the go test -json report at path, as specgraph.ReadGoTestJSON reads it. A report
