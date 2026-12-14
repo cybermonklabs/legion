@@ -5547,23 +5547,39 @@ func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value r
 // pausedPodHoldsWork is a backlog's last read of its pod, once every stop of the issue has landed
 // and no agent can write again (store.IssueStopsLanded): the save ran while the agents still ran,
 // so work an agent made in its turn after the save is on the pod's disk alone. The pod's launcher
-// reads it (readIssueWorkspace). A pod that holds such work stays: the pause shows what it holds
-// and the owner is told (intake.BacklogSaveFailed), and the close waits for a read that finds
-// nothing, which a person's push of the work brings. A stop that has not landed is the close's
-// wait, and a reserved cleanup is the close's to decline.
+// reads it, leaving out the merged heads and the commits the save pushed (record.BacklogPause.
+// SavedHeads), which origin holds. A pod that holds other work stays: the pause shows what it
+// holds and the owner is told (intake.BacklogSaveFailed), and the close waits for a read that
+// finds nothing, which a person's push of the work brings. A read that cannot be made keeps the
+// pod the same way and says why. A runtime that holds no pod for the issue has no disk left to
+// read. A stop that has not landed is the close's wait, and a reserved cleanup is the close's to
+// decline.
 func (r *outbox) pausedPodHoldsWork(ctx context.Context, issue record.Issue, closing store.IssueClose) error {
+	if pods, ok := r.supervisor.deps.Runtime.(runtime.IssuePodReader); ok {
+		if pod, read := pods.IssuePod(issue.Key); read && pod == "" {
+			return nil
+		}
+	}
+	reader, ok := r.supervisor.deps.Runtime.(runtime.PodWorkspaceReader)
+	if !ok {
+		return nil
+	}
 	landed, err := r.trees.IssueStopsLanded(ctx, r.project, closing)
 	if err != nil || !landed {
 		return err
 	}
-	work, err := r.readIssueWorkspace(ctx, issue.Key, record.IssueWorkspaceCheck{Launcher: true})
-	if err != nil {
-		return fmt.Errorf("read the paused pod of %s before its close: %w", issue.Key, err)
-	}
-	if !work.Changed && work.Count == 0 {
+	var failure string
+	work, err := readWithMergedHeads(ctx, r.trees, r.project, issue.Key, func(heads []string) (runtime.WorkspaceWork, error) {
+		return reader.PodWorkspaceWork(ctx, issue.Key, false, append(heads, issue.Backlog.SavedHeads...))
+	})
+	switch {
+	case err != nil:
+		failure = "its pod's workspace could not be read before the pod goes: " + readError(err)
+	case work.Changed || work.Count > 0:
+		failure = "its pod holds work made after the save (" + declineReason(work) + ")"
+	default:
 		return nil
 	}
-	failure := "its pod holds work made after the save (" + declineReason(work) + ")"
 	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("backlog-pod-holds-work:%s:%d", issue.Key, r.now().UnixNano()),
 		intake.BacklogSaveFailed{Issue: issue.Key, Generation: issue.Generation, Failure: failure}, r.handlers...); err != nil {
 		return err

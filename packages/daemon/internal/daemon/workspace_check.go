@@ -1138,8 +1138,12 @@ func (r *outbox) saveIssueWorkspace(ctx context.Context, row record.OutboxRow, p
 		return fmt.Errorf("save the work of %s for its backlog: %s", row.Issue, failure)
 	}
 	r.log.Info("outbox: the backlog save pushed each working copy's unsaved work", "issue", row.Issue, "pod", saved.PodUID, "saved", saved.Copies)
+	heads := make([]string, len(saved.Copies))
+	for i, copy := range saved.Copies {
+		heads[i] = copy.Commit
+	}
 	_, err = intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("backlog-saved:%d", row.ID),
-		intake.BacklogSaved{Issue: row.Issue, Generation: payload.Generation, Pushed: len(saved.Copies) > 0}, r.handlers...)
+		intake.BacklogSaved{Issue: row.Issue, Generation: payload.Generation, Heads: heads}, r.handlers...)
 	return err
 }
 

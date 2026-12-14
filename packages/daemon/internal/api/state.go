@@ -1415,7 +1415,8 @@ func ClaimLeftViewOf(left *record.ClaimLeft) *ClaimLeftView {
 
 // BacklogView is an issue's pause by a move to backlog as the state shows it (Issue.Backlog,
 // record.BacklogPause): PausedAt, the move; SavedAt, when its save succeeded, absent before; and
-// SaveFailure, why the last save failed, absent before any failed and once one succeeded.
+// SaveFailure, why its work is not yet safe on origin — the last save failed, or its pod holds
+// work made after the save — absent before either and once the pod is gone.
 type BacklogView struct {
 	PausedAt    time.Time  `json:"pausedAt"`
 	SavedAt     *time.Time `json:"savedAt,omitempty"`

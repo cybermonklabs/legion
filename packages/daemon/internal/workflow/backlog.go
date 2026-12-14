@@ -111,7 +111,7 @@ func (e *Engine) backlogSaved(ctx context.Context, tx pgx.Tx, fact intake.Backlo
 	if err != nil || issue == nil || !issue.SavingForBacklog() || issue.Generation != fact.Generation {
 		return intake.Result{}, err
 	}
-	if err := e.store.BacklogSaved(ctx, tx, issue.Key, issue.Generation, fact.Pushed, e.now()); err != nil {
+	if err := e.store.BacklogSaved(ctx, tx, issue.Key, issue.Generation, fact.Heads, e.now()); err != nil {
 		return intake.Result{}, err
 	}
 	root, err := e.store.Issue(ctx, tx, issue.Tree)
@@ -122,7 +122,7 @@ func (e *Engine) backlogSaved(ctx context.Context, tx pgx.Tx, fact intake.Backlo
 		return intake.Result{}, fmt.Errorf("stop %s for its backlog: tree root %s is not recorded", issue.Key, issue.Tree)
 	}
 	e.logOnCommit(ctx, "workflow: the backlog save of the issue is made; its agents stop and its pod goes",
-		"issue", issue.Key, "generation", issue.Generation, "pushed", fact.Pushed)
+		"issue", issue.Key, "generation", issue.Generation, "pushed", len(fact.Heads))
 	if err := e.everyClaim(ctx, tx, *issue, "suspend", fmt.Sprintf("%s is backlog", issue.Key)); err != nil {
 		return intake.Result{}, err
 	}

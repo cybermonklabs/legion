@@ -15,14 +15,17 @@ import (
 const BacklogStatus = "backlog"
 
 // BacklogPause is an issue's pause by a move to backlog (Issue.Backlog). At is the move. SavedAt
-// is when every working copy's unsaved work was on origin, its claims were stopped and its pod
-// released; nil while the save has still to succeed, during which the issue keeps its slot
-// (SlotRule.KeepsSlot). SaveFailure is why the last save failed, "" before any failed and once
-// one succeeded.
+// is when every working copy's unsaved work was on origin and its claims were stopped; nil while
+// the save has still to succeed, during which the issue keeps its slot (SlotRule.KeepsSlot).
+// SaveFailure is why the pause's work is not yet safe on origin: the last save failed, or the pod
+// holds work made after the save; "" before either and once the pod is gone. SavedHeads are the
+// working-copy commits the save pushed, which origin then holds, so the last read of the pod
+// leaves them out.
 type BacklogPause struct {
 	At          time.Time
 	SavedAt     *time.Time
 	SaveFailure string
+	SavedHeads  []string
 }
 
 // SavingForBacklog is whether a move to backlog paused issue and its save has still to succeed.
@@ -43,11 +46,11 @@ func (i Issue) ReturnsFromBacklog() bool {
 	return i.StoppedForBacklog() && InWorkflow(i)
 }
 
-func backlogPauseOf(at, savedAt *time.Time, failure string) *BacklogPause {
+func backlogPauseOf(at, savedAt *time.Time, failure string, heads []string) *BacklogPause {
 	if at == nil {
 		return nil
 	}
-	pause := &BacklogPause{At: at.UTC(), SaveFailure: failure}
+	pause := &BacklogPause{At: at.UTC(), SaveFailure: failure, SavedHeads: heads}
 	if savedAt != nil {
 		utc := savedAt.UTC()
 		pause.SavedAt = &utc
@@ -56,7 +59,7 @@ func backlogPauseOf(at, savedAt *time.Time, failure string) *BacklogPause {
 }
 
 func (s *Postgres) PauseForBacklog(ctx context.Context, tx pgx.Tx, issue string, at time.Time) error {
-	tag, err := tx.Exec(ctx, `update issues set backlog_paused_at = $2, backlog_saved_at = null, backlog_save_failure = ''
+	tag, err := tx.Exec(ctx, `update issues set backlog_paused_at = $2, backlog_saved_at = null, backlog_save_failure = '', backlog_saved_heads = '{}'
 		where key = $1`, issue, at.UTC())
 	if err != nil {
 		return fmt.Errorf("pause %s for backlog: %w", issue, err)
@@ -68,10 +71,10 @@ func (s *Postgres) PauseForBacklog(ctx context.Context, tx pgx.Tx, issue string,
 	return nil
 }
 
-func (s *Postgres) BacklogSaved(ctx context.Context, tx pgx.Tx, issue string, generation uint64, pushed bool, at time.Time) error {
-	tag, err := tx.Exec(ctx, `update issues set backlog_saved_at = $2, backlog_save_failure = '',
-			saved_work_generation = case when $3 then $4 else saved_work_generation end
-		where key = $1 and backlog_paused_at is not null`, issue, at.UTC(), pushed, int64(generation))
+func (s *Postgres) BacklogSaved(ctx context.Context, tx pgx.Tx, issue string, generation uint64, heads []string, at time.Time) error {
+	tag, err := tx.Exec(ctx, `update issues set backlog_saved_at = $2, backlog_save_failure = '', backlog_saved_heads = $3,
+			saved_work_generation = case when cardinality($3::text[]) > 0 then $4 else saved_work_generation end
+		where key = $1 and backlog_paused_at is not null`, issue, at.UTC(), append([]string{}, heads...), int64(generation))
 	if err != nil {
 		return fmt.Errorf("record the backlog save of %s: %w", issue, err)
 	}
@@ -98,7 +101,7 @@ func (s *Postgres) BacklogSaveFailed(ctx context.Context, tx pgx.Tx, issue, fail
 }
 
 func (s *Postgres) EndBacklogPause(ctx context.Context, tx pgx.Tx, issue string) error {
-	tag, err := tx.Exec(ctx, `update issues set backlog_paused_at = null, backlog_saved_at = null, backlog_save_failure = ''
+	tag, err := tx.Exec(ctx, `update issues set backlog_paused_at = null, backlog_saved_at = null, backlog_save_failure = '', backlog_saved_heads = '{}'
 		where key = $1 and backlog_paused_at is not null`, issue)
 	if err != nil {
 		return fmt.Errorf("end the backlog pause of %s: %w", issue, err)

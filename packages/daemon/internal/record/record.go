@@ -4957,9 +4957,10 @@ type Store interface {
 	// with nothing saved yet.
 	PauseForBacklog(ctx context.Context, tx pgx.Tx, issue string, at time.Time) error
 	// BacklogSaved records that every working copy of issue holds nothing origin does not hold,
-	// at at, and clears the last failure; pushed says the save pushed work of generation, which
-	// Issue.SavedWorkGeneration then names. A pause that is no longer there records nothing.
-	BacklogSaved(ctx context.Context, tx pgx.Tx, issue string, generation uint64, pushed bool, at time.Time) error
+	// at at, and clears the last failure; heads are the working-copy commits the save pushed, and
+	// where it pushed any, Issue.SavedWorkGeneration then names generation. A pause that is no
+	// longer there records nothing.
+	BacklogSaved(ctx context.Context, tx pgx.Tx, issue string, generation uint64, heads []string, at time.Time) error
 	// BacklogSaveFailed records why issue's pause could not make its work safe — its save failed,
 	// or its pod holds work made after the save — and answers whether the pause held no failure
 	// before, which is the failure its owner is told of.

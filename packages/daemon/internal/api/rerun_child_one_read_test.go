@@ -194,7 +194,7 @@ func TestRerunChildOnAPausedChildNamesThePause(t *testing.T) {
 		if err := records.PauseForBacklog(ctx, tx, statusChild, at); err != nil {
 			return err
 		}
-		return records.BacklogSaved(ctx, tx, statusChild, 1, true, at)
+		return records.BacklogSaved(ctx, tx, statusChild, 1, []string{"c1"}, at)
 	}); err != nil {
 		t.Fatalf("pause %s for backlog: %v", statusChild, err)
 	}

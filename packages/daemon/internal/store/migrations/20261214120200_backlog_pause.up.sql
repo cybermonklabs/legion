@@ -3,9 +3,11 @@
 -- backlog_paused_at is the move; backlog_saved_at is when every working copy's unsaved work was on
 -- origin under the branches legion-saved/<KEY>/<copy>, its claims stopped and its pod released, null while
 -- the save has still to succeed, when the issue keeps its admission slot; backlog_save_failure is
--- why the last save failed. saved_work_generation is the generation whose working copies the last
--- save pushed, which a launch of the issue at that generation restores. No row is converted: every
--- project moves to this release paused, and no issue stands paused before it.
+-- why the pause's work is not yet safe. backlog_saved_heads are the working-copy commits the save
+-- pushed, which origin then holds, so the last read of the pod leaves them out.
+-- saved_work_generation is the generation whose working copies the last save pushed, which a
+-- launch of the issue at that generation restores. No row is converted: every project moves to
+-- this release paused, and no issue stands paused before it.
 --
 -- Run the way back with every daemon sharing the database stopped, in its place among the ways back
 -- the store's recorded application order determines ("The ways back a rollback runs" in
@@ -14,6 +16,7 @@
 --
 -- begin;
 -- alter table issues drop column if exists saved_work_generation;
+-- alter table issues drop column if exists backlog_saved_heads;
 -- alter table issues drop column if exists backlog_save_failure;
 -- alter table issues drop column if exists backlog_saved_at;
 -- alter table issues drop column if exists backlog_paused_at;
@@ -24,5 +27,6 @@ alter table issues add column backlog_saved_at timestamptz;
 alter table issues add constraint issues_backlog_saved_paused
   check (backlog_saved_at is null or backlog_paused_at is not null);
 alter table issues add column backlog_save_failure text not null default '';
+alter table issues add column backlog_saved_heads text[] not null default '{}';
 alter table issues add column saved_work_generation bigint not null default 0
   check (saved_work_generation >= 0);

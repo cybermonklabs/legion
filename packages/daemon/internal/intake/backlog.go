@@ -1,12 +1,12 @@
 package intake
 
 // BacklogSaved is the save a move to backlog owes, made: every working copy of Issue at
-// Generation holds nothing origin does not hold. Pushed says the save pushed work, which a launch
-// of the issue at that generation restores.
+// Generation holds nothing origin does not hold. Heads are the working-copy commits the save
+// pushed, which a launch of the issue at that generation restores; none where it pushed nothing.
 type BacklogSaved struct {
 	Issue      string
 	Generation uint64
-	Pushed     bool
+	Heads      []string
 }
 
 func (f BacklogSaved) namedIssue() (string, bool) { return f.Issue, true }

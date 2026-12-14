@@ -68,6 +68,7 @@ type podEndingRuntime struct {
 	*fake.Runtime
 	mu    sync.Mutex
 	ended []string
+	gone  bool
 }
 
 func (r *podEndingRuntime) SuspendIssue(ctx context.Context, issue, _ string, authorize func(context.Context) (bool, error)) error {
@@ -84,6 +85,14 @@ func (r *podEndingRuntime) endedPods() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.ended)
+}
+
+// IssuePod answers, as a Kubernetes runtime does, no pod for an issue once gone is set, and
+// otherwise that it cannot say.
+func (r *podEndingRuntime) IssuePod(string) (string, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return "", r.gone
 }
 
 // (a) A child in its run moved to backlog by a person is paused, not taken out: its generation,
@@ -137,14 +146,16 @@ func TestABacklogMoveSavesTheChildsWorkStopsItsAgentsAndGivesBackItsSlot(t *test
 }
 
 // Work an agent makes in the turn it is in when the save runs is not on origin, so once every stop
-// has landed the pod's launcher reads the workspace again before the pod goes: a pod that holds
-// such work stays, the pause shows what it holds and the owner is told, and the pod goes once a
-// read finds nothing unsaved.
+// has landed the pod's launcher reads the workspace again before the pod goes, leaving out the
+// commits the save pushed, which origin now holds: a pod that holds other work stays, the pause
+// shows what it holds and the owner is told, and the pod goes once a read finds nothing unsaved.
 func TestAPausedPodThatHoldsWorkMadeAfterTheSaveStays(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)
 	pods := &podEndingRuntime{Runtime: rig.rt}
 	rig.sup.deps.Runtime = pods
+	saved := strings.Repeat("b", 40)
+	rig.rt.ScriptSavedWork(doorChild, []shimwire.SavedRef{{Ref: "refs/heads/legion-saved/LEGION-2/legion-2", Commit: saved}})
 	startedChild(t, rig)
 	planner := rig.boot(doorChild, claim.RolePlanner, "ses-child-planner")
 	rig.drain()
@@ -162,6 +173,10 @@ func TestAPausedPodThatHoldsWorkMadeAfterTheSaveStays(t *testing.T) {
 
 	if ended := pods.endedPods(); len(ended) != 0 {
 		t.Fatalf("the pods %v ended while the paused pod holds work made after the save, want it kept", ended)
+	}
+	reads := slices.DeleteFunc(rig.rt.Calls(), func(c fake.Call) bool { return c.Method != "PodWorkspaceWork" })
+	if len(reads) == 0 || !slices.Contains(reads[len(reads)-1].MergedHeads, saved) {
+		t.Fatalf("the launcher's last reads = %+v, want the commit %s the save pushed among the heads it leaves out", reads, saved)
 	}
 	if got := readIssue(t, rig.pool, doorChild); got.Backlog == nil || !strings.Contains(got.Backlog.SaveFailure, "late1") {
 		t.Fatalf("the pause = %+v, want it to show the commit made after the save", got.Backlog)
