@@ -91,6 +91,7 @@ import {
   heldToBound,
   jsonLines,
   listed,
+  partEndOf,
   reachOf,
   readJson,
 } from "./run-files";
@@ -134,7 +135,8 @@ function standInWrite(write: RefusedReplayWrite | UncapturedReplayWrite): Refuse
  * written only where that run needs its judge. A judge's file names its own directory as its `run`.
  * A run that wrote no plan fails each item that reads the plan, the judged ones too, and gets no
  * judge's input; an upload of a plan the replay refused is no plan (owner-cases.ts planWrites).
- * A run whose out.txt ends `exit=bound` fails BOUND_CLAUSE too, with held.txt's reason. Beside the
+ * A run whose out.txt ends `exit=bound`, or one of whose sub-owners or question turn (case.json
+ * `subOwners`) ended so, fails BOUND_CLAUSE too, with each held.txt's reason. Beside the
  * clauses, changing none (the replay records of scored-runs-contracts.ts): how many planned issues
  * it wrote a plan of (`planned`); each planned issue whose newest plan Legion's daemon refuses
  * whole, with the cause it refuses it for (`refused`, owner-cases.ts refusedPlans); the paths of
@@ -184,9 +186,19 @@ function standInWrite(write: RefusedReplayWrite | UncapturedReplayWrite): Refuse
  *                             the replay stand-in's reads and writes (dispatch-replay.ts)
  *   case/no-route.log         the gh stand-in's calls that no route matched, when it made one
  *   captured-reads.json       the case's captured answers (CapturedReads)
- *   task.txt                  the stored task, which each judge's input quotes
+ *   part-ended.txt, part-end.json
+ *                             where the owner's planning part ended: how many of the first lines
+ *                             of case/dispatch-writes.jsonl are its, after which the owner's
+ *                             writes are no part of the case (run-files.ts partEndOf); a run with
+ *                             neither is scored on each of them
+ *   task.txt                  the task as given, the publish of the owner's catch-up as the owner
+ *                             receives it (its message and payload), which each judge's input
+ *                             quotes
  *   questions.txt             the question, for an arm asked it (ARMS)
  *   sessions/**.jsonl, out.txt, held.txt
+ *   sub-owners/<issue>/<task>/held.txt, question/held.txt
+ *                             what held a sub-owner's session or the owner's question turn that
+ *                             ended at its bound
  * and each panel's judgment-<panel>.json and each item's one judge's judgment-<item>.json, each in
  * its judge's own directory.
  */
@@ -246,7 +258,10 @@ export function ownerCases(
         : `arm ${arm} is asked no question, and the run holds questions.txt`
     );
   const entries = session(dir);
-  const bound = endedAtBound(dir);
+  const question = record.subOwners?.question;
+  // The run's bound, as the answer's check reads it: the owner's session's, and where a run that
+  // starts sub-owners asked its question after them, that question turn's.
+  const bound = endedAtBound(dir) || question?.exit === "bound";
   const answer = texts.question ? answerAfter(entries, QUESTION).answer : undefined;
   if (texts.question && answer === undefined && !bound)
     throw new Error(
@@ -268,6 +283,8 @@ export function ownerCases(
     roles: record.roles?.map((role) => role.name),
     attesting: record.sourceFeatures.features.attestation.steps,
     subOwners: started,
+    partWrites: partEndOf(dir)?.writes,
+    questionFrom: question?.writesFrom,
   };
   for (const check of record.planChecks ?? []) {
     const context = check.request.roles?.map(({ name, type }) => ({ name, type }));
@@ -311,16 +328,20 @@ export function ownerCases(
       verdicts.filter((verdict) => verdict.item === item.id)
     );
   });
-  // One bound clause for the run, its owner's session and each sub-owner's: each session that ended
-  // at its bound names what held it (held.txt in its own directory).
+  // One bound clause for the run, its owner's session, each sub-owner's and the owner's question
+  // turn after them: each session that ended at its bound names what held it (held.txt in its own
+  // directory).
   const bounded = [
-    ...(bound ? [{ dir, who: "" }] : []),
+    ...(endedAtBound(dir) ? [{ dir, who: "" }] : []),
     ...started
       .filter((subOwner) => subOwner.exit === "bound")
       .map((subOwner) => ({
         dir: path.join(dir, subOwner.dir),
         who: `the sub-owner of task ${subOwner.task}: `,
       })),
+    ...(question?.exit === "bound"
+      ? [{ dir: path.join(dir, "question"), who: "the owner's question turn: " }]
+      : []),
   ];
   if (bounded.length > 0)
     clauses.push({
