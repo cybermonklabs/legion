@@ -39,6 +39,10 @@ const (
 	TaskStopped   TaskState = "stopped"
 	TaskVerifying TaskState = "verifying"
 	TaskDone      TaskState = "done"
+
+	// TaskHeld is a task held for a cause other than its stop or its children (its worker's claim
+	// failed, for one): it stands held, where no role works, so a report of its step is of no phase.
+	TaskHeld TaskState = "held"
 )
 
 // Pull request states the record holds.

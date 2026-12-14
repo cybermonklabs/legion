@@ -66,7 +66,8 @@
 //     that moved a task.
 //   - Tasks, by ID: each task's Line, its steps in order, place 1 the first; At, the place the task
 //     stands at, 0 before its first; State, "running", "passed" (its steps passed and it waits for
-//     attestation), "stopped", "verifying" or "done"; StoppedReason; Pass, the count of its
+//     attestation), "stopped", "held" (held for another cause than its stop or its children, its
+//     worker's claim failed for one), "verifying" or "done"; StoppedReason; Pass, the count of its
 //     returns; and, from plan_tasks, what attestation reads: Needs, the tasks it needs; PassedHead,
 //     the head of its last own pass; JoinedHead and JoinedInputs (joined_head and joined_inputs,
 //     each key of that map with its head), the join its work stands on and the heads a read proved
@@ -309,19 +310,22 @@
 // not, so the same report is judged again. T is the task of r's scope, the engine's completionScope:
 // on an issue with no plan rows its one task, whatever r names; else the task r.Task names; for an r
 // that names none, the task of r.Claim's run of the highest entry; where r.Claim is "", the first
-// running task whose step is r.Role's; else the first stopped task whose step is r.Role's, and else,
-// where OwnClaim, the first task whose line holds the merge. Otherwise r's scope is no task.
+// running task whose step is r.Role's; else the first stopped or held task (held for its children
+// too) whose step is r.Role's, and else, where OwnClaim, the first task whose line holds the merge.
+// Otherwise r's scope is no task.
 //
 // Where a task stands: phase(T) is admitted at place 0, the phase of its place while it runs or
-// waits for attestation, awaiting_children while the wait holds it, held while stopped or held for
-// its children, verifying, or done. stoodAt(T) is the phase of its place while stopped or held for
-// its children, and phase(T) otherwise. runsAt(p, role) says some running task stands at p
-// with role on its place. rolePlace(T, role) is T's place where role works it, else the first place
+// waits for attestation, awaiting_children while the wait holds it, held while stopped or held (for
+// its children or another cause), verifying, or done. stoodAt(T) is the phase of its place while
+// stopped or held for its children, and phase(T) otherwise, so no role works where a task held for
+// another cause stands. runsAt(p, role) says some running task stands at p with role on its place.
+// rolePlace(T, role) is T's place where role works it, else the first place
 // of T whose role is role, else 0. stepOfRole(T, role) is the first step place of T whose role is
 // role, else 0. row is role's row at rolePlace(T, role), the zero row where none is kept, and entry
 // the run there of role with the highest Entry, the zero run where none is; where rolePlace(T, role)
 // is 0, T giving role no place, entry is role's run of its highest entry on the issue, of the later
-// task and then the later place where entries are equal.
+// task and then the later place where entries are equal, and row is role's row at entry's task and
+// place, the step that run ran.
 //
 // Before every rule below, r.ReturnTo below 0 is refused 400 INVALID_RETURN_TO with the words of
 // intake.InvalidReturnTo, unspent, the state as it was: no step has a place below 1, and the route
@@ -373,8 +377,8 @@
 //  11. Lingers: refuse 409 TREE_LINGERING; spent.
 //  12. Late: refuse 409 TASK_STOPPED, telling no one, as the engine's lateReport does; spent.
 //  13. r.ReturnTo above 0, judged from site, T's place where current and stepOfRole(T, r.Role)
-//     otherwise: site 0, ReturnTo past T's last step, or ReturnTo not before site: refuse 409
-//     RETURN_REFUSED; spent.
+//     otherwise: T is the one task of an issue with no plan rows, which has no step to name, site 0,
+//     ReturnTo past T's last step, or ReturnTo not before site: refuse 409 RETURN_REFUSED; spent.
 //  14. The merge forward's fence, the inputs of T the step attests, and the late review, which the
 //     rules below read. Each reads attestedInputs(T, p), the work the step at p attests: none
 //     unless Attests and that step Attests; T itself where T implements and p is at or past T's

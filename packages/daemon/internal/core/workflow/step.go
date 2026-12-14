@@ -105,7 +105,9 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	row := rowAt(s.Rows, t.ID, place, r.Role)
 	entry, ran := entryRun(s.Runs, t.ID, place, r.Role)
 	if place == 0 {
-		entry, ran = roleEntryRun(s.Runs, r.Role)
+		if entry, ran = roleEntryRun(s.Runs, r.Role); ran {
+			row = rowAt(s.Rows, entry.Task, entry.Place, r.Role)
+		}
 	}
 	worker := entry.Claim
 	if _, ok := stepAt(t, place); ok && !ran {
@@ -492,7 +494,7 @@ func standing(t Task) Phase {
 			return step.Phase
 		}
 		return Admitted
-	case TaskStopped, TaskHeldForChildren:
+	case TaskStopped, TaskHeldForChildren, TaskHeld:
 		return Held
 	case TaskAwaitingChildren:
 		return AwaitingChildren
@@ -575,7 +577,12 @@ func returnTarget(t Task) int64 {
 }
 
 // returnRefusal is why a fail that names step n to return to from site is refused, "" where it may.
+// The one task of an issue with no plan rows (ID "") has no step to name, as the engine's
+// returnStep reads an unstored walk.
 func returnRefusal(issue string, t Task, site int64, reported Phase, n int64) string {
+	if t.ID == "" {
+		return returnNoPlanWords(n, issue)
+	}
 	if site == 0 {
 		var roles []string
 		for p := int64(1); p <= int64(len(t.Line)); p++ {
@@ -720,7 +727,8 @@ func owes(owed []Owed, claim string, run Run) bool {
 // scopeTask is the task r is read on (the engine's completionScope): an issue with no plan rows is
 // its one task; else the task r names; for one that names none, the task of its claim's run of the
 // highest entry; with no claim, the first running task whose step is its role's; with a claim, the
-// first stopped task whose step is its role's, else, for the role's own claim, the task that merges.
+// first stopped or held task whose step is its role's, else, for the role's own claim, the task that
+// merges.
 // "" where none is, which no task of a plan holds.
 func scopeTask(s State, r Report) string {
 	if len(s.Tasks) == 1 && s.Tasks[0].ID == "" {
@@ -747,7 +755,7 @@ func scopeTask(s State, r Report) string {
 		return latest.Task
 	}
 	for _, t := range s.Tasks {
-		if step, ok := stepAt(t, t.At); ok && t.State == TaskStopped && step.Role == r.Role {
+		if step, ok := stepAt(t, t.At); ok && (t.State == TaskStopped || t.State == TaskHeld || t.State == TaskHeldForChildren) && step.Role == r.Role {
 			return t.ID
 		}
 	}
