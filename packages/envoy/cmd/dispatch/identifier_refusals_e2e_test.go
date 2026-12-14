@@ -3529,6 +3529,11 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 								targetHead.quiesce(t, targetHead.Role+" before "+id+"/"+form)
 								before := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.ExtraTables)
 								ans, headWindow, logLines := targetHead.sendBuilt(t, req)
+								if id == "r02-post-api-v1-definitions-q-session-person-token" && form == "interior" {
+									if _, err := targetHead.Pool.Exec(context.Background(), `update word_records_cursor set event_id = event_id`); err != nil {
+										t.Fatalf("table guard control: write word_records_cursor: %v", err)
+									}
+								}
 								after := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.ExtraTables)
 								if ans.status != spec.HeadStatus {
 									t.Errorf("%s %s (%s, class=%s): status=%d, want refusal status %d", req.Method, req.Path, form, spec.Class, ans.status, spec.HeadStatus)
