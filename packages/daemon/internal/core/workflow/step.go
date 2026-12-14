@@ -171,6 +171,10 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	if endsRetro {
 		row.Rating, row.Reason = r.Rating, r.Reason
 	}
+	deferred := current && technicalReadOwed(s, t, row)
+	if deferred {
+		row.Decision.Deferred = deferredStuck(s.PullRequest, row)
+	}
 	st.s.Rows = putRow(st.s.Rows, row)
 	st.s.MovedAt = at
 	st.closeOwed(func(o Owed) bool {
@@ -200,6 +204,9 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 			st.moveOn(ti, carried)
 		}
 	case Testing, StepPhase:
+		if stands == StepPhase {
+			st.s.Rows = putRow(st.s.Rows, reviewedHead(s, t, row, entry, r))
+		}
 		switch r.Verdict {
 		case VerdictPass:
 			st.moveOn(ti, carried)
@@ -208,14 +215,19 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		}
 	case Reviewing:
 		switch {
-		case row.Decision == DecisionChangesRequested:
+		case row.Decision.State == DecisionChangesRequested:
 			st.returnWork(ti, 0, carried)
-		case row.Decision == DecisionApproved && row.DecisionHead == pr.Head:
+		case row.Decision.State == DecisionApproved && row.Decision.Head == pr.Head:
 			st.moveOn(ti, carried)
+		case row.Decision.State == "" && pr.State == PullRequestOpen && row.Decision.Deferred == deferredStuck(pr, row):
+		case reviewedConflictingHead(row, pr) && owedMergeForward(s, t, pr, Reviewing):
 		default:
 			st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: s.Owner, Kind: NoticeReviewStuck, Task: t.ID, Place: t.At,
-				Why: reviewStuckWords(t.ID, s.Issue, row.Decision, row.DecisionHead, pr.Head)}})
+				Why: reviewStuckWords(t.ID, s.Issue, row.Decision.State, row.Decision.Head, pr.Head)}})
 		}
+	}
+	if deferred {
+		st.emit(Effect{Kind: EffectReadMergeState, Read: PullRequestKey{Repo: pr.Repo, Number: pr.Number}})
 	}
 	return st.s, st.effects
 }
@@ -266,7 +278,8 @@ func (st *stepping) enter(t Task, movedBack bool, carried Handoff) {
 	entry := highestEntry(st.s.Runs, step.Role) + 1
 	st.s.Runs = putRun(st.s.Runs, Run{Task: t.ID, Place: t.At, Role: step.Role, Claim: step.Claim, Entry: entry, MovedBack: movedBack, Given: true})
 	if row, ok := rowOf(st.s.Rows, t.ID, t.At, step.Role); ok {
-		st.s.Rows = putRow(st.s.Rows, Row{Task: row.Task, Place: row.Place, Role: row.Role, Claim: row.Claim})
+		st.s.Rows = putRow(st.s.Rows, Row{Task: row.Task, Place: row.Place, Role: row.Role, Claim: row.Claim,
+			ReviewedHead: row.ReviewedHead, Reviews: row.Reviews})
 	}
 	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, MootEntrySuperseded)
 	st.owe(EffectOweTask, Owe{Claim: step.Claim, Role: step.Role, Task: t.ID, Place: t.At, Phase: step.Phase, Entry: entry,

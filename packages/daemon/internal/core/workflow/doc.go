@@ -31,6 +31,8 @@
 //   - Lingers: the tree's root left the workflow and the tree lingers.
 //   - MergerOwed: the issue waits in verifying for its merger's completion of the merge.
 //   - Attests: the issue's plan attests its tasks' inputs.
+//   - OutOfWorkflow: the issue is out of the workflow, record.InWorkflow false: its Dispatch status
+//     (issues.status) is one record.OutOfWorkflow names, or its phase is done.
 //   - PullRequest: the pull request the record holds for the issue: State "" (none), "open",
 //     "merged" or "closed", and its Head.
 //   - MovedAt: the time of the last report that moved the issue.
@@ -45,6 +47,7 @@
 //   - Runs, by (Task, Place, Role, Entry): each start of a step: its Claim, the Entry it raised, one
 //     above the highest entry its role held on the issue, whether the move that raised it moved the
 //     task back (MovedBack), and whether the entry's task was written on it (Given).
+//   - A run's ReviewType: the type its start kept is review (record.Run.Kept.Type, step_starts).
 //   - Rows, by (Task, Place, Role): each role's phases row at one place: the Claim that completed it,
 //     the Commit, Verdict and Summary it reported, the handoff Record and Version the daemon wrote,
 //     the Report body and the Session the record was written under, Completed (the time it was
@@ -98,11 +101,15 @@
 //     "delivered" (its delivery was applied) or "advanced" (its step's report was taken first).
 //   - moot: Moot tells the composed step an owed task's wait was withdrawn: By "task stopped" (a
 //     failed step stopped its task) or "entry superseded" (its place was entered again).
+//   - read_merge_state: Read names the pull request (Repo, Number) whose merge state the runner asks
+//     GitHub for once the step commits (the engine's Config.ReadMergeState): the read a deferred
+//     technical review waits for.
 //   - refuse: the caller is answered Refuse: Status, Code and Words.
 //
 // Within one step the effects come in this order: closes, then moots, then what the step owes or
-// tells with its opens, then the answer to the caller, where there is one. A report already applied
-// with the same body has no effect: the runner answers it HANDOFF_ALREADY_RECORDED (Recorded).
+// tells with its opens, then read_merge_state, then the answer to the caller, where there is one. A
+// report already applied with the same body has no effect: the runner answers it
+// HANDOFF_ALREADY_RECORDED (Recorded).
 //
 // # Rules of Step
 //
@@ -175,6 +182,18 @@
 //     reviewing returns at row's Decision changes_requested, moves on at approved with DecisionHead
 //     the PullRequest's Head, and otherwise notices (review-stuck) to Owner;
 //     any other phase moves nothing.
+//     Current at reviewing, a technical read is owed where OutOfWorkflow is false, the PullRequest
+//     is open at its ConflictingHead, row now names a Record and its Commit is the PullRequest's
+//     Head, row's Decision has no State, and no merge forward is owed for that head: row's Decision
+//     takes Deferred (the PullRequest's Repo, Number and Head, and row's Record and Version), the
+//     round tells no review-stuck notice for it, and the step ends with read_merge_state of the
+//     pull request.
+//     Current at step, before the task moves, where entry, the run r reports on, is given, is of
+//     entry r.Entry and kept the type review at its start, row keeps the commit r read: for a role
+//     neither Legion's own (plan.IsLegionName) nor in PlanRoles, a nonempty r.Commit becomes row's
+//     ReviewedHead; for any other role, an r.Commit spelled as a head (forty lower-case hexadecimal
+//     characters) is filed in row's Reviews under entry's Claim and Entry, replacing that claim's,
+//     and becomes row's ReviewedHead.
 //
 // To move on: past the last place T is done; otherwise T stands at the next place, which is entered.
 // To return: to place ReturnTo, else to the first step place before T's whose step Implements; T
@@ -196,7 +215,8 @@
 // # What this step leaves to others
 //
 // Attestation of a task's inputs, the fence of a merge forward, the review round's linked pull
-// requests and deferred technical read, a parent's wait for its children, an owner's retro, the next
-// change a merger's completion lets start, and the Dispatch step records and ratings a run's end
-// writes are not decided here.
+// requests, the end of a deferred technical read (the merge-state read that decides it, or the entry
+// sweep at its deadline), a parent's wait for its children, an owner's retro, the next change a
+// merger's completion lets start, and the Dispatch step records and ratings a run's end writes are
+// not decided here.
 package workflow

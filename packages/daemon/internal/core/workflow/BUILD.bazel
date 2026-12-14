@@ -5,8 +5,10 @@ go_library(
     srcs = [
         "doc.go",
         "step.go",
+        "techread.go",
         "types.go",
         "words.go",
+        "zz_review_standin.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/core/workflow",
     visibility = ["//packages/daemon:__subpackages__"],
@@ -16,6 +18,7 @@ go_library(
 go_test(
     name = "workflow_test",
     srcs = [
+        "step_techread_test.go",
         "step_test.go",
         "words_test.go",
     ],
@@ -26,5 +29,6 @@ go_test(
         "//packages/daemon/internal/intake",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/record",
+        "//packages/daemon/internal/reviewround",
     ],
 )

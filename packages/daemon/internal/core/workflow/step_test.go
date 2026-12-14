@@ -243,7 +243,7 @@ func atReviewing(decision, head string) State {
 	return with(atTesting(), func(s *State) {
 		s.Tasks[0].At = 4
 		s.Runs = append(s.Runs, run(4, Reviewer, cReviewer, 1))
-		s.Rows = append(s.Rows, testedRow(150), Row{Task: "a", Place: 4, Role: Reviewer, Decision: decision, DecisionHead: head})
+		s.Rows = append(s.Rows, testedRow(150), Row{Task: "a", Place: 4, Role: Reviewer, Decision: ReviewDecision{State: decision, Head: head}})
 	})
 }
 
@@ -254,7 +254,7 @@ func reviewerReport() Report {
 
 func reviewedRow(decision, head string) Row {
 	return Row{Task: "a", Place: 4, Role: Reviewer, Claim: cReviewer, Commit: "h2", Summary: "reviewed", Record: "rec-review",
-		Version: 1, Report: reviewBody, Session: "s-reviewer", Completed: 200, Decision: decision, DecisionHead: head}
+		Version: 1, Report: reviewBody, Session: "s-reviewer", Completed: 200, Decision: ReviewDecision{State: decision, Head: head}}
 }
 
 func reviewHandoff() Handoff {

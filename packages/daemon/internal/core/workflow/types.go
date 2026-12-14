@@ -76,11 +76,18 @@ type State struct {
 	Applied     []Applied
 	Owed        []Owed
 	LastEffect  core.EffectID
+	PlanRoles   []string
+
+	OutOfWorkflow bool
 }
 
 type PullRequest struct {
-	State string
-	Head  string
+	State           string
+	Head            string
+	Repo            string
+	Number          int64
+	ConflictingHead string
+	MergeForward    MergeForward
 }
 
 type Task struct {
@@ -107,6 +114,8 @@ type Run struct {
 	Entry     int64
 	MovedBack bool
 	Given     bool
+
+	ReviewType bool
 }
 
 type Row struct {
@@ -123,10 +132,11 @@ type Row struct {
 	Session      string
 	Completed    core.Time
 	FailedTasks  []string
-	Decision     string
-	DecisionHead string
+	Decision     ReviewDecision
 	Rating       int64
 	Reason       string
+	ReviewedHead string
+	Reviews      []ReviewRead
 }
 
 type Applied struct {
@@ -221,6 +231,15 @@ const (
 	EffectMoot     EffectKind = "moot"
 )
 
+const EffectReadMergeState EffectKind = "read_merge_state"
+
+// PullRequestKey names a pull request by its repository and number, as workflow.PullRequestKey does
+// for the engine's Config.ReadMergeState.
+type PullRequestKey struct {
+	Repo   string
+	Number int64
+}
+
 type Effect struct {
 	ID     core.EffectID
 	Kind   EffectKind
@@ -230,6 +249,7 @@ type Effect struct {
 	Open   core.Open
 	Close  core.Close
 	Moot   core.Moot
+	Read   PullRequestKey
 }
 
 type Owe struct {
