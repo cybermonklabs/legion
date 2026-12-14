@@ -131,3 +131,54 @@ func TestEveryMootNamesASharedWithdrawal(t *testing.T) {
 		t.Error("the check finds nothing in a Step whose moots carry a word outside the shared set")
 	}
 }
+
+// invalidCloseOutcomes checks the closes emitted by every table sequence against the shared contract.
+func invalidCloseOutcomes(run stepFunc) (int, []string) {
+	closes := 0
+	var invalid []string
+	for _, tb := range tables() {
+		for _, c := range tb.cases {
+			s := c.start
+			for _, st := range c.steps {
+				var effects []Effect
+				s, effects = run(c.limits, s, st.event)
+				for _, e := range effects {
+					if e.Kind != EffectClose {
+						continue
+					}
+					closes++
+					if !core.ValidOutcome(e.Close.Kind, e.Close.Outcome) {
+						invalid = append(invalid, fmt.Sprintf("%s/%s: close %q with outcome %q", tb.name, c.name, e.Close.Kind, e.Close.Outcome))
+					}
+				}
+			}
+		}
+	}
+	return closes, invalid
+}
+
+func TestEveryCloseHasAValidOutcome(t *testing.T) {
+	t.Parallel()
+	closes, invalid := invalidCloseOutcomes(Step)
+	if closes == 0 {
+		t.Fatal("the tables emitted no close effects, so the outcome check read nothing")
+	}
+	for _, bad := range invalid {
+		t.Errorf("invalid close outcome: %s", bad)
+	}
+	for _, outcome := range []core.Outcome{"started", "not-an-outcome"} {
+		planted := func(l Limits, s State, e Event) (State, []Effect) {
+			got, effects := Step(l, s, e)
+			for i := range effects {
+				if effects[i].Kind == EffectClose && effects[i].Close.Kind == KindWait {
+					effects[i].Close.Outcome = outcome
+				}
+			}
+			return got, effects
+		}
+		count, bad := invalidCloseOutcomes(planted)
+		if count == 0 || len(bad) == 0 {
+			t.Errorf("outcome check did not reject planted wait outcome %q", outcome)
+		}
+	}
+}

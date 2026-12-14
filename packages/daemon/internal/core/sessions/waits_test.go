@@ -73,7 +73,7 @@ func waitSequences() []sequence {
 			link{NewWaitEnded(50000, WaitEnded{Agent: impl, Cause: WaitEndedTask, Task: "t9"}), func(s *State) {
 				s.Waits = nil
 				agentIn(s, impl).Told = readyFacts(1)
-			}, []Effect{closeEff(12, subjectW1, 1, WaitEndedTask), factsEff(13, impl, readyFacts(1))}},
+			}, []Effect{closeEff(12, subjectW1, 1, core.Task), factsEff(13, impl, readyFacts(1))}},
 		),
 		seq("a new wait closes the agent's earlier one as new_wait, and an end that names the earlier one changes nothing",
 			"a new wait takes the earlier one's place without closing it",
@@ -82,7 +82,7 @@ func waitSequences() []sequence {
 			link{declare(50000, "w2", 80000), func(s *State) {
 				s.Waits = []Wait{{ID: "w2", Agent: impl, Run: "r1", Until: 80000, Episode: 2}}
 				s.LastEpisode = 2
-			}, []Effect{closeEff(12, subjectW1, 1, "new_wait"), openEff(13, subjectW2, 2, arch, 80000)}},
+			}, []Effect{closeEff(12, subjectW1, 1, core.NewWait), openEff(13, subjectW2, 2, arch, 80000)}},
 			link{NewWaitEnded(51000, WaitEnded{Agent: impl, Wait: "w1", Cause: WaitEndedRunEnd}), nil, nil},
 		),
 		seq("a wait for no time changes nothing",
@@ -123,7 +123,7 @@ func waitSequences() []sequence {
 				s.Waits = s.Waits[:1]
 				agentIn(s, tester).Told = readyTester(false)
 			}, []Effect{
-				wakeEff(14, "wait:"+tester+"/x:2", tester, "r2", "x"), closeEff(15, tester+"/x", 2, "woken"),
+				wakeEff(14, "wait:"+tester+"/x:2", tester, "r2", "x"), closeEff(15, tester+"/x", 2, core.Woken),
 				factsEff(16, tester, readyTester(false)),
 			}},
 		),
@@ -144,7 +144,7 @@ func waitSequences() []sequence {
 			link{endWaitEvent(102000, WaitEndedFresh), func(s *State) {
 				s.Waits = nil
 				agentIn(s, impl).Told = readyFacts(1)
-			}, []Effect{wakeEff(12, "wait:"+subjectW1+":1", impl, "r1", "w1"), closeEff(13, subjectW1, 1, "woken"), factsEff(14, impl, readyFacts(1))}},
+			}, []Effect{wakeEff(12, "wait:"+subjectW1+":1", impl, "r1", "w1"), closeEff(13, subjectW1, 1, core.Woken), factsEff(14, impl, readyFacts(1))}},
 		),
 		seq("a pause moots an open wait, and the resume opens it again with its own Until",
 			"the resume opens nothing, so a wait mooted by a pause is owed to no one again",
@@ -163,7 +163,7 @@ func waitSequences() []sequence {
 			link{NewWorkPoint(120000, KindWait, subjectW1, 2), func(s *State) {
 				s.Waits = nil
 				agentIn(s, impl).Told = readyFacts(1)
-			}, []Effect{wakeEff(16, "wait:"+subjectW1+":2", impl, "r1", "w1"), closeEff(17, subjectW1, 2, "woken"), factsEff(18, impl, readyFacts(1))}},
+			}, []Effect{wakeEff(16, "wait:"+subjectW1+":2", impl, "r1", "w1"), closeEff(17, subjectW1, 2, core.Woken), factsEff(18, impl, readyFacts(1))}},
 		),
 		seq("a backlog moots an open wait, and the return to the workflow opens it again",
 			"a backlog leaves the wait's obligation open while its issue is parked",
@@ -226,7 +226,7 @@ func waitSequences() []sequence {
 			link{NewWorkPoint(101000, KindWait, subjectW1, 2), func(s *State) {
 				s.Waits = nil
 				agentIn(s, impl).Told = notRecipient
-			}, []Effect{wakeEff(19, "wait:"+subjectW1+":2", impl, "r1", "w1"), closeEff(20, subjectW1, 2, "woken"), factsEff(21, impl, notRecipient)}},
+			}, []Effect{wakeEff(19, "wait:"+subjectW1+":2", impl, "r1", "w1"), closeEff(20, subjectW1, 2, core.Woken), factsEff(21, impl, notRecipient)}},
 		),
 		seq("a pause then a backlog withdraw a wait once, the resume while in backlog opens nothing, and the return to the workflow opens it again with the same Until",
 			"a wait opens again while the backlog that withdrew it still holds",
@@ -252,7 +252,7 @@ func waitSequences() []sequence {
 			link{NewWorkPoint(101000, KindWait, subjectW1, 2), func(s *State) {
 				s.Waits = nil
 				agentIn(s, impl).Told = notRecipient
-			}, []Effect{wakeEff(18, "wait:"+subjectW1+":2", impl, "r1", "w1"), closeEff(19, subjectW1, 2, "woken"), factsEff(20, impl, notRecipient)}},
+			}, []Effect{wakeEff(18, "wait:"+subjectW1+":2", impl, "r1", "w1"), closeEff(19, subjectW1, 2, core.Woken), factsEff(20, impl, notRecipient)}},
 		),
 		seq("a wait declared while its issue is in backlog opens no obligation, and the return to the workflow opens it as its first episode",
 			"a wait declared in backlog opens an obligation that stays open, so its work point tells the architect of an issue a person put in backlog",
@@ -276,7 +276,7 @@ func waitSequences() []sequence {
 			link{NewWorkPoint(103500, KindWait, subjectW1, 1), func(s *State) {
 				s.Waits = nil
 				agentIn(s, impl).Told = notRecipient
-			}, []Effect{wakeEff(15, "wait:"+subjectW1+":1", impl, "r1", "w1"), closeEff(16, subjectW1, 1, "woken"), factsEff(17, impl, notRecipient)}},
+			}, []Effect{wakeEff(15, "wait:"+subjectW1+":1", impl, "r1", "w1"), closeEff(16, subjectW1, 1, core.Woken), factsEff(17, impl, notRecipient)}},
 		),
 		seq("a wait declared while the project is paused opens no obligation, and the resume opens it as its first episode",
 			"a wait declared under a pause opens an obligation that stays open, so its work point tells the architect of a project a person paused",
@@ -311,7 +311,7 @@ func waitSequences() []sequence {
 			link{NewWorkPoint(101000, KindWait, subjectW1, 1), func(s *State) {
 				s.Waits = nil
 				agentIn(s, impl).Told = readyFacts(1)
-			}, []Effect{wakeEff(13, "wait:"+subjectW1+":1", impl, "r1", "w1"), closeEff(14, subjectW1, 1, "woken"), factsEff(15, impl, readyFacts(1))}},
+			}, []Effect{wakeEff(13, "wait:"+subjectW1+":1", impl, "r1", "w1"), closeEff(14, subjectW1, 1, core.Woken), factsEff(15, impl, readyFacts(1))}},
 		),
 	}
 }
@@ -366,7 +366,7 @@ func workPointSequences() []sequence {
 			link{NewWorkPoint(101000, KindWait, subjectW1, 1), func(s *State) {
 				s.Waits = nil
 				agentIn(s, impl).Told = readyFacts(1)
-			}, []Effect{wakeEff(12, "wait:"+subjectW1+":1", impl, "r1", "w1"), closeEff(13, subjectW1, 1, "woken"), factsEff(14, impl, readyFacts(1))}},
+			}, []Effect{wakeEff(12, "wait:"+subjectW1+":1", impl, "r1", "w1"), closeEff(13, subjectW1, 1, core.Woken), factsEff(14, impl, readyFacts(1))}},
 		),
 		seq("a work point for an agent not wanted marks the wait due and keeps it open, and the agent is woken once wanted again",
 			"the work point of a wait whose agent is not wanted ends it, so the agent is never woken",
@@ -381,7 +381,7 @@ func workPointSequences() []sequence {
 				s.Waits = nil
 				a := agentIn(s, impl)
 				a.Wants, a.Told = stepWant(), readyFacts(1)
-			}, []Effect{wakeEff(13, "wait:"+subjectW1+":1", impl, "r1", "w1"), closeEff(14, subjectW1, 1, "woken"), factsEff(15, impl, readyFacts(1))}},
+			}, []Effect{wakeEff(13, "wait:"+subjectW1+":1", impl, "r1", "w1"), closeEff(14, subjectW1, 1, core.Woken), factsEff(15, impl, readyFacts(1))}},
 		),
 		seq("a due wait with no open obligation wakes its wanted agent and closes nothing",
 			"a due wait is closed although no obligation of it is open",
@@ -398,7 +398,7 @@ func workPointSequences() []sequence {
 			link{declare(42000, "w1", 102000), func(s *State) {
 				s.Waits = []Wait{{ID: "w1", Agent: impl, Run: "r1", Until: 102000, Episode: 2}}
 				s.LastEpisode = 2
-			}, []Effect{closeEff(12, subjectW1, 1, "new_wait"), openEff(13, subjectW1, 2, arch, 102000)}},
+			}, []Effect{closeEff(12, subjectW1, 1, core.NewWait), openEff(13, subjectW1, 2, arch, 102000)}},
 			link{NewWorkPoint(101000, KindWait, subjectW1, 1), nil, nil},
 			link{NewWorkPoint(101500, KindWait, impl+"/w9", 2), nil, nil},
 		),
@@ -415,7 +415,7 @@ func workPointSequences() []sequence {
 				s.Waits = nil
 				a := agentIn(s, impl)
 				a.TaskStopped, a.Told = false, readyFacts(1)
-			}, []Effect{wakeEff(13, "wait:"+subjectW1+":1", impl, "r1", "w1"), closeEff(14, subjectW1, 1, "woken"), factsEff(15, impl, readyFacts(1))}},
+			}, []Effect{wakeEff(13, "wait:"+subjectW1+":1", impl, "r1", "w1"), closeEff(14, subjectW1, 1, core.Woken), factsEff(15, impl, readyFacts(1))}},
 		),
 		seq("each wake of one wait id names its own task: the episode it closes",
 			"the wake task names the wait alone, so the delivery core takes the second wake of the id as a repeat",
@@ -424,7 +424,7 @@ func workPointSequences() []sequence {
 			link{NewWorkPoint(101000, KindWait, subjectW1, 1), func(s *State) {
 				s.Waits = nil
 				agentIn(s, impl).Told = readyFacts(1)
-			}, []Effect{wakeEff(12, "wait:"+subjectW1+":1", impl, "r1", "w1"), closeEff(13, subjectW1, 1, "woken"), factsEff(14, impl, readyFacts(1))}},
+			}, []Effect{wakeEff(12, "wait:"+subjectW1+":1", impl, "r1", "w1"), closeEff(13, subjectW1, 1, core.Woken), factsEff(14, impl, readyFacts(1))}},
 			link{declare(102000, "w1", 162000), func(s *State) {
 				s.Waits = []Wait{{ID: "w1", Agent: impl, Run: "r1", Until: 162000, Episode: 2}}
 				s.LastEpisode = 2
@@ -433,7 +433,7 @@ func workPointSequences() []sequence {
 			link{NewWorkPoint(162000, KindWait, subjectW1, 2), func(s *State) {
 				s.Waits = nil
 				agentIn(s, impl).Told = readyFacts(1)
-			}, []Effect{wakeEff(17, "wait:"+subjectW1+":2", impl, "r1", "w1"), closeEff(18, subjectW1, 2, "woken"), factsEff(19, impl, readyFacts(1))}},
+			}, []Effect{wakeEff(17, "wait:"+subjectW1+":2", impl, "r1", "w1"), closeEff(18, subjectW1, 2, core.Woken), factsEff(19, impl, readyFacts(1))}},
 		),
 		seq("a backlog after a wait's time, then the return to the workflow, twice: each return opens the wait again and wakes it, each wake naming the episode it closes",
 			"the return to the workflow opens no wait a backlog withdrew, so the wait is never woken",
@@ -456,7 +456,7 @@ func workPointSequences() []sequence {
 				agentIn(s, impl).Told = unadmitted
 			}, []Effect{
 				openEff(15, subjectW1, 2, arch, 45000), wakeEff(16, "wait:"+subjectW1+":2", impl, "r1", "w1"),
-				closeEff(17, subjectW1, 2, "woken"), factsEff(18, impl, unadmitted),
+				closeEff(17, subjectW1, 2, core.Woken), factsEff(18, impl, unadmitted),
 			}},
 			link{declare(52000, "w1", 56000), func(s *State) {
 				s.Waits = []Wait{{ID: "w1", Agent: impl, Run: "r1", Until: 56000, Episode: 3}}
@@ -474,7 +474,7 @@ func workPointSequences() []sequence {
 				agentIn(s, impl).Told = unadmitted
 			}, []Effect{
 				openEff(23, subjectW1, 4, arch, 56000), wakeEff(24, "wait:"+subjectW1+":4", impl, "r1", "w1"),
-				closeEff(25, subjectW1, 4, "woken"), factsEff(26, impl, unadmitted),
+				closeEff(25, subjectW1, 4, core.Woken), factsEff(26, impl, unadmitted),
 			}},
 		),
 	}

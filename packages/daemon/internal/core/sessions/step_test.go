@@ -393,7 +393,7 @@ func openEff(id core.EffectID, subject string, episode int64, owner string, unti
 	return Effect{ID: id, Kind: EffectOpen, Open: core.Open{Kind: KindWait, Subject: subject, Episode: episode, Owner: owner, Until: until}}
 }
 
-func closeEff(id core.EffectID, subject string, episode int64, outcome string) Effect {
+func closeEff(id core.EffectID, subject string, episode int64, outcome core.Outcome) Effect {
 	return Effect{ID: id, Kind: EffectClose, Close: core.Close{Kind: KindWait, Subject: subject, Episode: episode, Outcome: outcome}}
 }
 

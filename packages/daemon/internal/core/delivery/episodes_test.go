@@ -127,3 +127,79 @@ func TestEveryMootNamesASharedWithdrawal(t *testing.T) {
 		t.Error("the check finds nothing in a Step whose moots name a word outside the shared set")
 	}
 }
+
+// invalidCloses checks the close effects produced by all table sequences, including the notice
+// carriage paths. Notice carriage is reported to the composed step rather than closed here.
+func invalidCloses(run stepper) (closes, carries int, bad []string) {
+	for _, tb := range tables() {
+		for _, c := range tb.cases() {
+			s := c.start
+			for _, st := range c.steps {
+				var effects []Effect
+				s, effects = run(limits(), s, st.event)
+				for _, e := range effects {
+					switch e.Kind {
+					case EffectNoticeCarried:
+						carries++
+					case EffectClose:
+						closes++
+						if e.Close.Kind == KindNotice || !core.ValidOutcome(e.Close.Kind, e.Close.Outcome) {
+							bad = append(bad, fmt.Sprintf("%s/%s: close %q outcome %q", tb.name, c.name, e.Close.Kind, e.Close.Outcome))
+						}
+					}
+				}
+			}
+		}
+	}
+	return closes, carries, bad
+}
+
+func TestEveryCloseHasAValidOutcomeAndNoNoticeClose(t *testing.T) {
+	t.Parallel()
+	closes, carries, bad := invalidCloses(Step)
+	if closes == 0 || carries == 0 {
+		t.Fatalf("tables emitted %d closes and %d carries; both paths must be exercised", closes, carries)
+	}
+	for _, b := range bad {
+		t.Error(b)
+	}
+	noticeClose := func(l Limits, s State, e Event) (State, []Effect) {
+		next, effects := Step(l, s, e)
+		for _, effect := range effects {
+			if effect.Kind == EffectNoticeCarried {
+				effects = append(effects, Effect{Kind: EffectClose, Close: core.Close{
+					Kind: KindNotice, Subject: effect.NoticeCarried.Notice, Episode: 1, Outcome: core.Started,
+				}})
+				break
+			}
+		}
+		return next, effects
+	}
+	if _, _, planted := invalidCloses(noticeClose); len(planted) == 0 {
+		t.Error("close check did not catch a planted notice close")
+	}
+	invalidOutcome := func(l Limits, s State, e Event) (State, []Effect) {
+		next, effects := Step(l, s, e)
+		for i := range effects {
+			if effects[i].Kind == EffectClose {
+				effects[i].Close.Outcome = core.Outcome("invalid")
+			}
+		}
+		return next, effects
+	}
+	if _, _, planted := invalidCloses(invalidOutcome); len(planted) == 0 {
+		t.Error("close check did not catch a planted invalid outcome")
+	}
+	invalidKind := func(l Limits, s State, e Event) (State, []Effect) {
+		next, effects := Step(l, s, e)
+		for i := range effects {
+			if effects[i].Kind == EffectClose {
+				effects[i].Close.Kind = "invalid"
+			}
+		}
+		return next, effects
+	}
+	if _, _, planted := invalidCloses(invalidKind); len(planted) == 0 {
+		t.Error("close check did not catch a planted invalid kind")
+	}
+}

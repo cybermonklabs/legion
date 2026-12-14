@@ -550,7 +550,7 @@ func (st *stepping) endOwed(match func(Owed) bool, end func(Owed) Effect) {
 	st.s.Owed = kept
 }
 
-func closing(outcome string) func(Owed) Effect {
+func closing(outcome core.Outcome) func(Owed) Effect {
 	return func(o Owed) Effect {
 		return Effect{Kind: EffectClose, Close: core.Close{Kind: o.Kind, Subject: o.Subject, Episode: o.Episode, Outcome: outcome}}
 	}
@@ -568,7 +568,7 @@ func carriedBy(u Task) func(Owed) bool {
 }
 
 // closeCarried closes, with outcome, each deliver obligation the task carries.
-func (st *stepping) closeCarried(u Task, outcome string) {
+func (st *stepping) closeCarried(u Task, outcome core.Outcome) {
 	st.endOwed(carriedBy(u), closing(outcome))
 }
 

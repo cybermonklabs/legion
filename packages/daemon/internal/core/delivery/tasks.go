@@ -360,7 +360,7 @@ func (st *stepping) turnOutcome(ev TurnOutcome) {
 // first start only.
 func (st *stepping) confirm(ti int) {
 	u := &st.s.Tasks[ti]
-	st.closeCarried(*u, "started")
+	st.closeCarried(*u, core.Started)
 	si, _ := st.session(u.Agent)
 	sess := &st.s.Sessions[si]
 	sess.EndToTell, sess.EndOOM, sess.Abandoned = "", false, ""

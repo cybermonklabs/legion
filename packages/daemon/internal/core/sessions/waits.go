@@ -9,13 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
-// Outcomes of a wait's obligation this core names itself; Close's other outcomes are the causes
-// wait_ended carries.
-const (
-	waitNewWait = "new_wait"
-	waitWoken   = "woken"
-)
-
 func (st *stepping) waitOf(agent string) (int, bool) {
 	return slices.BinarySearchFunc(st.s.Waits, agent, func(w Wait, a string) int { return cmp.Compare(w.Agent, a) })
 }
@@ -42,7 +35,7 @@ func (st *stepping) waitDeclared(ev WaitDeclared) {
 		return
 	}
 	if j, held := st.waitOf(ev.Agent); held {
-		st.endWait(j, waitNewWait)
+		st.endWait(j, core.NewWait)
 	}
 	w := Wait{ID: ev.Wait, Agent: ev.Agent, Run: ev.Run, Until: st.s.Now + ev.For}
 	if b := st.blocked(st.s.Agents[i]); b != BlockedBacklog && b != BlockedPaused {
@@ -88,13 +81,15 @@ func (st *stepping) waitEnded(ev WaitEnded) {
 		w := st.s.Waits[j]
 		st.s.Waits = removed(st.s.Waits, j)
 		st.moot(w, core.RunEnd)
-	default:
-		st.endWait(j, ev.Cause)
+	case WaitEndedTask:
+		st.endWait(j, core.Task)
+	case WaitEndedNews:
+		st.endWait(j, core.News)
 	}
 }
 
 // endWait removes wait j and closes its obligation, where one is open, with outcome.
-func (st *stepping) endWait(j int, outcome string) {
+func (st *stepping) endWait(j int, outcome core.Outcome) {
 	w := st.s.Waits[j]
 	st.s.Waits = removed(st.s.Waits, j)
 	if w.Episode != 0 {
@@ -151,7 +146,7 @@ func (st *stepping) wake(j int) bool {
 		n = st.s.LastEpisode
 	}
 	st.emit(Effect{Kind: EffectWake, Wake: Wake{Task: wakeTask(w, n), Agent: w.Agent, Run: w.Run, Wait: w.ID}})
-	st.endWait(j, waitWoken)
+	st.endWait(j, core.Woken)
 	return true
 }
 

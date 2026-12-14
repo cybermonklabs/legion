@@ -55,8 +55,9 @@
 // task_started, task_ended and invalidate_work (facts for the record); alarm. To the composed step:
 // open, close and moot of a deliver obligation (Subject <agent>/<task id> of the task that first
 // carried it, Owner the agent's Facts.Owner, WorkLimit DeliverBound while the agent's session is
-// up, else StartBound) and of a notice obligation (Subject the notice id, Owner its To, WorkLimit
-// NoticeBound); notice_carried. To the sessions core: need and no_need (on an edge of Needs),
+// up, else StartBound); open and moot of a notice obligation (Subject the notice id, Owner its To,
+// WorkLimit NoticeBound); notice_carried. The composed step applies a carriage to its obligation table.
+// To the sessions core: need and no_need (on an edge of Needs),
 // replace, fail, progress (a real turn's end), work (an agent's computed Work when it differs from
 // Told), wait_ended (a task, not a resend, for an agent whose facts say Waiting).
 //
@@ -73,7 +74,7 @@
 // recipient no longer takes, keep the order of its route, wait out RetryAt, publish it, or tell its
 // need). Emit work per session in key order; then the alarm.
 //
-// Within a step a carried notice emits no_need, close, notice_carried, and a withdrawn notice emits
+// Within a step a carried notice emits no_need, then notice_carried, and a withdrawn notice emits
 // no_need, then moot.
 //
 // # Rules no single function shows
