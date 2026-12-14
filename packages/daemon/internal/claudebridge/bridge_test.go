@@ -196,11 +196,11 @@ func TestACopyStartedAsTheFakeClaudeRunsAsTheFake(t *testing.T) {
 //     after the bridge's interrupt and the test's "foreign-result" release, a result of another
 //     turn, naming another input or none; after the "own-result" release, the input's own start,
 //     init, re-emission and result;
-//   - "background-first <success|failure|aborted> <queued|started|runs> <final state> [stop]": the
-//     input queued, a background turn's init (and, with stop, the bridge's interrupt answered),
+//   - "background-first <success|failure|aborted> <queued|started|runs|runs-529|exit> <final state> [stop]":
+//     the input queued, a background turn's init (and, with stop, the bridge's interrupt answered),
 //     and after the test's "background" release that turn's result: clean, a provider's 529, or
 //     interrupted. After the "own" release, the input's own rows: its final state alone, its start
-//     and final state, or (runs) a whole turn of its own;
+//     and final state, a clean or 529-failing turn of its own, or an immediate exit;
 //   - anything else: an assistant message "done".
 func fakeClaude() int {
 	// The test binary's main under Bazel (rules_go's RegisterTimeoutHandler, which every process of
@@ -448,14 +448,21 @@ func fakeClaude() int {
 			emit(background)
 			fmt.Fprintln(record, "out background-result")
 			released("own")
+			if fields[1] == "exit" {
+				return 0
+			}
 			if fields[1] != "queued" {
 				emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "started"})
 			}
-			if fields[1] == "runs" {
+			if fields[1] == "runs" || fields[1] == "runs-529" {
 				emit(named(map[string]any{"type": "system", "subtype": "init", "session_id": "s"}))
 				emit(map[string]any{"type": "user", "isReplay": true, "uuid": msg.UUID, "message": msg.Message})
 				assistant(text("ran"))
-				result("success", false)
+				if fields[1] == "runs-529" {
+					providerFailed(529)
+				} else {
+					result("success", false)
+				}
 			}
 			emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": fields[2]})
 			fmt.Fprintln(record, "out own-final")

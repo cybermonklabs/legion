@@ -90,14 +90,12 @@ type delivery struct {
 // that result unless the input was echoed (taken): an echoed input's consuming result still follows
 // its final row. With no result held, a final row lets the next
 // result of any turn end the step, since a hook can remove an input with no echo and its consuming
-// result then names other inputs. deferredUnshown is a held result an interrupt ended while a Stop
-// was pending; when the input's final row ends the step on it, it shows as that Stop's aborted end,
-// or as its failure once the Stop has been answered.
+// result then names other inputs.
 type nativeStep struct {
 	uuid                               string
 	started, initialized, ended, taken bool
 	deferred                           resultLine
-	hasDeferred, deferredUnshown       bool
+	hasDeferred                        bool
 }
 
 // bridge is Run's state. Everything but the readers, the outputs' writers and end runs on Run's
@@ -967,20 +965,21 @@ func (b *bridge) result(res resultLine) {
 }
 
 // anotherTurnsResult reports the turn res ended, another input's or one Claude Code started by
-// itself, shows its failure on the pane and holds it for the step (nativeStep). The one it holds
-// is not shown yet when an interrupt ended it while a Stop is pending: the Stop's aborted end
-// shows it, so it is shown once.
+// itself, shows its end on the pane (aborted when a Stop is pending, else its failure), and holds
+// the first such result for the step (nativeStep).
 func (b *bridge) anotherTurnsResult(res resultLine) {
 	b.log.Printf("another turn's result subtype=%s user=%q users=%q errors=%q; native input %s waits", res.subtype, res.user, res.users, res.errors, b.native.uuid)
-	unshown := !b.native.hasDeferred && res.isError && res.interrupted() && b.pendingStop != nil
 	refusal := ""
-	if res.isError && !unshown {
+	if b.pendingStop != nil && res.interrupted() {
+		b.emitRaw(map[string]any{"type": "message_end", "message": map[string]any{
+			"role": "assistant", "stopReason": "aborted"}})
+	} else if res.isError {
 		_, refusal = b.showFailure(res)
 	}
 	b.reports.turnEnded(refusal, res.httpStatus, false)
 	b.foreignTurn = false
 	if !b.native.hasDeferred {
-		b.native.deferred, b.native.hasDeferred, b.native.deferredUnshown = res, true, unshown
+		b.native.deferred, b.native.hasDeferred = res, true
 	}
 }
 
@@ -1002,10 +1001,9 @@ func (b *bridge) showFailure(res resultLine) (failure, refusal string) {
 }
 
 // finishStep ends the step with res. reported says res is another turn's result whose turn
-// anotherTurnsResult already reported, and showed unless it left it unshown (nativeStep).
+// anotherTurnsResult already showed and reported, so neither is repeated here.
 func (b *bridge) finishStep(res resultLine, reported bool) {
 	stepped := b.stepping()
-	unshown := reported && b.native.deferredUnshown
 	b.native = nativeStep{}
 	b.foreignTurn = false
 	b.refusal = ""
@@ -1025,11 +1023,21 @@ func (b *bridge) finishStep(res resultLine, reported bool) {
 	answerAll(b.taking, errNotTaken)
 	b.taking = nil
 	failure := ""
-	if aborted {
-		b.emitRaw(map[string]any{"type": "message_end", "message": map[string]any{
-			"role": "assistant", "stopReason": "aborted"}})
-	} else if res.isError && (!reported || unshown) {
-		failure, b.refusal = b.showFailure(res)
+	if !reported {
+		if aborted {
+			b.emitRaw(map[string]any{"type": "message_end", "message": map[string]any{
+				"role": "assistant", "stopReason": "aborted"}})
+		} else if res.isError {
+			failure, b.refusal = b.showFailure(res)
+		}
+	}
+	if reported && b.promptRun != "" {
+		// The prompt ran no turn of its own. Refuse it busy before continuing with any queued
+		// Send or emitting agent_end (which clears stream.Conn's acknowledged prompt), so no
+		// later Send completes this task and the daemon sends it again once the turn ends.
+		b.respond(shimwire.Response{ID: b.promptRun, Command: shimwire.TypePrompt, Success: false, Error: busyWords,
+			Code: shimwire.CodeSessionBusy})
+		b.promptRun = ""
 	}
 	if !pending && stepped && len(b.queue) > 0 {
 		b.sendQueued()
@@ -1037,13 +1045,6 @@ func (b *bridge) finishStep(res resultLine, reported bool) {
 	}
 	refusal := b.refusal
 	b.refusal = ""
-	if reported && b.promptRun != "" {
-		// agent_end clears stream.Conn's acknowledged prompt. Its late refusal must arrive
-		// first, so the daemon takes the task back before that end sends it again.
-		b.respond(shimwire.Response{ID: b.promptRun, Command: shimwire.TypePrompt, Success: false, Error: busyWords,
-			Code: shimwire.CodeSessionBusy})
-		b.promptRun = ""
-	}
 	b.emit(shimwire.AgentEnd{})
 	// The turn is the daemon's prompt's while promptRun names it, which the prompt_result below
 	// says to the daemon; a turn with none ran no prompt of the daemon's, and its report alone is

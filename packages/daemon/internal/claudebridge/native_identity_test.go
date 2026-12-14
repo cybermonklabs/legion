@@ -535,16 +535,16 @@ func TestNativePromptEndedAtItsFinalRowIsRefusedBusy(t *testing.T) {
 	}
 }
 
-// A result of another turn an interrupt ended is shown once. With the Stop still pending when the
-// input's final row ends the step on it, it shows as that Stop's aborted end and the Stop is
-// stopped; with the Stop answered at its bound before then, or with no Stop, as the failure.
+// A result of another turn an interrupt ended is classified at capture: with a Stop pending it
+// shows once as aborted and is never relabelled error after Stop expiry; with no Stop pending it
+// keeps its error display.
 func TestNativeHeldInterruptedResultIsShownOnce(t *testing.T) {
 	for _, tc := range []struct {
 		name, stop     string
 		error, aborted int
 	}{
 		{"stop pending at the end", "stopped", 0, 1},
-		{"stop answered at its bound first", "not_taken", 1, 0},
+		{"stop answered at its bound first", "not_taken", 0, 1},
 		{"no stop", "", 1, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -557,6 +557,9 @@ func TestNativeHeldInterruptedResultIsShownOnce(t *testing.T) {
 			b.fromClaude([]byte(`{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","errors":["interrupted background"],"user_message_uuids":["background-input"]}`))
 			identityPending(t, answer)
 			identityPending(t, stopped)
+			if got := stopReasons(identityFrames(t, b)); got["error"] != tc.error || got["aborted"] != tc.aborted {
+				t.Fatalf("at capture: pane endings %v, want error %d aborted %d", got, tc.error, tc.aborted)
+			}
 			if tc.stop == "not_taken" {
 				b.answerStop("not_taken", nil, nil)
 			}
@@ -573,7 +576,7 @@ func TestNativeHeldInterruptedResultIsShownOnce(t *testing.T) {
 				}
 			}
 			if got := stopReasons(identityFrames(t, b)); got["error"] != tc.error || got["aborted"] != tc.aborted {
-				t.Fatalf("pane endings: %v, want error %d aborted %d", got, tc.error, tc.aborted)
+				t.Fatalf("after final row: pane endings %v, want error %d aborted %d", got, tc.error, tc.aborted)
 			}
 		})
 	}
@@ -803,12 +806,30 @@ func TestNativePromptAfterBackgroundFailureThroughRun(t *testing.T) {
 	}
 }
 
-// Through Run: a Stop pending when the Send's own final row ends the step on a background result
-// an interrupt ended. The stop shows once, as aborted, with no error frame; it is stopped and
-// withdraws both person deliveries.
+func expectAbortedFrame(t *testing.T, r *rig) {
+	t.Helper()
+	frame := r.expect("message_end", nil)
+	message, _ := frame["message"].(map[string]any)
+	if message["stopReason"] != "aborted" || message["errorMessage"] != nil {
+		t.Fatalf("captured end frame = %v, want aborted with no errorMessage", frame)
+	}
+}
+
+func expectNoExtraReport(t *testing.T, r *reportingRig) {
+	t.Helper()
+	select {
+	case report := <-r.reports:
+		t.Fatalf("unexpected extra turn report: %+v", report)
+	default:
+	}
+}
+
+// Through Run: a Stop pending when an interrupted background result arrives displays aborted once
+// at capture; the Send's own final row finishes the deferred step without a second aborted or error
+// frame, reports no second turn, and withdraws both person deliveries.
 func TestNativeStopAtHeldInterruptedResultThroughRun(t *testing.T) {
 	clock := &stopClock{}
-	r := newRigOn(t, clock, "-p", "--resume", sessionID)
+	r := newReportingRigOn(t, clock, "-p", "--resume", sessionID)
 	watch := r.idleWatch()
 	d := r.dialInbox()
 	d.person("waiting", "dispatch-waiting", "background-first aborted queued cancelled stop")
@@ -819,16 +840,274 @@ func TestNativeStopAtHeldInterruptedResultThroughRun(t *testing.T) {
 	stop := r.requestStop("stop", turn)
 	r.waitInterrupts(1)
 	r.release("background")
-	r.logged("another turn's result subtype=error_during_execution")
-	r.release("own")
-	frame := r.expect("message_end", nil)
-	if message, _ := frame["message"].(map[string]any); message["stopReason"] != "aborted" {
-		t.Fatalf("the step's end: %v", frame)
+	expectAbortedFrame(t, r.rig)
+	if report := r.reported(); !report.Unprompted || report.Outcome != claim.TurnClean || report.Sequence != 1 {
+		t.Fatalf("background report: %+v", report)
 	}
+	stop.noAnswer()
+	d.noAnswer()
+	r.release("own")
 	r.expect("agent_end", nil)
 	stop.stopAnswer("stop", "stopped", "dispatch-waiting", "dispatch-next")
 	withdrawn := "withdrawn by a stop of turn " + turn
 	d.deliveryAnswer("waiting", withdrawn, "withdrawn")
 	d.deliveryAnswer("next", withdrawn, "withdrawn")
+	expectNoExtraReport(t, r)
 	r.quiet()
+}
+
+// Through Run: an interrupted foreign result captured while Stop is pending is displayed once as
+// aborted across own-result (Stop pending or expired) and exit paths, never lost or relabelled
+// error. No-Stop keeps error display; clean background and own 529 provider failure stay controls.
+func TestNativeCapturedInterruptedDisplayThroughRun(t *testing.T) {
+	t.Run("pending_stop_own_clean", func(t *testing.T) {
+		clock := &stopClock{}
+		r := newReportingRigOn(t, clock, "-p", "--resume", sessionID)
+		watch := r.idleWatch()
+		d := r.dialInbox()
+		d.person("waiting", "dispatch-waiting", "background-first aborted runs completed stop")
+		turn := watch.turnState("watch", true)
+		r.expect("agent_start", nil)
+		d.person("next", "dispatch-next", "say next")
+		r.logged("Envoy delivery next waits")
+		stop := r.requestStop("stop", turn)
+		r.waitInterrupts(1)
+		r.release("background")
+		expectAbortedFrame(t, r.rig)
+		if report := r.reported(); !report.Unprompted || report.Outcome != claim.TurnClean || report.Sequence != 1 {
+			t.Fatalf("background report: %+v", report)
+		}
+		stop.noAnswer()
+		d.noAnswer()
+		r.release("own")
+		d.deliveryAnswer("waiting", "", "")
+		r.expect("agent_end", nil)
+		stop.stopAnswer("stop", "stopped", "dispatch-next")
+		d.deliveryAnswer("next", "withdrawn by a stop of turn "+turn, "withdrawn")
+		if report := r.reported(); !report.Unprompted || report.Outcome != claim.TurnClean || report.Sequence != 2 {
+			t.Fatalf("own report: %+v", report)
+		}
+		expectNoExtraReport(t, r)
+		r.quiet()
+	})
+	t.Run("expired_stop_own_clean", func(t *testing.T) {
+		clock := &stopClock{}
+		r := newReportingRigOn(t, clock, "-p", "--resume", sessionID)
+		watch := r.idleWatch()
+		d := r.dialInbox()
+		d.person("waiting", "dispatch-waiting", "background-first aborted runs completed stop")
+		turn := watch.turnState("watch", true)
+		r.expect("agent_start", nil)
+		stop := r.requestStop("stop", turn)
+		r.waitInterrupts(1)
+		r.release("background")
+		expectAbortedFrame(t, r.rig)
+		if report := r.reported(); !report.Unprompted || report.Outcome != claim.TurnClean || report.Sequence != 1 {
+			t.Fatalf("background report: %+v", report)
+		}
+		clock.raise(3 * time.Second)
+		stop.stopAnswer("stop", "not_taken")
+		d.noAnswer()
+		r.release("own")
+		d.deliveryAnswer("waiting", "", "")
+		r.expect("agent_end", nil)
+		if report := r.reported(); !report.Unprompted || report.Outcome != claim.TurnClean || report.Sequence != 2 {
+			t.Fatalf("own report: %+v", report)
+		}
+		expectNoExtraReport(t, r)
+		r.quiet()
+	})
+	t.Run("pending_stop_exit", func(t *testing.T) {
+		clock := &stopClock{}
+		r := newReportingRigOn(t, clock, "-p", "--resume", sessionID)
+		watch := r.idleWatch()
+		d := r.dialInbox()
+		d.person("waiting", "dispatch-waiting", "background-first aborted exit cancelled stop")
+		turn := watch.turnState("watch", true)
+		r.expect("agent_start", nil)
+		stop := r.requestStop("stop", turn)
+		r.waitInterrupts(1)
+		r.release("background")
+		expectAbortedFrame(t, r.rig)
+		if report := r.reported(); !report.Unprompted || report.Outcome != claim.TurnClean || report.Sequence != 1 {
+			t.Fatalf("background report: %+v", report)
+		}
+		r.release("own")
+		d.deliveryAnswer("waiting", errClaudeExited.Error(), "")
+		var got stopWireAnswer
+		stop.readLine(&got)
+		if got.ID != "stop" || got.OK || got.Error != errClaudeExited.Error() {
+			t.Fatalf("stop exit answer: %+v", got)
+		}
+		r.logged("Claude Code exited with status 0")
+		expectNoExtraReport(t, r)
+		r.quiet()
+	})
+	t.Run("no_stop_keeps_error", func(t *testing.T) {
+		r := newReportingRig(t, "-p", "--resume", sessionID)
+		d := r.dialInbox()
+		d.deliver("waiting", "background-first aborted runs completed")
+		r.expect("agent_start", nil)
+		r.release("background")
+		frame := r.expect("message_end", nil)
+		message, _ := frame["message"].(map[string]any)
+		errorMessage, _ := message["errorMessage"].(string)
+		if message["stopReason"] != "error" || !strings.Contains(errorMessage, "background-interrupted") {
+			t.Fatalf("no-stop interrupted frame = %v, want error", frame)
+		}
+		if report := r.reported(); !report.Unprompted || report.Outcome != claim.TurnClean || report.Sequence != 1 {
+			t.Fatalf("background report: %+v", report)
+		}
+		r.release("own")
+		d.deliveryAnswer("waiting", "", "")
+		r.expect("agent_end", nil)
+		if report := r.reported(); !report.Unprompted || report.Outcome != claim.TurnClean || report.Sequence != 2 {
+			t.Fatalf("own report: %+v", report)
+		}
+		expectNoExtraReport(t, r)
+		r.quiet()
+	})
+	t.Run("clean_background_control", func(t *testing.T) {
+		r := newReportingRig(t, "-p", "--resume", sessionID)
+		d := r.dialInbox()
+		d.deliver("waiting", "background-first success runs completed")
+		r.expect("agent_start", nil)
+		r.release("background")
+		if report := r.reported(); !report.Unprompted || report.Outcome != claim.TurnClean || report.Sequence != 1 {
+			t.Fatalf("background report: %+v", report)
+		}
+		r.release("own")
+		d.deliveryAnswer("waiting", "", "")
+		r.expect("agent_end", nil)
+		if report := r.reported(); !report.Unprompted || report.Outcome != claim.TurnClean || report.Sequence != 2 {
+			t.Fatalf("own report: %+v", report)
+		}
+		expectNoExtraReport(t, r)
+		r.quiet()
+	})
+	t.Run("own_provider_failure_control", func(t *testing.T) {
+		clock := &stopClock{}
+		r := newReportingRigOn(t, clock, "-p", "--resume", sessionID)
+		watch := r.idleWatch()
+		d := r.dialInbox()
+		d.person("waiting", "dispatch-waiting", "background-first aborted runs-529 completed stop")
+		turn := watch.turnState("watch", true)
+		r.expect("agent_start", nil)
+		stop := r.requestStop("stop", turn)
+		r.waitInterrupts(1)
+		r.release("background")
+		expectAbortedFrame(t, r.rig)
+		if report := r.reported(); !report.Unprompted || report.Outcome != claim.TurnClean || report.Sequence != 1 {
+			t.Fatalf("background report: %+v", report)
+		}
+		clock.raise(3 * time.Second)
+		stop.stopAnswer("stop", "not_taken")
+		r.release("own")
+		d.deliveryAnswer("waiting", "", "")
+		failure := r.expect("message_end", nil)
+		message, _ := failure["message"].(map[string]any)
+		if message["stopReason"] != "error" {
+			t.Fatalf("own provider failure frame = %v, want error", failure)
+		}
+		r.expect("agent_end", nil)
+		if report := r.reported(); !report.Unprompted || report.Outcome != claim.TurnRefused || report.HTTPStatus != 529 || report.Sequence != 2 {
+			t.Fatalf("own 529 report: %+v", report)
+		}
+		expectNoExtraReport(t, r)
+		r.quiet()
+	})
+}
+
+// Through Run: daemon-prompt counterparts of captured background interruption under Stop (pending
+// or expired). The displayed background abort never becomes a false prompt_result for an unrun
+// prompt; a prompt that runs cleanly gets its own clean prompt_result.
+func TestNativePromptCapturedInterruptedThroughRun(t *testing.T) {
+	for _, expire := range []bool{false, true} {
+		name := "pending_stop_own_clean"
+		if expire {
+			name = "expired_stop_own_clean"
+		}
+		t.Run(name, func(t *testing.T) {
+			clock := &stopClock{}
+			r := newReportingRigOn(t, clock, "-p", "--resume", sessionID)
+			watch := r.idleWatch()
+			r.prompt("p1", "background-first aborted runs completed stop")
+			turn := watch.turnState("watch", true)
+			r.expect("agent_start", nil)
+			stop := r.requestStop("stop", turn)
+			r.waitInterrupts(1)
+			r.release("background")
+			expectAbortedFrame(t, r.rig)
+			if report := r.reported(); !report.Unprompted || report.Outcome != claim.TurnClean || report.Sequence != 1 {
+				t.Fatalf("background report: %+v", report)
+			}
+			if expire {
+				clock.raise(3 * time.Second)
+				stop.stopAnswer("stop", "not_taken")
+			}
+			r.release("own")
+			r.expect("agent_end", nil)
+			result := r.expect("prompt_result", map[string]any{"id": "p1", "status": shimwire.PromptStatusCompleted})
+			if result["error"] != nil {
+				t.Fatalf("clean prompt result carries an error: %v", result)
+			}
+			if !expire {
+				stop.stopAnswer("stop", "nothing")
+			}
+			if report := r.reported(); report.Unprompted || report.Outcome != claim.TurnClean || report.Sequence != 2 {
+				t.Fatalf("prompt own report: %+v", report)
+			}
+			expectNoExtraReport(t, r)
+			r.quiet()
+		})
+	}
+	t.Run("pending_stop_own_final", func(t *testing.T) {
+		clock := &stopClock{}
+		r := newReportingRigOn(t, clock, "-p", "--resume", sessionID)
+		watch := r.idleWatch()
+		r.prompt("p1", "background-first aborted queued cancelled stop")
+		turn := watch.turnState("watch", true)
+		r.expect("agent_start", nil)
+		d := r.dialInbox()
+		d.person("next", "dispatch-next", "say next")
+		r.logged("Envoy delivery next waits")
+		stop := r.requestStop("stop", turn)
+		r.waitInterrupts(1)
+		r.release("background")
+		expectAbortedFrame(t, r.rig)
+		if report := r.reported(); !report.Unprompted || report.Outcome != claim.TurnClean || report.Sequence != 1 {
+			t.Fatalf("background report: %+v", report)
+		}
+		r.release("own")
+		r.expect("response", map[string]any{"id": "p1", "command": "prompt", "success": false, "code": shimwire.CodeSessionBusy})
+		r.expect("agent_end", nil)
+		stop.stopAnswer("stop", "stopped", "dispatch-next")
+		d.deliveryAnswer("next", "withdrawn by a stop of turn "+turn, "withdrawn")
+		expectNoExtraReport(t, r)
+		r.quiet()
+	})
+	t.Run("pending_stop_exit", func(t *testing.T) {
+		clock := &stopClock{}
+		r := newReportingRigOn(t, clock, "-p", "--resume", sessionID)
+		watch := r.idleWatch()
+		r.prompt("p1", "background-first aborted exit cancelled stop")
+		turn := watch.turnState("watch", true)
+		r.expect("agent_start", nil)
+		stop := r.requestStop("stop", turn)
+		r.waitInterrupts(1)
+		r.release("background")
+		expectAbortedFrame(t, r.rig)
+		if report := r.reported(); !report.Unprompted || report.Outcome != claim.TurnClean || report.Sequence != 1 {
+			t.Fatalf("background report: %+v", report)
+		}
+		r.release("own")
+		var got stopWireAnswer
+		stop.readLine(&got)
+		if got.ID != "stop" || got.OK || got.Error != errClaudeExited.Error() {
+			t.Fatalf("stop exit answer: %+v", got)
+		}
+		r.logged("Claude Code exited with status 0")
+		expectNoExtraReport(t, r)
+		r.quiet()
+	})
 }
