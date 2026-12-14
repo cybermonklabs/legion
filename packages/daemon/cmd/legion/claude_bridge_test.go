@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,6 +30,7 @@ import (
 func TestClaudeBridgeRefusesWhatItCannotRun(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it runs `legion claude-bridge` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	t.Setenv("DISPATCH_URL", "")
 	t.Setenv("LEGION_ROLE", "implementer")
 	t.Setenv("LEGION_ISSUE", "ACME-7")
 	for _, tc := range []struct {
@@ -49,6 +52,7 @@ func TestClaudeBridgeRefusesWhatItCannotRun(t *testing.T) {
 func TestClaudeBridgeNamesAClaudeItCannotStart(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it runs `legion claude-bridge` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	t.Setenv("DISPATCH_URL", "")
 	// The bridge opens its inbox under the process TMPDIR, so a test that runs it in-process
 	// places that directory itself, with room for the inbox's socket.
 	t.Setenv("TMPDIR", testtmp.Dir(t, claudebridge.InboxLongestPath))
@@ -78,6 +82,46 @@ func TestClaudeBridgeRemovesItsInboxWhenHungUp(t *testing.T) {
 	}
 	if len(left) > 0 {
 		t.Errorf("the bridge given SIGHUP left %q in TMPDIR", left)
+	}
+}
+
+// The bridge reports the Sends it holds to Dispatch as its own Claude Code session, with the
+// pane's credential: a bridge that ends reports its held count back to 0 before it exits.
+func TestClaudeBridgeReportsItsHeldCountToDispatch(t *testing.T) {
+	t.Parallel()
+	type report struct{ method, path, auth, body string }
+	reports := make(chan report, 8)
+	dispatch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		reports <- report{r.Method, r.URL.Path, r.Header.Get("Authorization"), string(body)}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(dispatch.Close)
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("the-pane-bearer\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stdout.Close()
+	p := startClaudeBridge(t, "touch \"$CLAUDE_STANDIN_READY\"\nexec sleep 86400\n", stdout,
+		"DISPATCH_URL="+dispatch.URL, "DISPATCH_TOKEN_FILE="+token, "DISPATCH_TOKEN_BROKER=")
+	p.hangUp()
+	select {
+	case got := <-reports:
+		var body struct {
+			Count  *int   `json:"count"`
+			Reason string `json:"reason"`
+		}
+		if err := json.Unmarshal([]byte(got.body), &body); err != nil || got.method != http.MethodPost ||
+			got.path != "/api/v2/agents/s/held-reports" || got.auth != "Bearer the-pane-bearer" ||
+			body.Count == nil || *body.Count != 0 || body.Reason != "" {
+			t.Errorf("Dispatch got %+v, want the session's held count 0 posted as session s with the pane's bearer:\n%s", got, p.logged())
+		}
+	default:
+		t.Errorf("Dispatch got no held report before the bridge exited:\n%s", p.logged())
 	}
 }
 
@@ -262,7 +306,9 @@ esac
 	ready := filepath.Join(dir, "ready")
 	p.cmd = exec.Command(legionCopy(t), "claude-bridge", "--", claude, "--resume", "s")
 	p.cmd.Env = append(os.Environ(), testMainEnv+"=1", "TMPDIR="+p.tmp, "CLAUDE_CONFIG_DIR="+t.TempDir(),
-		"LEGION_ROLE=implementer", "LEGION_ISSUE=ACME-7", "CLAUDE_STANDIN_READY="+ready)
+		"LEGION_ROLE=implementer", "LEGION_ISSUE=ACME-7", "CLAUDE_STANDIN_READY="+ready,
+		// The pod's own Dispatch is no test's: a test that wants the bridge's held reports names one.
+		"DISPATCH_URL=")
 	p.cmd.Env = append(p.cmd.Env, env...)
 	p.cmd.Stdout, p.cmd.Stderr = stdout, stderr
 	// Its own process group, so the cleanup kills Claude Code with it whatever the bridge did.

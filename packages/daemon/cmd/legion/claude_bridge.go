@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/signal"
 	"syscall"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claudebridge"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
 const claudeBridgeUsage = "usage: legion claude-bridge -- <claude argv…>"
@@ -60,12 +62,27 @@ func runClaudeBridge(ctx context.Context, cmd *cobra.Command, args []string, std
 	}
 	defer release()
 	cfg.Stdin, cfg.Stdout, cfg.Log = os.Stdin, frames, stderr
+	cfg.Held = claudeBridgeHeld(cfg, os.Getenv, stderr)
 	code, err := claudebridge.Run(ctx, cfg)
 	if err != nil {
 		printRefusal(stderr, "legion claude-bridge", err)
 		return 1
 	}
 	return code
+}
+
+// claudeBridgeHeld is where the bridge reports the Sends it holds: Dispatch, as the bridge's own
+// Claude Code session. It is nil, and the bridge reports nothing, where the pane gives the bridge
+// no Dispatch or no credential (claudeBridgeHeldClient logs which).
+func claudeBridgeHeld(cfg claudebridge.Config, getenv func(string) string, stderr io.Writer) claudebridge.HeldReporter {
+	client := claudeBridgeHeldClient(getenv, cfg.SessionID, stderr)
+	if client == nil {
+		return nil
+	}
+	return claudebridge.NewHeldReporter(claudebridge.HeldReporterConfig{
+		DispatchURL: getenv("DISPATCH_URL"), SessionID: cfg.SessionID, HTTP: client,
+		Log: log.New(redact.Writer(stderr), "[claude-bridge] ", 0), Clock: cfg.Clock,
+	})
 }
 
 // keepJournalInSessionTable gives cfg the launcher's store of its journal where the environment
