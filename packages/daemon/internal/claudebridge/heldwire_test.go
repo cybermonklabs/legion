@@ -96,24 +96,30 @@ func (r *rig) reported(held *fakeHeld, want heldCall) []heldCall {
 	return held.taken()
 }
 
-// B, the held state: a person's Send whose take the journal cannot record yet is answered
-// take_unrecorded and reported held, record_unsaved, as an attempt where its line names one and
-// by its message otherwise, and the session counts it; the hold ends only once the take is
-// durable, and the count with it.
 func TestAnUnrecordedTakeHoldsThePersonsSendUntilTheTakeIsDurable(t *testing.T) {
-	for _, guarded := range []bool{true, false} {
-		t.Run(map[bool]string{true: "a line naming its attempt", false: "a line naming its message alone"}[guarded], func(t *testing.T) {
+	for _, row := range []struct {
+		name    string
+		guarded bool
+		marked  bool
+	}{
+		{name: "marked attempt", guarded: true, marked: true},
+		{name: "marked message", marked: true},
+		{name: "unmarked attempt", guarded: true},
+		{name: "unmarked message"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			held, files, clock := &fakeHeld{}, &journalFiles{}, &stopClock{}
 			files.holdSyncs(t)
 			r := heldRig(t, held, files, clock, nil, nil)
 			journalStarts(t, files)
 			line, attempt := guardedSend(t, "send", "dispatch-send", 1, sendScript)
 			report := heldCall{method: "Attempt", attempt: attempt}
-			if !guarded {
+			if !row.guarded {
 				delete(line, "legacy_uuid")
 				line["uuid"] = dispatchUUID
 				report = heldCall{method: "Message", message: "dispatch-send"}
 			}
+			line["take_receipts"] = row.marked
 			inbox := r.dialInbox()
 			inbox.writeLine(line)
 			heldSync(t, files, "the handover's sync").free()
@@ -123,7 +129,11 @@ func TestAnUnrecordedTakeHoldsThePersonsSendUntilTheTakeIsDurable(t *testing.T) 
 			files.hold = false
 			files.mu.Unlock()
 			take.free()
-			inbox.refusedAs("send", codeTakeUnrecorded)
+			if row.marked {
+				inbox.refusedAs("send", codeTakeUnrecorded)
+			} else {
+				inbox.noAnswer()
+			}
 			hold, holdSession := report, heldCall{method: "Session", count: 1, reason: HeldRecordUnsaved}
 			hold.reason = HeldRecordUnsaved
 			r.reported(held, hold)
@@ -139,6 +149,11 @@ func TestAnUnrecordedTakeHoldsThePersonsSendUntilTheTakeIsDurable(t *testing.T) 
 			files.hold = false
 			files.mu.Unlock()
 			retry.free()
+			if !row.marked {
+				if got := inbox.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
+					t.Fatalf("the unmarked Send got %+v, want taken only once durable", got)
+				}
+			}
 			r.reported(held, report)
 			calls := r.reported(held, heldCall{method: "Session", count: 0, reason: HeldNone})
 			if r.journalHolds(JournalTake, line["uuid"].(string)) == nil {
@@ -453,6 +468,155 @@ func TestARestartRefusedOrNotTakenRecordNeverClearsAttempt(t *testing.T) {
 			r.reported(held, heldCall{method: "Session", count: 1, reason: HeldBehindUndecided})
 			if calls := held.taken(); slices.Contains(calls, heldCall{method: "Message", message: "dispatch-send", reason: HeldNone}) {
 				t.Fatalf("a restart cleared an attempt without positive take:\n%s", heldCallsString(calls))
+			}
+		})
+	}
+}
+
+func TestHeldAgentFramesCountWithoutAttemptReportsAndKeepALaterSendPending(t *testing.T) {
+	for _, taken := range []bool{true, false} {
+		t.Run(fmt.Sprintf("second agent taken=%v", taken), func(t *testing.T) {
+			held, files, clock := &fakeHeld{}, &journalFiles{}, &stopClock{}
+			files.holdSyncs(t)
+			r := heldRig(t, held, files, clock, nil, nil)
+			opening := heldSync(t, files, "the journal's open")
+			files.mu.Lock()
+			files.failSync, files.hold = errors.New("the journal cannot sync"), false
+			files.mu.Unlock()
+			opening.free()
+			r.logged("the journal cannot be opened")
+
+			first := r.dialInbox()
+			first.writeLine(InboxDelivery{ID: "agent-one", UUID: settledUUID, Content: sendScript, TakeReceipts: true})
+			first.refusedAs("agent-one", codeFrameUnrecorded)
+			second := r.dialInbox()
+			script := sendScript
+			if !taken {
+				script = "script queued,started,init,result:self:0:pc,cancelled"
+			}
+			second.writeLine(InboxDelivery{ID: "agent-two", UUID: otherUUID, Content: script})
+			r.reported(held, heldCall{method: "Session", count: 2, reason: HeldRecordUnsaved})
+			second.noAnswer()
+			for _, c := range held.taken() {
+				if c.method == "Attempt" || c.method == "Message" {
+					t.Fatalf("an agent frame produced a targeted report: %+v", c)
+				}
+			}
+
+			refused := r.dialInbox()
+			line, _ := guardedSend(t, "refused-send", "dispatch-refused", 1, sendScript)
+			refused.writeLine(line)
+			if got := refused.answer(); got.OK || got.Code != "" || got.Error == "" {
+				t.Fatalf("the marked person's unretained Send got %+v, want a generic refusal", got)
+			}
+			send := r.dialInbox()
+			send.writeLine(InboxDelivery{ID: "send", UUID: dispatchUUID, Message: "dispatch-send", Content: sendScript})
+			r.reported(held, heldCall{method: "Message", message: "dispatch-send", reason: HeldRecordUnsaved})
+			r.reported(held, heldCall{method: "Session", count: 3, reason: HeldRecordUnsaved})
+			send.noAnswer()
+			if r.writes(settledUUID)+r.writes(otherUUID)+r.writes(dispatchUUID) != 0 {
+				t.Fatalf("a retained frame was written without its journal:\n%s", r.recorded())
+			}
+
+			files.holdSyncs(t)
+			clock.raise(rereadDelay)
+			heldSync(t, files, "the journal's reopened sync").free()
+			heldSync(t, files, "the first agent's handover sync").free()
+			take := heldSync(t, files, "the first agent's take sync")
+			second.noAnswer()
+			send.noAnswer()
+			take.free()
+			r.reported(held, heldCall{method: "Session", count: 2, reason: HeldRecordUnsaved})
+			heldSync(t, files, "the second agent's handover sync").free()
+			if taken {
+				heldSync(t, files, "the second agent's take sync").free()
+			}
+			want := InboxAnswer{ID: "agent-two", OK: true}
+			if !taken {
+				want = notTaken("agent-two")
+			}
+			if got := second.answer(); got != want {
+				t.Fatalf("the second agent got %+v, want %+v", got, want)
+			}
+			r.reported(held, heldCall{method: "Session", count: 1, reason: HeldRecordUnsaved})
+			heldSync(t, files, "the person's handover sync").free()
+			take = heldSync(t, files, "the person's take sync")
+			send.noAnswer()
+			files.mu.Lock()
+			files.hold = false
+			files.mu.Unlock()
+			take.free()
+			if got := send.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
+				t.Fatalf("the person's Send got %+v, want taken after its own durable take", got)
+			}
+			calls := r.reported(held, heldCall{method: "Session", count: 0, reason: HeldNone})
+			var counts []int
+			for _, c := range calls {
+				if c.method == "Session" {
+					counts = append(counts, c.count)
+				} else if c.method != "Message" || c.message != "dispatch-send" {
+					t.Fatalf("an agent or refused frame produced a targeted report: %+v", c)
+				}
+			}
+			if !slices.Equal(slices.Compact(counts), []int{1, 2, 3, 2, 1, 0}) {
+				t.Fatalf("session counts = %v, want 1,2,3,2,1,0:\n%s", counts, heldCallsString(calls))
+			}
+			for _, uuid := range []string{settledUUID, otherUUID, dispatchUUID} {
+				if n := r.writes(uuid); n != 1 {
+					t.Fatalf("frame %s was written %d times, want once", uuid, n)
+				}
+			}
+		})
+	}
+}
+
+func TestARestartCountsUnresolvedAgentFramesWithoutAttemptReports(t *testing.T) {
+	for _, row := range []struct {
+		name    string
+		before  []JournalRecord
+		prepare func(string)
+		reason  HeldReason
+		taken   bool
+	}{
+		{name: "undecided", reason: HeldBehindUndecided},
+		{name: "owed", before: []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture"}}, reason: HeldBehindUndecided,
+			prepare: func(config string) {
+				if err := os.MkdirAll(filepath.Join(config, "projects", "unreadable", sessionID+".jsonl"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}},
+		{name: "replayed", before: []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture"}}, reason: HeldRecordUnsaved},
+		{name: "durably taken", taken: true},
+		{name: "transcript taken", reason: HeldRecordUnsaved, prepare: func(config string) {
+			writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"), nativeRow(exactUUID)+nativeRow(otherUUID))
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			seed := slices.Clone(row.before)
+			for i, uuid := range []string{exactUUID, otherUUID} {
+				line, err := userLine(sendScript, nil, uuid)
+				if err != nil {
+					t.Fatal(err)
+				}
+				id := fmt.Sprintf("agent-%d", i)
+				seed = append(seed, JournalRecord{Kind: JournalHandover, ID: id, UUID: uuid, Line: line, CaptureID: "capture"})
+				if row.taken {
+					seed = append(seed, JournalRecord{Kind: JournalTake, ID: id, UUID: uuid, Evidence: JournalEvidenceEcho})
+				}
+			}
+			held := &fakeHeld{}
+			r := heldRig(t, held, &journalFiles{}, nil, seed, row.prepare)
+			if row.reason != HeldNone {
+				r.reported(held, heldCall{method: "Session", count: 2, reason: row.reason})
+			}
+			if row.taken || row.reason == HeldRecordUnsaved {
+				r.reported(held, heldCall{method: "Session", count: 0, reason: HeldNone})
+			}
+			r.end()
+			for _, c := range held.taken() {
+				if c.method == "Message" || c.method == "Attempt" {
+					t.Fatalf("a recovered agent frame produced a targeted report: %+v", c)
+				}
 			}
 		})
 	}

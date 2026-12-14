@@ -406,8 +406,8 @@ func (b *bridge) answerTaken(d delivery, evidence string) {
 		if d.receipts && d.answer != nil {
 			d.refuse(codeTakeUnrecorded, recordUnrecorded("this delivery's take", err)+"; a settled line follows once it can")
 			d.answer, deferred = nil, true
-			b.hold(d, HeldRecordUnsaved)
 		}
+		b.hold(d, HeldRecordUnsaved)
 		return true
 	}
 	b.record(op)

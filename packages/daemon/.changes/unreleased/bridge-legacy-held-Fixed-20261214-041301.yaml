@@ -1,0 +1,5 @@
+kind: Fixed
+body: The Claude Code bridge journals inbox deliveries from older plugins under a stable native identity derived from their wire id. Requests stay pending until handover and take records are durable, without requiring new receipt codes. Held reports no longer depend on receipt negotiation, and the session's held count includes retained agent frames without reporting them as a person's delivery. Attempt holds still clear only after a durable positive take.
+time: 2026-12-14T04:13:01Z
+custom:
+    Issue: bridge-legacy-held

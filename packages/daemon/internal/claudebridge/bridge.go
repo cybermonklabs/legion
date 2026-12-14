@@ -102,6 +102,7 @@ type delivery struct {
 	id        string
 	uuid      string
 	legacy    string
+	derived   bool   // the bridge derived uuid from the inbox wire id
 	message   string // Dispatch message id; empty for agent and phase deliveries
 	content   string
 	blocks    []json.RawMessage
@@ -314,7 +315,7 @@ type bridge struct {
 	claudeStart string
 	captureID   string
 	captureGate *CaptureGate
-	// heldSends is each person's Send reported held (heldwire.go), by attempt; heldCount and
+	// heldSends counts each retained frame, including agents, by attempt; heldCount and
 	// heldReason are the session's count last reported, where heldReported.
 	heldSends    map[JournalAttempt]heldLine
 	heldReported bool
@@ -806,6 +807,13 @@ func (b *bridge) deliver(d delivery) {
 	if b.recovered && b.answeredFromJournal(&d) {
 		return
 	}
+	if d.derived {
+		same := func(q delivery) bool { return q.id == d.id && q.uuid == d.uuid }
+		if b.recordingUUID == d.uuid || slices.ContainsFunc(b.queue, same) || slices.ContainsFunc(b.taking, same) {
+			b.pending = append(b.pending, d)
+			return
+		}
+	}
 	if d.uuid != "" {
 		if b.native != nil {
 			answered := b.answeredNatively(d, b.queue)
@@ -963,6 +971,7 @@ func (b *bridge) holdUnrecorded(d *delivery, err error) bool {
 		b.log.Printf("Envoy delivery %s waits unwritten: %s", d.id, why)
 	}
 	d.held = true
+	b.hold(*d, HeldRecordUnsaved)
 	return true
 }
 
