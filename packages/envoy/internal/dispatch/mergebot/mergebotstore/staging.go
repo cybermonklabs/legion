@@ -12,12 +12,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
+// stagingPassedAtSQL is when staging s's run passed: tested_at, or ended_at for a passing
+// staging that ended before tested_at was recorded. It is null for a staging that never passed.
+const stagingPassedAtSQL = `coalesce(s.tested_at,case when s.verdict in ('passed','lands') then s.ended_at end)`
+
+// stagingAuthoritySQL holds while staging s's passing run may still prove what it tested.
+// A revoked staging keeps its passing verdict, so its discard alone withdraws that proof.
+const stagingAuthoritySQL = `s.verdict in ('passed','lands') and s.discarded_at is null and ` + stagingPassedAtSQL + ` is not null`
+
 // Every read returns the database clock in the statement that reads its state.
 // Pushes and cancellation counts are read in the same snapshot as their parent.
 const stagingSelect = `select now(), s.repo, s.id, s.group_id,
  coalesce(s.half_of, '00000000-0000-0000-0000-000000000000'::uuid), s.base_sha, s.members,
  coalesce(s.sha,''), coalesce(s.tree,''), s.commits, s.retried, s.first_failure,
- coalesce(s.verdict,''), s.halves, s.started_at, s.ended_at, s.refs_deleted_at, s.consumed_halves,
+ coalesce(s.verdict,''), s.halves, s.started_at, s.ended_at, ` + stagingPassedAtSQL + `, s.refs_deleted_at, s.consumed_halves,
  coalesce((select jsonb_agg(jsonb_build_object('N',p.n,'Ref',p.ref,'Reason',p.reason,
  'IntendedAt',p.intended_at,'SentAt',p.sent_at,'CompletedAt',p.completed_at,'Run',coalesce(p.run,0),'Retry',p.retry) order by p.n)
  from merge_bot_staging_pushes p where p.repo=s.repo and p.staging=s.id),'[]'::jsonb),
@@ -33,16 +41,19 @@ type stagingRead struct {
 func scanStaging(row pgx.CollectableRow) (stagingRead, error) {
 	var r stagingRead
 	var first *mergebot.FailureContext
-	var ended, deleted *time.Time
+	var ended, tested, deleted *time.Time
 	var members []memberRow
 	s := &r.staging
-	err := row.Scan(&r.now, &s.Repo, &s.ID, &s.Group, &s.HalfOf, &s.BaseSHA, &members, &s.SHA, &s.Tree, &s.Commits, &s.Retried, &first, &s.Verdict, &s.Halves, &s.StartedAt, &ended, &deleted, &s.ConsumedHalves, &s.Pushes, &s.Cancels)
+	err := row.Scan(&r.now, &s.Repo, &s.ID, &s.Group, &s.HalfOf, &s.BaseSHA, &members, &s.SHA, &s.Tree, &s.Commits, &s.Retried, &first, &s.Verdict, &s.Halves, &s.StartedAt, &ended, &tested, &deleted, &s.ConsumedHalves, &s.Pushes, &s.Cancels)
 	s.Members = membersOf(members)
 	if first != nil {
 		s.FirstFailure = *first
 	}
 	if ended != nil {
 		s.EndedAt = *ended
+	}
+	if tested != nil {
+		s.TestedAt = *tested
 	}
 	if deleted != nil {
 		s.RefsDeletedAt = *deleted

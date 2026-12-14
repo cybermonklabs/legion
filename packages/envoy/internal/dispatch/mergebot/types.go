@@ -284,6 +284,7 @@ type Staging struct {
 	FirstFailure   FailureContext // written once, unchanged across retries
 	StartedAt      time.Time      // database time
 	EndedAt        time.Time      // database time; zero while in flight
+	TestedAt       time.Time      // database time the run passed; zero for none
 	RefsDeletedAt  time.Time
 }
 
