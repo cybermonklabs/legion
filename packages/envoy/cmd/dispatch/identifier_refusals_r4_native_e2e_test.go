@@ -8,9 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -212,6 +214,425 @@ func r4NativeFormTriple(t *testing.T, form r4NativeIdentifierForm, caseID string
 		}
 	}
 	r4NativeAssertCompareTriple(t, caseID+"/"+form.name, w, b, head, wb, bh)
+}
+
+// r4NativeLogSelect names one stream of a case's native log lines: the lines process ("listener"
+// or "dispatch") logged under msg whose attribute attr holds one of values, the case's own subject.
+type r4NativeLogSelect struct {
+	process, msg, attr string
+	values             []string
+}
+
+func r4NativeListenerLog(msg, attr string, values ...string) r4NativeLogSelect {
+	return r4NativeLogSelect{process: "listener", msg: msg, attr: attr, values: values}
+}
+
+func r4NativeDispatchLog(msg, attr string, values ...string) r4NativeLogSelect {
+	return r4NativeLogSelect{process: "dispatch", msg: msg, attr: attr, values: values}
+}
+
+func (sel r4NativeLogSelect) stream() string { return sel.process + "|" + sel.msg }
+
+func (sel r4NativeLogSelect) of(lines []r4LogEntry) []r4LogEntry {
+	var out []r4LogEntry
+	for _, line := range lines {
+		msg, _ := line.Attrs["msg"].(string)
+		value, _ := line.Attrs[sel.attr].(string)
+		if msg == sel.msg && slices.Contains(sel.values, value) {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+// The listener store's lines about an interest record it cannot decode: each read of it
+// (internal/store/interest_chunks.go malformedRecord) and the watcher's eviction of it, which the
+// watcher logs off the write that stored it (internal/store/interest_cache.go Apply).
+const (
+	r4NativeLogUnboundRead   = "registry read an interest record that is no row of its key"
+	r4NativeLogUndecodedRead = "registry read an interest record it cannot decode"
+	r4NativeLogWatcherEvict  = "registry watcher evicted malformed value"
+)
+
+// The listener's one line for each request to its send and publish routes
+// (cmd/listener/request_record.go requestRecord.write).
+const (
+	r4NativeLogSend    = "listener send"
+	r4NativeLogPublish = "listener publish"
+)
+
+// The outbox's line for an event every failed send of which waits on its role's holder, naming
+// the holders and their failures (internal/dispatch/outbox/publisher.go waitForHolders).
+const r4NativeLogHolderWait = "dispatch outbox: event waits for its role's holder"
+
+// r4NativeLogInterestLines is every line the listener's store logs about the interest record
+// stored under key.
+func r4NativeLogInterestLines(key string) []r4NativeLogSelect {
+	return []r4NativeLogSelect{
+		r4NativeListenerLog(r4NativeLogWatcherEvict, "key", key),
+		r4NativeListenerLog(r4NativeLogUnboundRead, "session_id", key),
+		r4NativeListenerLog(r4NativeLogUndecodedRead, "session_id", key),
+	}
+}
+
+// r4NativeLogSessionLines is every line the listener logs about session sid, whose interest record
+// a case stored undecodable: its store's lines about the record and the send route's line of each
+// send to the session.
+func r4NativeLogSessionLines(sid string) []r4NativeLogSelect {
+	return append(r4NativeLogInterestLines(sid), r4NativeListenerLog(r4NativeLogSend, "target_session", sid))
+}
+
+// r4NativeLogRoleLines is the send route's line of each send marked with role and the publish
+// route's line of each publish to role's topic.
+func r4NativeLogRoleLines(role string) []r4NativeLogSelect {
+	return []r4NativeLogSelect{
+		r4NativeListenerLog(r4NativeLogSend, "role", role),
+		r4NativeListenerLog(r4NativeLogPublish, "topic", "notifications.role."+role),
+	}
+}
+
+// r4NativeLogMark is where a stack's listener and Dispatch outputs stood before a case's first
+// operation, and the start of the window every line after it binds its times to.
+type r4NativeLogMark struct {
+	stack              *identifierRoleStack
+	listener, dispatch int
+	start              time.Time
+}
+
+func r4NativeLogMarkOf(s *identifierRoleStack) r4NativeLogMark {
+	return r4NativeLogMark{
+		stack: s, listener: s.Listener.Output.Len(), dispatch: s.Process.Output.Len(),
+		start: time.Now().UTC().Add(-100 * time.Millisecond),
+	}
+}
+
+// since is every line process wrote after m, parsed.
+func (m r4NativeLogMark) since(process string) []r4LogEntry {
+	out, from := m.stack.Process.Output.String(), m.dispatch
+	if process == "listener" {
+		out, from = m.stack.Listener.Output.String(), m.listener
+	}
+	return parseR4LogEntries(strings.Split(out[from:], "\n"), identifierTimeWindow{})
+}
+
+// r4NativeLogSentinels numbers the sentinel sends collect has a listener refuse.
+var r4NativeLogSentinels atomic.Int64
+
+// r4NativeLogs is what one side's native processes logged for a case: a stream for each
+// r4NativeLogSelect, every line bound to the window from the mark to its collection, with what
+// binds the lines' run-scoped values on this side: the listener's ENVOY_MACHINE_ID, the bucket
+// revision of each interest record the case stored (readRevisions), and the events row of each
+// event a Dispatch line names.
+type r4NativeLogs struct {
+	role, machine string
+	streams       map[string][]r4LogEntry
+	window        identifierTimeWindow
+	revisions     map[string]string
+	events        map[string]string
+}
+
+// collect is the stream of each of selects since m. It first waits, ten seconds at most in all,
+// for a line of each of awaits, a line a process logs off the operation that caused it; one still
+// missing is compared as missing. It then has the listener refuse a send that names only a
+// sentinel target_session, which the send route answers 400 before any bus work
+// (cmd/listener/api.go sendHandler, "message is required"), and waits for that line: the listener
+// writes every line on one pipe in order, so each line it logged before is read. A Dispatch line is
+// read once an await or the access line its request waits for (sendBuiltWitnessed) is.
+func (m r4NativeLogMark) collect(t *testing.T, awaits []r4NativeLogSelect, selects ...r4NativeLogSelect) r4NativeLogs {
+	t.Helper()
+	s := m.stack
+	deadline := time.Now().Add(10 * time.Second)
+	for _, await := range awaits {
+		for len(await.of(m.since(await.process))) == 0 && time.Now().Before(deadline) {
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	sentinel := fmt.Sprintf("r4-log-sentinel-%d", r4NativeLogSentinels.Add(1))
+	if ans := r4NativeListenerCall(t, s.DirectHTTP, http.MethodPost, s.Listener.url("/v1/messages/send"), idRefListenerAPIToken,
+		map[string]any{"target_session": sentinel}); ans.status != http.StatusBadRequest {
+		t.Fatalf("%s listener sentinel send status=%d, want 400", s.Role, ans.status)
+	}
+	r4NativeWaitUntil(t, 10*time.Second, s.Role+" listener logs its sentinel send", func() bool {
+		return len(r4NativeListenerLog(r4NativeLogSend, "target_session", sentinel).of(m.since("listener"))) > 0
+	})
+	logs := r4NativeLogs{
+		role: s.Role, machine: "idref-" + strings.ToLower(s.Role), streams: map[string][]r4LogEntry{},
+		window:    identifierTimeWindow{Start: m.start, End: time.Now().UTC().Add(100 * time.Millisecond)},
+		revisions: map[string]string{}, events: map[string]string{},
+	}
+	read := map[string][]r4LogEntry{}
+	for _, sel := range selects {
+		if _, ok := read[sel.process]; !ok {
+			read[sel.process] = m.since(sel.process)
+		}
+		for _, line := range sel.of(read[sel.process]) {
+			line.Window = logs.window
+			logs.streams[sel.stream()] = append(logs.streams[sel.stream()], line)
+		}
+	}
+	return logs
+}
+
+// readRevisions records the bucket revision of each interest record keys names, which every store
+// line about that record carries as revision.
+func (l r4NativeLogs) readRevisions(t *testing.T, s *identifierRoleStack, keys ...string) {
+	t.Helper()
+	kv := r4NativeOpenKV(t, s.Probes.NATSJetStream, "envoy_interests")
+	for _, key := range keys {
+		entry, err := kv.Get(key)
+		if err != nil {
+			t.Fatalf("%s read interest record %s revision: %v", s.Role, key, err)
+		}
+		l.revisions[key] = strconv.FormatUint(entry.Revision(), 10)
+	}
+}
+
+// r4NativeLogPermits permits, from B to H, ruleID's kind at the error of every B line that holds
+// slot, as it stands or as %q writes it.
+func r4NativeLogPermits(b r4NativeLogs, ruleID, slot string, kind r4TransformKind) []r4PermittedTransform {
+	return r4NativeLogAttrPermits(b, ruleID, slot, kind, "error")
+}
+
+// r4NativeLogAttrPermits is r4NativeLogPermits at attribute attr.
+func r4NativeLogAttrPermits(b r4NativeLogs, ruleID, slot string, kind r4TransformKind, attr string) []r4PermittedTransform {
+	var out []r4PermittedTransform
+	for _, stream := range slices.Sorted(maps.Keys(b.streams)) {
+		for index, line := range b.streams[stream] {
+			value, _ := line.Attrs[attr].(string)
+			quoted := !strings.Contains(value, slot) && strings.Contains(value, strconv.Quote(slot))
+			if strings.Contains(value, slot) || quoted {
+				out = append(out, r4PermittedTransform{
+					RuleID: ruleID, Location: r4LogLocation(stream, index, attr), Kind: kind, Slot: slot, Quoted: quoted,
+				})
+			}
+		}
+	}
+	return out
+}
+
+// r4NativeLogConfig binds what the native log streams of left and right hold beyond exact bytes.
+// Each line's time (and the listener's ts) binds to its side's window. machine_id is each side's
+// own listener's. A listener request line's peer is a loopback address, and its request_id and
+// event_id, each a new id.New of the request it records, are 32 lower-case hex digits (event_id is
+// empty on both sides for a request refused before its envelope is built) bound one to one through
+// the ID binder, line by line. A store line's revision binds to its side's bucket revision of the
+// record, and a Dispatch line's event_id to its side's events row. Every other attribute is exact.
+func r4NativeLogConfig(t *testing.T, left, right r4NativeLogs) r4ComparisonConfig {
+	t.Helper()
+	binder := newIdentifierIDBinder()
+	cfg := r4ComparisonConfig{
+		IDBinder: binder, LogIDAttrs: map[string]string{},
+		LogTimestampAttrs: map[string]identifierTimestampBinding{},
+		LogRunScopedAttrs: map[string]func(string, string) error{},
+	}
+	for _, source := range []struct {
+		name        string
+		left, right map[string]string
+	}{{"envoy_interests revision", left.revisions, right.revisions}, {"events.id", left.events, right.events}} {
+		for _, key := range slices.Sorted(maps.Keys(source.left)) {
+			if r, ok := source.right[key]; ok {
+				if err := binder.BindPair(source.left[key], r, source.name+" of "+key); err != nil {
+					t.Errorf("bind %s of %s: %v", source.name, key, err)
+				}
+			}
+		}
+	}
+	machine := func(l, r string) error {
+		if l != left.machine || r != right.machine {
+			return fmt.Errorf("machine_id left=%q right=%q, want each side's own listener's %q and %q", l, r, left.machine, right.machine)
+		}
+		return nil
+	}
+	generated := func(attr string) func(string, string) error {
+		return func(l, r string) error {
+			if l == "" && r == "" && attr == "event_id" {
+				return nil
+			}
+			if !r4NativeLogNewID(l) || !r4NativeLogNewID(r) {
+				return fmt.Errorf("%s left=%q right=%q is not an id.New on both sides", attr, l, r)
+			}
+			return binder.BindPair(l, r, "listener request "+attr)
+		}
+	}
+	for _, stream := range sortedMapKeys(left.streams, right.streams) {
+		cfg.LogTimestampAttrs[stream+".time"] = identifierTimestampBinding{}
+		if !strings.HasPrefix(stream, "listener|") {
+			cfg.LogIDAttrs[stream+".event_id"] = "events.id"
+			continue
+		}
+		cfg.LogTimestampAttrs[stream+".ts"] = identifierTimestampBinding{}
+		cfg.LogRunScopedAttrs[stream+".machine_id"] = machine
+		cfg.LogRunScopedAttrs[stream+".peer"] = r4APIHostLoopbackPeerAttr
+		cfg.LogRunScopedAttrs[stream+".request_id"] = generated("request_id")
+		cfg.LogRunScopedAttrs[stream+".event_id"] = generated("event_id")
+		cfg.LogIDAttrs[stream+".revision"] = "envoy_interests revision"
+	}
+	return cfg
+}
+
+func r4NativeLogNewID(value string) bool {
+	if len(value) != 32 {
+		return false
+	}
+	for _, c := range []byte(value) {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// r4NativeLogCompare compares the native log streams of B and H, with bToH permitted, and of W and
+// B where W was observed, then proves the B-to-H comparison rejects each corruption of H's
+// streams (r4NativeLogControls).
+func r4NativeLogCompare(t *testing.T, caseID string, w *r4NativeLogs, b, h r4NativeLogs, bToH []r4PermittedTransform) {
+	t.Helper()
+	var wObs *r4Observation
+	var wToB r4ComparisonConfig
+	if w != nil {
+		o := w.observation()
+		wObs, wToB = &o, r4NativeLogConfig(t, *w, b)
+	}
+	bToHCfg := r4NativeLogConfig(t, b, h)
+	bToHCfg.Permitted = bToH
+	r4NativeAssertCompareTriple(t, caseID+"/logs", wObs, b.observation(), h.observation(), wToB, bToHCfg)
+	r4NativeLogControls(t, caseID+"/logs", b, h, bToH)
+}
+
+func (l r4NativeLogs) observation() r4Observation {
+	return r4Observation{Role: l.role, Logs: l.streams, Window: l.window}
+}
+
+// clone is l with streams, lines and binding maps of its own, for a control to corrupt.
+func (l r4NativeLogs) clone() r4NativeLogs {
+	c := l
+	c.streams = make(map[string][]r4LogEntry, len(l.streams))
+	for stream, lines := range l.streams {
+		copied := make([]r4LogEntry, len(lines))
+		for index, line := range lines {
+			copied[index] = r4LogEntry{Attrs: maps.Clone(line.Attrs), Window: line.Window}
+		}
+		c.streams[stream] = copied
+	}
+	c.revisions, c.events = maps.Clone(l.revisions), maps.Clone(l.events)
+	return c
+}
+
+// r4NativeLogControls proves, on the observed b and h, that the B-to-H log comparison
+// (r4NativeLogConfig with bToH) rejects each corruption of H: a byte appended to an exact
+// attribute (msg), the last line of a stream dropped, the revisions, events rows and machine ids
+// the lines bind to swapped between the sides (a binding to the other side's row), H's value set
+// to B's at each permitted location, and each lone CR H shows at a location no permission names
+// converted to LF. A corruption the comparison takes as equal fails the test. A case whose H
+// streams hold no line has nothing to corrupt, which is logged.
+func r4NativeLogControls(t *testing.T, caseID string, b, h r4NativeLogs, bToH []r4PermittedTransform) {
+	t.Helper()
+	rejects := func(what string, mb, mh r4NativeLogs) {
+		t.Helper()
+		cfg := r4NativeLogConfig(t, mb, mh)
+		cfg.Permitted = bToH
+		if compareR4BToH(mb.observation(), mh.observation(), cfg).Equal {
+			t.Errorf("%s log comparator control failed: %s was not rejected", caseID, what)
+		}
+	}
+	streams := slices.Sorted(maps.Keys(h.streams))
+	carries := func(attr string) bool {
+		for _, lines := range h.streams {
+			for _, line := range lines {
+				if _, ok := line.Attrs[attr]; ok {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	controls := 0
+	for _, stream := range streams {
+		lines := h.streams[stream]
+		if len(lines) == 0 {
+			continue
+		}
+		mh := h.clone()
+		msg, _ := mh.streams[stream][0].Attrs["msg"].(string)
+		mh.streams[stream][0].Attrs["msg"] = msg + "x"
+		rejects("one byte appended to "+stream+"[0].msg", b, mh)
+		mh = h.clone()
+		mh.streams[stream] = mh.streams[stream][:len(lines)-1]
+		rejects("the last line of "+stream+" dropped", b, mh)
+		controls += 2
+	}
+	if controls == 0 {
+		t.Logf("r4-log-controls case=%s none: H logged no line the case selects", caseID)
+		return
+	}
+	// other is the value a side's binding takes in place of its own: the other side's, or, where
+	// both sides hold the same, one that names neither side's row.
+	other := func(own, theirs string) string {
+		if own != theirs {
+			return theirs
+		}
+		return theirs + "0"
+	}
+	swapped := func(own, theirs map[string]string) map[string]string {
+		out := map[string]string{}
+		for key, value := range own {
+			out[key] = other(value, theirs[key])
+		}
+		return out
+	}
+	if carries("machine_id") {
+		mb, mh := b.clone(), h.clone()
+		mb.machine, mh.machine = other(b.machine, h.machine), other(h.machine, b.machine)
+		rejects("each side's machine_id bound to the other side's listener", mb, mh)
+		controls++
+	}
+	if carries("revision") && len(h.revisions) > 0 {
+		mb, mh := b.clone(), h.clone()
+		mb.revisions, mh.revisions = swapped(b.revisions, h.revisions), swapped(h.revisions, b.revisions)
+		rejects("each side's revision bound to the other side's bucket record", mb, mh)
+		controls++
+	}
+	if carries("event_id") && len(h.events) > 0 {
+		mb, mh := b.clone(), h.clone()
+		mb.events, mh.events = swapped(b.events, h.events), swapped(h.events, b.events)
+		rejects("each side's event_id bound to the other side's events row", mb, mh)
+		controls++
+	}
+	permitted := map[string]bool{}
+	for _, perm := range bToH {
+		if perm.Location.Kind != r4LocLogAttribute {
+			continue
+		}
+		loc := perm.Location
+		permitted[loc.canonicalPath()] = true
+		bLines, hLines := b.streams[loc.LogStream], h.streams[loc.LogStream]
+		if loc.LogIndex >= len(bLines) || loc.LogIndex >= len(hLines) {
+			continue
+		}
+		bValue, ok := bLines[loc.LogIndex].Attrs[loc.Attribute]
+		if !ok {
+			continue
+		}
+		mh := h.clone()
+		mh.streams[loc.LogStream][loc.LogIndex].Attrs[loc.Attribute] = bValue
+		rejects("H's "+loc.canonicalPath()+" set to B's under "+perm.RuleID, b, mh)
+		controls++
+	}
+	for _, stream := range streams {
+		for index, line := range h.streams[stream] {
+			for _, attr := range slices.Sorted(maps.Keys(line.Attrs)) {
+				value, ok := line.Attrs[attr].(string)
+				if !ok || !r4NativeHoldsLoneCR(value) || permitted[r4LogLocation(stream, index, attr).canonicalPath()] {
+					continue
+				}
+				mh := h.clone()
+				mh.streams[stream][index].Attrs[attr] = r4NativeLoneCRLineFeeds(value)
+				rejects(fmt.Sprintf("the lone CR of unpermitted %s[%d].%s converted to LF", stream, index, attr), b, mh)
+				controls++
+			}
+		}
+	}
+	t.Logf("r4-log-controls case=%s controls=%d", caseID, controls)
 }
 
 func r4NativeResetRoleFixtures(t *testing.T, js natsgo.JetStreamContext, role string) {
@@ -511,9 +932,10 @@ func r4NativeCaseScalarsControls(t *testing.T, h *identifierRefusalsHarness) {
 		{name: "mixed-cr-crlf", val: "SCLRMXAA\rSCLRMXMID\r\nSCLRMXBB", hasLoneCR: true, leftTok: "SCLRMXAA", rightTok: "SCLRMXBB"},
 	}
 
-	probe := func(t *testing.T, s *identifierRoleStack, tc scalarControl) (httpAnswer, r4Observation) {
+	probe := func(t *testing.T, s *identifierRoleStack, tc scalarControl) (httpAnswer, r4Observation, r4NativeLogs) {
 		t.Helper()
 		key := "r4-p01-" + tc.name
+		mark := r4NativeLogMarkOf(s)
 		r4NativePutKVJSON(t, s.Probes.NATSJetStream, "envoy_interests", key, map[string]any{
 			"session_id": tc.val,
 			"machine_id": "r4-seed-machine",
@@ -522,34 +944,46 @@ func r4NativeCaseScalarsControls(t *testing.T, h *identifierRefusalsHarness) {
 			"updated_at": time.Now().UnixMilli(),
 		})
 		ans, obsAns := r4NativeListenerCallObserved(t, s.DirectHTTP, http.MethodGet, s.Listener.url("/v1/interests/"+key), idRefListenerAPIToken, nil)
+		lines := r4NativeLogInterestLines(key)
+		logs := mark.collect(t, lines[:1], lines...)
+		logs.readRevisions(t, s, key)
 		return ans, r4Observation{
 			Role:    s.Role,
 			Answers: map[string]identifierObservedAnswer{"interests": obsAns},
 			Window:  obsAns.Window,
-		}
+		}, logs
 	}
 
 	for _, tc := range controls {
 		t.Run(tc.name, func(t *testing.T) {
 			var wObs *r4Observation
+			var wLogs *r4NativeLogs
 			var bObs r4Observation
+			var bLogs r4NativeLogs
 			if warn != nil {
-				wAns, wo := probe(t, warn, tc)
+				wAns, wo, wl := probe(t, warn, tc)
 				if wAns.status != http.StatusInternalServerError {
 					t.Fatalf("W p01 %s status=%d, want 500", tc.name, wAns.status)
 				}
-				wObs = &wo
+				wObs, wLogs = &wo, &wl
 			}
 			if base != nil {
-				bAns, bo := probe(t, base, tc)
+				bAns, bo, bl := probe(t, base, tc)
 				if bAns.status != http.StatusInternalServerError {
 					t.Fatalf("B p01 %s status=%d, want 500", tc.name, bAns.status)
 				}
-				bObs = bo
+				bObs, bLogs = bo, bl
 			}
-			hAns, hObs := probe(t, head, tc)
+			hAns, hObs, hLogs := probe(t, head, tc)
 			if hAns.status != http.StatusInternalServerError {
 				t.Fatalf("H p01 %s status=%d, want 500", tc.name, hAns.status)
+			}
+			if base != nil {
+				var permits []r4PermittedTransform
+				if tc.hasLoneCR {
+					permits = r4NativeLogPermits(bLogs, "D38", tc.val, r4TransformWholeIdentifier)
+				}
+				r4NativeLogCompare(t, "r4/scalars/"+tc.name, wLogs, bLogs, hLogs, permits)
 			}
 			_, hErr := r4NativeJSONErrorField(t, hAns.body)
 			if tc.hasLoneCR {
@@ -627,6 +1061,7 @@ func r4NativeCaseDecodedInterest(t *testing.T, h *identifierRefusalsHarness) {
 		resolveErr, msgErr       string
 		receiptErr, readCopyErr  string
 		attempts                 r4NativeAttemptSet
+		logs                     r4NativeLogs
 	}
 
 	replaceSlot := func(bText, raw string) string {
@@ -640,6 +1075,7 @@ func r4NativeCaseDecodedInterest(t *testing.T, h *identifierRefusalsHarness) {
 	seedAndObserve := func(t *testing.T, s *identifierRoleStack, issueKey string, tc interestCase, withAttempts bool) decObs {
 		t.Helper()
 		sid := "r4-p02-dec-" + tc.name
+		mark := r4NativeLogMarkOf(s)
 		r4NativeSeedLiveSessionKV(t, s.Probes.NATSJetStream, sid, "decoded interest target", []string{"aside"})
 		nowMs := time.Now().UnixMilli()
 		if tc.slot == "session_id" {
@@ -684,6 +1120,9 @@ func r4NativeCaseDecodedInterest(t *testing.T, h *identifierRefusalsHarness) {
 			out.resolveErr, out.msgErr, out.receiptErr, out.readCopyErr, out.attempts = r4NativePostMentionAndMessage(
 				t, h, s, issueKey, "session:"+sid, "aside", "d01-"+tc.name)
 		}
+		lines := r4NativeLogSessionLines(sid)
+		out.logs = mark.collect(t, lines[:1], lines...)
+		out.logs.readRevisions(t, s, sid)
 		return out
 	}
 
@@ -700,6 +1139,7 @@ func r4NativeCaseDecodedInterest(t *testing.T, h *identifierRefusalsHarness) {
 		t.Run(tc.name, func(t *testing.T) {
 			driveAttempts := tc.name == "session-id-lone-cr" || tc.name == "machine-id-lone-cr" || tc.name == "session-id-ordinary"
 			var wObs *r4Observation
+			var wLogs *r4NativeLogs
 			var wAttempts *r4NativeAttemptSet
 			var bObs decObs
 			if warn != nil {
@@ -708,6 +1148,7 @@ func r4NativeCaseDecodedInterest(t *testing.T, h *identifierRefusalsHarness) {
 					t.Fatalf("W %s native interests status=%d, want 500", tc.name, wo.intAns.status)
 				}
 				wObs = &wo.obs
+				wLogs = &wo.logs
 				wAttempts = &wo.attempts
 			}
 			if base != nil {
@@ -721,6 +1162,13 @@ func r4NativeCaseDecodedInterest(t *testing.T, h *identifierRefusalsHarness) {
 				t.Fatalf("H %s native statuses int=%d reg=%d, want 500/500", tc.name, hObs.intAns.status, hObs.regAns.status)
 			}
 
+			if base != nil {
+				var permits []r4PermittedTransform
+				if tc.hasLoneCR {
+					permits = r4NativeLogPermits(bObs.logs, "D01", tc.val, r4TransformWholeIdentifier)
+				}
+				r4NativeLogCompare(t, "r4/native/decoded-interest/"+tc.name, wLogs, bObs.logs, hObs.logs, permits)
+			}
 			if base != nil && driveAttempts {
 				r4NativeCompareAttemptSets(t, "r4/native/decoded-interest/"+tc.name+"/attempts", wAttempts, bObs.attempts, hObs.attempts, "D01", tc.val, r4TransformWholeIdentifier)
 			}
@@ -819,11 +1267,13 @@ func r4NativeCaseLayoutGeneration(t *testing.T, h *identifierRefusalsHarness) {
 		resolveErr, msgErr          string
 		receiptErr, readCopyErr     string
 		attempts                    r4NativeAttemptSet
+		nativeLogs                  r4NativeLogs
 	}
 
 	seedAndRead := func(t *testing.T, s *identifierRoleStack, issueKey string, tc genCase, withAttempts bool) genObs {
 		t.Helper()
 		sid := "r4-p02-gen-" + tc.name
+		mark := r4NativeLogMarkOf(s)
 		r4NativeSeedLiveSessionKV(t, s.Probes.NATSJetStream, sid, "layout gen target", []string{"aside"})
 		r4NativePutKVJSON(t, s.Probes.NATSJetStream, "envoy_interests", sid, map[string]any{
 			"chunked": map[string]any{
@@ -859,6 +1309,9 @@ func r4NativeCaseLayoutGeneration(t *testing.T, h *identifierRefusalsHarness) {
 				t, h, s, issueKey, "session:"+sid, "aside", "d02-"+tc.name)
 		}
 		out.manifestEnd = r4NativeGetKVBytes(t, s.Probes.NATSJetStream, "envoy_interests", sid)
+		lines := r4NativeLogSessionLines(sid)
+		out.nativeLogs = mark.collect(t, lines[:1], lines...)
+		out.nativeLogs.readRevisions(t, s, sid)
 		return out
 	}
 
@@ -875,6 +1328,7 @@ func r4NativeCaseLayoutGeneration(t *testing.T, h *identifierRefusalsHarness) {
 		t.Run(tc.name, func(t *testing.T) {
 			driveAttempts := tc.name == "lone-cr" || tc.name == "ordinary-bad"
 			var wObs *r4Observation
+			var wLogs *r4NativeLogs
 			var wAttempts *r4NativeAttemptSet
 			var bObs genObs
 			if warn != nil {
@@ -886,6 +1340,7 @@ func r4NativeCaseLayoutGeneration(t *testing.T, h *identifierRefusalsHarness) {
 					t.Errorf("W %s: stored KV manifest mutated during read", tc.name)
 				}
 				wObs = &wo.obs
+				wLogs = &wo.nativeLogs
 				wAttempts = &wo.attempts
 			}
 			if base != nil {
@@ -903,6 +1358,13 @@ func r4NativeCaseLayoutGeneration(t *testing.T, h *identifierRefusalsHarness) {
 			}
 			if !bytes.Equal(hObs.manifestBefore, hObs.manifestEnd) {
 				t.Errorf("H %s: stored KV manifest mutated during read", tc.name)
+			}
+			if base != nil {
+				var permits []r4PermittedTransform
+				if tc.hasLoneCR {
+					permits = r4NativeLogPermits(bObs.nativeLogs, "D02", tc.gen, r4TransformWholeIdentifier)
+				}
+				r4NativeLogCompare(t, "r4/native/layout-generation/"+tc.name, wLogs, bObs.nativeLogs, hObs.nativeLogs, permits)
 			}
 			if base != nil && driveAttempts {
 				r4NativeCompareAttemptSets(t, "r4/native/layout-generation/"+tc.name+"/attempts", wAttempts, bObs.attempts, hObs.attempts, "D02", tc.gen, r4TransformWholeIdentifier)
@@ -1012,11 +1474,13 @@ func r4NativeCaseLayoutChecksum(t *testing.T, h *identifierRefusalsHarness) {
 		manifestAfter  []byte
 		unsubLogLines  []string
 		proxyPaths     []string
+		nativeLogs     r4NativeLogs
 	}
 
 	observe := func(t *testing.T, s *identifierRoleStack, issueKey string, tc shaCase) shaObs {
 		t.Helper()
 		sid := "r4-p02-sha-" + tc.name
+		mark := r4NativeLogMarkOf(s)
 		r4NativeSeedLiveSessionKV(t, s.Probes.NATSJetStream, sid, "layout checksum session", []string{"aside"})
 		r4NativePutKVJSON(t, s.Probes.NATSJetStream, "envoy_interests", sid, map[string]any{
 			"chunked": map[string]any{
@@ -1051,6 +1515,9 @@ func r4NativeCaseLayoutChecksum(t *testing.T, h *identifierRefusalsHarness) {
 			proxyPaths = append(proxyPaths, c.Method+" "+c.Path)
 		}
 		afterRaw := r4NativeGetKVBytes(t, s.Probes.NATSJetStream, "envoy_interests", sid)
+		lines := r4NativeLogSessionLines(sid)
+		nativeLogs := mark.collect(t, lines[:1], lines...)
+		nativeLogs.readRevisions(t, s, sid)
 		return shaObs{
 			intAns:   intAns,
 			regAns:   regAns,
@@ -1076,6 +1543,7 @@ func r4NativeCaseLayoutChecksum(t *testing.T, h *identifierRefusalsHarness) {
 			manifestAfter:  afterRaw,
 			unsubLogLines:  unsubLogs,
 			proxyPaths:     proxyPaths,
+			nativeLogs:     nativeLogs,
 		}
 	}
 
@@ -1091,6 +1559,7 @@ func r4NativeCaseLayoutChecksum(t *testing.T, h *identifierRefusalsHarness) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var wObs *r4Observation
+			var wLogs *r4NativeLogs
 			var bObs shaObs
 			var wAttempts *r4NativeAttemptSet
 			var wPaths []string
@@ -1103,6 +1572,7 @@ func r4NativeCaseLayoutChecksum(t *testing.T, h *identifierRefusalsHarness) {
 					t.Errorf("W %s: stored KV manifest bytes mutated during read", tc.name)
 				}
 				wObs = &wo.obs
+				wLogs = &wo.nativeLogs
 				wAttempts = &wo.attempts
 				wPaths = wo.proxyPaths
 			}
@@ -1123,6 +1593,11 @@ func r4NativeCaseLayoutChecksum(t *testing.T, h *identifierRefusalsHarness) {
 				t.Errorf("H %s: stored KV manifest bytes mutated during read", tc.name)
 			}
 			if base != nil {
+				var permits []r4PermittedTransform
+				if tc.hasLoneCR {
+					permits = r4NativeLogPermits(bObs.nativeLogs, "D03", tc.sha, r4TransformLoneCRToLF)
+				}
+				r4NativeLogCompare(t, "r4/native/layout-checksum/"+tc.name, wLogs, bObs.nativeLogs, hObs.nativeLogs, permits)
 				r4NativeCompareAttemptSets(t, "r4/native/layout-checksum/"+tc.name+"/attempts", wAttempts, bObs.attempts, hObs.attempts, "D03", tc.sha, r4TransformLoneCRToLF)
 				if !slices.Equal(bObs.proxyPaths, hObs.proxyPaths) {
 					t.Errorf("H %s: D03 outbound lookup inputs/counts %v differ from B %v", tc.name, hObs.proxyPaths, bObs.proxyPaths)
@@ -1219,7 +1694,7 @@ func r4NativeCaseDeliveryModeTitle(t *testing.T, h *identifierRefusalsHarness) {
 		{name: "literal", title: `DMBSAA\rDMBSBB`, hasLoneCR: false},
 	}
 
-	probe := func(t *testing.T, s *identifierRoleStack, tc dmCase) (unadv, unread httpAnswer, obs r4Observation, storedTitle string) {
+	probe := func(t *testing.T, s *identifierRoleStack, tc dmCase) (unadv, unread httpAnswer, obs r4Observation, storedTitle string, logs r4NativeLogs) {
 		t.Helper()
 		sid := "r4-p02-dm-" + tc.name
 		reg := r4NativeRegisterSession(t, s, sid, map[string]any{
@@ -1229,6 +1704,7 @@ func r4NativeCaseDeliveryModeTitle(t *testing.T, h *identifierRefusalsHarness) {
 		if reg.status != http.StatusOK {
 			t.Fatalf("%s register %s: status=%d body=%s", s.Role, sid, reg.status, string(reg.body))
 		}
+		mark := r4NativeLogMarkOf(s)
 		start := time.Now().UTC()
 		var unadvObs, unreadObs identifierObservedAnswer
 		unadv, unadvObs = r4NativeListenerCallObserved(t, s.DirectHTTP, http.MethodPost, s.Listener.url("/v1/messages/send"), dispatchBearer, map[string]any{
@@ -1256,28 +1732,33 @@ func r4NativeCaseDeliveryModeTitle(t *testing.T, h *identifierRefusalsHarness) {
 			},
 			Window: identifierTimeWindow{Start: start, End: time.Now().UTC()},
 		}
-		return unadv, unread, obs, info.Title
+		return unadv, unread, obs, info.Title, mark.collect(t, nil, r4NativeListenerLog(r4NativeLogSend, "target_session", sid))
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var wObs *r4Observation
+			var wLogs *r4NativeLogs
 			var bObs r4Observation
+			var bLogs r4NativeLogs
 			if warn != nil {
-				wU, wR, wo, _ := probe(t, warn, tc)
+				wU, wR, wo, _, wl := probe(t, warn, tc)
 				if wU.status < 400 || wR.status < 400 {
 					t.Fatalf("W %s expected 4xx refusals, got unadv=%d unread=%d", tc.name, wU.status, wR.status)
 				}
-				wObs = &wo
+				wObs, wLogs = &wo, &wl
 			}
 			if base != nil {
-				bU, bR, bo, _ := probe(t, base, tc)
+				bU, bR, bo, _, bl := probe(t, base, tc)
 				if bU.status < 400 || bR.status < 400 {
 					t.Fatalf("B %s expected 4xx refusals, got unadv=%d unread=%d", tc.name, bU.status, bR.status)
 				}
-				bObs = bo
+				bObs, bLogs = bo, bl
 			}
-			hUnadv, hUnread, hObs, hStoredTitle := probe(t, head, tc)
+			hUnadv, hUnread, hObs, hStoredTitle, hLogs := probe(t, head, tc)
+			if base != nil {
+				r4NativeLogCompare(t, "r4/native/delivery-mode-title/"+tc.name, wLogs, bLogs, hLogs, nil)
+			}
 			if hUnadv.status < 400 || hUnread.status < 400 {
 				t.Fatalf("H %s expected 4xx refusals, got unadv=%d unread=%d", tc.name, hUnadv.status, hUnread.status)
 			}
@@ -1317,7 +1798,7 @@ func r4NativeCaseDeliveryModeTitle(t *testing.T, h *identifierRefusalsHarness) {
 			sid   = "r4-d34-cap-drop"
 			title = "DMDROPAA\rDMDROPBB"
 		)
-		driveDrop := func(t *testing.T, role string, input identifierRoleInput) (msgErr, receiptErr string, attempts r4NativeAttemptSet) {
+		driveDrop := func(t *testing.T, role string, input identifierRoleInput) (msgErr, receiptErr string, attempts r4NativeAttemptSet, logs r4NativeLogs) {
 			t.Helper()
 			eph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
 				Role:  role + "-d34-capdrop",
@@ -1343,6 +1824,7 @@ func r4NativeCaseDeliveryModeTitle(t *testing.T, h *identifierRefusalsHarness) {
 				return false
 			})
 			defer eph.ListenerProxy.SetIntercept(nil)
+			mark := r4NativeLogMarkOf(eph.Stack)
 			start := time.Now().UTC()
 			sendsBefore := eph.Stack.Probes.ListenerProxy.sendRequests.Load()
 			msgBody, _ := json.Marshal(map[string]any{
@@ -1376,19 +1858,23 @@ func r4NativeCaseDeliveryModeTitle(t *testing.T, h *identifierRefusalsHarness) {
 					mOut.ID).Scan(&rPtr)
 				return err == nil && rPtr != nil && *rPtr != ""
 			})
-			return *mPtr, *rPtr, r4NativeCaptureAttemptSet(t, eph.Stack, "", mOut.ID, start, sendsBefore)
+			return *mPtr, *rPtr, r4NativeCaptureAttemptSet(t, eph.Stack, "", mOut.ID, start, sendsBefore),
+				mark.collect(t, nil, r4NativeListenerLog(r4NativeLogSend, "target_session", sid))
 		}
 
 		var wAttempts *r4NativeAttemptSet
+		var wLogs *r4NativeLogs
 		var bMsgErr, bRecErr string
 		var bAttempts r4NativeAttemptSet
+		var bLogs r4NativeLogs
 		if h.Inputs.Mode == idRefModeComplete {
-			_, _, wa := driveDrop(t, "W", h.Inputs.Warning)
-			wAttempts = &wa
-			bMsgErr, bRecErr, bAttempts = driveDrop(t, "B", h.Inputs.Base)
+			_, _, wa, wl := driveDrop(t, "W", h.Inputs.Warning)
+			wAttempts, wLogs = &wa, &wl
+			bMsgErr, bRecErr, bAttempts, bLogs = driveDrop(t, "B", h.Inputs.Base)
 		}
-		hMsgErr, hRecErr, hAttempts := driveDrop(t, "H", h.Inputs.Head)
+		hMsgErr, hRecErr, hAttempts, hLogs := driveDrop(t, "H", h.Inputs.Head)
 		if h.Inputs.Mode == idRefModeComplete {
+			r4NativeLogCompare(t, "r4/native/delivery-mode-title/post-preflight-capability-drop", wLogs, bLogs, hLogs, nil)
 			r4NativeCompareAttemptSets(t, "r4/native/delivery-mode-title/post-preflight-capability-drop", wAttempts, bAttempts, hAttempts, "D34", title, r4TransformLoneCRToLF)
 		}
 		wantTitle := r4NativeLoneCRLineFeeds(title)
@@ -1438,10 +1924,12 @@ func r4NativeSlotDReadForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 		receiptErr  string
 		readCopyErr string
 		attempts    r4NativeAttemptSet
+		logs        r4NativeLogs
 	}
 
 	probe := func(t *testing.T, s *identifierRoleStack, issueKey string) slotDObs {
 		t.Helper()
+		mark := r4NativeLogMarkOf(s)
 		r4NativePutKVJSON(t, s.Probes.NATSJetStream, "envoy_roles", roleName, map[string]any{
 			"holder_session_id":   holderID,
 			"claimed_at":          time.Now().UnixMilli(),
@@ -1462,11 +1950,13 @@ func r4NativeSlotDReadForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 			receiptErr:  receiptErr,
 			readCopyErr: readCopyErr,
 			attempts:    attempts,
+			logs:        mark.collect(t, nil, r4NativeLogRoleLines(roleName)...),
 		}
 	}
 
 	hIssue := issues["H"]
 	var wObs *r4Observation
+	var wLogs *r4NativeLogs
 	var wAttempts *r4NativeAttemptSet
 	var bObs slotDObs
 	if warn != nil {
@@ -1475,6 +1965,7 @@ func r4NativeSlotDReadForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 			t.Fatalf("W slot-d/read GET /v1/roles status=%d, want 404", wo.roleAns.status)
 		}
 		wObs = &wo.obs
+		wLogs = &wo.logs
 		wAttempts = &wo.attempts
 	}
 	if base != nil {
@@ -1486,6 +1977,7 @@ func r4NativeSlotDReadForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 
 	hObs := probe(t, head, hIssue)
 	if base != nil {
+		r4NativeLogCompare(t, "r4/native/slot-d/read/"+form.name, wLogs, bObs.logs, hObs.logs, nil)
 		r4NativeCompareAttemptSets(t, "r4/native/slot-d/read/attempts", wAttempts, bObs.attempts, hObs.attempts, "D33", holderID, r4TransformWholeIdentifier)
 	}
 	if hObs.roleAns.status != http.StatusNotFound {
@@ -1554,7 +2046,8 @@ func r4NativeSlotDPublishForm(t *testing.T, h *identifierRefusalsHarness, form r
 	leftTok, rightTok, holderID := form.left, form.right, form.value
 	const roleName = "r4-slotd-pub-role"
 
-	probe := func(s *identifierRoleStack) (keepFalseDispatch, keepFalseEnvoy httpAnswer, obs r4Observation) {
+	probe := func(s *identifierRoleStack) (keepFalseDispatch, keepFalseEnvoy httpAnswer, obs r4Observation, logs r4NativeLogs) {
+		mark := r4NativeLogMarkOf(s)
 		r4NativePutKVJSON(t, s.Probes.NATSJetStream, "envoy_roles", roleName, map[string]any{
 			"holder_session_id":   holderID,
 			"claimed_at":          time.Now().UnixMilli(),
@@ -1586,30 +2079,36 @@ func r4NativeSlotDPublishForm(t *testing.T, h *identifierRefusalsHarness, form r
 			},
 			Window: identifierTimeWindow{Start: start, End: time.Now().UTC()},
 		}
-		return keepFalseDispatch, keepFalseEnvoy, obs
+		return keepFalseDispatch, keepFalseEnvoy, obs, mark.collect(t, nil, r4NativeLogRoleLines(roleName)...)
 	}
 
 	var wObs *r4Observation
+	var wLogs *r4NativeLogs
 	var wEnvoy, bEnvoy httpAnswer
 	var bObs r4Observation
+	var bLogs r4NativeLogs
 	if warn != nil {
 		var wDisp httpAnswer
 		var wo r4Observation
-		wDisp, wEnvoy, wo = probe(warn)
+		var wl r4NativeLogs
+		wDisp, wEnvoy, wo, wl = probe(warn)
 		if wDisp.status != http.StatusBadRequest || wEnvoy.status != http.StatusNotFound {
 			t.Fatalf("W slot-d/publish unexpected statuses dispatch=%d envoy=%d, want 400/404", wDisp.status, wEnvoy.status)
 		}
-		wObs = &wo
+		wObs, wLogs = &wo, &wl
 	}
 	if base != nil {
 		var bDisp httpAnswer
-		bDisp, bEnvoy, bObs = probe(base)
+		bDisp, bEnvoy, bObs, bLogs = probe(base)
 		if bDisp.status != http.StatusBadRequest || bEnvoy.status != http.StatusNotFound {
 			t.Fatalf("B slot-d/publish unexpected statuses dispatch=%d envoy=%d, want 400/404", bDisp.status, bEnvoy.status)
 		}
 	}
 
-	hDisp, hEnvoy, hObs := probe(head)
+	hDisp, hEnvoy, hObs, hLogs := probe(head)
+	if base != nil {
+		r4NativeLogCompare(t, "r4/native/slot-d/publish/"+form.name, wLogs, bLogs, hLogs, nil)
+	}
 	if hDisp.status != http.StatusBadRequest {
 		t.Errorf("H slot-d/publish: expected source:dispatch keep:false to refuse 400 first (cmd/listener/api.go:1769), got %d", hDisp.status)
 	}
@@ -1641,7 +2140,7 @@ func r4NativeSlotDPublishForm(t *testing.T, h *identifierRefusalsHarness, form r
 
 	t.Run("dispatch-unheld-role-publish", func(t *testing.T) {
 		const dispRole = "r4-slotd-disp-pub-role"
-		driveDispPublish := func(t *testing.T, role string, input identifierRoleInput, native404Body []byte) (keptState, refusedMsgErr, refusedReceiptErr string, sawPublish int, attempts r4NativeAttemptSet) {
+		driveDispPublish := func(t *testing.T, role string, input identifierRoleInput, native404Body []byte) (keptState, refusedMsgErr, refusedReceiptErr string, sawPublish int, attempts r4NativeAttemptSet, logs r4NativeLogs) {
 			t.Helper()
 			eph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
 				Role:  role + "-slotd-pub",
@@ -1683,6 +2182,7 @@ func r4NativeSlotDPublishForm(t *testing.T, h *identifierRefusalsHarness, form r
 			})
 			defer eph.ListenerProxy.SetIntercept(nil)
 
+			mark := r4NativeLogMarkOf(eph.Stack)
 			msgBody, _ := json.Marshal(map[string]any{"body": "unheldRoleTarget queued", "target": "role:" + dispRole, "delivery": "aside"})
 			m1, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
 				Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(msgBody),
@@ -1724,32 +2224,36 @@ func r4NativeSlotDPublishForm(t *testing.T, h *identifierRefusalsHarness, form r
 				return eph.Stack.Pool.QueryRow(context.Background(),
 					`SELECT payload->>'error' FROM events WHERE type = 'message.delivery' AND payload->>'message_id' = $1 ORDER BY id ASC LIMIT 1`, m2Out.ID).Scan(&recPtr) == nil && recPtr != nil && *recPtr != ""
 			})
-			return keptState, *errPtr, *recPtr, int(publishCalls.Load()), r4NativeCaptureAttemptSet(t, eph.Stack, "", m2Out.ID, start, sendsBefore)
+			return keptState, *errPtr, *recPtr, int(publishCalls.Load()), r4NativeCaptureAttemptSet(t, eph.Stack, "", m2Out.ID, start, sendsBefore),
+				mark.collect(t, nil, r4NativeLogRoleLines(dispRole)...)
 		}
 
 		var wAttempts *r4NativeAttemptSet
+		var wLogs *r4NativeLogs
 		var bKept, bMsgErr, bRecErr string
 		var bAttempts r4NativeAttemptSet
+		var bLogs r4NativeLogs
 		if h.Inputs.Mode == idRefModeComplete {
-			wKept, wMsgErr, _, wPub, wa := driveDispPublish(t, "W", h.Inputs.Warning, wEnvoy.body)
+			wKept, wMsgErr, _, wPub, wa, wl := driveDispPublish(t, "W", h.Inputs.Warning, wEnvoy.body)
 			// W predates unheldRoleTarget (internal/dispatch/api/envoy_resolve.go at 6cece6d2 has no PublishToRole route), so its answer is recorded as an absence and left out of the comparison.
 			if wPub == 0 {
 				t.Logf("w-absent: r4/native/slot-d/publish/dispatch-unheld-role-publish/%s W made no POST /v1/messages/publish (kept_state=%q refused_error_sha=%s)",
 					form.name, wKept, sha256HexString(wMsgErr)[:12])
 			} else {
-				wAttempts = &wa
+				wAttempts, wLogs = &wa, &wl
 			}
 			var bPub int
-			bKept, bMsgErr, bRecErr, bPub, bAttempts = driveDispPublish(t, "B", h.Inputs.Base, bEnvoy.body)
+			bKept, bMsgErr, bRecErr, bPub, bAttempts, bLogs = driveDispPublish(t, "B", h.Inputs.Base, bEnvoy.body)
 			if bPub < 2 {
 				t.Fatalf("B expected >=2 POST /v1/messages/publish calls via unheldRoleTarget, got %d", bPub)
 			}
 		}
-		hKept, hMsgErr, hRecErr, hPub, hAttempts := driveDispPublish(t, "H", h.Inputs.Head, hEnvoy.body)
+		hKept, hMsgErr, hRecErr, hPub, hAttempts, hLogs := driveDispPublish(t, "H", h.Inputs.Head, hEnvoy.body)
 		if hPub < 2 {
 			t.Fatalf("H expected >=2 POST /v1/messages/publish calls via unheldRoleTarget, got %d", hPub)
 		}
 		if h.Inputs.Mode == idRefModeComplete {
+			r4NativeLogCompare(t, "r4/native/slot-d/publish/dispatch-unheld-role-publish/"+form.name, wLogs, bLogs, hLogs, nil)
 			r4NativeCompareAttemptSets(t, "r4/native/slot-d/publish/dispatch-unheld-role-publish", wAttempts, bAttempts, hAttempts, "D33", holderID, r4TransformWholeIdentifier)
 		}
 		if bKept != "" && hKept != bKept {
@@ -1788,7 +2292,8 @@ func r4NativeSlotDSendForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 	leftTok, rightTok, holderID := form.left, form.right, form.value
 	const roleName = "r4-slotd-send-role"
 
-	probe := func(s *identifierRoleStack) (httpAnswer, r4Observation) {
+	probe := func(s *identifierRoleStack) (httpAnswer, r4Observation, r4NativeLogs) {
+		mark := r4NativeLogMarkOf(s)
 		r4NativePutKVJSON(t, s.Probes.NATSJetStream, "envoy_roles", roleName, map[string]any{
 			"holder_session_id":   holderID,
 			"claimed_at":          time.Now().UnixMilli(),
@@ -1804,26 +2309,31 @@ func r4NativeSlotDSendForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 			Role:    s.Role,
 			Answers: map[string]identifierObservedAnswer{"send_404": obsAns},
 			Window:  obsAns.Window,
-		}
+		}, mark.collect(t, nil, r4NativeLogRoleLines(roleName)...)
 	}
 
 	var wObs *r4Observation
+	var wLogs *r4NativeLogs
 	var bObs r4Observation
+	var bLogs r4NativeLogs
 	if warn != nil {
-		wAns, wo := probe(warn)
+		wAns, wo, wl := probe(warn)
 		if wAns.status != http.StatusNotFound {
 			t.Fatalf("W slot-d/send status=%d, want 404", wAns.status)
 		}
-		wObs = &wo
+		wObs, wLogs = &wo, &wl
 	}
 	if base != nil {
-		bAns, bo := probe(base)
+		bAns, bo, bl := probe(base)
 		if bAns.status != http.StatusNotFound {
 			t.Fatalf("B slot-d/send status=%d, want 404", bAns.status)
 		}
-		bObs = bo
+		bObs, bLogs = bo, bl
 	}
-	hAns, hObs := probe(head)
+	hAns, hObs, hLogs := probe(head)
+	if base != nil {
+		r4NativeLogCompare(t, "r4/native/slot-d/send/"+form.name, wLogs, bLogs, hLogs, nil)
+	}
 	if hAns.status != http.StatusNotFound {
 		t.Fatalf("H slot-d/send status=%d, want 404", hAns.status)
 	}
@@ -1868,6 +2378,7 @@ func r4NativeSlotDSendForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 			nativeRefusal identifierObservedAnswer
 			attempts      r4NativeAttemptSet
 			recipients    expectedWriteRecipients
+			logs          r4NativeLogs
 		}
 		driveDispSend := func(t *testing.T, role string, input identifierRoleInput) dispSendObs {
 			t.Helper()
@@ -1884,6 +2395,7 @@ func r4NativeSlotDSendForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 				"previous_session_id": cleanSid,
 			})
 			issueKey := r4NativeCreateIssue(t, eph.Stack, "Slot D Dispatch send "+role)
+			mark := r4NativeLogMarkOf(eph.Stack)
 			start := time.Now().UTC()
 			sendsBefore := eph.Stack.Probes.ListenerProxy.sendRequests.Load()
 			var nativeRefusal identifierObservedAnswer
@@ -2002,6 +2514,7 @@ func r4NativeSlotDSendForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 				nativeRefusal: nativeRefusal,
 				attempts:      r4NativeCaptureAttemptSet(t, eph.Stack, "", mOut.ID, start, sendsBefore),
 				recipients:    r4NativeRetryWriteRecipients(t, eph.Stack, mOut.ID, dispRole, eventsBefore),
+				logs:          mark.collect(t, nil, r4NativeLogRoleLines(dispRole)...),
 			}
 		}
 
@@ -2032,6 +2545,7 @@ func r4NativeSlotDSendForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 				r4ComparisonConfig{}, r4ComparisonConfig{Permitted: []r4PermittedTransform{
 					{RuleID: "D33", Location: r4JSONLocation("native", "$.error"), Kind: r4TransformWholeIdentifier, Slot: holderID},
 				}})
+			r4NativeLogCompare(t, "r4/native/slot-d/send/dispatch-role-marked-send/"+form.name, &wDisp.logs, bDisp.logs, hDisp.logs, nil)
 			r4NativeCompareAttemptSets(t, "r4/native/slot-d/send/dispatch-role-marked-send/pinned-retry", &wDisp.attempts, bDisp.attempts, hDisp.attempts, "", "", "")
 			binder := newIdentifierIDBinder()
 			if err := binder.BindPair(bDisp.msgID, hDisp.msgID, "messages.id"); err != nil {
@@ -2272,7 +2786,7 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 		}
 	}
 
-	probe := func(t *testing.T, role string, input identifierRoleInput) (httpAnswer, r4Observation, string) {
+	probe := func(t *testing.T, role string, input identifierRoleInput) (httpAnswer, r4Observation, string, r4NativeLogs) {
 		t.Helper()
 		_, directNATS := testnats.Start(t)
 		bustest.ProvisionStream(t, []string{directNATS}, testnatsstream.Settings{})
@@ -2297,8 +2811,10 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 		var lastAns httpAnswer
 		var lastObs identifierObservedAnswer
 		var lastFired bool
+		// One role and one target on every try, as the Dispatch subcase below keeps them, so the send's
+		// line names the same request whichever try W, B and H win the race on.
+		const roleName = "r4-d06-moved-role"
 		for attempt := range 10 {
-			roleName := fmt.Sprintf("r4-d06-moved-role-%d", attempt)
 			natsProxy.Restore()
 			if attempt > 0 {
 				r4NativeWaitUntil(t, 10*time.Second, role+" listener NATS reconnected before retry", func() bool {
@@ -2313,13 +2829,14 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 				"previous_session_id": "",
 			})
 
+			mark := r4NativeLogMarkOf(eph.Stack)
 			// Cut after the two role-claim reads complete so RefreshFromLeader starts on a reconnecting connection.
 			fired := natsProxy.ArmCutAfter(makeClaimMatcher(roleName), 2)
 			lastAns, lastObs = r4NativeListenerCallObserved(t, client, http.MethodPost, lst.url("/v1/messages/send"), dispatchBearer, map[string]any{
 				"source":         "dispatch",
-				"target_session": fmt.Sprintf("r4-d06-old-target-%d", attempt),
+				"target_session": "r4-d06-old-target",
 				"role":           roleName,
-				"message":        fmt.Sprintf("moved role send attempt %d", attempt),
+				"message":        "moved role send",
 			})
 			select {
 			case <-fired:
@@ -2334,7 +2851,7 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 						Role:    role,
 						Answers: map[string]identifierObservedAnswer{"send_503": lastObs},
 						Window:  lastObs.Window,
-					}, lst.Output.String()
+					}, lst.Output.String(), mark.collect(t, nil, r4NativeLogRoleLines(roleName)...)
 				}
 			default:
 				lastFired = false
@@ -2342,20 +2859,22 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 		}
 		t.Fatalf("%s target-read/moved-role-send did not hit 503 after armed two-claim cut (fired=%v last status=%d replied=%d body_sha=%s)",
 			role, lastFired, lastAns.status, len(natsProxy.RepliedSubjects()), sha256HexString(string(lastAns.body))[:12])
-		return lastAns, r4Observation{}, lst.Output.String()
+		return lastAns, r4Observation{}, lst.Output.String(), r4NativeLogs{}
 	}
 
 	var wObs *r4Observation
+	var wLogs *r4NativeLogs
 	var bObs r4Observation
+	var bLogs r4NativeLogs
 	var bErr string
 	if h.Inputs.Mode == idRefModeComplete {
-		wAns, wo, _ := probe(t, "W", h.Inputs.Warning)
+		wAns, wo, _, wl := probe(t, "W", h.Inputs.Warning)
 		if wAns.status != http.StatusServiceUnavailable {
 			t.Fatalf("W target-read/moved-role-send status=%d, want 503", wAns.status)
 		}
-		wObs = &wo
-		bAns, bo, _ := probe(t, "B", h.Inputs.Base)
-		bObs = bo
+		wObs, wLogs = &wo, &wl
+		var bAns httpAnswer
+		bAns, bObs, _, bLogs = probe(t, "B", h.Inputs.Base)
 		_, bErr = r4NativeJSONErrorField(t, bAns.body)
 		if !strings.Contains(bErr, "read session "+holderID+" from the bucket") {
 			t.Errorf("B target-read/moved-role-send: error did not identify RefreshFromLeader read")
@@ -2363,7 +2882,10 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 		t.Logf("B target-read/moved-role-send status=%d", bAns.status)
 	}
 
-	hAns, hObs, hLogs := probe(t, "H", h.Inputs.Head)
+	hAns, hObs, hLogs, hNative := probe(t, "H", h.Inputs.Head)
+	if h.Inputs.Mode == idRefModeComplete {
+		r4NativeLogCompare(t, "r4/target-read/moved-role-send/"+form.name, wLogs, bLogs, hNative, nil)
+	}
 	if hAns.status != http.StatusServiceUnavailable {
 		t.Fatalf("H target-read/moved-role-send status=%d, want 503", hAns.status)
 	}
@@ -2393,6 +2915,7 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 		type d06DispObs struct {
 			msgErr   string
 			attempts r4NativeAttemptSet
+			logs     r4NativeLogs
 		}
 		driveDisp := func(t *testing.T, role string, input identifierRoleInput) d06DispObs {
 			t.Helper()
@@ -2443,6 +2966,7 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 					}
 					return false
 				})
+				mark := r4NativeLogMarkOf(eph.Stack)
 				start := time.Now().UTC()
 				sendsBefore := eph.Stack.Probes.ListenerProxy.sendRequests.Load()
 				msgBody, _ := json.Marshal(map[string]any{"body": "D06 dispatch moved role", "target": "role:" + roleName, "delivery": "aside"})
@@ -2487,6 +3011,7 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 							return d06DispObs{
 								msgErr:   *mPtr,
 								attempts: r4NativeCaptureAttemptSet(t, eph.Stack, "", mOut.ID, start, sendsBefore),
+								logs:     mark.collect(t, nil, r4NativeLogRoleLines(roleName)...),
 							}
 						}
 					default:
@@ -2498,10 +3023,11 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 		}
 
 		var wDisp *r4NativeAttemptSet
+		var wLogs *r4NativeLogs
 		var bDisp d06DispObs
 		if h.Inputs.Mode == idRefModeComplete {
 			wd := driveDisp(t, "W", h.Inputs.Warning)
-			wDisp = &wd.attempts
+			wDisp, wLogs = &wd.attempts, &wd.logs
 			bDisp = driveDisp(t, "B", h.Inputs.Base)
 		}
 		hDisp := driveDisp(t, "H", h.Inputs.Head)
@@ -2512,6 +3038,7 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 			t.Errorf("H D06 dispatch message_deliveries.error differs from B with only holder replaced")
 		}
 		if h.Inputs.Mode == idRefModeComplete {
+			r4NativeLogCompare(t, "r4/target-read/moved-role-send/dispatch-message-attempt/"+form.name, wLogs, bDisp.logs, hDisp.logs, nil)
 			r4NativeCompareAttemptSets(t, "r4/target-read/moved-role-send/dispatch-message-attempt/"+form.name, wDisp, bDisp.attempts, hDisp.attempts, "D06", holderID, r4TransformWholeIdentifier)
 		}
 	})
@@ -2689,6 +3216,7 @@ func r4NativeTargetReadHolderBucketOpenForm(t *testing.T, h *identifierRefusalsH
 		logLines     []string
 		outboxHasLog bool
 		obs          r4Observation
+		logs         r4NativeLogs
 	}
 
 	probe := func(t *testing.T, role string, input identifierRoleInput) bucketOpenObs {
@@ -2736,6 +3264,7 @@ func r4NativeTargetReadHolderBucketOpenForm(t *testing.T, h *identifierRefusalsH
 		held := dispNATSProxy.Withhold("$JS.API.STREAM.INFO.KV_envoy_sessions", "")
 		defer held.Release()
 
+		mark := r4NativeLogMarkOf(eph.Stack)
 		start := time.Now().UTC()
 		beforeLen := len(eph.Stack.Process.Output.String())
 		cmtBody, _ := json.Marshal(map[string]any{"body": "D09 role route comment"})
@@ -2785,6 +3314,27 @@ func r4NativeTargetReadHolderBucketOpenForm(t *testing.T, h *identifierRefusalsH
 		}
 		wantIssueTopic := "notifications.dispatch.issue." + issueKey + ".comment.created"
 		otherSent := slices.Contains(publishedDests, wantIssueTopic)
+		// The outbox logs the event's line before its batch records publish_error, and a read's access
+		// line, which sendBuilt waits for, follows it on the process's one output pipe.
+		if ans, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
+			Method: http.MethodGet, Path: "/api/v1/issues/" + issueKey, Credential: credPersonCookie,
+			UserAgent: h.nextUserAgent("d09-log-" + role),
+		}); ans.status != http.StatusOK {
+			t.Fatalf("%s D09 read issue after its outbox line status=%d", role, ans.status)
+		}
+		var eventID int64
+		if err := eph.Stack.Pool.QueryRow(context.Background(),
+			`SELECT id FROM events WHERE issue_key = $1 AND type = 'comment.created' ORDER BY id DESC LIMIT 1`, issueKey).Scan(&eventID); err != nil {
+			t.Fatalf("%s D09 read comment.created event id: %v", role, err)
+		}
+		eventKey := strconv.FormatInt(eventID, 10)
+		logs := mark.collect(t, nil, r4NativeDispatchLog(r4NativeLogHolderWait, "event_id", eventKey))
+		logs.events["comment.created"] = eventKey
+		// The event's first try is the one its recorded publish_error is from; the Holder open stays
+		// withheld, so how many tries follow before the read above depends on timing alone.
+		for stream, lines := range logs.streams {
+			logs.streams[stream] = lines[:1]
+		}
 
 		var logLines []string
 		out := eph.Stack.Process.Output.String()
@@ -2815,6 +3365,7 @@ func r4NativeTargetReadHolderBucketOpenForm(t *testing.T, h *identifierRefusalsH
 			openWasHeld:  openWasHeld,
 			logLines:     logLines,
 			outboxHasLog: hasWords,
+			logs:         logs,
 			obs: r4Observation{
 				Role:   role,
 				Tables: map[string][]r4TableRow{"events": rows},
@@ -2828,19 +3379,29 @@ func r4NativeTargetReadHolderBucketOpenForm(t *testing.T, h *identifierRefusalsH
 	}
 
 	var wObs *r4Observation
+	var wLogs *r4NativeLogs
 	var bObs bucketOpenObs
 	if h.Inputs.Mode == idRefModeComplete {
 		wo := probe(t, "W", h.Inputs.Warning)
 		if !wo.openWasHeld || !wo.otherSent {
 			t.Fatalf("W target-read/holder-bucket-open: openWasHeld=%v otherSent=%v, want true/true", wo.openWasHeld, wo.otherSent)
 		}
-		wObs = &wo.obs
+		wObs, wLogs = &wo.obs, &wo.logs
 		bObs = probe(t, "B", h.Inputs.Base)
 		if !bObs.openWasHeld || !bObs.otherSent {
 			t.Fatalf("B target-read/holder-bucket-open: openWasHeld=%v otherSent=%v, want true/true", bObs.openWasHeld, bObs.otherSent)
 		}
 	}
 	hObs := probe(t, "H", h.Inputs.Head)
+	if h.Inputs.Mode == idRefModeComplete {
+		var permits []r4PermittedTransform
+		if r4NativeHoldsLoneCR(holderID) {
+			for _, attr := range []string{"holder", "error"} {
+				permits = append(permits, r4NativeLogAttrPermits(bObs.logs, "D09", holderID, r4TransformWholeIdentifier, attr)...)
+			}
+		}
+		r4NativeLogCompare(t, "r4/target-read/holder-bucket-open/"+form.name, wLogs, bObs.logs, hObs.logs, permits)
+	}
 	if !hObs.openWasHeld {
 		t.Errorf("H target-read/holder-bucket-open: $JS.API.STREAM.INFO.KV_envoy_sessions was not the held request")
 	}
