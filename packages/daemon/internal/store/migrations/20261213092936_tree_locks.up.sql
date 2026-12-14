@@ -1,7 +1,7 @@
 -- 20261213092936_tree_locks.up.sql — every project whose tree a transaction resolves takes part in
 -- its barrier, an unrecorded issue has a key of its own, and the fence holds an exclusive
 -- operation to the projects whose barriers it holds and a resting step's write to its ancestors'
--- keys (INFRA-9065 spec v13 R2).
+-- keys (INFRA-9065 spec v20 R2).
 --
 -- Tree keys are one namespace for every project of a database, but each project has its own
 -- barrier. A step of one project can rest on an issue of another (record's RestingRoots), so a
