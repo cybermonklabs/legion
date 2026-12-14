@@ -120,7 +120,9 @@ func scopedAttempt(ctx context.Context, pool TxPool, what string, scope treelock
 // scopedWrite is the body of a transaction under the runner: the take of scope, then write. In an
 // attempt's own transaction, release is the attempt's gate release, which becomes the first commit
 // hook, and the held record is marked the runner's; a join (release nil) takes under the record of
-// the transaction it joins. Where taken is not nil, the take's projects are written to it.
+// the transaction it joins. Where taken is not nil, the projects the take holds are written to it,
+// also where the take holds its barriers and keys and then fails (its approval's or move's read
+// under the keys, ErrConditionFailed), so the exclusive rerun keeps them (spec R2).
 func scopedWrite(what string, scope treelock.Scope, write func(context.Context, pgx.Tx) error, release func(), taken *[]string) func(context.Context, pgx.Tx) error {
 	return func(ctx context.Context, tx pgx.Tx) error {
 		if release != nil {
@@ -128,11 +130,12 @@ func scopedWrite(what string, scope treelock.Scope, write func(context.Context, 
 			treelock.HeldOf(ctx).MarkRunner()
 			treelock.HeldOf(ctx).MarkFenced()
 		}
-		if err := treelock.Take(ctx, tx, scope); err != nil {
-			return fmt.Errorf("%s: %w", what, err)
-		}
+		err := treelock.Take(ctx, tx, scope)
 		if taken != nil {
 			*taken = treelock.HeldOf(ctx).Projects()
+		}
+		if err != nil {
+			return fmt.Errorf("%s: %w", what, err)
 		}
 		return write(ctx, tx)
 	}
