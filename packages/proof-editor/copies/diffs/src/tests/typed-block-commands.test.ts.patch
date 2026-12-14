@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/tests/typed-block-commands.test.ts
 +++ b/src/tests/typed-block-commands.test.ts
-@@ -1,26 +1,10 @@
+@@ -1,28 +1,12 @@
  import { history, undo } from "@milkdown/kit/prose/history";
  import { EditorState, TextSelection } from "@milkdown/kit/prose/state";
 -
@@ -32,8 +32,11 @@
 +import { createHeadlessProof } from "../lib-headless.js";
 +import { test } from "./harness.js";
  
- function assert(condition: boolean, message: string): void {
+-function assert(condition: boolean, message: string): void {
++function assert(condition: boolean, message: string): asserts condition {
    if (!condition) throw new Error(message);
+ }
+ 
 @@ -77,7 +61,7 @@ async function commandsFor(markdown: string, selection?: number) {
  
  console.log("\n=== Typed block commands ===");
@@ -54,7 +57,16 @@
      assert(ask.attrs.answered_by === undefined, `answered_by = ${ask.attrs.answered_by}`);
      assert(blockIdOf(ask) === "local-1", `ask blockId = ${blockIdOf(ask)}`);
      assert(blockIdOf(ask.child(0)) === "local-2", `body blockId = ${blockIdOf(ask.child(0))}`);
-@@ -127,6 +113,25 @@ await test("retypeBlock keeps the block id and moves a paragraph into the typed
+@@ -110,7 +96,7 @@ await test("retypeBlock keeps the block id and moves a paragraph into the typed
+     const blockId = blockIdOf(state().doc.child(0));
+     assert(blockId === "parsed-1", `source blockId = ${blockId}`);
+     assert(
+-      commands.retypeBlock(blockId!, "ask", { urgency: "high" }),
++      commands.retypeBlock(blockId, "ask", { urgency: "high" }),
+       "retypeBlock did not dispatch"
+     );
+     const ask = state().doc.child(0);
+@@ -127,10 +113,29 @@ await test("retypeBlock keeps the block id and moves a paragraph into the typed
    }
  });
  
@@ -65,7 +77,7 @@
 +  const before = state().doc;
 +  const blockId = blockIdOf(before.child(0));
 +  assert(blockId === "parsed-1", `source blockId = ${blockId}`);
-+  assert(!commands.retypeBlock(blockId!, "ask"), "retypeBlock dispatched for a heading");
++  assert(!commands.retypeBlock(blockId, "ask"), "retypeBlock dispatched for a heading");
 +  assert(state().doc.eq(before), "retypeBlock changed the document");
 +  assert(
 +    state().doc.child(0).type.name === "heading",
@@ -80,6 +92,32 @@
  await test("undoing a retypeBlock restores the original plain block and its id", async () => {
    const { commands, state, apply } = await commandsFor("Which transport?");
    const blockId = blockIdOf(state().doc.child(0));
+-  assert(commands.retypeBlock(blockId!, "ask"), "retypeBlock did not dispatch");
++  assert(blockId !== null && commands.retypeBlock(blockId, "ask"), "retypeBlock did not dispatch");
+   assert(undo(state(), apply), "undo did not dispatch");
+   const restored = state().doc.child(0);
+   assert(restored.type.name === "paragraph", `restored node type = ${restored.type.name}`);
+@@ -141,9 +146,9 @@ await test("undoing a retypeBlock restores the original plain block and its id",
+ await test("setBlockAttributes updates client-owned attributes and rejects server-owned ones", async () => {
+   const { commands, state } = await commandsFor("Which transport?");
+   const blockId = blockIdOf(state().doc.child(0));
+-  assert(commands.retypeBlock(blockId!, "ask"), "retypeBlock did not dispatch");
++  assert(blockId !== null && commands.retypeBlock(blockId, "ask"), "retypeBlock did not dispatch");
+   assert(
+-    commands.setBlockAttributes(blockId!, { urgency: "blocking", multiple: true }),
++    commands.setBlockAttributes(blockId, { urgency: "blocking", multiple: true }),
+     "setBlockAttributes did not dispatch"
+   );
+   const ask = state().doc.child(0);
+@@ -151,7 +156,7 @@ await test("setBlockAttributes updates client-owned attributes and rejects serve
+   assert(ask.attrs.multiple === true, `multiple = ${ask.attrs.multiple}`);
+   let thrown: unknown;
+   try {
+-    commands.setBlockAttributes(blockId!, { state: "answered" });
++    commands.setBlockAttributes(blockId, { state: "answered" });
+   } catch (error) {
+     thrown = error;
+   }
 @@ -177,5 +182,3 @@ await test("typed block menu entries require a block schema and offer paragraph
      `menu labels = ${JSON.stringify(commands.blockMenuItems().map(({ label }) => label))}`
    );

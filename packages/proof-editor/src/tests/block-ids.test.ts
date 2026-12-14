@@ -111,9 +111,9 @@ await test("block IDs preserve GFM task-list attrs, DOM rendering, and markdown 
     "task items lost their block ids"
   );
 
-  const dom = schema.nodes.list_item.spec.toDOM!(unchecked) as unknown as unknown[];
-  const attrs = dom[1] as Record<string, unknown>;
-  assert(attrs["data-item-type"] === "task", `task item DOM attrs = ${JSON.stringify(attrs)}`);
+  const dom = schema.nodes.list_item.spec.toDOM?.(unchecked) as unknown as unknown[] | undefined;
+  const attrs = dom?.[1] as Record<string, unknown> | undefined;
+  assert(attrs?.["data-item-type"] === "task", `task item DOM attrs = ${JSON.stringify(attrs)}`);
   assert(attrs["data-checked"] === false, `unchecked task DOM attrs = ${JSON.stringify(attrs)}`);
 
   const serialized = serializeMarkdown(doc);
@@ -157,12 +157,12 @@ await test("splitting a paragraph keeps the id on the first half and mints one f
       applied = next.apply(tr);
     });
     assert(applied !== undefined, "splitBlock did not dispatch");
-    next = applied!;
+    next = applied;
     assert(next.doc.childCount === 2, `expected two paragraphs, got ${next.doc.childCount}`);
     assert(blockIdOf(next.doc.child(0)) === before, "first half lost its id");
     const second = blockIdOf(next.doc.child(1));
     assert(second !== null && second !== before, `second half id = ${second}`);
-    assert(second!.startsWith("local-"), `second half was not minted locally: ${second}`);
+    assert(second.startsWith("local-"), `second half was not minted locally: ${second}`);
   } finally {
     setBlockIdGenerator(null);
   }
@@ -254,7 +254,7 @@ await test("a copy of a list keeps every nested id on its holder, and a moved bl
     );
     const copy = listIds(copied.doc.child(0));
     assert(
-      copy.every((id) => id !== null && id.startsWith("local-")),
+      copy.every((id) => id?.startsWith("local-")),
       `copy ids = ${copy}`
     );
 
@@ -296,7 +296,7 @@ await test("a batch that deletes a block and copies another stamps the copy", as
     assert(next.doc.childCount === 3, `expected three blocks, got ${next.doc.childCount}`);
     assert(after[0] === "b-2" && after[1] === "b-3", `the kept blocks lost their ids: ${after}`);
     assert(after[2] !== null && after[2] !== "b-2", `the copy kept the id it duplicated: ${after}`);
-    assert(after[2]!.startsWith("local-"), `the copy was not stamped locally: ${after}`);
+    assert(after[2].startsWith("local-"), `the copy was not stamped locally: ${after}`);
   } finally {
     setBlockIdGenerator(null);
   }
@@ -325,15 +325,15 @@ await test("a remote (collaboration) transaction is never stamped locally", asyn
 await test("block specs render data-block-id and read it back from the DOM", async () => {
   const { schema, parseMarkdown } = await createHeadlessProof({ blockId: counter("b") });
   const doc = parseMarkdown("Hello");
-  const spec = schema.nodes.paragraph.spec.toDOM!(doc.child(0)) as unknown as unknown[];
+  assert(schema.nodes.paragraph.spec.toDOM !== undefined, "the paragraph spec has no toDOM");
+  const spec = schema.nodes.paragraph.spec.toDOM(doc.child(0)) as unknown as unknown[];
   const attrs = spec[1] as Record<string, unknown>;
   assert(attrs["data-block-id"] === "b-1", `toDOM attrs = ${JSON.stringify(attrs)}`);
-  const rule = schema.nodes.paragraph.spec.parseDOM![0] as {
-    getAttrs?: (dom: unknown) => Record<string, unknown> | false | null;
-  };
-  const parsed = rule.getAttrs!({
+  const rule = schema.nodes.paragraph.spec.parseDOM?.[0];
+  assert(rule?.getAttrs !== undefined, "the paragraph spec has no parse rule that reads attrs");
+  const parsed = rule.getAttrs({
     getAttribute: (name: string) => (name === "data-block-id" ? "from-dom" : null),
-  });
+  } as unknown as HTMLElement);
   assert(
     parsed !== false && parsed !== null && parsed[BLOCK_ID_ATTR] === "from-dom",
     `parseDOM attrs = ${JSON.stringify(parsed)}`

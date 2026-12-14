@@ -69,7 +69,7 @@ export function mintBlockId(): string {
 
 /** True for a node that carries a block id: every block node except the document root. */
 export function isIdentifiedBlock(node: ProseMirrorNode): boolean {
-  return node.isBlock && node.type.name !== "doc" && BLOCK_ID_ATTR in node.type.spec.attrs!;
+  return node.isBlock && node.type.name !== "doc" && BLOCK_ID_ATTR in (node.type.spec.attrs ?? {});
 }
 
 export function blockIdOf(node: ProseMirrorNode): string | null {

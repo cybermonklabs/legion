@@ -16,7 +16,7 @@ import { createHeadlessProof } from "../lib-headless.js";
 import { createTypedBlockCommands } from "../typed-block-commands.js";
 import { test } from "./harness.js";
 
-function assert(condition: boolean, message: string): asserts condition {
+function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
 }
 
@@ -74,7 +74,7 @@ await test("a host drawing of a headless typed block keeps the block's copy attr
     .child(0);
   assert(node.type.name === "callout", `parsed node type = ${node.type.name}`);
   assert(node.attrs.blockId === "callout-id", `callout id = ${node.attrs.blockId}`);
-  const drawn = JSON.stringify(proof.schema.nodes.callout.spec.toDOM!(node));
+  const drawn = JSON.stringify(proof.schema.nodes.callout.spec.toDOM?.(node));
   const expected = JSON.stringify([
     "section",
     {
@@ -370,6 +370,14 @@ function section(attrs: Record<string, string>) {
   return { getAttribute: (name: string) => attrs[name] ?? null } as unknown as HTMLElement;
 }
 
+function parseRuleOf(spec: { parseDOM?: readonly unknown[] }) {
+  assert(spec.parseDOM?.[0] !== undefined, "the spec has no parse rule");
+  return spec.parseDOM[0] as {
+    getAttrs: (dom: HTMLElement) => Record<string, unknown> | false | null;
+    contentElement?: (dom: HTMLElement) => HTMLElement;
+  };
+}
+
 await test("a typed block carries its client-owned attributes through HTML, and never its server-owned ones", async () => {
   const host = (node: { type: { name: string } }) =>
     [
@@ -384,7 +392,7 @@ await test("a typed block carries its client-owned attributes through HTML, and 
       { urgency: "high", multiple: true, state: "answered", selected: ["A"], blockId: "decision" },
       schema.nodes.paragraph.create(null, schema.text("Which one?"))
     );
-    const attrs = outerAttrs(schema.nodes.ask.spec.toDOM!(node));
+    const attrs = outerAttrs(schema.nodes.ask.spec.toDOM?.(node));
     const label = renderBlock ? "host renderer" : "default renderer";
     assert(
       attrs["data-proof-block-attr-urgency"] === "high",
@@ -404,9 +412,7 @@ await test("a typed block carries its client-owned attributes through HTML, and 
     );
   }
 
-  const rule = typedSchema(decision).nodes.ask.spec.parseDOM![0] as {
-    getAttrs: (dom: HTMLElement) => Record<string, unknown> | false | null;
-  };
+  const rule = parseRuleOf(typedSchema(decision).nodes.ask.spec);
   const parsed = rule.getAttrs(
     section({
       "data-proof-block-attr-urgency": "high",
@@ -417,11 +423,11 @@ await test("a typed block carries its client-owned attributes through HTML, and 
   );
   assert(parsed !== false && parsed !== null, "the typed block rule did not match its own section");
   assert(
-    parsed!.urgency === "high" && parsed!.multiple === true,
+    parsed.urgency === "high" && parsed.multiple === true,
     `parsed client attrs = ${JSON.stringify(parsed)}`
   );
   assert(
-    !("state" in parsed!) && !("selected" in parsed!),
+    !("state" in parsed) && !("selected" in parsed),
     `parsed server-owned attrs from HTML: ${JSON.stringify(parsed)}`
   );
   const bare = rule.getAttrs(section({}));
@@ -446,19 +452,17 @@ await test("a pasted rendered typed block reads its content hole, not its header
   const legacy = {
     querySelector: () => null,
   } as unknown as HTMLElement;
-  const rule = typedSchema(decision).nodes.ask.spec.parseDOM![0] as {
-    contentElement?: (dom: HTMLElement) => HTMLElement;
-  };
+  const rule = parseRuleOf(typedSchema(decision).nodes.ask.spec);
   assert(
     typeof rule.contentElement === "function",
     "the typed block parse rule has no contentElement"
   );
   assert(
-    rule.contentElement!(rendered) === content,
+    rule.contentElement(rendered) === content,
     "the pasted typed block read its header as content"
   );
   assert(
-    rule.contentElement!(legacy) === legacy,
+    rule.contentElement(legacy) === legacy,
     "a typed block without a content hole did not read its section"
   );
 });
@@ -616,9 +620,9 @@ await test("minutes attributes parse, edit and serialize whole minutes", async (
             document,
           })
         );
-        const element = container.querySelector("section")!;
+        const element = container.querySelector("section");
         assert(
-          element.getAttribute("data-proof-block-attr-duration") === `${minutes}m`,
+          element?.getAttribute("data-proof-block-attr-duration") === `${minutes}m`,
           `DOM carried bare or changed minutes for ${written}`
         );
         const parsed = DOMParser.fromSchema(view.state.schema).parse(container);
@@ -639,7 +643,8 @@ await test("minutes attributes parse, edit and serialize whole minutes", async (
           `Markdown clipboard changed minutes for ${written}`
         );
       }
-      const element = container.querySelector("section")!;
+      const element = container.querySelector("section");
+      assert(element !== null, "the drawn DOM holds no section");
       for (const value of invalidWritten) {
         element.setAttribute("data-proof-block-attr-duration", value);
         const refused = DOMParser.fromSchema(view.state.schema).parse(container);
@@ -699,7 +704,7 @@ await test("minutes attributes parse, edit and serialize whole minutes", async (
         })
       );
       assert(
-        container.querySelector("section")!.getAttribute("data-proof-block-attr-duration") === "0m",
+        container.querySelector("section")?.getAttribute("data-proof-block-attr-duration") === "0m",
         "DOM did not carry explicit zero with its unit"
       );
       assert(
@@ -745,10 +750,10 @@ await test("a block pointer attribute reads and writes exactly the values the sh
     } else {
       const error = thrownBy(() => proof.parseMarkdown(markdown));
       assert(error !== undefined, `${why}: ${JSON.stringify(value)} was accepted`);
-      assert(error!.message.includes(`"${name}"`), `${why}: refusal = ${error!.message}`);
+      assert(error.message.includes(`"${name}"`), `${why}: refusal = ${error.message}`);
       assert(
-        problem === undefined || error!.message.includes(problem),
-        `${why}: refusal = ${error!.message}, want it to say ${problem}`
+        problem === undefined || error.message.includes(problem),
+        `${why}: refusal = ${error.message}, want it to say ${problem}`
       );
     }
   }
@@ -797,8 +802,8 @@ await test("typed-block commands refuse a block pointer to a block of their docu
     assert(error !== undefined, `a pointer to the ${type} ${target} was set`);
     for (const word of ['"serves"', `"${type}"`, "requirement"]) {
       assert(
-        error!.message.includes(word),
-        `refusal of ${target} = ${error!.message}, want it to name ${word}`
+        error.message.includes(word),
+        `refusal of ${target} = ${error.message}, want it to name ${word}`
       );
     }
     assert(state().doc.eq(doc), `the refused pointer to ${target} changed the document`);
@@ -824,10 +829,7 @@ await test("typed-block commands refuse a block pointer to a block of their docu
       serves: ["dispatch://CORE-1/artifact/spec#b-r1"],
     })
   );
-  assert(
-    error !== undefined && error.message.includes('"serves"'),
-    `a non-canonical pointer: ${error?.message}`
-  );
+  assert(error?.message.includes('"serves"'), `a non-canonical pointer: ${error?.message}`);
   assert(malformed.state().doc.eq(doc), "the refused non-canonical pointer changed the document");
 });
 
@@ -877,15 +879,13 @@ await test("a retype into a type whose block pointer allows fewer targets refuse
   const error = thrownBy(() => commands.retypeBlock("c1", "claim", { serves: [callout] }));
   assert(error !== undefined, "a retype into a claim kept its pointer at the callout");
   for (const word of ['"serves"', '"callout"', "requirement"]) {
-    assert(error!.message.includes(word), `refusal = ${error!.message}, want it to name ${word}`);
+    assert(error.message.includes(word), `refusal = ${error.message}, want it to name ${word}`);
   }
   assert(state.doc.eq(doc), "the refused retype changed the document");
 });
 
 await test("a pasted typed block carrying a refused block pointer is not read as the typed block", async () => {
-  const rule = typedSchema(pointerSchema.types[1]).nodes.claim.spec.parseDOM![0] as {
-    getAttrs: (dom: HTMLElement) => Record<string, unknown> | false | null;
-  };
+  const rule = parseRuleOf(typedSchema(pointerSchema.types[1]).nodes.claim.spec);
   const value = "dispatch://CORE-1/spec#b-x dispatch://CORE/artifact/handbook-md#b-y";
   const parsed = rule.getAttrs(section({ "data-proof-block-attr-serves": value }));
   assert(
@@ -962,7 +962,7 @@ await test("an ask attribute names one ask of an issue, and never a part of one"
       proof.parseMarkdown(`:::decision{#d1 from_ask="${value}"}\nWe ship.\n:::\n`)
     );
     assert(
-      error !== undefined && error.message.includes('"from_ask"') && error.message.includes(reason),
+      error?.message.includes('"from_ask"') && error.message.includes(reason),
       `${value}: ${error?.message}, want it refused as one that ${reason}`
     );
   }
@@ -1118,13 +1118,12 @@ await test("a command and a paste refuse a shaped pointer or an ask of another i
     const { commands, state } = commandsFor();
     const error = thrownBy(() => commands.setBlockAttributes("d1", attrs));
     assert(
-      error !== undefined && error.message.includes(word) && error.message.includes("CORE-1"),
+      error?.message.includes(word) && error.message.includes("CORE-1"),
       `${JSON.stringify(attrs)}: ${error?.message}`
     );
     assert(state().doc.eq(doc), `the refused ${JSON.stringify(attrs)} changed the document`);
   }
-  const rule = typedBlockSpec(readingSchema.types[2], undefined, 5, { documentRef })
-    .parseDOM![0] as { getAttrs: (dom: HTMLElement) => Record<string, unknown> | false | null };
+  const rule = parseRuleOf(typedBlockSpec(readingSchema.types[2], undefined, 5, { documentRef }));
   assert(
     rule.getAttrs(section({ "data-proof-block-attr-shaped": "dispatch://CORE-1/spec#b-x" })) !==
       false,
@@ -1162,14 +1161,15 @@ await test("a plan task command takes or refuses each attribute row of the share
   const rows = DISPATCH_BLOCK_POINTER_VALUES.filter((row) => row.attribute !== undefined);
   assert(rows.length > 0, "the shared table holds no row of an attribute's own rule");
   for (const { attribute, value, ok, why, problem } of rows) {
+    assert(attribute !== undefined, `${why}: the row names no attribute`);
     const pointers = value === "" ? [] : value.split(" ");
     if (ok) {
       assert(
-        commands.setBlockAttributes("t2", { [attribute!]: pointers }),
+        commands.setBlockAttributes("t2", { [attribute]: pointers }),
         `${why}: the command refused it`
       );
     } else {
-      const error = thrownBy(() => commands.setBlockAttributes("t2", { [attribute!]: pointers }));
+      const error = thrownBy(() => commands.setBlockAttributes("t2", { [attribute]: pointers }));
       assert(
         error !== undefined && (problem === undefined || error.message.includes(problem)),
         `${why}: the command answered ${error?.message}`

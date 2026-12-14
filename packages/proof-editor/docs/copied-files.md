@@ -319,6 +319,13 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 84. `src/lib.ts` installs `wholeTextInputPlugin` from `./whole-text-input`.
 
+85. Biome's warnings in a copied file, fixed as Biome asks: a checked read in place of each non-null assertion, and an optional chain where Biome asks for one; a failed read still fails its test.
+    A read is checked by an assertion that narrows its value: an `assert` whose signature is `asserts condition`, or an `if` that throws that assertion's message.
+    A read through an optional chain or call is checked by the case's own assertion on its result, which a missing value fails.
+    `src/tests/dispatch-links.test.ts` takes the link's `toDOM` from the mark the case found to be a link, in place of the schema's `link` mark.
+    `src/tests/block-schema.test.ts` reads a typed block's parse rule through `parseRuleOf`, which asserts that the spec has one; its `assert` takes an `unknown` condition, so an optional chain stands as a condition unchanged.
+    `src/editor/schema/block-ids.ts`'s `isIdentifiedBlock` reads `node.type.spec.attrs ?? {}` in place of `node.type.spec.attrs!`, so a type that declares no attrs answers false where `in` threw a TypeError.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.

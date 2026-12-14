@@ -49,6 +49,15 @@
  export function setBlockIdGenerator(next: BlockIdGenerator | null): void {
    generator = next ?? defaultGenerator;
  }
+@@ -69,7 +69,7 @@ export function mintBlockId(): string {
+ 
+ /** True for a node that carries a block id: every block node except the document root. */
+ export function isIdentifiedBlock(node: ProseMirrorNode): boolean {
+-  return node.isBlock && node.type.name !== "doc" && BLOCK_ID_ATTR in node.type.spec.attrs!;
++  return node.isBlock && node.type.name !== "doc" && BLOCK_ID_ATTR in (node.type.spec.attrs ?? {});
+ }
+ 
+ export function blockIdOf(node: ProseMirrorNode): string | null {
 @@ -83,45 +83,18 @@ function readBlockId(dom: unknown): string | null {
    return value === null || value === "" ? null : value;
  }
