@@ -289,10 +289,16 @@ func endingOf(s State, t Task, stands Phase, row Row, entry Run) (Notice, StepRe
 
 // moveOn moves the task at index ti to its next place and enters it, or finishes the task past its
 // last place, telling the owner the step it left finished (ended), and ends that step's run passed
-// (worked); on an attesting plan a pass that waits for attestation moves, tells and ends nothing
-// (passAttested).
+// (worked); on an attesting plan a pass the merge's gate holds moves and tells nothing, and ends
+// its run passed where the task was not already waiting for attestation (passAttested, the
+// engine's waitAttestation).
 func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRecord) {
+	waited := st.s.Tasks[ti].Wait == WaitAttestation
 	if st.passAttested(ti) {
+		if !waited {
+			worked.Result = ResultPassed
+			st.emit(Effect{Kind: EffectEndStep, Step: worked})
+		}
 		return
 	}
 	t := st.s.Tasks[ti]
@@ -319,9 +325,15 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRec
 // round says so, telling the owner the step it left finished (ended), and ends that step's run
 // failed, returning to the place it sends the work to (worked); with neither place the task stops
 // and its owner is told that instead, the run ending failed, returning nowhere. A task that attests
-// inputs and implements none returns the inputs its failure failed instead (returnAttested).
+// inputs and implements none returns the inputs its failure failed instead (returnAttested), its
+// run ending failed, returning nowhere, where it was not already waiting for attestation.
 func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason string, round bool, ended Notice, worked StepRecord) {
+	waited := st.s.Tasks[ti].Wait == WaitAttestation
 	if st.returnAttested(ti, carried, round) {
+		if !waited {
+			worked.Result = ResultFailed
+			st.emit(Effect{Kind: EffectEndStep, Step: worked})
+		}
 		return
 	}
 	t := st.s.Tasks[ti]

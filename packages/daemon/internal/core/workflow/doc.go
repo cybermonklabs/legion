@@ -465,7 +465,7 @@
 //     Last, whatever r moved, the attestations settle (below).
 //
 // To move on: on an attesting plan the pass is first recorded (below), and a pass the merge's gate
-// holds moves, tells and ends nothing. Past the last place T is done, or passed where Attests and
+// holds moves and tells nothing. Past the last place T is done, or passed where Attests and
 // T's line holds no merge, since only the merge's gate attests the task that merges; otherwise T
 // stands at the next place, which is entered. Either way, notice (phase-finished) tells Owner that
 // T's step it left finished: its role, the phase T stood in, and row's Summary and Verdict.
@@ -502,11 +502,12 @@
 // counts one (To count a review round, ended at the place it left, read on its own pull request),
 // and that place entered moved back, with no phase-finished notice and its owe_task carrying why it
 // failed. A failure that failed no input returns nothing.
-// A move on, a return, a stop and a lost stop each end the run of the step T left, and a pass the
-// merge's gate holds and a return of the inputs end none: end_step names the run (Task, Place, Role,
-// row's Claim, entry's Entry, row's Record) with Result passed for a move on and failed otherwise,
-// ReturnedTo the place a return goes to (0 for a stop), and Commit row's Commit, or the Head of
-// row's review Decision where T left reviewing on a decision.
+// A move on, a return, a stop and a lost stop each end the run of the step T left; so do a pass the
+// merge's gate holds and a return of the inputs, where T did not already wait for attestation (the
+// engine's waitAttestation). end_step names the run (Task, Place, Role, row's Claim, entry's Entry,
+// row's Record) with Result passed for a move on and a held pass, failed otherwise, ReturnedTo the
+// place a return goes to (0 for a stop and a return of the inputs), and Commit row's Commit, or the
+// Head of row's review Decision where T left reviewing on a decision.
 // A step place, not the owner's and not the merge, of a task of a plan waits for its agent instead
 // of being entered where the step's claim is busy (the engine's waitForAgent): another task runs a
 // step under that claim with no wait, or already waits for it. T's Wait becomes "agent"; no row is
