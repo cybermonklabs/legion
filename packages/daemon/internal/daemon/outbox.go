@@ -4157,9 +4157,15 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// still runs — which the enclosing workflowStart(payload) gives it, and so are the starts
 		// of the retro after a close (afterCloseStart), which runs after the close too: its record, which
 		// fenced the row above, holds it to an issue out of the workflow.
+		//
+		// An issue a move to backlog paused starts nothing until admission gives its return a slot
+		// (workflow's ResumeFromBacklog), whatever its status: a todo puts it back in the workflow
+		// before that. The promotion that ends the pause queues the starts its claims need, so a row
+		// finished here is owed by none. admit's finishFencedStarts keeps a held start of such an
+		// issue: that row waits for the slot the promotion grants.
 		if workflowStart(payload) {
-			if record.OutOfWorkflow(issue.Status) {
-				r.log.Info("outbox start of an issue that has left the workflow; finished without acting", "row", row.ID,
+			if record.OutOfWorkflow(issue.Status) || issue.Backlog != nil {
+				r.log.Info("outbox start of an issue that has left the workflow or is paused; finished without acting", "row", row.ID,
 					"issue", issue.Key, "status", issue.Status, "role", payload.Role)
 				return nil
 			}

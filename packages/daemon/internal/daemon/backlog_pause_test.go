@@ -1,17 +1,31 @@
 package daemon
 
 import (
+	"context"
 	"errors"
+	"io"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	planmodel "github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // pausedChild is the rig's child released, its architect booted on ses-child-architect, then moved
@@ -100,10 +114,17 @@ func TestAFailedBacklogSaveKeepsTheSlotAndShowsWhyUntilASaveSucceeds(t *testing.
 
 // (c) A todo brings the paused child back at the same generation and phase once admission gives it
 // a slot: its architect resumes on its session, and the launch asks the shim to restore the saved
-// work.
+// work. The rig's launches are built as the daemon builds them (specs over the record's launch
+// read), since the restore is the record's answer to that read.
 func TestATodoBringsThePausedChildBackAtTheSameGenerationAndResumesItsClaims(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatalf("compose the shipped prompts: %v", err)
+	}
+	rig.sup.deps.Specs = specs{stateDir: t.TempDir(), project: "legion", prompts: composer, appOwners: noAppOwners,
+		repository: launchReadRuntime(rig.pool, rig.records, quietLogger(), "acme/widgets").issueLaunchRepository}
 	rig.rt.ScriptSavedWork(doorChild, []shimwire.SavedRef{{Ref: "refs/heads/legion-saved/LEGION-2/legion-2", Commit: strings.Repeat("a", 40)}})
 	before, architect := pausedChild(t, rig)
 	called := len(rig.rt.Calls())
@@ -143,25 +164,163 @@ func TestARootMovedToBacklogIsPausedAndItsTreeDoesNotLinger(t *testing.T) {
 	}
 }
 
-// (e) Nothing starts a paused child: not the controller's tick, a boot's resume by rule nor a
-// project's resume.
+// pausedPlannedChild is pausedChild of a child that runs its owner's plan of one task a, given
+// before its release, so it stands in implementing, its implementer launched beside its architect.
+// GitHub holds the branch of a task b a later version adds (laterVersion), so that version moves b
+// into its first step.
+func pausedPlannedChild(t *testing.T, rig *childArchitectRig) (paused record.Issue, architect supervise.Claim) {
+	t.Helper()
+	github := (&branchGitHub{answer: branchExists, defaultBranch: "main"}).handle(t, nil)
+	taskB := "/repos/acme/widgets/git/ref/heads/legion/" + doorChild + ".b"
+	rig.runner.githubAPI = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == taskB {
+			_, _ = io.WriteString(w, `{"ref":"refs/heads/legion/`+doorChild+`.b","object":{"sha":"`+branchBaseCommit+`","type":"commit"}}`)
+			return
+		}
+		github(w, r)
+	}})
+	rig.apply("plan-v1", intake.PlanGiven{Issue: doorChild, Generation: 0, GivenBy: mustClaimToken(t, doorRoot, claim.RoleArchitect), Plan: firstVersion})
+	_, architect = pausedChild(t, rig)
+	paused = *readIssue(t, rig.pool, doorChild)
+	if paused.Phase != phase.Implementing {
+		t.Fatalf("the paused child stands at %s, want implementing, where its plan's task a runs", paused.Phase)
+	}
+	return paused, architect
+}
+
+// firstVersion is the owner's plan of pausedPlannedChild: task a, of one implementer's step.
+var firstVersion = planmodel.Plan{ArtifactID: "plan-artifact", Version: 1, Tasks: []planmodel.Task{
+	{ID: "a", Text: "Do a.", Steps: []planmodel.Step{{Role: "implementer"}}}}}
+
+// laterVersion is register_plan's fact of version 2 of firstVersion, given by the child's owner at
+// generation: task a as it was, and a task b of an implementer's step of its own.
+func laterVersion(t *testing.T, generation uint64) intake.PlanGiven {
+	second := firstVersion
+	second.Version = 2
+	second.Tasks = append(slices.Clone(firstVersion.Tasks), planmodel.Task{ID: "b", Text: "Do b.", Steps: []planmodel.Step{{Role: "implementer", Key: "b"}}})
+	return intake.PlanGiven{Issue: doorChild, Generation: generation, GivenBy: mustClaimToken(t, doorRoot, claim.RoleArchitect), Plan: second,
+		Held: intake.HeldPlanOf(firstVersion)}
+}
+
+// (e) Nothing starts a paused child: not the controller's tick, a boot's resume by rule, a
+// project's resume, a later version of its plan nor a message to one of its roles. The version is
+// taken and moves its task b into its first step, which starts no agent of a paused issue and
+// writes the child no status of its phase. The message is applied through an engine that reads
+// the claims, as the daemon's does (workflow.Config.Pods).
 func TestNothingStartsAPausedChild(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)
-	_, architect := pausedChild(t, rig)
-	called := len(rig.rt.Calls())
+	paused, architect := pausedPlannedChild(t, rig)
+	called, wrote := len(rig.rt.Calls()), len(rig.dispatch.statuses)
 
 	rig.apply("tick", intake.ControllerTick{})
 	rig.apply("boot", intake.DaemonBooted{})
 	rig.apply("resumed", intake.ProjectResumed{})
+	rig.apply("plan-v2", laterVersion(t, paused.Generation))
+	pods, err := rig.sup.deps.Store.(*store.Store).PodRecordsOf("LEGION")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listening := workflow.New(rig.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
+		Linger: time.Hour, Pods: pods}, quietLogger())
+	applyFact(t, rig.pool, "listener", "role-message", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(architect.Token),
+		At: time.Now(), Report: "role-message"}, listening)
 	rig.drain()
 
-	if launches := launchesSince(rig.rt, architect.Token, called); len(launches) != 0 {
-		t.Fatalf("the paused child's architect was launched %+v, want nothing started", launches)
+	if version := planVersionOf(t, rig, doorChild, paused.Generation); version != 2 {
+		t.Fatalf("the paused child's plan in force is version %d, want version 2 taken", version)
 	}
-	if got := readIssue(t, rig.pool, doorChild); got.Backlog == nil || got.Status != record.BacklogStatus {
-		t.Fatalf("the child = %+v, want it still paused in backlog", got)
+	if launches := launchesOfIssueSince(rig.rt, doorChild, called); len(launches) != 0 {
+		t.Fatalf("the paused child's roles were launched %+v, want nothing started", launches)
 	}
+	if got := readIssue(t, rig.pool, doorChild); got.Backlog == nil || got.Status != record.BacklogStatus || len(rig.dispatch.statuses) != wrote {
+		t.Fatalf("the child = %+v, with the statuses %v written; want it still paused in backlog and no status written", got, rig.dispatch.statuses[wrote:])
+	}
+}
+
+// (e) A todo on a paused child brings it back through admission alone: while every slot is taken,
+// a later version of its plan starts none of its agents and writes it no status of its phase, and
+// the slot that frees then resumes its claims.
+func TestAPausedChildBackInTodoWaitsForASlotWhateverItsPlanDoes(t *testing.T) {
+	t.Parallel()
+	rig := newChildArchitectRig(t)
+	paused, architect := pausedPlannedChild(t, rig)
+	// Three members at work fill the rig's three slots whatever the root does with its own: it
+	// gives it back while it waits for its open children.
+	busy := []string{"LEGION-5", "LEGION-6", "LEGION-7"}
+	for _, key := range busy {
+		rig.put(rig.member(key, doorRoot, phase.Implementing, "in_progress", "T"))
+		if _, err := rig.pool.Exec(rig.ctx, `insert into slots (issue, index, admitted_at) select $1, coalesce(max(index), -1) + 1, now() from slots`, key); err != nil {
+			t.Fatalf("give %s a slot: %v", key, err)
+		}
+	}
+	called, wrote := len(rig.rt.Calls()), len(rig.dispatch.statuses)
+
+	rig.dispatch.issue = childAt("todo", 4)
+	rig.apply("person-todo", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated",
+		Status: "todo", Title: doorChild, Parent: doorRoot, Rank: "V"})
+	rig.apply("plan-v2", laterVersion(t, paused.Generation))
+	rig.drain()
+
+	if got := readIssue(t, rig.pool, doorChild); got.Backlog == nil || got.Status != "todo" || slotHeld(t, rig.pool, doorChild) {
+		t.Fatalf("the child back in todo with every slot taken = %+v, slot held %t; want it paused at todo with no slot", got, slotHeld(t, rig.pool, doorChild))
+	}
+	if launches := launchesOfIssueSince(rig.rt, doorChild, called); len(launches) != 0 || len(rig.dispatch.statuses) != wrote {
+		t.Fatalf("the child waiting for a slot had its roles launched %+v and the statuses %v written, want nothing started or written",
+			launches, rig.dispatch.statuses[wrote:])
+	}
+
+	if _, err := rig.pool.Exec(rig.ctx, `delete from slots where issue = $1`, busy[0]); err != nil {
+		t.Fatal(err)
+	}
+	rig.put(rig.member(busy[0], doorRoot, phase.Done, "done", "T"))
+	rig.apply("slot-freed", intake.ControllerTick{})
+	rig.drain()
+	if got := readIssue(t, rig.pool, doorChild); got.Backlog != nil || !slotHeld(t, rig.pool, doorChild) {
+		t.Fatalf("the child after a slot freed = %+v, want it back with a slot", got)
+	}
+	if launches := launchesSince(rig.rt, architect.Token, called); len(launches) != 1 || launches[0].Method != "Resume" {
+		t.Fatalf("the slot that freed launched the child's architect %+v, want one resume", launches)
+	}
+}
+
+// planVersionOf is the version of issue's plan in force at generation, 0 for none.
+func planVersionOf(t *testing.T, rig *childArchitectRig, issue string, generation uint64) int {
+	t.Helper()
+	var stored *record.StoredPlan
+	if err := store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		stored, err = rig.records.Plan(ctx, tx, issue, generation)
+		return err
+	}); err != nil {
+		t.Fatalf("read the plan of %s: %v", issue, err)
+	}
+	if stored == nil {
+		return 0
+	}
+	return stored.Version.Version
+}
+
+// launchesSince is every launch the runtime was asked for of token's process, in order, among the
+// calls rt recorded after its first after: each a Spawn, which starts a fresh session, or a
+// Resume, which continues the session its spec names (launchesOf reads the two apart).
+func launchesSince(rt *fake.Runtime, token claim.Token, after int) []fake.Call {
+	return launchesWhere(rt, after, func(spec runtime.SpawnSpec) bool { return spec.Claim == token })
+}
+
+// launchesOfIssueSince is launchesSince of every claim of issue.
+func launchesOfIssueSince(rt *fake.Runtime, issue string, after int) []fake.Call {
+	return launchesWhere(rt, after, func(spec runtime.SpawnSpec) bool { return spec.Issue == issue })
+}
+
+func launchesWhere(rt *fake.Runtime, after int, of func(runtime.SpawnSpec) bool) []fake.Call {
+	var launches []fake.Call
+	for _, call := range rt.Calls()[after:] {
+		if (call.Method == "Spawn" || call.Method == "Resume") && of(call.Spec) {
+			launches = append(launches, call)
+		}
+	}
+	return launches
 }
 
 // (f) The owning architect's backlog on its child is set back: only a person or the project

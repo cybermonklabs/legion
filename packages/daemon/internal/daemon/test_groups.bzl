@@ -685,7 +685,6 @@ GROUPS = [
         "TestACheckStartOfAnIssueRunningAgainFinishesWithoutActing",
         "TestACheckWakeRowStartsTheNextLookAndAReplacedChecksStartsNone",
         "TestAChildOnAServedRepositoryUnderAnUnreadParentIsRecovered",
-        "TestAChildsArchitectIsSuspendedByTheOwnersBacklogAndItsRerunResumesItsSession",
         "TestAChildsStartTellsTheArchitectAboveItOnce",
         "TestAChunkGitHubCannotAnswerWholeIsAskedAgainOnePullRequestAtATime",
         "TestAClaimReleaseLeavesTheClaimOfTheSessionThatWorksTheIssueNow",

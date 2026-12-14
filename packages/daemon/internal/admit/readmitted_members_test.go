@@ -586,4 +586,3 @@ func slotChanges(t *testing.T, pool *pgxpool.Pool) []slotChange {
 	}
 	return changes
 }
-
