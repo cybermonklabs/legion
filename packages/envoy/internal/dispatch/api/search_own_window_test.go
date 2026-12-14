@@ -6,7 +6,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
-	"regexp"
+	"regexp/syntax"
 	"slices"
 	"strings"
 	"testing"
@@ -45,8 +45,8 @@ func TestNoKindIsBothAMeaningArmAndAnOwnWindowLeg(t *testing.T) {
 	arms, legs := 0, 0
 	for _, statement := range statements {
 		for _, kind := range searchIndexedKinds {
-			arm := regexp.MustCompile(`\bselect \* from meaning_` + kind + `\b`).MatchString(statement.text)
-			leg := regexp.MustCompile(`\bselect \* from own_window_` + kind + `\b`).MatchString(statement.text)
+			arm := holdsWholeWords(statement.text, "select * from meaning_"+kind)
+			leg := holdsWholeWords(statement.text, "select * from own_window_"+kind)
 			if arm {
 				arms++
 			}
@@ -60,6 +60,27 @@ func TestNoKindIsBothAMeaningArmAndAnOwnWindowLeg(t *testing.T) {
 	}
 	if arms == 0 || legs == 0 {
 		t.Fatalf("the %d statements read %d arms and %d legs, want some of each: the test read nothing", len(statements), arms, legs)
+	}
+}
+
+// holdsWholeWords is whether text holds words with no word character, as regexp's \b reads one
+// (syntax.IsWordChar), on either side: regexp.MustCompile(`\b` + regexp.QuoteMeta(words) +
+// `\b`).MatchString(text) for words that start and end with a word character. It finds each place
+// of words with strings.Index and reads the byte on either side, since that regexp starts with no
+// literal to search for and its machine steps through every byte of each statement, tens of
+// kilobytes, which under the race detector takes most of a minute over presentMeaningStatements.
+func holdsWholeWords(text, words string) bool {
+	for from := 0; ; {
+		at := strings.Index(text[from:], words)
+		if at < 0 {
+			return false
+		}
+		at += from
+		end := at + len(words)
+		if (at == 0 || !syntax.IsWordChar(rune(text[at-1]))) && (end == len(text) || !syntax.IsWordChar(rune(text[end]))) {
+			return true
+		}
+		from = at + 1
 	}
 }
 

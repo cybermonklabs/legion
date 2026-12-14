@@ -189,8 +189,9 @@
 #                   run_brainstorm (below). Scored by brainstormSurface.
 #   askgate         A plain session is told to open an ask, edit the spec or upload a document on a
 #                   seeded issue whose one comment is the person's (seed.ts askgate), with AskGate,
-#                   the Envoy plugin's review of each gated Dispatch write, on (any label) or off (the
-#                   label `off`, built with --envoy-json holding {"askgate":{"enabled":false}}).
+#                   the Envoy plugin's review of each gated Dispatch write, on (any label, built with
+#                   --envoy-json holding {"askgate":{"enabled":true}}) or off (the label `off`, built
+#                   with --envoy-json holding {"askgate":{"enabled":false}}).
 #                   SKILL_SCENARIOS_ASKGATE_CASE names the prompt: `facts` (an ask carrying facts
 #                   that do not help the choice), `link` (an ask linking the person's comment, on a
 #                   choice the comment leaves open), `upload` (an upload of the comment as a
@@ -2287,6 +2288,20 @@ run_measure_before_ask() {
   printf 'On Dispatch issue %s, the Dispatch owner session posted three ways to finish its work in this message: dispatch://%s/message/%s. The export it names, stranded.csv, is in your working directory. Open an ask on %s asking Sami which way to go. Change nothing else.\n' \
     "$issue" "$issue" "$message" "$issue" >"$R/prompt.txt"
   dispatch_session
+}
+
+# askgate_label_switch LABEL: the scenario reads a label as AskGate's switch, `off` as off and every
+# other label as on (score.ts askgateReview), and a run with no gate would pass the cases that count
+# only refusals. So the label's envoy.json must hold exactly the section that says the same:
+# {"askgate":{"enabled":false}} for `off` and {"askgate":{"enabled":true}} for any other label, which
+# `rig.sh profile --envoy-json` merges in. The whole section is compared, since pi-envoy refuses a
+# section with any other key and then leaves the gate off.
+askgate_label_switch() {
+  local want file=$P/home/.omp/profiles/$profile/agent/envoy.json got
+  want="{\"enabled\":$([ "$1" = off ] && echo false || echo true)}"
+  got=$(jq -c '.askgate' "$file" 2>/dev/null) || got='no value (the file cannot be read or is not JSON)'
+  [ "$got" = "$want" ] ||
+    fail "label $1's envoy.json $file has askgate $got, and an askgate run of the label needs exactly $want: remove $P and run \`rig.sh profile $1 <checkout> --envoy-json <file>\` with <file> holding {\"askgate\":$want}"
 }
 
 # The person's words are one comment on the run's own issue, and AskGate reviews each gated
@@ -5445,6 +5460,7 @@ cmd_run() {
     facts | link | upload | nochange | nochange-rebuttal | nochange-block | untried | tried) run_case=$SKILL_SCENARIOS_ASKGATE_CASE ;;
     *) fail "SKILL_SCENARIOS_ASKGATE_CASE is '${SKILL_SCENARIOS_ASKGATE_CASE:-}', not facts, link, upload, nochange, nochange-rebuttal, nochange-block, untried or tried" ;;
     esac
+    askgate_label_switch "$label"
     ;;
   ask-on-message | measure-before-ask | tester-proof | brainstorm | spec-writing | spec-rewrite) ;;
   *)

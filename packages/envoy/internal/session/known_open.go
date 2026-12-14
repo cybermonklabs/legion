@@ -93,9 +93,11 @@ func (s *KnownSessions) openBucket(ctx context.Context, conn *nats.Conn) (bus.Ke
 // bus.ErrBucketMissing; the first attempt and the background repair's alike.
 //
 // The first read waits at most openWait (knownBucketOpenWait unless a test or a test build set
-// another, WithKnownSessionOpenWait) and learns of a grant refusal immediately on a bus client's
-// connection. Only a bucket the server says it does not hold goes through bus.EnsureKeyValue,
-// which reports a missing bucket (or creates it for a test fixture).
+// another, WithKnownSessionOpenWait) or until ctx ends (bus.Bounded): nats.go's request takes no
+// context, and the background repair holds repairMu until this read ends. It learns of a grant
+// refusal immediately on a bus client's connection. Only a bucket the server says it does not hold
+// goes through bus.EnsureKeyValue, which reports a missing bucket (or creates it for a test
+// fixture).
 //
 // The handle it returns waits serveWait (knownBucketServeWait, the wait the listener's other
 // stores give their bucket calls, unless a test set another, WithKnownSessionServeWait), so writes
@@ -108,7 +110,10 @@ func openKnownBucket(ctx context.Context, conn *nats.Conn, replicas int, openWai
 		return bus.KeyValue{}, err
 	}
 	_, err = bus.ProbeCopiedBucket(ctx, opening, bus.KnownSessionBucket, func() (nats.KeyValue, error) {
-		return opening.KeyValue(bus.KnownSessionBucket)
+		kv, _, err := bus.Bounded(ctx, nil, func() (nats.KeyValue, error) {
+			return opening.KeyValue(bus.KnownSessionBucket)
+		})
+		return kv, err
 	})
 	if errors.Is(err, nats.ErrBucketNotFound) {
 		if _, err := bus.EnsureKeyValue(ctx, conn, opening, &nats.KeyValueConfig{

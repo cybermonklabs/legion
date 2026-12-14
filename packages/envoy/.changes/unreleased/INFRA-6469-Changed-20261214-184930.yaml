@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+    envoy-infra's quoted-path proof is now a test of `gcp`'s own test target:
+    `TestTheScriptFixturesWriteEachTemporaryPathAsOneShellWord` runs the script tests of
+    `gcp/data_disk_test.go` and `gcp/tailnet_service_test.go` again as its subtests, with
+    `GOTMPDIR` and `TMPDIR` at a directory whose name holds a space, then a single quote, then a
+    question mark. CI runs it inside `envoy-infra-build`'s Bazel race test of `gcp_test`, whose
+    race build Bazel's cache already holds. The script that ran the proof before, its jq reader
+    and its step in `envoy-infra-build` are removed: the step compiled `./gcp` under `-race`
+    outside Bazel on every run, about 237 of its 256 s. The job's upload of go test events, which
+    came with that step, is removed too: like the other jobs that run only Bazel tests, the job
+    keeps its tests' results in its Bazel artifact.
+time: 2026-12-14T18:49:30Z
+custom:
+    Issue: INFRA-6469

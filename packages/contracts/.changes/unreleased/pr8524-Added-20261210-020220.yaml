@@ -11,4 +11,4 @@ body: |-
   `dispatch_search` and `dispatch_related` descriptions name them.
 time: 2026-12-10T02:02:20Z
 custom:
-  Issue: INFRA-8556
+  Issue: pr8524
