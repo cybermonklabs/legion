@@ -92,7 +92,6 @@
         "state": "idle",
         "since": "2126-09-22T14:00:00Z"
       },
-      "phaseEntryRole": "reviewer",
       "treeMovedAt": "2126-09-22T17:24:00Z",
       "quietHours": 0.10833333333333334,
       "tasks": [
@@ -107,6 +106,7 @@
           "role": "reviewer",
           "agent": "reviewer",
           "claim": "legion-legion-legion-208-reviewer",
+          "phaseEntryRole": "reviewer",
           "counts": {
             "pass": 0,
             "rounds": 0

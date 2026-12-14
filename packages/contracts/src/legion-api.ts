@@ -585,6 +585,16 @@ const legionTaskView = z.object({
    * of its own step: `agent` is the plan's name, which is not that claim's where the step is of
    * another role than its agent's own. */
   claim: nonEmptyString.optional(),
+  /** The task's own phase entry (entry 20261214073354): the entry the role of its running step
+   * stands on, the entry of that role the step's claim was last given, and that role, the open
+   * run's, else the step's. The daemon sends each step's entry to that step's own claim, so a
+   * reader tells each task's worker holding its work from one the daemon has still to reach. All
+   * three are absent for a task with no running step, a held task and every task of a held issue;
+   * where `phaseEntryRole` is present, either number is absent where it is 0. A daemon before
+   * that entry writes none of them. */
+  phaseEntry: z.number().int().nonnegative().optional(),
+  givenEntry: z.number().int().nonnegative().optional(),
+  phaseEntryRole: nonEmptyString.optional(),
   holdReason: nonEmptyString.optional(),
   stoppedReason: nonEmptyString.optional(),
   wait: nonEmptyString.optional(),
@@ -1419,11 +1429,13 @@ const legionIssue = z.object({
    * which is why a reader takes both as optional. */
   phaseEntry: z.number().int().nonnegative().optional(),
   givenEntry: z.number().int().nonnegative().optional(),
-  /** The role `phaseEntry` and `givenEntry` are of (contract 20261214073354): the role of the step
-   * whose open run raised `phaseEntry`, else of the running step the plan names at the issue's
-   * phase, and the architect at `admitted`. Several tasks of one issue at several steps leave the
-   * issue's phase naming no role, so a reader names the two numbers' role by this. Absent for a
-   * phase no role works, and from a daemon or for a caller before that contract. */
+  /** The role `phaseEntry` and `givenEntry` are of (entry 20261214073354), where that pair is no
+   * task's: on an issue with no plan rows, the role of its one running step, and the architect at
+   * `admitted`, where no step runs. On an issue whose `tasks` are served, each running task carries
+   * its own pair and role (`tasks[].phaseEntryRole`), and wherever a step runs at the issue's
+   * phase this is absent: the issue's own pair is then its first running step's, kept for a
+   * reader of one worker per issue. Absent too for a phase no role works, and from a daemon or for
+   * a caller before that entry. Where present, either number is absent where it is 0. */
   phaseEntryRole: z.string().optional(),
   /** The two times of a claim's handshake of the last entry it was queued a task of (contract
    * 146): when a task of that entry was first queued to the claim, and when a turn of that
@@ -3891,7 +3903,7 @@ export const LegionDefectWithdrawResponse = z.object({
  * reads that phase to find the handoff record the completion reports, the issue's phase to tell a
  * phase the claim's run has left, and the pull request's state and head to let an implementer's
  * completion in implementing through at the merged head once GitHub deleted the branch; the record
- * route writes both completion keys for the claim the tool names. Each task's agent, state, wait,
+ * route writes both completion keys for the claim the tool names. Each task's claim, state, wait,
  * branch and phase find the claim's delivered task, whose pull request and working copy the
  * handoff reader uses in place of the issue's. A named production-check report reads no issue
  * record.
