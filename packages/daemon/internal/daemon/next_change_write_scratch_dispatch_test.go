@@ -90,14 +90,14 @@ type nextChangeWriteRig struct {
 
 // nextChangeStanding is what the child on its next change holds that the event of the change's own
 // todo write must not move: its generation, its change and its count of changes, its phase, its
-// status, its hold and its gates.
+// status, its hold and the record of its design documents' approval.
 type nextChangeStanding struct {
 	generation, nextChange uint64
 	changes                int
 	phase                  phase.Phase
 	status                 string
 	hold                   *record.Hold
-	gates                  map[record.DesignStep]record.DesignGate
+	approvals              map[record.DesignStep]record.DesignApproval
 }
 
 // newNextChangeWriteRig boots the rig with its gate, its hold and its finish failure at the daemon's
@@ -191,14 +191,14 @@ func (r *nextChangeWriteRig) startChange() {
 func (r *nextChangeWriteRig) standing() nextChangeStanding {
 	r.t.Helper()
 	row := r.issueRow(r.child)
-	var gates map[record.DesignStep]record.DesignGate
+	var approvals map[record.DesignStep]record.DesignApproval
 	r.read(func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		gates, err = r.records.GatesOf(ctx, tx, r.child)
+		approvals, err = r.records.ApprovalsOf(ctx, tx, r.child)
 		return err
 	})
 	return nextChangeStanding{generation: row.Generation, nextChange: row.NextChange, changes: row.NextChanges, phase: row.Phase,
-		status: row.Status, hold: row.Hold, gates: gates}
+		status: row.Status, hold: row.Hold, approvals: approvals}
 }
 
 // read runs read in a read-only transaction of the daemon's store, and fails the test on its error.

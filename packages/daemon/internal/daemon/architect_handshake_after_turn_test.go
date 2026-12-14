@@ -28,17 +28,17 @@ import (
 // when the architect took it. Without them it reads exactly as a root of the release before this
 // one, and as a root that was queued nothing.
 //
-// They outlast the root's move past admitted too. A real architect requests approval and
-// registers its gate in that first turn, so the root then waits on a person, and after the
-// approval it stands in planning. The times are the architect's handshake for the root's current
+// They outlast the root's move past admitted too. A real architect requests approval in that first
+// turn, so the root then waits on a person, and once the person approves and the architect gives
+// its plan it stands in planning. The times are the architect's handshake for the root's current
 // generation, and they stay on the root through those phases, read as the architect's
 // (dispatch://INFRA-2614/comment/03dd9487-b44d-4508-bc0e-268fe951b17e, and k5 of the
 // Verification document at version 10).
 //
 // The path is main's own: admission queues the start, the outbox runner launches the architect on
 // it, the agent comes up and is prompted the task, and the turn that task starts runs and ends.
-// The two later phases are written onto the root's record, as the gate's registration and its
-// approval would leave it.
+// The two later phases are written onto the root's record, as the approval request and the
+// person's approval would leave it.
 func TestTheArchitectHandshakeOutlastsTheTurnThatConfirmedIt(t *testing.T) {
 	t.Parallel()
 	r := newMainPathRig(t, true)
@@ -97,7 +97,7 @@ func TestTheArchitectHandshakeOutlastsTheTurnThatConfirmedIt(t *testing.T) {
 		to      phase.Phase
 		waiting *record.Awaiting
 	}{
-		{phase.AwaitingPerson, &record.Awaiting{GateVersion: 1, Artifact: "artifact-root", Since: record.EventMark{Seq: r.nextSeq()}}},
+		{phase.AwaitingPerson, &record.Awaiting{Ask: "ask-root", Since: record.EventMark{Seq: r.nextSeq()}}},
 		{phase.Planning, nil},
 	} {
 		root := r.issue()

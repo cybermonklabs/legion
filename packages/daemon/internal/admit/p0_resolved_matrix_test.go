@@ -166,7 +166,7 @@ func assertStandsAs(t *testing.T, pool *pgxpool.Pool, key string, kind record.Li
 	t.Helper()
 	entry, stands := lineEntryOf(t, pool, key)
 	if !stands {
-		t.Fatalf("%s stands nowhere in the waiting line %v, want it there as %s", key, waitingLine(t, pool, testProject, nil), kind)
+		t.Fatalf("%s stands nowhere in the waiting line %v, want it there as %s", key, waitingLine(t, pool, testProject), kind)
 	}
 	if entry.Kind != kind || entry.Part != part || entry.Holds != holds {
 		t.Fatalf("%s stands in the line as %s in part %s holding a slot %t, want %s in part %s holding a slot %t",
@@ -550,7 +550,7 @@ func TestAnExplicitAndAnInheritedP0IssueAreTreatedAlike(t *testing.T) {
 
 				tick(t, pool, admission, "tick")
 
-				if line, want := waitingLine(t, pool, testProject, nil), []string{"LEGION-8", "LEGION-9", "LEGION-80"}; !reflect.DeepEqual(line, want) {
+				if line, want := waitingLine(t, pool, testProject), []string{"LEGION-8", "LEGION-9", "LEGION-80"}; !reflect.DeepEqual(line, want) {
 					t.Fatalf("the waiting line is %v, want %v: the %s and the %s P0 issue by their rank, ahead of the P1 root ranked first",
 						line, want, first.name, second.name)
 				}
@@ -597,7 +597,7 @@ func TestAnExplicitAndAnInheritedP0IssueAreTreatedAlike(t *testing.T) {
 				if !holdsSlot(t, pool, "LEGION-80") {
 					t.Fatal("LEGION-80, at P2, holds no slot: the cap had a row free, so this case does not show the bound alone held LEGION-9")
 				}
-				if line := waitingLine(t, pool, testProject, nil); len(line) == 0 || line[0] != "LEGION-9" {
+				if line := waitingLine(t, pool, testProject); len(line) == 0 || line[0] != "LEGION-9" {
 					t.Fatalf("the waiting line is %v, want LEGION-9 first: a P0 issue at the bound waits first", line)
 				}
 			})
@@ -616,7 +616,7 @@ func TestAnExplicitAndAnInheritedP0IssueAreTreatedAlike(t *testing.T) {
 		tick(t, pool, admission, "tick")
 
 		assertRowHolders(t, pool, "LEGION-1", "LEGION-2")
-		if line, want := waitingLine(t, pool, testProject, nil), []string{"LEGION-9", "LEGION-971"}; !reflect.DeepEqual(line, want) {
+		if line, want := waitingLine(t, pool, testProject), []string{"LEGION-9", "LEGION-971"}; !reflect.DeepEqual(line, want) {
 			t.Fatalf("the waiting line is %v, want %v: Dispatch puts the explicit P0 before the member with no priority", line, want)
 		}
 		if got := waitingView(t, pool, "LEGION-9")["priority"]; got != float64(0) {
@@ -1205,7 +1205,7 @@ func TestTheOrderWithinABandIsKeptForExplicitAndInheritedP0(t *testing.T) {
 			p0Queued(t, pool, p1First, "0", record.P1, nil)
 			tick(t, pool, quiet(t, 0), "read-the-line")
 
-			if got := waitingLine(t, pool, testProject, nil); !reflect.DeepEqual(got, want) {
+			if got := waitingLine(t, pool, testProject); !reflect.DeepEqual(got, want) {
 				t.Fatalf("the waiting line is %v, want %v", got, want)
 			}
 		})

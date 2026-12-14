@@ -3,15 +3,13 @@ package workflow
 import (
 	"context"
 	"reflect"
+	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -27,7 +25,7 @@ const heldParentNeverReleased = "LEGION-211"
 // (intake.HeldParentRetroStarts), written out so the words are held here.
 const retroHeldStarts = "Legion starts its merger and its retro together, or its retro alone on a run that started before this release, " +
 	"by itself once nothing holds it any longer: no issue beneath it is still in the workflow and not in verifying, " +
-	"no root that rests on its approval is still in the workflow, and no Dispatch child of it is open."
+	"and no Dispatch child of it is open."
 
 // reviewingWithoutAcceptance walks key, a root at admitted with its open pull request, through the
 // plan `implementer reviewer` to its reviewing at step 2, on today's line (walksTodaysLine), whose
@@ -119,130 +117,6 @@ func retryRefusedWith(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, mes
 	}
 }
 
-// heldForARestingRoot is P (LEGION-100), walking `implementer reviewer`, held before its retro by
-// the reviewer's pass while R (LEGION-208), a view root of its own tree, has its spec step waiting
-// on P's open approval request ask-100, and by nothing else.
-func heldForARestingRoot(t *testing.T) (*pgxpool.Pool, *Engine) {
-	t.Helper()
-	pool := migratedPool(t)
-	engine := gatedStepEngine(config.DesignGateRootIssues, nil)
-	seedIssue(t, pool, record.Issue{Key: basisAncestor, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: basisAncestor, Project: "LEGION", Title: "ancestor", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "T", LastDispatchSeq: 1})
-	seedTreeLifecycle(t, pool, basisAncestor)
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: basisAncestor, Repo: "sjawhar/legion", Number: 41,
-		Branch: "legion/" + basisAncestor, HeadSHA: "head", Failing: []string{}})
-	reviewingWithoutAcceptance(t, pool, engine, basisAncestor)
-	// R, a view on P, admitted in its own tree as seedGatedTree records it, its spec step waiting
-	// on P's approval request.
-	seedIssue(t, pool, record.Issue{Key: gatedRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: gatedRoot, Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U",
-		HandedOver: true, LastDispatchSeq: 1, ViewOf: basisAncestor})
-	seedSlot(t, pool, record.Slot{Issue: gatedRoot, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
-	seedTreeLifecycle(t, pool, gatedRoot)
-	seedArchitectClaim(t, pool, gatedRoot)
-	waiting := pendingBasis()
-	waiting.RegisteredAt = basisEngineNow
-	seedGate(t, pool, record.PendOnBasis(record.DesignGate{Issue: gatedRoot, ArtifactID: gateDoc, LatestVersion: 4}, *waiting, "ask-100"))
-
-	approvesReviewOf(t, pool, engine, basisAncestor)
-
-	heldBeforeItsRetro(t, pool, engine, basisAncestor, "after the reviewer's pass")
-	return pool, engine
-}
-
-// A parent whose plan has no acceptance step passes its last step while a root of another tree
-// rests on its approval (dispatch://INFRA-3320 R8): P (LEGION-100) walks `implementer reviewer`,
-// and R (LEGION-208), a view root of its own tree, has its spec step waiting on P's open approval
-// request. The checks of the issues under an ancestor prove its requirements together, so P is
-// accepted only after R, which no sign-off reads on such a plan. So the reviewer's pass holds P
-// before its retro: held from retro for its children, accepted by nothing, R's wait on P's request
-// standing, and P's architect told once which root holds it, in the words of the sign-off's
-// refusal. A retry of the hold is refused naming R. R's leave of the workflow ends the hold with
-// nobody acting: P's retro starts in the fact of the leave, which writes no issue of P's tree. The
-// release accepts P (record.Accepted), so it ends the wait of every step of another root on P's
-// request (startMove): here LEGION-207's, a root out of the workflow that holds nothing, whose step
-// still waits as a release that ended no such wait at a root's leave left it (a rollback, then
-// this release again).
-func TestARootRestingOnAParentHoldsItsRetroUntilTheRootLeaves(t *testing.T) {
-	t.Parallel()
-	pool, engine := heldForARestingRoot(t)
-	if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; !gate.PendingOnBasis() || gate.Basis.Pending.Ask != "ask-100" {
-		t.Fatalf("R's spec step after P's hold = %#v, want it still waiting on ask-100: nothing accepted P", gate)
-	}
-	if ended := noticesOfKind(t, pool, gatedRoot, "basis-ended"); len(ended) != 0 {
-		t.Fatalf("R was told %+v, want no basis-ended notice: its wait on P stands", ended)
-	}
-	want := []record.Notice{{Kind: "retro-held", Role: claim.RoleImplementer, Phase: phase.Retro, Reason: "LEGION-100 passed its last step, and Legion holds it before its retro " +
-		"while these roots that rest on its approval are still in the workflow: LEGION-208 (its spec step, in admitted). " +
-		"The design-gate step of each rests on an approval of LEGION-100, so LEGION-100 is accepted after them. " +
-		"Each is a tree of its own: its own architect, or a person, moves it. " + retroHeldStarts}}
-	if got := noticesOf(t, pool, basisAncestor, "retro-held"); !reflect.DeepEqual(got, want) {
-		t.Fatalf("the retro-held notices of P = %+v, want %+v", got, want)
-	}
-	retryRefusedWith(t, pool, engine, basisAncestor, "LEGION-100 waits before its retro while these roots that rest on its approval are still in the workflow: "+
-		"LEGION-208 (its spec step, in admitted). "+retroHeldStarts+" This retry changed nothing.")
-	const leftWaiting = "LEGION-207"
-	seedAt(t, pool, record.Issue{Key: leftWaiting, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: leftWaiting, Project: "LEGION", Title: "left", Phase: phase.Done, Generation: 1, Status: "done", Rank: "S", LastDispatchSeq: 1}, phase.Done)
-	waiting := pendingBasis()
-	waiting.RegisteredAt = basisEngineNow
-	seedGate(t, pool, record.PendOnBasis(record.DesignGate{Issue: leftWaiting, ArtifactID: "artifact-207", LatestVersion: 4}, *waiting, "ask-100"))
-
-	closeIssue(t, pool, engine, gatedRoot, "", "done", 20)
-
-	assertWalksAt(t, pool, engine, basisAncestor, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
-	if got := issueOf(t, pool, engine, basisAncestor); got.Hold != nil || !record.Accepted(got) {
-		t.Fatalf("P after R left = %s with hold %+v, want its retro started and P accepted", got.Phase, got.Hold)
-	}
-	if gate := gatesOf(t, pool, leftWaiting)[record.DesignStepSpec]; gate.Basis != nil {
-		t.Fatalf("the spec step of %s after P's release = %#v, want its wait on ask-100 ended: the release accepts P", leftWaiting, gate)
-	}
-	if starts := startsIn(t, pool, basisAncestor, claim.RoleImplementer, phase.Retro); len(starts) != 1 {
-		t.Fatalf("R's leave wrote %d starts of P's retro, want one", len(starts))
-	}
-	if got := noticesOf(t, pool, basisAncestor, "retro-held"); len(got) != 1 {
-		t.Fatalf("P was told %d retro-held notices in all, want the one of its hold", len(got))
-	}
-}
-
-// A parent held before its retro by a root that rests on its approval, and by nothing else, is
-// released once that root's step stops waiting on its approval request while the root stays in
-// the workflow (dispatch://INFRA-3320 R8): here a session closes P's request ask-100 with no
-// approval, which queues R's pending-basis seed, and the seed's read of Dispatch, which shows the
-// request closed, ends R's wait (tellPendingEnded) and leaves R's step resting on nothing. That
-// fact writes no issue of P's tree, so its settle reads P's tree only because the end names P to
-// it (restEnded), and P's retro starts in that fact, with nobody acting.
-func TestTheEndOfAWaitOnTheParentsRequestStartsItsHeldRetro(t *testing.T) {
-	t.Parallel()
-	pool, engine := heldForARestingRoot(t)
-	apply := applyFacts(t, pool, engine)
-
-	if result := apply("request-closed", intake.DispatchAskClosed{Key: basisAncestor, Ask: "ask-100", Kind: record.AskApproval,
-		Artifact: basisDoc, State: "resolved", Actor: dispatch.Actor{Kind: "session", ID: "session-other"}, Mark: askSeq(61)}); result.Refusal != nil {
-		t.Fatalf("the close of ask-100 was refused: %+v", result.Refusal)
-	}
-	if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; !gate.PendingOnBasis() {
-		t.Fatalf("R's spec step after the close = %#v, want it still waiting: the close queues its seed and ends nothing", gate)
-	}
-	if result := apply("request-closed-read", closedBy(dispatch.Actor{Kind: "session", ID: "session-other"}, ancestorAtWork)); result.Refusal != nil {
-		t.Fatalf("the seed's read of the closed request was refused: %+v", result.Refusal)
-	}
-
-	if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; gate.Basis != nil || gate.RestsOnIssue(basisAncestor) {
-		t.Fatalf("R's spec step after the close = %#v, want its wait ended and resting on nothing", gate)
-	}
-	if root := issueOf(t, pool, engine, gatedRoot); !record.InWorkflow(root) {
-		t.Fatalf("R after the close = %s, want it still in the workflow: only its wait on P ended", root.Phase)
-	}
-	assertWalksAt(t, pool, engine, basisAncestor, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
-	if got := issueOf(t, pool, engine, basisAncestor); got.Hold != nil || !record.Accepted(got) {
-		t.Fatalf("P after the end of R's wait = %s with hold %+v, want its retro started and P accepted", got.Phase, got.Hold)
-	}
-	if starts := startsIn(t, pool, basisAncestor, claim.RoleImplementer, phase.Retro); len(starts) != 1 {
-		t.Fatalf("the end of R's wait wrote %d starts of P's retro, want one", len(starts))
-	}
-}
-
 // A parent whose plan has no acceptance step passes its last step while a Dispatch child of it
 // that its architect filed and never released is open (dispatch://INFRA-3320 R8, record.ChildOpen):
 // the child has no record, so nothing beneath the parent is in the workflow, and only the mirror of
@@ -275,4 +149,67 @@ func TestAChildNeverReleasedHoldsAParentBeforeItsRetro(t *testing.T) {
 	}
 	retryRefusedWith(t, pool, engine, "LEGION-208", "LEGION-208 waits before its retro while these Dispatch children of it are open: LEGION-211 (backlog). "+
 		retroHeldStarts+" This retry changed nothing.")
+}
+
+// A hold refuses the sign-off and the close of a root whatever its code (acceptanceHold.refusal):
+// each hold acceptanceHeld answers has its texts in the one table (acceptanceHolds), a refusal for
+// both acts, the words naming its issues and what its retro-held notice tells the owner, a hold the
+// table does not name refuses both with its own code and the issues it names rather than letting
+// either through, and no hold refuses nothing.
+func TestEveryAcceptanceHoldRefusesBothActs(t *testing.T) {
+	t.Parallel()
+	acts := []architectAct{actSignOff, actCloseRoot}
+	for _, code := range []string{signOffChildInWorkflow, signOffChildOpen} {
+		if _, named := acceptanceHolds[code]; !named {
+			t.Errorf("the hold %s has no texts in acceptanceHolds", code)
+		}
+	}
+	for code, texts := range acceptanceHolds {
+		for _, act := range acts {
+			if texts.refusals[act] == "" {
+				t.Errorf("the hold %s has no refusal text for %s", code, act)
+			}
+		}
+		if texts.holding == "" || texts.retro == "" {
+			t.Errorf("the hold %s has the words %q naming its issues and %q for its retro-held notice, want both", code, texts.holding, texts.retro)
+		}
+	}
+	unnamed := acceptanceHold{code: "SIGNOFF_A_HOLD_NOT_IN_THE_TABLE", names: "LEGION-9"}
+	for _, act := range acts {
+		result, refuses := unnamed.refusal(act, "LEGION-8", "")
+		if !refuses || result.Refusal == nil || result.Refusal.Code != unnamed.code || !strings.Contains(result.Refusal.Message, "LEGION-9") {
+			t.Errorf("%s under a hold the table does not name = %t, %+v; want it refused with %s, naming LEGION-9", act, refuses, result.Refusal, unnamed.code)
+		}
+	}
+	if result, refuses := (acceptanceHold{}).refusal(actSignOff, "LEGION-8", ""); refuses || result.Refusal != nil {
+		t.Errorf("the sign-off under no hold = %t, %+v; want it not refused", refuses, result.Refusal)
+	}
+}
+
+// A sign-off's refusal over children says where a held acceptance goes back once no child is open:
+// the first step of the issue's walk after the implementer's (heldAcceptanceBack,
+// record.ReturnStep). Today's line keeps its words, testing; a walk of an implementer, a reviewer
+// and the owner's acceptance goes back to reviewing, and one of an implementer and the owner's
+// acceptance alone to accepting, the start it held, with no step named.
+func TestASignOffRefusalNamesTheStepAHeldAcceptanceGoesBackTo(t *testing.T) {
+	t.Parallel()
+	held := acceptanceHold{code: signOffChildOpen, names: "LEGION-209 (todo)"}
+	for _, tc := range []struct {
+		name string
+		w    Walk
+		says string
+	}{
+		{name: "today's line", w: todaysWalk(), says: "goes back by itself to the start it held, a held acceptance as testing; otherwise sign off again."},
+		{name: "implementer reviewer acceptance", w: Walk{Line: []phase.Phase{phase.Implementing, phase.Reviewing, phase.Accepting, phase.Retro, phase.Merging}},
+			says: "goes back by itself to the start it held, a held acceptance as reviewing; otherwise sign off again."},
+		{name: "implementer acceptance", w: Walk{Line: []phase.Phase{phase.Implementing, phase.Accepting, phase.Retro, phase.Merging}},
+			says: "goes back by itself to the start it held; otherwise sign off again."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, refuses := held.refusal(actSignOff, "LEGION-208", heldAcceptanceBack(tc.w))
+			if !refuses || result.Refusal == nil || !strings.Contains(result.Refusal.Message, tc.says) {
+				t.Fatalf("the sign-off's refusal = %t, %+v; want it to say %q", refuses, result.Refusal, tc.says)
+			}
+		})
+	}
 }

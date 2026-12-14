@@ -16,41 +16,33 @@ import (
 )
 
 // The spec's rule, restored: a root enters awaiting_person only while it holds an admission
-// row, so only a root whose design gate has never opened, whose architect is writing the spec
-// and holds the whole of the tree's work (dispatch://INFRA-980, "Which issue needs a slot",
-// line 65).
+// row, so only a root whose design is not complete, whose architect is writing the spec and holds
+// the whole of the tree's work (dispatch://INFRA-980, "Which issue needs a slot", line 65).
 //
-// A root whose gate has opened waits for its children instead. While it holds its row, the row
-// alone cannot tell the two apart: rule 0 reads the row to say the daemon has started this root
-// at all, and AtWork is what says its architect still has work of its own to hand over. (Such a
-// root gives its row back while an open child holds its first phase, as any started issue that
-// waits on another issue does, blockers.waitsOf; this test reads the decision with the row held.)
-// Sending such a root into
+// A root whose design is complete (its plan given, record.ReadDesigned) has its tasks and its
+// children do the work instead. While it holds its row, the row alone cannot tell the two apart:
+// rule 0 reads the row to say the daemon has started this root at all, and AtWork is what says its
+// architect still has work of its own to hand over. (Such a root gives its row back while an open
+// child holds its first phase, as any started issue that waits on another issue does,
+// blockers.waitsOf; this test reads the decision with the row held.) Sending such a root into
 // awaiting_person takes every first-phase member of its tree out of the waiting line
-// (record.Waiting drops the members of a root waiting on a person), so the children it is
-// waiting for can never start; the controller is told of a wait the root has no work for; and
-// the next pass answers the wait as an approval, because the gate is open, which clears what
-// the architect handed to the person.
-func TestARootWhoseGateHasOpenedEntersNoWaitOnAPerson(t *testing.T) {
+// (record.Waiting drops the members of a root waiting on a person), so the children it is waiting
+// for can never start, and the controller is told of a wait the root has no work for.
+func TestARootWhoseDesignIsCompleteEntersNoWaitOnAPerson(t *testing.T) {
 	t.Parallel()
 	root := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Project: "LEGION", Phase: phase.Admitted,
 		Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", HandedOver: true, DeclaredSeq: 9}
-	approved := 1
-	opened := record.DesignGate{Issue: root.Key, Step: record.DesignStepSpec, ArtifactID: "spec", LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true}
-	rows := map[record.DesignStep]record.DesignGate{record.DesignStepSpec: opened}
 
-	decision := decideAwait(awaitView{Root: root, Slotted: true, Gates: rows})
+	decision := decideAwait(awaitView{Root: root, Slotted: true, Designed: true})
 	if decision.Act != actStay {
-		t.Fatalf("the decision for a root whose gate has opened = %+v, want it left where it stands: its architect has no work of its own to hand over, and its children are waiting for their rows", decision)
+		t.Fatalf("the decision for a root whose design is complete = %+v, want it left where it stands: its architect has no work of its own to hand over, and its children are waiting for their rows", decision)
 	}
 
-	// The control: the same root before its gate ever opened, where the architect is writing the
-	// spec, is not stopped by this rule — whatever the rest of the rules then decide, rule 0 is
+	// The control: the same root before its design is complete, where the architect is writing
+	// the spec, is not stopped by this rule — whatever the rest of the rules then decide, rule 0 is
 	// not what answers it.
-	writing := opened
-	writing.ApprovedVersion, writing.EverOpened = nil, false
-	if decision := decideAwait(awaitView{Root: root, Slotted: true, Gates: map[record.DesignStep]record.DesignGate{record.DesignStepSpec: writing}}); decision.Why == neverStarted {
-		t.Fatalf("a root whose gate has never opened and holds its row is stopped by the row rule: that root is the one the wait is for")
+	if decision := decideAwait(awaitView{Root: root, Slotted: true}); decision.Why == neverStarted {
+		t.Fatalf("a root whose design is not complete and holds its row is stopped by the row rule: that root is the one the wait is for")
 	}
 }
 
@@ -63,7 +55,7 @@ func TestARootWhoseGateHasOpenedEntersNoWaitOnAPerson(t *testing.T) {
 const neverStarted = "the daemon has not started it, so it holds no admission slot"
 
 // A root that gave its row back to wait on its open child was started, though it holds no row:
-// rule 0 keeps it out of a wait on a person because its gate has opened, and says so, never
+// rule 0 keeps it out of a wait on a person because its design is complete, and says so, never
 // that the daemon has not started it. The debug log of ReconcileAwaiting prints this reason.
 func TestARootReleasedForAWaitIsNotReadAsNeverStarted(t *testing.T) {
 	t.Parallel()
@@ -71,8 +63,7 @@ func TestARootReleasedForAWaitIsNotReadAsNeverStarted(t *testing.T) {
 	released := time.Date(2026, 9, 22, 22, 0, 0, 0, time.UTC)
 	view.Root.Phase, view.Root.ReleasedForWaitAt = phase.Admitted, &released
 	view.Slotted = false
-	view.Gates = specGates(record.DesignGate{Issue: view.Root.Key, Step: record.DesignStepSpec, ArtifactID: "spec",
-		LatestVersion: 1, ApprovedVersion: new(1), EverOpened: true})
+	view.Designed = true
 	decision := decideAwait(view)
 	const opened = "it is not an admitted root of a tree in the workflow whose spec its architect is still writing"
 	if decision.Act != actStay || decision.Why != opened {

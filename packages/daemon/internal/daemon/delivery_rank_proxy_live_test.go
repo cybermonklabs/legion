@@ -312,8 +312,7 @@ func (p *deliveryRankProof) unreadBoards(cap int) (*rankProject, *rankProject, *
 func (r *rankProject) putWorkerHolder(title string) scratchIssue {
 	working := r.file(title, 2, nil)
 	grant := r.admit(working.Key)
-	r.registerGate(working.Key, working.PrimaryArtifactID, grant)
-	r.approve(working.PrimaryArtifactID)
+	r.giveDesign(working.Key, grant)
 	r.workerTask(working, claim.RolePlanner, phase.Planning)
 	return working
 }

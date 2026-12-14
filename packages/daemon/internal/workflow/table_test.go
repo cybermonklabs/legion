@@ -11,7 +11,7 @@ import (
 )
 
 var allWorkflowTriggers = []TriggerKind{
-	TriggerGateOpened, TriggerPlannerCompleted, TriggerImplementationReady, TriggerTesterPassed,
+	TriggerFirstPhase, TriggerPlannerCompleted, TriggerImplementationReady, TriggerTesterPassed,
 	TriggerTesterFailed, TriggerReviewApproved, TriggerReviewRejected, TriggerStepPassed, TriggerStepFailed,
 	TriggerRetroCompleted, TriggerPullRequestMerged, TriggerChecksPassed, TriggerSignOff, TriggerBackward,
 }
@@ -42,7 +42,7 @@ var testLines = [][]phase.Phase{
 // rows.
 func todaysTable() []Row {
 	rows := []Row{
-		{From: phase.Admitted, Trigger: TriggerGateOpened, Guard: allow, To: phase.Planning, Effects: []EffectKind{EffectStart, EffectNotice}},
+		{From: phase.Admitted, Trigger: TriggerFirstPhase, Guard: allow, To: phase.Planning, Effects: []EffectKind{EffectStart, EffectNotice}},
 		{From: phase.Planning, Trigger: TriggerPlannerCompleted, Guard: allow, To: phase.Implementing, Effects: []EffectKind{EffectStart, EffectNotice}},
 		{From: phase.Implementing, Trigger: TriggerImplementationReady, Guard: func(s Snapshot) bool { return s.HasOpenOrMergedPR }, To: phase.Testing, Effects: []EffectKind{EffectStart, EffectNotice}},
 		{From: phase.Testing, Trigger: TriggerTesterPassed, Guard: allow, To: phase.Reviewing, Effects: []EffectKind{EffectStart, EffectNotice}},
@@ -72,7 +72,7 @@ func TestAWalkWithNoPlanRowsMovesByTodaysTable(t *testing.T) {
 	if len(got) != len(want) {
 		t.Fatalf("the table of a walk with no plan rows has %d rows, want today's %d", len(got), len(want))
 	}
-	snapshots := []Snapshot{{}, {HasOpenOrMergedPR: true}, {GateOpen: true}, {HasOpenOrMergedPR: true, GateOpen: true}, {CloseWaits: true}, {HasOpenOrMergedPR: true, CloseWaits: true}}
+	snapshots := []Snapshot{{}, {HasOpenOrMergedPR: true}, {CloseWaits: true}, {HasOpenOrMergedPR: true, CloseWaits: true}}
 	for i := range want {
 		g, w := got[i], want[i]
 		if g.From != w.From || g.Trigger != w.Trigger || g.To != w.To || !slices.Equal(g.Effects, w.Effects) {
@@ -408,15 +408,15 @@ func hasBackwardRow(rows []Row, from, to phase.Phase) bool {
 	return false
 }
 
-// workflowTransitionRequired says whether line declares a row of from on trigger: the gate's
-// opening out of admitted, each step phase of the line on its role's trigger, the returns of a
+// workflowTransitionRequired says whether line declares a row of from on trigger: the first phase
+// out of admitted, each step phase of the line on its role's trigger, the returns of a
 // tester, a reviewer and a step that runs as step the line holds, and a move back from each phase
 // of the line with a phase before it. A head that conflicts with its base asks for no row: it
 // moves no phase.
 func workflowTransitionRequired(line []phase.Phase, from phase.Phase, trigger TriggerKind) bool {
 	in := func(p phase.Phase) bool { return from == p && slices.Contains(line, p) }
 	switch trigger {
-	case TriggerGateOpened:
+	case TriggerFirstPhase:
 		return from == phase.Admitted
 	case TriggerPlannerCompleted:
 		return in(phase.Planning)
@@ -449,7 +449,7 @@ func workflowTransitionRequired(line []phase.Phase, from phase.Phase, trigger Tr
 // implementing on a return, and done on the checks' pass out of verifying.
 func wantTarget(line []phase.Phase, from phase.Phase, trigger TriggerKind) (phase.Phase, bool) {
 	switch trigger {
-	case TriggerGateOpened:
+	case TriggerFirstPhase:
 		return line[0], true
 	case TriggerTesterFailed, TriggerReviewRejected, TriggerStepFailed:
 		return phase.Implementing, true
@@ -494,7 +494,7 @@ func namedIgnore(current phase.Phase, trigger TriggerKind) string {
 // admission pass that finds no open child under it, so the table has no row out of the phase, and
 // a fact that would move a phase is recorded where it lands and starts nothing.
 var awaitingChildrenIgnores = map[TriggerKind]string{
-	TriggerGateOpened:          "a parent in awaiting_children has started its phases, so no gate's opening starts its first",
+	TriggerFirstPhase:          "a parent in awaiting_children has started its phases, so no first phase starts again",
 	TriggerPlannerCompleted:    "the planner's completion of a phase the wait stopped is refused, HANDOFF_NOT_CURRENT_PHASE",
 	TriggerImplementationReady: "the implementer's completion of a phase the wait stopped is refused, HANDOFF_NOT_CURRENT_PHASE; a push of its moves the head and nothing else",
 	TriggerTesterPassed:        "the tester's completion of a phase the wait stopped is refused, HANDOFF_NOT_CURRENT_PHASE",

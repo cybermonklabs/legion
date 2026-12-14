@@ -34,11 +34,9 @@
       "linked": false
     }
   ],
-  "gatedSteps": [
+  "approvals": [
     {
-      "step": "spec",
-      "approvedVersion": null,
-      "status": "unregistered"
+      "step": "spec"
     }
   ],
   "slot": {

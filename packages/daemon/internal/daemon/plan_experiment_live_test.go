@@ -142,8 +142,9 @@ func (l *experimentLive) groupRecorded() {
 }
 
 // ownerPlanTaken: the owner of the first issue of the arm a writes plan.md with `dispatch
-// artifact` and gives it with register_plan, which takes it; once its gate opens, the issue's run
-// starts at implementing, the plan's first step, on the plan of the source owner.
+// artifact` and gives it with register_plan, which takes it and completes the issue's design; once
+// the person approves its spec, the issue's run starts at implementing, the plan's first step, on
+// the plan of the source owner.
 func (l *experimentLive) ownerPlanTaken() {
 	issue := l.drawnA[0]
 	document := l.writePlan(issue.Key)
@@ -155,14 +156,15 @@ func (l *experimentLive) ownerPlanTaken() {
 	if ran.firstStep != phase.Implementing || ran.source != record.PlanSourceOwner || ran.variant != "a" || ran.plan != string(config.PlanGroupOwner) {
 		l.t.Fatalf("%s came to %+v; want the arm a, whose plan is owner, and its run at implementing on the owner's plan", issue.Key, ran)
 	}
-	l.note("its gate opened: %s runs at %s on the plan of the source %s", issue.Key, ran.firstStep, ran.source)
+	l.note("its spec approved: %s runs at %s on the plan of the source %s", issue.Key, ran.firstStep, ran.source)
 }
 
 // defaultNotTaken: the daemon is stopped and booted again with the arm b in force, and a third
 // issue is handed to Legion. Its owner writes plan.md and gives it with register_plan twice, and
-// each send is answered 409 PLAN_NOT_TAKEN with the group's sentence; once its gate opens, its run
-// starts at planning, the project's default steps, on the plan of the source default. `legion
-// state` then counts the two issues of a beside the one of b: each keeps the arm of its draw.
+// each send is answered 409 PLAN_NOT_TAKEN with the group's sentence; once the person approves its
+// spec, its run starts at planning, the project's default steps, on the plan of the source default.
+// `legion state` then counts the two issues of a beside the one of b: each keeps the arm of its
+// draw.
 func (l *experimentLive) defaultNotTaken() {
 	l.r.d.stop()
 	rebindHeldPorts(l.t, &l.r.cfg)
@@ -185,7 +187,7 @@ func (l *experimentLive) defaultNotTaken() {
 	if ran.firstStep != phase.Planning || ran.source != record.PlanSourceDefault || ran.variant != "b" || ran.plan != string(config.PlanGroupDefault) {
 		l.t.Fatalf("%s came to %+v; want the arm b, whose plan is default, and its run at planning on the default steps", issue.Key, ran)
 	}
-	l.note("its gate opened: %s runs at %s on the plan of the source %s", issue.Key, ran.firstStep, ran.source)
+	l.note("its spec approved: %s runs at %s on the plan of the source %s", issue.Key, ran.firstStep, ran.source)
 	const counted = "planning: 3 issues — 2 a (on), 1 b (on)"
 	if state := l.legionState(); !slices.Contains(strings.Split(state, "\n"), counted) {
 		l.t.Fatalf("`legion state` after the second boot printed no line %q:\n%s", counted, state)
@@ -254,12 +256,11 @@ func (l *experimentLive) writePlan(key string) string {
 	return ""
 }
 
-// firstStep opens issue's gate as the person does, waits for its run to start, and reads from the
-// daemon's database the row of planning it holds, the phase its run started in and the source of
-// the plan it walks.
+// firstStep approves issue's spec as the person does, waits for its run to start, and reads from
+// the daemon's database the row of planning it holds, the phase its run started in and the source
+// of the plan it walks.
 func (l *experimentLive) firstStep(issue experimentIssue) drawnIssue {
 	l.t.Helper()
-	l.r.registerGate(issue.Key, issue.PrimaryArtifactID, issue.grant)
 	l.r.approve(issue.PrimaryArtifactID)
 	settled(l.t, l.r.d, "start the first step of "+issue.Key, func(s api.State) bool {
 		started := s.Issues[issue.Key].Phase

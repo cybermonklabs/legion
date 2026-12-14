@@ -211,8 +211,8 @@ func TestEachReadingKindWritesItsBlockers(t *testing.T) {
 }
 
 // An event that moves a child to another parent is in the copy before that same event's decisions
-// read it: P is a root at admitted whose design gate is open, and its one open child C, in backlog
-// under P in the copy at 5, holds P's first phase by the children-first rule
+// read it: P is a root at admitted whose design is complete, its plan given, and its one open child
+// C, in backlog under P in the copy at 5, holds P's first phase by the children-first rule
 // (record.ChildrenFirstCandidates, record.ChildWaitsOf), with a slot free. A fact that changes
 // nothing leaves P waiting. C's event at 6 shows C under another parent, and after that one fact P
 // has started its first phase: the event's own admission pass read C under its new parent, so the
@@ -225,23 +225,26 @@ func TestAnEventsParentIsInTheCopyBeforeItsDecisions(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	w := copyRuntime(t, pool, &copyBoard{}, 1)
 	// The seeds of admit's children-first tests (cfTree, seedMirrorChild): the root holds its
-	// slot at admitted, its tree runs and its spec's gate is registered and not yet approved.
+	// slot at admitted and its tree runs.
 	seedTickIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "CAPTURE", Title: root, Tree: root, Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true})
 	holdSlot(t, pool, root)
 	openTree(t, pool, "CAPTURE", root)
 	seedTickMirror(t, pool, root, "in_progress", 1)
-	putOutboxGate(t, pool, record.NewStore(), record.DesignGate{Issue: root, ArtifactID: "artifact-1", LatestVersion: 1})
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutDispatchIssue(ctx, tx, record.DispatchReading{Key: child, Project: "CAPTURE", Seq: 5,
+		records := record.NewStore()
+		stored, err := records.Issue(ctx, tx, root)
+		if err != nil || stored == nil {
+			return fmt.Errorf("read %s: %v", root, err)
+		}
+		if err := giveRootPlan(ctx, tx, records, *stored); err != nil {
+			return err
+		}
+		return records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: child, Project: "CAPTURE", Seq: 5,
 			Status: record.Carry("backlog"), Parent: record.Carry(root), Blockers: record.Carry[[]string](nil)})
 	}); err != nil {
-		t.Fatalf("seed the copy's row of %s: %v", child, err)
+		t.Fatalf("give %s its plan and seed the copy's row of %s: %v", root, child, err)
 	}
-	// A person's approval of the root's spec opens its gate (admit's openGate).
-	applyCopyFact(t, w, "dispatch", "gate-approved", intake.DispatchArtifact{Key: root, ArtifactID: "artifact-1",
-		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: time.Now().Add(-time.Hour).UTC()}, Actor: dispatch.Actor{Kind: "user", ID: "alice"}})
-
 	applyCopyFact(t, w, "controller", "tick", intake.ControllerTick{})
 	if got := recordedPhase(t, w, root); got != phase.Admitted {
 		t.Fatalf("%s after a fact that changes nothing = %s, want it at admitted: %s, open under it, holds its first phase", root, got, child)
@@ -468,9 +471,9 @@ func recordedPhase(t *testing.T, w *workflowRuntime, key string) phase.Phase {
 }
 
 // seedLiveTree records tree as a running root of this project in planning, as api's
-// adoptionHarness records its live tree: holding an admission slot, its tree lifecycle open under
-// the workflow and its spec's gate approved, so a todo child that joins it with a slot free
-// starts planning at once.
+// adoptionHarness records its live tree: holding an admission slot and its tree lifecycle open
+// under the workflow, so a todo child that joins it with a slot free starts planning at once: a
+// child's first phase waits for no design of its root.
 func seedLiveTree(t *testing.T, pool *store.Pool, tree string) {
 	t.Helper()
 	seedTickIssue(t, pool, record.Issue{Key: tree, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -478,6 +481,4 @@ func seedLiveTree(t *testing.T, pool *store.Pool, tree string) {
 		HandedOver: true, LastDispatchSeq: 1})
 	holdSlot(t, pool, tree)
 	openTree(t, pool, "CAPTURE", tree)
-	approved := 1
-	putOutboxGate(t, pool, record.NewStore(), record.DesignGate{Issue: tree, ArtifactID: "artifact-" + tree, LatestVersion: 1, ApprovedVersion: &approved})
 }

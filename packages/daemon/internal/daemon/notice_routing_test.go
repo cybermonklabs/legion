@@ -205,8 +205,7 @@ func mustClaimToken(t *testing.T, issue string, role claim.Role) claim.Token {
 // a child's close or status change, and a worker-died or worker-stalled about a child's architect,
 // start at its parent. A child's start is told with a child-status, whose walk starts at its
 // parent, so the architect above the child hears it even while the child's own architect is
-// launching. The phase-finished of a root's gate opening, the one that names no role, starts at
-// the root, whose own architect hears it. A catch-up goes to the architect of its own issue alone
+// launching. A catch-up goes to the architect of its own issue alone
 // (noticeArchitect). The walk stays inside the issue's tree: admission records a Dispatch
 // re-parent as it comes and leaves the issue's tree as it was, so a parent that is not an issue of
 // that tree — not recorded, or recorded in another tree — ends the walk at the tree's root. The
@@ -247,10 +246,6 @@ func TestTheArchitectThatOwnsANotice(t *testing.T) {
 		{name: "a child whose parent is in another tree", issue: "LEGION-5", owner: "LEGION-1"},
 		{name: "the close of a child whose parent is not recorded", issue: "LEGION-4", kind: "child-closed", owner: "LEGION-1"},
 		{name: "the close of a child whose parent is in another tree", issue: "LEGION-5", kind: "child-status", owner: "LEGION-1"},
-		// A resting-root notice is keyed by the ancestor (dispatch://INFRA-3320, R8), so an
-		// ancestor that is a member of a tree is told through its sub-architect where one runs.
-		{name: "an ancestor's resting-root notice under its running sub-architect", issue: "LEGION-2", kind: "resting-root", subArchitect: supervise.StateWorking, owner: "LEGION-2"},
-		{name: "an ancestor's resting-root notice with no sub-architect", issue: "LEGION-2", kind: "resting-root", owner: "LEGION-1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			states := map[claim.Token]supervise.ClaimState{
@@ -533,16 +528,10 @@ func TestNoNoticeWaitsOnASuspendedSubArchitect(t *testing.T) {
 // its child's next phase start), whose ready queues a catch-up of its own, and a lingering tree's
 // architect is suspended until re-admission, which starts it with the tree's record rather than
 // the notices of its close. Such a row finishes without delivery, with one log line naming the
-// notice kind and the issue. A resting-root notice (dispatch://INFRA-3320, R8) is keyed by the
-// ancestor whose approval a root rests on, here LEGION-1, the root of its own tree: with that
-// tree's architect claim absent, retired or failed, it finishes the same way, and the ancestor's
-// next catch-up names the root instead (workflow's TestRestingRootsHoldTheAncestorSignOff).
+// notice kind and the issue.
 func TestANoticeForAnEndedArchitectFinishesWithoutDelivery(t *testing.T) {
 	t.Parallel()
 	childClosed := record.Notice{Kind: "child-closed", Role: claim.RoleArchitect, Reason: "LEGION-2 is done"}
-	restingRoot := record.Notice{Kind: "resting-root", Role: claim.RoleArchitect, Version: 3, Ref: "dispatch://LEGION-1/spec",
-		Reason: "An ancestor's approval opened the spec step of LEGION-208. A person approved version 3 of the primary document of LEGION-1. " +
-			"LEGION-208 rests on this approval. The checks of LEGION-208 serve these requirements of LEGION-1: dispatch://LEGION-1/spec#b-p2@v3."}
 	for _, tc := range []struct {
 		name string
 		// state is the state of LEGION-1's architect claim, "" for no claim at all.
@@ -555,9 +544,6 @@ func TestANoticeForAnEndedArchitectFinishesWithoutDelivery(t *testing.T) {
 		{name: "the architect's claim failed", state: supervise.StateFailed, issue: "LEGION-2", notice: childClosed},
 		// The linger's suspend of the architect is an outbox row of its own, which may not have run.
 		{name: "the tree lingers before its architect's suspend ran", state: supervise.StateWorking, lingers: true, issue: "LEGION-2", notice: childClosed},
-		{name: "an ancestor's resting-root notice with no architect claim", issue: "LEGION-1", notice: restingRoot},
-		{name: "an ancestor's resting-root notice, its architect's claim retired", state: supervise.StateRetired, issue: "LEGION-1", notice: restingRoot},
-		{name: "an ancestor's resting-root notice, its architect's claim failed", state: supervise.StateFailed, issue: "LEGION-1", notice: restingRoot},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)
@@ -885,7 +871,7 @@ func TestACatchUpDroppedUnderItsLeaseIsNotPublished(t *testing.T) {
 	architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
 	catchUp := func(generation uint64) record.Notice {
 		return record.Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: fmt.Sprintf("generation %d", generation),
-			CatchUp: &record.CatchUp{Generation: generation, Gates: []record.CatchUpGate{{Step: record.DesignStepSpec, Gated: true, Unregistered: true}}, Issues: []record.CatchUpIssue{}}}
+			CatchUp: &record.CatchUp{Generation: generation, Approvals: []record.CatchUpApproval{{Step: record.DesignStepSpec}}, Issues: []record.CatchUpIssue{}}}
 	}
 	clock := time.Now()
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-1", catchUp(1), clock))

@@ -128,7 +128,7 @@ func TestAPriorityChangeMovesTheIssueInTheWaitingLineAtTheNextRead(t *testing.T)
 	seedSlotted(t, pool, "LEGION-1", "A")
 	seedWaiting(t, pool, "LEGION-2", "B")
 	seedWaiting(t, pool, "LEGION-3", "C")
-	if got, want := waitingLine(t, pool, testProject, nil), []string{"LEGION-2", "LEGION-3"}; !reflect.DeepEqual(got, want) {
+	if got, want := waitingLine(t, pool, testProject), []string{"LEGION-2", "LEGION-3"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the line before the priority event = %#v, want %#v", got, want)
 	}
 

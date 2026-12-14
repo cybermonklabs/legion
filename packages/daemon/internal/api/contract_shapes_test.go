@@ -1560,24 +1560,60 @@ var removedOptionalKeys = []removedOptionalKey{
 		reason: "every reader since the floor reads `artifactId` only under kind `gate`, optional there (legion-api.ts:843 `artifactId: nonEmptyString.optional()`), and no truthful stand-in exists: the daemon keeps no gate wait"},
 }
 
-// removedOptional says whether path of key's record is a key of a family of removedOptionalKeys
-// at a contract below the entry that removed it, at the state's key path or at the record's.
-func removedOptional(key shapeKey, path string) bool {
+// removedFamilyOf is the row of removedOptionalKeys whose family holds path of answer, at the
+// state's key path or at the record's, and false where no row does.
+func removedFamilyOf(answer AnswerID, path string) (removedOptionalKey, bool) {
 	for _, row := range removedOptionalKeys {
-		if key.contract >= entryNumber(row.removedBy) {
-			continue
-		}
 		root := row.keyPath
-		if key.answer == AnswerIssueRecord {
+		if answer == AnswerIssueRecord {
 			root = strings.TrimPrefix(root, issueKeyPath)
-		} else if key.answer != AnswerState {
+		} else if answer != AnswerState {
 			continue
 		}
 		if path == root || strings.HasPrefix(path, root+".") {
-			return true
+			return row, true
 		}
 	}
-	return false
+	return removedOptionalKey{}, false
+}
+
+// removedOptional says whether path of key's record is a key of a family of removedOptionalKeys
+// at a contract below the entry that removed it.
+func removedOptional(key shapeKey, path string) bool {
+	row, removed := removedFamilyOf(key.answer, path)
+	return removed && key.contract < entryNumber(row.removedBy)
+}
+
+// retiredValue is a word of the declared table (answers.go's EnumeratedFields) that no body of
+// this daemon writes at its own contract from the entry that retired it on. The table keeps the
+// word because an entry adds values and removes none, so every reader that admitted it still
+// does, and no fixture body carries it.
+type retiredValue struct {
+	answer    AnswerID
+	keyPath   string
+	value     string
+	retiredBy int
+	reason    string
+}
+
+// retiredValues is every such word. The census of the enumerated fields
+// (TestEveryDeclaredValueAndKeyPathIsCarriedByAFixtureBody) asks no fixture body for one, and
+// asks every other declared value as before.
+var retiredValues = func() []retiredValue {
+	const slowBeforeGate = "the daemon writes it only as the stand-in for `slow-design` to a caller below the entry (withoutUnadmittedStallArms), which the stall-arm case of TestEveryValueStripFollowsThePodsLowestContract holds"
+	return []retiredValue{
+		{answer: AnswerState, keyPath: "admission.held.*.reason", value: "design_gate", retiredBy: approvalTransitionContract,
+			reason: "no issue is held for its design: an implementation step's wait for approval is its task's `wait`"},
+		{answer: AnswerState, keyPath: issueKeyPath + "architectStalls.*", value: string(slowBeforeGateArm), retiredBy: approvalTransitionContract, reason: slowBeforeGate},
+		{answer: AnswerIssueRecord, keyPath: "architectStalls.*", value: string(slowBeforeGateArm), retiredBy: approvalTransitionContract, reason: slowBeforeGate},
+	}
+}()
+
+// retired says whether value at keyPath of answer is a word of retiredValues.
+func retired(answer AnswerID, keyPath, value string) bool {
+	return slices.ContainsFunc(retiredValues, func(row retiredValue) bool {
+		return row.answer == answer && row.keyPath == keyPath && row.value == value
+	})
 }
 
 // shapeProblems is every difference between what a caller is served and what the record
@@ -2566,7 +2602,9 @@ func TestEveryDeclaredFieldOfAnAnswerIsRealisedByItsFixture(t *testing.T) {
 // stateCarryingEveryDeclaredValue gave the architect's view a failure and a held task.
 //
 // A value at the floor is not asked for. Every contract the records hold admits it, so no
-// comparison can find it unadmitted.
+// comparison can find it unadmitted. Nor is a key path of a family the daemon serves no more
+// (removedOptionalKeys) or a word it writes no more (retiredValues): no body of this daemon can
+// carry either, so either table fails here when a fixture body does.
 func TestEveryDeclaredValueAndKeyPathIsCarriedByAFixtureBody(t *testing.T) {
 	fixtures := answerFixtures(t)
 	carriedPaths := map[AnswerID]map[string]bool{}
@@ -2583,16 +2621,31 @@ func TestEveryDeclaredValueAndKeyPathIsCarriedByAFixtureBody(t *testing.T) {
 
 	asked := 0
 	for _, field := range EnumeratedFields() {
-		if !carriedPaths[field.Answer][field.KeyPath] {
+		_, removed := removedFamilyOf(field.Answer, field.KeyPath)
+		switch carried := carriedPaths[field.Answer][field.KeyPath]; {
+		case removed && carried:
+			t.Errorf("the %s answer: removedOptionalKeys says the daemon serves `%s` no more, and a fixture body carries it. Take the row out, or take the key off the body.",
+				field.Answer, field.KeyPath)
+		case removed:
+			continue
+		case !carried:
 			t.Errorf("the %s answer: answers.go's EnumeratedFields declares `%s`, and no fixture body carries that key path, so no record describes it and the value comparison reads no value there. Give a fixture body of the answer (answerFixtures) a value at that key path.",
 				field.Answer, field.KeyPath)
 		}
 		for _, value := range field.Values {
+			carried := carriedValues[field.Answer][field.KeyPath][value.Value]
+			if retired(field.Answer, field.KeyPath, value.Value) {
+				if carried {
+					t.Errorf("the %s answer: retiredValues says no body of this daemon writes `%s` at `%s`, and a fixture body carries it. Take the row out, or take the word off the body.",
+						field.Answer, value.Value, field.KeyPath)
+				}
+				continue
+			}
 			if value.Since <= ServingFloor {
 				continue
 			}
 			asked++
-			if carriedValues[field.Answer][field.KeyPath][value.Value] {
+			if carried {
 				continue
 			}
 			t.Errorf("the %s answer: answers.go's EnumeratedFields declares `%s` at `%s`, arriving at %d, and no fixture body carries that value there, so the value comparison never holds it to the records of the contracts below %d. Give a fixture body of the answer (answerFixtures) that value at that key path.",

@@ -410,11 +410,11 @@ func TestTheRootArchitectsSummarySaysItAnswersAMemberInAcceptingItOwns(t *testin
 
 	var drafts []memberDraft
 	r.inTx(func(tx pgx.Tx) error {
-		root, err := r.records.Issue(r.ctx, tx, reconcileRoot)
+		tree, err := readNewsTree(r.ctx, tx, r.records, config.DesignGateRootIssues.Steps(), map[string]*newsTree{}, reconcileRoot)
 		if err != nil {
 			return err
 		}
-		drafts, err = readTreeMembers(r.ctx, tx, r.records, config.DesignGateRootIssues.Steps(), record.NewNewsClaims(*root, nil))
+		drafts, err = readTreeMembers(r.ctx, tx, r.records, tree)
 		return err
 	})
 	for _, draft := range drafts {

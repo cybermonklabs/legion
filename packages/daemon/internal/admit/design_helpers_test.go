@@ -1,0 +1,78 @@
+package admit
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+// reviewedAt is Dispatch's time of the reviews these tests deliver, and the time a root's design
+// they complete was given at.
+var reviewedAt = fixedNow.Add(-time.Hour)
+
+// seedDesign completes the design of root at its current generation, as its architect's
+// register_plan does: version 1 of the plan, given at at by the architect of root's tree, one
+// task waiting on the project's default steps, so the root's first phase is the planner's. A tree
+// root's design is complete once a plan stands at its generation (record.Store.PlansGivenAt), and
+// that is the moment the line reads it from (record.LineFacts.Designed). The root must be recorded.
+func seedDesign(t *testing.T, pool *pgxpool.Pool, root string, at time.Time) {
+	t.Helper()
+	generation := issue(t, pool, root).Generation
+	version := record.PlanVersion{Issue: root, Generation: generation, Version: 1, ArtifactID: "plan-" + root, Source: record.PlanSourceOwner,
+		GivenBy: architectClaim(t, root), GivenAt: at}
+	tasks := []record.PlanTask{{Issue: root, Generation: generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.",
+		StepsByDefault: true, State: record.TaskWaiting}}
+	types := []plan.Type{plan.TypePlanning, plan.TypeImplementation, plan.TypeTesting, plan.TypeReview, plan.TypeReview}
+	steps := make([]record.PlanStep, len(todaysDefaultRoles))
+	for i, role := range todaysDefaultRoles {
+		steps[i] = record.PlanStep{Issue: root, Generation: generation, Task: "a", Position: i + 1, Role: role, Type: types[i]}
+	}
+	steps[len(steps)-1].AgentKey = "owner"
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := record.NewStore().PutPlan(context.Background(), tx, version, tasks, record.NameAgents(nil, nil, nil, steps)); err != nil {
+			t.Fatalf("give the plan of %s at generation %d: %v", root, generation, err)
+		}
+	})
+}
+
+// seedApproval records approval in the record's cache of Dispatch's approval state
+// (record.DesignApproval): which document of a tree root is its design document of a step, and the
+// newest version of it a person approved as far as the record has read. A test seeds it to bind a
+// document to the root, as the approval seed's read does; the cache starts and holds no work.
+func seedApproval(t *testing.T, pool *pgxpool.Pool, approval record.DesignApproval) {
+	t.Helper()
+	if approval.Step == "" {
+		approval.Step = record.DesignStepSpec
+	}
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := record.NewStore().PutApproval(context.Background(), tx, approval); err != nil {
+			t.Fatalf("seed the cached approval of %s: %v", approval.Issue, err)
+		}
+	})
+}
+
+func applyFact(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string, fact intake.Fact) {
+	t.Helper()
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", id, fact, admission.engine, admission); err != nil {
+		t.Fatalf("apply %s: %v", id, err)
+	}
+}
+
+// issueNotices is every notice of kind the outbox holds for key, in the order it was queued.
+func issueNotices(t *testing.T, pool *pgxpool.Pool, key string, kind record.NoticeKind) []record.Notice {
+	t.Helper()
+	var got []record.Notice
+	for _, effect := range effects(t, pool) {
+		if notice, ok := effect.payload.(record.Notice); ok && effect.issue == key && notice.Kind == kind {
+			got = append(got, notice)
+		}
+	}
+	return got
+}

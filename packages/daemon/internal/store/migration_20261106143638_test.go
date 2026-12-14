@@ -23,11 +23,13 @@ const catchUpGatesVersion = 20261106143638
 // attempt, telling its architect nothing of its tree and releasing no notice waiting behind it.
 // The negative control is that failure read before the migration.
 //
-// After it, each catch-up decodes as the gate it already stated, read as this release reads a
-// stored gate row: the one step spec, gated under `root-issues` and not under `off`, and an open
-// entry whose approved version is the version the old payload called open. A root that had
-// registered no gate reads as the unregistered step its architect has still to register, and a
-// notice that is no catch-up is untouched.
+// After it, each catch-up states the gate it already stated as the one entry of `gates`, as that
+// release read a stored gate row: the one step spec, gated under `root-issues` and not under `off`,
+// and an open entry whose approved version is the version the old payload called open. A root that
+// had registered no gate reads as the unregistered step its architect has still to register, and a
+// notice that is no catch-up is untouched. This release reads no `gates` (record.CatchUpTree), so
+// the rewrite is read as the JSON it wrote, at this migration's version; the rest of the chain
+// takes the list off (20261214072222_approval_transition), and each row then decodes.
 func TestTheCatchUpMigrationRewritesTheGateKeyAsTheSpecStepsEntry(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -58,8 +60,25 @@ func TestTheCatchUpMigrationRewritesTheGateKeyAsTheSpecStepsEntry(t *testing.T) 
 		t.Fatalf("the catch-up carrying gate decoded as %#v, %v before the migration, want the refusal that names the field: it is the row the migration exists for", before, err)
 	}
 	t.Logf("before the migration the catch-up carrying gate is refused: %v", err)
+	migrateThrough(t, store, catchUpGatesVersion)
+
+	for id, want := range map[int64]string{
+		registered: `[{"step": "spec", "gated": true, "unregistered": false, "artifact": "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26",
+			"version": 4, "approved": 4, "open": true}]`,
+		unregistered: `[{"step": "spec", "gated": false, "unregistered": true, "artifact": "", "version": 0, "approved": 0,
+			"open": false}]`,
+	} {
+		got := rowsAsText(t, store, `select (payload #> '{catch_up,gates}' = $2::jsonb and not (payload -> 'catch_up') ? 'gate')::text
+			|| ' ' || (payload #> '{catch_up,gates}')::text from outbox where id = $1`, id, want)
+		if len(got) != 1 || !strings.HasPrefix(got[0], "true ") {
+			t.Fatalf("row %d's gates after the migration = %q, want %s and no gate key", id, got, want)
+		}
+	}
+	if got := rowsAsText(t, store, `select ((payload -> 'catch_up') is null)::text from outbox where id = $1`, plain); len(got) != 1 || got[0] != "true" {
+		t.Fatalf("the notice that carries no catch-up after the migration = %q, want it untouched", got)
+	}
 	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the catch-up gate rewrite: %v", err)
+		t.Fatalf("migrate the rest of the chain: %v", err)
 	}
 
 	for _, want := range []struct {
@@ -68,18 +87,15 @@ func TestTheCatchUpMigrationRewritesTheGateKeyAsTheSpecStepsEntry(t *testing.T) 
 	}{
 		{registered, record.Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: "the tree of LEGION-208",
 			CatchUp: &record.CatchUp{Generation: 3, Launch: 2, CatchUpTree: record.CatchUpTree{
-				Gates: []record.CatchUpGate{{Step: record.DesignStepSpec, Gated: true,
-					Artifact: "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26", Version: 4, Approved: 4, Open: true}},
 				Issues: []record.CatchUpIssue{{Key: "LEGION-208", Title: "a gated root", Phase: phase.Implementing, Status: "in_progress"}}}}}},
 		{unregistered, record.Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: "the tree of LEGION-300",
 			CatchUp: &record.CatchUp{Generation: 1, Launch: 1, CatchUpTree: record.CatchUpTree{
-				Gates:  []record.CatchUpGate{{Step: record.DesignStepSpec, Unregistered: true}},
 				Issues: []record.CatchUpIssue{{Key: "LEGION-300", Title: "a root with no gate", Phase: phase.Planning, Status: "in_progress"}}}}}},
 		{plain, record.Notice{Kind: "phase-finished", Role: claim.RoleArchitect, Phase: phase.Testing, Summary: "the tests are green"}},
 	} {
 		got, err := decodeNotice(t, store, want.id)
 		if err != nil {
-			t.Fatalf("decode row %d after the migration: %v", want.id, err)
+			t.Fatalf("decode row %d after the whole chain: %v", want.id, err)
 		}
 		if !reflect.DeepEqual(got, want.payload) {
 			t.Fatalf("row %d decodes as %#v, want %#v", want.id, got, want.payload)
@@ -88,7 +104,7 @@ func TestTheCatchUpMigrationRewritesTheGateKeyAsTheSpecStepsEntry(t *testing.T) 
 		if err != nil {
 			t.Fatalf("marshal row %d back: %v", want.id, err)
 		}
-		t.Logf("after the migration row %d is told as %s", want.id, told)
+		t.Logf("after the whole chain row %d is told as %s", want.id, told)
 	}
 }
 

@@ -20,8 +20,8 @@ import (
 // the fact lock, and then stops its task, which stands stopped before its first step: held from
 // admitted, at no act, with plan rows at the issue's generation. A stop of a task that plan does
 // not hold names the plan's tasks and writes nothing. The control is a task that is done, refused
-// TASK_DONE. A person's todo on such a root then takes the stopped task back to its first step's
-// gate and line (waitForFirstStep).
+// TASK_DONE. A person's todo on such a root then takes the stopped task back to wait for its first
+// step, which its design and the line start (waitForFirstStep).
 func TestAStopBeforeTheFirstStepSettlesThePlanAndStopsItsTask(t *testing.T) {
 	t.Parallel()
 	t.Run("a child whose owner's plan waits at generation 0", func(t *testing.T) {
@@ -66,7 +66,7 @@ func TestAStopBeforeTheFirstStepSettlesThePlanAndStopsItsTask(t *testing.T) {
 		assertStoppedBeforeItsFirstStep(t, pool, engine, root.Key)
 
 		// A person's todo on the root ends the stop: the task waits at no act again, and the
-		// root stands at admitted, where its gate and the line start its first step.
+		// root stands at admitted, where its design and the line start its first step.
 		if result := apply("todo", personsTodo(root.Key)); result.Refusal != nil {
 			t.Fatalf("the person's todo = %+v, want it taken", result.Refusal)
 		}

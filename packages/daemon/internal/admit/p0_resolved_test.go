@@ -499,7 +499,7 @@ func TestTheP0BoundCountsAnInheritedP0AsAnExplicitOne(t *testing.T) {
 		if holdsSlot(t, pool, "LEGION-9") {
 			t.Fatal("LEGION-9, an inherited P0, holds a slot at a bound of 1 an explicit P0 holder fills")
 		}
-		if line := waitingLine(t, pool, testProject, nil); len(line) == 0 || line[0] != "LEGION-9" {
+		if line := waitingLine(t, pool, testProject); len(line) == 0 || line[0] != "LEGION-9" {
 			t.Fatalf("the waiting line is %v, want LEGION-9 first: an inherited P0 at the bound waits first", line)
 		}
 	})

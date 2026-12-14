@@ -235,32 +235,41 @@ func TestImplementationReachesTestingWhenHandoffAndPullRequestArriveInEitherOrde
 	}
 }
 
+// Dispatch's captured version and approval of a root's primary document reach the engine through
+// the real consumer: the version writes nothing of the approval the record caches (a draft
+// replaces no approved version), and the person's approval raises it.
 func TestCapturedArtifactVersionAndApprovalFlowThroughConsume(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
-	seedIssue(t, pool, record.Issue{Key: "CAPTURE-4", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "CAPTURE-4", Project: "CAPTURE", Title: "captured gate", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U"})
+	const document = "0544d460-0931-4374-b20b-790408519edd"
+	seedIssue(t, pool, record.Issue{Key: "CAPTURE-4", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "CAPTURE-4", Project: "CAPTURE", Title: "captured design", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U"})
+	seedApproval(t, pool, "CAPTURE-4", record.DesignStepSpec, document, 1)
 	engine := New(record.NewStore(), Config{Project: "CAPTURE", Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3, Linger: time.Hour, Repositories: testRepositories, Clock: func() time.Time { return time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC) }}, nil)
-	if _, err := intake.ApplyFact(ctx, pool, "api", "register-captured-gate", intake.GateRegistered{Issue: "CAPTURE-4", ArtifactID: "0544d460-0931-4374-b20b-790408519edd", Version: 1}, engine, admissionStub{}); err != nil {
-		t.Fatalf("register gate: %v", err)
-	}
-	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "approve-v1", intake.DispatchArtifact{Key: "CAPTURE-4", ArtifactID: "0544d460-0931-4374-b20b-790408519edd", Kind: intake.DispatchArtifactApproved, Version: 1, Actor: askPerson}, engine, admissionStub{}); err != nil {
-		t.Fatalf("approve v1: %v", err)
+	approvedAt := func() int {
+		row := approvalsOf(t, pool, "CAPTURE-4")[record.DesignStepSpec]
+		if row.ArtifactID != document || row.ApprovedVersion == nil {
+			return 0
+		}
+		return *row.ApprovedVersion
 	}
 
 	js := testJetStream(t)
 	stop := startConsume(t, js, pool, engine, nil)
 	defer stop()
 	publishCaptured(t, js, "notifications.dispatch.issue.CAPTURE-4.artifact.version", "../intake/testdata/dispatch/artifact-version.json")
-	testwait.Eventually(t, "captured version closes gate", func() bool {
-		gate := gateState(t, pool, "CAPTURE-4")
-		return gate.LatestVersion == 2 && gate.ApprovedVersion != nil && *gate.ApprovedVersion == 1
+	testwait.Eventually(t, "captured version applied", func() bool {
+		var applied bool
+		if err := pool.QueryRow(ctx, "select exists (select 1 from processed_events where source = 'dispatch' and event_id = 'dispatch-25')").Scan(&applied); err != nil {
+			t.Fatalf("read whether the captured version applied: %v", err)
+		}
+		return applied
 	})
+	if got := approvedAt(); got != 1 {
+		t.Fatalf("the cached approval after the captured version = version %d, want 1: a version writes nothing of the approval", got)
+	}
 	publishCaptured(t, js, "notifications.dispatch.issue.CAPTURE-4.artifact.approved", "../intake/testdata/dispatch/artifact-approved.json")
-	testwait.Eventually(t, "captured approval opens gate", func() bool {
-		gate := gateState(t, pool, "CAPTURE-4")
-		return gate.LatestVersion == 2 && gate.ApprovedVersion != nil && *gate.ApprovedVersion == 2
-	})
+	testwait.Eventually(t, "captured approval raises the cached approval", func() bool { return approvedAt() == 2 })
 }
 
 // The captured review's author, `reviewer`, is not the review App, so the approval decides the round
@@ -794,11 +803,6 @@ func seedIssue(t *testing.T, pool *pgxpool.Pool, issue record.Issue) {
 	}
 }
 
-func seedGate(t *testing.T, pool *pgxpool.Pool, gate record.DesignGate) {
-	t.Helper()
-	seedRecord(t, pool, func(tx pgx.Tx) error { return record.NewStore().PutGate(t.Context(), tx, gate) })
-}
-
 // seedSlot grants the slot and opens the tree lifecycle of the issue holding it under the
 // workflow's authority, as promotion's own admission does in one transaction. The lifecycle, not
 // the slot row, is what says a tree runs (record.TreeLive), so a fixture that granted a slot and
@@ -846,8 +850,8 @@ func seedRecord(t *testing.T, pool *pgxpool.Pool, put func(pgx.Tx) error) {
 // decides a round.
 const testReviewApp = "legion-reviewer[bot]"
 
-// testEngine is the engine the workflow tests drive, under the design gate policy given and
-// logging to log (the default logger when nil).
+// testEngine is the engine the workflow tests drive, under the approval policy given and logging
+// to log (the default logger when nil).
 func testEngine(policy config.DesignGate, log *slog.Logger) *Engine {
 	return New(record.NewStore(), Config{
 		Project: "LEGION", Steps: policy.Steps(), ReviewRoundCap: 3, Linger: time.Hour, ProductionCheckRole: claim.RoleTester, ReviewAppLogin: testReviewApp, Repositories: testRepositories,
@@ -881,20 +885,6 @@ func assertOutboxKinds(t *testing.T, pool *pgxpool.Pool, want []string) {
 	if !sameStrings(got, want) {
 		t.Fatalf("outbox kinds = %v, want %v", got, want)
 	}
-}
-
-func gateState(t *testing.T, pool *pgxpool.Pool, issue string) record.DesignGate {
-	t.Helper()
-	var gate *record.DesignGate
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		gates, err := record.NewStore().GatesOf(t.Context(), tx, issue)
-		gate = record.SpecGate(gates)
-		return err
-	})
-	if gate == nil {
-		t.Fatalf("gate %s is missing", issue)
-	}
-	return *gate
 }
 
 func testJetStream(t *testing.T) jetstream.JetStream {

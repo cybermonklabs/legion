@@ -31,19 +31,16 @@ func toldVersions(t *testing.T, pool *pgxpool.Pool, tree string) map[string]map[
 	return versions
 }
 
-// A tree's first opening is where its root architect's view of the design begins, and each
-// member's first working phase is where its holder's begins: the architect's row is written at the
-// versions that opening approves, and each member's holder row at the versions approved when its
-// first phase starts. Nothing of those versions is news to either, so the tree owes nothing at its
-// release. A later approval moves neither row: the next opening is not the tree's first, and a row
-// that had moved with the gate would hide from its holder what that approval changed.
+// Each member's first working phase is where its holder's view of the design begins: each
+// member's holder row is written at the versions approved when its first phase starts, so nothing
+// of those versions is news to it. A later approval moves no row: a row that had moved with the
+// approval would hide from its holder what that approval changed.
 //
-// Before the opening nothing is written: a registration whose document no person has approved
-// releases nothing, so neither the architect nor any holder has taken a version of it yet. The
-// root's own first phase waits for its open child (children-first), so at the opening's pass only
-// the child starts, and the root, still at admitted with its row given back for the wait, has no
-// holder row: no work of its own has started to take a version.
-func TestTheFirstOpeningAndEachFirstEntryTakeTheApprovedVersionsAsTheirBaseline(t *testing.T) {
+// Before any phase starts nothing is written: neither the architect nor any holder has taken a
+// version yet. The root's own first phase waits for its open child (children-first), so at the
+// first pass only the child starts, and the root, still at admitted with its row given back for
+// the wait, has no holder row: no work of its own has started to take a version.
+func TestEachMembersFirstEntryTakesTheApprovedVersionsAsItsBaseline(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := testEngine(config.DesignGateRootIssues, nil)
@@ -51,42 +48,33 @@ func TestTheFirstOpeningAndEachFirstEntryTakeTheApprovedVersionsAsTheirBaseline(
 	seedGatedTree(t, pool)
 	const child = "LEGION-209"
 
-	apply("register-spec", intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 4})
 	applyMirrored(t, pool, engine, "child-todo", intake.DispatchIssue{Key: child, ResolvedRepo: "sjawhar/legion",
 		Seq: 2, Type: "issue.updated", Status: "todo", Title: "child", Parent: gatedRoot, Rank: "V"})
+	seedApproval(t, pool, gatedRoot, record.DesignStepSpec, gateDoc, 4)
 	if got := toldVersions(t, pool, gatedRoot); len(got) != 0 {
-		t.Fatalf("the told rows before any approval = %v, want none: nothing has been released", got)
+		t.Fatalf("the told rows before any phase started = %v, want none: no work has started to take a version", got)
 	}
 
-	apply("approve-4", stepApproval(gatedRoot, gateDoc, 4, record.EventMark{Seq: 7}))
-	if got, want := toldVersions(t, pool, gatedRoot), map[string]map[record.DesignStep]int{
-		gatedRoot + "/architect": {record.DesignStepSpec: 4},
-	}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the told rows at the tree's first opening = %v, want %v: the architect takes the version that released its tree", got, want)
-	}
-
-	// The opening starts no phase itself: admission's pass gives each issue whose first phase can
-	// start the slot it needs, and that start is each member's first working phase. The child
-	// starts; the root's own first phase waits for that open child (record.LineFacts.ChildWaits).
+	// Admission's pass gives each issue whose first phase can start the slot it needs, and that
+	// start is each member's first working phase. The child starts; the root, whose plan completes
+	// its design, waits for that open child (record.LineFacts.ChildWaits).
+	seedDefaultPlan(t, pool, gatedRoot, 1)
 	admissionPass(t, pool, engine)
 	if got := phaseOf(t, pool, child); got != phase.Planning {
-		t.Fatalf("%s = %s after the opening's pass, want planning", child, got)
+		t.Fatalf("%s = %s after the first pass, want planning", child, got)
 	}
 	assertRootWaitsOnItsChild(t, pool, gatedRoot)
-	released := map[string]map[record.DesignStep]int{
-		gatedRoot + "/architect": {record.DesignStepSpec: 4},
-		child + "/holder":        {record.DesignStepSpec: 4},
-	}
+	released := map[string]map[record.DesignStep]int{child + "/holder": {record.DesignStepSpec: 4}}
 	if got := toldVersions(t, pool, gatedRoot); !reflect.DeepEqual(got, released) {
 		t.Fatalf("the told rows once the first phases started = %v, want %v: each holder takes the version approved when its work started, and the waiting root has started none", got, released)
 	}
 
-	// A new version closes the gate and a person approves it: the gate opens again, at 5, and no row
-	// moves, so each is owed the difference between 4 and 5.
+	// A new version is written and a person approves it: the record's approval rises to 5, and no
+	// row moves, so each holder is owed the difference between 4 and 5.
 	apply("version-5", intake.DispatchArtifact{Key: gatedRoot, ArtifactID: gateDoc, Kind: intake.DispatchArtifactVersion, Version: 5})
 	apply("approve-5", stepApproval(gatedRoot, gateDoc, 5, record.EventMark{Seq: 9}))
-	if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; gate.ApprovedVersion == nil || *gate.ApprovedVersion != 5 {
-		t.Fatalf("the spec gate = %+v, want it approved at 5: the opening this case reads never happened", gate)
+	if approval := approvalsOf(t, pool, gatedRoot)[record.DesignStepSpec]; approval.ApprovedVersion == nil || *approval.ApprovedVersion != 5 {
+		t.Fatalf("the spec's cache row = %+v, want it approved at 5: the approval this case reads never happened", approval)
 	}
 	if got := toldVersions(t, pool, gatedRoot); !reflect.DeepEqual(got, released) {
 		t.Fatalf("the told rows after a later approval = %v, want %v left as they stood", got, released)
@@ -97,9 +85,9 @@ func TestTheFirstOpeningAndEachFirstEntryTakeTheApprovedVersionsAsTheirBaseline(
 // at admitted while its child is tested.
 const laterEntryRoot, laterEntryMember = "LEGION-207", "LEGION-208"
 
-// seedTestedMember records laterEntryMember in testing under laterEntryRoot, whose spec gate stands
-// approved at approved, with the pull request and the two phase rows a tester's fail and an
-// implementer's completion move it through, and answers the engine and an apply that refuses no
+// seedTestedMember records laterEntryMember in testing under laterEntryRoot, whose spec the record
+// caches as approved at approved, with the pull request and the two phase rows a tester's fail and
+// an implementer's completion move it through, and answers the engine and an apply that refuses no
 // fact.
 func seedTestedMember(t *testing.T, pool *pgxpool.Pool, approved int) (*Engine, func(string, intake.Fact)) {
 	t.Helper()
@@ -108,7 +96,7 @@ func seedTestedMember(t *testing.T, pool *pgxpool.Pool, approved int) (*Engine, 
 		Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "T"})
 	seedAt(t, pool, record.Issue{Key: member, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: root,
 		Parent: record.ParentOf(root), Project: "LEGION", Title: "child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"}, phase.Testing)
-	seedGate(t, pool, record.DesignGate{Issue: root, ArtifactID: gateDoc, LatestVersion: approved, ApprovedVersion: new(approved), EverOpened: true})
+	seedApproval(t, pool, root, record.DesignStepSpec, gateDoc, approved)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: member, Repo: "sjawhar/legion", Number: 42,
 		Branch: "legion/" + member, HeadSHA: "head", CheckedHead: "head", Failing: []string{}})
 	seedPhase(t, pool, record.PhaseRow{Issue: member, Role: claim.RoleImplementer, Claim: wakeTokenOf(t, member, claim.RoleImplementer)})
@@ -140,8 +128,8 @@ func seedTestedMember(t *testing.T, pool *pgxpool.Pool, approved int) (*Engine, 
 	}
 }
 
-// laterEntryTesterFails is the tester's failed verdict on laterEntryMember, which starts the
-// implementer, under the claim of the tester's run (seedAt).
+// laterEntryTesterFails is the tester's failed verdict on laterEntryMember, which moves its task to
+// the implementer, under the claim of the tester's run (seedAt).
 func laterEntryTesterFails(t *testing.T) intake.HandoffComplete {
 	t.Helper()
 	return intake.HandoffComplete{Generation: 1, Issue: laterEntryMember, Role: claim.RoleTester, Claim: wakeTokenOf(t, laterEntryMember, claim.RoleTester),
@@ -166,19 +154,21 @@ func owedNewsOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, tree string) r
 
 // A member's holder row is written at its first working phase's entry and at no later one: a
 // later entry's agent inherits what the agent before it on its task took and is owed what was
-// approved since, so a second entry that wrote the gate's version again would hide that news from
-// the very holder it is owed to. The member here is a child, whose baseline is its tree root's gate,
-// which is the gate its work stands on. The later entry's agent, the tester, is fresh, so its own
-// record is written from the implementer's, which is read here.
+// approved since, so a second entry that wrote the approved version again would hide that news
+// from the very holder it is owed to. The member here is a child, whose baseline is its tree
+// root's approved design, which its work stands on. The later entry's agent, the tester, is fresh,
+// so its own record is written from the implementer's, which is read here. The implementer's step
+// waits for approval, and the approval seed's read of Dispatch starts it.
 func TestALaterEntryKeepsTheHolderRowItsFirstEntryWrote(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	root, member := laterEntryRoot, laterEntryMember
 	engine, apply := seedTestedMember(t, pool, 3)
 
-	// The tester's fail starts the implementer: the first entry this issue's record holds a holder
-	// row for, written at the version its tree root's gate stands approved at.
+	// The tester's fail starts the implementer once Dispatch's read shows the spec approved: the
+	// first entry this issue's record holds a holder row for, written at the version approved then.
 	apply("test-0", laterEntryTesterFails(t))
+	apply("approval-read-3", specApprovalRead(root, 1, gateDoc, 3))
 	if got := phaseOf(t, pool, member); got != phase.Implementing {
 		t.Fatalf("%s = %s after the tester's fail, want implementing", member, got)
 	}
@@ -189,7 +179,7 @@ func TestALaterEntryKeepsTheHolderRowItsFirstEntryWrote(t *testing.T) {
 
 	// The spec is approved again at 4, and the implementer's completion starts the tester: an entry
 	// of an issue whose holder row stands already, which it leaves at 3.
-	seedGate(t, pool, record.DesignGate{Issue: root, ArtifactID: gateDoc, LatestVersion: 4, ApprovedVersion: new(4), EverOpened: true})
+	seedApproval(t, pool, root, record.DesignStepSpec, gateDoc, 4)
 	apply("implement-1", intake.HandoffComplete{Generation: 1, Issue: member, Role: claim.RoleImplementer, Claim: wakeTokenOf(t, member, claim.RoleImplementer), Commit: "fix-1",
 		HandoffRecord: "implement-1", HandoffVersion: 1})
 	if got := phaseOf(t, pool, member); got != phase.Testing {
@@ -208,12 +198,12 @@ func TestALaterEntryKeepsTheHolderRowItsFirstEntryWrote(t *testing.T) {
 	}
 }
 
-// A holder row that knows no version is what the upgrade seeds for work in flight under a gate a
-// changes request had closed (20261119203047_design_news): what its holder took is unknown. The
-// row stands as it is across the member's next phase entry, which takes no baseline over it, so
-// the approval that reopened the gate stays news to the member, owed from a version the record
-// does not know (From nil), which the reconcile reads from Dispatch's review history. Without the
-// row, that entry would take the reopened version as its baseline and the news would be lost.
+// A holder row that knows no version is what the upgrade seeds for work in flight whose version is
+// unknown (20261119203047_design_news): what its holder took is unknown. The row stands as it is
+// across the member's next phase entry, which takes no baseline over it, so the approved version
+// stays news to the member, owed from a version the record does not know (From nil), which the
+// reconcile reads from Dispatch's review history. Without the row, that entry would take the
+// approved version as its baseline and the news would be lost.
 func TestAHolderRowThatKnowsNoVersionKeepsItAcrossTheNextEntry(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -224,6 +214,7 @@ func TestAHolderRowThatKnowsNoVersionKeepsItAcrossTheNextEntry(t *testing.T) {
 	})
 
 	apply("test-0", laterEntryTesterFails(t))
+	apply("approval-read-4", specApprovalRead(root, 1, gateDoc, 4))
 	if got := phaseOf(t, pool, member); got != phase.Implementing {
 		t.Fatalf("%s = %s after the tester's fail, want implementing", member, got)
 	}

@@ -307,9 +307,9 @@ func mergedChild(t *testing.T, rig *waitRig) {
 	rig.mergeChild()
 }
 
-// approvedSpec seeds the record's cache of root's spec approved at version 2 and answers the
+// rootSpecApproved seeds the record's cache of root's spec approved at version 2 and answers the
 // cache's rows as the store holds them.
-func approvedSpec(t *testing.T, rig *waitRig, root string) map[record.DesignStep]record.DesignApproval {
+func rootSpecApproved(t *testing.T, rig *waitRig, root string) map[record.DesignStep]record.DesignApproval {
 	t.Helper()
 	seedApproval(t, rig.pool, root, record.DesignStepSpec, approvalSpec, 2)
 	return approvalsOf(t, rig.pool, root)
@@ -423,7 +423,7 @@ func TestAComputedFailStartsTheNextChangeOfARoot(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
 	mergedRoot(t, rig)
-	approvals := approvedSpec(t, rig, waitRoot)
+	approvals := rootSpecApproved(t, rig, waitRoot)
 
 	rig.read(waitRoot, answerOf(waitRoot, nil, failing("c-after", waitRootMerge)))
 
@@ -604,7 +604,7 @@ func TestANextChangeOfARootAsksNoApproval(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
 	mergedRoot(t, rig)
-	approvals := approvedSpec(t, rig, waitRoot)
+	approvals := rootSpecApproved(t, rig, waitRoot)
 	rig.read(waitRoot, answerOf(waitRoot, nil, failing("c-after", waitRootMerge)))
 	rig.started(waitRoot, changeGeneration, 1)
 

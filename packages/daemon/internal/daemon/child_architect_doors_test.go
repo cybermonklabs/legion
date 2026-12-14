@@ -41,10 +41,11 @@ const (
 // every fact is applied through (workflowRuntime's handlers); the real outbox runner over a
 // supervisor whose claim store is the daemon's own, on the fake runtime; and the ready and failure
 // facts each claim's machine reports, applied through the same handlers (workflowRuntime.terminal).
-// Its tree is live: the root stands in implementing with its admission slot, its design gate open,
-// its architect working and its implementer holding its phase's task, so admission's pass starts
-// no worker of the root's. The claims of the root's roles are the store's alone: a notice the walk
-// sends to the root's architect is published to its topic all the same.
+// Its tree is live: the root stands in implementing with its admission slot, on the plan its seed
+// writes, which completes its design, with its spec approved, its architect working and its
+// implementer holding its phase's task, so admission's pass starts no worker of the root's. The
+// claims of the root's roles are the store's alone: a notice the walk sends to the root's
+// architect is published to its topic all the same.
 type childArchitectRig struct {
 	t         *testing.T
 	ctx       context.Context
@@ -75,9 +76,10 @@ func newChildArchitectRig(t *testing.T) *childArchitectRig {
 	putOutboxIssue(t, pool, records, root)
 	approved := 1
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutGate(ctx, tx, record.DesignGate{Issue: doorRoot, ArtifactID: "artifact-1", LatestVersion: 1, ApprovedVersion: &approved})
+		return records.PutApproval(ctx, tx, record.DesignApproval{Issue: doorRoot, Step: record.DesignStepSpec, ArtifactID: "artifact-1",
+			ApprovedVersion: &approved})
 	}); err != nil {
-		t.Fatalf("open the root's design gate: %v", err)
+		t.Fatalf("record the approval of the root's spec: %v", err)
 	}
 	holdSlot(t, pool, doorRoot)
 	if _, err := st.OpenTreeLifecycle(ctx, "legion", doorRoot, treelifecycle.AuthorityWorkflow); err != nil {

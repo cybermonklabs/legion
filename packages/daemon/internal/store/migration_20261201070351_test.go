@@ -6,10 +6,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
@@ -44,10 +41,11 @@ const designNewsAgentsRelease = "the release that keys each holder record of the
 // the last paragraph of the migration's header, folds each issue's records into one row at the
 // highest version each took, drops the key and the columns, and gives design_news_told_in back the
 // shape the release before reads; the roll-forward keys the rows again. After st.Migrate applies
-// every migration, the test runs only the tree run's way back, then this migration's. The first
-// restores the three-argument design_news_current that this block's functions call. All other
-// migration versions remain recorded, including the lower-stamped claim backstop and idle
-// decline migrations; this is not the guide's full release rollback.
+// every migration, the test runs only the approval transition's way back, then the tree run's, then
+// this migration's. The first restores the openings that 20261214072222 drops and that the other two
+// drop again; the second restores the three-argument design_news_current that this block's
+// functions call. All other migration versions remain recorded, including the lower-stamped claim
+// backstop and idle decline migrations; this is not the guide's full release rollback.
 //
 // The controls: a migration that names the pending item with the phase holder's agent folds the
 // tester's credit into the reviewer's record, one that names no agent leaves the item without the
@@ -179,6 +177,7 @@ func TestTheDesignNewsMigrationGivesEachHolderRowItsPhaseHoldersAgent(t *testing
 		t.Fatalf("the rows of LEGION-1 and LEGION-3 after the turns ended = %q, want %q: the tester's raised to 5, the reviewer's left at 4, and LEGION-3's own raised to 5", got, want)
 	}
 
+	exec("run the way back of "+approvalTransitionRelease, wayBackOf(t, approvalTransitionVersion, approvalTransitionRelease))
 	exec("run the way back of "+treeRunRelease, wayBackOf(t, treeRunVersion, treeRunRelease))
 	exec("run the way back", wayBackOf(t, designNewsAgentsVersion, designNewsAgentsRelease))
 	// What the way back drops (the last paragraph of the migration's header) is gone: design_news_told's
@@ -235,11 +234,10 @@ func TestTheDesignNewsMigrationGivesEachHolderRowItsPhaseHoldersAgent(t *testing
 // version 5 and owes the opening, which the tester's delivery, confirmed with its turn not run,
 // carried: the release before reads the row as owing nothing. The upgrade leaves the row under
 // agent "", since no agent holds admitted, and gives the tester a record equal to it, which the
-// standing credit clears. LEGION-2 is then weighed on both records folded into one
-// (record.OwedNews) and is owed nothing, since the mark the upgrade draws for the credit after
-// writing the rows ranks the clear above the row. The control, the migration with no mark drawn for
-// the pending deliveries, ties the clear with the row at 0, so LEGION-2 owes the opening and fails
-// here.
+// standing credit clears, with the mark the upgrade draws for the credit after writing the rows, so
+// the clear ranks above the row. The control, the migration with no mark drawn for the pending
+// deliveries, ties the clear with the row at 0 and fails here. 20261214072222_approval_transition
+// drops the openings, so the records are read at this migration's version.
 func TestTheDesignNewsMigrationLeavesAMemberThatRunsNoStepOwedWhatItsOneRowOwed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -273,25 +271,7 @@ func TestTheDesignNewsMigrationLeavesAMemberThatRunsNoStepOwedWhatItsOneRowOwed(
 		t.Fatalf("the release before reads LEGION-2's row as owing the opening %v, want [false]: the tester's standing credit cleared it", got)
 	}
 
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the agents of the design news: %v", err)
-	}
-	records := record.NewStore()
-	var news record.TreeNews
-	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutGate(ctx, tx, record.DesignGate{Issue: "LEGION-1", Step: record.DesignStepSpec, ArtifactID: "doc-1",
-			LatestVersion: 5, ApprovedVersion: new(5)}); err != nil {
-			return err
-		}
-		facts, err := record.TreeNewsFacts(ctx, records, tx, nil, "LEGION-1")
-		news = record.OwedNews(facts)
-		return err
-	}); err != nil {
-		t.Fatalf("open the gate and read the tree's news: %v", err)
-	}
-	if got := news.Untold["LEGION-2"]; got != record.UntoldTaken {
-		t.Fatalf("LEGION-2 after the migration reads %q, want %q: owed nothing, as its one row read before", got, record.UntoldTaken)
-	}
+	migrateThrough(t, st, designNewsAgentsVersion)
 	const read = `select agent || '/' || opening_owed::text || '/' || (opening_mark > 0)::text from design_news_told_in('LEGION-1')
 		where issue = 'LEGION-2' and audience = 'holder' order by agent`
 	if got, want := rowsAsText(t, st, read), []string{"/true/false", "tester/false/true"}; !reflect.DeepEqual(got, want) {

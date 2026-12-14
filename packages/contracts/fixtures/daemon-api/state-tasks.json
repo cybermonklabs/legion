@@ -105,11 +105,9 @@
           "linked": false
         }
       ],
-      "gatedSteps": [
+      "approvals": [
         {
-          "step": "spec",
-          "approvedVersion": null,
-          "status": "unregistered"
+          "step": "spec"
         }
       ],
       "slot": {
@@ -246,11 +244,9 @@
       "defaultBranch": "main",
       "priority": null,
       "workers": {},
-      "gatedSteps": [
+      "approvals": [
         {
-          "step": "spec",
-          "approvedVersion": null,
-          "status": "unregistered"
+          "step": "spec"
         }
       ],
       "waitingLine": {

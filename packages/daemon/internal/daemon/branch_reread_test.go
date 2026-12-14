@@ -23,9 +23,9 @@ import (
 const replacedDraft = 301
 
 // seedReplaced records the walk's issue as an earlier daemon left the record of INFRA-1276: the
-// issue in reviewing, with status needs_review, the rank and the sequence Dispatch gave, its
-// approved design gate on spec, its implementer's phases row at stepRecordsHead, and on its branch
-// the one row that daemon kept, of the draft numbered draft onto legion/<KEY>-ci-base, open,
+// issue in reviewing, with status needs_review, the rank and the sequence Dispatch gave, the
+// record's approval of its spec, its implementer's phases row at stepRecordsHead, and on its
+// branch the one row that daemon kept, of the draft numbered draft onto legion/<KEY>-ci-base, open,
 // written in place of the walk's own pull request, which the record holds no row of.
 func (r *stepRecordsRig) seedReplaced(draft int, created createdIssue, spec string) {
 	r.t.Helper()
@@ -39,8 +39,8 @@ func (r *stepRecordsRig) seedReplaced(draft int, created createdIssue, spec stri
 		}, phase.Reviewing); err != nil {
 			return err
 		}
-		if err := r.records.PutGate(ctx, tx, record.DesignGate{
-			Issue: r.key, ArtifactID: spec, LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true,
+		if err := r.records.PutApproval(ctx, tx, record.DesignApproval{
+			Issue: r.key, Step: record.DesignStepSpec, ArtifactID: spec, ApprovedVersion: &approved,
 		}); err != nil {
 			return err
 		}

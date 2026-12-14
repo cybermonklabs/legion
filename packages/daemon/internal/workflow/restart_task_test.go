@@ -115,7 +115,7 @@ func TestATodoOnAStoppedRootStartsItsTaskAtStepOne(t *testing.T) {
 			t.Fatalf("the last start = %+v, want the implementer's start of implementing at entry %d with its run's task", start, run.Entry.Entry)
 		}
 		// The implementer's step of the plan `implementer tester` is step 1 of task a, which the
-		// gate's opening started once: the restart is that place's second run.
+		// first phase's start started once: the restart is that place's second run.
 		added := stepWrites(t, pool, root.Key)[writes:]
 		if len(added) != 1 || !isStart(added[0]) || added[0].Role != "implementer" || added[0].ID != StepID(root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1}, 2) {
 			t.Fatalf("the todo wrote the step records %+v, want only the start of the second run of task a's step 1", added)
@@ -261,12 +261,12 @@ func TestATodoOnAStoppedRootStartsItsTaskAtStepOne(t *testing.T) {
 	})
 }
 
-// stoppedWithItsGateOpen is stoppedAtTesting on a root whose gate stands open at version 3 of its
-// spec from the start.
-func stoppedWithItsGateOpen(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue {
+// stoppedWithItsSpecApproved is stoppedAtTesting on a root whose spec the record's cache holds
+// approved at version 3 from the start.
+func stoppedWithItsSpecApproved(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Admitted)
-	seedGate(t, pool, record.DesignGate{Issue: root.Key, ArtifactID: gateDoc, LatestVersion: 3, ApprovedVersion: new(3), EverOpened: true})
+	seedApproval(t, pool, root.Key, record.DesignStepSpec, gateDoc, 3)
 	return stopsAtTesting(t, pool, engine, root)
 }
 
@@ -282,17 +282,17 @@ func restartsAtStepOne(t *testing.T, pool *pgxpool.Pool, engine *Engine, key str
 
 // A todo on a root held for its stopped task starts the task again at its first step whatever role
 // that step names, a role the deployment defines among them: of the plan `critic implementer`, the
-// critic's step runs as step, the gate's opening starts the critic there, the owner stops task a at
-// it, and the person's todo restarts a at step 1, starting the critic again with the restart's
-// reason. The gate's start of the critic was never sent, so the restart's start takes its place in
-// the queue (Store.EnqueueStart): the one start of the critic left is the restart's, of step at
-// entry 2. The role is read on the task's walk at its first step (startAtFirstStep,
+// critic's step runs as step, the first phase's start starts the critic there, the owner stops task
+// a at it, and the person's todo restarts a at step 1, starting the critic again with the restart's
+// reason. The first phase's start of the critic was never sent, so the restart's start takes its
+// place in the queue (Store.EnqueueStart): the one start of the critic left is the restart's, of
+// step at entry 2. The role is read on the task's walk at its first step (startAtFirstStep,
 // Walk.endingRole), the step's own role.
 //
 // The fault it catches is a restart that starts no worker where the first step's phase names no
 // role (its control: startAtFirstStep reading the role of the phase alone, record.TodaysRole(first),
-// which is none at step, so the restart starts nothing, the one start of the critic is the gate's,
-// at entry 1 with no restart reason, and the test fails).
+// which is none at step, so the restart starts nothing, the one start of the critic is the first
+// phase's, at entry 1 with no restart reason, and the test fails).
 func TestATodoOnATaskStoppedAtADeploymentRolesFirstStepStartsThatRole(t *testing.T) {
 	t.Parallel()
 	const critic = claim.Role("critic")
@@ -308,7 +308,7 @@ func TestATodoOnATaskStoppedAtADeploymentRolesFirstStepStartsThatRole(t *testing
 	move(t, pool, engine, root.Key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(1))
 	if starts := roleStartsOf(t, pool, root.Key, critic); len(starts) != 1 {
-		t.Fatalf("the critic's starts at the gate's opening = %+v, want one", starts)
+		t.Fatalf("the critic's starts at the first phase's start = %+v, want one", starts)
 	}
 	apply := applyFacts(t, pool, engine)
 	if result := apply("stop", ownersStop(t, root, "a")); result.Refusal != nil {
@@ -327,11 +327,11 @@ func TestATodoOnATaskStoppedAtADeploymentRolesFirstStepStartsThatRole(t *testing
 	if issue := issueOf(t, pool, engine, root.Key); issue.Hold != nil {
 		t.Fatalf("%s after the todo holds %+v, want no hold", root.Key, issue.Hold)
 	}
-	// The gate's start of the critic was never sent, so the restart's start takes its place in the
-	// queue (Store.EnqueueStart): the one start that stands is the restart's.
+	// The first phase's start of the critic was never sent, so the restart's start takes its place
+	// in the queue (Store.EnqueueStart): the one start that stands is the restart's.
 	starts := roleStartsOf(t, pool, root.Key, critic)
 	if len(starts) != 1 {
-		t.Fatalf("the critic's starts after the todo = %+v, want one: the restart's, in place of the gate's start, which was never sent", starts)
+		t.Fatalf("the critic's starts after the todo = %+v, want one: the restart's, in place of the first phase's start, which was never sent", starts)
 	}
 	if start := starts[0]; start.Phase != phase.Step || start.Entry != 2 || !strings.Contains(start.Task, restartedBy) {
 		t.Fatalf("the critic's start after the todo = %+v, want the restart's: a start of step at entry 2 whose task holds %q", start, restartedBy)
@@ -343,14 +343,15 @@ func TestATodoOnATaskStoppedAtADeploymentRolesFirstStepStartsThatRole(t *testing
 // does there (startAtFirstStep, mergeForwardOnEntry): a move into implementing drops the record's ask,
 // since the implementer works the head there, so an ask made before the stop no longer holds back
 // a later ask of that head (mergeForward asks once for each head). The news a restart queues is
-// TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing's. The deployment gates the
-// spec of each root, and the root's gate stands open at version 3 from the start.
+// TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing's. The deployment requires
+// approval of each root's spec, and the record's cache holds the root's spec approved at version 3
+// from the start.
 func TestARestartDoesWhatAMoveDoesAfterItsStart(t *testing.T) {
 	t.Parallel()
 	t.Run("an ask of the merge forward made before the stop is dropped", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := gatedStepEngine(config.DesignGateRootIssues, nil)
-		root := stoppedWithItsGateOpen(t, pool, engine)
+		root := stoppedWithItsSpecApproved(t, pool, engine)
 		pr := recordedPR(t, pool, root.Key)
 		pr.MergeForward = &record.MergeForward{Head: pr.HeadSHA, Base: "main", Role: claim.RoleImplementer, Phase: phase.Testing,
 			Why: record.ConflictCheckNotGreen, AskedAt: stepClock}
@@ -380,8 +381,8 @@ func TestARestartDoesWhatAMoveDoesAfterItsStart(t *testing.T) {
 // reconcile. The holder each release starts is the implementer, and what it took is its own
 // record: the restart and the retro bring it back to its task, where it keeps the record its first
 // entry wrote and is owed what that record lacks, and the retry, with no record of its own, starts
-// from the issue's. The deployment gates the spec of each root, and no reconcile stands queued
-// before the release, so the count is the release's own.
+// from the issue's. The deployment requires approval of each root's spec, and no reconcile stands
+// queued before the release, so the count is the release's own.
 func TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing(t *testing.T) {
 	t.Parallel()
 	for _, release := range []struct {
@@ -391,7 +392,7 @@ func TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing(t *testi
 		// release takes key out of held and checks where it then stands.
 		release func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string)
 	}{
-		{name: "the restart of a stopped task", held: stoppedWithItsGateOpen, release: restartsAtStepOne},
+		{name: "the restart of a stopped task", held: stoppedWithItsSpecApproved, release: restartsAtStepOne},
 		{
 			name: "the retry of a held phase",
 			held: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue {
@@ -416,7 +417,7 @@ func TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing(t *testi
 			held: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue {
 				t.Helper()
 				root := stepRoot(t, pool, phase.Admitted)
-				seedGate(t, pool, record.DesignGate{Issue: root.Key, ArtifactID: gateDoc, LatestVersion: 3, ApprovedVersion: new(3), EverOpened: true})
+				seedApproval(t, pool, root.Key, record.DesignStepSpec, gateDoc, 3)
 				seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
 				seedAt(t, pool, stepChild(t, pool, heldParentChild, phase.Implementing, nil), phase.Implementing)
 				move(t, pool, engine, root.Key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
@@ -448,9 +449,9 @@ func TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing(t *testi
 				pool := migratedPool(t)
 				engine := gatedStepEngine(config.DesignGateRootIssues, nil)
 				root := release.held(t, pool, engine)
-				// A person approves version 4 of the spec while the root is held: the hold owes it
-				// nothing, so no reconcile stands for it.
-				seedGate(t, pool, record.DesignGate{Issue: root.Key, ArtifactID: gateDoc, LatestVersion: 4, ApprovedVersion: new(4), EverOpened: true})
+				// A person approves version 4 of the spec while the root is held, and the record's
+				// cache takes it: the hold owes it nothing, so no reconcile stands for it.
+				seedApproval(t, pool, root.Key, record.DesignStepSpec, gateDoc, 4)
 				seedAgentTold(t, pool, root.Key, record.AudienceHolder, claim.Agent(claim.RoleImplementer),
 					map[record.DesignStep]int{record.DesignStepSpec: tc.took})
 				seedTold(t, pool, root.Key, record.AudienceArchitect, map[record.DesignStep]int{record.DesignStepSpec: 4})
@@ -466,15 +467,16 @@ func TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing(t *testi
 
 // A restart of a stopped task names one pull request at its start: the one its new run records.
 // Task a of the plan `implementer tester` works the issue's own branch, where #42 stands open onto
-// release/a at head-x before the gate opens, so the implementer's run of step 1 names #42 from its
-// start to its end; the owner then stops a at step 2. After the stop, #46 opens on the same branch
-// onto main, the issue's default branch, at head-y: the ranking of the task's own pull request
-// prefers it (record.Store.PullRequestOfTask), while the ended runs keep #42, the pull request
-// they worked on. A person's todo restarts a at step 1 (startAtFirstStep), and the run that start
-// opens records #46 (record.Store.PullRequestOfRun). So the run's entry task and the implementer's
-// queued start each name sjawhar/legion#46 and no other pull request, the run and its step's start
-// record each start at head-y, and the ended implementer run still names #42. Each outcome is read
-// where it is kept, in a subtest of its own, so one that fails hides none of the others.
+// release/a at head-x before the first phase starts, so the implementer's run of step 1 names #42
+// from its start to its end; the owner then stops a at step 2. After the stop, #46 opens on the
+// same branch onto main, the issue's default branch, at head-y: the ranking of the task's own pull
+// request prefers it (record.Store.PullRequestOfTask), while the ended runs keep #42, the pull
+// request they worked on. A person's todo restarts a at step 1 (startAtFirstStep), and the run
+// that start opens records #46 (record.Store.PullRequestOfRun). So the run's entry task and the
+// implementer's queued start each name sjawhar/legion#46 and no other pull request, the run and
+// its step's start record each start at head-y, and the ended implementer run still names #42.
+// Each outcome is read where it is kept, in a subtest of its own, so one that fails hides none of
+// the others.
 //
 // The fault it catches is a restart that composes its task and its start commit on the pull
 // request an ended run names while its new run records the one its branch ranks first (its
@@ -492,8 +494,8 @@ func TestARestartNamesThePullRequestItsNewRunRecords(t *testing.T) {
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	branch := claim.IssueBranch(root.Key)
-	// stepRoot's #42 stands on the issue's own branch, which task a works: before the gate opens it
-	// stands onto a base of its own at head-x, so each run of a names it from its start.
+	// stepRoot's #42 stands on the issue's own branch, which task a works: before the first phase
+	// starts it stands onto a base of its own at head-x, so each run of a names it from its start.
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: repo, Number: x, Branch: branch,
 		Base: "release/a", HeadSHA: headX, Failing: []string{}})
 	root = stopsAtTesting(t, pool, engine, root)
@@ -972,7 +974,7 @@ func TestAFirstStepHeldOnChildrenKeepsThePullRequestItResolved(t *testing.T) {
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester")
 	seedMirrorChild(t, pool, cwChild, "todo", root.Key)
 	// A version taken once the work is under way starts the waiting task through startReady,
-	// whose guard of open children reaches every start but the gate's opening.
+	// whose guard of open children reaches every start but the first phase's start.
 	onTask(t, pool, engine, root.Key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 		return engine.startReady(ctx, tx, s.issue, s.plan, "", "the owner gave version 3 of the plan")
 	})

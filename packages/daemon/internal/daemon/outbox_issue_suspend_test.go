@@ -666,7 +666,7 @@ func newFenceRig(t *testing.T, setup fenceSetup) *fenceRig {
 		if err := records.PutSlot(ctx, tx, record.Slot{Issue: root.Key, Index: 0, AdmittedAt: time.Now()}); err != nil {
 			return err
 		}
-		return records.PutGate(ctx, tx, record.DesignGate{Issue: root.Key, ArtifactID: "artifact-208", LatestVersion: 1, ApprovedVersion: &approved})
+		return records.PutApproval(ctx, tx, record.DesignApproval{Issue: root.Key, Step: record.DesignStepSpec, ArtifactID: "artifact-208", ApprovedVersion: &approved})
 	}); err != nil {
 		t.Fatal(err)
 	}

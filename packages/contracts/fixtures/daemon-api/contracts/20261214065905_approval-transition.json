@@ -1,0 +1,127 @@
+{
+  "answers": [
+    {
+      "answer": "issue-record",
+      "addKeyPaths": [
+        "approvals",
+        "approvals.*",
+        "approvals.*.approved",
+        "approvals.*.artifact",
+        "approvals.*.step"
+      ],
+      "removeKeyPaths": [
+        "designGate",
+        "designGate.approvedVersion",
+        "designGate.artifactId",
+        "designGate.currentVersion",
+        "gatedSteps",
+        "gatedSteps.*",
+        "gatedSteps.*.approvedVersion",
+        "gatedSteps.*.artifactId",
+        "gatedSteps.*.basis",
+        "gatedSteps.*.basis.approvedAt",
+        "gatedSteps.*.basis.approver",
+        "gatedSteps.*.basis.artifactId",
+        "gatedSteps.*.basis.askId",
+        "gatedSteps.*.basis.issue",
+        "gatedSteps.*.basis.version",
+        "gatedSteps.*.changesReason",
+        "gatedSteps.*.currentVersion",
+        "gatedSteps.*.status",
+        "gatedSteps.*.step",
+        "waitingOn.artifactId",
+        "waitingOn.gateVersion"
+      ],
+      "addValues": {
+        "approvals.*.step": [
+          "criteria",
+          "spec"
+        ],
+        "architectStalls.*": [
+          "slow-design"
+        ]
+      }
+    },
+    {
+      "answer": "state",
+      "addKeyPaths": [
+        "issues.*.approvals",
+        "issues.*.approvals.*",
+        "issues.*.approvals.*.approved",
+        "issues.*.approvals.*.artifact",
+        "issues.*.approvals.*.step"
+      ],
+      "removeKeyPaths": [
+        "issues.*.designGate",
+        "issues.*.designGate.approvedVersion",
+        "issues.*.designGate.artifactId",
+        "issues.*.designGate.currentVersion",
+        "issues.*.gatedSteps",
+        "issues.*.gatedSteps.*",
+        "issues.*.gatedSteps.*.approvedVersion",
+        "issues.*.gatedSteps.*.artifactId",
+        "issues.*.gatedSteps.*.basis",
+        "issues.*.gatedSteps.*.basis.approvedAt",
+        "issues.*.gatedSteps.*.basis.approver",
+        "issues.*.gatedSteps.*.basis.artifactId",
+        "issues.*.gatedSteps.*.basis.askId",
+        "issues.*.gatedSteps.*.basis.issue",
+        "issues.*.gatedSteps.*.basis.version",
+        "issues.*.gatedSteps.*.changesReason",
+        "issues.*.gatedSteps.*.currentVersion",
+        "issues.*.gatedSteps.*.status",
+        "issues.*.gatedSteps.*.step",
+        "issues.*.waitingOn.artifactId",
+        "issues.*.waitingOn.gateVersion"
+      ],
+      "addValues": {
+        "issues.*.approvals.*.step": [
+          "criteria",
+          "spec"
+        ],
+        "issues.*.architectStalls.*": [
+          "slow-design"
+        ]
+      }
+    }
+  ],
+  "routes": [
+    {
+      "route": "POST /legion/v1/gates/register",
+      "change": "remove"
+    }
+  ],
+  "answerRows": [],
+  "enumeratedRows": [
+    {
+      "answer": "state",
+      "keyPath": "issues.*.architectStalls.*",
+      "values": [
+        "slow-design"
+      ]
+    },
+    {
+      "answer": "issue-record",
+      "keyPath": "architectStalls.*",
+      "values": [
+        "slow-design"
+      ]
+    },
+    {
+      "answer": "state",
+      "keyPath": "issues.*.approvals.*.step",
+      "values": [
+        "criteria",
+        "spec"
+      ]
+    },
+    {
+      "answer": "issue-record",
+      "keyPath": "approvals.*.step",
+      "values": [
+        "criteria",
+        "spec"
+      ]
+    }
+  ]
+}

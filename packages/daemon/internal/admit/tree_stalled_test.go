@@ -1023,7 +1023,7 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 		// what holds it, and the walk names the word that does. Each case is driven by a word of
 		// its own, so neither stands in for the other.
 		words := passWords(t, pool, facts, slots)
-		line := waitingLine(t, pool, testProject, nil)
+		line := waitingLine(t, pool, testProject)
 		for _, member := range []struct {
 			key  string
 			word record.HeldReason
@@ -1059,7 +1059,7 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 		if admission.cap == 0 {
 			t.Fatal("the fixture holds no slots after the initial releases")
 		}
-		line = waitingLine(t, pool, testProject, nil)
+		line = waitingLine(t, pool, testProject)
 		for _, key := range []string{owedStart, firstSlot} {
 			if !slices.Contains(line, key) || holdsSlot(t, pool, key) {
 				t.Fatalf("%s is not waiting for the settled cap: line %v, slots %v", key, line, settledSlots)

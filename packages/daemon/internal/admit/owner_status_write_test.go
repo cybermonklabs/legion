@@ -778,7 +778,7 @@ func TestADoneChildStartsItsDependentsAndABacklogChildKeepsThemWaiting(t *testin
 			rig.write(ownerChild, tc.status, rootArchitect)
 			rig.assertLeft(ownerChild, tc.status)
 			slotted := slices.ContainsFunc(slots(t, rig.pool), func(slot record.Slot) bool { return slot.Issue == dependent })
-			waiting := slices.Contains(waitingLine(t, rig.pool, testProject, nil), dependent)
+			waiting := slices.Contains(waitingLine(t, rig.pool, testProject), dependent)
 			if slotted != tc.starts || waiting == tc.starts {
 				t.Fatalf("%s, blocked by %s, after its %s: slotted %t, waiting %t, want slotted %t", dependent, ownerChild, tc.status, slotted, waiting, tc.starts)
 			}

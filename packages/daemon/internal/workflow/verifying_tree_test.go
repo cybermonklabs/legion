@@ -30,7 +30,7 @@ func lineOffersASlot(t *testing.T, rig *waitRig, key string) bool {
 		if err != nil {
 			return err
 		}
-		facts, err := record.ReadLineFacts(t.Context(), tx, records, "LEGION", issues, nil)
+		facts, err := record.ReadLineFacts(t.Context(), tx, records, "LEGION", issues)
 		if err != nil {
 			return err
 		}
@@ -60,7 +60,6 @@ func TestAHeldChildStartsAtItsRootsMerge(t *testing.T) {
 	rig := newWaitRig(t, "")
 	rig.seedRoot(phase.Merging, "retro")
 	rig.seedChild(waitChild, phase.Admitted, "todo")
-	seedGate(t, rig.pool, record.DesignGate{Issue: waitRoot, ArtifactID: "spec-208", LatestVersion: 1, ApprovedVersion: new(1)})
 
 	root, child := rig.issue(waitRoot), rig.issue(waitChild)
 	members := []record.Issue{root, child}
@@ -161,9 +160,9 @@ func TestTheCloseWaitsForAFiledChildInBacklog(t *testing.T) {
 }
 
 // A child's next change waits at admitted in a tree whose root is done and no longer lingers.
-// Another tree's release_children names it, and it is refused: its generation and its gate stand
-// as they were, since an adoption would clear the change the daemon started. The control is the
-// same member on the generation its tree left it at, which the release takes.
+// Another tree's release_children names it, and it is refused: its generation and its next change
+// stand as they were, since an adoption would clear the change the daemon started. The control is
+// the same member on the generation its tree left it at, which the release takes.
 func TestANextChangeInAClosedTreeIsNotAdopted(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -186,8 +185,7 @@ func TestANextChangeInAClosedTreeIsNotAdopted(t *testing.T) {
 			member := rig.issue(waitChild)
 			member.Generation, member.NextChange = changeGeneration, tc.nextChange
 			seedIssue(t, rig.pool, member)
-			seedGate(t, rig.pool, record.DesignGate{Issue: waitChild, ArtifactID: "spec-209", LatestVersion: 1, ApprovedVersion: new(1)})
-			before, gates := rig.issue(waitChild), gatesOf(t, rig.pool, waitChild)
+			before := rig.issue(waitChild)
 			other := otherRoot(t, rig.pool)
 
 			var refusal *intake.Refusal
@@ -209,9 +207,6 @@ func TestANextChangeInAClosedTreeIsNotAdopted(t *testing.T) {
 			if got := rig.issue(waitChild); got.Generation != before.Generation || got.NextChange != before.NextChange {
 				t.Fatalf("%s after the refusal stands at generation %d with change %d, want %d and %d",
 					waitChild, got.Generation, got.NextChange, before.Generation, before.NextChange)
-			}
-			if got := gatesOf(t, rig.pool, waitChild); len(got) != len(gates) {
-				t.Fatalf("%s's gates after the refusal = %+v, want them as they were, %+v", waitChild, got, gates)
 			}
 		})
 	}

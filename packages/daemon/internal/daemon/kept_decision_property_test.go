@@ -1555,7 +1555,7 @@ func (r *keptRun) decideOn(issue string) {
 		tree = root.Key
 		outcome, err = record.RelayParkedDecision(r.ctx, tx, r.records, issue, *root, true,
 			record.ParkedDecision{Ref: ref, Decision: kind, Actor: actor, At: r.at},
-			record.Notice{}, nil)
+			record.Notice{})
 		return err
 	}); err != nil {
 		r.fatalf("keep the decision %s: %v", ref, err)
@@ -2010,7 +2010,7 @@ func (r *keptRun) adoptionTarget() *keptTree {
 		live := false
 		if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			live, err = record.TreeLive(r.ctx, r.records, tx, *stored, nil)
+			live, err = record.TreeLive(r.ctx, r.records, tx, *stored)
 			return err
 		}); err != nil {
 			r.fatalf("read whether the tree of %s is live: %v", tree.key, err)
@@ -3859,7 +3859,7 @@ func (r *keptRun) architectToHear(key string) bool {
 		if err != nil || root == nil {
 			return err
 		}
-		hears, err = workflow.ArchitectHears(r.ctx, tx, r.records, *root, nil)
+		hears, err = workflow.ArchitectHears(r.ctx, tx, r.records, *root)
 		return err
 	}); err != nil {
 		r.fatalf("read whether %s has an architect to hear a decision: %v", key, err)
@@ -4215,7 +4215,7 @@ func (r *keptRun) waitsForItsSlot(tree *keptTree) bool {
 	var waits bool
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		waits, err = record.WaitsForSlot(r.ctx, tx, r.records, *stored, nil)
+		waits, err = record.WaitsForSlot(r.ctx, tx, r.records, *stored)
 		return err
 	}); err != nil {
 		r.fatalf("read whether %s waits for its slot: %v", tree.key, err)

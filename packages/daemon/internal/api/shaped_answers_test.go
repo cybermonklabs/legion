@@ -1077,10 +1077,11 @@ func mixedPodClaims(low, high int) []supervise.Claim {
 // claimsToRefreshContract remove, as the wire names them: a caller served all of them
 // is served everything this daemon writes above the floor and below its own contract, but each
 // check's `role`, which shapeOf reads instead because an issue carries a check only while its
-// production check is open.
+// production check is open. The gated steps contract 55 added are no key of it: the daemon stopped
+// writing them at approvalTransitionContract.
 var keysAddedAfterTheFloor = []string{
 	`"updateRound"`, `"updateHead"`, `"memoryGroup"`, `"memoryDrawMode"`, `"memoryDrawnAt"`,
-	`"trees"`, `"tree"`, `"wakesWaiting"`, `"gatedSteps"`, `"step"`, `"` + WaitingLineField + `"`,
+	`"trees"`, `"tree"`, `"wakesWaiting"`, `"step"`, `"` + WaitingLineField + `"`,
 	`"backwardMoves"`, `"claimsToRefresh"`,
 }
 

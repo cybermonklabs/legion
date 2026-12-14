@@ -104,18 +104,17 @@ func putRunClaim(t *testing.T, st *Store, key string, by supervise.SuspendSource
 	}
 }
 
-// countedNews is how many of what a delivery's copy carries under field ("items" or "openings")
-// still count, as read reads them: design_news_credits for the items and design_news_openings for
-// the openings, each of which reads design_news_current.
-func countedNews(t *testing.T, st *Store, read, field string, news ...map[string]any) int {
+// countedNews is how many of the items a delivery's copy carries still count, as
+// design_news_credits reads them through design_news_current.
+func countedNews(t *testing.T, st *Store, news ...map[string]any) int {
 	t.Helper()
-	carried, err := json.Marshal(map[string]any{field: news})
+	carried, err := json.Marshal(map[string]any{"items": news})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var counted int
-	if err := st.Pool().QueryRow(context.Background(), `select count(*) from `+read+`($1::jsonb)`, carried).Scan(&counted); err != nil {
-		t.Fatalf("read %s of %s: %v", read, carried, err)
+	if err := st.Pool().QueryRow(context.Background(), `select count(*) from design_news_credits($1::jsonb)`, carried).Scan(&counted); err != nil {
+		t.Fatalf("read design_news_credits of %s: %v", carried, err)
 	}
 	return counted
 }
@@ -124,13 +123,6 @@ func countedNews(t *testing.T, st *Store, read, field string, news ...map[string
 // run treeGeneration, as a delivery's copy carries it (record.DeliveryNewsItem).
 func runItem(issue string, audience record.DesignAudience, generation, treeGeneration uint64) map[string]any {
 	return map[string]any{"issue": issue, "audience": string(audience), "step": string(record.DesignStepSpec), "from": 1, "to": 2,
-		"generation": generation, "tree_generation": treeGeneration}
-}
-
-// runOpening is the opening told to audience on issue, rendered at generation in the tree's run
-// treeGeneration, as a delivery's copy carries it (record.DeliveryOpening).
-func runOpening(issue string, audience record.DesignAudience, generation, treeGeneration uint64) map[string]any {
-	return map[string]any{"issue": issue, "audience": string(audience), "seq": 1, "closed": false,
 		"generation": generation, "tree_generation": treeGeneration}
 }
 
@@ -174,7 +166,7 @@ func TestARootsNextChangeKeepsEachMembersFences(t *testing.T) {
 		if err != nil || !act {
 			t.Errorf("%s: the suspension of %s = %t, %v; want it to act", when, runLeftDone, act, err)
 		}
-		if counted := countedNews(t, st, "design_news_credits", "items", runItem(runMember, record.AudienceHolder, 1, 1)); counted != 1 {
+		if counted := countedNews(t, st, runItem(runMember, record.AudienceHolder, 1, 1)); counted != 1 {
 			t.Errorf("%s: %d credits of %s's holder count, want its one", when, counted, runMember)
 		}
 	}
@@ -193,30 +185,29 @@ func TestARootsNextChangeKeepsEachMembersFences(t *testing.T) {
 
 // The tree's architect runs on the tree's run, which a root's next change leaves: news told to the
 // architect of the root at the tree's generation still counts after the root's own generation
-// rises, as an item and as an opening, while news told to the holder of the root in the run that
-// ended counts no more. Both count before the change.
+// rises, while news told to the holder of the root in the run that ended counts no more. Both count
+// before the change.
 func TestAnArchitectsNewsOfItsRootStandsWhileTheRootsGenerationRises(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	root := runIssue(runRoot, phase.Implementing, "in_progress")
 	putRunIssue(t, st, root)
-	counts := func(audience record.DesignAudience) (items, openings int) {
+	counts := func(audience record.DesignAudience) int {
 		t.Helper()
-		return countedNews(t, st, "design_news_credits", "items", runItem(runRoot, audience, 1, 1)),
-			countedNews(t, st, "design_news_openings", "openings", runOpening(runRoot, audience, 1, 1))
+		return countedNews(t, st, runItem(runRoot, audience, 1, 1))
 	}
 	for _, audience := range []record.DesignAudience{record.AudienceArchitect, record.AudienceHolder} {
-		if items, openings := counts(audience); items != 1 || openings != 1 {
-			t.Fatalf("before the root's next change, the %s's item counts %d and its opening %d, want 1 each", audience, items, openings)
+		if items := counts(audience); items != 1 {
+			t.Fatalf("before the root's next change, the %s's item counts %d, want 1", audience, items)
 		}
 	}
 
 	root.Generation = 2
 	putRunIssue(t, st, root)
-	if items, openings := counts(record.AudienceArchitect); items != 1 || openings != 1 {
-		t.Errorf("after the root's next change, the architect's item of the tree's run counts %d and its opening %d, want 1 each", items, openings)
+	if items := counts(record.AudienceArchitect); items != 1 {
+		t.Errorf("after the root's next change, the architect's item of the tree's run counts %d, want 1", items)
 	}
-	if items, openings := counts(record.AudienceHolder); items != 0 || openings != 0 {
-		t.Errorf("after the root's next change, the holder's item of the root's old run counts %d and its opening %d, want none", items, openings)
+	if items := counts(record.AudienceHolder); items != 0 {
+		t.Errorf("after the root's next change, the holder's item of the root's old run counts %d, want none", items)
 	}
 }

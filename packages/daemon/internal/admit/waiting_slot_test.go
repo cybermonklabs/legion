@@ -164,7 +164,7 @@ func TestAWaitingIssueHoldsNoSlot(t *testing.T) {
 	for _, key := range []string{implBlocked, childWait, testing_, heldBlocked, noRow, carriesRun} {
 		assertWaitsOnce(t, pool, key)
 	}
-	line := waitingLine(t, pool, testProject, nil)
+	line := waitingLine(t, pool, testProject)
 	for _, key := range []string{allDone, noLink, onPerson, gateClosed} {
 		if slices.Contains(line, key) {
 			t.Errorf("%s stands in the waiting line %v, want it out of the line: it holds its slot and waits for none", key, line)
@@ -265,7 +265,7 @@ func TestAReleasedIssueThatPassesItsReviewLeavesTheLine(t *testing.T) {
 		t.Fatalf("%s = %+v holding a slot %t, want it released for its wait: the premise is an issue in reviewing that a link holds",
 			key, released, holdsSlot(t, pool, key))
 	}
-	if line := waitingLine(t, pool, testProject, nil); !slices.Contains(line, key) {
+	if line := waitingLine(t, pool, testProject); !slices.Contains(line, key) {
 		t.Fatalf("the waiting line is %v, want %s in it while it waits in reviewing", line, key)
 	}
 
@@ -278,7 +278,7 @@ func TestAReleasedIssueThatPassesItsReviewLeavesTheLine(t *testing.T) {
 		t.Fatalf("%s = %+v holding a slot %t, want no mark and no slot: in accepting it holds none, so no wait keeps one from it",
 			key, got, holdsSlot(t, pool, key))
 	}
-	if line := waitingLine(t, pool, testProject, nil); slices.Contains(line, key) {
+	if line := waitingLine(t, pool, testProject); slices.Contains(line, key) {
 		t.Fatalf("the waiting line is %v, want %s out of it: in accepting it needs no slot", line, key)
 	}
 }

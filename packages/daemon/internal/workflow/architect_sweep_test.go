@@ -14,16 +14,16 @@ import (
 )
 
 // The reach of the entry sweep over a root's own architect, read from the record alone
-// (ArchitectAtWork). It is wider than record.AtWork at admitted — a root whose design gate has
-// opened is still a root whose own architect is the only role at work on the root itself — and it
-// is no wider than the work the rule has to send: a root past admitted under its own power has a
-// phase role that owns its work, the hand-over row of this generation is what says a root stands
-// in the run a hand-over carried it into (record.Store.HandedOverRoot), and the one entry such a
-// root's architect is owed past admitted is a resume's its claim was not given, which the
-// admission pass that resumed the root can have promoted past admitted.
+// (ArchitectAtWork). It is wider than record.AtWork at admitted — a root whose design is complete
+// is still a root whose own architect is the only role at work on the root itself — and it is no
+// wider than the work the rule has to send: a root past admitted under its own power has a phase
+// role that owns its work, the hand-over row of this generation is what says a root stands in the
+// run a hand-over carried it into (record.Store.HandedOverRoot), and the one entry such a root's
+// architect is owed past admitted is a resume's its claim was not given, which the admission pass
+// that resumed the root can have promoted past admitted.
 //
-// The design gate is read by none of it, which the two admitted cases below hold: one with no
-// gate row at all and one whose gate stands open are both inside the rule.
+// Whether the design is complete is read by none of it, which the two admitted cases below hold:
+// one with no plan at all and one whose plan its owner gave are both inside the rule.
 func TestArchitectSweepReachReadsTheRecordAlone(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -44,8 +44,9 @@ func TestArchitectSweepReachReadsTheRecordAlone(t *testing.T) {
 		name string
 		// issue is the record the reach is asked about.
 		issue record.Issue
-		// gateOpen registers an approved design gate of the issue, which the reach never reads.
-		gateOpen bool
+		// designed gives the issue a plan at its generation, so its design is complete, which the
+		// reach never reads.
+		designed bool
 		// handedOver records the issue as a root a hand-over created at that generation, zero
 		// for none.
 		handedOver uint64
@@ -58,11 +59,11 @@ func TestArchitectSweepReachReadsTheRecordAlone(t *testing.T) {
 		why     string
 	}{
 		{
-			name: "a root at admitted whose gate has never opened", issue: root("LEGION-801", phase.Admitted, 1), reaches: true,
+			name: "a root at admitted with no plan", issue: root("LEGION-801", phase.Admitted, 1), reaches: true,
 			why: "its architect is writing the design, which is the whole of the tree's work",
 		},
 		{
-			name: "a root at admitted whose gate has opened", issue: root("LEGION-802", phase.Admitted, 1), gateOpen: true, reaches: true,
+			name: "a root at admitted whose design is complete", issue: root("LEGION-802", phase.Admitted, 1), designed: true, reaches: true,
 			why: "record.AtWork answers false here, and the architect is still the only role at work on the root itself: this is the measured defect",
 		},
 		{
@@ -122,10 +123,8 @@ func TestArchitectSweepReachReadsTheRecordAlone(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			seedAt(t, pool, tc.issue, tc.issue.Phase)
-			if tc.gateOpen {
-				version := 1
-				seedGate(t, pool, record.DesignGate{Issue: tc.issue.Key, ArtifactID: "artifact-" + tc.issue.Key,
-					LatestVersion: 1, ApprovedVersion: &version, EverOpened: true})
+			if tc.designed {
+				seedDefaultPlan(t, pool, tc.issue.Key, tc.issue.Generation)
 			}
 			if tc.handedOver != 0 {
 				seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -350,7 +349,7 @@ func TestArchitectSweepSendRederivesTheTaskAtTheEntryTheRowNames(t *testing.T) {
 				if sent := renderedResume(t, pool, entryIssue, *start.Awaiting); !strings.Contains(sent, "ask-q") {
 					t.Fatalf("the start the sweep sends, rendered as its send renders it, = %q; it does not name the ask the person answered", sent)
 				}
-			} else if want := ArchitectStartTask(ArchitectStart{Root: root, Gate: record.TreeGate{Steps: engine.GatedSteps()}}); start.Task != want ||
+			} else if want := ArchitectStartTask(ArchitectStart{Root: root, Steps: engine.cfg.Steps}); start.Task != want ||
 				start.Awaiting != nil {
 				t.Fatalf("the start the sweep sends for a row whose task is %q and that keeps no wait = task %q answering %+v; want %q and no wait",
 					tc.stored, start.Task, start.Awaiting, want)

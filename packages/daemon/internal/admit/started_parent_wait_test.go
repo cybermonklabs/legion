@@ -768,7 +768,7 @@ func TestAReturnedParentWaitsForASlotAheadOfWorkThatNeverStarted(t *testing.T) {
 	spPass(t, pool, admission)
 
 	assertSlots(t, pool, []record.Slot{{Issue: spFiller, Index: 0, AdmittedAt: fixedNow}})
-	if got := waitingLine(t, pool, testProject, nil); !slices.Equal(got, []string{spParent, unstarted}) {
+	if got := waitingLine(t, pool, testProject); !slices.Equal(got, []string{spParent, unstarted}) {
 		t.Fatalf("the waiting line = %v, want the returned parent ahead of the root that never started", got)
 	}
 	if starts := startsOf(t, pool, spParent); len(starts) != 1 || !starts[0].needsSlot || starts[0].claimable {

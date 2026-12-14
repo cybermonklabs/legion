@@ -3,7 +3,7 @@
 // The live proof's driver of an owner's plan: the owner of an issue writes its plan.md through the
 // real `dispatch` CLI and gives it to Legion with register_plan, and the whole daemon runs the steps
 // that plan names, in the order it names them and no other, then the merge with the retro beside
-// it, while an issue whose owner gives no plan runs the project's default steps.
+// it, while an issue whose plan's one task names no steps runs the project's default steps.
 // scripts/e2e/owner-steps.sh builds this driver with `-tags e2e` and owns the nats-server and the
 // PostgreSQL it runs against.
 //
@@ -58,10 +58,10 @@ type ownerStepsLive struct {
 
 // TestOwnerStepsLive drives the proof's checks against one booted daemon and one Dispatch, over
 // five issues of one project: the first walks its owner's plan `implementer reviewer`, the second
-// the default steps, the third finishes the default walk and checks its rows before and after deletion,
-// the fourth is given a plan Legion refuses and then a plan whose rows are deleted before its
-// gate opens, and the fifth is refused the plan `tester implementer` and then walks its owner's
-// plan `implementer reviewer tester`.
+// the default steps of a plan whose one task names none, the third finishes that walk and checks
+// its rows before and after deletion, the fourth is given a plan Legion refuses and then a plan
+// whose one task names no steps, on which the check of an owner's plan must fail, and the fifth is
+// refused the plan `tester implementer` and then walks its owner's plan `implementer reviewer tester`.
 func TestOwnerStepsLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newOwnerStepsLive).
 	l := newOwnerStepsLive(t, "scripts/e2e/owner-steps.sh", 5)
@@ -86,7 +86,7 @@ func TestOwnerStepsLive(t *testing.T) {
 		if err := l.defaultRowsHold(); err != nil {
 			l.t.Fatal(err)
 		}
-		l.stepsRead(byDefault, "default", ownerStepsDefault)
+		l.stepsRead(byDefault, "a", ownerStepsDefault)
 	})
 	l.check("control-default-rows-deleted", func() {
 		l.on(rowsDeleted)
@@ -108,7 +108,7 @@ func TestOwnerStepsLive(t *testing.T) {
 	})
 	l.check("control-no-plan-rows", func() {
 		l.on(unplanned)
-		l.noPlanRows()
+		l.walksTodaysLine()
 	})
 	l.check("control-tester-first", func() {
 		l.on(anyOrder)
@@ -206,14 +206,14 @@ func (l *ownerStepsLive) planWritten(steps []string) string {
 	return id
 }
 
-// planRegistered is the owner giving version 1 of plan, before the gate opens, with
+// planRegistered is the owner giving version 1 of plan while the issue stands at admitted, with
 // POST /legion/v1/plans/register under the architect's claim grant: 200, the plan at version 1 with
 // one task a naming steps.
 func (l *ownerStepsLive) planRegistered(plan string, steps []string) {
 	t := l.t
 	t.Helper()
 	if got := string(l.d.state().Issues[l.key].Phase); got != string(phase.Admitted) {
-		t.Fatalf("%s stands in %s when its owner gives its plan, want admitted, before its gate opens", l.key, got)
+		t.Fatalf("%s stands in %s when its owner gives its plan, want admitted, before its first step", l.key, got)
 	}
 	status, body := l.registerPlan(plan, 1)
 	var taken api.PlanRegisterResponse
@@ -227,15 +227,15 @@ func (l *ownerStepsLive) planRegistered(plan string, steps []string) {
 	l.note("POST /legion/v1/plans/register with the architect's grant, version 1: 200 %s", strings.TrimSpace(body))
 }
 
-// ownersPlanWalked is walk-implementer-reviewer: the issue's gate opens, and it walks the steps of
-// its owner's plan (steps), then its merge with its retro beside it, which takes it to verifying or
-// on to done, with no planner and no tester launched at any point. The error names what does not
-// hold.
+// ownersPlanWalked is walk-implementer-reviewer: the issue's first step starts on the plan its
+// owner gave, and it walks the steps of that plan (steps), then its merge with its retro beside
+// it, which takes it to verifying or on to done, with no planner and no tester launched at any
+// point. The error names what does not hold.
 func (l *ownerStepsLive) ownersPlanWalked(steps []string) error {
 	l.t.Helper()
 	first := l.firstStep()
 	if want := stepPhase(l.t, steps[0]); first != want {
-		return fmt.Errorf("%s's gate opened and its first step is %s, want %s, the first step of its owner's plan (planner launched %v)",
+		return fmt.Errorf("%s's first step is %s, want %s, the first step of its owner's plan (planner launched %v)",
 			l.key, first, want, l.launchesOfRole(claim.RolePlanner))
 	}
 	l.walkSteps(steps)
@@ -311,19 +311,22 @@ func taskLinesHold(issue, out, task string, want []stepWant) error {
 	return nil
 }
 
-// walkDefault is the walk of an issue whose owner gives no plan: its gate opens, and it walks the
-// default steps, then its merge with its retro beside it, which takes it to verifying or on to done.
+// walkDefault is the walk of an issue whose owner gives a plan of one task that names no steps: its
+// first step starts, and it walks the default steps, then its merge with its retro beside it, which
+// takes it to verifying or on to done.
 func (l *ownerStepsLive) walkDefault() {
 	l.t.Helper()
+	l.givePlan()
 	l.openGate(phase.Planning)
 	l.walkSteps(ownerStepsDefault)
-	l.note("%s, given no plan, walked planning, implementing, testing, reviewing, accepting (the architect's sign-off) and merging, with its retro beside the merge, and left merging on its merge for verifying or done", l.key)
+	l.note("%s, given a plan whose one task names no steps, walked planning, implementing, testing, reviewing, accepting (the architect's sign-off) "+
+		"and merging, with its retro beside the merge, and left merging on its merge for verifying or done", l.key)
 }
 
-// defaultRowsHold says whether the walk's issue, merged, holds the rows of the default steps: one
-// plan version 0 of the source default, its task default done, a plan_steps row at each place 1 to
-// 5 naming the role of that default step, and one start of each in step_starts. The error names the
-// first that does not hold.
+// defaultRowsHold says whether the walk's issue, merged, holds the rows of a plan whose one task
+// names no steps: one plan version 1 of the source owner, its task a done, a plan_steps row of task
+// a at each place 1 to 5 naming the role of that default step, and one start of each in
+// step_starts. The error names the first that does not hold.
 func (l *ownerStepsLive) defaultRowsHold() error {
 	t := l.t
 	t.Helper()
@@ -342,18 +345,18 @@ func (l *ownerStepsLive) defaultRowsHold() error {
 		versions = append(versions, v)
 	}
 	rows.Close()
-	if !slices.Equal(versions, []string{"0 default"}) {
-		return fmt.Errorf("%s's issue_plans rows are %v, want one version 0 of the source default", l.key, versions)
+	if !slices.Equal(versions, []string{"1 owner"}) {
+		return fmt.Errorf("%s's issue_plans rows are %v, want one version 1 of the source owner", l.key, versions)
 	}
 	var state string
-	if err := pool.QueryRow(ctx, "select state from plan_tasks where issue = $1 and task = 'default'", l.key).Scan(&state); err != nil {
-		return fmt.Errorf("%s has no plan_tasks row of the task default: %v", l.key, err)
+	if err := pool.QueryRow(ctx, "select state from plan_tasks where issue = $1 and task = 'a'", l.key).Scan(&state); err != nil {
+		return fmt.Errorf("%s has no plan_tasks row of the task a: %v", l.key, err)
 	}
 	if state != "done" {
-		return fmt.Errorf("%s's task default is %s, want done", l.key, state)
+		return fmt.Errorf("%s's task a is %s, want done", l.key, state)
 	}
 	var places []string
-	rows, err = pool.Query(ctx, "select position || ' ' || role from plan_steps where issue = $1 and task = 'default' order by position", l.key)
+	rows, err = pool.Query(ctx, "select position || ' ' || role from plan_steps where issue = $1 and task = 'a' order by position", l.key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -366,16 +369,16 @@ func (l *ownerStepsLive) defaultRowsHold() error {
 	}
 	rows.Close()
 	if want := []string{"1 planner", "2 implementer", "3 tester", "4 reviewer", "5 acceptance"}; !slices.Equal(places, want) {
-		return fmt.Errorf("%s's plan_steps of task default are %v, want %v", l.key, places, want)
+		return fmt.Errorf("%s's plan_steps of task a are %v, want %v", l.key, places, want)
 	}
 	starts := l.stepStarts()
 	for place := 1; place <= len(ownerStepsDefault); place++ {
-		prefix := fmt.Sprintf("default step %d starts 1 ", place)
+		prefix := fmt.Sprintf("a step %d starts 1 ", place)
 		if !slices.ContainsFunc(starts, func(s string) bool { return strings.HasPrefix(s, prefix) }) {
-			return fmt.Errorf("%s's step starts are %v, want task default's step %d started once", l.key, starts, place)
+			return fmt.Errorf("%s's step starts are %v, want task a's step %d started once", l.key, starts, place)
 		}
 	}
-	l.note("%s holds issue_plans %v, task default done, plan_steps %v, and one start of each step", l.key, versions, places)
+	l.note("%s holds issue_plans %v, task a done, plan_steps %v, and one start of each step", l.key, versions, places)
 	return nil
 }
 
@@ -400,19 +403,18 @@ func (l *ownerStepsLive) refused() {
 	l.note("register_plan of `implementer checker`: %d %s; %s holds no plan rows", status, strings.TrimSpace(body), l.key)
 }
 
-// noPlanRows is control-no-plan-rows: the issue's owner gives the plan ownerStepsPlan, and its rows
-// in plan_steps, plan_tasks and issue_plans, at every generation, are deleted from the daemon's
-// store before its gate opens. It starts a planner, and the check of walk-implementer-reviewer must
-// say so.
-func (l *ownerStepsLive) noPlanRows() {
+// walksTodaysLine is control-no-plan-rows: the issue's owner gives a plan whose one task names no
+// steps, so the issue walks today's line from its planner, and the check of
+// walk-implementer-reviewer, held to the plan ownerStepsPlan, must fail on it, naming planning as its
+// first step.
+func (l *ownerStepsLive) walksTodaysLine() {
 	t := l.t
 	t.Helper()
-	l.givePlan(ownerStepsPlan...)
-	l.deletePlanRows()
-	l.note("gave %s the plan %v and deleted its rows from plan_steps, plan_tasks and issue_plans before its gate opened", l.key, ownerStepsPlan)
+	l.givePlan()
+	l.note("gave %s a plan whose one task names no steps, which walks today's line from its planner", l.key)
 	err := l.ownersPlanWalked(ownerStepsPlan)
 	if err == nil || !strings.Contains(err.Error(), "first step is planning") {
-		t.Fatalf("control: the check of the walk of %s, whose plan rows were deleted, says %v, want it to name planning as its first step", l.key, err)
+		t.Fatalf("control: the check of the walk of %s, whose plan's one task names no steps, says %v, want it to name planning as its first step", l.key, err)
 	}
 	l.awaitLaunch(l.token(claim.RolePlanner))
 	l.note("control: %s started a planner, and the walk's check fails: %v", l.key, err)

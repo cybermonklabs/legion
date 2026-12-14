@@ -162,39 +162,36 @@ func admissionIssuesGitHub(t *testing.T) string {
 
 // seedTrees records the two trees as the daemon would hold them at the moment this proof begins,
 // and this fixture writes no admission row for either: the root at admitted with its design
-// gate approved, so its architect's spec is written and its own first phase is the next thing
-// due, and two children filed beneath it in Dispatch that no release has run yet; and the
-// second tree's root in accepting on its reviewed, open pull request, whose base requires one
-// check. Each tree's lifecycle is open under the workflow, and each architect's claim is a
-// launch a previous daemon began and never recorded, which this boot relaunches — which is how
-// the proof reaches a live architect session without the operator's spawn, which would take
-// the tree's lifecycle from the workflow.
+// complete (its plan given), so its own first phase is the next thing due, and two children filed
+// beneath it in Dispatch that no release has run yet; and the second tree's root in accepting on
+// its reviewed, open pull request, whose base requires one check. Each tree's lifecycle is open
+// under the workflow, and each architect's claim is a launch a previous daemon began and never
+// recorded, which this boot relaunches — which is how the proof reaches a live architect session
+// without the operator's spawn, which would take the tree's lifecycle from the workflow.
 func (r *admissionIssuesLive) seedTrees() {
 	t := r.t
 	t.Helper()
 	ctx := context.Background()
 	r.board.show(r.root, "in_progress")
 	r.board.show(r.accepting, "needs_review")
-	// Dispatch shows the root's spec approved at its latest version, as its gate row records it, for
-	// the read before the root's first phase starts (the outbox's designGateStandsInDispatch).
+	// Dispatch shows the root's spec approved at its latest version, for the approval seed's read
+	// before an implementation step of the tree starts.
 	r.board.approve("spec-"+r.root, 1, 1)
 	for _, child := range []string{r.childOne, r.childTwo} {
 		r.board.place(child, "backlog", r.root, false)
 	}
-	approved := 1
 	r.write("the two trees", func(tx pgx.Tx) error {
-		if err := r.records.PutIssue(ctx, tx, record.Issue{
+		root := record.Issue{
 			Key: r.root, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.root, Project: r.cfg.Project,
 			Title: "the parent whose children go first", Phase: phase.Admitted, Generation: 1, Status: "in_progress",
 			DispatchStatus: "in_progress", Rank: "A1", LastDispatchSeq: 1, HandedOver: true,
-		}); err != nil {
+		}
+		if err := r.records.PutIssue(ctx, tx, root); err != nil {
 			return err
 		}
-		// EverOpened is what tells a root whose architect is still writing its spec from one
-		// whose gate has opened and whose children now do the work.
-		if err := r.records.PutGate(ctx, tx, record.DesignGate{
-			Issue: r.root, ArtifactID: "spec-" + r.root, LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true,
-		}); err != nil {
+		// The plan is what tells a root whose architect is still writing its design from one whose
+		// design is complete and whose children now do the work.
+		if err := giveRootPlan(ctx, tx, r.records, root); err != nil {
 			return err
 		}
 		if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
@@ -254,7 +251,7 @@ func (r *admissionIssuesLive) seedTrees() {
 		}
 		writePrompt(t, r.cfg, architect)
 	}
-	r.note("seeded: %s at admitted with its gate approved and %s and %s filed beneath it in backlog; %s accepting on pull request #%d at %s, requiring [%s]; cap %d, no slot taken",
+	r.note("seeded: %s at admitted with its design complete and %s and %s filed beneath it in backlog; %s accepting on pull request #%d at %s, requiring [%s]; cap %d, no slot taken",
 		r.root, r.childOne, r.childTwo, r.accepting, r.acceptingPR, admissionIssuesHead, admissionIssuesCheck, admissionIssuesCap)
 }
 
@@ -409,7 +406,7 @@ func blockedBy(state api.State, key string) []string {
 	return nil
 }
 
-// Step 1. Two trees are live and neither holds a slot: the root's design gate has opened, so its
+// Step 1. Two trees are live and neither holds a slot: the root's design is complete, so its
 // architect's own turns take none, and the second tree's root is in accepting, where no worker
 // runs. Before this change a slot was one row per root and both of these would hold one; now
 // `admission.trees` is the only member of the state that names them, which is why a reader such as

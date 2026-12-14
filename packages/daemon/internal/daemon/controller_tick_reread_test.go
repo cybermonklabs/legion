@@ -374,9 +374,6 @@ func (d *tickDispatch) PutStepExperiment(context.Context, string, string, dispat
 	return nil
 }
 func (d *tickDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error { return nil }
-func (d *tickDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument) error {
-	return nil
-}
 
 // tickRecords is the record store the boot gives the runtime (openWorkflow): this project's
 // issues alone, with no outbox wake, since no outbox runs in a tick test.

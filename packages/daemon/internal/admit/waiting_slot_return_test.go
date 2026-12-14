@@ -71,7 +71,7 @@ func slotFreeNow(t *testing.T, pool *pgxpool.Pool, admission *Admission) bool {
 // would otherwise reach it a second time (record.Waiting).
 func assertWaitsOnce(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
-	line := waitingLine(t, pool, testProject, nil)
+	line := waitingLine(t, pool, testProject)
 	first := slices.Index(line, key)
 	if first < 0 {
 		t.Fatalf("%s stands in no part of the waiting line %v: an issue released for a wait waits there for a row of its own again", key, line)
@@ -176,7 +176,7 @@ func TestTheSlotComesBackWhenTheLastWaitEnds(t *testing.T) {
 		if holdsSlot(t, pool, unstarted) {
 			t.Fatalf("%s holds a row, want none: the one free slot went to the issue whose work came back, and this root's first phase has still to start", unstarted)
 		}
-		if line := waitingLine(t, pool, testProject, nil); !slices.Contains(line, unstarted) {
+		if line := waitingLine(t, pool, testProject); !slices.Contains(line, unstarted) {
 			t.Fatalf("the waiting line is %v, want %s still in it: it waits for the next slot", line, unstarted)
 		}
 	})
@@ -222,7 +222,7 @@ func TestTheSlotComesBackWhenTheLastWaitEnds(t *testing.T) {
 
 		// The one free slot goes to the issue that gave its row back first.
 		assertRowHolders(t, pool, older)
-		if line := waitingLine(t, pool, testProject, nil); !slices.Equal(line, []string{newer}) {
+		if line := waitingLine(t, pool, testProject); !slices.Equal(line, []string{newer}) {
 			t.Fatalf("the waiting line = %v, want %v: the issue behind it keeps its place for the next slot", line, []string{newer})
 		}
 	})

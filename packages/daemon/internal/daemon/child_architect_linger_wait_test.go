@@ -141,8 +141,8 @@ func TestANewsOnlyStartOfAChildsArchitectWithNoClaimFinishesWhileItsTreeDoesNotR
 	for _, tc := range []struct {
 		name string
 		root func(*record.Issue)
-		// readmitted clears the root's design gate, as a re-admission clears it with the rest of
-		// the generation (admit's readmit), so the root's record says its tree has not run.
+		// readmitted clears the root's plan, as a re-admission leaves its new generation with
+		// none, so the root's record says its tree has not run.
 		readmitted bool
 		says       string
 	}{
@@ -157,19 +157,21 @@ func TestANewsOnlyStartOfAChildsArchitectWithNoClaimFinishesWhileItsTreeDoesNotR
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newChildArchitectRig(t)
 			var logged testlog.Buffer
-			// The outbox reads the line under the design-gate steps the daemon gates, as the daemon
-			// wires it (startRoot).
+			// The outbox reads the line under the design steps the daemon requires approval of, as
+			// the daemon wires it (startRoot).
 			rig.runner.log, rig.runner.gatedSteps = slog.New(slog.NewTextHandler(&logged, nil)), config.DesignGateRootIssues.Steps()
 			root := readIssue(t, rig.pool, doorRoot)
 			tc.root(root)
 			rig.put(*root, rig.member(doorChild, doorRoot, phase.Accepting, "needs_review", "V"))
 			if tc.readmitted {
-				if _, err := rig.pool.Exec(rig.ctx, `delete from design_gates where issue = $1`, doorRoot); err != nil {
-					t.Fatalf("clear the design gate of the re-admitted %s: %v", doorRoot, err)
+				for _, table := range []string{"plan_steps", "plan_tasks", "issue_plans"} {
+					if _, err := rig.pool.Exec(rig.ctx, "delete from "+table+" where issue = $1", doorRoot); err != nil {
+						t.Fatalf("clear the %s rows of the re-admitted %s: %v", table, doorRoot, err)
+					}
 				}
 				// A setup guard: the case is the root waiting in the line, or it tests nothing.
-				if !record.QueuedRoot(*root, treelifecycle.Lifecycle{}, record.TreeGate{Steps: rig.runner.gatedSteps}) {
-					t.Fatalf("the re-admitted root %+v with no gate does not wait in the line, want it waiting (record.QueuedRoot)", root)
+				if !record.QueuedRoot(*root, treelifecycle.Lifecycle{}, false) {
+					t.Fatalf("the re-admitted root %+v with no plan does not wait in the line, want it waiting (record.QueuedRoot)", root)
 				}
 			}
 			row, err := record.NewOutboxRow(doorChild, record.SuperviseRequest{Op: "start", Tree: doorRoot, Role: claim.RoleArchitect,

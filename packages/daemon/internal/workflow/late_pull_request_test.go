@@ -312,12 +312,13 @@ func TestALateOpenedUnderTheNewNameOfAPullRequestClearedUnderTheOldRecordsNothin
 }
 
 // clearLateGeneration clears the generation of LEGION-208, the issue these tests seed, as every
-// clear of the workflow does (Engine.ClearGeneration), with at as the engine's moment.
-func clearLateGeneration(t *testing.T, tx pgx.Tx, at time.Time) error {
+// clear of the workflow does (Engine.ClearGeneration). The clear reads no clock, so the moment
+// its callers pass is not read.
+func clearLateGeneration(t *testing.T, tx pgx.Tx, _ time.Time) error {
 	t.Helper()
 	issue, err := record.NewStore().Issue(t.Context(), tx, "LEGION-208")
 	if err != nil {
 		return err
 	}
-	return testEngine(config.DesignGateRootIssues, nil).ClearGeneration(t.Context(), tx, *issue, at)
+	return testEngine(config.DesignGateRootIssues, nil).ClearGeneration(t.Context(), tx, *issue)
 }

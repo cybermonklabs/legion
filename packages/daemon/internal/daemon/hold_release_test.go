@@ -567,9 +567,6 @@ func (d *pilotDispatch) PutStepExperiment(context.Context, string, string, dispa
 func (d *pilotDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
 	return nil
 }
-func (d *pilotDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument) error {
-	return nil
-}
 
 // filteringDispatch honors the statuses argument exactly as the real HTTPClient does: only
 // summaries whose status is in the requested set, or every summary when the caller asks for none.
@@ -660,9 +657,6 @@ func (d *filteringDispatch) PutStepExperiment(context.Context, string, string, d
 	return nil
 }
 func (d *filteringDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
-	return nil
-}
-func (d *filteringDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument) error {
 	return nil
 }
 

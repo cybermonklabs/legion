@@ -105,9 +105,11 @@ func TestARerunUnderAReopenedRootIsNotTakenForAStaleHandOver(t *testing.T) {
 		t.Fatalf("rerun = %d %s, want 200", recorder.Code, recorder.Body)
 	}
 
+	// A member's first phase waits for no design and no approval of its root, so the rerun starts
+	// the child's planning at once.
 	child := recordedChild(t, h, statusChild)
-	if child == nil || child.Status != "todo" || child.Phase != phase.Admitted || child.Tree != statusRoot {
-		t.Errorf("the reran child = %#v, want it todo at admitted in %s's tree", child, statusRoot)
+	if child == nil || child.Phase != phase.Planning || child.Tree != statusRoot {
+		t.Errorf("the reran child = %#v, want it planning in %s's tree", child, statusRoot)
 	}
 	if got := backlogWrites(t, h, statusChild); got != 0 {
 		t.Errorf("backlog writes queued for %s = %d, want none: its rerun is the architect's, not a hand-over of a closed tree arriving late", statusChild, got)

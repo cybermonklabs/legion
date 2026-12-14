@@ -9,7 +9,8 @@ import (
 // 20261101163106 adds parked_decisions and readmitted_approvals: a decision is kept under the issue it was
 // made on, one row per Dispatch reference, and a root keeps one approval below its spec's latest
 // version. Both carry the claim of the outbox row that names them and the hold of the delivery
-// that carries them, and both go with the issue they name.
+// that carries them, and both go with the issue they name. 20261214072222_approval_transition drops
+// readmitted_approvals, so the test stops at this migration.
 func TestParkedDecisionsArriveWith20261101163106AndGoWithTheirIssue(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)
@@ -22,9 +23,7 @@ func TestParkedDecisionsArriveWith20261101163106AndGoWithTheirIssue(t *testing.T
 	if exists {
 		t.Fatal("parked_decisions exists at 0067, want it added by 20261101163106")
 	}
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateThrough(t, store, 20261101163106)
 	var key []string
 	if err := store.Pool().QueryRow(ctx, `select array_agg(a.attname::text order by k.ord)
 		from pg_index i

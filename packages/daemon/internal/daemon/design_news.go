@@ -334,36 +334,30 @@ func settlementOf(items []record.NewsItem, recorded newsRecorded, reach newsReac
 }
 
 // newsReach is which changes of a tree root's design documents are news to one told row: to the
-// root's architect every change of the work (architectReach), and to a holder a change of a block
-// its tasks' `serves` cite (holderReach), since a holder works from those blocks alone.
+// root's architect every change of the work (architectReach), and to a holder a change of a
+// requirement block its tasks' `serves` cite (holderReach), since a holder works from those blocks
+// alone. A plan task's `serves` can cite requirements only (Dispatch's block schema), so a change
+// of the root's checks reaches the root's architect, who stops or revises the work it makes
+// obsolete.
 type newsReach struct {
 	every bool
-	cited map[record.DesignStep]map[string]bool
+	cited map[string]bool
 }
 
 // architectReach is the reach of the tree root's architect row.
 var architectReach = newsReach{every: true}
 
 // holderReach is the reach of a holder whose steps are of tasks, tasks of member of root's tree:
-// each block of root's primary document and of its Verification document, each document named as
-// dispatch.DocumentRef names it, that a reference in the `serves` of one of tasks cites
-// (stepplan.ServedBlock). serves is the `serves` of each task of member's plan, by task id
-// (readServes).
+// each block of root's primary document, named as dispatch.DocumentRef names it, that a reference
+// in the `serves` of one of tasks cites (stepplan.ServedBlock). serves is the `serves` of each
+// task of member's plan, by task id (readServes).
 func holderReach(root string, serves map[string][]string, tasks []string) newsReach {
-	documents := map[record.DesignStep]string{
-		record.DesignStepSpec:     dispatch.DocumentRef(root, true, ""),
-		record.DesignStepCriteria: dispatch.DocumentRef(root, false, dispatch.VerificationSlug),
-	}
-	reach := newsReach{cited: map[record.DesignStep]map[string]bool{}}
+	spec := dispatch.DocumentRef(root, true, "")
+	reach := newsReach{cited: map[string]bool{}}
 	for _, task := range tasks {
 		for _, ref := range serves[task] {
-			for step, document := range documents {
-				if id := stepplan.ServedBlock(ref, document); id != "" {
-					if reach.cited[step] == nil {
-						reach.cited[step] = map[string]bool{}
-					}
-					reach.cited[step][id] = true
-				}
+			if id := stepplan.ServedBlock(ref, spec); id != "" {
+				reach.cited[id] = true
 			}
 		}
 	}
@@ -372,23 +366,22 @@ func holderReach(root string, serves map[string][]string, tasks []string) newsRe
 
 // tells says whether change is news to the told row whose reach r is. The architect is told every
 // change but one that changes nothing of the work (record.DesignChanges.WorkUnchanged: ask blocks
-// alone, or nothing at all). A holder is told a change of a document whose blocks its tasks cite:
-// where the change names every block it changed, only one that changed a cited block; where it
-// cannot — the review history that would name the version the holder took is unread, Dispatch
-// could not read the pair, or the pair is a first approval, from version 0 — any change of that
-// document, since a cited block may be among what changed.
+// alone, or nothing at all). A holder is told a change of the primary document where its tasks cite
+// a block of it: where the change names every block it changed, only one that changed a cited
+// block; where it cannot — the review history that would name the version the holder took is
+// unread, Dispatch could not read the pair, or the pair is a first approval, from version 0 — any
+// change of it, since a cited block may be among what changed.
 func (r newsReach) tells(change workflow.NewsChange) bool {
 	if r.every {
 		return change.HistoryUnread != nil || !change.Changes.WorkUnchanged()
 	}
-	cited := r.cited[change.Step]
 	switch {
-	case len(cited) == 0:
+	case change.Step != record.DesignStepSpec || len(r.cited) == 0:
 		return false
 	case change.HistoryUnread != nil || change.Changes.State != record.DesignChangesRead || change.Changes.From == 0:
 		return true
 	}
-	return slices.ContainsFunc(change.Changes.Blocks, func(block record.BlockChange) bool { return cited[block.ID] })
+	return slices.ContainsFunc(change.Changes.Blocks, func(block record.BlockChange) bool { return r.cited[block.ID] })
 }
 
 // readServes is the `serves` of each task of the plan of each of issues at its generation

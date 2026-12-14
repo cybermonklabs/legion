@@ -95,7 +95,7 @@ func TestThePhaseEntryAwaitingMigrationKeepsAResumesEntryAndItsWayBackPutsTheMar
 
 	// The resume of an answered root raises LEGION-209's architect entry 2 on a changes request.
 	answeredAt := time.Date(2026, 11, 18, 7, 0, 0, 0, time.UTC)
-	wait := record.Awaiting{GateVersion: 4, Artifact: "artifact-209", AnsweredAt: &answeredAt, AnsweredBy: record.AnsweredByChanges,
+	wait := record.Awaiting{Ask: "ask-209", AnsweredAt: &answeredAt, AnsweredBy: record.AnsweredByChanges,
 		AnsweredDetail: `version 4: "name the rollback path"`, AnsweredDocument: &record.AnsweredDocument{Version: 4},
 		Since: record.EventMark{Seq: 10, At: answeredAt.Add(-time.Hour)}}
 	want := phaseRowOf(t, store, "LEGION-209", claim.RoleArchitect)

@@ -67,17 +67,14 @@ func TestTheMigrationBackfillDeclaresNothingOld(t *testing.T) {
 	}
 
 	// Every column of the wait is the phase's: a root in another phase holds none of them, and one
-	// in awaiting_person waits on exactly one of an ask and a spec version.
+	// in awaiting_person waits on an ask (20261214072222_approval_transition took the gate's wait).
 	for _, refused := range []struct{ why, statement string }{
 		{"a wait outside the phase", `update issues set awaiting_ask = 'ask-q' where key = 'LEGION-208'`},
 		{"a phase with no wait", `update issues set phase = 'awaiting_person' where key = 'LEGION-208'`},
-		{"both an ask and a version", `update issues set phase = 'awaiting_person', awaiting_ask = 'ask-q', awaiting_gate_version = 3,
-			awaiting_artifact = '7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26' where key = 'LEGION-208'`},
 		{"an answer with no time", `update issues set phase = 'awaiting_person', awaiting_ask = 'ask-q', awaiting_answered_by = 'ask' where key = 'LEGION-208'`},
 		{"an answer nothing names", `update issues set phase = 'awaiting_person', awaiting_ask = 'ask-q', awaiting_answered_at = now(),
 			awaiting_answered_by = 'whenever' where key = 'LEGION-208'`},
 		{"a detail with no answer", `update issues set phase = 'awaiting_person', awaiting_ask = 'ask-q', awaiting_answered_detail = 'ask-q' where key = 'LEGION-208'`},
-		{"a gate version with no document", `update issues set phase = 'awaiting_person', awaiting_gate_version = 3 where key = 'LEGION-208'`},
 		{"a declared sequence of zero", `update issues set declared_seq = 0 where key = 'LEGION-208'`},
 		{"a negative handout", `update issues set handout_seq = -1 where key = 'LEGION-208'`},
 		{"a hand-back time with no sequence", `update issues set declared_at = now() where key = 'LEGION-208'`},
@@ -87,12 +84,11 @@ func TestTheMigrationBackfillDeclaresNothingOld(t *testing.T) {
 			t.Fatalf("%s = %v, want a constraint to refuse it", refused.why, err)
 		}
 	}
-	// The shapes the phase allows: a question wait, and the gate wait the next release writes.
+	// The shapes the phase allows: a question wait and its answer.
 	for _, accepted := range []string{
 		`update issues set phase = 'awaiting_person', awaiting_ask = 'ask-q', awaiting_since_seq = 11, awaiting_since = now() where key = 'LEGION-208'`,
 		`update issues set awaiting_answered_at = now(), awaiting_answered_by = 'ask', awaiting_answered_detail = 'ask-q' where key = 'LEGION-208'`,
-		`update issues set awaiting_ask = null, awaiting_gate_version = 4, awaiting_artifact = '7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26' where key = 'LEGION-208'`,
-		`update issues set phase = 'admitted', awaiting_gate_version = null, awaiting_artifact = null, awaiting_answered_at = null,
+		`update issues set phase = 'admitted', awaiting_ask = null, awaiting_answered_at = null,
 			awaiting_answered_by = null, awaiting_answered_detail = null, awaiting_since_seq = null, awaiting_since = null where key = 'LEGION-208'`,
 	} {
 		exec(accepted)

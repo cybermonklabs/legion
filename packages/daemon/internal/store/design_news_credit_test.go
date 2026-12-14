@@ -25,18 +25,17 @@ func TestASecondConfirmationOverAConfirmationWhoseTakeBackWasLostCreditsOnlyItsO
 	if err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, first); err != nil {
 		t.Fatalf("confirm the task with its first copy: %v", err)
 	}
-	r.wantTold("after the first confirmation", toldChild, record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: 5}, false)
+	r.wantTold("after the first confirmation", toldChild, record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: 5})
 
 	// The take-back of that confirmation and its repair were never written. A person approved
 	// version 6 since, and the prompt whose turn confirms the task again carried version 6 of the
-	// spec and no opening.
+	// spec alone.
 	var copied record.DeliveryNews
 	if err := json.Unmarshal(first.News, &copied); err != nil {
 		t.Fatal(err)
 	}
 	copied.Items = []record.DeliveryNewsItem{{Issue: toldChild, Audience: record.AudienceHolder, Step: record.DesignStepSpec,
 		Artifact: "artifact-spec", From: new(3), To: 6, Generation: 1, TreeGeneration: 1}}
-	copied.Openings = nil
 	encoded, err := json.Marshal(copied)
 	if err != nil {
 		t.Fatal(err)
@@ -47,15 +46,15 @@ func TestASecondConfirmationOverAConfirmationWhoseTakeBackWasLostCreditsOnlyItsO
 		t.Fatalf("confirm the task again with its second copy: %v", err)
 	}
 	r.wantTold("after a second confirmation over the first", toldChild, record.AudienceHolder,
-		map[record.DesignStep]int{record.DesignStepSpec: 6}, true)
+		map[record.DesignStep]int{record.DesignStepSpec: 6})
 	r.wantTold("after a second confirmation over the first", toldRoot, record.AudienceArchitect,
-		map[record.DesignStep]int{record.DesignStepSpec: 5}, false)
+		map[record.DesignStep]int{record.DesignStepSpec: 5})
 
 	if err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, second); err != nil {
 		t.Fatalf("write the second confirmation again: %v", err)
 	}
 	r.wantTold("after the second confirmation was written again", toldChild, record.AudienceHolder,
-		map[record.DesignStep]int{record.DesignStepSpec: 6}, true)
+		map[record.DesignStep]int{record.DesignStepSpec: 6})
 
 	takenBack := second
 	takenBack.ConfirmedAt, takenBack.Carried = time.Time{}, nil
@@ -63,5 +62,5 @@ func TestASecondConfirmationOverAConfirmationWhoseTakeBackWasLostCreditsOnlyItsO
 		t.Fatalf("take the second confirmation back: %v", err)
 	}
 	r.wantTold("after the take-back of the second confirmation", toldChild, record.AudienceHolder,
-		map[record.DesignStep]int{record.DesignStepSpec: 3}, true)
+		map[record.DesignStep]int{record.DesignStepSpec: 3})
 }

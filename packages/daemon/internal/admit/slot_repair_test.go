@@ -523,7 +523,7 @@ func TestASlotWhoseWorkerHasNoTaskIsStartedAgain(t *testing.T) {
 func assertOwedAfterThePass(t *testing.T, pool *pgxpool.Pool, row owedRepairRow) {
 	t.Helper()
 	owed := owedStarts(t, pool, row.key)
-	line := waitingLine(t, pool, testProject, nil)
+	line := waitingLine(t, pool, testProject)
 	if row.kept {
 		if len(owed) != 1 {
 			t.Fatalf("the starts %s owes after the pass = %+v, want the one its fixture wrote: %s", row.key, owed, row.why)

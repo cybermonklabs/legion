@@ -6,6 +6,7 @@ import (
 	"os"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -105,14 +106,29 @@ func newAdmission(t *testing.T, cap int, log *slog.Logger) *Admission {
 	return newAdmissionWithGate(t, cap, "", log)
 }
 
-// newAdmissionWithGate is newAdmission under a design-gate policy of its own: the default leaves
-// workflow.Config's zero value, which is the armed gate.
+// admissionSteps is the documents each test admission's engine requires a person to approve
+// before implementation, by admission (newAdmissionDrawing): the engine keeps its configuration to
+// itself, and the start task of a root architect names them (architectStart).
+var admissionSteps sync.Map
+
+// stepsOf is the documents admission's engine requires a person to approve, as
+// newAdmissionDrawing built it, and the deployment's single step spec for an admission built
+// another way.
+func stepsOf(admission *Admission) []record.DesignStep {
+	if steps, ok := admissionSteps.Load(admission); ok {
+		return steps.([]record.DesignStep)
+	}
+	return config.DesignGateRootIssues.Steps()
+}
+
+// newAdmissionWithGate is newAdmission under an approval policy of its own: the default leaves
+// workflow.Config's zero value, which requires the approval of the root's spec.
 func newAdmissionWithGate(t *testing.T, cap int, gate config.DesignGate, log *slog.Logger) *Admission {
 	t.Helper()
 	return newAdmissionWithSteps(t, cap, gate.Steps(), log)
 }
 
-// newAdmissionWithSteps is newAdmission under a design gate of several steps, which is what a
+// newAdmissionWithSteps is newAdmission under the approval of several documents, which is what a
 // deployment's `gates.design` list resolves to.
 func newAdmissionWithSteps(t *testing.T, cap int, steps []record.DesignStep, log *slog.Logger) *Admission {
 	t.Helper()
@@ -137,14 +153,15 @@ func newAdmissionDrawing(t *testing.T, project string, cap int, steps []record.D
 		ExperimentSource: source, Clock: func() time.Time { return fixedNow }}, log)
 	admission := New(record.NewStore(), engine, cap, project, log)
 	admission.now = func() time.Time { return fixedNow }
+	admissionSteps.Store(admission, steps)
 	return admission
 }
 
 // architectStart is the task admission queues with the start of a root architect
 // (workflow.ArchitectStartTask), derived from the record exactly as admission derives it: what
 // workflow.ArchitectStartOf reads of the root as it stands now — whether a hand-over carried it in,
-// the design gate rows it holds, the run its architect claim last served and the roots that rest
-// on its approval — under the gate steps its own admission runs, and what its tree is owed where a
+// the approvals the record caches of its design and the run its architect claim last served —
+// under the approval steps its own admission runs (stepsOf), and what its tree is owed where a
 // person decided something on it while nobody in the tree could hear them (decided). A test about
 // what admission writes names the task through this helper; which shape each root gets, and the
 // whole text of each shape, are pinned in internal/workflow (TestTheArchitectTaskOfEachShape,
@@ -156,7 +173,7 @@ func architectStart(t *testing.T, pool *pgxpool.Pool, admission *Admission, key,
 	var start workflow.ArchitectStart
 	inTx(t, pool, func(tx pgx.Tx) {
 		var err error
-		start, err = workflow.ArchitectStartOf(context.Background(), tx, record.NewStore(), admission.engine.RepositoryRenames(), admission.engine.GatedSteps(), root)
+		start, err = workflow.ArchitectStartOf(context.Background(), tx, record.NewStore(), admission.engine.RepositoryRenames(), stepsOf(admission), root)
 		if err != nil {
 			t.Fatalf("read what the architect task of %s is derived from: %v", key, err)
 		}
@@ -262,13 +279,12 @@ func assertSlots(t *testing.T, pool *pgxpool.Pool, want []record.Slot) {
 	}
 }
 
-// waitingLine is the waiting line of project, in its order, under the design gate of steps (nil
-// for the deployment's single step spec). It reads the stored state and judges the line through
-// blockers.JudgeLine, the judgement admission promotes from: the held set
+// waitingLine is the waiting line of project, in its order. It reads the stored state and judges
+// the line through blockers.JudgeLine, the judgement admission promotes from: the held set
 // (record.LineFacts.Held), the children-first waits (record.LineFacts.ChildWaits) and the waits
 // of started issues (record.LineFacts.Waits), and then the line. It runs none of the releases a
 // pass runs before it judges the line, so it shows the line as the last pass left it.
-func waitingLine(t *testing.T, pool *pgxpool.Pool, project string, steps []record.DesignStep) []string {
+func waitingLine(t *testing.T, pool *pgxpool.Pool, project string) []string {
 	t.Helper()
 	var got []string
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -281,7 +297,7 @@ func waitingLine(t *testing.T, pool *pgxpool.Pool, project string, steps []recor
 		if err != nil {
 			t.Fatalf("list slots: %v", err)
 		}
-		facts, err := record.ReadLineFacts(ctx, tx, records, project, issues, steps)
+		facts, err := record.ReadLineFacts(ctx, tx, records, project, issues)
 		if err != nil {
 			t.Fatalf("read the line facts: %v", err)
 		}
@@ -299,7 +315,7 @@ func waitingLine(t *testing.T, pool *pgxpool.Pool, project string, steps []recor
 // assertWaiting compares the test project's waiting line, in its order, with want.
 func assertWaiting(t *testing.T, pool *pgxpool.Pool, want []string) {
 	t.Helper()
-	if got := waitingLine(t, pool, testProject, nil); !reflect.DeepEqual(got, want) {
+	if got := waitingLine(t, pool, testProject); !reflect.DeepEqual(got, want) {
 		t.Fatalf("waiting = %#v, want %#v", got, want)
 	}
 }

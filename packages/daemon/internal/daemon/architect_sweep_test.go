@@ -117,7 +117,7 @@ func TestTheArchitectSweepTickSendsARootArchitectTheWorkOfItsEntry(t *testing.T)
 	}
 
 	want := sweptStart{id: first.id, role: claim.RoleArchitect,
-		task:  workflow.ArchitectStartTask(workflow.ArchitectStart{Root: root, Gate: record.TreeGate{Steps: engine.GatedSteps()}}),
+		task:  workflow.ArchitectStartTask(workflow.ArchitectStart{Root: root, Steps: config.DesignGateRootIssues.Steps()}),
 		entry: entry}
 	if first != want {
 		t.Fatalf("the start the sweep wrote for %s = %+v, want %+v: the sweep sends the architect the task the derivation gives over the record, at the entry its row names",

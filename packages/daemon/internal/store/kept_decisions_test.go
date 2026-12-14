@@ -283,7 +283,7 @@ func TestAHoldReleaseLeavesAClaimThatCounts(t *testing.T) {
 // which is what a later telling of that row forgets (record.Store.ForgetKeptDecisions).
 func (r *keptRig) compose(tx pgx.Tx, tree string) (record.KeptDecisions, int64, error) {
 	store := record.NewStore()
-	decisions, _, err := store.UnclaimedKept(r.ctx, tx, tree)
+	decisions, err := store.UnclaimedKept(r.ctx, tx, tree)
 	if err != nil || len(decisions) == 0 {
 		return record.KeptDecisions{}, 0, err
 	}

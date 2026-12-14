@@ -205,7 +205,14 @@ func TestComposedWorkflowsCaptureWriter(t *testing.T) {
 			parent := r.create(asSession, parentTitle, map[string]any{"labels": []string{"legion"}})
 			grant := r.admit(parent.Key)
 			r.ready(parent.Key)
-			r.registerGate(parent.Key, parent.PrimaryArtifactID, grant)
+			// The pinned producer runs a tree only once its architect registers the design gate. The
+			// request is written here, not through a rig helper, since the checkout under test has
+			// neither the route nor its request type.
+			if status, answer := r.d.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
+				"grantId": grant(), "issue": parent.Key, "artifactId": parent.PrimaryArtifactID, "version": 1,
+			}, false); status != http.StatusOK {
+				t.Fatalf("the architect's design-gate registration on %s = %d; body %s", parent.Key, status, answer)
+			}
 			operations := []string{
 				"POST /api/v1/issues (project ACME, labels [legion], actor session-smoke)",
 				"PATCH /api/v1/issues/" + parent.Key + " (status todo, person smoke)",

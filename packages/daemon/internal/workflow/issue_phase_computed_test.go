@@ -170,7 +170,7 @@ func openChildrenJudged(t *testing.T, pool *pgxpool.Pool, key string) []string {
 		if err != nil {
 			return err
 		}
-		facts, err := record.ReadLineFacts(t.Context(), tx, records, "LEGION", issues, nil)
+		facts, err := record.ReadLineFacts(t.Context(), tx, records, "LEGION", issues)
 		for _, child := range facts.StartedParentWaits[key].Open {
 			open = append(open, child.Key)
 		}

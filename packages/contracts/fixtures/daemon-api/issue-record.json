@@ -163,18 +163,11 @@
       "linked": false
     }
   ],
-  "designGate": {
-    "artifactId": "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093",
-    "currentVersion": 7,
-    "approvedVersion": 7
-  },
-  "gatedSteps": [
+  "approvals": [
     {
       "step": "spec",
-      "artifactId": "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093",
-      "currentVersion": 7,
-      "approvedVersion": 7,
-      "status": "approved"
+      "artifact": "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093",
+      "approved": 7
     }
   ],
   "slot": {

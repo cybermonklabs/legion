@@ -143,7 +143,7 @@ func startedChange(t *testing.T, rig *waitRig, key string) {
 		mergedChild(t, rig)
 	} else {
 		mergedRoot(t, rig)
-		approvedSpec(t, rig, key)
+		rootSpecApproved(t, rig, key)
 	}
 	rig.read(key, answerOf(key, nil, failing("c-after", merge)))
 	rig.started(key, changeGeneration, 1)

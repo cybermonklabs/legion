@@ -34,10 +34,10 @@ func TestTheAskAndClaimMirrorsArriveWith0056(t *testing.T) {
 		// The older daemon's writes.
 		`insert into dispatch_issues (key, project, status, blockers, dispatch_seq) values ('LEGION-209', 'LEGION', 'todo', '{}', 2)`,
 		`update dispatch_issues set status = 'testing', dispatch_seq = 4 where key = 'LEGION-208' and dispatch_seq < 4`,
-		// This release's writes. The gate write is one of them: the design gate is keyed by its
-		// issue and its step, and an older daemon's `on conflict (issue)` no longer infers a key.
-		`insert into design_gates (issue, artifact_id, latest_version, approved_version) values ('LEGION-208', '7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26', 5, null)
-			on conflict (issue, step) do update set latest_version = excluded.latest_version, approved_version = excluded.approved_version`,
+		// This release's writes. The approval write is one of them: the record of a document's
+		// approval is keyed by its issue and its step (20261214072222_approval_transition).
+		`insert into design_approvals (issue, step, artifact_id, approved_version) values ('LEGION-208', 'spec', '7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26', 5)
+			on conflict (issue, step) do update set artifact_id = excluded.artifact_id, approved_version = excluded.approved_version`,
 		`insert into dispatch_claims (key, claimed_by, claim_seq) values ('LEGION-208', 'user:alice', 6)`,
 		`insert into dispatch_claims (key, claimed_by, claim_seq) values ('LEGION-999', '', 2)`,
 		`insert into root_asks (issue, ask, kind, open, seq, waiting_on, waiting_on_seq, by_tree) values ('LEGION-208', 'ask-q', 'question', true, 7, 'human', 7, true)`,
@@ -70,7 +70,7 @@ func TestTheAskAndClaimMirrorsArriveWith0056(t *testing.T) {
 		}
 	}
 	// An ask's rows go with its root's record.
-	exec(`delete from design_gates where issue = 'LEGION-208'`)
+	exec(`delete from design_approvals where issue = 'LEGION-208'`)
 	exec(`delete from issues where key = 'LEGION-208'`)
 	var asks int
 	if err := store.Pool().QueryRow(ctx, `select count(*) from root_asks where issue = 'LEGION-208'`).Scan(&asks); err != nil || asks != 0 {

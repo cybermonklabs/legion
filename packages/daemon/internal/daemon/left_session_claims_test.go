@@ -986,9 +986,8 @@ func (tr *leftTree) newSession() string {
 }
 
 // leftTreeOf builds the tree a move takes issue out of, at generation 1, its architect up. A
-// child's tree is a root whose spec a person approved, so its design gate stands open: the gate
-// is what admission promotes a child set back to todo through, and the start of the child's own
-// architect comes with that promotion (workflow's gateOpened).
+// child's tree is a root whose design is complete, its plan given (record.ReadDesigned), as a root
+// is whose children run.
 func leftTreeOf(r *leftRig, issue string) *leftTree {
 	r.t.Helper()
 	tr := &leftTree{rig: r, issue: issue}
@@ -999,9 +998,14 @@ func leftTreeOf(r *leftRig, issue string) *leftTree {
 	}
 	r.admitRoot("ses-root-architect")
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutGate(ctx, tx, openSpecGate(leftRoot, 1))
+		records := record.NewStore()
+		root, err := records.Issue(ctx, tx, leftRoot)
+		if err != nil || root == nil {
+			return fmt.Errorf("read %s: %v", leftRoot, err)
+		}
+		return giveRootPlan(ctx, tx, records, *root)
 	}); err != nil {
-		r.t.Fatalf("open the design gate of %s: %v", leftRoot, err)
+		r.t.Fatalf("give %s its plan: %v", leftRoot, err)
 	}
 	tr.session = tr.newSession()
 	tr.token = r.addChild(tr.session)

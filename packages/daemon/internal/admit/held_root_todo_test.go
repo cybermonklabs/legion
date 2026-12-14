@@ -275,7 +275,7 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 		if back := issue(t, pool, child); back.Phase != phase.Admitted || back.Hold != nil || back.Generation != 3 || back.Status != "todo" || back.LingerUntil != nil {
 			t.Errorf("the carried child after a person's todo = %#v, want it re-admitted with no carry: phase admitted, no hold, generation 3, todo and lingering no more", back)
 		}
-		if line := waitingLine(t, pool, testProject, config.DesignGateRootIssues.Steps()); !slices.Contains(line, child) {
+		if line := waitingLine(t, pool, testProject); !slices.Contains(line, child) {
 			t.Errorf("the waiting line after a person's todo = %v, want %s queued in it again", line, child)
 		}
 		if starts := workerStartsOf(t, pool, child); len(starts) != 0 {

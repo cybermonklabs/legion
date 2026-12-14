@@ -284,8 +284,8 @@ func TestTheSetIsFoundAgainAtBoot(t *testing.T) {
 				}); err != nil {
 					return err
 				}
-				if err := r.records.PutGate(ctx, tx, record.DesignGate{
-					Issue: r.key, ArtifactID: spec, LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true,
+				if err := r.records.PutApproval(ctx, tx, record.DesignApproval{
+					Issue: r.key, Step: record.DesignStepSpec, ArtifactID: spec, ApprovedVersion: &approved,
 				}); err != nil {
 					return err
 				}

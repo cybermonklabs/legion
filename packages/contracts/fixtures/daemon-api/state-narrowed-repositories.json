@@ -121,11 +121,6 @@
         "state": "merged",
         "reviewDecision": "approved"
       },
-      "designGate": {
-        "artifactId": "0c7e5a31-9d84-4b26-a0f3-5e81c2d47b90",
-        "currentVersion": 4,
-        "approvedVersion": 4
-      },
       "check": {
         "repo": "acme/widgets",
         "pullRequest": 1239,
@@ -290,20 +285,6 @@
         "mergeState": "blocked",
         "reviewDecision": "changes_requested"
       },
-      "designGate": {
-        "artifactId": "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093",
-        "currentVersion": 7,
-        "approvedVersion": 7
-      },
-      "gatedSteps": [
-        {
-          "step": "spec",
-          "artifactId": "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093",
-          "currentVersion": 7,
-          "approvedVersion": 7,
-          "status": "approved"
-        }
-      ],
       "slot": {
         "index": 0,
         "admittedAt": "2126-09-21T18:42:11Z"
@@ -406,20 +387,6 @@
           "rounds": 1
         }
       },
-      "designGate": {
-        "artifactId": "4e8b2a61-7d93-4c05-b1f6-8a3e5c9d2074",
-        "currentVersion": 2,
-        "approvedVersion": 1
-      },
-      "gatedSteps": [
-        {
-          "step": "spec",
-          "artifactId": "4e8b2a61-7d93-4c05-b1f6-8a3e5c9d2074",
-          "currentVersion": 2,
-          "approvedVersion": 1,
-          "status": "waiting"
-        }
-      ],
       "slot": {
         "index": 1,
         "admittedAt": "2126-09-21T19:05:26Z"
@@ -467,20 +434,6 @@
           "rounds": 1
         }
       },
-      "designGate": {
-        "artifactId": "e5a2c1d7-3b46-4f82-9e07-2d4a6c8b1f53",
-        "currentVersion": 3,
-        "approvedVersion": 3
-      },
-      "gatedSteps": [
-        {
-          "step": "spec",
-          "artifactId": "e5a2c1d7-3b46-4f82-9e07-2d4a6c8b1f53",
-          "currentVersion": 3,
-          "approvedVersion": 3,
-          "status": "approved"
-        }
-      ],
       "waitingLine": {
         "place": 2,
         "length": 3,
@@ -523,21 +476,6 @@
           "rounds": 0
         }
       },
-      "designGate": {
-        "artifactId": "b71f0a94-6c3e-4d28-85af-19c7d0e3b462",
-        "currentVersion": 2,
-        "approvedVersion": null
-      },
-      "gatedSteps": [
-        {
-          "step": "spec",
-          "artifactId": "b71f0a94-6c3e-4d28-85af-19c7d0e3b462",
-          "currentVersion": 2,
-          "approvedVersion": null,
-          "status": "changes_requested",
-          "changesReason": "name the rollback path for the schema change"
-        }
-      ],
       "slot": {
         "index": 2,
         "admittedAt": "2126-09-22T08:01:30Z"
@@ -576,11 +514,6 @@
       "repo": "zeta/archive",
       "defaultBranch": "main",
       "workers": {},
-      "designGate": {
-        "artifactId": "a4c9e2f7-1b3d-4e68-9f05-7d2b8c6e1a39",
-        "currentVersion": 2,
-        "approvedVersion": null
-      },
       "why": {
         "state": "unlisted",
         "reason": "It is the root of its own tree and its record says the legion label is off, so nothing hands it to the daemon."
@@ -599,13 +532,6 @@
         "LEGION-208"
       ],
       "workers": {},
-      "gatedSteps": [
-        {
-          "step": "spec",
-          "approvedVersion": null,
-          "status": "unregistered"
-        }
-      ],
       "why": {
         "state": "unlisted",
         "reason": "Its Dispatch chain reaches live work above it: LEGION-208. It stands as that tree's unreleased work."
@@ -622,13 +548,6 @@
       "repo": "acme/gadgets",
       "defaultBranch": "main",
       "workers": {},
-      "gatedSteps": [
-        {
-          "step": "spec",
-          "approvedVersion": null,
-          "status": "unregistered"
-        }
-      ],
       "waitingLine": {
         "place": 3,
         "length": 3,
@@ -717,20 +636,6 @@
         "state": "open",
         "reviewDecision": "approved"
       },
-      "designGate": {
-        "artifactId": "f3b8d205-7c41-4e69-9a02-5d7e1c6b4f38",
-        "currentVersion": 5,
-        "approvedVersion": 5
-      },
-      "gatedSteps": [
-        {
-          "step": "spec",
-          "artifactId": "f3b8d205-7c41-4e69-9a02-5d7e1c6b4f38",
-          "currentVersion": 5,
-          "approvedVersion": 5,
-          "status": "approved"
-        }
-      ],
       "slot": {
         "index": 3,
         "admittedAt": "2126-09-22T08:14:52Z"
@@ -821,20 +726,6 @@
         "mergeState": "behind",
         "reviewDecision": "approved"
       },
-      "designGate": {
-        "artifactId": "a9142c7e-0b63-4d85-8f17-3e6a0d9b2c54",
-        "currentVersion": 2,
-        "approvedVersion": 2
-      },
-      "gatedSteps": [
-        {
-          "step": "spec",
-          "artifactId": "a9142c7e-0b63-4d85-8f17-3e6a0d9b2c54",
-          "currentVersion": 2,
-          "approvedVersion": 2,
-          "status": "approved"
-        }
-      ],
       "slot": {
         "index": 4,
         "admittedAt": "2126-09-19T10:27:44Z"
@@ -950,20 +841,6 @@
       "repo": "acme/widgets",
       "defaultBranch": "main",
       "workers": {},
-      "designGate": {
-        "artifactId": "2c6e8a40-5f17-4b93-8d2e-7a1c9f3b5e60",
-        "currentVersion": 1,
-        "approvedVersion": 1
-      },
-      "gatedSteps": [
-        {
-          "step": "spec",
-          "artifactId": "2c6e8a40-5f17-4b93-8d2e-7a1c9f3b5e60",
-          "currentVersion": 1,
-          "approvedVersion": 1,
-          "status": "approved"
-        }
-      ],
       "slot": {
         "index": 6,
         "admittedAt": "2126-09-22T07:58:03Z"
@@ -983,20 +860,6 @@
       "holdReason": "escalated",
       "heldFrom": "implementing",
       "workers": {},
-      "designGate": {
-        "artifactId": "8d0f2b64-1a39-4c75-9e4b-3c7a5d9f1b82",
-        "currentVersion": 1,
-        "approvedVersion": 1
-      },
-      "gatedSteps": [
-        {
-          "step": "spec",
-          "artifactId": "8d0f2b64-1a39-4c75-9e4b-3c7a5d9f1b82",
-          "currentVersion": 1,
-          "approvedVersion": 1,
-          "status": "approved"
-        }
-      ],
       "slot": {
         "index": 7,
         "admittedAt": "2126-09-22T07:41:20Z"

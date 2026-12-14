@@ -150,11 +150,9 @@
       },
       "priority": null,
       "workers": {},
-      "gatedSteps": [
+      "approvals": [
         {
-          "step": "spec",
-          "approvedVersion": null,
-          "status": "unregistered"
+          "step": "spec"
         }
       ],
       "slot": {
@@ -196,11 +194,9 @@
       "defaultBranch": "main",
       "priority": null,
       "workers": {},
-      "gatedSteps": [
+      "approvals": [
         {
-          "step": "spec",
-          "approvedVersion": null,
-          "status": "unregistered"
+          "step": "spec"
         }
       ],
       "waitingLine": {
@@ -236,11 +232,9 @@
       "defaultBranch": "main",
       "priority": null,
       "workers": {},
-      "gatedSteps": [
+      "approvals": [
         {
-          "step": "spec",
-          "approvedVersion": null,
-          "status": "unregistered"
+          "step": "spec"
         }
       ],
       "waitingLine": {

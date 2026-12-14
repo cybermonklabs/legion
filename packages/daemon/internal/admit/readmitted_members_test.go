@@ -98,9 +98,9 @@ func readmittedTree(t *testing.T, pool *pgxpool.Pool, admission *Admission, clea
 	if got := issue(t, pool, rmRoot); got.Generation != 2 || got.Phase != phase.Admitted || got.Status != "todo" {
 		t.Fatalf("the re-admitted %s = %#v, want generation 2 at admitted and todo: the fixture must leave the root waiting in the line", rmRoot, got)
 	}
-	if holdsSlot(t, pool, rmRoot) || !slices.Contains(waitingLine(t, pool, testProject, nil), rmRoot) {
+	if holdsSlot(t, pool, rmRoot) || !slices.Contains(waitingLine(t, pool, testProject), rmRoot) {
 		t.Fatalf("the re-admitted %s holds a slot or stands outside the line (%v), want it waiting there behind %s's slot",
-			rmRoot, waitingLine(t, pool, testProject, nil), rmActive)
+			rmRoot, waitingLine(t, pool, testProject), rmActive)
 	}
 }
 
@@ -231,8 +231,8 @@ func assertMembersBack(t *testing.T, pool *pgxpool.Pool, admission *Admission, l
 	if got, want := memberStarts(t, pool, rmImplementing), []memberStart{{role: claim.RoleImplementer, withTask: true, needsSlot: true}}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the starts of the implementing %s = %+v, want %+v: its phase start, waiting for a slot", rmImplementing, got, want)
 	}
-	if !slices.Contains(waitingLine(t, pool, testProject, nil), rmImplementing) && !holdsSlot(t, pool, rmImplementing) {
-		t.Fatalf("the implementing %s stands neither in the line (%v) nor on a slot (%#v)", rmImplementing, waitingLine(t, pool, testProject, nil), slots(t, pool))
+	if !slices.Contains(waitingLine(t, pool, testProject), rmImplementing) && !holdsSlot(t, pool, rmImplementing) {
+		t.Fatalf("the implementing %s stands neither in the line (%v) nor on a slot (%#v)", rmImplementing, waitingLine(t, pool, testProject), slots(t, pool))
 	}
 	if got, want := memberStarts(t, pool, rmMerging), []memberStart{{role: claim.RoleMerger, withTask: true}}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the starts of the merging %s = %+v, want %+v: its merger, with merging's task", rmMerging, got, want)
@@ -325,7 +325,7 @@ func TestReadmittedMembersOfACleanedTreeWaitForThePromotion(t *testing.T) {
 	before := membersStarted(t, pool)
 
 	registerApprovedSpec(t, pool, admission, "root-gate")
-	line := waitingLine(t, pool, testProject, nil)
+	line := waitingLine(t, pool, testProject)
 	if !slices.Contains(line, rmRoot) {
 		t.Fatalf("the waiting line after the registration = %v, want %s still waiting in it for the promotion that opens its tree", line, rmRoot)
 	}
@@ -430,7 +430,7 @@ func TestReadmittedMembersOfARootWhoseLabelIsOffWaitForTheLabel(t *testing.T) {
 	if got := issue(t, pool, rmReopened); got.Phase != phase.Done {
 		t.Fatalf("the reopened %s while its root's label is off = %#v, want it still at done", rmReopened, got)
 	}
-	if line := waitingLine(t, pool, testProject, nil); slices.Contains(line, rmRoot) {
+	if line := waitingLine(t, pool, testProject); slices.Contains(line, rmRoot) {
 		t.Fatalf("the waiting line while %s's label is off = %v, want no first phase offered to a root still owing its members their return", rmRoot, line)
 	}
 
@@ -612,9 +612,9 @@ func TestReadmittedMembersOfARootMovedOutAndBackDuringAPauseComeBackAfterTheResu
 				releaseForWait(t, pool, rmImplementing)
 			},
 			after: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-				if holdsSlot(t, pool, rmRoot) || !slices.Contains(waitingLine(t, pool, testProject, nil), rmRoot) {
+				if holdsSlot(t, pool, rmRoot) || !slices.Contains(waitingLine(t, pool, testProject), rmRoot) {
 					t.Fatalf("after the resume %s holds a slot or stands outside the line (%v, slots %#v), want it waiting behind %s",
-						rmRoot, waitingLine(t, pool, testProject, nil), slots(t, pool), rmActive)
+						rmRoot, waitingLine(t, pool, testProject), slots(t, pool), rmActive)
 				}
 				registerApprovedSpec(t, pool, admission, "root-gate")
 			},

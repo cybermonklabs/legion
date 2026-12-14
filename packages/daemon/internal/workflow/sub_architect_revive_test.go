@@ -32,12 +32,11 @@ func reviveIssue(key string, at phase.Phase, status string) record.Issue {
 	return issue
 }
 
-// seedReviveTree records reviveRoot's live tree: the root standing at rootAt (seedAt), its design
-// gate open and its admission slot held, as a running tree's root stands.
+// seedReviveTree records reviveRoot's live tree: the root standing at rootAt (seedAt) and its
+// admission slot held, as a running tree's root stands.
 func seedReviveTree(t *testing.T, pool *pgxpool.Pool, rootAt phase.Phase) {
 	t.Helper()
 	seedAt(t, pool, reviveIssue(reviveRoot, rootAt, PhaseStatus(rootAt)), rootAt)
-	seedGate(t, pool, record.DesignGate{Issue: reviveRoot, ArtifactID: gateDoc, LatestVersion: 1, ApprovedVersion: new(1)})
 	seedSlot(t, pool, record.Slot{Issue: reviveRoot, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
 }
 
@@ -240,7 +239,7 @@ func TestAChildsNextPhaseStartRestartsItsFailedArchitect(t *testing.T) {
 
 	t.Run("a child's first phase start", func(t *testing.T) {
 		pool := migratedPool(t)
-		seedHeldTree(t, pool, record.DesignGate{Issue: reviveRoot, ArtifactID: gateDoc, LatestVersion: 3, ApprovedVersion: new(3)})
+		seedHeldTree(t, pool)
 		seedAdmittedChild(t, pool, reviveChild)
 		seedIssuesArchitect(t, pool, reviveChild, supervise.StateFailed, "")
 

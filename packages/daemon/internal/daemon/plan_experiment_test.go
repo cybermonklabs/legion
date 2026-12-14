@@ -33,15 +33,16 @@ import (
 // Each subtest creates ten labelled issues one at a time and hands each to Legion as the person's
 // todo, waiting until the daemon has recorded it and launched its architect, so the order of the
 // draws is the order of creation. The owner of each issue gives the plan `implementer reviewer`
-// twice before its gate opens, and each issue's gate is registered and approved by the person. So
-// the runs tell the groups apart issue by issue: an issue that takes its owner's plan starts at
-// implementing, and one that runs the project's default steps starts at planning. Then each
-// issue's row of the experiment, the phase its first step started in and the source of the plan
-// its run walks are read from the daemon's database, the variant each record of its steps names
-// is read from the real Dispatch (GET /api/v1/issues/{key}/steps), and each issue is held to the
-// run its own recorded group sets, its records naming that group's variant or, for an issue of no
-// group, none (ranAsTheirGroups). The children of the subtest children are recorded at todo and
-// run no step, so they hold no record to read:
+// twice, the first give completing the issue's design, and the person approves each issue's spec,
+// so no implementation step waits for long. So the runs tell the groups apart issue by issue: an
+// issue that takes its owner's plan starts at implementing, and one that runs the project's default
+// steps starts at planning. Then each issue's row of the experiment, the phase its first step
+// started in and the source of the plan its run walks are read from the daemon's database, the
+// variant each record of its steps names is read from the real Dispatch
+// (GET /api/v1/issues/{key}/steps), and each issue is held to the run its own recorded group sets,
+// its records naming that group's variant or, for an issue of no group, none (ranAsTheirGroups).
+// The children of the subtest children are recorded at todo and run no step, so they hold no
+// record to read:
 //
 //   - owner: mode on at the arm a, so ten rows a/owner; each issue's plan is taken at both sends
 //     and its run starts at implementing;
@@ -241,7 +242,6 @@ func tenIssuesUnder(t *testing.T, experiments []config.Experiment) []drawnIssue 
 		issues[i].key = created.Key
 		document := r.uploadDocument(created.Key, "plan.md", ownersPlan)
 		issues[i].answers = []planAnswer{r.givePlan(created.Key, document, grant), r.givePlan(created.Key, document, grant)}
-		r.registerGate(created.Key, created.PrimaryArtifactID, grant)
 		r.approve(created.PrimaryArtifactID)
 		settled(t, r.d, "start the first step of "+created.Key, func(s api.State) bool {
 			started := s.Issues[created.Key].Phase

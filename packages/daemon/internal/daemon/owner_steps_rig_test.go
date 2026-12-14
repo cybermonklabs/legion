@@ -1,9 +1,10 @@
 // The rig of the whole-daemon tests of an owner's plan, and of its live driver
 // (owner_steps_live_test.go): the walk's rig of the step records (stepRecordsRig) over issues that
-// stand at admitted with no design gate and no pull request, so nothing of an issue starts before
-// its owner, the architect of its tree, has given its plan (givePlan) and registered its spec
-// (openGate). Each fact of GitHub reaches the booted daemon through its own reads and its own
-// intake, never through a write to its store: the pull request is listed by GitHub's API from the
+// stand at admitted with no plan and no pull request, so nothing of an issue starts before its
+// owner, the architect of its tree, gives its plan (givePlan), which completes its design; where the
+// project requires approval, a person approves its spec (firstStep) so that its implementation may
+// start. Each fact of GitHub reaches the booted daemon through its own reads and its own intake,
+// never through a write to its store: the pull request is listed by GitHub's API from the
 // implementer's completion on (the daemon's read of the branch applies the opened), a review is a
 // person's on the stream, and the merge is GitHub's envelope on the stream.
 package daemon
@@ -51,9 +52,9 @@ const (
 // newOwnerStepsRig sets up dispatch, a running Dispatch, with the run's project, which runs as
 // project says (its production check, its default steps), its repository mapping and issues issues,
 // each created with a spec, seeds the daemon's store of proof with each issue at admitted with no
-// design gate and no pull request (seedAdmitted), boots the daemon at Dispatch and registers each
-// tree's architect. Nothing of an issue starts until its gate opens (firstStep). The walk's steps act
-// on the first issue until on moves them.
+// plan and no pull request (seedAdmitted), boots the daemon at Dispatch and registers each tree's
+// architect. Nothing of an issue starts until its owner gives its plan (firstStep). The walk's steps
+// act on the first issue until on moves them.
 func newOwnerStepsRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, project config.Project) *ownerStepsRig {
 	t.Helper()
 	r := seededOwnerStepsRig(t, proof, dispatch, issues, project, newStepRecordsGitHub(t))
@@ -123,9 +124,9 @@ func (r *ownerStepsRig) registerArchitects() {
 }
 
 // seedAdmitted records the walk's issue as the daemon holds a root its architect has just begun:
-// handed to Legion at admitted, its lifecycle under the workflow, no design gate registered, no
-// pull request, and its architect's claim a launch a previous daemon began and never recorded,
-// which the boot relaunches.
+// handed to Legion at admitted, its lifecycle under the workflow, no plan given, no pull request,
+// and its architect's claim a launch a previous daemon began and never recorded, which the boot
+// relaunches.
 func (r *ownerStepsRig) seedAdmitted(rank string, seq int64) {
 	t := r.t
 	t.Helper()
@@ -218,29 +219,35 @@ func (r *ownerStepsRig) givePlan(steps ...string) string {
 	return artifact
 }
 
-// openGate is the opening of the walk's issue's gate (firstStep), which must start first.
+// openGate is the start of the walk's issue's first step (firstStep), which must be first.
 func (r *ownerStepsRig) openGate(first phase.Phase) {
 	r.t.Helper()
 	if got := r.firstStep(); got != first {
-		r.t.Fatalf("%s's gate opened and its first step is %s, want %s", r.key, got, first)
+		r.t.Fatalf("%s's first step is %s, want %s", r.key, got, first)
 	}
 }
 
-// firstStep is a person approving the walk's issue's spec at version 1 and its architect
-// registering that version (register_gate), which carries the approval and so opens the issue's
-// gate; the waiting line then starts the issue's first step. It answers the phase the issue stands
-// in once it has left admitted.
+// firstStep starts the walk's issue's first step: its owner gives it a plan of one task that names
+// no steps where its generation holds no plan yet (givePlan), since a root's design is complete once
+// its plan is given, and a person approves its spec at version 1 on Dispatch where the project
+// requires approval (`gates.design` names a document), which an implementation step waits for.
+// The waiting line then starts the issue's first step. It answers the phase the issue stands in
+// once it has left admitted.
 func (r *ownerStepsRig) firstStep() phase.Phase {
 	r.t.Helper()
-	spec := r.specs[r.key]
-	r.person(http.MethodPost, "/api/v1/artifacts/"+spec+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
-	status, body := r.d.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
-		"grantId": r.worker(claim.RoleArchitect).grant(), "issue": r.key, "artifactId": spec, "version": 1}, false)
-	if status != http.StatusOK {
-		r.t.Fatalf("register_gate of %s = %d %s, want 200", r.key, status, body)
+	var given bool
+	if err := r.st.Pool().QueryRow(context.Background(), `select exists (select 1 from issue_plans given
+		join issues issue on issue.key = given.issue and issue.generation = given.generation where given.issue = $1)`, r.key).Scan(&given); err != nil {
+		r.t.Fatalf("read whether %s holds a plan: %v", r.key, err)
+	}
+	if !given {
+		r.givePlan()
+	}
+	if len(r.cfg.Gates.Design) > 0 {
+		r.person(http.MethodPost, "/api/v1/artifacts/"+r.specs[r.key]+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
 	}
 	var stands string
-	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, r.key+" to leave admitted once its gate opened", func() bool {
+	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, r.key+" to leave admitted once its plan was given", func() bool {
 		stands = string(r.d.state().Issues[r.key].Phase)
 		return stands != "" && stands != string(phase.Admitted)
 	})

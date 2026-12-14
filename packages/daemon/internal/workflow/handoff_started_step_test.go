@@ -3,7 +3,6 @@ package workflow
 import (
 	"reflect"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -36,9 +35,9 @@ func TestOnlyAStartedStepOfThisRunCanReportALeftPhase(t *testing.T) {
 			if which == "cleared issue" || which == "cleared tree" {
 				seedRecord(t, pool, func(tx pgx.Tx) error {
 					if which == "cleared tree" {
-						return engine.ClearTreeGeneration(t.Context(), tx, issue.Tree, issue.Generation, time.Now())
+						return engine.ClearTreeGeneration(t.Context(), tx, issue.Tree, issue.Generation)
 					}
-					return engine.ClearGeneration(t.Context(), tx, issue, time.Now())
+					return engine.ClearGeneration(t.Context(), tx, issue)
 				})
 				issue.Generation++
 				seedAt(t, pool, issue, issue.Phase)

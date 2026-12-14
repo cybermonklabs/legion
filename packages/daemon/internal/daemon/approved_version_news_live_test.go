@@ -1,10 +1,13 @@
 //go:build e2e
 
-// The driver of part one of dispatch://INFRA-175's c-live: one approval request covers a root's
-// spec and its Verification document, and an approved new version of either reaches the worker
-// holding each affected issue's phase, naming what changed, without the daemon moving an issue or
-// stopping a turn. scripts/e2e/approved-version-news.sh builds this driver with `-tags e2e` and
-// owns the nats-server and the PostgreSQL it runs against.
+// The driver of part one of dispatch://INFRA-175's c-live, under the rule that approval holds
+// implementation alone: one approval request covers a root's spec and its Verification document,
+// one approval of both starts the implementation that waited for it, a draft holds no merger, an
+// approved new version reaches the worker of each task whose `serves` cites a changed requirement
+// of the root's spec, naming what changed, and no other worker, and a change of the checks reaches
+// the root's architect alone, without the daemon moving an issue or stopping a turn.
+// scripts/e2e/approved-version-news.sh builds this driver with `-tags e2e` and owns the nats-server
+// and the PostgreSQL it runs against.
 //
 // Nothing of the approval path is stood in for. Dispatch is the real server built from the
 // checkout the script names (testbuild.RootEnv), started by the package's own scratch helper with
@@ -18,7 +21,7 @@
 // hears every document event Dispatch publishes over JetStream, as it does in production. Each
 // role the proof acts as speaks the daemon's worker stream as `legion worker-shim` speaks it
 // (shimwire frames) and calls the daemon's HTTP routes as the plugin does: registration,
-// readiness, turn-end activity (`POST /legion/v1/claims/activity`), grants, register_gate,
+// readiness, turn-end activity (`POST /legion/v1/claims/activity`), grants, register_plan,
 // handoff_complete and request_backward_move.
 //
 // What is stood in for lies outside the approval path. The broker is a native nats-server the
@@ -32,33 +35,32 @@
 // request is GitHub's own fact, an envelope on the ENVOY_NOTIFICATIONS stream as Envoy relays a
 // webhook.
 //
-// The issues, their pull requests and their trees' slots and lifecycles are seeded through the
-// store, as every daemon test seeds its fixture, beside the Dispatch issues the steps write to.
-// They are what the daemon's start path reads, and it writes none of them. The claims, their
-// phases rows and their entries are the start path's own, so every holder a step tells stands
-// where production's holders stand (seed). Each root is recorded at admitted and its architect is
-// started as admission's promotion starts it (workflow's Engine.StartArchitect, which raises the
-// architect's entry and queues its start). The root is then moved to the phase its step needs, and
-// each member's phase worker is started as the promotion of a mid-phase member starts it
-// (Engine.StartPromotedWorker, which raises that role's entry). No claim is written by hand: the
-// booted daemon's outbox runs each start, creates the claim and queues its task at the entry the
-// start carries. The boot checks the result in SETUP (standAtTheirEntries): a claim that does not
-// stand at an entry of 1 or more of its role (claimEntries: a phase worker's run's, the
-// architect's row's), given that entry, fails the run, and the FAIL line names the claim and both
-// numbers.
+// The issues, their pull requests, their plans and their trees' slots and lifecycles are seeded
+// through the store, as every daemon test seeds its fixture, beside the Dispatch issues the steps
+// write to. They are what the daemon's start path reads, and it writes none of them. Each member's
+// plan is one task whose `serves` cites the root spec's design requirement or nothing
+// (versionNewsTask), as its owner gave it. The claims, their phases rows and their entries are the
+// start path's own, so every holder a step tells stands where production's holders stand (seed).
+// Each root is recorded at admitted and its architect is started as admission's promotion starts it
+// (workflow's Engine.StartArchitect, which raises the architect's entry and queues its start). The
+// root is then moved to the phase its step needs, and each member's phase worker is started as the
+// promotion of a mid-phase member starts it (Engine.StartPromotedWorker, which raises that role's
+// entry). No claim is written by hand: the booted daemon's outbox runs each start, creates the
+// claim and queues its task at the entry the start carries. The boot checks the result in SETUP
+// (standAtTheirEntries): a claim that does not stand at an entry of 1 or more of its role
+// (claimEntries: a phase worker's run's, the architect's row's), given that entry, fails the run,
+// and the FAIL line names the claim and both numbers.
 //
 // One state the start path cannot reach here is the holder row of the told record (the
 // design_news_told table), where the schema holds it. The start's raise writes that row from its
-// tree's gate as the gate stands then (Engine.enter), and no gate row exists when the starts are
-// seeded: each gate is registered and opened in its own step (openTree), after the boot. So the
-// driver writes each such row by hand, at version 1 of each document its tree registers, and
-// checks it in SETUP against the row the start path writes for the same holder while its tree's
-// gate stands approved at version 1 (seedHolderRow). A difference fails the run, and the FAIL line
-// names the issue, the field and both values. A schema without the table, which is a release from
-// before that record, is seeded and checked nothing there. The driver uses no Go symbol the change
-// adds: the start path's functions are main's own, and it reads and writes the told record in SQL
-// alone, so the script can build it against a base commit's daemon, which is the run's negative
-// control.
+// tree's recorded approvals as they stand then (Engine.enter), and none is recorded when the starts
+// are seeded: each tree's documents are approved in its own step (openTree), after the boot. So the
+// driver writes each such row by hand, at version 1 of each document of its tree, and checks it in
+// SETUP against the row the start path writes for the same holder while its tree's documents stand
+// approved at version 1 (seedHolderRow). A difference fails the run, and the FAIL line names the
+// issue, the field and both values. A schema without the table, which is a release from before that
+// record, is seeded and checked nothing there; the driver reads and writes the told record in SQL
+// alone.
 //
 // No session of part one runs the legion plugin or writes a transcript, so part one has no
 // contract refusal of the plugin to read, which part two fails a run on (sessionsContractRefusal).
@@ -106,24 +108,22 @@ import (
 )
 
 // The steps of part one, in the order they run: A2's approval of a new version is the run's first
-// one-approval step, on a tree that registers its spec alone, because a daemon from before the
-// change refuses A1's criteria registration under root-issues (GATE_STEP_NOT_CONFIGURED), and a
-// run that began there would end before any delivery was tested, so the negative control would
-// fail for a reason the change does not touch. The script counts each step's checks under these
-// names.
+// one-approval step, so that the negative control fails at a delivery rather than at a setup the
+// base daemon does not take. The script counts each step's checks under these names.
 const (
 	versionNewsA2  = "a2-the-reviewer-is-told-the-changed-sections"
-	versionNewsA1  = "a1-one-request-opens-both-rows"
+	versionNewsA1  = "a1-one-request-covers-both-documents"
 	versionNewsA3  = "a3-a-checks-change-reaches-accepting-and-implementing"
 	versionNewsA5  = "a5-the-tester-passes-and-the-reviewer-is-told"
 	versionNewsA6  = "a6-a-merged-root-is-told-nothing"
-	versionNewsA7  = "a7-the-merger-waits-then-reads-the-opening"
-	versionNewsR6  = "r6-only-the-root-is-told-of-its-checks"
+	versionNewsA7  = "a7-a-draft-holds-no-merger"
+	versionNewsR6  = "r6-only-the-tasks-that-cite-the-change-are-told"
 	versionNewsOff = "off-the-daemon-sends-nothing"
 )
 
 // versionNewsPerson is the person who approves every document, as Dispatch's trusted identity
-// header names them: a person's approval is the only one the gate takes (intake's Actor.Person).
+// header names them: a person's approval is the only one the daemon records
+// (intake.DispatchArtifact.ApprovedByPerson).
 const versionNewsPerson = "smoke"
 
 // versionNewsWait bounds every wait for something the daemon or Dispatch does on its own: an event
@@ -132,13 +132,25 @@ const versionNewsPerson = "smoke"
 const versionNewsWait = 2 * time.Minute
 
 // The words each document is written with and then changed to. A spec's `## Summary` stays as it
-// was, so a task that names it names a section that did not change; a spec's `## Design` changes.
+// was, so a task that names it names a section that did not change; a spec's `## Design` holds one
+// requirement block, versionNewsDesignBlock, whose words change.
 const (
 	versionNewsDesign      = "The reader takes one page at a time."
 	versionNewsDesignAgain = "The reader takes two pages at a time, and keeps the second for the next read."
 	versionNewsCheck       = "The read answers 200."
 	versionNewsCheckAgain  = "The read answers 200 with the page it read."
 )
+
+// versionNewsDesignBlock is the id of the requirement block of each root spec's `## Design`, the
+// one block a task's `serves` cites (versionNewsCitesDesign). Dispatch's block schema lets `serves`
+// cite requirement blocks alone, and a change reaches a holder only through a typed block its task
+// cites (the daemon's holderReach), never through a heading.
+const versionNewsDesignBlock = "design"
+
+// versionNewsPlanSteps is the steps of the one task of every member's plan: today's line from the
+// implementer, so the task of a member in any phase a step of the proof needs stands at one of them,
+// and the first step of a root's plan, A1's, is an implementation step, which waits for approval.
+var versionNewsPlanSteps = []string{"implementer", "tester", "reviewer", "acceptance:owner"}
 
 // versionNewsAsk is the ask block the A3 implementing root's spec carries open, whose answer
 // alone is the next version's change.
@@ -166,41 +178,58 @@ type versionNewsLive struct {
 	claimants map[claim.Token]*versionNewsClaimant
 }
 
-// versionNewsTree is one tree of the fixture: its members, the root first, the root's spec, and its
-// Verification document and that document's one check ("" for a tree that registers its spec
-// alone).
+// versionNewsTree is one tree of the fixture: its members, the root first, the root's spec, its
+// Verification document and that document's one check ("" for a tree with no Verification
+// document), and the document of the root's plan on Dispatch ("" for a plan the seed writes alone).
 type versionNewsTree struct {
 	name         string
 	members      []*versionNewsIssue
 	spec         string
 	verification string
 	check        string
+	plan         string
 }
 
 // versionNewsIssue is one member of a tree: its key, its tree's root (its own key for the root),
 // its parent ("" for the root), the phase it is seeded in, the roles whose claims the daemon's
-// start path starts at the seed (the root's architect and the member's phase worker), and its pull
-// request's number (0 for none).
+// start path starts at the seed (the root's architect and the member's phase worker), the one task
+// of its plan, and its pull request's number (0 for none).
 type versionNewsIssue struct {
 	key    string
 	tree   string
 	parent string
 	phase  phase.Phase
 	roles  []claim.Role
+	task   versionNewsTask
 	pr     int
 }
+
+// versionNewsTask is what the one task of a member's plan serves, or that the member holds no plan.
+type versionNewsTask int
+
+const (
+	// versionNewsNoPlan is a member that holds no plan: a root at admitted whose own first phase
+	// waits, so the start of that phase is no part of its step.
+	versionNewsNoPlan versionNewsTask = iota
+	// versionNewsCitesNothing is a task whose `serves` cites no block, so no change is news to it.
+	versionNewsCitesNothing
+	// versionNewsCitesDesign is a task whose `serves` cites the root spec's design requirement
+	// (versionNewsDesignBlock).
+	versionNewsCitesDesign
+)
 
 // versionNewsMember is the shape of one member a tree is made with.
 type versionNewsMember struct {
 	phase phase.Phase
 	roles []claim.Role
+	task  versionNewsTask
 }
 
 // root is the tree's root member.
 func (tree *versionNewsTree) root() *versionNewsIssue { return tree.members[0] }
 
-// steps is the design-gate steps the tree registers: criteria beside spec when it has a
-// Verification document.
+// steps is the design documents of the tree, which the setup approval approves: criteria beside
+// spec when it has a Verification document.
 func (tree *versionNewsTree) steps() []record.DesignStep {
 	if tree.verification == "" {
 		return []record.DesignStep{record.DesignStepSpec}
@@ -208,10 +237,21 @@ func (tree *versionNewsTree) steps() []record.DesignStep {
 	return []record.DesignStep{record.DesignStepSpec, record.DesignStepCriteria}
 }
 
+// serves is the `serves` of the one task of member's plan: the reference to the root spec's design
+// requirement, the spec named as dispatch.DocumentRef names it, for a task that cites it, and none
+// otherwise. It is written out here because the base part one's control builds this file against
+// has no dispatch.DocumentRef.
+func (tree *versionNewsTree) serves(member *versionNewsIssue) []string {
+	if member.task != versionNewsCitesDesign {
+		return nil
+	}
+	return []string{"dispatch://" + tree.root().key + "/spec#b-" + versionNewsDesignBlock}
+}
+
 // TestAnApprovedVersionReachesItsHolderLive drives part one's steps, in the order the constants
-// above give and say why, against one Dispatch: the first seven against a daemon gating
-// `root-issues`, and the last against a second daemon, on a configuration and a database of its
-// own, gating nothing.
+// above give and say why, against one Dispatch: the first seven against a daemon requiring
+// approval under `root-issues`, and the last against a second daemon, on a configuration and a
+// database of its own, requiring none.
 func TestAnApprovedVersionReachesItsHolderLive(t *testing.T) {
 	// Not parallel: a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream
 	// ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it
@@ -399,48 +439,57 @@ func versionNewsGitHub(t *testing.T, pulls map[int]versionNewsPull) string {
 // stands in planning through accepting while a child of it is open: the first admission pass would
 // move such a root to awaiting_children and stop its worker (dispatch://INFRA-3320 R9), so a step
 // would read a phase the boot left. A root with children stands in a phase that wait does not
-// hold instead: merging (a6), retro (r6), or admitted, where its own first phase waits for its
-// children (a5-child, whose root's checks A5 changes, while a5's own root tests alone).
+// hold instead: merging (a6), retro (r6), or admitted (a5-child), where it holds no plan, so its
+// own first phase does not start while its child tests. Each other member's task cites the root
+// spec's design requirement, but the a5-child's tester's and the r6 testing child's, which cite
+// nothing.
 func (r *versionNewsLive) rootIssuesFixture() {
 	architect, implementer, tester := claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester
 	reviewer, merger := claim.RoleReviewer, claim.RoleMerger
-	r.tree("a2", false, false, versionNewsMember{phase.Reviewing, []claim.Role{architect, reviewer}})
-	r.tree("a2-unmoved", false, false, versionNewsMember{phase.Reviewing, []claim.Role{architect, reviewer}})
-	r.tree("a1", true, false, versionNewsMember{phase.Admitted, []claim.Role{architect}})
-	r.tree("a3-accepting", true, false, versionNewsMember{phase.Accepting, []claim.Role{architect}})
-	r.tree("a3-implementing", true, true, versionNewsMember{phase.Implementing, []claim.Role{architect, implementer}})
-	r.tree("a5", true, false, versionNewsMember{phase.Testing, []claim.Role{architect, tester}})
-	r.tree("a5-child", true, false, versionNewsMember{phase.Admitted, []claim.Role{architect}},
-		versionNewsMember{phase.Testing, []claim.Role{tester}})
-	r.tree("a6", false, false, versionNewsMember{phase.Merging, []claim.Role{architect, merger}},
-		versionNewsMember{phase.Reviewing, []claim.Role{reviewer}})
-	r.tree("a7", true, false, versionNewsMember{phase.Retro, []claim.Role{architect, implementer}})
-	r.tree("a7-open", true, false, versionNewsMember{phase.Retro, []claim.Role{architect, implementer}})
-	r.tree("r6", true, false, versionNewsMember{phase.Retro, []claim.Role{architect, implementer}},
-		versionNewsMember{phase.Implementing, []claim.Role{implementer}}, versionNewsMember{phase.Testing, []claim.Role{tester}})
+	design, nothing := versionNewsCitesDesign, versionNewsCitesNothing
+	r.tree("a2", false, false, versionNewsMember{phase.Reviewing, []claim.Role{architect, reviewer}, design})
+	r.tree("a2-unmoved", false, false, versionNewsMember{phase.Reviewing, []claim.Role{architect, reviewer}, design})
+	r.tree("a1", true, false, versionNewsMember{phase.Admitted, []claim.Role{architect}, design})
+	r.tree("a3-accepting", true, false, versionNewsMember{phase.Accepting, []claim.Role{architect}, design})
+	r.tree("a3-implementing", true, true, versionNewsMember{phase.Implementing, []claim.Role{architect, implementer}, design})
+	r.tree("a5", false, false, versionNewsMember{phase.Testing, []claim.Role{architect, tester}, design})
+	r.tree("a5-child", true, false, versionNewsMember{phase.Admitted, []claim.Role{architect}, versionNewsNoPlan},
+		versionNewsMember{phase.Testing, []claim.Role{tester}, nothing})
+	r.tree("a6", false, false, versionNewsMember{phase.Merging, []claim.Role{architect, merger}, design},
+		versionNewsMember{phase.Reviewing, []claim.Role{reviewer}, design})
+	r.tree("a7", true, false, versionNewsMember{phase.Retro, []claim.Role{architect, implementer}, design})
+	r.tree("a7-open", true, false, versionNewsMember{phase.Retro, []claim.Role{architect, implementer}, design})
+	r.tree("r6", false, false, versionNewsMember{phase.Retro, []claim.Role{architect, implementer}, design},
+		versionNewsMember{phase.Implementing, []claim.Role{implementer}, design}, versionNewsMember{phase.Testing, []claim.Role{tester}, nothing})
 }
 
 // offFixture is the second run's trees: one whose holders must hear nothing, and one whose
 // tester's pass is the delivery the same window sees. The silent tree's root stands in retro, a
 // phase the wait on its open child does not hold (rootIssuesFixture), so nothing but the approved
-// version could send its holders anything.
+// version could send its holders anything, and its root's and its child's tasks cite the
+// requirement that version changes. Each root's plan is a document on Dispatch, which its architect
+// gives again in the step (versionNewsLive.off).
 func (r *versionNewsLive) offFixture() {
-	architect := claim.RoleArchitect
-	r.tree("off", false, false, versionNewsMember{phase.Retro, []claim.Role{architect, claim.RoleImplementer}},
-		versionNewsMember{phase.Reviewing, []claim.Role{claim.RoleReviewer}})
-	r.tree("off-control", false, false, versionNewsMember{phase.Testing, []claim.Role{architect, claim.RoleTester}})
+	architect, design := claim.RoleArchitect, versionNewsCitesDesign
+	r.tree("off", false, false, versionNewsMember{phase.Retro, []claim.Role{architect, claim.RoleImplementer}, design},
+		versionNewsMember{phase.Reviewing, []claim.Role{claim.RoleReviewer}, design})
+	r.tree("off-control", false, false, versionNewsMember{phase.Testing, []claim.Role{architect, claim.RoleTester}, versionNewsCitesNothing})
+	for _, name := range []string{"off", "off-control"} {
+		r.planDocument(r.trees[name])
+	}
 }
 
 // tree makes one tree on Dispatch. The root names its own repository, and each child inherits it
 // through its parent. Each member is in progress with the legion label as a running daemon leaves
-// it. The root's spec carries a `## Summary` and a `## Design` (and the open ask block, for
-// decision), and, for verification, the root's Verification document holds one check.
+// it. The root's spec carries a `## Summary` and a `## Design` holding its one requirement (and the
+// open ask block, for decision), and, for verification, the root's Verification document holds one
+// check.
 func (r *versionNewsLive) tree(name string, verification, decision bool, members ...versionNewsMember) {
 	tree := &versionNewsTree{name: name}
 	for i, shape := range members {
 		title := fmt.Sprintf("Approved version news %s, member %d", name, i)
 		body := map[string]any{"project": r.cfg.Project, "title": title, "force": true}
-		member := &versionNewsIssue{phase: shape.phase, roles: shape.roles}
+		member := &versionNewsIssue{phase: shape.phase, roles: shape.roles, task: shape.task}
 		if i == 0 {
 			body["repo"] = r.repo
 			body["spec"] = versionNewsSpec(name, versionNewsDesign, decision)
@@ -467,20 +516,7 @@ func (r *versionNewsLive) tree(name string, verification, decision bool, members
 	}
 	if verification {
 		tree.check = "c-" + name
-		var uploaded struct {
-			Artifact struct {
-				ID string `json:"id"`
-			} `json:"artifact"`
-			Version struct {
-				Number int `json:"number"`
-			} `json:"version"`
-		}
-		r.dispatchAs(versionNewsPerson, http.MethodPost, "/api/v1/issues/"+tree.root().key+"/artifacts",
-			map[string]string{"name": "verification.md", "content": versionNewsVerification(tree.check, versionNewsCheck)}, &uploaded)
-		if uploaded.Artifact.ID == "" || uploaded.Version.Number != 1 {
-			r.fail("the Verification document of %s uploaded as %q at version %d, want a document at version 1", tree.root().key, uploaded.Artifact.ID, uploaded.Version.Number)
-		}
-		tree.verification = uploaded.Artifact.ID
+		tree.verification = r.upload(tree.root().key, "verification.md", versionNewsVerification(tree.check, versionNewsCheck))
 	}
 	r.trees[name] = tree
 	keys := make([]string, len(tree.members))
@@ -490,10 +526,53 @@ func (r *versionNewsLive) tree(name string, verification, decision bool, members
 	r.note("tree %s on Dispatch: %s; spec %s, Verification document %q", name, strings.Join(keys, ", "), tree.spec, tree.verification)
 }
 
-// versionNewsSpec is the root spec of tree, its `## Design` reading design, and its open ask
-// block in a `## Decisions` section of its own when decision says so.
+// upload stores markdown as the document name on issue, as the person through Dispatch's route,
+// and answers its id; it fails unless Dispatch stored version 1.
+func (r *versionNewsLive) upload(issue, name, markdown string) string {
+	r.t.Helper()
+	var uploaded struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+		Version struct {
+			Number int `json:"number"`
+		} `json:"version"`
+	}
+	r.dispatchAs(versionNewsPerson, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]string{"name": name, "content": markdown}, &uploaded)
+	if uploaded.Artifact.ID == "" || uploaded.Version.Number != 1 {
+		r.fail("%s of %s uploaded as %q at version %d, want a document at version 1", name, issue, uploaded.Artifact.ID, uploaded.Version.Number)
+	}
+	return uploaded.Artifact.ID
+}
+
+// planDocument stores the plan of tree's root on Dispatch as its plan.md (versionNewsPlanText), the
+// document of the version the seed records for the root (tree.plan).
+func (r *versionNewsLive) planDocument(tree *versionNewsTree) {
+	r.t.Helper()
+	tree.plan = r.upload(tree.root().key, "plan.md", versionNewsPlanText(tree))
+	r.note("the plan of %s on Dispatch: %s", tree.root().key, tree.plan)
+}
+
+// versionNewsPlanText is the plan.md of tree's root: one plan_task block a with the steps every
+// member's plan runs (versionNewsPlanSteps), its words versionNewsTaskText, and the `serves` of
+// the root's task.
+func versionNewsPlanText(tree *versionNewsTree) string {
+	attributes := `#a steps="` + strings.Join(versionNewsPlanSteps, " ") + `"`
+	if serves := tree.serves(tree.root()); len(serves) > 0 {
+		attributes += ` serves="` + strings.Join(serves, " ") + `"`
+	}
+	return ":::plan_task{" + attributes + "}\n" + versionNewsTaskText(tree.root().key) + "\n:::\n"
+}
+
+// versionNewsTaskText is the words of the one task of key's plan.
+func versionNewsTaskText(key string) string { return "The work of " + key + "." }
+
+// versionNewsSpec is the root spec of tree, its `## Design` holding the requirement
+// versionNewsDesignBlock, which reads design, and its open ask block in a `## Decisions` section of
+// its own when decision says so.
 func versionNewsSpec(tree, design string, decision bool) string {
-	spec := "# The " + tree + " tree\n\n## Summary\n\nWhat the " + tree + " tree of the approved version news proof builds.\n\n## Design\n\n" + design + "\n"
+	spec := "# The " + tree + " tree\n\n## Summary\n\nWhat the " + tree + " tree of the approved version news proof builds.\n\n## Design\n\n" +
+		":::requirement{#" + versionNewsDesignBlock + "}\n" + design + "\n:::\n"
 	if decision {
 		spec += "\n## Decisions\n\n" + versionNewsAsk
 	}
@@ -933,18 +1012,40 @@ func (c *versionNewsClaimant) backward(to phase.Phase, reason string) (int, api.
 	return c.call("/legion/v1/phase/backward", api.PhaseBackwardRequest{GrantID: c.grant(), To: to, Reason: reason})
 }
 
-// register is the architect's register_gate of step's document of its tree at version, failing
-// the run unless the daemon takes it.
-func (r *versionNewsLive) register(architect *versionNewsClaimant, step record.DesignStep, artifact string, version int) {
+// versionNewsRegistered is the answer of register_plan as this driver reads it (api.RegisteredPlan):
+// the version it took and each task with the act it runs at. It is read into a type of its own
+// because the base part one's control builds this file against has no register_plan.
+type versionNewsRegistered struct {
+	Plan struct {
+		Version int `json:"version"`
+		Tasks   []struct {
+			ID      string `json:"id"`
+			Running []struct {
+				Kind  string `json:"kind"`
+				Place int    `json:"place"`
+				Role  string `json:"role"`
+			} `json:"running"`
+		} `json:"tasks"`
+	} `json:"plan"`
+}
+
+// registerPlan is the architect's register_plan of version 1 of the plan of its tree's root
+// (tree.plan), failing the run unless the daemon takes it, and answers what it took.
+func (r *versionNewsLive) registerPlan(architect *versionNewsClaimant, tree *versionNewsTree) versionNewsRegistered {
 	r.t.Helper()
-	status, failure := architect.call("/legion/v1/gates/register", api.GateRegisterRequest{
-		GrantID: architect.grant(), Issue: architect.issue, ArtifactID: artifact, Version: version, Step: step,
-	})
+	key := tree.root().key
+	status, body := r.d.request(http.MethodPost, "/legion/v1/plans/register", map[string]any{
+		"grantId": architect.grant(), "issue": key, "artifactId": tree.plan, "version": 1,
+	}, false)
 	if status != http.StatusOK {
-		r.fail("the architect's register_gate of %s's %s document %s at version %d = %d %s: %s, want 200",
-			architect.issue, step, artifact, version, status, failure.Code, failure.Error)
+		r.fail("the architect's register_plan of version 1 of %s's plan %s = %d %s, want 200", key, tree.plan, status, body)
 	}
-	r.note("POST /legion/v1/gates/register: %s's %s document %s at version %d, taken", architect.issue, step, artifact, version)
+	var taken versionNewsRegistered
+	if err := json.Unmarshal(body, &taken); err != nil {
+		r.fail("decode the answer of register_plan of %s's plan: %v: %s", key, err, body)
+	}
+	r.note("POST /legion/v1/plans/register: version 1 of %s's plan %s: 200 %s", key, tree.plan, strings.TrimSpace(string(body)))
+	return taken
 }
 
 // versionNewsApproval is the approval request Dispatch opened, as its route answers it: the ask
@@ -994,49 +1095,64 @@ func (r *versionNewsLive) approve(artifact string, want int) {
 	r.note("POST /api/v1/artifacts/%s/reviews as %s: approved version %d", artifact, versionNewsPerson, want)
 }
 
-// openTree is the setup each tree's step makes first, as its architect and its person make it
-// before any of its work starts: the architect asks for one approval of the tree's documents and
-// registers each (the Verification document first, then the spec), and the person approves; the
-// gate opens at version 1 of every document.
-func (r *versionNewsLive) openTree(tree *versionNewsTree) {
+// approveTree is the setup a tree's step makes first, as its architect and its person make it: the
+// architect asks for one approval of the tree's documents (requestApproval), and the person
+// approves; the daemon records version 1 of each document approved. It answers that, in the words
+// a check names it by.
+func (r *versionNewsLive) approveTree(tree *versionNewsTree) string {
 	r.t.Helper()
+	key := tree.root().key
 	architect := r.claimant(tree.root(), claim.RoleArchitect)
 	r.requestApproval(architect, tree)
-	if tree.verification != "" {
-		r.register(architect, record.DesignStepCriteria, tree.verification, 1)
-	}
-	r.register(architect, record.DesignStepSpec, tree.spec, 1)
+	versionNewsRegisterForApproval(r, architect, tree)
 	r.approve(tree.spec, 1)
-	r.awaitSteps(tree, "the gate of "+tree.root().key+" open at version 1", func(views map[record.DesignStep]api.GatedStepView) bool {
+	r.awaitApprovals(key, "version 1 of each document of "+key+" approved", func(approved map[record.DesignStep]int) bool {
 		for _, step := range tree.steps() {
-			if view := views[step]; view.Status != api.GatedStepApproved || view.CurrentVersion != 1 {
+			if version, listed := approved[step]; !listed || version != 1 {
 				return false
 			}
 		}
-		return len(views) == len(tree.steps())
+		return true
 	})
-	r.held("the setup approval opened the gate of %s at version 1 of %s", tree.root().key, versionNewsStepNames(tree.steps()))
+	return fmt.Sprintf("the setup approval approved version 1 of %s's %s", key, versionNewsDocuments(tree.steps()))
 }
 
-// versionNewsStepNames is steps as a check names them.
-func versionNewsStepNames(steps []record.DesignStep) string {
+// openTree is approveTree as a check of its step, which the script counts.
+func (r *versionNewsLive) openTree(tree *versionNewsTree) {
+	r.t.Helper()
+	r.held("%s", r.approveTree(tree))
+}
+
+// versionNewsDocuments is the documents of steps as a check names them.
+func versionNewsDocuments(steps []record.DesignStep) string {
 	names := make([]string, len(steps))
 	for i, step := range steps {
-		names[i] = string(step)
+		names[i] = versionNewsDocument(step)
 	}
 	return strings.Join(names, " and ")
 }
 
+// versionNewsDocument is the document of step as a check names it.
+func versionNewsDocument(step record.DesignStep) string {
+	if step == record.DesignStepCriteria {
+		return "Verification document"
+	}
+	return "spec"
+}
+
 // newVersion is the architect writing a new version of the step's document of its tree through
 // Dispatch's edit route, replacing find with with, and fails unless Dispatch stored version want.
-// Under a gated step it waits for the daemon to hold the step's row closed at that version.
+// It waits for the daemon to take that version's artifact.version event, so a read after it reads
+// what the daemon made of the version.
 func (r *versionNewsLive) newVersion(tree *versionNewsTree, step record.DesignStep, find, with string, want int) {
 	r.t.Helper()
+	key := tree.root().key
 	architect := r.claimant(tree.root(), claim.RoleArchitect)
 	artifact := tree.spec
 	if step == record.DesignStepCriteria {
 		artifact = tree.verification
 	}
+	after := r.lastSeq(key)
 	var edited struct {
 		Version *struct {
 			Number int `json:"number"`
@@ -1047,58 +1163,154 @@ func (r *versionNewsLive) newVersion(tree *versionNewsTree, step record.DesignSt
 		"actor": map[string]string{"kind": "session", "id": architect.session},
 	}, http.StatusOK, &edited)
 	if edited.Version == nil || edited.Version.Number != want {
-		r.fail("the architect's edit of %s's %s document %s stored version %+v, want version %d", tree.root().key, step, artifact, edited.Version, want)
+		r.fail("the architect's edit of %s's %s document %s stored version %+v, want version %d", key, step, artifact, edited.Version, want)
 	}
-	r.note("POST /api/v1/artifacts/%s/edits as %s: version %d of %s's %s document", artifact, architect.session, want, tree.root().key, step)
-	if len(r.cfg.Gates.Design) == 0 {
-		return
-	}
-	r.awaitSteps(tree, fmt.Sprintf("the %s row of %s closed at version %d", step, tree.root().key, want), func(views map[record.DesignStep]api.GatedStepView) bool {
-		view := views[step]
-		return view.CurrentVersion == want && view.Status != api.GatedStepApproved
+	eventID := r.documentEvent(key, after, "artifact.version", artifact, want)
+	r.await("the daemon's processed_events row of Dispatch event "+eventID, versionNewsWait, func() (bool, string) {
+		return r.processed("dispatch", eventID), "not processed"
 	})
+	r.note("POST /api/v1/artifacts/%s/edits as %s: version %d of %s's %s document, taken by the daemon as %s",
+		artifact, architect.session, want, key, step, eventID)
 }
 
-// awaitSteps waits for the root's gated steps, as GET /legion/v1/state shows them, to satisfy
-// ready.
-func (r *versionNewsLive) awaitSteps(tree *versionNewsTree, what string, ready func(map[record.DesignStep]api.GatedStepView) bool) map[record.DesignStep]api.GatedStepView {
+// lastSeq is the sequence of the newest event of key's Dispatch event log.
+func (r *versionNewsLive) lastSeq(key string) int64 {
 	r.t.Helper()
-	var views map[record.DesignStep]api.GatedStepView
+	var listed struct {
+		LastSeq int64 `json:"last_seq"`
+	}
+	r.dispatchAgent(http.MethodGet, "/api/v1/issues/"+key, nil, http.StatusOK, &listed)
+	return listed.LastSeq
+}
+
+// documentEvent is the id of the event of kind (artifact.version, artifact.approved) of version of
+// artifact in key's Dispatch event log after sequence after, as the daemon's processed_events names
+// a Dispatch event (dispatch-<id>). A version event names its version as an object with its number,
+// a review event as the number itself.
+func (r *versionNewsLive) documentEvent(key string, after int64, kind, artifact string, version int) string {
+	r.t.Helper()
+	var found string
+	r.await(fmt.Sprintf("the %s event of version %d of %s on %s", kind, version, artifact, key), versionNewsWait, func() (bool, string) {
+		var events []struct {
+			ID      int64  `json:"id"`
+			Type    string `json:"type"`
+			Payload struct {
+				ArtifactID string          `json:"artifact_id"`
+				Version    json.RawMessage `json:"version"`
+			} `json:"payload"`
+		}
+		r.dispatchAgent(http.MethodGet, fmt.Sprintf("/api/v1/issues/%s/events?after=%d&limit=200", key, after), nil, http.StatusOK, &events)
+		types := make([]string, len(events))
+		for i, event := range events {
+			types[i] = event.Type
+			if event.Type == kind && event.Payload.ArtifactID == artifact && versionNewsEventVersion(event.Payload.Version) == version {
+				found = fmt.Sprintf("dispatch-%d", event.ID)
+				return true, ""
+			}
+		}
+		return false, fmt.Sprintf("events %v", types)
+	})
+	return found
+}
+
+// versionNewsEventVersion is the version an event's payload names, a number or an object with its
+// number, 0 for neither.
+func versionNewsEventVersion(raw json.RawMessage) int {
+	var number int
+	if json.Unmarshal(raw, &number) == nil {
+		return number
+	}
+	var object struct {
+		Number int `json:"number"`
+	}
+	if json.Unmarshal(raw, &object) == nil {
+		return object.Number
+	}
+	return 0
+}
+
+// awaitApprovals waits for key's approvals, as GET /legion/v1/state shows them (approvals), to
+// satisfy ready, and answers them.
+func (r *versionNewsLive) awaitApprovals(key, what string, ready func(map[record.DesignStep]int) bool) map[record.DesignStep]int {
+	r.t.Helper()
+	var approved map[record.DesignStep]int
 	r.await(what, versionNewsWait, func() (bool, string) {
-		views = r.gatedSteps(tree.root().key)
-		return ready(views), fmt.Sprintf("gatedSteps %s", versionNewsSteps(views))
+		approved = r.approvals(key)
+		return ready(approved), "approvals " + versionNewsApprovalWords(approved)
 	})
-	return views
+	return approved
 }
 
-// gatedSteps is key's gatedSteps in GET /legion/v1/state, by step.
-func (r *versionNewsLive) gatedSteps(key string) map[record.DesignStep]api.GatedStepView {
+// approvals is the newest version a person approved of each design document key's state lists,
+// by step, 0 for a document none is approved of, as the daemon's state route serves it
+// (versionNewsApprovals reads the issue's entry).
+func (r *versionNewsLive) approvals(key string) map[record.DesignStep]int {
 	r.t.Helper()
-	views := map[record.DesignStep]api.GatedStepView{}
-	for _, view := range r.stateIssue(key).GatedSteps {
-		views[view.Step] = view
+	approved, err := versionNewsApprovals(r.rawIssue(key))
+	if err != nil {
+		r.fail("read the approvals of %s in GET /legion/v1/state: %v", key, err)
 	}
-	return views
+	return approved
 }
 
-// versionNewsSteps is gated steps as a note says them.
-func versionNewsSteps(views map[record.DesignStep]api.GatedStepView) string {
+// versionNewsApprovalWords is approvals as a note says them, in the order of record.DesignSteps.
+func versionNewsApprovalWords(approved map[record.DesignStep]int) string {
 	var said []string
 	for _, step := range record.DesignSteps {
-		view, ok := views[step]
-		if !ok {
-			continue
+		version, listed := approved[step]
+		switch {
+		case !listed:
+		case version == 0:
+			said = append(said, fmt.Sprintf("%s with none approved", step))
+		default:
+			said = append(said, fmt.Sprintf("%s approved at version %d", step, version))
 		}
-		approved := "none"
-		if view.ApprovedVersion != nil {
-			approved = strconv.Itoa(*view.ApprovedVersion)
-		}
-		said = append(said, fmt.Sprintf("%s %s at version %d, approved %s", step, view.Status, view.CurrentVersion, approved))
 	}
 	if len(said) == 0 {
 		return "none"
 	}
 	return "[" + strings.Join(said, "; ") + "]"
+}
+
+// versionNewsTaskState is one task of an issue as GET /legion/v1/state shows it: its id, its state
+// and what its step waits for ("" for nothing).
+type versionNewsTaskState struct {
+	ID    string `json:"id"`
+	State string `json:"state"`
+	Wait  string `json:"wait"`
+}
+
+// tasks is key's tasks in GET /legion/v1/state, read into a type of its own because the base part
+// one's control builds this file against records no task.
+func (r *versionNewsLive) tasks(key string) []versionNewsTaskState {
+	r.t.Helper()
+	var issue struct {
+		Tasks []versionNewsTaskState `json:"tasks"`
+	}
+	if err := json.Unmarshal(r.rawIssue(key), &issue); err != nil {
+		r.fail("decode the tasks of %s in GET /legion/v1/state: %v", key, err)
+	}
+	return issue.Tasks
+}
+
+// rawIssue is key's entry in GET /legion/v1/state as the daemon wrote it.
+func (r *versionNewsLive) rawIssue(key string) json.RawMessage {
+	r.t.Helper()
+	status, body := r.d.request(http.MethodGet, "/legion/v1/state", nil, false)
+	if status != http.StatusOK {
+		r.fail("GET /legion/v1/state = %d %s, want 200", status, body)
+	}
+	var state struct {
+		Issues map[string]json.RawMessage `json:"issues"`
+	}
+	if err := json.Unmarshal(body, &state); err != nil {
+		r.fail("decode GET /legion/v1/state: %v", err)
+	}
+	issue, ok := state.Issues[key]
+	if !ok {
+		r.fail("GET /legion/v1/state records no issue %s", key)
+	}
+	return issue
 }
 
 // stateIssue is key as GET /legion/v1/state shows it now.
