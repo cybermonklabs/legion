@@ -421,8 +421,7 @@ func (e *Engine) suspendedRuns(ctx context.Context, tx pgx.Tx, issue record.Issu
 // its delivered task retains entry zero and does not change the entry handshake.
 // The boot's resume by rule (booted) and the
 // cutover's repair of a merger the `awaiting_merge` cutover left released (oweCutoverMerger) both
-// build their start here, so the two are built alike. Neither hands it a claim under a suspension
-// that holds: such a suspension stays until a resume lifts it.
+// build their start here, so the two are built alike.
 //
 // Neither start raises an entry (Engine.enter is called on neither): the boot hands the role no
 // number the record does not already name. The ruleResume mark is what tells the outbox to

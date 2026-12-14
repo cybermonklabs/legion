@@ -75,7 +75,6 @@ func twoRunningTasks(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 //     readyWorkerTask reads), at the phase its step runs as (record.RunningStep.Phase);
 //   - the silence repair names each step's worker its unprompted worker (unpromptedPhaseWorker,
 //     which phaseWorkerRecord's guard shares);
-//   - the stranded-claim report names each step's failed claim (Stranded);
 //   - a promotion selects each step's worker and task scope (OpenStepWorkers);
 //   - the idle release keeps each step's claim under its phase reminder (idlePhaseOpen).
 //

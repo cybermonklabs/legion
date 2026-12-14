@@ -124,7 +124,7 @@ func TestDeliveryBudgets(t *testing.T) {
 	// Refused adoptions spend that budget to its end rather than being re-sent for ever: with the
 	// shipped limits (prompt_failure_limit 3, prompt_retire_limit 2) three charges retire the
 	// process and relaunch the session, and the sixth consecutive charge fails the claim, which
-	// `legion state` and the stranded report then name. A failed claim adopts nothing more.
+	// `legion state` then names. A failed claim adopts nothing more.
 	t.Run("consecutive refused adoptions end in a failed claim", func(t *testing.T) {
 		h := adoptingHarness(t)
 		h.rt.FailAdoptWorkingCopy(adoptRefusal(staleLockRefusal))

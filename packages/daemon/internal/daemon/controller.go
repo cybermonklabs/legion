@@ -237,9 +237,9 @@ func (k *controllerKeeper) keep() error {
 	// A retry in a new session the hold refuses is no fault of the keeper's, and its own backoff
 	// asks again, so it returns nothing its loop logs at Error; the keeper says why once per
 	// episode, at the level the cause asks for. A role held under the recorded session by another
-	// claim's live process waits for an operator's suspend of that claim, which the reason names,
-	// with the bound: Warn (supervise.ErrForgetWaitsForRole). A lookup the listener refuses the
-	// same way every time is a fault no suspend fixes: Error, with the listener's status
+	// claim's live process waits for a stop of that claim, which the reason names, with the bound:
+	// Warn (supervise.ErrForgetWaitsForRole). A lookup the listener refuses the same way every time
+	// is a fault no stop fixes: Error, with the listener's status
 	// (notify.RoleLookupRefused). Each later retry's Warn carries the reason. Any other answer, an
 	// admitted request among them, ends the episode.
 	var refusedLookup *notify.RoleLookupRefused

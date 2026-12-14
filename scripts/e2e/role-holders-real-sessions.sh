@@ -6,22 +6,22 @@
 # checkout builds, and every role session is a real `omp --mode rpc` under the real `legion
 # worker-shim`, with this checkout's `legion` and its @sjawhar/pi-envoy and @sjawhar/pi-legion in
 # an Oh My Pi profile of the run's own. The plugin registers each session and reports it ready over
-# the daemon's own routes; a suspension, a stop and a fresh-session retry end the real process; a
-# resume starts Oh My Pi again over the session it kept; a daemon restart leaves the processes
+# the daemon's own routes; a stop and a fresh-session retry end the real process; a retry of a
+# stopped claim starts Oh My Pi again over the session it kept; a daemon restart leaves the processes
 # running and their shims dial the new daemon.
 #
 # What stands in: each pane's model endpoint (one HTTP stand-in per claim, which answers each turn
 # with one WAITING line, and for one step a tool call or a refusal), Envoy's listener as a pane sees
 # it, GitHub's REST API, and in the fault modes a proxy between the daemon and Dispatch that holds
 # or refuses a role-holder PUT. The model endpoint has no part in registering, readying,
-# suspending, stopping or restarting a claim. The start of each seeded claim is held at the runtime
+# stopping or restarting a claim. The start of each seeded claim is held at the runtime
 # until the step that drives it opens it; the process that starts then is the real one.
 #
 # RH_MODE picks the run, as the fake-runtime acceptance driver of INFRA-3994 picked it: "" (the
 # start of a role: a tester and an implementer, a reviewer the daemon starts itself, a planner
 # whose first ready the store refused with 503, a planner that readies while Dispatch is down, and
-# fifty planners at once; the end of a claim: an operator suspend, an operator stop and a suspend
-# and resume; and a restart after two ends whose queue failed and one whose row was queued while
+# fifty planners at once; the end of a claim: an operator stop, and a stop and retry; and a
+# restart after two ends whose queue failed and one whose row was queued while
 # Dispatch was down), "owed" (an end whose write the daemon owes, made by the claim's next decision
 # with no new request), "r4" (a restart with a PUT held in flight, a refused outbox insert, and a
 # restart after the publish rows were deleted), "landed" (a refused end, a relaunch in a fresh

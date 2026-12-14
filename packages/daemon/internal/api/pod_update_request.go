@@ -23,11 +23,7 @@ import (
 // the read finds such work, or fails, the round keeps the pod and ends with no replacement, and
 // the open phase's worker or the issue's architect is told (the daemon's roundKeeps). The request
 // opens its round over a pod an earlier round kept as well, over which the daemon's sweep opens
-// none. A suspension by the operator or the controller over a role the round asks keeps the pod
-// past the bound until a resume lifts it (the daemon's heldClaims).
-// The controller's own suspension counts too, so a controller that suspended a role and then asks
-// for the replacement waits on itself, and the round comes back as update-stalled. It is the one
-// way the controller removes an issue pod whose workspace may hold work.
+// none. It is the one way the controller removes an issue pod whose workspace may hold work.
 type PodUpdateRequest struct {
 	GrantID string `json:"grantId"`
 	Issue   string `json:"issue"`

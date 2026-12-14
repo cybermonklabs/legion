@@ -56,9 +56,7 @@ func checkerRunning(issue record.Issue) []record.RunningStep {
 // repair (workerSilent, through phaseWorkerRecord and unpromptedPhaseWorker) and the CI
 // settlement's wake of a released pod
 // (wakeOnSettlement) each give the checker its work. Held from step, the issue stands in held,
-// which no role works, so none of them gives the checker anything. Stranded reads the phase the
-// hold took the issue from, so it names a failed checker on a held issue as on one at step: only
-// its architect's retry starts it again.
+// which no role works, so none of them gives the checker anything.
 func TestTheResumePathsGiveTheRunningDeploymentRoleItsWork(t *testing.T) {
 	t.Parallel()
 	for _, held := range []bool{false, true} {

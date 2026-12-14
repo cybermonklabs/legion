@@ -630,7 +630,7 @@ func observedFor(state State, restore, strip int) ObservedState {
 const narrowedTheState = "api: narrowed the state to the caller's plugin contract"
 
 // leftAClaimOut is the message of the line the daemon writes for each claim a band leaves out of
-// the body (stateNarrowing.left): a stranded claim, a waiting wake, a pause stop or a worker of a
+// the body (stateNarrowing.left): a waiting wake, a pause stop or a worker of a
 // role the deployment defines, which a caller below deploymentRolesContract cannot parse.
 const leftAClaimOut = "api: left a claim of a role of the deployment out of the state for the caller's plugin contract"
 

@@ -127,10 +127,9 @@ func resumeClockWrites(t *testing.T, pool *store.Pool) []resumeClockWrite {
 // and at every retry, until the test lets it through, and the let-out arrives while the stop is
 // still being retried. Nothing lands while the stop is refused; once the database takes it, the
 // stop lands and then the start, so the resume ends with its clock running from the let-out. The
-// stuck warning names it ten minutes after the let-out and not a minute before, and the stranded
-// report's read (strandedReleaseWakes) holds it with its clock at the let-out: the retry has not
+// stuck warning names it ten minutes after the let-out and not a minute before: the retry has not
 // left the clock stopped, which would take a resume whose role never took its first turn out of
-// both for good.
+// the warning for good.
 //
 // The negative control is the start that does not wait for the write before it (writeResumeClock
 // with its `<-before` dropped): the start lands while the stop is still refused, the stop lands
@@ -143,7 +142,7 @@ func TestARefusedStopOfAStuckClockIsRetriedAndLandsBeforeTheLetOutsStart(t *test
 	role := claim.RoleImplementer
 	token := mustClaimToken(t, issue, role)
 	// An idle release suspended the implementer, and a wake an hour ago is bringing it back: an
-	// open resume of the pod's newest release, which the stranded report reads.
+	// open resume of the pod's newest release.
 	woke := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)
 	release, _, err := w.idleStore.RecordPodRelease(ctx, store.PodRelease{Project: "legion", Issue: issue, Generation: 1,
 		Roles: []string{string(role)}, At: woke.Add(-time.Minute)})

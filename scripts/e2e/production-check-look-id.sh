@@ -7,7 +7,7 @@
 # check, and driven only as production drives it: GitHub's pull request, its merge and Dispatch's
 # moves on the ENVOY_NOTIFICATIONS stream, the daemon's own HTTP routes for each role's
 # registration, readiness, grants and reports — each report the raw JSON body the plugin's
-# handoff_complete sends — and for the operator's suspension and resume and the controller's fresh
+# handoff_complete sends — and for the controller's fresh
 # session, and its worker stream, which the driver speaks as `legion worker-shim` and Oh My Pi do, a
 # late answer, the busy answer (session_busy) and a refusal included. Every result is read
 # back from GET /legion/v1/state, from the record route read_record calls, from the operator's claim
@@ -63,16 +63,14 @@
 #                                  each part listed next, none of which has a look id of its own
 #                                  (workflow.Engine.RepairOpenChecks says which looks get one),
 #                                  keeping its number and the check open — an open look (part 1),
-#                                  the last look (part 2), a look whose tester the operator holds and
-#                                  resumes after the boot (part 3), an id made for the previous look,
+#                                  the last look (part 2), an id made for the previous look,
 #                                  which the release before's wake leaves in place when it starts the
 #                                  next look after a rollback (part 4), a look beside a start row
 #                                  of it that release queued, which runs after the boot's row and,
 #                                  in the reverse order, before it, and finishes without acting
 #                                  (part 6), an id made for the check a later merge replaced (part 7)
-#                                  and a task written with no check_opened_at (part 8) — and a look
-#                                  that ended at the operator's hold is left to its next look
-#                                  (part 5); no text that release left reaches a connection, the
+#                                  and a task written with no check_opened_at (part 8); no text
+#                                  that release left reaches a connection, the
 #                                  look's new task does once the tester registers on this change's
 #                                  contract, and a report with its look id is taken, one with a stale
 #                                  id refused 409. Parts 9 and 10 run on a root whose look id the way

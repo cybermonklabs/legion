@@ -196,8 +196,8 @@ func (s *server) compactClaim(w http.ResponseWriter, r *http.Request) {
 //     either: whatever its session was doing, nothing runs it now, and no launch is coming for
 //     it, since the relaunch that was to replace that process did not run. Such a claim is not
 //     sent back to a list, because nothing comes for it on its own; it is named what acts on
-//     it, which is the fresh session for every workflow role and the operator's suspend and
-//     resume for the project's own controller (refuseState, startsAgainName, freshSession,
+//     it, which is the fresh session for every workflow role and the daemon's controller keeper
+//     for the project's own controller (refuseState, startsAgainName, freshSession,
 //     refuseDeadController);
 //   - a claim whose role runs on the Claude Code backend has no Oh My Pi session to compact at
 //     all, and this route refuses it itself, since no state of the claim says which harness it

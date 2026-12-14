@@ -506,8 +506,8 @@ type IdleView struct {
 	// heldMessageForNoClaimThisPodAnswers, which says which claim each such row is for): for a cap
 	// prompt the claim the row names, and for a hook prompt or a phase-ended message the claim the
 	// row names, else its role's own (record.ClaimOrOwn), as the daemon's executor delivers it.
-	// Such a claim comes back only by a start or a resume, the operator's or the controller's,
-	// which brings a pod of its own (store's idleWaitingRow). A start that waits for the pod, built
+	// Such a claim comes back only by a start, a delivery or a retry, which brings a pod of its own
+	// (store's idleWaitingRow). A start that waits for the pod, built
 	// before its role or unable to adopt its task's branch (StartWaitsForPodSQL), is no such delivery
 	// either: the pod cannot run it. The rule reads only whether there is one, so the store reads
 	// only that.

@@ -1997,12 +1997,12 @@ legion claims forget-session --claim <token> --session <recorded session id> --o
 ```
 
 `--session` is required and must equal the session the claim currently records.
-The claim must have no live process: suspend it first, or use a queued, failed, or retired claim.
+The claim must have no live process: stop it first, or use a queued, suspended, failed, or retired claim.
 The daemon clears and persists only `session` and `session_file`, logs the forgotten session and file, and returns them in the answer.
 It does not read or change the session database, so the old session row remains there.
 
 Retrying a failed architect then spawns a fresh agent, the daemon's controller keeper does the same for its failed controller claim, and a retired claim starts fresh at its next workflow start or re-admission.
-Resuming a suspended claim starts a fresh session with its pending task.
+A suspended claim, at its next resume, starts a fresh session with its pending task.
 
 ### Copying file sessions before turning it on
 
@@ -2085,8 +2085,8 @@ Its Sandbox goes, and its volume and session go with it, so step 5 clears the se
 
    The command does not read the session database.
    It clears only the matching session record from the claim, and an old row in the session database stays there.
-   A refusal naming a different recorded session means the saved list is stale: suspend writers, save the list again, and copy again before deciding whether to clear it.
-   A live or launch-uncertain claim is refused; suspend it, or wait for it to reach queued, failed, or retired before running the command.
+   A refusal naming a different recorded session means the saved list is stale: stop writers, save the list again, and copy again before deciding whether to clear it.
+   A live or launch-uncertain claim is refused; stop it, or wait for it to reach queued, suspended, failed, or retired before running the command.
 
    Retry each failed architect with `legion claims retry --claim <token> --operator-token-file <file>`.
    A daemon-launched controller is retried by its keeper; a retired workflow claim starts fresh when the workflow starts it.

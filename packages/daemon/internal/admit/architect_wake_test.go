@@ -709,15 +709,6 @@ func TestTheTookNothingArchitectWakeCountsFromTheEntrysFirstQueueing(t *testing.
 // retired beside the start that is relaunching it, whatever an earlier run of that start that
 // waited added to its attempts.
 //
-// workflow.Stranded is asked here too, of the claims the store holds for the very fixture the
-// pass then reads, and the two readings answer different questions. Stranded asks whether nothing
-// will start the claim again, and a start that has run against it and left it failed will, since
-// the outbox runs it again on its backoff. The arm asks whether a start can still cure the claim,
-// and that start cannot. So on these cases the two agree on every one but the failed claims whose
-// own start has run against them and left them failed, under no lease or a lapsed one, which the
-// arm wakes the controller for and Stranded leaves out. A start of an earlier run reaches no claim
-// of this one, so it quiets neither.
-//
 // A root waiting on a person is in the workflow, so a failed or a retired claim of it with no
 // start queued is a claim the arm names, and the reason says the root waits: the daemon queues
 // the next start of its architect only when that wait is answered

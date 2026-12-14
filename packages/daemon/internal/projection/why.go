@@ -320,8 +320,8 @@ func linkReason(waitsOn []string) string {
 // `unlisted` with its held word's sentence because its tree does not run. Parking returns every
 // member's slot (record.NeedsSlot), so a parked member can reach this arm from any phase.
 //
-// The claim is the first arm's and is not read again here: at work, or resting between turns
-// with the daemon to prompt them.
+// The claim of an issue at work, or resting between turns with the daemon to prompt it, is not
+// read again here.
 // A resting claim is no work under way for the stalled-tree measure, but that measure asks it of
 // a whole tree nothing of which has moved for hours; one idle worker of one issue says nothing
 // of the sort, and an issue served `unlisted` between two turns of the worker doing its work

@@ -204,8 +204,8 @@ func TestAForgetOfASessionTheClaimDoesNotHoldWaitsForItsRole(t *testing.T) {
 }
 
 // The controller's forget of a session its claim records but does not hold waits for the claim's
-// role as the operator's does (mayForget), which runs after the controller's own checks (askedBy,
-// Claim.HeldAgainst) admit it: refused as a wait, the session kept, while the Envoy listener
+// role as the operator's does (mayForget), which runs after the controller's own check (askedBy)
+// admits it: refused as a wait, the session kept, while the Envoy listener
 // names that session as the role's live holder, and admitted once no claim names the role, the
 // claim then recording that the controller asked (forgottenBy). The rig is
 // TestAForgetOfASessionTheClaimDoesNotHoldWaitsForItsRole's processless claim, its agent stopped

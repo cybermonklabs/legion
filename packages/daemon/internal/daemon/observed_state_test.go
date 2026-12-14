@@ -485,7 +485,7 @@ func listedPhases(rows []record.PhaseRow) []record.PhaseRow {
 // block are the full state's own, the admission block byte for byte but for one key, since a
 // reader takes an issue's place in the line from its index in `admission.waiting`. The one key is
 // `admission.slots`, the slots reading, which only the full state serves: it is for `legion state`
-// alone, and reading it costs the holders' claims and the stranded judgement, which the observed
+// alone, and reading it costs the holders' claims, which the observed
 // read leaves out on purpose since Dispatch reads the view often. So the full block is compared
 // with its `slots` taken off. Both reads answer the same claims beside their view, which the route
 // places its caller by.

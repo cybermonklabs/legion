@@ -139,7 +139,7 @@ func SuspendSources() []SuspendSource {
 }
 
 // ByRule is whether the source is one the daemon itself recorded as a stop of its own — its own
-// suspend, or a root's exit: the sources a daemon rule resumes with no operator. A release is not
+// suspend, or a root's exit: the sources the boot's resume by rule acts on. A release is not
 // one of them. It is a stop the daemon recorded too, but the boot's resume by rule leaves it to
 // its role's wake (workflow's booted).
 func (s SuspendSource) ByRule() bool {
@@ -4165,8 +4165,8 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 			return false, nil
 		}
 	case StreamAnswered:
-		// A registration reaches the machine on its HTTP request, and the operator's suspend and
-		// resume on theirs, not behind the stream's queue. So an answer of a launch whose session
+		// A registration reaches the machine on its HTTP request, and the operator's stop and
+		// retry on theirs, not behind the stream's queue. So an answer of a launch whose session
 		// the claim has left can arrive after a fresh session registered, and would name a model
 		// that never served that session; and an answer of an earlier launch of the claim's own
 		// session can arrive after a resume moved the generation on, and is that session's answer

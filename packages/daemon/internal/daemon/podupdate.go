@@ -4190,8 +4190,8 @@ func (s *supervision) markUpdateTold(ctx context.Context, group []supervise.Clai
 // roundAsks, roundClock.passesOver). No live session of it holds the role's topic, so the publish
 // would end at notify.ErrNoHolder at every sweep, and the machine refuses the ask of an agent the
 // pause stopped before any publish (supervise's UpdateAskSuspended): a row and a log line a
-// minute for a claim that may stay suspended until a resume lifts its hold or the pause's resume
-// launches its agent. The first tick after the agent says it is ready asks it. A ready session
+// minute for a claim that may stay suspended until the pause's resume launches its agent. The
+// first tick after the agent says it is ready asks it. A ready session
 // claims its topic inside its first turn or at the first-turn bound (supervise.SaidReady), so an
 // ask in that short window can still end at notify.ErrNoHolder, and the claim is then asked again
 // at a later sweep, as above.
