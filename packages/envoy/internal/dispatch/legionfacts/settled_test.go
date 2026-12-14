@@ -144,8 +144,7 @@ func TestLegionFactsOwedNamesAWholeReadAndMissingCursors(t *testing.T) {
 }
 
 // TestLegionFactsOwedAllowsTheYieldToAFutureRecord: a record another build wrote at a moment after
-// this process started is a build this process yields to (legionProjects), as the seed's
-// `dispatch-seed` record at 2027-01-01 is to a server of 2026-12-12. The consumer reads nothing
+// this process started is a build this process yields to (legionProjects). The consumer reads nothing
 // whole for it and keeps the record, and Owed names nothing for it either. A yield owes no whole
 // read and nothing else: an event, and a plan write, are still owed until a pass computes them.
 func TestLegionFactsOwedAllowsTheYieldToAFutureRecord(t *testing.T) {

@@ -90,8 +90,9 @@ The completion barrier requires all of these facts:
     The debt list and project map are recorded even when empty.
 
   - It requires recorded cursors, no lost delivery cursor, no project owed a whole read and no unrecorded stamped-build roll.
-    A yielded standing alone is quiet, including the unmodified seed's `dispatch-seed` mark dated `2027-01-01` when the observed loop-start bound precedes it.
-    The observer does not require that record to name the running build.
+    A yielded standing alone is quiet: a mark another build wrote after the observed loop-start bound.
+    The unmodified seed dates its `dispatch-seed` mark at the end of its span, before any server starts, so the server owes that project one whole read and the barrier waits until the consumer has computed it.
+    The observer does not require a yielded mark to name the running build.
     It still requires no applicable rows or filings from another build and no workflow plan/run comparison debt.
     The events cursor must cover the maximum committed event id.
     The observations cursor must read through the observations head, not merely ahead to it.

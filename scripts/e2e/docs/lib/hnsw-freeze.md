@@ -108,7 +108,8 @@ Empty project maps and debt lists are recorded too.
 A project is in that observation when it has a Legion setting, a recorded observation or a stored facts row, the consumer's own membership rule.
 With no such project, the server needs no stamp, but still needs its registry identity and first-pass bound; with a project, a server whose health commit is null or empty is an error.
 The observer requires recorded cursors, no lost delivery cursor, no whole-project standing and no unrecorded stamped-build roll.
-It allows the consumer's legitimate yielded standing, including the unmodified seed's `dispatch-seed` mark dated `2027-01-01` when the loop-start bound precedes it, without requiring current-build ownership.
+It allows the consumer's legitimate yielded standing, a mark another build wrote after the loop-start bound, without requiring current-build ownership.
+The unmodified seed's `dispatch-seed` mark is dated before any server starts, so that project stays whole debt until the consumer computes it.
 Applicable other-build rows, filings and workflow plan/run comparisons must still owe nothing.
 The cursors must cover committed events, observations through their head rather than only ahead, and the delivery change head.
 The delivery outbox must be empty.
