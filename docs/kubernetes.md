@@ -8281,6 +8281,7 @@ At or above the urgent share, where the guard reads on after the first kill at t
 It uses each process's decision size, excludes earlier kills that have not exited, and is captured before the first successful signal.
 It names that total even below the floor, or `none` if the decision has no warm-up set.
 Every line of that decision shares the captured value, even if later reads no longer contain the victims.
+The `processes` line names a running warm-up by its executable, `node`, so `warm_up` is the only field that shows that a decision passed over a warm-up.
 
 `first` is `yes` only for the decision's first successful signal and `no` for every other one.
 Suppressing a report does not change which line has `first=yes`.

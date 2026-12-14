@@ -3837,12 +3837,10 @@ func (r *issueLiveRun) warmUpSetupHalted() string {
 // its known parent's tasks' children and matching its executable and unique argument. The file
 // must exist first. Each entry a children file lists is resolved to its thread group by its own
 // status's Tgid (issueLiveThreadGroup), and the helper is the one group that matches: gVisor lists
-// there every thread of a child, not its leader alone as Linux does. A probe in a gVisor pod on
-// 2026-12-06 read one Go child of ten threads as ten entries, each with the child's executable and
-// arguments and each status's Tgid the child's PID, and the live run read the tester's shim as
-// five. Where the leader's status maps its PID through each PID namespace (NStgid, which that
-// gVisor does not write), the last, its own namespace's, must be the helper's own PID. The
-// namespace PID is never read as a container PID, in a /proc path or a kill.
+// there every thread of a child, not its leader alone as Linux does. Where the leader's status
+// maps its PID through each PID namespace (NStgid, which that gVisor does not write), the last, its
+// own namespace's, must be the helper's own PID. The namespace PID is never read as a container
+// PID, in a /proc path or a kill.
 func (r *issueLiveRun) issueLiveChild(parent int, exe, argument, pidFile string) (int, error) {
 	body, err := os.ReadFile(pidFile)
 	if err != nil {
@@ -3966,9 +3964,9 @@ func (r *issueLiveRun) warmUpFixture(pid int) error {
 	return nil
 }
 
-// runWarmUp leaves the old agent-rule flow alone. Agents wait for measured holds, and each
-// command waits for its PID to be reconciled before it allocates, so even a command the control
-// kills immediately remains named in the verdict. No new command is requested after either latch.
+// runWarmUp's agents wait for measured holds, and each command waits for its PID to be reconciled
+// before it allocates, so even a command the control kills immediately remains named in the
+// verdict. No new command is requested after either latch.
 func (r *issueLiveRun) runWarmUp() (pass, fail string) {
 	dir := filepath.Join(r.dir, issueLiveGrower)
 	if reason := r.await(controllerLiveStartBound, "the warm-up and its child's holds and both idle agents", func() bool {

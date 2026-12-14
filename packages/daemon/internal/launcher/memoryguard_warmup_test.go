@@ -13,8 +13,7 @@ import (
 // podClassifier. At the guard's mark, the warm-up and every process under it end before any
 // command of a role. No role's manager queues a report of a warm-up process's end, whatever rule
 // ended it, while a command's report is queued as before. The tests inspect actual signals and
-// manager queues, not log text. This file uses only identifiers present on main so CI can run the
-// same tests there as negative controls.
+// manager queues, not log text.
 //
 // The fake pod's limit is guardLimit, 4 GiB: at an issue pod's defaults the band starts at 2662.4
 // MiB, the mark is 3072 MiB, the urgent share 3584 MiB and the floor 409.6 MiB. The guard reads at
@@ -137,7 +136,7 @@ func requireKills(t *testing.T, rig *guardRig, what string, want ...int) {
 // A steady warm-up must end before short commands that start as the reading reaches the mark.
 // Two band readings make the warm-up old to the stay. A command starts before the band's last
 // reading and two more start after it. At the mark, below the urgent share, the warm-up and its
-// git must receive the first two signals in that reading. On main a new command is first.
+// git must receive the first two signals in that reading.
 func TestIssuePodMemoryGuardEndsTheCodeGraphWarmUpBeforeNewCommands(t *testing.T) {
 	// Not parallel: it writes the package variable containerInit (useContainerInit), which every
 	// launcher reads to tell whether it is the container's first process.
@@ -182,9 +181,7 @@ func TestIssuePodMemoryGuardSuppressesWarmUpReports(t *testing.T) {
 	// launcher reads to tell whether it is the container's first process.
 	exe := launcherExe(t)
 
-	// This flat warm-up is the largest endable process on main too. Check its queued report before
-	// checking the whole batch, so main's control fails on that existing pid's report, not because
-	// it did not signal the child. The changed guard must signal both in the same reading.
+	// The guard must signal the warm-up and its git in the same reading.
 	t.Run("warm-up", func(t *testing.T) {
 		tester := warmUpRole{role: "tester", ns: testerNamespace, init: 1100, shim: 1101, agent: 1102}
 		const warmUp, warmUpGit = 1103, 1104
@@ -266,7 +263,7 @@ func TestIssuePodMemoryGuardSuppressesWarmUpReports(t *testing.T) {
 		}
 	})
 
-	// The architect's case of a mark that outlives its warm-up: a warm-up whose set holds less than
+	// A mark that outlives its warm-up: a warm-up whose set holds less than
 	// the floor grows, its git is flat, and a command of the agent's grows more. At a reading at the
 	// urgent share the guard ends the command first and the warm-up beside it by the urgent rule;
 	// the git, which outlives it, is then the role-init's child, which the classifier no longer

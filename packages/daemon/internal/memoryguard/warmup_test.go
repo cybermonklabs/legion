@@ -239,7 +239,7 @@ func heldUrgentEarly(t *testing.T, marked bool) *warmUpRig {
 	return r
 }
 
-// The two-set give-up of Verification v6: an issue pod's agent, of a role whose acknowledgement
+// The two-set give-up: an issue pod's agent, of a role whose acknowledgement
 // carries AgentKills, beside the set of pid 500 (600 MiB) and the set of pid 600 (450 MiB), both
 // steady and over the floor, every reading below the urgent share. The reading at the mark ends
 // the larger set; the agent then grows by 500 MiB, more than the floor, so the reading never falls,
@@ -702,7 +702,7 @@ func TestMemoryGuardChoosesWarmUpSetsByTheirWholeSize(t *testing.T) {
 	})
 }
 
-// Verification v6's two-set case: two steady warm-up sets that hold the floor, every reading below
+// The two-set case: two steady warm-up sets that hold the floor, every reading below
 // the urgent share; the larger ends at the reading at the mark; a role's agent, whose role's
 // acknowledgement carries AgentKills, then grows by more than the floor over the wait, so the
 // reading never falls; at the reading the wait passes at, the give-up ends that agent by
