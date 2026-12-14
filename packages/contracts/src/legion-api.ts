@@ -760,7 +760,7 @@ const legionWaitingLineView = z.object({
   priority: dispatchPriority,
   reason: nonEmptyString.optional(),
   /** What a member whose running step's run holds a standing declared wait waits on, as its
-   * worker declared it (`declare_wait`'s `waiting_on`; entry 20261214072435, declared-wait-line),
+   * worker declared it (`declare_wait`'s `waiting_on`; entry 20261214135023, declared-wait-line),
    * absent for every other member and from a body served a caller below that entry. */
   waitingOn: z.string().optional(),
 });
@@ -3885,7 +3885,7 @@ export const LegionChildRequest = z.strictObject({
 });
 
 /** `api.ReviewAssignRequest`, an architect's assignment of a pull request to the reviewer of an
- * issue of its tree (`POST /legion/v1/reviews/assign`, entry 20261213110235, review-assignment): its
+ * issue of its tree (`POST /legion/v1/reviews/assign`, entry 20261214135022, review-assignment): its
  * grant; `issue`, the reviewer's issue; `repo`, that issue's own repository; `pullRequest`, the
  * number; and `head`, the full commit ID the reviewer reviews. The reviewer it assigns is the agent
  * of the one review step the issue runs, else the issue's reviewer. The daemon records it in place

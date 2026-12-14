@@ -192,7 +192,7 @@ func TestALateReviewersReportLandsOnItsCountedRecordAcrossARollback(t *testing.T
 	execSQL(t, pool, `update phases set entry = entry + 1 where issue = 'LEGION-208' and role = 'implementer'`)
 	rollForwardStepRecords(t, pool)
 	before := len(stepWrites(t, pool, "LEGION-208"))
-	if result := apply("reviewer-handoff", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer,
+	if result := complete(t, pool, engine, "reviewer-handoff", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer,
 		Claim: reviewClaim, Summary: "reviewed", HandoffRecord: report, HandoffVersion: 1}); result.Refusal != nil {
 		t.Fatalf("the reviewer's completion was refused: %+v", result.Refusal)
 	}

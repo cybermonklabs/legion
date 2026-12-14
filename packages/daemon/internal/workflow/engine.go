@@ -312,6 +312,10 @@ func New(store record.Store, cfg Config, log *slog.Logger) *Engine {
 
 func (e *Engine) now() time.Time { return e.cfg.Clock().UTC() }
 
+// Now is the engine's clock, which a runner built over the engine reads (corerun.Clock), so the
+// times the workflow core writes are the engine's.
+func (e *Engine) Now() time.Time { return e.now() }
+
 // SlotRule is the slot rule this engine runs (Config.SlotRule, the daemon's own where its caller
 // named none): the rule the admission pass that shares the engine judges by too, so the slot mark
 // of each start and the pass's judgement read one rule.

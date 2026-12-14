@@ -48,6 +48,7 @@ go_library(
         "plan.go",
         "plan_tasks.go",
         "priority.go",
+        "processed_under.go",
         "project.go",
         "pull_request_links.go",
         "quiet.go",

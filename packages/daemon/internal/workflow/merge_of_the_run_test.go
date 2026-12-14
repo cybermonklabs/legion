@@ -324,7 +324,7 @@ func TestEveryPathThatOpensACheckTakesTheMergeGitHubMadeLast(t *testing.T) {
 				seedPhase(t, r.pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: "implement-claim"})
 				mustSpend(t, "the link of "+linkedPR, r.apply("linked", linkEvent(t, r.pool, root.Key, "", 2, deployLink)))
 				mustSpend(t, "the read of "+linkedPR+", merged at 09:00", r.apply("read-6990", mergedDeployRead(root.Key, nine, tenThirty)))
-				mustSpend(t, "retro completes", r.apply("retro-done", intake.HandoffComplete{Generation: 1, Issue: root.Key,
+				mustSpend(t, "retro completes", complete(t, r.pool, r.engine, "retro-done", intake.HandoffComplete{Generation: 1, Issue: root.Key,
 					Role: claim.RoleImplementer, Claim: "implement-claim", Summary: "retro done", Commit: "head"}))
 				closedDone(t, r.pool, root.Key, "the entry into merging on #42, merged")
 				readTheChecks(t, r.pool, r.apply, root.Key)

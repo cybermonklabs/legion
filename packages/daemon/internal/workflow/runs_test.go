@@ -96,7 +96,7 @@ func TestACompletionFromAnInterruptedRunIsRefused(t *testing.T) {
 	result, err := intake.ApplyFact(ctx, pool, "api", "stale-handoff", intake.HandoffComplete{
 		Issue: "LEGION-209", Role: claim.RolePlanner, Claim: "child-planner", Summary: "the plan of the run that was interrupted",
 		HandoffRecord: "plan-of-generation-1", HandoffVersion: 1, Generation: 1,
-	}, engine, admissionStub{})
+	}, completion(pool, engine, "stale-handoff"), engine, admissionStub{})
 	if err != nil {
 		t.Fatalf("apply the stale completion: %v", err)
 	}
@@ -124,7 +124,7 @@ func TestACompletionFromAnInterruptedRunIsRefused(t *testing.T) {
 	if _, err := intake.ApplyFact(ctx, pool, "api", "live-handoff", intake.HandoffComplete{
 		Issue: "LEGION-209", Role: claim.RolePlanner, Claim: "child-planner", Summary: "the new run's plan",
 		HandoffRecord: "plan-of-generation-2", HandoffVersion: 2, Generation: 2,
-	}, engine, admissionStub{}); err != nil {
+	}, completion(pool, engine, "live-handoff"), engine, admissionStub{}); err != nil {
 		t.Fatalf("apply the live completion: %v", err)
 	}
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {

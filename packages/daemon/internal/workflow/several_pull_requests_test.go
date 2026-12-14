@@ -244,7 +244,7 @@ func TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge(t *testing.T) {
 		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: "implement-claim"})
 		apply := applyFacts(t, pool, engine)
 		linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
-		mustSpend(t, "retro completes", apply("retro-done", intake.HandoffComplete{Generation: 1, Issue: root.Key,
+		mustSpend(t, "retro completes", complete(t, pool, engine, "retro-done", intake.HandoffComplete{Generation: 1, Issue: root.Key,
 			Role: claim.RoleImplementer, Claim: "implement-claim", Summary: "retro done", Commit: "head"}))
 		stillOpen(t, pool, root.Key, phase.Merging, "retro completion")
 		if starts := roleStartsOf(t, pool, root.Key, claim.RoleMerger); len(starts) == 0 {

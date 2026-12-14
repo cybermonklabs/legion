@@ -69,7 +69,7 @@ func TestEachStepRecordNamesTheVariantOfItsIssue(t *testing.T) {
 			entryOnOpenRun(t, pool, "LEGION-208", placeOf("step", 4), record.RunEntry{Entry: 1, Task: "review this change"})
 			reviewApprovedNow(t, pool, engine, "LEGION-208")
 			assertPhase(t, pool, phase.Accepting)
-			if result := applyFacts(t, pool, engine)("late-report", reportOf(claim.RoleReviewer, reviewer, "review-1")); result.Refusal != nil {
+			if result := complete(t, pool, engine, "late-report", reportOf(claim.RoleReviewer, reviewer, "review-1")); result.Refusal != nil {
 				t.Fatalf("the reviewer's completion after the approval = %+v, want it taken, with its report on the ended review", result.Refusal)
 			}
 		}},
