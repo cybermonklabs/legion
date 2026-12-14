@@ -404,9 +404,10 @@ func TestAGuardedLandingThatLeavesAnItemWithNoLeadingParagraphIsRepaired(t *test
 }
 
 // A guarded landing whose repair the room cannot store reaches no page: its commit, which the
-// repair wrote to, is relayed only once stored, and the failed append fails the room. The page
-// holds the frame it sent, which the room relayed at once since no repair wrote to it, and
-// nothing of the landing's repair; the store records no repair.
+// repair wrote to, is relayed only once stored, and the failed append fails the room. The page's
+// guarded deletion is stored; another process stores the frame it waits for, and the room's
+// catch-up of that row, which it stores no row for, lands the deletion. The page holds the
+// catch-up's batch and nothing of the landing's repair, and the store records no repair.
 func TestAGuardedLandingWhoseRepairCannotBeStoredReachesNoPage(t *testing.T) {
 	t.Parallel()
 	r := openFailingRepairRoom(t)
@@ -416,8 +417,9 @@ func TestAGuardedLandingWhoseRepairCannotBeStoredReachesNoPage(t *testing.T) {
 	r.page.sendSync(ygsync.EncodeUpdate(own))
 	r.page.readUntil("the answer to the parked deletion", func() bool { return len(r.page.statuses) > answered })
 	waitForLandedAppends(t, r.s, r.room)
+	appendUpdates(t, NewPgVersioned(storetest.SecondProcess(t, r.database)), r.room, held)
 	r.appends.fail.Store(true)
-	r.page.sendSync(ygsync.EncodeUpdate(held))
+	catchUp(t, r.s, r.room)
 	r.page.readToTheEnd("the close of the room whose landing could not be stored")
 	if got := landings.Load(); got != 1 {
 		t.Fatalf("the room's guarded commits held %d landings its repair wrote to, want 1", got)
