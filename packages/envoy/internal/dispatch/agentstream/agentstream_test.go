@@ -66,6 +66,25 @@ func TestResetAnswersLeavesNoSessionAnswering(t *testing.T) {
 	}
 }
 
+// The interrupt test hook removes a row's answer with an empty frame, as SetHistory removes a
+// page.
+func TestAnEmptyInterruptFrameRemovesOnlyThatSessionsAnswer(t *testing.T) {
+	m := agentstream.NewMemory()
+	ctx := context.Background()
+	frame := agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`)
+	m.SetInterrupt("s1", frame)
+	m.SetInterrupt("s2", frame)
+
+	m.SetInterrupt("s1", agentstream.Frame(""))
+
+	if interrupt, err := m.Interrupt(ctx, ctx, "s1", "turn-1"); !errors.Is(err, agentstream.ErrNoResponder) {
+		t.Errorf("Interrupt(s1) after an empty frame = %q, %v; want ErrNoResponder", interrupt, err)
+	}
+	if interrupt, err := m.Interrupt(ctx, ctx, "s2", "turn-1"); err != nil || !slices.Equal(interrupt, frame) {
+		t.Errorf("Interrupt(s2) = %q, %v; want %q and no error", interrupt, err, frame)
+	}
+}
+
 // controlResponder is a session on its control subject, answering every replay request with
 // history, as both plugins do; refused records each publish the server refused it.
 type controlResponder struct {

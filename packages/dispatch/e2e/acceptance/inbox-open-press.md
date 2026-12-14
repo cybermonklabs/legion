@@ -1,0 +1,445 @@
+# The Inbox open press and Inbox thread parity
+
+In this file, a path is from `packages/dispatch` where that directory holds it and from the repository root otherwise, and each command runs where its own text says.
+
+## The Inbox open press
+
+`e2e/acceptance/inbox-open-press.sh` is the driver of the check `c-open`:
+it presses each kind of Inbox row (`e2e/inbox-open-press-seed.ts` lists the twelve:
+comment threads on an issue, anchored to its spec, anchored to a project document and on a project document with no anchor, an answered ask's thread, an issue message, an agent message, an open question, an approval request, a decision block, the Reply row of an answered decision block and an ordinary decision question in a retired issue document) over owners as large as production's largest, and judges the press by the page's own `dispatch.inbox.open` mark.
+The `retired-decision` rows use the decision rows' selector;
+both seed sizes open their questions before converting their pre-mortem document through `POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert`, the server's retirement path.
+It runs where Go, Bun, Playwright's Chromium and PostgreSQL 18 are installed, a build Job, never an issue pod, from `packages/dispatch`:
+
+```bash
+OUT=<directory> [MODE=gate|profile] [SAMPLES=20] [KINDS=<kind>,<kind>] \
+  [LAYOUTS=desktop,intermediate,phone] [SEED=production|small] [PG_DIAG=1] \
+  [RUNNER_CLASS=<class>] [RUNNER_IMAGE=<image>] bash e2e/acceptance/inbox-open-press.sh
+OUT=<directory> MODE=production INBOX_REPAIR=<manifest> \
+  bash e2e/acceptance/inbox-open-press.sh -- <reader arguments>
+```
+
+It builds the web app and runs `e2e/inbox-open-press.multiprocess.e2e.ts` on one worker against a
+stack of two Dispatch processes of its own, the one stack that serves browser RUM: the page's marks
+reach the round-robin proxy's receiver through Dispatch's forward (`GET /_proxy/rum` lists them).
+For each layout (1440, 1024 and 390 px wide) and kind it takes `SAMPLES` first presses, each in a
+fresh context once the list has settled, with alice's read marks as the seed left them, and as many
+repeated presses in one context with the cache the earlier ones left, clicks and `j`, `k` and
+Enter in turn.
+The report requires both dispatched pointer and keyboard opens in each repeated sequence of at least 20 samples.
+An already-focused list row opens with Enter; pressing an already-selected desktop reading-pane row is not another open.
+The recorded input, not the requested mode, decides this coverage.
+The modes:
+
+- `gate` adds nothing to the page but what each press's evidence needs at little cost: its inputs'
+  times, its `/api/` Resource Timing entries and long tasks, its marks with what the result showed
+  at each, the comment IDs each comment read answered, and at the bound the pane's state and a
+  screenshot.
+
+- `profile` adds a CPU profile and a Chromium trace of each press, an Element Timing probe of the
+  result, which tags its elements and so decides no gate, a timeline of what the result showed at
+  each frame, and each JSON body's read and parse.
+  Its percentiles hold the profiler's and the trace's own work, so the report prints them as not gating; its other gates decide as in a gate run.
+
+- `production` runs the expert-path reader with `--inbox-repair "$INBOX_REPAIR"` and the arguments
+  after `--`, as `packages/dispatch/README.md` ("Expert-path timing report") runs it and describes
+  the repair manifest, keeps its record in `$OUT/production.md`, and prints its two cohort verdict
+  lines (`Inbox open configured verdict:`, `Inbox open all verdict:`), its
+  `Inbox open speed condition:` line and its Inbox open rows.
+  It exits 0 when the speed condition is `pass.`, 1 when it is `miss.`, 3 when it is `unknown.` or
+  `pending.`, and 2 when the reader refused its input or its reads.
+
+`SEED=small` writes small owners for a loop run.
+`RUNNER_CLASS` and `RUNNER_IMAGE` only name the runner in the report's head.
+`PG_DIAG=1` keeps, in `$OUT/postgres`, the stack's Postgres log with its lock waits past 50 ms, its statements of 100 ms or more, its autovacuums and its checkpoints, and a sample of its activity every 20 ms (`DISPATCH_E2E_PG_DIAG`, `e2e/README.md`), for a passing run too; no gate reads them.
+`e2e/acceptance/inbox-open-press-report.ts` reads the run (`e2e/inbox-open-press-record.ts` holds its shapes) and writes `$OUT/report.md` and `$OUT/report.json`;
+given the web build it also attributes a profile run's CPU time to the source.
+For each case, a layout and a kind, and each sequence, it holds:
+every press made a mark that reached the receiver;
+each measured mark is the paint of an element of the result (`render_source` `element`), at which the result was visible and held each turn of its thread;
+each run past the bound is explained by its evidence as late content or a missing paint observation;
+a comment read that holds the selected thread holds nothing else, before the press too;
+each press landed on its row; and the 90th percentile is at most 200 ms, decided only over a gate run of the production seed and at least 20 presses.
+The script exits 0 when each holds, 1 when one fails or the spec failed, 2 when the build failed, and 3 when nothing failed but a percentile was not decided, which is never a pass.
+An answered ask, comment thread, issue-message conversation or Agent conversation with deferred turns is judged against the page's complete thread read and the reader's Inbox row before the press.
+Supported reads are `/api/v1/asks/{id}`, `/api/v1/comments/{id}`, `/api/v1/issues/{key}/messages/{id}` and `/api/v1/agents/{session}/messages`, including its `?root=` form.
+Each drawn turn must carry the read's ID and words at its place in the normal order and fold.
+Every undrawn turn needs a stand-in outside and below the viewport.
+No intersecting body may wait on Markdown or display raw Markdown.
+Missing read, row, view or required observations fail.
+Whole-drawn records retain the strict seed-order and fold judgement when every turn is accounted for and every observed stand-in, pending-body and raw-Markdown count is zero.
+Stored records retain their original marks; missing fields are not observations of zero.
+Required comment-response bodies must prove membership: unavailable bodies fail rather than becoming empty ID lists.
+The collector reads queued response bodies after the endpoint and profile stop, and drains them before another press.
+`bun e2e/acceptance/inbox-open-press-report.ts --compare-stored <out>` prints original and final judgements without replacing `report.json`;
+it exits zero only when judgement fields are unchanged.
+`cd packages/dispatch && bun run test:harness e2e/__tests__/inbox-open-press-report.test.ts` runs the report's gates over made-up runs.
+
+`e2e/inbox-ask-view-moves.multiprocess.e2e.ts` runs three rows: an answered ask, issue comment thread and Agent conversation, each with 335 replies.
+Each opens beside the Inbox list at 1440 px and runs End, PageDown and one wheel turn, each from a fresh context.
+Frames are held from the page's open mark through any batch already rendering, until the input; each move must still have deferred work at input.
+Each move checks the completed thread view at the mark, at input and once still, plus every sampled movement frame.
+Focus stays on the pane; the selected row, selection and draft in that thread's own composer stay unchanged.
+Read routes answer 204 without changing the seed.
+Comment and Agent read marks require the normal one-second, 75% readable-target dwell, including the tall-target container rule.
+Positive End moves must exercise a readable newest turn.
+It runs only where `INBOX_ASK_MOVES` is set, in two-process mode, the one stack that serves the mark, against a built web app, in a build Job, never in an issue pod:
+
+```bash
+cd packages/dispatch
+bun run build:contracts && bun run build:web
+DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DISPATCH_E2E_PROCESSES=2 INBOX_ASK_MOVES=on \
+  bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 \
+  --retries=0 --output <directory> e2e/inbox-ask-view-moves.multiprocess.e2e.ts
+```
+
+`INBOX_ASK_MOVES=no-view-flush` drops the staging input and scroll listeners before application scripts run.
+Every kind must fail: End must stop short of the completed thread's end or expose deferred content in view.
+A fully drawn thread at input invalidates the control rather than proving sensitivity.
+Records are `<move>.json` under each row's output directory.
+`cd packages/dispatch && bun run test:harness e2e/__tests__/inbox-ask-view-moves.test.ts` runs the moves' judgement over made-up records.
+
+## Inbox thread parity
+
+`e2e/inbox-thread-parity.e2e.ts` records the ten Inbox thread kinds against a real stack.
+Its seed extends the small open-press fixture with SQL-only legacy reply edges and rows, direct `answers`, nested and equal-time replies, deleted intermediate posts, block replies, read folds and unread marks.
+Its browser rows also record closed-owner actions, isolated readers, a reused context, API readback of sends, drafts, live add/edit/delete updates and the base's 75%-visible, 1,000 ms read dwell.
+The Inbox does not render a reply-block excerpt in the base.
+The reader check records that field from the content responses the browser receives, not an invented visible quote.
+
+The expected result is always the base's completed result after placement settles, never its first visible frame or an intermediate stage.
+Every direct open (`first`, `closed`, `deleted-root`, and every setup open before an interaction) records the candidate at its completed-result mark and again after placement settles.
+Both candidate captures are compared with the base's completed result of that same open.
+Setup opens have their own record keys, normally `<post-interaction-key>/setup`, with distinct keys for the own-send and reader-switch presses.
+The existing `first` key is the setup open of `open` and `open-menu`.
+A setup open that misses its mark or placement also fails the post-interaction record under that record's own key, and the row stops before that interaction.
+The ordinary post-placement records are `open`, `open-menu`, `legacy-source`, `legacy`, reader, withdrawal and own-send records.
+A fold or action click opens no thread and has no open mark of its own.
+These ordinary interactions start after setup completes, and their capture uses the same state-settled rule in both builds, compared with the base after that same interaction.
+These records do not replace the held-placement cases of the document-stage check.
+Keep presentation held, scroll, type, change selection, fold, reply, answer and exercise every base placed AskBlockCard action in the completed early form before releasing placement.
+After release, verify draft, focus, caret, selection, folds and pending-send/refusal continuity, and that older placement data delayed past a successful early reply or answer cannot overwrite it.
+The equal-delivery paired proof still decides whether live updates appear no later than the base; an eventual settled snapshot cannot prove it.
+
+Placement settles when every GET read of `/api/` started since the open's watch has answered with its whole body, the selected result is visible with text in every turn and no pending Markdown, the pane has no loading or early-placement state, and the surface and its position are unchanged over five consecutive animation frames.
+An anchored document or spec comment must stand in the drawn document's thread slot, and a decision must stand in its drawn document block.
+An unanchored document comment has no block to place and uses the completed thread-only result in both builds.
+The 30-second instrument bound on waiting for placement is not a product placement deadline.
+The candidate's missing or over-bound completed-result mark, or a placement still unsettled at that bound, is recorded as an explicit candidate failure, never as a missing capture.
+A base whose result never settles supplies no expected result and fails its recording.
+
+The `<kind>: at <layout> width the open shows the first unread reply and the comment's mark before the reader acts` rows open the `spec-comment` and `document-comment` threads at three widths: `desktop` (1280 x 720, the column beside the list), `intermediate` (1024 x 768, the reading view in place of the list) and `phone` (390 x 844).
+Each waits for placement to settle under the rule above, with no action after the row's press, then records `<kind>/anchored-open/<layout>`: the top and bottom of the pane's scroller, of the comment's mark (the spans the document draws for the comment's `anchor.mark_id`), of the root and of the first reply drawn unread.
+`anchoredOpenDifferences` holds a candidate to the placed stage's rule: the first unread reply's start is inside the column, and wherever the mark and that start fit in the column together, the mark is in view too, within 1 px.
+The base's own offset is no oracle for it; a base recording keeps the rectangles, and the snapshot comparison applies the rule to the candidate's.
+The control is a real candidate that leaves the mark out of view where both fit: the head with no mark passed to `keepTheirTurn` in `PaneDocument.tsx`, so placement keeps the reply's turn and makes no move toward the mark, must fail `spec-comment: at desktop width …` with `the comment's mark … is out of the column …, where it and the first unread reply's start fit together`.
+
+`TIMING_MARK.inboxOpen` is emitted by `rumMark` through the RUM SDK's `DD_RUM.addAction`, not through `performance.mark`.
+The harness configures the same RUM fixture in both builds and answers its intake batches without sending them outside the test.
+Before a candidate press it waits for SDK initialization and wraps `addAction` synchronously for that mark only, so the snapshot is in the call that completes the open, not a later observer callback.
+The hook forwards the app's original name and context unchanged, including its original start, duration and `render_source`; it creates no performance mark or completion event.
+Only measured completed-result marks count; an over-bound mark is a candidate failure.
+
+At the mark, only a missing decision action named `Skip to the answer` is exempt.
+In `ReadingPane.tsx` at both `aa8dc2d493a6bf87db13eeed418ff02ef512e217` and `ce0c57e0723078811d0b3fb1d9a6105733d411c8`, `onSkipToAnswer={document.showsDocument ? document.skipToBlock : undefined}` draws it only with the document shown.
+`PaneDocument.tsx`'s `skipToBlock` calls `scrollBlockToTop` in `features/doc/scroll-block.ts` to scroll the document column to the answer block.
+The source-named exemption is in `inbox-thread-parity-stages.ts`; it never exempts thread content, ask actions or ask state, and the same action must be present after placement.
+After placement, only the comparison's named content corrections may differ.
+
+The agent conversation exercises a live session reply and separately probes the issue-only `PATCH` and `DELETE /api/v1/messages/{id}` routes with that reply's author.
+Their observed refusals must preserve both stored and drawn content.
+Its withdrawal row stops turns through `POST /api/v2/agents/{session_id}/interrupts`, with the session's answer set through the `as=interrupt` test-hook arm of `POST /api/v1/agents/{session_id}/stream/_test/publish`.
+Both checkouts must carry that arm.
+A stop with no responder and a `nothing_to_stop` answer must change no delivery and append no `message.withdrawn` event.
+A `stopped` answer must withdraw exactly its reported messages, append one event per message, deliver those events on the open page's live socket and mark each turn withdrawn without a reload.
+The selected-conversation proof runs in `inbox-thread-old-client.multiprocess.e2e.ts`, where process B can execute frozen existing-server code.
+
+The three `selected conversation:` rows cover retention/updates, a computed selected response delivered last, and a computed list response delivered last.
+Every expected conversation read uses B's `GET /api/v1/messages/{root}` with `Dispatch-Trees: 1`.
+Same-reader Inbox admission and unread state come separately from B's `/api/v1/me/replies?kind=agent&state=inbox`; registry names come from the registry owner.
+The harness checks B's binary COMMIT and the proxy's response attribution.
+An existing route on A is not an independent oracle: the candidate changes helpers shared by its generic and root-filter reads.
+
+Compare after the eligible marks and every refresh, withdrawal and rename.
+The selected result must match B's ordered bodies and deleted, edited, withdrawn and unread state.
+A separate Bob context checks reader-specific admission and shaping.
+Preserve current refusal/unavailable controls and compare with a nonempty same-reader base-page conversation for relative update application.
+Both contexts receive corresponding live events together, with unheld HTTP responses.
+A registry rename instead holds the actual responses carrying the new title and releases both together, without changing either page's poll cadence or manufacturing an event.
+Body snapshots put spaces at semantic block boundaries and preserve inline text joins.
+After that normalization, the comparison is exact: joining or splitting words fails.
+An update wait names its stage and reports the last content differences.
+On failure it writes `selected-update-<stage>.json` in the test's output directory, with the frozen expected result, last observation and observation history.
+Registry renames read the selected session's `AgentName` link inside its `data-agent-name` wrapper on both builds.
+Navigation links to the same live view do not name the session; a stale or missing name still fails the rename check.
+The conversation read records include browser-clock `timing.startedAt`, `sentAt`, `responseStartAt` and `finishedAt`, plus the answering process.
+Unavailable network phases are null.
+`scope.registryRequests` and `evidence.controlReads.registryRequests` record each page's registry requests and the selected session's title in each answer.
+Compare those requests with `releasedAt` (the common harness release), each application's `receipt.at` (actual in-page receipt), `contentAt` (matching DOM state), and `paintedAt` / `paintedFrame` (the first native frame whose PNG contains the matching-state witness).
+A DOM commit or requestAnimationFrame callback alone is not paint.
+
+Both pages finish navigation, automatic-selection prerequisites, target-row actionability, pointer positioning and watcher installation before either measured row press.
+The harness then sends real pointer down/up commands concurrently, without per-side readiness waits inside dispatch.
+`readSetup.press` and `native-paint-stages.json` retain that preparation and each page's actual input and query history.
+Concurrent commands are not a claim of simultaneous browser receipt.
+The same setup checks apply to winning and losing pairs; missing or invalid preparation makes the comparison unavailable.
+The common-release frame verdict remains unadjusted: no input-skew subtraction, frame allowance, first-read alignment, cache reset, GET gate, waiting out the real refetch interval or retry-until-aligned.
+
+The retention row launches two independent Chromium headless-shell browsers with `--run-all-compositor-stages-before-draw`, one controlled target and GPU process per side.
+A shared GPU controller rejects overlapping external frame requests from separate targets.
+Each target is created with `Target.createTarget(enableBeginFrameControl: true)`.
+Both sides share a harness release and identical commanded `HeadlessExperimental.beginFrame` indices and ticks; their actual in-page receipts are recorded separately.
+The interval reported to each compositor is 1,000/60 ms.
+Each pair's paint frame count starts at that common release; recording a receipt never moves this origin.
+Frame commands wait for both native completions; records retain each command time, completion time, renderer `Performance.Timestamp` sample taken after completion, PNG hash and witness pixel.
+Slow capture/completion is therefore visible in the evidence; the tick count is not a wall-clock deadline.
+The retention row holds each page's first agent read mark with a `page.route` until both are checked, then removes both routes before the draft, so refresh and withdrawal run with no route on either page.
+The rename update holds the registry answer inside each page's own `fetch` (`installRegistryHold`, installed before navigation and before the pair observer on both pages, armed by `registryResponsePair`): a read of the session's registry row goes to the network as usual, the first answer naming the new title waits in the page, and one `page.evaluate` per page, started together, hands both to their apps at the common release; no other request is touched and no `page.route` is installed.
+The calibration's rename uses the same hold.
+For every measured update, `native-paint-stages.json` records each page's Playwright routes as `<update>/routes-at-release` and `<update>/routes-after-measure`: `page` and `context` count request routes, read from Playwright's own route lists, and `webSockets` counts socket routes, which pause no request.
+A nonzero `page` or `context` count means every request of that page went through Playwright's interception during that update.
+The same MutationObserver code on both pages changes a red witness to green in the microtask that first sees the complete expected state and a visible changed element.
+Every measured update attaches before/paint PNG crops of that element and requires changed pixels in the witness frame.
+Unsupported control or missing PNGs fails with `comparative proof unavailable`; there is no DOM/rAF fallback.
+The live loop reconstructs only the PNG prefix needed for the exact green pixel at (2,2), including its preceding-row and filter dependencies.
+After the live measurement stops, the full decoder checks every sampled PNG, including the baseline and every negative frame, against that prefix result.
+Any mismatch or unsupported image makes the instrument unavailable; no later winning frame is selected instead.
+Raw baseline and frame PNGs, their hashes and `<update>-native-samples.json` are retained; its status stays `unverified` if full verification fails.
+Full reconstruction and crop work occur after the live measurement window.
+The offline check is:
+
+```bash
+bun e2e/acceptance/inbox-thread-native-paint-check.ts \
+  --out "$TMPDIR/native-png-equivalence.json" <retained-PNG-or-directory>...
+```
+
+The report records every input path, SHA-256, dimensions, witness result and error, including non-green and unsupported inputs.
+`native-paint-stages.json` records each setup stage, the first frame, any failed frame and cleanup.
+A failure names the stages still waiting and the last protocol answer.
+A setup frame that gets no answer within its bound ends the setup frame pump, and every later setup step of that row fails at once with `comparative proof unavailable: <side> beginFrame-<N> no answer`: a page waiting for animation frames cannot pass while no frame is commanded, and the row is a failure, never a pass.
+CDP calls have a 5-second diagnostic bound; page setup, witness reads, event delivery and cleanup also have named bounds.
+These limits stop an unavailable instrument; they are not product update deadlines.
+A crashed comparison is unavailable evidence, not a product latency result.
+The retention row has a 120-second observation budget and calibration has a separate 450-second budget, with bounded cleanup outside those budgets.
+
+In the identical-build calibration and identical-build probes, both pages must finish their conversation reads and leave the app's minimum refetch interval before the common release.
+Their pages open one after the other, and the wait keeps that harness order from leaving the two refreshes in different refetch states.
+A calibration run before this wait painted the later-opened page's refresh up to two frames later;
+the cause given for that, a held refetch on that page, is an inference, since the run did not record the pages' first reads.
+That setup tracks conversation requests from before navigation, waits until each side's last observed request start is at least that interval old, and makes the pair unavailable when a read restarts during baseline capture.
+It changes no page clock, poll cadence or refresh policy.
+The candidate/base rows release on their own schedule with no such wait, so a refetch interval that the candidate's own query cadence leaves running stays in the comparison.
+Every measured update records `readSetup`: its `readStart` (`quiescent` or `scheduled`) and both sides' request paths, timing phases, answering process and in-flight count at release.
+`observations.selected` and `observations.control` retain the actual row pointer/keyboard/click timestamps, API fetch-call history, event receipts and timer registration/firing times.
+A websocket application's `receipt` names the observed event IDs and their last in-page receipt; a registry application's receipt names the in-page fetch-promise callback for the matching title-bearing answer.
+Missing receipts are null and fail the check; release or hold forwarding timestamps cannot fill them.
+`fetchFulfilledAt` is the JavaScript fetch-promise callback, not the browser's `responseStartAt`.
+Request-to-responseStart intervals include transport and response-path work, not isolated server execution time.
+Registry `requestedAt`, `arrivedAt` and `forwardedAt` are page-clock times in the page's registry hold: the app's call, the answer's parsed arrival, and the hand-over of the answer to the app's fetch promise; the page's receipt is the observer's callback on that promise.
+
+The protocol contract is in Playwright's `playwright-core/types/protocol.d.ts`, `HeadlessExperimental.beginFrame` and `Target.createTarget`: beginFrame returns after completion and captures the resulting frame; target control requires headless shell.
+See also <https://chromedevtools.github.io/devtools-protocol/tot/HeadlessExperimental/#method-beginFrame>.
+The installed `playwright-core/browsers.json` names the pinned Chromium version; the snapshot records the actual `Browser.getVersion` result and launch flags.
+
+A candidate painting in any later commanded frame than its base control fails.
+Equal frames pass; there is no one-frame allowance, averaging or majority rule.
+The separate opt-in calibration below applies this same comparator to five independent fixtures on frozen B/B as reader Alice.
+The selected-conversation calibration keeps separate conversations in B's list window and exercises refresh, withdrawal and rename (15 pairs).
+The reply matrix has 34 add/edit/delete pairs, with additions only for Agent conversations; together with the three selected-conversation updates it gives 37 native-paint comparisons.
+Its five-fixture calibration has 170 reply pairs, plus the 15 selected-conversation pairs.
+The `decision-reply` fixture uses the answered decision's actual Reply row through `AskThreadPane` → `ThreadDocumentBody` → `DocumentPane` and the block-framed compact footer.
+It is not the thread-only answered-ask presentation.
+For the document-hosted kinds (`decision`, `decision-reply` and `retired-decision`), both pages open the thread's earlier-replies fold with a real click before the measured write.
+Their reply list stays where placement put it until a reader acts, so without that click the witness's scroll does not bring the added reply into view on either build.
+On both pages of every reply pair, an init script in the page's own `fetch` holds each read-mark write (a non-GET of `/api/v1/me/threads/{id}/read`, `/api/v1/me/inbox/read`, `/api/v1/me/documents/{id}/read` or `/api/v1/me/agents/{session_id}/state`) until its signal aborts, so the reader's marks stay as seeded; every other request goes to the browser untouched.
+No `page.route` is installed there: with one, Playwright pauses every request of the page until the browser's UI thread hands it over, and that thread also encodes each frame capture, so a slow capture on one side delays that side's reads.
+`native-paint-stages.json` records each page's held marks as `<kind>/<fixture>/<side>/held-read-marks`, and the row fails with `a read mark left a reply-pair page` if either page sends one.
+`DISPATCH_E2E_THREAD_SEND_READ_MARKS=1` removes the hold and is that check's negative control: the row must then fail.
+
+For `retired-decision`, the candidate opens the actual document retired by the seed's pre-mortem conversion.
+Frozen B opens a separate, real, unretired decision with the same open/unanswered state, question, options, reader, reply bodies and targets, and read-through state.
+Session-authored mutations keep the open question waiting on its person (`comment_create.go:askReplyTurn`); the same author makes its permitted corrections on both threads.
+Each update makes two real server writes and holds both pages' corresponding live events until the common release.
+The live B surface supplies relative timing only, never expected retired content or permissions.
+The claim is that the retired candidate applies these matched permitted mutations no later than frozen B applies them to the live control; this proves neither a retired-base opening nor the original press's 200 ms budget.
+The retired-key B/B calibration opens only the real live control on both pages and is labelled `live-control-calibration`; it cannot discharge the retired result check.
+
+`inbox-thread-retired.ts` independently reads the actual retired ask, its current document and served block, issue and Inbox membership as Alice from frozen B, retaining the full acting-reader answer.
+It combines those reads with the stored retirement, the ask node's latest invalid-reason tuple and the registered schema versions.
+A successful frozen text read bounds the document's required schema by that frozen version; the check requires the registered versions to agree and applies `schemaFleet.admits` to the page's recorded schema inputs.
+Unknown, invalid, copied, inaccessible, closed or schema-read-only facts grant no controls and fail this fixture.
+The candidate's observed readiness must independently match the retirement admission and selected block.
+Question/options/state, complete expanded reply membership and order, body text and edited/deleted marks, primary action and composer choice are checked before and after updates.
+The final retired menu census must match its owning rules and exclude Rewrite.
+The helper records the exact frozen/server/editor rule paths; neither the live control nor candidate output supplies the expected question, replies or actions.
+`proof-retired-missing-content`, `proof-retired-stale-content`, `proof-retired-slower-update`, `proof-retired-actions` and `proof-retired-empty-control` mutate the actual retired proof and must fail.
+`proof-slower-add`, `proof-slower-edit`, `proof-slower-delete` and `proof-missing-reply-pair` are executable negative controls for the reply proof.
+`paint-calibration.json` preserves every pair, including incomplete observations, signed frame deltas, rejection counts and min/median/max per kind.
+Any later or incomplete pair sets `summary.comparativeProofAvailable=false`: this is an instrument diagnostic, not a product pass or failure.
+It has no retries and does not change the final comparator.
+
+The stale-response rows fetch and buffer the real old answer before changing state, then fulfill it after the newer selected result.
+The old list must contain the selected root, older content and unread/New state before the eligible marks.
+Record every subsequent DOM state as well as requestAnimationFrame observations: a temporary old-state overwrite still fails.
+The rows also retain the draft, focus/caret, fold and selection and send the kept draft to check its stored parent and delivery target.
+
+Capture conversation request paths, parameters and returned root/member IDs through these steps.
+Extra pages, larger limits and unrelated hydration fail even if the final visible window is unchanged.
+Ordinary reads must match a window read independently from B.
+Pair this wire check with the Go statement/EXPLAIN scale check for server selection/hydration.
+The reader rows attach redacted owner-list and focused-read responses.
+They compare the same reader's status, seeded objects, focused reply-block fields and rendered Inbox outcome after project visibility changes.
+A base refusal must remain a refusal; candidate-only exposure or loss fails.
+They do not define private-project policy from a successful base response.
+SQL deletion fixtures establish read parity, not live propagation.
+Run the document-stage check beside this driver for document readiness, failed document/facts reads, missing blocks/anchors, placement and interaction continuity.
+
+Build and run in CI or a build Job, never in an issue pod.
+Run the same spec and fixture at the frozen base, `aa8dc2d493a6bf87db13eeed418ff02ef512e217` plus only this harness and test-only hooks, and at the candidate.
+The branch carrying this check must be present in both checkouts; it changes no product code.
+Set `DISPATCH_E2E_THREAD_PARITY_BUILD=base` for the frozen base recording and `DISPATCH_E2E_THREAD_PARITY_BUILD=candidate` for the candidate.
+The base records only completed results, while the candidate records both open stages.
+From `packages/dispatch`, after installing dependencies:
+
+```bash
+bun run build:contracts && bun run build:web &&
+  DISPATCH_E2E_THREAD_PARITY_BUILD=candidate DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin bunx playwright test \
+    --config e2e/playwright.config.ts --project=chromium --workers=1 --retries=0 \
+    --output /work/out/results e2e/inbox-thread-parity.e2e.ts
+```
+For the narrow capture check, add `--grep '(decision|document-comment|unanchored-document-comment):'`.
+Use the same filter in both builds, replacing `candidate` with `base` for the frozen base.
+
+Each row writes and attaches `parity.json` under its own Playwright output directory.
+Generated fixture IDs, including the document owner, use stable aliases in these snapshots.
+Keep the complete output directory from each build.
+The comparison reads either one JSON file or all `parity.json` files recursively under a directory:
+
+```bash
+bun e2e/acceptance/inbox-thread-parity-compare.ts <base-results> <candidate-results> \
+  --correction=selected-agent-current --selected-proof=<two-build-results>
+bun e2e/acceptance/inbox-thread-parity-compare.ts <base-results> <base-results> --base
+bun test e2e/__tests__/inbox-thread-parity.test.ts
+bun run test:harness e2e/__tests__/inbox-thread-parity-stages.test.ts
+```
+
+The comparison exits 1 on a content, order, fold, mark, quote, action, read-set or access difference, or a live update later than the recorded base update under equal delivery.
+It exits 2 on missing or malformed input.
+A base recording holding an intermediate mark-stage surface is rejected.
+The only content exceptions are the selected legacy subtree's recovered turns and its resulting normal fold, and reply-block fields equal to that reader's focused API answer.
+The legacy expectation comes from the base's expanded canonical thread under the legacy row's read mark.
+A reference that changes an already drawn turn is rejected; it admits no ancestor or other branch.
+
+For each negative control, run the comparison with `--control=<name> <output.json>` after the two input paths.
+This writes the faulty candidate snapshot and must exit 1.
+The names are `drop-descendant`, `drop-answer`, `other-branch`, `reader-excerpt`, `own-refresh`, `missing-action`, `forbidden-action`, `mount-read`, and `wrong-read-set`.
+Each control changes only its named evidence; the unit tests run all nine without a browser.
+Use the base-derived expected candidate for controls before a candidate recording exists; that generated input is control data, never candidate evidence.
+
+```bash
+controls="$(mktemp -d "$TMPDIR/inbox-parity-controls.XXXXXX")"
+bun e2e/acceptance/inbox-thread-parity-compare.ts <base-results> <base-results> \
+  --expected-candidate "$controls/expected.json"
+bun e2e/acceptance/inbox-thread-parity-compare.ts <base-results> "$controls/expected.json" \
+  --control=drop-descendant "$controls/drop-descendant.json"
+```
+
+Repeat the last command with each name above.
+Each must report its named difference and exit 1.
+Do not use the generated expected snapshot as a candidate run.
+
+The correction's controls take the single-build candidate results and the paired proof artifacts.
+Each must exit 1.
+The controls are `selected-blank`, `selected-stale`, `selected-withdrawn`, `selected-deleted`, `selected-access` (403), `selected-not-found` (404), `selected-unavailable` (503), `selected-reader`, `selected-other-conversation`, `selected-cross-reader`, `proof-oracle` (the same wrong answer from candidate code), `proof-extra-page`, `proof-larger-limit`, `proof-unrelated-read`, `proof-stale-selected`, `proof-stale-list`, `proof-slower-refresh`, `proof-slower-withdrawal` and `proof-slower-rename`.
+
+```bash
+bun e2e/acceptance/inbox-thread-parity-compare.ts <base-results> <candidate-results> \
+  --correction=selected-agent-current --selected-proof=<two-build-results> \
+  --control=proof-oracle "$controls/proof-oracle.json"
+```
+
+For old-client compatibility and the frozen selected-conversation proof, build the frozen base and give both its binary and web bundle to the two-process harness.
+Run from the repository root in the same build Job, with the base's ancestor chain and the release-floor tag in the checkout.
+A checkout without that tag fetches it from the GitHub remote before the build: `git fetch --filter=blob:none <github-remote> tag legion-envoy-v30.11.0`.
+
+```bash
+packages/envoy/scripts/build-dispatch-build.sh \
+  --commit aa8dc2d493a6bf87db13eeed418ff02ef512e217 --out /work/base-dispatch
+cd packages/dispatch
+DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DISPATCH_E2E_RUM_FIXTURE=1 \
+  DISPATCH_E2E_BINARY_B=/work/base-dispatch/envoy-dispatch \
+  DISPATCH_E2E_WEB_DIST_B=/work/base-dispatch/web \
+  bun run e2e:multiprocess -- inbox-thread-old-client.multiprocess \
+    --project=chromium --workers=1 --retries=0 --output /work/out/old-client
+```
+To run only the native-paint rows, add `--grep 'frozen oracle, scoped reads and equal-delivery updates'` to the command above.
+Start with the one-pair probe below.
+It opens two independent frozen-B conversations and measures one real refresh with the same frame comparator.
+A missing/incomplete paint or rejected identical-build pair fails this probe, with its stage evidence saved.
+This does not reduce the five-fixture calibration.
+
+```bash
+DISPATCH_E2E_THREAD_PAINT_PROBE=1 \
+  DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DISPATCH_E2E_RUM_FIXTURE=1 \
+  DISPATCH_E2E_BINARY_B=/work/base-dispatch/envoy-dispatch \
+  DISPATCH_E2E_WEB_DIST_B=/work/base-dispatch/web \
+  bun run e2e:multiprocess -- inbox-thread-old-client.multiprocess \
+    --project=chromium --workers=1 --retries=0 \
+    --grep 'one-pair native-paint refresh probe' --output /work/out/probe
+```
+
+For the predeclared identical-build calibration, use the same frozen B inputs and replace
+the final command with:
+
+```bash
+DISPATCH_E2E_THREAD_PAINT_CALIBRATION=1 \
+  DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DISPATCH_E2E_RUM_FIXTURE=1 \
+  DISPATCH_E2E_BINARY_B=/work/base-dispatch/envoy-dispatch \
+  DISPATCH_E2E_WEB_DIST_B=/work/base-dispatch/web \
+  bun run e2e:multiprocess -- inbox-thread-old-client.multiprocess \
+    --project=chromium --workers=1 --retries=0 \
+    --grep 'identical-build native-paint calibration' --output /work/out/calibration
+```
+
+With `DISPATCH_E2E_THREAD_PAINT_CENSUS=1`, each selected-conversation update and each reply-pair update also attaches `<update>-element-timing-census.json`.
+For each page, from witness installation to the measured paint, it lists every pane mutation that adds, removes or sets an `elementtiming` element, and the `elementtiming` elements of the changed turn (a selected-conversation update) or of the changed thread (a reply pair) at the end.
+No verdict reads it: it shows whether the Inbox-open paint renewal ran on an update long after the open completed.
+
+With `DISPATCH_E2E_THREAD_PAINT_TRACE=1`, the selected-conversation retention row traces each side's browser from its draft step until its first measured update completes, or until the row fails, and attaches `retention-trace-selected.json.gz` and `retention-trace-control.json.gz`.
+Each reply-pair update is traced the same way, from before its write until its measurement ends, as `<update>-trace-selected.json.gz` and `<update>-trace-control.json.gz`.
+Chromium stops recording when its 64 MiB trace buffer fills.
+The traces include V8's sampled JavaScript stacks (`disabled-by-default-v8.cpu_profiler`).
+Each reply-pair update also attaches `<update>-read-timing.json`: for every API read either page starts after the release, Playwright's request timing, the page's own Resource Timing phases (`fetchStart`, `connectStart`, `connectEnd`, `requestStart`, `responseStart`, `responseEnd`, matched by URL and start), the proxy's attribution, the `X-Dispatch-E2E-Process` pin, and how many of the page's fetches were open when the app called it, together with the reads still open when recording began.
+A wait before `requestStart` is the browser's own queue (six connections per origin over HTTP/1.1); a wait after it is the proxy's or the server's.
+With either `DISPATCH_E2E_THREAD_PAINT_TRACE=1` or `DISPATCH_E2E_THREAD_PAINT_CENSUS=1`, so that a run can keep them without the trace's load, each reply-pair update also attaches `<update>-scroll-census.json` and `<update>-react-commits.json`, and the row copies each build's scripts (`assets/*.js`) and hidden source maps (`source-maps/*.js.map`, where the build's `hiddenSourceMaps` writes them beside `assets/`) into `source-maps/a/` and `source-maps/b/` of its output, so script positions can be named offline.
+The scroll census is recorded on both pages from just before the witness's install until the measurement ends.
+It holds the pane scroller's position and top turn at the install, at every witness read (one per commanded frame) and at the end, every scroll event inside the pane with the turn then at its top, and every `scrollIntoView`, `scrollTo`, `scroll`, `scrollBy` or `scrollTop` write on an element inside the pane with its caller's stack; when the measurement fails, it also holds each side's last witness state.
+The React commit census is recorded on both pages from before the write until the measurement ends, through a React DevTools hook installed before navigation, which production React calls at every commit.
+For each commit it lists the components that rendered or mounted, with their key and id-like props; a component is named by its minified name and the start of its function's source, which the copied source maps name.
+These records, and the trace's sampled stacks, add work to both pages, so a recorded run's timings are evidence of where time goes, not a result.
+No verdict reads the traces, the read timing or the censuses: they show why a native frame command got no answer, where a later read spent its time, what moved the pane and what rendered.
+
+For the old-client rows, `dispatch-e2e-page=b` takes each page and asset from the frozen base, and `dispatch-e2e-api=a` takes its API, sockets and `/auth` from the candidate.
+The spec checks those assignments in the proxy's request and socket records.
+The server-wide test hooks enter A once, because the server already fans them out through the shared database.
+In particular, the interrupt fixture must be configured on A: the frozen B build does not understand `as=interrupt`.
+Process-local room hooks still reach both processes.
+
+The same file also runs the candidate page against the frozen base server.
+Its page stays on A.
+With the API on A, it opens an older Agent conversation, marks its replies read, and sees A's session window leave out the root.
+A read mark refreshes the Inbox rows, not the cached session window, so the writer adds one unrelated conversation on A to make that window read again.
+That addition is not a reply to the selected root and cannot bring it back into the window.
+The initial open must emit a completed RUM mark before this addition: the refresh can replace the open's result before its native-paint observation completes.
+Over-bound marks do not count as completed opens.
+The spec holds the resulting first read by `root` until the API moves to B, then rotates the live socket onto B.
+Each row runs one change on a conversation still outside the window: a withdrawal, a registry rename, or a reply.
+For each change it reads the protected refresh's answer and confirms through `/_proxy/requests` that B gave it.
+B's window omits the root after a withdrawal and a rename, so the pane must show `NO_ROUTE_ROLLING_RELEASE_MESSAGE`, with no cached or empty conversation.
+After a reply, B's window holds the root again, so the pane must draw that row exactly as B's authoritative read gives it.
+While the API is on B, no read mark and no completed `dispatch.inbox.open` mark may be sent.
+The rename row holds the candidate page's actual `/api/v1/agents/states?id=...` read; the frozen base serves that route, so the row checks that B answers it with 200 and the new title, that the pane still shows the release-in-progress presentation, and then probes B's root read.
+Before that check it attaches `registry-routing`: the held read's status, proxy attribution and pin header, the context's page and API pin cookies, the proxy's records of every states read, and each states response the page received with its attribution.
+It does not take B's window leaving out the root as an ended session.
+With the API back on A, it waits for the renamed session in a successful registry response and in the pane; the reopened conversation must equal A's authoritative read, including the change.
+The single-build registry stage accepts the base page's `/api/v1/agents` list or the candidate page's scoped states response, but only when it contains the selected session's new title.

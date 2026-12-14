@@ -1,0 +1,1920 @@
+import { describe, expect, test } from "bun:test";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { Window } from "happy-dom";
+import {
+  type AnchoredOpenGeometry,
+  aliasConversationDrawn,
+  anchoredOpenDifferences,
+  browserRequestTiming,
+  type CalibrationPair,
+  type ConversationReadSetup,
+  type ConversationStage,
+  compareFrozenParity,
+  compareParity,
+  conversationNameSelector,
+  conversationStageDifferences,
+  conversationTreeText,
+  cropPaintPNG,
+  decodePaintPNG,
+  expectedCandidate,
+  FROZEN_THREAD_BASE,
+  firstWitnessFrame,
+  isThreadRegistryRead,
+  type Json,
+  liveUpdateDiagnostics,
+  negativeControl,
+  type PaintImage,
+  type ParitySnapshot,
+  paintWitnessGreen,
+  paintWitnessGreenPrefix,
+  type ReplyPairKey,
+  type ReplyUpdatePair,
+  type RetiredQuestionStage,
+  type ReversePinStage,
+  refetchIntervalWaitMs,
+  replyPairDifferences,
+  replyPairKeys,
+  reversePinDifferences,
+  type SelectedAgentCorrection,
+  type SelectedConversationProof,
+  selectedProofDifferences,
+  summarizeCalibration,
+  threadRegistryHasTitle,
+  withPaintDeadline,
+} from "../acceptance/inbox-thread-parity-compare";
+import type { PairBrowserObservation } from "../inbox-thread-pair-observations";
+
+const browserObservation = (registry = false): PairBrowserObservation => ({
+  inputs: [{ at: 10, kind: "pointerdown", row: "reply:root" }],
+  events: [{ at: 105, id: "event-1", type: "message.created" }],
+  timers: [],
+  fetches: [
+    {
+      calledAt: 20,
+      path: registry ? "/api/v1/agents/states" : "/api/v1/comments/root",
+      event: null,
+      timer: null,
+      fetchFulfilledAt: registry ? 105 : 30,
+      registryTitles: [],
+    },
+  ],
+});
+
+const turn = (id: string, text: string) => ({ id, text, unread: false });
+const nativePaintFixture = (paintedFrame = 2) => ({
+  baselineWitness: false,
+  verifiedFrames: 6,
+  frames: Array.from({ length: 5 }, (_, offset) => ({
+    index: offset + 1,
+    frameTimeTicks: 1_000 + (offset + 1) * 16.6667,
+    commandedAt: 100,
+    completedAt: 100 + Math.round((offset + 1) * 16.6667),
+    chromiumPostCompletionTimestamp: 1_000 + (offset + 1) * 16.6667,
+    hasDamage: true,
+    witness: offset + 1 >= paintedFrame,
+    pngSHA256: "a".repeat(64),
+  })),
+  crop: { before: "before.png", after: "paint.png", changedPixels: true },
+});
+const base: ParitySnapshot = {
+  schema: 1,
+  fixture: "inbox-thread-parity-1",
+  records: [
+    {
+      key: "issue-comment/open",
+      surface: {
+        turns: [
+          turn("root", "Root"),
+          turn("selected", "Selected"),
+          turn("descendant", "Descendant"),
+          turn("answer", "Answer"),
+          turn("other", "Other branch"),
+        ],
+        actions: [{ name: "Send", disabled: true }],
+        folds: [],
+        quotes: [],
+      },
+    },
+    {
+      key: "issue-comment/legacy",
+      surface: {
+        turns: [turn("selected", "Selected")],
+        actions: [{ name: "Send", disabled: true }],
+        folds: [],
+        quotes: [],
+      },
+      legacy: { source: "issue-comment/open", members: ["selected", "descendant", "answer"] },
+    },
+    {
+      key: "reader/bob",
+      evidence: { focused: { reply_block: null }, used: { reply_block: null } },
+    },
+    { key: "issue-comment/own-send", evidence: { stored: true, refreshed: true } },
+    {
+      key: "issue-comment/closed",
+      surface: { turns: [turn("root", "Root")], actions: [], folds: [], quotes: [] },
+    },
+    {
+      key: "issue-message/read",
+      evidence: {
+        mount: [],
+        short: [],
+        hidden: [],
+        sustained: [{ read_through: "2026-01-01T00:00:00Z" }],
+      },
+    },
+  ],
+  updates: [{ key: "issue-comment/add", milliseconds: 250 }],
+};
+
+function candidate(): ParitySnapshot {
+  const copy = structuredClone(base);
+  const legacy = copy.records[1];
+  if (legacy?.surface === undefined) throw new Error("missing legacy surface");
+  legacy.surface.turns = [
+    turn("selected", "Selected"),
+    turn("descendant", "Descendant"),
+    turn("answer", "Answer"),
+  ];
+  return copy;
+}
+
+describe("the Inbox parity comparison", () => {
+  test("allows only the selected legacy subtree, with the base's text and order", () => {
+    expect(compareParity(base, candidate())).toEqual([]);
+  });
+
+  test("does not require the repair when comparing two base recordings", () => {
+    expect(compareParity(base, structuredClone(base), "base")).toEqual([]);
+  });
+
+  test("rejects a legacy reference that would change an already drawn New mark", () => {
+    const incoherent = structuredClone(base);
+    const selected = incoherent.records[1]?.surface?.turns[0];
+    if (selected === undefined) throw new Error("missing legacy turn");
+    selected.unread = true;
+    expect(() => expectedCandidate(incoherent)).toThrow("legacy reference");
+  });
+
+  for (const control of [
+    "drop-descendant",
+    "drop-answer",
+    "other-branch",
+    "reader-excerpt",
+    "own-refresh",
+    "missing-action",
+    "forbidden-action",
+    "mount-read",
+    "wrong-read-set",
+  ] as const) {
+    test(`rejects the ${control} negative control`, () => {
+      const faulty = negativeControl(candidate(), control);
+      expect(compareParity(base, faulty).length).toBeGreaterThan(0);
+    });
+  }
+
+  test("the reader-excerpt control reaches reader evidence after its setup captures", () => {
+    const recorded = structuredClone(base);
+    recorded.records.splice(2, 0, {
+      key: "reader/issue-comment/bob/isolated/setup",
+      surface: { turns: [turn("root", "Root")], actions: [], folds: [], quotes: [] },
+    });
+    const clean = expectedCandidate(recorded);
+    expect(compareParity(recorded, clean)).toEqual([]);
+    const faulty = negativeControl(clean, "reader-excerpt");
+    expect(
+      compareParity(recorded, faulty).some((difference) =>
+        difference.startsWith("reader/bob.evidence.used")
+      )
+    ).toBe(true);
+  });
+
+  test("keeps live update times from separate runs as diagnostics, never as the later-update judgement", () => {
+    const changed = candidate();
+    changed.updates[0] = { key: "issue-comment/add", milliseconds: 251 };
+    expect(compareParity(base, changed)).toEqual([]);
+    expect(liveUpdateDiagnostics(base, changed)).toEqual([
+      "updates.issue-comment/add: candidate 251 ms, base 250 ms, from separate runs",
+    ]);
+    const missing = candidate();
+    missing.updates = [];
+    expect(compareParity(base, missing)).toContain("missing update issue-comment/add");
+  });
+
+  test("rejects omitted records and duplicate record identities", () => {
+    const missing = candidate();
+    missing.records.pop();
+    expect(compareParity(base, missing).length).toBeGreaterThan(0);
+    const duplicate = candidate();
+    duplicate.records.push(structuredClone(duplicate.records[0]));
+    expect(() => compareParity(base, duplicate)).toThrow(/duplicate/i);
+  });
+
+  test("refuses an empty or malformed recording rather than accepting absent evidence", () => {
+    expect(() => compareParity({ ...base, records: [] }, candidate())).toThrow();
+    expect(() =>
+      compareParity(base, { ...candidate(), schema: 2 } as unknown as ParitySnapshot)
+    ).toThrow();
+  });
+
+  test("does not allow changed action state, quotes, edit marks, or ordinary order", () => {
+    for (const field of ["actions", "quotes", "turns"] as const) {
+      const changed = candidate();
+      const surface = changed.records[0]?.surface;
+      if (surface === undefined) throw new Error("missing surface");
+      if (field === "actions") surface.actions[0] = { name: "Send", disabled: false };
+      if (field === "quotes") surface.quotes.push("An invented excerpt");
+      if (field === "turns") surface.turns.reverse();
+      expect(compareParity(base, changed).length).toBeGreaterThan(0);
+    }
+  });
+});
+
+const message = (id: string, body: string, unread = false) => ({
+  id,
+  body,
+  deleted: false,
+  edited: false,
+  withdrawn: false,
+  unread,
+});
+
+function selectedConversation(): ParitySnapshot {
+  const snapshot = candidate();
+  const first: ConversationStage = {
+    key: "selected",
+    authoritative: {
+      reader: "alice",
+      root: "agent/root",
+      admitted: true,
+      status: 200,
+      code: null,
+      turns: [message("agent/root", "Root current"), message("agent/reply", "Reply current", true)],
+    },
+    drawn: {
+      reader: "alice",
+      root: "agent/root",
+      selected: true,
+      unavailable: false,
+      pending: false,
+      expanded: true,
+      turns: [message("agent/root", "Root current"), message("agent/reply", "Reply current", true)],
+    },
+  };
+  const stages = ["selected", "read", "edit-refused", "withdrawn", "registry-updated"].map(
+    (key) => {
+      const stage = structuredClone(first);
+      stage.key = key;
+      if (key !== "selected") {
+        stage.authoritative.turns[1].unread = false;
+        stage.drawn.turns[1].unread = false;
+      }
+      if (key === "withdrawn" || key === "registry-updated") {
+        stage.authoritative.turns[0].withdrawn = true;
+        stage.drawn.turns[0].withdrawn = true;
+        stage.authoritative.turns[1] = { ...stage.authoritative.turns[1], deleted: true, body: "" };
+        stage.drawn.turns[1] = { ...stage.drawn.turns[1], deleted: true, body: "" };
+      }
+      return stage;
+    }
+  );
+  const other = structuredClone(stages[4]);
+  other.key = "other-reader";
+  other.authoritative.reader = "bob";
+  other.authoritative.admitted = false;
+  other.drawn = {
+    reader: "bob",
+    root: null,
+    selected: false,
+    unavailable: false,
+    pending: false,
+    expanded: false,
+    turns: [],
+  };
+  const correction: SelectedAgentCorrection = {
+    kind: "selected-agent-current",
+    reader: "alice",
+    root: "agent/root",
+    stages: [...stages, other],
+  };
+  snapshot.records.push({
+    key: "agent/old-window",
+    evidence: {
+      initial: { count: 54, position: 53, unread: true },
+      marks: { read_replies: ["agent/reply"] },
+      editRefusal: "NOT_AN_ISSUE_MESSAGE",
+      refreshed: true,
+      transitions: stages.map(({ key }) => ({
+        key,
+        conversationWindow:
+          key === "selected"
+            ? { count: 54, position: 53, unread: true }
+            : { count: 53, position: -1, unread: null },
+        drawn: 1,
+        surface: {
+          turns: [turn("agent/root", "Root current")],
+          actions: [],
+          folds: [],
+          quotes: [],
+        },
+      })),
+    },
+    correction,
+  });
+  return snapshot;
+}
+
+/** The recorded base: the same row, with no correction evidence, emptied after the withdrawal. */
+function selectedBase(): ParitySnapshot {
+  const snapshot = selectedConversation();
+  const record = structuredClone(snapshot.records.at(-1));
+  if (record === undefined) throw new Error("missing old-window record");
+  delete record.correction;
+  const transitions = record.evidence?.transitions as {
+    key: string;
+    surface: { turns: unknown[] };
+  }[];
+  for (const transition of transitions) {
+    if (transition.key === "withdrawn" || transition.key === "registry-updated")
+      transition.surface.turns = [];
+  }
+  snapshot.records = [...structuredClone(base.records), record];
+  return snapshot;
+}
+
+const named = (failures: string[]) =>
+  failures.filter((failure) => failure.startsWith("selected-agent-current:"));
+
+describe("the named selected-agent-current correction", () => {
+  test("judges the old root by its authoritative read only when the correction is named", () => {
+    expect(compareParity(selectedBase(), selectedConversation(), "selected-agent-current")).toEqual(
+      []
+    );
+    expect(compareParity(selectedBase(), selectedConversation()).length).toBeGreaterThan(0);
+  });
+
+  test("does not accept the base's emptied pane as the corrected conversation", () => {
+    expect(
+      named(compareParity(selectedBase(), selectedBase(), "selected-agent-current"))
+    ).toContain("selected-agent-current: missing authoritative correction evidence");
+  });
+
+  test("rejects stale trailing words even when the current body's opening words remain", () => {
+    const snapshot = selectedConversation();
+    const stage = snapshot.records
+      .at(-1)
+      ?.correction?.stages.find((entry) => entry.key === "registry-updated");
+    if (stage === undefined) throw new Error("missing registry stage");
+    stage.drawn.turns[0].body = "Root current plus words from an old private result";
+    expect(named(compareParity(selectedBase(), snapshot, "selected-agent-current"))).toContain(
+      'selected-agent-current:registry-updated.drawn.turns.0.body: "Root current plus words from an old private result" -> expected "Root current"'
+    );
+  });
+
+  test("refuses a self-consistent recording of another reader or conversation", () => {
+    const snapshot = selectedConversation();
+    const correction = snapshot.records.at(-1)?.correction;
+    if (correction === undefined) throw new Error("missing correction");
+    correction.reader = "bob";
+    correction.root = "agent/other";
+    for (const stage of correction.stages) {
+      stage.authoritative.root = "agent/other";
+      if (stage.key !== "other-reader") {
+        stage.authoritative.reader = "bob";
+        stage.drawn.reader = "bob";
+        stage.authoritative.turns[0].id = "agent/other";
+        stage.drawn.turns[0].id = "agent/other";
+        stage.drawn.root = "agent/other";
+      } else {
+        stage.authoritative.reader = "carol";
+        stage.drawn.reader = "carol";
+      }
+    }
+    expect(named(compareParity(selectedBase(), snapshot, "selected-agent-current"))).toEqual([
+      'selected-agent-current:reader: "alice" -> "bob"',
+      'selected-agent-current:conversation: "agent/root" -> "agent/other"',
+    ]);
+  });
+
+  test("keeps the base's list window, read marks and edit refusal for the old root", () => {
+    const changed = selectedConversation();
+    const evidence = changed.records.at(-1)?.evidence;
+    if (evidence === undefined) throw new Error("missing evidence");
+    evidence.marks = { read_replies: ["agent/reply", "agent/root"] };
+    (evidence.transitions as { conversationWindow: Json }[])[1].conversationWindow = {
+      count: 54,
+      position: 53,
+      unread: false,
+    };
+    const failures = compareParity(selectedBase(), changed, "selected-agent-current");
+    expect(failures.some((failure) => failure.startsWith("agent/old-window.evidence.marks"))).toBe(
+      true
+    );
+    expect(
+      failures.some((failure) =>
+        failure.startsWith("agent/old-window.evidence.transitions.1.conversationWindow")
+      )
+    ).toBe(true);
+  });
+
+  test("refuses a recording that never withdrew or deleted a message", () => {
+    const changed = selectedConversation();
+    const correction = changed.records.at(-1)?.correction;
+    if (correction === undefined) throw new Error("missing correction");
+    for (const stage of correction.stages) {
+      for (const turns of [stage.authoritative.turns, stage.drawn.turns]) {
+        for (const [index, entry] of turns.entries())
+          turns[index] = {
+            ...entry,
+            withdrawn: false,
+            deleted: false,
+            body: entry.body || "Reply current",
+          };
+      }
+    }
+    expect(named(compareParity(selectedBase(), changed, "selected-agent-current"))).toEqual([
+      "selected-agent-current:withdrawn: the recording withdrew no message",
+      "selected-agent-current:withdrawn: the recording deleted no message",
+    ]);
+  });
+
+  for (const [control, failure] of [
+    ["selected-blank", "selected-agent-current:withdrawn.drawn.turns.length: 2 -> 0"],
+    ["selected-stale", "selected-agent-current:withdrawn.drawn.turns.0.withdrawn: true -> false"],
+    [
+      "selected-withdrawn",
+      "selected-agent-current:withdrawn.drawn.turns.0.withdrawn: true -> false",
+    ],
+    ["selected-deleted", "selected-agent-current:withdrawn.drawn.turns.1.deleted: true -> false"],
+    ["selected-access", "selected-agent-current:withdrawn.drawn.unavailable: true -> false"],
+    ["selected-not-found", "selected-agent-current:withdrawn.drawn.turns.length: 0 -> 2"],
+    ["selected-unavailable", "selected-agent-current:withdrawn.drawn.unavailable: true -> false"],
+    [
+      "selected-reader",
+      'selected-agent-current:withdrawn.authoritative.reader: "alice" -> "another-reader"',
+    ],
+    [
+      "selected-other-conversation",
+      'selected-agent-current:withdrawn.drawn.conversation: "agent/root" -> "another-conversation"',
+    ],
+    ["selected-cross-reader", "selected-agent-current:other-reader.drawn.selected: false -> true"],
+  ] as const) {
+    test(`rejects the ${control} correction control`, () => {
+      const changed = negativeControl(selectedConversation(), control);
+      expect(named(compareParity(selectedBase(), changed, "selected-agent-current"))).toContain(
+        failure
+      );
+    });
+  }
+
+  for (const [status, code] of [
+    [403, "THREAD_FORBIDDEN"],
+    [404, "MESSAGE_NOT_FOUND"],
+    [503, "ENVOY_UNAVAILABLE"],
+  ] as const) {
+    test(`accepts today's ${status} answer when the pane retains none of the conversation`, () => {
+      const snapshot = selectedConversation();
+      const stage = snapshot.records
+        .at(-1)
+        ?.correction?.stages.find((entry) => entry.key === "registry-updated");
+      if (stage === undefined) throw new Error("missing registry stage");
+      stage.authoritative = { ...stage.authoritative, status, code, turns: [] };
+      stage.drawn = { ...stage.drawn, unavailable: true, expanded: false, root: null, turns: [] };
+      expect(compareParity(selectedBase(), snapshot, "selected-agent-current")).toEqual([]);
+    });
+  }
+});
+
+function reverseStage(
+  upstream: "a" | "b",
+  answer: ReversePinStage["answer"],
+  drawn: "current" | "released" | "blank" | "held"
+): ReversePinStage {
+  const stage = structuredClone(
+    selectedConversation()
+      .records.at(-1)
+      ?.correction?.stages.find((entry) => entry.key === "withdrawn")
+  );
+  if (stage === undefined) throw new Error("missing withdrawal stage");
+  stage.key = "withdrawal";
+  if (drawn === "held")
+    stage.drawn.turns = stage.drawn.turns.map((entry) => ({ ...entry, withdrawn: false }));
+  if (drawn === "released" || drawn === "blank")
+    stage.drawn = { ...stage.drawn, turns: [], unavailable: true };
+  return { key: "withdrawal", upstream, answer, release: drawn === "released", stage };
+}
+
+const omitted = {
+  path: "/api/v1/agents/s/messages?root=agent/root",
+  upstream: "b",
+  holdsRoot: false,
+} as const;
+const holding = { path: "/api/v1/agents/s/messages", upstream: "b", holdsRoot: true } as const;
+
+describe("the candidate client against the base server", () => {
+  test("accepts the release-in-progress outcome where the base's window omits the root", () => {
+    expect(reversePinDifferences(reverseStage("b", omitted, "released"), "agent/root")).toEqual([]);
+  });
+
+  test("rejects an empty pane that takes the base's window as the conversation's absence", () => {
+    expect(reversePinDifferences(reverseStage("b", omitted, "blank"), "agent/root")).toEqual([
+      "new-client:withdrawal.release: true -> false",
+    ]);
+  });
+
+  test("rejects cached turns shown as current after the base's window omitted the root", () => {
+    expect(reversePinDifferences(reverseStage("b", omitted, "held"), "agent/root")).toEqual([
+      "new-client:withdrawal.release: true -> false",
+      "new-client:withdrawal.drawn.turns.length: 0 -> 2",
+    ]);
+  });
+
+  test("accepts the root's row drawn from a base window that holds it", () => {
+    expect(reversePinDifferences(reverseStage("b", holding, "current"), "agent/root")).toEqual([]);
+  });
+
+  test("rejects a release outcome where the base's window holds the root", () => {
+    const failures = reversePinDifferences(reverseStage("b", holding, "released"), "agent/root");
+    expect(failures).toContain("new-client:withdrawal.release: false -> true");
+    expect(failures).toContain("new-client:withdrawal.drawn.turns.length: 2 -> 0");
+  });
+
+  test("rejects an answer from another build than the stage names", () => {
+    expect(
+      reversePinDifferences(
+        reverseStage("b", { ...omitted, upstream: "a" }, "released"),
+        "agent/root"
+      )
+    ).toEqual(['new-client:withdrawal.answer.upstream: "b" -> "a"']);
+  });
+
+  test("rejects a base-server stage with no observed base answer", () => {
+    expect(reversePinDifferences(reverseStage("b", null, "current"), "agent/root")).toEqual([
+      "new-client:withdrawal.answer: no observed base answer",
+    ]);
+  });
+
+  test("rejects stale content once the pin returns to the candidate", () => {
+    expect(reversePinDifferences(reverseStage("a", null, "held"), "agent/root")).toEqual([
+      "new-client:withdrawal.drawn.turns.0.withdrawn: true -> false",
+    ]);
+  });
+
+  test("uses the current alias map for a reply written after the observer was installed", () => {
+    const entry = reverseStage("b", holding, "current");
+    const id = "a-reply-created-after-open";
+    const body = `The reply may quote its own identifier ${id}.`;
+    entry.stage.authoritative.turns.push(message("reverse-pin/reply", body));
+    entry.stage.drawn.turns.push(message(id, body));
+    expect(reversePinDifferences(entry, "agent/root")).toContain(
+      `new-client:withdrawal.drawn.turns.2.id: "reverse-pin/reply" -> "${id}"`
+    );
+    const drawn = aliasConversationDrawn(entry.stage.drawn, { [id]: "reverse-pin/reply" });
+    expect(
+      reversePinDifferences({ ...entry, stage: { ...entry.stage, drawn } }, "agent/root")
+    ).toEqual([]);
+    expect(drawn.turns[2].body).toBe(body);
+    expect(entry.stage.drawn.turns[2].id).toBe(id);
+    const wrong = aliasConversationDrawn(entry.stage.drawn, {
+      "a-different-reply": "reverse-pin/reply",
+    });
+    expect(
+      reversePinDifferences({ ...entry, stage: { ...entry.stage, drawn: wrong } }, "agent/root")
+        .length
+    ).toBeGreaterThan(0);
+  });
+});
+
+describe("the selected session's registry observation", () => {
+  test("accepts the base page's list and the candidate page's named states read", () => {
+    expect(isThreadRegistryRead(new URL("http://fixture/api/v1/agents"), "selected")).toBe(true);
+    expect(
+      isThreadRegistryRead(
+        new URL("http://fixture/api/v1/agents/states?id=other&id=selected"),
+        "selected"
+      )
+    ).toBe(true);
+  });
+
+  test("rejects another session's states and reads that are not registry reads", () => {
+    expect(
+      isThreadRegistryRead(new URL("http://fixture/api/v1/agents/states?id=other"), "selected")
+    ).toBe(false);
+    expect(
+      isThreadRegistryRead(new URL("http://fixture/api/v1/agents/selected/messages"), "selected")
+    ).toBe(false);
+  });
+
+  test("finds the selected title in either successful registry response shape", () => {
+    const session = { session_id: "selected", title: "Renamed session" };
+    expect(threadRegistryHasTitle([session], "selected", "Renamed session")).toBe(true);
+    expect(threadRegistryHasTitle({ items: [session] }, "selected", "Renamed session")).toBe(true);
+  });
+
+  test("does not take an unrelated title, stale title or missing route as the rename", () => {
+    for (const body of [
+      [{ session_id: "other", title: "Renamed session" }],
+      { items: [{ session_id: "selected", title: "Old session" }] },
+      { code: "NOT_FOUND", error: "no route for GET /api/v1/agents/states" },
+    ])
+      expect(threadRegistryHasTitle(body, "selected", "Renamed session")).toBe(false);
+  });
+
+  test("reads the renamed AgentName after navigation links to the same live view", () => {
+    const page = new Window();
+    try {
+      page.document.body.innerHTML = `
+        <section data-testid="inbox-pane">
+          <header>
+            <span title="Old session">Old session</span>
+            <a data-inbox-owner href="/agents/selected/live">Open page</a>
+          </header>
+          <section data-inbox-thread="root">
+            <p><a href="/agents/selected/live">Live view</a></p>
+            <article data-inbox-thread-turn="reply">
+              <span data-agent-name="selected" data-agent-state="running">
+                <span aria-label="Running" role="img"></span><a href="/agents/selected/live">Renamed</a> (for Alice)
+              </span>
+            </article>
+          </section>
+        </section>`;
+      const pane = page.document.querySelector('[data-testid="inbox-pane"]');
+      expect(pane?.querySelector('a[href="/agents/selected/live"]')?.textContent).toBe("Open page");
+      expect(pane?.querySelector(conversationNameSelector("selected"))?.textContent).toBe(
+        "Renamed"
+      );
+    } finally {
+      page.close();
+    }
+  });
+
+  for (const name of ["Old session", null]) {
+    test(`rejects a ${name === null ? "missing" : "stale"} selected name despite other renamed text`, () => {
+      const page = new Window();
+      try {
+        page.document.body.innerHTML = `
+          <section data-testid="inbox-pane">
+            <a data-inbox-owner href="/agents/selected/live">Open page</a>
+            <p>Renamed</p>
+            <a href="/agents/selected/live">Renamed</a>
+            <span data-agent-name="other"><a href="/agents/other/live">Renamed</a></span>
+            ${
+              name === null
+                ? ""
+                : `<span data-agent-name="selected"><a href="/agents/selected/live">${name}</a></span>`
+            }
+          </section>`;
+        const pane = page.document.querySelector('[data-testid="inbox-pane"]');
+        const observed =
+          pane?.querySelector(conversationNameSelector("selected"))?.textContent ?? "";
+        expect(observed).toBe(name ?? "");
+        const proofs = frozenProofs();
+        const update = proofs[0].updates?.find((update) => update.kind === "registry-rename");
+        if (update?.titles === undefined) throw new Error("missing registry update fixture");
+        update.titles.selected = observed;
+        expect(selectedProofDifferences(proofs).some((failure) => failure.includes("title"))).toBe(
+          true
+        );
+      } finally {
+        page.close();
+      }
+    });
+  }
+});
+
+function frozenProofs(): SelectedConversationProof[] {
+  const current = selectedConversation().records.at(-1)?.correction?.stages[3];
+  if (current === undefined) throw new Error("missing selected stage fixture");
+  const stage = structuredClone(current);
+  stage.authoritative.source = {
+    commit: FROZEN_THREAD_BASE,
+    process: "b",
+    path: "/api/v1/messages/agent/root",
+    membershipPath: "/api/v1/me/replies?kind=agent&state=inbox",
+  };
+  const old = structuredClone(stage.authoritative);
+  old.turns[0].withdrawn = false;
+  old.turns[1] = message("agent/reply", "Reply current", true);
+  const interaction = { draft: "Kept draft", focused: true, start: 2, end: 5 };
+  const scope = {
+    session: "session",
+    root: "agent/root",
+    members: ["agent/root", "agent/reply"],
+    windows: [["other/root"]],
+    requests: [
+      {
+        method: "GET",
+        path: "/api/v1/agents/session/messages",
+        status: 200,
+        roots: ["other/root"],
+        members: ["other/root", "other/reply"],
+      },
+      {
+        method: "GET",
+        path: "/api/v1/agents/session/messages?root=agent/root",
+        status: 200,
+        roots: ["agent/root"],
+        members: ["agent/root", "agent/reply"],
+      },
+    ],
+  };
+  const stages = [
+    "selected",
+    "read",
+    "edit-refused",
+    "refresh",
+    "withdrawn",
+    "registry-updated",
+  ].map((key) => {
+    const value = { ...structuredClone(stage), key };
+    if (key === "selected" || key === "read" || key === "edit-refused" || key === "refresh") {
+      value.authoritative.turns = [
+        message("agent/root", "Root current"),
+        message("agent/reply", "Reply current", key === "selected"),
+      ];
+      value.drawn.turns = structuredClone(value.authoritative.turns);
+    }
+    return value;
+  });
+  const other = structuredClone(stage);
+  other.key = "other-reader";
+  other.authoritative.reader = "bob";
+  other.authoritative.admitted = false;
+  other.drawn = {
+    ...other.drawn,
+    reader: "bob",
+    selected: false,
+    root: null,
+    turns: [],
+  };
+  const updates = (["refresh", "withdrawal", "registry-rename"] as const).map((kind) => ({
+    kind,
+    reader: "alice",
+    mutatedAt: 50,
+    releasedAt: 100,
+    selected: {
+      releasedAt: 100,
+      releaseFrame: 0,
+      receipt: {
+        at: 105,
+        kind:
+          kind === "registry-rename" ? ("fetch-promise" as const) : ("websocket-message" as const),
+        ids: [kind === "registry-rename" ? "/api/v1/agents/states:20" : "event-1"],
+      },
+      receiptFrame: 0,
+      contentAt: 112,
+      paintedAt: 133,
+      paintedFrame: 2,
+      framePeriodMs: 16.6667,
+      focusVisible: true,
+    },
+    control: {
+      releasedAt: 100,
+      releaseFrame: 0,
+      receipt: {
+        at: 105,
+        kind:
+          kind === "registry-rename" ? ("fetch-promise" as const) : ("websocket-message" as const),
+        ids: [kind === "registry-rename" ? "/api/v1/agents/states:20" : "event-1"],
+      },
+      receiptFrame: 0,
+      contentAt: 115,
+      paintedAt: 133,
+      paintedFrame: 2,
+      framePeriodMs: 16.6667,
+      focusVisible: true,
+    },
+    nativePaint: { selected: nativePaintFixture(), control: nativePaintFixture() },
+    observations: {
+      selected: browserObservation(kind === "registry-rename"),
+      control: browserObservation(kind === "registry-rename"),
+    },
+    readSetup: pairReadSetup(),
+    selectedContent: structuredClone(stage.authoritative),
+    controlContent: structuredClone(stage.authoritative),
+    selectedEvents: kind === "registry-rename" ? [] : ["event-1"],
+    controlEvents: kind === "registry-rename" ? [] : ["event-1"],
+    selectedResponsePolicy: kind === "registry-rename" ? ("held" as const) : ("unheld" as const),
+    controlResponsePolicy: kind === "registry-rename" ? ("held" as const) : ("unheld" as const),
+    ...(kind === "registry-rename"
+      ? {
+          titles: { expected: "Renamed", selected: "Renamed", control: "Renamed" },
+          registryDelivery: {
+            selected: {
+              pollIntervalBeforeMs: 1_000,
+              pollIntervalAfterMs: 1_000,
+              reads: [
+                {
+                  path: "/api/v1/agents/states?id=session",
+                  requestedAt: 60,
+                  arrivedAt: 70,
+                  hasTitle: true,
+                  held: true,
+                  forwardedAt: 100,
+                },
+              ],
+            },
+            control: {
+              pollIntervalBeforeMs: 1_000,
+              pollIntervalAfterMs: 1_000,
+              reads: [
+                {
+                  path: "/api/v1/agents",
+                  requestedAt: 65,
+                  arrivedAt: 75,
+                  hasTitle: true,
+                  held: true,
+                  forwardedAt: 100,
+                },
+              ],
+            },
+          },
+        }
+      : {}),
+  }));
+  const common = { reader: "alice", root: "agent/root", scope };
+  return [
+    { ...structuredClone(common), kind: "retention", stages: [...stages, other], updates },
+    ...(["stale-selected", "stale-list"] as const).map((kind) => ({
+      ...structuredClone(common),
+      kind,
+      stages: [structuredClone(stage)],
+      stale: {
+        old: structuredClone(old),
+        current: structuredClone(stage.authoritative),
+        returned: structuredClone(old.turns),
+        listRoots: ["agent/root"],
+        oldUnread: true,
+        computedAt: 10,
+        markedAt: 20,
+        changedAt: 30,
+        appliedAt: 40,
+        releasedAt: 50,
+        deliveredAt: 60,
+        finishedAt: 70,
+        before: interaction,
+        after: interaction,
+        expectedParent: "agent/reply",
+        actualParent: "agent/reply",
+        observations: [{ at: 65, drawn: structuredClone(stage.drawn) }],
+      },
+    })),
+  ];
+}
+
+function pairReadSetup(): ConversationReadSetup {
+  return {
+    readStart: "scheduled",
+    minimumIntervalMs: 1000,
+    checkedAt: 100,
+    selected: { inFlight: 0, lastObservedAt: 20, requests: [] },
+    control: { inFlight: 0, lastObservedAt: 20, requests: [] },
+    press: {
+      preparedAt: 7,
+      dispatchedAt: 8,
+      finishedAt: 12,
+      targets: [0, 1].map(() => ({
+        row: "reply:root",
+        selectedBefore: "reply:decoy",
+        readyAt: 6,
+        x: 10,
+        y: 20,
+      })),
+    },
+  };
+}
+
+const retiredStage = (turns: { id: string; text: string }[]): RetiredQuestionStage => {
+  const expected = {
+    reader: "alice",
+    question: "Which retained reading ships first?",
+    options: ["The list", "The thread", "Other"],
+    state: "open",
+    replies: turns.map((turn) => ({ id: turn.id, body: turn.text, deleted: false, edited: false })),
+    menu: [
+      { action: "hand-on", disabled: false },
+      { action: "decline", disabled: false },
+      { action: "define", disabled: true },
+    ],
+    primary: { name: "Ask back", disabled: true },
+    replyComposer: false,
+  };
+  return {
+    source: {
+      commit: FROZEN_THREAD_BASE,
+      process: "b",
+      paths: ["/asks/retired", "/text/retired", "/issue", "/inbox", "/artifact/retired"],
+      rules: ["validation", "schema", "owner", "membership", "reader", "state", "menu", "reply"],
+    },
+    facts: {
+      retiredAt: "2026-01-01T00:00:00Z",
+      retiredHeader: "?1",
+      blockValid: true,
+      blockId: "retired-block",
+      ownBlock: true,
+      member: true,
+      ownerOpen: true,
+      waitingOnPerson: "alice",
+      answer: null,
+      readThrough: null,
+      schema: {
+        pageVersion: 3,
+        pageCreatable: 3,
+        frozenVersion: 3,
+        fleet: [{ version: 3, creatable: 3 }],
+      },
+      read: {
+        readiness: {
+          document: `sha256:${"0".repeat(64)}`,
+          admission: { state: "refused", code: "DOCUMENT_RETIRED", otherwise: "writable" },
+          node: { type: "ask", attrs: { blockId: "retired-block" } },
+        },
+      },
+    },
+    expected,
+    drawn: { ...structuredClone(expected), retiredNotice: true, retiredContextDrawn: true },
+  };
+};
+
+function replyPair(key: ReplyPairKey): ReplyUpdatePair {
+  const [kind, update] = key.split("/") as [ReplyUpdatePair["thread"], ReplyUpdatePair["update"]];
+  const root = turn(`${kind}/root`, "Root words");
+  const added = { ...turn(`${kind}/live`, `bob · Paired ${kind} reply added.`), unread: true };
+  const edited = {
+    ...turn(`${kind}/live`, `bob · edited Paired ${kind} reply edited.`),
+    unread: true,
+  };
+  const [before, after] =
+    update === "add"
+      ? [[root], [root, added]]
+      : update === "edit"
+        ? [
+            [root, added],
+            [root, edited],
+          ]
+        : [[root, edited], [root]];
+  const application = {
+    releasedAt: 100,
+    releaseFrame: 0,
+    receipt: { at: 105, kind: "websocket-message" as const, ids: ["event-1"] },
+    receiptFrame: 0,
+    contentAt: 112,
+    paintedAt: 133,
+    paintedFrame: 2,
+    framePeriodMs: 16.6667,
+    focusVisible: true,
+  };
+  const event = `${kind === "agent" || kind === "issue-message" ? "message" : "comment"}.${
+    update === "add" ? "created" : update === "edit" ? "edited" : "deleted"
+  }:reply`;
+  return {
+    thread: kind,
+    update,
+    reader: "alice",
+    reply: `${kind}/live`,
+    text: update === "add" ? `Paired ${kind} reply added.` : `Paired ${kind} reply edited.`,
+    mutatedAt: 40,
+    answeredAt: 45,
+    releasedAt: 100,
+    selected: { ...application },
+    control: { ...application, contentAt: 115 },
+    selectedEvents: [event],
+    controlEvents: [event],
+    arrivals: { selected: [60], control: [70] },
+    observations: { selected: browserObservation(), control: browserObservation() },
+    readSetup: pairReadSetup(),
+    retired:
+      kind !== "retired-decision"
+        ? undefined
+        : {
+            kind: "retired-versus-live",
+            selectedRoot: "retired",
+            controlRoot: "live",
+            before: retiredStage(before),
+            after: retiredStage(after),
+            writes: { selected: "retired-reply", control: "live-reply" },
+          },
+    before: { selected: structuredClone(before), control: structuredClone(before) },
+    after: { selected: structuredClone(after), control: structuredClone(after) },
+    nativePaint: { selected: nativePaintFixture(), control: nativePaintFixture() },
+  };
+}
+
+const replyPairRecords = () =>
+  replyPairKeys().map((key) => ({ key: `reply-pair/${key}`, replyPair: replyPair(key) }));
+
+const paintedLater = (pair: ReplyUpdatePair, frames: number) => {
+  pair.selected.paintedFrame = 2 + frames;
+  pair.selected.paintedAt = 100 + Math.round((2 + frames) * 16.6667);
+  pair.nativePaint = { selected: nativePaintFixture(2 + frames), control: nativePaintFixture() };
+  return pair;
+};
+
+describe("the frozen selected-conversation proof", () => {
+  test("accepts independent content, bounded reads, late stale answers and relative updates", () => {
+    expect(selectedProofDifferences(frozenProofs())).toEqual([]);
+  });
+
+  test("rejects a candidate oracle even when the wrong actual and expected content agree", () => {
+    const proofs = frozenProofs();
+    const stage = proofs[0].stages[0];
+    stage.authoritative.source = {
+      commit: "candidate",
+      process: "a",
+      path: "/api/v1/agents/session/messages?root=agent/root",
+      membershipPath: "/api/v1/me/replies?kind=agent&state=inbox",
+    };
+    stage.authoritative.turns = [message("agent/root", "Common wrong content")];
+    stage.drawn.turns = structuredClone(stage.authoritative.turns);
+    expect(selectedProofDifferences(proofs).some((failure) => failure.includes("oracle"))).toBe(
+      true
+    );
+  });
+
+  for (const path of [
+    "/api/v1/agents/session/messages?offset=50",
+    "/api/v1/agents/session/messages?limit=200",
+    "/api/v1/messages/unrelated",
+  ]) {
+    test(`rejects an extra unrelated read at ${path}`, () => {
+      const proofs = frozenProofs();
+      proofs[0].scope.requests.push({
+        method: "GET",
+        path,
+        status: 200,
+        roots: ["other/root"],
+        members: ["other/root"],
+      });
+      expect(selectedProofDifferences(proofs).some((failure) => failure.includes("reads"))).toBe(
+        true
+      );
+    });
+  }
+
+  for (const kind of ["stale-selected", "stale-list"] as const) {
+    test(`rejects a ${kind} answer that overwrites the newer rendered state`, () => {
+      const proofs = frozenProofs();
+      const stale = proofs.find((proof) => proof.kind === kind)?.stale;
+      if (stale === undefined) throw new Error("missing stale fixture");
+      stale.observations[0].drawn.turns = structuredClone(stale.old.turns);
+      expect(
+        selectedProofDifferences(proofs).some((failure) => failure.includes("overwrite"))
+      ).toBe(true);
+    });
+  }
+
+  test("rejects a held request that was not computed before the write", () => {
+    const proofs = frozenProofs();
+    const stale = proofs[1].stale;
+    if (stale === undefined) throw new Error("missing stale fixture");
+    stale.computedAt = 35;
+    expect(selectedProofDifferences(proofs).some((failure) => failure.includes("order"))).toBe(
+      true
+    );
+  });
+
+  test("rejects an old list captured after marks or without its old root and New state", () => {
+    for (const change of ["after-marks", "missing-root", "read"] as const) {
+      const proofs = frozenProofs();
+      const stale = proofs[2].stale;
+      if (stale === undefined) throw new Error("missing stale fixture");
+      if (change === "after-marks") stale.markedAt = 5;
+      else if (change === "missing-root") stale.listRoots = [];
+      else stale.oldUnread = false;
+      expect(selectedProofDifferences(proofs).some((failure) => failure.includes("old-list"))).toBe(
+        true
+      );
+    }
+  });
+
+  for (const kind of ["refresh", "withdrawal", "registry-rename"] as const) {
+    test(`rejects a ${kind} that first paints one frame later than the base control`, () => {
+      const proofs = frozenProofs();
+      const update = proofs[0].updates?.find((entry) => entry.kind === kind);
+      if (update === undefined) throw new Error("missing update fixture");
+      update.selected.paintedFrame = (update.selected.paintedFrame ?? 0) + 1;
+      expect(selectedProofDifferences(proofs).some((failure) => failure.includes("slower"))).toBe(
+        true
+      );
+    });
+  }
+
+  test("rejects incomplete proof coverage and unequal delivery", () => {
+    const proofs = frozenProofs();
+    expect(selectedProofDifferences(proofs.slice(0, 2)).length).toBeGreaterThan(0);
+    const update = proofs[0].updates?.[0];
+    if (update === undefined) throw new Error("missing update fixture");
+    update.controlEvents = ["different-event"];
+    expect(selectedProofDifferences(proofs).some((failure) => failure.includes("delivery"))).toBe(
+      true
+    );
+  });
+});
+
+describe("equal-delivery reply pairs", () => {
+  test("cover add, edit and delete for every compared kind and add for an agent conversation", () => {
+    expect(replyPairKeys()).toEqual([
+      "issue-comment/add",
+      "issue-comment/edit",
+      "issue-comment/delete",
+      "spec-comment/add",
+      "spec-comment/edit",
+      "spec-comment/delete",
+      "document-comment/add",
+      "document-comment/edit",
+      "document-comment/delete",
+      "unanchored-document-comment/add",
+      "unanchored-document-comment/edit",
+      "unanchored-document-comment/delete",
+      "answered-ask/add",
+      "answered-ask/edit",
+      "answered-ask/delete",
+      "issue-message/add",
+      "issue-message/edit",
+      "issue-message/delete",
+      "agent/add",
+      "open-ask/add",
+      "open-ask/edit",
+      "open-ask/delete",
+      "approval/add",
+      "approval/edit",
+      "approval/delete",
+      "decision/add",
+      "decision/edit",
+      "decision/delete",
+      "decision-reply/add",
+      "decision-reply/edit",
+      "decision-reply/delete",
+      "retired-decision/add",
+      "retired-decision/edit",
+      "retired-decision/delete",
+    ]);
+  });
+
+  test("requires an independent retired-question oracle, not the live timing control", () => {
+    const pair = replyPair("retired-decision/add");
+    delete pair.retired;
+    expect(
+      replyPairDifferences(pair, "retired-decision/add").some((failure) =>
+        failure.includes("missing independent retired-question oracle")
+      )
+    ).toBe(true);
+  });
+
+  test("requires both prepared pointer targets before either real press", () => {
+    const pair = replyPair("issue-comment/add");
+    delete pair.readSetup?.press;
+    expect(
+      replyPairDifferences(pair, "issue-comment/add").some((failure) =>
+        failure.includes("missing two-phase press setup")
+      )
+    ).toBe(true);
+  });
+
+  test("accept the same first paint frame for every reply update", () => {
+    for (const key of replyPairKeys())
+      expect(replyPairDifferences(replyPair(key), key)).toEqual([]);
+  });
+
+  test("reject a candidate that first paints any reply update one frame later", () => {
+    for (const key of replyPairKeys()) {
+      const failures = replyPairDifferences(paintedLater(replyPair(key), 1), key);
+      expect(
+        failures.some((failure) => failure.includes("slower")),
+        key
+      ).toBe(true);
+    }
+  });
+
+  test("reject builds that drew different content before or after the change", () => {
+    const before = replyPair("issue-comment/edit");
+    before.before.selected[1].text = "bob · A reply only the candidate drew.";
+    expect(
+      replyPairDifferences(before, "issue-comment/edit").some((failure) =>
+        failure.startsWith("issue-comment/edit.before")
+      )
+    ).toBe(true);
+    const after = replyPair("answered-ask/add");
+    after.after.selected.splice(0, 1);
+    expect(
+      replyPairDifferences(after, "answered-ask/add").some((failure) =>
+        failure.startsWith("answered-ask/add.after")
+      )
+    ).toBe(true);
+  });
+
+  test("reject a pair whose base control does not show the change", () => {
+    for (const key of [
+      "decision/add",
+      "decision/edit",
+      "decision/delete",
+      "decision-reply/add",
+      "decision-reply/edit",
+      "decision-reply/delete",
+    ] as const) {
+      const pair = replyPair(key);
+      [pair.after.control, pair.after.selected] = [
+        structuredClone(pair.before.control),
+        structuredClone(pair.before.selected),
+      ];
+      expect(
+        replyPairDifferences(pair, key).some((failure) => failure.includes("does not show")),
+        key
+      ).toBe(true);
+    }
+  });
+
+  test("reject unequal or missing live-event delivery and a release before the write answered", () => {
+    const unequal = replyPair("issue-message/edit");
+    unequal.controlEvents = ["message.created:reply"];
+    expect(
+      replyPairDifferences(unequal, "issue-message/edit").some((failure) =>
+        failure.includes("delivery.events")
+      )
+    ).toBe(true);
+    const missing = replyPair("agent/add");
+    missing.selectedEvents = [];
+    missing.controlEvents = [];
+    expect(
+      replyPairDifferences(missing, "agent/add").some((failure) =>
+        failure.includes("missing equal live-event delivery")
+      )
+    ).toBe(true);
+    const early = replyPair("issue-comment/add");
+    early.answeredAt = 120;
+    expect(
+      replyPairDifferences(early, "issue-comment/add").some((failure) =>
+        failure.includes("before the common release")
+      )
+    ).toBe(true);
+  });
+
+  test("requires both copies of the change's event to arrive before release", () => {
+    const pair = replyPair("issue-comment/add");
+    pair.arrivals.control = [101];
+    expect(
+      replyPairDifferences(pair, "issue-comment/add").some((failure) =>
+        failure.includes("held before release")
+      )
+    ).toBe(true);
+  });
+
+  test("a Node release stamp cannot stand for an actual browser receipt", () => {
+    const pair = replyPair("issue-comment/add");
+    pair.selected.receipt = null;
+    expect(
+      replyPairDifferences(pair, "issue-comment/add").some((failure) =>
+        failure.includes("missing browser receipt")
+      )
+    ).toBe(true);
+  });
+
+  test("rejects a receipt stamp not backed by the page's own matching event observation", () => {
+    const pair = replyPair("issue-comment/add");
+    pair.selected.receipt = { at: 100, kind: "websocket-message", ids: ["event-1"] };
+    expect(
+      replyPairDifferences(pair, "issue-comment/add").some((failure) =>
+        failure.includes("not backed by browser observations")
+      )
+    ).toBe(true);
+  });
+
+  test("rejects paint before actual receipt even if the receipt follows the final frame command", () => {
+    const pair = replyPair("issue-comment/add");
+    pair.selected.receipt = { at: 500, kind: "websocket-message", ids: ["event-1"] };
+    pair.observations.selected.events[0].at = 500;
+    expect(
+      replyPairDifferences(pair, "issue-comment/add").some((failure) =>
+        failure.includes("paint precedes actual browser receipt")
+      )
+    ).toBe(true);
+  });
+
+  test("requires full-decoder verification of every sampled frame, including negative frames", () => {
+    const pair = replyPair("issue-comment/add");
+    if (pair.nativePaint === undefined) throw new Error("missing native evidence");
+    pair.nativePaint.selected.verifiedFrames = 1;
+    expect(
+      replyPairDifferences(pair, "issue-comment/add").some((failure) =>
+        failure.includes("full PNG verification")
+      )
+    ).toBe(true);
+  });
+
+  test("reject a missing native paint or a change outside the pane", () => {
+    const unpainted = replyPair("spec-comment/delete");
+    unpainted.selected.paintedFrame = null;
+    unpainted.selected.paintedAt = null;
+    expect(
+      replyPairDifferences(unpainted, "spec-comment/delete").some((failure) =>
+        failure.includes("missing visible paint frame")
+      )
+    ).toBe(true);
+    const offscreen = replyPair("document-comment/add");
+    offscreen.control.focusVisible = false;
+    expect(
+      replyPairDifferences(offscreen, "document-comment/add").some((failure) =>
+        failure.includes("not visible")
+      )
+    ).toBe(true);
+  });
+});
+
+describe("the executable frozen proof bundle", () => {
+  const bundle = () => {
+    const snapshot = candidate();
+    snapshot.records.push(
+      ...frozenProofs().map((selectedProof) => ({
+        key: `agent/selected-proof/${selectedProof.kind}`,
+        selectedProof,
+      })),
+      ...replyPairRecords()
+    );
+    return snapshot;
+  };
+
+  test("replaces the historical empty-pane record only with a complete frozen proof", () => {
+    expect(compareFrozenParity(selectedBase(), bundle())).toEqual([]);
+    expect(compareFrozenParity(selectedBase(), candidate()).length).toBeGreaterThan(0);
+  });
+
+  test("requires one equal-delivery reply pair for every compared reply key", () => {
+    for (const key of replyPairKeys()) {
+      const missing = bundle();
+      missing.records = missing.records.filter((record) => record.key !== `reply-pair/${key}`);
+      expect(
+        compareFrozenParity(selectedBase(), missing).some((failure) =>
+          failure.includes(`reply-pair/${key}`)
+        ),
+        key
+      ).toBe(true);
+    }
+    const extra = bundle();
+    extra.records.push({
+      key: "reply-pair/agent/edit",
+      replyPair: replyPair("issue-comment/add"),
+    });
+    expect(
+      compareFrozenParity(selectedBase(), extra).some((failure) =>
+        failure.includes("unexpected reply pair reply-pair/agent/edit")
+      )
+    ).toBe(true);
+    const later = bundle();
+    const pair = later.records.find((record) => record.key === "reply-pair/agent/add")?.replyPair;
+    if (pair === undefined) throw new Error("missing agent reply pair");
+    paintedLater(pair, 1);
+    expect(
+      compareFrozenParity(selectedBase(), later).some((failure) => failure.includes("slower"))
+    ).toBe(true);
+  });
+
+  for (const control of [
+    "proof-oracle",
+    "proof-extra-page",
+    "proof-larger-limit",
+    "proof-unrelated-read",
+    "proof-stale-selected",
+    "proof-stale-list",
+    "proof-slower-refresh",
+    "proof-slower-withdrawal",
+    "proof-slower-rename",
+    "proof-slower-add",
+    "proof-slower-edit",
+    "proof-slower-delete",
+    "proof-missing-reply-pair",
+    "proof-retired-missing-content",
+    "proof-retired-stale-content",
+    "proof-retired-slower-update",
+    "proof-retired-actions",
+    "proof-retired-empty-control",
+    "selected-blank",
+    "selected-stale",
+    "selected-withdrawn",
+    "selected-deleted",
+    "selected-access",
+    "selected-not-found",
+    "selected-unavailable",
+    "selected-reader",
+    "selected-other-conversation",
+    "selected-cross-reader",
+  ] as const) {
+    test(`rejects the executable ${control} control`, () => {
+      expect(
+        compareFrozenParity(selectedBase(), negativeControl(bundle(), control)).length
+      ).toBeGreaterThan(0);
+    });
+  }
+});
+
+test("the CLI requires and judges frozen paired proof artifacts and their controls", async () => {
+  const scratch = process.env.TMPDIR;
+  if (scratch === undefined) throw new Error("the CLI fixture requires TMPDIR");
+  const directory = await mkdtemp(join(scratch, "selected-proof-cli-"));
+  try {
+    const basePath = join(directory, "base.json");
+    const candidatePath = join(directory, "candidate.json");
+    const pairedPath = join(directory, "paired");
+    await mkdir(pairedPath);
+    await writeFile(basePath, JSON.stringify(selectedBase()));
+    await writeFile(candidatePath, JSON.stringify(candidate()));
+    await writeFile(
+      join(pairedPath, "parity.json"),
+      JSON.stringify({
+        schema: 1,
+        fixture: "inbox-thread-parity-1",
+        records: [
+          ...frozenProofs().map((selectedProof) => ({
+            key: `agent/selected-proof/${selectedProof.kind}`,
+            selectedProof,
+          })),
+          ...replyPairRecords(),
+        ],
+        updates: [],
+      })
+    );
+    const script = fileURLToPath(
+      new URL("../acceptance/inbox-thread-parity-compare.ts", import.meta.url)
+    );
+    const run = async (args: string[]) => {
+      const child = Bun.spawn([process.execPath, script, basePath, candidatePath, ...args], {
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [code, stdout, stderr] = await Promise.all([
+        child.exited,
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+      ]);
+      return { code, stdout, stderr };
+    };
+    const paired = [`--selected-proof=${pairedPath}`];
+    expect((await run(paired)).code).toBe(2);
+    expect((await run(["--correction=selected-agent-current"])).code).toBe(1);
+    const args = ["--correction=selected-agent-current", ...paired];
+    const passing = await run(args);
+    expect(passing.code, passing.stderr).toBe(0);
+    for (const control of [
+      "proof-oracle",
+      "proof-unrelated-read",
+      "proof-stale-selected",
+      "proof-stale-list",
+      "proof-slower-refresh",
+      "proof-slower-withdrawal",
+      "proof-slower-rename",
+      "proof-slower-add",
+      "proof-slower-edit",
+      "proof-slower-delete",
+      "proof-missing-reply-pair",
+      "proof-retired-missing-content",
+      "proof-retired-stale-content",
+      "proof-retired-slower-update",
+      "proof-retired-actions",
+      "proof-retired-empty-control",
+    ]) {
+      const failed = await run([
+        ...args,
+        `--control=${control}`,
+        join(directory, `${control}.json`),
+      ]);
+      expect(failed.code, `${failed.stdout}\n${failed.stderr}`).toBe(1);
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+describe("canonical conversation body text", () => {
+  test("preserves paragraph boundaries without splitting inline text nodes", () => {
+    const tree = {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "PARITY_agent_root." }] },
+        {
+          type: "blockquote",
+          content: [{ type: "paragraph", content: [{ type: "text", text: "Quoted root words." }] }],
+        },
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "The root " },
+            { type: "text", text: "pass" },
+            { type: "text", text: "age stays in this thread." },
+          ],
+        },
+      ],
+    };
+    expect(conversationTreeText(tree)).toBe(
+      "PARITY_agent_root. Quoted root words. The root passage stays in this thread."
+    );
+    const domShaped = {
+      type: "section",
+      content: [
+        { type: "p", content: [{ type: "text", text: "PARITY_agent_root." }] },
+        {
+          type: "blockquote",
+          content: [{ type: "p", content: [{ type: "text", text: "Quoted root words." }] }],
+        },
+        {
+          type: "p",
+          content: [
+            { type: "text", text: "The root " },
+            { type: "span", content: [{ type: "text", text: "pass" }] },
+            { type: "text", text: "age stays in this thread." },
+          ],
+        },
+      ],
+    };
+    expect(conversationTreeText(domShaped)).toBe(
+      "PARITY_agent_root. Quoted root words. The root passage stays in this thread."
+    );
+  });
+
+  for (const body of ["Root changed", "Rootcurrent", "Root cur rent"]) {
+    test(`does not normalize a real word change away: ${body}`, () => {
+      const stage = frozenProofs()[0].stages[0];
+      stage.drawn.turns[0].body = body;
+      expect(
+        conversationStageDifferences(stage, "alice", "agent/root").some((failure) =>
+          failure.includes(".body")
+        )
+      ).toBe(true);
+    });
+  }
+});
+
+describe("browser request timing evidence", () => {
+  test("records network phases on the browser's absolute clock without rounding", () => {
+    expect(
+      browserRequestTiming({
+        startTime: 1_000,
+        requestStart: 2.5,
+        responseStart: 10.25,
+        responseEnd: 12.75,
+      })
+    ).toEqual({
+      startedAt: 1_000,
+      sentAt: 1_002.5,
+      responseStartAt: 1_010.25,
+      finishedAt: 1_012.75,
+    });
+  });
+
+  test("does not invent a finish for an in-flight or unavailable network phase", () => {
+    expect(
+      browserRequestTiming({
+        startTime: 1_000,
+        requestStart: 2,
+        responseStart: -1,
+        responseEnd: -1,
+      })
+    ).toEqual({
+      startedAt: 1_000,
+      sentAt: 1_002,
+      responseStartAt: null,
+      finishedAt: null,
+    });
+    expect(
+      browserRequestTiming({
+        startTime: -1,
+        requestStart: -1,
+        responseStart: -1,
+        responseEnd: -1,
+      })
+    ).toEqual({ startedAt: null, sentAt: null, responseStartAt: null, finishedAt: null });
+  });
+});
+
+describe("controlled-frame visible-paint comparator and registry delivery control", () => {
+  test("passes equal paint frames, rejects one frame later, and does not count a commit without paint", () => {
+    const proofs = frozenProofs();
+    const update = proofs[0].updates?.find((entry) => entry.kind === "refresh");
+    if (update === undefined) throw new Error("missing refresh update");
+    update.selected.contentAt = 120;
+    update.control.contentAt = 110;
+    expect(selectedProofDifferences(proofs)).toEqual([]);
+
+    const later = frozenProofs();
+    const laterUpdate = later[0].updates?.find((entry) => entry.kind === "refresh");
+    if (laterUpdate === undefined) throw new Error("missing refresh update");
+    laterUpdate.selected.paintedFrame = 3;
+    laterUpdate.selected.paintedAt = 150;
+    laterUpdate.nativePaint = { selected: nativePaintFixture(3), control: nativePaintFixture() };
+    expect(selectedProofDifferences(later).some((failure) => failure.includes("slower"))).toBe(
+      true
+    );
+
+    const commitOnly = frozenProofs();
+    const commitUpdate = commitOnly[0].updates?.find((entry) => entry.kind === "refresh");
+    if (commitUpdate === undefined) throw new Error("missing refresh update");
+    commitUpdate.selected.paintedFrame = null;
+    commitUpdate.selected.paintedAt = null;
+    expect(selectedProofDifferences(commitOnly).some((failure) => failure.includes("paint"))).toBe(
+      true
+    );
+
+    const offscreen = frozenProofs();
+    const offscreenUpdate = offscreen[0].updates?.find((entry) => entry.kind === "refresh");
+    if (offscreenUpdate === undefined) throw new Error("missing refresh update");
+    offscreenUpdate.selected.focusVisible = false;
+    expect(selectedProofDifferences(offscreen).some((failure) => failure.includes("visible"))).toBe(
+      true
+    );
+  });
+
+  test("requires a PNG witness, not a DOM commit or an animation-frame callback", () => {
+    const frames = nativePaintFixture(3).frames;
+    expect(firstWitnessFrame(frames.slice(0, 2), 0)).toBeUndefined();
+    expect(firstWitnessFrame(frames, 0)?.index).toBe(3);
+    const proofs = frozenProofs();
+    const update = proofs[0].updates?.[0];
+    if (update?.nativePaint === undefined) throw new Error("missing native paint");
+    update.nativePaint.selected.frames.forEach((frame) => {
+      frame.witness = false;
+    });
+    expect(
+      selectedProofDifferences(proofs).some((failure) => failure.includes("PNG witness"))
+    ).toBe(true);
+  });
+
+  test("reads the witness from decoded native PNG pixels and preserves the changed crop", async () => {
+    const image: PaintImage = {
+      width: 6,
+      height: 6,
+      channels: 3,
+      pixels: Buffer.alloc(6 * 6 * 3),
+    };
+    const rect = { x: 0, y: 0, width: 6, height: 6 };
+    const before = cropPaintPNG(image, rect);
+    expect(paintWitnessGreen(decodePaintPNG(before))).toBe(false);
+    expect(await paintWitnessGreenPrefix(before)).toBe(false);
+    image.pixels[(2 * 6 + 2) * 3 + 1] = 255;
+    const after = cropPaintPNG(image, rect);
+    expect(after.equals(before)).toBe(false);
+    expect(paintWitnessGreen(decodePaintPNG(after))).toBe(true);
+    expect(await paintWitnessGreenPrefix(after)).toBe(true);
+    expect(() => decodePaintPNG(Buffer.from("not a PNG"))).toThrow();
+  });
+
+  test("judges a delayed, unheld or cadence-changed registry delivery", () => {
+    const delayed = frozenProofs();
+    const rename = delayed[0].updates?.find((entry) => entry.kind === "registry-rename");
+    if (rename === undefined || rename.registryDelivery === undefined)
+      throw new Error("missing rename update");
+    rename.selected.receiptFrame = 3;
+    rename.selected.receipt = { at: 150, kind: "fetch-promise", ids: ["registry:1"] };
+    rename.selected.paintedFrame = 5;
+    rename.selected.paintedAt = 183;
+    rename.registryDelivery.selected.reads[0].forwardedAt = 150;
+    rename.nativePaint = { selected: nativePaintFixture(5), control: nativePaintFixture() };
+    const failures = selectedProofDifferences(delayed);
+    expect(failures.some((failure) => failure.includes("slower"))).toBe(true);
+
+    const unheld = frozenProofs();
+    const unheldRename = unheld[0].updates?.find((entry) => entry.kind === "registry-rename");
+    if (unheldRename?.registryDelivery === undefined) throw new Error("missing rename delivery");
+    unheldRename.registryDelivery.selected.reads[0].held = false;
+    unheldRename.registryDelivery.selected.reads[0].forwardedAt = 70;
+    expect(selectedProofDifferences(unheld).some((failure) => failure.includes("registry"))).toBe(
+      true
+    );
+
+    const changedCadence = frozenProofs();
+    const cadenceRename = changedCadence[0].updates?.find(
+      (entry) => entry.kind === "registry-rename"
+    );
+    if (cadenceRename?.registryDelivery === undefined) throw new Error("missing rename delivery");
+    cadenceRename.registryDelivery.selected.pollIntervalAfterMs = 250;
+    expect(
+      selectedProofDifferences(changedCadence).some((failure) => failure.includes("cadence"))
+    ).toBe(true);
+  });
+
+  test("summarizes predeclared identical-build calibration pairs and marks any later pair unavailable", () => {
+    const baseUpdate = frozenProofs()[0].updates?.[0];
+    if (baseUpdate === undefined) throw new Error("missing update fixture");
+    const pair = (fixture: number, deltaFrames: number) => {
+      const update = structuredClone(baseUpdate);
+      update.selected.paintedFrame = update.selected.releaseFrame + 2 + deltaFrames;
+      update.control.paintedFrame = update.control.releaseFrame + 2;
+      update.selected.paintedAt = 100 + Math.round((2 + deltaFrames) * 16.6667);
+      update.nativePaint = {
+        selected: nativePaintFixture(2 + deltaFrames),
+        control: nativePaintFixture(),
+      };
+      return {
+        fixture,
+        kind: "refresh" as const,
+        complete: true,
+        bothRootsInWindow: true,
+        update,
+        instrumentFailures: [],
+        error: null,
+      };
+    };
+    const clean = summarizeCalibration([pair(1, 0), pair(2, -1), pair(3, 0)]);
+    expect(clean.comparativeProofAvailable).toBe(true);
+    expect(clean.byKind.refresh).toEqual({
+      declared: 3,
+      completed: 3,
+      incomplete: 0,
+      rejected: 0,
+      deltasFrames: [0, -1, 0],
+      minFrames: -1,
+      medianFrames: 0,
+      maxFrames: 0,
+    });
+
+    const noisy = summarizeCalibration([
+      pair(1, 0),
+      pair(2, 1),
+      {
+        fixture: 3,
+        kind: "refresh",
+        complete: false,
+        bothRootsInWindow: true,
+        update: null,
+        instrumentFailures: ["incomplete"],
+        error: "timeout",
+      },
+    ]);
+    expect(noisy.comparativeProofAvailable).toBe(false);
+    expect(noisy.byKind.refresh.rejected).toBe(1);
+    expect(noisy.byKind.refresh.incomplete).toBe(1);
+  });
+
+  test("does not call an empty calibration available evidence", () => {
+    expect(summarizeCalibration([]).comparativeProofAvailable).toBe(false);
+  });
+
+  test("summarizes reply-pair calibration by update key and marks any later pair unavailable", () => {
+    const pair = (fixture: number, frames: number): CalibrationPair => ({
+      fixture,
+      kind: "issue-comment/edit",
+      complete: true,
+      update: paintedLater(replyPair("issue-comment/edit"), frames),
+      instrumentFailures: [],
+      error: null,
+    });
+    const clean = summarizeCalibration([pair(1, 0), pair(2, -1)]);
+    expect(clean.comparativeProofAvailable).toBe(true);
+    expect(clean.byKind).toEqual({
+      "issue-comment/edit": {
+        declared: 2,
+        completed: 2,
+        incomplete: 0,
+        rejected: 0,
+        deltasFrames: [0, -1],
+        minFrames: -1,
+        medianFrames: -0.5,
+        maxFrames: 0,
+      },
+    });
+
+    const later = summarizeCalibration([pair(1, 0), pair(2, 1)]);
+    expect(later.comparativeProofAvailable).toBe(false);
+    expect(later.byKind["issue-comment/edit"].rejected).toBe(1);
+
+    const unequal = pair(3, 0);
+    if (unequal.update === null || !("after" in unequal.update))
+      throw new Error("missing reply calibration update");
+    unequal.update.after.control = [];
+    const incomplete = summarizeCalibration([pair(1, 0), unequal]);
+    expect(incomplete.comparativeProofAvailable).toBe(false);
+    expect(incomplete.byKind["issue-comment/edit"].incomplete).toBe(1);
+  });
+});
+
+describe("native-paint wait deadlines", () => {
+  test("returns a completed native operation", async () => {
+    expect(
+      await withPaintDeadline(
+        "first-frame",
+        () => Promise.resolve(42),
+        50,
+        () => ({ command: "beginFrame" })
+      )
+    ).toBe(42);
+  });
+
+  test("fails a stalled operation with its stage and last protocol state", async () => {
+    await expect(
+      withPaintDeadline(
+        "selected/first-frame",
+        () => new Promise<never>(() => {}),
+        5,
+        () => ({ command: "HeadlessExperimental.beginFrame", answered: false })
+      )
+    ).rejects.toThrow(/selected\/first-frame.*HeadlessExperimental\.beginFrame.*"answered":false/);
+  });
+
+  test("keeps a protocol refusal and names the waiting stage", async () => {
+    await expect(
+      withPaintDeadline(
+        "control/enable",
+        () => Promise.reject(new Error("method not found")),
+        50,
+        () => ({ command: "HeadlessExperimental.enable" })
+      )
+    ).rejects.toThrow(/control\/enable.*method not found.*HeadlessExperimental\.enable/);
+  });
+});
+
+describe("equal refetch-interval state at common delivery", () => {
+  test("lets a never-read side start immediately", () => {
+    expect(refetchIntervalWaitMs([null, null], 10_000, 1_000)).toBe(0);
+  });
+
+  test("waits for the later side to leave the app refetch interval", () => {
+    expect(refetchIntervalWaitMs([8_000, 9_700], 10_000, 1_000)).toBe(700);
+  });
+
+  test("treats one recent side as unready even when the other is idle", () => {
+    expect(refetchIntervalWaitMs([null, 9_250], 10_000, 1_000)).toBe(250);
+  });
+});
+
+describe("an anchored thread's placed open", () => {
+  // A desktop column 489 px tall, the thread's root and first unread reply below the comment's
+  // mark in the document, as the spec-comment fixture's open draws them.
+  const placed = (change: Partial<AnchoredOpenGeometry> = {}): AnchoredOpenGeometry => ({
+    layout: "desktop",
+    viewport: { width: 1280, height: 720 },
+    scroller: { top: 205, bottom: 694 },
+    mark: { top: 240, bottom: 262 },
+    root: { top: 385, bottom: 470 },
+    firstUnread: { id: "spec-comment/under-deleted", top: 585, bottom: 750 },
+    ...change,
+  });
+  const snapshot = (anchoredOpen: AnchoredOpenGeometry): ParitySnapshot => ({
+    schema: 1,
+    fixture: "inbox-thread-parity-1",
+    records: [{ key: "spec-comment/anchored-open/desktop", anchoredOpen }],
+    updates: [],
+  });
+
+  test("passes an open with the first unread reply's start and the mark in the column", () => {
+    expect(anchoredOpenDifferences(placed(), "open")).toEqual([]);
+  });
+
+  test("fails an open that puts the first unread reply at the top and the mark above the column where both fit", () => {
+    const failures = anchoredOpenDifferences(
+      placed({
+        mark: { top: -156, bottom: -134 },
+        root: { top: -11, bottom: 74 },
+        firstUnread: { id: "spec-comment/under-deleted", top: 206, bottom: 371 },
+      }),
+      "open"
+    );
+    expect(failures).toHaveLength(1);
+    expect(failures[0]).toContain("the comment's mark at -156..-134 is out of the column 205..694");
+  });
+
+  test("lets the reply win where the mark and the reply's start cannot be in the column together", () => {
+    expect(
+      anchoredOpenDifferences(
+        placed({
+          mark: { top: -400, bottom: -378 },
+          firstUnread: { id: "spec-comment/under-deleted", top: 206, bottom: 371 },
+        }),
+        "open"
+      )
+    ).toEqual([]);
+  });
+
+  test("fails an open whose first unread reply starts outside the column, and one missing a mark or a reply", () => {
+    expect(
+      anchoredOpenDifferences(
+        placed({ firstUnread: { id: "spec-comment/under-deleted", top: 694, bottom: 860 } }),
+        "open"
+      )[0]
+    ).toContain("starts at 694, outside the column 205..694");
+    expect(anchoredOpenDifferences(placed({ mark: null }), "open")).toEqual([
+      "open (desktop, 1280x720): the comment's mark is not drawn",
+    ]);
+    expect(anchoredOpenDifferences(placed({ firstUnread: null }), "open")).toEqual([
+      "open (desktop, 1280x720): no unread reply is drawn",
+    ]);
+    expect(anchoredOpenDifferences(undefined, "open")).toEqual([
+      "open: no anchored open was measured",
+    ]);
+  });
+
+  test("holds a candidate's open to the rule rather than to the base's offset", () => {
+    const base = snapshot(placed({ mark: { top: 400, bottom: 422 } }));
+    expect(compareParity(base, snapshot(placed()))).toEqual([]);
+    expect(compareParity(base, structuredClone(base), "base")).toEqual([]);
+    const failures = compareParity(
+      base,
+      snapshot(
+        placed({
+          mark: { top: -156, bottom: -134 },
+          firstUnread: { id: "spec-comment/under-deleted", top: 206, bottom: 371 },
+        })
+      )
+    );
+    expect(failures).toHaveLength(1);
+    expect(failures[0]).toContain("spec-comment/anchored-open/desktop (desktop, 1280x720)");
+  });
+});

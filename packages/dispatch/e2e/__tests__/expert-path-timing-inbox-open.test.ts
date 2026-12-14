@@ -1,0 +1,800 @@
+import { expect, test } from "bun:test";
+import { join } from "node:path";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import {
+  DAY,
+  projectMark,
+  projectRequest,
+  ROUTES,
+  stamp,
+} from "../../scripts/expert-path/expert-path-inputs";
+import { checkRecord, renderReport } from "../../scripts/expert-path/expert-path-record";
+import { OVER_BOUND } from "../../scripts/expert-path/expert-path-schema";
+import {
+  allSteps,
+  build,
+  cli,
+  figures,
+  login,
+  markEnvelope,
+  other,
+  otherBuild,
+  required,
+  scope,
+  scopeFlags,
+  twoBuilds,
+  window,
+} from "./expert-path-timing-fixtures";
+import { makeReport } from "./expert-path-timing-report-fixture";
+
+const dirs = temporaryDirectories("expert-path-inbox");
+const repairCommit = "c".repeat(40);
+const olderAsset = "/assets/index-Older.js";
+const unknownAsset = "/assets/index-Unproven.js";
+const repair = {
+  commit: repairCommit,
+  since: window.from,
+  proof: "https://release.example.test/repair-serving",
+  cause: {
+    record: "https://record.example.test/earlier",
+    cause: "Content had no native paint observation",
+    evidence: "https://trace.example.test/cause",
+  },
+  assets: [
+    {
+      browser: build,
+      commit: repairCommit,
+      containsRepair: true,
+      buildEvidence: "https://ci.example.test/build/1",
+      buildRecordSha256: "a".repeat(64),
+    },
+    {
+      browser: otherBuild,
+      commit: "d".repeat(40),
+      containsRepair: true,
+      buildEvidence: "https://ci.example.test/build/2",
+      buildRecordSha256: "b".repeat(64),
+    },
+    {
+      browser: olderAsset,
+      commit: "e".repeat(40),
+      containsRepair: false,
+      buildEvidence: "https://ci.example.test/build/old",
+      buildRecordSha256: "e".repeat(64),
+    },
+  ],
+  previous: [],
+  bounds: [],
+  external: [],
+};
+
+function open(
+  id: string,
+  patch: Record<string, unknown> = {},
+  asset = build,
+  at = window.from + 1000,
+  user = login
+) {
+  return required(
+    projectMark(
+      markEnvelope(id, at, "dispatch.inbox.open", "/", user, {
+        web_build: asset,
+        duration_ms: 100,
+        press_to_mark_ms: 100,
+        render_source: "element",
+        element_timing: "supported",
+        ...patch,
+      }),
+      { ...scope, builds: [build, otherBuild, olderAsset, unknownAsset] }
+    )
+  );
+}
+function fast(n = 20) {
+  return Array.from({ length: n }, (_, i) => open(`fast-${i}`));
+}
+function estimated(id: string, support: unknown = "supported", asset = build) {
+  return open(
+    id,
+    { render_source: "frame_bound", render_bound_ms: 16, element_timing: support },
+    asset
+  );
+}
+function boundOpen(id: string, support = "supported") {
+  return required(
+    projectMark(
+      markEnvelope(id, window.from + 15001, "dispatch.inbox.open", "/", login, {
+        over_bound_ms: 15000,
+        press_to_mark_ms: 15001,
+        element_timing: support,
+      }),
+      scope
+    )
+  );
+}
+function input(marks = fast()) {
+  return { ...allSteps(), marks, requests: [], inboxRepair: repair };
+}
+function judged(marks = fast(), patch = {}) {
+  return required(makeReport({ ...input(marks), ...patch }).inboxOpen);
+}
+
+test("manifest-free #9336 single and cross-build fixture rows remain identical", async () => {
+  const cross = twoBuilds(
+    [
+      { since: window.from - DAY / 2, until: window.to },
+      { since: window.from + 1000, until: undefined },
+    ],
+    (n) => n % 2 === 0
+  );
+  for (const [name, source] of [
+    ["single", allSteps()],
+    ["cross", cross],
+  ] as const) {
+    const baseline = await Bun.file(
+      join(import.meta.dir, "fixtures", `expert-path-${name}-9336.json`)
+    ).json();
+    expect(JSON.parse(JSON.stringify(makeReport(source).rows))).toEqual(baseline);
+  }
+});
+
+test("valid unjoined native presses stay judged and can turn a passing cohort into a miss without inventing server time", () => {
+  const slow = Array.from({ length: 3 }, (_, i) =>
+    open(`slow-${i}`, {
+      duration_ms: 300,
+      press_to_mark_ms: 300,
+      request_id: `00000000-0000-4000-8000-00000000000${i}`,
+      request_route: ROUTES.ask,
+      request_ms: 50,
+    })
+  );
+  const summary = makeReport(input([...fast(), ...slow]));
+  expect(figures(summary.rows, "inbox-open", "configured")).toEqual({
+    count: 23,
+    median: 100,
+    p90: 300,
+    max: 300,
+  });
+  expect(figures(summary.rows, "inbox-open", "configured", `Server GET ${ROUTES.ask}`).count).toBe(
+    0
+  );
+  expect(required(summary.inboxOpen).cohorts.configured).toMatchObject({
+    verdict: "miss",
+    judged: 23,
+    withoutServer: 23,
+    measuredP90: 300,
+  });
+  const markdown = renderReport(summary, [], []);
+  checkRecord(markdown);
+  const row = required(
+    markdown
+      .split("\n")
+      .find((line) => line.startsWith("| Inbox open row | Whole step | Configured login |"))
+  );
+  expect(() =>
+    checkRecord(
+      markdown.replace(row, row.replace("| 23 | 100 | 300 | 300 |", "| 20 | 100 | 100 | 100 |"))
+    )
+  ).toThrow(/Inbox open/);
+});
+
+test("an ambiguous server join keeps valid whole and browser timing but supplies no handler attribution", () => {
+  const base = allSteps();
+  const mark = required(base.marks.find((m) => m.id === "inbox-open-1"));
+  const request = required(base.requests.find((r) => r.requestId === mark.requestId));
+  const summary = makeReport({
+    ...input([mark]),
+    requests: [request, { ...request, insertId: "duplicate" }],
+  });
+  expect(figures(summary.rows, "inbox-open", "configured").count).toBe(1);
+  expect(figures(summary.rows, "inbox-open", "configured", "Browser request").count).toBe(1);
+  expect(figures(summary.rows, "inbox-open", "configured", `Server GET ${ROUTES.ask}`).count).toBe(
+    0
+  );
+});
+
+test("support is independent of observation and unsupported estimates retain available browser metadata", () => {
+  const unsupported = markEnvelope(
+    "unsupported",
+    window.from + 1000,
+    "dispatch.inbox.open",
+    "/",
+    login,
+    {
+      duration_ms: 100,
+      press_to_mark_ms: 100,
+      render_source: "frame_bound",
+      element_timing: "unsupported",
+    }
+  );
+  Object.assign(unsupported.attributes.attributes, {
+    browser: { name: "Firefox", version: "145.0" },
+    os: { name: "Linux" },
+    device: { type: "Desktop" },
+  });
+  const result = judged([
+    ...fast(),
+    ...["supported", "unknown", undefined, false].map((value, i) =>
+      estimated(`missing-${i}`, value)
+    ),
+    required(projectMark(unsupported, scope)),
+  ]);
+  expect(result.cohorts.configured).toMatchObject({
+    missing: 4,
+    unsupported: 1,
+    unknownTime: 5,
+    judged: 20,
+    verdict: "unknown",
+  });
+  expect(result.browsers).toContainEqual({
+    browser: "Firefox 145.0",
+    support: "unsupported",
+    count: 1,
+  });
+});
+
+test("forwarder metadata does not replace page support or invalidate native timing without support data", () => {
+  const marks = Array.from({ length: 22 }, (_, i) => {
+    const support = i < 20 ? undefined : i === 20 ? "supported" : "unsupported";
+    const event = markEnvelope(
+      `forwarded-${i}`,
+      window.from + 1000 + i,
+      "dispatch.inbox.open",
+      "/",
+      login,
+      {
+        duration_ms: 100,
+        press_to_mark_ms: 100,
+        render_source: i < 20 ? "element" : "frame_bound",
+        ...(support === undefined ? {} : { element_timing: support, render_bound_ms: 16 }),
+      }
+    );
+    Object.assign(event.attributes.attributes, {
+      browser: { name: "Go-http-client", version: "2.0" },
+    });
+    return required(projectMark(event, scope));
+  });
+  const summary = makeReport(input(marks));
+  const result = required(summary.inboxOpen);
+  expect(result.cohorts.configured).toMatchObject({
+    native: 20,
+    missing: 1,
+    unsupported: 1,
+    unknownTime: 2,
+    judged: 20,
+    measuredP90: 100,
+    verdict: "pass",
+  });
+  expect(result.events.slice(0, 20).every((event) => event.observation === "native")).toBe(true);
+  expect(marks.slice(0, 20).every((mark) => mark.elementTiming === "unknown")).toBe(true);
+  const markdown = renderReport(summary, [], []);
+  expect(markdown).toContain("Inbox forwarding client Go-http-client 2.0");
+  expect(markdown).toContain("cannot identify a person's browser or platform");
+  checkRecord(markdown);
+});
+
+test("unsupported estimates alone can change the p90 verdict and never pass by removal", () => {
+  expect(
+    judged([
+      ...fast(),
+      ...Array.from({ length: 3 }, (_, i) => estimated(`unsupported-${i}`, "unsupported")),
+    ]).cohorts.configured.verdict
+  ).toBe("unknown");
+});
+
+test("two unknown-time groups harmless alone change the verdict jointly", () => {
+  const missing = [estimated("missing-1"), estimated("missing-2")];
+  const unsupported = [
+    estimated("unsupported-1", "unsupported"),
+    estimated("unsupported-2", "unsupported"),
+  ];
+  expect(judged([...fast(), ...missing]).cohorts.configured.verdict).toBe("pass");
+  expect(judged([...fast(), ...unsupported]).cohorts.configured.verdict).toBe("pass");
+  expect(judged([...fast(), ...missing, ...unsupported]).cohorts.configured.verdict).toBe(
+    "unknown"
+  );
+});
+
+test("uncertain provenance and unknown result times combine in one eligibility and p90 computation", () => {
+  const uncertain = [
+    open("unproven-1", { duration_ms: 300, press_to_mark_ms: 300 }, unknownAsset),
+    open("unproven-2", { duration_ms: 300, press_to_mark_ms: 300 }, unknownAsset),
+  ];
+  const missing = [estimated("missing-1"), estimated("missing-2")];
+  expect(judged([...fast(), ...uncertain]).cohorts.configured.verdict).toBe("pass");
+  expect(judged([...fast(), ...missing]).cohorts.configured.verdict).toBe("pass");
+  expect(judged([...fast(), ...uncertain, ...missing]).cohorts.configured).toMatchObject({
+    verdict: "unknown",
+    uncertain: 2,
+    unknownTime: 2,
+    total: 24,
+  });
+});
+
+test("an event uncertain in both provenance and timing is counted once, including duplicate source copies", () => {
+  const both = [
+    estimated("both-1", "supported", unknownAsset),
+    estimated("both-2", "supported", unknownAsset),
+  ];
+  expect(judged([...fast(), ...both, ...both]).cohorts.configured).toMatchObject({
+    verdict: "pass",
+    total: 22,
+    uncertain: 2,
+    unknownTime: 2,
+  });
+});
+
+test("unusable own timing remains unknown evidence rather than a favourable exclusion", () => {
+  const invalid = Array.from({ length: 3 }, (_, i) =>
+    open(`invalid-${i}`, { press_to_mark_ms: 10 })
+  );
+  expect(judged([...fast(), ...invalid]).cohorts.configured).toMatchObject({
+    verdict: "unknown",
+    unusable: 3,
+    unknownTime: 3,
+    total: 23,
+  });
+});
+
+test("bounds rank above native durations on every support class and exact visible-before-bound evidence yields unknown time", () => {
+  const bounds = ["supported", "unsupported", "unknown"].map((support, i) =>
+    boundOpen(`bound-${i}`, support)
+  );
+  const configured = judged([...fast(), ...bounds]).cohorts.configured;
+  expect(configured).toMatchObject({
+    judged: 23,
+    bound: 3,
+    measuredP90: OVER_BOUND,
+    verdict: "miss",
+    unexplainedBounds: 3,
+    speed: "pending",
+  });
+  const explained = {
+    ...repair,
+    bounds: bounds.map((mark) => ({
+      event: mark.id,
+      classification: "missing-observation",
+      visibleBeforeBound: true,
+      visibleAtMs: 100,
+      evidence: "https://trace.example.test/exact-bound",
+    })),
+  };
+  expect(
+    judged([...fast(), ...bounds], { inboxRepair: explained }).cohorts.configured
+  ).toMatchObject({ judged: 20, bound: 0, unknownTime: 3, verdict: "unknown" });
+});
+
+test("the sampling floor applies independently and bound-only cohorts cannot establish native speed", () => {
+  expect(
+    judged([
+      ...fast(19),
+      ...fast(20).map((mark) => ({ ...mark, id: `other-${mark.id}`, login: other })),
+    ]).cohorts.configured.verdict
+  ).toBe("pending");
+  const bounds = fast().map((mark) => ({
+    ...mark,
+    overBound: true as const,
+    elapsed: undefined,
+    render: undefined,
+    pressToMark: 15001,
+  }));
+  expect(judged(bounds).cohorts.configured).toMatchObject({
+    judged: 20,
+    native: 0,
+    verdict: "pending",
+  });
+});
+
+test("original repaired asset readings pool even outside deployment assets, while known pre-repair opens are diagnostics", () => {
+  const marks = [
+    ...fast(10),
+    ...fast(10).map((mark) => ({ ...mark, id: `earlier-${mark.id}`, build: otherBuild })),
+    ...fast(5).map((mark) => ({ ...mark, id: `old-${mark.id}`, build: olderAsset })),
+  ];
+  const result = judged(marks);
+  expect(result.cohorts.configured).toMatchObject({ judged: 20, preRepair: 5, verdict: "pass" });
+  expect(result.assets.map(({ browser, count, p90 }) => [browser, count, p90])).toEqual([
+    [build, 10, undefined],
+    [otherBuild, 10, undefined],
+  ]);
+});
+
+test("only judged repaired events extend the fixed window one day at a time for both cohorts", () => {
+  const marks = [
+    ...fast(19),
+    open("twentieth", {}, otherBuild, window.from + 2 * DAY + 1000),
+    ...Array.from({ length: 30 }, (_, i) => estimated(`estimate-${i}`)),
+  ];
+  const source = { ...input(marks), window: { from: window.from, to: window.from + 7 * DAY } };
+  const summary = makeReport(source);
+  expect(required(summary.inboxOpen).window).toEqual({
+    from: window.from,
+    to: window.from + 3 * DAY,
+  });
+  for (const row of summary.rows.filter((row) => row.step === "inbox-open"))
+    expect(row.window.to).toBe(window.from + 3 * DAY);
+});
+
+test("request-start and frame-estimate diagnostics never replace native latency or decide the verdict", () => {
+  const marks = fast().map((mark) => open(mark.id, { request_start_ms: 250, estimate_ms: 500 }));
+  const summary = makeReport(input(marks));
+  expect(figures(summary.rows, "inbox-open", "configured", "Press to request start").p90).toBe(250);
+  expect(figures(summary.rows, "inbox-open", "configured", "Press to frame estimate").p90).toBe(
+    500
+  );
+  expect(required(summary.inboxOpen).cohorts.configured).toMatchObject({
+    measuredP90: 100,
+    verdict: "pass",
+  });
+  expect(
+    summary.rows.some((row) => row.step === "inbox-open" && row.part === "Draw estimate width")
+  ).toBeFalse();
+});
+
+test("one cohort's external cause cannot excuse another cohort and measurement gaps never qualify", () => {
+  const external = [
+    {
+      cohort: "configured",
+      kind: "external-latency",
+      cause: "Provider transport delay",
+      owner: "Network provider",
+      evidence: "https://trace.example.test/latency",
+      whyUnchangeable: "The provider controls this transit path outside reachable repositories",
+      unchangeableEvidence: "https://trace.example.test/ownership",
+    },
+  ];
+  const slow = fast().map((mark) => ({ ...mark, elapsed: 300, pressToMark: 300 }));
+  const result = judged(slow, { inboxRepair: { ...repair, external } });
+  expect(result.cohorts.configured).toMatchObject({ verdict: "miss", speed: "external" });
+  expect(result.cohorts.all).toMatchObject({ verdict: "miss", speed: "miss" });
+  expect(
+    judged([...fast(), estimated("gap-1"), estimated("gap-2"), estimated("gap-3")], {
+      inboxRepair: { ...repair, external },
+    }).cohorts.configured
+  ).toMatchObject({ verdict: "unknown", speed: "unknown" });
+  expect(
+    judged(slow, {
+      inboxRepair: { ...repair, external: [{ ...external[0], kind: "measurement-limitation" }] },
+    }).cohorts.configured.speed
+  ).toBe("miss");
+});
+
+test("repair-mode CLI reads all Inbox assets only from RUM and logs, proves build provenance and validates its record offline", async () => {
+  const directory = dirs();
+  const manifest = join(directory, "repair.json");
+  const deployments = join(directory, "deployments.json");
+  const buildRecord = JSON.stringify({
+    commit: repairCommit,
+    assets: [{ path: otherBuild, sha256: "f".repeat(64) }],
+  });
+  const provenance = join(directory, "build-record.json");
+  const logs = join(directory, "requests.jsonl");
+  const preload = join(directory, "read-only.js");
+  const raw = Array.from({ length: 20 }, (_, i) =>
+    markEnvelope(`native-${i}`, window.from + 1000, "dispatch.inbox.open", "/", login, {
+      web_build: otherBuild,
+      duration_ms: 100,
+      press_to_mark_ms: 100,
+      render_source: "element",
+      element_timing: "supported",
+    })
+  );
+  await Bun.write(provenance, buildRecord);
+  await Bun.write(logs, "");
+  await Bun.write(
+    manifest,
+    JSON.stringify({
+      ...repair,
+      since: stamp(window.from),
+      assets: [
+        {
+          browser: otherBuild,
+          commit: repairCommit,
+          buildRecord: provenance,
+          buildRecordSha256: new Bun.CryptoHasher("sha256").update(buildRecord).digest("hex"),
+          buildEvidence: "https://ci.example.test/build",
+        },
+      ],
+    })
+  );
+  await Bun.write(
+    deployments,
+    JSON.stringify({
+      deployments: [
+        {
+          ...allSteps().selection.deployments[0],
+          since: stamp(window.from),
+          until: stamp(window.to),
+          server: repairCommit,
+        },
+      ],
+    })
+  );
+  await Bun.write(
+    preload,
+    `Bun.spawn = (args) => { if (args[0] !== 'git' || args[1] !== 'merge-base') throw new Error('Unexpected command'); return { stdout: new Response('').body, stderr: new Response('').body, exited: Promise.resolve(0) }; };
+globalThis.fetch = async (url, options) => { if (url.href !== 'https://api.datadoghq.com/api/v2/rum/events/search' || options.method !== 'POST') throw new Error('Not a RUM read'); const query = JSON.parse(options.body).filter.query; if (!query.includes('version:') && !query.includes('dispatch.inbox.open')) throw new Error('Broadened another step'); return Response.json({ data: ${JSON.stringify(raw)}, meta: {status:'done'} }); };
+`
+  );
+  const flags = [
+    ...scopeFlags,
+    "--rum",
+    "--rum-site",
+    scope.site,
+    "--rum-application",
+    scope.application,
+    "--rum-environment",
+    scope.environment,
+    "--merge",
+    repairCommit,
+    "--deployments",
+    deployments,
+    "--inbox-repair",
+    manifest,
+    "--to",
+    stamp(window.to),
+    "--log-file",
+    logs,
+  ];
+  const run = await cli(
+    flags,
+    { DATADOG_DISPATCH_RUM_READ: "fixture", DISPATCH_URL: "https://must-not-read.example.test" },
+    preload
+  );
+  expect(run.stderr).toBe("");
+  expect(run.status).toBe(0);
+  expect(run.stdout).toContain("Inbox open configured verdict: pass");
+  expect(run.stdout).toContain("Inbox open all verdict: pass");
+  expect(run.stdout).toContain("https://ci.example.test/build");
+  checkRecord(run.stdout);
+  const record = join(directory, "record.md");
+  await Bun.write(record, run.stdout);
+  expect((await cli(["--check-record", record])).status).toBe(0);
+  const proved = JSON.parse(await Bun.file(manifest).text());
+  for (const mismatch of ["digest", "asset-membership", "unreadable-record"]) {
+    const changed = structuredClone(proved);
+    if (mismatch === "digest") changed.assets[0].buildRecordSha256 = "0".repeat(64);
+    else if (mismatch === "asset-membership") {
+      const wrong = JSON.stringify({
+        commit: repairCommit,
+        assets: [{ path: build, sha256: "f".repeat(64) }],
+      });
+      await Bun.write(provenance, wrong);
+      changed.assets[0].buildRecordSha256 = new Bun.CryptoHasher("sha256")
+        .update(wrong)
+        .digest("hex");
+    } else changed.assets[0].buildRecord = join(directory, "unavailable-build-record.json");
+    await Bun.write(manifest, JSON.stringify(changed));
+    const read = await cli(flags, { DATADOG_DISPATCH_RUM_READ: "fixture" }, preload);
+    expect(read.status).toBe(0);
+    expect(read.stdout).toContain("uncertain provenance: 20");
+    expect(read.stdout).toContain("Inbox open speed condition: pending.");
+  }
+  await Bun.write(provenance, buildRecord);
+  await Bun.write(manifest, JSON.stringify(proved));
+  const incomplete = JSON.parse(await Bun.file(manifest).text());
+  delete incomplete.assets[0].buildRecord;
+  await Bun.write(manifest, JSON.stringify(incomplete));
+  const unknown = await cli(flags, { DATADOG_DISPATCH_RUM_READ: "fixture" }, preload);
+  expect(unknown.status).toBe(0);
+  expect(unknown.stdout).toContain("Inbox open configured verdict: pending");
+  expect(unknown.stdout).toContain("uncertain provenance: 20");
+  await Bun.write(manifest, JSON.stringify(proved));
+  const journal = await cli(
+    [...flags, "--dispatch-url", "https://dispatch.example.test"],
+    { DATADOG_DISPATCH_RUM_READ: "fixture" },
+    preload
+  );
+  expect(journal).toMatchObject({ status: 2, stdout: "" });
+  expect(journal.stderr).toContain("omit --dispatch-url and --tq");
+  await Bun.write(
+    manifest,
+    JSON.stringify({
+      ...proved,
+      previous: [
+        {
+          repair: repairCommit,
+          from: stamp(window.from - 2 * DAY),
+          to: stamp(window.from - DAY),
+          verdict: "unknown",
+          record: "https://record.example.test/old",
+        },
+      ],
+    })
+  );
+  const reset = await cli(flags, { DATADOG_DISPATCH_RUM_READ: "fixture" }, preload);
+  expect(reset).toMatchObject({ status: 2, stdout: "" });
+  expect(reset.stderr).toContain("different repair");
+});
+
+test("a bound without exact visible-before-bound evidence never becomes an unknown-time exception", () => {
+  const bounds = [boundOpen("bound-a"), boundOpen("bound-b"), boundOpen("bound-c")];
+  for (const proof of [
+    { classification: "missing-observation", visibleBeforeBound: true },
+    {
+      classification: "missing-observation",
+      visibleBeforeBound: true,
+      evidence: "https://trace.example.test/no-time",
+    },
+    {
+      classification: "missing-observation",
+      visibleBeforeBound: true,
+      visibleAtMs: 15000,
+      evidence: "https://trace.example.test/too-late",
+    },
+  ]) {
+    const result = judged([...fast(), ...bounds], {
+      inboxRepair: { ...repair, bounds: bounds.map((mark) => ({ event: mark.id, ...proof })) },
+    });
+    expect(result.cohorts.configured).toMatchObject({
+      judged: 23,
+      bound: 3,
+      measuredP90: OVER_BOUND,
+    });
+  }
+});
+
+test("missing or inconsistent raw client identity remains unknown provenance in the R1 population", () => {
+  const marks = [undefined, null, "invalid"].map((asset, i) => {
+    const raw = markEnvelope(
+      `identity-${i}`,
+      window.from + 1000,
+      "dispatch.inbox.open",
+      "/",
+      login,
+      { web_build: asset, duration_ms: 100, press_to_mark_ms: 100, render_source: "element" }
+    );
+    return required(projectMark(raw, { ...scope, everyInboxAsset: true }));
+  });
+  expect(judged([...fast(), ...marks]).cohorts.configured).toMatchObject({
+    uncertain: 3,
+    total: 23,
+  });
+});
+
+test("membership uncertainty may change a numeric miss to a pass and must be evaluated in both directions", () => {
+  const native = [
+    ...fast(17),
+    ...fast(3).map((mark) => ({ ...mark, id: `slow-${mark.id}`, elapsed: 300, pressToMark: 300 })),
+  ];
+  const uncertainFast = fast(10).map((mark) => ({
+    ...mark,
+    id: `optional-${mark.id}`,
+    build: unknownAsset,
+  }));
+  expect(judged(native).cohorts.configured.verdict).toBe("miss");
+  expect(judged([...native, ...uncertainFast]).cohorts.configured.verdict).toBe("unknown");
+});
+
+test("record verdict and server split mutations contradicting event evidence are rejected", () => {
+  const summary = makeReport(
+    input([...fast(), estimated("one"), estimated("two"), estimated("three")])
+  );
+  const markdown = renderReport(summary, [], []);
+  expect(markdown).toContain("Inbox open speed condition: unknown.");
+  expect(() =>
+    checkRecord(
+      markdown.replace(
+        "Inbox open configured verdict: unknown.",
+        "Inbox open configured verdict: pass."
+      )
+    )
+  ).toThrow(/Inbox open verdict/);
+  const server = required(
+    markdown
+      .split("\n")
+      .find((line) =>
+        line.startsWith(`| Inbox open row | Server GET ${ROUTES.ask} | Configured login |`)
+      )
+  );
+  expect(() => checkRecord(markdown.replace(server, server.replace("| 0 |", "| 1 |")))).toThrow(
+    /Inbox open server/
+  );
+});
+
+test("scoped comment and issue-message GETs join their exact press without changing published format-five requirements", () => {
+  const routes = ["/api/v1/comments/{id}", "/api/v1/issues/{key}/messages/{id}"];
+  const marks = [];
+  const requests = [];
+  for (const [routeIndex, route] of routes.entries()) {
+    for (let i = 0; i < 20; ++i) {
+      const id = `00000000-0000-4000-8000-${String(routeIndex * 100 + i).padStart(12, "0")}`;
+      marks.push(
+        open(`scoped-${routeIndex}-${i}`, { request_id: id, request_route: route, request_ms: 25 })
+      );
+      requests.push(
+        required(
+          projectRequest({
+            timestamp: stamp(window.from + 995),
+            jsonPayload: {
+              msg: "dispatch: request",
+              caller: login,
+              caller_kind: "user",
+              method: "GET",
+              status: 200,
+              route,
+              path: route.replace("{key}", "EXAMPLE-12").replace("{id}", id),
+              request_id: id,
+              web_build: build,
+              elapsed_ms: 10,
+            },
+          })
+        )
+      );
+    }
+  }
+  const summary = makeReport({ ...input(marks), requests });
+  for (const route of routes)
+    expect(figures(summary.rows, "inbox-open", "configured", `Server GET ${route}`).count).toBe(20);
+  const markdown = renderReport(summary, [], []);
+  expect(markdown).toContain("Timing report format: 6.");
+  checkRecord(markdown);
+});
+
+test("joint uncertainty agrees with exhaustive eligibility and time assignments at the target boundary", () => {
+  for (const slowCount of [0, 1, 2, 3, 4]) {
+    const native = fast().map((mark, i) =>
+      i < slowCount ? { ...mark, elapsed: 300, pressToMark: 300 } : mark
+    );
+    const optional = [
+      open("optional-fast", {}, unknownAsset),
+      open("optional-slow", { duration_ms: 300, press_to_mark_ms: 300 }, unknownAsset),
+      estimated("optional-unknown", "unsupported", unknownAsset),
+    ];
+    const requiredUnknown = [estimated("required-unknown")];
+    let assignments: number[][] = [
+      Array.from({ length: 20 }, (_, i) => (i < slowCount ? 300 : 100)),
+    ];
+    for (const choices of [[100], [300], [0, 300]]) {
+      assignments = assignments.flatMap((values) => [
+        values,
+        ...choices.map((value) => [...values, value]),
+      ]);
+    }
+    assignments = assignments.flatMap((values) => [
+      [...values, 0],
+      [...values, 300],
+    ]);
+    const answers = new Set(
+      assignments.map((values) =>
+        values.filter((ms) => ms > 200).length * 10 <= values.length ? "pass" : "miss"
+      )
+    );
+    const expected = answers.size === 1 ? [...answers][0] : "unknown";
+    expect(judged([...native, ...optional, ...requiredUnknown]).cohorts.configured.verdict).toBe(
+      expected
+    );
+  }
+});
+
+test("pooled p90 uses original readings, not an average of per-asset figures, with each asset's own sampling floor", () => {
+  const marks = [
+    ...fast(),
+    ...fast().map((mark) => ({
+      ...mark,
+      id: `second-${mark.id}`,
+      build: otherBuild,
+      elapsed: 300,
+      pressToMark: 300,
+    })),
+  ];
+  const result = judged(marks);
+  expect(result.cohorts.configured).toMatchObject({
+    judged: 40,
+    measuredP90: 300,
+    verdict: "miss",
+  });
+  expect(result.assets.map((asset) => asset.cohorts.configured)).toEqual([
+    { count: 20, median: 100, p90: 100, max: 100 },
+    { count: 20, median: 300, p90: 300, max: 300 },
+  ]);
+});
+
+test("offline checking binds the window to its repair and event eligibility to independent asset provenance", () => {
+  const markdown = renderReport(makeReport(input()), [], []);
+  expect(() =>
+    checkRecord(markdown.replace(`"since":${window.from}`, `"since":${window.from - DAY}`))
+  ).toThrow(/Inbox open/);
+  expect(() =>
+    checkRecord(markdown.replace('"containsRepair":true', '"containsRepair":false'))
+  ).toThrow(/Inbox open/);
+});

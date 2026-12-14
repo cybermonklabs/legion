@@ -1,0 +1,1516 @@
+/*
+ * The report of `inbox-open-press.multiprocess.e2e.ts`, and the gates of the Verification's check
+ * `c-open` over its stored run:
+ *
+ *   bun e2e/acceptance/inbox-open-press-report.ts <out> [<dist>]
+ *   bun e2e/acceptance/inbox-open-press-report.ts --compare-stored <out>
+ *
+ * <out> is the spec's output directory, whose files `inbox-open-press-record.ts` names, with
+ * `server.log`, the access log of the stack the spec ran against. The report prints Markdown,
+ * writes `<out>/report.json`, and exits 1 when a gate failed, otherwise 3 when a percentile gate was
+ * not decided (never a pass), otherwise 0.
+ * With `--compare-stored`, it prints JSON comparing the stored `report.json` with a fresh
+ * judgement, writes no `report.json`, and exits 0 when unchanged or 1 when changed.
+ *
+ * The gates (`judgeRun`) read the stored run alone, with no web build, for each case (layout and
+ * kind) the run names or holds presses of, in each sequence:
+ * - `marks`: the receiver took a copy of the page's own `dispatch.inbox.open` mark (same RUM
+ *   session, the page's context, with the SDK's `web_build`). A copy the receiver never took
+ *   fails, and so does a completed open the page made no mark for.
+ * - `native`: a measured mark is Chromium's element paint of the whole result: at the mark the
+ *   result was visible and held every turn of its thread, drawn or behind its fold. A staged
+ *   thread is held, at the mark, to its own complete GET, the seed's IDs, and the base's fold for
+ *   the reader's row as the driver last read it
+ *   before the press (`expectedThread`, `threadViewProblems`): each reply drawn carries the read's
+ *   ID and words at its place, the fold is the base's, every reply not drawn has a stand-in that
+ *   is out of view and stands below the view, and no body in view waits on its Markdown or is
+ *   drawn as raw Markdown. A missing read, row, seed or thread is a failure. A frame estimate, or
+ *   a mark the production reader reads no timing from, has no element paint.
+ * - `bound`: a run over the bound (a mark at the bound, or, with no copy the receiver took, the
+ *   pane's state at the bound or a press that lasted the bound) is late content, a missing paint
+ *   observation, or unknown from its evidence; an unknown one is unexplained and fails. Late
+ *   content ranks above every time; the others have unknown time.
+ * - `membership`: a comment read that holds any comment of the selected thread holds no other.
+ * - `driver`: the press selected the row it pressed. A press that did not is judged by this gate
+ *   alone, with unknown time. A repeated sequence with enough samples must contain dispatched
+ *   pointer and keyboard opens; a requested keyboard mode that fell back to clicks is insufficient.
+ * - `p90`: the 90th percentile of the native times, a late-content run above every time, is at
+ *   most `GATE_P90_MS`, decided only on the production seed with `REQUIRED_PRESSES` presses, and
+ *   only where it holds whatever each open of unknown time took.
+ *
+ * <dist>, the web build the stack served with its source maps in `source-maps/`, adds the
+ * attribution of each press that kept its CPU profile and trace (profile mode), from its input to
+ * its probe's draw:
+ * - `before_request`: from the input to the start of the row's own read (the read whose answer the
+ *   result is drawn from, `OWN_READS`), or the whole press when it makes no such read;
+ * - `request`: from the read's start to its first byte (Resource Timing), of which `server` is the
+ *   handler's own time from the access log (`elapsed_ms`) and `network` the rest;
+ * - `transfer`: from the first byte to the last;
+ * - `parse`: the body's read and `JSON.parse` (the probe's wrapped `Response.prototype.json`);
+ * - `draw`: from the parse's end to the draw.
+ * Beside them: every other read the press waited on, the main thread's self time by trace event
+ * in each phase of the press, and the CPU profile's self time in it by source module and
+ * function, through the build's source maps.
+ */
+
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import {
+  type Mark,
+  projectMark,
+  stamp,
+  TimingError,
+} from "../../scripts/expert-path/expert-path-inputs";
+import { RENDER_SOURCE, TIMING_MARK } from "../../web/src/lib/timing-contract";
+import {
+  BOUND_MS,
+  COMMENT_READ,
+  expectedThread,
+  GATE_P90_MS,
+  LAYOUT_NAMES,
+  type Layout,
+  type Mode,
+  type PressRecord,
+  REQUIRED_PRESSES,
+  type RecordedSeed,
+  type ResourceEntry,
+  type RumActionEvent,
+  type RunHead,
+  type RunShape,
+  SEQUENCES,
+  type Sequence,
+  threadViewProblems,
+} from "../inbox-open-press-record";
+import {
+  COMMENT_KINDS,
+  type ListSize,
+  PRESS_KINDS,
+  type PressKind,
+  type PressSeed,
+} from "../inbox-open-press-seed";
+
+// --- the gates ---------------------------------------------------------------------------------
+
+export type GateName = "marks" | "native" | "bound" | "membership" | "driver" | "p90";
+/** `not gating`: a profile run's percentile, which holds the profiler's and the trace's own work
+ *  and so decides nothing; only a gate run's percentile is the qualifying one. */
+export type Decision = "pass" | "fail" | "not decided" | "not gating";
+export type BoundClass = "late content" | "missing paint observation" | "unknown";
+/** How the production reader reads the receiver's copy of a mark: `native` a duration to the
+ *  result's element paint, `estimate` a duration to a frame estimate, `bound` a run over the
+ *  bound, `invalid` no timing. */
+export type MarkClass = "native" | "estimate" | "bound" | "invalid";
+export type Readiness = "ready" | "mark before the complete result" | "no element paint";
+
+export interface PressJudgement {
+  readonly layout: Layout;
+  readonly kind: PressKind;
+  readonly sequence: Sequence;
+  readonly index: number;
+  readonly outcome: "completed" | "bound" | "no mark" | "driver error";
+  readonly landed: string | null;
+  readonly mark: "delivered" | "undelivered" | "none";
+  readonly markClass: MarkClass | null;
+  /** The judged time: a native duration, +Infinity for late content, null where unknown. */
+  readonly ms: number | null;
+  readonly boundClass: BoundClass | null;
+  readonly native: Readiness | null;
+  /** Why the thread is not proved complete at the mark; missing evidence is not an observation
+   *  of zero turns or pending bodies. */
+  readonly completeness: readonly string[];
+  readonly thread: {
+    readonly read: number;
+    readonly drawn: number;
+    readonly folded: number;
+  } | null;
+  /** A null foreign count with an error means the required body proof was unavailable. */
+  readonly membership: readonly {
+    readonly url: string;
+    readonly foreign: number | null;
+    readonly error?: string;
+  }[];
+}
+
+export interface SequenceJudgement {
+  readonly layout: Layout;
+  readonly kind: PressKind;
+  readonly sequence: Sequence;
+  readonly n: number;
+  /** Over the judged times alone: native durations, and late content above every one. */
+  readonly p50: number | null;
+  readonly p90: number | null;
+  readonly max: number | null;
+  /** The 90th percentile with each open of unknown time taken as 0 and as over the bound. */
+  readonly p90Range: readonly [number, number] | null;
+  readonly p90Note: string | null;
+  readonly gates: Readonly<Record<GateName, Decision>>;
+  readonly counts: {
+    readonly noElementPaint: number;
+    readonly lateContent: number;
+    readonly missingPaint: number;
+    readonly unknownBound: number;
+    readonly undelivered: number;
+    readonly noMark: number;
+    readonly driverErrors: number;
+  };
+}
+
+export interface GateFailure {
+  readonly gate: GateName;
+  readonly layout: Layout;
+  readonly kind: PressKind;
+  readonly sequence: Sequence;
+  readonly detail: string;
+}
+
+/** A list the production seed left under its target in one unit. */
+export interface CoverageShortfall {
+  readonly list: string;
+  readonly unit: keyof ListSize;
+  readonly size: number;
+  readonly target: number;
+}
+
+export interface Judgement {
+  readonly verdict: Decision;
+  readonly exitCode: 0 | 1 | 3;
+  readonly failures: readonly GateFailure[];
+  /** The `coverage` gate: every unit of every list of a production seed at least its target. A
+   *  small seed is held to none. */
+  readonly coverage: readonly CoverageShortfall[];
+  readonly sequences: readonly SequenceJudgement[];
+  readonly presses: readonly PressJudgement[];
+}
+
+export interface RunInput {
+  /** A run named without a mode is a gate run. */
+  readonly run: Pick<RunShape, "layouts" | "kinds"> & Partial<Pick<RunShape, "mode">>;
+  readonly seed: Pick<PressSeed, "size" | "members" | "lists"> &
+    Partial<Pick<RecordedSeed, "askThreads">>;
+  readonly rum: readonly RumActionEvent[];
+  readonly presses: readonly PressRecord[];
+}
+
+const RUM_ENVIRONMENT = "inbox-open-press";
+
+function quantile(values: readonly number[], q: number): number | null {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((left, right) => left - right);
+  return sorted[Math.min(sorted.length - 1, Math.ceil(q * sorted.length) - 1)] ?? null;
+}
+
+const shown = (value: number | null) =>
+  value === null ? "—" : value === Number.POSITIVE_INFINITY ? "over the bound" : value.toFixed(0);
+
+/** The index in `rum` of the receiver's copy of the press's own mark, which no earlier press took.
+ *  The SDK adds `web_build` from its global context to the page's context. */
+function receiverCopy(
+  press: PressRecord,
+  rum: readonly RumActionEvent[],
+  taken: Set<number>
+): number | undefined {
+  const { mark, session } = press;
+  if (mark === null || session === null) return undefined;
+  const found = rum.findIndex((event, index) => {
+    const context = event.context;
+    return (
+      !taken.has(index) &&
+      event.action.type === "custom" &&
+      event.action.target?.name === TIMING_MARK.inboxOpen &&
+      event.session.id === session &&
+      typeof context?.web_build === "string" &&
+      Object.entries(mark.context).every(([key, value]) => isDeepStrictEqual(context[key], value))
+    );
+  });
+  if (found === -1) return undefined;
+  taken.add(found);
+  return found;
+}
+
+/** The production reader's projection of a receiver copy, wrapped as the Datadog API event it
+ *  reads: the SDK's event under `attributes.attributes`, beside its time and its env and version
+ *  tags. */
+function projected(event: RumActionEvent, index: number): Mark | undefined {
+  const build = String(event.context?.web_build);
+  try {
+    return projectMark(
+      {
+        attributes: {
+          attributes: event,
+          tags: [`env:${RUM_ENVIRONMENT}`, `version:${build.toLowerCase()}`],
+          timestamp: stamp(event.date),
+        },
+        id: `rum:${index}`,
+        type: "rum",
+      },
+      { application: event.application.id, builds: [build], environment: RUM_ENVIRONMENT, site: "" }
+    );
+  } catch (error) {
+    // The reader refuses an action with no signed-in login, which gives the press no timing.
+    if (error instanceof TimingError) return undefined;
+    throw error;
+  }
+}
+
+function markClassOf(mark: Mark | undefined): MarkClass {
+  if (mark?.overBound === true) return "bound";
+  if (mark?.elapsed !== undefined && mark.render === RENDER_SOURCE.element) return "native";
+  if (mark?.elapsed !== undefined && mark.render === RENDER_SOURCE.frameBound) return "estimate";
+  return "invalid";
+}
+
+function boundClassOf({ atBound, inputAt, probe }: PressRecord): BoundClass {
+  if (probe !== null) {
+    if (probe.found === null) return "late content";
+    if (inputAt === null) return "unknown";
+    return probe.found - inputAt < BOUND_MS ? "missing paint observation" : "late content";
+  }
+  if (atBound === null) return "unknown";
+  const { scroller } = atBound;
+  // A result in the scroller's view at the bound may have painted with no observation of it:
+  // only profile mode's probe can tell.
+  const inView = atBound.matches.some(
+    ({ box, hiddenBy, visible }) =>
+      visible &&
+      hiddenBy === null &&
+      box !== null &&
+      (scroller === null || (box.bottom > scroller.top && box.top < scroller.bottom))
+  );
+  return inView ? "unknown" : "late content";
+}
+
+function readinessOf(
+  { atMark }: PressRecord,
+  markClass: MarkClass | null,
+  thread: readonly string[] | undefined,
+  completeness: readonly string[]
+): Readiness | null {
+  if (markClass === "estimate" || markClass === "invalid") return "no element paint";
+  if (markClass !== "native") return null;
+  const complete =
+    atMark?.visible === true &&
+    completeness.length === 0 &&
+    (thread === undefined ||
+      atMark.thread != null ||
+      (atMark.turns.every((turn) => thread.includes(turn)) &&
+        atMark.turns.length + atMark.folded === thread.length));
+  return complete ? "ready" : "mark before the complete result";
+}
+
+/** A whole view keeps the original seed-order path only if it observed no deferred or incomplete
+ *  content; stored base records predate those observations and keep their strict turn/fold proof. */
+function threadAtMark(
+  press: PressRecord,
+  seed: RunInput["seed"]
+): Pick<PressJudgement, "completeness" | "thread"> {
+  const members = seed.members[press.row.row];
+  const view = press.atMark?.thread;
+  if (
+    press.kind !== "answered-ask" &&
+    !COMMENT_KINDS[press.kind] &&
+    press.kind !== "issue-message" &&
+    press.kind !== "agent"
+  )
+    return { completeness: [], thread: null };
+  const unavailable = press.responses.flatMap(({ url, bodyError }) =>
+    bodyError === undefined ? [] : [`body proof unavailable: ${url}: ${bodyError}`]
+  );
+  if (unavailable.length > 0) return { completeness: unavailable, thread: null };
+  const atMark = press.atMark;
+  const accounted =
+    members !== undefined &&
+    atMark !== null &&
+    atMark.turns.length + atMark.folded === members.length &&
+    atMark.turns.every((turn) => members.includes(turn));
+  const observedComplete =
+    view == null
+      ? atMark?.standIns === undefined || atMark.standIns === 0
+      : atMark !== null &&
+        members !== undefined &&
+        atMark.turns.every(
+          (turn, index) =>
+            index === 0 || members.indexOf(atMark.turns[index - 1] ?? "") < members.indexOf(turn)
+        ) &&
+        atMark.standIns === 0 &&
+        view.drawn === atMark.turns.length &&
+        view.replies.length === view.drawn &&
+        view.replies.every(
+          (reply, index) => reply.index === index && reply.id === atMark.turns[index]
+        ) &&
+        view.folds.every(
+          ({ count, open }) => !open && count !== null && Number.isSafeInteger(count) && count >= 0
+        ) &&
+        view.folds.reduce((sum, fold) => sum + (fold.count ?? 0), 0) === atMark.folded &&
+        view.standIns === 0 &&
+        view.standInsInView === 0 &&
+        view.pendingInView === 0 &&
+        view.rawInView === 0 &&
+        typeof view.tailInView === "boolean";
+  if (press.kind !== "answered-ask" && accounted && observedComplete) {
+    return { completeness: [], thread: null };
+  }
+  const { expected, problems } = expectedThread(
+    press.askRead,
+    press.threadRow,
+    press.kind === "answered-ask" ? seed.askThreads?.[press.row.row] : members
+  );
+  const thread =
+    view == null || press.askRead == null
+      ? null
+      : {
+          drawn: view.drawn,
+          folded: view.folds[0]?.count ?? 0,
+          read: press.askRead.replies.length + (press.askRead.root === undefined ? 0 : 1),
+        };
+  const completeness = [...problems];
+  if (view == null) completeness.push("no thread view at the mark");
+  else if (expected !== undefined) completeness.push(...threadViewProblems(expected, view));
+  return { completeness, thread };
+}
+
+function membershipOf(
+  press: PressRecord,
+  members: RunInput["seed"]["members"]
+): PressJudgement["membership"] {
+  if (!COMMENT_KINDS[press.kind]) return [];
+  const thread = members[press.row.row];
+  if (thread === undefined) {
+    throw new Error(`The seed names no members of the ${press.kind} row ${press.row.row}.`);
+  }
+  const own = new Set(thread);
+  return press.responses.flatMap<PressJudgement["membership"][number]>(
+    ({ url, method, status, commentIds, bodyError }) => {
+      const required =
+        method === "GET" &&
+        status >= 200 &&
+        status < 300 &&
+        COMMENT_READ.test(new URL(url).pathname);
+      if (required && (bodyError !== undefined || commentIds === undefined)) {
+        return [{ error: bodyError ?? "comment membership body unavailable", foreign: null, url }];
+      }
+      if (commentIds === undefined) return [];
+      const foreign = commentIds.filter((id) => !own.has(id)).length;
+      return foreign > 0 && foreign < commentIds.length ? [{ foreign, url }] : [];
+    }
+  );
+}
+
+function judgePress(
+  press: PressRecord,
+  seed: RunInput["seed"],
+  rum: readonly RumActionEvent[],
+  taken: Set<number>
+): PressJudgement {
+  const copy = receiverCopy(press, rum, taken);
+  const event = copy === undefined ? undefined : rum[copy];
+  const mark = event === undefined || copy === undefined ? undefined : projected(event, copy);
+  const markClass = event === undefined ? null : markClassOf(mark);
+  const reachedBound = press.inputAt !== null && press.endedAt - press.inputAt >= BOUND_MS;
+  const boundRun =
+    markClass === "bound" || (event === undefined && (press.atBound !== null || reachedBound));
+  const boundClass = boundRun ? boundClassOf(press) : null;
+  const driverError = press.landed !== press.row.row;
+  const { completeness, thread } =
+    markClass === "native" ? threadAtMark(press, seed) : { completeness: [], thread: null };
+  return {
+    boundClass,
+    completeness,
+    index: press.index,
+    kind: press.kind,
+    landed: press.landed,
+    layout: press.layout,
+    mark: event !== undefined ? "delivered" : press.mark === null ? "none" : "undelivered",
+    markClass,
+    membership: driverError ? [] : membershipOf(press, seed.members),
+    ms: driverError
+      ? null
+      : boundClass === "late content"
+        ? Number.POSITIVE_INFINITY
+        : markClass === "native"
+          ? (mark?.elapsed ?? null)
+          : null,
+    native: readinessOf(press, markClass, seed.members[press.row.row], completeness),
+    outcome: driverError
+      ? "driver error"
+      : boundRun
+        ? "bound"
+        : event === undefined
+          ? "no mark"
+          : "completed",
+    sequence: press.sequence,
+    thread,
+  };
+}
+
+function judgeSequence(
+  layout: Layout,
+  kind: PressKind,
+  sequence: Sequence,
+  presses: readonly PressJudgement[],
+  size: RunInput["seed"]["size"],
+  mode: Mode,
+  inputs: readonly PressRecord["input"][]
+): { judgement: SequenceJudgement; failures: GateFailure[] } {
+  const counted = presses.filter((press) => press.outcome !== "driver error");
+  const offending: Record<Exclude<GateName, "p90">, [PressJudgement, string][]> = {
+    bound: counted.flatMap((press) =>
+      press.boundClass === "unknown" ? [[press, "unexplained"]] : []
+    ),
+    driver: presses.flatMap((press) =>
+      press.outcome === "driver error" ? [[press, `landed on ${press.landed ?? "no row"}`]] : []
+    ),
+    marks: counted.flatMap((press) =>
+      press.mark === "undelivered" || press.outcome === "no mark" ? [[press, press.mark]] : []
+    ),
+    membership: counted.flatMap((press) =>
+      press.membership.map(({ url, foreign, error }): [PressJudgement, string] => [
+        press,
+        error === undefined
+          ? `${url} held ${foreign} comments of other threads`
+          : `${url}: ${error}`,
+      ])
+    ),
+    native: counted.flatMap((press) =>
+      press.native !== null && press.native !== "ready"
+        ? [
+            [
+              press,
+              press.completeness.length === 0
+                ? press.native
+                : `${press.native}: ${press.completeness.join("; ")}`,
+            ],
+          ]
+        : []
+    ),
+  };
+  const values = presses.flatMap((press) => (press.ms === null ? [] : [press.ms]));
+  const unknown = presses.length - values.length;
+  const low = quantile([...values, ...Array<number>(unknown).fill(0)], 0.9);
+  const high = quantile([...values, ...Array<number>(unknown).fill(Number.POSITIVE_INFINITY)], 0.9);
+  const range: [number, number] | null = low === null || high === null ? null : [low, high];
+  const p90 = ((): { decision: Decision; note: string | null } => {
+    if (mode === "profile") {
+      return {
+        decision: "not gating",
+        note: "a profile run, whose times hold the profiler's and the trace's own work",
+      };
+    }
+    if (size !== "production") return { decision: "not decided", note: `a ${size} seed` };
+    if (presses.length < REQUIRED_PRESSES || range === null) {
+      return { decision: "not decided", note: `${presses.length} presses of ${REQUIRED_PRESSES}` };
+    }
+    const [lowest, highest] = range;
+    const between =
+      unknown === 0 ? `${shown(lowest)} ms` : `${shown(lowest)} to ${shown(highest)} ms`;
+    if (highest <= GATE_P90_MS) return { decision: "pass", note: null };
+    if (lowest > GATE_P90_MS)
+      return { decision: "fail", note: `the 90th percentile is ${between}` };
+    return {
+      decision: "not decided",
+      note: `${unknown} opens of unknown time put the 90th percentile at ${between}`,
+    };
+  })();
+  const pointerInputs = inputs.filter((input) => input.kind === "pointer").length;
+  const keyboardInputs = inputs.filter(
+    (input) => input.kind === "keys" && input.keys.length > 0
+  ).length;
+  const missingMixedInputs =
+    sequence === "repeated" &&
+    presses.length >= REQUIRED_PRESSES &&
+    (pointerInputs === 0 || keyboardInputs === 0);
+  const gates: Record<GateName, Decision> = {
+    bound: offending.bound.length > 0 ? "fail" : "pass",
+    driver: offending.driver.length > 0 || missingMixedInputs ? "fail" : "pass",
+    marks: offending.marks.length > 0 ? "fail" : "pass",
+    membership: offending.membership.length > 0 ? "fail" : "pass",
+    native: offending.native.length > 0 ? "fail" : "pass",
+    p90: p90.decision,
+  };
+  const failures: GateFailure[] = Object.entries(offending).flatMap(([gate, entries]) =>
+    entries.length === 0
+      ? []
+      : [
+          {
+            detail: entries
+              .map(([press, why]) => `${press.sequence}-${press.index} (${why})`)
+              .join(", "),
+            gate: gate as GateName,
+            kind,
+            layout,
+            sequence,
+          },
+        ]
+  );
+  if (p90.decision === "fail") {
+    failures.push({ detail: p90.note ?? "", gate: "p90", kind, layout, sequence });
+  }
+  if (missingMixedInputs) {
+    failures.push({
+      detail: `mixed inputs required; dispatched ${pointerInputs} pointer and ${keyboardInputs} keyboard opens`,
+      gate: "driver",
+      kind,
+      layout,
+      sequence,
+    });
+  }
+  const count = (test: (press: PressJudgement) => boolean) => presses.filter(test).length;
+  return {
+    failures,
+    judgement: {
+      counts: {
+        driverErrors: offending.driver.length,
+        lateContent: count((press) => press.boundClass === "late content"),
+        missingPaint: count((press) => press.boundClass === "missing paint observation"),
+        noElementPaint: count((press) => press.native === "no element paint"),
+        noMark: count((press) => press.mark === "none"),
+        undelivered: count((press) => press.mark === "undelivered"),
+        unknownBound: count((press) => press.boundClass === "unknown"),
+      },
+      gates,
+      kind,
+      layout,
+      max: quantile(values, 1),
+      n: presses.length,
+      p50: quantile(values, 0.5),
+      p90: quantile(values, 0.9),
+      p90Note: p90.note,
+      p90Range: range,
+      sequence,
+    },
+  };
+}
+
+/** The gates of `c-open` over a stored run, for each case the run names or holds presses of. */
+export function judgeRun({ presses, rum, run, seed }: RunInput): Judgement {
+  const taken = new Set<number>();
+  const judged = presses.map((press) => judgePress(press, seed, rum, taken));
+  const cases = new Set(
+    run.layouts.flatMap((layout) => run.kinds.map((kind) => `${layout}/${kind}`))
+  );
+  for (const press of presses) cases.add(`${press.layout}/${press.kind}`);
+  const sequences: SequenceJudgement[] = [];
+  const failures: GateFailure[] = [];
+  for (const layout of LAYOUT_NAMES) {
+    for (const kind of PRESS_KINDS) {
+      if (!cases.has(`${layout}/${kind}`)) continue;
+      for (const sequence of SEQUENCES) {
+        const result = judgeSequence(
+          layout,
+          kind,
+          sequence,
+          judged.filter(
+            (press) => press.layout === layout && press.kind === kind && press.sequence === sequence
+          ),
+          seed.size,
+          run.mode ?? "gate",
+          presses
+            .filter(
+              (press) =>
+                press.layout === layout && press.kind === kind && press.sequence === sequence
+            )
+            .map((press) => press.input)
+        );
+        sequences.push(result.judgement);
+        failures.push(...result.failures);
+      }
+    }
+  }
+  const undecided = sequences.some((entry) => entry.gates.p90 === "not decided");
+  const coverage =
+    seed.size === "production"
+      ? Object.entries(seed.lists).flatMap(([list, { size, target }]) =>
+          (Object.keys(target) as (keyof ListSize)[]).flatMap((unit) => {
+            const wanted = target[unit];
+            return wanted !== undefined && size[unit] < wanted
+              ? [{ list, size: size[unit], target: wanted, unit }]
+              : [];
+          })
+        )
+      : [];
+  const [verdict, exitCode]: [Decision, Judgement["exitCode"]] =
+    failures.length > 0 || coverage.length > 0
+      ? ["fail", 1]
+      : undecided
+        ? ["not decided", 3]
+        : ["pass", 0];
+  return { coverage, exitCode, failures, presses: judged, sequences, verdict };
+}
+
+// --- the stored run ----------------------------------------------------------------------------
+
+interface StoredRun {
+  readonly head: RunHead;
+  readonly run: RunShape;
+  readonly seed: PressSeed & Partial<Pick<RecordedSeed, "askThreads">>;
+  readonly rum: readonly RumActionEvent[];
+  readonly presses: readonly PressRecord[];
+}
+
+function readJson<T>(path: string): T {
+  return JSON.parse(readFileSync(path, "utf8")) as T;
+}
+
+const PRESS_FILE = /^(first|repeated)-(\d+)\.json$/;
+
+function readRun(out: string): StoredRun {
+  const presses: PressRecord[] = [];
+  for (const layout of LAYOUT_NAMES) {
+    for (const kind of PRESS_KINDS) {
+      const directory = join(out, layout, kind);
+      if (!existsSync(directory)) continue;
+      const files = readdirSync(directory).filter((file) => PRESS_FILE.test(file));
+      const records = files.map((file) => readJson<PressRecord>(join(directory, file)));
+      records.sort(
+        (left, right) =>
+          SEQUENCES.indexOf(left.sequence) - SEQUENCES.indexOf(right.sequence) ||
+          left.index - right.index
+      );
+      presses.push(...records);
+    }
+  }
+  return {
+    head: readJson(join(out, "head.json")),
+    presses,
+    rum: readJson(join(out, "rum.json")),
+    run: readJson(join(out, "run.json")),
+    seed: readJson(join(out, "seed.json")),
+  };
+}
+
+// --- the access log ----------------------------------------------------------------------------
+
+interface AccessLine {
+  readonly time: string;
+  readonly path: string;
+  readonly userAgent: string;
+  readonly requestId: string | undefined;
+  readonly elapsedMs: number;
+  readonly dbMs: number;
+  readonly dbCalls: number;
+  readonly dbWaitMs: number;
+  readonly bytes: number;
+}
+
+function field(line: string, name: string): string | undefined {
+  const match = new RegExp(`(?:^| )${name}=("(?:[^"\\\\]|\\\\.)*"|\\S+)`).exec(line);
+  if (match?.[1] === undefined) return undefined;
+  return match[1].startsWith('"') ? (JSON.parse(match[1]) as string) : match[1];
+}
+
+function accessLines(out: string): AccessLine[] {
+  const path = join(out, "server.log");
+  if (!existsSync(path)) return [];
+  return readFileSync(path, "utf8")
+    .split("\n")
+    .filter(
+      (line) => line.includes('msg="dispatch: request"') && line.includes("inbox-open-press/")
+    )
+    .map((line) => ({
+      bytes: Number(field(line, "bytes") ?? "0"),
+      dbCalls: Number(field(line, "db_calls") ?? "0"),
+      dbMs: Number(field(line, "db_ms") ?? "0"),
+      dbWaitMs: Number(field(line, "db_wait_ms") ?? "0"),
+      elapsedMs: Number(field(line, "elapsed_ms") ?? "0"),
+      path: field(line, "path") ?? "",
+      requestId: field(line, "request_id"),
+      time: field(line, "time") ?? "",
+      userAgent: field(line, "user_agent") ?? "",
+    }));
+}
+
+/** The access line of each request the press made from its input: by the timing ID of its
+ *  response, else by the press's user agent, the path and the press's time. Responses pair with
+ *  the press's resources, those before the input first, by URL in order. */
+function pressLines(
+  press: PressRecord,
+  access: readonly AccessLine[],
+  used: Set<AccessLine>
+): Map<ResourceEntry, AccessLine> {
+  const responses = [...press.responses];
+  const timingIds = new Map<ResourceEntry, string | null>();
+  for (const resource of [...press.prePress, ...press.resources]) {
+    const at = responses.findIndex((response) => response.url === resource.name);
+    if (at === -1) continue;
+    timingIds.set(resource, responses[at]?.timingId ?? null);
+    responses.splice(at, 1);
+  }
+  const lines = new Map<ResourceEntry, AccessLine>();
+  for (const resource of press.resources) {
+    const timingId = timingIds.get(resource);
+    const path = new URL(resource.name).pathname;
+    const line =
+      (timingId ? access.find((entry) => entry.requestId === timingId) : undefined) ??
+      access.find(
+        (entry) =>
+          !used.has(entry) &&
+          entry.userAgent === press.userAgent &&
+          entry.path === path &&
+          Date.parse(entry.time) >= press.clickedAt - 1_000 &&
+          Date.parse(entry.time) <= press.clickedAt + BOUND_MS + 5_000
+      );
+    if (line === undefined) continue;
+    used.add(line);
+    lines.set(resource, line);
+  }
+  return lines;
+}
+
+interface PressUsage {
+  readonly layout: Layout;
+  readonly kind: PressKind;
+  readonly sequence: Sequence;
+  readonly index: number;
+  readonly requests: number;
+  readonly encodedBytes: number;
+  readonly decodedBytes: number;
+  /** The handler time of the requests joined to an access line, `joined` of `requests`. */
+  readonly handlerMs: number;
+  readonly joined: number;
+}
+
+function usageOf(press: PressRecord, lines: Map<ResourceEntry, AccessLine>): PressUsage {
+  const sum = (values: readonly number[]) => values.reduce((total, value) => total + value, 0);
+  return {
+    decodedBytes: sum(press.resources.map((resource) => resource.decodedBodySize)),
+    handlerMs: sum([...lines.values()].map((line) => line.elapsedMs)),
+    index: press.index,
+    joined: lines.size,
+    kind: press.kind,
+    layout: press.layout,
+    requests: press.resources.length,
+    sequence: press.sequence,
+    encodedBytes: sum(press.resources.map((resource) => resource.encodedBodySize)),
+  };
+}
+
+// --- attribution: source maps ------------------------------------------------------------------
+
+interface ProfileNode {
+  readonly id: number;
+  readonly callFrame: {
+    functionName: string;
+    url: string;
+    lineNumber: number;
+    columnNumber: number;
+  };
+}
+
+type TraceMapping = {
+  TraceMap: new (map: string) => unknown;
+  originalPositionFor: (
+    map: unknown,
+    position: { line: number; column: number }
+  ) => { source: string | null; line: number | null; name: string | null };
+};
+
+/** The source-map reader Vite installs, found in Bun's store, since `@legion/dispatch` does not
+ *  declare it and an isolated install links only declared packages (as
+ *  `scripts/e2e/dispatch-browser-timing/placement-profile.mjs` finds it). */
+async function traceMapping(): Promise<TraceMapping> {
+  const store = join(process.cwd(), "../../node_modules/.bun");
+  const found = readdirSync(store)
+    .filter((name) => name.startsWith("@jridgewell+trace-mapping@"))
+    .sort()
+    .at(-1);
+  if (found === undefined) throw new Error(`no @jridgewell/trace-mapping under ${store}`);
+  return (await import(
+    join(store, found, "node_modules/@jridgewell/trace-mapping/dist/trace-mapping.mjs")
+  )) as TraceMapping;
+}
+
+type PlaceOf = (frame: ProfileNode["callFrame"]) => { module: string; fn: string };
+
+/** A frame's place in the source: its module (a package, or a file of this repository) and its
+ *  function, through the build's source map. */
+function sourcePlaces(mapping: TraceMapping, dist: string): PlaceOf {
+  const maps = new Map<string, unknown>();
+  const mapFor = (url: string): unknown => {
+    const file = basename(new URL(url, "http://x").pathname);
+    if (!maps.has(file)) {
+      const path = join(dist, "source-maps", `${file}.map`);
+      maps.set(file, existsSync(path) ? new mapping.TraceMap(readFileSync(path, "utf8")) : null);
+    }
+    return maps.get(file);
+  };
+  return (frame) => {
+    if (frame.url === "") {
+      return { fn: frame.functionName || "(anonymous)", module: frame.functionName || "(native)" };
+    }
+    const map = mapFor(frame.url);
+    if (map === null || map === undefined) {
+      return { fn: frame.functionName || "(anonymous)", module: basename(frame.url) };
+    }
+    const position = mapping.originalPositionFor(map, {
+      column: frame.columnNumber,
+      line: frame.lineNumber + 1,
+    });
+    const source = position.source ?? basename(frame.url);
+    const packageMatch = /node_modules\/(?:\.bun\/[^/]+\/node_modules\/)?((?:@[^/]+\/)?[^/]+)/.exec(
+      source
+    );
+    const module = packageMatch?.[1] ?? source.replace(/^.*?packages\//, "packages/");
+    return {
+      fn: `${frame.functionName || position.name || "(anonymous)"} ${module}:${position.line ?? "?"}`,
+      module,
+    };
+  };
+}
+
+// --- attribution: the trace --------------------------------------------------------------------
+
+interface TraceEvent {
+  readonly name: string;
+  readonly ph: string;
+  readonly ts: number;
+  readonly dur?: number;
+  readonly pid: number;
+  readonly tid: number;
+  readonly cat: string;
+  readonly args?: { data?: { type?: string }; name?: string };
+}
+
+interface Trace {
+  /** The renderer main thread's events. */
+  readonly onMain: TraceEvent[];
+  /** The trace's time (microseconds) of the press's input event, where found. */
+  readonly inputTs: number | undefined;
+}
+
+/** The trace of a press, whose input is its `pointerdown` or the last of its `keydown`s. */
+function loadTrace(path: string, input: PressRecord["input"]["kind"]): Trace {
+  const parsed = JSON.parse(readFileSync(path, "utf8")) as
+    | { traceEvents: TraceEvent[] }
+    | TraceEvent[];
+  const events = Array.isArray(parsed) ? parsed : parsed.traceEvents;
+  const main = events.find(
+    (event) => event.name === "thread_name" && event.args?.name === "CrRendererMain"
+  );
+  const onMain = events.filter(
+    (event) => main !== undefined && event.pid === main.pid && event.tid === main.tid
+  );
+  const dispatched = onMain.filter(
+    (event) =>
+      event.name === "EventDispatch" &&
+      event.args?.data?.type === (input === "pointer" ? "pointerdown" : "keydown")
+  );
+  return { inputTs: (input === "pointer" ? dispatched[0] : dispatched.at(-1))?.ts, onMain };
+}
+
+/** The main thread's self time by trace event name in [from, to] (trace microseconds), in ms. */
+function selfByName(trace: Trace, from: number, to: number): Record<string, number> {
+  const selfMs: Record<string, number> = {};
+  const spans = trace.onMain
+    .filter((event) => event.ph === "X" && event.dur !== undefined)
+    .filter((event) => event.ts + (event.dur ?? 0) > from && event.ts < to)
+    .sort((left, right) => left.ts - right.ts || (right.dur ?? 0) - (left.dur ?? 0));
+  const stack: { end: number; name: string; childUs: number; ownUs: number }[] = [];
+  const close = (until: number) => {
+    while (stack.length > 0 && (stack.at(-1)?.end ?? 0) <= until) {
+      const done = stack.pop();
+      if (done === undefined) break;
+      selfMs[done.name] = (selfMs[done.name] ?? 0) + Math.max(0, done.ownUs - done.childUs) / 1000;
+      const parent = stack.at(-1);
+      if (parent !== undefined) parent.childUs += done.ownUs;
+    }
+  };
+  for (const span of spans) {
+    close(span.ts);
+    const end = span.ts + (span.dur ?? 0);
+    stack.push({
+      childUs: 0,
+      end,
+      name: span.name,
+      ownUs: Math.min(end, to) - Math.max(span.ts, from),
+    });
+  }
+  close(Number.POSITIVE_INFINITY);
+  return selfMs;
+}
+
+/** The time in [from, to] (trace microseconds) the main thread ran a task, in ms. */
+function busyMs(trace: Trace, from: number, to: number): number {
+  let total = 0;
+  let reached = Number.NEGATIVE_INFINITY;
+  const tasks = trace.onMain
+    .filter(
+      (event) =>
+        event.ph === "X" &&
+        (event.name === "ThreadControllerImpl::RunTask" || event.name === "RunTask")
+    )
+    .sort((left, right) => left.ts - right.ts);
+  for (const task of tasks) {
+    const end = task.ts + (task.dur ?? 0);
+    const start = Math.max(task.ts, reached, from);
+    if (Math.min(end, to) > start) total += Math.min(end, to) - start;
+    reached = Math.max(reached, end);
+  }
+  return total / 1000;
+}
+
+// --- attribution: the profile ------------------------------------------------------------------
+
+interface CpuProfile {
+  readonly nodes: (ProfileNode & { children?: number[] })[];
+  readonly startTime: number;
+  readonly samples: number[];
+  readonly timeDeltas: number[];
+}
+
+interface Profile {
+  readonly samples: { at: number; weightMs: number; id: number }[];
+  readonly nodes: Map<number, ProfileNode>;
+  readonly parents: Map<number, number>;
+}
+
+function loadProfile(path: string): Profile {
+  const profile = readJson<CpuProfile>(path);
+  const parents = new Map<number, number>();
+  for (const node of profile.nodes) {
+    for (const child of node.children ?? []) parents.set(child, node.id);
+  }
+  let at = profile.startTime;
+  const samples = profile.samples.map((id, index) => {
+    at += profile.timeDeltas[index] ?? 0;
+    return { at, id, weightMs: (profile.timeDeltas[index + 1] ?? 0) / 1000 };
+  });
+  return { nodes: new Map(profile.nodes.map((node) => [node.id, node])), parents, samples };
+}
+
+/** The CPU profile's time in [from, to] (trace microseconds, the profile's own clock), by the
+ *  function a sample was in (`byFunction`) and by the innermost function of this repository on
+ *  its stack (`byOwn`), which names the component, hook or module the time was spent under. */
+function attribute(
+  profile: Profile,
+  placeOf: PlaceOf,
+  from: number,
+  to: number
+): { byFunction: Record<string, number>; byOwn: Record<string, number> } {
+  const byFunction: Record<string, number> = {};
+  const byOwn: Record<string, number> = {};
+  for (const sample of profile.samples) {
+    if (sample.at < from || sample.at > to) continue;
+    const node = profile.nodes.get(sample.id);
+    if (node === undefined) continue;
+    const self = placeOf(node.callFrame);
+    byFunction[self.fn] = (byFunction[self.fn] ?? 0) + sample.weightMs;
+    let own = "(no frame of this repository)";
+    for (let id: number | undefined = sample.id; id !== undefined; id = profile.parents.get(id)) {
+      const frame = profile.nodes.get(id)?.callFrame;
+      if (frame === undefined || frame.url === "") continue;
+      const place = placeOf(frame);
+      if (place.module.startsWith("packages/")) {
+        own = place.fn;
+        break;
+      }
+    }
+    if (self.module.startsWith("(")) own = self.module;
+    byOwn[own] = (byOwn[own] ?? 0) + sample.weightMs;
+  }
+  return { byFunction, byOwn };
+}
+
+// --- attribution: one press --------------------------------------------------------------------
+
+/** The read each kind's result is drawn from: the owner's whole list, or the thread's own read. A
+ *  kind with none is drawn from the Inbox row. */
+const OWN_READS: Record<PressKind, RegExp | undefined> = {
+  agent: /\/api\/v1\/agents\/[^/]+\/messages(\?|$)/,
+  "answered-ask": /\/api\/v1\/asks\/[^/?]+(\?|$)/,
+  approval: undefined,
+  decision: undefined,
+  "decision-reply": /\/api\/v1\/asks\/[^/?]+(\?|$)/,
+  "document-comment": /\/api\/v1\/(artifacts\/[^/]+\/comments|comments\/[^/?]+)(\?|$)/,
+  "issue-comment": /\/api\/v1\/(issues\/[^/]+\/comments|comments\/[^/?]+)(\?|$)/,
+  "issue-message": /\/api\/v1\/issues\/[^/]+\/messages(\/[^/?]+)?(\?|$)/,
+  "open-ask": undefined,
+  "retired-decision": undefined,
+  "spec-comment": /\/api\/v1\/(issues\/[^/]+\/comments|comments\/[^/?]+)(\?|$)/,
+  "unanchored-document-comment": /\/api\/v1\/(artifacts\/[^/]+\/comments|comments\/[^/?]+)(\?|$)/,
+};
+
+/** One part of a press, from its input to its draw: `start` from the input to the first read the
+ *  press sent (to the result, where it sent none), `reads` from there to the end of the last read
+ *  the result waited on, `build` from there to the frame its result was found visible in, and
+ *  `paint` from there to the draw. */
+interface Phase {
+  readonly label: "start" | "reads" | "build" | "paint";
+  readonly ms: number;
+  readonly busyMs: number;
+  readonly traceSelfMs: Record<string, number>;
+  readonly byFunction: Record<string, number>;
+  readonly byOwn: Record<string, number>;
+}
+
+/** A thread's read-mark write, which no press waits on. */
+const isMarkWrite = (path: string) =>
+  /\/api\/v1\/me\/(threads|agents)\/[^/]+\/(read|state)$/.test(path);
+
+interface PressParts {
+  readonly layout: Layout;
+  readonly kind: PressKind;
+  readonly sequence: Sequence;
+  readonly index: number;
+  /** From the input to the probe's draw. */
+  readonly pressMs: number | null;
+  /** From the input to the result's first element paint, where Element Timing reported one. */
+  readonly nativeMs: number | null;
+  readonly ownRead: string | null;
+  readonly beforeRequestMs: number | null;
+  readonly requestMs: number | null;
+  readonly serverMs: number | null;
+  readonly dbMs: number | null;
+  readonly dbCalls: number | null;
+  readonly networkMs: number | null;
+  readonly transferMs: number | null;
+  readonly bodyReadMs: number | null;
+  readonly parseMs: number | null;
+  readonly drawMs: number | null;
+  readonly answeredBytes: number | null;
+  readonly reads: {
+    path: string;
+    startMs: number;
+    endMs: number;
+    bytes: number;
+    serverMs: number | null;
+  }[];
+  readonly phases: Phase[];
+}
+
+function pressParts(
+  press: PressRecord & {
+    readonly inputAt: number;
+    readonly probe: NonNullable<PressRecord["probe"]>;
+  },
+  base: string,
+  lines: Map<ResourceEntry, AccessLine>,
+  placeOf: PlaceOf
+): PressParts {
+  const { inputAt: input, probe } = press;
+  const found = probe.found ?? undefined;
+  const painted = probe.painted ?? undefined;
+  const pressMs = painted === undefined ? null : painted - input;
+  const until = found ?? input + BOUND_MS;
+  const waited = press.resources.filter(
+    (resource) =>
+      resource.startTime >= input - 1 &&
+      resource.responseEnd <= until &&
+      !isMarkWrite(new URL(resource.name).pathname)
+  );
+  const pattern = OWN_READS[press.kind];
+  const own =
+    pattern === undefined ? undefined : waited.find((resource) => pattern.test(resource.name));
+  const ownPath = own === undefined ? null : new URL(own.name).pathname;
+  // The client reads a body through a Response of its own, whose URL is empty: its parse is the
+  // one that starts after the read's first byte with as many characters as the read's bytes.
+  const json =
+    own === undefined
+      ? undefined
+      : probe.jsonReads.find(
+          (entry) =>
+            (entry.url === own.name || entry.url === "") &&
+            entry.start >= own.responseStart - 1 &&
+            Math.abs(entry.chars - own.decodedBodySize) <= Math.max(64, own.decodedBodySize * 0.02)
+        );
+  const line = own === undefined ? undefined : lines.get(own);
+  const requestMs = own === undefined ? null : own.responseStart - own.startTime;
+  const trace = loadTrace(`${base}.trace.json`, press.input.kind);
+  const profile = loadProfile(`${base}.cpuprofile`);
+  const firstRead =
+    waited.length === 0 ? until : Math.min(...waited.map((entry) => entry.startTime));
+  const lastRead =
+    waited.length === 0 ? until : Math.max(...waited.map((entry) => entry.responseEnd));
+  const bounds: [Phase["label"], number, number][] = [
+    ["start", input, firstRead],
+    ["reads", firstRead, lastRead],
+    ["build", lastRead, until],
+    ["paint", until, painted ?? until],
+  ];
+  const offset = trace.inputTs === undefined ? undefined : trace.inputTs - input * 1_000;
+  const phases = bounds.map(([label, from, to]): Phase => {
+    if (offset === undefined) {
+      return { busyMs: 0, byFunction: {}, byOwn: {}, label, ms: to - from, traceSelfMs: {} };
+    }
+    const fromUs = from * 1_000 + offset;
+    const toUs = Math.max(from, to) * 1_000 + offset;
+    return {
+      busyMs: busyMs(trace, fromUs, toUs),
+      label,
+      ms: Math.max(0, to - from),
+      traceSelfMs: selfByName(trace, fromUs, toUs),
+      ...attribute(profile, placeOf, fromUs, toUs),
+    };
+  });
+  return {
+    answeredBytes: own?.decodedBodySize ?? null,
+    beforeRequestMs: own === undefined ? pressMs : own.startTime - input,
+    bodyReadMs: json === undefined ? null : json.read - json.start,
+    dbCalls: line?.dbCalls ?? null,
+    dbMs: line?.dbMs ?? null,
+    drawMs:
+      painted === undefined
+        ? null
+        : json !== undefined
+          ? painted - json.parsed
+          : own !== undefined
+            ? painted - own.responseEnd
+            : null,
+    index: press.index,
+    kind: press.kind,
+    layout: press.layout,
+    nativeMs: probe.native === null ? null : probe.native - input,
+    networkMs: requestMs === null || line === undefined ? null : requestMs - line.elapsedMs,
+    ownRead: ownPath,
+    parseMs: json === undefined ? null : json.parsed - json.read,
+    phases,
+    pressMs,
+    reads: waited.map((resource) => {
+      const url = new URL(resource.name);
+      return {
+        bytes: resource.decodedBodySize,
+        endMs: resource.responseEnd - input,
+        path: url.pathname + url.search,
+        serverMs: lines.get(resource)?.elapsedMs ?? null,
+        startMs: resource.startTime - input,
+      };
+    }),
+    requestMs,
+    sequence: press.sequence,
+    serverMs: line?.elapsedMs ?? null,
+    transferMs: own === undefined ? null : own.responseEnd - own.responseStart,
+  };
+}
+
+/** The attribution of each press that kept its profile, its trace and its probe. Trace mapping
+ *  loads only when one did. */
+async function attributePresses(
+  out: string,
+  dist: string,
+  presses: readonly PressRecord[],
+  lines: ReadonlyMap<PressRecord, Map<ResourceEntry, AccessLine>>
+): Promise<PressParts[]> {
+  const profiled = presses.flatMap((press) => {
+    const base = join(out, press.layout, press.kind, `${press.sequence}-${press.index}`);
+    const { inputAt, probe } = press;
+    return inputAt !== null &&
+      probe !== null &&
+      existsSync(`${base}.cpuprofile`) &&
+      existsSync(`${base}.trace.json`)
+      ? [{ base, joined: lines.get(press) ?? new Map(), press: { ...press, inputAt, probe } }]
+      : [];
+  });
+  if (profiled.length === 0) return [];
+  const placeOf = sourcePlaces(await traceMapping(), dist);
+  return profiled.map(({ base, joined, press }) => pressParts(press, base, joined, placeOf));
+}
+
+// --- the report --------------------------------------------------------------------------------
+
+function median(values: readonly (number | null)[]): number | null {
+  return quantile(
+    values.filter((value): value is number => value !== null),
+    0.5
+  );
+}
+function top(totals: Record<string, number>, count: number): string {
+  return Object.entries(totals)
+    .sort((left, right) => right[1] - left[1])
+    .slice(0, count)
+    .map(([key, ms]) => `${key} ${ms.toFixed(0)} ms`)
+    .join("; ");
+}
+function sumInto(into: Record<string, number>, from: Record<string, number>, share: number): void {
+  for (const [key, value] of Object.entries(from)) into[key] = (into[key] ?? 0) + value * share;
+}
+
+const sameCase =
+  (layout: Layout, kind: PressKind, sequence: Sequence) =>
+  (entry: { layout: Layout; kind: PressKind; sequence: Sequence }) =>
+    entry.layout === layout && entry.kind === kind && entry.sequence === sequence;
+
+function headLines({ head, run, seed }: StoredRun): string[] {
+  const viewports = Object.entries(run.viewports)
+    .map(([layout, size]) => `${layout} ${size?.width ?? "?"}×${size?.height ?? "?"}`)
+    .join(", ");
+  return [
+    `- Commit \`${head.commit}\`; runner class ${head.runnerClass ?? "not recorded"}, ${head.gvisor ? "under gVisor" : "not under gVisor"}, ${head.cpus} CPUs; image ${head.image === null ? "not recorded" : `\`${head.image}\``}.`,
+    `- Chromium ${run.chromium}; Element Timing ${run.elementTiming ? "supported" : "not supported"}; viewports ${viewports}.`,
+    `- Seed ${seed.size}; each list as grown, against its target (wire: gzip with display trees; decoded; plain: neither):`,
+    ...Object.entries(seed.lists).map(
+      ([name, { size, target }]) =>
+        `  - ${name}: ${(Object.keys(size) as (keyof ListSize)[])
+          .map(
+            (unit) =>
+              `${unit} ${size[unit]}${target[unit] === undefined ? "" : ` (at least ${target[unit]})`}`
+          )
+          .join(", ")}`
+    ),
+    `- Mode ${run.mode}; samples ${run.samples}; server processes ${run.processes}; Playwright workers ${run.workers}; from ${run.startedAt} to ${run.endedAt}.`,
+  ];
+}
+
+function gateLines(judgement: Judgement): string[] {
+  const lines = [
+    "| Layout | Kind | Sequence | n | p50 | p90 | p90, unknown as 0 / as over the bound | max | p90 gate | marks | native | bound | membership | driver | no element paint | late content | missing paint | unknown bound | undelivered | no mark | driver errors |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+  ];
+  for (const entry of judgement.sequences) {
+    const { counts, gates } = entry;
+    const range =
+      entry.p90Range === null ? "—" : `${shown(entry.p90Range[0])} / ${shown(entry.p90Range[1])}`;
+    lines.push(
+      `| ${entry.layout} | ${entry.kind} | ${entry.sequence} | ${entry.n} | ${shown(entry.p50)} | ${shown(entry.p90)} | ${range} | ${shown(entry.max)} | ${gates.p90}${entry.p90Note === null ? "" : ` (${entry.p90Note})`} | ${gates.marks} | ${gates.native} | ${gates.bound} | ${gates.membership} | ${gates.driver} | ${counts.noElementPaint} | ${counts.lateContent} | ${counts.missingPaint} | ${counts.unknownBound} | ${counts.undelivered} | ${counts.noMark} | ${counts.driverErrors} |`
+    );
+  }
+  return lines;
+}
+
+function attemptLines(
+  stored: StoredRun,
+  judgement: Judgement,
+  usage: readonly PressUsage[]
+): string[] {
+  const lines: string[] = [];
+  for (const entry of judgement.sequences) {
+    const inCase = sameCase(entry.layout, entry.kind, entry.sequence);
+    const presses = judgement.presses.filter(inCase);
+    if (presses.length === 0) continue;
+    lines.push(
+      `### ${entry.layout}, ${entry.kind}, ${entry.sequence}`,
+      "",
+      "| Press | Input | Outcome | Mark | Time ms | Content at the mark | Requests | Encoded B | Decoded B | Handler ms (joined) |",
+      "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
+    );
+    for (const press of presses) {
+      const record = stored.presses.find((each) => inCase(each) && each.index === press.index);
+      const used = usage.find((each) => inCase(each) && each.index === press.index);
+      const outcome =
+        press.outcome === "bound"
+          ? `bound, ${press.boundClass}`
+          : press.outcome === "driver error"
+            ? `driver error, landed on ${press.landed ?? "no row"}`
+            : press.outcome;
+      const input =
+        record?.input.kind === "keys"
+          ? `keys ${record.input.keys.join(" ")}`
+          : (record?.input.kind ?? "—");
+      const mark = press.markClass === null ? press.mark : `${press.mark}, ${press.markClass}`;
+      const content = [
+        press.native ?? "—",
+        ...(press.thread === null
+          ? []
+          : [
+              `${press.thread.read} read, ${press.thread.drawn} drawn, ${press.thread.folded} folded`,
+            ]),
+        ...press.completeness,
+      ].join("; ");
+      lines.push(
+        `| ${press.sequence}-${press.index} | ${input} | ${outcome} | ${mark} | ${shown(press.ms)} | ${content} | ${used?.requests ?? "—"} | ${used?.encodedBytes ?? "—"} | ${used?.decodedBytes ?? "—"} | ${used === undefined ? "—" : `${used.handlerMs.toFixed(0)} (${used.joined} of ${used.requests})`} |`
+      );
+    }
+    lines.push("");
+  }
+  return lines;
+}
+
+/** A read of comments or messages: before the press, one shows an owner-wide preload. */
+const isThreadRead = (url: string) =>
+  /\/(comments|messages)(\/[^/]+)?$/.test(new URL(url).pathname);
+
+function prePressLines(stored: StoredRun): string[] {
+  return stored.presses.flatMap((press) => {
+    const reads = press.prePress.filter((resource) => isThreadRead(resource.name));
+    return reads.length === 0
+      ? []
+      : [
+          `- ${press.layout}/${press.kind}/${press.sequence}-${press.index}: ${reads
+            .map((read) => `\`${read.name}\` ${read.decodedBodySize} B`)
+            .join("; ")}`,
+        ];
+  });
+}
+
+function attributionLines(parts: readonly PressParts[], judgement: Judgement): string[] {
+  if (parts.length === 0) return [];
+  const lines = [
+    "## Attribution (profile mode)",
+    "",
+    "Each row gives the median over its profiled presses of each part, in milliseconds, from the input to the probe's draw.",
+    "",
+    "| Layout | Kind | Sequence | n | press p50 | native p50 (n) | own read | before | request | server | db (calls) | network | transfer | body read | parse | draw | bytes |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+  ];
+  const detail: string[] = [];
+  for (const { layout, kind, sequence } of judgement.sequences) {
+    const presses = parts.filter(sameCase(layout, kind, sequence));
+    if (presses.length === 0) continue;
+    const pick = (key: keyof PressParts) =>
+      median(presses.map((entry) => entry[key] as number | null));
+    const ownRead = presses[0]?.ownRead;
+    lines.push(
+      `| ${layout} | ${kind} | ${sequence} | ${presses.length} | ${shown(pick("pressMs"))} | ${shown(pick("nativeMs"))} (${presses.filter((entry) => entry.nativeMs !== null).length}) | ${ownRead === null || ownRead === undefined ? "none" : `\`${ownRead}\``} | ${shown(pick("beforeRequestMs"))} | ${shown(pick("requestMs"))} | ${shown(pick("serverMs"))} | ${shown(pick("dbMs"))} (${shown(pick("dbCalls"))}) | ${shown(pick("networkMs"))} | ${shown(pick("transferMs"))} | ${shown(pick("bodyReadMs"))} | ${shown(pick("parseMs"))} | ${shown(pick("drawMs"))} | ${shown(pick("answeredBytes"))} |`
+    );
+    detail.push(`### ${layout}, ${kind}, ${sequence}`, "");
+    for (const label of ["start", "reads", "build", "paint"] as const) {
+      const phases = presses.flatMap((entry) =>
+        entry.phases.filter((phase) => phase.label === label)
+      );
+      const traceTotals: Record<string, number> = {};
+      const ownTotals: Record<string, number> = {};
+      const functionTotals: Record<string, number> = {};
+      for (const phase of phases) {
+        sumInto(traceTotals, phase.traceSelfMs, 1 / phases.length);
+        sumInto(ownTotals, phase.byOwn, 1 / phases.length);
+        sumInto(functionTotals, phase.byFunction, 1 / phases.length);
+      }
+      detail.push(
+        `- **${label}**: median ${shown(median(phases.map((phase) => phase.ms)))} ms, main thread busy ${shown(median(phases.map((phase) => phase.busyMs)))} ms.`,
+        `  - Trace self time, mean: ${top(traceTotals, 10) || "none"}`,
+        `  - CPU time under this repository's functions, mean: ${top(ownTotals, 12) || "none"}`,
+        `  - CPU self time by function, mean: ${top(functionTotals, 10) || "none"}`
+      );
+    }
+    const reads = presses
+      .slice(0, 2)
+      .flatMap((entry) => entry.reads)
+      .map(
+        (read) =>
+          `\`${read.path}\` ${read.startMs.toFixed(0)}→${read.endMs.toFixed(0)} ms, ${read.bytes} B, server ${shown(read.serverMs)} ms`
+      );
+    detail.push(
+      `- Reads the result waited on (first two presses): ${reads.join("; ") || "none"}`,
+      ""
+    );
+  }
+  return [...lines, "", ...detail];
+}
+
+function renderReport(
+  stored: StoredRun,
+  judgement: Judgement,
+  usage: readonly PressUsage[],
+  parts: readonly PressParts[]
+): string {
+  const failed = [
+    ...judgement.coverage.map(
+      ({ list, unit, size, target }) =>
+        `- \`coverage\` ${list}: ${unit} ${size}, under its target of ${target}`
+    ),
+    ...judgement.failures.map(
+      (failure) =>
+        `- \`${failure.gate}\` ${failure.layout}/${failure.kind}, ${failure.sequence}: ${failure.detail}`
+    ),
+  ];
+  const undecided = judgement.sequences.flatMap((entry) =>
+    entry.gates.p90 === "not decided"
+      ? [`- \`p90\` ${entry.layout}/${entry.kind}, ${entry.sequence}: ${entry.p90Note ?? ""}`]
+      : []
+  );
+  const membership = judgement.presses.flatMap((press) =>
+    press.membership.map(
+      ({ url, foreign }) =>
+        `- ${press.layout}/${press.kind}/${press.sequence}-${press.index}: \`${url}\` held ${foreign} comments of other threads.`
+    )
+  );
+  const prePress = prePressLines(stored);
+  return [
+    "# Inbox open press",
+    "",
+    `Verdict: **${judgement.verdict}** (exit ${judgement.exitCode}).`,
+    "",
+    "## Run",
+    "",
+    ...headLines(stored),
+    "",
+    "## Failed gates",
+    "",
+    ...(failed.length === 0 ? ["None."] : failed),
+    "",
+    "## Percentile gates not decided",
+    "",
+    ...(undecided.length === 0 ? ["None."] : undecided),
+    "",
+    "## Gates by case and sequence",
+    "",
+    `Times in milliseconds from the application's own mark. The 90th percentile gate is ${GATE_P90_MS} ms over ${REQUIRED_PRESSES} presses of a production seed.`,
+    "",
+    ...gateLines(judgement),
+    "",
+    "## Membership",
+    "",
+    ...(membership.length === 0
+      ? ["No comment read held another thread's comments beside the selected one."]
+      : membership),
+    "",
+    "## Comment and message reads before each press",
+    "",
+    ...(prePress.length === 0 ? ["None."] : prePress),
+    "",
+    "## Attempts",
+    "",
+    ...attemptLines(stored, judgement, usage),
+    ...attributionLines(parts, judgement),
+  ].join("\n");
+}
+
+export function compareJudgements(before: Judgement, after: Judgement): string[] {
+  return (["verdict", "exitCode", "failures", "coverage", "sequences", "presses"] as const).filter(
+    (key) =>
+      JSON.stringify(before[key], (_key, value) =>
+        value === Number.POSITIVE_INFINITY ? "over the bound" : value
+      ) !==
+      JSON.stringify(after[key], (_key, value) =>
+        value === Number.POSITIVE_INFINITY ? "over the bound" : value
+      )
+  );
+}
+
+if (import.meta.main) {
+  const args = process.argv.slice(2);
+  const compare = args[0] === "--compare-stored";
+  const [out, dist] = compare ? args.slice(1) : args;
+  if (out === undefined)
+    throw new Error("usage: inbox-open-press-report.ts [--compare-stored] <out> [<dist>]");
+  const stored = readRun(out);
+  const judgement = judgeRun(stored);
+  if (compare) {
+    const before = readJson<Judgement>(join(out, "report.json"));
+    const changed = compareJudgements(before, judgement);
+    console.log(
+      JSON.stringify(
+        {
+          changed,
+          head: stored.head,
+          run: stored.run,
+          source: out,
+          final: judgement,
+          original: before,
+          unchanged: changed.length === 0,
+        },
+        (_key, value) => (value === Number.POSITIVE_INFINITY ? "over the bound" : value),
+        1
+      )
+    );
+    process.exit(changed.length === 0 ? 0 : 1);
+  }
+  const access = accessLines(out);
+  const used = new Set<AccessLine>();
+  const lines = new Map(stored.presses.map((press) => [press, pressLines(press, access, used)]));
+  const usage = stored.presses.map((press) => usageOf(press, lines.get(press) ?? new Map()));
+  const parts = dist === undefined ? [] : await attributePresses(out, dist, stored.presses, lines);
+  writeFileSync(
+    join(out, "report.json"),
+    JSON.stringify(
+      { ...judgement, attribution: parts, usage },
+      (_key, value) => (value === Number.POSITIVE_INFINITY ? "over the bound" : value),
+      1
+    )
+  );
+  console.log(renderReport(stored, judgement, usage, parts));
+  for (const failure of judgement.failures) {
+    console.error(
+      `${failure.gate} failed: ${failure.layout}/${failure.kind} ${failure.sequence}: ${failure.detail}`
+    );
+  }
+  process.exitCode = judgement.exitCode;
+}

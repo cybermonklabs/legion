@@ -1,0 +1,987 @@
+/*
+ * What `inbox-open-press.multiprocess.e2e.ts` writes under its output directory and
+ * `acceptance/inbox-open-press-report.ts` reads:
+ *
+ * - `head.json`, written by `acceptance/inbox-open-press.sh`: the commit and the runner (`RunHead`);
+ * - `run.json`, written by the spec: the mode, the seed, the cases and the browser (`RunShape`);
+ * - `seed.json`: the seed (`PressSeed`, `inbox-open-press-seed.ts`), with the reply IDs of each
+ *   answered ask as the API read them once seeded (`RecordedSeed`);
+ * - `rum.json`: every custom RUM action the proxy's receiver took, as the SDK sent it
+ *   (`RumActionEvent`);
+ * - `<layout>/<kind>/<sequence>-<index>.json`, one per press (`PressRecord`), with a screenshot
+ *   `<sequence>-<index>.png` beside a press that reached the bound, and in profile mode its
+ *   `.cpuprofile` and `.trace.json`.
+ *
+ * It also holds the judgement of a thread as the page drew it (an answered ask, a comment thread,
+ * an issue-message conversation or an Agent conversation), which the report makes at each press's
+ * mark and `inbox-ask-view-moves.multiprocess.e2e.ts` makes at the mark and at every frame of a
+ * move: `drawnThread` reads it in the page, and `threadViewProblems` holds it to the thread the
+ * page's own read answered, laid out by the base's fold rule (`baseLayout`).
+ */
+
+import { brotliDecompressSync, gunzipSync, inflateSync } from "node:zlib";
+
+import { compareTimestamps } from "../web/src/lib/timestamps";
+import { INBOX_OPEN_LATER_ATTRIBUTE, PRESS_LIMIT_MS } from "../web/src/lib/timing-contract";
+import type { PressKind, PressRow, PressSeed } from "./inbox-open-press-seed";
+
+/** Each layout of the Inbox the Verification names: the reading column beside the list from 1280
+ *  px, the reading view below it, and the phone's own view below 768 px. */
+export const LAYOUTS = {
+  desktop: { height: 900, width: 1440 },
+  intermediate: { height: 768, width: 1024 },
+  phone: { height: 844, width: 390 },
+} as const;
+export type Layout = keyof typeof LAYOUTS;
+export const LAYOUT_NAMES = Object.keys(LAYOUTS) as Layout[];
+
+/** `first`: one press in a fresh context once the list settled; `repeated`: presses one after
+ *  another in one context, with the cache the earlier presses left. */
+export const SEQUENCES = ["first", "repeated"] as const;
+export type Sequence = (typeof SEQUENCES)[number];
+
+export type Mode = "gate" | "profile";
+/** `production`: owners as large as production's largest; `small`: a seed for loop runs, which no
+ *  percentile gate is decided on. */
+export type SeedSize = "production" | "small";
+
+/** The presses of each sequence of a case that the Verification's `c-open` counts. */
+export const REQUIRED_PRESSES = 20;
+/** The 90th percentile each sequence of a case must not pass. */
+export const GATE_P90_MS = 200;
+/** The page's own bound: a press with no draw by then is marked over the bound. */
+export const BOUND_MS = PRESS_LIMIT_MS;
+
+export interface RunHead {
+  readonly commit: string;
+  readonly runnerClass: string | null;
+  readonly image: string | null;
+  readonly gvisor: boolean;
+  readonly cpus: number;
+}
+
+export interface RunShape {
+  readonly mode: Mode;
+  readonly seed: SeedSize;
+  readonly samples: number;
+  readonly kinds: readonly PressKind[];
+  readonly layouts: readonly Layout[];
+  readonly chromium: string;
+  /** Whether the page's browser reports Element Timing (`PerformanceObserver.supportedEntryTypes`). */
+  readonly elementTiming: boolean;
+  readonly viewports: Readonly<Partial<Record<Layout, { width: number; height: number }>>>;
+  readonly processes: number;
+  readonly workers: number;
+  readonly startedAt: string;
+  readonly endedAt: string;
+}
+
+/** A custom action as the RUM SDK sent it to the proxy's receiver: the SDK's own event, of which
+ *  these are the fields the report reads. */
+export interface RumActionEvent {
+  readonly type: "action";
+  /** The SDK's epoch milliseconds of the action. */
+  readonly date: number;
+  readonly application: { readonly id: string };
+  readonly session: { readonly id: string };
+  readonly view: { readonly id: string; readonly name?: string; readonly url?: string };
+  readonly usr?: { readonly id?: string };
+  readonly action: {
+    readonly id?: string;
+    readonly type: string;
+    readonly target?: { readonly name: string };
+  };
+  readonly context?: Readonly<Record<string, unknown>>;
+}
+
+/** An `/api/` read or write the page made, from its Resource Timing (page clock). */
+export interface ResourceEntry {
+  readonly name: string;
+  readonly startTime: number;
+  readonly requestStart: number;
+  readonly responseStart: number;
+  readonly responseEnd: number;
+  readonly transferSize: number;
+  readonly encodedBodySize: number;
+  readonly decodedBodySize: number;
+}
+
+export const COMMENT_READ =
+  /\/api\/v[12]\/(?:issues\/[^/]+\/comments|artifacts\/[^/]+\/comments|comments\/[^/]+)$/;
+
+/** A body read error is evidence that the required comment proof was unavailable. */
+export interface ResponseEntry {
+  readonly url: string;
+  readonly method: string;
+  readonly status: number;
+  readonly timingId: string | null;
+  readonly commentIds?: readonly string[];
+  readonly bodyError?: string;
+}
+
+/** What the selected result showed, read once: at the page's mark, and in profile mode at every
+ *  frame of the press. */
+export interface ResultSnapshot {
+  /** Page clock. */
+  readonly at: number;
+  /** Whether an element of the result is visible in the pane's view, as the page's own mark reads
+   *  visibility. */
+  readonly visible: boolean;
+  /** The `data-inbox-thread-turn` of each turn the result draws, in order. */
+  readonly turns: readonly string[];
+  /** The replies the result holds behind its fold, by the fold's own count; 0 with no fold. */
+  readonly folded: number;
+  /** Only collected after the application's mark computation, never in the profile probe. */
+  readonly thread?: ThreadView | null;
+  readonly standIns?: number;
+}
+
+/** What the pane showed at the bound, for a press with no measured mark. */
+export interface BoundEvidence {
+  readonly matches: readonly {
+    readonly box: { top: number; bottom: number; height: number } | null;
+    readonly hiddenBy: string | null;
+    readonly visible: boolean;
+  }[];
+  readonly scroller: { top: number; bottom: number; height: number } | null;
+  readonly scrollTop: number | null;
+  readonly paneText: string | null;
+}
+
+/** The Element Timing probe of profile mode: the result's first visible frame, the task after the
+ *  frame after it, and the first element paint it saw, each on the page clock. */
+export interface ProbeRecord {
+  readonly found: number | null;
+  readonly painted: number | null;
+  readonly native: number | null;
+  readonly timeline: readonly ResultSnapshot[];
+  /** Each `/api/` JSON body the page read in the press, with when its read and its parse ended
+   *  (page clock): the page's `Response.prototype.json` is wrapped to measure them. The
+   *  dashboard's client reads each body through a Response of its own, whose URL is empty. */
+  readonly jsonReads: readonly {
+    readonly url: string;
+    readonly start: number;
+    readonly read: number;
+    readonly parsed: number;
+    readonly chars: number;
+  }[];
+  /** Every element entry Chromium reported in the press: the application's own `inbox-open:`
+   *  identifiers and the probe's, each with its element's tag. */
+  readonly entries?: readonly {
+    readonly identifier: string;
+    readonly renderTime: number;
+    readonly tag: string | null;
+    /** Whether the entry's element is still in the page when the probe stops, and still carries
+     *  the entry's identifier: an entry of a replaced or retagged element completes nothing. */
+    readonly connected?: boolean;
+    readonly current?: boolean;
+  }[];
+  /** What the application offered Element Timing once the probe stopped: each body boundary of
+   *  the result (`data-inbox-open-body`) with its `inbox-open:` witnesses. */
+  readonly bodies?: readonly {
+    readonly tag: string;
+    readonly attributes: string;
+    readonly parent: string | null;
+    readonly closed: boolean;
+    readonly visible: boolean;
+    readonly pending: boolean;
+    readonly text: string;
+    /** Up to five of the body's text nodes, each with the tag and display of its nearest block. */
+    readonly holders: readonly string[];
+    readonly witnesses: readonly {
+      readonly tag: string;
+      readonly identifier: string;
+      readonly display: string;
+      readonly parent: string | null;
+      readonly rects: number;
+      readonly visible: boolean;
+      readonly text: string;
+    }[];
+  }[];
+}
+
+export interface AfterEstimate {
+  /** Page clock of the frame drawn outside the result. */
+  readonly forcedAt: number;
+  readonly entries: readonly {
+    readonly at: number;
+    readonly identifier: string;
+    readonly renderTime: number;
+    readonly paintTime: number | null;
+    readonly presentationTime: number | null;
+    readonly connected: boolean | null;
+  }[];
+}
+
+export interface PressRecord {
+  readonly layout: Layout;
+  readonly kind: PressKind;
+  readonly sequence: Sequence;
+  readonly index: number;
+  readonly row: PressRow;
+  /** `pointer`: a click on the row's age; `keys`: the keys pressed, `j` and `k` steps and an `Enter`
+   *  that opens the focused row. */
+  readonly input:
+    | { readonly kind: "pointer" }
+    | { readonly kind: "keys"; readonly keys: readonly string[] };
+  readonly userAgent: string;
+  /** The context's RUM session, as the SDK names it. */
+  readonly session: string | null;
+  /** Epoch milliseconds just before the input. */
+  readonly clickedAt: number;
+  /** Page clock of the input event that started the open: the click's `pointerdown`, or the last
+   *  key's `keydown`. */
+  readonly inputAt: number | null;
+  /** The page's own `dispatch.inbox.open` mark of this press, as the page made it: its page-clock
+   *  time and context. */
+  readonly mark: {
+    readonly at: number;
+    readonly context: Readonly<Record<string, unknown>>;
+  } | null;
+  /** Marks of opens the keys stepped over on the way to this press's row. */
+  readonly passedMarks: readonly {
+    readonly at: number;
+    readonly context: Readonly<Record<string, unknown>>;
+  }[];
+  /** The row selected once the press was done. */
+  readonly landed: string | null;
+  readonly atMark: ResultSnapshot | null;
+  /** `/api/` resources from the end of the previous press (or the page's start) to the input. */
+  readonly prePress: readonly ResourceEntry[];
+  /** `/api/` resources from the input to the end of the press. */
+  readonly resources: readonly ResourceEntry[];
+  readonly longTasks: readonly { readonly startTime: number; readonly duration: number }[];
+  /** Every `/api/` response from the end of the previous press to the end of this one. */
+  readonly responses: readonly ResponseEntry[];
+  /** Page clock when the driver stopped waiting for the press. */
+  readonly endedAt: number;
+  readonly atBound: BoundEvidence | null;
+  readonly probe: ProbeRecord | null;
+  /** Only after a mark that is not the result's own paint: the element entries the page received
+   *  in the 3 s after the driver drew one frame outside the result. It says whether the result's
+   *  paint was reported late or never; it decides nothing. */
+  readonly afterEstimate?: AfterEstimate | null;
+  /** The selected thread's own GET; the wire name also reads older answered-ask captures. */
+  readonly askRead?: AskThreadSeen | null;
+  readonly threadRow?: ThreadRowSeen | null;
+}
+
+/** The output path of a press record, under the run's directory. */
+export function pressPath(layout: Layout, kind: PressKind, sequence: Sequence, index: number) {
+  return `${layout}/${kind}/${sequence}-${index}`;
+}
+
+/** Playwright fetches JSON bytes through Chromium; retain the call rather than starting its Promise. */
+export function deferredResponseBody(
+  response: { json(): Promise<unknown> },
+  record: (body: unknown) => void,
+  failed: (error: unknown) => void
+): () => Promise<void> {
+  return async () => {
+    try {
+      record(await response.json());
+    } catch (error) {
+      failed(error);
+    }
+  };
+}
+
+/** Reads and decodes a wire body retained by `round-robin-proxy.ts`, rejecting on any loss or
+ *  truncation so unavailable comment membership proof fails closed. */
+export async function readProxyBody(origin: string, id: string): Promise<unknown> {
+  const response = await fetch(new URL(`/_proxy/bodies/${encodeURIComponent(id)}`, origin));
+  if (!response.ok) {
+    const body = (await response.json().catch(() => null)) as { error?: unknown } | null;
+    throw new Error(
+      typeof body?.error === "string" ? body.error : `proxy body ${id} answered ${response.status}`
+    );
+  }
+  const raw = Buffer.from(await response.arrayBuffer());
+  const expected = response.headers.get("x-proxy-body-bytes");
+  if (expected !== null && /^\d+$/.test(expected) && Number(expected) !== raw.byteLength) {
+    throw new Error(`proxy body ${id} transferred ${raw.byteLength} of ${expected} bytes`);
+  }
+  const encoding = (response.headers.get("x-proxy-body-encoding") ?? "identity")
+    .trim()
+    .toLowerCase();
+  const decoded =
+    encoding === "" || encoding === "identity"
+      ? raw
+      : encoding === "gzip"
+        ? gunzipSync(raw)
+        : encoding === "br"
+          ? brotliDecompressSync(raw)
+          : encoding === "deflate"
+            ? inflateSync(raw)
+            : null;
+  if (decoded === null) throw new Error(`unsupported proxy body encoding ${encoding}`);
+  return JSON.parse(decoded.toString("utf8")) as unknown;
+}
+
+export async function drainResponseBodies(reads: (() => Promise<void>)[]): Promise<void> {
+  while (reads.length > 0) await Promise.all(reads.splice(0).map((read) => read()));
+}
+
+/** The seed as `seed.json` holds it: beside the seed, the reply IDs of each answered ask's row as
+ *  `GET /api/v1/asks/{id}` answered them once the seed was written, oldest first. */
+export type RecordedSeed = PressSeed & {
+  readonly askThreads: Readonly<Record<string, readonly string[]>>;
+};
+
+// --- the thread --------------------------------------------------------------------------------
+
+/** Display-tree words, or stored text where the read came with no tree. */
+export interface AskReplySeen {
+  readonly id: string;
+  readonly created_at: string;
+  readonly words: string;
+}
+
+/** An ask's card is not a turn; comment and message roots must be judged alongside replies. */
+export interface AskThreadSeen {
+  readonly root?: AskReplySeen;
+  readonly replies: readonly AskReplySeen[];
+}
+
+/** The reader's Inbox row of a thread as one `GET /api/v1/me/replies` answered it: whether it is
+ *  unread, the reader's read mark on it, and the time of its newest reply. */
+export interface ThreadRowSeen {
+  readonly unread: boolean;
+  readonly read_through: string | null;
+  readonly reply_at: string | null;
+  readonly unread_reply_ids?: readonly string[];
+}
+
+/** `index` counts turns outside the normal fold, including a comment or message root. */
+export interface DrawnReply {
+  readonly index: number;
+  readonly id: string | null;
+  readonly text: string;
+  readonly inView: boolean;
+}
+
+/** In view means inside both the window and the pane scroller. */
+export interface ThreadView {
+  /** How many replies it draws outside its fold. */
+  readonly drawn: number;
+  /** Each drawn reply, or only those in view where the reader read those alone. */
+  readonly replies: readonly DrawnReply[];
+  /** Each fold control: the count its label names while it is shut (null while it is open), and
+   *  whether it is open. */
+  readonly folds: readonly { readonly count: number | null; readonly open: boolean }[];
+  /** The stand-ins for replies still to draw (`INBOX_OPEN_LATER_ATTRIBUTE`), and those in view. */
+  readonly standIns: number;
+  readonly standInsInView: number;
+  /** The result's bodies in view still waiting on their Markdown, and those drawn as raw
+   *  Markdown. */
+  readonly pendingInView: number;
+  readonly rawInView: number;
+  /** Whether the view reaches below the last drawn reply, where an undrawn reply would stand. */
+  readonly tailInView: boolean;
+  /** The pane scroller's offset, and the offset at its end. */
+  readonly scrollTop: number | null;
+  readonly scrollEnd: number | null;
+}
+
+/** A bounded prefix avoids copying full thread bodies into every press record. */
+const WORDS_KEPT = 200;
+
+function field(value: unknown, name: string): unknown {
+  return value !== null && typeof value === "object"
+    ? (value as Record<string, unknown>)[name]
+    : undefined;
+}
+
+/** The words a display tree renders, in order. */
+function treeWords(node: unknown): string {
+  if (field(node, "type") === "text") {
+    const text = field(node, "text");
+    return typeof text === "string" ? text : "";
+  }
+  const content = field(node, "content");
+  return Array.isArray(content) ? content.map(treeWords).join(" ") : "";
+}
+
+/** The thread an answer of `GET /api/v1/asks/{id}` holds, or null for a body that holds none. */
+export function askThreadOf(body: unknown): AskThreadSeen | null {
+  const replies = field(body, "replies");
+  if (!Array.isArray(replies)) return null;
+  return {
+    replies: replies.map((reply) => {
+      const tree = field(reply, "body_tree");
+      const words = tree === undefined || tree === null ? field(reply, "body") : treeWords(tree);
+      return {
+        created_at: String(field(reply, "created_at")),
+        id: String(field(reply, "id")),
+        words: (typeof words === "string" ? words : "").slice(0, WORDS_KEPT),
+      };
+    }),
+  };
+}
+
+export function threadReadsOf(
+  address: string,
+  body: unknown
+): { readonly id: string; readonly read: AskThreadSeen }[] {
+  const url = new URL(address);
+  const own =
+    /^\/api\/v1\/(?:asks|comments)\/([^/]+)$/.exec(url.pathname) ??
+    /^\/api\/v1\/issues\/[^/]+\/messages\/([^/]+)$/.exec(url.pathname);
+  const agent = /^\/api\/v1\/agents\/[^/]+\/messages$/.test(url.pathname);
+  if (own === null && !agent) return [];
+  const entries = agent && Array.isArray(body) ? body : [body];
+  return entries.flatMap((entry) => {
+    const read = askThreadOf(entry);
+    if (read === null) return [];
+    const root = field(entry, "comment") ?? field(entry, "message");
+    const id = root === undefined ? own?.[1] : field(root, "id");
+    if (typeof id !== "string" || (own !== null && own[1] !== id)) return [];
+    if (agent && url.searchParams.has("root") && url.searchParams.get("root") !== id) return [];
+    const rootRead = root === undefined ? undefined : askThreadOf({ replies: [root] })?.replies[0];
+    return [{ id, read: { ...read, ...(rootRead === undefined ? {} : { root: rootRead }) } }];
+  });
+}
+
+/** The reader's row of the thread `threadId` an answer of `GET /api/v1/me/replies` holds, or null
+ *  where it holds none. */
+export function threadRowOf(body: unknown, threadId: string): ThreadRowSeen | null {
+  const rows = field(body, "rows");
+  if (!Array.isArray(rows)) return null;
+  const row: unknown = rows.find((entry) => field(entry, "thread_id") === threadId);
+  if (row === undefined) return null;
+  const readThrough = field(row, "read_through");
+  const replyAt = field(field(row, "reply"), "created_at");
+  const unreadIds = field(row, "unread_reply_ids");
+  return {
+    ...(Array.isArray(unreadIds)
+      ? { unread_reply_ids: unreadIds.filter((id): id is string => typeof id === "string") }
+      : {}),
+    read_through: typeof readThrough === "string" ? readThrough : null,
+    reply_at: typeof replyAt === "string" ? replyAt : null,
+    unread: field(row, "unread") === true,
+  };
+}
+
+/** Serialized into the page, so this reader must name nothing outside itself. */
+export function drawnThread(result: Element, every: boolean, standIn: string): ThreadView | null {
+  const ask = result.querySelector("[data-ask-thread]");
+  const section =
+    ask ??
+    (result.matches("[data-inbox-thread]") ? result : result.querySelector("[data-inbox-thread]"));
+  if (section === null) return null;
+  const scroller = result.closest("[data-inbox-pane-scroller]");
+  const clip = scroller?.getBoundingClientRect();
+  const top = Math.max(0, clip?.top ?? 0);
+  const bottom = Math.min(window.innerHeight, clip?.bottom ?? window.innerHeight);
+  const inView = (element: Element): boolean => {
+    if (element.closest("[hidden], [aria-hidden=true]") !== null) return false;
+    const rect = element.getBoundingClientRect();
+    return (
+      rect.width > 0 &&
+      rect.height > 0 &&
+      rect.bottom > top &&
+      rect.top < bottom &&
+      rect.right > 0 &&
+      rect.left < window.innerWidth
+    );
+  };
+  const folds: { count: number | null; open: boolean; list: Element | null }[] = [];
+  for (const button of section.querySelectorAll("button[aria-controls][aria-expanded]")) {
+    const label = (button.textContent ?? "").trim();
+    const shut = /^Show (\d+) earlier repl(?:y|ies)$/.exec(label);
+    if (shut === null && label !== "Show fewer replies") continue;
+    folds.push({
+      count: shut === null ? null : Number(shut[1]),
+      list: document.getElementById(button.getAttribute("aria-controls") ?? ""),
+      open: button.getAttribute("aria-expanded") === "true",
+    });
+  }
+  const replies = [
+    ...section.querySelectorAll(ask === null ? "[data-inbox-thread-turn]" : "[data-reply]"),
+  ].filter((reply) => !folds.some(({ list }) => list?.contains(reply) === true));
+  const last = replies.at(-1);
+  const standIns = [...section.querySelectorAll(standIn)];
+  return {
+    drawn: replies.length,
+    folds: folds.map(({ count, open }) => ({ count, open })),
+    pendingInView: [...result.querySelectorAll("[data-markdown-pending]")].filter(inView).length,
+    rawInView: [...result.querySelectorAll("[data-markdown-fallback]")].filter(inView).length,
+    replies: replies.flatMap((reply, index) => {
+      // The snapshot is of this one instant, the mark or the input, by design.
+      const seen = inView(reply);
+      return every || seen
+        ? [
+            {
+              id: reply.getAttribute(
+                ask === null ? "data-inbox-thread-turn" : "data-inbox-ask-reply"
+              ),
+              inView: seen,
+              index,
+              text: (
+                (ask === null ? reply.querySelector(":scope > div") : reply)?.textContent ?? ""
+              ).slice(0, 400),
+            },
+          ]
+        : [];
+    }),
+    scrollEnd: scroller === null ? null : scroller.scrollHeight - scroller.clientHeight,
+    scrollTop: scroller?.scrollTop ?? null,
+    standIns: standIns.length,
+    standInsInView: standIns.filter(inView).length,
+    tailInView:
+      last === undefined ||
+      last.getBoundingClientRect().bottom < bottom ||
+      standIns.some((place) => place.getBoundingClientRect().top < bottom),
+  };
+}
+
+/** The source text that installs `drawnThread` in a page as `window.__drawnThread(result, every)`,
+ *  for an init script, which the page runs before its own scripts. */
+export const DRAWN_THREAD_SCRIPT = `{
+  const read = ${drawnThread.toString()};
+  window.__drawnThread = (result, every) =>
+    read(result, every, ${JSON.stringify(`[${INBOX_OPEN_LATER_ATTRIBUTE}]`)});
+}`;
+
+/** A text's letters and digits alone, in lower case: a drawn reply and the read's words of it are
+ *  compared so, whatever spaces, marks and punctuation each puts between its words. */
+export function wordKey(text: string): string {
+  return text
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, "");
+}
+
+/** How many letters and digits of a reply's words name it in what the page drew. */
+const KEY_KEPT = 48;
+
+/** Whether a drawn reply's text begins with the words the read holds of `reply`. A reply whose
+ *  words hold no letter or digit names nothing, so it matches no drawn text. */
+export function drawnIsReply(text: string, reply: AskReplySeen): boolean {
+  const opening = wordKey(reply.words).slice(0, KEY_KEPT);
+  return opening !== "" && wordKey(text).startsWith(opening);
+}
+
+/** How many of the newest replies a thread always keeps out of its fold (`thread-layout.ts`). */
+const KEPT_REPLIES = 2;
+
+/** What the base draws of the thread read oldest first, the order of a reader who chose
+ *  none: how many replies its fold holds, and the replies it shows, in their order. */
+export interface ExpectedThread {
+  readonly folded: number;
+  readonly shown: readonly AskReplySeen[];
+}
+
+/** The base's fold over `replies` for a reader whose row of the thread is `row`, as
+ *  `thread-layout.ts` states it: from the oldest on, every reply but the newest two folds, up to
+ *  the first reply the reader has not read: one the row's unread reply IDs name, or, where those
+ *  IDs are absent, one written after an unread row's read mark. */
+export function baseLayout(replies: readonly AskReplySeen[], row: ThreadRowSeen): ExpectedThread {
+  const mark = row.unread ? row.read_through : null;
+  let folded = 0;
+  for (const reply of replies.slice(0, Math.max(0, replies.length - KEPT_REPLIES))) {
+    if (
+      row.unread_reply_ids !== undefined
+        ? row.unread_reply_ids.includes(reply.id)
+        : mark !== null && compareTimestamps(reply.created_at, mark) > 0
+    )
+      break;
+    folded += 1;
+  }
+  return { folded, shown: replies.slice(folded) };
+}
+
+/** The retained seed IDs keep a truncated or foreign read from becoming its own oracle. */
+export function expectedThread(
+  read: AskThreadSeen | null | undefined,
+  row: ThreadRowSeen | null | undefined,
+  seedReplies: readonly string[] | undefined
+): { readonly expected?: ExpectedThread; readonly problems: readonly string[] } {
+  const problems: string[] = [];
+  if (read === null || read === undefined) problems.push("no thread read");
+  const turns =
+    read === null || read === undefined
+      ? []
+      : [...(read.root === undefined ? [] : [read.root]), ...read.replies];
+  if (seedReplies === undefined) {
+    problems.push("no seed replies");
+  } else if (read != null && turns.map(({ id }) => id).join(" ") !== seedReplies.join(" ")) {
+    problems.push(
+      `thread read differs from the seed: ${turns.length} replies read where the seed holds ${seedReplies.length}`
+    );
+  }
+  if (row === null || row === undefined) problems.push("no Inbox row");
+  else if (row.unread && row.read_through === null && row.unread_reply_ids === undefined)
+    problems.push("no read mark on an unread row");
+  if (problems.length > 0 || read == null || !row) return { problems };
+  const layout = baseLayout(read.replies, row);
+  return {
+    expected: {
+      folded: layout.folded,
+      shown: [...(read.root === undefined ? [] : [read.root]), ...layout.shown],
+    },
+    problems,
+  };
+}
+
+/**
+ * Where `view` departs from `expected`, each problem `<what>` or `<what>: <detail>`: a fold other
+ * than the base's; a drawn reply whose ID or words are not those of the read's reply at its place;
+ * more replies drawn than the read shows; replies left undrawn with no stand-in for them, or with
+ * the view reaching below the last drawn reply; and a stand-in, a body waiting on its Markdown or
+ * a body drawn as raw Markdown in view.
+ */
+export function threadViewProblems(expected: ExpectedThread, view: ThreadView): string[] {
+  const problems: string[] = [];
+  if (
+    ![view.drawn, view.standIns, view.standInsInView, view.pendingInView, view.rawInView].every(
+      (count) => Number.isSafeInteger(count) && count >= 0
+    ) ||
+    typeof view.tailInView !== "boolean"
+  ) {
+    problems.push("thread view observations unavailable");
+  }
+  const folds = expected.folded === 0 ? [] : [{ count: expected.folded, open: false }];
+  if (JSON.stringify(view.folds) !== JSON.stringify(folds)) {
+    problems.push(
+      `fold differs from the base: ${JSON.stringify(view.folds)} where the base folds ${expected.folded}`
+    );
+  }
+  if (view.drawn > expected.shown.length) {
+    problems.push(
+      `more replies drawn than the read shows: ${view.drawn} of ${expected.shown.length}`
+    );
+  }
+  const wrong = view.replies.filter((reply) => {
+    const want = expected.shown[reply.index];
+    return want !== undefined && (reply.id !== want.id || !drawnIsReply(reply.text, want));
+  });
+  const [first] = wrong;
+  if (first !== undefined) {
+    problems.push(
+      `wrong reply drawn: ${wrong.length} not the read's at their place, the first at ${first.index + 1}${first.inView ? " in view" : ""}, where the read holds ${expected.shown[first.index]?.id}`
+    );
+  }
+  const undrawn = expected.shown.length - view.drawn;
+  if (undrawn > 0 && view.standIns === 0) problems.push(`undrawn with no stand-in: ${undrawn}`);
+  if (undrawn > 0 && view.tailInView) problems.push(`undrawn replies in view: ${undrawn}`);
+  if (view.standInsInView > 0) problems.push("stand-in in view");
+  if (view.pendingInView > 0) problems.push(`pending body in view: ${view.pendingInView}`);
+  if (view.rawInView > 0) problems.push(`raw Markdown in view: ${view.rawInView}`);
+  return problems;
+}
+
+// --- a move over a thread at its open mark -------------------------------------------------------
+
+/** The moves `inbox-ask-view-moves.multiprocess.e2e.ts` makes, each from the mark of a fresh open:
+ *  the End key and the PageDown key in the pane, and one wheel turn over it. */
+export const VIEW_MOVES = ["End", "PageDown", "wheel"] as const;
+export type ViewMove = (typeof VIEW_MOVES)[number];
+
+/** The view-input listeners of `useStagedReplies` (`web/src/features/threads/staged-replies.tsx`),
+ *  shared by `AskThread.tsx` and `ThreadBody.tsx`: the negative control drops them so a move can
+ *  expose deferred content. */
+export const VIEW_FLUSH_LISTENERS = [
+  "pointerdown",
+  "touchstart",
+  "wheel",
+  "keydown",
+  "scroll",
+] as const;
+
+/** What a reader holds besides the view, read before the input and at each frame after it:
+ *  whether the focus is still on the element it was on before the input, the row the Inbox shows,
+ *  the page's text selection, and the text of the thread's reply box. */
+export interface ViewState {
+  readonly focusKept: boolean;
+  readonly item: string | null;
+  readonly selection: string;
+  readonly draft: string | null;
+}
+
+/** One frame after the input, on the page clock: the thread as it stood (its replies in view
+ *  alone) and what the reader held. */
+export interface ViewFrame {
+  readonly at: number;
+  readonly thread: ThreadView | null;
+  readonly state: ViewState;
+}
+
+export interface ReadTarget {
+  readonly id: string;
+  readonly top: number;
+  readonly bottom: number;
+  readonly height: number;
+  readonly clipTop: number;
+  readonly clipBottom: number;
+  readonly viewportHeight: number;
+}
+
+/** The watch is on the turn's parent; measuring only the body would omit its head and actions. */
+export function readTargetOf(result: Element, id: string): ReadTarget | null {
+  const turn = [...result.querySelectorAll("[data-inbox-thread-turn]")].find(
+    (element) => element.getAttribute("data-inbox-thread-turn") === id
+  );
+  const target = turn?.parentElement;
+  if (target === null || target === undefined) return null;
+  const rect = target.getBoundingClientRect();
+  let clipTop = 0;
+  let clipBottom = window.innerHeight;
+  let viewportHeight = window.innerHeight;
+  let nearest = false;
+  for (
+    let parent = target.parentElement;
+    parent !== null && parent !== document.body && parent !== document.documentElement;
+    parent = parent.parentElement
+  ) {
+    const overflow = window.getComputedStyle(parent).overflowY;
+    if (overflow === "visible") continue;
+    const clip = parent.getBoundingClientRect();
+    clipTop = Math.max(clipTop, clip.top);
+    clipBottom = Math.min(clipBottom, clip.bottom);
+    if (!nearest && overflow !== "clip") {
+      viewportHeight =
+        parent.clientHeight > 0
+          ? Math.min(window.innerHeight, parent.clientHeight)
+          : window.innerHeight;
+      nearest = true;
+    }
+  }
+  return {
+    id,
+    top: rect.top,
+    bottom: rect.bottom,
+    height: rect.height,
+    clipTop,
+    clipBottom,
+    viewportHeight,
+  };
+}
+
+export const READ_TARGET_SCRIPT = `window.__readTarget = ${readTargetOf.toString()};`;
+
+export function readTargetIsReadable(target: ReadTarget): boolean {
+  const visible = Math.max(
+    0,
+    Math.min(target.bottom, target.clipBottom) - Math.max(target.top, target.clipTop)
+  );
+  return (
+    target.height > 0 &&
+    target.viewportHeight > 0 &&
+    (visible >= 0.75 * target.height || visible >= 0.75 * target.viewportHeight)
+  );
+}
+
+export interface MoveRecord {
+  readonly move: ViewMove;
+  /** Whether the page ran with the staging's view-input listeners dropped (the negative control). */
+  readonly control: boolean;
+  readonly kind?: "answered-ask" | "issue-comment" | "agent";
+  readonly session?: string;
+  readonly ask: string;
+  /** Includes the root for comments and message conversations, but not an ask's card. */
+  readonly seedReplies: readonly string[];
+  /** Only reads answered before the mark and a reader row answered before the press qualify. */
+  readonly askRead: AskThreadSeen | null;
+  readonly threadRow: ThreadRowSeen | null;
+  /** The page's own `dispatch.inbox.open` mark of the press, page clock and context. */
+  readonly mark: {
+    readonly at: number;
+    readonly context: Readonly<Record<string, unknown>>;
+  } | null;
+  /** The thread at the mark, read in the same task as the mark, every drawn reply with it. */
+  readonly atMark: ThreadView | null;
+  /** What the reader held once the driver set the draft and the focus, just before the input. */
+  readonly before: ViewState | null;
+  /** The input as the page took it, in a listener that ran before the page's own. */
+  readonly input: {
+    readonly at: number;
+    readonly type: string;
+    readonly key: string | null;
+  } | null;
+  /** The thread as the input reached the page, before any listener of the page's ran. */
+  readonly atInput: ThreadView | null;
+  /** Every frame from the input until the view stood still. */
+  readonly frames: readonly ViewFrame[];
+  readonly settled: boolean;
+  /** The thread once the view stood still, every drawn reply with it. */
+  readonly settledView: ThreadView | null;
+  readonly readTarget?: ReadTarget | null;
+  readonly readObservedMs?: number;
+  /** Every thread read mark the page wrote in the context. */
+  readonly readMarks: readonly (
+    | { readonly readThrough: string | null; readonly thread: string }
+    | { readonly replyIds: readonly string[]; readonly session: string }
+  )[];
+  /** The staging's listeners the control dropped, by event. */
+  readonly dropped: readonly string[];
+  /** A failed body read leaves required thread or row proof unavailable. */
+  readonly bodyErrors?: readonly { readonly url: string; readonly error: string }[];
+}
+
+/** Whether the move went where it was made to go, from the thread at the input to the thread once
+ *  still: End to the end of the pane, the wheel to a reply that was undrawn at the input, and
+ *  PageDown further down the pane. */
+function moveReached(record: MoveRecord): string[] {
+  const { atInput, settledView } = record;
+  if (atInput === null || settledView === null) return [];
+  if (record.move === "End") {
+    return settledView.scrollEnd !== null &&
+      settledView.scrollTop !== null &&
+      settledView.scrollTop >= settledView.scrollEnd - 2
+      ? []
+      : ["End left the pane short of its end"];
+  }
+  if (record.move === "wheel") {
+    return settledView.replies.some((reply) => reply.inView && reply.index >= atInput.drawn)
+      ? []
+      : ["the wheel brought no reply undrawn at the input into view"];
+  }
+  return (settledView.scrollTop ?? 0) > (atInput.scrollTop ?? 0)
+    ? []
+    : ["PageDown scrolled nothing"];
+}
+
+/**
+ * What a move did that the base's rules forbid, or that leaves the move unproved, each a line.
+ * The thread must be the page's own read, the seed's replies in the seed's order, laid
+ * out by the base's fold for the reader's row (`expectedThread`), at the mark, at the input, at
+ * every frame after it and once still (`threadViewProblems`). Something must still be undrawn at
+ * the input, or the move exercised no staging. At every frame the focus stays where it was, and
+ * the Inbox's row, the text selection and the reply box's draft stay what they were before the
+ * input. Where the row was unread, an ask or comment thread writes one read-through mark at the
+ * row's newest reply, and an Agent conversation writes one mark naming exactly its unread reply
+ * IDs; a read row gets none. A comment or Agent thread owes its mark only where its newest turn's
+ * read target has at least 75% of its own height, or of its scroll container's, in view, and its
+ * record must have watched for read marks for at least one second, the page's dwell. A frame's
+ * problems are listed once by what they are, at the first frame that had them, with the count of
+ * the frames after it that did.
+ * A missing mark, read, row, draft, input, frame or view is a problem, never a pass.
+ */
+export function judgeMove(record: MoveRecord): string[] {
+  const problems: string[] = [];
+  for (const { url, error } of record.bodyErrors ?? [])
+    problems.push(`body proof unavailable: ${url}: ${error}`);
+  const dropped = new Set(record.dropped);
+  const kept = VIEW_FLUSH_LISTENERS.filter((type) => !dropped.has(type));
+  if (record.control && kept.length > 0) {
+    problems.push(`control dropped no listener of the staging for ${kept.join(", ")}`);
+  }
+  if (!record.control && dropped.size > 0) {
+    problems.push(`listeners dropped outside the control: ${[...dropped].join(", ")}`);
+  }
+  const context = record.mark?.context;
+  if (
+    context === undefined ||
+    typeof context.duration_ms !== "number" ||
+    context.over_bound_ms !== undefined
+  ) {
+    problems.push("no completed open mark");
+  }
+  const { expected, problems: unread } = expectedThread(
+    record.askRead,
+    record.threadRow,
+    record.seedReplies
+  );
+  problems.push(...unread);
+  if (record.before === null) problems.push("no state read before the input");
+  else if (!record.before.draft) problems.push("no draft in the reply box before the input");
+  if (record.input === null) problems.push("the input never reached the page");
+  if (expected === undefined) return problems;
+  const views = [
+    ["at the mark", record.atMark],
+    ["at the input", record.atInput],
+    ["once still", record.settledView],
+  ] as const;
+  for (const [when, view] of views) {
+    if (view === null) problems.push(`no thread view ${when}`);
+    else
+      for (const problem of threadViewProblems(expected, view))
+        problems.push(`${when}: ${problem}`);
+  }
+  if (record.atInput !== null && record.atInput.drawn >= expected.shown.length) {
+    problems.push("nothing left to draw at the input");
+  }
+  if (record.frames.length === 0) problems.push("no frame after the input");
+  const seen = new Map<string, { first: number; count: number; text: string }>();
+  record.frames.forEach((frame, index) => {
+    const found =
+      frame.thread === null ? ["no thread view"] : threadViewProblems(expected, frame.thread);
+    if (!frame.state.focusKept) found.push("focus moved");
+    if (record.before !== null) {
+      if (frame.state.item !== record.before.item) {
+        found.push(`selected row changed: ${frame.state.item}`);
+      }
+      if (frame.state.selection !== record.before.selection) found.push("text selection changed");
+      if (frame.state.draft !== record.before.draft) found.push("draft changed");
+    }
+    for (const problem of found) {
+      const what = problem.split(":")[0] ?? problem;
+      const entry = seen.get(what);
+      if (entry === undefined) seen.set(what, { count: 1, first: index, text: problem });
+      else entry.count += 1;
+    }
+  });
+  for (const { count, first, text } of seen.values()) {
+    problems.push(`frame ${first + 1}${count > 1 ? ` and ${count - 1} more` : ""}: ${text}`);
+  }
+  if (!record.settled) problems.push(`not still after ${record.frames.length} frames`);
+  problems.push(...moveReached(record));
+  const newest = expected.shown.at(-1)?.id;
+  const watchesTurn = record.kind !== undefined && record.kind !== "answered-ask";
+  if (watchesTurn) {
+    const target = record.readTarget;
+    if (target == null || target.id !== newest) {
+      problems.push("no geometry of the newest turn's read target");
+    } else if (
+      ![
+        target.top,
+        target.bottom,
+        target.height,
+        target.clipTop,
+        target.clipBottom,
+        target.viewportHeight,
+      ].every(Number.isFinite) ||
+      target.height <= 0 ||
+      target.viewportHeight <= 0
+    ) {
+      problems.push("invalid geometry of the newest turn's read target");
+    }
+    if (
+      record.readObservedMs === undefined ||
+      !Number.isFinite(record.readObservedMs) ||
+      record.readObservedMs < 1_000
+    )
+      problems.push("read marks not observed for the normal one-second dwell");
+  }
+  // An ask watches its whole card; a comment or Agent tail must meet the normal 75% dwell rule.
+  const owesMark =
+    record.threadRow?.unread === true &&
+    (!watchesTurn || (record.readTarget != null && readTargetIsReadable(record.readTarget)));
+  const unreadSet = new Set(record.threadRow?.unread_reply_ids ?? []);
+  const expectedAgentIds = (record.askRead?.replies ?? [])
+    .filter((reply) => unreadSet.has(reply.id))
+    .map(({ id }) => id);
+  const normalizeMark = (mark: MoveRecord["readMarks"][number]) =>
+    "replyIds" in mark
+      ? {
+          duplicate: new Set(mark.replyIds).size !== mark.replyIds.length,
+          replyIds: [...mark.replyIds].sort(),
+          session: mark.session,
+        }
+      : mark;
+  const marks: MoveRecord["readMarks"][number][] =
+    !owesMark || record.threadRow == null
+      ? []
+      : record.kind === "agent"
+        ? [{ replyIds: expectedAgentIds, session: record.session ?? "" }]
+        : [{ readThrough: record.threadRow.reply_at, thread: record.ask }];
+  if (
+    JSON.stringify(record.readMarks.map(normalizeMark)) !== JSON.stringify(marks.map(normalizeMark))
+  ) {
+    problems.push(
+      `read marks differ from the base: ${JSON.stringify(record.readMarks)} where the base writes ${JSON.stringify(marks)}`
+    );
+  }
+  return problems;
+}

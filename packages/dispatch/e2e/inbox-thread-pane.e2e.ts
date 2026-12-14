@@ -92,7 +92,22 @@ const documentContent = [
   ]).flat(),
 ].join("\n");
 
-test("the pane opens an anchored thread's document at its section, quote lit, thread under its block", async ({
+/** Where turn `id` stands under the top of the column's scroller, in pixels. */
+function turnOffset(pane: Locator, id: string): Promise<number> {
+  return pane.getByTestId("inbox-pane-scroller").evaluate((scroller, turnId) => {
+    const turn = scroller.querySelector(`[data-inbox-thread-turn="${turnId}"]`);
+    if (turn === null) throw new Error(`turn ${turnId} is not drawn`);
+    return turn.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+  }, id);
+}
+
+// The column draws the thread at once, alone, while its document is read and built, and then
+// moves it under its block: the turn the reader was reading stays where it stood, so nothing
+// scrolls the section or the quote over it. A second thread of the document the column already
+// shows has no such stage, and opens at its section with its block on screen: its quote is a
+// few blocks under the heading, so the section's scroll leaves it in view and the mark needs
+// no scroll of its own.
+test("the pane places an anchored thread under its block with the quote lit, keeping the turn the reader saw, and opens the document's next thread at its section", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -113,15 +128,41 @@ test("the pane opens an anchored thread's document at its section, quote lit, th
     { body: "One hour, then it gives up.", reply_to: root.id },
     asSession()
   );
+  const next = await createArtifactComment(document.artifact.id, {
+    anchor: { artifact: document.artifact.slug, quote: "Window note 3" },
+    body: "Is the window the same on every mirror?",
+  });
+  const nextBlockId = next.anchor?.block_id;
+  expect(nextBlockId).toBeTruthy();
+  expect(nextBlockId).not.toBe(blockId);
+  await createArtifactComment(
+    document.artifact.id,
+    { body: "Each mirror keeps its own.", reply_to: next.id },
+    asSession()
+  );
 
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
     await holdReadMarks(page);
+    // The document's own read is held until the thread has drawn, so its turn is read where the
+    // column first drew it.
+    const { promise: held, resolve: release } = Promise.withResolvers<void>();
+    await page.route(`**/api/v1/artifacts/${document.artifact.id}`, async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      await held;
+      return route.fallback();
+    });
     await page.goto("/");
     await selectRow(page, replyRowId(root.id));
 
     const pane = inboxPane(page);
+    await expect(
+      pane.locator(`[data-inbox-pane-early] [data-inbox-thread="${root.id}"]`)
+    ).toBeVisible();
+    const early = await turnOffset(pane, root.id);
+    release();
+
     const anchored = pane.locator(`[data-dispatch-thread-anchor="${blockId}"]`);
     await expect(anchored).toBeVisible();
     // The quote the thread is anchored to is lit in the document.
@@ -135,10 +176,14 @@ test("the pane opens an anchored thread's document at its section, quote lit, th
         return slot !== null && block !== null && slot.previousElementSibling === block;
       }, blockId)
     ).toBe(true);
+    await expect
+      .poll(async () => Math.abs((await turnOffset(pane, root.id)) - early))
+      .toBeLessThan(1);
 
+    await selectRow(page, replyRowId(next.id));
     // The column is opened at the section the block sits in, with the block itself on screen.
-    // The editor draws its blocks after the socket syncs, so the placement settles a moment
-    // after the thread is on the page.
+    // The editor moves the thread's slot to the block, and the placement settles a moment after
+    // the thread is on the page.
     const placement = () =>
       pane.evaluate(
         (node, { heading, id }: { heading: string; id: string }) => {
@@ -158,7 +203,9 @@ test("the pane opens an anchored thread's document at its section, quote lit, th
           const blocks = [...node.querySelectorAll<HTMLElement>("[data-block-id]")];
           const section = blocks.find((block) => (block.textContent ?? "").trim() === heading);
           const at = blocks.findIndex((block) => block.dataset.blockId === id);
-          const anchoredBlock = node.querySelector<HTMLElement>("[data-dispatch-thread-anchor]");
+          const anchoredBlock = node.querySelector<HTMLElement>(
+            `[data-dispatch-thread-anchor="${id}"]`
+          );
           const box = scroller.getBoundingClientRect();
           return {
             anchored: anchoredBlock?.getBoundingClientRect().top ?? null,
@@ -170,8 +217,11 @@ test("the pane opens an anchored thread's document at its section, quote lit, th
             top: box.top,
           };
         },
-        { heading: SECTION_HEADING, id: blockId ?? "" }
+        { heading: SECTION_HEADING, id: nextBlockId ?? "" }
       );
+    await expect(
+      pane.locator(`[data-dispatch-thread-anchor="${nextBlockId}"] [data-inbox-thread-body]`)
+    ).toBeVisible();
     await expect
       .poll(async () => {
         const seen = await placement();
