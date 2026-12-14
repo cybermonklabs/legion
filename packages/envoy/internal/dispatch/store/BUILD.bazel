@@ -179,6 +179,7 @@ go_test(
         "project_owners_test.go",
         "project_rank_order_migration_test.go",
         "projects_default_assignee_not_null_migration_test.go",
+        "pull_request_heads_attribution_complete_migration_test.go",
         "pull_request_heads_github_read_migration_test.go",
         "pull_request_heads_older_read_migration_test.go",
         "pull_request_heads_open_unread_migration_test.go",
@@ -195,6 +196,7 @@ go_test(
         "refs_grammar_migrations_test.go",
         "refs_store_forms_migrations_test.go",
         "repo_projects_migration_test.go",
+        "request_key_wire_migration_test.go",
         "request_time_test.go",
         "role_holder_marks_migration_test.go",
         "runner_state_test.go",
@@ -321,6 +323,7 @@ filegroup(
     name = "files_migrations_any",
     srcs = glob(["migrations/*"]),
     visibility = [
+        "//packages/dispatch:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/cmd/dispatch-seed:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",

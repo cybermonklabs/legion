@@ -622,19 +622,22 @@ func (r *aloneRig) awaitOutput(t *testing.T) {
 }
 
 // awaitOutput waits until the listener's output holds every line it wrote before this call. It
-// sends the listener a registration naming a serving port, which the route logs ("listener
-// subscribe") and then refuses before it stores anything, and waits for that line. A listener
-// writes its whole output down one pipe in order, so once that line is in, every line it wrote
-// before the request is too. A row calls it once it has read the listener's last answer to the
-// row's message, which the listener sends after every line it writes for that message.
+// sends the listener an unsubscribe of a marker session that never registered, from a team topic
+// of its own, and waits for that request's line ("listener unsubscribe"). The route writes the line
+// before any store work, so it is written whatever the store answers, and the wait names the answer
+// rather than requiring one. The unsubscribe changes nothing a row reads: the topic names no role,
+// so no claim is read or released, the bucket holds no record for the marker, so nothing is
+// written or deleted, and the marker has no entry, so neither its known-session record nor a
+// consumer's filter is touched. A listener writes its whole output down one pipe in order, so once
+// that line is in, every line it wrote before the request is too. A row calls it once it has read
+// the listener's last answer to the row's message, which the listener sends after every line it
+// writes for that message.
 func (l *aloneListener) awaitOutput(t *testing.T) {
 	t.Helper()
 	marker := "ses_output_" + id.New()
-	if status, body := callListener(t, l.port, http.MethodPost, "/v1/interests/subscribe", `{"session_id":"`+marker+`","port":1}`); status != http.StatusBadRequest {
-		t.Fatalf("listener %s answered a registration naming a serving port %d %s, want its 400", l.name, status, body)
-	}
-	testwait.Until(t, "listener "+l.name+"'s line for the registration of "+marker, func() (int, bool) {
-		lines := countRecords(l.listenerProcess, "listener subscribe", func(record map[string]any) bool {
+	status, body := callListener(t, l.port, http.MethodPost, "/v1/interests/unsubscribe", `{"session_id":"`+marker+`","topics":["notifications.team.`+marker+`"]}`)
+	testwait.Until(t, fmt.Sprintf("listener %s's line for the unsubscribe of %s, answered %d %s", l.name, marker, status, body), func() (int, bool) {
+		lines := countRecords(l.listenerProcess, "listener unsubscribe", func(record map[string]any) bool {
 			return record["session_id"] == marker
 		})
 		return lines, lines > 0

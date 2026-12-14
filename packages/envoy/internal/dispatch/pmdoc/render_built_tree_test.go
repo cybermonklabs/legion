@@ -200,8 +200,8 @@ func TestRenderBuiltTreeWritesATreeWhoseBareRenderingFits(t *testing.T) {
 	if err != nil || len(want) != MaxDocumentBytes {
 		t.Fatalf("the padded tree renders %d bytes (%v), want exactly %d", len(want), err, MaxDocumentBytes)
 	}
-	written, ends := asWrittenWithRunEnds(doc)
-	first := renderBlocks(written, definedFootnoteLabels(doc), nil, ends, false, maxSpanCells, false, 0)
+	written := asWritten(doc)
+	first := renderBlocks(written, definedFootnoteLabels(doc), nil, false, maxSpanCells, false, 0)
 	if !first.wroteBlankEmptyCode || first.b.Len() <= MaxDocumentBytes || !holdsBrowserOnlyShape(first.b.Bytes()) {
 		t.Fatalf("the first rendering wrote %d bytes, a blank empty code block %t: want one past %d that render writes again", first.b.Len(), first.wroteBlankEmptyCode, MaxDocumentBytes)
 	}
