@@ -109,3 +109,32 @@ func TestGithubGroupsRequiresDistinctEarlierPrefixes(t *testing.T) {
 		t.Fatalf("duplicated first prefix concealed the missing second prefix: %+v", out)
 	}
 }
+
+func TestGithubGroupsControlRequiresRecordedEmptyQueue(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		queue any
+		code  int
+	}{
+		{"unreadable", nil, 3},
+		{"entry still queued", []int{3}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := readFixture[map[string]any](t, "github-groups", "control-nothing-merged")
+			data["final_queue"] = tc.queue
+			path := filepath.Join(t.TempDir(), "control.json")
+			b, err := json.Marshal(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, b, 0600); err != nil {
+				t.Fatal(err)
+			}
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), []string{"github-groups", "--from-file", path, "--last-group-differs"}, &stdout, &stderr)
+			if code != tc.code || !strings.Contains(stdout.String()+stderr.String(), "queue") {
+				t.Fatalf("exit=%d, want %d and queue evidence: stdout=%s stderr=%s", code, tc.code, &stdout, &stderr)
+			}
+		})
+	}
+}

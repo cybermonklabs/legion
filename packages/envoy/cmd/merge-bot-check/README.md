@@ -109,8 +109,12 @@ posts checks and enqueues them. It records the merge groups, their trees, check
 results, merge times and queue timeline. Every earlier prefix group must have a
 recorded failure. Missing earlier-group evidence gives UNKNOWN. The normal case
 needs every pull request to merge together after the final group's check. The
-different-tree control needs none to merge. The command retains the scratch refs
-and pull requests as evidence. It does not alter a repository's rulesets.
+different-tree control keeps failing every newly formed merge group, including rebuilt groups,
+until every entry has left the queue, and passes only when none merged. Its recording includes
+the final queue; an unreadable or missing final queue gives UNKNOWN.
+On every exit the command dequeues its own entries still queued, including after a timeout or
+partial enqueue; it does not dequeue unrelated entries. It retains the scratch refs and pull
+requests as evidence and does not alter a repository's rulesets.
 
 ## Local tests
 

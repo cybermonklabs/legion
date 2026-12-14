@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -31,7 +32,7 @@ func requiredEnqueueIdentity(pr pullRequest) bool {
 	return pr.Head != "" && check != nil && check.ID > 0 && check.Name == "merge-bot" && check.HeadSHA == pr.Head && check.App.ID == queueWriterAppID
 }
 
-func collectGithubGroups(ctx context.Context, c *apiClient, o options, r *githubGroupsRecord) error {
+func collectGithubGroups(ctx context.Context, c *apiClient, o options, r *githubGroupsRecord) (retErr error) {
 	if strings.EqualFold(o.repo, "cybermonklabs/legion") {
 		return fmt.Errorf("github-groups refuses the production repository")
 	}
@@ -148,7 +149,19 @@ func collectGithubGroups(ctx context.Context, c *apiClient, o options, r *github
 	if err := c.awaitRequiredChecks(ctx, o.repo, r.Ruleset, r.PullRequests); err != nil {
 		return err
 	}
+	// Once entry begins, cleanup runs even after an ambiguous enqueue answer or a cancelled
+	// measurement context. Never dequeue an entry outside this measurement.
+	var entered []pullRequest
+	defer func() {
+		if len(entered) == 0 {
+			return
+		}
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		retErr = errors.Join(retErr, c.dequeueMeasurementEntries(cleanup, o.repo, entered))
+	}()
 	for _, pr := range r.PullRequests {
+		entered = append(entered, pr)
 		var answer json.RawMessage
 		if err := c.graphql(ctx, `mutation($id:ID!){enqueuePullRequest(input:{pullRequestId:$id}){mergeQueueEntry{id}}}`, map[string]any{"id": pr.NodeID}, &answer); err != nil {
 			return err
@@ -157,12 +170,18 @@ func collectGithubGroups(ctx context.Context, c *apiClient, o options, r *github
 	bounded, cancel := context.WithTimeout(ctx, githubGroupsWait)
 	defer cancel()
 	posted := map[string]bool{}
+	finalBuilt := false
 	for {
-		groups, err := c.queuedMeasurementGroups(bounded, o.repo)
+		groups, queued, err := c.queuedMeasurementGroups(bounded, o.repo)
 		if err != nil {
 			return err
 		}
-		finalBuilt := false
+		r.FinalQueue = append([]int{}, queued...)
+		for _, number := range queued {
+			if !slices.ContainsFunc(r.PullRequests, func(pr pullRequest) bool { return pr.Number == number }) {
+				return fmt.Errorf("scratch queue holds unrelated pull request #%d", number)
+			}
+		}
 		for _, group := range groups {
 			if len(group.Members) == o.entries {
 				finalBuilt = true
@@ -191,7 +210,7 @@ func collectGithubGroups(ctx context.Context, c *apiClient, o options, r *github
 				return err
 			}
 			group.CheckConclusion = "failure"
-			if group.Tree == r.TestedTree {
+			if !o.lastGroupDiffers && group.Tree == r.TestedTree {
 				group.CheckConclusion = "success"
 			}
 			check, err := c.postMeasurementCheck(bounded, o.repo, group.HeadSHA, "merge-bot", group.CheckConclusion)
@@ -218,16 +237,10 @@ func collectGithubGroups(ctx context.Context, c *apiClient, o options, r *github
 				allMerged = false
 			}
 		}
-		finalObserved := false
-		for _, group := range r.Groups {
-			if len(group.Members) == o.entries {
-				finalObserved = true
-			}
-		}
-		if allMerged || (o.lastGroupDiffers && finalObserved && len(groups) == 0) {
+		if !o.lastGroupDiffers && allMerged {
 			break
 		}
-		if len(groups) == 0 && len(r.Groups) > 0 {
+		if len(queued) == 0 && len(r.Groups) > 0 {
 			break
 		}
 		select {
@@ -334,7 +347,7 @@ func (c *apiClient) checks(ctx context.Context, repo, sha string) ([]checkRun, e
 	return pageList[checkRun](ctx, c, "/repos/"+repo+"/commits/"+sha+"/check-runs", "check_runs")
 }
 
-func (c *apiClient) queuedMeasurementGroups(ctx context.Context, repo string) ([]measuredGroup, error) {
+func (c *apiClient) queuedMeasurementGroups(ctx context.Context, repo string) ([]measuredGroup, []int, error) {
 	owner, name, _ := strings.Cut(repo, "/")
 	var response struct {
 		Repository struct {
@@ -357,15 +370,18 @@ func (c *apiClient) queuedMeasurementGroups(ctx context.Context, repo string) ([
 		} `json:"repository"`
 	}
 	if err := c.graphql(ctx, `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){mergeQueue{entries(first:100){pageInfo{hasNextPage} nodes{headCommit{oid} position pullRequest{number}}}}}}`, map[string]any{"owner": owner, "name": name}, &response); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if response.Repository.Queue == nil {
-		return nil, fmt.Errorf("scratch merge queue is unreadable")
+		return nil, nil, fmt.Errorf("scratch merge queue is unreadable")
 	}
 	if response.Repository.Queue.Entries.PageInfo.Next {
-		return nil, fmt.Errorf("scratch merge queue exceeds one page")
+		return nil, nil, fmt.Errorf("scratch merge queue exceeds one page")
 	}
 	nodes := response.Repository.Queue.Entries.Nodes
+	if nodes == nil {
+		return nil, nil, fmt.Errorf("scratch merge queue entry list is unreadable")
+	}
 	slices.SortFunc(nodes, func(a, b struct {
 		Head *struct {
 			OID string `json:"oid"`
@@ -390,7 +406,28 @@ func (c *apiClient) queuedMeasurementGroups(ctx context.Context, repo string) ([
 			groups = append(groups, measuredGroup{HeadSHA: node.Head.OID, Members: slices.Clone(members)})
 		}
 	}
-	return groups, nil
+	return groups, members, nil
+}
+
+// dequeueMeasurementEntries removes only pull requests whose enqueue this command attempted.
+// A separate context lets cleanup run when the measurement timed out. If the queue cannot be
+// read, attempt all of those entries and report the unreadable queue and any refusals.
+func (c *apiClient) dequeueMeasurementEntries(ctx context.Context, repo string, entered []pullRequest) error {
+	_, queued, readErr := c.queuedMeasurementGroups(ctx, repo)
+	var cleanupErr error
+	if readErr != nil {
+		cleanupErr = fmt.Errorf("read queue for cleanup: %w", readErr)
+	}
+	for _, pr := range entered {
+		if readErr == nil && !slices.Contains(queued, pr.Number) {
+			continue
+		}
+		var answer json.RawMessage
+		if err := c.graphql(ctx, `mutation($id:ID!){dequeuePullRequest(input:{pullRequestId:$id}){clientMutationId}}`, map[string]any{"id": pr.NodeID}, &answer); err != nil {
+			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("dequeue #%d: %w", pr.Number, err))
+		}
+	}
+	return cleanupErr
 }
 
 func checkGithubGroups(r *githubGroupsRecord, o options) result {
@@ -408,6 +445,13 @@ func checkGithubGroups(r *githubGroupsRecord, o options) result {
 	}
 	if o.lastGroupDiffers != r.LastGroupDiffers {
 		out.fail("record does not match --last-group-differs")
+	}
+	if r.LastGroupDiffers {
+		if r.FinalQueue == nil {
+			out.unread("final queue is unreadable")
+		} else if len(r.FinalQueue) != 0 {
+			out.fail("final queue still has entries: %v", r.FinalQueue)
+		}
 	}
 	contexts, err := requiredContexts(r.Ruleset)
 	if err != nil {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -108,5 +109,61 @@ func TestGithubGroupsLiveEntersOnlyAfterRequiredChecksSucceed(t *testing.T) {
 				t.Fatalf("exit %d enqueued=%v refused=%v, want UNKNOWN naming the pull request and entering none: %s", code, s.enqueued, s.refused, out)
 			}
 		})
+	}
+}
+
+// A failed head leaves and GitHub rebuilds the merge groups for the remaining entries. The
+// different-tree control must keep posting failure until every entered pull request leaves.
+func TestGithubGroupsLiveControlOutlastsRebuiltGroups(t *testing.T) {
+	fastGroupsBounds(t, 600*time.Millisecond)
+	s := newGroupsStandIn(t, true)
+	code, out, replay := runGroupsAgainst(t, s)
+	if code != 0 || replay != 0 || len(s.queue) != 0 || !s.mergeTime.IsZero() {
+		t.Fatalf("exit %d replay %d queued=%v merged=%v: %s", code, replay, s.queue, !s.mergeTime.IsZero(), out)
+	}
+	rebuilt := 0
+	for sha, conclusion := range s.posted {
+		if conclusion != "failure" {
+			t.Errorf("control posted %s on %s", conclusion, sha)
+		}
+		if strings.HasPrefix(sha, "group-g") {
+			rebuilt++
+		}
+	}
+	if s.generation != 10 || rebuilt == 0 || len(s.dequeued) != 0 {
+		t.Fatalf("generation=%d rebuilt posts=%d dequeued=%v, want every entry gone through rebuilt groups", s.generation, rebuilt, s.dequeued)
+	}
+}
+
+func TestGithubGroupsLiveDequeuesWhatItEnteredOnExit(t *testing.T) {
+	fastGroupsBounds(t, 600*time.Millisecond)
+	s := newGroupsStandIn(t, true)
+	s.keepFailed = true
+	code, out, _ := runGroupsAgainst(t, s)
+	slices.Sort(s.dequeued)
+	if code != 3 || len(s.queue) != 0 || !slices.Equal(s.dequeued, []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}) || !strings.Contains(out, "did not finish") {
+		t.Fatalf("exit %d queued=%v dequeued=%v: %s", code, s.queue, s.dequeued, out)
+	}
+}
+
+// A null queue entry list is unreadable, not evidence that the queue became empty.
+func TestGithubGroupsLiveNullQueueIsUnknown(t *testing.T) {
+	fastGroupsBounds(t, 600*time.Millisecond)
+	s := newGroupsStandIn(t, true)
+	s.nullEmptyQueue = true
+	code, out, _ := runGroupsAgainst(t, s)
+	if code != 3 || !strings.Contains(out, "queue") {
+		t.Fatalf("exit %d, want UNKNOWN naming the unreadable queue: %s", code, out)
+	}
+}
+
+func TestGithubGroupsLiveCleansUpAfterPartialEnqueue(t *testing.T) {
+	fastGroupsBounds(t, 600*time.Millisecond)
+	s := newGroupsStandIn(t, false)
+	s.failEnqueueAt = 3
+	code, _, _ := runGroupsAgainst(t, s)
+	slices.Sort(s.dequeued)
+	if code != 3 || len(s.queue) != 0 || !slices.Equal(s.dequeued, []int{1, 2}) {
+		t.Fatalf("exit=%d remaining=%v dequeued=%v, want both successful entries removed", code, s.queue, s.dequeued)
 	}
 }

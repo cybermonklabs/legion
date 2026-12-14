@@ -36,7 +36,9 @@ type groupsStandIn struct {
 	keepFailed bool
 	// emptyAfterAll empties the queue once every entry's group has a result, which GitHub does
 	// not do.
-	emptyAfterAll bool
+	emptyAfterAll  bool
+	nullEmptyQueue bool // return unreadable null nodes where an empty queue should be an array
+	failEnqueueAt  int  // simulate a refused enqueue after earlier entries succeeded
 
 	opened, snapshots int
 	enqueued, refused []int
@@ -214,6 +216,10 @@ func (s *groupsStandIn) graphql(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case strings.Contains(body.Query, "enqueuePullRequest"):
 		n := number()
+		if n == s.failEnqueueAt {
+			_, _ = fmt.Fprint(w, `{"data":{"enqueuePullRequest":null},"errors":[{"message":"enqueue refused"}]}`)
+			return
+		}
 		if !s.titleSatisfies(n) {
 			s.refused = append(s.refused, n)
 			_, _ = fmt.Fprint(w, `{"data":{"enqueuePullRequest":null},"errors":[{"type":"UNPROCESSABLE","path":["enqueuePullRequest"],"message":"Pull request Required status check \"pr-title\" is expected."}]}`)
@@ -231,7 +237,10 @@ func (s *groupsStandIn) graphql(w http.ResponseWriter, r *http.Request) {
 		_, _ = fmt.Fprintf(w, `{"data":{"repository":{"pullRequest":{"timelineItems":{"pageInfo":{"hasNextPage":false},"nodes":[{"__typename":"AddedToMergeQueueEvent","createdAt":%q}]}}}}}`, time.Now().UTC().Format(time.RFC3339Nano))
 	default:
 		s.snapshots++
-		var nodes []map[string]any
+		nodes := []map[string]any{}
+		if len(s.queue) == 0 && s.nullEmptyQueue {
+			nodes = nil
+		}
 		for i, n := range s.queue {
 			node := map[string]any{"position": i + 1, "pullRequest": map[string]int{"number": n}}
 			// The first read after the last entry finds its group not yet built.

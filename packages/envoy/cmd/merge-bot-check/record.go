@@ -170,8 +170,10 @@ type githubGroupsRecord struct {
 	TestedTree       string          `json:"tested_tree"`
 	PullRequests     []pullRequest   `json:"pull_requests"`
 	Groups           []measuredGroup `json:"groups"`
-	Timeline         []queueEvent    `json:"timeline"`
-	Ruleset          ruleset         `json:"ruleset"`
+	// FinalQueue is the last successfully read queue's pull requests. Nil means unread.
+	FinalQueue []int        `json:"final_queue"`
+	Timeline   []queueEvent `json:"timeline"`
+	Ruleset    ruleset      `json:"ruleset"`
 }
 
 type groupRecord struct {
