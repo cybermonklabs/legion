@@ -104,7 +104,7 @@ func TestNewWithTransportPresentsWhatItsTransportSets(t *testing.T) {
 		}))
 		t.Cleanup(redirecting.Close)
 		if _, err := NewWithTransport(redirecting.URL, presentingTransport{authorization: presented}).Publish(context.Background(),
-			RoleTopicPrefix+"legion-example-architect", "a notice", map[string]any{}, "dedupe-2"); err == nil {
+			RoleTopicPrefix+"legion-example-architect", "a notice", map[string]any{}, texts.Med, "dedupe-2"); err == nil {
 			t.Fatal("a publish the listener answered 307 succeeded, want the 307 read as the listener's refusal")
 		}
 	})

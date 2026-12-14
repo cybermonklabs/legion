@@ -4249,8 +4249,8 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, told texts.
 	// Only the controller's notice names the claim, and only where it is not the role's own token
 	// (record.Notice.Claim, intake.NamedClaim): the claim is the key of admission's check for a
 	// waiting notice (record.NoticePerClaim), since two claims can hold one role of an issue (record.WorkerClaim).
-	told := record.ControllerNotice(notice)
-	told.Claim = intake.NamedClaim(c)
+	controllerNotice := record.ControllerNotice(notice)
+	controllerNotice.Claim = intake.NamedClaim(c)
 	go func() {
 		// This goroutine runs beside the machine that started it and every other, so it takes a
 		// hold mark of its own (store.ForConcurrentWorker). The notices are their own transaction,
@@ -4268,7 +4268,7 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, told texts.
 					return err
 				}
 			}
-			return w.admission.TellController(ctx, tx, told, c.Issue)
+			return w.admission.TellController(ctx, tx, controllerNotice, c.Issue)
 		}); err != nil {
 			w.log.Warn("queue the provider-errors notices of a run of provider errors", "claim", c.Token, "tellsArchitect", tellsArchitect, "error", err)
 		}

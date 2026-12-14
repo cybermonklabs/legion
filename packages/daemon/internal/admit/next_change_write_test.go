@@ -2,6 +2,7 @@ package admit
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"strconv"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -237,8 +239,23 @@ func statusRow(key string, write record.StatusWrite) string {
 	return fmt.Sprintf("%s status %s %s over %s", key, write.Kind, write.Status, write.ObservedStatus)
 }
 
+// noticeRow names a queued notice by every fact its record carries, so a fact the daemon drops
+// from a notice fails the comparison as a changed sentence did.
 func noticeRow(key string, notice record.Notice) string {
-	return fmt.Sprintf("%s notice %s to %s: %s", key, notice.Kind, notice.Role, notice.Reason)
+	facts, err := json.Marshal(notice)
+	if err != nil {
+		return fmt.Sprintf("%s notice %s: %v", key, notice.Kind, err)
+	}
+	return fmt.Sprintf("%s notice %s", key, facts)
+}
+
+// recordRow is noticeRow of the notice the daemon builds from rec, its kind's record.
+func recordRow(key string, rec any) string {
+	notice, err := record.NoticeOf(rec)
+	if err != nil {
+		return fmt.Sprintf("%s notice: %v", key, err)
+	}
+	return noticeRow(key, notice)
 }
 
 func superviseRow(key string, op record.SuperviseOp, role claim.Role, at phase.Phase, generation uint64, tasked bool) string {
@@ -404,13 +421,13 @@ func reentered(readmitted string) changeMoveOutcome {
 	return changeMoveOutcome{generation: 3, phase: phase.Planning, status: "in_progress", shown: "todo", seq: 4, tree: ncwRoot, readmitted: readmitted,
 		queued: []string{
 			ncwChild + " design_gates_publish",
-			noticeRow(ncwChild, workflow.ChildReenteredNotice(ncwChild, ncwRoot)),
+			recordRow(ncwChild, workflow.ChildReenteredNotice(ncwChild, ncwRoot)),
 			ncwChild + " issue_branch",
 			superviseRow(ncwChild, "start", claim.RoleArchitect, "", 3, false),
 			statusRow(ncwChild, record.OrdinaryStatusWrite("in_progress", "todo", "")),
 			ncwChild + " plan_record",
 			superviseRow(ncwChild, "start", claim.RolePlanner, phase.Planning, 3, true),
-			noticeRow(ncwChild, workflow.ChildStartedNotice(ncwChild, ncwRoot, phase.Planning, nil)),
+			recordRow(ncwChild, workflow.ChildStartedNotice(ncwChild, ncwRoot, phase.Planning, nil)),
 		}}
 }
 
@@ -704,7 +721,7 @@ func childParked(seq int64) changeMoveOutcome {
 		readmitted: "0@0", queued: append(suspendsOf(ncwChild, 2),
 			ncwChild+" claim_release",
 			ncwChild+" issue_suspend",
-			noticeRow(ncwChild, record.Notice{Kind: "child-status", Role: claim.RoleArchitect, Reason: ncwChild + " is backlog"}),
+			recordRow(ncwChild, workflow.ChildLeftNotice(ncwChild, "backlog", texts.LeftBehind{})),
 		)}
 }
 

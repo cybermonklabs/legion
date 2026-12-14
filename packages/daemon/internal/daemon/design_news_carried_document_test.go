@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -84,7 +85,7 @@ func TestTheNewsOfACarriedRootNamesTheOldRootsDocument(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				start, err := workflow.ArchitectStartOf(ctx, tx, records, steps, *root)
+				start, err := workflow.ArchitectStartOf(ctx, tx, records, ghrepo.Renames{}, steps, *root)
 				startDocument = start.Documents[record.DesignStepSpec]
 				return err
 			}); err != nil {

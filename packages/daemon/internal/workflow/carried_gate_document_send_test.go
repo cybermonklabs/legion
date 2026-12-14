@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/texts"
@@ -109,7 +110,7 @@ func sentDocuments(t *testing.T, pool *pgxpool.Pool, key string, read *dispatchR
 		if err != nil {
 			return err
 		}
-		derived, err := ArchitectStartOf(t.Context(), tx, record.NewStore(), twoSteps(), *root)
+		derived, err := ArchitectStartOf(t.Context(), tx, record.NewStore(), ghrepo.Renames{}, twoSteps(), *root)
 		if err != nil {
 			return err
 		}
