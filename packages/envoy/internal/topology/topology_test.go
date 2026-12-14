@@ -218,10 +218,11 @@ func (h *hub) updateConsumer(t *testing.T, stream, consumer string, change func(
 // is sent again while it draws no answer (testnats.AwaitReply): its read of the consumer, the
 // delete and AddConsumer, whose read of the consumer before its create (nats.go v1.55.0
 // jsm.go:447-471) can draw no answer from any member. The consumer's leader answers the delete
-// once it has applied the removal, and the meta leader can apply it later; until then the meta
-// leader holds the assignment and its copy still counts the deleted leader as the group's, so it
-// leaves the read unanswered, and the other members hold no assignment to answer for
-// (nats-server v2.15.1 jsConsumerInfoRequest).
+// once it has applied the removal, and the meta leader can apply it later. Until then the meta
+// leader holds the assignment: it leaves the read unanswered while its copy of the group names a
+// leader or JetStream has run less than 10 s, and answers 10008, which AwaitReply sends again too,
+// after (isGroupLeaderless); the other members hold no assignment to answer for (nats-server
+// v2.15.1 jsConsumerInfoRequest).
 //
 // A retry's not-found answer can mean only an in-flight tombstone, before the removal is
 // committed or applied (jsClusteredConsumerDeleteRequest). On that path, read until the applied
