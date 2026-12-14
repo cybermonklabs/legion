@@ -25,7 +25,7 @@ import {
 
 /** A decoded label's one spelling, shared by its call and definition. A `|` is a reference too,
  *  so a call in a table cell does not end the cell. */
-function labelValue(value: string): string {
+export function labelValue(value: string): string {
   return value.replace(/[&\\[\]|\t\n\r ]/g, (character) => `&#${character.charCodeAt(0)};`);
 }
 
