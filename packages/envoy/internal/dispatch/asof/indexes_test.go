@@ -21,7 +21,7 @@ import (
 // measured on a copy of production's event log): the issue listing reads each
 // issue's newest state through events_issue_state, its claim through events_issue_claim and when
 // it last changed through events_issue_activity; the asks read each ask's newest state through
-// events_ask_state and its follows through events_ask_follower; the comments and the messages
+// asks_history_state and its follows through ask_followers_history_ask; the comments and the messages
 // read their own events through events_comment_state and events_message_state; the documents read
 // their renames through artifacts_history_renamed and their deleted marks through
 // events_artifact_deleted, the one of these not measured on the copy. They read the role of one
@@ -69,7 +69,7 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			// Every open ask of every project, as the inbox and the open asks read them.
 			name:      "the open asks",
 			statement: `select a.id, a.issue_key, a.question from asks a where a.state = 'open' order by a.created_at, a.id`,
-			index:     "events_ask_state",
+			index:     "asks_history_state",
 		},
 		{
 			name:      "the claim of each issue",
@@ -98,7 +98,7 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 		{
 			name:      "the followers of an ask",
 			statement: `select f.session_id, f.since from ask_followers f where f.ask_id = md5('ask-7')::uuid`,
-			index:     "events_ask_follower",
+			index:     "ask_followers_history_ask",
 		},
 		{
 			name:      "the names of an issue's documents",
@@ -313,8 +313,10 @@ func ownerEventsRead(t *testing.T, keys *explaintest.IndexKeys, eventIndexes map
 
 // Each read of one item's events by the item's id goes through the item's own index, keyed by
 // that id: a comment's through events_comment_state, a message's through events_message_state, an
-// ask's state, its edits, its answers, its opening event and its history through events_ask_state
-// and its follows through events_ask_follower. Every scan of events in a plan is such a read; a
+// ask's edits, its answers, its opening event and its history through events_ask_state, and an
+// ask's own state, its hand-back reply and its followers through the typed histories' indexes:
+// asks_history_state and asks_history_created, ask_followers_history_item and
+// ask_followers_history_ask. Every scan of events or of a history in a plan is such a read; a
 // statement that reads several items' events (an ask's followers, which reads its thread's
 // comments) names the index of each. Other indexes of events can serve such a read, and each
 // reads far more of the log than the item's events:
@@ -430,7 +432,7 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 					name:      "an ask",
 					statement: `select a.question, a.state from asks a where a.id = $1`,
 					arguments: []any{post},
-					indexes:   []string{"events_ask_state"},
+					indexes:   []string{"asks_history_state"},
 				},
 				{
 					// The reply that an approval ask's newest hand-back at the cut names: the
@@ -439,7 +441,7 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 					name:      "an ask's hand-back reply",
 					statement: `select a.handed_back_reply_id from asks a where a.id = $1`,
 					arguments: []any{post},
-					indexes:   []string{"events_ask_state", "events_comment_state"},
+					indexes:   []string{"asks_history_state", "asks_history_created"},
 				},
 				{
 					// Which asks' wording no record gives at the cut (api's askFieldsAtTheCut).
@@ -455,13 +457,13 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 					indexes:   []string{"events_ask_state"},
 				},
 				{
-					// An ask's followers at the cut: its opening through its own index, the
-					// creating event of each reply of its thread through the reply's, and its
-					// follows through events_ask_follower.
+					// An ask's followers at the cut: its opening and the creating event of each
+					// reply of its thread by the id their payload names, and its follows by the
+					// ask's id.
 					name:      "an ask's followers",
 					statement: `select f.session_id, f.since from ask_followers f where f.ask_id = $1`,
 					arguments: []any{post},
-					indexes:   []string{"events_ask_state", "events_comment_state", "events_ask_follower"},
+					indexes:   []string{"ask_followers_history_item", "ask_followers_history_ask"},
 				},
 				{
 					// An ask's edits (api's loadAskEditsByAsk for the one ask, for GET
@@ -546,13 +548,18 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 	}
 }
 
-// requireEventsReadThrough holds every scan of events in plan to one of indexes, keyed by its
-// first key column: each index scan of events reads one of them under a condition on that column,
-// and each bitmap heap scan of events builds its bitmap from such scans alone. Any other read of
-// events, through another index or none, fails t naming subject, the read under test, and so does
-// an index of indexes that no scan of the plan reads.
+// requireEventsReadThrough holds every scan of events, and of each picked entity's typed history
+// (registerHistory), in plan to one of indexes, keyed by its first key column: each index scan of
+// those relations reads one of them under a condition on that column, and each bitmap heap scan of
+// them builds its bitmap from such scans alone. Any other read of them, through another index or
+// none, fails t naming subject, the read under test, and so does an index of indexes that no scan
+// of the plan reads.
 func requireEventsReadThrough(t *testing.T, keys *explaintest.IndexKeys, plan json.RawMessage, subject string, indexes ...string) {
 	t.Helper()
+	held := []string{"events"}
+	for _, entity := range registeredHistory() {
+		held = append(held, entity.history())
+	}
 	read := map[string]bool{}
 	keyed := func(scan explaintest.Node) bool {
 		if !slices.Contains(indexes, scan.Index) || !explaintest.CondNamesFirstKey(scan.IndexCond, keys.FirstKey(t, scan.Index)) {
@@ -563,27 +570,29 @@ func requireEventsReadThrough(t *testing.T, keys *explaintest.IndexKeys, plan js
 	}
 	want := strings.Join(indexes, " or ")
 	for _, node := range explaintest.Nodes(t, plan) {
-		if node.Relation != "events" || node.Type == "Bitmap Heap Scan" {
+		if !slices.Contains(held, node.Relation) || node.Type == "Bitmap Heap Scan" {
 			continue
 		}
 		if !keyed(node) {
-			t.Errorf("%s reads events by %s on `%s`, not by %s keyed by its first key column:\n%s", subject, node, node.IndexCond, want, plan)
+			t.Errorf("%s reads %s by %s on `%s`, not by %s keyed by its first key column:\n%s", subject, node.Relation, node, node.IndexCond, want, plan)
 		}
 	}
-	for _, scan := range explaintest.BitmapHeapScans(t, plan, "events") {
-		if len(scan.BitmapIndexScans) == 0 {
-			t.Errorf("%s reads events by %s through no Bitmap Index Scan:\n%s", subject, scan.Scan, plan)
-		}
-		for _, bitmap := range scan.BitmapIndexScans {
-			if !keyed(bitmap) {
-				t.Errorf("%s reads events by a bitmap of %s on `%s`, not by %s keyed by its first key column:\n%s",
-					subject, bitmap, bitmap.IndexCond, want, plan)
+	for _, relation := range held {
+		for _, scan := range explaintest.BitmapHeapScans(t, plan, relation) {
+			if len(scan.BitmapIndexScans) == 0 {
+				t.Errorf("%s reads %s by %s through no Bitmap Index Scan:\n%s", subject, relation, scan.Scan, plan)
+			}
+			for _, bitmap := range scan.BitmapIndexScans {
+				if !keyed(bitmap) {
+					t.Errorf("%s reads %s by a bitmap of %s on `%s`, not by %s keyed by its first key column:\n%s",
+						subject, relation, bitmap, bitmap.IndexCond, want, plan)
+				}
 			}
 		}
 	}
 	for _, index := range indexes {
 		if !read[index] {
-			t.Errorf("%s reads no events through %s:\n%s", subject, index, plan)
+			t.Errorf("%s reads nothing through %s:\n%s", subject, index, plan)
 		}
 	}
 }
@@ -591,20 +600,19 @@ func requireEventsReadThrough(t *testing.T, keys *explaintest.IndexKeys, plan js
 // postEditStatistics states, over seedIndexedReads's events, the statistics ANALYZE leaves on a
 // log of production's size: 1,300,000 events, all of them in events_created_at, of which 3,250
 // change a post's text (events_post_text_changes), 54,730 are a comment's state events
-// (events_comment_state), 39,520 a message's (events_message_state), 18,200 an ask's
-// (events_ask_state) and 13,000 an ask's follows (events_ask_follower). The seed's own counts,
-// where a quarter of the events change a post's text, make a probe of the post's own index the
-// cheaper read of its first edit after the cut whatever the statement's shape, and left at the
-// seed's, events_created_at is priced on the seed's 13,200 events. The planner reads a relation's
-// rows as its reltuples over its relpages times the pages it holds on disk, so each relpages is
-// the pages the seed takes, as textversions' rereadLogStatistics states them. The most common
-// values of events.type are the seed's eleven types, among 120 types, at the frequencies that give
-// those counts.
+// (events_comment_state), 39,520 a message's (events_message_state) and 18,200 an ask's
+// (events_ask_state). The seed's own counts, where a quarter of the events change a post's text,
+// make a probe of the post's own index the cheaper read of its first edit after the cut whatever
+// the statement's shape, and left at the seed's, events_created_at is priced on the seed's 13,200
+// events. The planner reads a relation's rows as its reltuples over its relpages times the pages it
+// holds on disk, so each relpages is the pages the seed takes, as textversions'
+// rereadLogStatistics states them. The most common values of events.type are the seed's eleven
+// types, among 120 types, at the frequencies that give those counts.
 //
-// The counts of the two ask indexes are an estimate; no production count was read for them. Each
-// is chosen as the counts of the other partial indexes match: the log's 1,300,000 events times
-// the frequencies below of the seeded types that the index holds, ask.opened and ask.answered
-// (0.008 + 0.006) for events_ask_state and ask.follower_added (0.01) for events_ask_follower.
+// The count of the ask index is an estimate; no production count was read for it. It is chosen
+// as the counts of the other partial indexes match: the log's 1,300,000 events times the
+// frequencies below of the seeded types that the index holds, ask.opened and ask.answered
+// (0.008 + 0.006).
 var postEditStatistics = []string{`
 	select pg_restore_relation_stats('schemaname', 'public', 'relname', 'events',
 	       'relpages', greatest(pg_relation_size('public.events') / current_setting('block_size')::bigint, 1)::integer,
@@ -624,9 +632,6 @@ var postEditStatistics = []string{`
 	select pg_restore_relation_stats('schemaname', 'public', 'relname', 'events_ask_state',
 	       'relpages', greatest(pg_relation_size('public.events_ask_state') / current_setting('block_size')::bigint, 2)::integer,
 	       'reltuples', 18200::real, 'relallvisible', 0::integer)`, `
-	select pg_restore_relation_stats('schemaname', 'public', 'relname', 'events_ask_follower',
-	       'relpages', greatest(pg_relation_size('public.events_ask_follower') / current_setting('block_size')::bigint, 2)::integer,
-	       'reltuples', 13000::real, 'relallvisible', 0::integer)`, `
 	select pg_restore_attribute_stats('schemaname', 'public', 'relname', 'events', 'attname', 'type', 'inherited', false,
 	       'null_frac', 0::real, 'avg_width', 15::integer, 'n_distinct', 120::real,
 	       'most_common_vals', '{issue.updated,comment.created,message.created,issue.claimed,issue.created,ask.follower_added,ask.opened,ask.answered,comment.edited,message.edited,comment.deleted}'::text,
@@ -655,7 +660,6 @@ func TestEachEventIndexNamesTheTypesItsShadowReads(t *testing.T) {
 		{"events_project_setting", asof.ProjectSettingTypes()},
 		{"events_comment_state", asof.CommentStateTypes()},
 		{"events_message_state", asof.MessageStateTypes()},
-		{"events_ask_follower", asof.AskFollowerTypes()},
 		{"events_artifact_deleted", asof.ArtifactDeletedTypes()},
 	} {
 		if types := indexedTypes(t, index.name); !slices.Equal(types, index.types) {
@@ -805,6 +809,7 @@ func seedIndexedReads(t *testing.T, w world) {
 	w.exec(`update issues set last_seq = (select max(e.seq) from events e where e.issue_key = issues.key)`)
 	w.exec(`update artifacts set last_seq = (select max(e.seq) from events e where e.artifact_id = artifacts.id) where issue_key is null`)
 	w.exec(`vacuum analyze events, issues, asks, comments, messages, artifacts, artifact_retirements, artifacts_history`)
+	w.exec(`vacuum analyze asks_history, ask_followers_history`)
 }
 
 // seedLongHistory writes two documents whose owner's first events are a creation and the

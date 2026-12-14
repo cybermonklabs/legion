@@ -97,7 +97,7 @@ Under a context that carries a cut the decorator binds each statement before it 
 PostgreSQL resolves the table's name to that member before the table, so the statement reads the table as it stood at the cut.
 So a read at a cut runs the filters, the joins, the order and the pages of the read at the present.
 A shadow answers the columns of its table at the cut (`asof.ShadowedTables`, `TestEveryShadowAnswersEveryColumnOfItsTable`).
-It reads `events`, the append-only tables, `post_body_history`, `schema_migrations`, `artifacts_history`, and the present rows of `issues`, `issue_links`, `issue_components`, `priority_tuples`, `projects`, `project_rank_orders`, `asks`, `comments`, `messages`, `comment_deliveries`, `message_deliveries` and `artifacts`.
+It reads `events`, the append-only tables, `post_body_history`, `schema_migrations`, `artifacts_history`, `asks_history`, `ask_followers_history`, and the present rows of `issues`, `issue_links`, `issue_components`, `priority_tuples`, `projects`, `project_rank_orders`, `asks`, `comments`, `messages`, `comment_deliveries`, `message_deliveries` and `artifacts`.
 It keeps a present row only where the row existed at the cut, and takes the row's values at the cut from the events where they record them, or from their typed history.
 The cut is a `timestamptz` literal in each shadow, written from the parsed time and never from the text of a request.
 Each base table in a shadow is named with the schema `public`, so no shadow reads another shadow.
@@ -131,6 +131,12 @@ Its type list is every type of `contracts.DispatchEventTypes`: besides renames a
 Its function writes `artifacts_history` alone; `20261214100212` fills earlier events under the same type list and owner predicate, keeping rows the trigger already wrote.
 The reader still reads present documents and their retirement marks: a removed document is absent at every cut, and the role stays null after its first retirement even if a rollback restored it.
 The frozen-oracle tests in `asof/history*_test.go` compare every column at the event and row-time boundaries, across writes before, after and around the trigger and fill.
+
+The `asks` and `ask_followers` shadows read `asks_history` and `ask_followers_history`, not `events`.
+Migrations `20261214100006` and `20261214100007` create those tables and their indexes, each with one unique `event_id` and no foreign key.
+Migrations `20261214100106` and `20261214100107` install their immediate `AFTER INSERT` triggers on `events`, and `20261214100206` and `20261214100207` fill earlier events under the same type lists and owner predicates, keeping rows the triggers already wrote.
+`asks_history` holds the seven ask state types and the two types that create a comment, and `ask_followers_history` holds `ask.opened`, the follows and unfollows and the same two creating types: a reply's creating event dates a hand-back's reply and a session's follow.
+Each selects an event by the id its payload names, of any owner, and the follows by the ask's id; which replies are an ask's thread is the present `comments.ask_id`, which the readers still read at the cut, with the present ask, its `kind` and its `node_kind`.
 
 
 **Each purpose pool is declared by the package that uses it.**
@@ -170,8 +176,9 @@ Reads at a cut stay correct until then, and slower.
   The predicate keeps no event out for its payload, so each state event whose `blocked_by` is JSON null or `[]` adds one entry, under a key no read of a target uses.
   A GIN index has no order by time, so the read takes every state event that names the target and drops those after the cut by `created_at`.
 
-- `20261120004316_events_ask_state`, `((payload->>'id'), id desc) include (created_at)` over `asof.AskStateTypes`: the newest state of each ask at the cut (the `asks` shadow), and each read at the cut built on `asof.AskEventsAtCut`: an ask's edits and answers (`api`'s `askEventsSource`), the asks' opening event ids (`events`' `openedEventIDsQuery`), a copied ask's history (`docs`' `copiedAskHistoryStatement`) and a session's answers (`sessionanswers`' `cutAnswerEvents`).
+- `20261120004316_events_ask_state`, `((payload->>'id'), id desc) include (created_at)` over `asof.AskStateTypes`: the newest state of each ask at the cut that `asof.AsksWordingUnknownStatement` and `asof.AskAnchorBlocksNotGivenStatement` read, and each read at the cut built on `asof.AskEventsAtCut`: an ask's edits and answers (`api`'s `askEventsSource`), the asks' opening event ids (`events`' `openedEventIDsQuery`), a copied ask's history (`docs`' `copiedAskHistoryStatement`) and a session's answers (`sessionanswers`' `cutAnswerEvents`).
   Its predicate also holds `created_at is not null`, which each of its reads implies by comparing `created_at` with `'-infinity'` (`asof.askEvents`), a test every event passes, and a present read of an ask's events does not, so no present read takes it in place of `events_ask_payload_id` (the migration's comment gives the measurement).
+  The `asks` shadow now reads an ask's state from `asks_history_state`.
 
 - `20261120004317_events_created_at`, `(created_at, id)`: the largest id of the events at the cut, at which a page of `GET /api/v1/events/log` at the cut ends (`asof.NewestEventIDStatement`).
 
@@ -180,7 +187,7 @@ Reads at a cut stay correct until then, and slower.
 - `20261120140002_events_issue_activity`, `(issue_key, created_at) include (seq)` over each type but `asof.IssueStateTypes`, of the events that name an issue: the `updated_at` and the `last_seq` of an issue at the cut (the `issues` shadow).
   Its predicate also holds `issue_key is not null`, which the shadow's `e.issue_key = i.key` implies and a read with no condition on an issue's key does not, so a present read that names an event type but no issue cannot read the whole index (the migration's comment says how one did).
 
-- `20261120140003_events_comment_state`, `((payload->>'id'), id desc) include (created_at)` over `asof.CommentStateTypes`: the events of a comment at or before the cut and its first edit or delete after it (the `comments` shadow), and the creating event of an ask's reply (the `asks` and `ask_followers` shadows).
+- `20261120140003_events_comment_state`, `((payload->>'id'), id desc) include (created_at)` over `asof.CommentStateTypes`: the events of a comment at or before the cut and its first edit or delete after it (the `comments` shadow). The `asks` and `ask_followers` shadows now read the creating event of an ask's reply from `asks_history_created` and `ask_followers_history_item`.
 
 - `20261120140004_events_message_state`, the same key over the message types: the `edited_at` and the body of a message at the cut (the `messages` shadow).
 
@@ -188,7 +195,7 @@ Reads at a cut stay correct until then, and slower.
   The index stays with the table `repo_projects`, which this release still holds.
   The release that drops `repo_projects` can also drop the index.
 
-- `20261120140006_events_ask_follower`, `((payload->>'ask_id'), id) include (created_at)` over `asof.AskFollowerTypes`: the follows and unfollows of an ask at the cut (the `ask_followers` shadow).
+- `20261120140006_events_ask_follower`, `((payload->>'ask_id'), id) include (created_at)` over `ask.follower_added` and `ask.follower_removed`, serves no read in this build. The `ask_followers` shadow now reads the follows and unfollows of an ask from `ask_followers_history_ask`; the old index stays for the preceding build during a rolling release.
 
 - `20261120140007_events_artifact_renamed`, `((payload->'artifact'->>'id'), id)` over `artifact.renamed`, serves no read in this build. The `artifacts` shadow now reads the same name from `artifacts_history_renamed`; the old index stays for the preceding build during a rolling release.
 

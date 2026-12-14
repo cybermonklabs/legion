@@ -34,6 +34,12 @@ func TestTheTriggerMigrationsTouchOnlyWhatTheyMustLock(t *testing.T) {
 		{"20261214100012, the artifacts history table and its indexes", "20261214100012_artifacts_history.up.sql", []string{"artifacts_history"}},
 		{"20261214100112, the artifacts history function and trigger", "20261214100112_artifacts_history_trigger.up.sql", []string{"events"}},
 		{"20261214100212, the artifacts history fill", "20261214100212_artifacts_history_fill.up.sql", []string{"artifacts_history"}},
+		{"20261214100006, the asks history table and its indexes", "20261214100006_asks_history.up.sql", []string{"asks_history"}},
+		{"20261214100106, the asks history function and trigger", "20261214100106_asks_history_trigger.up.sql", []string{"events"}},
+		{"20261214100206, the asks history fill", "20261214100206_asks_history_fill.up.sql", []string{"asks_history"}},
+		{"20261214100007, the ask_followers history table and its indexes", "20261214100007_ask_followers_history.up.sql", []string{"ask_followers_history"}},
+		{"20261214100107, the ask_followers history function and trigger", "20261214100107_ask_followers_history_trigger.up.sql", []string{"events"}},
+		{"20261214100207, the ask_followers history fill", "20261214100207_ask_followers_history_fill.up.sql", []string{"ask_followers_history"}},
 	} {
 		t.Run(migration.name, func(t *testing.T) {
 			sql, err := migrationFiles.ReadFile("migrations/" + migration.files)
