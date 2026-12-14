@@ -106,6 +106,9 @@ type CaptureConfig struct {
 	// HoldLimit is the most bytes of one answer the capture holds that Claude Code has not
 	// received: 0 is 8 MiB, and less than 64 KiB is refused.
 	HoldLimit int
+	// Clock is what the waits between journal retries pass on; nil is the wall clock. The
+	// capture waits on no other clock.
+	Clock Clock
 
 	transport http.RoundTripper
 	listener  func(net.Listener) net.Listener
@@ -133,23 +136,20 @@ func StartCapture(ctx context.Context, cfg CaptureConfig) (baseURL string, stop 
 	if err := ctx.Err(); err != nil {
 		return "", nil, err
 	}
-	c := &capture{id: cfg.ID, journal: cfg.Journal, gate: cfg.Gate, upstream: cfg.Upstream, log: cfg.Log, limit: cfg.HoldLimit, transport: cfg.transport}
+	c := &capture{id: cfg.ID, journal: cfg.Journal, gate: cfg.Gate, upstream: cfg.Upstream, log: cfg.Log, limit: cfg.HoldLimit, clock: cfg.Clock, transport: cfg.transport}
 	if c.limit == 0 {
 		c.limit = captureHoldDefault
 	}
 	if c.log == nil {
 		c.log = log.New(io.Discard, "", 0)
 	}
+	if c.clock == nil {
+		c.clock = wallClock{}
+	}
 	if c.transport == nil {
-		c.transport = &http.Transport{
-			Proxy:                 http.ProxyFromEnvironment,
-			DialContext:           (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-			ForceAttemptHTTP2:     true,
-			MaxIdleConns:          100,
-			IdleConnTimeout:       90 * time.Second,
-			TLSHandshakeTimeout:   10 * time.Second,
-			ExpectContinueTimeout: time.Second,
-		}
+		// No timeout of the transport's own: a dial or a handshake that hangs ends when Claude
+		// Code drops the request, which cancels the provider's.
+		c.transport = &http.Transport{Proxy: http.ProxyFromEnvironment, ForceAttemptHTTP2: true, MaxIdleConns: 100}
 	}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -201,6 +201,7 @@ type capture struct {
 	upstream  *url.URL
 	log       *log.Logger
 	limit     int
+	clock     Clock
 	transport http.RoundTripper
 	requests  atomic.Uint64
 
@@ -261,7 +262,6 @@ func (c *capture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		panic(http.ErrAbortHandler)
 	}
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Time{})
 	context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
 	go func() {
 		_, _ = io.Copy(io.Discard, client.Reader)
@@ -382,7 +382,7 @@ func (c *capture) forward(ctx context.Context, request uint64, record JournalRec
 		select {
 		case <-ctx.Done():
 			return false
-		case <-time.After(wait):
+		case <-c.clock.After(wait):
 		}
 	}
 }

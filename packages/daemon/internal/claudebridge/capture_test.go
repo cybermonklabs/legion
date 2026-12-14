@@ -107,6 +107,7 @@ type captureRigOptions struct {
 	holdLimit int
 	transport http.RoundTripper
 	listener  func(net.Listener) net.Listener
+	clock     Clock
 }
 
 // newCaptureRig starts a stand-in provider and a capture in front of it, recording in a journal
@@ -131,7 +132,7 @@ func newCaptureRig(t *testing.T, provider http.Handler, opts captureRigOptions) 
 	rig.journal = journalOpen(t, jopts)
 	base, stop, err := StartCapture(context.Background(), CaptureConfig{
 		ID: rig.id, Journal: rig.journal, Gate: rig.gate, Upstream: upstream, Log: log.New(rig.log, "", 0),
-		HoldLimit: opts.holdLimit, transport: opts.transport, listener: opts.listener,
+		HoldLimit: opts.holdLimit, Clock: opts.clock, transport: opts.transport, listener: opts.listener,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -555,6 +556,31 @@ func TestCaptureHoldsTheResponseWhileTheJournalCannotRecordIt(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestCaptureRetriesTheJournalOnlyOnItsClock(t *testing.T) {
+	t.Parallel()
+	body := captureStart + captureText(0, "Held until the capture's clock lets it retry.") + captureEnd
+	syncs := &captureSyncFailures{}
+	clock := &stopClock{}
+	rig := newCaptureRig(t, captureWhole(body), captureRigOptions{openFile: syncs.open, clock: clock})
+	client, received := captureClient(t)
+	syncs.failing.Store(true)
+	answer := make(chan captureAnswer, 1)
+	req := captureRequest(t, context.Background(), rig.url, true)
+	go func() { answer <- captureCall(client, req) }()
+	testwait.Eventually(t, "the capture's failed attempt to record the answer's head", func() bool { return syncs.failed.Load() > 0 })
+	syncs.failing.Store(false)
+	if testwait.Holds(300*time.Millisecond, testwait.Poll, func() bool { return received.Load() > 0 }) {
+		t.Fatalf("%d bytes reached the client though the capture's clock never let its retry run", received.Load())
+	}
+	clock.raise(time.Minute)
+	if got := testwait.Receive(t, "the answer once the clock lets the retry run", answer); got.err != nil || got.body != body {
+		t.Fatalf("the call got %q (%v), want %q", got.body, got.err, body)
+	}
+	if joined := captureJoined(captureResponses(rig.journal.Records())); joined != body {
+		t.Fatalf("the journal's response bytes are %q, want each byte once: %q", joined, body)
 	}
 }
 
