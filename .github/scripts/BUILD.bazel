@@ -442,9 +442,12 @@ harness_test(
 
 # Job private-names-port: "Test the private-name rules' port against the frozen script". It runs
 # the daemon's legion, the binary Bazel builds, beside the frozen script; PRIVATE_NAMES_PORT_LEGION
-# names it to the harness, which then builds nothing. Every other file it reads is in data, and it
-# makes its fixtures with git under its own TMPDIR, so it runs in the sandbox, and an unchanged tree
-# is served from the cache.
+# names it to the harness, which then builds nothing. Every file it reads is in data, but one that
+# legion leak-check pre-push reads at a fixed path after a push it clears, a deployment's trusted
+# push list (/var/run/legion/gh/prepush-repositories.txt, cmd/legion's prepushRepositoriesFile):
+# the harness pushes only to a bare repository under its own TMPDIR, a local path no such list can
+# hold, so that file changes no verdict. The harness makes its fixtures with git under that TMPDIR,
+# so it runs in the sandbox, and an unchanged tree is served from the cache.
 harness_test(
     name = "check_private_names_port_test",
     src = "check-private-names-port.test.sh",
