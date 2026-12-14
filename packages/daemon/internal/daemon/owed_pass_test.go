@@ -713,10 +713,10 @@ func TestAnOwedPassIsAppliedAfterTheRestOnTheWholeDaemon(t *testing.T) {
 	r.waiting(t, root, "A")
 	r.mirror(t, root, "todo")
 	// A new run starts only on a current delivery-rank decision that covers the line it starts in.
-	// No rank reader runs here, so the test stores the decision with the root waiting, as one that
-	// has read the root's event at Seq 2 below: the event then changes nothing that decision read,
-	// and the owed pass starts the root on it.
-	seedFixtureRank(t, r.pool, "LEGION", nil, nil, []string{root})
+	// No rank reader runs here, so the test stores the decision that starts the root, which waits
+	// for the slot alone, as one that has read the root's event at Seq 2 below: the event then
+	// changes nothing that decision read, and the owed pass starts the root on it.
+	seedFixtureRank(t, r.pool, "LEGION", nil, []string{root}, []string{root})
 	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		state, err := r.records.RankState(ctx, tx, "LEGION")
 		if err != nil || state.Decision == nil {

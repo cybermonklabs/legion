@@ -90,18 +90,18 @@ The script removes the broker store and driver work directory after stopping its
 `TestAnOldAndANewDaemonOverOneDispatch` is untagged.
 Only an absent `LEGION_E2E_ADMISSION_OLD_BIN` skips ordinary CI.
 When it is supplied, missing or wrong fixture inputs fail rather than skip.
-The released executable must report `v28.2.0 commit 9e78cb990a2efe948a5a6f99921e11fcb0d1f243`.
-It is `legion-v28.2.0`, whose `legion-linux-amd64.tar.gz` has the digest `sha256:8e062fdf170fd11fa31864efff18be726fe49d112f676859b90093daa951d688`: the newest release that is an ancestor of this head, read again after every merge of `main` and before every push.
+The released executable must report `v28.4.0 commit fd466c8eb29549598b0eaa4e26aba8b8429543ab`.
+It is `legion-v28.4.0`, whose `legion-linux-amd64.tar.gz` has the digest `sha256:b693f1eecbed69be23980052bf1c1e39bbabf9656fd583a9ab512cc9c0513e2f`: the newest release that is an ancestor of this head, read again after every merge of `main` and before every push.
 Before this build migrates the old store, the test reads the versions the release applied from `schema_version`.
 Its documented rollback then runs the way back in the header of every migration this head applied beyond them, newest first, as a real rollback from this head to that release does.
 A migration whose header says it carries no way back stays in place.
-At `legion-v28.2.0` the rollback runs this change's `20261208082032_run_permit` way back, and `rollout.jsonl` records it as `documented-rollback`.
+At `legion-v28.4.0` the rollback runs this change's `20261208082032_run_permit` way back, and `rollout.jsonl` records it as `documented-rollback`.
 Its contract is read from that executable's `version --contracts` output and passed to the existing RPC stand-in.
 Neither release sources nor current production files are overlaid onto it.
 
 ```sh
 export LEGION_E2E_REPO_ROOT="$PWD"
-export LEGION_E2E_ADMISSION_OLD_BIN='<verified legion-v28.2.0 executable>'
+export LEGION_E2E_ADMISSION_OLD_BIN='<verified legion-v28.4.0 executable>'
 export LEGION_E2E_ADMISSION_OMP_STANDIN='<internal/runtime/tmux/testdata/omp-standin.go, built from this head>'
 export LEGION_E2E_ADMISSION_DISPATCH_BIN='<prebuilt Dispatch from this head>'
 export LEGION_E2E_ADMISSION_CURRENT_BIN='<prebuilt legion from this head>'
