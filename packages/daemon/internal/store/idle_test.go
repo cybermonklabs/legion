@@ -326,7 +326,7 @@ func TestReleaseIdleIssueWritesItsRowsAndItsMarkTogether(t *testing.T) {
 
 	kept, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(pods.IdleView) (IdleReleaseMark, error) {
 		return IdleReleaseMark{}, nil
-	})
+	}, nil)
 	if err != nil || kept {
 		t.Fatalf("a decision that releases nothing = %t, %v; want no release", kept, err)
 	}
@@ -346,7 +346,7 @@ func TestReleaseIdleIssueWritesItsRowsAndItsMarkTogether(t *testing.T) {
 			{Kind: "supervise", Payload: []byte(`{"op":"release","tree":"LEGION-208","role":"implementer","generation":1}`), Boundary: true},
 			{Kind: "issue_release", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1}`)},
 		}}, nil
-	})
+	}, nil)
 	if err != nil || !marked {
 		t.Fatalf("ReleaseIdleIssue = %t, %v; want the release marked", marked, err)
 	}
@@ -394,7 +394,7 @@ func TestReleaseIdleIssueWritesItsRowsAndItsMarkTogether(t *testing.T) {
 		return IdleReleaseMark{Generation: 1, Role: claim.RoleImplementer, Rows: []IdleReleaseRow{
 			{Kind: "supervise", Payload: []byte(`{"op":"release","tree":"LEGION-208","role":"implementer","generation":1}`), Boundary: true},
 		}}, nil
-	})
+	}, nil)
 	if err != nil || again {
 		t.Fatalf("a second release = %t, %v; want none", again, err)
 	}
@@ -429,7 +429,7 @@ func TestTheIdleReleaseQueuesNoRowOfAnotherProjectsIssue(t *testing.T) {
 			{Kind: "issue_bundle", Payload: []byte(`{"tree":"OTHERPROJECT-9","generation":1,"treeGeneration":1,"role":"architect"}`)},
 			{Kind: "supervise", Payload: []byte(`{"op":"release","tree":"OTHERPROJECT-9","role":"architect","generation":1}`), Boundary: true},
 		}}, nil
-	})
+	}, nil)
 	if !errors.Is(err, claim.ErrKeyOfAnotherProject) || marked {
 		t.Errorf("the release of %s = %t, %v; want it refused with claim.ErrKeyOfAnotherProject: its rows are keyed by OTHERPROJECT's issue",
 			theirs, marked, err)
@@ -461,7 +461,7 @@ func TestAReleaseThatSuspendsNoRoleMarksItsKindAndNamesNoRole(t *testing.T) {
 
 	refused, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
 		return IdleReleaseMark{Generation: view.Generation, Rows: []IdleReleaseRow{teardown}}, nil
-	})
+	}, nil)
 	if err == nil || refused {
 		t.Fatalf("a mark naming neither a role nor the second rule = %t, %v; want it refused before anything is written", refused, err)
 	}
@@ -475,7 +475,7 @@ func TestAReleaseThatSuspendsNoRoleMarksItsKindAndNamesNoRole(t *testing.T) {
 
 	marked, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
 		return IdleReleaseMark{Generation: view.Generation, SuspendsNoRole: true, Rows: []IdleReleaseRow{teardown}}, nil
-	})
+	}, nil)
 	if err != nil || !marked {
 		t.Fatalf("ReleaseIdleIssue = %t, %v; want the release of the pod no role can use marked", marked, err)
 	}
@@ -544,20 +544,28 @@ func TestIdlePodsListsOnlyIssuesWithALiveClaim(t *testing.T) {
 // are candidates; so is a lingering root whose own retro after its close ended a minute ago, since
 // the wake of a finding that retro published stands for the hour Envoy keeps the message
 // (pods.RetroWakeWindow); and a closed issue whose retro after its close ended over that hour ago
-// is not.
+// is not. An open production check is the other exception, only where the gate counts it: an issue
+// verifying, closed, or out of the workflow by its status at a phase short of done (moved to
+// backlog in the middle of a run), with its check open, is a candidate even under a linger, and a
+// member of a lingering tree that runs again while its earlier run's check stays open is not,
+// since the gate (pods.InWorkflowNotLingering) would hold it as unowned_tree_not_live on every pass.
 func TestTheCandidateAnswerForIssuesWithNoLiveClaim(t *testing.T) {
 	t.Parallel()
 	const (
-		lingeringRoot = "LEGION-300"
-		unowned       = "LEGION-301"
-		underLinger   = "LEGION-302"
-		phaseDone     = "LEGION-303"
-		closedLongAgo = "LEGION-304"
-		stillLive     = "LEGION-305"
-		retroRoot     = "LEGION-306"
-		retroOpen     = "LEGION-307"
-		retroEnded    = "LEGION-308"
-		retroJustDone = "LEGION-309"
+		lingeringRoot  = "LEGION-300"
+		unowned        = "LEGION-301"
+		underLinger    = "LEGION-302"
+		phaseDone      = "LEGION-303"
+		closedLongAgo  = "LEGION-304"
+		stillLive      = "LEGION-305"
+		retroRoot      = "LEGION-306"
+		retroOpen      = "LEGION-307"
+		retroEnded     = "LEGION-308"
+		retroJustDone  = "LEGION-309"
+		checkRunsAgain = "LEGION-310"
+		checkVerifying = "LEGION-311"
+		checkClosed    = "LEGION-312"
+		checkParked    = "LEGION-313"
 	)
 	st := migratedStore(t)
 	ctx := context.Background()
@@ -572,8 +580,13 @@ func TestTheCandidateAnswerForIssuesWithNoLiveClaim(t *testing.T) {
 		($7, $7, 'LEGION', 'a lingering root whose child''s retro after its close is open', 'done', 1, 'done', 'G', now() + interval '1 hour', 1),
 		($8, $7, 'LEGION', 'a closed child whose retro after its close is open', 'done', 1, 'done', 'H', null, 1),
 		($9, $9, 'LEGION', 'an issue whose retro after its close ended over an hour ago', 'done', 1, 'done', 'I', null, 1),
-		($10, $10, 'LEGION', 'a lingering root whose own retro after its close ended a minute ago', 'done', 1, 'done', 'J', now() + interval '1 hour', 1)`,
-		lingeringRoot, unowned, underLinger, phaseDone, closedLongAgo, stillLive, retroRoot, retroOpen, retroEnded, retroJustDone); err != nil {
+		($10, $10, 'LEGION', 'a lingering root whose own retro after its close ended a minute ago', 'done', 1, 'done', 'J', now() + interval '1 hour', 1),
+		($11, $1, 'LEGION', 'a member of the lingering tree running again with its earlier check open', 'implementing', 2, 'in_progress', 'K', null, 1),
+		($12, $1, 'LEGION', 'a member of the lingering tree verifying with its check open', 'verifying', 1, 'in_progress', 'L', null, 1),
+		($13, $13, 'LEGION', 'an issue closed with its check open', 'done', 1, 'done', 'M', null, 1),
+		($14, $14, 'LEGION', 'an issue moved to backlog while it ran again, its check open', 'implementing', 2, 'backlog', 'N', null, 1)`,
+		lingeringRoot, unowned, underLinger, phaseDone, closedLongAgo, stillLive, retroRoot, retroOpen, retroEnded, retroJustDone,
+		checkRunsAgain, checkVerifying, checkClosed, checkParked); err != nil {
 		t.Fatalf("seed the project's issues: %v", err)
 	}
 	if _, err := st.Pool().Exec(ctx, `insert into run_retros
@@ -587,6 +600,14 @@ func TestTheCandidateAnswerForIssuesWithNoLiveClaim(t *testing.T) {
 		retroOpen, retroRoot, retroEnded, retroJustDone); err != nil {
 		t.Fatalf("seed the retros after a close: %v", err)
 	}
+	if _, err := st.Pool().Exec(ctx, `insert into production_checks (issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at) values
+		($1, 'LEGION', $4, 'acme/widgets', 310, 'a310', now(), now() + interval '336 hours'),
+		($2, 'LEGION', $4, 'acme/widgets', 311, 'a311', now(), now() + interval '336 hours'),
+		($3, 'LEGION', $3, 'acme/widgets', 312, 'a312', now(), now() + interval '336 hours'),
+		($5, 'LEGION', $5, 'acme/widgets', 313, 'a313', now(), now() + interval '336 hours')`,
+		checkRunsAgain, checkVerifying, checkClosed, lingeringRoot, checkParked); err != nil {
+		t.Fatalf("seed the open production checks: %v", err)
+	}
 	for _, c := range []supervise.Claim{
 		{Token: claim.Token("legion-legion-legion-301-implementer"), Issue: unowned, Tree: unowned, Role: claim.RoleImplementer, State: supervise.StateFailed},
 		{Token: claim.Token("legion-legion-legion-301-tester"), Issue: unowned, Tree: unowned, Role: claim.RoleTester, State: supervise.StateSuspended},
@@ -598,6 +619,10 @@ func TestTheCandidateAnswerForIssuesWithNoLiveClaim(t *testing.T) {
 		{Token: claim.Token("legion-legion-legion-307-implementer"), Issue: retroOpen, Tree: retroRoot, Role: claim.RoleImplementer, State: supervise.StateSuspended},
 		{Token: claim.Token("legion-legion-legion-308-implementer"), Issue: retroEnded, Tree: retroEnded, Role: claim.RoleImplementer, State: supervise.StateRetired},
 		{Token: claim.Token("legion-legion-legion-309-architect"), Issue: retroJustDone, Tree: retroJustDone, Role: claim.RoleArchitect, State: supervise.StateSuspended},
+		{Token: claim.Token("legion-legion-legion-310-tester"), Issue: checkRunsAgain, Tree: lingeringRoot, Role: claim.RoleTester, State: supervise.StateSuspended},
+		{Token: claim.Token("legion-legion-legion-311-tester"), Issue: checkVerifying, Tree: lingeringRoot, Role: claim.RoleTester, State: supervise.StateSuspended},
+		{Token: claim.Token("legion-legion-legion-312-tester"), Issue: checkClosed, Tree: checkClosed, Role: claim.RoleTester, State: supervise.StateSuspended},
+		{Token: claim.Token("legion-legion-legion-313-tester"), Issue: checkParked, Tree: checkParked, Role: claim.RoleTester, State: supervise.StateSuspended},
 	} {
 		c.Project, c.TreeEpoch, c.Generation = "legion", 1, 1
 		if err := st.PutClaim(ctx, c); err != nil {
@@ -608,8 +633,8 @@ func TestTheCandidateAnswerForIssuesWithNoLiveClaim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{unowned, retroRoot, retroOpen, retroJustDone}; !slices.Equal(candidates, want) {
-		t.Fatalf("the candidates = %v, want %v: the pod no claim owns under a tree the workflow still runs, the two pods an open retro after a close holds, and the root whose own retro ended within the hour", candidates, want)
+	if want := []string{unowned, retroRoot, retroOpen, retroJustDone, checkVerifying, checkClosed, checkParked}; !slices.Equal(candidates, want) {
+		t.Fatalf("the candidates = %v, want %v: the pod no claim owns under a tree the workflow still runs, the two pods an open retro after a close holds, the root whose own retro ended within the hour, and the verifying, closed and parked issues whose open check the gate counts", candidates, want)
 	}
 }
 
@@ -759,7 +784,7 @@ func TestACancelWhileThePauseHoldsABackstopAndNoBackstopRuleIsRefused(t *testing
 				paused  ReleaseCancelPause
 				missing []string
 			}{
-				{name: "no GetsBackstop", paused: ReleaseCancelPause{At: at, Backstop: time.Hour, OpenWorkers: implementingWorkers},
+				{name: "no GetsBackstop", paused: ReleaseCancelPause{At: at, Backstop: time.Hour, OpenWorkers: openWorkers},
 					missing: []string{getsBackstopRule}},
 				{name: "no OpenWorkers", paused: ReleaseCancelPause{At: at, Backstop: time.Hour, GetsBackstop: getsBackstop},
 					missing: []string{openWorkerRule}},
@@ -799,7 +824,7 @@ func TestACancelWhileThePauseHoldsABackstopAndNoBackstopRuleIsRefused(t *testing
 
 			// The control: the same act with both rules records the implementer stopped by the
 			// pause, holds the pod and arms the implementer's backstop an hour after the cancel.
-			cancelled, err := act.run(st, ReleaseCancelPause{At: at, Backstop: time.Hour, OpenWorkers: implementingWorkers,
+			cancelled, err := act.run(st, ReleaseCancelPause{At: at, Backstop: time.Hour, OpenWorkers: openWorkers,
 				GetsBackstop: getsBackstop})
 			if err != nil || cancelled.Pause != pause.ID || cancelled.Declined != act.declines ||
 				!slices.Equal(cancelled.Stopped, []claim.Role{claim.RoleImplementer}) {
@@ -1404,13 +1429,14 @@ func TestAStartWaitingForItsSlotHoldsNoPodUntilTheSlotComes(t *testing.T) {
 }
 
 // The store's rule for a start that waits for its admission slot (slotWaitingStart, read by the
-// idle view and by WaitsForItsSlot) repeats record's outboxInOrder, which holds such a start back
+// idle view and by SlotWaitingStarts) repeats record's outboxInOrder, which holds such a start back
 // until the slot comes. The two must agree about one row encoded as the workflow writes it, or the
 // idle rule holds the pod of an issue waiting in the line again, or releases a pod under a start
 // that is due. For a start marked to wait: without a slot the outbox lists no due start, the idle
-// view reads nothing waiting, and the issue waits for its slot; with a slot the start is due, the
-// view reads it as waiting, and the issue no longer waits. An ordinary start, whose payload carries
-// no `needsSlot`, is due, holds the pod and makes no wait, whether a slot stands or not.
+// view reads nothing waiting, and SlotWaitingStarts answers the start with the role, phase and run
+// it was queued for; with a slot the start is due, the view reads it as waiting, and
+// SlotWaitingStarts answers none. An ordinary start, whose payload carries no `needsSlot`, is due,
+// holds the pod and is answered by neither read, whether a slot stands or not.
 func TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1443,23 +1469,28 @@ func TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot(t *testing.T) {
 			}
 			check := func(slot bool) {
 				t.Helper()
-				var due, waits bool
+				var due bool
+				var starts []WaitingStart
 				if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
 					rows, err := record.NewStore().DueRows(ctx, tx, "LEGION", rootIssue, []record.OutboxKind{record.OutboxKindSupervise}, time.Now().Add(time.Minute))
 					if err != nil {
 						return err
 					}
 					due = slices.ContainsFunc(rows, func(r record.OutboxRow) bool { return r.ID == id })
-					waits, err = records.WaitsForItsSlot(ctx, tx, rootIssue)
+					starts, err = records.SlotWaitingStarts(ctx, tx, rootIssue)
 					return err
 				}); err != nil {
 					t.Fatalf("read the outbox: %v", err)
 				}
 				held := tc.needsSlot && !slot
+				var wantStarts []WaitingStart
+				if held {
+					wantStarts = []WaitingStart{{Role: claim.RoleImplementer, Phase: phase.Implementing, Generation: 1}}
+				}
 				view := idleViewOf(t, st, rootIssue)
-				if due == held || waits != held || view.Waiting == held {
-					t.Fatalf("with a slot %t: due %t, waits for its slot %t, the idle view waiting %t; want due %t, waits %t, waiting %t",
-						slot, due, waits, view.Waiting, !held, held, !held)
+				if due == held || !slices.Equal(starts, wantStarts) || view.Waiting == held {
+					t.Fatalf("with a slot %t: due %t, the starts that wait for their slot %+v, the idle view waiting %t; want due %t, starts %+v, waiting %t",
+						slot, due, starts, view.Waiting, !held, wantStarts, !held)
 				}
 			}
 
@@ -1469,6 +1500,67 @@ func TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot(t *testing.T) {
 			}
 			check(true)
 		})
+	}
+}
+
+// SlotWaitingStarts judges no start: with the task of `checker linter` at the linter's step, it
+// answers the slot-waiting start of the checker's step, which the task has left, beside the
+// linter's, each with the role, phase and run it was queued for, oldest first. Which of them
+// silences a backstop is the workflow's to judge, by record.Issue.HoldsQueued (its podBackstopDue,
+// which TestABackstopWakesNoWorkerOfAnIssueThatWaitsForItsSlot holds at step). The issue's record
+// reading the linter as its step's role is the test's premise: a read that judged the starts by
+// the step would answer the linter's alone.
+func TestTheStartsThatWaitForTheirSlotAreAnsweredWhateverStepTheTaskStandsAt(t *testing.T) {
+	t.Parallel()
+	const checker, linter = claim.Role("checker"), claim.Role("linter")
+	st := migratedStore(t)
+	ctx := context.Background()
+	records := record.NewStore()
+	inTx(t, st, func(tx pgx.Tx) error {
+		if err := records.PutIssue(ctx, tx, record.Issue{Key: rootIssue, Tree: rootIssue, Project: "LEGION", Title: rootIssue, Phase: phase.Step,
+			Generation: 1, Status: "in_progress", Rank: "A", LastDispatchSeq: 1,
+			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}); err != nil {
+			return err
+		}
+		v := record.PlanVersion{Issue: rootIssue, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+			GivenBy: claim.Token("legion-legion-legion-208-architect"), GivenAt: time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC)}
+		task := record.PlanTask{Issue: rootIssue, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskWaiting}
+		steps := []record.PlanStep{
+			{Issue: rootIssue, Generation: 1, Task: "a", Position: 1, Role: string(checker), Type: "testing"},
+			{Issue: rootIssue, Generation: 1, Task: "a", Position: 2, Role: string(linter), Type: "review"},
+		}
+		if err := records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps); err != nil {
+			return err
+		}
+		return records.MoveTask(ctx, tx, rootIssue, 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning)
+	})
+	slotRecords := podRecords(t, st)
+	var issue *record.Issue
+	var starts []WaitingStart
+	inTx(t, st, func(tx pgx.Tx) error {
+		for _, role := range []claim.Role{checker, linter} {
+			row, err := record.NewOutboxRow(rootIssue, record.SuperviseRequest{Op: "start", Tree: rootIssue, Role: role,
+				Generation: 1, Phase: phase.Step, Task: "Continue.", NeedsSlot: true}, time.Now())
+			if err != nil {
+				return err
+			}
+			if err := records.Enqueue(ctx, tx, row); err != nil {
+				return err
+			}
+		}
+		var err error
+		if issue, err = records.Issue(ctx, tx, rootIssue); err != nil {
+			return err
+		}
+		starts, err = slotRecords.SlotWaitingStarts(ctx, tx, rootIssue)
+		return err
+	})
+	if issue == nil || issue.Phase != phase.Step || issue.Generation != 1 || issue.WorkerAt(phase.Step) != linter {
+		t.Fatalf("UNKNOWN: %s reads %+v, want it at step at generation 1 with the linter's step running: the test's premise", rootIssue, issue)
+	}
+	want := []WaitingStart{{Role: checker, Phase: phase.Step, Generation: 1}, {Role: linter, Phase: phase.Step, Generation: 1}}
+	if !slices.Equal(starts, want) {
+		t.Fatalf("with the linter's step running, the starts that wait for their slot = %+v, want %+v", starts, want)
 	}
 }
 

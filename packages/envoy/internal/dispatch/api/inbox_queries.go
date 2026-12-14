@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -113,7 +114,7 @@ func (s *server) loadAskThreads(ctx context.Context, who model.Actor, askIDs []s
 		threads[askID] = askThread{
 			Replies:   []shapedComment{},
 			Edits:     []askEditRead{},
-			Answers:   []model.AskAnswerWithTree{},
+			Answers:   []displaymodel.AskAnswerWithTree{},
 			Followers: []model.AskFollower{},
 		}
 	}

@@ -116,7 +116,7 @@ func reapFollowedSession(t *testing.T, rig *sessionConsumerRig, ids ...string) {
 			return cached
 		})
 	}
-	if _, err := reaper.Reap(func(id string) (bool, error) { return sessionMayBeLive(rig.deps.clk(), rig.harness.sessions, id) }, store.InterestReapGrace); err != nil {
+	if _, err := reaper.Reap(func(id string) (bool, error) { return sessionMayBeLive(rig.deps.clk(), rig.harness.sessions, id) }, interestLastWrite(reaper), store.InterestReapGrace); err != nil {
 		t.Fatalf("reap interests: %v", err)
 	}
 	for _, id := range ids {
@@ -179,7 +179,7 @@ func TestAReleasedSessionIsWokenByAMessageOnEachTopicItKeptAndReceivesIt(t *test
 
 	registerFollowedSession(t, rig, sessionID, "process-2", contracts.LegacyAgentSubject(sessionID))
 	ctx := testwait.Context(t)
-	pull, err := rig.consumers.Pull(ctx, sessionID)
+	pull, err := rig.consumers.Pull(ctx, sessionID, fixedConsumerName(t, sessionID))
 	if err != nil {
 		t.Fatalf("pull the resumed session's consumer: %v", err)
 	}

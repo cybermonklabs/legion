@@ -141,7 +141,7 @@ func TestIssueCloseDeletesTheSandboxAfterARestart(t *testing.T) {
 	if options, deleted := api.deleted(name); !deleted || options.PropagationPolicy == nil || *options.PropagationPolicy != metav1.DeletePropagationForeground {
 		t.Fatalf("Sandbox delete = %+v (requested %t), want foreground propagation", options, deleted)
 	}
-	claims, err := st.Claims(ctx)
+	claims, err := st.EveryClaimOfProject(ctx, "legion")
 	if err != nil || len(claims) != 1 || claims[0].Session != "saved-planner" || claims[0].SessionFile != "/legion/sessions/planner.jsonl" {
 		t.Fatalf("close lost retained session: %+v, %v", claims, err)
 	}
@@ -177,7 +177,7 @@ func issueSandboxOptions(t *testing.T, st sandbox.Store, log *slog.Logger) sandb
 		SessionStore: ompsessions.Store{Kind: ompsessions.StorePostgres, DSNSecret: "SESSION_DSN"}, Contracts: sandboxContracts(),
 		Tools:       sandbox.Tools{GH: "/usr/bin/gh", Git: "/usr/bin/git", JJ: "/usr/bin/jj", Legion: "/opt/legion/bin/legion", AgentSecrets: "/opt/legion/bin/agent-secrets"},
 		BootTimeout: time.Second, RegistrationIntervals: 3, BusyBackoff: time.Millisecond, TerminationGrace: time.Second, ProbeInterval: time.Hour, SlowCommandTimeout: time.Second,
-		Tokens: issueProvisionTokens{}, GitHubBundles: appauth.GitHubBundles(outboxTokens{}, servesLegion, ghrepo.Renames{}, legionInstalled, nil, nil, log),
+		Tokens: issueProvisionTokens{}, GitHubBundles: appauth.GitHubBundles(outboxTokens{}, servesLegion, ghrepo.Renames{}, legionInstalled, nil, appauth.RoleApps{}, log),
 		ControllerCredential: appauth.ControllerCredential(outboxTokens{}, servesLegion, ghrepo.Renames{}, legionInstalled, nil, log),
 		GitHubDirs:           legionDirs, Conns: fake.NewConns(), Log: log,
 		RepositoryCache: defaultRepositoryCache(t), CacheRepositories: noRepositories,
@@ -752,17 +752,14 @@ func newFenceRig(t *testing.T, setup fenceSetup) *fenceRig {
 	}
 	rig.storedClaim = func(token claim.Token) supervise.Claim {
 		t.Helper()
-		claims, err := st.Claims(ctx)
+		c, found, err := st.ReadClaim(ctx, token)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, c := range claims {
-			if c.Token == token {
-				return c
-			}
+		if !found {
+			t.Fatalf("no stored claim %s", token)
 		}
-		t.Fatalf("no stored claim %s", token)
-		return supervise.Claim{}
+		return c
 	}
 	rig.effectsLeft = func(issue string) int {
 		t.Helper()
@@ -1061,10 +1058,11 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 			githubAPI: newBranchGitHub(t, nil, branchExists).url, notices: &outboxPublisher{},
 			dispatch: &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "todo"}},
 			handlers: []intake.Handler{engine, admission}, log: quietLogger(), now: func() time.Time { return clock },
-			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + member.Key}, nil
+			acts: outboxActs{
+				provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + member.Key}, nil
+				},
 			},
-			remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
 		}
 		run := func(what string) {
 			t.Helper()

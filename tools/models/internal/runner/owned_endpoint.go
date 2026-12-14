@@ -2,7 +2,9 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"net"
 	"os"
@@ -64,7 +66,17 @@ type procReader interface {
 // procfs reads a process under the /proc root it names.
 type procfs string
 
+// links reads each descriptor link of /proc/<pid>/fd with os.Readlink.
 func (root procfs) links(pid int) ([]string, error) {
+	return root.linksWith(pid, os.Readlink)
+}
+
+// linksWith is the target of each descriptor link of /proc/<pid>/fd, each read with readlink. The
+// process may close a descriptor between the read of the directory and the read of its link, and
+// that read then fails with ENOENT. A closed descriptor holds no socket, so it is skipped. Every
+// other failed read of a link is an error, and so is a failed open or read of the directory, as
+// for a process that has gone.
+func (root procfs) linksWith(pid int, readlink func(name string) (string, error)) ([]string, error) {
 	dir := filepath.Join(string(root), strconv.Itoa(pid), "fd")
 	f, err := os.Open(dir)
 	if err != nil {
@@ -77,7 +89,10 @@ func (root procfs) links(pid int) ([]string, error) {
 	}
 	targets := make([]string, 0, len(entries))
 	for _, entry := range entries {
-		target, err := os.Readlink(filepath.Join(dir, entry.Name()))
+		target, err := readlink(filepath.Join(dir, entry.Name()))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -92,8 +107,9 @@ func (root procfs) table(pid int, name string) ([]byte, error) {
 
 // listening is the distinct ports, ascending, of the LISTEN sockets pid owns, and the count of the
 // sockets its descriptors hold. A socket counts once whichever table lists it, so an IPv4 and an
-// IPv6 socket on one port give one port. A read that fails, of a descriptor or of either table, is
-// an error, never an empty answer.
+// IPv6 socket on one port give one port. A descriptor that closes while its links are read is
+// skipped, as it holds no socket by then. A failed read of the descriptor directory, of another
+// descriptor's link or of either table is an error, never an empty answer.
 func listening(r procReader, pid int) ([]int, int, error) {
 	targets, err := r.links(pid)
 	if err != nil {

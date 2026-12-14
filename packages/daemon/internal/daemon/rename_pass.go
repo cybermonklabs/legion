@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -28,7 +29,7 @@ const (
 	renameTableLine   = "rename pass: wrote each configured rename's new name over its old one on the stored rows of a table"
 	renameLeftLine    = "rename pass: left a configured rename's stored names as they are, since GitHub does not show its transfer yet; a later boot or pod end writes them once it does"
 	renameKeptLine    = "rename pass: kept an issue's stored repository names as they are, since its workspace may still be under the old name"
-	renameDeletedLine = "rename pass: deleted an issue's pull request row, since another issue's row holds its branch under the new name"
+	renameDeletedLine = "rename pass: deleted an issue's pull request row, since another issue's row holds the same pull request, its repository and number, under the new name"
 	renameFailedLine  = "rename pass: the write of an issue's stored repository names failed; the next boot or pod end writes them again"
 	renameUnreadLine  = "rename pass: the stored rows that name a rename's old name could not be read; the next boot or pod end reads them again"
 )
@@ -291,7 +292,7 @@ func (p renamePass) rename(ctx context.Context, candidate record.RenameCandidate
 // candidates is each issue of the project, or of keys, whose rows name from
 // (record.RenameCandidates), read in a read-only transaction of its own bounded by bootTimeout.
 func (p renamePass) candidates(ctx context.Context, from string, keys []string) ([]record.RenameCandidate, error) {
-	read, cancel := context.WithTimeout(ctx, bootTimeout)
+	read, cancel := context.WithTimeout(ctx, programbound.Of(&bootTimeout))
 	defer cancel()
 	var candidates []record.RenameCandidate
 	err := store.TransactWith(read, p.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -306,7 +307,7 @@ func (p renamePass) candidates(ctx context.Context, from string, keys []string) 
 // under the lock every fact applies under (serializedTx), bounded by bootTimeout. The line of each
 // pull request row it deleted, and the written hook, are hooks of its commit.
 func (p renamePass) write(ctx context.Context, issue, from, to string) (record.RenameWrite, error) {
-	attempt, cancel := context.WithTimeout(ctx, bootTimeout)
+	attempt, cancel := context.WithTimeout(ctx, programbound.Of(&bootTimeout))
 	defer cancel()
 	var written record.RenameWrite
 	err := serializedTx(attempt, p.pool, "serialize the rename of "+issue+" with every fact", func(ctx context.Context, tx pgx.Tx) error {
@@ -334,19 +335,26 @@ func (p renamePass) write(ctx context.Context, issue, from, to string) (record.R
 	return written, err
 }
 
-// renamePass is the rename pass over the project's stored records under keep, for the pairs the
-// deployment configures (repositories.renames), each written once GitHub shows its transfer
-// (renameTransfer).
-func (w *workflowRuntime) renamePass(keep renameKeep) renamePass {
-	var renames ghrepo.Renames
-	if w.repositories != nil {
-		renames = w.repositories.renames
+// renames is the deployment's repository equivalence (repositories.renames, which is
+// cfg.RepositoryRenames), the zero value, which configures none, for a runtime that holds no
+// repository state, as a test that builds a runtime by hand leaves it: the rename pass's pairs
+// (renamePass), and the renames the reads of the record outside the engine take
+// (workflow.ArchitectStartOf, at the narrowing of a held task, rootTask).
+func (w *workflowRuntime) renames() ghrepo.Renames {
+	if w.repositories == nil {
+		return ghrepo.Renames{}
 	}
+	return w.repositories.renames
+}
+
+// renamePass is the rename pass over the project's stored records under keep, for the pairs the
+// deployment configures (renames), each written once GitHub shows its transfer (renameTransfer).
+func (w *workflowRuntime) renamePass(keep renameKeep) renamePass {
 	log := w.log
 	if log == nil {
 		log = slog.Default()
 	}
-	return renamePass{pool: w.pool, project: w.dispatchProject, renames: renames, transferred: w.renameTransfer, keep: keep, written: w.wakeLive, log: log}
+	return renamePass{pool: w.pool, project: w.dispatchProject, renames: w.renames(), transferred: w.renameTransfer, keep: keep, written: w.wakeLive, log: log}
 }
 
 // renameTransfer is whether GitHub shows that pair's transfer has happened, the rename pass's

@@ -51,10 +51,13 @@
 -- all, so a root whose wait it answers waits with its architect told nothing; and a root told
 -- before the rollback keeps its mark across it, so the first pass after the roll forward tells
 -- that architect nothing again, the mark still saying its wait was told. It costs one operator
--- step as well, which is not this file's: a waiting-for-slot row still in the outbox is a notice
--- kind the earlier release cannot decode, and docs/kubernetes.md, under "The outbox rows the
--- earlier release refuses must go", carries the statement that deletes it and says when to run
--- it. Migrations here are forward-only and this one has no down file.
+-- step as well: a waiting-for-slot row still in the outbox is a notice kind the earlier release
+-- cannot decode, so the way back that closes this header (migrations.WayBack) deletes it, with the
+-- daemon stopped and before the earlier image is pinned. Migrations here are forward-only and this
+-- one has no down file.
+--
+-- -- The notice kinds the earlier release does not know.
+-- delete from outbox where kind = 'notice' and payload->>'kind' = 'waiting-for-slot';
 alter table issues add column awaiting_slot_notice_at timestamptz;
 alter table issues drop constraint issues_awaiting_shape;
 alter table issues add constraint issues_awaiting_shape check (

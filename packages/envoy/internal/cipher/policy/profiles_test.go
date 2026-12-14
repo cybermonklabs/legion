@@ -184,6 +184,64 @@ func TestParseProfilesTakesTheAppValue(t *testing.T) {
 	}
 }
 
+// TestParseProfilesScopesWebhookDeliveries holds the singleton selector to an App JWT and
+// preserves it through normalization.
+func TestParseProfilesScopesWebhookDeliveries(t *testing.T) {
+	const app = `{"name": "GITHUB_DELIVERIES", "source": "LEGION_IMPLEMENT_APP", "proxy": "github", "github": {"accounts": ["example-org"], "permissions": {"metadata": "read"}, "value": "app"%s}}`
+	parse := func(extra string) (policy.Profiles, error) {
+		return policy.ParseProfiles([]byte(profilesFile(fmt.Sprintf(app, extra))))
+	}
+	defaults, err := parse("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty, err := parse(`, "operations": ""`)
+	if err != nil || defaults.Digest("GITHUB_DELIVERIES") != empty.Digest("GITHUB_DELIVERIES") {
+		t.Fatalf("empty operations moved the default digest: %v", err)
+	}
+	selected, err := parse(`, "operations": "webhook-deliveries"`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := selected.Lookup("GITHUB_DELIVERIES").GitHub.Operations; got != githubname.OperationsWebhookDeliveries {
+		t.Fatalf("operations = %q; want %q", got, githubname.OperationsWebhookDeliveries)
+	}
+	if selected.Digest("GITHUB_DELIVERIES") == defaults.Digest("GITHUB_DELIVERIES") {
+		t.Error("the selector did not move the profile digest")
+	}
+	for _, selector := range []string{"unknown", "WEBHOOK-DELIVERIES", "webhook-deliveries ", "app"} {
+		if _, err := parse(`, "operations": "` + selector + `"`); err == nil || !strings.Contains(err.Error(), "github.operations") {
+			t.Errorf("operations %q = %v; want github.operations refusal", selector, err)
+		}
+	}
+	for _, value := range []string{"", "installations", "token"} {
+		entry := fmt.Sprintf(app, `, "operations": "webhook-deliveries"`)
+		replacement := ""
+		if value != "" {
+			replacement = `, "value": "` + value + `"`
+		}
+		entry = strings.Replace(entry, `, "value": "app"`, replacement, 1)
+		if _, err := policy.ParseProfiles([]byte(profilesFile(entry))); err == nil || !strings.Contains(err.Error(), "github.operations") {
+			t.Errorf("operations on value %q = %v; want github.operations refusal", value, err)
+		}
+	}
+	for _, sourceType := range []string{"", policy.TypeGitHubInstallations, policy.TypeGoogleServiceAccount} {
+		source := policy.Secret{Name: "LEGION_IMPLEMENT_APP", Source: policy.TypeSource(sourceType, "source"), Proxy: "github"}
+		faults := selected.ProxyFaults(selected.Lookup("GITHUB_DELIVERIES"), &source)
+		if !slices.ContainsFunc(faults, func(f policy.ProfileFault) bool { return f.Reason == policy.ReasonProfileBlockMismatch }) {
+			t.Errorf("operations on source type %q has faults %+v; want block mismatch", sourceType, faults)
+		}
+	}
+	unbound, err := policy.ParseProfiles([]byte(profilesFile(strings.Replace(fmt.Sprintf(app, `, "operations": "webhook-deliveries"`), `"proxy": "github", `, "", 1))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := policy.Secret{Name: "LEGION_IMPLEMENT_APP", Source: policy.TypeSource(policy.TypeGitHubApp, "source")}
+	if faults := unbound.ProxyFaults(unbound.Lookup("GITHUB_DELIVERIES"), &source); !slices.ContainsFunc(faults, func(f policy.ProfileFault) bool { return f.Reason == policy.ReasonProfileSourceNotProxied }) {
+		t.Errorf("operations behind no kind has faults %+v; want source not proxied", faults)
+	}
+}
+
 // resultsProxy is the proxy block of the results capability, oauthwire.AirlockResultsName: one
 // exact host, Authorization alone, the results routes and kind dpop.
 const resultsProxy = `"proxy": {"hosts": ["dispatch.example.test"], "headers": ["Authorization"], "kind": "dpop",

@@ -116,17 +116,20 @@ type HeldChild = record.BlockedIssue
 // PhaseBackwardRequest asks a phase worker to return its own issue to an earlier phase, or an
 // architect to return an issue it owns from accepting. An architect may own more issues than its
 // own, so it names the issue; a phase worker's grant names its own, so issue may be left out and,
-// when given, must be the grant's. Task names the task of the issue's plan the architect's move is
-// of (intake.BackwardMove.Task), optional: one that names none is of the one task at accepting. A
+// when given, must be the grant's. ReturnTo names the step of the task the move returns to by its
+// place, 1 for its first: the workflow judges it as it judges a failed step's, and to must be the
+// phase that step runs as. Task names the task of the issue's plan the architect's move is of
+// (intake.BackwardMove.Task), optional: one that names none is of the one task at accepting. A
 // phase worker's move is of the task of the step its claim's agent runs, so its task may be left
 // out and, when given, must be that one (TASK_NOT_GRANTS). An issue with no plan rows holds no
 // task, and either move that names one there is refused (TASK_NOT_AT_PHASE).
 type PhaseBackwardRequest struct {
-	GrantID string      `json:"grantId"`
-	To      phase.Phase `json:"to"`
-	Reason  string      `json:"reason"`
-	Issue   string      `json:"issue,omitempty"`
-	Task    string      `json:"task,omitempty"`
+	GrantID  string      `json:"grantId"`
+	To       phase.Phase `json:"to"`
+	Reason   string      `json:"reason"`
+	Issue    string      `json:"issue,omitempty"`
+	ReturnTo *int        `json:"returnTo,omitempty"`
+	Task     string      `json:"task,omitempty"`
 }
 
 // PhaseBackwardResponse confirms the phase-backward fact committed.
@@ -208,13 +211,11 @@ func (s *server) phaseWorkerGrant(w http.ResponseWriter, r *http.Request, id str
 	return grant, true
 }
 
+// isPhaseWorker says whether role works a phase of an issue: every role but the architect, Legion's
+// five workers and each role the deployment defines, which works the issue's step. It reads the
+// role, never the settings.
 func isPhaseWorker(role claim.Role) bool {
-	switch role {
-	case claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger:
-		return true
-	default:
-		return false
-	}
+	return claim.IsRole(role) && role != claim.RoleArchitect
 }
 
 // recordedIssue reads the issue record, whose tree root is the single source of tree membership
@@ -298,10 +299,65 @@ func (s *server) treeMembers(ctx context.Context, tree string) ([]record.Issue, 
 // no issue beneath it has work still to happen (record.WorkBeneath), so nothing enters the workflow
 // beneath an issue already accepted. The head is the one the last step of the ancestor's task
 // passed, which is what record.Accepted means for every plan (a plan with no reviewer step has no
-// reviewed head). operation is what the caller would do again once the ancestor has closed.
-func childUnderAcceptedParent(child, ancestor, operation string) string {
-	return fmt.Sprintf("%[1]s is beneath %[2]s, whose head the last step of its task passed and the daemon has already accepted, and work entering the workflow beneath %[2]s now would let it merge a head that does not carry that work; %[3]s once %[2]s has closed, where %[2]s is not the tree's root",
-		child, ancestor, operation)
+// reviewed head). operation is what the caller does again once the refusal is undone.
+//
+// The remedy is the one ancestor's record allows. The caller, an architect, cannot move the
+// ancestor back itself: the workflow takes a move back only from a role running the issue's phase
+// (workflow's backwardRefusal), which in retro and merging is that phase's role (phase.RoleFor),
+// the implementer or the merger. An accepted ancestor (record.Accepted) stands in one of three
+// ways:
+//   - In retro or merging itself, which that role works: the caller asks the role to move it back
+//     to a step of its task before retro. A merged pull request never moves back; its issue moves
+//     on to verifying, which is not accepted.
+//   - Held from one of them for its stopped task (record.HoldTaskStopped): a later version of its
+//     plan starts the task again.
+//   - Held from one of them for any other reason, a failed claim or its escalation: no role runs a
+//     held phase (record.Issue.RolesAt reads none at phase.Held), so every move back of it is
+//     refused, and an architect that owns it retries the hold (retry_or_escalate), whose reason
+//     reaches the role the retry starts again, which then moves it back.
+//
+// Waiting for the ancestor to close is a remedy only where it is not the tree's root: a root that
+// closes lingers, and a lingering tree runs no child again (rerun_child's TREE_LINGERING).
+func childUnderAcceptedParent(child string, ancestor record.Issue, operation string) string {
+	key, at := ancestor.Key, record.StandsAt(ancestor)
+	var remedy string
+	switch {
+	case ancestor.Phase != phase.Held:
+		remedy = fmt.Sprintf("unless %[2]s's pull request has merged, ask the %[1]s that works %[2]s's %[3]s to move %[2]s back with request_backward_move to a step of its task before retro, then %[4]s",
+			phase.RoleFor(at), key, at, operation)
+	case record.HeldFor(ancestor, record.HoldTaskStopped):
+		remedy = fmt.Sprintf("%[1]s's task was stopped in %[2]s, so a later version of its plan starts the task again, then %[3]s", key, at, operation)
+	default:
+		remedy = fmt.Sprintf("%[1]s is held from %[2]s, where no role can move it back, so an architect that owns %[1]s retries that hold with retry_or_escalate, asking in the reason that the %[3]s it starts again move %[1]s back with request_backward_move to a step of its task before retro, then %[4]s",
+			key, at, phase.RoleFor(at), operation)
+	}
+	if !claim.IsTreeRoot(key, ancestor.Tree) {
+		remedy += fmt.Sprintf(", or %s once %s has closed", operation, key)
+	}
+	return fmt.Sprintf("%[1]s is beneath %[2]s, whose head the last step of its task passed and the daemon has already accepted, and work entering the workflow beneath %[2]s now would let it merge a head that does not carry that work; %[3]s",
+		child, key, remedy)
+}
+
+// underAcceptedAncestor answers 409 CHILD_UNDER_ACCEPTED_PARENT for key, an issue of tree, where an
+// issue above it has already been accepted (record.AcceptedAncestorIn over members, the tree's
+// records the request read, with parent the Dispatch parent of a child they do not hold yet),
+// naming the remedy that ancestor's record allows (childUnderAcceptedParent), and says whether it
+// answered. The record is found in members, so the request reads the tree no second time. The
+// walk answers a key of members alone, so a record it does not find is answered 500
+// RECORD_UNAVAILABLE, as rerun_child answers a tree root it does not find, rather than taking work
+// in beneath an accepted issue.
+func (s *server) underAcceptedAncestor(w http.ResponseWriter, r *http.Request, members []record.Issue, tree, key, parent, operation string) bool {
+	ancestor := record.AcceptedAncestorIn(members, tree, key, parent)
+	if ancestor == "" {
+		return false
+	}
+	at := slices.IndexFunc(members, func(member record.Issue) bool { return member.Key == ancestor })
+	if at < 0 {
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the accepted ancestor "+ancestor)
+		return true
+	}
+	s.writeFailure(w, r, http.StatusConflict, "CHILD_UNDER_ACCEPTED_PARENT", childUnderAcceptedParent(key, members[at], operation))
+	return true
 }
 
 // architectForIssue authorizes an architect's operation on a recorded issue it owns, an architect
@@ -640,12 +696,22 @@ func (s *server) gateIssue(w http.ResponseWriter, r *http.Request, issue string)
 // already-approved document of any other issue would otherwise open this gate, or give this issue
 // another issue's plan. A failed read records nothing, so the architect's operation, which the
 // refusal names, retries. It returns the approval it read.
+//
+// For register_gate this is the one read of the root's document's approval, which
+// intake.ReadApproval and registrationBasis both take, so it logs here, once, right after the read
+// and before any check refuses the call, an approval it shows that Dispatch does not record as a
+// person's (intake.RefusedApproval), with read `approval`. A document Dispatch does not have shows
+// no review and logs nothing. register_plan decides nothing on who approved, so its read logs
+// nothing.
 func (s *server) documentOfIssue(w http.ResponseWriter, r *http.Request, artifactID, issue, operation string) (dispatch.Approval, bool) {
 	if s.dispatch == nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "DISPATCH_UNAVAILABLE", "Dispatch is unavailable")
 		return dispatch.Approval{}, false
 	}
 	approval, err := s.dispatch.Approval(r.Context(), artifactID)
+	if err == nil && operation == "register_gate" {
+		intake.LogRefusedApproval(s.log, artifactID, approval, "read", "approval")
+	}
 	switch {
 	case dispatch.Missing(err), err == nil && approval.IssueKey != issue:
 		s.writeFailure(w, r, http.StatusNotFound, "ARTIFACT_NOT_ON_ISSUE", fmt.Sprintf("%s is not a document of %s", artifactID, issue))
@@ -1210,8 +1276,7 @@ func (s *server) waveRelease(w http.ResponseWriter, r *http.Request) {
 			// Dispatch's parent is compared with the tree's records, so it is taken as the store
 			// would keep it (storetext.Text).
 			parent := storetext.Text(intake.ObservedIssue(child.view).Parent)
-			if ancestor := record.AcceptedAncestorIn(members, grant.Tree, child.view.Key, parent); ancestor != "" {
-				s.writeFailure(w, r, http.StatusConflict, "CHILD_UNDER_ACCEPTED_PARENT", childUnderAcceptedParent(child.view.Key, ancestor, "release it again"))
+			if s.underAcceptedAncestor(w, r, members, grant.Tree, child.view.Key, parent, "release it again") {
 				return
 			}
 		}
@@ -1571,6 +1636,16 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_PHASE", "to is not a phase")
 		return
 	}
+	// returnTo names a step by its place; which step it may name is the workflow's to judge against
+	// the task's steps, as for a failed step's returnTo.
+	returnTo := 0
+	if req.ReturnTo != nil {
+		if returnTo = *req.ReturnTo; returnTo < 1 {
+			s.writeFailure(w, r, http.StatusBadRequest, "INVALID_RETURN_TO", fmt.Sprintf(
+				"returnTo is %d, and it names a step of the task by its place, 1 for its first; nothing was recorded", returnTo))
+			return
+		}
+	}
 	if req.Issue != "" && !claim.IsIssueKey(req.Issue) {
 		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_ISSUE", "issue is not an issue key")
 		return
@@ -1592,7 +1667,7 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.applyFact(w, r, requestFactID("phase/backward"),
-			intake.BackwardMove{Issue: req.Issue, Requester: claim.RoleArchitect, To: req.To, Reason: req.Reason,
+			intake.BackwardMove{Issue: req.Issue, Requester: claim.RoleArchitect, To: req.To, Reason: req.Reason, ReturnTo: returnTo,
 				By: architect.Claim, Generation: recorded.Generation, Entry: entry, Task: req.Task}, PhaseBackwardResponse{})
 		return
 	}
@@ -1630,7 +1705,7 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 		entry = machine.Claim().ServingEntry()
 	}
 	s.applyFact(w, r, requestFactID("phase/backward"),
-		intake.BackwardMove{Issue: grant.Issue, Requester: grant.Role, To: req.To, Reason: req.Reason, By: grant.Claim, PhaseEntry: entry, Task: task}, PhaseBackwardResponse{})
+		intake.BackwardMove{Issue: grant.Issue, Requester: grant.Role, To: req.To, Reason: req.Reason, ReturnTo: returnTo, By: grant.Claim, PhaseEntry: entry, Task: task}, PhaseBackwardResponse{})
 }
 
 // taskOfAgent is the task of the plan of issue key whose step the claim token runs (by the name of
@@ -2507,8 +2582,9 @@ func (s *server) removedChildRoute(w http.ResponseWriter, r *http.Request) {
 // It is refused while an ancestor of the child has already been accepted
 // (CHILD_UNDER_ACCEPTED_PARENT): work entering the workflow beneath such an ancestor would let
 // that ancestor merge a head that does not carry it, which is the order children-first keeps.
-// The ancestor is named, and the chain is walked past a parent already done, so a grandchild
-// under a done parent is refused by whichever issue above it is still merging.
+// The ancestor is named with the remedy its record allows (childUnderAcceptedParent), and the
+// chain is walked past a parent already done, so a grandchild under a done parent is refused by
+// whichever issue above it is still merging.
 //
 // The tree is read once and every judgement of the request is made over those records, as
 // release_children judges a whole wave over one read of them: the architect's ownership of the
@@ -2543,8 +2619,7 @@ func (s *server) rerunChild(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusConflict, "TREE_LINGERING", fmt.Sprintf("the tree %s is lingering after it left the workflow, so %s cannot run in it again", root.Key, child.Key))
 		return
 	}
-	if ancestor := record.AcceptedAncestorIn(tree.members, child.Tree, child.Key, ""); ancestor != "" {
-		s.writeFailure(w, r, http.StatusConflict, "CHILD_UNDER_ACCEPTED_PARENT", childUnderAcceptedParent(child.Key, ancestor, "run it again"))
+	if s.underAcceptedAncestor(w, r, tree.members, child.Tree, child.Key, "", "run it again") {
 		return
 	}
 	if s.dispatch == nil {

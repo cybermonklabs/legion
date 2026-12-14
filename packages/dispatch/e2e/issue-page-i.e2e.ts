@@ -1,6 +1,8 @@
 /** @stack real the server's reads fold the outline; read marks and typed words persist */
 import AxeBuilder from "@axe-core/playwright";
 import type { Browser, BrowserContext, Locator, Page } from "@playwright/test";
+import { KEPT_SCROLLER } from "../web/src/components/scroll-box-names";
+import { SCROLLER_LABELS, STAGED_DOCUMENT_LABEL } from "../web/src/components/scroller-labels";
 import { ownWords } from "../web/src/features/issue/decision-words";
 import { firstLineOf } from "../web/src/features/issue-page/first-line";
 import {
@@ -51,8 +53,9 @@ import {
   renameArtifact,
   resolveComment,
 } from "./api";
-import { countDocumentSockets, cursorLabel } from "./editor";
-import { nextFrames } from "./frames";
+import { countDocumentSockets, cursorLabel, holdFirstRequest } from "./editor";
+import { expectStillOnBody, nextFrames, scrollOffsets, settledScrollTop } from "./frames";
+import { heldFrameCount, holdFrames, releaseFrames } from "./held-frames";
 import {
   seedNoChildren,
   seedReplyNesting,
@@ -76,7 +79,15 @@ import {
   SPINE_REQUIREMENTS,
   SPINE_SPEC,
 } from "./issue-layout-seed-text";
-import { filterRow, gotoIssue, issuePage, phase, presetToggle } from "./issue-page";
+import {
+  detailsClose,
+  filterRow,
+  gotoIssue,
+  issuePage,
+  openDetails,
+  phase,
+  presetToggle,
+} from "./issue-page";
 import {
   DESKTOP,
   type DrawnRow,
@@ -96,6 +107,7 @@ import {
   tree,
   unfoldEveryBranch,
 } from "./issue-page-g";
+import { detailsRow, liveUpdateTakesTheParentLink } from "./issue-page-h";
 import {
   branchMoreIndents,
   branchMoreRows,
@@ -106,8 +118,10 @@ import {
   childRows,
   childrenSection,
   drawnItems,
+  FALLBACK_LINES,
   focusedNodeId,
   focusInside,
+  GONE_COMMENT,
   gapKinds,
   identityBlockBottom,
   idsOf,
@@ -133,8 +147,15 @@ import {
 } from "./issue-page-i";
 import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
+import { onBody } from "./keyboard-issue";
 import { expectIssueReference } from "./reference-surfaces";
 import { spendPageClock } from "./round-trips";
+import {
+  expectMarkedBoxIsNamedStop,
+  expectNoUnnamedScrollStop,
+  expectRunsPast,
+  walkTabStops,
+} from "./scroll-box-stops";
 import { expect, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
 import { assertPageFits } from "./unclipped";
@@ -3737,7 +3758,7 @@ test("Tab from the focused row stops on its code block and its table, then leave
     await expect(
       focused,
       "the code block's tab stop is not named for what it holds"
-    ).toHaveAccessibleName(CONTROL_LABELS.scrolls_code);
+    ).toHaveAccessibleName(SCROLLER_LABELS.code);
 
     // On the code block the keys that scroll a box are the browser's: Right scrolls it sideways
     // with the focus still on it, and End, which the browser scrolls by in the other direction
@@ -3799,7 +3820,7 @@ test("Tab from the focused row stops on its code block and its table, then leave
     await expect(
       focused,
       "the table's tab stop is not named for what it holds"
-    ).toHaveAccessibleName(CONTROL_LABELS.scrolls_table);
+    ).toHaveAccessibleName(SCROLLER_LABELS.table);
     await page.keyboard.press("Tab");
     await expect
       .poll(() => focusAgainstRow(row), {
@@ -4202,6 +4223,121 @@ test("a comment's address followed from a link while the reader is zoomed elsewh
     ).toHaveCount(0);
     await expectFocusedRowOnScreen(page, "the following", "left the comment's row off screen");
   });
+});
+
+// The held lookup still redirects to the owning issue and lands on the comment when the reader
+// stays put. See the module doc of `web/src/components/focus-place.ts`.
+// SLOW(>=2s): two issues and a comment written, one load of the comment's address under the
+// other issue's key with the comment's read held, then the owner issue's page loaded.
+test("a comment's address under another issue's key lands on the comment's row in the issue that owns it", async ({
+  browser,
+}) => {
+  await phase(
+    browser,
+    async () => {
+      await createProject({ key: PROJECT, name: "Outline" });
+      const from = await createIssue({ project: PROJECT, title: "The address starts here" });
+      const owner = await createIssue({ project: PROJECT, title: "The comment belongs here" });
+      const comment = await createComment(owner.key, {
+        body: "A comment read after the page drew.",
+      });
+      return { comment: comment.id, from: from.key, owner: owner.key };
+    },
+    async (page, { comment, from, owner }) => {
+      // The comment's own read is held, as a slow server would hold it, until the page under the
+      // other issue's key has drawn.
+      const itemRead = await holdFirstRequest(
+        page,
+        new RegExp(`/api/v1/comments/${comment}(\\?|$)`),
+        { method: "GET" }
+      );
+      await gotoIssue(page, `/issues/${from}/comments/${comment}`);
+      const held = await itemRead.held;
+      await held.continue();
+      await expect(page, "the address did not go to the issue that owns the comment").toHaveURL(
+        `/issues/${owner}/comments/${comment}`
+      );
+      await expect
+        .poll(() => focusedNodeId(page), {
+          message: "the owner issue's page left the focus off the comment's row",
+        })
+        .toBe(comment);
+      await nextFrames(page);
+      expect(await focusedNodeId(page), "the comment's row lost the focus a frame later").toBe(
+        comment
+      );
+    }
+  );
+});
+
+// An address that names an item the outline holds no node of draws the line that says so in the
+// outline's place once the item's read answers (`slots/body.tsx`'s `ItemFallback`). Before the
+// reader's first act since they followed the address the line takes the focus, as the landing on
+// a row does; after it, only where the reader's own Retry took the focus off the page with the
+// failure the line replaces. Here the page opens on the issue's one child's row while the item's
+// read is held, the reader presses a key, and another session then takes the child out of the
+// issue: the page reads the issue again through its live feed, the row goes, and the focus falls
+// to the body, where the line drawn once the read answers leaves it, scrolling nothing. A line
+// that took any focus on the body for the outline's own loss, wherever the focus had been on the
+// body's box, would move it to the line's heading. The body is read again two frames later, so a
+// late move fails the row too.
+// SLOW(>=2s): two issues written, one load of an item's address with the item's read held open
+// across a write made in Dispatch, which the page reads through its live feed, and the read then
+// asked again before the page says the item is missing.
+test("a line drawn in the outline's place after a live update took away the row the reader was on leaves the focus on the body", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await phase(
+    browser,
+    async () => {
+      await createProject({ key: PROJECT, name: "Outline" });
+      const issue = await createIssue({ project: PROJECT, title: "An address of a gone comment" });
+      const child = await createIssue({
+        parent: issue.key,
+        project: PROJECT,
+        title: "The child the reader is on",
+      });
+      return { child: child.key, key: issue.key };
+    },
+    async (page, { child, key }) => {
+      // The item's own read is held, as a slow server would hold it; the page asks it again
+      // before it says the item is missing, and those reads go through.
+      const itemRead = await holdFirstRequest(
+        page,
+        new RegExp(`/api/v1/comments/${GONE_COMMENT}(\\?|$)`),
+        { method: "GET" }
+      );
+      await gotoIssue(page, `/issues/${key}/comments/${GONE_COMMENT}`);
+      const held = await itemRead.held;
+      await expectOpeningLanded(page);
+      await expect
+        .poll(() => focusedNodeId(page), { message: "the page opened on no row of the child" })
+        .toBe(child);
+      // The reader's first act since they followed the address: a key that moves nothing.
+      await page.keyboard.press("Shift");
+      expect(await focusedNodeId(page), "the key moved the focus off the child's row").toBe(child);
+
+      // Another session takes the child out of the issue.
+      await patchIssue(child, { parent: null });
+      await expect(childRow(page, child)).toHaveCount(0);
+      await expect
+        .poll(() => onBody(page), "the child's row went and the focus did not fall to the body")
+        .toBe(true);
+      await nextFrames(page);
+      const offsets = await scrollOffsets(page);
+      const before = await offsets();
+
+      await held.continue();
+      const words = FALLBACK_LINES.comment(key);
+      await expect(
+        issuePage(page).getByRole("heading", { exact: true, name: words.heading }),
+        `the address drew no "${words.heading}" in the outline's place`
+      ).toBeVisible();
+      await expect(tree(page), "the outline stayed beside the line").toHaveCount(0);
+      await expectStillOnBody(page, offsets, before, "the line was drawn");
+    }
+  );
 });
 
 // Editing in a node. Enter on a row whose node is a block of one of the issue's documents puts
@@ -5080,6 +5216,265 @@ test("Tab from a row's editor stops at the references button of the node's own b
         "Tab from the statement's references button did not go past every other block's to the first tab stop after the editor's box"
       ).toBeFocused();
       await expect(editable, "Tab out of the editor's box did not end the editing").toHaveCount(0);
+    }
+  );
+});
+
+/** What a reader can Tab to inside a box: a link, a control, a field, an element with a
+ *  `tabindex` other than -1, and an editable region. */
+const TABBABLE =
+  'a[href], area[href], button, input, select, textarea, iframe, summary, [tabindex]:not([tabindex="-1"]), [contenteditable]:not([contenteditable="false"])';
+
+// @firefox: the engine makes a box that scrolls a Tab stop of its own,
+// holding controls or not.
+// SLOW(>=2s): opening a row's staged document editor on a tall spec, walking every Tab stop on
+// the page, then closing the issue, opening the editor read-only and walking them again.
+test("a tall staged document box makes no unnamed Tab stop @firefox", async ({ browser }) => {
+  test.setTimeout(120_000);
+  await phase(browser, seedNoChildren, async (page) => {
+    await page.setViewportSize({ height: 720, width: 1280 });
+    const paragraphs = Array.from(
+      { length: 40 },
+      (_unused, index) =>
+        `Paragraph ${index + 1}: the staged editor holds the full document inside a bounded scroll box so the surrounding row stays in view.`
+    );
+    const spec = await createIssue({
+      force: true,
+      project: PROJECT,
+      spec: [
+        "# A tall staged document",
+        "",
+        "## Problem",
+        "",
+        ...paragraphs.flatMap((line) => [line, ""]),
+        "## Requirements",
+        "",
+        ":::requirement{#r-tall}",
+        "A statement in a tall staged document.",
+        ":::",
+        "",
+      ].join("\n"),
+      title: "An issue with a tall staged document",
+    });
+    const statement = blockNodeId(await primarySlug(spec.key), "r-tall");
+    await enterNode(page, spec.key, statement, "the statement", { enter: true });
+    const box = nodeRow(page, statement).first().locator("[data-editor-box]");
+    await expect(box, "the staged document editor box is not drawn").toBeVisible();
+    await expect(
+      box.locator('[contenteditable="true"]'),
+      "the staged document editor box holds no editable region"
+    ).toBeVisible();
+    await expectRunsPast(box, "the staged document editor box", { axis: "y" });
+
+    // One reader key satisfies `useNodeEditing`'s post-open watch (`abortOnReaderAct`) so the
+    // walk's start (`askIn`'s `start` in `scroll-box-stops.ts`: it blurs the focused element and
+    // collapses the selection at the start of the body) does not put focus back into the
+    // editable; moving focus to the skip link first keeps the editor open and starts the walk at
+    // the top of the document.
+    await page.keyboard.press("ArrowRight");
+    await page.getByRole("link", { name: "Skip to content" }).focus();
+    await expect(box, "moving focus outside the tree closed the staged editor").toBeVisible();
+
+    const stops = await walkTabStops(page, { bound: 400 });
+    expectNoUnnamedScrollStop({ "tall staged document box at 1280": stops });
+
+    // Closed, the issue's documents are read-only: the editor opens with no caret and nothing in
+    // the box takes the focus, so a document that runs past the box with no link in it can be
+    // scrolled by the keyboard only through the box itself, which keeps its stop as a region with
+    // a name (`EditorBox`'s `takesTyping`). Enter on the statement's row opens its editor.
+    await patchIssue(spec.key, { status: "done" });
+    const openReadOnly = async (): Promise<void> => {
+      await enterNode(page, spec.key, statement, "the closed issue's statement", { enter: false });
+      await page.keyboard.press("Enter");
+      await expect(
+        box.locator(".dispatch-doc"),
+        "Enter drew no read-only document in the closed issue's statement row"
+      ).toHaveAttribute("data-read-only", "true");
+      await expectRunsPast(box, "the closed issue's staged document box", { axis: "y" });
+    };
+    await openReadOnly();
+    await expect(
+      box.locator(TABBABLE).filter({ visible: true }),
+      "the closed issue's staged document box holds a control a reader can Tab to"
+    ).toHaveCount(0);
+    // Read before the walk: Tab out of the box ends the editing, which takes the box off the page.
+    await expect(box).toHaveRole("region");
+    await expect(box).toHaveAccessibleName(STAGED_DOCUMENT_LABEL);
+    // The document runs past the box, so the box carries the mark that leaves the keys the
+    // browser scrolls it by to the browser (`KEPT_SCROLLER`).
+    await expect(box).toHaveAttribute(KEPT_SCROLLER, "");
+    await expect(
+      page.getByRole("region", { exact: true, name: STAGED_DOCUMENT_LABEL }),
+      "the staged document's name stands on more than one region"
+    ).toHaveCount(1);
+
+    // The box is the closed document's only way to the keyboard, so while it holds the focus the
+    // keys the browser scrolls it by are the browser's: each scrolls the box, moves no row, and
+    // leaves the editing open (`useTreeKeymap.ts`'s `scrollsABlock`).
+    await box.focus();
+    await expect(box, "the read-only staged document box took no focus").toBeFocused();
+    const scrollKeys = [
+      { key: "ArrowDown", way: "down" },
+      { key: "End", way: "down" },
+      { key: "ArrowUp", way: "up" },
+      { key: "Home", way: "up" },
+    ] as const;
+    for (const { key, way } of scrollKeys) {
+      const before = await settledScrollTop(box);
+      await page.keyboard.press(key);
+      await expect(
+        box,
+        `${key} on the read-only staged document box moved the focus off it`
+      ).toBeFocused();
+      await expect(
+        box,
+        `${key} on the read-only staged document box closed the editing`
+      ).toBeVisible();
+      const scrolled = expect.poll(() => box.evaluate((node) => node.scrollTop), {
+        message: `${key} on the read-only staged document box did not scroll it ${way}`,
+      });
+      if (way === "down") await scrolled.toBeGreaterThan(before);
+      else await scrolled.toBeLessThan(before);
+    }
+
+    // The focus that left the box ended the editing, so the walk reads an editor opened again,
+    // and moving the focus to the skip link keeps it open as it did before the keys.
+    await openReadOnly();
+    await page.getByRole("link", { name: "Skip to content" }).focus();
+    await expect(box, "moving focus outside the tree closed the read-only editor").toBeVisible();
+
+    const readOnlyStops = await walkTabStops(page, { bound: 400 });
+    // The box holds no focusable control (read above), so Firefox and Chromium alike make it a
+    // Tab stop of its own.
+    expectMarkedBoxIsNamedStop(
+      readOnlyStops,
+      "[data-editor-box]",
+      "the closed issue's tall staged document box"
+    );
+    expectNoUnnamedScrollStop({ "closed issue's tall staged document box at 1280": readOnlyStops });
+  });
+});
+
+// A box that fits its document is no Tab stop, and a link in the read-only document in it is a
+// control of its row, which the tree's own keys reach from that link: Down there goes to the next
+// row, as it does from any link of a row. The box carries the mark that leaves the keys the
+// browser scrolls by to the browser (`KEPT_SCROLLER`) only while its content runs past it.
+// SLOW(>=2s): seeding a spec, closing the issue and opening a row's read-only document.
+test("Down on a link in a read-only staged document that fits its box moves to the next row", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await phase(browser, seedNoChildren, async (page) => {
+    await page.setViewportSize({ height: 720, width: 1280 });
+    const spec = await createIssue({
+      force: true,
+      project: PROJECT,
+      spec: [
+        "# A short staged document",
+        "",
+        "## Requirements",
+        "",
+        ":::requirement{#r-linked}",
+        "A statement that cites [the guide](https://example.com/guide).",
+        ":::",
+        "",
+        ":::requirement{#r-next}",
+        "The statement after it.",
+        ":::",
+        "",
+      ].join("\n"),
+      title: "An issue with a short staged document",
+    });
+    const slug = await primarySlug(spec.key);
+    const linked = blockNodeId(slug, "r-linked");
+    const next = blockNodeId(slug, "r-next");
+
+    // Closed, the issue's documents are read-only: Enter on the statement's row opens its editor
+    // with no caret.
+    await patchIssue(spec.key, { status: "done" });
+    await gotoIssue(page, `/issues/${spec.key}/conversation`);
+    await expectIssuePageDrawn(page);
+    await expectOpeningLanded(page);
+    await focusRow(page, linked);
+    await page.keyboard.press("Enter");
+    const box = nodeRow(page, linked).first().locator("[data-editor-box]");
+    await expect(
+      box.locator(".dispatch-doc"),
+      "Enter drew no read-only document in the closed issue's statement row"
+    ).toHaveAttribute("data-read-only", "true");
+    await expectRunsPast(box, "the closed issue's short staged document box", {
+      axis: "either",
+      runsPast: false,
+    });
+    await expect(
+      box,
+      "a staged document box that fits its document carries the mark of a scroller that keeps its stop"
+    ).not.toHaveAttribute(KEPT_SCROLLER);
+
+    const link = box.getByRole("link", { name: "the guide" });
+    await expect(link, "the read-only document draws no link").toBeVisible();
+    await link.focus();
+    await expect(link, "the link in the read-only document took no focus").toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(
+      nodeRow(page, next).first(),
+      "Down on a link in a read-only staged document that fits its box did not move to the next row"
+    ).toBeFocused();
+  });
+});
+
+// WebKit: removing a focused control sends no focusout, before a chord's held frame resumes.
+// SLOW(>=2s): a view chord is held across a parent-link removal delivered by the live feed.
+test("a held Conversation chord yields after the reader moves to a parent link that a live update removes @webkit", async ({
+  browser,
+}) => {
+  await phase(
+    browser,
+    async () => {
+      await createProject({ key: "VCH", name: "A delayed view chord" });
+      const parent = await createIssue({ project: "VCH", title: "The reader's later place" });
+      const issue = await createIssue({
+        parent: parent.key,
+        project: "VCH",
+        title: "Conversation waits for its frame",
+      });
+      await createComment(issue.key, { body: "A row for the chord to reach." });
+      return { key: issue.key, parent: parent.key };
+    },
+    async (page, seeded) => {
+      await gotoIssue(page, `/issues/${seeded.key}`);
+      await expect(
+        page.locator("[data-dashboard]"),
+        "the opening issue view is Dashboard"
+      ).toBeVisible();
+      await openDetails(page);
+      await detailsClose(page).focus();
+      await expect(detailsClose(page)).toBeFocused();
+      await nextFrames(page);
+      await holdFrames(page);
+      try {
+        await page.keyboard.press("t");
+        await page.keyboard.press("c");
+        await expect(page).toHaveURL(`/issues/${seeded.key}/conversation`);
+        expect(await heldFrameCount(page), "the view chord queued no held frame").toBeGreaterThan(
+          0
+        );
+        const parent = detailsRow(page, "Parent").getByRole("link", {
+          exact: true,
+          name: seeded.parent,
+        });
+        await parent.focus();
+        await expect(parent).toBeFocused();
+        await page.keyboard.press("Shift");
+        await liveUpdateTakesTheParentLink(page, seeded.key, seeded.parent);
+        const offsets = await scrollOffsets(page);
+        const before = await offsets();
+        await releaseFrames(page);
+        await nextFrames(page);
+        await expectStillOnBody(page, offsets, before, "the expired Conversation chord resumed");
+      } finally {
+        await releaseFrames(page);
+      }
     }
   );
 });

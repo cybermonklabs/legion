@@ -395,3 +395,99 @@ func TestAStoredTextReadsAsAnotherSpellingOfTheSameTree(t *testing.T) {
 		}
 	}
 }
+
+// Marker attributes are not written, but link addresses still are.
+func TestAMarksMarkerIsLeftOutOfTheReadBack(t *testing.T) {
+	t.Parallel()
+	text := func(value string, marks ...Mark) *Node { return &Node{Type: "text", Text: value, Marks: marks} }
+	marked := func(kind string, marker Attr[string]) Mark {
+		var core CoreMarkAttrs = StrongAttrs{Marker: marker}
+		if kind == "emphasis" {
+			core = EmphasisAttrs{Marker: marker}
+		}
+		return Mark{Type: kind, Attrs: MarkAttrs{Core: core}}
+	}
+	for _, row := range []struct {
+		name  string
+		nodes []*Node
+		want  string
+	}{
+		{"bold control", []*Node{text("Theta "), text("beta", marked("strong", Some("*"))), text(" kappa.")}, "Theta **beta** kappa.\n"},
+		{"bold without marker", []*Node{text("Theta "), text("beta", marked("strong", Attr[string]{})), text(" kappa.")}, "Theta **beta** kappa.\n"},
+		{"bold underscore", []*Node{text("Theta "), text("beta", marked("strong", Some("_"))), text(" kappa.")}, "Theta **beta** kappa.\n"},
+		{"italic without marker", []*Node{text("Theta "), text("beta", marked("emphasis", Attr[string]{})), text(" kappa.")}, "Theta *beta* kappa.\n"},
+		{"italic underscore", []*Node{text("Theta "), text("beta", marked("emphasis", Some("_"))), text(" kappa.")}, "Theta *beta* kappa.\n"},
+		{"unmarked bold beside star", []*Node{text("Theta "), text("beta", marked("strong", Attr[string]{})), text("iota", marked("strong", Some("*"))), text(" kappa.")}, "Theta **betaiota** kappa.\n"},
+		{"underscore bold beside star", []*Node{text("Theta "), text("beta", marked("strong", Some("_"))), text("iota", marked("strong", Some("*"))), text(" kappa.")}, "Theta **betaiota** kappa.\n"},
+		{"underscore italic beside star", []*Node{text("Theta "), text("beta", marked("emphasis", Some("_"))), text("iota", marked("emphasis", Some("*"))), text(" kappa.")}, "Theta *betaiota* kappa.\n"},
+	} {
+		doc := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: row.nodes}}}
+		marker := row.nodes[1].Marks[0]
+		rendered, err := Render(doc)
+		if err != nil || rendered != row.want {
+			t.Errorf("%s: Render = %q, %v, want %q", row.name, rendered, err, row.want)
+			continue
+		}
+		if err := RefuseMisreadDocument(doc); err != nil {
+			t.Errorf("%s: the rendering does not read back: %v", row.name, err)
+		}
+		// Rendering must not normalize the marker attributes in the caller's tree.
+		if !sameMark(doc.Children[0].Children[1].Marks[0], marker) {
+			t.Errorf("%s: rendering changed the caller's marker", row.name)
+		}
+	}
+	linked := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{
+		text("beta", Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://a.example"), Title: Null[string]()}}}),
+	}}}}
+	if verdict, err := RefuseMisreadStored(nil, "", linked, "[beta](https://b.example)\n"); err != nil || verdict.Refusal == nil {
+		t.Errorf("another link address was judged %v, %v, want refusal", verdict.Refusal, err)
+	}
+}
+
+func TestAnEditsTableCellsTakeTheAlignmentTheirMarkdownReadsBackWith(t *testing.T) {
+	t.Parallel()
+	cellIn := func(row *Node) *Node { return row.Children[0] }
+	before, err := Parse("| h |\n| :- |\n| old |\n| kept |\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	EnsureBlockIDs(before)
+	table := before.Children[0]
+	browserAligned := cellIn(table.Children[2])
+	aligned := attrsOf[TableCellAttrs](browserAligned.Attrs.Core)
+	aligned.Alignment = Some("center")
+	browserAligned.Attrs.Core = aligned
+	previous, err := Render(before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := cloneNode(before)
+	added := cloneNode(doc.Children[0].Children[1])
+	added.Attrs = Attrs{}
+	cellIn(added).Attrs = Attrs{Core: TableCellAttrs{Alignment: Null[string](), Colspan: Some(float64(1)), Rowspan: Some(float64(1)), Colwidth: Null[[]float64]()}}
+	cellIn(added).Children[0].Children = []*Node{{Type: "text", Text: "new"}}
+	doc.Children[0].Children = append(doc.Children[0].Children, added)
+	EnsureBlockIDs(doc)
+	settled := SettleDerived(before, doc, nil)
+	rows := settled.Children[0].Children
+	if alignment := attrsOf[TableCellAttrs](cellIn(rows[3]).Attrs.Core).Alignment.Value(); alignment != "left" {
+		t.Errorf("the new cell's alignment = %v, want left", alignment)
+	}
+	if alignment := attrsOf[TableCellAttrs](cellIn(rows[2]).Attrs.Core).Alignment.Value(); alignment != "center" {
+		t.Errorf("the untouched cell's alignment = %v, want center", alignment)
+	}
+	if alignment := attrsOf[TableCellAttrs](cellIn(doc.Children[0].Children[3]).Attrs.Core).Alignment; alignment != Null[string]() {
+		t.Errorf("SettleDerived changed its input's new cell to %v", alignment)
+	}
+	rendered, err := Render(settled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verdict, err := RefuseMisreadStored(before, previous, settled, rendered)
+	if err != nil || verdict.Refusal != nil {
+		t.Fatalf("the settled text %q was refused: %v, %v", rendered, verdict.Refusal, err)
+	}
+	if want := []StoredMisread{{Block: browserAligned.ID(), Kind: "table_cell alignment"}}; !slices.Equal(verdict.Excused, want) {
+		t.Errorf("excused %+v, want only the old alignment %+v", verdict.Excused, want)
+	}
+}

@@ -91,15 +91,44 @@ class HandoffBand {
     this.#loader?.landed(first);
   }
 
+  /** Filters this re-request by one screen of current layout, without changing the observer's
+   *  band or telling the loader. A stalled render can leave the observer's report behind the
+   *  layout. This height-based filter is not `NEAR_BAND`'s percentage geometry: an excluded id
+   *  stays in the band for a later request. Unmeasurable and edge-touching entries stay
+   *  eligible. */
+  eligibleLeft(ids: readonly string[]): readonly string[] {
+    const view =
+      this.#root === null
+        ? { bottom: window.innerHeight, top: 0 }
+        : this.#root.getBoundingClientRect();
+    const screen = view.bottom - view.top;
+    if (screen <= 0) return ids;
+    const bandTop = view.top - screen;
+    const bandBottom = view.bottom + screen;
+    const eligible = new Set(ids);
+    for (const element of this.#near) {
+      const id = this.#watched.get(element);
+      if (id === undefined || !eligible.has(id)) continue;
+      const rect = element.getBoundingClientRect();
+      if (rect.height === 0 && rect.width === 0) continue;
+      if (rect.top > bandBottom || rect.bottom < bandTop) eligible.delete(id);
+    }
+    return [...eligible];
+  }
+
+  #orderedBand(): string[] {
+    const near = [...this.#near].sort((one, other) =>
+      one.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1
+    );
+    return near.flatMap((element) => this.#watched.get(element) ?? []);
+  }
+
   #tell(): void {
     if (!this.#reported || this.#telling) return;
     this.#telling = true;
     queueMicrotask(() => {
       this.#telling = false;
-      const near = [...this.#near].sort((one, other) =>
-        one.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1
-      );
-      this.#loader?.band(near.flatMap((element) => this.#watched.get(element) ?? []));
+      this.#loader?.band(this.#orderedBand());
     });
   }
 }
@@ -131,7 +160,7 @@ export function useHandoffBodies(
   const [loader, setLoader] = useState<HandoffBodyLoader | undefined>(undefined);
   useEffect(() => {
     if (!open) return;
-    const made = new HandoffBodyLoader(issueKey, client);
+    const made = new HandoffBodyLoader(issueKey, client, (ids) => band.eligibleLeft(ids));
     setLoader(made);
     band.use(made);
     return () => {

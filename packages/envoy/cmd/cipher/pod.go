@@ -210,11 +210,11 @@ func cmdEnrollPod(service, tokenFile, out string, projects podProjects, stdout, 
 // same file for the same reason.
 //
 // The broker answers 503 with Retry-After, refusing nothing, when it could not check the pod's
-// token because the key set of the token's issuer could not be read. The login, the enrolment and
-// the renewal of an enrollment the key already holds each wait such a wait out on clk and ask
-// again, within one budget for the whole run (podOutages); past it, the run exits 1 with a line
-// naming the outage and how long it tried (podOutage), recorded beside the key as a refusal is.
-// clk is clock.Real() but in a test.
+// token because the discovery document or the key set of the token's issuer could not be read.
+// The login, the enrolment and the renewal of an enrollment the key already holds each wait such
+// a wait out on clk and ask again, within one budget for the whole run (podOutages); past it, the
+// run exits 1 with a line naming the outage and how long it tried (podOutage), recorded beside
+// the key as a refusal is. clk is clock.Real() but in a test.
 //
 // No line here names the key directory or the token file by its path but the renewal command
 // printed on success: it is a command to paste, and both paths were just used (the token file
@@ -406,14 +406,15 @@ type podOutage struct {
 	tried  time.Duration
 }
 
-// Error names what the broker could not do - check the pod's token, because its issuer's key set
-// could not be read, where the answer's code says so, and serve the call otherwise - in words of
-// this client's own, which print whatever the address, then the answer as refusalWords prints it,
-// how long the run tried, and the wait that would have run past the budget.
+// Error names what the broker could not do - check the pod's token, because its issuer's
+// discovery document or key set could not be read, where the answer's code says so, and serve the
+// call otherwise - in words of this client's own, which print whatever the address, then the
+// answer as refusalWords prints it, how long the run tried, and the wait that would have run past
+// the budget.
 func (e *podOutage) Error() string {
 	cause := "the broker could not serve the call"
 	if e.answer.Code == issuerUnavailable {
-		cause = "the broker could not check the pod's token, because its issuer's key set could not be read"
+		cause = "the broker could not check the pod's token, because its issuer's discovery document or key set could not be read"
 	}
 	return fmt.Sprintf("%s (%s); tried for %s, and the wait of %s the broker asked for runs past the %s enroll --pod waits out an outage for",
 		cause, refusalWords(e.answer), e.tried.Round(time.Second), e.answer.RetryAfter, podOutageBudget)
