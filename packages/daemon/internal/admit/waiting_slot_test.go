@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -203,8 +204,10 @@ func TestAWaitingIssueHoldsNoSlot(t *testing.T) {
 	// blocker of it is not done. Such a root stands in the line as a queued root
 	// (record.QueuedRoot), whose own rule exempts the run it carries (blockers.Exempt), so the
 	// release and the promotion must read one judgement of it: released, its row goes to the
-	// candidate ahead of it in the line and no pass ever gives it back, though the line promises
-	// it keeps the row it arrived with.
+	// candidate ahead of it in the line, though the line promises it keeps the row it arrived
+	// with. The tick's own pass is read, with no rank read after it: the rank read is the
+	// promotion's, which opens the root's tree, and from then on the root is a started issue like
+	// any other, which gives its row back for its wait (blockers.waitsOf).
 	t.Run("a root that arrived from another tree keeps the row it carries", func(t *testing.T) {
 		const (
 			arrived   = "LEGION-30"
@@ -232,7 +235,11 @@ func TestAWaitingIssueHoldsNoSlot(t *testing.T) {
 		seedMirror(t, pool, returning, "in_progress")
 		oweStart(t, pool, returning, returning, phase.Implementing)
 
-		tick(t, pool, admission, "tick")
+		applyUnsettled(t, pool, "controller", "tick", intake.ControllerTick{}, engineStub{}, admission)
+
+		if got := issue(t, pool, arrived); got.HandedOverFrom != left {
+			t.Fatalf("the premise: %s arrived from %q, want %s: the pass judged a root its promotion has still to open", arrived, got.HandedOverFrom, left)
+		}
 
 		assertRowHolders(t, pool, arrived)
 		if got := issue(t, pool, arrived); got.ReleasedForWaitAt != nil {

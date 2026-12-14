@@ -19,21 +19,20 @@ import (
 )
 
 // slotTree is the running tree every row-rule case stands in: its root LEGION-1, its lifecycle
-// open under the workflow, and its design gate registered. approved opens that gate and leaves
-// the root in accepting, where a parent waits while its children work (in the default steps,
-// with its own other phases behind it). It writes no row for the root: a caller that wants the
-// root as the daemon leaves it — holding the row it took at its admission — takes one with
-// takeSlot.
+// open under the workflow, and its plan given (seedDesignAhead). approved leaves the root in
+// accepting, where a parent waits while its children work (in the default steps, with its own
+// other phases behind it). It writes no row for the root: a caller that wants the root as the
+// daemon leaves it — holding the row it took at its admission — takes one with takeSlot.
 func slotTree(t *testing.T, pool *pgxpool.Pool, approved bool) {
 	t.Helper()
 	stands, status := phase.Admitted, "in_progress"
 	if approved {
 		stands, status = phase.Accepting, "needs_review"
 	}
+	seedDesignAhead(t, pool, "LEGION-1")
 	putIssue(t, pool, record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
 		Title: "LEGION-1", Tree: "LEGION-1", Phase: stands, Generation: 1, Status: status, DispatchStatus: status, Rank: "A", HandedOver: true})
 	seedLifecycle(t, pool, "LEGION-1")
-	seedDesign(t, pool, "LEGION-1", reviewedAt)
 }
 
 // slotMember records key in LEGION-1's tree at stands, with the Dispatch status a member in that

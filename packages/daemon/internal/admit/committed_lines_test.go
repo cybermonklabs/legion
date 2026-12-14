@@ -102,8 +102,7 @@ func committedLines() []committedLine {
 				seedMirror(t, pool, cfRoot, "in_progress")
 				admission := newAdmission(t, 3, log)
 				seedMirrorChild(t, pool, cfFirst, "backlog", cfRoot)
-				return "dispatch", intake.DispatchArtifact{Key: cfRoot, ArtifactID: "artifact-1", Kind: intake.DispatchArtifactApproved,
-					Version: 1, Mark: record.EventMark{Seq: 4, At: reviewedAt}, Actor: alice}, []intake.Handler{admission.engine, admission}
+				return "api", ownersFirstPlan(t, pool, cfRoot), []intake.Handler{admission.engine, admission}
 			},
 			wrote: func(t *testing.T, pool *pgxpool.Pool) bool { return len(childrenFirstNotices(t, pool, cfRoot)) == 1 }},
 		// The orphan's key has Dispatch's shape, as every key the daemon records has (intake's

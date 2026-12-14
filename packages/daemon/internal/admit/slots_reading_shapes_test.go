@@ -24,7 +24,7 @@ import (
 // hours before the tick; ACME-2 and ACME-3, its children in implementing, hold slots and their
 // implementers are in turns since 40 and 25 minutes before; ACME-4, a child of ACME-1 filed in
 // backlog, is open and unreleased. ACME-5, a root in awaiting_person on an ask since six hours
-// before, and ACME-6, a root in awaiting_person on its design gate's version 1 since two hours
+// before, and ACME-6, a root in awaiting_person on an approval ask of its spec since two hours
 // before, hold slots and have no claim in a turn.
 //
 // An open Dispatch child stops the phase under way: ACME-4, open, holds
@@ -57,7 +57,6 @@ func TestTheSlotsReadingNamesAWaitingParentAndARootWaitingOnAPerson(t *testing.T
 		}
 
 		acmeRoot(t, pool, "ACME-1", phase.Implementing, "in_progress", "a", nil, nil)
-		approvedGate(t, pool, "ACME-1")
 		takeSlotAt(t, pool, "ACME-1", fixedNow.Add(-329*time.Hour))
 		putClaim("ACME-1", supervise.StateIdle, lastTurnEnd.Add(-7*time.Second), lastTurnEnd)
 		parent := "ACME-1"

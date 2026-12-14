@@ -236,6 +236,31 @@ func assertTakesDefaultSteps(t *testing.T, pool *pgxpool.Pool, key string, gener
 	}
 }
 
+// assertTakesGivenPlan fails unless key's run at generation stands at planning on the plan its
+// architect gave at that generation (givePlan): version 1 of the document plan-<key>, given by the
+// architect of key, its one task a running at step 1 on the project's default steps; and unless the
+// one worker start queued is the planner's of that generation.
+func assertTakesGivenPlan(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
+	t.Helper()
+	if got := issue(t, pool, key); got.Generation != generation || got.Phase != phase.Planning || got.Hold != nil {
+		t.Fatalf("%s = generation %d in %s (hold %+v), want generation %d planning, the first step of the plan given at it",
+			key, got.Generation, got.Phase, got.Hold, generation)
+	}
+	stored := storedPlanAt(t, pool, key, generation)
+	if stored == nil || stored.Version.Source != record.PlanSourceOwner || stored.Version.Version != 1 || stored.Version.ArtifactID != "plan-"+key ||
+		stored.Version.GivenBy != architectClaim(t, key) || len(stored.Tasks) != 1 || stored.Tasks[0].Task != "a" ||
+		stored.Tasks[0].State != record.TaskRunning || stored.Tasks[0].Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {
+		t.Fatalf("the plan of %s at generation %d = %+v, want version 1 of plan-%s given by its architect at that generation, task a running at step 1",
+			key, generation, stored, key)
+	}
+	if got := stepRoles(stored, "a"); !reflect.DeepEqual(got, todaysDefaultRoles) {
+		t.Fatalf("the steps of task a of %s = %v, want the default steps %v", key, got, todaysDefaultRoles)
+	}
+	if got, want := workerStarts(t, pool, key), []string{fmt.Sprintf("planner/planning@%d", generation)}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the worker starts of %s = %v, want %v", key, got, want)
+	}
+}
+
 // assertPlanUnchanged fails unless the plan of key at generation is still want: a new run copies
 // the plan of an earlier one, and leaves it as it was.
 func assertPlanUnchanged(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, want *record.StoredPlan) {
@@ -308,18 +333,36 @@ func lingeringRoot(t *testing.T, pool *pgxpool.Pool) {
 		Project: testProject, Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "A", HandedOver: true, LingerUntil: &until, LastDispatchSeq: 1})
 }
 
-// readmitAndOpen is a person's todo on the lingering or closed pathsRoot, which re-admits it as
-// generation 2 with its architect started (readmit, not carried), and then the opening of its
-// design gate, which starts its first step (the workflow's gateOpened).
-func readmitAndOpen(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+// readmit is a person's todo on the lingering or closed pathsRoot, which re-admits it as
+// generation 2 with its architect started (readmit, not carried). A plan of an earlier generation
+// completes nothing of the new generation's design (record.ReadDesigned), so the pass that
+// re-admits it starts no step of it: it stands at admitted until a plan is given at generation 2.
+func readmit(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
 	apply(t, pool, admission, "root-todo", intake.DispatchIssue{Key: pathsRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
 		Status: "todo", Title: "root", Rank: "A", HandedOver: handed}, admission.engine)
+	assertWaitsForItsPlan(t, pool, "once re-admitted")
+}
+
+// assertWaitsForItsPlan fails unless pathsRoot stands at generation 2 at admitted, not lingering,
+// with no worker start queued: no plan is given at generation 2, so its design is not complete.
+func assertWaitsForItsPlan(t *testing.T, pool *pgxpool.Pool, when string) {
+	t.Helper()
 	if got := issue(t, pool, pathsRoot); got.Generation != 2 || got.Phase != phase.Admitted || got.LingerUntil != nil {
-		t.Fatalf("re-admitted %s = %#v, want generation 2 at admitted with no linger: the fixture must re-admit the root", pathsRoot, got)
+		t.Fatalf("%s %s = generation %d in %s, linger %v; want generation 2 at admitted with no linger: no plan of generation 2 is given",
+			pathsRoot, when, got.Generation, got.Phase, got.LingerUntil)
 	}
-	applyFact(t, pool, admission, "root-approved", intake.DispatchArtifact{Key: pathsRoot, ArtifactID: "artifact-root",
-		Kind: intake.DispatchArtifactApproved, Version: 3, Mark: record.EventMark{Seq: 9, At: reviewedAt}, Actor: alice})
+	if starts := workerStarts(t, pool, pathsRoot); len(starts) != 0 {
+		t.Fatalf("the worker starts of %s %s = %v, want none: no plan of generation 2 is given", pathsRoot, when, starts)
+	}
+}
+
+// readmitAndOpen is readmit, and then the plan the root's architect gives at generation 2
+// (givePlan), which completes the new generation's design and starts its first step on that plan.
+func readmitAndOpen(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+	t.Helper()
+	readmit(t, pool, admission)
+	givePlan(t, pool, admission, "root-plan", pathsRoot)
 }
 
 // orphanOfLingeringTree records pathsChild at generation 1 of the lingering pathsRoot's tree,
@@ -395,19 +438,22 @@ func carriedPlan(t *testing.T, pool *pgxpool.Pool, stored *record.StoredPlan) *r
 }
 
 // Each path that opens a generation of an issue says what happens to its plan, and each
-// subtest asserts the first step that starts. A rerun of a child (rerun_child), a person's move
-// of a done child to todo and the re-admission of a root that carries no run open a run whose
-// first step takes the newest plan its owner gave, of any generation, from its start: generation
-// 2 starts at implementing, the first step of `implementer reviewer`, with every count 0, and no
-// planner starts (the workflow's planFirstStep, at StartFirstPhase and gateOpened). Each one's
-// control is the same path for an issue whose last run took the default steps, because its owner
-// gave no plan: generation 2 starts planning on the default steps. A carried orphan, handed over
-// with its run, goes on at the step it stood at: generation 2 stands at reviewing with the task
-// at the same place and counts (CarryPlan with carried, in readmit), and the reviewer is the step
-// that starts; its control is a carried orphan held for its stopped task, which stays held with
-// its task stopped and starts no step. The twin: an issue that ran before the release holds no
-// plan its owner gave, and each path goes on as today on the default steps: a new run starts
-// planning, and a carried orphan carries the default plan its seed wrote and goes on at its phase.
+// subtest asserts the first step that starts. A rerun of a child (rerun_child) and a person's move
+// of a done child to todo open a run whose first step takes the newest plan its owner gave, of any
+// generation, from its start: generation 2 starts at implementing, the first step of
+// `implementer reviewer`, with every count 0, and no planner starts (the workflow's planFirstStep,
+// at StartFirstPhase). Each one's control is the same path for a child whose last run took the
+// default steps, because its owner gave no plan: generation 2 starts planning on the default steps.
+// The re-admission of a root that carries no run opens new work: no plan of an earlier generation,
+// its owner's or the default steps, completes the new generation's design, so the root stands at
+// admitted through every pass until its architect gives a plan at generation 2, and its first step
+// takes that plan. A carried orphan, handed over with its run, goes on at the step it stood at:
+// generation 2 stands at reviewing with the task at the same place and counts (CarryPlan with
+// carried, in readmit), and the reviewer is the step that starts; its control is a carried orphan
+// held for its stopped task, which stays held with its task stopped and starts no step. The twin:
+// an issue that ran before the release holds no plan its owner gave, and each child path goes on
+// as today on the default steps, a re-admitted root waits for the plan of its new generation, and
+// a carried orphan carries the default plan its seed wrote and goes on at its phase.
 func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 	t.Parallel()
 	childPaths := []struct {
@@ -442,28 +488,35 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 		})
 	}
 
-	t.Run("a re-admission of a root, not carried, takes its owner's newest plan from its start", func(t *testing.T) {
-		pool := migratedPool(t)
-		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-		lingeringRoot(t, pool)
-		old := seedOwnersPlan(t, pool, pathsRoot, pathsRoot, 1, record.PlanTask{State: record.TaskDone,
-			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Counts: record.ReturnCounts{Pass: 1, Rounds: 1}})
+	for _, earlier := range []struct {
+		name string
+		seed func(*testing.T, *pgxpool.Pool) *record.StoredPlan
+	}{
+		{"its owner's plan", func(t *testing.T, pool *pgxpool.Pool) *record.StoredPlan {
+			return seedOwnersPlan(t, pool, pathsRoot, pathsRoot, 1, record.PlanTask{State: record.TaskDone,
+				Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Counts: record.ReturnCounts{Pass: 1, Rounds: 1}})
+		}},
+		{"the default steps", func(t *testing.T, pool *pgxpool.Pool) *record.StoredPlan {
+			seedDefaultPlan(t, pool, pathsRoot, 1)
+			return storedPlanAt(t, pool, pathsRoot, 1)
+		}},
+	} {
+		t.Run("a re-admission of a root whose last run took "+earlier.name+" waits for the plan of its new generation and starts on it", func(t *testing.T) {
+			pool := migratedPool(t)
+			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			lingeringRoot(t, pool)
+			old := earlier.seed(t, pool)
 
-		readmitAndOpen(t, pool, admission)
+			readmit(t, pool, admission)
+			tick(t, pool, admission, "tick")
+			assertWaitsForItsPlan(t, pool, "after a later pass")
 
-		assertTakesOwnersPlan(t, pool, pathsRoot, pathsRoot, 2)
-		assertPlanUnchanged(t, pool, pathsRoot, 1, old)
-	})
-	t.Run("a re-admission of a root, control: a root whose last run took the default steps starts planning on them", func(t *testing.T) {
-		pool := migratedPool(t)
-		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-		lingeringRoot(t, pool)
-		seedDefaultPlan(t, pool, pathsRoot, 1)
+			givePlan(t, pool, admission, "root-plan", pathsRoot)
 
-		readmitAndOpen(t, pool, admission)
-
-		assertTakesDefaultSteps(t, pool, pathsRoot, 2)
-	})
+			assertTakesGivenPlan(t, pool, pathsRoot, 2)
+			assertPlanUnchanged(t, pool, pathsRoot, 1, old)
+		})
+	}
 
 	t.Run("a carried orphan goes on at the step it stood at, with the same place and counts", func(t *testing.T) {
 		pool := migratedPool(t)
@@ -580,14 +633,17 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 				}
 			})
 		}
-		t.Run("a re-admission of a root starts planning on the default steps", func(t *testing.T) {
+		t.Run("a re-admission of a root waits for the plan of its new generation and starts on it", func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 			lingeringRoot(t, pool)
 
 			readmitAndOpen(t, pool, admission)
 
-			assertTakesDefaultSteps(t, pool, pathsRoot, 2)
+			assertTakesGivenPlan(t, pool, pathsRoot, 2)
+			if got := storedPlanAt(t, pool, pathsRoot, 1); got != nil {
+				t.Fatalf("the run before the release holds the plan %+v, want none", got)
+			}
 		})
 		t.Run("a carried orphan keeps its backfilled default plan and goes on at its phase", func(t *testing.T) {
 			pool := migratedPool(t)
@@ -614,7 +670,8 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 // from the key of its root and a re-admitted root has the same one, and the re-admitted root's
 // release of the issue starts it at implementing, the first step of that plan, with no notice of
 // a plan not taken. The control: the same release of an issue its owner gave no plan starts
-// planning on the default steps.
+// planning on the default steps. The project requires no approval, so the released issue's first
+// step waits for none.
 func TestAPlanGivenBeforeTheIssueIsRecordedWaitsThroughTheRootsReadmission(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -626,7 +683,7 @@ func TestAPlanGivenBeforeTheIssueIsRecordedWaitsThroughTheRootsReadmission(t *te
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			admission := quietWithoutApproval(t, 2)
 			lingeringRoot(t, pool)
 			var waiting *record.StoredPlan
 			if tc.given {
@@ -673,8 +730,8 @@ func TestAPlanGivenBeforeTheIssueIsRecordedWaitsThroughTheRootsReadmission(t *te
 // root's new generation starts at admitted with no hold, and nothing moves the task of the run it
 // leaves (readmit), so the task held there, at its reviewer's step for its owner's escalation, is
 // released at that run (workflow's ReleaseHeldTasks), running at its place with no hold reason, as
-// the end of any hold leaves its task, while the new generation takes its owner's plan from its
-// start.
+// the end of any hold leaves its task, while the new generation waits for the plan its architect
+// gives at it and takes that plan.
 //
 // The fault it catches is a re-admission that ends the root's hold and leaves its task held (its
 // control: readmit without ReleaseHeldTasks, which leaves task a of generation 1 held for
@@ -702,5 +759,5 @@ func TestAReadmittedRootRunsItsHeldTaskAgainWhereItStands(t *testing.T) {
 	if task := left.Tasks[0]; task.State != record.TaskRunning || task.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 2}) || task.HoldReason != "" {
 		t.Fatalf("task a of the run %s left is %s at %+v for %q, want it running at step 2 with no hold reason", pathsRoot, task.State, task.Place, task.HoldReason)
 	}
-	assertTakesOwnersPlan(t, pool, pathsRoot, pathsRoot, 2)
+	assertTakesGivenPlan(t, pool, pathsRoot, 2)
 }

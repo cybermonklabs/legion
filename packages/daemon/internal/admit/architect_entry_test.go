@@ -281,8 +281,11 @@ func TestAnAnsweredRootsResumeAwaitedRootRaisesItsArchitectEntry(t *testing.T) {
 			t.Fatalf("record the architect row of the wait: %v", err)
 		}
 	})
+	// The record binds artifact-root to the root as its spec (record.DesignApproval), so a person's
+	// approval of it answers the root's wait.
+	seedApproval(t, pool, record.DesignApproval{Issue: root.Key, ArtifactID: "artifact-root"})
 
-	applyFact(t, pool, admission, "approved-gate",
+	applyFact(t, pool, admission, "approved-spec",
 		intake.DispatchArtifact{Key: root.Key, ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 3, Actor: alice})
 
 	if resumed := issue(t, pool, root.Key); resumed.Awaiting != nil {

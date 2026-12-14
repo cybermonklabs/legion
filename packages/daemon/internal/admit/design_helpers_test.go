@@ -33,6 +33,19 @@ func seedDesign(t *testing.T, pool *pgxpool.Pool, root string, at time.Time) {
 	})
 }
 
+// seedDesignAhead gives the plan of root at generation 1 before root is recorded, so that a seed
+// of root past admitted (putIssue) places it on that plan, as a run that took its architect's plan
+// stands, rather than on the default plan the seed writes where the generation holds none: a plan
+// given after such a seed would stand beside that default plan as a second task.
+func seedDesignAhead(t *testing.T, pool *pgxpool.Pool, root string) {
+	t.Helper()
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := putDesign(context.Background(), t, tx, root, 1, reviewedAt); err != nil {
+			t.Fatalf("give the plan of %s at generation 1: %v", root, err)
+		}
+	})
+}
+
 // seedDesignIn is seedDesign inside a transaction a caller holds, for a fixture that writes the
 // root's own record in that same transaction: it reads the generation the record now holds and
 // gives the plan at reviewedAt.
@@ -64,15 +77,20 @@ func putDesign(ctx context.Context, t *testing.T, tx pgx.Tx, root string, genera
 	return record.NewStore().PutPlan(ctx, tx, version, tasks, record.NameAgents(nil, nil, nil, steps))
 }
 
-// givePlan applies the first version of root's plan at its current generation as its architect's
-// register_plan gives it (applyOwnersCall), the fact that completes root's design: one task, which
+// ownersFirstPlan is register_plan's fact for the first version of root's plan at its current
+// generation, as its architect gives it, the fact that completes root's design: one task, which
 // names no steps, so it runs the project's default steps and the root's first phase is the
 // planner's.
+func ownersFirstPlan(t *testing.T, pool *pgxpool.Pool, root string) intake.PlanGiven {
+	t.Helper()
+	return intake.PlanGiven{Issue: root, Generation: issue(t, pool, root).Generation, GivenBy: architectClaim(t, root),
+		Plan: plan.Plan{ArtifactID: "plan-" + root, Version: 1, Tasks: []plan.Task{{ID: "a", Text: "Build the widget."}}}}
+}
+
+// givePlan applies ownersFirstPlan as the route of register_plan applies it (applyOwnersCall).
 func givePlan(t *testing.T, pool *pgxpool.Pool, admission *Admission, id, root string) {
 	t.Helper()
-	applyOwnersCall(t, pool, admission, id, intake.PlanGiven{Issue: root, Generation: issue(t, pool, root).Generation,
-		GivenBy: architectClaim(t, root), Plan: plan.Plan{ArtifactID: "plan-" + root, Version: 1,
-			Tasks: []plan.Task{{ID: "a", Text: "Build the widget."}}}})
+	applyOwnersCall(t, pool, admission, id, ownersFirstPlan(t, pool, root))
 }
 
 // seedApproval records approval in the record's cache of Dispatch's approval state

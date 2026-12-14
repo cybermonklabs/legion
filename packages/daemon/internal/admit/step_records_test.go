@@ -313,7 +313,8 @@ func putOwnArchitect(t *testing.T, pool *pgxpool.Pool, state supervise.ClaimStat
 // same place, another record. A member whose phase worker the promotion starts gets it from that
 // start (workflow.Engine.StartPromotedWorker); a member in accepting, whose role is an architect,
 // and one held from testing, whose hold starts no worker, get it from the promotion's own start
-// (workflow.Engine.StartStepRecord).
+// (workflow.Engine.StartStepRecord). The member that never started waits for no design of its
+// root, so it starts its first step once the tree is open again: the first run of that place.
 //
 // The member in accepting is the work of its own architect, the owner of its acceptance
 // (record.OwnerClaim), which held its role when the run began and which the tree's close then
@@ -347,7 +348,7 @@ func TestATreeAdmittedAgainStartsEachMemberAgain(t *testing.T) {
 			for _, member := range members {
 				assertStepWrites(t, pool, member.key, end("stopped", member.kind, member.step, 1, 1), start(member.kind, member.step, 1, 2))
 			}
-			assertStepWrites(t, pool, unstarted)
+			assertStepWrites(t, pool, unstarted, start("step", 1, 1, 1))
 			// The promotion's start of the member's own architect names its phase and carries no
 			// task, a row effects leaves out, so it is counted here.
 			var queued int

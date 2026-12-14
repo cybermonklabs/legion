@@ -110,16 +110,16 @@ func leaseStart(t *testing.T, pool *pgxpool.Pool, issue string) {
 func TestAcceptingRetroAndMergingRunWithNoSlot(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	admission := quiet(t, 2)
+	// The project requires no approval, so the start of the work sent back waits for none.
+	admission := quietWithoutApproval(t, 2)
 	// The cap's two rows, held by two trees already at work.
 	seedSlotted(t, pool, "LEGION-100", "A")
 	seedSlotted(t, pool, "LEGION-110", "B")
 
-	// The issue the architect accepts. Its design gate stands open, so the READY its merger
-	// builds is held by nobody.
+	// The issue the architect accepts, on the plan its architect gave.
 	const accepted = "LEGION-200"
+	seedDesignAhead(t, pool, accepted)
 	slotlessRoot(t, pool, accepted, phase.Accepting, "needs_review", "C")
-	seedDesign(t, pool, accepted, reviewedAt)
 	// An issue at work that holds no row, whose start waits for one throughout.
 	const atWork = "LEGION-300"
 	slotlessRoot(t, pool, atWork, phase.Implementing, "in_progress", "D")
@@ -129,7 +129,7 @@ func TestAcceptingRetroAndMergingRunWithNoSlot(t *testing.T) {
 	applyFact(t, pool, admission, "sign-off", intake.SignOff{Issue: accepted, By: by, Generation: generation, Entry: entry})
 
 	if got := issue(t, pool, accepted); got.Phase != phase.Retro {
-		t.Fatalf("the accepted issue = %#v, want it in retro: the acceptance is its task's last step (it walks the default plan its seed writes), and the sign-off moves it there", got)
+		t.Fatalf("the accepted issue = %#v, want it in retro: the acceptance is its task's last step (it walks the plan its architect gave, on the project's default steps), and the sign-off moves it there", got)
 	}
 	if holdsSlot(t, pool, accepted) {
 		t.Fatalf("rows = %#v, want %s holding none: its work is past its review", slots(t, pool), accepted)

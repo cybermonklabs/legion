@@ -747,20 +747,21 @@ func TestTheBootListingOfATitleHoldingNULWritesNothingTheRecordAlreadyHolds(t *t
 }
 
 // A generation owns its facts. Generation 1 left a merged, approved pull request, an implementer
-// two review rounds in, a READY pending, and an approved design gate; the re-admitted generation 2
-// starts with none of them. Its architect registers the spec again, the approval opens the gate,
-// and planning moves it to implementing, where the implementer's first handoff waits for its own
-// pull request instead of starting the tester on generation 1's. A child's READY the old gate
-// refused goes with the rest: its packet is cleared with the handoffs, so the new gate's approval
-// neither posts a READY with no packet nor moves the child on.
+// two review rounds in and a READY pending; the re-admitted generation 2 starts with none of them.
+// Its architect gives the plan of generation 2, which completes its design, a person approves the
+// spec, and planning moves it to implementing, where the implementer's first handoff waits for its
+// own pull request instead of starting the tester on generation 1's. The project requires no
+// approval, so the implementer's step waits for none. A child's READY goes with the rest: its
+// packet is cleared with the handoffs, so the approval neither posts a READY with no packet nor
+// moves the child on.
 func TestReadmissionStartsTheNewGenerationWithoutTheOldGenerationsFacts(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	// Two slots, so the cap holds nothing back here. The root, whose planning starts when its
-	// new gate opens, takes one at re-admission. The carried child resumes its merger but takes
-	// no slot because it has no live binding (record.KeepsSlot).
+	// Two slots, so the cap holds nothing back here. The root, whose planning starts once its plan
+	// of generation 2 is given, takes one at re-admission. The carried child resumes its merger but
+	// takes no slot because it has no live binding (record.KeepsSlot).
 	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3, Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateOff.Steps(), ReviewRoundCap: 3, Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
 	const key, artifact = "LEGION-4001", "4f2a9c1e-8b3d-4e7f-9a60-2c5d8e1b7f34"
 	until := fixedNow.Add(time.Hour)
 	putIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Title: "lingering", Tree: key, Phase: phase.Done, Generation: 1, Status: "done", Rank: "A", LingerUntil: &until, LastDispatchSeq: 1})
@@ -809,7 +810,7 @@ func TestReadmissionStartsTheNewGenerationWithoutTheOldGenerationsFacts(t *testi
 		id   string
 		fact intake.Fact
 	}{
-		{id: "gen2-plan-given", fact: intake.PlanGiven{Issue: key, Generation: 2}},
+		{id: "gen2-plan-given", fact: ownersFirstPlan(t, pool, key)},
 		{id: "gen2-approved", fact: intake.DispatchArtifact{Key: key, ArtifactID: artifact, Kind: intake.DispatchArtifactApproved, Version: 1, Actor: alice}},
 		{id: "gen2-plan", fact: intake.HandoffComplete{Generation: 2, Issue: key, Role: claim.RolePlanner, Claim: roleToken(t, key, claim.RolePlanner), Summary: "planned", HandoffRecord: "gen2-plan", HandoffVersion: 1}},
 		{id: "gen2-implement", fact: intake.HandoffComplete{Generation: 2, Issue: key, Role: claim.RoleImplementer, Claim: roleToken(t, key, claim.RoleImplementer), Summary: "implemented", Commit: "gen2-handoff", HandoffRecord: "gen2-implement", HandoffVersion: 4}},

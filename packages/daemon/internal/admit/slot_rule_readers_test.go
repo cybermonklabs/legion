@@ -384,7 +384,6 @@ func slotRuleReaders() []slotRuleReader {
 				pool := migratedPool(t)
 				const key = "ACME-40"
 				acmeRoot(t, pool, key, phase.Accepting, "needs_review", "a", nil, nil)
-				approvedGate(t, pool, key)
 				tickThrough(t, pool, ruledAdmission(t, 1, rule, silent()), "the pass")
 				_, held, _ := lineUnder(t, pool, rule)
 				return heldWord(held, key)
@@ -404,7 +403,6 @@ func slotRuleReaders() []slotRuleReader {
 				acmeRoot(t, pool, key, phase.Held, "needs_review", "a", nil, func(root *record.Issue) {
 					root.Hold = &record.Hold{From: phase.Accepting, Reason: record.HoldTaskStopped}
 				})
-				approvedGate(t, pool, key)
 				tickThrough(t, pool, ruledAdmission(t, 1, rule, silent()), "the pass")
 				_, held, _ := lineUnder(t, pool, rule)
 				return heldWord(held, key)
@@ -441,7 +439,6 @@ func slotRuleReaders() []slotRuleReader {
 				const holder, accepted = "ACME-60", "ACME-61"
 				seedSlottedInPhase(t, pool, acmeProject, holder, "a", phase.Admitted, nil)
 				acmeRoot(t, pool, accepted, phase.Accepting, "needs_review", "b", nil, nil)
-				approvedGate(t, pool, accepted)
 				applyThrough(t, pool, ruledAdmission(t, 1, rule, silent()), "api", "sign-off", signOffOf(t, pool, accepted))
 				return phaseWord(t, pool, accepted) + "; " + startsWord(accepted, startsOfForProject(t, pool, acmeProject, accepted)) + "; " +
 					owedWord(t, pool, accepted)
@@ -500,7 +497,6 @@ func slotRuleReaders() []slotRuleReader {
 				pool := migratedPool(t)
 				const reviewed, holder = "ACME-77", "ACME-78"
 				acmeRoot(t, pool, reviewed, phase.Reviewing, "needs_review", "a", nil, nil)
-				approvedGate(t, pool, reviewed)
 				pwPullRequest(t, pool, reviewed, record.PullRequestOpen)
 				seedStandingEntry(t, pool, record.PhaseRow{Issue: reviewed, Role: claim.RoleReviewer, Claim: "reviewer",
 					Summary: pwReviewSummary, HandoffCommit: "head-42", HandoffRecord: "review-1", HandoffVersion: 1,
@@ -597,7 +593,6 @@ func slotRuleReaders() []slotRuleReader {
 				pool := migratedPool(t)
 				const key = "ACME-180"
 				acmeRoot(t, pool, key, phase.Retro, "retro", "a", nil, nil)
-				approvedGate(t, pool, key)
 				tickThrough(t, pool, ruledAdmission(t, 2, rule, silent()), "the pass")
 				return whyWord(t, pool, rule, key)
 			},
@@ -622,7 +617,6 @@ func slotRuleReaders() []slotRuleReader {
 				acmeQueuedRoot(t, pool, ranked, "b")
 				acmeQueuedRoot(t, pool, urgent, "c")
 				acmeRoot(t, pool, root, phase.Accepting, "needs_review", "d", nil, nil)
-				approvedGate(t, pool, root)
 				acmeChild(t, pool, child, root, phase.Admitted, "todo", "d")
 				admission := prioritizedAdmission(t, 1, rule, map[string]record.Priority{ranked: record.P1, urgent: record.P0, root: record.P0})
 				tickThrough(t, pool, admission, "the pass")
@@ -881,13 +875,6 @@ func acmeToken(t *testing.T, key string, role claim.Role) claim.Token {
 func signOffOf(t *testing.T, pool *pgxpool.Pool, key string) intake.SignOff {
 	t.Helper()
 	return intake.SignOff{Issue: key, By: acmeToken(t, key, claim.RoleArchitect), Generation: 1, Entry: openStepOf(t, pool, key)}
-}
-
-// approvedGate registers root's design gate with a person's approval on its document's current
-// version, so the gate stands open and has opened (record.TreeGate.EverOpened).
-func approvedGate(t *testing.T, pool *pgxpool.Pool, root string) {
-	t.Helper()
-	seedDesign(t, pool, root, reviewedAt)
 }
 
 // openChild writes what Dispatch says of a child of parent that the daemon has never recorded:

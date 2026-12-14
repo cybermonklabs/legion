@@ -55,27 +55,23 @@ func TestTickNoticeCarriesTheSlotsLine(t *testing.T) {
 	// A holder at implementing that took its slot at fixedNow and has had no turn: idle since
 	// its slot's admittedAt.
 	seedSlottedInPhase(t, pool, acmeProject, "ACME-1", "a", phase.Implementing, nil)
-	approvedGate(t, pool, "ACME-1")
 	// A holder its architect held from implementing: stopped, at a time the record does not hold.
 	seedSlottedInPhase(t, pool, acmeProject, "ACME-2", "c", phase.Held, func(issue *record.Issue) {
 		issue.Hold = &record.Hold{From: phase.Implementing}
 	})
-	approvedGate(t, pool, "ACME-2")
-	// A root waiting on a person's answer to an ask since two hours before fixedNow. Its design
-	// gate is not open, so the pass's reconciliation answers nothing of its wait.
+	// A root waiting on a person's answer to an ask since two hours before fixedNow. Its design is
+	// not complete, so the pass's reconciliation answers nothing of its wait.
 	personSince := fixedNow.Add(-2 * time.Hour)
 	seedSlottedInPhase(t, pool, acmeProject, "ACME-3", "d", phase.AwaitingPerson, func(issue *record.Issue) {
 		issue.Awaiting = &record.Awaiting{Ask: "ask-3", Since: record.EventMark{Seq: 5, At: personSince}}
 	})
 	// A holder whose implementer has been in a turn for half an hour.
 	seedSlottedInPhase(t, pool, acmeProject, "ACME-5", "e", phase.Implementing, nil)
-	approvedGate(t, pool, "ACME-5")
 	// A holder that starts outside the cap, P0 by the priority Dispatch resolves for it with
 	// none of its own: it takes a slot beside the four the cap counts and has had no turn.
 	seedSlottedInPhase(t, pool, acmeProject, "ACME-6", "f", phase.Implementing, func(issue *record.Issue) {
 		issue.Resolved = record.Resolved{Priority: record.P0, From: "OTHER-9", Known: true}
 	})
-	approvedGate(t, pool, "ACME-6")
 	turnStart := fixedNow.Add(-30 * time.Minute)
 	records := claimStore(t, pool)
 	if err := records.PutClaim(context.Background(), supervise.Claim{Token: acmeToken(t, "ACME-5", claim.RoleImplementer),

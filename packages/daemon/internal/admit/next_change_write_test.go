@@ -69,17 +69,9 @@ func (r *ncwRig) apply(source string, fact intake.Fact) intake.Result {
 	return result
 }
 
-// approveGate records key's design gate approved, which the line reads before it starts a tree's
-// member.
-func (r *ncwRig) approveGate(key string) {
-	r.t.Helper()
-	seedDesign(r.t, r.pool, key, reviewedAt)
-	seedApproval(r.t, r.pool, record.DesignApproval{Issue: key, ArtifactID: "artifact-" + key, ApprovedVersion: new(1)})
-}
-
 // childOnChange is the child on the next change a failed check after its merge started, at
-// generation 2 and admitted, under the root that works in implementing, both with their gates
-// approved. Where the rig keeps identities, the change's todo write is kept (keepWrite).
+// generation 2 and admitted, under the root that works in implementing. Where the rig keeps
+// identities, the change's todo write is kept (keepWrite).
 func (r *ncwRig) childOnChange() {
 	r.t.Helper()
 	seedSlottedInPhase(r.t, r.pool, testProject, ncwRoot, "B", phase.Implementing, func(root *record.Issue) {
@@ -89,8 +81,6 @@ func (r *ncwRig) childOnChange() {
 	putIssue(r.t, r.pool, record.Issue{Key: ncwChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
 		Title: ncwChild, Tree: ncwRoot, Parent: &parent, Phase: phase.Merging, Generation: 1, Status: "retro", DispatchStatus: "retro", Rank: "B1",
 		LastDispatchSeq: 1})
-	r.approveGate(ncwRoot)
-	r.approveGate(ncwChild)
 	rcPullRequest(r.t, r.pool, ncwChild, 31)
 	rcMerge(r.t, r.pool, r.admission, ncwChild, 31)
 	rcRead(r.t, r.pool, r.admission, ncwChild, 1, time.Second, rcCheck(ncwChild, 31, "result-1"))
@@ -98,14 +88,13 @@ func (r *ncwRig) childOnChange() {
 }
 
 // rootOnChange is the root on the next change a failed check after its merge started, at
-// generation 2 and admitted, its gate approved. Where the rig keeps identities, the change's todo
-// write is kept (keepWrite).
+// generation 2 and admitted. Where the rig keeps identities, the change's todo write is kept
+// (keepWrite).
 func (r *ncwRig) rootOnChange() {
 	r.t.Helper()
 	seedSlottedInPhase(r.t, r.pool, testProject, ncwRoot, "B", phase.Merging, func(root *record.Issue) {
 		root.Status, root.DispatchStatus, root.LastDispatchSeq = "retro", "retro", 1
 	})
-	r.approveGate(ncwRoot)
 	rcPullRequest(r.t, r.pool, ncwRoot, 21)
 	rcMerge(r.t, r.pool, r.admission, ncwRoot, 21)
 	rcRead(r.t, r.pool, r.admission, ncwRoot, 1, time.Second, rcCheck(ncwRoot, 21, "result-1"))
@@ -126,10 +115,20 @@ func (r *ncwRig) changed(key string) {
 }
 
 // promote is the admission pass of the controller's tick, which promotes key's change into
-// planning, the first of the default steps, and writes in_progress for it.
+// planning, the first of the default steps, and writes in_progress for it. A root's change is new
+// work, so its design is complete only once its architect gives the plan of the change's
+// generation (givePlan): the tick before that starts nothing of it, and the plan's own pass
+// promotes it.
 func (r *ncwRig) promote(key string) {
 	r.t.Helper()
 	tick(r.t, r.pool, r.admission, "tick-"+strconv.Itoa(r.facts))
+	if claim.IsTreeRoot(key, issue(r.t, r.pool, key).Tree) {
+		if got := issue(r.t, r.pool, key); got.Phase != phase.Admitted || got.Generation != 2 {
+			r.t.Fatalf("%s before the plan of its change stands at generation %d in %s, want generation 2 at admitted: the plan of an earlier generation completes no design of its change",
+				key, got.Generation, got.Phase)
+		}
+		givePlan(r.t, r.pool, r.admission, "plan-"+key, key)
+	}
 	if got := issue(r.t, r.pool, key); got.Phase != phase.Planning || got.Status != "in_progress" || got.Generation != 2 {
 		r.t.Fatalf("%s after the pass stands at generation %d in %s with %s, want its change promoted into planning with in_progress", key, got.Generation,
 			got.Phase, got.Status)

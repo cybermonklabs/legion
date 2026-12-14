@@ -19,7 +19,8 @@ import (
 
 // reviewedRoot records key as a root of a live tree of its own in reviewing, holding the cap's
 // slot index since keptAdmittedAt and waiting on the Dispatch issues waits names, with what a
-// review of its round reads: its approved design gate, its pull request #42 open at head-42 and
+// review of its round reads: the default plan its seed writes, which is the plan of its run and
+// so completes its design (record.ReadDesigned), its pull request #42 open at head-42 and
 // mergeable, and its reviewer's round completed on that head. It answers the slot.
 func reviewedRoot(t *testing.T, pool *pgxpool.Pool, key string, index int, waits ...string) record.Slot {
 	t.Helper()
@@ -30,7 +31,6 @@ func reviewedRoot(t *testing.T, pool *pgxpool.Pool, key string, index int, waits
 func reviewedRootOnPR(t *testing.T, pool *pgxpool.Pool, key string, index, number int, waits ...string) record.Slot {
 	t.Helper()
 	slot := slottedRoot(t, pool, key, phase.Reviewing, "needs_review", "B", index, waits...)
-	seedDesign(t, pool, key, reviewedAt)
 	pwPullRequestNumbered(t, pool, key, number, record.PullRequestOpen)
 	seedStandingEntry(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: roleToken(t, key, claim.RoleReviewer), Summary: pwReviewSummary,
 		HandoffCommit: "head-42", HandoffRecord: "review-1", HandoffVersion: 1, CompletedAt: fixedNow.Add(-time.Hour)}, 1, "", fixedNow.Add(-2*time.Hour))

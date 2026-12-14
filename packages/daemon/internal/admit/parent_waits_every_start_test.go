@@ -39,13 +39,15 @@ const pwReviewSummary = "every thread of the round read"
 // engine of the test project whose deployment counts review rounds to a review_round_cap of
 // pwRoundCap and carries a hook on every move back (`every: 1`, no `moves`, prompting the
 // implementer), configured as the workflow package's own tests configure a deployment hook
-// (TestAHeldMoveCountsAsTodayAndFiresNoHook). The facts apply through this engine and the pass
-// moves parents through it, as in the daemon, where both are one engine.
+// (TestAHeldMoveCountsAsTodayAndFiresNoHook), under a project that requires no approval
+// (config.DesignGateOff), so no implementation step it starts waits for one. The facts apply
+// through this engine and the pass moves parents through it, as in the daemon, where both are one
+// engine.
 func pwAdmission(t *testing.T, cap int) *Admission {
 	t.Helper()
 	admission := quiet(t, cap)
 	admission.engine = workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: pwRoundCap, Clock: func() time.Time { return fixedNow },
+		Steps: config.DesignGateOff.Steps(), ReviewRoundCap: pwRoundCap, Clock: func() time.Time { return fixedNow },
 		Hooks: []workflow.Hook{{Name: "back", On: workflow.HookEventWorkBack, Every: 1, Roles: []claim.Role{claim.RoleImplementer},
 			Prompt: "Read the failing check first."}}}, nil)
 	return admission
