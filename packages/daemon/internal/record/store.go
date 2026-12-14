@@ -88,16 +88,16 @@ func (s *Postgres) StatePublished() bool { return s.state.Load() != nil }
 // judgedTables is every table an admission judgement reads (blockers.JudgeLine over
 // ReadLineFacts): the issue records with the moment each hold began (issue_holds, Hold.Since),
 // the slots with the moment each holder's wait began (slot_waits, Slot.WaitsSince), the tree
-// lifecycles, the design gates, the outbox rows of the starts owed (OwedStarts), the Dispatch
-// mirror with its claims (DispatchIssuesOf, DispatchChildren), the plan rows each issue's
-// record reads its running steps from (issueColumns' last column, pods.RunningColumn,
-// Issue.Running), the daemon's claims, whose recorded role says whether each such step is of its
-// agent's own role and so which claim it runs on (pods.AgentRoleSQL, PlanStep.OfAnotherRole), the
-// step-run rows the record of an issue at step, or held from step, computes its step role from
-// (observedStepRoleColumn, pods.StepRoleSQL, Issue.ObservedStepRole), and the delivery rank state
-// the line is ordered by (RankState).
+// lifecycles, the outbox rows of the starts owed (OwedStarts), the Dispatch mirror with its claims
+// (DispatchIssuesOf, DispatchChildren), the plans whose first version says when a root's design
+// was complete (PlansGivenAt) and the plan rows each issue's record reads its running steps from
+// (issueColumns' last column, pods.RunningColumn, Issue.Running), the daemon's claims, whose
+// recorded role says whether each such step is of its agent's own role and so which claim it runs
+// on (pods.AgentRoleSQL, PlanStep.OfAnotherRole), the step-run rows the record of an issue at
+// step, or held from step, computes its step role from (observedStepRoleColumn, pods.StepRoleSQL,
+// Issue.ObservedStepRole), and the delivery rank state the line is ordered by (RankState).
 // TestAnAdmissionJudgementReadsOnlyTheJudgedTables holds a judgement's reads to this list.
-var judgedTables = []string{"issues", "issue_holds", "slots", "slot_waits", "tree_lifecycles", "design_gates", "outbox",
+var judgedTables = []string{"issues", "issue_holds", "slots", "slot_waits", "tree_lifecycles", "outbox",
 	"dispatch_issues", "dispatch_claims", "issue_plans", "plan_tasks", "plan_steps", "claims", "step_starts", "admission_rank"}
 
 // JudgedWrites is how many rows tx has inserted, updated or deleted so far in the tables an
@@ -180,7 +180,7 @@ func (s *Postgres) Processed(ctx context.Context, tx pgx.Tx, source, eventID str
 // task whose step runs, which scanIssue reads as Issue.Running. So issueColumns is no constant, and
 // each statement that selects it is a package variable built once (issueByKeySQL and those beside
 // each reader below), never text built again at every call.
-var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.issue_state, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, coalesce(hold_reason, ''), dispatch_status, repo, default_branch, github_repo, repo_before, repo_corrected_at, repo_change_pending, repo_change_reason, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), coalesce(awaiting_answered_detail, ''), coalesce(awaiting_answered_document_at = awaiting_answered_at, false), coalesce(awaiting_answered_version, 0), coalesce(awaiting_answered_artifact, ''), coalesce(awaiting_answered_step, ''), awaiting_since_seq, awaiting_since, handout_seq, coalesce(declared_seq, 0), declared_at, nullif(ancestry, '{}'), handed_over_from, coalesce(told_parent, ''), moved_at, tree_stalled_told_at, released_for_wait_at, coalesce(view_of, ''), children_wait_start, children_wait_task, children_wait_reason, children_wait_since, nullif(children_wait_children, '{}'), children_waited_at, members_owed, priority, resolved_known, resolved_priority, priority_from, ` +
+var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.issue_state, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, coalesce(hold_reason, ''), dispatch_status, repo, default_branch, github_repo, repo_before, repo_corrected_at, repo_change_pending, repo_change_reason, awaiting_ask, awaiting_answered_at, coalesce(awaiting_answered_by, ''), coalesce(awaiting_answered_detail, ''), coalesce(awaiting_answered_document_at = awaiting_answered_at, false), coalesce(awaiting_answered_version, 0), coalesce(awaiting_answered_artifact, ''), coalesce(awaiting_answered_step, ''), awaiting_since_seq, awaiting_since, handout_seq, coalesce(declared_seq, 0), declared_at, nullif(ancestry, '{}'), handed_over_from, coalesce(told_parent, ''), moved_at, tree_stalled_told_at, released_for_wait_at, coalesce(view_of, ''), children_wait_start, children_wait_task, children_wait_reason, children_wait_since, nullif(children_wait_children, '{}'), children_waited_at, members_owed, priority, resolved_known, resolved_priority, priority_from, ` +
 	`coalesce(merge_number, 0), coalesce(merge_head, ''), coalesce(merge_sha, ''), coalesce(merge_base, ''), coalesce(merge_repo, ''), merged_at, ` +
 	`close_wait_since, close_wait, closed_on_checks_at, coalesce(next_change, 0), coalesce(next_change_follows, 0), coalesce(next_change_follows_repo, ''), coalesce(next_change_start_number, 0), coalesce(next_change_start_base, ''), coalesce(next_change_start_head, ''), branch_started_generation, next_changes, merger_completion_owed, standing_told_at, ` + string(observedStepRoleColumn) + `, tree_generation, readmitted_generation, readmitted_seq, children_wait_readmission, children_wait_owner, claim_left, ` +
 	`children_wait_pull_known, children_wait_pull_repo, children_wait_pull_number, ` +
@@ -454,10 +454,10 @@ func (s *Postgres) SlottedIssues(ctx context.Context, tx pgx.Tx, project string)
 // issue's read computes the same function (observedStepRoleColumn). The copy is written in the one
 // statement that writes the issue, since the checks of the issues table hold the waits' columns
 // to the phase in one row (issues_awaiting_shape, issues_children_wait_shape), and Postgres defers
-// no check. children_wait_owner ($65) is the name alone of the task the wait on the children
+// no check. children_wait_owner ($63) is the name alone of the task the wait on the children
 // holds (ChildrenWait.Owner); the issue row's own key and generation qualify it.
 var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, parent, phase, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, hold_reason, dispatch_status, repo, default_branch, github_repo,
-		awaiting_ask, awaiting_gate_version, awaiting_artifact, awaiting_answered_at, awaiting_answered_by, awaiting_answered_detail, awaiting_since_seq, awaiting_since,
+		awaiting_ask, awaiting_answered_at, awaiting_answered_by, awaiting_answered_detail, awaiting_since_seq, awaiting_since,
 		ancestry, handed_over_from, told_parent, awaiting_answered_version, awaiting_answered_document_at, awaiting_answered_artifact, awaiting_answered_step, view_of,
 		children_wait_start, children_wait_task, children_wait_reason, children_wait_since, children_wait_children, children_waited_at, priority,
 		resolved_known, resolved_priority, priority_from,
@@ -466,21 +466,20 @@ var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, paren
 		next_change_start_number, next_change_start_base, next_change_start_head, children_wait_owner,
 		children_wait_pull_known, children_wait_pull_repo, children_wait_pull_number)
 		values ($1, $2, $3, $4, $5, $6::text, $7, $8, $9, $10, $11, $12, $13::text, $14,
-		nullif($15::text, ''), $16, $17, $18, $19, $20, $21, $22, $23, nullif($24::text, ''), nullif($25::text, ''), $26, $27,
-		coalesce($28::text[], '{}'), $29, nullif($30::text, ''), nullif($31::integer, 0), $32, nullif($33::text, ''), nullif($34::text, ''), nullif($35::text, ''),
-		$36, $37, $38, $39, nullif($40::text[], '{}'), $41, $42, $43, $44, $45, $46, $47, $48, nullif($49::bigint, 0), nullif($50::integer, 0), $51, $52, $53,
-		coalesce(nullif($55::bigint, 0), $7),
-		case when $54::boolean then ` + pods.StepRoleSQL("$1", "$7") + ` else '' end, $56, $57, $58, $59, nullif($61::text, ''),
-		nullif($62::integer, 0), case when $62::integer > 0 then nullif($63::text, '') end, case when $62::integer > 0 then nullif($64::text, '') end,
-		$65::text, $66::boolean, $67::text, $68::integer)
+		nullif($15::text, ''), $16, $17, $18, $19, $20, $21, nullif($22::text, ''), nullif($23::text, ''), $24, $25,
+		coalesce($26::text[], '{}'), $27, nullif($28::text, ''), nullif($29::integer, 0), $30, nullif($31::text, ''), nullif($32::text, ''), nullif($33::text, ''),
+		$34, $35, $36, $37, nullif($38::text[], '{}'), $39, $40, $41, $42, $43, $44, $45, $46, nullif($47::bigint, 0), nullif($48::integer, 0), $49, $50, $51,
+		coalesce(nullif($53::bigint, 0), $7),
+		case when $52::boolean then ` + pods.StepRoleSQL("$1", "$7") + ` else '' end, $54, $55, $56, $57, nullif($59::text, ''),
+		nullif($60::integer, 0), case when $60::integer > 0 then nullif($61::text, '') end, case when $60::integer > 0 then nullif($62::text, '') end,
+		$63::text, $64::boolean, $65::text, $66::integer)
 		on conflict (key) do update set tree = excluded.tree, project = excluded.project, title = excluded.title,
-		parent = excluded.parent, phase = case when $60::boolean then excluded.phase else issues.phase end, generation = excluded.generation,
+		parent = excluded.parent, phase = case when $58::boolean then excluded.phase else issues.phase end, generation = excluded.generation,
 		status = excluded.status, rank = excluded.rank, handed_over = excluded.handed_over, taken_back = excluded.taken_back,
 		linger_until = excluded.linger_until,
-		held_from = case when $60::boolean then excluded.held_from else issues.held_from end, last_dispatch_seq = excluded.last_dispatch_seq,
-		hold_reason = case when $60::boolean then excluded.hold_reason else issues.hold_reason end, dispatch_status = excluded.dispatch_status,
-		awaiting_ask = excluded.awaiting_ask, awaiting_gate_version = excluded.awaiting_gate_version,
-		awaiting_artifact = excluded.awaiting_artifact,
+		held_from = case when $58::boolean then excluded.held_from else issues.held_from end, last_dispatch_seq = excluded.last_dispatch_seq,
+		hold_reason = case when $58::boolean then excluded.hold_reason else issues.hold_reason end, dispatch_status = excluded.dispatch_status,
+		awaiting_ask = excluded.awaiting_ask,
 		awaiting_answered_at = excluded.awaiting_answered_at, awaiting_answered_by = excluded.awaiting_answered_by,
 		awaiting_answered_detail = excluded.awaiting_answered_detail,
 		awaiting_answered_version = excluded.awaiting_answered_version, awaiting_answered_document_at = excluded.awaiting_answered_document_at,
@@ -499,7 +498,7 @@ var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, paren
 		merger_completion_owed = excluded.merger_completion_owed,
 		standing_told_at = excluded.standing_told_at,
 		tree_generation = case when issues.tree = excluded.tree then issues.tree_generation else excluded.generation end,
-		observed_step_role = case when $60::boolean then excluded.observed_step_role else issues.observed_step_role end,
+		observed_step_role = case when $58::boolean then excluded.observed_step_role else issues.observed_step_role end,
 		readmitted_generation = excluded.readmitted_generation,
 		readmitted_seq = excluded.readmitted_seq,
 		children_wait_readmission = excluded.children_wait_readmission,
@@ -563,19 +562,13 @@ func (s *Postgres) putIssue(ctx context.Context, tx pgx.Tx, issue Issue, stands 
 	if standing.Hold != nil {
 		heldFrom, holdReason = nullableText(string(standing.Hold.From)), standing.Hold.Reason
 	}
-	var awaitingAsk, awaitingGate, awaitingArtifact, answeredAt, answeredDocumentAt, sinceSeq, since any
+	var awaitingAsk, answeredAt, answeredDocumentAt, sinceSeq, since any
 	var answeredBy Answer
 	var answeredDetail string
 	var answeredDocument AnsweredDocument
 	if issue.Awaiting != nil {
 		if issue.Awaiting.Ask != "" {
 			awaitingAsk = issue.Awaiting.Ask
-		}
-		if issue.Awaiting.GateVersion != 0 {
-			awaitingGate = issue.Awaiting.GateVersion
-		}
-		if issue.Awaiting.Artifact != "" {
-			awaitingArtifact = issue.Awaiting.Artifact
 		}
 		if issue.Awaiting.AnsweredAt != nil {
 			answeredAt = *issue.Awaiting.AnsweredAt
@@ -625,7 +618,7 @@ func (s *Postgres) putIssue(ctx context.Context, tx pgx.Tx, issue Issue, stands 
 	}
 	args := []any{issue.Key, issue.Tree, issue.Project, issue.Title, issue.Parent, string(standing.Phase), int64(issue.Generation), issue.Status,
 		issue.Rank, issue.HandedOver, issue.TakenBack, issue.LingerUntil, heldFrom, issue.LastDispatchSeq, string(holdReason), issue.DispatchStatus,
-		issue.Repo, issue.DefaultBranch, issue.GitHubRepo, awaitingAsk, awaitingGate, awaitingArtifact, answeredAt, string(answeredBy), answeredDetail,
+		issue.Repo, issue.DefaultBranch, issue.GitHubRepo, awaitingAsk, answeredAt, string(answeredBy), answeredDetail,
 		sinceSeq, since, issue.Ancestry, issue.HandedOverFrom, issue.ToldParent, answeredDocument.Version, answeredDocumentAt,
 		answeredDocument.Artifact, string(answeredDocument.Step), issue.ViewOf,
 		childrenWaitStart, childrenWaitTask, childrenWaitReason, childrenWaitSince, childrenWaitChildren, issue.ChildrenWaitedAt,
@@ -1037,8 +1030,6 @@ func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 	var heldFrom *string
 	var holdReason string
 	var awaitingAsk *string
-	var awaitingGate *int
-	var awaitingArtifact string
 	var answeredAt *time.Time
 	var answeredBy, answeredDetail string
 	var answeredFenced bool
@@ -1064,7 +1055,7 @@ func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 	if err := row.Scan(&issue.Key, &issue.Tree, &issue.Project, &issue.Title, &issue.Parent, &phaseValue, &issue.OwnState, &generation, &issue.Status,
 		&issue.Rank, &issue.HandedOver, &issue.TakenBack, &issue.LingerUntil, &heldFrom, &issue.LastDispatchSeq, &holdReason, &issue.DispatchStatus,
 		&issue.Repo, &issue.DefaultBranch, &issue.GitHubRepo, &repoBefore, &repoCorrectedAt, &repoChangePending, &repoChangeReason,
-		&awaitingAsk, &awaitingGate, &awaitingArtifact, &answeredAt, &answeredBy, &answeredDetail,
+		&awaitingAsk, &answeredAt, &answeredBy, &answeredDetail,
 		&answeredFenced, &answeredDocument.Version, &answeredDocument.Artifact, &answeredStep,
 		&sinceSeq, &since, &issue.HandoutSeq, &issue.DeclaredSeq, &declaredAt, &issue.Ancestry, &issue.HandedOverFrom,
 		&issue.ToldParent, &issue.MovedAt, &treeStalledToldAt, &releasedForWaitAt,
@@ -1150,7 +1141,7 @@ func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 			issue.Hold.Since = &utc
 		}
 	}
-	issue.Awaiting = awaitingOf(awaitingAsk, awaitingGate, awaitingArtifact, answeredAt, answeredBy, answeredDetail, sinceSeq, since)
+	issue.Awaiting = awaitingOf(awaitingAsk, answeredAt, answeredBy, answeredDetail, sinceSeq, since)
 	if issue.Awaiting != nil && answeredFenced {
 		answeredDocument.Step = DesignStep(answeredStep)
 		issue.Awaiting.AnsweredDocument = new(answeredDocument)
@@ -3376,12 +3367,8 @@ func keptCounts(row, owner string) string {
 		and held.confirmed_at is null and holder.tree = ` + owner + `.tree))`
 }
 
-// keptNameable and approvalNameable are keptCounts for a kept decision and for a readmitted
-// approval, each read through the issues row of its own issue.
-var (
-	keptNameable     = builtSQL(keptCounts("kept", "owner"))
-	approvalNameable = builtSQL(keptCounts("readmitted_approvals", "owner"))
-)
+// keptNameable is keptCounts for a kept decision, read through the issues row of its own issue.
+var keptNameable = builtSQL(keptCounts("kept", "owner"))
 
 func (s *Postgres) AddParkedDecision(ctx context.Context, tx pgx.Tx, decision ParkedDecision) error {
 	if _, err := tx.Exec(ctx, `insert into parked_decisions (issue, ref, decision, actor, at, seq, artifact, version)
@@ -3401,40 +3388,19 @@ func (s *Postgres) ParkedDecisions(ctx context.Context, tx pgx.Tx, tree string) 
 	return parkedDecisions(ctx, tx, tree, false)
 }
 
-// UnclaimedKept locks every kept row of tree, and tree's readmitted approval, before it reads which
-// of them nothing claims: the composer that reads them claims what it names in the same
-// transaction (ClaimKeptDecisions), so a second composer of the tree waits here until the first
-// commits and then reads the first's claims. The lock is its own statement, so the read after it
-// judges each claim against a snapshot that holds every claimer committed before the lock was
-// granted. Without it the second composer would read a claim the first has not committed as no
-// claim, name the decision too, and two tellings would name it.
-func (s *Postgres) UnclaimedKept(ctx context.Context, tx pgx.Tx, tree string) ([]ParkedDecision, KeptApproval, error) {
+// UnclaimedKept locks every kept row of tree before it reads which of them nothing claims: the
+// composer that reads them claims what it names in the same transaction (ClaimKeptDecisions), so a
+// second composer of the tree waits here until the first commits and then reads the first's
+// claims. The lock is its own statement, so the read after it judges each claim against a snapshot
+// that holds every claimer committed before the lock was granted. Without it the second composer
+// would read a claim the first has not committed as no claim, name the decision too, and two
+// tellings would name it.
+func (s *Postgres) UnclaimedKept(ctx context.Context, tx pgx.Tx, tree string) ([]ParkedDecision, error) {
 	if _, err := tx.Exec(ctx, `select 1 from parked_decisions kept join issues owner on owner.key = kept.issue
 		where owner.tree = $1 order by kept.issue, kept.ref for update of kept`, tree); err != nil {
-		return nil, KeptApproval{}, fmt.Errorf("lock the decisions owed to %s: %w", tree, err)
+		return nil, fmt.Errorf("lock the decisions owed to %s: %w", tree, err)
 	}
-	if _, err := tx.Exec(ctx, `select 1 from readmitted_approvals where issue = $1 for update`, tree); err != nil {
-		return nil, KeptApproval{}, fmt.Errorf("lock the approval kept for %s: %w", tree, err)
-	}
-	decisions, err := parkedDecisions(ctx, tx, tree, true)
-	if err != nil {
-		return nil, KeptApproval{}, err
-	}
-	var approval KeptApproval
-	err = tx.QueryRow(ctx, `select step, readmitted_approvals.artifact, approved_version, latest_version from readmitted_approvals
-		join issues owner on owner.key = readmitted_approvals.issue
-		where readmitted_approvals.issue = $1 and `+string(approvalNameable), tree).Scan(&approval.Step, &approval.Artifact,
-		&approval.Approved, &approval.Latest)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return nil, KeptApproval{}, fmt.Errorf("read the approval kept for %s: %w", tree, err)
-	}
-	// A pair an earlier release kept of its `decisions` step names a document no step of this
-	// release records, so no task names it; the row stays as GatesOf leaves that step's rows.
-	// kept for one release: design-gate-rows
-	if err == nil && !approval.Step.Valid() {
-		approval = KeptApproval{}
-	}
-	return decisions, approval, nil
+	return parkedDecisions(ctx, tx, tree, true)
 }
 
 // parkedDecisions is every decision owed to tree — every row whose issue stands in tree now — or
@@ -3463,26 +3429,6 @@ func parkedDecisions(ctx context.Context, tx pgx.Tx, tree string, nameable bool)
 		return nil, fmt.Errorf("read the decisions owed to %s: %w", tree, err)
 	}
 	return decisions, nil
-}
-
-func (s *Postgres) KeepReadmittedApproval(ctx context.Context, tx pgx.Tx, root string, approval KeptApproval) error {
-	if _, err := tx.Exec(ctx, `insert into readmitted_approvals (issue, step, artifact, approved_version, latest_version)
-		values ($1, $2, $3, $4, $5)
-		on conflict (issue) do update set step = excluded.step, artifact = excluded.artifact,
-		approved_version = excluded.approved_version, latest_version = excluded.latest_version,
-		claimed_by = null, held_by_claim = null, held_by_delivery = null`,
-		root, string(approval.Step), approval.Artifact, approval.Approved, approval.Latest); err != nil {
-		return fmt.Errorf("keep the approval of %s's %s step at version %d below version %d: %w",
-			root, approval.Step, approval.Approved, approval.Latest, err)
-	}
-	return nil
-}
-
-func (s *Postgres) DropReadmittedApproval(ctx context.Context, tx pgx.Tx, root string) error {
-	if _, err := tx.Exec(ctx, "delete from readmitted_approvals where issue = $1", root); err != nil {
-		return fmt.Errorf("drop the approval kept for %s: %w", root, err)
-	}
-	return nil
 }
 
 // TellChildrenFirst records that the architect that owns issue has been told, for the run
@@ -3581,17 +3527,6 @@ func architectStallKeys(stalls []ArchitectStall) (issues, trees []string, genera
 	return issues, trees, generations, arms
 }
 
-func (s *Postgres) ReadmittedApproval(ctx context.Context, tx pgx.Tx, root string) (approved, latest int, err error) {
-	err = tx.QueryRow(ctx, "select approved_version, latest_version from readmitted_approvals where issue = $1", root).Scan(&approved, &latest)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, 0, nil
-	}
-	if err != nil {
-		return 0, 0, fmt.Errorf("read the approval kept for %s: %w", root, err)
-	}
-	return approved, latest, nil
-}
-
 // keptMarks is kept's decisions as two parallel arrays, the reference and the time of each, which
 // is what identifies the rows it names within one tree, for unnest. The reference spells the
 // issue it was decided on and the document of that decision (workflow's stepRef, itemRef), so no
@@ -3619,52 +3554,34 @@ func keptMarks(kept KeptDecisions) ([]string, []time.Time) {
 // not see the first composer's outbox row, so it claims anyway and the count matches. The check
 // catches a caller that names what it did not read under the lock, and rolls it back.
 func (s *Postgres) ClaimKeptDecisions(ctx context.Context, tx pgx.Tx, tree string, kept KeptDecisions, row int64) error {
-	if len(kept.Decisions) > 0 {
-		refs, at := keptMarks(kept)
-		claimed, err := tx.Exec(ctx, `update parked_decisions kept set claimed_by = $4, held_by_claim = null, held_by_delivery = null
-			from unnest($2::text[], $3::timestamptz[]) as named (ref, at), issues owner
-			where owner.key = kept.issue and owner.tree = $1 and kept.ref = named.ref
-			and kept.at = named.at and `+string(keptNameable), tree, refs, at, row)
-		if err != nil {
-			return fmt.Errorf("claim the decisions named to %s for outbox row %d: %w", tree, row, err)
-		}
-		if claimed.RowsAffected() != int64(len(kept.Decisions)) {
-			return fmt.Errorf("outbox row %d names %d decisions owed to %s and could claim %d: a row names only what it claims",
-				row, len(kept.Decisions), tree, claimed.RowsAffected())
-		}
+	if len(kept.Decisions) == 0 {
+		return nil
 	}
-	if kept.Approved > 0 {
-		claimed, err := tx.Exec(ctx, `update readmitted_approvals set claimed_by = $4, held_by_claim = null, held_by_delivery = null
-			from issues owner
-			where owner.key = readmitted_approvals.issue and readmitted_approvals.issue = $1
-			and approved_version = $2 and latest_version = $3 and `+string(approvalNameable),
-			tree, kept.Approved, kept.Latest, row)
-		if err != nil {
-			return fmt.Errorf("claim the approval named to %s for outbox row %d: %w", tree, row, err)
-		}
-		if claimed.RowsAffected() != 1 {
-			return fmt.Errorf("outbox row %d names the approval kept for %s and could not claim it: a row names only what it claims", row, tree)
-		}
+	refs, at := keptMarks(kept)
+	claimed, err := tx.Exec(ctx, `update parked_decisions kept set claimed_by = $4, held_by_claim = null, held_by_delivery = null
+		from unnest($2::text[], $3::timestamptz[]) as named (ref, at), issues owner
+		where owner.key = kept.issue and owner.tree = $1 and kept.ref = named.ref
+		and kept.at = named.at and `+string(keptNameable), tree, refs, at, row)
+	if err != nil {
+		return fmt.Errorf("claim the decisions named to %s for outbox row %d: %w", tree, row, err)
+	}
+	if claimed.RowsAffected() != int64(len(kept.Decisions)) {
+		return fmt.Errorf("outbox row %d names %d decisions owed to %s and could claim %d: a row names only what it claims",
+			row, len(kept.Decisions), tree, claimed.RowsAffected())
 	}
 	return nil
 }
 
 func (s *Postgres) MoveKeptClaims(ctx context.Context, tx pgx.Tx, from, to int64) error {
-	for _, table := range []string{"parked_decisions", "readmitted_approvals"} {
-		if _, err := tx.Exec(ctx, "update "+table+" set claimed_by = $2 where claimed_by = $1", from, to); err != nil {
-			return fmt.Errorf("move the claims of outbox row %d to %d: %w", from, to, err)
-		}
+	if _, err := tx.Exec(ctx, "update parked_decisions set claimed_by = $2 where claimed_by = $1", from, to); err != nil {
+		return fmt.Errorf("move the claims of outbox row %d to %d: %w", from, to, err)
 	}
 	return nil
 }
 
 func (s *Postgres) ReleaseKeptClaims(ctx context.Context, tx pgx.Tx, row int64) ([]string, error) {
-	trees, err := releasedTrees(ctx, tx, `with decisions as (
+	trees, err := releasedTrees(ctx, tx, `with released as (
 		update parked_decisions set claimed_by = null where claimed_by = $1 returning issue
-	), approvals as (
-		update readmitted_approvals set claimed_by = null where claimed_by = $1 returning issue
-	), released as (
-		select issue from decisions union all select issue from approvals
 	)`, row)
 	if err != nil {
 		return nil, fmt.Errorf("release the claims of outbox row %d: %w", row, err)
@@ -3689,16 +3606,6 @@ func (s *Postgres) ReleaseHeldDecisions(ctx context.Context, tx pgx.Tx, token cl
 		return nil, fmt.Errorf("release what the task %s held for %s names of another tree: %w", delivery, token, err)
 	}
 	return trees, nil
-}
-
-func (s *Postgres) ReleaseHeldApproval(ctx context.Context, tx pgx.Tx, token claim.Token, delivery, tree string,
-	approval KeptApproval) error {
-	if _, err := tx.Exec(ctx, `update readmitted_approvals set held_by_claim = null, held_by_delivery = null
-		where issue = $1 and approved_version = $2 and latest_version = $3 and held_by_claim = $4 and held_by_delivery = $5`,
-		tree, approval.Approved, approval.Latest, string(token), delivery); err != nil {
-		return fmt.Errorf("release the approval of %s the task %s held for %s names: %w", tree, delivery, token, err)
-	}
-	return nil
 }
 
 func (s *Postgres) HeldKeptRefs(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string) ([]string, error) {
@@ -3805,34 +3712,27 @@ func (s *Postgres) TreeMembersRun(ctx context.Context, tx pgx.Tx, tree string) (
 }
 
 func (s *Postgres) ForgetKeptDecisions(ctx context.Context, tx pgx.Tx, tree string, kept KeptDecisions, row int64) error {
-	if len(kept.Decisions) > 0 {
-		refs, at := keptMarks(kept)
-		if _, err := tx.Exec(ctx, `delete from parked_decisions kept
-			using unnest($2::text[], $3::timestamptz[]) as named (ref, at), issues owner
-			where owner.key = kept.issue and owner.tree = $1 and kept.ref = named.ref
-			and kept.at = named.at and (kept.claimed_by = $4 or kept.claimed_by is null)`,
-			tree, refs, at, row); err != nil {
-			return fmt.Errorf("tell the decisions named to %s: %w", tree, err)
-		}
-		// What the teller named of an issue that has left its tree since the row was composed is
-		// not this architect's to be told: the row's claim goes instead, so the tree the issue
-		// stands in now names it. The old architect hearing it as well is the lesser fault, and the
-		// telling that reached it is one this row has already made. Only this row's own claim is
-		// cleared: a row is claimed or held, never both, and no other claim or hold is this row's.
-		if _, err := tx.Exec(ctx, `update parked_decisions kept set claimed_by = null
-			from unnest($2::text[], $3::timestamptz[]) as named (ref, at), issues owner
-			where owner.key = kept.issue and owner.tree <> $1 and kept.ref = named.ref
-			and kept.at = named.at and kept.claimed_by = $4`, tree, refs, at, row); err != nil {
-			return fmt.Errorf("leave the decisions named to %s that its tree no longer owes: %w", tree, err)
-		}
+	if len(kept.Decisions) == 0 {
+		return nil
 	}
-	if kept.Approved > 0 {
-		if _, err := tx.Exec(ctx, `delete from readmitted_approvals using issues owner
-			where owner.key = readmitted_approvals.issue and owner.tree = $1 and readmitted_approvals.issue = $1
-			and approved_version = $2 and latest_version = $3 and (claimed_by = $4 or claimed_by is null)`,
-			tree, kept.Approved, kept.Latest, row); err != nil {
-			return fmt.Errorf("tell the approval named to %s: %w", tree, err)
-		}
+	refs, at := keptMarks(kept)
+	if _, err := tx.Exec(ctx, `delete from parked_decisions kept
+		using unnest($2::text[], $3::timestamptz[]) as named (ref, at), issues owner
+		where owner.key = kept.issue and owner.tree = $1 and kept.ref = named.ref
+		and kept.at = named.at and (kept.claimed_by = $4 or kept.claimed_by is null)`,
+		tree, refs, at, row); err != nil {
+		return fmt.Errorf("tell the decisions named to %s: %w", tree, err)
+	}
+	// What the teller named of an issue that has left its tree since the row was composed is
+	// not this architect's to be told: the row's claim goes instead, so the tree the issue
+	// stands in now names it. The old architect hearing it as well is the lesser fault, and the
+	// telling that reached it is one this row has already made. Only this row's own claim is
+	// cleared: a row is claimed or held, never both, and no other claim or hold is this row's.
+	if _, err := tx.Exec(ctx, `update parked_decisions kept set claimed_by = null
+		from unnest($2::text[], $3::timestamptz[]) as named (ref, at), issues owner
+		where owner.key = kept.issue and owner.tree <> $1 and kept.ref = named.ref
+		and kept.at = named.at and kept.claimed_by = $4`, tree, refs, at, row); err != nil {
+		return fmt.Errorf("leave the decisions named to %s that its tree no longer owes: %w", tree, err)
 	}
 	return nil
 }
@@ -3879,41 +3779,30 @@ func (s *Postgres) IssueClaims(ctx context.Context, tx pgx.Tx, project, issue st
 	return claims, nil
 }
 
-// ClearGeneration empties one issue's generation-scoped facts: its admission slot binding,
-// a merged or closed pull request, the counters of one still open, its design gates, what its
-// holders took of the approved design and its recorded handoffs, once forget has been run over
-// the decisions kept on it and the changes requests queued on it (forgetKept), and answers the
-// issues whose gates it emptied (clearGates): issue itself where it held a gate, else none. The
-// generation it leaves is issue.Generation, so issue is the record before any write of its next
-// generation.
-func (s *Postgres) ClearGeneration(ctx context.Context, tx pgx.Tx, issue Issue, forget KeptForget) ([]string, error) {
-	describe := fmt.Sprintf("clear the generation of %s", issue.Key)
-	if err := s.forgetKept(ctx, tx, issue.Tree, issue.Key, forget, describe); err != nil {
-		return nil, err
-	}
-	return s.clearGeneration(ctx, tx, clearedIssue, issue.Key, issue.Generation, describe)
+// ClearGeneration empties one issue's generation-scoped facts: its admission slot binding, a
+// merged or closed pull request, the counters of one still open, what its holders took of the
+// approved design and its recorded handoffs. The generation it leaves is issue.Generation, so
+// issue is the record before any write of its next generation.
+func (s *Postgres) ClearGeneration(ctx context.Context, tx pgx.Tx, issue Issue) error {
+	return s.clearGeneration(ctx, tx, clearedIssue, issue.Key, issue.Generation, fmt.Sprintf("clear the generation of %s", issue.Key))
 }
 
 // ClearTreeGeneration empties them for every issue of the tree. A root set back to todo starts a
-// new generation of the whole tree, and its children carried the old one's pull request, gate and
+// new generation of the whole tree, and its children carried the old one's pull request and
 // handoffs into it — a child re-entered at the new generation read a handoff of the last.
 // generation is as Store.ClearTreeGeneration says. The clear is the one rerun of the whole tree,
 // so it raises the tree's run too: the root's tree_generation takes the root's generation, which
 // the re-admission beside it raised. A root's next change raises its generation alone and never
 // calls this (ClearChangeGeneration).
-func (s *Postgres) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, generation uint64, forget KeptForget) ([]string, error) {
+func (s *Postgres) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, generation uint64) error {
 	describe := fmt.Sprintf("clear the generation of tree %s", tree)
-	if err := s.forgetKept(ctx, tx, tree, "", forget, describe); err != nil {
-		return nil, err
-	}
 	tag, err := tx.Exec(ctx, `update issues set tree_generation = generation where key = $1 and tree = key`, tree)
 	if err != nil {
-		return nil, fmt.Errorf("%s: raise its tree generation: %w", describe, err)
+		return fmt.Errorf("%s: raise its tree generation: %w", describe, err)
 	}
 	noteRowsWritten(ctx, tag)
-	emptied, err := s.clearGeneration(ctx, tx, clearedTree, tree, generation, describe)
-	if err != nil {
-		return nil, err
+	if err := s.clearGeneration(ctx, tx, clearedTree, tree, generation, describe); err != nil {
+		return err
 	}
 	// Converted generations marked as phases-owned keep their reset rule on every tree return.
 	// Native tasks, the root and earlier generations keep their counts.
@@ -3923,10 +3812,10 @@ func (s *Postgres) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree stri
 		and task.issue = member.key and task.generation = member.generation
 		and (task.rounds <> 0 or task.conflict_rounds <> 0 or task.backward_moves <> '{}'::jsonb or task.cap_told <> 0)`, tree)
 	if err != nil {
-		return nil, fmt.Errorf("%s: reset its converted members' counts: %w", describe, err)
+		return fmt.Errorf("%s: reset its converted members' counts: %w", describe, err)
 	}
 	noteRowsWritten(ctx, tag)
-	return emptied, nil
+	return nil
 }
 
 // clearIssueBy is the column a clear matches against $1: the issue's key or its tree.
@@ -3948,56 +3837,13 @@ func (by clearIssueBy) relatedRows() string {
 	return "issue in (select key from issues where " + string(clearedTree) + " = $1)"
 }
 
-// forgetKept runs forget in tx over what the clear owes it, before the clear deletes the gates
-// forget's rule reads: the decisions tree keeps on issue, or on any of its issues when issue is
-// "", whoever claims or holds them, as one KeptDecisions, and the changes requests the outbox
-// holds on the same issues (queuedChanges). Only the cleared issues' are handed over: a kept
-// decision is asked of the gates of the issue it was made on, and a queued changes request of its
-// row's issue's, which for the root's copy of a basis-changes-requested notice is the root and not
-// the ancestor whose document the person reviewed, so that copy stands (workflow.RefSuperseded).
-// Every other issue keeps its gates. The set carries decisions alone: it is read from the
-// decisions kept (ParkedDecisions), and the approval a re-admission keeps for its root
-// (KeepReadmittedApproval) is a row of another table, which this read leaves out, so this forget
-// deletes no kept approval. That approval is owed to the root's next architect start, which asks
-// it of the gates as they stand then, and with no gate row it stands (workflow.KeptDecisionsTask).
-// A nil forget is refused before anything is read or written, so a clear handed no forget clears
-// nothing.
-func (s *Postgres) forgetKept(ctx context.Context, tx pgx.Tx, tree, issue string, forget KeptForget, describe string) error {
-	if forget == nil {
-		return fmt.Errorf("%s: no forget to run over the decisions kept on it, which the clear must run before it deletes the gates the forget's rule reads", describe)
-	}
-	decisions, err := s.ParkedDecisions(ctx, tx, tree)
-	if err != nil {
-		return fmt.Errorf("%s: %w", describe, err)
-	}
-	var owed KeptDecisions
-	for _, d := range decisions {
-		if issue == "" || d.Issue == issue {
-			owed.Decisions = append(owed.Decisions, d.Mark())
-		}
-	}
-	by, key := clearedTree, tree
-	if issue != "" {
-		by, key = clearedIssue, issue
-	}
-	queued, err := queuedChanges(ctx, tx, by, key)
-	if err != nil {
-		return fmt.Errorf("%s: %w", describe, err)
-	}
-	if err := forget(ctx, tx, tree, owed, queued); err != nil {
-		return fmt.Errorf("%s: forget what is no longer the person's word: %w", describe, err)
-	}
-	return nil
-}
-
 // ChangesRequest is the person's changes request payload holds, read as the Notice it is, and
 // whether it holds one: a notice whose kind reports a changes request (changesRequestKind), or the
 // parked-decision controller notice that relays one. It is the one rule for which queued rows a
 // reader of the outbox asks again whether the person's approval followed (workflow's
-// NoticeSuperseded): the daemon's delivery of a notice and its publish of a relay (its stillOwed),
-// and the clear of a generation (queuedChanges, whose select names the same rows by the fields
-// this reads, which a test holds to this rule). An approval's own notice, or its relay, is the
-// person's later word, so neither is asked again, nor is any other row.
+// NoticeSuperseded): the daemon's delivery of a notice and its publish of a relay (its stillOwed).
+// An approval's own notice, or its relay, is the person's later word, so neither is asked again,
+// nor is any other row.
 func ChangesRequest(payload OutboxPayload) (Notice, bool) {
 	switch payload := payload.(type) {
 	case Notice:
@@ -4013,70 +3859,25 @@ func ChangesRequest(payload OutboxPayload) (Notice, bool) {
 }
 
 // changesRequestKind says whether a notice of kind reports a person's changes request on a design
-// document, which ChangesRequest takes: design-changes-requested, the spec decision a review of an
-// issue's own document writes (SpecDecision), and basis-changes-requested, a review of the version
-// of an ancestor's document that a step of a root stands open on (workflow's tellBasisChanges),
-// which is no spec decision. That one is queued on the root and on the ancestor, and each copy
-// names the ancestor's document (Notice.Ref) and carries the review's mark and the document
-// reviewed (Notice.Review, Notice.Artifact). Asked on the ancestor, it is asked of the ancestor's
-// own gate, so a person's approval of that document after the review answers it
-// (dispatch://INFRA-3136/spec R2); asked on the root, whose gates hold no step of another issue's
-// document, it stands (workflow.RefSuperseded). The daemon's test of the senders of a person's
+// document, which ChangesRequest takes: design-changes-requested, the spec decision a review of a
+// root's own document writes (SpecDecision). The daemon's test of the senders of a person's
 // decision reads this switch, as it reads SpecDecision's, so a kind added here is a kind it holds
 // every writer of to the one predicate.
 func changesRequestKind(kind NoticeKind) bool {
 	switch kind {
-	case "design-changes-requested", "basis-changes-requested":
+	case "design-changes-requested":
 		return true
 	default:
 		return false
 	}
 }
 
-// queuedChanges is every person's changes request the outbox holds on the selected issue or tree,
-// a row a runner has leased included, oldest first: each row ChangesRequest
-// accepts, read as the Notice it is (QueuedChanges). A row the select names that the rule refuses
-// is an error, since the two have drifted apart.
-func queuedChanges(ctx context.Context, tx pgx.Tx, by clearIssueBy, key string) ([]QueuedChanges, error) {
-	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox where `+by.relatedRows()+`
-		and ((kind = $2 and payload->>'kind' in ($3, $4))
-			or (kind = $5 and payload->>'kind' = $6 and payload->>'decision' = $7))
-		order by id`, key, string(OutboxKindNotice), "design-changes-requested", "basis-changes-requested",
-		string(OutboxKindControllerNotice), string(ParkedDecisionNotice),
-		string(DecisionDesignChangesRequested))
-	if err != nil {
-		return nil, fmt.Errorf("read the changes requests the outbox holds: %w", err)
-	}
-	defer rows.Close()
-	var queued []QueuedChanges
-	for rows.Next() {
-		row, err := scanOutbox(rows)
-		if err != nil {
-			return nil, fmt.Errorf("scan a changes request the outbox holds: %w", err)
-		}
-		payload, err := DecodeOutboxPayload(row)
-		if err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
-		}
-		request, ok := ChangesRequest(payload)
-		if !ok {
-			return nil, fmt.Errorf("outbox row %d of kind %s holds no changes request by ChangesRequest's rule, "+
-				"which the select of the changes requests must match", row.ID, row.Kind)
-		}
-		queued = append(queued, QueuedChanges{Row: row.ID, Kind: row.Kind, Issue: row.Issue, Notice: request})
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the changes requests the outbox holds: %w", err)
-	}
-	return queued, nil
-}
-
 // clearGeneration clears bindings by issue key or tree and the corresponding records in other
-// tables by their issue column, with key as $1. It clears the design gates in a statement of its
-// own (clearGates) and answers the issues whose gates it emptied. What each holder took of those
-// gates goes with them. A person's confirmation that the issue's work never merged goes too
-// (clearNeverMergedConfirmations): a clear starts a generation, and the confirmation of the one
-// it leaves authorizes nothing of the next.
+// tables by their issue column, with key as $1, and what each holder took of the approved design.
+// The design approvals stay: they mirror Dispatch's approval of the root's documents, which a new
+// generation leaves as it stands. A person's confirmation that the issue's work never merged goes
+// (clearNeverMergedConfirmations): a clear starts a generation, and the confirmation of the one it
+// leaves authorizes nothing of the next.
 //
 // A pull request that is not open goes, and its clock — the updated_at of the newest lifecycle
 // event it applied — is kept in cleared_pull_requests at its repository and number, the latest of
@@ -4091,52 +3892,44 @@ func queuedChanges(ctx context.Context, tx pgx.Tx, by clearIssueBy, key string) 
 // then on. The one-time rename pass moves it to a configured rename's new name with the issue's
 // other rows, and where it merges the moved row into one the new name already holds, that row
 // names the moved row's issue (RenameIssueRepository).
-func (s *Postgres) clearGeneration(ctx context.Context, tx pgx.Tx, by clearIssueBy, key string, generation uint64, describe string) ([]string, error) {
+func (s *Postgres) clearGeneration(ctx context.Context, tx pgx.Tx, by clearIssueBy, key string, generation uint64, describe string) error {
 	where := by.relatedRows()
 	if err := s.clearPullRequests(ctx, tx, notOpen(where), describe, key, generation, key); err != nil {
-		return nil, err
+		return err
 	}
 	if err := clearNeverMergedConfirmations(ctx, tx, where, key, describe); err != nil {
-		return nil, err
+		return err
 	}
 	if err := s.clearSlotBindings(ctx, tx, by, key); err != nil {
-		return nil, fmt.Errorf("%s: %w", describe, err)
+		return fmt.Errorf("%s: %w", describe, err)
 	}
-	// What each holder took of the approved design goes with the gate it was taken from: the
-	// next generation registers its gate again, and its work starts from what that gate
-	// approves, which its first working phase takes as its baseline (workflow's Engine.enter),
-	// and the root's architect row from its tree's first opening. A row kept across the clear
-	// would hold the new generation's work to versions of a design its architect has written
-	// again, and owe it news of changes it never stood on. A delivery's copy of what a prompt
-	// carried (the claim store's pending_task_deliveries.carried_news) is left as it stands:
-	// each item and opening of it is marked with the run it was rendered in, the generation of
-	// its issue and of its tree's root (DeliveryNewsItem.Generation and TreeGeneration), and
-	// the write beside this clear raises one of the two for every issue it covers (its callers:
-	// workflow's ReenterChild and moveIntoTree raise the issue's own, admit's readmit the
-	// root's, and ClearTreeGeneration the tree's). So that copy counts as a credit nowhere after
-	// the clear, neither in the read of what an audience took nor in the fold of its turn's
-	// result (the SQL function design_news_current), and a prompt of it whose turn starts after
-	// the clear confirms nothing for the next run: the news stays owed to that run, which its own
-	// start tells.
+	// What each holder took of the approved design goes with the generation: the next generation's
+	// work starts from the approvals as they stand then, which its first working phase takes as its
+	// baseline (workflow's Engine.enter), and the root's architect row from its next start. A row
+	// kept across the clear would owe the new generation news of changes it never stood on. A
+	// delivery's copy of what a prompt carried (the claim store's pending_task_deliveries.carried_news)
+	// is left as it stands: each item of it is marked with the run it was rendered in, the generation
+	// of its issue and of its tree's root (DeliveryNewsItem.Generation and TreeGeneration), and the
+	// write beside this clear raises one of the two for every issue it covers (its callers:
+	// workflow's ReenterChild and moveIntoTree raise the issue's own, admit's readmit the root's, and
+	// ClearTreeGeneration the tree's). So that copy counts as a credit nowhere after the clear,
+	// neither in the read of what an audience took nor in the fold of its turn's result (the SQL
+	// function design_news_current), and a prompt of it whose turn starts after the clear confirms
+	// nothing for the next run: the news stays owed to that run, which its own start tells.
 	statements := append(runStatements(where, where), "delete from design_news_told where "+where)
-	if err := runClearStatements(ctx, tx, statements, key, describe); err != nil {
-		return nil, err
-	}
-	return s.clearGates(ctx, tx, where, key, describe)
+	return runClearStatements(ctx, tx, statements, key, describe)
 }
 
 // ClearChangeGeneration empties one issue's facts of the generation a next change leaves,
 // generation: its merged pull request, with its clock kept and its merge saved as the issue's
 // snapshot (clearPullRequests, which chooses that merge in generation's plan), the reading of one
 // still open, and its recorded handoffs and the step each phases row ran, the rows of a role folded
-// first into its row now (runStatements), as ClearGeneration empties them. It keeps the design
-// gate and what each holder took of it (design_news_told), so the change asks no person for a new
-// approval and owes nobody news of a design that did not change, and it runs no forget for the
-// same reason: nothing of the person's word is dropped, so there is nothing to forget and no
-// emptied gate to publish. For a tree root it keeps the tree's architect's phases rows whole too,
-// each row of each step it ran, unfolded: the tree's architect runs on the tree's generation,
-// which a next change leaves, so its entries' tasks, their steps and its counts are of a run that
-// goes on. It touches no other issue's rows.
+// first into its row now (runStatements), as ClearGeneration empties them. It keeps what each
+// holder took of the approved design (design_news_told), so the change owes nobody news of a design
+// that did not change. For a tree root it keeps the tree's architect's phases rows whole too, each
+// row of each step it ran, unfolded: the tree's architect runs on the tree's generation, which a
+// next change leaves, so its entries' tasks, their steps and its counts are of a run that goes on.
+// It touches no other issue's rows.
 func (s *Postgres) ClearChangeGeneration(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error {
 	describe := fmt.Sprintf("clear the generation of %s for its next change", issue)
 	where := clearedIssue.relatedRows()
@@ -4483,32 +4276,6 @@ func compareTrue(a, b bool) int {
 	return -1
 }
 
-// clearGates deletes the design gates of every issue the clear covers and answers each issue it
-// emptied, once, in key order: those gates recorded a document until this statement, and
-// Dispatch holds the set they recorded until something tells it otherwise, so the clear's caller
-// queues a publication of the empty set for each (workflow's Engine.ClearGeneration). The
-// caller queues it, not this store, because the caller's store is the one that wakes the
-// issue's board lane when the clear commits (the daemon's projectRecords), which this store
-// knows nothing of. The delete names the issues it emptied rather than the clear naming every
-// issue it covers, so an issue that held no gate row — the ordinary child of a re-entry, and
-// every member of a re-admitted tree whose architect registered nothing — costs no Dispatch
-// write. A row comes back for each step, so an issue gated on several steps is answered once.
-func (s *Postgres) clearGates(ctx context.Context, tx pgx.Tx, where, key, describe string) ([]string, error) {
-	rows, err := tx.Query(ctx, "delete from design_gates where "+where+" returning issue", key)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", describe, err)
-	}
-	emptied, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", describe, err)
-	}
-	if len(emptied) > 0 {
-		noteRecordWrite(ctx)
-	}
-	slices.Sort(emptied)
-	return slices.Compact(emptied), nil
-}
-
 // scanPullRequest reads one row of pullRequestColumns, its task derived from the plan of its
 // issue, its branch and its repository (StoredPlan.TaskOfBranch), and beside the record whether a
 // task of the plan holds its branch in its issue's repository, whether it is of that repository,
@@ -4828,406 +4595,160 @@ func scannedMark(seq *int64, at *time.Time) EventMark {
 	return mark
 }
 
-// gateColumns reads the basis's text columns as "" where no basis stands, its served references
-// as nil where it names none, and rests_on as nil for a step that rests on nothing; the verdict's
-// digests as "" where no fact named one, and a basis's root version as 0 where a basis written
-// before the hash gate recorded none. digest_owed is not read: DigestOwed derives it from the two
-// versions as the database does.
-const gateColumns = `issue, step, artifact_id, latest_version, approved_version, approved_seq, approved_at, told_changes_version, told_changes_reason, told_changes_seq, told_changes_at, ever_opened,
-	coalesce(basis_issue, ''), coalesce(basis_artifact_id, ''), coalesce(basis_version, 0), basis_approved_seq, basis_approved_at, coalesce(basis_approver, ''),
-	nullif(basis_serves, '{}'), coalesce(basis_reason, ''), coalesce(basis_session, ''), basis_registered_at, coalesce(basis_pending_ask, ''),
-	kept_person_version, kept_person_seq, kept_person_at, nullif(rests_on, '{}'), basis_moves,
-	latest_digest_version, approval_current, coalesce(latest_digest, ''), latest_digest_seq, latest_digest_at, coalesce(approved_digest, ''),
-	told_open, coalesce(basis_root_version, 0), carried`
+// approvalColumns is the columns of a design_approvals row as scanApproval reads them, in its order.
+const approvalColumns = `issue, step, artifact_id, approved_version, approved_seq, approved_at`
 
-// scanGate reads a gate row in the shape PutGate writes: an approval's mark and digest only with
-// the approval, a told changes request's reason and mark only with its version, a basis only with
-// its document, its approval only while it is not pending, a kept person's approval only while a
-// basis stands, and a verdict, and the told standing, only in hash mode. A release before the
-// basis, which knows none of the basis columns, may clear a version and leave the rest, so the
-// shape is the reader's and the writer's to keep rather than a constraint that would refuse that
-// release's write: a basis such a release's write moved is read as ended (basisAsWritten).
-//
-// A release before the hash gate names none of the columns the hash gate added, so its writes
-// leave them as this release last wrote them. No rule here reads past that: a rollback runs the
-// migration's way back for the project first, which puts its rows in version mode, and the boot
-// after such a release's boot puts every row of the project in version mode again before any fact
-// applies (ResetGatesAfterEarlierRelease) (dispatch://INFRA-6065, R2).
-func scanGate(row scanner) (DesignGate, error) {
-	var gate DesignGate
-	var approvedSeq, toldSeq, basisSeq, keptSeq, digestSeq *int64
-	var approvedAt, toldAt, basisAt, registeredAt, keptAt, digestAt *time.Time
-	var keptVersion, digestVersion *int
-	var current, toldOpen *bool
-	var step, pendingAsk, digest string
-	var basis GateBasis
-	if err := row.Scan(&gate.Issue, &step, &gate.ArtifactID, &gate.LatestVersion, &gate.ApprovedVersion, &approvedSeq, &approvedAt,
-		&gate.ToldChangesVersion, &gate.ToldChangesReason, &toldSeq, &toldAt, &gate.EverOpened,
-		&basis.Issue, &basis.ArtifactID, &basis.Version, &basisSeq, &basisAt, &basis.Approver,
-		&basis.Serves, &basis.Reason, &basis.Session, &registeredAt, &pendingAsk,
-		&keptVersion, &keptSeq, &keptAt, &gate.RestsOn, &gate.BasisMoves,
-		&digestVersion, &current, &digest, &digestSeq, &digestAt, &gate.ApprovedDigest,
-		&toldOpen, &basis.RootVersion, &gate.Carried); err != nil {
-		return DesignGate{}, err
+// scanApproval reads a design_approvals row, with the approval's mark only where a version is
+// approved, the shape PutApproval writes.
+func scanApproval(row scanner) (DesignApproval, error) {
+	var approval DesignApproval
+	var step string
+	var seq *int64
+	var at *time.Time
+	if err := row.Scan(&approval.Issue, &step, &approval.ArtifactID, &approval.ApprovedVersion, &seq, &at); err != nil {
+		return DesignApproval{}, err
 	}
-	gate.Step = DesignStep(step)
-	if gate.ApprovedVersion != nil {
-		gate.ApprovedMark = scannedMark(approvedSeq, approvedAt)
-	} else {
-		gate.ApprovedDigest = ""
+	approval.Step = DesignStep(step)
+	if approval.ApprovedVersion != nil {
+		approval.ApprovedMark = scannedMark(seq, at)
 	}
-	if gate.ToldChangesVersion != nil {
-		gate.ToldChangesMark = scannedMark(toldSeq, toldAt)
-	} else {
-		gate.ToldChangesReason = ""
-	}
-	if basis.ArtifactID != "" {
-		if registeredAt != nil {
-			basis.RegisteredAt = registeredAt.UTC()
-		}
-		if pendingAsk != "" {
-			basis.Approver, basis.Pending = "", &PendingBasis{Ask: pendingAsk}
-		} else {
-			basis.Approval = scannedMark(basisSeq, basisAt)
-		}
-		gate.Basis = &basis
-	}
-	if gate.OnBasis() && keptVersion != nil {
-		gate.KeptPerson = &PersonApproval{Version: *keptVersion, Mark: scannedMark(keptSeq, keptAt)}
-	}
-	if digestVersion != nil && current != nil {
-		gate.Verdict = &GateVerdict{Version: *digestVersion, Current: *current, Digest: digest, Mark: scannedMark(digestSeq, digestAt)}
-		gate.ToldOpen = toldOpen
-	}
-	return basisAsWritten(gate), nil
+	return approval, nil
 }
 
-// GatesOf is every gate issue holds, by step. An issue with no gate gives an empty map.
-//
-// A row of a step that is not one of DesignSteps is left out here, and in Gates and
-// GatesForArtifact: the `decisions` rows an earlier release wrote stay in the table, which still
-// admits that step, and no reader of this release is handed one, so none acts on it, writes it
-// again or publishes it to Dispatch (GateDocuments). Nothing of this release deletes such a row
-// either, but for the clear of a re-admitted tree's whole generation (clearGates).
-func (s *Postgres) GatesOf(ctx context.Context, tx pgx.Tx, issue string) (map[DesignStep]DesignGate, error) {
-	rows, err := tx.Query(ctx, `select `+gateColumns+` from design_gates where issue = $1 order by step`, issue)
+func (s *Postgres) ApprovalsOf(ctx context.Context, tx pgx.Tx, issue string) (map[DesignStep]DesignApproval, error) {
+	approvals, err := s.Approvals(ctx, tx, []string{issue})
 	if err != nil {
-		return nil, fmt.Errorf("read design gates for %s: %w", issue, err)
+		return nil, err
 	}
-	defer rows.Close()
-	gates := map[DesignStep]DesignGate{}
-	for rows.Next() {
-		gate, err := scanGate(rows)
-		if err != nil {
-			return nil, fmt.Errorf("read design gates for %s: %w", issue, err)
-		}
-		// kept for one release: design-gate-rows
-		if !gate.Step.Valid() {
-			continue
-		}
-		gates[gate.Step] = gate
+	if approvals[issue] == nil {
+		return map[DesignStep]DesignApproval{}, nil
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read design gates for %s: %w", issue, err)
-	}
-	return gates, nil
+	return approvals[issue], nil
 }
 
-// Gates is the design gates of each of issues, by issue and then step, in one read; an issue with
-// no gate has no entry.
-func (s *Postgres) Gates(ctx context.Context, tx pgx.Tx, issues []string) (map[string]map[DesignStep]DesignGate, error) {
-	gates := make(map[string]map[DesignStep]DesignGate, len(issues))
+func (s *Postgres) Approvals(ctx context.Context, tx pgx.Tx, issues []string) (map[string]map[DesignStep]DesignApproval, error) {
+	approvals := make(map[string]map[DesignStep]DesignApproval, len(issues))
 	if len(issues) == 0 {
-		return gates, nil
+		return approvals, nil
 	}
-	rows, err := tx.Query(ctx, `select `+gateColumns+` from design_gates where issue = any($1) order by issue, step`, issues)
+	rows, err := tx.Query(ctx, `select `+approvalColumns+` from design_approvals where issue = any($1) order by issue, step`, issues)
 	if err != nil {
-		return nil, fmt.Errorf("read the design gates of %d issues: %w", len(issues), err)
+		return nil, fmt.Errorf("read the design approvals of %d issues: %w", len(issues), err)
 	}
 	defer rows.Close()
 	for rows.Next() {
-		gate, err := scanGate(rows)
+		approval, err := scanApproval(rows)
 		if err != nil {
-			return nil, fmt.Errorf("read the design gates of %d issues: %w", len(issues), err)
+			return nil, fmt.Errorf("read the design approvals of %d issues: %w", len(issues), err)
 		}
-		// kept for one release: design-gate-rows
-		if !gate.Step.Valid() {
-			continue
+		if approvals[approval.Issue] == nil {
+			approvals[approval.Issue] = map[DesignStep]DesignApproval{}
 		}
-		if gates[gate.Issue] == nil {
-			gates[gate.Issue] = map[DesignStep]DesignGate{}
-		}
-		gates[gate.Issue][gate.Step] = gate
+		approvals[approval.Issue][approval.Step] = approval
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the design gates of %d issues: %w", len(issues), err)
+		return nil, fmt.Errorf("read the design approvals of %d issues: %w", len(issues), err)
 	}
-	return gates, nil
+	return approvals, nil
 }
 
-// GatedIssues is the key of each issue of project that holds at least one design gate and that
-// Dispatch does not show as done, in key order. It is the boot's look over every recorded gate
-// (the daemon's queueRecordedGatesPublish), which publishes the gates of these issues (Gates):
-// two queries whatever the number of issues the project has recorded, rather than a read per
-// record. The done ones are left out here rather than by the caller, since the rows nobody
-// publishes are rows nobody need read, and the key is the whole of what the caller carries on
-// with. The status read is dispatch_status, what Dispatch last showed (DoneStatus), rather than
-// status, which is what the daemon means by the issue.
-func (s *Postgres) GatedIssues(ctx context.Context, tx pgx.Tx, project string) ([]string, error) {
-	rows, err := tx.Query(ctx, `select key from issues
-		where project = $1 and dispatch_status <> 'done'
-		and exists (select 1 from design_gates where design_gates.issue = issues.key)
-		order by key`, project)
+// ApprovalOfDocument reads the row of the lowest issue and step where two name artifactID, which no
+// writer makes: a document is of one issue, and its spec and its Verification document are two.
+func (s *Postgres) ApprovalOfDocument(ctx context.Context, tx pgx.Tx, artifactID string) (*DesignApproval, error) {
+	approval, err := scanApproval(tx.QueryRow(ctx, `select `+approvalColumns+` from design_approvals
+		where artifact_id = $1 order by issue, step limit 1`, artifactID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil, fmt.Errorf("list the gated issues of project %s: %w", project, err)
+		return nil, fmt.Errorf("read the design approval of document %s: %w", artifactID, err)
 	}
-	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("list the gated issues of project %s: %w", project, err)
-	}
-	return keys, nil
+	return &approval, nil
 }
 
-// GatesForArtifact is every gate registered on artifactID, in issue and then step order: one row
-// for each step of the document's owner that names it, and each copy a hand-over carried to a
-// child of its tree. Each row carries its own step.
-func (s *Postgres) GatesForArtifact(ctx context.Context, tx pgx.Tx, artifactID string) ([]DesignGate, error) {
-	return gatesWhere(ctx, tx, "artifact_id = $1", artifactID, "for artifact "+artifactID)
-}
-
-// GatesForBasisArtifact is every gate whose basis names artifactID as the ancestor's document,
-// standing or pending, of every tree, in issue and then step order. PutGate writes the basis
-// columns only while a basis stands or waits, so an ended basis names no document here. The
-// condition is the indexed prefilter, and the row as read decides, as GatesRestingOn's does: a row
-// whose basis an earlier release moved still names the document in basis_artifact_id, but reads
-// back with no basis (basisAsWritten), so it is no step on that document and is left out.
-func (s *Postgres) GatesForBasisArtifact(ctx context.Context, tx pgx.Tx, artifactID string) ([]DesignGate, error) {
-	gates, err := gatesWhere(ctx, tx, "basis_artifact_id = $1", artifactID, "on the ancestor's document "+artifactID)
-	if err != nil {
-		return nil, err
+// PutApproval locks the row it writes over and judges the write in Go, since which of two marks is
+// the later is EventMark.After's rule and not one SQL can state. Over a row of the same document it
+// raises the approval alone: a later version replaces the row's, the same version takes the later
+// of the two marks (a re-approval after a changes request at that version supersedes the request,
+// workflow.SupersedingApproval), and anything else keeps the row's, with a mark of the same review
+// filled from the write where the row lacks a part of it. A row of another document is replaced
+// whole: an approval of one document stands for no other. A record built with no step is of the
+// primary document (DesignStep.OrSpec).
+func (s *Postgres) PutApproval(ctx context.Context, tx pgx.Tx, approval DesignApproval) error {
+	approval.Step = approval.Step.OrSpec()
+	stored, err := scanApproval(tx.QueryRow(ctx, `select `+approvalColumns+` from design_approvals
+		where issue = $1 and step = $2 for update`, approval.Issue, string(approval.Step)))
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+	case err != nil:
+		return fmt.Errorf("read the design approval of %s's %s step: %w", approval.Issue, approval.Step, err)
+	case stored.ArtifactID == approval.ArtifactID:
+		approval.ApprovedVersion, approval.ApprovedMark = raisedApproval(stored, approval)
 	}
-	return slices.DeleteFunc(gates, func(gate DesignGate) bool { return gate.Basis == nil }), nil
-}
-
-// GatesByPendingAsk is every gate pending on ask, the ancestor's open approval request, of every
-// tree, in issue and then step order.
-func (s *Postgres) GatesByPendingAsk(ctx context.Context, tx pgx.Tx, ask string) ([]DesignGate, error) {
-	return gatesWhere(ctx, tx, "basis_pending_ask = $1", ask, "pending on request "+ask)
-}
-
-// GatesOnBasisOfOtherProjects is every gate of an issue of project, which Dispatch does not show
-// done, whose basis names an issue of another project, standing or pending, in issue and then
-// step order. An issue key's project is the text before its first "-", as everywhere the daemon
-// reads one. PutGate writes basis_issue only while a basis stands or waits, and the row as read
-// decides, as GatesForBasisArtifact's does: a row an earlier release left naming an ancestor reads
-// back with no basis (basisAsWritten) and is left out. A done issue is left out as GatedIssues
-// leaves it out: its steps are read by nothing.
-func (s *Postgres) GatesOnBasisOfOtherProjects(ctx context.Context, tx pgx.Tx, project string) ([]DesignGate, error) {
-	gates, err := gatesWhere(ctx, tx, `basis_issue is not null and split_part(basis_issue, '-', 1) <> $1
-		and issue in (select key from issues where project = $1 and dispatch_status <> 'done')`, project, "of project "+project+" on a basis of another project")
-	if err != nil {
-		return nil, err
+	var seq, at any
+	if approval.ApprovedVersion != nil {
+		seq, at = markValues(approval.ApprovedMark)
 	}
-	return slices.DeleteFunc(gates, func(gate DesignGate) bool { return gate.Basis == nil }), nil
-}
-
-// QueuedSeedSteps is each step of an issue of project that a gate seed or a pending-basis seed
-// still in the outbox reads, by issue, kind and step; a finished row has left the outbox. A gate
-// seed with no step, written before a deployment named steps, reads the spec step
-// (DesignStep.OrSpec).
-func (s *Postgres) QueuedSeedSteps(ctx context.Context, tx pgx.Tx, project string) (map[SeedStep]struct{}, error) {
-	rows, err := tx.Query(ctx, `select distinct issue, kind, coalesce(nullif(payload->>'step', ''), $2) from outbox
-		where kind in ('`+string(OutboxKindGateSeed)+`', '`+string(OutboxKindPendingBasisSeed)+`') and project = $1`,
-		project, string(DesignStepSpec))
-	if err != nil {
-		return nil, fmt.Errorf("list the queued seeds of %s: %w", project, err)
-	}
-	defer rows.Close()
-	queued := map[SeedStep]struct{}{}
-	for rows.Next() {
-		var seed SeedStep
-		if err := rows.Scan(&seed.Issue, &seed.Kind, &seed.Step); err != nil {
-			return nil, fmt.Errorf("scan a queued seed of %s: %w", project, err)
-		}
-		queued[seed] = struct{}{}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("list the queued seeds of %s: %w", project, err)
-	}
-	return queued, nil
-}
-
-// GatesRestingOn is every gate that rests on one of ancestors in this generation
-// (DesignGate.RestsOnIssue), of every tree, in issue and then step order: rests_on names each
-// ancestor a basis opened the step on, and basis_issue the ancestor of the basis the step stands
-// open on or waits on now. The condition is the indexed prefilter, and the rule over each row as
-// read decides: a pending row an earlier release's write of a person's approval opened still
-// names its ancestor in basis_issue, but reads back with no basis (basisAsWritten), and so rests
-// on nothing.
-func (s *Postgres) GatesRestingOn(ctx context.Context, tx pgx.Tx, ancestors ...string) ([]DesignGate, error) {
-	gates, err := gatesWhere(ctx, tx, "rests_on && $1::text[] or basis_issue = any($1)", ancestors, "resting on "+strings.Join(ancestors, ", "))
-	if err != nil {
-		return nil, err
-	}
-	return slices.DeleteFunc(gates, func(gate DesignGate) bool { return !slices.ContainsFunc(ancestors, gate.RestsOnIssue) }), nil
-}
-
-// gatesWhere is every gate the condition selects with arg as its one parameter, in issue and then
-// step order, nil for none; what names them in an error.
-func gatesWhere(ctx context.Context, tx pgx.Tx, condition string, arg any, what string) ([]DesignGate, error) {
-	rows, err := tx.Query(ctx, `select `+gateColumns+` from design_gates where `+condition+` order by issue, step`, arg)
-	if err != nil {
-		return nil, fmt.Errorf("list design gates %s: %w", what, err)
-	}
-	defer rows.Close()
-	var gates []DesignGate
-	for rows.Next() {
-		gate, err := scanGate(rows)
-		if err != nil {
-			return nil, fmt.Errorf("scan design gate %s: %w", what, err)
-		}
-		// kept for one release: design-gate-rows
-		if !gate.Step.Valid() {
-			continue
-		}
-		gates = append(gates, gate)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("list design gates %s: %w", what, err)
-	}
-	return gates, nil
-}
-
-// PutGate writes the gate of one step of one issue, which is the record's key, keeping the row's
-// shape itself: an approval's mark and digest are written only with the approval, a told changes
-// request's reason and mark only with its version, a basis's approval only while it is not
-// pending, a kept person's approval only while a basis stands, and a verdict and the told standing
-// only in hash mode (scanGate). A gate with no basis writes every basis column null, its root
-// version among them, which is how a basis that ended leaves the row, and a gate in version mode
-// writes every verdict column null. digest_owed is the database's to derive, and no write names it.
-// It is the single writer of every gate change, so it is also the only place ever_opened can rise.
-//
-// A gate built with no step is written as DesignStepSpec (DesignStep.OrSpec, the one place that
-// rule is written). Go names no missing field at build time, so a caller that forgets the step
-// would otherwise be found only by the stored column's check, at run time, in whatever deployment
-// reached that path first. A basis that names no ancestor, document, version or registration time,
-// or a pending one that names no request, is refused for the same reason: the readers that find a
-// step by its basis (GatesForBasisArtifact, GatesByPendingAsk, GatesRestingOn) and the waiting
-// line's moment (TreeGate.OpenedAt) read each. A verdict that names no version is refused too:
-// the version is the one GateOpen holds against the latest.
-func (s *Postgres) PutGate(ctx context.Context, tx pgx.Tx, gate DesignGate) error {
-	step := gate.Step.OrSpec()
-	approvedSeq, approvedAt := markValues(gate.ApprovedMark)
-	if gate.ApprovedVersion == nil {
-		approvedSeq, approvedAt = nil, nil
-	}
-	toldSeq, toldAt := markValues(gate.ToldChangesMark)
-	toldReason := gate.ToldChangesReason
-	if gate.ToldChangesVersion == nil {
-		toldSeq, toldAt, toldReason = nil, nil, ""
-	}
-	var basisIssue, basisArtifact, basisVersion, basisSeq, basisAt, basisApprover, basisReason, basisSession, registeredAt, pendingAsk, rootVersion any
-	var basisServes []string
-	if basis := gate.Basis; basis != nil {
-		switch {
-		case basis.Issue == "" || basis.ArtifactID == "" || basis.Version <= 0:
-			return fmt.Errorf("put design gate for %s: a basis names its ancestor, the ancestor's document and a version of it", gate.Issue)
-		case basis.RegisteredAt.IsZero():
-			return fmt.Errorf("put design gate for %s: a basis names the daemon's own time of its registration", gate.Issue)
-		case basis.Pending != nil && basis.Pending.Ask == "":
-			return fmt.Errorf("put design gate for %s: a pending basis names the approval request it waits on", gate.Issue)
-		}
-		basisIssue, basisArtifact, basisVersion = basis.Issue, basis.ArtifactID, basis.Version
-		basisServes, basisReason, basisSession, registeredAt = basis.Serves, basis.Reason, basis.Session, basis.RegisteredAt
-		if basis.RootVersion > 0 {
-			rootVersion = basis.RootVersion
-		}
-		if basis.Pending != nil {
-			pendingAsk = basis.Pending.Ask
-		} else {
-			basisSeq, basisAt = markValues(basis.Approval)
-			basisApprover = basis.Approver
-		}
-	}
-	var keptVersion, keptSeq, keptAt any
-	if kept := gate.KeptPerson; kept != nil && gate.OnBasis() {
-		keptVersion = kept.Version
-		keptSeq, keptAt = markValues(kept.Mark)
-	}
-	var approvedDigest any
-	if gate.ApprovedVersion != nil {
-		approvedDigest = nullableText(gate.ApprovedDigest)
-	}
-	var digestVersion, current, digest, digestSeq, digestAt, toldOpen any
-	if verdict := gate.Verdict; verdict != nil {
-		if verdict.Version <= 0 {
-			return fmt.Errorf("put design gate for %s: a verdict names the version of the document it is for", gate.Issue)
-		}
-		digestVersion, current, digest = verdict.Version, verdict.Current, nullableText(verdict.Digest)
-		digestSeq, digestAt = markValues(verdict.Mark)
-		if gate.ToldOpen != nil {
-			toldOpen = *gate.ToldOpen
-		}
-	}
-	// ever_opened only ever rises: the write ORs what the row holds with what this gate opens with,
-	// because a changes request's write carries a gate whose approval it has just cleared and would
-	// otherwise put out a mark a past approval lit. What counts as opened is the one statement of
-	// it (GateOpen), which classify.DesignGateOpen calls too, and which reads a step a basis opened
-	// as open. rests_on only ever grows, for the same reason: each ancestor a basis opened the step
-	// on is rested on until a re-admission deletes the row (DesignGate.RestsOn), and a registration
-	// builds the step afresh, carrying the one ancestor it opens the step on. So the write keeps
-	// every ancestor the row names and adds those the gate names that it does not, in the order
-	// each was first written, and a write that carries none takes nothing away.
-	//
-	// basis_moves is the write's own count of the basis moving (DesignGate.BasisMoves): a new
-	// row starts at one where it carries a basis and at zero where it does not, and a write over a
-	// row adds one where the basis it writes differs from the row's in its ancestor, document,
-	// version or request, which counts a basis set on a row that had none and the end of one, and
-	// adds nothing otherwise. The gate's own value is never written.
-	_, err := tx.Exec(ctx, `insert into design_gates (issue, step, artifact_id, latest_version, approved_version, approved_seq, approved_at,
-		told_changes_version, told_changes_reason, told_changes_seq, told_changes_at, ever_opened,
-		basis_issue, basis_artifact_id, basis_version, basis_approved_seq, basis_approved_at, basis_approver, basis_serves,
-		basis_reason, basis_session, basis_registered_at, basis_pending_ask, kept_person_version, kept_person_seq, kept_person_at, rests_on,
-		basis_moves, latest_digest_version, approval_current, latest_digest, latest_digest_seq, latest_digest_at, approved_digest, told_open,
-		basis_root_version, carried)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
-		$13, $14, $15, $16, $17, $18, $19::text[], $20, $21, $22, $23, $24, $25, $26, nullif($27::text[], '{}'),
-		case when $13::text is null then 0 else 1 end, $28, $29, $30, $31, $32, $33, $34, $35, $36)
-		on conflict (issue, step) do update set artifact_id = excluded.artifact_id,
-		latest_version = excluded.latest_version, approved_version = excluded.approved_version,
-		approved_seq = excluded.approved_seq, approved_at = excluded.approved_at,
-		told_changes_version = excluded.told_changes_version, told_changes_reason = excluded.told_changes_reason,
-		told_changes_seq = excluded.told_changes_seq, told_changes_at = excluded.told_changes_at,
-		ever_opened = design_gates.ever_opened or excluded.ever_opened,
-		basis_issue = excluded.basis_issue, basis_artifact_id = excluded.basis_artifact_id, basis_version = excluded.basis_version,
-		basis_approved_seq = excluded.basis_approved_seq, basis_approved_at = excluded.basis_approved_at,
-		basis_approver = excluded.basis_approver, basis_serves = excluded.basis_serves, basis_reason = excluded.basis_reason,
-		basis_session = excluded.basis_session, basis_registered_at = excluded.basis_registered_at,
-		basis_pending_ask = excluded.basis_pending_ask, kept_person_version = excluded.kept_person_version,
-		kept_person_seq = excluded.kept_person_seq, kept_person_at = excluded.kept_person_at,
-		latest_digest_version = excluded.latest_digest_version, approval_current = excluded.approval_current,
-		latest_digest = excluded.latest_digest, latest_digest_seq = excluded.latest_digest_seq, latest_digest_at = excluded.latest_digest_at,
-		approved_digest = excluded.approved_digest, told_open = excluded.told_open, basis_root_version = excluded.basis_root_version,
-		carried = excluded.carried,
-		rests_on = (select array_agg(ancestor order by first) from (
-			select ancestor, min(place) as first
-			from unnest(coalesce(design_gates.rests_on, '{}') || coalesce(excluded.rests_on, '{}')) with ordinality as named (ancestor, place)
-			group by ancestor) as kept),
-		basis_moves = design_gates.basis_moves + case
-			when (design_gates.basis_issue, design_gates.basis_artifact_id, design_gates.basis_version, design_gates.basis_pending_ask)
-				is distinct from (excluded.basis_issue, excluded.basis_artifact_id, excluded.basis_version, excluded.basis_pending_ask) then 1
-			else 0 end`,
-		gate.Issue, string(step), gate.ArtifactID, gate.LatestVersion, gate.ApprovedVersion, approvedSeq, approvedAt,
-		gate.ToldChangesVersion, toldReason, toldSeq, toldAt,
-		gate.EverOpened || GateOpen(gate),
-		basisIssue, basisArtifact, basisVersion, basisSeq, basisAt, basisApprover, basisServes,
-		basisReason, basisSession, registeredAt, pendingAsk, keptVersion, keptSeq, keptAt, gate.RestsOn,
-		digestVersion, current, digest, digestSeq, digestAt, approvedDigest, toldOpen, rootVersion, gate.Carried)
-	if err != nil {
-		return fmt.Errorf("put design gate for %s: %w", gate.Issue, err)
+	if _, err := tx.Exec(ctx, `insert into design_approvals (issue, step, artifact_id, approved_version, approved_seq, approved_at)
+		values ($1, $2, $3, $4, $5, $6)
+		on conflict (issue, step) do update set artifact_id = excluded.artifact_id, approved_version = excluded.approved_version,
+		approved_seq = excluded.approved_seq, approved_at = excluded.approved_at`,
+		approval.Issue, string(approval.Step), approval.ArtifactID, approval.ApprovedVersion, seq, at); err != nil {
+		return fmt.Errorf("put the design approval of %s's %s step: %w", approval.Issue, approval.Step, err)
 	}
 	noteRecordWrite(ctx)
 	return nil
+}
+
+// raisedApproval is the approval a write of next over stored, a row of the same document, leaves
+// (PutApproval).
+func raisedApproval(stored, next DesignApproval) (*int, EventMark) {
+	switch {
+	case !stored.Approved():
+		return next.ApprovedVersion, next.ApprovedMark
+	case !next.Approved() || *next.ApprovedVersion < *stored.ApprovedVersion:
+		return stored.ApprovedVersion, stored.ApprovedMark
+	case *next.ApprovedVersion > *stored.ApprovedVersion || next.ApprovedMark.After(stored.ApprovedMark):
+		return next.ApprovedVersion, next.ApprovedMark
+	case next.ApprovedMark.Same(stored.ApprovedMark):
+		return stored.ApprovedVersion, stored.ApprovedMark.Merged(next.ApprovedMark)
+	}
+	return stored.ApprovedVersion, stored.ApprovedMark
+}
+
+// PlansGivenAt reads every version at each issue's own generation, whatever its source: the
+// owner's register_plan writes the first, and an issue whose experiment's group runs the default
+// steps keeps that source on what its owner gives (PlanSourceDefault).
+func (s *Postgres) PlansGivenAt(ctx context.Context, tx pgx.Tx, issues []Issue) (map[string]time.Time, error) {
+	given := make(map[string]time.Time, len(issues))
+	if len(issues) == 0 {
+		return given, nil
+	}
+	keys := make([]string, len(issues))
+	generations := make([]int64, len(issues))
+	for i, issue := range issues {
+		keys[i], generations[i] = issue.Key, int64(issue.Generation)
+	}
+	rows, err := tx.Query(ctx, `select distinct on (plans.issue) plans.issue, plans.given_at
+		from issue_plans plans join unnest($1::text[], $2::bigint[]) as named (issue, generation)
+			on plans.issue = named.issue and plans.generation = named.generation
+		order by plans.issue, plans.version`, keys, generations)
+	if err != nil {
+		return nil, fmt.Errorf("read when the plans of %d issues were given: %w", len(issues), err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key string
+		var at time.Time
+		if err := rows.Scan(&key, &at); err != nil {
+			return nil, fmt.Errorf("read when the plans of %d issues were given: %w", len(issues), err)
+		}
+		given[key] = at.UTC()
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read when the plans of %d issues were given: %w", len(issues), err)
+	}
+	return given, nil
 }
 
 // A row keeps a decline as three columns and Go as one optional value (RootAsk.Decline): declined
@@ -5317,12 +4838,10 @@ func (s *Postgres) StartHandout(ctx context.Context, tx pgx.Tx, issue string) er
 		coalesce(i.awaiting_since_seq, 0),
 		coalesce((select c.claim_seq from dispatch_claims c where c.key = i.key), 0),
 		coalesce((select max(greatest(a.seq, a.waiting_on_seq, a.closed_seq, a.person_seq, a.person_answer_seq)) from root_asks a where a.issue = i.key), 0),
-		-- max over the issue's gate rows, one for each step it gates: the handout takes in the
-		-- newest review the record holds of any of them, and a scalar subquery of several rows
-		-- would refuse the handout instead. A person's approval a basis holds apart
-		-- (kept_person_seq) is one of them; the basis's own approval is a place in the
-		-- ancestor's event log, not this issue's, and is no part of it.
-		coalesce((select max(greatest(coalesce(g.approved_seq, 0), coalesce(g.told_changes_seq, 0), coalesce(g.kept_person_seq, 0))) from design_gates g where g.issue = i.key), 0))
+		-- max over the issue's approval rows, one for each design document: the handout takes in
+		-- the newest approval the record holds of any of them, and a scalar subquery of several rows
+		-- would refuse the handout instead.
+		coalesce((select max(a.approved_seq) from design_approvals a where a.issue = i.key), 0))
 		where i.key = $1`, issue)
 	if err != nil {
 		return fmt.Errorf("start a handout to %s: %w", issue, err)
@@ -5997,47 +5516,6 @@ func (s *Postgres) EnqueueProjectController(ctx context.Context, tx pgx.Tx, proj
 	return nil
 }
 
-// EnqueueDesignGates writes the one design_gates_publish row of publish's issue: it replaces the
-// payload of the row the outbox still holds for that issue, and inserts one when it holds none.
-// The unique partial index of 20261110235320_design_gates_publish makes that rule the table's, so
-// no path can leave an issue with two, and the upsert is one statement, so two gate changes in
-// flight at once never queue beside each other.
-//
-// A replacement is what keeps the queued set the latest one. The row waits on its issue's board
-// lane until Dispatch takes it, and every gate change inside that window writes the whole set
-// again; queueing beside the pending row would send Dispatch the older set after the newer one.
-// Replacing the payload keeps the row's attempts and its next_at, because the row is the same
-// publish waiting on the same lane and only the set it carries is newer, and a payload that
-// already says this set is left alone.
-//
-// The replacement marks the lease of a row a lane holds queued again (queueAgainLeaseSQL), which
-// the project's gated-steps publish needs none of: that one is written at boot, before any
-// lane claims a row, while an issue's gates change under a running daemon, whose board lane may
-// hold this very row and be inside the PUT. That worker read the older set, so its finish must
-// not delete the row, which would leave Dispatch holding the older set until something changed a
-// gate again. The mark makes its finish free the row instead, due at once, so the lane runs it
-// again with the newer payload as soon as a PUT that Dispatch took, or refused for good, ends
-// (finishLease); a PUT that failed is retried on the row's backoff (RetryOutbox), and that run
-// sends the newer payload. The lease stays the worker's until its run ends, so no other lane sends
-// the newer set before the older one lands.
-// Enqueue's statement already carries readyMergeConflict's one `on conflict` clause and
-// PostgreSQL takes one per statement, so this is a statement of its own.
-func (s *Postgres) EnqueueDesignGates(ctx context.Context, tx pgx.Tx, publish DesignGatesPublish, nextAt time.Time) error {
-	row, err := NewOutboxRow(publish.Issue, publish, nextAt)
-	if err != nil {
-		return fmt.Errorf("enqueue the design-gates publish of %s: %w", publish.Issue, err)
-	}
-	if _, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-		values ($1, $2, $3::jsonb, 0, $4, '')
-		on conflict (issue) where kind = 'design_gates_publish'
-		do update set payload = excluded.payload, lease_token = `+queueAgainLeaseSQL+`
-		where outbox.payload is distinct from excluded.payload`,
-		string(row.Kind), row.Issue, string(row.Payload), row.NextAt); err != nil {
-		return fmt.Errorf("enqueue %s for %s: %w", row.Kind, row.Issue, err)
-	}
-	return nil
-}
-
 // roleHoldingStates and roleHoldingSources are the claim rows whose session holds its role, as
 // pairs a statement reads together (claims.state, claims.suspended_by): each state and suspension
 // source, the empty source of a claim that is not suspended among them, that supervise.HoldsRole
@@ -6336,11 +5814,10 @@ func (s *Postgres) enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow, create
 // work: the start of an unbound issue in accepting, retro or merging carries none.
 //
 // The issue's other supervise starts name no phase or carry no task — a root's architect's
-// (admit's promotion), a child's own architect's plain start (workflow's gateOpened and
-// reviveArchitect), the roles brought back beside a member's phase worker (admit's
-// startMidPhaseMembers), a production check's look, a pod wake and the resume of a cancelled idle
-// release — and each of them is a start of its own that must still run. None of them is ever
-// taken out here.
+// (admit's promotion), a child's own architect's plain start (workflow's reviveArchitect), the
+// roles brought back beside a member's phase worker (admit's startMidPhaseMembers), a production
+// check's look, a pod wake and the resume of a cancelled idle release — and each of them is a
+// start of its own that must still run. None of them is ever taken out here.
 const pendingPhaseStart = `issue = $1 and ` + phaseStartRow
 
 // phaseStartRow recognises a phase worker's queued start without selecting its issue.
@@ -6725,7 +6202,7 @@ var lifecycleKindNames = kindNames(laneKinds[LaneLifecycle])
 // matcher (textcheck/claimwalk) reads no slice a map holds, and lifecycleKindInList is built from
 // it; TestLifecycleIndexKindsAreTheLifecycleLanesKinds holds the two lists equal.
 var lifecycleIndexKinds = []OutboxKind{OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease,
-	OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed,
+	OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindApprovalSeed,
 	OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove,
 	OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue}
 
@@ -7549,7 +7026,7 @@ func (s *Postgres) TreeCloses(ctx context.Context, tx pgx.Tx, tree string) ([]Ou
 var ErrOutboxLeaseLost = errors.New("outbox row lease is no longer held")
 
 // queuedAgainMark is what an enqueue writes after the lease token of a row a lane holds when it
-// queues that row again (queueAgainLeaseSQL: EnqueueDesignGates, and store.EnqueueRoleHolders,
+// queues that row again (queueAgainLeaseSQL: EnqueueProjectController, and store.EnqueueRoleHolders,
 // which writes the same mark): the row then says both which run holds it and that what the row
 // stands for changed after that run read it. The lease is still that run's: its renewal, its
 // retry and the read of its lease match the marked token as they match its own (heldUnder), so no
@@ -7924,8 +7401,8 @@ func (s *Postgres) QueuedLookStarts(ctx context.Context, tx pgx.Tx, issue string
 // times it was queued again, and whose confirmed moment is when a turn first confirmed one. Those
 // are what say an architect took nothing — the task of the entry its row names, standing
 // unconfirmed, counted while the claim's agent is up from the later of that entry's first
-// queueing and the agent's ready — and when the bound of a root slow before its gate starts,
-// which the admission pass reads of every root it weighs (admit's architectStalls).
+// queueing and the agent's ready — which the admission pass reads of every root it weighs
+// (admit's architectStalls).
 func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(claim.Token, *RoleClaim)) error {
 	rows, err := tx.Query(ctx, `select c.token, c.state, c.generation,
 		c.tree, c.suspended_by, c.last_start_row, c.retired_at_write_mark, c.role, c.given_entry, c.role_entries,

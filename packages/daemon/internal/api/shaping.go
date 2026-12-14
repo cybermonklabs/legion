@@ -668,15 +668,12 @@ type stateNarrowing struct {
 // own, so one row serves a band, records it and describes it. TestANarrowedBodySaysSo reads the
 // log of the very request it reads the body of.
 //
-// The order is the history of the route and nothing a band depends on. Two pairs do touch one
-// key each. waitingLineContract's band drops the issues' `waitingLine` whole, and
-// whyAndLineFieldsContract's takes the fields the record added from inside that same view; and
-// gatedStepsContract's band drops the issues' `gatedSteps` whole, and gateBasisContract's takes it
-// off the issues a step of which stands on an ancestor's basis. Neither pair depends on its order,
-// because a caller below both rows of a pair is served no such key at all whichever runs first,
-// and a caller below only the higher one keeps what the lower band's own contract describes: the
-// line with its `place` and its `length`, and the gated steps of every issue no step of which
-// carries a basis.
+// The order is the history of the route and nothing a band depends on. One pair does touch one
+// key. waitingLineContract's band drops the issues' `waitingLine` whole, and
+// whyAndLineFieldsContract's takes the fields the record added from inside that same view. The
+// pair does not depend on its order, because a caller below both rows is served no such key at
+// all whichever runs first, and a caller below only the higher one keeps what the lower band's
+// own contract describes: the line with its `place` and its `length`.
 //
 // A second pair is of the same kind: assignmentsContract's band drops each issue's `assignments`
 // whole, and assignmentPlanContract's takes `plan` from inside each row of that same list. A
@@ -740,7 +737,6 @@ var frozenStateNarrowings = []stateNarrowing{
 		dropped: "admission.trees and the issues' tree"},
 	{contract: wakesWaitingContract, state: withoutWakesWaiting, dropped: "wakesWaiting"},
 	{contract: checkRoleContract, issue: withoutCheckRole, dropped: "the issues' check role"},
-	{contract: gatedStepsContract, issue: withoutGatedSteps, dropped: "the issues' gatedSteps"},
 	{contract: stallRecordContract, issue: withoutStallRecord, dropped: "the claim views' step"},
 	{contract: waitingLineContract, issue: withoutWaitingLine, dropped: "the issues' waitingLine"},
 	{contract: backwardMovesContract, issue: withoutBackwardMoves, dropped: "the workers' backwardMoves"},
@@ -902,7 +898,7 @@ func (s *server) recordShaping(r *http.Request, id AnswerID, at placement, took 
 const followsRestore = "the contract the caller states, else its pod's lowest, which a value follows where a key follows the stated contract, else the pod's highest"
 
 // droppedStrandedState, droppedWaitAnswer, droppedLineKind, droppedCapabilitySource,
-// droppedStepStatus, droppedPhase, droppedHoldReason and droppedHeldWord are
+// droppedPhase, droppedHoldReason, droppedHeldWord and droppedStallArm are
 // what the rows of valueStrips name as dropped. They are named rather than written in the rows
 // because the tests that read the daemon's log and the mixed pod's body name a row by them
 // (narrowing_test.go, shaped_answers_test.go). Each names what its row takes by the table's rule
@@ -912,10 +908,10 @@ const (
 	droppedWaitAnswer       = "the answeredAt and answeredBy of each wait answered by a value this caller does not admit"
 	droppedLineKind         = "the waiting line's kind of every member of a kind this caller does not admit"
 	droppedCapabilitySource = "the source of every capability row of a source this caller does not admit"
-	droppedStepStatus       = "the gatedSteps of every issue a step of which reads a status this caller does not admit"
 	droppedPhase            = "every phase this caller does not admit: an issue's phase served as the older phase that stands in for it (merging for verifying, else admitted), and its heldFrom and its claim views' pendingTask phase left off"
 	droppedHoldReason       = "the holdReason of every issue held for a reason this caller does not admit"
 	droppedHeldWord         = "the word of every row of admission.held whose word this caller does not admit, served as the older word that stands in for it with its heldBy, else as unclassified with no heldBy"
+	droppedStallArm         = "every arm of a root's architectStalls this caller does not admit, served as the older arm that stands in for it, else left off"
 )
 
 // memoryContract is the daemon contract that added the issues' memory group to the state
@@ -935,8 +931,9 @@ const treeContract = 51
 const wakesWaitingContract = 53
 
 // gatedStepsContract is the daemon contract that added the issues' gated steps to the state
-// (version.go's 55): a plugin before it reads the state with a strict schema that knows no
-// `gatedSteps` and refuses the whole body for it.
+// (version.go's 55). The approval transition's entry (approvalTransitionContract) took the key
+// off the state again; the words of its two enumerated fields stay recorded at this contract
+// (answers.go's designSteps and gatedStepStatuses).
 const gatedStepsContract = 55
 
 // retiredStrandedContract is the daemon contract whose entry in version.go added `retired` to the
@@ -1549,44 +1546,14 @@ func deploymentRoleWorkers(issue Issue) []claim.Role {
 	return left
 }
 
-// withoutGateBasis is the issue with no `treeRuns`, and with no `gatedSteps` where a step of them
-// carries `basis`: the two keys gateBasisContract added to an issue. `basis` rides only on a step
-// of that contract's two status words, so the gated steps of every other issue are kept whole.
-// `treeRuns` is an `omitempty` pointer, on every root the projection records and on no other
-// issue, and `basis` one too, so the band reports a move only for an issue that carries either.
-// The issue is a value of its own, so the state the source answered is left as it was.
+// withoutGateBasis is the issue with no `treeRuns`, the one key of gateBasisContract the state
+// still carries. It is an `omitempty` pointer, on every root the projection records and on no
+// other issue, so the band reports a move only for an issue that carries it. The issue is a value
+// of its own, so the state the source answered is left as it was.
 func withoutGateBasis(issue Issue) (Issue, bool) {
-	onBasis := slices.ContainsFunc(issue.GatedSteps, func(step GatedStepView) bool { return step.Basis != nil })
-	moved := issue.TreeRuns != nil || onBasis
+	moved := issue.TreeRuns != nil
 	issue.TreeRuns = nil
-	if onBasis {
-		issue.GatedSteps = nil
-	}
 	return issue, moved
-}
-
-// withoutUnadmittedStepStatuses is the issue with no `gatedSteps` where a step of them reads a
-// status restore's reader does not admit: one the declared table holds back from restore (the
-// arrivals of `gatedSteps.*.status`, answers.go's gatedStepStatuses with the values entries add
-// to it; fieldArrivals.heldBack says which values and why). Today those are the `open_on_basis`
-// and `pending_on_basis` of gateBasisContract, and tomorrow any word the table gives a later
-// arrival. The list goes whole, as the band of gateBasisContract takes it, so
-// the band and the strip cannot part company over what such a reader is served of an issue; every
-// other issue keeps its gated steps. A caller whose strip is below gateBasisContract has lost such
-// a list with that band already (shapeIssue runs the bands first), so this finds nothing to take
-// there. The list is the issue's own value, so the state the source answered is left as it was.
-// It reports whether it took the list, which is what the log line of this strip is written from
-// (tookOff).
-func withoutUnadmittedStepStatuses(issue Issue, restore int) (Issue, bool) {
-	arrivals := arrivalsAt(issueKeyPath + "gatedSteps.*.status")
-	unadmitted := func(step GatedStepView) bool {
-		return step.Status != "" && arrivals.heldBack(string(step.Status), restore)
-	}
-	if !slices.ContainsFunc(issue.GatedSteps, unadmitted) {
-		return issue, false
-	}
-	issue.GatedSteps = nil
-	return issue, true
 }
 
 // withoutUnadmittedPhases is the issue with every phase word restore's reader does not admit
@@ -1659,17 +1626,6 @@ func heldReasonStandIn(reason record.HeldReason) (record.HeldReason, bool) {
 		return record.HeldAtWork, true
 	}
 	return "", false
-}
-
-// withoutGatedSteps is the issue with no `gatedSteps`, the field gatedStepsContract added to the
-// state; nothing else of that contract is on the route. The field is `omitempty`, and a root of a
-// deployment that gates no step carries an empty list of it (GatedStepViewsOf), which the wire
-// leaves off as it leaves off a nil one, so the band reports a move only for a list that holds a
-// step.
-func withoutGatedSteps(issue Issue) (Issue, bool) {
-	moved := len(issue.GatedSteps) > 0
-	issue.GatedSteps = nil
-	return issue, moved
 }
 
 // withoutPhaseEntries is the issue with no `phaseEntry` and no `givenEntry`, the two fields
@@ -2055,8 +2011,8 @@ func withoutUnadmittedStrandedStates(state State, restore int) (State, bool) {
 // is gone, and most of a wait is true at every contract. A block dropped whole would tell a
 // reader below the contract that the root waits on nobody, which is false and which that reader
 // cannot tell apart from a root that truly waits on no person; dropping the pair leaves `kind`,
-// `ask` or `gateVersion` and `artifactId`, and `since`, every one of them true at that
-// contract, and loses only the answer, which is the part no older value spells.
+// `ask` and `since`, every one of them true at that contract, and loses only the answer, which is
+// the part no older value spells.
 //
 // The pair is readable at every contract, measured on `packages/contracts/src/legion-api.ts`:
 // `legionWaitTimes` declares `since`, `answeredAt` and `answeredBy` each `.optional()`, and

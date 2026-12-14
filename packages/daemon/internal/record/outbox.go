@@ -1867,25 +1867,34 @@ func (r SuperviseRequest) ClaimIssue(key string) string {
 // complete (workflow's planGiven), when an implementation step waits for approval (workflow's
 // waitForApproval), and when an event names a document of the root the record does not hold.
 // Generation is the root's generation the read is for; a read of an earlier generation applies
-// nothing.
+// nothing. Deadline is the moment the read must have succeeded by (ApprovalReadBound after the
+// first queue of the read); a read that fails at or past it ends in an approval-unread notice to
+// the root's architect rather than retrying, so a task that waits for approval is never held in
+// silence by a Dispatch the daemon cannot read.
 type ApprovalSeed struct {
-	Generation uint64 `json:"generation"`
+	Generation uint64    `json:"generation"`
+	Deadline   time.Time `json:"deadline"`
 }
+
+// ApprovalReadBound is how long an approval seed may keep failing to read Dispatch before it ends
+// in an approval-unread notice (ApprovalSeed.Deadline).
+const ApprovalReadBound = 30 * time.Minute
 
 func (ApprovalSeed) OutboxKind() OutboxKind { return OutboxKindApprovalSeed }
 
 // EnqueueApprovalSeed queues the approval seed of root, due at at, unless the outbox holds one of
-// root with the same payload that no live lease holds: that row reads Dispatch when it runs, the
-// read this one would make. A row a lane holds may have read Dispatch already, so a row is queued
-// beside it. It answers whether it queued one.
+// root for the same generation that no live lease holds: that row reads Dispatch when it runs, the
+// read this one would make, and its deadline is the earlier one. A row a lane holds may have read
+// Dispatch already, so a row is queued beside it. It answers whether it queued one.
 func EnqueueApprovalSeed(ctx context.Context, tx pgx.Tx, store Store, root string, seed ApprovalSeed, at time.Time) (bool, error) {
 	row, err := NewOutboxRow(root, seed, at)
 	if err != nil {
 		return false, err
 	}
 	var pending bool
-	if err := tx.QueryRow(ctx, `select exists(select 1 from outbox where kind = $1 and issue = $2 and payload = $3::jsonb
-		and (lease_until is null or lease_until <= $4))`, string(OutboxKindApprovalSeed), root, string(row.Payload), at).Scan(&pending); err != nil {
+	if err := tx.QueryRow(ctx, `select exists(select 1 from outbox where kind = $1 and issue = $2
+		and (payload->>'generation')::bigint = $3 and (lease_until is null or lease_until <= $4))`,
+		string(OutboxKindApprovalSeed), root, int64(seed.Generation), at).Scan(&pending); err != nil {
 		return false, fmt.Errorf("read whether %s has its approval seed pending: %w", root, err)
 	}
 	if pending {
@@ -2376,11 +2385,11 @@ type BranchFrom struct {
 // next change (Issue.NextChange is the generation) and such a merge stands, and nil for any other
 // generation. It never reads the merge snapshot (Issue.Merge), which can be a linked merge of
 // another repository. The engine builds the row of every first phase here (workflow's
-// gateOpened), so the first phase of a next change queues a
+// StartFirstPhase), so the first phase of a next change queues a
 // row with From. Admit builds its two rows directly, with no From. The root a promotion opens a
 // tree for (admit's promoteHolds) stands on no next change: a queued root never ran, or a
 // re-admission took it back, a hand-over's among them, which clears Issue.NextChange (admit's
-// readmit), and a root on a next change kept its opened design gate, which says it ran
+// readmit), and a root on a next change kept its plan, which says it ran
 // (QueuedRoot). A member past admitted that a re-admitted tree's first run brings back (admit's
 // startMidPhaseMembers) keeps its own generation, so it can stand on a next change: that change's
 // first phase queued its row with From already, and the later row, with none, moves no branch
@@ -2940,10 +2949,7 @@ func (p MergeQueueRead) RepoOf(issueRepo string) string { return repoOrIssues(p.
 // The row is held as an architect's notice is held, not ended as a hook prompt nobody holds is:
 // it wakes a released merger and waits until the merger's session holds its role, since
 // a merger whose pod was released would otherwise never learn that its pull request is out of the
-// queue. While the root's design gate is closed, or while the merger is owed news of the approved
-// design whose change set is not recorded yet, it neither wakes nor tells a released merger, which
-// could enqueue the pull request again against the gate or before it reads what changed, and it
-// waits as the merger's start waits; a merger whose session holds its role is told at once. The
+// queue; a merger whose session holds its role is told at once. The
 // row ends undelivered when the issue has left merging at Head (its phase is not merging, it is
 // out of the workflow, its tree lingers, or its pull request is not open at Head), and when the
 // merger's claim is failed or retired. A merger with no claim yet is no end: the row waits for it.
@@ -3592,20 +3598,8 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
 		payload = value
-	case OutboxKindGateSeed:
-		value := GateSeed{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
-		}
-		payload = value
-	case OutboxKindPendingBasisSeed:
-		value := PendingBasisSeed{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
-		}
-		payload = value
-	case OutboxKindReparentSeed:
-		value := ReparentSeed{}
+	case OutboxKindApprovalSeed:
+		value := ApprovalSeed{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
@@ -3657,17 +3651,6 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
-		payload = value
-	case OutboxKindDesignGatesPublish:
-		value := DesignGatesPublish{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
-		}
-		// A row the release before queued may name its `decisions` step, which the enqueue of this
-		// release refuses; the rest of the set is what Dispatch takes, so the row sends that.
-		value.Gates = slices.DeleteFunc(value.Gates, func(gate DesignGateDocument) bool {
-			return !gate.Step.Valid() // kept for one release: design-gate-rows
-		})
 		payload = value
 	case OutboxKindRoleHoldersPublish:
 		value := RoleHoldersPublish{}
@@ -3923,7 +3906,14 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 				return fmt.Errorf("a message of undelivered hook prompts requires its role and at least one prompt, and carries no artifact")
 			}
 		}
-	case GateSeed, LingerClose, IssueBranch, CheckBound, ClaimRelease, DesignNewsReconcile:
+	case LingerClose, IssueBranch, CheckBound, ClaimRelease, DesignNewsReconcile:
+	case ApprovalSeed:
+		if value.Generation == 0 {
+			return fmt.Errorf("an approval seed names the generation of the root it reads for")
+		}
+		if value.Deadline.IsZero() {
+			return fmt.Errorf("an approval seed names the deadline of its read")
+		}
 	case TaskBranch:
 		if value.Task == "" {
 			return fmt.Errorf("a task's branch row requires the task it makes the branch of")
@@ -3944,14 +3934,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if of, part, ok := claim.BranchTask(value.Branch); !ok || of != issue || part == "" {
 			return fmt.Errorf("a task copy's removal names the branch of a task of its issue other than the issue's own; %q is not one of %s", value.Branch, issue)
-		}
-	case PendingBasisSeed:
-		if !value.Step.Valid() || value.ArtifactID == "" || value.BasisArtifactID == "" || value.BasisVersion <= 0 || value.Ask == "" || value.Generation == 0 || value.RegisteredAt.IsZero() {
-			return fmt.Errorf("a pending-basis seed names the root's step and document, the ancestor's document and the version its request asks approval of, the request, the generation that registered the step and when it registered")
-		}
-	case ReparentSeed:
-		if value.Parent == "" || value.Tree == "" || value.Ran == "" {
-			return fmt.Errorf("a re-parent seed names the root's new parent, the live tree that parent is in and why the root stays a tree of its own")
 		}
 	case CloseRead:
 		if value.Generation == 0 {
@@ -4002,15 +3984,11 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("a %s notice carries a catch-up only when it is one", value.Kind)
 		}
 		decision, spec := SpecDecision(value.Kind)
-		if !spec && !basisNoticeKind(value.Kind) && (value.Actor != "" || value.Ref != "") {
-			return fmt.Errorf("a %s notice carries an actor or a ref; only a spec decision's does, and a basis notice's", value.Kind)
+		if !spec && (value.Actor != "" || value.Ref != "") {
+			return fmt.Errorf("a %s notice carries an actor or a ref; only a spec decision's does", value.Kind)
 		}
-		// A person's changes request on an ancestor's document is no spec decision, and its notice
-		// carries the review as a design-changes-requested notice does, since the outbox asks both
-		// again (changesRequestKind).
-		if carriesReview(value) && !designReview(decision) && !changesRequestKind(value.Kind) {
-			return fmt.Errorf("a %s notice carries a review's mark or document; "+
-				"only a design-approved or design-changes-requested notice does, and a basis-changes-requested one", value.Kind)
+		if carriesReview(value) && !designReview(decision) {
+			return fmt.Errorf("a %s notice carries a review's mark or document; only a design-approved or design-changes-requested notice does", value.Kind)
 		}
 		if value.Decision != "" || value.Root != "" {
 			return fmt.Errorf("a %s notice carries a decision or a root; only a parked-decision controller notice does", value.Kind)
@@ -4249,26 +4227,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	case ProjectControllerPublish:
 		if !claim.IsProjectKey(issue) {
 			return fmt.Errorf("a project controller publication requires a bare project key, got %q", issue)
-		}
-	// Dispatch refuses each of these as 400 INVALID_ISSUE, which the executor's rule retries
-	// rather than ends, so a row carrying one would be sent for as long as the issue lives:
-	// the enqueue is where such a set stops.
-	case DesignGatesPublish:
-		if value.Issue == "" {
-			return fmt.Errorf("a design-gates publish requires the issue whose gates it writes")
-		}
-		named := make(map[DesignStep]bool, len(value.Gates))
-		for _, gate := range value.Gates {
-			if !gate.Step.Valid() {
-				return fmt.Errorf("a design-gates publish names %q, which is no design-gate step", gate.Step)
-			}
-			if gate.ArtifactID == "" {
-				return fmt.Errorf("a design-gates publish names no document for the %s step", gate.Step)
-			}
-			if named[gate.Step] {
-				return fmt.Errorf("a design-gates publish names the %s step twice", gate.Step)
-			}
-			named[gate.Step] = true
 		}
 	case RoleHoldersPublish:
 		if value.Issue == "" {
@@ -4665,13 +4623,6 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // another delivery in the claim's row — and says what the architect and the controller do. No
 // earlier release decodes it, so a rollback deletes its unsent rows first.
 //
-// The three basis notices (basisNoticeKinds) are of a root's design-gate step on an ancestor's
-// approval (dispatch://INFRA-3320): `basis-ended` tells a root's architect that its step's wait on
-// the ancestor's approval request has ended, and what ended it; `basis-changes-requested` tells a
-// root's architect, and the ancestor's, of a person's changes request on the ancestor's version
-// an open step rests on; and `resting-root` tells the ancestor's architect that a root's step
-// rests on it.
-//
 // `awaiting-children` tells a parent's architect that the parent entered awaiting_children in place
 // of a phase start, because a Dispatch child of it is open (workflow's awaitChildren,
 // dispatch://INFRA-3320 R10): the start it holds, each open child and what ends the wait. It
@@ -4689,12 +4640,11 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 //
 // `retro-held` is a parent whose task's last step is not the owner's acceptance, held before its
 // retro because it passed its last step, or moved back out of merging, while a hold on its
-// acceptance holds it: issues beneath it whose work has still to happen (WorkBeneath), roots that
-// rest on its approval still in the workflow, or its open Dispatch children (workflow's retroHeld,
-// retroHeldNotice; HoldForChildren). Its reason names the move that entered the hold, each issue
-// of the first of them that holds it and what starts the retro: none of them holding it any longer
-// (workflow's StartHeldRetro). It is told once for each of the three holds and each run of the
-// retro (workflow's tellRetroHeld).
+// acceptance holds it: issues beneath it whose work has still to happen (WorkBeneath), or its open
+// Dispatch children (workflow's retroHeld, retroHeldNotice; HoldForChildren). Its reason names the
+// move that entered the hold, each issue of the first of them that holds it and what starts the
+// retro: none of them holding it any longer (workflow's StartHeldRetro). It is told once for each
+// of the two holds and each run of the retro (workflow's tellRetroHeld).
 //
 // `plan-not-taken` is a plan its issue's first step did not take, the first step telling the
 // issue's architect once, whatever number of versions it passed over, after it deleted their
@@ -4830,11 +4780,14 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // `pr-link-refused` is a link of the issue that the daemon took into no set (LinkRefusal): a pull
 // request whose head is in a fork, or that the record holds for another issue (workflow's
 // refuseLink).
+//
+// `approval-unread` is an approval seed whose read of Dispatch still failed at its deadline
+// (ApprovalSeed.Deadline), told to the root's architect: the tasks of its tree that wait for
+// approval keep waiting, and the reason names the read's error and what queues the read again.
 var validNoticeKinds = []NoticeKind{
 	"phase-finished", "worker-died", "worker-stalled", "worker-silent", WorkerBackgroundStalledNotice, "held",
 	"pr-blocked", "pr-merged", PRMergedIntoBaseNotice, "pr-closed-unmerged", "pull-request-missing", "message-refused",
-	"design-approved", "design-changes-requested", "carried-gate-opened",
-	"basis-ended", "basis-changes-requested", "resting-root",
+	"design-approved", "design-changes-requested", "approval-unread",
 	"child-closed", "child-status", "children-first", "awaiting-children", "child-release-stalled", "child-not-recorded",
 	"catch-up", "checks-red", "review-stuck", "status-reasserted", VolumeNearFullNotice,
 	"session-lost", "session-forgotten", "session-store-fault", ProviderErrorsNotice,
@@ -4939,21 +4892,6 @@ const WorkspaceTakenNotice NoticeKind = "workspace-taken"
 // validNoticeKind says whether kind is a notice an architect is told.
 func validNoticeKind(kind NoticeKind) bool {
 	return slices.Contains(validNoticeKinds, kind)
-}
-
-// basisNoticeKinds are the notices of a step on an ancestor's approval, which may carry the
-// Dispatch reference of the document they are about and the person who acted on it (Notice.Ref,
-// Notice.Actor) as a spec decision's notice does, and which are no spec decision: SpecDecision
-// names none of them, so the backlog relay passes none of them on (a root back from the backlog
-// starts a new generation with no gate, and its architect reads the ancestor again when it
-// registers). basis-changes-requested carries the review's mark and document as well
-// (Notice.Review, Notice.Artifact), as the person's changes request the outbox asks again
-// (ChangesRequest).
-var basisNoticeKinds = []NoticeKind{"basis-ended", "basis-changes-requested", "resting-root"}
-
-// basisNoticeKind says whether kind is one of basisNoticeKinds.
-func basisNoticeKind(kind NoticeKind) bool {
-	return slices.Contains(basisNoticeKinds, kind)
 }
 
 // validateNoticeFailure holds a notice's failure record to the two kinds that report a claim's

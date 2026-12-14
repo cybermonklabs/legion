@@ -32,33 +32,6 @@ import (
 // EmptyResponse is every accepted mutating route whose caller needs no result beyond success.
 type EmptyResponse struct{}
 
-// GateRegisterRequest records the document version an architect asked a human to approve, for one
-// step of the tree's design gate. Step is the step the document is for, which a deployment that
-// gates one step alone may leave out; the deployment's list says which steps it takes, with
-// criteria beside a list that names spec and not criteria (registeredStep), and each step binds
-// to a document of its own (gateRegister).
-//
-// BasisArtifactID, BasisVersion and Reason name a basis: the same step's document of an ancestor on
-// the issue's Dispatch child_of chain, at its latest version, where Dispatch reports a person's
-// approval standing for that version, whatever version the person approved (R5 of
-// dispatch://INFRA-6065), or where an open approval request asks a person to approve it, and the
-// architect's reason, which the daemon posts on the issue (dispatch://INFRA-3320, R1). The three
-// come together or not at all (refuseBasisInput), and the daemon checks the basis against what
-// Dispatch shows before it records it (registrationBasis).
-type GateRegisterRequest struct {
-	GrantID         string            `json:"grantId"`
-	Issue           string            `json:"issue"`
-	ArtifactID      string            `json:"artifactId"`
-	Version         int               `json:"version"`
-	Step            record.DesignStep `json:"step,omitempty"`
-	BasisArtifactID string            `json:"basisArtifactId,omitempty"`
-	BasisVersion    int               `json:"basisVersion,omitempty"`
-	Reason          string            `json:"reason,omitempty"`
-}
-
-// GateRegisterResponse confirms the gate registration fact committed.
-type GateRegisterResponse struct{}
-
 // WaveReleaseRequest asks an architect to move selected children in its tree to todo.
 type WaveReleaseRequest struct {
 	GrantID string   `json:"grantId"`
@@ -446,271 +419,29 @@ func (s *server) factTaken(w http.ResponseWriter, r *http.Request, eventID strin
 	return true
 }
 
-func (s *server) gateRegister(w http.ResponseWriter, r *http.Request) {
-	var req GateRegisterRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r,
-		field{"grantId", req.GrantID},
-		field{"issue", req.Issue},
-		field{"artifactId", req.ArtifactID},
-	) {
-		return
-	}
-	if !claim.IsIssueKey(req.Issue) {
-		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_ISSUE", "issue is not an issue key")
-		return
-	}
-	if !validUUID(req.ArtifactID) {
-		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_ARTIFACT_ID", "artifactId must be a UUID")
-		return
-	}
-	if req.Version < 1 {
-		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_VERSION", "version must be positive")
-		return
-	}
-	if s.refuseBasisInput(w, r, req) {
-		return
-	}
-	artifactID := strings.ToLower(req.ArtifactID)
-	grant, recorded, ok := s.architectForIssue(w, r, req.GrantID, req.Issue)
-	// The gate is the tree root's: its opening lets each issue of the whole tree start its task's
-	// first step, so a child's document cannot stand in for the root's review.
-	if !ok || !s.rootArchitectOf(w, r, grant, recorded, gateRoute) {
-		return
-	}
-	step, ok := s.registeredStep(w, r, req.Step)
-	if !ok {
-		return
-	}
-	// The issue is read before the approval, so every review that read does not show has a later
-	// event sequence: a review the gate applies after this read places after it. The same read
-	// names the issue's parent, which a basis and the view fact walk up from. The read's own time
-	// is taken before the approval too, so the verdict it carries is marked no earlier than the
-	// moment Dispatch gave it.
-	root, ok := s.gateIssue(w, r, req.Issue)
-	if !ok {
-		return
-	}
-	since, readAt := root.LastSeq, time.Now().UTC()
-	approval, ok := s.documentOfIssue(w, r, artifactID, req.Issue, "register_gate")
-	if !ok {
-		return
-	}
-	// Each step records its own document, so a registration of another of the issue's documents
-	// would hold the step open for ever with a document no approval of it opens. A deployment
-	// that gates no step asks nobody, so nothing turns on which document its one record names,
-	// and it takes whatever the architect registers, as it always has under `gates.design: off`.
-	if len(s.steps) > 0 && !stepDocument(step, approval) {
-		s.writeFailure(w, r, http.StatusConflict, "GATE_STEP_DOCUMENT_MISMATCH", fmt.Sprintf(
-			"%s is not the %s step's document of %s; that step records the issue's %s", artifactID, step, req.Issue, step.Document()))
-		return
-	}
-	// The version registered is the caller's; only Dispatch's read says the document has it. A
-	// version Dispatch does not show would record a gate no person's review can open.
-	if req.Version > approval.LatestVersion {
-		s.writeFailure(w, r, http.StatusConflict, "VERSION_NOT_IN_DISPATCH", fmt.Sprintf(
-			"Dispatch shows %s at version %d, not %d; register the version you requested approval of", artifactID, approval.LatestVersion, req.Version))
-		return
-	}
-	// What this read found of the person's review, and who gave it, travels with the registration,
-	// so a spec a person approved or asked changes of before the architect registered is applied at
-	// once: the gate opens, or closes with the architect told. The read's own start is its sequence
-	// alone: no time this read shows is the read's own (the latest review's time is that review's),
-	// and every act Dispatch records after the read carries a later sequence. The approval request
-	// the read found open, and whose turn it waits on, travel with it too, for the registration to
-	// mirror.
-	//
-	// What the read records is the one rule the gate seed applies too (intake.ReadApproval), so the
-	// two record the same of one Dispatch body: with a Dispatch that sends digest_owed, the
-	// approval Dispatch shows at the version the person approved, which can be below the latest,
-	// with its reviewer, also while the digest is owed (R3 of dispatch://INFRA-6065), and, where
-	// no digest is owed, the verdict at the latest version, marked by the read: the root's sequence
-	// and the read's own time, each raised to the review's where Dispatch's runs ahead, so no review
-	// the read shows is marked after the verdict it gave (registeredVerdict in the workflow).
-	read := intake.ReadApproval(approval, since, readAt, false)
-	fact := intake.GateRegistered{Issue: req.Issue, Step: step, ArtifactID: artifactID, Version: req.Version, ReviewedBy: read.Actor,
-		DispatchVersion: approval.LatestVersion, Since: record.EventMark{Seq: since},
-		RequestAsk: approval.AskID, RequestWaitsOnAgent: approval.AskID != "" && approval.WaitingOn == "agent",
-		DigestOwed: read.DigestOwed, Verdict: read.Verdict, VerdictMark: read.VerdictMark, CurrentSHA256: read.CurrentSHA256,
-		By: grant.Claim, Generation: recorded.Generation}
-	switch read.Kind {
-	case intake.DispatchArtifactApproved:
-		fact.ApprovedVersion, fact.ApprovedMark = read.Version, read.Mark
-	case intake.DispatchArtifactChangesRequested:
-		fact.ChangesRequestedVersion, fact.ChangesReason, fact.ChangesRequestedMark = read.Version, read.Reason, read.Mark
-	}
-	// A basis is checked against everything Dispatch shows of it and of the root, and recorded with
-	// the registration, or the call is refused and records nothing. Every registration of the spec
-	// step records the view fact (R4): on a basis, the ancestor it rests on, which the basis check
-	// read the root as a view on; otherwise whatever viewFact reads.
-	if req.basisNamed() {
-		if fact.Basis, ok = s.registrationBasis(w, r, grant, req, step, root, artifactID, approval); !ok {
-			return
-		}
-	}
-	switch {
-	case step != record.DesignStepSpec:
-	case fact.Basis != nil:
-		fact.ViewOf = fact.Basis.Issue
-	default:
-		if fact.ViewOf, ok = s.viewFact(w, r, root); !ok {
-			return
-		}
-	}
-	// A re-admitted root's architect registers its spec again, often at the same version: each
-	// generation's registration is its own fact. The fact's id names the read as well as the
-	// version: a second registration at one version carries what Dispatch showed when it ran, so a
-	// retry of one read stays one fact while a new read — a review or a version since — is a new
-	// fact the handlers see. It names what the read found of Dispatch's hash gate as well
-	// (dispatch.Approval.DigestFound), so a read whose only change is the digest Dispatch filled
-	// since is a new fact, while a read of a Dispatch that sends no digest field keeps the id it
-	// always had. The
-	// ancestor's document is read too, and moves on no event of the root's, so the id names what
-	// was read of it: the basis document, its version and the request a pending basis waits on,
-	// and the ancestor the view fact names. A registration with no basis
-	// after one with a basis at the same version and sequence is a new fact, not a duplicate that
-	// answers 200 and changes nothing. The record is read as well: the id names how many times the
-	// step's basis has moved (record.DesignGate.BasisMoves, stepBasisMoves), so a call made
-	// again over a step whose basis a registration has moved since, as a registration with no basis
-	// over a step a pending basis left waiting, or one on that pending basis again after the wait
-	// ended, is a new fact the handlers apply, while a call made again over a step whose basis its
-	// first attempt left as it was stays one.
-	var basisMoves int
-	if basisMoves, ok = s.stepBasisMoves(w, r, req.Issue, step); !ok {
-		return
-	}
-	id := fmt.Sprintf("gate:%s:%d:%s:%s:%d:%d", req.Issue, recorded.Generation, step, artifactID, req.Version, since) + approval.DigestFound()
-	if fact.Basis != nil {
-		id += fmt.Sprintf(":basis:%s:%d", fact.Basis.ArtifactID, fact.Basis.Version)
-		if fact.Basis.Pending != nil {
-			id += ":pending:" + fact.Basis.Pending.Ask
-		}
-	}
-	if fact.ViewOf != "" {
-		id += ":view-of:" + fact.ViewOf
-	}
-	if basisMoves > 0 {
-		id += fmt.Sprintf(":basis-moves:%d", basisMoves)
-	}
-	if s.gateRead != nil {
-		s.gateRead(r.Context(), req.Issue)
-	}
-	s.applyFact(w, r, id, fact, GateRegisterResponse{})
-}
-
-// stepBasisMoves is how many times the basis of step of issue has moved in its generation, as
-// the record shows it now (record.DesignGate.BasisMoves), zero for a step with no row, which a
-// register_gate fact's id names (gateRegister). A failed read refuses the call with
-// RECORD_UNAVAILABLE and records nothing.
-func (s *server) stepBasisMoves(w http.ResponseWriter, r *http.Request, issue string, step record.DesignStep) (int, bool) {
-	if s.pool == nil || s.records == nil {
-		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the design gate of "+issue)
-		return 0, false
-	}
-	var moves int
-	if err := store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		gates, err := s.records.GatesOf(ctx, tx, issue)
-		moves = gates[step].BasisMoves
-		return err
-	}); err != nil {
-		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the design gate of "+issue)
-		return 0, false
-	}
-	return moves, true
-}
-
-// registeredStep is the design-gate step a registration records, from the step the call named and
-// the steps the deployment gates.
-//
-// A deployment that gates no step records the step spec and the registration opens it at once,
-// whatever step the call named: no person approves anything there, so the step the call names
-// decides nothing. A deployment that gates one step takes a call that names none as that step,
-// which is every call a one-step deployment's architect makes. A deployment of several steps
-// needs the call to say which one it registers, since the document alone would leave the daemon
-// guessing.
-//
-// A deployment that gates spec and not criteria also takes criteria, for the root's Verification
-// document (record.TakesStep): that step is not one every root must register, and a root that
-// registers it is held on it as on the spec (record.TreeSteps), so one approval of both documents
-// opens the tree. Any other step the deployment does not gate is refused.
-func (s *server) registeredStep(w http.ResponseWriter, r *http.Request, named record.DesignStep) (record.DesignStep, bool) {
-	switch {
-	case len(s.steps) == 0:
-		return record.DesignStepSpec, true
-	case named == "" && len(s.steps) == 1:
-		return s.steps[0], true
-	case named == "":
-		s.writeFailure(w, r, http.StatusBadRequest, "GATE_STEP_REQUIRED", fmt.Sprintf(
-			"this deployment gates the design-gate steps %s; name the step this document is for", stepNames(s.steps)))
-		return "", false
-	case !record.TakesStep(s.steps, named):
-		s.writeFailure(w, r, http.StatusConflict, "GATE_STEP_NOT_CONFIGURED", fmt.Sprintf(
-			"this deployment does not gate the design-gate step %s; it gates %s", named, stepNames(s.steps)))
-		return "", false
-	}
-	return named, true
-}
-
-// stepNames is steps as a refusal names them, in the order the deployment gates them.
-func stepNames(steps []record.DesignStep) string {
-	return strings.Join(record.StepNames(steps), ", ")
-}
-
-// stepDocument says whether document is the one the step records of its issue (stepRecords).
-func stepDocument(step record.DesignStep, document dispatch.Approval) bool {
-	return stepRecords(step, document.Primary, document.Role)
-}
-
-// stepRecords says whether a document that is its issue's primary document or not (primary) and
-// plays role beside it is the one step records of its issue: the issue's primary document for
-// spec, and its Verification document for criteria. It is the one statement of that binding,
-// which a registration's document (stepDocument) and the parts a view is read by (documentPart)
-// both read.
-func stepRecords(step record.DesignStep, primary bool, role string) bool {
-	switch step {
-	case record.DesignStepSpec:
-		return primary
-	case record.DesignStepCriteria:
-		return role == dispatch.ArtifactRoleVerification
-	}
-	return false
-}
-
-// gateIssue reads the issue a registration is for as Dispatch shows it: its latest event sequence,
-// its parent and its documents. A failed read records nothing, so the architect's register_gate
-// retries.
-func (s *server) gateIssue(w http.ResponseWriter, r *http.Request, issue string) (dispatch.Issue, bool) {
-	if s.dispatch == nil {
-		s.writeFailure(w, r, http.StatusInternalServerError, "DISPATCH_UNAVAILABLE", "Dispatch is unavailable")
-		return dispatch.Issue{}, false
-	}
-	current, err := s.dispatch.IssueRow(r.Context(), issue)
-	if err != nil {
-		s.refuseFailedRead(w, r, &readFailure{what: issue, err: err})
-		return dispatch.Issue{}, false
-	}
-	return current, true
+// removedGateRoute answers an older plugin's register_gate, which this daemon no longer serves
+// (approvalTransitionContract): a tree root's design is complete once its owner gives the plan,
+// and where the project requires approval, the start of each implementation step reads a person's
+// approval of the root's design documents from Dispatch. So the route reads no body, applies no
+// fact and writes nothing. It answers 410 ROUTE_REMOVED with a reason that says what the architect
+// does instead, since an older plugin's tool gives its agent the code and the reason of any 4xx
+// as the result of the call, where a 502 or a 503 would be retried.
+func (s *server) removedGateRoute(w http.ResponseWriter, r *http.Request) {
+	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route is removed: the daemon registers no design document. "+
+		"A tree root's design is complete once its plan is given (register_plan). Where the project requires approval, "+
+		"request a person's approval of the design document in Dispatch: the daemon reads that approval when an implementation step starts.")
 }
 
 // documentOfIssue refuses a document the issue does not carry, as the shipped daemon does: an
-// already-approved document of any other issue would otherwise open this gate, or give this issue
-// another issue's plan. A failed read records nothing, so the architect's operation, which the
-// refusal names, retries. It returns the approval it read.
-//
-// For register_gate this is the one read of the root's document's approval, which
-// intake.ReadApproval and registrationBasis both take, so it logs here, once, right after the read
-// and before any check refuses the call, an approval it shows that Dispatch does not record as a
-// person's (intake.RefusedApproval), with read `approval`. A document Dispatch does not have shows
-// no review and logs nothing. register_plan decides nothing on who approved, so its read logs
-// nothing.
+// already-approved document of any other issue would otherwise give this issue another issue's
+// plan. A failed read records nothing, so the architect's operation, which the refusal names,
+// retries. It returns the approval it read.
 func (s *server) documentOfIssue(w http.ResponseWriter, r *http.Request, artifactID, issue, operation string) (dispatch.Approval, bool) {
 	if s.dispatch == nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "DISPATCH_UNAVAILABLE", "Dispatch is unavailable")
 		return dispatch.Approval{}, false
 	}
 	approval, err := s.dispatch.Approval(r.Context(), artifactID)
-	if err == nil && operation == "register_gate" {
-		intake.LogRefusedApproval(s.log, artifactID, approval, "read", "approval")
-	}
 	switch {
 	case dispatch.Missing(err), err == nil && approval.IssueKey != issue:
 		s.writeFailure(w, r, http.StatusNotFound, "ARTIFACT_NOT_ON_ISSUE", fmt.Sprintf("%s is not a document of %s", artifactID, issue))
@@ -720,6 +451,14 @@ func (s *server) documentOfIssue(w http.ResponseWriter, r *http.Request, artifac
 		return dispatch.Approval{}, false
 	}
 	return approval, true
+}
+
+// refuseDispatchRead answers a Dispatch read of what that failed: 502 DISPATCH_FAILED, nothing
+// recorded, so operation, which the refusal names, retries. It is the one text of that refusal,
+// for the read of the document an operation names (documentOfIssue) and register_plan's read of
+// the plan's version (planAt).
+func (s *server) refuseDispatchRead(w http.ResponseWriter, r *http.Request, what, operation string) {
+	s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_FAILED", fmt.Sprintf("Dispatch read of %s failed; retry %s", what, operation))
 }
 
 // releasableChild accepts an issue of the architect's tree that has not entered the workflow and
@@ -2462,14 +2201,9 @@ func foreignChildOpenRefusal(a acceptAct, children []dispatch.ForeignChild, caus
 // its owning architect's status write (record.EndChildRule).
 type rootRoute struct{ code, forChild, rule, notOwner string }
 
-var (
-	gateRoute = rootRoute{code: "GATE_ROOT_ONLY",
-		forChild: "the design gate belongs to the tree root %s; register it there",
-		notOwner: "the design gate belongs to the tree root %s; its root architect registers it"}
-	closeRootRoute = rootRoute{code: "ROOT_REQUIRED",
-		forChild: "close_root ends the tree root %s. ", rule: record.EndChildRule,
-		notOwner: "close_root ends the tree root %s; its root architect closes it"}
-)
+var closeRootRoute = rootRoute{code: "ROOT_REQUIRED",
+	forChild: "close_root ends the tree root %s. ", rule: record.EndChildRule,
+	notOwner: "close_root ends the tree root %s; its root architect closes it"}
 
 // rootArchitectOf says whether grant acts on recorded, an issue of its tree, as a route that only
 // the tree root's own architect takes: recorded is the root, and the grant's architect owns it

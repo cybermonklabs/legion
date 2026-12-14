@@ -892,8 +892,8 @@ type Issue struct {
 	// HoldReason is why a held issue is held, when its hold has one: `escalated` once its architect
 	// sent it to the controller (record.HoldEscalated), `task-stopped` once its owner stopped the task
 	// it ran (record.HoldTaskStopped), and `children` while a parent whose task's last step is not
-	// the owner's acceptance waits, before its retro, for the issues beneath it, the roots that rest
-	// on its approval or its open Dispatch children (record.HoldForChildren). A hold of either of
+	// the owner's acceptance waits, before its retro, for the issues beneath it or its open Dispatch
+	// children (record.HoldForChildren). A hold of either of
 	// the last two is no architect's to retry or escalate: a later version of the plan
 	// starts a stopped task again, and a parent's retro starts once none of those holds it. A
 	// caller below OwnerPlanContract is served no reason for those two (withoutUnadmittedHoldReason).
@@ -961,19 +961,6 @@ type Issue struct {
 	// below the contract entry that added it (pullRequestsContract) is served no `pullRequests` and
 	// reads PullRequest alone (withoutPullRequests).
 	PullRequests []SetPullRequestView `json:"pullRequests,omitempty"`
-	DesignGate   *GateView            `json:"designGate,omitempty"`
-	// GatedSteps is the tree's design gate as this issue stands in it: one entry for each step
-	// the tree is gated on (record.TreeSteps), in the order the deployment gates them with a
-	// criteria row the root's architect registered beside a deployment that gates spec and not
-	// criteria after them (contract 55). It is absent, as the gate itself is, for an issue that
-	// is not its tree's root, for a deployment that gates no step and for an issue the workflow
-	// does not record, so the wire never carries an empty list. DesignGate is unchanged beside it:
-	// it is the spec step's row, which every reader that asks one question of one gate still takes.
-	// A caller below gateBasisContract is served no GatedSteps on an issue any step of which reads
-	// `open_on_basis` or `pending_on_basis`, since no word such a caller knows is true of that step
-	// (api's shapeIssue: the band withoutGateBasis and the value strip
-	// withoutUnadmittedStepStatuses).
-	GatedSteps []GatedStepView `json:"gatedSteps,omitempty"`
 	Slot       *SlotView       `json:"slot,omitempty"`
 	// WaitingLine is where this issue stands in `admission.waiting` (contract 58). It is present
 	// only for an issue that list names, a slot holder whose work came back among them, and
@@ -1064,7 +1051,7 @@ type Issue struct {
 	EntryConfirmedAt *time.Time `json:"entryConfirmedAt,omitempty"`
 	// ArchitectStalls is, for a tree's own root, every arm of the daemon's architect-stalled
 	// reading that holds for that root's architect at this read, in the order the controller is
-	// told them: `took-nothing`, `claim-unreachable` and `slow-before-gate`
+	// told them: `took-nothing`, `claim-unreachable` and `slow-design`
 	// (record.ArchitectStallArm). It is the reading the admission pass wakes the controller from
 	// (admit.Admission.ArchitectStallArms, the same reads and the same three predicates), made in
 	// this state's own snapshot, and it carries an arm whether or not the controller was told of
@@ -1947,159 +1934,6 @@ func (p SetPullRequestView) MarshalJSON() ([]byte, error) {
 	}{wire: wire(p.PullRequestView), Task: p.Task, Linked: p.Linked})
 }
 
-// GateView is the design gate: the spec document, the version Dispatch currently holds, and the
-// version a human approved. ApprovedVersion is nil until someone approves one. With a Dispatch that
-// sends no digest verdict the gate is open exactly when it equals CurrentVersion; with one that
-// does, the gate can stand open with ApprovedVersion below CurrentVersion, where Dispatch reports
-// that approval current for the latest version (dispatch://INFRA-6065, R1 and R5), so a reader of
-// whether the gate is open reads the step's status in GatedSteps, not these two numbers. A spec
-// step that stands open on an ancestor's approval (dispatch://INFRA-3320, R1) holds the version its
-// root registered there, which no person approved: the step's entry in GatedSteps reads
-// `open_on_basis` and names that approval.
-type GateView struct {
-	ArtifactID      string `json:"artifactId"`
-	CurrentVersion  int    `json:"currentVersion"`
-	ApprovedVersion *int   `json:"approvedVersion"`
-}
-
-// GatedStepStatus is where one step of a tree's design gate (record.TreeSteps) stands, as the
-// issue's gate records say it: the six answers a record can give.
-type GatedStepStatus string
-
-const (
-	// GatedStepUnregistered is a step the deployment gates that the issue holds no gate record
-	// for: its architect has registered no document for that step, and the step holds the tree's
-	// work until it does.
-	GatedStepUnregistered GatedStepStatus = "unregistered"
-	// GatedStepWaiting is a registered step whose current document version no person has reviewed:
-	// the approval or the changes request it records, if any, is of a version below the current
-	// one, which a newer version of the document left behind, and no digest verdict of Dispatch
-	// reports that approval current for it. It waits on a person.
-	GatedStepWaiting GatedStepStatus = "waiting"
-	// GatedStepApproved is a step whose approval by a person stands for its current document
-	// version, which lets the tree's work past the step: an approval of that version, or, with a
-	// Dispatch that sends a digest verdict, an approval of an older version (ApprovedVersion below
-	// CurrentVersion) that Dispatch reports current for it (dispatch://INFRA-6065, R1 and R5). It is
-	// the standing the daemon last told (record.ToldStanding), so a step whose newer version owes
-	// Dispatch's digest keeps the word until the digest settles it.
-	GatedStepApproved GatedStepStatus = "approved"
-	// GatedStepChangesRequested is a step whose reviewer asked for changes at its current document
-	// version, which the architect was told of; ChangesReason carries the reason the reviewer gave.
-	GatedStepChangesRequested GatedStepStatus = "changes_requested"
-	// GatedStepOpenOnBasis is a step that stands open on an ancestor's approval
-	// (record.DesignGate.OnBasis): its root's architect registered the current version of the
-	// root's document on a person's approval of the ancestor's document, which Basis names, and
-	// no person approved the root's own version. It lets the tree's work past the step as an
-	// approval does, and is no person's approval of the root.
-	GatedStepOpenOnBasis GatedStepStatus = "open_on_basis"
-	// GatedStepPendingOnBasis is a step that waits, closed, on an ancestor's open approval request
-	// (record.DesignGate.PendingOnBasis), which Basis names with its ask id: the person's approval
-	// of that version opens the step, and the step asks for no approval of the root's own.
-	GatedStepPendingOnBasis GatedStepStatus = "pending_on_basis"
-)
-
-// GatedStepView is one step of a tree's design gate (record.TreeSteps) as its root stands in it:
-// the step, the document its architect registered for the step, that document's current version,
-// the version a person approved, where the step stands and, for a step whose reviewer asked for
-// changes, the reason they gave. A step nobody has registered carries no document, no version and
-// no approval. A step `approved` can carry an ApprovedVersion below its CurrentVersion, where
-// Dispatch reports that approval current for the current version (GatedStepApproved). A step open
-// on an ancestor's approval carries the root's version registered as its ApprovedVersion, which the
-// planner reads as the version its tree works from, and Basis beside it says that no person
-// approved that version; a step pending on an ancestor's request carries the version a person
-// approved of the root's own document, if any, and Basis names the request.
-type GatedStepView struct {
-	Step            record.DesignStep `json:"step"`
-	ArtifactID      string            `json:"artifactId,omitempty"`
-	CurrentVersion  int               `json:"currentVersion,omitempty"`
-	ApprovedVersion *int              `json:"approvedVersion"`
-	Status          GatedStepStatus   `json:"status"`
-	ChangesReason   string            `json:"changesReason,omitempty"`
-	Basis           *GatedStepBasis   `json:"basis,omitempty"`
-}
-
-// GatedStepBasis is the ancestor's approval a step stands open on, or the ancestor's open approval
-// request it waits on (record.GateBasis): the ancestor issue, its document and a version of it. For
-// an approval, Version is the ancestor's latest version when the root registered, whose approval by
-// a person Dispatch reported standing then: the version that person approved, or, with a Dispatch
-// that sends a digest verdict, a later one Dispatch reported that approval current for
-// (dispatch://INFRA-6065, R5), so it names no version a person approved; who gave the approval as
-// Dispatch names an actor and Dispatch's time of it, where Dispatch gave one, ride beside it. For a
-// request, Version is the version the request asks a person to approve, beside its ask id. It is
-// present only on a step whose status is GatedStepOpenOnBasis or GatedStepPendingOnBasis.
-type GatedStepBasis struct {
-	Issue      string     `json:"issue"`
-	ArtifactID string     `json:"artifactId"`
-	Version    int        `json:"version"`
-	Approver   string     `json:"approver,omitempty"`
-	ApprovedAt *time.Time `json:"approvedAt,omitempty"`
-	AskID      string     `json:"askId,omitempty"`
-}
-
-// gatedStepBasisOf is basis as a step's entry names it.
-func gatedStepBasisOf(basis record.GateBasis) *GatedStepBasis {
-	view := &GatedStepBasis{Issue: basis.Issue, ArtifactID: basis.ArtifactID, Version: basis.Version, Approver: basis.Approver,
-		ApprovedAt: instant(basis.Approval.At)}
-	if basis.Pending != nil {
-		view.AskID = basis.Pending.Ask
-	}
-	return view
-}
-
-// GatedStepViewsOf is steps, the design-gate steps one tree is gated on (record.TreeSteps), as
-// its root stands in them: gates are that issue's gate rows by step (record.Store.GatesOf), and
-// the answer is one entry for each step, in the order steps names them, never nil.
-//
-// The entries are the tree's steps and not the issue's rows. A row of a step the deployment no
-// longer gates stays in the record — a deployment that gates that step again reads its true
-// state — and appears in no entry here, because it holds no work: every reader of the gate asks
-// the tree's steps (classify.DesignGatesOpen). A criteria row the architect registered beside a
-// deployment that gates spec and not criteria is one of the tree's steps, because it holds the
-// work, so the caller passes record.TreeSteps' answer and the row is an entry. A step with no row
-// is the other direction, and is answered unregistered: it holds the tree's work, so a reader must
-// see it.
-//
-// A step on an ancestor's basis is read before the person's review, so a step a basis opened is
-// never answered `approved`, the word for a person's approval, and a step waiting on the
-// ancestor's request never `waiting`, which would send its architect to ask a person for an
-// approval of its own (dispatch://INFRA-3320, R2).
-//
-// A step reads open by the standing the daemon last told (record.ToldStanding), the standing its
-// architect and its tree were told, rather than by the rule the work it holds reads
-// (record.GateOpen): with a Dispatch that sends a digest verdict, a newer version that owes its
-// digest holds the work while the told standing stays as it was, so the step keeps the word it
-// was last told, `approved` or `open_on_basis`, until the digest settles it (dispatch://INFRA-6065,
-// R3). With a Dispatch that sends none the two are one rule.
-func GatedStepViewsOf(steps []record.DesignStep, gates map[record.DesignStep]record.DesignGate) []GatedStepView {
-	views := make([]GatedStepView, 0, len(steps))
-	for _, step := range steps {
-		gate, registered := gates[step]
-		if !registered {
-			views = append(views, GatedStepView{Step: step, Status: GatedStepUnregistered})
-			continue
-		}
-		view := GatedStepView{
-			Step:            step,
-			ArtifactID:      gate.ArtifactID,
-			CurrentVersion:  gate.LatestVersion,
-			ApprovedVersion: gate.ApprovedVersion,
-			Status:          GatedStepWaiting,
-		}
-		switch {
-		case gate.PendingOnBasis():
-			view.Status, view.Basis = GatedStepPendingOnBasis, gatedStepBasisOf(*gate.Basis)
-		case gate.OnBasis() && record.ToldStanding(gate):
-			view.Status, view.Basis = GatedStepOpenOnBasis, gatedStepBasisOf(*gate.Basis)
-		case record.ToldStanding(gate):
-			view.Status = GatedStepApproved
-		case gate.ToldChangesVersion != nil && *gate.ToldChangesVersion == gate.LatestVersion:
-			view.Status, view.ChangesReason = GatedStepChangesRequested, gate.ToldChangesReason
-		}
-		views = append(views, view)
-	}
-	return views
-}
-
 // SlotView is the admission slot the issue occupies and when it took it, and what the issue is
 // doing with it: its holder state (record.HolderState, the word `admission.slots` counts it
 // under) and when it entered that state, absent where the record holds no such time.
@@ -2183,7 +2017,7 @@ type WhyView struct {
 }
 
 // WhyState is the word WhyView.State carries, a closed set a reader branches on, so it is a type
-// of its own as GatedStepStatus is: a word no daemon writes cannot be put in the field by
+// of its own: a word no daemon writes cannot be put in the field by
 // mistake. A word added to it is a change of the wire that the daemon's own contract number
 // covers (version.go), since a reader before it parses the four with a strict enum.
 type WhyState string

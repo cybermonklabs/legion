@@ -249,7 +249,7 @@ type DispatchIssue struct {
 	// issue's state from such an event changes nothing: the workflow records no child under a live
 	// tree, and admission records no root, queues no handover and wakes nobody. Every other part
 	// of a handler runs as for any event: the copy's own fences refuse the older reading, and the
-	// workflow's set-back retirement and pending-basis cue and admission's rank observation run.
+	// workflow's set-back retirement and admission's rank observation run.
 	OutdatedBy int64
 }
 
@@ -492,48 +492,36 @@ func (ChildAdoption) namedIssue() (string, bool) { return "", false }
 
 func (f DispatchIssue) namedIssue() (string, bool) { return f.Key, true }
 
-// DispatchArtifactKind identifies the four Dispatch artifact observations that affect a gate.
+// DispatchArtifactKind identifies the three Dispatch observations of a design document: a person's
+// approval, a changes request and a new version.
 type DispatchArtifactKind string
 
 const (
 	DispatchArtifactApproved         DispatchArtifactKind = "approved"
 	DispatchArtifactChangesRequested DispatchArtifactKind = "changes_requested"
 	DispatchArtifactVersion          DispatchArtifactKind = "version"
-	// DispatchArtifactDigest is Dispatch's verdict on a version (artifact.digest): whether the
-	// approval of the document stands for that version (DispatchArtifact.Verdict).
-	DispatchArtifactDigest DispatchArtifactKind = "digest"
 )
 
-// DispatchArtifact records one review, version or digest event for a registered design document,
-// from a live event or from the daemon's own read of Dispatch's approval (the gate seed). Every
-// source applies alike: a key per review, not the source, keeps the architect from hearing one changes
-// request twice (the workflow's tellChanges). Mark places the event in the issue's Dispatch event log: the event's
-// sequence and Dispatch's time of it, from the event itself, or, for a review, from the read's
-// latest review (dispatch.Approval's Seq and At), whichever of them that read gave. A version the
-// gate seed read from Dispatch carries none, and says instead whether that read showed the
-// document's approval request waiting on the agent (RequestWaitsOnAgent), which is what a newer
-// version does to it: a version with neither a mark nor that cannot be placed against a root's
-// wait on its gate, and answers none. Actor is the event's actor: for a review, the person who
-// reviewed, named on the notice the review sends, since that notice goes to the controller when
-// nobody in its tree can hear it (the daemon's parkDecision); the gate seed's read names the
-// reviewer that read found (ReadApproval).
+// DispatchArtifact records one review or version event of a document, as the live consumer and the
+// boot catch-up decode it. A key per review keeps the architect from hearing one changes request
+// twice (the workflow's tellChanges). Mark places the event in the issue's Dispatch event log: the
+// event's sequence and Dispatch's time of it. Actor is the event's actor: for a review, the person
+// who reviewed, named on the notice the review sends, since that notice goes to the controller when
+// nobody in its tree can hear it (the daemon's parkDecision).
 type DispatchArtifact struct {
-	Key                 string
-	ArtifactID          string
-	Kind                DispatchArtifactKind
-	Version             int
-	Reason              string
-	Mark                record.EventMark
-	RequestWaitsOnAgent bool
+	Key        string
+	ArtifactID string
+	Kind       DispatchArtifactKind
+	Version    int
+	Reason     string
+	Mark       record.EventMark
 	// Actor is who Dispatch names as having made the review: the event's own actor, decoded from an
 	// artifact.approved or artifact.changes_requested event wherever one is decoded (the live
-	// consumer, the boot catch-up's DecodeDispatchEvent). It is zero for a version event; a fact the
-	// gate seed builds from its read of Dispatch's approval names the reviewer that read showed
-	// (ReadApproval). An approval opens a gate only where Dispatch records it as a person's
-	// (OpensGate: dispatch.ByPerson of Actor and ReviewKind), and a person's own approval of a
-	// parked labelled root's primary document (PersonApproval) is what has the workflow queue that
-	// root; a review a session, an App or Dispatch itself wrote, and a plan review, open and queue
-	// nothing.
+	// consumer, the boot catch-up's DecodeDispatchEvent). It is zero for a version event. An
+	// approval counts only where Dispatch records it as a person's (ApprovedByPerson:
+	// dispatch.ByPerson of Actor and ReviewKind), and a person's own approval of a parked labelled
+	// root's primary document (PersonApproval) is what has the workflow queue that root; a review a
+	// session, an App or Dispatch itself wrote, and a plan review, approve and queue nothing.
 	Actor dispatch.Actor
 	// ReviewKind, CarriesVersion and CarryKnown are Dispatch's record of the review, decoded from
 	// the payload of artifact.approved and artifact.changes_requested as dispatch.Review holds its
@@ -541,7 +529,7 @@ type DispatchArtifact struct {
 	// `kind` key), the version of the person's approval the review is Dispatch's carry of (nil for
 	// a review that is no carry, Carry), and whether the payload holds the `carries_version` key at
 	// all. A carry is told by CarriesVersion alone, never by the words of its reason. Kind above
-	// keeps its meaning: an approval, a changes request, a version or a digest.
+	// keeps its meaning: an approval, a changes request or a version.
 	ReviewKind     *string
 	CarriesVersion *int
 	CarryKnown     bool
@@ -549,8 +537,8 @@ type DispatchArtifact struct {
 	// the daemon's workflowRuntime.prepareArtifact, for a person's own approval that is no carry
 	// (PersonApproval), outside the fact lock: the issue's row in the listing of its project's
 	// parked labelled issues (dispatch.Client.ParkedLabelled). It is nil for an issue that listing
-	// holds no row of, which is not parked or carries no label, and for every other fact, a seed's
-	// or the boot catch-up's among them. MayQueueHandover reads its parent, label, status and
+	// holds no row of, which is not parked or carries no label, and for every other fact, the boot
+	// catch-up's among them. MayQueueHandover reads its parent, label, status and
 	// primary document, for the preparation to decide whether to read the issue's event log and
 	// for the workflow to decide whether the approval queues the root: a nil view queues nothing
 	// and is never an error, since nothing but that decision reads it.
@@ -561,130 +549,17 @@ type DispatchArtifact struct {
 	// (NeedsEventLog). It is 0 when no later event changed the status, and for every fact
 	// nothing read the log for.
 	StatusChangedSeq int64
-	// The hash-gate fields (R1 of dispatch://INFRA-6065): each nil or zero where the event or the
-	// read sent none, which is a Dispatch that gives no verdict and keeps today's rules.
-	// DigestOwed is an artifact.version's or a read's digest_owed, whether Dispatch still owes the
-	// digest of the version. Verdict is a digest's approval_current, or a read's verdict at its
-	// latest version: whether the approval stands for that version. VerdictMark is a read's mark of
-	// that verdict; a digest's verdict takes the event's Mark. Latest is a read's latest_version.
-	// ContentSHA256 is the version's digest an artifact.version or an artifact.digest names,
-	// CurrentSHA256 the latest version's a read names, and ApprovedSHA256 the approved version's an
-	// artifact.digest names. A digest's approved_version is read for nothing: the version approved
-	// stays the one of the approval the gate applied.
-	DigestOwed     *bool
-	Verdict        *bool
-	VerdictMark    record.EventMark
-	Latest         int
-	ContentSHA256  string
-	CurrentSHA256  string
-	ApprovedSHA256 string
 }
 
 func (f DispatchArtifact) namedIssue() (string, bool) { return f.Key, true }
 
-// IsRead says whether the fact is a read of Dispatch's approval (the gate seed's) rather than a
-// live event: a read carries Dispatch's latest version (Latest), and a live event none.
-func (f DispatchArtifact) IsRead() bool { return f.Latest > 0 }
-
-// ApprovalRead is what a read of a document's approval on Dispatch records (ReadApproval): the
-// review the read shows, what it found of Dispatch's hash gate, and its verdict at the latest
-// version.
-type ApprovalRead struct {
-	// Kind is the review the read shows: an approval (DispatchArtifactApproved), a changes request
-	// of the latest version (DispatchArtifactChangesRequested), or neither (DispatchArtifactVersion).
-	// Version is the version of that approval or changes request, and the latest version for
-	// neither. Mark is where Dispatch recorded the review, Actor who gave it and Reason a changes
-	// request's reason, each zero for neither.
-	Kind    DispatchArtifactKind
-	Version int
-	Mark    record.EventMark
-	Actor   dispatch.Actor
-	Reason  string
-	// DigestOwed and CurrentSHA256 are the read's digest_owed and current_sha256, nil and "" from
-	// a Dispatch that sends no digest_owed. Verdict is the read's verdict at its latest version
-	// where Dispatch owes no digest, nil otherwise, and VerdictMark its mark.
-	DigestOwed    *bool
-	CurrentSHA256 string
-	Verdict       *bool
-	VerdictMark   record.EventMark
-	// ReviewKind, CarriesVersion and CarryKnown are Dispatch's record of the latest review the read
-	// found, as dispatch.Approval holds its Kind, CarriesVersion and CarryKnown. Refused says the
-	// read showed an approval that Dispatch does not record as a person's (RefusedApproval), which
-	// it reads as no approval; the reader that made the read logs it (NotAPersonsApprovalLine).
-	ReviewKind     *string
-	CarriesVersion *int
-	CarryKnown     bool
-	Refused        bool
-}
-
-// ReadApproval is what a read of approval records, the one rule of both readers of a gated
-// document's approval, register_gate (api's gateRegister) and the gate seed (the outbox's
-// seedGateDocument), so the two record the same of one Dispatch body. since is the issue's last_seq
-// the reader read before the approval, readAt the read's own time, and carried says the read is of
-// a carried copy's document, an old root's.
-//
-// The review is approval.version where Dispatch shows a person's approval (the one rule of who
-// approved, dispatch.Approval.ByPerson): in hash mode (Dispatch sends digest_owed) wherever state
-// is approved, of whatever version, with its reviewer (approval.By), since a read records
-// approval.version as the approved version and never records the latest version as approved, also
-// while a digest is owed; in version mode only an approval of the latest version
-// (dispatch.Approval.Stands), as before. Otherwise it is a changes request of the latest version,
-// with its reason, else none, at the latest version. The review is marked where Dispatch recorded
-// it (approval.Seq, approval.At). An approval that is no person's (by a session, an App, Dispatch
-// itself, nobody, or a plan review) reads as none, and the read says it refused it (Refused).
-//
-// Where Dispatch sends digest_owed false, the read gives its verdict at its latest version: whether
-// a person's approval stands (dispatch.Approval.Stands and ByPerson), marked at a sequence floor
-// and the read's own time, each raised to the review's where Dispatch's runs ahead, so no review
-// the read shows is marked after the verdict, and every event the read does not show, a review
-// whose transaction began before the read and committed after it among them, has a later sequence
-// and is ordered after the verdict. The floor is since, or the review's sequence where it is
-// higher; a carried copy's read takes the review's sequence alone, a place in the old root's event
-// log, since its since is the copy's and no place in that log. A read that owes the digest, and
-// one of a Dispatch that sends no digest_owed, give no verdict: nil and the zero mark.
-func ReadApproval(approval dispatch.Approval, since int64, readAt time.Time, carried bool) ApprovalRead {
-	read := ApprovalRead{Kind: DispatchArtifactVersion, Version: approval.LatestVersion, ReviewKind: approval.Kind,
-		CarriesVersion: approval.CarriesVersion, CarryKnown: approval.CarryKnown, Refused: RefusedApproval(approval)}
-	review := record.EventMark{Seq: approval.Seq, At: approval.At}
-	changes, reason := approval.ChangesRequestedLatest()
-	hash := approval.DigestOwed != nil
-	person := approval.ByPerson()
-	switch {
-	case person && approval.State == "approved" && approval.Version != nil && (hash || approval.Stands()):
-		read.Kind, read.Version, read.Mark, read.Actor = DispatchArtifactApproved, *approval.Version, review, approval.By
-	case changes != 0:
-		read.Kind, read.Version, read.Mark, read.Actor, read.Reason = DispatchArtifactChangesRequested, changes, review, approval.By, reason
-	}
-	if !hash {
-		return read
-	}
-	read.DigestOwed = approval.DigestOwed
-	if approval.CurrentSHA256 != nil {
-		read.CurrentSHA256 = *approval.CurrentSHA256
-	}
-	if *approval.DigestOwed {
-		return read
-	}
-	floor := max(since, approval.Seq)
-	if carried {
-		floor = approval.Seq
-	}
-	stands := person && approval.Stands()
-	read.Verdict, read.VerdictMark = &stands, record.EventMark{Seq: floor, At: readAt}
-	if approval.At.After(readAt) {
-		read.VerdictMark.At = approval.At
-	}
-	return read
-}
-
 // NotAPersonsApprovalLine is the line that names an approval Dispatch does not record as a
-// person's (dispatch.ByPerson): it opens no gate, ends no wait and queues no root. One cause has
-// one message text, whichever reader passes over such an approval, so the constant lives here,
-// beside ReadApproval: the workflow, the outbox and api all write it, and api does not import
-// the workflow. Each reader that decides on who approved writes it once for each such approval a
-// read of its own showed, right after that read, with the review's fields (ReviewAttrs):
-// LogRefusedApproval for a read of a document's approval, LogRefusedReview for a review of the
-// document's list.
+// person's (dispatch.ByPerson): it starts no implementation, ends no wait and queues no root. One
+// cause has one message text, whichever reader passes over such an approval, so the constant lives
+// here, beside the rule of who approved, which every reader of an approval imports. Each reader
+// that decides on who approved writes it once for each such approval a read of its own showed,
+// right after that read, with the review's fields (ReviewAttrs): LogRefusedApproval for a read of a
+// document's approval, LogRefusedReview for a review of the document's list.
 const NotAPersonsApprovalLine = "intake: an approval Dispatch does not record as a person's opens nothing"
 
 // RefusedApproval says whether approval, a read of a document's approval, shows an approval that
@@ -764,21 +639,21 @@ func pointedValue[T any](p *T) any {
 	return *p
 }
 
-// PersonApproval says whether the review is an approval a person made themselves: an approval that
-// opens a gate (OpensGate) and is no carry (Carry). It is the one review the daemon reads the
-// issue for when it prepares the fact, and the one that can queue a parked labelled root as the
-// person's handover, so the read side and the deciding side test one predicate. A carry is
-// Dispatch's bookkeeping of an earlier approval, not a person's new act, so it queues no parked
-// root.
+// PersonApproval says whether the review is an approval a person made themselves: an approval
+// Dispatch records as a person's (ApprovedByPerson) that is no carry (Carry). It is the one review
+// the daemon reads the issue for when it prepares the fact, and the one that can queue a parked
+// labelled root as the person's handover, so the read side and the deciding side test one
+// predicate. A carry is Dispatch's bookkeeping of an earlier approval, not a person's new act, so
+// it queues no parked root.
 func (a DispatchArtifact) PersonApproval() bool {
-	return a.OpensGate() && !a.Carry()
+	return a.ApprovedByPerson() && !a.Carry()
 }
 
-// OpensGate says whether the review is an approval that opens a gate: an approval that Dispatch
-// records as a person's (dispatch.ByPerson of Actor and ReviewKind), the person's own or
-// Dispatch's carry of it, since a carry keeps the actor and the kind of the approval it carries.
-// An approval that is no person's opens nothing (NotAPersonsApprovalLine).
-func (a DispatchArtifact) OpensGate() bool {
+// ApprovedByPerson says whether the review is an approval that Dispatch records as a person's
+// (dispatch.ByPerson of Actor and ReviewKind), the person's own or Dispatch's carry of it, since a
+// carry keeps the actor and the kind of the approval it carries. An approval that is no person's
+// approves nothing (NotAPersonsApprovalLine).
+func (a DispatchArtifact) ApprovedByPerson() bool {
 	return a.Kind == DispatchArtifactApproved && dispatch.ByPerson(a.Actor, a.ReviewKind)
 }
 
@@ -808,135 +683,47 @@ func (a DispatchArtifact) MayQueueHandover() bool {
 	return topOfATree(a.Key, parent) && view.HandedOver && dispatch.Parked(view.Status) && view.PrimaryArtifactID == a.ArtifactID
 }
 
-// GateAboveDispatch is the gate seed of a generation (Generation) finding the document at a version
-// below the one the seed was queued at (Above): Read is what the seed read of Dispatch, as the fact
-// it would otherwise apply, at Dispatch's latest version. Dispatch's versions only rise and the
-// seed reads after the daemon applied whatever moved the gate, so the gate stands above any version
-// Dispatch wrote, and is reset to Dispatch's.
-type GateAboveDispatch struct {
+// ApprovalRead is the approval seed's read of Dispatch (record.ApprovalSeed) for the tree root Root
+// at its generation Generation: each design document Dispatch names on the root, with the newest
+// version of it a person approved. The workflow judges whether the tree's implementation may start
+// from this read alone (record.RequiredSteps over the read's documents), writes the record of each
+// document from it (record.Store.PutApproval), and starts the tasks of the tree that wait on
+// approval where the read shows it. The record of the documents is a cache that Dispatch's later
+// reviews make stale, so it never holds or releases work; only a read does.
+type ApprovalRead struct {
+	Root       string
 	Generation uint64
-	Above      int
-	Read       DispatchArtifact
+	Documents  []ApprovalDocument
 }
 
-func (f GateAboveDispatch) namedIssue() (string, bool) { return f.Read.Key, true }
+func (f ApprovalRead) namedIssue() (string, bool) { return f.Root, true }
 
-// BasisReview is one review of an ancestor's document that a seed read from Dispatch for a step on
-// that ancestor's approval (dispatch://INFRA-3320, R1 and R3): where Dispatch recorded it in the
-// ancestor's event log (Mark: its time, and its sequence where the read gave one: the review list
-// gives none, so only the review the document's approval shows carries it), who gave it (Actor),
-// and the reason it gave (dispatch.Review.Reason), "" for none.
-type BasisReview struct {
-	Mark   record.EventMark
-	Actor  dispatch.Actor
-	Reason string
-}
-
-// AncestorRead is Dispatch's view now of the issue of an ancestor whose approval request a step
-// of another root waits on, read as register_gate reads it (dispatch://INFRA-3320, R1's first
-// condition): its status, and whether it carries dispatch.LegionLabel (dispatch.Issue.HandedOver).
-type AncestorRead struct {
-	Status     string
-	HandedOver bool
-}
-
-// BasisRead is Dispatch's state now of what a step waits on, closed, when it waits on an
-// ancestor's request for a person's approval of a version of the ancestor's document
-// (dispatch://INFRA-3320, R1): the document's approval as Dispatch derives it (Approval: its
-// latest version, its latest review with that review's sequence, time and reviewer, and the
-// request open on it), the ancestor's issue (Ancestor), and, where the approval shows that request
-// no longer open with no approval of the version (workflow's RequestClosed), the request's close as
-// Dispatch records it (Closed; nil for every other read). The step's pending-basis seed reads it
-// (PendingBasisRead), which every event that is a cue for the step queues (workflow's
-// pendingBasisCue), and the workflow opens or ends the wait from it alone, never from the event:
-// an event delivered late, or replayed, says what Dispatch was when it was written, and the read
-// says what Dispatch is.
-type BasisRead struct {
-	Approval dispatch.Approval
-	Ancestor AncestorRead
-	Closed   *BasisClose
-	// Reviews is every review of the document, newest first (dispatch.Client.Reviews), read where
-	// Approval is a person's carry that stands at a version above the basis version and carries a
-	// version below it, for dispatch.CarryOpens to find whether Dispatch carried the same approval
-	// onto the basis version; nil for every other read.
-	Reviews []dispatch.Review
-}
-
-// BasisClose is the close of the approval request a step waits on, read from Dispatch by the ask's
-// id (dispatch.Client.Ask) where the approval shows the request closed with no approval of the
-// version: who closed it (Actor, the person its answer names for an answered ask or the actor its
-// resolution names for a resolved one, zero where Dispatch names none) and in what state (State,
-// `answered` or `resolved`), as DispatchAskClosed.Actor and State hold them for the ask.* event of
-// that close. The end of the wait names that actor as the one who closed the request (workflow's
-// judgeBasisRead).
-type BasisClose struct {
-	Actor dispatch.Actor
-	State string
-}
-
-// PendingBasisRead is the pending-basis seed's read (record.PendingBasisSeed) of the ancestor's
-// document a root's step waits on, closed, at the version the step names: the root (Issue), its
-// step, its own document (ArtifactID), the generation that registered the step and when that wait
-// registered (RegisteredAt, the seed's own, which record.PendingBasisSeedOf normalized once to the
-// precision the store keeps); the ancestor's document, the version and the approval request the
-// step waits on; and Dispatch's state of the document and of the ancestor's issue (Read), which
-// the workflow judges by its one verdict (workflow's judgeBasisRead): the one fact that opens or
-// ends such a wait on what Dispatch shows.
-//
-// It is a fact of its own and never the gate seed's (intake.DispatchArtifact), whose rows are the
-// root's own document's: applied as one of those, the ancestor's read would reach the ancestor's
-// own gate as well. The workflow applies it only to a step of that generation still pending on
-// that request and registration, so a read of a wait that has ended or opened since changes
-// nothing.
-type PendingBasisRead struct {
-	Issue           string
+// ApprovalDocument is one design document of a root as the approval seed read it: its step (the
+// root's primary document or its Verification document), the document, and the newest version of
+// it a person approved (dispatch.ByPerson), 0 where no person approved one, with where Dispatch
+// recorded that approval in the root's event log (Mark: its time, and its sequence where the read
+// gave one) and who gave it (Actor). A later draft replaces no approved version, so the version
+// approved can be below the document's latest.
+type ApprovalDocument struct {
 	Step            record.DesignStep
-	Generation      uint64
-	RegisteredAt    time.Time
 	ArtifactID      string
-	BasisArtifactID string
-	BasisVersion    int
-	Ask             string
-	Read            BasisRead
+	ApprovedVersion int
+	Mark            record.EventMark
+	Actor           dispatch.Actor
 }
 
-func (f PendingBasisRead) namedIssue() (string, bool) { return f.Issue, true }
-
-// BasisChangesRead is the gate seed's read (record.GateSeed) of the ancestor's document a root's
-// step stands open on: a person's changes request on the version the step's basis names, which
-// Dispatch recorded after the approval the step opened on (Changes). Nothing done to the
-// ancestor's document moves an open step (R3), so the workflow only tells it, as the live event of
-// that review tells it (basis-changes-requested, once per review), and only for a step of that
-// generation standing open on that same basis. The root is Issue, and Step its step.
-type BasisChangesRead struct {
-	Issue           string
-	Step            record.DesignStep
-	Generation      uint64
-	BasisArtifactID string
-	BasisVersion    int
-	Changes         BasisReview
+// ApprovalUnread is the approval seed of the tree root Root at its generation Generation still
+// failing to read Dispatch at the seed's deadline (record.ApprovalSeed.Deadline), with why its last
+// read failed (Reason). The seed finishes without a read, so the workflow tells the root's
+// architect, whose tasks that wait on approval go on waiting: no read showed their approval.
+type ApprovalUnread struct {
+	Root       string
+	Generation uint64
+	Deadline   time.Time
+	Reason     string
 }
 
-func (f BasisChangesRead) namedIssue() (string, bool) { return f.Issue, true }
-
-// ReparentRead is the re-parent seed's read (record.ReparentSeed) of the new Dispatch parent of a
-// root that ran as a tree of its own and that a person made a child of a live tree: the root
-// (Issue), the parent, the root of the live tree the parent is in (Tree), and why the root stays a
-// tree of its own (Ran). BasisVersion is the version of the parent's primary document that R1's
-// path can rest the root on (dispatch://INFRA-3320, R1 and R2): the document's latest version,
-// where a person approved that version, the parent carries the legion label, Dispatch shows it
-// neither retro nor done, and that version marks requirement blocks. It is 0 where any of those
-// fails. The workflow posts the message on the root and tells the architect of Tree, and names
-// R1's path only where BasisVersion is set.
-type ReparentRead struct {
-	Issue        string
-	Parent       string
-	Tree         string
-	Ran          string
-	BasisVersion int
-}
-
-func (f ReparentRead) namedIssue() (string, bool) { return f.Issue, true }
+func (f ApprovalUnread) namedIssue() (string, bool) { return f.Root, true }
 
 // DispatchAskOpened is an ask a session or a person opened on an issue, with its kind (Kind:
 // record.AskQuestion, record.AskApproval, or "" for a kind this daemon does not know, such as an
@@ -2188,76 +1975,6 @@ type SignOff struct {
 
 func (f SignOff) namedIssue() (string, bool) { return f.Issue, true }
 
-// GateRegistered records a design document and its current version, with what register_gate read
-// of Dispatch's approval of it, so a person's review given before the architect registered is
-// applied at registration, as ReadApproval records it. ApprovedVersion is the version Dispatch
-// showed approved: from a Dispatch that sends no digest_owed only an approval of its latest
-// version, and from one that sends it any approval it shows, of whatever version, and 0 otherwise,
-// with that approval's place in the issue's Dispatch event log (ApprovedMark).
-// ChangesRequestedVersion is the version of a changes request Dispatch showed on its latest
-// version, with its reason and the review's place in the issue's Dispatch event log
-// (ChangesRequestedMark), and 0 otherwise: the gate closes with the architect told.
-// DispatchVersion is the document's latest version as that read found it: Version is the caller's,
-// and the gate is registered at the newer of the two. Since is the issue's event sequence read
-// before the approval, with no time, so every review the read did not show comes after it
-// (record.EventMark.After): a review the gate already applied after Since is newer than the read.
-// RequestAsk is the approval request the read found open (dispatch.Approval.AskID, "" when none
-// was), and RequestWaitsOnAgent says it waited on the agent (a reply or a newer version since it
-// was handed to the person): the registration writes that request's mirror row as the read found
-// it, at Since. ReviewedBy is who gave the review either version names (ReadApproval), zero with
-// neither: the notice the registration sends names that person, since it goes to the controller
-// when nobody in the tree can hear it (the daemon's parkDecision).
-//
-// Basis is the ancestor's approval the registration rests the step on, or, while its Pending is
-// set, the ancestor's open approval request the step waits on (dispatch://INFRA-3320, R1), as
-// register_gate checked it against Dispatch: the ancestor and its document for the step, the
-// version, where Dispatch recorded the person's approval in the ancestor's event log and who gave
-// it (both zero while pending), the ancestor's requirement references the root's checks serve, the
-// architect's reason and the architect session that registered it. Its RegisteredAt is zero: the
-// daemon's own time of the registration is the engine's to stamp as it applies the fact. Basis is
-// nil for a registration with no basis, and for one whose basis a person's approval of the root's
-// own document at the version registered made needless.
-//
-// ViewOf is the view fact of a registration of the spec step (R4): the ancestor whose requirement
-// blocks the root's documents read as a view on, the nearest reviewed ancestor that marks
-// requirement blocks (api's viewOf), "" where there is none or the root is no view on it. A
-// registration of another step reads no view and carries "".
-type GateRegistered struct {
-	Issue string
-	// Step is the design-gate step this registration records, which register_gate resolved
-	// against the deployment's list and bound to ArtifactID (api's gateRegister). The zero value
-	// is the step spec, as it is in the row the registration writes (record.Store.PutGate).
-	Step                    record.DesignStep
-	ArtifactID              string
-	Version                 int
-	ApprovedVersion         int
-	ApprovedMark            record.EventMark
-	ChangesRequestedVersion int
-	ChangesReason           string
-	ChangesRequestedMark    record.EventMark
-	DispatchVersion         int
-	Since                   record.EventMark
-	RequestAsk              string
-	RequestWaitsOnAgent     bool
-	ReviewedBy              dispatch.Actor
-	Basis                   *record.GateBasis
-	ViewOf                  string
-	// DigestOwed, Verdict, VerdictMark and CurrentSHA256 are what the read found of Dispatch's
-	// hash-gate verdict (R1 of dispatch://INFRA-6065), as DispatchArtifact's fields of the same
-	// names say: each nil or zero where the read found none.
-	DigestOwed    *bool
-	Verdict       *bool
-	VerdictMark   record.EventMark
-	CurrentSHA256 string
-	// By and Generation are the architect's register_gate (api's gateRegister): its claim and the
-	// root's generation its route read, which the workflow judges again under the fact lock
-	// (ArchitectRequest). A registration the workflow makes itself carries neither.
-	By         claim.Token
-	Generation uint64
-}
-
-func (f GateRegistered) namedIssue() (string, bool) { return f.Issue, true }
-
 // PlanGiven is the plan the owner of an issue gave Legion with register_plan (api's
 // registerPlan): the blocks of one version of its plan document, as the route read them from
 // Dispatch at that version and held them to plan.Supported and plan.Validate, so a plan either
@@ -2518,23 +2235,12 @@ func (f CloseRoot) Request() (Request, bool) {
 	return Request{Issue: f.Issue, By: f.By, Generation: f.Generation, Owners: record.OwnerAbove, Operation: "close_root"}, f.By != ""
 }
 
-// Request is the root architect's register_gate (api's gateRegister), which only the root's own
-// architect makes (record.ArchitectAbove); a registration the workflow makes itself names no claim
-// and is no architect's request.
-func (f GateRegistered) Request() (Request, bool) {
-	return Request{Issue: f.Issue, By: f.By, Generation: f.Generation, Owners: record.OwnerAbove, Operation: "register_gate"}, f.By != ""
-}
-
 func (f CloseRoot) StaleGeneration(now uint64) *Refusal {
 	return staleGeneration("CLOSE_STALE_GENERATION", "the close", f.Issue, f.Generation, now, "Read the root again before you close it. This close changed nothing.")
 }
 
-func (f GateRegistered) StaleGeneration(now uint64) *Refusal {
-	return staleGeneration("GATE_STALE_GENERATION", "the registration", f.Issue, f.Generation, now, "Register the document again for the run that stands. This registration changed nothing.")
-}
-
 // CloseRoot is a tree root's architect ending its tree before the tree's first phase starts, with
-// the reason it gives: a human decided no change at the design gate, or the issue is moot. By and
+// the reason it gives: a person decided no change on its design, or the issue is moot. By and
 // Generation are the architect's claim and the root's generation its route read (api's
 // closeRoot), which the workflow judges again under the fact lock (ArchitectRequest).
 type CloseRoot struct {
@@ -2834,25 +2540,6 @@ type TaskConfirmed struct {
 }
 
 func (f TaskConfirmed) namedIssue() (string, bool) { return f.Issue, true }
-
-// GateRequestFound is the boot catch-up's read of the approval request Dispatch shows open on a
-// root's registered spec document (dispatch.Approval.AskID), for a gate whose document the asks'
-// mirror holds no approval request of: a gate a daemon of an earlier release registered before the
-// mirror existed, or one whose request the daemon never saw an event of. Since is the issue's
-// Dispatch sequence read before the approval, and WaitsOnAgent says the request waited on the
-// agent. The workflow writes the request's mirror row as the read found it, at Since, when it holds
-// none; when the gate is closed and armed and the request waits on the person, that is the
-// architect's hand-back of the spec, declared as a registration declares it.
-type GateRequestFound struct {
-	Issue        string
-	Generation   uint64
-	ArtifactID   string
-	RequestAsk   string
-	WaitsOnAgent bool
-	Since        int64
-}
-
-func (f GateRequestFound) namedIssue() (string, bool) { return f.Issue, true }
 
 // CatchUpApplied is the boot catch-up of a root finishing: every event of its Dispatch event log
 // up to Through (0 when the catch-up applied nothing and moves no cursor) has been applied. The
@@ -3444,7 +3131,7 @@ func TaskOfNoPlan(issue, task string) *Refusal {
 // hold does.
 func RetryOfStoppedTask(issue, task, reason string) *Refusal {
 	return &Refusal{Status: 409, Code: "TASK_STOPPED", Message: fmt.Sprintf(
-		"%s; a later version of the plan that changes the task starts it again at its first step (register_plan), and a task that never started waits for its gate and its line first. This retry changed nothing.", stoppedSentence(issue, task, reason))}
+		"%s; a later version of the plan that changes the task starts it again at its first step (register_plan), and a task that never started waits for its line first, and for the approval its project requires before an implementation step. This retry changed nothing.", stoppedSentence(issue, task, reason))}
 }
 
 // stoppedSentence is the sentence that says why task of issue was stopped, from reason, the stop
@@ -3468,13 +3155,12 @@ func RetryOfHeldParent(issue string, from phase.Phase, holding string) *Refusal 
 
 // HeldParentWaitsForChildren says why issue, a parent held before its retro (record.HoldForChildren)
 // from the phase from, still waits: what it waits before (HeldParentWaitsBefore), and holding, the
-// first of the three holds on its acceptance that holds it, which names each issue of that hold in
-// the words of the sign-off's refusal of it — the issues beneath it still in the workflow, the
-// roots that rest on its approval still in the workflow, or its open Dispatch children
-// (workflow's acceptanceHold.holding) — and then what starts the retro (HeldParentRetroStarts). It
-// says what is true of the issue for whoever reads it, a person beside a set-back todo included,
-// and carries none of the architect's rules for ending a child, which the architect's own
-// retro-held notice gives.
+// first of the two holds on its acceptance that holds it, which names each issue of that hold in
+// the words of the sign-off's refusal of it — the issues beneath it still in the workflow, or its
+// open Dispatch children (workflow's acceptanceHold.holding) — and then what starts the retro
+// (HeldParentRetroStarts). It says what is true of the issue for whoever reads it, a person beside
+// a set-back todo included, and carries none of the architect's rules for ending a child, which the
+// architect's own retro-held notice gives.
 func HeldParentWaitsForChildren(issue string, from phase.Phase, holding string) string {
 	return fmt.Sprintf("%s waits before %s while %s. %s", issue, HeldParentWaitsBefore(from), holding, HeldParentRetroStarts)
 }
@@ -3494,13 +3180,13 @@ func HeldParentWaitsBefore(from phase.Phase) string {
 // HeldParentRetroStarts is what starts the merge and the retro of a parent held before them
 // (record.HoldForChildren), or its retro alone on a run whose row of run_retros holds
 // retro_beside_merge false (record.RunRetro.RetroBesideMerge), which keeps the retro before the
-// merge: none of the three holds on its acceptance holding it any longer, which Legion reads again
+// merge: neither of the two holds on its acceptance holding it any longer, which Legion reads again
 // at the settle of each fact and at each admission pass, with nobody acting (workflow's
 // StartHeldRetro). The reason beside a held root's set-back todo, the refusal of a release of the
 // hold (HeldParentWaitsForChildren) and the architect's retro-held notice say it in these words.
 const HeldParentRetroStarts = "Legion starts its merger and its retro together, or its retro alone on a run that started before this release, " +
 	"by itself once nothing holds it any longer: no issue beneath it is still in the workflow and not in verifying, " +
-	"no root that rests on its approval is still in the workflow, and no Dispatch child of it is open."
+	"and no Dispatch child of it is open."
 
 // RetryOfHeldParentUntilTreeRuns is the 409 HELD_FOR_CHILDREN refusal of a release of issue's hold
 // where issue, a parent held before its retro (record.HoldForChildren), has no issue holding it any
@@ -4196,14 +3882,13 @@ func recordDuplicate(ctx context.Context, pool store.TxPool, source, eventID str
 // an event, the echo, a nak's redelivery or a replay of a give-up, would otherwise set the issue
 // back to what Dispatch said before. It still reaches every handler, carrying the sequence that
 // outdates it (DispatchIssue.OutdatedBy): the copy's own fences already refuse an older reading,
-// the workflow takes its cue for the steps that wait on the issue (the pending-basis seed) as it
-// does from a recorded issue's older event, and the handlers that change the issue's state hold
-// back, as a recorded issue's record fences them inside each handler (record.Issue.Outdates). A
-// view of an unrecorded issue is outdated below the sequence, or with no sequence once any issue
-// fact applied, and applies nothing; it would miss what Dispatch has said since, a person's
-// withdrawal after the release's write, say. A view of a recorded issue reads no applied sequence:
-// it stands for its delivered event, which the record fences. The mark is settleObserved's alone:
-// one the fact arrives with is cleared first, so no handler trusts a mark intake did not set.
+// and the handlers that change the issue's state hold back, as a recorded issue's record fences
+// them inside each handler (record.Issue.Outdates). A view of an unrecorded issue is outdated below
+// the sequence, or with no sequence once any issue fact applied, and applies nothing; it would miss
+// what Dispatch has said since, a person's withdrawal after the release's write, say. A view of a
+// recorded issue reads no applied sequence: it stands for its delivered event, which the record
+// fences. The mark is settleObserved's alone: one the fact arrives with is cleared first, so no
+// handler trusts a mark intake did not set.
 //
 // Only issue facts count, on either side: the applied sequence rises for an issue event or a view
 // alone, and any other fact of the issue, an answer, a comment, an ask, a claim or a review,

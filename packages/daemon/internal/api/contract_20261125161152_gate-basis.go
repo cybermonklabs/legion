@@ -180,11 +180,9 @@ func init() {
 	registerEntry(contractEntry{
 		id: gateBasisContract, slug: "gate-basis",
 		bands: []stateNarrowing{
-			{contract: gateBasisContract, issue: withoutGateBasis,
-				dropped: "the issues' treeRuns and the gatedSteps of every issue a step of which stands on an ancestor's basis"},
+			{contract: gateBasisContract, issue: withoutGateBasis, dropped: "the issues' treeRuns"},
 		},
 		valueStrips: []valueStrip{
-			{issue: withoutUnadmittedStepStatuses, dropped: droppedStepStatus},
 			{issue: withoutUnadmittedPhases, dropped: droppedPhase},
 		},
 		enumeratedValues: []enumeratedValues{
@@ -196,8 +194,8 @@ func init() {
 				{Value: string(record.HeldAwaitingChildren), Since: gateBasisContract},
 			}},
 			{answer: AnswerState, keyPath: issueKeyPath + "gatedSteps.*.status", values: []EnumeratedValue{
-				{Value: string(GatedStepOpenOnBasis), Since: gateBasisContract},
-				{Value: string(GatedStepPendingOnBasis), Since: gateBasisContract},
+				{Value: "open_on_basis", Since: gateBasisContract},
+				{Value: "pending_on_basis", Since: gateBasisContract},
 			}},
 		},
 	})

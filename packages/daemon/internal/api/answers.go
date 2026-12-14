@@ -199,7 +199,9 @@ var frozenAnswers = []Answer{
 	// OwnerPlanContract's, and the answer it shares is older than it, as the no-content answer is
 	// older than two of its routes. The child route that childRouteRemovedContract removed
 	// answered it too: that route now answers every call with the refusal (removedChildRoute), and
-	// no plugin at that contract calls it.
+	// no plugin at that contract calls it. `gates/register` answers every call with a refusal of
+	// its own from approvalTransitionContract on (removedGateRoute); the row keeps it, since an
+	// entry edits no route a row holds.
 	{ID: AnswerEmptyObject, Routes: []string{
 		"POST /legion/v1/issues/status",
 		"POST /legion/v1/gates/register",
@@ -408,12 +410,9 @@ var stateEnumeratedFields = []EnumeratedField{
 	// object (shaping.go's withoutMergeWait), so no body below 133 carries a value of either.
 	{Answer: AnswerState, KeyPath: "issues.*.mergeWait.mergeState", Values: mergeWaitStates},
 	{Answer: AnswerState, KeyPath: "issues.*.mergeWait.toldState", Values: mergeWaitStates},
-	// `step` and `status` of one row of the deployment's design gate as the issue stands in it
-	// (api.GatedStepView, record.DesignStep). Both arrived with `gatedSteps`, which is served
-	// down below that contract whole (shaping.go's withoutGatedSteps). `status`'s list grew:
-	// `open_on_basis` and `pending_on_basis` arrived at gateBasisContract, and an issue a step of
-	// which reads one is served without its `gatedSteps` below that contract (shaping.go's
-	// withoutUnadmittedStepStatuses).
+	// `step` and `status` of one row of the gated-step view, which gatedStepsContract added and
+	// approvalTransitionContract took off the state: no body of this daemon carries either, and the
+	// rows stay, since an entry adds rows and removes none.
 	{Answer: AnswerState, KeyPath: "issues.*.gatedSteps.*.step", Values: designSteps},
 	{Answer: AnswerState, KeyPath: "issues.*.gatedSteps.*.status", Values: gatedStepStatuses},
 	// `answeredBy` of an `awaiting_person` root's wait, how the wait was answered
@@ -501,8 +500,10 @@ var stateEnumeratedFields = []EnumeratedField{
 	// four facts holds it (api.WhyView.State). It arrived beside the line's own fields and is
 	// served down with them.
 	{Answer: AnswerState, KeyPath: "issues.*.why.state", Values: whyStates},
-	// All three words of `architectStalls` arrived with the key at 146, riding its band: no strip.
-	{Answer: AnswerState, KeyPath: "issues.*.architectStalls.*", Values: valuesFrom(entryTimesContract, record.ArchitectTookNothing, record.ArchitectClaimUnreachable, record.ArchitectSlowBeforeGate)},
+	// All three words of `architectStalls` before approvalTransitionContract arrived with the key at
+	// 146, riding its band: no strip. That entry adds `slow-design`, the arm `slow-before-gate`
+	// became, in its own file, with a strip that serves it down (withoutUnadmittedStallArms).
+	{Answer: AnswerState, KeyPath: "issues.*.architectStalls.*", Values: valuesFrom(entryTimesContract, record.ArchitectTookNothing, record.ArchitectClaimUnreachable, slowBeforeGateArm)},
 	// `reason` of one row of the admission's held list, the one word for why nothing of that
 	// issue runs (api.HeldIssue, record.HeldReason). It arrived with `admission.held`, which is
 	// served down below that contract whole (shaping.go's withoutHeld), so no body below 98
@@ -554,7 +555,10 @@ var waitAnswers = []EnumeratedValue{
 	{Value: string(record.AnsweredByReply), Since: ServingFloor},
 	{Value: string(record.AnsweredByRetraction), Since: ServingFloor},
 	{Value: string(record.AnsweredByTurn), Since: ServingFloor},
-	{Value: string(record.AnsweredByVersion), Since: ServingFloor},
+	// A newer version of the spec a gate wait was on, which no daemon writes from
+	// approvalTransitionContract on, since that wait is gone; it stays recorded, since an entry
+	// adds values and removes none.
+	{Value: "version", Since: ServingFloor},
 }
 
 // strandedStates is every state a claim nothing will wake can be in. `suspended` and `failed`
@@ -680,7 +684,9 @@ var heldReasons = []EnumeratedValue{
 	{Value: string(record.HeldAtWork), Since: heldContract},
 	{Value: string(record.HeldChildrenBeforeRetro), Since: OwnerPlanContract},
 	{Value: string(record.HeldChildrenFirst), Since: heldContract},
-	{Value: string(record.HeldDesignGate), Since: heldContract},
+	// The design gate's word, which no daemon writes from approvalTransitionContract on; it stays
+	// recorded, since an entry adds values and removes none.
+	{Value: "design_gate", Since: heldContract},
 	{Value: string(record.HeldDispatchBlocker), Since: heldContract},
 	{Value: string(record.HeldLabelOff), Since: heldContract},
 	{Value: string(record.HeldRootAwaitingPerson), Since: heldContract},
@@ -775,24 +781,15 @@ var mergeStates = valuesFrom(stateMachineContract, mergeStateWords...)
 // all (shaping.go's withoutMergeWait).
 var mergeWaitStates = valuesFrom(mergeWaitContract, mergeStateWords...)
 
-// designSteps is every step of a deployment's design gate, recorded at gatedStepsContract, the
-// contract `gatedSteps` arrived at, and gatedStepStatuses every place an issue can stand in one.
-// Four statuses arrived with `gatedSteps`, and the gate-basis entry adds two in its own file:
-// `open_on_basis` and `pending_on_basis`, a step on an ancestor's basis (dispatch://INFRA-3320).
-// So it is written out value by value, sorted by value, as waitAnswers is. `decisions` is no step
-// any more (record.DesignSteps: decisions are nodes of the spec, and a gate row or a queued
-// publication naming the step is left out), so no answer of this daemon carries it; it stays
-// recorded because a value, once a contract admits it, stays admitted (each contract's record in
-// contract-shapes.json holds it), and this build's reader of the view still parses it
-// (packages/contracts' legionGatedStepView reads GATED_STEPS).
+// designSteps and gatedStepStatuses are the words of `gatedSteps`, the gated-step view
+// gatedStepsContract added and the approval transition's entry (approvalTransitionContract) took
+// off the state. Both are recorded at gatedStepsContract, and the gate-basis entry adds two
+// statuses in its own file. No answer of this daemon carries either field; both stay recorded
+// because an entry adds values and removes none, so every contract's record keeps the domain it
+// had (contract-shapes.json).
 var designSteps = valuesFrom(gatedStepsContract,
 	record.DesignStep("decisions"), record.DesignStepCriteria, record.DesignStepSpec)
-var gatedStepStatuses = []EnumeratedValue{
-	{Value: string(GatedStepApproved), Since: gatedStepsContract},
-	{Value: string(GatedStepChangesRequested), Since: gatedStepsContract},
-	{Value: string(GatedStepUnregistered), Since: gatedStepsContract},
-	{Value: string(GatedStepWaiting), Since: gatedStepsContract},
-}
+var gatedStepStatuses = valuesFrom(gatedStepsContract, "approved", "changes_requested", "unregistered", "waiting")
 
 // memoryGroups is every group a tree's memory draw can give it, and memoryDrawModes every mode
 // it can be drawn under. Both are recorded at memoryContract, the contract the draw arrived at.

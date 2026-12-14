@@ -101,8 +101,6 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `PROVIDER_ERROR_RETRY_EVIDENCE_DIR`
 
-- `REGISTER_GATE_BASIS_EVIDENCE_DIR`
-
 - `RETRO_AFTER_CLOSE_EVIDENCE_DIR`
 
 - `REVIEW_HEAD_RELAUNCH_EVIDENCE_DIR`

@@ -323,30 +323,6 @@ func CopyAcceptance(ctx context.Context, store Store, tx pgx.Tx, ancestor string
 	return "", false, nil
 }
 
-// SeedAcceptance is BasisAcceptance's answer as the pending-basis seed's verdict reads it: where
-// the copy holds a reading of ancestor, the copy's status decides, and the record's Dispatch
-// status, which can be older than the copy's (admission writes it only past the record's own
-// sequence fence), is not read; the daemon's own acceptance in the record (its close, or its move
-// into retro or merging) still counts. Where the copy holds none, it is BasisAcceptance's answer.
-// A status in reasserted, one the daemon has queued a re-assert of its own over
-// (ReassertedStatuses), accepts nothing: the daemon refused that move, or wrote it ahead of an
-// act's fact that may still refuse it.
-func SeedAcceptance(ctx context.Context, store Store, tx pgx.Tx, ancestor string, reasserted map[string]bool) (string, error) {
-	shown, held, err := CopyAcceptance(ctx, store, tx, ancestor)
-	if err != nil {
-		return "", err
-	}
-	if shown != "" && !reasserted[shown] {
-		return shownAccepted(ancestor, shown), nil
-	}
-	recorded, err := recordByKey(ctx, store, tx, ancestor)
-	if err != nil {
-		return "", err
-	}
-	dispatchStatus := !held && recorded != nil && !reasserted[recorded.DispatchStatus]
-	return recordAcceptance(ancestor, recorded, dispatchStatus), nil
-}
-
 // ReassertedStatuses is every status Dispatch may show for key that the daemon has queued a
 // re-assert of its own over and not yet finished (ReassertStatusWrite, still in the outbox), keyed
 // by that status: a session's write the workflow sets back (workflow's sessionStatusWrite), and the

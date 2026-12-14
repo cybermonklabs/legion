@@ -9,10 +9,11 @@ sidebar:
 Legion is a team of coding agents that works the issues you hand it. You write an issue in
 [Dispatch](/legion/dispatch/), label it `legion` and set it to `todo`. When a slot is free, the Legion
 daemon admits it and starts an **architect**, an agent that owns the issue from start to finish. The
-architect turns your issue into a spec and asks you the questions only you can answer. Once you
-approve the spec, the daemon runs **phase workers** one after another, the steps the architect's
-plan for the issue picks, or the project's default steps where it gave none or where an experiment
-drew the issue into a group that runs them. Unless your project sets others, the default steps are
+architect turns your issue into a spec and asks you the questions only you can answer. Once it
+gives the issue its plan, the daemon runs **phase workers** one after another, the steps that
+plan picks, or the project's default steps where its task names none or where an experiment
+drew the issue into a group that runs them; no implementation starts until you approve the spec.
+Unless your project sets others, the default steps are
 a planner, an implementer, a tester, a reviewer and the architect's own acceptance. The implementer
 writes the change and opens a pull request, and a merger follows every plan. Each agent is an
 [Oh My Pi](https://github.com/cybermonklabs/oh-my-pi) session, or a Claude Code one for a phase
@@ -38,9 +39,10 @@ order, with the implementer before each step that reads its pull request.
 ```mermaid
 flowchart LR
   issue["Dispatch issue<br/>labelled legion, in todo"] --> admission["Admission<br/>a free slot"]
-  admission --> architect["Architect<br/>writes the spec"]
-  architect --> gate{"You approve<br/>the spec"}
-  gate --> planner
+  admission --> architect["Architect<br/>writes the spec and the plan"]
+  architect --> planner
+  architect --> approval{"You approve<br/>the spec"}
+  approval --> implementer
   subgraph pods["Phase workers, all in the issue's one Kubernetes pod"]
     planner --> implementer
     implementer --> tester
@@ -63,7 +65,7 @@ flowchart LR
 ## Where to go next
 
 - [Concepts](/legion/legion/concepts/): the controller, the architect, the phase workers,
-  admission, the design gate, handoffs, review, the architect's acceptance, the merge, the
+  admission, the approval before implementation, handoffs, review, the architect's acceptance, the merge, the
   production check your project's `production_check` setting opens after it and the close when the
   issue's checks pass, and how they fit together.
 - [Using Legion](/legion/legion/using-legion/): hand an issue to Legion, approve its spec, review

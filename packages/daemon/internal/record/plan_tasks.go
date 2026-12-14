@@ -238,16 +238,16 @@ func (s *Postgres) WaitForJoin(ctx context.Context, tx pgx.Tx, issue string, gen
 }
 
 // SetStepWait writes what the step at the place of the running task of the plan of issue at
-// generation waits for, since at: StepWaitAgent with the moment its wait began, and StepWaitNone
-// with a nil at, which ends a wait, the wait for a join (WaitForJoin) among them. A step that waits
-// is one whose start was not delivered, which only a running task's place holds, and a later wait
-// takes its own moment. A wait with no moment, no wait with one, a wait of no kind (the wait for a
-// join is WaitForJoin's, which counts its attempt), a task that is not running and a task the plan
-// does not hold are refused, naming it.
+// generation waits for, since at: StepWaitAgent, StepWaitAttestation or StepWaitApproval with the
+// moment its wait began, and StepWaitNone with a nil at, which ends a wait, the wait for a join
+// (WaitForJoin) among them. A step that waits is one whose start was not delivered, which only a
+// running task's place holds, and a later wait takes its own moment. A wait with no moment, no wait
+// with one, a wait of no kind (the wait for a join is WaitForJoin's, which counts its attempt), a
+// task that is not running and a task the plan does not hold are refused, naming it.
 func (s *Postgres) SetStepWait(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, wait StepWait, at *time.Time) error {
 	describe := fmt.Sprintf("write what the step of task %s of %s at generation %d waits for, %q", task, issue, generation, wait)
 	switch {
-	case wait != StepWaitNone && wait != StepWaitAgent && wait != StepWaitAttestation:
+	case wait != StepWaitNone && wait != StepWaitAgent && wait != StepWaitAttestation && wait != StepWaitApproval:
 		return fmt.Errorf("%s: a step waits for no such thing", describe)
 	case (wait == StepWaitNone) != (at == nil):
 		return fmt.Errorf("%s: a wait names the moment it began, and no wait names one", describe)
@@ -265,26 +265,25 @@ func (s *Postgres) SetStepWait(ctx context.Context, tx pgx.Tx, issue string, gen
 }
 
 // KeepWaitedStart writes start as what the start of the step at the place of the running task of
-// the plan of issue at generation kept for after the wait of that step for its join or its agent
-// (PlanTask.WaitedStart), in place of what the row kept: the workflow's Engine.start writes it in
-// the transaction that finds the step waiting, after its wait (WaitForJoin, SetStepWait), so the
-// start after the wait raises the entry and tells the task that start would have. Every move and
-// every stop of the task clears it (MoveTask, StopTask), and a carry that carries its run copies it
-// (CarryPlan). A task that is not running, whose step waits for neither, or that the plan does not
-// hold is refused, naming it.
+// the plan of issue at generation kept for after the wait of that step (PlanTask.WaitedStart), in
+// place of what the row kept: the workflow's Engine.start writes it in the transaction that finds
+// the step waiting, after its wait (WaitForJoin, SetStepWait), so the start after the wait raises
+// the entry and tells the task that start would have. Every move and every stop of the task clears
+// it (MoveTask, StopTask), and a carry that carries its run copies it (CarryPlan). A task that is
+// not running, whose step waits for nothing, or that the plan does not hold is refused, naming it.
 func (s *Postgres) KeepWaitedStart(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, start WaitedStart) error {
 	describe := fmt.Sprintf("keep the start of the step of task %s of %s at generation %d for after its wait", task, issue, generation)
 	tag, err := tx.Exec(ctx, `update plan_tasks set step_wait_from = $4, start_report = $5, start_reason = $6, start_task = $7, start_moved_back = $8,
 		start_readmission = $9, start_pull_known = $10, start_pull_repo = $11, start_pull_number = $12, start_first = $13
-		where issue = $1 and generation = $2 and task = $3 and state = $14 and step_wait in ($15, $16, $17)`,
+		where issue = $1 and generation = $2 and task = $3 and state = $14 and step_wait in ($15, $16, $17, $18)`,
 		issue, int64(generation), task, string(start.StepWaitFrom), start.StartReport, start.StartReason, start.StartTask, start.StartMovedBack,
 		readmissionColumn(start.Readmission), start.StartPull.Known, start.StartPull.Repo, start.StartPull.Number, start.StartFirst,
-		string(TaskRunning), string(StepWaitJoin), string(StepWaitAgent), string(StepWaitAttestation))
+		string(TaskRunning), string(StepWaitJoin), string(StepWaitAgent), string(StepWaitAttestation), string(StepWaitApproval))
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
 	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("%s: the plan holds no such task that is running with a step that waits for its join or its agent", describe)
+		return fmt.Errorf("%s: the plan holds no such task that is running with a step that waits", describe)
 	}
 	noteRecordWrite(ctx)
 	return nil

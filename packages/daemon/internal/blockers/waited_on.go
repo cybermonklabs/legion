@@ -26,9 +26,9 @@ const ReadFanout = 25
 // (record.Waiting), every recorded child a blocker holds at phase.Admitted, every open Dispatch
 // child holding a parent's own first phase (record.ChildWaitsOf), and every open child a parent
 // waiting in awaiting_children waits on (ChildRows), judged under the daemon's own rule
-// (record.ReadLineFacts) with the deployment's gated steps. A candidate the rule exempts is read
-// for nothing, as promotion admits it whatever its links say and nothing consults the answer
-// (Exempt), and the keys come out in that judgement's own order, by the issue waiting on them.
+// (record.ReadLineFacts). A candidate the rule exempts is read for nothing, as promotion admits it
+// whatever its links say and nothing consults the answer (Exempt), and the keys come out in that
+// judgement's own order, by the issue waiting on them.
 // Then come the open children of every other started parent (record.LineFacts.StartedParentWaits),
 // which the admission pass moves into awaiting_children or leaves where it stands from the same
 // judgement, and of every parent held before its retro (record.RetroHolds.Open, in
@@ -57,10 +57,8 @@ const ReadFanout = 25
 // It is the one selection of what a tick re-reads, which the daemon's tick (internal/daemon's
 // waitedOn) calls. The judgement drops the held rows, so now decides nothing here; it is the
 // caller's own clock.
-func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string, steps []record.DesignStep,
-	now time.Time,
-) (keys, parents []string, err error) {
-	issues, rows, facts, line, err := waitedOnJudgement(ctx, tx, store, project, steps, now)
+func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string, now time.Time) (keys, parents []string, err error) {
+	issues, rows, facts, line, err := waitedOnJudgement(ctx, tx, store, project, now)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -88,7 +86,7 @@ func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string
 			add(child)
 		}
 	}
-	parents = append(parents, record.ChildrenFirstCandidates(issues, facts.Gates)...)
+	parents = append(parents, record.ChildrenFirstCandidates(issues, facts.Designed)...)
 	slices.Sort(parents)
 	parents = slices.Compact(parents)
 	return keys, parents, nil
@@ -97,7 +95,7 @@ func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string
 // waitedOnJudgement is the judgement WaitedOn reads its keys from: project's live records, read in
 // tx, and the mirror rows, the facts and the line JudgeLine answers over those records and the
 // project's own slots (record.OwnSlots).
-func waitedOnJudgement(ctx context.Context, tx pgx.Tx, store record.Store, project string, steps []record.DesignStep,
+func waitedOnJudgement(ctx context.Context, tx pgx.Tx, store record.Store, project string,
 	now time.Time,
 ) ([]record.Issue, map[string]Row, record.LineFacts, []record.LineEntry, error) {
 	issues, err := store.LiveIssues(ctx, tx, project)
@@ -108,7 +106,7 @@ func waitedOnJudgement(ctx context.Context, tx pgx.Tx, store record.Store, proje
 	if err != nil {
 		return nil, nil, record.LineFacts{}, nil, fmt.Errorf("list the admission slots: %w", err)
 	}
-	facts, err := record.ReadLineFacts(ctx, tx, store, project, issues, steps)
+	facts, err := record.ReadLineFacts(ctx, tx, store, project, issues)
 	if err != nil {
 		return nil, nil, record.LineFacts{}, nil, err
 	}

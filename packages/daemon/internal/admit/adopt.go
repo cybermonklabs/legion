@@ -73,7 +73,7 @@ func (a *operation) adoptChildren(ctx context.Context, tx pgx.Tx, fact intake.Ch
 			return nil, nil, fmt.Errorf("read the root of %s: %w", fact.Tree, err)
 		}
 		if root != nil {
-			if live, err = record.TreeLive(ctx, a.store, tx, *root, a.engine.GatedSteps()); err != nil {
+			if live, err = record.TreeLive(ctx, a.store, tx, *root); err != nil {
 				return nil, nil, fmt.Errorf("read whether the tree of %s is live: %w", fact.Tree, err)
 			}
 		}

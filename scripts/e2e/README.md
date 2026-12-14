@@ -161,10 +161,6 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [left-session-claims.sh](docs/left-session-claims.md)
 
-## [register-gate-basis.sh](docs/register-gate-basis.md)
-
-## [register-gate-basis-across-projects.sh](docs/register-gate-basis-across-projects.md)
-
 ## [parent-waits.sh](docs/parent-waits.md)
 
 ## [held-merge-close.sh](docs/held-merge-close.md)

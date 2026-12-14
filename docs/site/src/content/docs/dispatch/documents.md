@@ -251,8 +251,8 @@ approve scope, carries your approval again when it is the whole change since the
 approved. If text that a person was editing in the browser is settled into the same version as an
 answer, the approval does not carry, and the request goes back to its agent.
 
-When Legion's design gate is on, Legion waits for this approval before it builds what a root
-issue's spec describes.
+Where a Legion deployment requires approval, Legion waits for this approval before it starts any
+implementation step of a root issue's tree.
 
 ## Block links
 

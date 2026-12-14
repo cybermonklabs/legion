@@ -48,14 +48,14 @@ func stallMarks(stalls []architectStall) []record.ArchitectStall {
 
 // architectStalls reads the three arms over the architect of every root of read, in the order
 // the holders are read and, for each root, in the order a controller is told them: the architect
-// took nothing, its claim cannot be reached, the root is slow before its gate. The domain is the
-// selection's (readSlotHolders): a root holding a slot, a root in a phase that keeps none and a
-// root released for a wait alike. In accepting, retro or merging the effective review approval
-// of the root's head must bind a slot for it to keep one (record.SlotRule.KeepsSlotAt). The first
-// two arms read roots with no slot as they read the holders. The third reads a root at admitted
-// with no step of its design gate registered, whose slot gives it the admission time its bound
-// is weighed from. A root at admitted gives its slot back for a wait only once its gate has
-// opened, so the third arm holds for no released root.
+// took nothing, its claim cannot be reached, the root is slow to complete its design. The domain
+// is the selection's (readSlotHolders): a root holding a slot, a root in a phase that keeps none
+// and a root released for a wait alike. In accepting, retro or merging the effective review
+// approval of the root's head must bind a slot for it to keep one (record.SlotRule.KeepsSlotAt).
+// The first two arms read roots with no slot as they read the holders. The third reads a root at
+// admitted whose design is not complete (record.LineFacts.Designed), whose slot gives it the
+// admission time its bound is weighed from. A root at admitted gives its slot back for a wait
+// only once its design is complete, so the third arm holds for no released root.
 // sent names the roots whose architect start this pass wrote (resumeSlottedWorkers), which the
 // second arm reads; the sweep's gate and the state pass none, since the gate asks only where the
 // pass would send nothing (OwesEntryWork) and the state reads what the passes before it
@@ -72,7 +72,7 @@ func stallMarks(stalls []architectStall) []record.ArchitectStall {
 // waits in the wake pacing (tookNothingSince). The third counts from no earlier than the let-out
 // of the launch the latest pause held for the architect, whose let-outs it reads once
 // (readPauseLetOuts), and, once the architect has confirmed a task of its entry, from no earlier
-// than that confirmation (architectSlowBeforeGate).
+// than that confirmation (architectSlowDesign).
 func (a *Admission) architectStalls(ctx context.Context, tx pgx.Tx, read slotReading, facts record.LineFacts,
 	floor stallFloor, sent map[string]bool,
 ) ([]architectStall, error) {
@@ -98,7 +98,7 @@ func (a *Admission) architectStalls(ctx context.Context, tx pgx.Tx, read slotRea
 		}{
 			{record.ArchitectTookNothing, took},
 			{record.ArchitectClaimUnreachable, architectClaimUnreachable(root, row, run, sent[root.Key], floor, now)},
-			{record.ArchitectSlowBeforeGate, architectSlowBeforeGate(root, facts.Gates[root.Tree], held.admittedAt, row, run, floor,
+			{record.ArchitectSlowDesign, architectSlowDesign(root, facts.IsDesigned(root.Tree), held.admittedAt, row, run, floor,
 				letOuts[root.Key], now)},
 		} {
 			if arm.why != "" {
@@ -112,9 +112,9 @@ func (a *Admission) architectStalls(ctx context.Context, tx pgx.Tx, read slotRea
 // stallFloor is the moment no arm of the stall reading counts time from before: the end of the
 // project's latest pause, and the zero value for a project no pause has ended. A pause stops the
 // project's architects and holds every start and every task the daemon would send them (record's
-// pauseHolds, supervise's sendPending), so while it stood an architect could register no step of
-// its gate, take no task and be relaunched by no start. That time is no time the architect failed
-// to use. So each arm whose bound is a stretch of time counts it from the later of the moment it
+// pauseHolds, supervise's sendPending), so while it stood an architect could give no plan, take
+// no task and be relaunched by no start. That time is no time the architect failed to use. So
+// each arm whose bound is a stretch of time counts it from the later of the moment it
 // names and this one, as no stuck clock starts before the resume either (decision 14 and
 // departure 2 of dispatch://INFRA-3759, store.SetProjectResumeClocksTx). Without it, the resume's
 // own pass (internal/daemon's applyResumePass) would tell the controller of each stall the pause
@@ -126,7 +126,7 @@ func (a *Admission) architectStalls(ctx context.Context, tx pgx.Tx, read slotRea
 // arm counts nothing while the architect's agent is not up (tookNothingSince), and the third
 // counts from no earlier than the let-out of the launch the pause owed the architect and, once
 // the architect has confirmed its entry's task, than that first confirmation
-// (architectSlowBeforeGate, readPauseLetOuts).
+// (architectSlowDesign, readPauseLetOuts).
 type stallFloor struct {
 	pause int64
 	at    time.Time
@@ -573,14 +573,14 @@ func architectClaimUnreachable(root record.Issue, row record.PhaseEntry, run rec
 		root.Key, queue, row.Entry, row.RaisedAt.UTC().Format(time.RFC3339), floored, waits)
 }
 
-// architectSlowBeforeGate is the third arm: the root stands at phase.Admitted with no step of
-// its design gate registered, more than workflow.ArchitectGateWake after the latest of these
-// moments: its admission or the moment its architect's entry was last raised, whichever is later
-// (since); the end of the project's latest pause (floor), since the pause stopped the architect,
-// which could register no step while it stood; the let-out of the launch the latest pause held
-// for its architect (letOut, the zero time for none); and, where a turn of its architect has
-// confirmed a task of that entry, the moment it first did. It answers what the record says, with
-// the moment it counted from, and "" for a root it does not read.
+// architectSlowDesign is the third arm: the root stands at phase.Admitted with its design not
+// complete (designed, no plan given at its generation), more than workflow.ArchitectDesignWake
+// after the latest of these moments: its admission or the moment its architect's entry was last
+// raised, whichever is later (since); the end of the project's latest pause (floor), since the
+// pause stopped the architect, which could give no plan while it stood; the let-out of the launch
+// the latest pause held for its architect (letOut, the zero time for none); and, where a turn of
+// its architect has confirmed a task of that entry, the moment it first did. It answers what the
+// record says, with the moment it counted from, and "" for a root it does not read.
 //
 // The later of the admission and the raised entry is the issue's own decision. A root a person
 // answered after a six hour wait comes back to admitted holding the admission row it has held all
@@ -609,11 +609,11 @@ func architectClaimUnreachable(root record.Issue, row record.PhaseEntry, run rec
 //
 // It reads a root standing at admitted and no other. A root a hand-over carried in stands in a
 // phase of the run that carried it, where its tree's work is already running under a phase
-// worker, and a gate it has not registered holds nothing up yet.
-func architectSlowBeforeGate(root record.Issue, gate record.TreeGate, admittedAt time.Time, row record.PhaseEntry, run record.RoleRun,
+// worker, and a plan it has not given holds nothing up yet.
+func architectSlowDesign(root record.Issue, designed bool, admittedAt time.Time, row record.PhaseEntry, run record.RoleRun,
 	floor stallFloor, letOut, now time.Time,
 ) string {
-	if root.Phase != phase.Admitted || len(gate.Rows) > 0 {
+	if root.Phase != phase.Admitted || designed {
 		return ""
 	}
 	since := admittedAt
@@ -633,9 +633,9 @@ func architectSlowBeforeGate(root record.Issue, gate record.TreeGate, admittedAt
 		from, counted = held.Handshake.ConfirmedAt, fmt.Sprintf(" That time is counted from %s, when a turn of its architect first confirmed a task of phase entry %d.",
 			held.Handshake.ConfirmedAt.UTC().Format(time.RFC3339), row.Entry)
 	}
-	if now.Sub(from) <= workflow.ArchitectGateWake {
+	if now.Sub(from) <= workflow.ArchitectDesignWake {
 		return ""
 	}
-	return fmt.Sprintf("%s has stood at admitted since %s with no step of its design gate registered, which is more than %s.%s",
-		root.Key, since.UTC().Format(time.RFC3339), workflow.ArchitectGateWake, counted)
+	return fmt.Sprintf("%s has stood at admitted since %s with its design not complete (no plan given), which is more than %s.%s",
+		root.Key, since.UTC().Format(time.RFC3339), workflow.ArchitectDesignWake, counted)
 }

@@ -1055,8 +1055,7 @@ func StartHeldByChildren(issue Issue, stored *StoredPlan, task string, at phase.
 }
 
 // Awaiting is what a root in awaiting_person waits on: an ask its architect opened on the root
-// (Ask, the ask's id), or the closed design gate at a spec version (GateVersion) on the document
-// it registered (Artifact); when a person answered it (AnsweredAt, nil until then), with what
+// (Ask, the ask's id); when a person answered it (AnsweredAt, nil until then), with what
 // (AnsweredBy) and that act's own detail (AnsweredDetail: the ask acted on, who closed it, or the
 // version and reason of the review); for an act of a document, a person's review or a newer
 // version, that document (AnsweredDocument), written beside the detail by the same answer; and
@@ -1068,15 +1067,11 @@ func StartHeldByChildren(issue Issue, stored *StoredPlan, task string, at phase.
 //
 // AnsweredDocument is nil for every other answer and for every answer an earlier release wrote,
 // but a changes request one wrote before this release's migration (20261112215432_delivery_resume),
-// which that migration gives the version it read from the detail and no document or step. An
-// answer that records no document is read as of the document the wait records (Artifact) and the
-// step of the row that holds it, and where that is none too, as of the step the resume speaks of;
-// a review that records no version is asked as a sender that knows no version asks, at the version
-// the gate holds approved (workflow.SupersedingApproval).
+// which that migration gives the version it read from the detail and no document or step. A review
+// that records no version is asked as a sender that knows no version asks, at the version the
+// approval records (workflow.SupersedingApproval).
 type Awaiting struct {
 	Ask              string
-	GateVersion      int
-	Artifact         string
 	AnsweredAt       *time.Time
 	AnsweredBy       Answer
 	AnsweredDetail   string
@@ -1085,21 +1080,18 @@ type Awaiting struct {
 }
 
 // AnsweredDocument is what the act that answered a root's wait was of, where that act is a
-// person's review or a newer version of a document: the Dispatch artifact id of the document
-// (Artifact), the step whose gate row held it at the answer (Step), and for a review the version
-// it was of (Version: the version a changes request reviewed or an approval approved). The answer
-// writes the three together (workflow's answerWait), so the resume asks whether that review is
-// still the person's word (workflow.SupersedingApproval) of a number, never of the detail, which is
-// display text, and of the gate of that step, and names that document, which under a deployment
-// that gates more than one step need not be the step it speaks of, while a wait on a question
-// records no document of its own. The step is recorded because the document need not stay on any
-// row: a registration of another document on that step starts a fresh row in its place
-// (workflow's answeredStep).
+// person's review or a newer version of a design document of the root: the Dispatch artifact id of
+// the document (Artifact), the step whose approval row held it at the answer (Step), and for a
+// review the version it was of (Version: the version a changes request reviewed or an approval
+// approved). The answer writes the three together (workflow's answerWait), so the resume asks
+// whether that review is still the person's word (workflow.SupersedingApproval) of a number, never
+// of the detail, which is display text, and of the approval of that step, and names that document.
+// The step is recorded because the document need not stay on any row: the root can name another
+// document for that step later.
 //
-// Version is 0 for a newer version, which is no review, and for an approval the gates.design: off
-// rule gave (workflow's leaveGateOff). Artifact and Step are "" for a changes request the migration
-// gave its version alone, Artifact also where the wait the act answered names no document, and Step
-// also where no row held the document at the answer.
+// Version is 0 for a newer version, which is no review. Artifact and Step are "" for a changes
+// request the migration gave its version alone, and Step also where no row held the document at
+// the answer.
 type AnsweredDocument struct {
 	Version  int        `json:",omitempty"`
 	Artifact string     `json:",omitempty"`
@@ -1124,17 +1116,12 @@ const (
 	// to the agent's turn: a progress note leaves no question with the person, so the architect
 	// looks again.
 	AnsweredByTurn Answer = "turn"
-	// AnsweredByApproval is the root's design gate standing open: a person's approval of the
-	// root's spec, or a registration under gates.design: off, where nobody approved it. A wait on
-	// a closed gate that gates.design: off answered (workflow's leaveGateOff) is recorded as this
-	// too, since the API's answeredBy has no value of its own for it; its AnsweredDetail marks it,
-	// so the resume never says a person approved the spec.
+	// AnsweredByApproval is a person's approval of a design document of the root.
 	AnsweredByApproval Answer = "approved"
-	// AnsweredByChanges is a person's changes request on the root's spec, which the gate records
-	// as told with its reason.
+	// AnsweredByChanges is a person's changes request on a design document of the root.
 	AnsweredByChanges Answer = "changes_requested"
-	// AnsweredByVersion is a spec version newer than the one waited on, which hands the approval
-	// request back to the architect.
+	// AnsweredByVersion is a version of a design document of the root newer than the one an
+	// approval request handed to the person, which hands the request back to the architect.
 	AnsweredByVersion Answer = "version"
 	// AnsweredByDecline is a person's decline to answer an ask of the root, the one the wait
 	// names or any other: they closed the question with no answer, so nobody will answer it, and
@@ -3423,12 +3410,10 @@ type ReleaseRetry struct {
 }
 
 // HandedOverRoot is a root a hand-over created: the generation at which the child became a root of
-// its own, carrying its phase, phase rows and pull request, and whether its old root's gate came
-// with them.
+// its own, carrying its phase, phase rows and pull request.
 type HandedOverRoot struct {
-	Issue       string
-	Generation  uint64
-	GateCarried bool
+	Issue      string
+	Generation uint64
 }
 
 // DispatchIssueRow is one row of the daemon's copy of Dispatch's issues: what the readings of
@@ -4071,31 +4056,24 @@ type Store interface {
 	// UnclaimedKept is what a start or catch-up of tree may name: every row whose issue stands in
 	// tree now and that no counting claim or hold holds — a claim counts only while the claiming
 	// outbox row's issue stands in the same tree, and a hold only while the holding claim's tree
-	// is that tree — newest first, ties by ref, and tree's own readmitted approval on the same
-	// rule, the zero KeptApproval when there is none to name
-	// (workflow.Engine.ParkedDecisionTask).
-	UnclaimedKept(ctx context.Context, tx pgx.Tx, tree string) ([]ParkedDecision, KeptApproval, error)
+	// is that tree — newest first, ties by ref (workflow.Engine.ParkedDecisionTask).
+	UnclaimedKept(ctx context.Context, tx pgx.Tx, tree string) ([]ParkedDecision, error)
 	// ClaimKeptDecisions claims for outbox row what kept names of what tree is owed and nothing
 	// counting claims or holds yet, in the transaction that enqueues row: from then on no other
 	// start or catch-up of that tree names it until that row settles what it named. A published
 	// catch-up tells it (ForgetKeptDecisions); a start whose task the claim queued leaves it to
-	// that delivery, which holds it until its confirmation tells it; either lets go of a kept
-	// approval that the told standing alone withholds from the text the architect is given, and
-	// leaves it KEPT (workflow.KeptApprovalWithheld, ReleaseKeptClaims, ReleaseHeldApproval); a
-	// start or catch-up that reached no architect hands it over (ReleaseKeptClaims,
-	// workflow.Engine.HandOverKept), and a row's deletion releases it as a last resort (claimed_by
-	// is set null with the row), for the next start or catch-up to name.
+	// that delivery, which holds it until its confirmation tells it; a start or catch-up that
+	// reached no architect hands it over (ReleaseKeptClaims, workflow.Engine.HandOverKept), and a
+	// row's deletion releases it as a last resort (claimed_by is set null with the row), for the
+	// next start or catch-up to name.
 	ClaimKeptDecisions(ctx context.Context, tx pgx.Tx, tree string, kept KeptDecisions, row int64) error
 	// MoveKeptClaims moves every claim of outbox row from to row to: the re-hold's copy of a catch-up
 	// carries the claims of the row it copies, which then finishes.
 	MoveKeptClaims(ctx context.Context, tx pgx.Tx, from, to int64) error
-	// ReleaseKeptClaims unclaims every parked decision and readmitted approval outbox row holds,
-	// and reports the tree each released row is owed to now, by key: the hand-over's first step,
-	// since the row told no architect what it named, and what says which trees' architects the
-	// hand-over must write a fresh catch-up to (workflow.Engine.HandOverKept). It is also the last
-	// step of the settle of a catch-up whose key is marked as withholding the kept approval
-	// (KeptApprovalWithheldSource): what the row still claims after the forget of the rest is that
-	// approval, which the release leaves KEPT (the daemon's settleTold).
+	// ReleaseKeptClaims unclaims every parked decision outbox row holds, and reports the tree each
+	// released row is owed to now, by key: the hand-over's first step, since the row told no
+	// architect what it named, and what says which trees' architects the hand-over must write a
+	// fresh catch-up to (workflow.Engine.HandOverKept).
 	ReleaseKeptClaims(ctx context.Context, tx pgx.Tx, row int64) ([]string, error)
 	// ReleaseHeldDecisions clears the hold the delivery of claim token holds on the rows marks
 	// names, and reports the tree each released row is owed to now, by key: the send-time drop of
@@ -4103,12 +4081,6 @@ type Store interface {
 	// (workflow's RootTask). A retired delivery's holds go the same way, in the write that retires
 	// it (the claim store's RetireDelivery).
 	ReleaseHeldDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string, marks []DecisionMark) ([]string, error)
-	// ReleaseHeldApproval clears the hold the delivery of claim token holds on the approval tree
-	// keeps, the pair approval names, and leaves that row KEPT for the next start or ready of
-	// tree to name: the send-time drop of a kept approval that the told standing alone withholds
-	// from a held task (workflow.KeptApprovalWithheld, workflow's RootTask). It queues nothing,
-	// and a row that delivery does not hold is left as it is.
-	ReleaseHeldApproval(ctx context.Context, tx pgx.Tx, token claim.Token, delivery, tree string, approval KeptApproval) error
 	// HeldKeptRefs is the reference of every decision the delivery of claim token still holds: what
 	// a held task may still name when it is about to be sent (workflow's RootTask). A reference it
 	// named that is gone from here was told by something else, or replaced by a newer decision on
@@ -4142,19 +4114,6 @@ type Store interface {
 	// from an exists over the tree's own issues (issues_tree), where TreeIssues would read every
 	// member's whole record, done ones included.
 	TreeMembersRun(ctx context.Context, tx pgx.Tx, tree string) (bool, error)
-	// KeepReadmittedApproval keeps, for root's next architect start, the step whose document a
-	// person approved, that document, the version they approved and that document's latest
-	// version, which its re-admission found above the approved one before it cleared the old
-	// generation's gate; a later keep replaces it, KEPT again. The step is what the start task
-	// names the document by, so an architect told to request approval again is sent to the
-	// document the person reviewed, and the document is what the start asks the approval of
-	// (KeptApproval.Artifact).
-	KeepReadmittedApproval(ctx context.Context, tx pgx.Tx, root string, approval KeptApproval) error
-	// DropReadmittedApproval deletes the pair root keeps, if any: a re-admission whose gate holds no
-	// stale approval, or under gates.design off, leaves nothing an earlier one kept.
-	DropReadmittedApproval(ctx context.Context, tx pgx.Tx, root string) error
-	// ReadmittedApproval is the pair root keeps, in any state, zeros when it keeps none.
-	ReadmittedApproval(ctx context.Context, tx pgx.Tx, root string) (approved, latest int, err error)
 	// TellChildrenFirst marks that the architect that owns issue has been told, for the run
 	// generation of tree, that the issue's own first phase waits for the Dispatch children under
 	// it, and reports whether this call is the telling. That architect is the root's own for a
@@ -4209,53 +4168,31 @@ type Store interface {
 	IssueClaims(ctx context.Context, tx pgx.Tx, project, issue string) ([]IssueClaim, error)
 	// ClearGeneration empties the facts one generation of issue owns: a merged or closed pull
 	// request, the last generation's reading of a still-open one (the next generation runs on the
-	// same branch and pull request), its design gates with what their holders took of them
-	// (DesignTold), each role's handoff, review rounds, verdict and summary, and the step each of
-	// its phases rows ran, a step of the last generation's plan, the rows of a role folded first
-	// into its row now (RoleRowNow, rowNowOrder). Each role keeps its claim and the handoff it last
-	// named, so a commit an earlier generation reported is never new again; each run keeps its
-	// entry, and the task of that entry goes with the generation (RunEntry.Task, RunEntry.Given).
-	// It answers each issue whose gate
-	// rows it deleted, once, in key order, and queues nothing: the set Dispatch holds for such an
-	// issue is the one those rows recorded, so the caller queues the empty set's publication for
-	// each, in tx, through its own store, which is the one that wakes the issue's board lane on
-	// commit (workflow.Engine.ClearGeneration, the daemon's projectRecords). issue is the record as
-	// tx holds it.
-	//
-	// Before it clears, it runs forget over every decision the tree keeps on a cleared issue, and
-	// every changes request the outbox holds on one (QueuedChanges), while that issue's gates
-	// stand, and forget deletes each one that is no longer the person's word. The clear deletes
-	// those gates, and a gate is the only record of what took a decision's place: a start or
-	// catch-up that names a kept decision after the clear, or the delivery of a queued request or
-	// the publish of its relay, asks a gate that is gone or new, and the decision would read as the
-	// person's word again. A person who requested changes and then approved the latest version as
-	// their hand-over would send the new architect, or the controller, to revise the spec they
-	// approved. Which rows forget deletes, and which it leaves, is the forget's own rule
-	// (workflow.ForgetSuperseded, ForgetKeptDecisions, DropOutboxRows). forget is required, so
-	// no clear can skip it: a nil forget is refused before anything is written. The workflow
-	// passes a forget that asks what every start, catch-up and delivery asks, through
-	// workflow.Engine.ClearGeneration, the only caller, so the clear asks its one rule.
-	ClearGeneration(ctx context.Context, tx pgx.Tx, issue Issue, forget KeptForget) ([]string, error)
-	// ClearTreeGeneration empties them for every issue of tree, and runs forget over every
-	// decision the tree keeps and every changes request the outbox holds on its issues first, as
-	// ClearGeneration does, answering the issues whose gates it emptied in the same way
+	// same branch and pull request), what its holders took of the approved design (DesignTold),
+	// each role's handoff, review rounds, verdict and summary, and the step each of its phases rows
+	// ran, a step of the last generation's plan, the rows of a role folded first into its row now
+	// (RoleRowNow, rowNowOrder). Each role keeps its claim and the handoff it last named, so a
+	// commit an earlier generation reported is never new again; each run keeps its entry, and the
+	// task of that entry goes with the generation (RunEntry.Task, RunEntry.Given). The design
+	// approvals stay (DesignApproval): they mirror Dispatch, which a new generation changes nothing
+	// of. issue is the record as tx holds it.
+	ClearGeneration(ctx context.Context, tx pgx.Tx, issue Issue) error
+	// ClearTreeGeneration empties them for every issue of tree, as ClearGeneration does
 	// (workflow.Engine.ClearTreeGeneration, the only caller). generation is the generation the
 	// root leaves, which a re-admission, writing the root's next one first, passes as the one
 	// before; every other issue of the tree leaves its current one (Postgres.clearPullRequests).
 	// It raises the tree's own run as it clears: the root's tree_generation takes the root's
 	// generation, which the re-admission beside it raised.
-	ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, generation uint64, forget KeptForget) ([]string, error)
+	ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, generation uint64) error
 	// ClearChangeGeneration drops the facts generation, the generation of issue a next change
-	// leaves, owns when that change starts, and keeps the design gate: ClearGeneration's
-	// statements but the gate's and what its holders took of it. The merged pull request goes,
-	// with its clock kept in cleared_pull_requests and its merge saved as the issue's snapshot, and
-	// each role's handoff, review rounds, verdict and summary go, with the step each of its phases
-	// rows ran, the rows of a role folded first into its row now (RoleRowNow), as ClearGeneration
-	// folds them. For a tree root the tree's architect's phases rows stay whole as well, each with
-	// its step, since the tree's architect runs on the tree's generation, which a next change does
-	// not raise. No other issue's row is touched, nothing of the gate is published, and no forget
-	// runs: the clear drops nothing of the person's word, so it empties no gate and answers no
-	// issue.
+	// leaves, owns when that change starts: ClearGeneration's statements but what the holders took
+	// of the approved design. The merged pull request goes, with its clock kept in
+	// cleared_pull_requests and its merge saved as the issue's snapshot, and each role's handoff,
+	// review rounds, verdict and summary go, with the step each of its phases rows ran, the rows of
+	// a role folded first into its row now (RoleRowNow), as ClearGeneration folds them. For a tree
+	// root the tree's architect's phases rows stay whole as well, each with its step, since the
+	// tree's architect runs on the tree's generation, which a next change does not raise. No other
+	// issue's row is touched.
 	ClearChangeGeneration(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
 	// PutMergeSnapshot records merge as issue's newest merge (Issue.Merge), in this transaction. It
 	// is the one writer that replaces a snapshot: CompleteMergeSnapshot fills only the fields that
@@ -4817,16 +4754,6 @@ type Store interface {
 	// EnqueueProjectController queues one publication per project, keyed by the bare project key.
 	// If a runner holds the row, the row runs again after that attempt to read the current registration.
 	EnqueueProjectController(ctx context.Context, tx pgx.Tx, project string, nextAt time.Time) error
-	// EnqueueDesignGates writes the one design_gates_publish row of publish's issue, due at
-	// nextAt, with the issue key as its issue. The row the outbox holds is replaced rather than
-	// left standing: every change to a gate of that issue writes the whole set again, and a
-	// pending row carries the set of the change before this one, which is the set Dispatch would
-	// be shown. The table holds one such row per issue (20261110235320_design_gates_publish), so
-	// a run of changes queues no second row, and a row that already says this set is left as it
-	// is. A replacement of a row a lane holds, whose send carries the older set, marks that lease
-	// queued again (queuedAgainMark): the lane keeps the row, and its finish frees the row to run
-	// again with the newer set rather than delete it.
-	EnqueueDesignGates(ctx context.Context, tx pgx.Tx, publish DesignGatesPublish, nextAt time.Time) error
 	// RoleHolders is the session of each claim of issue that holds its role
 	// (supervise.HoldsRole), by role, that the claim holds (claim_sessions holds every name of it
 	// for that claim): the set a role-holder publication sends.

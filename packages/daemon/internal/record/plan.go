@@ -84,9 +84,9 @@ func (state TaskState) RunningOrHeld() bool { return state == TaskRunning || sta
 func (state TaskState) StepsPassed() bool { return state == TaskPassed || state == TaskDone }
 
 // StepWait is what the step at a running task's place waits for before its start is delivered
-// (PlanTask.StepWait): nothing, the join of its task's needs, or its agent, which runs a step of
-// another task of the issue. A step that waits is no running step (Issue.Running): nothing of it
-// has started.
+// (PlanTask.StepWait): nothing, the join of its task's needs, its agent, which runs a step of
+// another task of the issue, its inputs' attestation, or a person's approval of its tree root's
+// design. A step that waits is no running step (Issue.Running): nothing of it has started.
 type StepWait string
 
 const (
@@ -101,6 +101,10 @@ const (
 	// StepWaitAttestation releases the step's agent while failed inputs are corrected, or
 	// while the task's last pass waits for the run's final attestation barrier.
 	StepWaitAttestation StepWait = "attestation"
+	// StepWaitApproval is an implementation step of a tree whose project requires approval, which
+	// waits until a read of Dispatch shows a person's approval of each required design document of
+	// the tree's root (RequiredSteps, ApprovalSeed).
+	StepWaitApproval StepWait = "approval"
 )
 
 // The kinds of act a task stands at (TaskPlace.Kind), which are the kinds the count of starts keys

@@ -119,9 +119,9 @@ func roundCap(value *yaml.Node, key string) (*int, error) { return readPositiveI
 // its state and listens, how many issues run at once, the controller, the deployment's
 // instructions and its owners' plan guidance, the agents' Oh My Pi and its credentials, the
 // endpoints and token files, the projects, the repository renames, the repositories the push step
-// runs for, the hooks, the design gate and the GitHub Apps, the runtime block, the per-role
-// overrides and the capability decisions, the wake pacing and the quiet-worker timers, the
-// workflow limits, and the supervision budgets and timers. It is not the order of
+// runs for, the hooks, the approval before implementation and the GitHub Apps, the runtime block,
+// the per-role overrides and the capability decisions, the wake pacing and the quiet-worker timers,
+// the workflow limits, and the supervision budgets and timers. It is not the order of
 // `deploy/kubernetes/daemon/legion.yaml.example`, which names fewer keys in an order of its own.
 //
 // A row that names a Positive is finished here rather than written out: its Default is that row's
@@ -311,7 +311,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "gates", Default: "`design: [spec]`, the root issue's primary document", RequiredBy: "no",
-			Description: "The design gate: the documents of a tree's root a person approves before any phase of the tree starts, any released child starts or a merger of the tree starts.",
+			Description: "The approval a project requires: the documents of a tree root a person approves before any implementation step of the tree starts. A planner and every other step run before the approval, and no merge waits for it.",
 			Read:        reads(readGates, func(f *fileConfig, v *Gates) { f.Gates = v }),
 		},
 		{
@@ -578,7 +578,7 @@ func codeWords[W ~string](words []W) string {
 var nestedKeys = []memberGroup{
 	{Path: "gates", Members: []member{
 		{Name: "design", Default: "`[spec]`, the root issue's primary document, which the word `root-issues` also means", RequiredBy: "no",
-			Description: "The design gate's steps, in the order a person approves them: `criteria` (the root issue's Verification document) and `spec` (its primary document); the empty list skips the approval, which the word `off` also means, and any other word, or a step named twice, is refused. `decisions` is refused by name: the step is gone, and decisions are nodes of the spec, which `spec` gates."},
+			Description: "The documents of a tree root a person approves before any implementation step of the tree starts: `criteria` (the root issue's Verification document) and `spec` (its primary document). A list that names `spec` and not `criteria` also requires the approval of the root's Verification document where the root has one. The empty list requires no approval, which the word `off` also means, and any other word, or a document named twice, is refused. `decisions` is refused by name: the step is gone, and decisions are nodes of the spec, which `spec` covers."},
 	}},
 	{Path: repositoryRenamesKey + "[]", Members: []member{
 		{Name: "from", Default: "none: a pair that names no `from` is refused", RequiredBy: "yes",

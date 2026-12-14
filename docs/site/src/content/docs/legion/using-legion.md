@@ -100,10 +100,11 @@ options and a recommendation, and it reaches your Inbox.
 3. If it is not right, choose **Request changes** and say why. The architect revises the spec and
    asks again.
 
-No code is written until you approve.
-The approval is for that version of the spec: if the spec changes afterwards, you are asked again.
-(`gates.design` says which documents of the root issue a person approves: by default the spec, and also the issue's Verification document when the architect asks you to approve both in one request, and a deployment can add the issue's Verification document, approved the same way.
-A deployment that sets `gates.design: []` turns the design gate off; then the work starts as soon as the spec is written, and nobody is asked.)
+No code is written until you approve: the planning runs while you decide, and each implementation step waits for your approval.
+An approval stands until you approve a newer version: if the architect changes the spec afterwards, it asks you again, and the work goes on against the version you approved until you do.
+When you approve the changed version, Legion tells each worker whose task the change touches, and the architect stops or revises the work it makes obsolete.
+(`gates.design` says which documents of the root issue a person approves: by default the spec, and also the issue's Verification document once it has one, which the architect asks you to approve in the same request.
+A deployment that sets `gates.design: []` asks nobody to approve; then the work starts as soon as the architect has given its plan.)
 
 If a phase gets stuck, or the architect hits something only a person can decide, it asks you the
 same way: a question in your Inbox that says what is blocked, the options, and what it recommends.
@@ -207,8 +208,8 @@ ends, comes back for the next look, and goes for good when the check closes.
   an earlier one does not queue it. An approval that Legion applies after the issue's status
   changed again (it reached Legion late, or the operator replayed it) does not queue the issue
   either: set it to `todo`. The tree starts over as a new generation, from its architect.
-- **To close it without a change**, tell the architect at the design gate that no change is needed;
-  it closes the issue with that reason. You can also close the issue yourself from the dashboard.
+- **To close it without a change**, tell the architect, before you approve its spec, that no change
+  is needed; it closes the issue with that reason. You can also close the issue yourself from the dashboard.
 
 The daemon sets back a status that an agent session of the tree writes on a running issue, with
 one exception. The architect that owns a child can write `done`, `backlog`, `icebox` or `triage`

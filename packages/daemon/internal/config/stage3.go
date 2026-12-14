@@ -25,15 +25,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// DesignGate is the word `gates.design` took before it took a list of steps, and which it still
-// accepts in place of one: `root-issues` for the single step spec, `off` for no step at all.
-//
-// The steps a word names are the ones every root must register, which is not every step a root
-// can be held on. Under `root-issues` a root's architect may also register its Verification
-// document as the step criteria, and from then on that root's tree is held on it as on the spec
-// (record.TreeSteps); a root that registers none is held on the spec alone. Under `off` no step
-// holds a tree: a registration records spec whatever step it names, and a criteria row kept
-// from a deployment that gated spec holds nothing.
+// DesignGate is the word `gates.design` took before it took a list of documents, and which it
+// still accepts in place of one: `root-issues` for the single step spec, `off` for no step at all.
 type DesignGate string
 
 const (
@@ -48,9 +41,9 @@ func (gate DesignGate) Valid() bool {
 	return gate == DesignGateRootIssues || gate == DesignGateOff
 }
 
-// Steps is the design-gate steps the word resolves to: no step under `off`, and the single step
-// spec under `root-issues` and under an unset word, which is what the gate held before a
-// deployment could name a list.
+// Steps is the documents the word resolves to: none under `off`, and the single step spec under
+// `root-issues` and under an unset word, which is what the key meant before a deployment could
+// name a list.
 func (gate DesignGate) Steps() []record.DesignStep {
 	if gate == DesignGateOff {
 		return []record.DesignStep{}
@@ -60,22 +53,20 @@ func (gate DesignGate) Steps() []record.DesignStep {
 
 // Gates contains the workflow gates the daemon enforces.
 type Gates struct {
-	// Design is the design-gate steps the deployment gates, in the order `gates.design` names
-	// them, which is the order a root's architect takes them in. A nil list is the unset field
-	// and resolves to the single step spec, as the gate held before a deployment could name a
-	// list; a non-nil empty list is `off` and gates no step.
+	// Design is the documents of a tree root a person approves before any implementation step of
+	// the tree starts, in the order `gates.design` names them. A nil list is the unset field and
+	// resolves to the single step spec; a non-nil empty list is `off` and requires no approval.
 	Design []record.DesignStep
 }
 
-// Steps is the design-gate steps the deployment gates, in the order it named them: the steps
-// every root must register before its tree works. The daemon keeps one gate record for each step
-// a root registers, and every reader of the gate asks this list through record.TreeSteps, so a
-// list that names spec and not criteria also holds a tree on criteria once its root's architect
-// registers the Verification document as that step: a tree can be gated on one step more than
-// this list names, never fewer. A nil list is the unset field, which gates the single step spec
-// as the gate did before a deployment could name a list, so a Config built without its Gates
-// field gates rather than waves through; a non-nil empty list is `off` and gates no step, and no
-// step joins it.
+// Steps is the documents of a tree root a person approves before any implementation step of the
+// tree starts, in the order the deployment named them. record.RequiredSteps reads them with the
+// root's own documents: a list that names spec and not criteria also requires the approval of a
+// root's Verification document where the root has one, so a tree can require one document more
+// than this list names, never fewer. A nil list is the unset field, which requires the single step
+// spec, so a Config built without its Gates field requires approval rather than waves
+// implementation through; a non-nil empty list is `off`, which requires no approval, and no step
+// joins it.
 func (g Gates) Steps() []record.DesignStep {
 	if g.Design == nil {
 		return DesignGateRootIssues.Steps()
@@ -493,20 +484,21 @@ func readGates(value *yaml.Node, key string) (*Gates, error) {
 	return &gates, nil
 }
 
-// readDesignSteps is `gates.design`: the steps the deployment gates, in the order it names them.
-// A list of step names is that list, and the empty list gates no step. The two words the key
-// took before it took a list are read as the lists they mean: `root-issues` is the single step
-// spec, `off` no step. An absent key is the single step spec, which readGates applies, and so
-// are the two spellings of a key that names nothing, `design:` with nothing after it and
-// `design: ""`, which the loader read as the unset key before the key took a list.
+// readDesignSteps is `gates.design`: the documents of a tree root a person approves before any
+// implementation step of the tree starts, in the order the file names them. A list of step names
+// is that list, and the empty list requires no approval. The two words the key took before it
+// took a list are read as the lists they mean: `root-issues` is the single step spec, `off` no
+// step. An absent key is the single step spec, which readGates applies, and so are the two
+// spellings of a key that names nothing, `design:` with nothing after it and `design: ""`, which
+// the loader read as the unset key before the key took a list.
 //
 // A step named twice is refused rather than collapsed, as a repeated merge rule is
-// (readPathPatterns): one gate record is kept for each step, so the second name is either a
-// mistake or an order the daemon cannot keep.
+// (readPathPatterns): the record keeps one approval for each document, so the second name is
+// either a mistake or an order the daemon cannot keep.
 //
 // The `decisions` step is refused by name (removedDecisionsStep), since a file written for a
-// release that gated it means a step that is gone rather than a word nobody ever meant: the
-// refusal says where a person's decisions are now and which step to gate for them. It is refused
+// release that required it means a step that is gone rather than a word nobody ever meant: the
+// refusal says where a person's decisions are now and which step covers them. It is refused
 // because it is not one of record.DesignSteps, the list every step is checked against, and the
 // name only chooses the words.
 func readDesignSteps(value *yaml.Node, key string) ([]record.DesignStep, error) {

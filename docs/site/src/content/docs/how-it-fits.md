@@ -80,13 +80,13 @@ the issue's status back to Dispatch as the work moves (In Progress, Testing, Nee
 
 Two decisions stay with people:
 
-- **The design gate.** Before implementation starts, a person approves the root issue's spec at a
-  specific version in Dispatch. A later version of the spec closes the gate again until someone
-  approves it, unless every change since the approved version is one that Dispatch carries an
-  approval over, such as an answer to an ask block
-  ([Documents](/legion/dispatch/documents/#approvals) lists them): then Dispatch records the
-  approval at the new version and the gate reopens. The gate is on by default; a deployment can
-  turn it off.
+- **Approval before implementation.** A person approves the root issue's spec in Dispatch before
+  any implementation step of its tree starts; the planning and the merges wait for no approval.
+  The approval stands for a later draft until someone approves a newer version, and when they do,
+  Legion tells each worker whose task the change touches. Dispatch carries an approval over a few
+  changes, such as an answer to an ask block
+  ([Documents](/legion/dispatch/documents/#approvals) lists them), and then records the approval
+  at the new version. Approval is required by default; a deployment can turn it off.
 - **The merge.** The merger reads the pull request and merges it itself, at the head it read and
   under a message it writes. The repository's own rules decide
   whether and when it lands, so a check it requires, or a review a person must give, stays
@@ -141,9 +141,11 @@ business.
 
 1. Someone files an issue in a Dispatch project. It starts in Triage.
 2. When it is ready, a person moves it to Todo with the `legion` label, or asks the controller to.
-3. The coordinator admits it and starts its architect, which writes the spec.
+3. The coordinator admits it and starts its architect, which writes the spec and gives the plan.
+   The plan starts the work.
 4. The architect requests approval. The request reaches the approver's Inbox, they approve that
-   version, and Dispatch publishes the approval on Envoy. The coordinator opens the design gate.
+   version, and Dispatch publishes the approval on Envoy. The coordinator reads the approval in
+   Dispatch and starts the implementation steps that waited for it.
 5. The steps of the architect's plan take the change in the order it names them: in the default
    steps, the planner, implementer, tester and reviewer. A review that requests changes sends it
    back to the implementer, and through the steps after it again.
