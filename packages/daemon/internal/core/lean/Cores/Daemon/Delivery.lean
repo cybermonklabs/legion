@@ -98,11 +98,22 @@ def Routing.route (l : DeliveryLimits) (at_ : Time) (r : Routing) (f : Delivery.
     | none => r
   else { r with out := r.out ++ [passDelivery f] }
 
+/-- Route a carriage to the first matching notice obligation held before the step, then route the
+same effect to its Telling if one exists. An unmatched carriage has no table event. -/
+def Routing.routeFrom (l : DeliveryLimits) (at_ : Time) (owed : List Delivery.Owed)
+    (r : Routing) (f : Delivery.Effect) : Routing :=
+  let r := if f.kind = Delivery.EffectNoticeCarried then
+    match owed.find? (fun o => o.kind == Delivery.KindNotice && o.subject == f.noticeCarried.notice) with
+    | some o => r.table l (noticeCarriedEvent at_ ⟨o.kind, o.subject, o.episode⟩)
+    | none => r
+  else r
+  r.route l at_ f
+
 /-- `deliver`: applies `e` to the delivery core and routes each of its effects at the core's time,
 which it answers. -/
 def Routing.deliver (l : DeliveryLimits) (r : Routing) (e : Delivery.Event) : Routing × Time :=
   let (d, out) := Delivery.step l.delivery r.s.delivery e
-  (out.foldl (Routing.route l d.now) { r with s := { r.s with delivery := d } }, d.now)
+  (out.foldl (Routing.routeFrom l d.now r.s.delivery.owed) { r with s := { r.s with delivery := d } }, d.now)
 
 def tellID (who : String) (ref : ID) : String :=
   "tell:" ++ who ++ ":" ++ ref.kind ++ ":" ++ ref.subject ++ ":" ++ toString ref.episode

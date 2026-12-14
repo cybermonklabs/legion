@@ -252,6 +252,31 @@ func fixedRoutedSequences() []routedRun {
 		l, start, evs := routedSequence(seed)
 		runs = append(runs, routedRun{seed: seed, limits: l, start: start, events: evs})
 	}
+	// Keep an ordinary notice carriage in the comparison even if generated seeds change.
+	var s daemon.DeliveryState
+	var events []daemon.DeliveryEvent
+	steps := slices.Concat(world(), []routedEvent{ordinaryReady, ordinaryPublished, ordinaryWrongShown, ordinaryShown})
+	for _, makeEvent := range steps {
+		e := makeEvent(s)
+		events = append(events, e)
+		s, _ = daemon.StepDelivery(routedDefaults, s, e)
+	}
+	runs = append(runs, routedRun{limits: routedDefaults, events: events})
+	for _, owed := range [][]delivery.Owed{
+		{
+			{Kind: delivery.KindDeliver, Subject: ordinaryNotice, Episode: 5},
+			{Kind: delivery.KindNotice, Subject: ordinaryNotice, Episode: 7},
+			{Kind: delivery.KindNotice, Subject: ordinaryNotice, Episode: 8},
+		},
+		nil,
+	} {
+		start, event := ordinaryCarriageFixture(owed)
+		runs = append(runs, routedRun{limits: routedDefaults, start: start, events: []daemon.DeliveryEvent{event}})
+	}
+	dual, shown := dualCarriageFixture()
+	wrong := shown
+	wrong.Delivery.NoticeShown.Attempt++
+	runs = append(runs, routedRun{limits: routedDefaults, start: dual, events: []daemon.DeliveryEvent{wrong, shown}})
 	return runs
 }
 

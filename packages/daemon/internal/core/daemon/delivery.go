@@ -71,11 +71,11 @@ func NewDeliveryPointEvent(at core.Time, ref ID, p Point) DeliveryEvent {
 // effects of one core that the other applies, in the same step.
 //
 //   - An event of the delivery core goes to delivery.Step. Its Open, Close and Moot go to the table as
-//     events at the core's time, and the table's effects pass out; its NoticeCarried of a notice the
-//     composed step made (a Telling) ends that Telling and goes to the table as the carried notice of
-//     its obligation; a NoticeCarried of any other notice ends nothing here, since a notice obligation
-//     of the delivery core ends by its own Close. Every other effect of the core passes out. A
-//     restart goes to the delivery core and then to the table.
+//     events at the core's time, and the table's effects pass out. NoticeCarried reaches the table
+//     for the first matching notice obligation held before the core step and, if a Telling matches,
+//     also ends that Telling and reaches the table for the obligation it names. An unmatched
+//     NoticeCarried ends nothing. Every other effect of the core passes out. A restart goes to the
+//     delivery core and then to the table.
 //   - A point event goes to the table. AtWorkPoint of an obligation of the delivery core's kinds goes
 //     to the core as its work point; of any other kind it passes out. Then the table hears the owner
 //     check of that obligation. OwnerNotice and ControllerNotice become a Telling: a notice of the
@@ -111,9 +111,19 @@ type routing struct {
 // deliver applies e to the delivery core and routes each of its effects at the core's time, which
 // it answers.
 func (r *routing) deliver(e delivery.Event) core.Time {
+	owed := r.s.Delivery.Owed
 	d, out := delivery.Step(r.l.Delivery, r.s.Delivery, e)
 	r.s.Delivery = d
 	for _, f := range out {
+		if f.Kind == delivery.EffectNoticeCarried {
+			i := slices.IndexFunc(owed, func(o delivery.Owed) bool {
+				return o.Kind == delivery.KindNotice && o.Subject == f.NoticeCarried.Notice
+			})
+			if i >= 0 {
+				o := owed[i]
+				r.table(NoticeCarriedEvent(d.Now, ID{Kind: o.Kind, Subject: o.Subject, Episode: o.Episode}))
+			}
+		}
 		r.route(d.Now, f)
 	}
 	return d.Now

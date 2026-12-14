@@ -21,6 +21,8 @@ const (
 	dropMoot        routedFault = "the routing drops a delivery Moot"
 	ownerCheckFirst routedFault = "the owner check runs before the work point of the delivery core"
 	carryUnrouted   routedFault = "the NoticeCarried of a telling is not routed to the table"
+	ordinaryCarryUnrouted routedFault = "the NoticeCarried of an ordinary notice is not routed to the table"
+	carryTellingOnly routedFault = "a notice with a Telling skips its own owed obligation"
 	// The controls of the fixed cases.
 	openUnrouted  routedFault = "an Open passes out unrouted"
 	closeUnrouted routedFault = "a Close passes out unrouted"
@@ -29,8 +31,8 @@ const (
 	restartClears routedFault = "a restart clears the table"
 )
 
-var everyRoutedFault = []routedFault{dropMoot, ownerCheckFirst, carryUnrouted, openUnrouted, closeUnrouted,
-	workPointOut, noticeUntold, restartClears}
+var everyRoutedFault = []routedFault{dropMoot, ownerCheckFirst, carryUnrouted, ordinaryCarryUnrouted, carryTellingOnly,
+	openUnrouted, closeUnrouted, workPointOut, noticeUntold, restartClears}
 
 // faultedStep is the copy of the routing with the wrong rule f in place of its right one.
 func faultedStep(f routedFault) routedStepFunc { return routedCopy(f, nil) }
@@ -78,15 +80,16 @@ type faultedRouting struct {
 }
 
 func (r *faultedRouting) deliver(e delivery.Event) core.Time {
+	owed := r.s.Delivery.Owed
 	d, out := delivery.Step(r.l.Delivery, r.s.Delivery, e)
 	r.s.Delivery = d
 	for _, f := range out {
-		r.route(d.Now, f)
+		r.route(d.Now, f, owed)
 	}
 	return d.Now
 }
 
-func (r *faultedRouting) route(at core.Time, f delivery.Effect) {
+func (r *faultedRouting) route(at core.Time, f delivery.Effect, owed []delivery.Owed) {
 	switch {
 	case f.Kind == delivery.EffectOpen && r.f != openUnrouted:
 		r.saw("open to the table")
@@ -111,6 +114,15 @@ func (r *faultedRouting) route(at core.Time, f delivery.Effect) {
 		i := slices.IndexFunc(r.s.Tellings, func(t daemon.Telling) bool { return t.Notice == f.NoticeCarried.Notice })
 		if i < 0 {
 			r.saw("notice carried of no telling")
+		}
+		oi := slices.IndexFunc(owed, func(o delivery.Owed) bool {
+			return o.Kind == delivery.KindNotice && o.Subject == f.NoticeCarried.Notice
+		})
+		if oi >= 0 && r.f != ordinaryCarryUnrouted && !(i >= 0 && r.f == carryTellingOnly) {
+			o := owed[oi]
+			r.table(daemon.NoticeCarriedEvent(at, daemon.ID{Kind: o.Kind, Subject: o.Subject, Episode: o.Episode}))
+		}
+		if i < 0 {
 			return
 		}
 		r.saw("telling carried to the table")

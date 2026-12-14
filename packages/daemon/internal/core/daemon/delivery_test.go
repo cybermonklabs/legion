@@ -31,6 +31,7 @@ const (
 	taskControlPoint  core.Time = taskDeadline - 1_890_000
 	taskOutagePoint   core.Time = taskDeadline - 10_000
 	ownerTelling                = "tell:owner:deliver:" + routedSubject + ":1"
+	ordinaryNotice              = "N1"
 	controllerTelling           = "tell:controller:deliver:" + routedSubject + ":1"
 )
 
@@ -38,6 +39,7 @@ var (
 	routedDefaults = daemon.DeliveryLimits{Delivery: delivery.Defaults(), Table: daemon.DefaultLimits()}
 	// owedTask is the deliver obligation the task's ready opens: the delivery core's first episode.
 	owedTask = daemon.ID{Kind: delivery.KindDeliver, Subject: routedSubject, Episode: 1}
+	owedNotice = daemon.ID{Kind: delivery.KindNotice, Subject: ordinaryNotice, Episode: 1}
 )
 
 // routedEvent is one event of a fixed case, built from the state before it, since the delivery
@@ -110,6 +112,23 @@ var (
 		n := noticeOf(s, ownerTelling)
 		return daemon.NewDeliveryCoreEvent(delivery.NewNoticeShown(123_500, delivery.NoticeShown{Agent: n.Attempt.Recipient,
 			Launch: n.Attempt.Launch, Notice: n.ID, Attempt: n.Attempt.N}))
+	}
+	ordinaryReady = fixedEvent(delivery.NewNoticeReady(2_000, delivery.NoticeReady{
+		Notice: ordinaryNotice, To: routedWorker, Issue: "LEG-1",
+	}))
+	ordinaryPublished = func(s daemon.DeliveryState) daemon.DeliveryEvent {
+		return daemon.NewDeliveryCoreEvent(delivery.NewPublished(3_000, noticeOf(s, ordinaryNotice).Attempt.Effect,
+			delivery.PublishAccepted))
+	}
+	ordinaryShown = func(s daemon.DeliveryState) daemon.DeliveryEvent {
+		n := noticeOf(s, ordinaryNotice)
+		return daemon.NewDeliveryCoreEvent(delivery.NewNoticeShown(4_000, delivery.NoticeShown{Agent: n.Attempt.Recipient,
+			Launch: n.Attempt.Launch, Notice: n.ID, Attempt: n.Attempt.N}))
+	}
+	ordinaryWrongShown = func(s daemon.DeliveryState) daemon.DeliveryEvent {
+		n := noticeOf(s, ordinaryNotice)
+		return daemon.NewDeliveryCoreEvent(delivery.NewNoticeShown(4_000, delivery.NoticeShown{Agent: n.Attempt.Recipient,
+			Launch: n.Attempt.Launch, Notice: n.ID, Attempt: n.Attempt.N + 1}))
 	}
 )
 
@@ -250,6 +269,49 @@ func routedCases() []routedCase {
 			},
 		},
 		{
+			name: "an ordinary notice carried ends its own notice entry",
+			before: slices.Concat(world(), []routedEvent{ordinaryReady, ordinaryPublished}), event: ordinaryShown,
+			controls: []routedFault{ordinaryCarryUnrouted},
+			check: func(before, after daemon.DeliveryState, effects []daemon.DeliveryEffect) error {
+				if _, held := entryOf(before, owedNotice); !held {
+					return errors.New("no notice entry before carriage")
+				}
+				if n := noticeOf(before, ordinaryNotice); n.Phase != delivery.NoticeAccepted {
+					return fmt.Errorf("notice before carriage is %+v, want accepted", n)
+				}
+				if _, held := entryOf(after, owedNotice); held {
+					return errors.New("notice entry remains after carriage")
+				}
+				if len(after.Delivery.Owed) != 0 || len(after.Delivery.Notices) != 0 {
+					return fmt.Errorf("local notice state remains: owed %+v notices %+v", after.Delivery.Owed, after.Delivery.Notices)
+				}
+				if i := deliveryEffectIndex(effects, deliveryKind(delivery.EffectNoticeCarried)); i >= 0 {
+					return fmt.Errorf("the delivery core's NoticeCarried passed out: %+v", effects[i])
+				}
+				return nil
+			},
+		},
+		{
+			name: "a wrong attempt leaves an ordinary notice and its entry open",
+			before: slices.Concat(world(), []routedEvent{ordinaryReady, ordinaryPublished}), event: ordinaryWrongShown,
+			check: func(before, after daemon.DeliveryState, effects []daemon.DeliveryEffect) error {
+				if _, held := entryOf(before, owedNotice); !held {
+					return errors.New("no notice entry before the wrong attempt")
+				}
+				if _, held := entryOf(after, owedNotice); !held {
+					return errors.New("wrong attempt ended the notice entry")
+				}
+				if !reflect.DeepEqual(before.Delivery.Owed, after.Delivery.Owed) ||
+					!reflect.DeepEqual(before.Delivery.Notices, after.Delivery.Notices) {
+					return errors.New("wrong attempt changed the local notice or its obligation")
+				}
+				if i := deliveryEffectIndex(effects, deliveryKind(delivery.EffectNoticeCarried)); i >= 0 {
+					return fmt.Errorf("wrong attempt carried the notice: %+v", effects[i])
+				}
+				return nil
+			},
+		},
+		{
 			name: "a controller notice tells the controller through a telling notice", before: accepted(), event: controlPointComes,
 			controls: []routedFault{noticeUntold},
 			check: func(_, after daemon.DeliveryState, effects []daemon.DeliveryEffect) error {
@@ -327,4 +389,107 @@ func TestStepDeliveryRoutes(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A carried notice selects the first matching owed episode, not a later duplicate or another kind.
+// A notice without a local owed row must not change the table at all.
+func TestOrdinaryCarriageMatchesFirstOwedEpisode(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		owed []delivery.Owed
+		want []daemon.Entry
+	}{
+		{
+			name: "first matching episode",
+			owed: []delivery.Owed{
+				{Kind: delivery.KindDeliver, Subject: ordinaryNotice, Episode: 5},
+				{Kind: delivery.KindNotice, Subject: ordinaryNotice, Episode: 7},
+				{Kind: delivery.KindNotice, Subject: ordinaryNotice, Episode: 8},
+			},
+			want: []daemon.Entry{{ID: daemon.ID{Kind: delivery.KindNotice, Subject: ordinaryNotice, Episode: 8}}},
+		},
+		{
+			name: "no matching obligation",
+			want: []daemon.Entry{
+				{ID: daemon.ID{Kind: delivery.KindNotice, Subject: ordinaryNotice, Episode: 7}},
+				{ID: daemon.ID{Kind: delivery.KindNotice, Subject: ordinaryNotice, Episode: 8}},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, event := ordinaryCarriageFixture(tc.owed)
+			next, _ := daemon.StepDelivery(routedDefaults, s, event)
+			if !reflect.DeepEqual(next.Table.Entries, tc.want) {
+				t.Errorf("entries after carriage are %+v, want %+v", next.Table.Entries, tc.want)
+			}
+			if len(tc.owed) == 0 && !reflect.DeepEqual(next.Table, s.Table) {
+				t.Errorf("unmatched carriage changed the table: before %+v, after %+v", s.Table, next.Table)
+			}
+		})
+	}
+}
+
+func ordinaryCarriageFixture(owed []delivery.Owed) (daemon.DeliveryState, daemon.DeliveryEvent) {
+	s := daemon.DeliveryState{
+		Delivery: delivery.State{
+			Owed: owed,
+			Notices: []delivery.Notice{{ID: ordinaryNotice, Phase: delivery.NoticeAccepted,
+				Attempt: delivery.Attempt{N: 1, Recipient: routedWorker, Launch: 1}}},
+		},
+		Table: daemon.Table{Entries: []daemon.Entry{
+			{ID: daemon.ID{Kind: delivery.KindNotice, Subject: ordinaryNotice, Episode: 7}},
+			{ID: daemon.ID{Kind: delivery.KindNotice, Subject: ordinaryNotice, Episode: 8}},
+		}},
+	}
+	e := delivery.NewNoticeShown(4_000, delivery.NoticeShown{Agent: routedWorker, Launch: 1, Notice: ordinaryNotice, Attempt: 1})
+	return s, daemon.NewDeliveryCoreEvent(e)
+}
+
+// A single carriage can settle both the notice's own obligation and the obligation its Telling names.
+func TestNoticeCarriageRoutesBothObligations(t *testing.T) {
+	t.Parallel()
+	start, event := dualCarriageFixture()
+	check := func(next daemon.DeliveryState, effects []daemon.DeliveryEffect) error {
+		if len(next.Table.Entries) != 0 || next.Table.Outage != 0 || len(next.Tellings) != 0 {
+			return fmt.Errorf("carriage left entries %+v, outage %d, tellings %+v", next.Table.Entries, next.Table.Outage, next.Tellings)
+		}
+		if len(next.Delivery.Owed) != 0 || len(next.Delivery.Notices) != 0 {
+			return fmt.Errorf("carriage left owed %+v or notices %+v", next.Delivery.Owed, next.Delivery.Notices)
+		}
+		want := []daemon.DeliveryEffect{{Core: "table", Table: daemon.TableEffect{ID: 1, Kind: daemon.OutageEnd, Item: 4}}}
+		if !reflect.DeepEqual(effects, want) {
+			return fmt.Errorf("carriage effects are %+v, want %+v", effects, want)
+		}
+		return nil
+	}
+	next, effects := daemon.StepDelivery(routedDefaults, start, event)
+	if err := check(next, effects); err != nil {
+		t.Fatal(err)
+	}
+	wrong, wrongEffects := faultedStep(carryTellingOnly)(routedDefaults, start, event)
+	if err := check(wrong, wrongEffects); err == nil {
+		t.Fatal("the check accepted the former Telling-only route")
+	}
+	badEvent := event
+	badEvent.Delivery.NoticeShown.Attempt++
+	wrongAttempt, _ := daemon.StepDelivery(routedDefaults, start, badEvent)
+	if !reflect.DeepEqual(wrongAttempt.Table, start.Table) ||
+		!reflect.DeepEqual(wrongAttempt.Tellings, start.Tellings) ||
+		!reflect.DeepEqual(wrongAttempt.Delivery.Owed, start.Delivery.Owed) ||
+		!reflect.DeepEqual(wrongAttempt.Delivery.Notices, start.Delivery.Notices) {
+		t.Fatal("a different attempt changed the obligations or their notice")
+	}
+}
+
+func dualCarriageFixture() (daemon.DeliveryState, daemon.DeliveryEvent) {
+	s, event := ordinaryCarriageFixture([]delivery.Owed{{Kind: delivery.KindNotice, Subject: ordinaryNotice, Episode: 7}})
+	told := daemon.ID{Kind: delivery.KindDeliver, Subject: routedSubject, Episode: 3}
+	s.Table.Outage = 4
+	s.Table.Entries = []daemon.Entry{
+		{ID: daemon.ID{Kind: delivery.KindNotice, Subject: ordinaryNotice, Episode: 7}, Outage: 4},
+		{ID: told, OwnerTold: true, Outage: 4},
+	}
+	s.Tellings = []daemon.Telling{{Notice: ordinaryNotice, Ref: told}}
+	return s, event
 }

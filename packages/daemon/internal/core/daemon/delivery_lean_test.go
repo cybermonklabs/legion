@@ -12,7 +12,7 @@ import (
 )
 
 // The planted faults of the routed comparison, each a subtest of TestDeliveryStepAgreesWithLean.
-var plantedRoutedFaults = []routedFault{dropMoot, ownerCheckFirst, carryUnrouted}
+var plantedRoutedFaults = []routedFault{dropMoot, ownerCheckFirst, carryUnrouted, ordinaryCarryUnrouted, carryTellingOnly}
 
 // The routed step and its Lean copy (Cores/Daemon/Delivery.lean) agree on the whole next state and
 // every effect after each event of the fixed routed sequences; each planted fault in the routing
