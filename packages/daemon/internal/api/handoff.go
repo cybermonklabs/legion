@@ -129,9 +129,11 @@ type HandoffCompleteResponse struct{}
 // handoffComplete is the completion route: it answers the call (answerCompletion) and writes one
 // line in the daemon's log for that answer, `api: handoff completion answered`, naming the issue,
 // the role and the claim of the grant the call redeemed (empty for a call refused before it
-// redeemed one), the handoff record the daemon wrote for it (none where it wrote none) and the
-// commit the call named, the status and the refusal code it was answered with, took from arrival
-// to answer, and the next-step worker it queued (started).
+// redeemed one), as `handoffId` and `handoffVersion` the handoff record the daemon wrote for it
+// (empty and 0 where it wrote none), the key the line has always named the completion's record by,
+// so a reader of the log reads lines of every release alike, and the commit the call named, the
+// status and the refusal code it was answered with, took from arrival to answer, and the
+// next-step worker it queued (started).
 // Every return of answerCompletion writes its answer through the one
 // completionAnswer, so every answer is one line and one call is one line: a client's retry is a
 // line of its own, which is how a reader of the log counts the requests one tool call made. The
@@ -144,7 +146,7 @@ func (s *server) handoffComplete(w http.ResponseWriter, r *http.Request) {
 	answer := &completionAnswer{ResponseWriter: w}
 	grant, req, started, recorded := s.answerCompletion(answer, r)
 	s.log.Info("api: handoff completion answered", "issue", grant.Issue, "role", grant.Role, "claim", grant.Claim,
-		"handoffRecord", recorded.ID, "handoffVersion", recorded.Version, "commit", req.Commit,
+		"handoffId", recorded.ID, "handoffVersion", recorded.Version, "commit", req.Commit,
 		"status", answer.answered(), "code", answer.code, "took", time.Since(began), "started", started)
 }
 
@@ -476,9 +478,13 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	}
 	recordBacked := writes && req.Report != ""
 	treeGeneration, pass := position.treeGeneration, position.pass
-	// One phase's completion is identified by where the issue stands — its generation, phase, and
-	// pass through that phase — with the role, the entry its claim serves and what it reported: the
-	// commit and the verdict. A retried call for the same phase is the same fact; the next phase's
+	// One phase's completion is identified by the phase it is of (of: the phase of the run its claim
+	// runs or last ran, else the phase its task stands in), the issue's generation and the pass
+	// through that phase, with the role, the entry its claim serves and what it reported: the
+	// commit and the verdict. A retried call for the same phase is the same fact, also once the
+	// completion moved the issue on and its answer was lost: the retry is of the same phase, so it
+	// is answered as already received, and its record is written again under the same key, which
+	// Dispatch replays rather than writing a second; the next phase's
 	// completion at the same commit (the implementer's retro, standing on its implementing pass's
 	// last push) is a different one, since the phase and the role are in the key; and so is a
 	// second report of the same phase naming another verdict — the tester's corrected pass or fail —
@@ -507,8 +513,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	//
 	// For an issue with plan rows the pass is the completing task's (completionPosition), and the
 	// task is in the key before it, so a new task at pass 0 takes no key an earlier task of the
-	// issue used. The phase in the key is that task's own, so two tasks' completions of one role and
-	// one pass take two keys, and for a plan of one task it is the issue's, as before tasks.
+	// issue used, and two tasks' completions of one role and one pass take two keys.
 	//
 	// The step a fail names its task's return to (returnTo) ends the key when the completion
 	// names one, for the reason the verdict is in it: the workflow commits its refusal of a step it
@@ -532,15 +537,17 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	if position.task != "" {
 		counted = position.task + ":" + counted
 	}
-	eventID := fmt.Sprintf("handoff:%s:%d:%d:%d:%s:%s:%s:%d:%s:%s", grant.Issue, treeGeneration, issue.Generation, serving, completionWho(grant), stands, counted,
+	eventID := fmt.Sprintf("handoff:%s:%d:%d:%d:%s:%s:%s:%d:%s:%s", grant.Issue, treeGeneration, issue.Generation, serving, completionWho(grant), of, counted,
 		entry, req.Commit, req.Verdict)
-	returnTo := 0
 	if req.ReturnTo != nil {
-		returnTo = *req.ReturnTo
-		eventID += fmt.Sprintf(":%d", returnTo)
+		eventID += fmt.Sprintf(":%d", *req.ReturnTo)
 	}
 	if len(req.FailedTasks) > 0 {
 		eventID += failedTasksKey(req.FailedTasks)
+	}
+	returnTo := 0
+	if req.ReturnTo != nil {
+		returnTo = *req.ReturnTo
 	}
 	applied, err := intake.Applied(r.Context(), s.pool, "api", []string{eventID})
 	if err != nil {

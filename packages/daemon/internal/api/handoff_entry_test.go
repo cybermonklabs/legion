@@ -516,13 +516,12 @@ func TestABehindCompletionAwayFromTheRecordedHeadIsRefused(t *testing.T) {
 	}
 }
 
-// Retro and merging end with no handoff record, so a completion of theirs reports a
-// commit and nothing that says which entry's work it is: the record that would have named the
-// phase, and that HANDOFF_RECORD_MISMATCH and HANDOFF_NOT_NEW hold a completion to, was never
-// written. Each is refused behind its entry however its commit reads — here at the very head the
-// record holds, which is what takes a tester's — and the refusal says that missing record is what
-// decided it and names no head: at this head, naming the two would answer the worker with the one
-// reading under which a behind completion is taken.
+// Retro and merging end with no handoff record, so a completion of theirs reports a commit and
+// nothing that says which entry's work it is: no report of the phase was written as a record that
+// would have named it. Each is refused behind its entry however its commit reads — here at the
+// very head the record holds, which is what takes a tester's — and the refusal says that missing
+// record is what decided it and names no head: at this head, naming the two would answer the
+// worker with the one reading under which a behind completion is taken.
 func TestABehindCompletionOfAPhaseWithNoRecordIsRefused(t *testing.T) {
 	for _, tc := range []struct {
 		name string

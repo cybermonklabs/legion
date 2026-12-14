@@ -216,9 +216,9 @@ func (h *harness) writtenRecord(body string) dispatch.Handoff {
 }
 
 // newWorkflowHandoffHarness is newHandoffHarness with the workflow deciding every fact the routes
-// apply, so a completion moves the issue and writes its records as the daemon does, and with the
-// server's log written to logs. Each handler of before runs ahead of the workflow, in the fact's
-// own transaction.
+// apply, so a completion moves the issue and writes its records as the daemon does, and queues the
+// task of a stale completion's entry (Options.StaleEntry), and with the server's log written to
+// logs. Each handler of before runs ahead of the workflow, in the fact's own transaction.
 func newWorkflowHandoffHarness(t *testing.T, github *handoffGitHub, logs io.Writer, before ...intake.Handler) *harness {
 	t.Helper()
 	h := newHarness(t)
@@ -229,7 +229,7 @@ func newWorkflowHandoffHarness(t *testing.T, github *handoffGitHub, logs io.Writ
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
-		Handlers: append(before, engine), Dispatch: h.handoffs, Log: slog.New(slog.NewTextHandler(logs, nil)),
+		Handlers: append(before, engine), StaleEntry: engine, Dispatch: h.handoffs, Log: slog.New(slog.NewTextHandler(logs, nil)),
 		Tokens: handoffTokens{}, GitHubAPI: github.url,
 	}).Handler
 	return h
@@ -451,9 +451,10 @@ func TestHandoffCompleteRecordsTheImplementersRecordAndTheOpenPullRequestGitHubS
 // and the daemon writes the record itself under the claim's session, keyed by the completion, then
 // applies the completion naming that record. The step moves on, and the tester's task carries the
 // report verbatim with its phase word, the record's version, its author and its head. The same
-// completion sent again after a lost answer is answered as already recorded and writes no second
-// record, since Dispatch replays the first answer under the key; the same completion sent again
-// with another report is HANDOFF_RETRY_CHANGED and moves nothing.
+// completion sent again once it moved the issue on - after a lost answer - is of the same phase,
+// so it takes the same key: it is answered HANDOFF_ALREADY_RECORDED, and its record written again
+// under that key is the first, which Dispatch replays, so no second record is written. Sent again
+// with another report it is HANDOFF_RETRY_CHANGED. Neither moves anything.
 func TestOneCallFinishesAStepWithTheReportTheDaemonWrites(t *testing.T) {
 	h, _, _ := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
@@ -490,12 +491,9 @@ func TestOneCallFinishesAStepWithTheReportTheDaemonWrites(t *testing.T) {
 	}
 
 	refused(t, complete(report), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
-	if len(h.handoffs.written) != 1 {
-		t.Fatalf("the completion sent again wrote %d records, want the first alone", len(h.handoffs.written))
-	}
 	refused(t, complete(`{"head":"`+headSHA+`","note":"reworded"}`), http.StatusConflict, "HANDOFF_RETRY_CHANGED")
 	if len(h.handoffs.written) != 1 {
-		t.Fatalf("the changed completion wrote %d records, want the first alone", len(h.handoffs.written))
+		t.Fatalf("the completion sent again wrote %d records, want the first alone", len(h.handoffs.written))
 	}
 	assertIssuePhase(t, h, phase.Testing)
 }
@@ -888,7 +886,10 @@ func TestACompletionWhoseRecordDispatchDidNotTakeAppliesNothing(t *testing.T) {
 // report, is the same completion changed: Dispatch refuses the key with another body (KEY_REUSED),
 // so it is HANDOFF_RETRY_CHANGED, 409, and nothing is applied; the completion sent again with its
 // first report is applied, naming the record Dispatch replays, and no second record is written.
-func TestAChangedRetryOfACompletionNotYetAppliedIsRefused(t *testing.T) {
+// Once it is applied and the issue stands where it did, the same completion sent again is answered
+// HANDOFF_ALREADY_RECORDED and writes no second record, and with another report it is
+// HANDOFF_RETRY_CHANGED again: the applied completion's report is written again under its key.
+func TestAChangedRetryOfACompletionIsRefusedBeforeAndAfterItApplies(t *testing.T) {
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
@@ -910,6 +911,11 @@ func TestAChangedRetryOfACompletionNotYetAppliedIsRefused(t *testing.T) {
 	}
 	if fact := lastCompletion(t, facts); fact.HandoffRecord != h.writtenRecord(first).ID || fact.Report != first {
 		t.Fatalf("the completion sent again = %+v, want it naming the record of its first report", fact)
+	}
+	refused(t, complete(first), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
+	refused(t, complete(changed), http.StatusConflict, "HANDOFF_RETRY_CHANGED")
+	if got := facts.recorded(); len(got) != 1 || len(h.handoffs.written) != 1 {
+		t.Fatalf("the retries of the applied completion applied %#v and wrote %+v, want the first of each alone", got, h.handoffs.written)
 	}
 }
 
