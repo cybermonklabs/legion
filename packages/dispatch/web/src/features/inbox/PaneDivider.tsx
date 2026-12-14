@@ -61,8 +61,12 @@ export function PaneDivider({ columns, onWidthChange, width }: PaneDividerProps)
   );
   const setWidth = (next: number) => onWidthChange(clampPaneWidth(next));
   return (
-    <div className="flex h-full shrink-0 flex-col items-center gap-1 px-1">
+    // The steps stand over the top of the line, so the divider's column stays the 26 px the line
+    // and its margins took alone, and the list and the pane keep their widths.
+    <div className="relative flex h-full shrink-0">
       <WidthSteps
+        className="absolute top-0 left-1/2 z-10 flex -translate-x-1/2"
+        direction="column"
         narrower={{
           held: width <= MIN_PANE_WIDTH,
           label: "Make the reading pane narrower",
@@ -81,7 +85,7 @@ export function PaneDivider({ columns, onWidthChange, width }: PaneDividerProps)
         aria-valuemax={Math.round(MAX_PANE_WIDTH * 100)}
         aria-valuemin={Math.round(MIN_PANE_WIDTH * 100)}
         aria-valuenow={Math.round(width * 100)}
-        className={`min-h-0 w-0.5 flex-1 shrink-0 cursor-col-resize border-0 border-l focus-visible:outline-none focus-visible:ring-2 ${borderDefault} ${focusVisibleRing}`}
+        className={`mx-3 h-full w-0.5 shrink-0 cursor-col-resize border-0 border-l focus-visible:outline-none focus-visible:ring-2 ${borderDefault} ${focusVisibleRing}`}
         data-testid="inbox-pane-divider"
         onDoubleClick={() => setWidth(DEFAULT_PANE_WIDTH)}
         onKeyDown={(event) => {
