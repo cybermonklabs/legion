@@ -40,8 +40,10 @@ export const MINT_SCOPES: readonly DispatchScopeChoice<DispatchTokenScope>[] = [
   READ_ONLY,
 ];
 
-/** Offer new scopes only once whoami says the caller holds them: an older server cannot grant
- *  a scope it does not name. Held scopes stay in the whole set sent by scopesAfterChoice. */
+/** `offered` with Set P0 and Create issues drawn only once whoami says the caller holds their
+ *  scopes (`offersP0` and `offersIssueCreate` in `AgentTokensSection`): an older server cannot
+ *  grant a scope it does not name, and a credential gives no scope it does not hold itself. Held
+ *  scopes stay in the whole set `scopesAfterChoice` sends. */
 export function offeredScopes<Id extends DispatchTokenScope>(
   offered: readonly DispatchScopeChoice<Id>[],
   offersP0: boolean,
@@ -67,7 +69,7 @@ export function heldScopes(scopes: readonly string[] | null): DispatchTokenScope
 
 /** The whole set after one box is ticked or cleared: the words `offered` draws, in its order, and
  *  after them each word of `held` it does not draw, kept as it is. Until whoami names `p0` or
- *  `issue-create`, a dialog hides that box but keeps the scope when another box changes.
+ *  `issue-create`, the Edit dialog hides that box but keeps the scope when another box changes.
  *  Ticking Approve ticks Act as you; clearing Act as you clears Approve but leaves the independent
  *  Set P0 and Create issues scopes. Read only excludes Approve, Set P0 and Create issues in both
  *  directions. No box is disabled for these rules: each press is taken, and the others follow it. */
@@ -184,13 +186,18 @@ const SCOPE_LABELS: Readonly<Record<DispatchTokenScope, string>> = {
 };
 
 /** The scopes `held` as the token list shows them: one short label each, on one line, in the
- *  contract's order, or "No scope" for a token that holds none. `subject` names the list. */
+ *  contract's order, or "No scope" for a token that holds none. `subject` names the list.
+ *  `tight` leaves the pills' horizontal padding to the gaps between them, for a card whose line
+ *  does not hold the padded pills beside the token prefix (`useTightLine`), so every writable
+ *  scope still fits there without reducing the text size. */
 export function ScopeLabels({
   held,
   subject,
+  tight = false,
 }: {
   held: readonly DispatchTokenScope[];
   subject: string;
+  tight?: boolean;
 }): ReactNode {
   if (held.length === 0) {
     return <span className={`text-xs ${textMutedOnSurface}`}>No scope</span>;
@@ -199,7 +206,7 @@ export function ScopeLabels({
     <ul aria-label={`Scopes of ${subject}`} className="flex shrink-0 gap-1">
       {held.map((scope) => (
         <li className="flex" key={scope}>
-          <Pill>{SCOPE_LABELS[scope]}</Pill>
+          <Pill className={tight ? "px-0!" : undefined}>{SCOPE_LABELS[scope]}</Pill>
         </li>
       ))}
     </ul>

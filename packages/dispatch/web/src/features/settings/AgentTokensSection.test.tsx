@@ -933,8 +933,8 @@ function drawnIssueCreateBox(subject: string): Promise<HTMLInputElement> {
   });
 }
 
-/** The New token dialog's boxes drawn now, in dialog order. Set P0 and Create issues appear only
- *  once whoami names their scopes; every other box must be drawn from the start. */
+/** The New token dialog's boxes drawn now, in dialog order. Set P0 and Create issues appear
+ *  only once whoami names their scopes; every other box must be drawn from the start. */
 function drawnMintBoxes(): (readonly [DispatchTokenScope, HTMLInputElement])[] {
   return MINT_BOXES.flatMap(([id, label]) => {
     const drawn =
@@ -1005,9 +1005,10 @@ function answerWhoami(
   return { asked: () => asked, release: () => gate.resolve() };
 }
 
-// Each row presses one real checkbox and checks the resulting set. Read only excludes Approve,
+// The New token dialog's state table, one test per checkbox press. Read only excludes Approve,
 // Set P0 and Create issues in both directions; clearing Act as you keeps independent scopes.
-// Whoami names both opt-in scopes, and the row waits for the boxes before its setup presses.
+// Every press is taken, and the other boxes follow it without disabling any box. Whoami names
+// both opt-in scopes, and each row waits for their boxes before its setup presses.
 const STATE_TABLE: readonly {
   state: string;
   holds: readonly DispatchTokenScope[];
@@ -1487,7 +1488,7 @@ test("below the table's width each token is a card of three lines, and its name 
       created_at: new Date(2026, 8, 2, 12).toISOString(),
       expires_at: new Date(2027, 0, 11, 12).toISOString(),
       last_used_at: new Date(2026, 11, 1, 12).toISOString(),
-      scopes: ["person", "approve", "p0"],
+      scopes: ["person", "approve", "p0", "issue-create"],
     }),
     tokenNamed("soon", { expires_at: new Date(2026, 11, 8, 12).toISOString() }),
     tokenNamed("revoked", {
@@ -1511,7 +1512,7 @@ test("below the table's width each token is a card of three lines, and its name 
         .map((button) => button.textContent)
     ).toEqual([long, "Edit", "Revoke"]);
     expect(name.querySelector("[title]")?.getAttribute("title")).toBe(`${long} · dsp_aaaa0000`);
-    expect(labels.textContent).toBe("dsp_aaaa0000Act as youApproveSet P0");
+    expect(labels.textContent).toBe("dsp_aaaa0000Act as youApproveSet P0Create issues");
     expect(facts.textContent).toBe(
       `Created 3mo ago · Used 1d ago · Expires ${dayMonth.format(new Date(2027, 0, 11, 12))}`
     );
@@ -1866,7 +1867,9 @@ test("with whoami naming p0, the New token dialog after a mint with Set P0 ticke
   }
 });
 
-test("whoami can offer Create issues without Set P0, and the mint still starts with person and approve", async () => {
+// Create issues is drawn on its own: a whoami that names issue-create and no p0 draws Create
+// issues and no Set P0, and the New token dialog still starts with Act as you and Approve alone.
+test("whoami can offer Create issues without Set P0, and the New token dialog still starts with person and approve", async () => {
   const user = userEvent.setup();
   answerWhoami({ scopes: ["person", "approve", "issue-create"] });
   const restore = renderSection();
@@ -1882,15 +1885,46 @@ test("whoami can offer Create issues without Set P0, and the mint still starts w
   }
 });
 
+// No mint holds issue-create unless the reader ticks Create issues, and it may hold it alone or
+// beside person, with or without approve. The New token dialog opens again at person and approve,
+// with Create issues and Set P0 clear.
 for (const row of [
-  { name: "alone", press: ["person"], scopes: ["issue-create"] },
-  { name: "beside person", press: ["approve"], scopes: ["person", "issue-create"] },
-  { name: "beside person and approve", press: [], scopes: ["person", "approve", "issue-create"] },
+  {
+    name: "alone",
+    press: ["person"],
+    scopes: ["issue-create"],
+    labels: ["Create issues"],
+  },
+  {
+    name: "beside person",
+    press: ["approve"],
+    scopes: ["person", "issue-create"],
+    labels: ["Act as you", "Create issues"],
+  },
+  {
+    name: "beside person and approve",
+    press: [],
+    scopes: ["person", "approve", "issue-create"],
+    labels: ["Act as you", "Approve", "Create issues"],
+  },
 ] as const) {
-  test(`the New token dialog grants issue-create ${row.name} only when ticked, then resets to the unchanged defaults`, async () => {
+  test(`the New token dialog grants issue-create ${row.name} only when ticked, and opens again at the unchanged defaults`, async () => {
     const user = userEvent.setup();
     answerWhoami(NAMES_ALL_OPT_IN);
-    const createAgentToken = answerMints();
+    const createAgentToken = spyOn(api, "createAgentToken")
+      .mockResolvedValueOnce({
+        ...token,
+        id: "22222222-2222-2222-2222-222222222222",
+        name: "creator",
+        scopes: [...row.scopes],
+        token: MINTED,
+      })
+      .mockResolvedValueOnce({
+        ...token,
+        id: "44444444-4444-4444-4444-444444444444",
+        name: "default",
+        token: "dsp_default",
+      });
     const restore = renderSection();
 
     try {
@@ -1906,10 +1940,27 @@ for (const row of [
         )
       );
       await screen.findByText(MINTED);
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(scopeLabels("creator")).toEqual([...row.labels]);
+
       await openNewToken(user);
-      await waitFor(() => expect(formHolds()).toEqual(["person", "approve"]));
+      expect(formHolds()).toEqual(["person", "approve"]);
       expect(issueCreateBox("new token")?.checked).toBe(false);
       expect(setP0Box("new token")?.checked).toBe(false);
+      expect(screen.getByLabelText<HTMLInputElement>("Label").value).toBe("");
+      await pressNewToken(user, "default");
+      await waitFor(() =>
+        expect(createAgentToken).toHaveBeenNthCalledWith(
+          2,
+          { expires_at: expect.any(String), name: "default", scopes: ["person", "approve"] },
+          keyedAttempt
+        )
+      );
+      await screen.findByText("dsp_default");
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(scopeLabels("default")).toEqual(["Act as you", "Approve"]);
+      expect(scopeLabels("creator")).toEqual([...row.labels]);
+      expect(createAgentToken).toHaveBeenCalledTimes(2);
     } finally {
       restore();
       createAgentToken.mockRestore();
@@ -1917,20 +1968,27 @@ for (const row of [
   });
 }
 
-test("a token's Edit dialog removes and restores issue-create by saving the whole set", async () => {
+// A token's Edit dialog clears and ticks Create issues like any other box: the box writes nothing
+// until Save, and each Save sends the token's whole set, without issue-create or with it again.
+test("a token's Edit dialog removes and restores issue-create, and each Save sends the whole set", async () => {
   const user = userEvent.setup();
   answerWhoami(NAMES_ALL_OPT_IN);
   const creator: AgentToken = { ...token, scopes: ["person", "approve", "issue-create"] };
-  const setAgentTokenScopes = spyOn(api, "setAgentTokenScopes").mockImplementation(
-    async (id: string, scopes: WritingTokenScope[]) => ({ ...creator, id, scopes })
-  );
+  const setAgentTokenScopes = spyOn(api, "setAgentTokenScopes")
+    .mockResolvedValueOnce({ ...creator, scopes: ["person", "approve"] })
+    .mockResolvedValueOnce(creator);
   const restore = renderSection([creator]);
 
   try {
+    await screen.findByRole("button", { name: "Edit architect" });
+    expect(scopeLabels("architect")).toEqual(["Act as you", "Approve", "Create issues"]);
+
     await openEdit(user, "architect");
     const createIssues = await drawnIssueCreateBox("architect");
     expect(createIssues.checked).toBe(true);
     await user.click(createIssues);
+    expect(issueCreateBox("architect")?.checked).toBe(false);
+    expect(setAgentTokenScopes).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(setAgentTokenScopes).toHaveBeenNthCalledWith(
@@ -1942,10 +2000,11 @@ test("a token's Edit dialog removes and restores issue-create by saving the whol
     );
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(scopeLabels("architect")).toEqual(["Act as you", "Approve"]);
-    await openEdit(user, "architect");
-    expect(issueCreateBox("architect")?.checked).toBe(false);
 
+    await openEdit(user, "architect");
+    expect((await drawnIssueCreateBox("architect")).checked).toBe(false);
     await user.click(box(LABELS["issue-create"], "architect"));
+    expect(setAgentTokenScopes).toHaveBeenCalledTimes(1);
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(setAgentTokenScopes).toHaveBeenNthCalledWith(
@@ -1957,30 +2016,39 @@ test("a token's Edit dialog removes and restores issue-create by saving the whol
     );
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(scopeLabels("architect")).toEqual(["Act as you", "Approve", "Create issues"]);
+
     await openEdit(user, "architect");
-    expect(issueCreateBox("architect")?.checked).toBe(true);
+    expect((await drawnIssueCreateBox("architect")).checked).toBe(true);
+    expect(box(LABELS.person, "architect").checked).toBe(true);
+    expect(box(LABELS.approve, "architect").checked).toBe(true);
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(setAgentTokenScopes).toHaveBeenCalledTimes(2);
   } finally {
     restore();
     setAgentTokenScopes.mockRestore();
   }
 });
 
+// Until whoami names issue-create, neither dialog draws Create issues. A Save in the Edit dialog of
+// a token that holds issue-create keeps it all the same, and a mint still sends the default
+// person and approve. Once a held read names issue-create, both dialogs draw the box.
 for (const [state, answer, held] of [
   ["has not answered", NAMES_ALL_OPT_IN, true],
   ["names p0 but no issue-create", NAMES_NO_ISSUE_CREATE, false],
   ["names neither opt-in scope", NAMES_NO_OPT_IN, false],
   ["failed", "failed", false],
 ] as const) {
-  test(`while whoami ${state}, Settings hides Create issues and preserves held issue-create when Approve changes`, async () => {
+  test(`while whoami ${state}, Settings hides Create issues and keeps held issue-create when Save changes Approve`, async () => {
     const user = userEvent.setup();
     const whoami = answerWhoami(answer, { held });
     const creator: AgentToken = {
       ...holdsP0,
       scopes: ["person", "approve", "p0", "issue-create"],
     };
-    const setAgentTokenScopes = spyOn(api, "setAgentTokenScopes").mockImplementation(
-      async (id: string, scopes: WritingTokenScope[]) => ({ ...creator, id, scopes })
-    );
+    const setAgentTokenScopes = spyOn(api, "setAgentTokenScopes").mockResolvedValue({
+      ...creator,
+      scopes: ["person", "p0", "issue-create"],
+    });
     const createAgentToken = answerMints();
     const restore = renderSection([creator]);
 
@@ -1988,9 +2056,9 @@ for (const [state, answer, held] of [
       await screen.findByRole("cell", { name: "dsp_PlNr5678" });
       await waitFor(() => expect(whoami.asked()).toBeGreaterThan(0));
       await openEdit(user, "planner");
-      expect(issueCreateBox("new token")).toBeNull();
       expect(issueCreateBox("planner")).toBeNull();
       await user.click(box(LABELS.approve, "planner"));
+      expect(setAgentTokenScopes).not.toHaveBeenCalled();
       await user.click(screen.getByRole("button", { name: "Save" }));
       await waitFor(() =>
         expect(setAgentTokenScopes).toHaveBeenCalledWith(
@@ -2001,11 +2069,9 @@ for (const [state, answer, held] of [
       );
       await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
       expect(scopeLabels("planner")).toEqual(["Act as you", "Set P0", "Create issues"]);
-      await openEdit(user, "planner");
-      expect(box(LABELS.approve, "planner").checked).toBe(false);
-      expect(issueCreateBox("planner")).toBeNull();
-      await user.click(screen.getByRole("button", { name: "Cancel" }));
 
+      await openNewToken(user);
+      expect(issueCreateBox("new token")).toBeNull();
       await pressNewToken(user, "default");
       await waitFor(() =>
         expect(createAgentToken).toHaveBeenCalledWith(
@@ -2014,6 +2080,7 @@ for (const [state, answer, held] of [
         )
       );
       await screen.findByText(MINTED);
+      expect(scopeLabels("default")).toEqual(["Act as you", "Approve"]);
       await openNewToken(user);
       expect(issueCreateBox("new token")).toBeNull();
       expect(formHolds()).toEqual(["person", "approve"]);
@@ -2021,9 +2088,15 @@ for (const [state, answer, held] of [
       if (held) {
         await act(async () => whoami.release());
         expect((await drawnIssueCreateBox("new token")).checked).toBe(false);
-        await user.click(screen.getByRole("button", { name: "Cancel" }));
-        await openEdit(user, "planner");
+      }
+      await user.click(screen.getByRole("button", { name: "Cancel" }));
+      await openEdit(user, "planner");
+      expect(box(LABELS.approve, "planner").checked).toBe(false);
+      if (held) {
         expect((await drawnIssueCreateBox("planner")).checked).toBe(true);
+        expect((await drawnSetP0Box("planner")).checked).toBe(true);
+      } else {
+        expect(issueCreateBox("planner")).toBeNull();
       }
     } finally {
       restore();
@@ -2034,6 +2107,8 @@ for (const [state, answer, held] of [
   });
 }
 
+// A read-only token's scopes never change, so its Edit dialog offers no Create issues either,
+// while whoami names issue-create and the New token dialog draws the box.
 test("a read-only token's Edit dialog never offers Create issues even when whoami names it", async () => {
   const user = userEvent.setup();
   answerWhoami(NAMES_ALL_OPT_IN);
@@ -2044,11 +2119,14 @@ test("a read-only token's Edit dialog never offers Create issues even when whoam
     await openNewToken(user);
     await drawnIssueCreateBox("new token");
     await user.click(screen.getByRole("button", { name: "Cancel" }));
-    await openEdit(user, "reader");
+
+    const dialog = await openEdit(user, "reader");
     expect(issueCreateBox("reader")).toBeNull();
+    expect(within(dialog).queryByRole("checkbox")).toBeNull();
     expect(
       within(screen.getByRole("list", { name: "What reader may do" })).queryByRole("checkbox")
     ).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: "Save" })).toBeNull();
   } finally {
     restore();
   }

@@ -9,7 +9,12 @@ import { QueryError } from "../../components/QueryError";
 import { ScrollingText } from "../../components/ScrollingText";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { compareTimestamps } from "../../lib/timestamps";
-import { successText, textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
+import {
+  focusWithinRing,
+  successText,
+  textMutedOnCanvas,
+  textPrimaryOnSurface,
+} from "../../theme/classes";
 import {
   borderDefault,
   card,
@@ -99,7 +104,9 @@ export function AgentTokensSection(): ReactNode {
   // that draws the value, and gives the focus back to New token in its passive cleanup
   // (`useDialog`); React runs every cleanup of a commit before any of its effects, so this
   // effect's focus lands after that one. A mint from a lost mint's offer opens no dialog, and its
-  // value takes the focus all the same.
+  // value takes the focus all the same. The panel draws the focus as a ring round itself while the
+  // focus is anywhere inside it: its first line draws none of its own, and a script's focus
+  // matches no `:focus-visible` after a press of Create token with the pointer.
   useEffect(() => {
     if (shownToken !== undefined) shownHeading.current?.focus();
   }, [shownToken]);
@@ -111,8 +118,11 @@ export function AgentTokensSection(): ReactNode {
   useRelativeTimeTick();
   const now = Date.now();
   const tokens = useQuery({ queryKey: agentTokensQueryKey, queryFn: () => api.listAgentTokens() });
-  // New scope boxes appear only after whoami names their scopes. A pending or failed read
-  // leaves them hidden without preventing the existing token controls from working.
+  // The scopes Dispatch says the person at this browser holds (`GET /api/v1/whoami`). Set P0 and
+  // Create issues are drawn, in the New token dialog and in the Edit dialog of each token that
+  // writes, only once they name `p0` or `issue-create`: while the read has not answered, where it
+  // failed, and where an older build answered it, no such box is drawn and the dialogs work as
+  // before. A failed read says nothing on the page, since the rest of the section does not need it.
   const callerScopes = useQuery({
     queryKey: whoAmIScopesQueryKey,
     queryFn: () => api.whoAmIScopes(),
@@ -290,7 +300,10 @@ export function AgentTokensSection(): ReactNode {
       </div>
 
       {shownToken === undefined ? null : (
-        <div className={`mt-6 rounded-xl border p-4 ${card}`} role="status">
+        <div
+          className={`mt-6 rounded-xl border p-4 focus-within:ring-2 ${focusWithinRing} ${card}`}
+          role="status"
+        >
           <h3
             className={`font-medium outline-none ${textPrimaryOnSurface}`}
             ref={shownHeading}
