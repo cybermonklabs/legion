@@ -3118,11 +3118,22 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			Repo: "acme/veiled", Number: 98, HeadSHA: sha, HeadRef: "feature/98", BaseRef: "veiled-secret",
 			State: "open", AttributionComplete: true,
 		}}, AtHead: true})
-		if heads, err := srv.deps.Attributor.HeadsAttributedTo(aliceCtx, srv.deps.Store.Pool, open.issue, answers); err != nil || len(heads) != 1 || heads[0].Number != 98 {
-			t.Fatalf("alice's HeadsAttributedTo with laid PR #98 = %+v, %v; want #98", heads, err)
+		// Earlier subtests of this shared world attribute pull requests of acme/widgets to
+		// open.issue, which both viewers see, so each list is judged by its acme/veiled heads.
+		veiledNumbers := func(heads []delivery.AttributedHead) []int {
+			var numbers []int
+			for _, head := range heads {
+				if head.Repo == "acme/veiled" {
+					numbers = append(numbers, head.Number)
+				}
+			}
+			return numbers
 		}
-		if heads, err := srv.deps.Attributor.HeadsAttributedTo(bobCtx, srv.deps.Store.Pool, open.issue, answers); err != nil || len(heads) != 0 {
-			t.Errorf("bob's HeadsAttributedTo with laid hidden PR #98 = %+v, %v; want empty", heads, err)
+		if heads, err := srv.deps.Attributor.HeadsAttributedTo(aliceCtx, srv.deps.Store.Pool, open.issue, answers); err != nil || !slices.Equal(veiledNumbers(heads), []int{98}) {
+			t.Fatalf("alice's HeadsAttributedTo with laid PR #98 = %+v, %v; want #98 as its one acme/veiled head", heads, err)
+		}
+		if heads, err := srv.deps.Attributor.HeadsAttributedTo(bobCtx, srv.deps.Store.Pool, open.issue, answers); err != nil || len(veiledNumbers(heads)) != 0 {
+			t.Errorf("bob's HeadsAttributedTo with laid hidden PR #98 = %+v, %v; want no acme/veiled head", heads, err)
 		}
 		if stored, unattributed, err := delivery.HeadStoredAt(bobCtx, srv.deps.Store.Pool, "acme/veiled", sha, open.issue, answers); err != nil || stored || unattributed {
 			t.Errorf("bob's HeadStoredAt with laid hidden PR #98 = (%t, %t, %v), want (false, false, nil)", stored, unattributed, err)
