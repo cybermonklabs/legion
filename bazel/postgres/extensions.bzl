@@ -121,8 +121,12 @@ _LOCALE_BUILD = """
 filegroup(
     name = "locale",
     srcs = glob([
+        "share/locale/C.UTF-8/**",
+        "share/locale/C.UTF8/**",
         "share/locale/C.utf8/**",
         "share/locale/en_US.utf8/**",
+        "share/locale/en_US.UTF-8/**",
+        "share/locale/en_US.UTF8/**",
     ]) + [
         "share/locale/aa_DJ.utf8/LC_COLLATE",
         "share/locale/aa_ET/LC_NUMERIC",
@@ -200,6 +204,21 @@ def _postgresql_impl(rctx):
         rctx.extract(locales, output = "share/licenses/locales", stripPrefix = "usr/share/doc/locales-all")
         libc_bin = _deb_data(rctx, "libc-bin.deb", rctx.attr.libc_bin_url, rctx.attr.libc_bin_sha256)
         rctx.extract(libc_bin, output = "share/locale/C.utf8", stripPrefix = "usr/lib/locale/C.utf8")
+        # glibc checks the requested spelling in its system directory before trying normalized
+        # spellings in LOCPATH. Materialize each supported spelling so host files cannot win.
+        cp = rctx.which("cp")
+        if not cp:
+            fail("%s: cp is required to materialize locale spellings" % rctx.name)
+        rctx.watch(cp)
+        rctx.watch(cp.realpath)
+        for source, aliases in {
+            "C.utf8": ["C.UTF-8", "C.UTF8"],
+            "en_US.utf8": ["en_US.UTF-8", "en_US.UTF8"],
+        }.items():
+            for alias in aliases:
+                result = rctx.execute([cp, "-a", "share/locale/" + source, "share/locale/" + alias])
+                if result.return_code:
+                    fail("%s: cannot create locale spelling %s: %s" % (rctx.name, alias, result.stderr))
         rctx.delete("locales.deb")
         rctx.delete("libc-bin.deb")
         required += ["share/locale/C.utf8/LC_CTYPE", "share/locale/en_US.utf8/LC_COLLATE"]

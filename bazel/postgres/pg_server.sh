@@ -43,7 +43,7 @@ case $LOCALE_CTYPE in
   */C.utf8/LC_CTYPE) export LOCPATH="$runfiles/${LOCALE_CTYPE%/C.utf8/LC_CTYPE}" ;;
   *) echo "pg_server.sh: LOCALE_CTYPE does not name C.utf8/LC_CTYPE" >&2; exit 2 ;;
 esac
-for locale in en_US.utf8 C.utf8; do
+for locale in en_US.utf8 en_US.UTF8 en_US.UTF-8 C.utf8 C.UTF8 C.UTF-8; do
   for category in LC_ADDRESS LC_COLLATE LC_CTYPE LC_IDENTIFICATION LC_MEASUREMENT \
     LC_MESSAGES/SYS_LC_MESSAGES LC_MONETARY LC_NAME LC_NUMERIC LC_PAPER LC_TELEPHONE LC_TIME; do
     if [ ! -r "$LOCPATH/$locale/$category" ]; then
@@ -53,6 +53,25 @@ for locale in en_US.utf8 C.utf8; do
   done
 done
 data=$TEST_TMPDIR/pg-$PORT
+# initdb imports `locale -a` into pg_collation. List only the locales this service declares:
+# glibc's locale command otherwise enumerates the runner's locale archive even with LOCPATH set.
+locale_bin="$TEST_TMPDIR/pg-$PORT-locale-bin"
+mkdir -p "$locale_bin"
+printf '%s\n' '#!/bin/sh' \
+  '[ "$#" -eq 1 ] && [ "$1" = "-a" ] || exit 2' \
+  "printf '%s\\n' C C.utf8 en_US.utf8 POSIX" >"$locale_bin/locale"
+chmod 0555 "$locale_bin/locale"
+if [ "$("$locale_bin/locale" -a)" != "$(printf '%s\n' C C.utf8 en_US.utf8 POSIX)" ]; then
+  echo "pg_server.sh: cannot enumerate the pinned locales" >&2
+  exit 1
+fi
+export PATH="$locale_bin:$PATH"
+# A valid TZ prevents initdb from discovering the runner's /etc/localtime.
+if [ ! -r "$bin/../share/timezone/UTC" ]; then
+  echo "pg_server.sh: the pinned server has no UTC timezone" >&2
+  exit 1
+fi
+export TZ=UTC
 server=$$
 
 if [ -n "${TEST_UNDECLARED_OUTPUTS_DIR:-}" ]; then
