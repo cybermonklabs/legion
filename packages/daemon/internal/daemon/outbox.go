@@ -6032,6 +6032,9 @@ func (r *outbox) seedApprovals(ctx context.Context, row record.OutboxRow, payloa
 	var found strings.Builder
 	for _, document := range documents {
 		fmt.Fprintf(&found, ":%s:%s:%d:%d", document.Step, document.ArtifactID, document.ApprovedVersion, document.Mark.ID())
+		if review := document.Review; review != nil {
+			fmt.Fprintf(&found, ":%s:%d:%d", review.Kind, review.Version, review.Mark.ID())
+		}
 	}
 	id := fmt.Sprintf("approval-read:%s:%d:%d", row.Issue, payload.Generation, row.ID) + found.String()
 	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", id, intake.ApprovalRead{Root: row.Issue, Generation: payload.Generation,
@@ -6045,8 +6048,8 @@ func (r *outbox) seedApprovals(ctx context.Context, row record.OutboxRow, payloa
 
 // readApprovals is Dispatch's state now of root's design documents: its primary document (the spec
 // step) and its Verification document (the criteria step), as root's issue names them, each with
-// the newest version a person approved (approvedByPerson). A document the issue does not name is
-// not in the read.
+// the newest version a person approved and its latest review where that is a person's
+// (approvedByPerson). A document the issue does not name is not in the read.
 func (r *outbox) readApprovals(ctx context.Context, root string) ([]intake.ApprovalDocument, error) {
 	issue, err := r.dispatch.IssueRow(ctx, root)
 	if err != nil {
@@ -6069,12 +6072,13 @@ func (r *outbox) readApprovals(ctx context.Context, root string) ([]intake.Appro
 
 // approvedByPerson is the newest version of artifact, root's document of step, that a person
 // approved, with where Dispatch recorded that approval and who gave it, 0 where no person approved
-// one. Dispatch's approval read answers it where it shows a person's approval, `stale` included,
-// since a later draft replaces no approved version; where it shows no review, nothing is approved.
-// Where it shows another review, a changes request or an approval that is no person's, an older
-// approval by a person is read from the document's reviews, whose time is its mark, since the list
-// carries no sequence. Each approval that is no person's is logged
-// (intake.NotAPersonsApprovalLine) once and approves nothing.
+// one, and the document's latest review where it is a person's (latestReview). Dispatch's approval
+// read answers the version where it shows a person's approval, `stale` included, since a later
+// draft replaces no approved version; where it shows no review, nothing is approved. Where it
+// shows another review, a changes request or an approval that is no person's, an older approval by
+// a person is read from the document's reviews, whose time is its mark, since the list carries no
+// sequence. Each approval that is no person's is logged (intake.NotAPersonsApprovalLine) once and
+// approves nothing.
 func (r *outbox) approvedByPerson(ctx context.Context, root string, step record.DesignStep, artifact string) (intake.ApprovalDocument, error) {
 	document := intake.ApprovalDocument{Step: step, ArtifactID: artifact}
 	approval, err := r.dispatch.Approval(ctx, artifact)
@@ -6083,8 +6087,9 @@ func (r *outbox) approvedByPerson(ctx context.Context, root string, step record.
 	}
 	approval.IssueKey = cmp.Or(approval.IssueKey, root)
 	intake.LogRefusedApproval(r.log, artifact, approval, "read", "approval_seed")
-	if (approval.State == "approved" || approval.State == "stale") && approval.ByPerson() && approval.Version != nil {
-		document.ApprovedVersion, document.Mark, document.Actor = *approval.Version, record.EventMark{Seq: approval.Seq, At: approval.At}, approval.By
+	document.Review = latestReview(approval)
+	if document.Review != nil && document.Review.Kind == intake.DispatchArtifactApproved {
+		document.ApprovedVersion, document.Mark, document.Actor = document.Review.Version, document.Review.Mark, document.Review.Actor
 		return document, nil
 	}
 	if approval.Version == nil {
@@ -6103,6 +6108,31 @@ func (r *outbox) approvedByPerson(ctx context.Context, root string, step record.
 		}
 	}
 	return document, nil
+}
+
+// latestReview is the latest review approval, Dispatch's read of a document's approval, shows,
+// where it is a person's (dispatch.Approval.ByPerson): a person's approval in `approved` or `stale`,
+// or a person's changes request in `changes_requested`, each at the version it reviewed and at
+// Dispatch's mark of it. It is nil in every other state, since none of them names the latest
+// review's kind: `awaiting` keeps its reviewer but not whether it approved, and `draft` has none.
+func latestReview(approval dispatch.Approval) *intake.ApprovalReview {
+	if !approval.ByPerson() || approval.Version == nil {
+		return nil
+	}
+	var kind intake.DispatchArtifactKind
+	switch approval.State {
+	case "approved", "stale":
+		kind = intake.DispatchArtifactApproved
+	case "changes_requested":
+		kind = intake.DispatchArtifactChangesRequested
+	default:
+		return nil
+	}
+	review := &intake.ApprovalReview{Kind: kind, Version: *approval.Version, Mark: record.EventMark{Seq: approval.Seq, At: approval.At}, Actor: approval.By}
+	if approval.Reason != nil {
+		review.Reason = *approval.Reason
+	}
+	return review
 }
 
 // linger is a tree's linger coming due (record.LingerClose): the expiry is applied once, under the

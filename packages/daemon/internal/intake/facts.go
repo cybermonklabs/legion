@@ -703,13 +703,36 @@ func (f ApprovalRead) namedIssue() (string, bool) { return f.Root, true }
 // it a person approved (dispatch.ByPerson), 0 where no person approved one, with where Dispatch
 // recorded that approval in the root's event log (Mark: its time, and its sequence where the read
 // gave one) and who gave it (Actor). A later draft replaces no approved version, so the version
-// approved can be below the document's latest.
+// approved can be below the document's latest. Review is the document's latest review, nil where
+// the read shows none of a person's.
 type ApprovalDocument struct {
 	Step            record.DesignStep
 	ArtifactID      string
 	ApprovedVersion int
 	Mark            record.EventMark
 	Actor           dispatch.Actor
+	Review          *ApprovalReview
+}
+
+// ApprovalReview is a document's latest review as Dispatch's read of the document's approval shows
+// it, where that review is a person's (dispatch.ByPerson): an approval or a changes request (Kind),
+// the version it reviewed, the reason the person gave, where Dispatch recorded it in the root's
+// event log (Mark) and who gave it (Actor). A read whose approval is an open request shows no
+// latest review's kind, and so carries none. The workflow applies it to a document its record held
+// no row of before the read as the review's live event (Event) would have been applied, since that
+// event found no row to apply to.
+type ApprovalReview struct {
+	Kind    DispatchArtifactKind
+	Version int
+	Reason  string
+	Mark    record.EventMark
+	Actor   dispatch.Actor
+}
+
+// Event is the review as its live event of the document artifact on the issue key decodes
+// (DispatchArtifact), so the workflow applies one review by one rule whichever reader brought it.
+func (r ApprovalReview) Event(key, artifact string) DispatchArtifact {
+	return DispatchArtifact{Key: key, ArtifactID: artifact, Kind: r.Kind, Version: r.Version, Reason: r.Reason, Mark: r.Mark, Actor: r.Actor}
 }
 
 // ApprovalUnread is the approval seed of the tree root Root at its generation Generation still

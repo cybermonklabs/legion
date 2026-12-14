@@ -128,7 +128,9 @@ func (e *Engine) approvalWaiters(ctx context.Context, tx pgx.Tx, tree string) ([
 // Every other event of a document the record caches for a tree root (record.DesignApproval) is the
 // root's (rootDocument). An event of a document the cache does not hold, on a tree root in the
 // workflow of a project that requires approval, queues the root's approval seed, whose read of
-// Dispatch says which documents are the root's design and what a person approved of each.
+// Dispatch says which documents are the root's design and what a person approved of each, and
+// carries the document's latest review, which the read applies in this event's place
+// (readDocument).
 func (e *Engine) dispatchArtifact(ctx context.Context, tx pgx.Tx, fact intake.DispatchArtifact) (intake.Result, error) {
 	if fact.Kind == intake.DispatchArtifactApproved && !fact.ApprovedByPerson() {
 		e.logOnCommit(ctx, intake.NotAPersonsApprovalLine, fact.NotAPersonsAttrs()...)
@@ -178,7 +180,7 @@ func (e *Engine) dispatchArtifact(ctx context.Context, tx pgx.Tx, fact intake.Di
 // seedUncachedDocument queues the approval seed of fact's issue for an event of a document the
 // record caches for no root, where that issue is a tree root in the workflow of a project that
 // requires approval: the document may be one of the root's design documents that no read has
-// recorded yet.
+// recorded yet, and only a read can say so, and of which step. The event applies nothing else.
 func (e *Engine) seedUncachedDocument(ctx context.Context, tx pgx.Tx, fact intake.DispatchArtifact) error {
 	if len(e.cfg.Steps) == 0 {
 		return nil
@@ -226,46 +228,33 @@ func approvedRow(cached record.DesignApproval, document string, version int, mar
 // whose reason ends with ownsTheWork on the first approval of the document; a changes request is
 // told to the architect as design-changes-requested, once for each review (tellChangesOnce); a
 // version writes nothing. A person's review placed after the start of the root's wait on a person
-// answers that wait (answerAskWait), and the resume that answer queues names the review in place of
-// a notice. Where a task of the tree waits for approval, the approval seed is queued, since the
+// answers that wait, and the resume that answer queues names the review in place of a notice
+// (reviewRoot). Where a task of the tree waits for approval, the approval seed is queued, since the
 // event can change what Dispatch shows: the cache starts no task (approvalRead).
 func (e *Engine) rootDocument(ctx context.Context, tx pgx.Tx, cached record.DesignApproval, fact intake.DispatchArtifact) error {
 	root, err := e.store.Issue(ctx, tx, cached.Issue)
 	if err != nil || root == nil {
 		return err
 	}
-	answered, err := e.answerAskWait(ctx, tx, *root, cached.Step, fact)
+	answered, err := e.reviewRoot(ctx, tx, *root, cached.Step, fact)
 	if err != nil {
 		return err
 	}
-	switch fact.Kind {
-	case intake.DispatchArtifactApproved:
-		if raises(cached, fact.ArtifactID, fact.Version) {
-			first := firstApproval(cached, fact.ArtifactID)
-			if err := e.store.PutApproval(ctx, tx, approvedRow(cached, fact.ArtifactID, fact.Version, fact.Mark)); err != nil {
-				return err
-			}
-			e.logOnCommit(ctx, "workflow: a person approved a version of a root's design document", "issue", root.Key, "step", cached.Step,
-				"artifact", fact.ArtifactID, "version", fact.Version, "seq", fact.Mark.Seq)
-			if err := e.architectTookFirst(ctx, tx, root.Key, cached.Step, fact.Version, first); err != nil {
-				return err
-			}
-			if err := record.QueueDesignNews(ctx, e.store, tx, root.Tree, e.now()); err != nil {
-				return err
-			}
-			if !answered {
-				if err := e.tellDesignApproved(ctx, tx, root.Key, cached.Step, fact.ArtifactID, fact.Version, fact.Mark, fact.Actor.Name(), first); err != nil {
-					return err
-				}
-			}
-		}
-	case intake.DispatchArtifactChangesRequested:
-		placeable, err := e.placeable(ctx, tx, root.Key, fact)
-		if err != nil {
+	if fact.Kind == intake.DispatchArtifactApproved && raises(cached, fact.ArtifactID, fact.Version) {
+		first := firstApproval(cached, fact.ArtifactID)
+		if err := e.store.PutApproval(ctx, tx, approvedRow(cached, fact.ArtifactID, fact.Version, fact.Mark)); err != nil {
 			return err
 		}
-		if placeable {
-			if err := e.tellChangesOnce(ctx, tx, cached.Step, fact, answered); err != nil {
+		e.logOnCommit(ctx, "workflow: a person approved a version of a root's design document", "issue", root.Key, "step", cached.Step,
+			"artifact", fact.ArtifactID, "version", fact.Version, "seq", fact.Mark.Seq)
+		if err := e.architectTookFirst(ctx, tx, root.Key, cached.Step, fact.Version, first); err != nil {
+			return err
+		}
+		if err := record.QueueDesignNews(ctx, e.store, tx, root.Tree, e.now()); err != nil {
+			return err
+		}
+		if !answered {
+			if err := e.tellDesignApproved(ctx, tx, root.Key, cached.Step, fact.ArtifactID, fact.Version, fact.Mark, fact.Actor.Name(), first); err != nil {
 				return err
 			}
 		}
@@ -275,6 +264,25 @@ func (e *Engine) rootDocument(ctx context.Context, tx pgx.Tx, cached record.Desi
 		return err
 	}
 	return e.queueApprovalSeed(ctx, tx, *root)
+}
+
+// reviewRoot applies fact, a review or a version of root's design document of step, to the root's
+// wait on a person and to its architect, and reports whether it answered the wait: a person's
+// review placed after the start of the wait answers it (answerAskWait), and a changes request that
+// can be placed against the wait (placeable) is told once (tellChangesOnce). Both are once for each
+// review, so its live event (rootDocument) and the approval seed's read of it (readReview) apply
+// them once between them. Telling an approval is its caller's, since only the caller knows whether
+// it raises the record's approval.
+func (e *Engine) reviewRoot(ctx context.Context, tx pgx.Tx, root record.Issue, step record.DesignStep, fact intake.DispatchArtifact) (bool, error) {
+	answered, err := e.answerAskWait(ctx, tx, root, step, fact)
+	if err != nil || fact.Kind != intake.DispatchArtifactChangesRequested {
+		return answered, err
+	}
+	placeable, err := e.placeable(ctx, tx, root.Key, fact)
+	if err != nil || !placeable {
+		return answered, err
+	}
+	return answered, e.tellChangesOnce(ctx, tx, step, fact, answered)
 }
 
 // tellDesignApproved queues the design-approved notice to the architect of root: a person, actor,
@@ -537,13 +545,15 @@ func (e *Engine) relayRefusedHandover(ctx context.Context, tx pgx.Tx, fact intak
 // approvalRead applies the approval seed's read of Dispatch (intake.ApprovalRead) to the tree root
 // it read, at the generation it was queued for: a read of an earlier generation applies nothing.
 // Each document the read found is written to the record's cache (record.Store.PutApproval, which
-// never lowers the version approved), and a person's approval the cache did not hold yet is told
-// as a live one is: the news of the approved design is queued and the root's architect is told
-// design-approved. Whether the design is approved is judged from the read alone
-// (record.Approved over the read's rows, under the steps `gates.design` names), never from the
-// cache. Where it is, each running task of the tree whose step waits for approval starts from the
-// start it kept (startApproved); otherwise each keeps waiting, and the next event of a root
-// document or the next implementation start reads Dispatch again.
+// never lowers the version approved), and what the read brings that the cache did not hold is told
+// (readDocument): a person's approval the cache did not hold yet is told as a live one is, the news
+// of the approved design is queued and the root's architect is told design-approved, and the
+// latest review of a document the cache held no row of is applied as its live event would have
+// been. Whether the design is approved is judged from the read alone (record.Approved over the
+// read's rows, under the steps `gates.design` names), never from the cache. Where it is, each
+// running task of the tree whose step waits for approval starts from the start it kept
+// (startApproved); otherwise each keeps waiting, and the next event of a root document or the next
+// implementation start reads Dispatch again.
 func (e *Engine) approvalRead(ctx context.Context, tx pgx.Tx, fact intake.ApprovalRead) (intake.Result, error) {
 	root, err := e.recordedRoot(ctx, tx, fact.Root)
 	if err != nil || root == nil || root.Generation != fact.Generation {
@@ -568,18 +578,11 @@ func (e *Engine) approvalRead(ctx context.Context, tx pgx.Tx, fact intake.Approv
 		if err := e.store.PutApproval(ctx, tx, row); err != nil {
 			return intake.Result{}, err
 		}
-		if !raises(before, document.ArtifactID, document.ApprovedVersion) {
-			continue
-		}
-		raised = true
-		first := firstApproval(before, document.ArtifactID)
-		if err := e.architectTookFirst(ctx, tx, root.Key, document.Step, document.ApprovedVersion, first); err != nil {
+		rose, err := e.readDocument(ctx, tx, root.Key, before, document)
+		if err != nil {
 			return intake.Result{}, err
 		}
-		if err := e.tellDesignApproved(ctx, tx, root.Key, document.Step, document.ArtifactID, document.ApprovedVersion, document.Mark,
-			document.Actor.Name(), first); err != nil {
-			return intake.Result{}, err
-		}
+		raised = raised || rose
 	}
 	if raised {
 		if err := record.QueueDesignNews(ctx, e.store, tx, root.Tree, e.now()); err != nil {
@@ -605,6 +608,61 @@ func (e *Engine) approvalRead(ctx context.Context, tx pgx.Tx, fact intake.Approv
 		}
 	}
 	return intake.Result{}, nil
+}
+
+// readDocument tells what the approval seed's read of document, a design document of root, brings
+// that before, the record's approval of the document's step before the read, did not hold, and
+// reports whether the read raised the version approved. A person's approval that raises it
+// (raises) is told to the architect as design-approved. Where before is no row of the document,
+// the document's latest review (intake.ApprovalDocument.Review) is applied as its live event is
+// applied to a document the record holds (readReview), since that event, which found no row, could
+// apply nothing but the read. A latest review that is the approval raised and answers the root's
+// wait is named by the resume that answer queues in place of design-approved, as in rootDocument.
+// A latest review that is a changes request is applied after the approval the read raises, which
+// came before it, so the architect is told the person's latest word last.
+func (e *Engine) readDocument(ctx context.Context, tx pgx.Tx, root string, before record.DesignApproval, document intake.ApprovalDocument) (bool, error) {
+	review := document.Review
+	if before.ArtifactID == document.ArtifactID {
+		review = nil
+	}
+	answered := false
+	if review != nil && review.Kind == intake.DispatchArtifactApproved {
+		var err error
+		if answered, err = e.readReview(ctx, tx, root, document.Step, review.Event(root, document.ArtifactID)); err != nil {
+			return false, err
+		}
+	}
+	rose := raises(before, document.ArtifactID, document.ApprovedVersion)
+	if rose {
+		first := firstApproval(before, document.ArtifactID)
+		if err := e.architectTookFirst(ctx, tx, root, document.Step, document.ApprovedVersion, first); err != nil {
+			return false, err
+		}
+		if !answered {
+			if err := e.tellDesignApproved(ctx, tx, root, document.Step, document.ArtifactID, document.ApprovedVersion, document.Mark,
+				document.Actor.Name(), first); err != nil {
+				return false, err
+			}
+		}
+	}
+	if review != nil && review.Kind != intake.DispatchArtifactApproved {
+		if _, err := e.readReview(ctx, tx, root, document.Step, review.Event(root, document.ArtifactID)); err != nil {
+			return false, err
+		}
+	}
+	return rose, nil
+}
+
+// readReview applies review, a latest review of root's design document of step as the approval
+// seed read it, to the root as its record stands now (reviewRoot), and reports whether it answered
+// the root's wait. The record is read again for each review, since a review the same read applied
+// before it may have answered that wait.
+func (e *Engine) readReview(ctx context.Context, tx pgx.Tx, root string, step record.DesignStep, review intake.DispatchArtifact) (bool, error) {
+	issue, err := e.store.Issue(ctx, tx, root)
+	if err != nil || issue == nil {
+		return false, err
+	}
+	return e.reviewRoot(ctx, tx, *issue, step, review)
 }
 
 // architectTookFirst records that the root's architect took version of step's document where it is

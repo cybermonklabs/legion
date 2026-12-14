@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -324,4 +325,78 @@ func TestTheApprovalSeedRetriesAnUnansweredReadAndTellsTheArchitectAtItsDeadline
 			t.Fatalf("the task %+v still waits after the answered read, want it started", task)
 		}
 	})
+}
+
+// approvalReads keeps each approval seed's read the outbox applies (intake.ApprovalRead).
+type approvalReads struct{ reads []intake.ApprovalRead }
+
+func (h *approvalReads) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	if read, ok := fact.(intake.ApprovalRead); ok {
+		h.reads = append(h.reads, read)
+	}
+	return intake.Result{}, nil
+}
+
+// The approval seed's read carries a document's latest review, as Dispatch's read of the
+// document's approval shows it, where that review is a person's (dispatch.ByPerson): a changes
+// request with the reason the person gave, or an approval, a stale one among them, each at
+// Dispatch's mark of it. The workflow applies it where the review's live event found no record of
+// the document. A review that is no person's (a session's changes request, a plan review's
+// approval) is carried by no read, and neither is one Dispatch shows no kind of: an open approval
+// request names no latest review's kind, and a document nobody reviewed has none.
+func TestTheApprovalSeedsReadCarriesTheLatestReviewWhereItIsAPersons(t *testing.T) {
+	t.Parallel()
+	reviewedAt := time.Date(2026, 12, 14, 8, 0, 0, 0, time.UTC)
+	mark := record.EventMark{Seq: 10, At: reviewedAt}
+	reason := "name the rollback path"
+	session := dispatch.Actor{Kind: "session", ID: "ses_architect"}
+	planReview := "plan_review"
+	for _, tc := range []struct {
+		name     string
+		approval dispatch.Approval
+		// approved is the version the read says a person approved, and want its latest review.
+		approved int
+		want     *intake.ApprovalReview
+	}{
+		{name: "a person's changes request", approval: dispatch.Approval{State: "changes_requested", LatestVersion: 4, Version: new(4), Reason: &reason,
+			Seq: 10, At: reviewedAt, By: approvalSeedReviewer},
+			want: &intake.ApprovalReview{Kind: intake.DispatchArtifactChangesRequested, Version: 4, Reason: reason, Mark: mark, Actor: approvalSeedReviewer}},
+		{name: "a person's approval", approval: dispatch.Approval{State: "approved", LatestVersion: 4, Version: new(4), Seq: 10, At: reviewedAt,
+			By: approvalSeedReviewer}, approved: 4,
+			want: &intake.ApprovalReview{Kind: intake.DispatchArtifactApproved, Version: 4, Mark: mark, Actor: approvalSeedReviewer}},
+		{name: "a person's approval a later draft left stale", approval: dispatch.Approval{State: "stale", LatestVersion: 5, Version: new(3), Seq: 10,
+			At: reviewedAt, By: approvalSeedReviewer}, approved: 3,
+			want: &intake.ApprovalReview{Kind: intake.DispatchArtifactApproved, Version: 3, Mark: mark, Actor: approvalSeedReviewer}},
+		{name: "a session's changes request", approval: dispatch.Approval{State: "changes_requested", LatestVersion: 4, Version: new(4), Reason: &reason,
+			Seq: 10, At: reviewedAt, By: session}},
+		{name: "a plan review's approval", approval: dispatch.Approval{State: "approved", LatestVersion: 4, Version: new(4), Seq: 10, At: reviewedAt,
+			By: approvalSeedReviewer, Kind: &planReview}},
+		{name: "an open approval request", approval: dispatch.Approval{State: "awaiting", LatestVersion: 4, Version: new(4), Seq: 10, At: reviewedAt,
+			By: approvalSeedReviewer}},
+		{name: "a document nobody reviewed", approval: dispatch.Approval{State: "draft", LatestVersion: 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := isolatedOutboxPool(t)
+			reads := &approvalReads{}
+			client := &outboxDispatch{approval: tc.approval, issue: dispatch.Issue{Key: approvalSeedRoot, Project: "LEGION", Status: "in_progress",
+				PrimaryArtifactID: approvalSeedDoc, LastSeq: 12}}
+			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: record.NewStore(), dispatch: client,
+				handlers: []intake.Handler{reads}, now: time.Now}
+			if err := runner.execute(context.Background(), mustOutboxRow(t, approvalSeedRoot,
+				record.ApprovalSeed{Generation: 1, Deadline: time.Now().Add(time.Hour)}, time.Now())); err != nil {
+				t.Fatalf("execute the approval seed: %v", err)
+			}
+			if len(reads.reads) != 1 || len(reads.reads[0].Documents) != 1 {
+				t.Fatalf("the reads applied = %+v, want one of the spec alone", reads.reads)
+			}
+			document := reads.reads[0].Documents[0]
+			if document.ArtifactID != approvalSeedDoc || document.ApprovedVersion != tc.approved {
+				t.Fatalf("the read's document = %+v, want %s with version %d approved", document, approvalSeedDoc, tc.approved)
+			}
+			if !reflect.DeepEqual(document.Review, tc.want) {
+				t.Fatalf("the read's latest review = %+v, want %+v", document.Review, tc.want)
+			}
+		})
+	}
 }
