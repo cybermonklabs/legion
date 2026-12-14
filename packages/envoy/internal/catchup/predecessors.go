@@ -138,7 +138,9 @@ func (s *Service) changeProgress(ctx context.Context, sid, cid, pred, identity s
 		if err != nil {
 			return false, fmt.Errorf("encode the predecessor progress %s: %w", key.subject, err)
 		}
-		_, err = s.store.PublishIfLastSubjectSequence(ctx, positionsStream, bus.SubjectWrite{Subject: key.subject, Data: data}, "", key.last)
+		attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
+		_, err = s.store.PublishIfLastSubjectSequence(attempt, positionsStream, bus.SubjectWrite{Subject: key.subject, Data: data}, "", key.last)
+		cancel()
 		switch {
 		case err == nil:
 			return true, nil

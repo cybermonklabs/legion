@@ -130,26 +130,35 @@ func (s *Service) landedAfterSync(ctx context.Context, epoch headEpoch, subject 
 	return landing{}, nil
 }
 
-// sync puts a nonce to h.sync, an ordinary write, and answers the revision it stored.
+// sync puts a nonce to h.sync, an ordinary write, and answers the revision it stored. A put whose
+// acknowledgement does not come within recordAttemptWait is put again under a new nonce: any sync
+// that lands after a write proves that write landed.
 func (s *Service) sync(ctx context.Context) (uint64, error) {
-	body, err := listenerwire.EncodeCatchup(listenerwire.CatchupContextSync{Nonce: id.New()})
-	if err != nil {
-		return 0, err
+	for {
+		body, err := listenerwire.EncodeCatchup(listenerwire.CatchupContextSync{Nonce: id.New()})
+		if err != nil {
+			return 0, err
+		}
+		last, err := s.bucketLast(ctx)
+		if err != nil {
+			return 0, err
+		}
+		write, err := s.admit(ctx, softlimit.Ordinary, syncCharge(last+1, body))
+		if err != nil {
+			return 0, err
+		}
+		attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
+		revision, err := s.store.PutKey(attempt, native.ContextRecordsBucket, native.ContextSyncKey, body)
+		cancel()
+		settle(write, err)
+		if errors.Is(err, bus.ErrUnacknowledged) && ctx.Err() == nil {
+			continue
+		}
+		if err != nil {
+			return 0, fmt.Errorf("write the sync record: %w", err)
+		}
+		return revision, nil
 	}
-	last, err := s.bucketLast(ctx)
-	if err != nil {
-		return 0, err
-	}
-	write, err := s.admit(ctx, softlimit.Ordinary, syncCharge(last+1, body))
-	if err != nil {
-		return 0, err
-	}
-	revision, err := s.store.PutKey(ctx, native.ContextRecordsBucket, native.ContextSyncKey, body)
-	settle(write, err)
-	if err != nil {
-		return 0, fmt.Errorf("write the sync record: %w", err)
-	}
-	return revision, nil
 }
 
 // syncLanded reports whether the newest sync record ENVOY_NOTIFICATIONS holds names revision or a
@@ -220,8 +229,8 @@ func (s *Service) confirm(ctx context.Context, h head, landed landing) (head, er
 // also conditional on the bucket stream's last sequence, where streamLast is not nil. Only that
 // append knows the revision it lands at; any other write is charged at the largest revision a key
 // can take, so its charge is never below its record's. A write that came first is errHeadMoved; a
-// write whose answer is lost is an error the caller resolves by reading the key again, which finds
-// its change where it landed.
+// write whose answer does not come within recordAttemptWait is bus.ErrUnacknowledged, which the
+// caller resolves by reading the key again, finding its change where it landed.
 func (s *Service) writeHead(ctx context.Context, h head, value listenerwire.CatchupContextHead, class softlimit.Class, streamLast *uint64, reserve uint64) (uint64, error) {
 	body, err := listenerwire.EncodeCatchup(value)
 	if err != nil {
@@ -243,10 +252,12 @@ func (s *Service) writeHead(ctx context.Context, h head, value listenerwire.Catc
 	if err != nil {
 		return 0, err
 	}
+	attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
+	defer cancel()
 	if streamLast != nil {
-		revision, err = s.store.UpdateKeyAtStreamSequence(ctx, native.ContextRecordsBucket, key, body, h.revision, *streamLast)
+		revision, err = s.store.UpdateKeyAtStreamSequence(attempt, native.ContextRecordsBucket, key, body, h.revision, *streamLast)
 	} else {
-		revision, err = s.store.UpdateKey(ctx, native.ContextRecordsBucket, key, body, h.revision)
+		revision, err = s.store.UpdateKey(attempt, native.ContextRecordsBucket, key, body, h.revision)
 	}
 	settle(write, err)
 	if errors.Is(err, bus.ErrWrongLastSequence) {

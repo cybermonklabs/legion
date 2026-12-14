@@ -29,8 +29,9 @@ const (
 	// textRestoreAge is the age past which a change stores again each text or part it needs before
 	// it commits, so a collector that judged the key unneeded from its age finds it young again.
 	textRestoreAge = 24 * time.Hour
-	// recordAttemptWait is how long one conditional write of a dead-letter record waits for the
-	// stream's acknowledgement; a write not acknowledged by then is resolved by reading its subject.
+	// recordAttemptWait is how long one write of envoy_context_records, of a predecessor's progress
+	// or of a dead-letter record waits for the stream's acknowledgement; a write not acknowledged by
+	// then is resolved by reading its key or subject again, within what is left of the operation.
 	recordAttemptWait = 3 * time.Second
 )
 
@@ -205,8 +206,10 @@ func (s *Service) ensureKey(ctx context.Context, key string, value []byte) error
 				value = msg.Data
 			}
 		}
-		_, err = s.store.UpdateKey(ctx, native.ContextRecordsBucket, key, value, revision)
-		if errors.Is(err, bus.ErrWrongLastSequence) {
+		attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
+		_, err = s.store.UpdateKey(attempt, native.ContextRecordsBucket, key, value, revision)
+		cancel()
+		if errors.Is(err, bus.ErrWrongLastSequence) || errors.Is(err, bus.ErrUnacknowledged) {
 			continue
 		}
 		if err != nil {
@@ -406,7 +409,8 @@ func (s *Service) register(ctx context.Context, sid, cid string, request listene
 // createHead stores the creation record in h's key, which holds no value, conditional on its delete
 // marker's revision or on 0: an ordinary write, admitted at its record's stored size. A count of the
 // session's registered contexts at the cap first refuses the registration, so a registration that
-// cannot take a slot writes nothing.
+// cannot take a slot writes nothing. A write that came first, or one whose acknowledgement does not
+// come within recordAttemptWait, is errHeadMoved: the caller reads the key again.
 func (s *Service) createHead(ctx context.Context, h head) error {
 	others, err := s.registeredElsewhere(ctx, h.sid, h.cid, math.MaxUint64)
 	if err != nil {
@@ -431,9 +435,11 @@ func (s *Service) createHead(ctx context.Context, h head) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.store.UpdateKey(ctx, native.ContextRecordsBucket, key, body, h.revision)
+	attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
+	_, err = s.store.UpdateKey(attempt, native.ContextRecordsBucket, key, body, h.revision)
+	cancel()
 	settle(write, err)
-	if errors.Is(err, bus.ErrWrongLastSequence) {
+	if errors.Is(err, bus.ErrWrongLastSequence) || errors.Is(err, bus.ErrUnacknowledged) {
 		return errHeadMoved
 	}
 	if err != nil {
