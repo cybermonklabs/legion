@@ -10,7 +10,7 @@
   Each declared entry gets fresh App-enabled stacks; the harness waits for the rate reading at startup, then fails any group that reaches its next 10-minute reading.
   Before the first case, the harness holds each stack's real `architecture-import`, `delivery-reconcile`, `ci-reconcile`, and `webhook-redelivery` lease.
   Quiesce waits for unsettled live documents, outbox work, in-flight GitHub stand-in calls, and the native listener durable to drain.
-  Probe diffs name each new stream message by stream, sequence, and subject, and each new GitHub call by method, path, and status.
+  Probe diffs retain each new stored notification's subject, headers and exact data, and each observed HTTP request's query, headers and exact payload beside its method, path and status.
   Never boots `W` on a database migrated beyond `W`.
   For `fetchHolderLiveness`'s nil-Envoy claim 503 branch where normal `cmd/dispatch` startup defaults an empty `ENVOY_URL` to `defaultEnvoyURL`, the wrapper also builds one separately labelled API-host harness executable per revision (from `packages/envoy/cmd/dispatch/testdata/identifier-refusals/apihost/main.go.txt` against that revision's own `routes.BuildAppContext`/`routes.New` production code with `EnvoyURL` empty); it is always labelled as an API-host harness against the named revision, never `cmd/dispatch` or a serving image.
   Because first-stage `actorWithOriginLineFeeds` (`W` `internal/dispatch/api/server.go:1822,1886-1901`) already normalizes CRs in `actor.origin.session_title` to LF, complete and production modes also build a separately identified pre-first-stage seeding build (normal `cmd/dispatch` at `02efb736c39624d5fc8333c724dfe20a36082655`, where `bearerSessionActor` at `server.go:1745-1803` stored raw origin titles verbatim) to write historical CR-bearing origin-title claims through the real claim routes before `W` upgrades and writes the lone-CR holder-ID claims; in production mode, both seeders write only the isolated fixture database and are never compared roles.
@@ -95,7 +95,7 @@ Production check against unmodified serving commit `P` (no `--pr-base`; default 
 
 ```sh
 bash "$REMOTE" --ref <P> --namespace builds-linux --project linux --one-shot --deadline 16200 \
-  --sh 'bun install --frozen-lockfile && LEGION_TEST_PG_DSN="$DISPATCH_TEST_DATABASE_URL" PRODUCTION_MODE=1 bash scripts/e2e/dispatch-identifier-refusals.sh' \
+  --sh 'bun install --frozen-lockfile && LEGION_TEST_PG_DSN="$DISPATCH_TEST_DATABASE_URL" PRODUCTION_MODE=1 HISTORICAL_BASE_SEED_COMMIT=b5d250267c3126086841c5cf2901874bfeb7a212 HISTORICAL_WARNING_SEED_COMMIT=6cece6d2631cdcae657df24b08c873a9acc6e08d bash scripts/e2e/dispatch-identifier-refusals.sh' \
   --out "$TMPDIR/process/production.log"
 ```
 
@@ -127,6 +127,14 @@ bash "$REMOTE" --ref <tests-head> --second-ref 6cece6d2631cdcae657df24b08c873a9a
   When omitted in complete and production modes, the wrapper fetches that exact commit by SHA if not already local, builds `./cmd/dispatch`, and records it separately under `seeding_builds.pre_first_stage_dispatch` (never as W/B/H/P or a serving proof).
   In production mode, the wrapper also builds `WARNING_APIHOST_BIN` at `WARNING_COMMIT` as an isolated fixture-DB writer only (`seeding_builds.warning_apihost_seeder`, with `roles.W` remaining `null`).
 
+- `HISTORICAL_BASE_SEED_COMMIT`, `HISTORICAL_WARNING_SEED_COMMIT` — explicit historical native fixture-writer pins required in production mode.
+  The fixed base is `b5d250267c3126086841c5cf2901874bfeb7a212`; the warning build is `6cece6d2631cdcae657df24b08c873a9acc6e08d`.
+  Each also accepts optional prebuilt `_BIN`, `_LISTENER_BIN` and `_CLI` inputs.
+  Complete mode reuses its existing `B` and `W` inputs.
+  These seeders never populate compared `P` roles or prove serving identity.
+  Stop each historical process before advancing its database schema; never restart `B` on a database that `P` has migrated.
+  Current unmodified `P` separately performs the historical reads, replays, copies and pass-through writes.
+
 - `IDENTIFIER_REFUSALS_GO_TEST_TIMEOUT` — positive Go duration passed to `go test -timeout`, printed in the run header and recorded in `manifest.json`.
   Defaults by mode: `2h` (`warning-only`), `9h` (`complete`), `4h` (`production`); runs with `IDENTIFIER_REFUSALS_GO_TEST_RUN` follow the same per-mode defaults unless explicitly overridden.
 
@@ -157,6 +165,8 @@ Each run writes `manifest.json` holding:
 
 - `seeding_builds.pre_first_stage_dispatch` (and `seeding_builds.warning_apihost_seeder` in production mode): separately identified fixture seeders with `label`, `commit`, `archive_source`, `source_sha256`, `harness_bytes_sha256`, `executable_path`, `executable_sha256`, and `go_version_m_revision`
 
+- `seeding_builds.historical_base_dispatch`, `seeding_builds.historical_warning_dispatch`: separate native fixture writers with source/archive, package, executable and `go version -m` identities, plus their native listener and CLI identities.
+
 Each leak finding summary prints only `[case=<id> field=<field> surface=<surface> loc=<path> layer=<layer> side=<left|right> sha256=<digest>]`.
 
 ## Difference inventory records
@@ -169,12 +179,19 @@ It asserts nothing and fails no case: a declared ID path (the builder's, plus th
 The builder's compatibility-list entries (`WToHCompatRules`, list v1 only) apply, and no R4 permission does.
 In inventory-enabled complete mode, each builder finishes its fixture writes before the core quiesces and captures `W`'s or `B`'s actual request.
 The collection keeps whole added, deleted and changed table rows (both old and new columns), probe-counter deltas, and the newly observed listener, broker, GitHub, blob and NATS calls.
-Listener, broker and GitHub call records compare the recorded method, path and status; blob records compare recorded requests, and NATS records compare subjects.
-The agent-stream stop probe compares its counter.
+HTTP records retain method, decoded and escaped path, request URI, raw and decoded query, Host, parsed headers, exact payload and response status.
+NATS records retain the stored message's stream, sequence, time, subject, parsed headers and exact Data.
+Headers are parsed boundary values, not original wire framing.
+The agent-stream stop probe compares its counter, not frame values.
 It reuses only the answer comparison's already verified ID and timestamp bindings, adds no R4 permission or effect exemption, and records every other value difference.
 Table storage is compared through row columns, not digest equality.
-Logs remain in `uncompared_areas`.
-If collection cannot quiesce, read a snapshot or derive a delta, effects stay unexamined rather than equal: the case keeps those areas in `uncompared_areas` and lists the side, stage and error SHA-256 in `unexamined_areas`.
+Stored `request_keys.response` and JSON payloads retain exact raw bytes beside their semantic JSON view.
+The raw comparison permits only canonical scalar substitutions explained by already verified ID and timestamp bindings; whitespace, escape spelling, object ordering and trailing bytes otherwise remain exact.
+Private `private-request-effects-<case-hash>-<comparison>.json` files retain the paired compact effects and binding audit with mode `0600`.
+They can contain synthetic credentials and fixture values; only protected digests and classes appear in public records.
+Logs and uncollected dimensions, including agent-stream frames, remain in `uncompared_areas`.
+Missing probes, partial body reads, query decoding failures and notification-read failures remain explicitly unexamined.
+If collection cannot quiesce, read a snapshot or derive a delta, effects stay unexamined rather than equal: the case lists the side, stage and error SHA-256 in `unexamined_areas`.
 These collection errors and differences do not change the test's assertions or verdict.
 Full snapshots and their probe closures live for one request only; `W` retains only its compact request delta until the corresponding `B` comparison, then releases it.
 The process holds the real `block-index` duty lease with its other idle-duty leases, waiting out any active pass before fixture writes: the periodic object-node fill must not materialize older fixtures' graph nodes and tuples inside a later request's effect window.
@@ -191,7 +208,7 @@ An uncompared area is never evidence of no difference, even when the answers com
 - `cases.jsonl` holds one record per case: `compared` (with `w_to_b_comparisons` and `unexplained_differences`) or `not-compared` with a `reason`: `not-built-at-head`, `unreachable-entry`, `did-not-run`, `ran-only-in-warning-build` (a `warning-build` form no `refusal-build` case ran), `w-answer-not-observed` (a `refusal-build` case whose form `warning-build` stored no answer for), `no-w-or-b-in-mode` (production), `ended-by-start-failure`, `ended-by-migration-failure`, `ended-by-sign-in-failure`, `ended-by-harness-failure` (with the last step), `skipped`, or `no-w-to-b-comparison-in-case` (with why, such as `warning-build` cases that run `W` alone).
   A test whose subtests are cases is not listed itself.
   A `compared` case also lists its sorted `uncompared_areas`: the union of the areas skipped by any of its W-to-B comparisons.
-  The areas are `status`, `headers`, `body`, `storage`, `tables`, `logs`, `probes`, and `effects`.
+  Areas include `status`, `headers`, `body`, `storage`, `tables`, `logs`, `probes`, `effects` and explicit missing dimensions such as `listener.payload`, `nats.data` or `agent-stream.frames`.
   An answer comparator without request-effect observations cannot compare tables, logs, or probes; an R4 comparator can, but reports each area missing observations on either side.
   A nil storage/effect snapshot or table/log/probe map means unobserved; an explicitly supplied empty map means an observed empty set.
   A later complete comparison does not erase an earlier comparison's skipped areas, and a case that compared every area has no `uncompared_areas` field.
