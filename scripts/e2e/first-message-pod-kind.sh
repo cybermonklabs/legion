@@ -64,6 +64,9 @@ for _ in {1..90}; do
   sleep 1
 done
 docker exec "$pg" pg_isready -U postgres >/dev/null
+pg_max=$(docker exec "$pg" psql -XAtq -v ON_ERROR_STOP=1 -U postgres -d postgres -c 'SHOW max_connections')
+[ "$pg_max" = 400 ] || { echo "PostgreSQL max_connections is $pg_max, want 400" >&2; exit 1; }
+printf 'POSTGRES-MAX-CONNECTIONS %s\n' "$pg_max"
 host=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$pg")
 [ -n "$host" ] || { echo 'the isolated PostgreSQL container has no kind-network address' >&2; exit 1; }
 kubectl_bin=$(command -v kubectl)
