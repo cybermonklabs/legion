@@ -937,11 +937,18 @@ def Ctx.waitEnded (c : Ctx) (ev : WaitEnded) : Ctx :=
     else if ev.cause == WaitEndedRunEnd then (c.removeWait w).moot w Core.RunEnd
     else c.endWait w ev.cause
 
-/-- `wake`: the wait ended with a wake task when its agent is wanted; whether it was. -/
+/-- `wakeTask`: the task a wake of `w` names, its subject and number `n`. -/
+def wakeTask (w : Wait) (n : Int64) : String := "wait:" ++ waitSubject w ++ ":" ++ toString n
+
+/-- `wake`: the wait ended with a wake task when its agent is wanted and not blocked; whether it was.
+The wake's number is the episode it closes, or, with none open, `lastEpisode + 1`. -/
 def Ctx.wake (c : Ctx) (w : Wait) : Ctx × Bool :=
-  if (c.s.agent? w.agent).any c.s.wanted then
+  if (c.s.agent? w.agent).any (fun a => c.s.wanted a && c.s.blocked a == "") then
+    let (c, n) := if w.episode == 0 then
+        (c.setS { c.s with lastEpisode := c.s.lastEpisode + 1 }, c.s.lastEpisode + 1)
+      else (c, w.episode)
     let c := c.emit_ { kind := EffectWake, wake := {
-      task := "wait:" ++ waitSubject w, agent := w.agent, run := w.run, wait := w.id } }
+      task := wakeTask w n, agent := w.agent, run := w.run, wait := w.id } }
     (c.endWait w waitWoken, true)
   else (c, false)
 
@@ -991,14 +998,21 @@ def Ctx.pauseSet (c : Ctx) (paused : Bool) : Ctx :=
   else if !paused && was then c.reopenWaits (fun _ => true)
   else c
 
-/-- `issueFacts`: the issue's facts, then its agents' waits withdrawn at a move to backlog and opened
-again at the return to the workflow. -/
+/-- `dropWithdrawn`: the waits of the agents `inA` names that a withdrawal left with no open
+obligation, removed with nothing emitted. -/
+def Ctx.dropWithdrawn (c : Ctx) (inA : Agent → Bool) : Ctx :=
+  c.setS { c.s with waits := c.s.waits.filter fun w =>
+    !((c.s.agent? w.agent).any fun a => w.episode == 0 && inA a) }
+
+/-- `issueFacts`: the issue's facts, then its agents' waits withdrawn at a move to backlog, opened
+again at its return to the workflow, and dropped at its move to closed. -/
 def Ctx.issueFacts (c : Ctx) (ev : IssueFacts) : Ctx :=
   let prev := ((c.s.issue? ev.issue).map (·.status)).getD ""
   let c := c.issueFactsSet ev
   let ofIssue (a : Agent) : Bool := a.issue == ev.issue
   if prev != Backlog && ev.status == Backlog then c.mootWaits ofIssue Core.Backlog
   else if prev == Backlog && ev.status == Workflow then c.reopenWaits ofIssue
+  else if prev == Backlog && ev.status == Closed then c.dropWithdrawn ofIssue
   else c
 
 /-! ## The settle loop and the launch line (`line.go`) -/

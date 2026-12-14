@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
@@ -24,9 +25,8 @@ const (
 	fixedWait                 = "w1"
 	fixedWaitAt     core.Time = 10_000
 	fixedWaitFor    core.Time = 60_000
-	// fixedWaitSubject is the wait's obligation subject, and fixedWakeTask the task its wake owes.
+	// fixedWaitSubject is the wait's obligation subject.
 	fixedWaitSubject = fixedWorker + "/" + fixedWait
-	fixedWakeTask    = "wait:" + fixedWaitSubject
 )
 
 var composedDefaults = daemon.DefaultSessionsLimits()
@@ -168,16 +168,19 @@ func composedCases() []composedCase {
 			before: append(worldReady(false), waitDeclared), event: waitWorkPoint,
 			controls: []composedFault{dropWake, waitToDelivery, waitCheckFirst},
 			check: func(before, after daemon.SessionsState, effects []daemon.SessionsEffect) error {
-				if _, held := tableEntry(before, sessions.KindWait, fixedWaitSubject); !held {
+				open, held := tableEntry(before, sessions.KindWait, fixedWaitSubject)
+				if !held {
 					return errors.New("the table holds no entry of the wait before its work point")
 				}
 				if e, held := tableEntry(after, sessions.KindWait, fixedWaitSubject); held {
 					return fmt.Errorf("the wait's entry %+v is still held after its wake", e)
 				}
-				if _, held := deliveryTask(after, fixedWorker, fixedWakeTask); !held {
-					return fmt.Errorf("the delivery core holds no task %s after the wake", fixedWakeTask)
+				// The wake's task names the episode it closes.
+				task := "wait:" + fixedWaitSubject + ":" + strconv.FormatInt(open.ID.Episode, 10)
+				if _, held := deliveryTask(after, fixedWorker, task); !held {
+					return fmt.Errorf("the delivery core holds no task %s after the wake", task)
 				}
-				if _, held := carriedEntry(after, fixedWorker+"/"+fixedWakeTask); !held {
+				if _, held := carriedEntry(after, fixedWorker+"/"+task); !held {
 					return fmt.Errorf("no deliver obligation of the wake's task is in the table: owed %+v, entries %+v",
 						after.Delivery.Delivery.Owed, after.Delivery.Table.Entries)
 				}
