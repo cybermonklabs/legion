@@ -243,4 +243,120 @@ theorem taskReady_opens (st : St) (ev : TaskReady)
   · exact howed
   · exact opens_append_open _ _ rfl
 
+/-! ## A `notice_ready` opens its notice obligation first and nothing twice; a show carries -/
+
+/-- A new notice that tells no obligation emits the Open of the next episode. -/
+theorem addNotice_effects (st : St) (id to issue cause : String) (hn : st.noticeOf id = none) :
+    (st.addNotice id to issue cause false).effects = st.effects ++
+      [{ openEffect ⟨KindNotice, id, st.s.lastEpisode + 1, to, Core.NoticeBound, 0⟩ with
+        id := st.s.lastEffect + 1 }] := by
+  unfold St.addNotice
+  simp only [hn, Option.isSome_none, Bool.false_eq_true, ↓reduceIte]
+  rfl
+
+/-- A telling notice, or a notice the state holds, emits nothing. -/
+theorem addNotice_quiet (st : St) (id to issue cause : String) (telling : Bool)
+    (h : telling = true ∨ (st.noticeOf id).isSome = true) :
+    (st.addNotice id to issue cause telling).effects = st.effects := by
+  unfold St.addNotice
+  rcases h with h | h
+  · subst h
+    split <;> rfl
+  · simp [h]
+
+/-- A show of the sent attempt, by its recipient's launch, emits `notice_carried`. -/
+theorem noticeShown_carries (st : St) (ev : NoticeShown) (n : Notice) (h : st.noticeOf ev.notice = some n)
+    (hp : n.phase ≠ NoticeWaiting) (ha : n.attempt.n = ev.attempt) (hr : n.attempt.recipient = ev.agent)
+    (hl : n.attempt.launch = ev.launch) :
+    ∃ x ∈ (st.noticeShown ev).effects, x.kind = EffectNoticeCarried ∧
+      x.noticeCarried = ⟨n.id, ev.agent, ev.launch⟩ := by
+  unfold St.noticeShown
+  have hc : (n.phase == NoticeWaiting || n.attempt.n != ev.attempt || n.attempt.recipient != ev.agent ||
+      n.attempt.launch != ev.launch) = false := by simp [hp, ha, hr, hl]
+  simp only [h, hc, Bool.false_eq_true, ↓reduceIte]
+  exact ⟨_, List.mem_append_right _ (List.mem_singleton_self _), rfl, rfl⟩
+
+theorem apply_taskReady (st : St) (e : Event) (hk : e.kind = EventTaskReady) :
+    st.apply e = st.taskReady e.taskReady := by
+  unfold St.apply; simp [hk]
+
+theorem apply_noticeReady (st : St) (e : Event) (hk : e.kind = EventNoticeReady) :
+    st.apply e = st.addNotice e.noticeReady.notice e.noticeReady.to e.noticeReady.issue e.noticeReady.cause
+      e.noticeReady.telling := by
+  unfold St.apply; simp +decide [hk]
+
+theorem apply_noticeShown (st : St) (e : Event) (hk : e.kind = EventNoticeShown) :
+    st.apply e = st.noticeShown e.noticeShown := by
+  unfold St.apply; simp +decide [hk]
+
+/-! ## The theorems -/
+
+theorem delivery_opens_at_trigger : OpensAtTrigger step := by
+  intro l s e _
+  obtain ⟨new, hstep, hnew⟩ := step_after_row l s e
+  have hkeep := TrigKeeps.expire (⟨l, { s with now := max s.now e.at }, []⟩ : St)
+  generalize St.expire (⟨l, { s with now := max s.now e.at }, []⟩ : St) = st1 at hstep hkeep
+  obtain ⟨hn, ho, hl, he, hs, ht⟩ := hkeep
+  have he0 : opens st1.effects = [] := he
+  refine ⟨fun hk hnt howe hknown hblocked hwait hent => ?_, fun hk htell hnn => ?_, fun hk hcase => ?_⟩
+  · have hsess := sessOf_eq_of_keys (st := st1) (hs e.taskReady.agent) hknown
+    have hnt1 : ∀ u ∈ st1.s.tasks, u.agent ≠ e.taskReady.agent := fun u hu h => by
+      obtain ⟨v, hv, hva⟩ := ht u hu
+      exact hnt v hv (hva.trans h)
+    have howe1 : ∀ o ∈ st1.s.owed, o.kind = KindDeliver →
+        o.subject ≠ deliverSubject e.taskReady.agent e.taskReady.task := by
+      rw [ho]; exact howe
+    have hk1 : (st1.sess e.taskReady.agent).known = true := hsess.1.trans hknown
+    have hb1 : (st1.sess e.taskReady.agent).facts.blocked = "" := by rw [hsess.2.1]; exact hblocked
+    have hw1 : (st1.sess e.taskReady.agent).facts.waiting = false := by rw [hsess.2.1]; exact hwait
+    rw [hstep, apply_taskReady _ _ hk, opens_append,
+      taskReady_opens st1 _ hnt1 hsess.2.2.2 hk1 hb1 hw1 hent howe1, he0]
+    simp only [List.nil_append, List.cons_append, List.head?_cons, Option.map_some]
+    rw [hl, hsess.2.1, hsess.2.2.1]
+    rfl
+  · have hnone : st1.noticeOf e.noticeReady.notice = none := by
+      unfold St.noticeOf
+      rw [hn, List.find?_eq_none]
+      intro n hm h
+      exact hnn n hm (by simpa using h)
+    rw [hstep, apply_noticeReady _ _ hk, htell, opens_append, addNotice_effects _ _ _ _ _ hnone,
+      opens_append_open _ _ rfl, he0]
+    simp only [List.nil_append, List.cons_append, List.head?_cons, Option.map_some]
+    rw [hl]
+    rfl
+  · intro x hx hkx hkn
+    rw [hstep] at hx
+    rcases List.mem_append.1 hx with hx | hx
+    · have hq : (st1.addNotice e.noticeReady.notice e.noticeReady.to e.noticeReady.issue e.noticeReady.cause
+          e.noticeReady.telling).effects = st1.effects := by
+        refine addNotice_quiet _ _ _ _ _ _ ?_
+        rcases hcase with h | ⟨n, hm, hid⟩
+        · exact Or.inl h
+        · right
+          unfold St.noticeOf
+          rw [hn, List.find?_isSome]
+          exact ⟨n, hm, by simp [hid]⟩
+      rw [apply_noticeReady _ _ hk, hq] at hx
+      have hop : x ∈ opens st1.effects := List.mem_filter.2 ⟨hx, by simpa using hkx⟩
+      rw [he0] at hop
+      exact absurd hop List.not_mem_nil
+    · exact hnew x hx hkx hkn
+
+theorem delivery_show_carries : ShowCarries step := by
+  intro l s e _ hk n hfind hp ha hr hl
+  obtain ⟨new, hstep, -⟩ := step_after_row l s e
+  have hkeep := TrigKeeps.expire (⟨l, { s with now := max s.now e.at }, []⟩ : St)
+  generalize St.expire (⟨l, { s with now := max s.now e.at }, []⟩ : St) = st1 at hstep hkeep
+  have hnote : st1.noticeOf e.noticeShown.notice = some n := by
+    unfold St.noticeOf; rw [hkeep.1]; exact hfind
+  obtain ⟨x, hx, hxk, hxc⟩ := noticeShown_carries st1 _ n hnote hp ha hr hl
+  refine ⟨x, ?_, hxk, hxc⟩
+  rw [hstep, apply_noticeShown _ _ hk]
+  exact List.mem_append_left _ hx
+
+/-- info: 'Delivery.delivery_opens_at_trigger' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms delivery_opens_at_trigger
+/-- info: 'Delivery.delivery_show_carries' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms delivery_show_carries
+
 end Delivery
