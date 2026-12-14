@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // shipAsk is seedIndexedShipAsk's ask under blockID, closing with no reading.
@@ -687,6 +688,100 @@ func TestPlacementAdviceDoesNotRecordDroppedAnsweredAsks(t *testing.T) {
 				}
 				if blockByID(stored, "a2") != nil || !strings.Contains(pmdoc.TextContent(stored), "More context.") {
 					t.Fatal("the person's admitted retry did not store its insertion and removal")
+				}
+			})
+		}
+	}
+}
+
+// A document only the renderer refuses - a callout with no block id
+// (AppendRenderOnlySchemaViolationForTest) - is repaired by any edit that writes over it, and that
+// write is judged against no prior tree (applyLiveOperation). An insert refused there keeps
+// INSERT_DOES_NOT_FIT and its operation index on each edit path, and each anchor it offers is
+// taken by the identical batch, which repairs the document.
+func TestPlacementAdviceOnADocumentOnlyTheRendererRefuses(t *testing.T) {
+	t.Parallel()
+	for _, path := range []struct {
+		name           string
+		guarded, table bool
+	}{
+		{name: "unguarded"},
+		{name: "guarded", guarded: true},
+		{name: "guarded_table_prevalidation", guarded: true, table: true},
+	} {
+		for _, anchor := range []struct{ field, id string }{{field: "before", id: "r1"}, {field: "after", id: "d1"}} {
+			t.Run(path.name+"/"+anchor.field, func(t *testing.T) {
+				ctx := context.Background()
+				database := storetest.Open(t)
+				document := createDocument(t, database, "")
+				markdown := "::::decision{#d1}\nWe ship.\n\n:::reading{#r1}\nThe agent reads it as Friday.\n:::\n::::"
+				if path.table {
+					markdown = "| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n\n" + markdown
+				}
+				// The hook appends its tree while no room holds the document, so the seeding
+				// service stops first.
+				seeder := New(testServiceDeps(database))
+				seeder.SetFormGate(formKept)
+				seedServiceText(t, seeder, document, markdown)
+				if err := seeder.Shutdown(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if err := AppendRenderOnlySchemaViolationForTest(ctx, database, document); err != nil {
+					t.Fatal(err)
+				}
+				service := newTestServiceOnTo(t, database, nil)
+				// A settlement stamps the callout's id, which repairs the document.
+				service.settle = time.Hour
+				if _, err := service.Text(ctx, document); !errors.Is(err, ErrDocOutsideSchema) {
+					t.Fatalf("a read of the fixture = %v, want the renderer's refusal", err)
+				}
+				prior := liveTree(t, service, document)
+				actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+				var ops []model.EditOp
+				if path.table {
+					table := slices.IndexFunc(prior.Children, func(block *pmdoc.Node) bool { return block.Type == "table" })
+					if table < 0 {
+						t.Fatal("the table prevalidation fixture holds no table")
+					}
+					ops = append(ops, model.EditOp{Op: "delete_row", Block: prior.Children[table].ID(), Index: []byte("1")})
+				}
+				index := len(ops)
+				ops = append(ops, model.EditOp{Op: "insert", After: "block:r1", Markdown: "More context."})
+				var precondition *model.EditPrecondition
+				if path.guarded {
+					// No read answers this document's token; a stale guard's refusal names it.
+					_, err := joinedApplyOps(service, document, nil, actor, &model.EditPrecondition{Document: "sha256:" + strings.Repeat("0", 64)})
+					var stale *ErrPreconditionFailed
+					if !errors.As(err, &stale) || stale.CurrentDocument == "" {
+						t.Fatalf("a stale guard = %T %v, want the current token", err, err)
+					}
+					precondition = &model.EditPrecondition{Document: stale.CurrentDocument}
+				}
+				_, err := joinedApplyOps(service, document, ops, actor, precondition)
+				var placement *ErrInsertDoesNotFit
+				if !errors.As(err, &placement) || !strings.Contains(err.Error(), fmt.Sprintf("operation %d:", index)) {
+					t.Fatalf("the refused insert = %T %v, want INSERT_DOES_NOT_FIT at operation %d", err, err, index)
+				}
+				offered := namedAnchor.FindAllStringSubmatch(err.Error(), -1)
+				if len(offered) != 2 || !slices.ContainsFunc(offered, func(named []string) bool { return named[1] == anchor.field && named[2] == anchor.id }) {
+					t.Fatalf("the refusal offers %v, want before r1 and after d1: %v", offered, err)
+				}
+				if !liveTree(t, service, document).Equal(prior) {
+					t.Fatal("a refused edit changed the document")
+				}
+				retry := slices.Clone(ops)
+				retry[index].After = ""
+				if anchor.field == "before" {
+					retry[index].Before = "block:" + anchor.id
+				} else {
+					retry[index].After = "block:" + anchor.id
+				}
+				if _, err := joinedApplyOps(service, document, retry, actor, precondition); err != nil {
+					t.Fatalf("the identical batch at the offered anchor %s %s was refused: %v", anchor.field, anchor.id, err)
+				}
+				text, err := service.Text(ctx, document)
+				if err != nil || !strings.Contains(text, "More context.") || path.table && strings.Contains(text, "| delete ") {
+					t.Fatalf("the retry did not repair the document and store its batch: %q, %v", text, err)
 				}
 			})
 		}

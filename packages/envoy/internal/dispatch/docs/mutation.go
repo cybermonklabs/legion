@@ -491,6 +491,7 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	if err := s.recordLiveOperation(ctx, &op, actor, renderedTree{tree: tree.Node(), markdown: markdown, offsets: offsets}, contentChanged, rendering); err != nil {
 		return err
 	}
+	// Only a write the record step took logs its excused blocks; one it refuses logs none.
 	s.logExcusedBlocks(artifactID, excused)
 	// A server lifecycle write (withLifecycleWrite) is no edit of the document: it credits no
 	// pending author and leaves the document's latest edit source as it was.
@@ -541,13 +542,17 @@ func (s *Service) refuseWrittenTree(ctx context.Context, tx pgx.Tx, artifactID s
 
 // qualifyPlacementRetries admits each operation/tree trial against the same transaction and
 // original tree as the final write, so placement cannot hide an earlier or later batch refusal.
-// It returns the original error to preserve its wrappers and operation index.
+// It returns the original error to preserve its wrappers and operation index. Where previous finds
+// the document outside the schema, a write at any anchor is a repair, so each trial is judged as
+// applyLiveOperation judges one: against no previous text and no prior tree.
 func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifactID string, before *pmdoc.Node, write *batchWrite, actor model.Actor, previous func() (string, error), err error) error {
 	var refusal *ErrInsertDoesNotFit
 	if !errors.As(err, &refusal) {
 		return err
 	}
 	var beforeMarkdown string
+	var outside error
+	prior := before
 	rendered := false
 	for _, candidate := range []struct {
 		retry **placementRetry
@@ -595,20 +600,27 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 			if !rendered {
 				var renderErr error
 				beforeMarkdown, renderErr = previous()
-				if renderErr != nil {
+				if errors.Is(renderErr, ErrDocOutsideSchema) {
+					beforeMarkdown, prior, outside = "", nil, renderErr
+				} else if renderErr != nil {
 					return renderErr
 				}
 				rendered = true
 			}
 			markdown, offsets, renderErr := documentMarkdownValidWithOffsets(retry.valid)
 			if renderErr != nil {
-				return renderErr
+				// The anchor's own refusal, as applyLiveOperation answers a tree it cannot render
+				// (joinedSchemaError).
+				if outside != nil {
+					return outside
+				}
+				return producedSchemaError(renderErr)
 			}
 			judge := batchWrite{ops: retry.ops, batch: retry.batch, valid: retry.valid}
 			_, checkErr := s.refuseWrittenTree(ctx, tx, artifactID, growth{
 				before: beforeMarkdown, after: markdown, unchanged: beforeMarkdown == markdown,
-				anchors:     anchorWatch{before: before},
-				serverState: func() bool { return before != nil && retry.valid.Node().EqualOutsideServerState(before) },
+				anchors:     anchorWatch{before: prior},
+				serverState: func() bool { return prior != nil && retry.valid.Node().EqualOutsideServerState(prior) },
 			}, renderedTree{tree: retry.valid.Node(), markdown: markdown, offsets: offsets}, &judge)
 			return checkErr
 		}
@@ -617,7 +629,7 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 			var invalidPrecondition *ErrInvalidPrecondition
 			var failedPrecondition *ErrPreconditionFailed
 			var answeredAsk *ErrAnsweredAskKept
-			if !isEditRefusal(checkErr) && !errors.Is(checkErr, pmdoc.ErrBlockPointer) &&
+			if !isEditRefusal(checkErr) && !errors.Is(checkErr, pmdoc.ErrBlockPointer) && !errors.Is(checkErr, ErrDocSchema) &&
 				!errors.As(checkErr, &invalidAsk) && !errors.As(checkErr, &invalidPrecondition) &&
 				!errors.As(checkErr, &failedPrecondition) && !errors.As(checkErr, &answeredAsk) {
 				return checkErr
@@ -1412,8 +1424,9 @@ func (s *Service) refuseDroppedAskBlocks(ctx context.Context, artifactID string,
 // so refusing on it would name the caller a block they never wrote, with advice they cannot act
 // on. A batch that is not a person's own (by, dropperOf) is refused for the answered asks of
 // those blocks too, after, the tree the batch leaves, being what tells a retyped block from a
-// removed one (refuseDroppedAnsweredAsks); a person's own batch records each as that person's
-// removal (holdRemovals).
+// removed one (refuseDroppedAnsweredAsks). A person's own batch records each as that person's
+// removal (holdRemovals) when record is set; a placement trial (qualifyPlacementRetries) sets it
+// false, so its batch records nothing and refuses no removal of a person's.
 func (s *Service) refuseBatchDroppedAskBlocks(ctx context.Context, artifactID string, dropped map[string]struct{}, after *pmdoc.Node, by dropper, record bool) error {
 	q := s.queryFrom(ctx)
 	open, err := s.openAskBlocks(ctx, artifactID)
@@ -2298,7 +2311,7 @@ func (s *Service) prevalidateLiveOperations(ctx context.Context, tx pgx.Tx, arti
 	snapshots, err := s.prevalidateOperations(ctx, artifactID, tree, ops)
 	if err != nil {
 		return nil, s.qualifyPlacementRetries(ctx, tx, artifactID, tree, &batchWrite{ops: ops, precondition: precondition}, actor, func() (string, error) {
-			return renderTree(tree)
+			return documentMarkdown(tree)
 		}, err)
 	}
 	return snapshots, nil
@@ -2603,8 +2616,7 @@ func (w *batchWrite) judgeStored(beforeValid bool, previous string, after *pmdoc
 
 // finishBatch is the tail both edit routes run once their batch has applied (ApplyOps,
 // applyOpsUnconditional): the block ids the result still lacks, the ask rules it is held to, and
-// the outcome the route answers with, read back where the batch changed the document. tree is the
-// document the batch started from, the one this edit stamped the missing ask block ids on, and the
+// the outcome the route answers with, read back where the batch changed the document. The
 // document returned is the one the route stores. by is who writes the batch (dropperOf): one that
 // is not a person's own may not drop or retype an answered ask's block either, and a person's own
 // records each it drops or retypes as their removal (refuseBatchDroppedAskBlocks).
