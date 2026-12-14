@@ -20,11 +20,12 @@ the module's directory (written by bazel/tree-aggregates.sh), which lists the `g
 package under it outside a Go module of its own below it. A package whose rules are written by hand
 under such a directory calls all_files().
 
-go_test also holds its package's `all_files` and //:bazel_pins (.bazelversion and .bazelrc) in its
-data. rules_go puts no source of the package in a test's runfiles, and a test runs in its package's
-directory of them, so a test that reads a file beside it (its own sources, a fixture, an extract)
-finds it there only through data. Bazel reads neither pin as a label, so this is how a change to
-either reaches every Go test.
+go_test also holds its package's `all_files` and //:bazel_pins (.bazelversion) in its data. rules_go
+puts no source of the package in a test's runfiles, and a test runs in its package's directory of
+them, so a test that reads a file beside it (its own sources, a fixture, an extract) finds it there
+only through data. Bazel reads the pin as no label, so this is how a change to it reaches every Go
+test, and its runfile is where a test that runs in the checkout finds the checkout
+(packages/envoy/testcheckout).
 
 go_test and go_test_part take `tools`, the names of the tools (bazel/tools/defs.bzl) the test runs.
 A target that names tools is a with_tools_test of that name, which runs the go_test `<name>_inner`
@@ -138,13 +139,9 @@ def anchored(names):
 
 # The attributes a part takes from `of` unless the part gives its own: what its tests read and
 # need from the runner (env, the variables it inherits, x_defs stamps) and how long and where they
-# may run (size, timeout, and tags but _OWN_TAGS). A part's tests are some of `of`'s, so each holds
-# for them as it holds for `of`.
+# may run (size, timeout, and tags). A part's tests are some of `of`'s, so each holds for them as
+# it holds for `of`.
 _PART_INHERITS = ["env", "env_inherit", "x_defs", "gc_goopts", "size", "timeout"]
-
-# The tags a part never takes from `of`: whether the scheduled run on main compares a target's
-# cached and fresh results (bazel-cache daily) is that target's own, as its tools are.
-_OWN_TAGS = ["daily-compare"]
 
 def _part_base(name, of):
     """The go_test of `of`, and the tags `of` runs with: where `of` names tools, `of` is a
@@ -163,16 +160,16 @@ def go_test_part(name, of, args, data = None, tools = [], cacheable = False, **k
     A test group of a package: `of` passes the complementary `-test.skip`, so a test added later
     lands in `of`. Gazelle writes `of`, and the part follows each change of it with no edit.
 
-    The part inherits `of`'s env, env_inherit, x_defs, gc_goopts, size, timeout and tags (but
-    daily-compare) unless it gives its own. When data is omitted, it takes the data of `of`'s
-    go_test; explicit data replaces it, with all_files and //:bazel_pins added. Tools are per
-    target: a part that names tools is a with_tools_test, as a go_test that names them is."""
+    The part inherits `of`'s env, env_inherit, x_defs, gc_goopts, size, timeout and tags unless
+    it gives its own. When data is omitted, it takes the data of `of`'s go_test; explicit data
+    replaces it, with all_files and //:bazel_pins added. Tools are per target: a part that names
+    tools is a with_tools_test, as a go_test that names them is."""
     base, base_tags = _part_base(name, of)
     tags = kwargs.pop("tags", None)
     if tags == None:
         # Opting out is per target, not inherited from `of`: a cacheable part discards its
         # inherited protection, but keeps an external tag supplied on this part itself.
-        tags = [tag for tag in base_tags if tag not in _OWN_TAGS and not (cacheable and tag == "external")]
+        tags = [tag for tag in base_tags if not (cacheable and tag == "external")]
     for attr in _PART_INHERITS:
         if attr not in kwargs and base.get(attr):
             kwargs[attr] = base[attr]

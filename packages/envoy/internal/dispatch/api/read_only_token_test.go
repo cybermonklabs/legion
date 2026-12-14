@@ -816,6 +816,16 @@ var (
 	updateWord = regexp.MustCompile(`(?i)\bupdate\b`)
 )
 
+// writesOfStatements keeps writesOf's answer for each statement it has read: the answer rests on
+// the text alone, and a traced run reads the same statements again and again.
+var writesOfStatements sync.Map
+
+// statementWrites is writesOf's answer for one statement.
+type statementWrites struct {
+	writes   []string
+	readable bool
+}
+
 // writesOf answers each write statement makes, as "<verb> <table>", and false when it holds a
 // write word no table can be read for: such a statement fails the test rather than passing it. It
 // reads past comments where Postgres reads them (pgmigrate.WithoutComments, on the transcription
@@ -825,6 +835,17 @@ var (
 // merge as a write of its table, and reads the word update as no write only where updateNoWrite
 // places it, so a write it cannot place is a write.
 func writesOf(statement string) ([]string, bool) {
+	known, ok := writesOfStatements.Load(statement)
+	if !ok {
+		writes, readable := readWritesOf(statement)
+		known, _ = writesOfStatements.LoadOrStore(statement, statementWrites{writes: writes, readable: readable})
+	}
+	answer := known.(statementWrites)
+	return slices.Clone(answer.writes), answer.readable
+}
+
+// readWritesOf is writesOf without the answers writesOfStatements keeps.
+func readWritesOf(statement string) ([]string, bool) {
 	read := pgmigrate.WithoutComments(statement)
 	read = upsertUpdate.ReplaceAllString(read, "do upsert")
 	if mergeInto.MatchString(read) {
