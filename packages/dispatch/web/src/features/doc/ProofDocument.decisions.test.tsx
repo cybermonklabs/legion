@@ -17,6 +17,7 @@ import { answerQuestionOf, NAMED_QUESTION } from "../../__tests__/question-answe
 import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import type { Artifact, Ask, IssueAskRow } from "../../api/types";
+import { claimInboxOpenRenewal, recoverInboxOpenBodies } from "../../lib/inbox-open-paint";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -661,8 +662,9 @@ test("a pane's decision block hosts its answer form and tells its host which que
 });
 
 // Moving the Inbox's selected decision between two blocks of one document re-renders both
-// blocks' cards: the block left behind loses its open's markers and keeps its nodes.
-test("moving a pane's selected decision from one block to another and back mounts no card again", async () => {
+// blocks' cards: the block left behind loses its open's markers and tags and keeps its nodes. Each
+// open claims renewal at its press, before the open it replaces lets go, as the Inbox's opens do.
+test("moving a pane's selected decision from one block to another and back mounts no card again, and the decision's next open renews its option text", async () => {
   const second: Ask = { ...blockAsk, block_id: "b-2", id: "ask-2", question: "Should we wait?" };
   const queryClient = createQueryClient();
   queryClient.setQueryData(["asks", "CORE-1"], [blockAsk, second]);
@@ -682,6 +684,7 @@ test("moving a pane's selected decision from one block to another and back mount
   const { editors, rerender, sync, view } = renderProofDocument({ queryClient, surface: "pane" });
   const select = (blockId: string, threadId: string) =>
     act(() => rerender({ selectedDecision: { blockId, footer: undefined, threadId } }));
+  const claims: (() => void)[] = [];
 
   try {
     await sync();
@@ -701,6 +704,7 @@ test("moving a pane's selected decision from one block to another and back mount
     const sections = editor.root.querySelectorAll<HTMLElement>("section[data-dispatch-ask-block]");
     expect(sections.length).toBe(2);
     const first = sections[0];
+    claims.push(claimInboxOpenRenewal());
     select("b-1", blockAsk.id);
     const card = await within(first).findByRole("article", { name: "Urgency: High" });
     await within(first).findByRole("radio", { name: "Ship Release it" });
@@ -709,23 +713,39 @@ test("moving a pane's selected decision from one block to another and back mount
     const rows = optionRows();
     expect(rows.length).toBeGreaterThan(1);
     expect(first.querySelector("[data-inbox-open-body]") !== null).toBe(true);
+    const ship = rows[0] as HTMLElement;
+    // The option text painted before the selection reached the block, so the open's watch renews
+    // it when it finds the row shown with no tag.
+    await act(async () => recoverInboxOpenBodies([{ body: ship }], 1));
+    const text = ship.querySelector("input")?.nextElementSibling;
+    expect(text?.getAttribute("elementtiming")).toStartWith("inbox-open:ask-1:");
     const kept = () =>
       within(first).getByRole("article", { name: "Urgency: High" }) === card &&
       optionRows().length === rows.length &&
       optionRows().every((row, index) => row !== null && row === rows[index]);
 
+    claims.push(claimInboxOpenRenewal());
     select("b-2", second.id);
+    claims.shift()?.();
     expect(kept()).toBe(true);
     expect(
       first.querySelector('[data-inbox-open-body], [elementtiming^="inbox-open:"]')
     ).toBeNull();
     expect(first.hasAttribute("data-inbox-decision")).toBe(false);
 
+    claims.push(claimInboxOpenRenewal());
     select("b-1", blockAsk.id);
+    claims.shift()?.();
     expect(kept()).toBe(true);
     expect(first.querySelector("[data-inbox-open-body]") !== null).toBe(true);
     expect(first.getAttribute("data-inbox-decision")).toBe(blockAsk.id);
+    expect(first.querySelector("[elementtiming]")).toBeNull();
+    await act(async () => recoverInboxOpenBodies([{ body: ship }], 2));
+    const fresh = ship.querySelector("input")?.nextElementSibling;
+    expect(fresh === text).toBe(false);
+    expect(fresh?.getAttribute("elementtiming")).toStartWith("inbox-open:ask-1:");
   } finally {
+    for (const release of claims) release();
     getAsk.mockRestore();
     view.unmount();
   }

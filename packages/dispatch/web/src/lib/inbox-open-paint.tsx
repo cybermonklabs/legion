@@ -200,8 +200,10 @@ let batch: QueuedRenewal[] | undefined;
 /** The pending Inbox opens' claims on renewal: an open claims it from its press until its paint
  *  hold is released and its result watch has stopped, whichever comes later. */
 let claims = 0;
-/** Each wait, from the first claim to the last release, counts once: a later wait's rescan renews
- *  the holder an earlier wait chose, whose tag that wait's end removed. */
+/** Each claim starts a wait, and a rescan renews a body or holder once per wait. An open claims at
+ *  its press, before the open it replaces lets go, so a wait counted from the first claim to the
+ *  last release would let a reopen share the wait of the open that left it and skip what that
+ *  open renewed. */
 let waits = 0;
 /** The elements renewal and React-owned holders tagged while an open waited. A tag lives only
  *  while an open waits, so a later redraw of the body moves and rewrites no timed element. */
@@ -232,7 +234,7 @@ function keepTagged(element: HTMLElement): void {
  *  The last release removes every tag added while an open waited, so that write falls at the
  *  open's end. */
 export function claimInboxOpenRenewal(): () => void {
-  if (claims === 0) waits++;
+  waits++;
   claims++;
   let released = false;
   return () => {

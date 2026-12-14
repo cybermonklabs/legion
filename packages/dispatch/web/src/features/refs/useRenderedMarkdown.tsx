@@ -1012,6 +1012,9 @@ export function useRenderedMarkdown(
   const textIdentifier =
     completionIdentifier === undefined ? undefined : `${completionIdentifier}:text:${textRenewal}`;
   useLayoutEffect(() => {
+    // A body that leaves the selected result's scope drops its open's tag at once, so the tag
+    // never witnesses that result's next open; that open renews the body again.
+    if (textIdentifier === undefined) completedTarget.current?.removeAttribute("elementtiming");
     const element = root.current;
     if (
       element === null ||

@@ -928,3 +928,72 @@ test("an option the selection leaves and comes back to keeps its row, and its ho
     view.unmount();
   }
 });
+
+// A press claims renewal before the open it replaces lets go, so moving from A to B and back to A
+// overlaps three opens: no moment between them has no claim.
+test("a body the selection leaves while the next open waits drops its tag at once, and its own next open renews it", async () => {
+  const view = render(selectable(true, <MarkdownBody markdown={TWO_PARAGRAPHS} />));
+  let releaseB: (() => void) | undefined;
+  try {
+    await taskEnds();
+    const body = bodyOf(view.container);
+    const first = witness(body);
+    releaseB = claimInboxOpenRenewal();
+    view.rerender(selectable(false, <MarkdownBody markdown={TWO_PARAGRAPHS} />));
+    await taskEnds();
+    releaseRenewal?.();
+    expect(body.querySelector("[elementtiming]")).toBeNull();
+    releaseRenewal = claimInboxOpenRenewal();
+    view.rerender(selectable(true, <MarkdownBody markdown={TWO_PARAGRAPHS} />));
+    await taskEnds();
+    releaseB();
+    releaseB = undefined;
+    expect(body.querySelector("[elementtiming]")).toBeNull();
+    await rescan(body);
+    const targets = body.querySelectorAll('[elementtiming^="inbox-open:thread-1:"]');
+    expect(targets.length).toBe(1);
+    expect(targets[0] === first).toBe(false);
+    expect(targets[0]?.textContent).toBe("The question opens here.");
+  } finally {
+    releaseB?.();
+    view.unmount();
+  }
+});
+
+test("an option the selection leaves and comes back to while the opens overlap renews its holder on its own next open", async () => {
+  const row = (selected: boolean) =>
+    selectable(
+      selected,
+      <AskChoiceRow
+        checked={false}
+        multiple={false}
+        name="option"
+        onChange={() => {}}
+        option={{ label: "First choice" }}
+        renderText={markdownText}
+      />
+    );
+  const view = render(row(true));
+  let releaseB: (() => void) | undefined;
+  try {
+    const { holder, input, row: label } = await completedOption(view);
+    releaseB = claimInboxOpenRenewal();
+    view.rerender(row(false));
+    await taskEnds();
+    releaseRenewal?.();
+    releaseRenewal = claimInboxOpenRenewal();
+    view.rerender(row(true));
+    await taskEnds();
+    releaseB();
+    releaseB = undefined;
+    expect(label.querySelector("[elementtiming]")).toBeNull();
+    await rescan(label);
+    const fresh = input.nextElementSibling;
+    expect(fresh === holder).toBe(false);
+    expect(fresh?.getAttribute("elementtiming")).toStartWith("inbox-open:thread-1:");
+    expect(input.closest("label") === label).toBe(true);
+  } finally {
+    releaseB?.();
+    view.unmount();
+  }
+});

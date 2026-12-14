@@ -265,3 +265,47 @@ test("repeated waits renew a picture-only body's picture once each and add no el
     restore();
   }
 });
+
+// The Inbox draws every picture in a body that replaces its HTML on each paint, so a refresh of the
+// picture's own body mounts a new `img` in the base too; what must not happen is a tag.
+test("a refresh of a replacing body holding a picture while no open waits writes no tag on any img", async () => {
+  releaseRenewal?.();
+  releaseRenewal = undefined;
+  const restore = onDispatchPage();
+  const draw = (markdown: string) => (
+    <InboxOpenPaintScope threadId="thread-1">
+      <MarkdownBody markdown={markdown} />
+    </InboxOpenPaintScope>
+  );
+  const view = renderWithQueries(draw(`Opening words.\n\n${PICTURE}`));
+  const tagWrites: string[] = [];
+  const observer = new MutationObserver((records) => {
+    for (const record of records) {
+      if (record.type === "attributes") tagWrites.push(`changed ${record.oldValue}`);
+      for (const node of record.addedNodes) {
+        if (node instanceof Element && node.querySelector("img[elementtiming]") !== null) {
+          tagWrites.push("added");
+        }
+      }
+    }
+  });
+  try {
+    await view.findByRole("img", { name: "shot.png" });
+    observer.observe(view.container, {
+      attributeFilter: ["elementtiming"],
+      attributeOldValue: true,
+      childList: true,
+      subtree: true,
+    });
+    view.rerender(draw(`Refreshed words.\n\n${PICTURE}`));
+    await waitFor(() => expect(view.container.textContent).toBe("Refreshed words."));
+    await act(async () => {});
+    expect(view.container.querySelectorAll("img").length).toBe(1);
+    expect(view.container.querySelector("[elementtiming]")).toBeNull();
+    expect(tagWrites).toEqual([]);
+  } finally {
+    observer.disconnect();
+    view.unmount();
+    restore();
+  }
+});
