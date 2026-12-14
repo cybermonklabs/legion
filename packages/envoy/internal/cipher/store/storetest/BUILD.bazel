@@ -5,7 +5,6 @@ go_library(
     srcs = [
         "replaced_subjects.go",
         "storetest.go",
-        "timing.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/store/storetest",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -14,6 +13,7 @@ go_library(
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/testservicetiming",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",

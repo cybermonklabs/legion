@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testservicetiming"
 )
 
 // scheme names one family of server templates: the names its templates and their builds take, the
@@ -563,8 +564,8 @@ var openConn struct {
 // stderr, naming the server by the host and port of the URL alone: `storetest: Open's template
 // <name> on <host:port> found in <d>`, `… made in <d>`, or `storetest: Open's template on
 // <host:port> could not be made after <d>: <error>`. After a successful make it appends the
-// template's timing line (timing.go), with the time it took, and answers why it could not. A template
-// it found has no timing line: another resolve paid for its making.
+// template's timing line (testservicetiming.Template), with the time it took, and answers why it
+// could not. A template it found has no timing line: another resolve paid for its making.
 func resolveOpen(end time.Time, bounded bool) (string, error) {
 	return resolveOpenTiming(end, bounded, true)
 }
@@ -587,7 +588,7 @@ func resolveOpenTiming(end time.Time, bounded, record bool) (string, error) {
 	}
 	if record && made && err == nil {
 		// One that cannot be written fails each test that asks, as makeTemplate's does.
-		err = writeTemplateTiming(elapsed, testdb.Endpoint(os.Getenv(serverVariable())))
+		err = testservicetiming.Template(elapsed, testdb.Endpoint(os.Getenv(serverVariable())))
 	}
 	return name, err
 }

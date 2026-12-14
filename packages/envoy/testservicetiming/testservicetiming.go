@@ -3,9 +3,9 @@
 // appended to services-start.jsonl in the directory where Bazel keeps a test's undeclared outputs
 // ($TEST_UNDECLARED_OUTPUTS_DIR, which each CI job's bazel-bep-* artifact keeps), and written
 // nowhere when that directory is not set, as under a plain go test. The embedded NATS server
-// (internal/testnats), the Postgres templates (storetest) and the Postgres launcher
-// (bazel/postgres/pg_server.sh) write their own parts to the same file in the same shape.
-// This package writes process-start, process-ready and process-prepare.
+// (internal/testnats) and the Postgres launcher (bazel/postgres/pg_server.sh) write their own parts
+// to the same file in the same shape. This package writes process-start, process-ready,
+// process-prepare and the Postgres templates' template part.
 //
 // pid identifies the measured command: the server process, its launcher, or a preparation command
 // such as initdb.
@@ -63,6 +63,13 @@ func Process(service string, pid int, began, started, ready time.Time, opts ...O
 // append it.
 func Preparation(service string, pid int, began, ended time.Time) error {
 	return appendParts(service, pid, nil, span{"process-prepare", ended.Sub(began)})
+}
+
+// Template appends template, the time took that this process spent finding or making one Postgres
+// template database, of the server at server: host:port, with no credential or database name, or
+// "" for none. pid is this process's. It answers why it could not append it.
+func Template(took time.Duration, server string) error {
+	return appendParts("postgres", os.Getpid(), []Option{Server(server)}, span{"template", took})
 }
 
 // span is one part of a server's start and the time it took.

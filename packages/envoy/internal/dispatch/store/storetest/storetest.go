@@ -85,6 +85,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testservicetiming"
 )
 
 // DatabaseURLEnv names the Postgres server the tests run against. Its database path is ignored:
@@ -1014,9 +1015,9 @@ func makeTemplate(key string, end time.Time, bounded bool, from string, again fu
 			entry.err = fmt.Errorf("close template database to connections: %w", err)
 			return
 		}
-		// The template's timing line, once per template of the binary (timing.go),
+		// The template's timing line, once per template of the binary (testservicetiming.Template),
 		// under Main as under RunEager; one that cannot be written fails each test that asks.
-		entry.err = writeTemplateTiming(time.Since(began), testdb.Endpoint(shared.server.String()))
+		entry.err = testservicetiming.Template(time.Since(began), testdb.Endpoint(shared.server.String()))
 	})
 	return entry.name, entry.err
 }

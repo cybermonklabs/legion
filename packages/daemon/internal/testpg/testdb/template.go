@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/testservicetiming"
 
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -172,7 +173,7 @@ func (s *Template) prepare(dsn string) error {
 	if config.ConnConfig.Host != "" {
 		server = net.JoinHostPort(config.ConnConfig.Host, strconv.FormatUint(uint64(config.ConnConfig.Port), 10))
 	}
-	if err := writeTemplateTiming(took, server); err != nil {
+	if err := testservicetiming.Template(took, server); err != nil {
 		return err
 	}
 	// Refuse every later connection, so no session holds the template when a test clones it.
