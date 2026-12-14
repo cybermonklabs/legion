@@ -2,7 +2,11 @@ load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "testlog",
-    srcs = ["testlog.go"],
+    srcs = [
+        "jsonline.go",
+        "testlog.go",
+    ],
     importpath = "github.com/sjawhar/legion/daemon/internal/testlog",
     visibility = ["//packages/daemon:__subpackages__"],
+    deps = ["//packages/daemon/internal/redact"],
 )

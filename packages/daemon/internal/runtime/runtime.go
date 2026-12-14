@@ -622,6 +622,14 @@ type IssuePodTaskBranches interface {
 	PodLacksTaskBranch(issue string) (pod string, lacks bool)
 }
 
+// WorkerImageReader answers the image reference the role container of the issue's live pod runs,
+// read from the informer's store, and false where the issue has no live pod. The worker lane's
+// launch event names it (supervise's register). A runtime with no pods (tmux) does not implement
+// it, and its launches name no image.
+type WorkerImageReader interface {
+	WorkerImageReference(issue string) (image string, found bool)
+}
+
 // IssuePodMergedHeads answers whether the issue's Sandbox holds a live pod whose shim and launcher
 // ignore merged heads of a workspace read, and that pod's uid.
 // The daemon gives such a pod DriftMergedHeads when the issue's record names a merged head.

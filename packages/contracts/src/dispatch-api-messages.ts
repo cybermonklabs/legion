@@ -12,13 +12,14 @@ import {
   threadLoginsFields,
   WrittenReplyBlockSchema,
 } from "./dispatch-api-refs";
+import { lazySchema } from "./lazy-schema";
 
 /**
  * The message: what one session or person sends another, how each send was delivered, the
  * broadcast that groups many sends into one, and the payloads of every `message.*` event.
  */
 
-export const messageDeliveryFields = {
+export const messageDeliveryFields = /* @__PURE__ */ lazySchema("messageDeliveryFields", () => ({
   message_id: z.string(),
   attempt: z.number().int().positive(),
   delivery: z.enum(DELIVERY_CAPABILITIES),
@@ -63,11 +64,13 @@ export const messageDeliveryFields = {
   /** When a stop removed this message from the attempt's session queue. An absent field or `null`
    *  means the attempt was not withdrawn. */
   withdrawn_at: z.string().nullable().optional(),
-};
+}));
 
-export const MessageDeliverySchema = z.strictObject(messageDeliveryFields).readonly();
+export const MessageDeliverySchema = /* @__PURE__ */ lazySchema("MessageDeliverySchema", () =>
+  z.strictObject(messageDeliveryFields).readonly()
+);
 
-export const messageFields = {
+export const messageFields = /* @__PURE__ */ lazySchema("messageFields", () => ({
   id: z.string(),
   issue_key: z.string().nullable(),
   author: ActorSchema,
@@ -91,9 +94,11 @@ export const messageFields = {
   /** The block of the message this reply answers (`in_reply_to_block`); null on every other
    *  message, and absent from a Dispatch older than the field. */
   reply_block: WrittenReplyBlockSchema.nullable().optional(),
-};
+}));
 
-export const MessageSchema = z.strictObject(messageFields).readonly();
+export const MessageSchema = /* @__PURE__ */ lazySchema("MessageSchema", () =>
+  z.strictObject(messageFields).readonly()
+);
 
 /** The message row the bus payload carries is the route table's own `Message`: the edit and the
  *  delete of a message answer that row, so the document declares it beside `MessageWithTrees`
@@ -104,122 +109,146 @@ export const MessageSchema = z.strictObject(messageFields).readonly();
  *  `in_reply_to`), and on a direct (issue-less) conversation's message, which keeps no Replies
  *  row, the thread root author's login, the one Inbox that conversation's Agent row sits in (`[]`
  *  when no person opened it). */
-export const messageEventPayloadFields = {
-  ...messageFields,
-  /** The message's body. Every message row has one, but a deleted message's events carry none:
-   *  the read of the event takes `body` and `body_truncated` out of the payload
-   *  (`attachPostMarks` in `api/events.go`), so it is optional here. */
-  body: messageFields.body.optional(),
-  /** When the message's author last replaced its body, and when they deleted it with who they
-   *  are. Events are retained verbatim and the three fields were added by the post corrections,
-   *  so every message event written before them carries none; a read row (`Message`) always has
-   *  all three. The read of an edited message's event gives `edited_at` as the message reads
-   *  now, the time of its last edit, beside the body the event recorded, and the read of a
-   *  deleted message's event stamps the two delete marks where the body was. */
-  edited_at: messageFields.edited_at.optional(),
-  deleted_at: messageFields.deleted_at.optional(),
-  deleted_by: messageFields.deleted_by.optional(),
-  /** First 160 characters of the reply target's body, or of the block it names (`reply_block`);
-   *  empty otherwise. Absent on a reply's `message.deleted`: a delete event carries no text of
-   *  another post. */
-  reply_body: z.string().optional(),
-  /** The target of a reply's thread root: the conversation the reply lands in, for a consumer
-   *  that groups a thread under its root. A session replying to a message aimed at that
-   *  session inherits no target of its own, so its `target` names no conversation. Absent on a
-   *  root message, whose `target` already names one, and under an untargeted thread. It is the
-   *  root's `target` column verbatim, so it is whatever a target may be - `session:<id>` or
-   *  the `role:<role>` route the thread was aimed at - and never resolved to a session. */
-  thread_target: z.string().optional(),
-  ...referenceChangesFields,
-  ...threadLoginsFields,
-  ...carriedBodyFields,
-};
+export const messageEventPayloadFields = /* @__PURE__ */ lazySchema(
+  "messageEventPayloadFields",
+  () => ({
+    ...messageFields,
+    /** The message's body. Every message row has one, but a deleted message's events carry none:
+     *  the read of the event takes `body` and `body_truncated` out of the payload
+     *  (`attachPostMarks` in `api/events.go`), so it is optional here. */
+    body: messageFields.body.optional(),
+    /** When the message's author last replaced its body, and when they deleted it with who they
+     *  are. Events are retained verbatim and the three fields were added by the post corrections,
+     *  so every message event written before them carries none; a read row (`Message`) always has
+     *  all three. The read of an edited message's event gives `edited_at` as the message reads
+     *  now, the time of its last edit, beside the body the event recorded, and the read of a
+     *  deleted message's event stamps the two delete marks where the body was. */
+    edited_at: messageFields.edited_at.optional(),
+    deleted_at: messageFields.deleted_at.optional(),
+    deleted_by: messageFields.deleted_by.optional(),
+    /** First 160 characters of the reply target's body, or of the block it names (`reply_block`);
+     *  empty otherwise. Absent on a reply's `message.deleted`: a delete event carries no text of
+     *  another post. */
+    reply_body: z.string().optional(),
+    /** The target of a reply's thread root: the conversation the reply lands in, for a consumer
+     *  that groups a thread under its root. A session replying to a message aimed at that
+     *  session inherits no target of its own, so its `target` names no conversation. Absent on a
+     *  root message, whose `target` already names one, and under an untargeted thread. It is the
+     *  root's `target` column verbatim, so it is whatever a target may be - `session:<id>` or
+     *  the `role:<role>` route the thread was aimed at - and never resolved to a session. */
+    thread_target: z.string().optional(),
+    ...referenceChangesFields,
+    ...threadLoginsFields,
+    ...carriedBodyFields,
+  })
+);
 
-export const WrittenMessageEventPayloadSchema = z
-  .strictObject(messageEventPayloadFields)
-  .readonly();
+export const WrittenMessageEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "WrittenMessageEventPayloadSchema",
+  () => z.strictObject(messageEventPayloadFields).readonly()
+);
 
 export type MessageEventPayload = z.output<typeof WrittenMessageEventPayloadSchema>;
 
-export const MessageEventPayloadSchema = z.object({
-  id: messageFields.id.optional(),
-  body: messageFields.body.optional(),
-  target: messageFields.target.optional(),
-  in_reply_to: messageFields.in_reply_to.optional(),
-  reply_body: messageEventPayloadFields.reply_body,
-  thread_target: messageEventPayloadFields.thread_target,
-  // The marks of an edited and of a deleted message: this schema strips a field it does not
-  // declare, so an edited message's event loses the time of its edit without these three.
-  edited_at: messageFields.edited_at.optional(),
-  deleted_at: messageFields.deleted_at.optional(),
-  deleted_by: InboundActorSchema.nullish(),
-  author: InboundActorSchema.optional(),
-  reply_block: ReplyBlockSchema.nullish(),
-  thread_logins: threadLoginsFields.thread_logins,
-  body_truncated: carriedBodyFields.body_truncated,
-  payload_omitted: carriedBodyFields.payload_omitted,
-});
+export const MessageEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "MessageEventPayloadSchema",
+  () =>
+    z.object({
+      id: messageFields.id.optional(),
+      body: messageFields.body.optional(),
+      target: messageFields.target.optional(),
+      in_reply_to: messageFields.in_reply_to.optional(),
+      reply_body: messageEventPayloadFields.reply_body,
+      thread_target: messageEventPayloadFields.thread_target,
+      // The marks of an edited and of a deleted message: this schema strips a field it does not
+      // declare, so an edited message's event loses the time of its edit without these three.
+      edited_at: messageFields.edited_at.optional(),
+      deleted_at: messageFields.deleted_at.optional(),
+      deleted_by: InboundActorSchema.nullish(),
+      author: InboundActorSchema.optional(),
+      reply_block: ReplyBlockSchema.nullish(),
+      thread_logins: threadLoginsFields.thread_logins,
+      body_truncated: carriedBodyFields.body_truncated,
+      payload_omitted: carriedBodyFields.payload_omitted,
+    })
+);
 
-export const messageDeliveryEventPayloadFields = {
-  message_id: z.string(),
-  attempt: z.number().int().positive(),
-  delivery: z.enum(DELIVERY_CAPABILITIES),
-  session_id: z.string(),
-  target: z.string().optional(),
-  title: z.string(),
-  state: z.enum(SETTLED_DELIVERY_STATES),
-  /** The stream already held this message: an earlier attempt landed, so this one is recognised as
-   *  a repeat and not handed to the recipient again (`DELIVERY_DUPLICATE_WINDOW_MS`). Absent means
-   *  false. */
-  duplicate: z.boolean().optional(),
-  error: z.string().optional(),
-};
+export const messageDeliveryEventPayloadFields = /* @__PURE__ */ lazySchema(
+  "messageDeliveryEventPayloadFields",
+  () => ({
+    message_id: z.string(),
+    attempt: z.number().int().positive(),
+    delivery: z.enum(DELIVERY_CAPABILITIES),
+    session_id: z.string(),
+    target: z.string().optional(),
+    title: z.string(),
+    state: z.enum(SETTLED_DELIVERY_STATES),
+    /** The stream already held this message: an earlier attempt landed, so this one is recognised as
+     *  a repeat and not handed to the recipient again (`DELIVERY_DUPLICATE_WINDOW_MS`). Absent means
+     *  false. */
+    duplicate: z.boolean().optional(),
+    error: z.string().optional(),
+  })
+);
 
-export const WrittenMessageDeliveryEventPayloadSchema = z
-  .strictObject(messageDeliveryEventPayloadFields)
-  .readonly();
+export const WrittenMessageDeliveryEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "WrittenMessageDeliveryEventPayloadSchema",
+  () => z.strictObject(messageDeliveryEventPayloadFields).readonly()
+);
 
 export type MessageDeliveryEventPayload = z.output<typeof WrittenMessageDeliveryEventPayloadSchema>;
 
 /** What a reader of the bus makes of a `message.delivery` receipt: every field optional. A
  *  stripping object: without `duplicate` declared the flag is dropped from every agent-bound
  *  `message.delivery` frame. */
-export const MessageDeliveryEventPayloadSchema = z.object({
-  message_id: messageDeliveryEventPayloadFields.message_id.optional(),
-  attempt: messageDeliveryEventPayloadFields.attempt.optional(),
-  delivery: messageDeliveryEventPayloadFields.delivery.optional(),
-  session_id: messageDeliveryEventPayloadFields.session_id.optional(),
-  target: messageDeliveryEventPayloadFields.target,
-  title: messageDeliveryEventPayloadFields.title.optional(),
-  state: messageDeliveryEventPayloadFields.state.optional(),
-  duplicate: messageDeliveryEventPayloadFields.duplicate,
-  error: messageDeliveryEventPayloadFields.error,
-});
+export const MessageDeliveryEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "MessageDeliveryEventPayloadSchema",
+  () =>
+    z.object({
+      message_id: messageDeliveryEventPayloadFields.message_id.optional(),
+      attempt: messageDeliveryEventPayloadFields.attempt.optional(),
+      delivery: messageDeliveryEventPayloadFields.delivery.optional(),
+      session_id: messageDeliveryEventPayloadFields.session_id.optional(),
+      target: messageDeliveryEventPayloadFields.target,
+      title: messageDeliveryEventPayloadFields.title.optional(),
+      state: messageDeliveryEventPayloadFields.state.optional(),
+      duplicate: messageDeliveryEventPayloadFields.duplicate,
+      error: messageDeliveryEventPayloadFields.error,
+    })
+);
 
 /** `message.accepted`: the session an attempt went to took the message as its user's own turn.
  *  It is never a second `message.delivery` receipt; the send still appends its own. `target` is
  *  the message's own, `session:<recipient>` for a direct message. */
-export const MessageAcceptedEventPayloadSchema = z
-  .strictObject({
-    message_id: z.string(),
-    attempt: z.number().int().positive(),
-    session_id: z.string(),
-    accepted_as: z.literal("user_turn"),
-    target: z.string(),
-  })
-  .readonly();
+export const MessageAcceptedEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "MessageAcceptedEventPayloadSchema",
+  () =>
+    z
+      .strictObject({
+        message_id: z.string(),
+        attempt: z.number().int().positive(),
+        session_id: z.string(),
+        accepted_as: z.literal("user_turn"),
+        target: z.string(),
+      })
+      .readonly()
+);
 
 export type MessageAcceptedEventPayload = z.output<typeof MessageAcceptedEventPayloadSchema>;
 
 /** `message.withdrawn`: a stop removed the message from one session's queue. */
-export const MessageWithdrawnEventPayloadSchema = z
-  .strictObject({
-    message_id: z.string(),
-    attempt: z.number().int().positive(),
-    session_id: z.string(),
-    target: z.string(),
-    turn_id: z.string(),
-  })
-  .readonly();
+export const MessageWithdrawnEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "MessageWithdrawnEventPayloadSchema",
+  () =>
+    z
+      .strictObject({
+        message_id: z.string(),
+        attempt: z.number().int().positive(),
+        session_id: z.string(),
+        target: z.string(),
+        turn_id: z.string(),
+      })
+      .readonly()
+);
 
 export type MessageWithdrawnEventPayload = z.output<typeof MessageWithdrawnEventPayloadSchema>;

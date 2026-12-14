@@ -847,7 +847,7 @@ func endIdleHolds(ctx context.Context, st *store.Store, project, issue string, l
 //
 // It answers whether this call wrote the record. The release line follows the record's first
 // write, so a retry whose record was already written logs no second line.
-func (r *outbox) recordPodRelease(ctx context.Context, issue string, release int64, generation uint64, suspended []store.ReleasedClaim) (bool, error) {
+func (r *outbox) recordPodRelease(ctx context.Context, issue, pod string, release int64, generation uint64, suspended []store.ReleasedClaim) (bool, error) {
 	if r.supervisor == nil || r.supervisor.store == nil {
 		return true, nil
 	}
@@ -862,7 +862,7 @@ func (r *outbox) recordPodRelease(ctx context.Context, issue string, release int
 	slices.Sort(roles)
 	slices.Sort(claims)
 	_, wrote, err := r.supervisor.store.RecordPodRelease(ctx, store.PodRelease{
-		Project: r.project, Issue: issue, Generation: generation, Roles: roles, Claims: claims,
+		Project: r.project, Issue: issue, PodUID: pod, Generation: generation, Roles: roles, Claims: claims,
 		At: time.Now().UTC(), Release: release, WakeTask: workflow.ReleasedWakeTask,
 	})
 	return wrote, err

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // freshSessionRecord reads sessionID's selection record through admin, with its revision.
@@ -171,6 +172,106 @@ func TestTheFreshSweepDeletesALiveSessionsRetiredNameAndKeepsItsCurrent(t *testi
 	}
 	if after, _ := freshSessionRecord(t, admin, sessionID); after.Current != current || len(after.Retired) != 0 {
 		t.Fatalf("after the sweep's pass the record is %+v; want %s current and no retired name", after, current)
+	}
+}
+
+func TestTheFreshSweepKeepsReplayAndItsCauseUntilACompleteScan(t *testing.T) {
+	t.Parallel()
+	for _, missing := range []bool{true, false} {
+		t.Run(map[bool]string{true: "answered and missing", false: "answered and offline"}[missing], func(t *testing.T) {
+			t.Parallel()
+			uri, server := newSweepConsumerListServer(t)
+			admin := testnats.Connect(t, uri)
+			t.Cleanup(admin.Close)
+			ctx := testwait.Context(t)
+			store, err := consumernames.CreateSessionBucket(ctx, admin, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			delivery, register := freshDelivery(t, uri)
+			const sessionID = "ses_fresh_sweep_partial"
+			current := registerFresh(t, admin, register, sessionID)
+			js, err := jetstream.New(admin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			consumer, err := js.Consumer(ctx, bus.Stream, current)
+			if err != nil {
+				t.Fatal(err)
+			}
+			config := consumer.CachedInfo().Config
+			config.Name = consumernames.FreshName(consumernames.SessionPrefix)
+			config.Durable = config.Name
+			orphan, err := js.CreateConsumer(ctx, bus.Stream, config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bucket, err := js.KeyValue(ctx, consumernames.SessionBucket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sentinel, err := bucket.Get(ctx, consumernames.SentinelKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			state, err := store.State(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			state.ReplayFrom, state.Orphans = 4, []string{config.Name}
+			if _, err := store.WriteSentinel(ctx, state, sentinel.Revision()); err != nil {
+				t.Fatal(err)
+			}
+			page := &sweepConsumerListPage{
+				Total: 2, Consumers: []*jetstream.ConsumerInfo{consumer.CachedInfo(), orphan.CachedInfo()},
+			}
+			if missing {
+				page.Missing = []string{config.Name}
+			} else {
+				page.Offline = map[string]string{config.Name: "consumer peers offline"}
+			}
+			server.page.Store(page)
+			listed, complete, err := delivery.consumers.ListSessionConsumers(ctx)
+			if err != nil || complete || len(listed) != 1 || listed[sessionID] == nil || listed[sessionID].Name != current {
+				t.Fatalf("the partial relay list = %v, complete %t, %v; want the usable current %s alone", listed, complete, err, current)
+			}
+			if _, kept, err := delivery.consumers.KeepListed(ctx, sessionID, []string{contracts.LegacyAgentSubject(sessionID)}, listed[sessionID]); err != nil || !kept {
+				t.Fatalf("KeepListed of the partial list's usable current = %t, %v; want it kept", kept, err)
+			}
+			relays := &sessionRelays{}
+			relays.owned.Store(true)
+			sweep := newSessionConsumerSweep(nil, delivery, liveSessions{}, nil, relays, logging.NewWithWriter("test", io.Discard))
+			sweep.pass(ctx)
+			state, err = store.State(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sweep.mu.Lock()
+			pending := sweep.pendingLocked()
+			sweep.mu.Unlock()
+			if state.ReplayFrom != 4 || !slices.Equal(state.Orphans, []string{config.Name}) || !pending {
+				t.Fatalf("after the incomplete scan replay_from = %d, orphans = %v, pending cause = %t; want replay and its orphan unchanged and a pending cause", state.ReplayFrom, state.Orphans, pending)
+			}
+			if _, err := js.Consumer(ctx, bus.Stream, config.Name); err != nil {
+				t.Fatalf("the orphan must still exist while its listing is partial: %v", err)
+			}
+
+			if err := js.DeleteConsumer(ctx, bus.Stream, config.Name); err != nil {
+				t.Fatal(err)
+			}
+			server.page.Store(&sweepConsumerListPage{Total: 1, Consumers: []*jetstream.ConsumerInfo{consumer.CachedInfo()}})
+			sweep.pass(ctx)
+			state, err = store.State(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sweep.mu.Lock()
+			pending = sweep.pendingLocked()
+			sweep.mu.Unlock()
+			if state.ReplayFrom != 0 || len(state.Orphans) != 0 || pending {
+				t.Fatalf("after the complete scan replay_from = %d, orphans = %v, pending cause = %t; want replay ended and the cause settled", state.ReplayFrom, state.Orphans, pending)
+			}
+		})
 	}
 }
 

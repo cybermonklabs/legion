@@ -98,6 +98,7 @@ const (
 	OutboxKindStateChange    OutboxKind = stateevent.KindChange
 	OutboxKindStateAdmission OutboxKind = stateevent.KindAdmission
 	OutboxKindStateBoot      OutboxKind = stateevent.KindBoot
+	OutboxKindWorkerEvent    OutboxKind = "worker_event"
 	// OutboxKindStepRecord writes one start or one end of a step of the issue onto Dispatch's
 	// record of that step, or the rating a retro gave the plan onto the retro's record
 	// (StepRecord).
@@ -213,6 +214,7 @@ const (
 	LaneDocuments   OutboxLane = "documents"
 	LaneRecord      OutboxLane = "record"
 	LaneState       OutboxLane = "state"
+	LaneWorker      OutboxLane = "worker"
 )
 
 // laneKinds is each lane's kinds in the order LaneKinds lists them. Every OutboxKind is in exactly
@@ -227,6 +229,7 @@ var laneKinds = map[OutboxLane][]OutboxKind{
 	LaneDocuments:   {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead, OutboxKindForwardMergeRead},
 	LaneRecord:      {OutboxKindStepRecord, OutboxKindPlanRecord},
 	LaneState:       {OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot},
+	LaneWorker:      {OutboxKindWorkerEvent},
 }
 
 // LaneOf is the lane that runs kind.
@@ -300,7 +303,10 @@ func OutboxLanes() []OutboxLane {
 // it), the project's state events
 // (state_change, state_admission and state_boot on the state lane, which publish what Dispatch
 // observes, the claims the release stops among it, and which a held row would hold every later
-// event of the project behind), the writes of an issue's step records and of the plan its run
+// event of the project behind), a worker's events (worker_event on the worker lane, which publish
+// a launch, a prompt or its outcome, a pod's release or a process's end, the release's own stops
+// writing `end` rows, and which a held row would hold every later worker event of the project
+// behind), the writes of an issue's step records and of the plan its run
 // carries out (step_record, plan_record), the release of a Dispatch claim (claim_release: the
 // move's, the boot pass's, and the one a claim write queues for a session it left behind, which
 // starts no role either; a claim the release stops keeps its session, so its stop leaves no
@@ -4061,6 +4067,12 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
 		payload = value
+	case OutboxKindWorkerEvent:
+		value := WorkerEvent{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
 	case OutboxKindIssueBranch:
 		value := IssueBranch{}
 		if err := decoder.Decode(&value); err != nil {
@@ -4618,6 +4630,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 	case StateBoot:
 		if err := stateevent.Boot(value).Validate(); err != nil {
+			return err
+		}
+	case WorkerEvent:
+		if err := value.validate(); err != nil {
 			return err
 		}
 	case CheckWakeDue:

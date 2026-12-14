@@ -431,9 +431,9 @@ func (c *stubConn) request(ctx context.Context, build func(id string) shimwire.F
 	}
 }
 
-func (c *stubConn) Prompt(ctx context.Context, deliveryID, message string) error {
+func (c *stubConn) Prompt(ctx context.Context, send runtime.Send, message string) error {
 	_, err := c.request(ctx, func(id string) shimwire.Frame {
-		return shimwire.Prompt{ID: id, DeliveryID: deliveryID, Message: message}
+		return shimwire.Prompt{ID: id, DeliveryID: send.Delivery, Message: message}
 	})
 	return err
 }
@@ -1027,7 +1027,7 @@ func TestRealTmuxLifecycle(t *testing.T) {
 
 	// OMP's RPC frames reach the pane's process and come back.
 	conn := r.stream.await(t, spec.Claim)
-	if err := conn.Prompt(ctx, "delivery-1", "hello"); err != nil {
+	if err := conn.Prompt(ctx, runtime.NewSend("delivery-1"), "hello"); err != nil {
 		t.Fatalf("Prompt: %v", err)
 	}
 	conn.awaitEvent(t, shimwire.TypeAgentStart)
@@ -1175,7 +1175,7 @@ func TestRealTmuxLifecycle(t *testing.T) {
 	// (shim.DefaultGrace), a real timer in another process that a loaded machine can let run out
 	// before the row moves the rig's clock, and the pane is then gone before it can be killed.
 	conn2 := r.stream.await(t, spec.Claim)
-	if err := conn2.Prompt(ctx, "delivery-2", "ignore SIGTERM"); err != nil {
+	if err := conn2.Prompt(ctx, runtime.NewSend("delivery-2"), "ignore SIGTERM"); err != nil {
 		t.Fatalf("Prompt: %v", err)
 	}
 	conn2.holdShutdowns.Store(true)

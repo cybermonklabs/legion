@@ -341,7 +341,11 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 // what it observes of the daemon and start or prompt no role, and the release's own stops write
 // state_change rows, each claim it stops a change of that claim's state, which a held row would
 // keep from Dispatch, holding every later state event of the project behind it on the project's
-// one state lane. Both shapes of a Dispatch claim's release run (claim_release), the one a claim
+// one state lane. A worker's events on the worker lane (worker_event) run for the same reason:
+// they publish a launch, a prompt or its outcome, a pod's release or a process's end and start or
+// prompt no role, and the release's own stops write `end` rows, which a held row would hold every
+// later worker event of the project behind, the boot's launch of the session it kept among them.
+// Both shapes of a Dispatch claim's release run (claim_release), the one a claim
 // write queues for a session it left behind among them: it
 // starts no role, and a claim the release stops keeps its session, so its stop leaves none behind.
 // The publish of the project's controller to Dispatch (project_controller_publish), the write of an
@@ -431,6 +435,7 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 		record.OutboxKindStateChange:              {{"a state change's event", record.StateChange{}, false}},
 		record.OutboxKindStateAdmission:           {{"an admission block's event", record.StateAdmission{}, false}},
 		record.OutboxKindStateBoot:                {{"a boot's event", record.StateBoot{}, false}},
+		record.OutboxKindWorkerEvent:              {{"a worker's event", record.WorkerEvent{}, false}},
 		record.OutboxKindRetroBound:               {{"the bound of a retro after a close", record.RetroBound{Generation: 1}, false}},
 	}
 	for _, lane := range record.OutboxLanes() {

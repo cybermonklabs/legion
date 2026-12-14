@@ -61,6 +61,17 @@ export function legionStateSubject<Token extends string>(token: Token): LegionSt
   return `${LEGION_NOTICE_TOPIC_PREFIX}${token}${LEGION_STATE_SUFFIX}`;
 }
 
+export const LEGION_WORKER_SUFFIX = ".worker" as const;
+
+export type LegionWorkerSubject<Token extends string = string> =
+  `${typeof LEGION_NOTICE_TOPIC_PREFIX}${Token}${typeof LEGION_WORKER_SUFFIX}`;
+
+export function legionWorkerSubject<Token extends string>(
+  token: Token
+): LegionWorkerSubject<Token> {
+  return `${LEGION_NOTICE_TOPIC_PREFIX}${token}${LEGION_WORKER_SUFFIX}`;
+}
+
 export const DISPATCH_TOPIC_PREFIX = "notifications.dispatch." as const;
 export const DISPATCH_ISSUE_TOPIC_PREFIX = `${DISPATCH_TOPIC_PREFIX}issue.` as const;
 export const DISPATCH_DOCUMENT_TOPIC_PREFIX = `${DISPATCH_TOPIC_PREFIX}document.` as const;
@@ -506,6 +517,7 @@ export type Subject =
   | LegionNoticeSubject
   | LegionWakeSubject
   | LegionStateSubject
+  | LegionWorkerSubject
   | AgentSubject
   | LegacyAgentSubject
   | RoleSubject

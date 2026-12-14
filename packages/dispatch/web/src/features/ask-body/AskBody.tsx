@@ -6,6 +6,8 @@ import type { WriteBounds } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { AskRewriteAnswer } from "../../api/types";
 import { ARM_ON_PRESS, firstFocusableIn } from "../../components/focus-place";
+import { UrgencyWord } from "../../components/list/urgency";
+import { askUrgency } from "../../components/list/urgency-words";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { Dot, KindBullet } from "../../components/RowMarks";
@@ -42,7 +44,6 @@ import { clarificationFailure } from "../inbox/answer-failure";
 import type { OwnedAsk } from "../inbox/ask-name";
 import { originalOption } from "../inbox/ask-rewrite";
 import { askTurnHolder } from "../inbox/ask-turn";
-import { askUrgency } from "../inbox/ask-urgency";
 import { useBlockQuestion } from "../inbox/block-question";
 import { RewriteBadge } from "../inbox/RewriteBadge";
 import { handOffFocus, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
@@ -240,12 +241,12 @@ export interface AskBodyProps {
  * It sends no request of its own until the reader presses or reaches for a control (Rewrite,
  * Define, Show diff, Hand this question to…, the asker's popover), but the read of a decision
  * block's question where the body draws it outside its block (`useBlockQuestion`): it draws from
- * the ask its caller hands it and the form (`useAskAnswerForm`). The caller draws what its
- * surface alone draws - the card's frame and notch, the edit history and the references - above
- * the body or below it, never between its parts. The one thing of the caller's the body draws
- * among its own parts is the thread of an ask that takes an answer (`AskBodyProps.thread`): the
- * question is that thread's root, and the options and the answer box stand where its reply box
- * would.
+ * the ask its caller hands it and the form (`useAskAnswerForm`). The open-card host draws its
+ * frame and urgency accent; the completed body's record draws its own notch. The caller draws
+ * the edit history and references above the body or below it, never between its parts. The body
+ * also draws the thread its caller hands it while the ask takes an answer (`AskBodyProps.thread`).
+ * The question is that thread's root; the options and answer box stand where its reply box would:
+ * above the replies in Newest first (`AskBodyProps.answerFirst`), below them in Oldest first.
  */
 export function AskBody({
   agentNames,
@@ -400,10 +401,7 @@ export function AskBody({
   const urgency = askUrgency(displayedAsk.urgency);
   // The urgency word a caller asked for stands beside the kind, where no card's coloured edge
   // keeps it: for an ask so urgent it carries one.
-  const urgencyText =
-    kindWords && (urgency === "blocking" || urgency === "high")
-      ? ASK_LINE_WORDS.urgency[urgency]
-      : undefined;
+  const drawsUrgencyWord = kindWords && (urgency === "blocking" || urgency === "high");
   const turnHolder = askTurnHolder(displayedAsk, (threadQuery.data?.replies ?? []).at(-1));
   const viewer = useQuery(whoAmIQuery()).data?.login;
   // The root while the body draws an ask to answer: the element the card's actions are kept by
@@ -738,11 +736,9 @@ export function AskBody({
           {dot}
         </>
       ) : null}
-      {urgencyText === undefined ? null : (
+      {!drawsUrgencyWord ? null : (
         <>
-          <span className="shrink-0 font-semibold" {...marks?.pageChrome}>
-            {urgencyText}
-          </span>
+          <UrgencyWord urgency={urgency} {...marks?.pageChrome} />
           {dot}
         </>
       )}

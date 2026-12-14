@@ -31,6 +31,14 @@ on:
         required: false
       LEGION_CACHE_WRITER_ROLE:
         required: false
+      LEGION_CACHE_R2_ENDPOINT:
+        required: false
+      LEGION_CACHE_R2_BUCKET:
+        required: false
+      LEGION_CACHE_R2_ACCESS_KEY_ID:
+        required: false
+      LEGION_CACHE_R2_SECRET_ACCESS_KEY:
+        required: false
     inputs:
       ci-ok-changes:
         description: >-
@@ -62,10 +70,11 @@ jobs:
       # holds what the two read beyond the files this job's targets hold.
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile --ignore-scripts
-      # The census groups guidance and scripts (packages/dispatch/web/scripts/census/groups) read
-      # files and git's output only; the header of each group file gives what it fails on.
-      - name: Check the web package's guides and scripts
-        run: bun run census:structure --group guidance --group scripts
+      # The census groups guidance, scripts and list-parts read files and git's output only.
+      # list-parts refuses a second list part (components/list/parts.json); each group's header
+      # gives its rules (packages/dispatch/web/scripts/census/groups).
+      - name: Check the web package's guides, scripts and list parts
+        run: bun run census:structure --group guidance --group scripts --group list-parts
         working-directory: packages/dispatch
       - &setup_bazel
         name: Set up Bazel
@@ -74,6 +83,10 @@ jobs:
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
       # The proof editor's typecheck, its copies' check (`bun run check:copies`) and its tests; the
       # dashboard's web lanes, the second and the third commands of packages/dispatch's `test`
       # script (the third runs web/src/app-sign-out.test.tsx alone under a guard of its own, and the

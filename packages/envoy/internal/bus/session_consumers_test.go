@@ -2142,7 +2142,7 @@ func TestEnsureWithoutTheCreateGrantIsErrConsumerNotGranted(t *testing.T) {
 		t.Fatalf("Ensure without the create grant = %v, want ErrConsumerNotGranted", err)
 	}
 	testwait.Returns(t, "ListSessionConsumers without the list grant to return the server's refusal", func() {
-		_, err = consumers.ListSessionConsumers(day)
+		_, _, err = consumers.ListSessionConsumers(day)
 	})
 	if !errors.Is(err, ErrConsumerNotGranted) {
 		t.Fatalf("ListSessionConsumers without the list grant = %v, want ErrConsumerNotGranted", err)
@@ -2263,7 +2263,7 @@ func TestListedConsumersAreKeptWhenARestartWouldChangeNothing(t *testing.T) {
 	}
 	heldPull.Stop()
 
-	listed, err := consumers.ListSessionConsumers(ctx)
+	listed, _, err := consumers.ListSessionConsumers(ctx)
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
@@ -2306,7 +2306,8 @@ func TestListedSessionConsumersReadPastAPageWhoseConsumersAreAllMissing(t *testi
 		t.Fatalf("the fixtures' page limit is %d; the rows below lay out pages of 256", shapes.limit)
 	}
 	for _, tc := range []struct {
-		name string
+		name     string
+		complete bool
 		// total is the list's total, which every page reports, and held the number of positions
 		// the list holds, total unless the row says otherwise.
 		total, held int
@@ -2350,7 +2351,7 @@ func TestListedSessionConsumersReadPastAPageWhoseConsumersAreAllMissing(t *testi
 		}},
 		// Position 0 is a listener's durable, no session consumer: it is a position of its page,
 		// so the second page starts at 256, and it is not listed.
-		{name: "non_session_position", total: 258, held: 258, offsets: []int{0, 256}, at: func(t *testing.T, i int) listPosition {
+		{name: "non_session_position", complete: true, total: 258, held: 258, offsets: []int{0, 256}, at: func(t *testing.T, i int) listPosition {
 			if i == 0 {
 				return shapes.listener(t, i)
 			}
@@ -2401,7 +2402,7 @@ func TestListedSessionConsumersReadPastAPageWhoseConsumersAreAllMissing(t *testi
 		// its two records are one position, so the first page holds 256 positions and the read asks
 		// for the page at 256 next; a read that counted every record would ask for the page at 257
 		// and never list ses_256.
-		{name: "repeated_record", total: 258, held: 258, offsets: []int{0, 256}, at: func(t *testing.T, i int) listPosition {
+		{name: "repeated_record", complete: true, total: 258, held: 258, offsets: []int{0, 256}, at: func(t *testing.T, i int) listPosition {
 			if i == 100 {
 				return shapes.answeredTwice(t, i)
 			}
@@ -2416,7 +2417,23 @@ func TestListedSessionConsumersReadPastAPageWhoseConsumersAreAllMissing(t *testi
 		// the consumers it listed closed between its listing and their info: it reports such a
 		// consumer in no field, its info being nil (server/jetstream_api.go:5532 and
 		// server/consumer.go:3546-3548), and still counts it in its total.
-		{name: "empty_terminal", total: 300, held: 256, offsets: []int{0, 256}, at: shapes.session},
+		{name: "empty_terminal", complete: true, total: 300, held: 256, offsets: []int{0, 256}, at: shapes.session},
+		{name: "empty_complete_list", complete: true, offsets: []int{0}, at: shapes.session},
+		{name: "unnamed_record", total: 260, held: 260, offsets: []int{0, 255}, at: func(t *testing.T, i int) listPosition {
+			if i == 100 {
+				p := shapes.standIn(t, i)
+				p.missing = false
+				return p
+			}
+			return shapes.session(t, i)
+		}},
+		{name: "nil_record", total: 260, held: 260, offsets: []int{0, 255}, at: func(t *testing.T, i int) listPosition {
+			p := shapes.session(t, i)
+			if i == 100 {
+				p.record, p.listed = json.RawMessage("null"), ""
+			}
+			return p
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -2436,9 +2453,12 @@ func TestListedSessionConsumersReadPastAPageWhoseConsumersAreAllMissing(t *testi
 			}
 			t.Cleanup(consumers.Close)
 
-			listed, err := consumers.ListSessionConsumers(testwait.Context(t))
+			listed, complete, err := consumers.ListSessionConsumers(testwait.Context(t))
 			if err != nil {
 				t.Fatalf("list the session consumers: %v; the list asked for the pages at offsets %v", err, asked())
+			}
+			if complete != tc.complete {
+				t.Errorf("the scan is complete: %t, want %t", complete, tc.complete)
 			}
 			if got := asked(); !slices.Equal(got, tc.offsets) {
 				t.Errorf("the list asked for the pages at offsets %v, want %v", got, tc.offsets)
@@ -3205,7 +3225,7 @@ func TestADeleteFromListedInfoRecordsAndAnswersThatInfosFloor(t *testing.T) {
 	pull.Stop()
 	waitForAckFloor(t, consumers, session, acked)
 
-	listed, err := consumers.ListSessionConsumers(ctx)
+	listed, _, err := consumers.ListSessionConsumers(ctx)
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}

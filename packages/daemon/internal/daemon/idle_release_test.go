@@ -757,6 +757,31 @@ func TestAnIdleIssuesPodIsReleasedWithItsClaimsKeepingTheirPhaseAndTask(t *testi
 	}
 }
 
+func TestAnIdleReleasePublishesTheReleasedPodAndSession(t *testing.T) {
+	t.Parallel()
+	rig := newIdleRig(t)
+	rig.w.stateRun = stateTestRun
+	rig.rt.ScriptIssuePod(rig.issue.Key, releasedPodUID)
+	rig.st.PublishWorkerEvents(rig.w.queueWorkerEvent)
+	rig.w.releaseIdlePod(context.Background(), rig.issue.Key)
+	rig.drain(t)
+	publisher := rig.runner.notices.(*outboxPublisher)
+	var releases []record.WorkerEventItem
+	for _, published := range publisher.publishes() {
+		if event, ok := published.payload.(record.WorkerEvent); ok {
+			for _, item := range event.Events {
+				if item.Kind == "release" {
+					releases = append(releases, item)
+				}
+			}
+		}
+	}
+	if len(releases) != 1 || releases[0].Issue != rig.issue.Key || releases[0].Role != "implementer" ||
+		releases[0].Session != "ses-implementer" || releases[0].Pod != releasedPodUID {
+		t.Fatalf("release events = %+v, want the released pod and its implementer session", releases)
+	}
+}
+
 // R4's boundary, through the whole daemon path. The boundary is the stop of the first role
 // process of the pod, and until it has run a delivery for a role of the pod cancels the
 // release: one queued below the release's own rows was in flight when the mark was written,

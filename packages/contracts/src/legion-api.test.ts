@@ -92,6 +92,7 @@ import {
   LegionWaveReleaseRequest,
   LegionWaveReleaseResponse,
   legionStateMessage,
+  legionWorkerMessage,
 } from "./legion-api";
 import { DISPATCH_KEY_PATTERN, isStepRole, LEGION_ROLES, roleToken } from "./legion-roles";
 import { PlanRatingCases } from "./plan-rating-cases";
@@ -206,6 +207,7 @@ const CLAIM_SECRET = fixtureSecret("claim");
 /** Every fixture the Go golden test writes, with the schema that must accept it. A new fixture
  * with no entry here fails the first test rather than going unchecked. */
 const schemas: Record<string, z.ZodType> = {
+  "worker-events.json": legionWorkerMessage,
   // Written by internal/daemon's TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds: the
   // state route's body for a caller at this contract, over the daemon's own state source of a
   // seeded database.
@@ -1285,13 +1287,16 @@ function objectMark(node: z.ZodObject): ObjectMark {
 
 function objectCensus(roots: Record<string, z.ZodType>): Record<ObjectMark, string[]> {
   const found: Record<ObjectMark, string[]> = { strips: [], refuses: [], loose: [] };
-  const seen = new Set<z.core.$ZodType>();
+  // A node is known by its internals (`_zod`), which a lazy schema (`./lazy-schema`) and the
+  // schema it builds share: one root can reach the lazy schema and another the schema it built,
+  // and the two are one node.
+  const seen = new Set<z.core.$ZodTypeInternals>();
   for (const [name, schema] of Object.entries(roots)) {
     walkSchema(name, schema, (node, steps) => {
-      if (!(node instanceof z.ZodObject) || seen.has(node)) {
+      if (!(node instanceof z.ZodObject) || seen.has(node._zod)) {
         return;
       }
-      seen.add(node);
+      seen.add(node._zod);
       found[objectMark(node)].push(`${name}${censusPath(steps)}`);
     });
   }

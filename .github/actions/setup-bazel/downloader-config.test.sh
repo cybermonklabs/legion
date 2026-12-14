@@ -8,13 +8,19 @@
 # It needs `bazel` on PATH (setup-bazel's bazelisk, which reads the fixture's .bazelversion) and the
 # Bazel Central Registry over https for the rest of the module graph.
 # The file-only test imports the standard library alone, so it builds outside every module
-# (GOWORK=off). Under Bazel it keeps a build cache in its own TEST_TMPDIR, since the sandbox mounts
-# the job's GOCACHE read-only.
+# (GOWORK=off). Its go test bound is under the harness pool's --minutes in ci-job-test.yaml, so a
+# stalled case is named by go's timeout rather than lost with the pool's.
 set -euo pipefail
+
+# The fixture repository's git commands act on the repository in their own directory alone: every
+# git variable the environment sets goes first, since an inherited GIT_DIR names another repository
+# whatever the directory, and git reads no configuration file of the machine or of the user.
+while read -r name; do
+  unset "$name"
+done < <(compgen -e GIT_)
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-if [ -n "${TEST_TMPDIR:-}" ]; then
-  export GOCACHE="$TEST_TMPDIR/gocache"
-fi
 HOME_RC_SCRIPT="$script_dir/home-rc.sh" BAZEL_VERSION_FILE="$script_dir/../../../.bazelversion" \
   GOWORK=off GOFLAGS="${GOFLAGS:--p=1}" \
-  go test -count=1 -v -timeout 25m "$script_dir/testdata/downloader-config_test.go"
+  go test -count=1 -v -timeout 10m "$script_dir/testdata/downloader-config_test.go"

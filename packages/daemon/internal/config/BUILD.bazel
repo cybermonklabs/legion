@@ -73,6 +73,7 @@ go_test(
         "claimbound_test.go",
         "config_test.go",
         "controller_launch_test.go",
+        "controller_only_exchange_test.go",
         "controller_p0_test.go",
         "controller_replacement_test.go",
         "controller_test.go",

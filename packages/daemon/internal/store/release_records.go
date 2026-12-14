@@ -19,6 +19,7 @@ type PodRelease struct {
 	// Project and Issue name the pod.
 	Project string
 	Issue   string
+	PodUID  string
 	// Generation is the issue's generation at the release.
 	Generation uint64
 	// Roles are the roles of the claims the release suspended, each once, sorted.
@@ -245,6 +246,9 @@ func (s *Store) RecordPodRelease(ctx context.Context, rel PodRelease) (id int64,
 			return fmt.Errorf("point the wakes taken during the release at it: %w", err)
 		}
 		if err := retellWakesUnderRelease(ctx, tx, rel.Issue, woken, last, rel.WakeTask); err != nil {
+			return err
+		}
+		if err := s.queuePodReleased(ctx, tx, rel, named); err != nil {
 			return err
 		}
 		wrote = true

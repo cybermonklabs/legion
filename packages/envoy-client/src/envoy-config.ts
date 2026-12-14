@@ -12,6 +12,7 @@ import {
 } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import * as path from "node:path";
+import { lazySchema } from "@legion/contracts/lazy-schema";
 import { z } from "zod";
 import { hasErrnoCode, messageFor } from "./errors";
 import { jsonErrorPosition } from "./json-position";
@@ -187,10 +188,12 @@ const EnvoyFileSchema = z.looseObject({
 
 // A checkout's file is the repository's: it may configure Dispatch and no Envoy. Its `envoy` key
 // passes this schema unchecked, and `readEnvoyConfig` names it as not read.
-const CheckoutFileSchema = z.looseObject({
-  $schema: z.string().optional(),
-  dispatch: DispatchSectionSchema.optional(),
-});
+const CheckoutFileSchema = /* @__PURE__ */ lazySchema("CheckoutFileSchema", () =>
+  z.looseObject({
+    $schema: z.string().optional(),
+    dispatch: DispatchSectionSchema.optional(),
+  })
+);
 
 // Session switches are read apart from the other sections, so an invalid switch never fails
 // the Dispatch or Envoy read.

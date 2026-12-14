@@ -2,12 +2,45 @@ package runtime
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
+
+// Send is one send of a delivery's prompt (Conn.Prompt). One delivery can be sent more than once,
+// after a restart or a lost transport, and the worker answers each send under its own id, the
+// stream request id of that send: its delivery id, SendSeparator, and random text that never holds
+// the separator.
+type Send struct {
+	Delivery string
+	ID       string
+}
+
+// SendSeparator ends the delivery id a send's id begins with. Neither kind of delivery id the daemon
+// makes holds it: random text, or an outbox row's `outbox:<row>`.
+const SendSeparator = "."
+
+// NewSend is a send of delivery under a fresh id.
+func NewSend(delivery string) Send {
+	return Send{Delivery: delivery, ID: delivery + SendSeparator + rand.Text()}
+}
+
+// SendDelivery is the delivery a send's id names, or "" for an id no send carried. It splits at
+// the last separator, the one NewSend put before its own suffix.
+func SendDelivery(id string) string {
+	at := strings.LastIndex(id, SendSeparator)
+	if at < 0 {
+		return ""
+	}
+	return id[:at]
+}
+
+// ErrPromptWritten marks a prompt whose frame was written but whose connection closed before an answer.
+var ErrPromptWritten = errors.New("runtime: prompt written before connection closed")
 
 // ErrPromptRefused is Oh My Pi answering a prompt frame with `success: false`. Prompt wraps it
 // for a refusal and for nothing else, because the two failures are charged differently: an agent
@@ -79,6 +112,14 @@ var ErrIdentityUnavailable = errors.New("runtime: the role's GitHub App identity
 // loss, it sends the operator to the cluster's wiring while the daemon's store is what failed.
 var ErrBranchStartMarkUnavailable = errors.New("runtime: the issue's mark of its start at the branch could not be read or written")
 
+// ErrWorkerEventUnavailable is the daemon's store failing to record a prompt on the worker lane
+// before the prompt is sent (supervise's Machine.startSend wraps it around the error the
+// Deps.WorkerEvent hook gave, and around nothing else). It is charged nothing and the delivery
+// waits (OutcomeWorkerEventUnavailable), as ErrBranchStartMarkUnavailable is and for the same
+// reason: reported as a transport loss, it sends the operator to the cluster's wiring while the
+// daemon's store is what failed.
+var ErrWorkerEventUnavailable = errors.New("runtime: the prompt could not be recorded on the worker lane")
+
 // ErrNoAnswer is a request whose reply did not arrive within that request's reply deadline. The
 // deadline counts from the request's start, so it also covers the wait for the stream's writer and
 // the write. A deadline that ends before the frame is written writes no frame. For most requests
@@ -147,13 +188,16 @@ type Conn interface {
 	// refused it, or the transport failed. Its errors are of three kinds, which the supervisor
 	// tells apart (supervise's refused). A refusal wraps ErrPromptRefused. A reply deadline that
 	// passes after the prompt frame was written wraps ErrPromptUnanswered beside its own cause
-	// (ErrNoAnswer or the context's deadline): the frame was written, not known to be received,
-	// and the agent may still run it. Every other error is transport and wraps neither, a deadline
-	// that passes before the prompt frame is written among them, such as a protocol
-	// negotiation's: an implementation wraps ErrPromptUnanswered only once the frame is written.
-	// The turn it may start is observed on the stream. The delivery id is the daemon's: an agent
-	// that receives the same id twice answers it without starting a second turn.
-	Prompt(ctx context.Context, deliveryID, message string) error
+	// (ErrNoAnswer or the context's deadline), and a connection that closes after that write wraps
+	// ErrPromptWritten beside its own cause: the frame was written, not known to be received, and
+	// the agent may still run it. Every other error is transport and wraps neither, a deadline or a
+	// close before the prompt frame is written among them, such as a protocol negotiation's: an
+	// implementation wraps ErrPromptUnanswered or ErrPromptWritten only once the frame is written.
+	// The turn it may start is observed on the stream. The send's delivery id is the daemon's: an
+	// agent that receives the same delivery twice answers it without starting a second turn. The
+	// send's own id is the stream request id of this send, which the agent's answer to it names,
+	// a refusal replayed on a later connection among them (Send).
+	Prompt(ctx context.Context, send Send, message string) error
 	// GetState asks the agent what it is doing. The one field the daemon reads back is whether
 	// a turn is in flight, which is how a restart tells a delivery already in progress from one
 	// that never arrived.

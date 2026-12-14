@@ -4,8 +4,8 @@ import type { ReactNode } from "react";
 
 import { api } from "../../api/client";
 import type { LauncherCredentialResp } from "../../api/types";
+import { Timestamp } from "../../components/list/age";
 import { textSecondaryOnSurface } from "../../theme/shell-classes";
-import { Timestamp } from "../refs/Timestamp";
 import { signInScopesText } from "../settings/dispatch-scope-choices";
 import { credentialGrantsQuery } from "./logic/grants";
 import { machineLoginsQuery, machineName } from "./logic/machineLogins";

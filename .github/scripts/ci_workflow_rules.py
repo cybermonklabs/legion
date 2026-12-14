@@ -2362,15 +2362,20 @@ OLD_CLASS_LISTS = ("CI_OK_SELECTED_BY", "CI_OK_PULL_REQUEST_ONLY", "CI_OK_MERGE_
 # The program every reader of ci-ok's classes runs (ci_ok_classes.py), whose unclassified jobs this
 # rule refuses. Read from the tree checked, as every other input of the check is.
 CLASSES_PROGRAM = ".github/scripts/ci-ok-classes.jq"
-# The step every job but `changes` and the exempt ones ends with (.github/actions/ci-ok-report):
-# it posts the failing ci-ok of a merge-group run its own job's result decides, so its inputs are
-# fixed.
+# The step every job but `changes`, the exempt ones and a call of an UNREPORTED_CALLS file ends
+# with (.github/actions/ci-ok-report): it posts the failing ci-ok of a merge-group run its own
+# job's result decides, so its inputs are fixed.
 REPORT_ACTION = "./.github/actions/ci-ok-report"
 REPORT_CHANGES = "${{ toJSON(needs.changes) }}"
 REPORT_STATUS = "${{ job.status }}"
 # A report step's `job:` that reads an input of its file rather than naming the caller outright,
 # resolved through the calling job's `with:`.
 CALLER_VALUE = re.compile(r"\$\{\{\s*inputs\.([A-Za-z0-9_-]+)\s*\}\}")
+# The called files whose jobs post no ci-ok of their own: a caller of one is judged by the
+# verdict job's needs: alone, so a merge-group run its failure decides waits for that verdict, and
+# it passes no `ci-ok-changes`, which the called file does not read. ci-image-build.yaml builds and
+# publishes the CI images, and a dispatch and every caller run it the same way.
+UNREPORTED_CALLS = frozenset({f"{WORKFLOW_DIR}/ci-image-build.yaml"})
 # The checks main's ruleset requires, each carried by the ci.yaml job of that name: a job's own
 # check run is in its run's own check suite, where one POSTed with POST /repos/.../check-runs
 # joins the Actions App's first suite at that commit. ci-ok is the verdict over every other job,
@@ -2490,7 +2495,8 @@ def check_ci_ok(documents: dict, problems: list) -> None:
     The env binds no list of those classes (OLD_CLASS_LISTS). Every job but `changes` must end
     with the report step, or a merge-group run that job's failure decides posts no ci-ok until
     the verdict job has waited for every other job, and a job that calls a workflow must hand that
-    workflow `ci-ok-changes` for its job's report step. Each REQUIRED_CHECKS name is a job of this
+    workflow `ci-ok-changes` for its job's report step, but a call of an UNREPORTED_CALLS file,
+    which posts no ci-ok and must be handed no `ci-ok-changes`. Each REQUIRED_CHECKS name is a job of this
     file that carries the name dispatch_name gives it, or for a MERGE_GROUP_CHECKS name the one
     merge_group_check_name gives it, no other job carries it or a name expression that can
     evaluate to it, VERDICT_JOB's reconcile step (RECONCILE_STEP) carries reconcile_condition, and
@@ -2643,8 +2649,9 @@ def check_ci_ok(documents: dict, problems: list) -> None:
         want = set(jobs) - {VERDICT_JOB} - set(exempt)
         if VERDICT_JOB not in exempt:
             problems.append(error(WORKFLOW, f"{EXEMPT_LIST} does not name {VERDICT_JOB}, which reports no "
-                                            f"verdict to itself: every other job ends with the report step and is judged through "
-                                            f"this one's needs:, so add it there"))
+                                            f"verdict to itself: every other job is judged through this one's needs:, "
+                                            f"and all but a call of an UNREPORTED_CALLS file end with the report step, "
+                                            f"so add it there"))
         for job_id in sorted(want - set(needed)):
             problems.append(error(WORKFLOW, f"job {VERDICT_JOB} does not need {job_id}, so it reaches the "
                                             f"verdict while that job is still running and says nothing about it; add {job_id} to "
@@ -2669,13 +2676,19 @@ def check_ci_ok(documents: dict, problems: list) -> None:
                                                 f"{EXEMPT_LIST}"))
             continue
         if "uses" in job:
+            path = str(job["uses"]).removeprefix("./")
+            if path in UNREPORTED_CALLS:
+                if "ci-ok-changes" in (job.get("with") or {}):
+                    problems.append(error(WORKFLOW, f"job {job_id} calls {job['uses']}, which reports nothing to "
+                                                    f"ci-ok, yet it passes `ci-ok-changes`; drop it: the verdict job "
+                                                    f"judges {job_id} through its needs:"))
+                continue
             if str((job.get("with") or {}).get("ci-ok-changes", "")) != REPORT_CHANGES:
                 problems.append(error(WORKFLOW, f"job {job_id} calls {job['uses']} without "
                                                 f"`ci-ok-changes: {REPORT_CHANGES}`, so the called job cannot report to ci-ok"))
             # The called file is the set's: workflow_documents parsed every workflow ci.yaml calls,
             # and a `uses:` the set does not hold is either a workflow of another repository or a
             # path this repository has not got, which workflow_documents has already refused.
-            path = str(job["uses"]).removeprefix("./")
             called = documents.get(path) or {}
             callers = workflow_callers(document).get(path, [job_id])
             # Only the jobs of that file this caller runs (called_job_owners): a file several
