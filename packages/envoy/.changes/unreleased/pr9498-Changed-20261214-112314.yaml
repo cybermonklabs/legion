@@ -4,9 +4,8 @@ body: |-
   the Go renderer and both browser writers take back version 11's writing of a list whose line
   would hold list markers alone, a quote's lines, a block's final hard breaks and a mark that
   holds only spaces or tabs, with the `@milkdown/transformer` patch it needed. A rendering that a
-  build at renderer version 11 stored is rendered again. That writing returns once the
-  version-equality cutover lets renderer version 11 serve. Typing over all of a task paragraph's
+  build at renderer version 11 stored is rendered again. Typing over all of a task paragraph's
   words still keeps the task's box and the code block or sublist under it.
 time: 2026-12-14T11:23:14Z
 custom:
-    Issue: markdown-writer-renderer-10
+    Issue: pr9498
