@@ -23,7 +23,7 @@ A function that moves a task calls into every group, so [Step.lean](Step.lean), 
 | `tree.go`, `words_tree.go` (children holds, the owner's retro) | [Tree.lean](Tree.lean); the three constants `standing` reads in [Stepping.lean](Stepping.lean) |
 
 [Codec.lean](Codec.lean) and Go's `leancopy/codec.go` encode every one of the 40 structures, every field in Go's order, so the comparison compares the whole state and every effect.
-[Link.lean](Link.lean) exports the load, the step, the round trip and the two planted comparison faults of [Faults/Compare.lean](Faults/Compare.lean).
+[Link.lean](Link.lean) exports the load, the step, `recorded` (Go's `Recorded`, which the runner asks before it steps, compared after each event), the round trip and the two planted comparison faults of [Faults/Compare.lean](Faults/Compare.lean).
 Every definition is structural, so `decide` evaluates a concrete step.
 
 ## Theorems

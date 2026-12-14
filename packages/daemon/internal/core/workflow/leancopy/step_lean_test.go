@@ -172,11 +172,13 @@ const (
 	genRepo    = "acme/widgets"
 	genHexA    = "1111111111111111111111111111111111111111"
 	genHexB    = "abcdef0123456789abcdef0123456789abcdef01"
-	genChecks  = "GitHub reported on head h2: unit success"
+	// A SHA-256 head, which GitHub spells in 64 hex characters: no head of this core (isHead).
+	genHexC   = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+	genChecks = "GitHub reported on head h2: unit success"
 )
 
 var (
-	genHeads     = []string{"h1", "h2", "h3", genHexA, genHexB}
+	genHeads     = []string{"h1", "h2", "h3", genHexA, genHexB, genHexC}
 	genBodies    = []string{`{"head":"h2"}`, `{"verdict":"pass"}`, `{"note":"é"}`, `{"note":"日本"}`}
 	genSummaries = []string{"done", "tests pass", "réviewed", ""}
 )
@@ -727,7 +729,7 @@ func (g *stepGen) reviewStepLine() []workflow.LineStep {
 		slices.Sort(g.s.PlanRoles)
 	}
 	if g.r.IntN(2) == 0 {
-		g.s.PullRequest.Head = g.pick(genHexA, genHexB)
+		g.s.PullRequest.Head = g.pick(genHexA, genHexB, genHexC)
 		if g.s.PullRequest.MergeForward.Head != "" {
 			g.s.PullRequest.MergeForward.Head = g.s.PullRequest.Head
 		}
@@ -1753,6 +1755,7 @@ var stepRules = []string{
 	"task held before its retro", "retro hold told already", "owner's retro owed to its own architect",
 	"retro held under a resting root with no steps", "review round counted on an input", "conflict round counted on an input",
 	"report of a run whose start recorded another phase", "report of a role its task gives no place",
+	"review step completed at a commit of more than 40 hex characters",
 	"reviewer's completion at the conflicting head, out of the workflow",
 	"stuck round told for GitHub's null mergeable", "stuck round told for review requests",
 	"stuck round told on a linked pull request", "reviewer's approval attests its inputs",
@@ -2007,6 +2010,13 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 			}
 			if before.MergerOwed && !after.MergerOwed {
 				seen["taken, merger no longer owed"] = true
+			}
+			// isHead (reviewedHead): a commit GitHub never spells as a head, since a head is 40 hex
+			// characters, so the step's review keeps none of it.
+			if i, ran := genLatest(before.Runs, t.ID, t.At, rep.Role); ran && len(rep.Commit) > 40 &&
+				before.Runs[i].ReviewType && before.Runs[i].Given && before.Runs[i].Entry == rep.Entry &&
+				t.Line[t.At-1].Phase == workflow.StepPhase {
+				seen["review step completed at a commit of more than 40 hex characters"] = true
 			}
 			// technicalReadOwed's first test: out of the workflow, a reviewer's completion with no
 			// decision at the confirmed conflicting head owes no read of the merge state.
@@ -2591,6 +2601,31 @@ func bodyDroppedFromOwedTask(s workflow.State, e workflow.Event) (workflow.State
 	return next, effects
 }
 
+// allocatorReset is the acceptance's resetAllocator (Cores/Workflow/Faults/RefusalReceipt's second
+// step): a taken report leaves the allocator where it found it, so the next effect takes an id this
+// step's effects already hold.
+func allocatorReset(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+	next, effects := workflow.Step(s, e)
+	if slices.ContainsFunc(effects, func(f workflow.Effect) bool { return f.Kind == workflow.EffectOweTask }) {
+		next.LastEffect = s.LastEffect
+	}
+	return next, effects
+}
+
+// effectIDShifted mints the effects of a taken report from one id further on, the allocator ending
+// where Go leaves it.
+func effectIDShifted(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+	next, effects := workflow.Step(s, e)
+	if !slices.ContainsFunc(effects, func(f workflow.Effect) bool { return f.Kind == workflow.EffectOweTask }) {
+		return next, effects
+	}
+	effects = slices.Clone(effects)
+	for i := range effects {
+		effects[i].ID++
+	}
+	return next, effects
+}
+
 func nonNil[T any](xs []T) []T {
 	if xs == nil {
 		return []T{}
@@ -2644,6 +2679,8 @@ func TestStepAgreesWithLean_PlantedFault(t *testing.T) {
 		{"go_effect_field", leancopy.Copy, goCore{bodyDroppedFromOwedTask, workflow.Recorded}, start, events, 1,
 			"effects[0].Owe.Report.Body"},
 		{"go_recorded_serving", leancopy.Copy, goCore{workflow.Step, servingIgnored}, recordedStart, recordedEvents, 1, "Recorded"},
+		{"go_allocator_reset", leancopy.Copy, goCore{allocatorReset, workflow.Recorded}, start, events, 1, "State.LastEffect"},
+		{"go_effect_id", leancopy.Copy, goCore{effectIDShifted, workflow.Recorded}, start, events, 1, "effects[0].ID"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

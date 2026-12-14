@@ -144,6 +144,18 @@
       "refutes": "TestStepAgreesWithLean"
     },
     {
+      "id": "go-allocator-reset",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean_PlantedFault/go_allocator_reset",
+      "refutes": "TestStepAgreesWithLean"
+    },
+    {
+      "id": "go-effect-id",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean_PlantedFault/go_effect_id",
+      "refutes": "TestStepAgreesWithLean"
+    },
+    {
       "id": "codec-swapped-fields",
       "kind": "go",
       "test": "TestCodecAgreesWithLean_PlantedFault",
