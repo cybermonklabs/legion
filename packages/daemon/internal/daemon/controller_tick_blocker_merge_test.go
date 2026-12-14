@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -130,4 +133,45 @@ func storedMerge(t *testing.T, pool *store.Pool, key string) *record.BlockerMerg
 		}
 	}
 	return nil
+}
+
+// The turn's read of the track of a blocker the daemon records takes two things from Dispatch: the
+// pull request it attributes to the issue, which its row read names, and the issue's event log
+// through the sequence that read showed, which says when the issue was last reopened from done. An
+// answer whose event log does not reach that sequence leaves the history unknown, which holds the
+// blocker's dependents until it is done, so the live proof's board answers as Dispatch does
+// (blocker_merge_live_test.go seeds both).
+func TestTheTurnReadsARecordedBlockersTrackFromDispatchsAnswerAndItsEventLog(t *testing.T) {
+	t.Parallel()
+	const blocker = "CAPTURE-9"
+	for _, tc := range []struct {
+		name   string
+		answer func(*liveDispatch)
+		want   record.BlockerTrack
+	}{
+		{name: "an answer with no event log", answer: func(*liveDispatch) {},
+			want: record.BlockerTrack{Issue: blocker, Seq: 1, Status: "retro", AttributionKnown: true}},
+		{name: "an answer that names both", want: record.BlockerTrack{Issue: blocker, Seq: 1, Status: "retro",
+			HistoryKnown: true, AttributionKnown: true, Attributed: []record.BlockerPullRequest{{Repo: liveRepo, Number: 7}}},
+			answer: func(board *liveDispatch) {
+				board.attributePullRequest(blocker, liveRepo, 7, "open")
+				board.retainIssueUpdate(blocker, 1, "retro", "", false)
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			board := newLiveDispatch(t, "CAPTURE")
+			board.show(blocker, "retro")
+			tc.answer(board)
+			w := &workflowRuntime{dispatch: dispatch.New(board.url, nil), log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+			issue, err := w.dispatch.IssueRow(context.Background(), blocker)
+			if err != nil {
+				t.Fatalf("read %s from the board: %v", blocker, err)
+			}
+			track, read := w.readTrack(context.Background(), blocker, issue)
+			if !read || !reflect.DeepEqual(track, tc.want) {
+				t.Fatalf("the turn read the track %+v (read %t), want %+v", track, read, tc.want)
+			}
+		})
+	}
 }

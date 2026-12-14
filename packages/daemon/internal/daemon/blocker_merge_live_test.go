@@ -63,6 +63,9 @@ func TestARootStartsWhenItsBlockersPullRequestMergesLive(t *testing.T) {
 	// Not parallel: this proof shares the NATS stream and daemon log named by the live test environment.
 	proof := newLiveProof(t, "scripts/e2e/blocker-merge.sh")
 	proof.cfg.AdmissionCap = 4
+	// The turn's read of each blocker's track is what makes its merge judgeable (readTrack), so
+	// the proof waits one turn rather than the default first wake of a minute.
+	proof.cfg.ControllerWakeInterval = 5 * time.Second
 	number, err := strconv.ParseInt(randomSuffix(t)[:6], 16, 64)
 	if err != nil {
 		t.Fatal(err)
@@ -90,12 +93,20 @@ func TestARootStartsWhenItsBlockersPullRequestMergesLive(t *testing.T) {
 // workflow, each on an open pull request the record holds, the merged blocker's onto main and the
 // stacked blocker's onto the merged blocker's branch; Dispatch's copy of each row at retro, the
 // status the daemon writes for merging; and on the board, each the root it is, with a check of its
-// goal whose pass after the merge does not stand yet, so a merge leaves it in verifying.
+// goal whose pass after the merge does not stand yet, so a merge leaves it in verifying, the pull
+// request Dispatch attributes to it and its event log at its last_seq, which the turn's read of
+// its track takes its history and its attributed pull requests from (readTrack).
 func (r *blockerMergeLive) seedBlockers() {
 	t := r.t
 	ctx := context.Background()
-	for _, key := range []string{r.merged, r.stacked} {
+	for _, blocker := range []struct {
+		key    string
+		number int
+	}{{r.merged, r.mergedPR}, {r.stacked, r.stackedPR}} {
+		key := blocker.key
 		r.board.show(key, "retro")
+		r.board.attributePullRequest(key, liveRepo, blocker.number, "open")
+		r.board.retainIssueUpdate(key, 1, "retro", "", false)
 		verification := "verification-" + key
 		r.board.verify(key, verification, dispatch.CheckBlock{BlockID: "check-" + key, ArtifactID: verification, When: dispatch.CheckAfterMerge,
 			ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Branch: "main"}},

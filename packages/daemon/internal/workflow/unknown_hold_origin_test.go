@@ -158,10 +158,11 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 	}
 	assertLegacyHold(t, pool, stopped, record.Hold{Reason: record.HoldTaskStopped}, phase.Held, record.TaskStopped, true)
 
-	// A rollback runs the ways back newest first: the legacy reviewer runs', which deletes its
+	// A rollback runs the ways back newest first: the conflict rounds' drop, which adds back the
+	// columns the step runs' own migration reads, then the legacy reviewer runs', which deletes its
 	// version row alone, then those of the owner of a wait on open children and of the waits on step
 	// runs, which go back before the step runs do, then the step runs'.
-	wayBacks := []int{legacyReviewerRunsMigration, childrenWaitOwnerMigration, stepRunWaitsMigration, stepRunsMigration}
+	wayBacks := []int{dropConflictRoundsMigration, legacyReviewerRunsMigration, childrenWaitOwnerMigration, stepRunWaitsMigration, stepRunsMigration}
 	for _, version := range wayBacks {
 		wayBack, err := migrations.WayBack(version)
 		if err != nil {
@@ -184,7 +185,7 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 	}
 
 	if applied, err := st.Migrate(t.Context()); err != nil || applied != len(wayBacks) {
-		t.Fatalf("the roll forward = %d migrations, %v; want the %d the ways back re-armed: the step runs, the waits on step runs, the owner of a wait on open children and the legacy reviewer runs again",
+		t.Fatalf("the roll forward = %d migrations, %v; want the %d the ways back re-armed: the step runs, the waits on step runs, the owner of a wait on open children, the legacy reviewer runs and the conflict rounds' drop again",
 			applied, err, len(wayBacks))
 	}
 	for _, key := range keys {

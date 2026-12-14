@@ -230,13 +230,21 @@ const stepRunsMigration = 20261207052831
 // rows the step runs make, which stands above the step runs.
 const legacyReviewerRunsMigration = 20261210084214
 
+// dropConflictRoundsMigration is the version of the migration that drops the conflict-round counts
+// (20261214052543_drop_conflict_rounds.up.sql). The step runs' own migration reads and writes
+// plan_tasks.conflict_rounds, so a roll forward over a database the drop has run on needs the
+// column again: its way back, which adds it, runs before the ways back below, as a rollback runs
+// the ways back newest first, and the roll forward applies the drop again at the end.
+const dropConflictRoundsMigration = 20261214052543
+
 // rollBackStepRecords runs the way back the roll forward's migration carries in its header
-// (migrations.WayBack), as an operator runs it with the daemon stopped. The legacy reviewer runs'
-// and step runs' ways back run first, folding step_starts to its latest run of each place in the
-// shape the earlier release reads (docs/rollbacks/20261207052831_step_runs.md).
+// (migrations.WayBack), as an operator runs it with the daemon stopped. The conflict rounds'
+// drop, the legacy reviewer runs' and the step runs' ways back run first, folding step_starts to
+// its latest run of each place in the shape the earlier release reads
+// (docs/rollbacks/20261207052831_step_runs.md).
 func rollBackStepRecords(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	for _, version := range []int{legacyReviewerRunsMigration, stepRunsMigration, migrations.StepRecordsRollForward} {
+	for _, version := range []int{dropConflictRoundsMigration, legacyReviewerRunsMigration, stepRunsMigration, migrations.StepRecordsRollForward} {
 		block, err := migrations.WayBack(version)
 		if err != nil {
 			t.Fatalf("read the way back of migration %d: %v", version, err)
@@ -246,9 +254,9 @@ func rollBackStepRecords(t *testing.T, pool *pgxpool.Pool) {
 }
 
 // rollForwardStepRecords is the newer image's boot over the store the earlier release left: its
-// Migrate, which applies the three migrations the ways back re-armed, the roll forward, the step
-// runs and the legacy reviewer runs, in that order, and those alone, and the boot that follows it
-// (rebooted).
+// Migrate, which applies the four migrations the ways back re-armed, the roll forward, the step
+// runs, the legacy reviewer runs and the conflict rounds' drop, in that order, and those alone,
+// and the boot that follows it (rebooted).
 func rollForwardStepRecords(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	st, err := store.Open(t.Context(), pool.Config().ConnString())
@@ -256,8 +264,8 @@ func rollForwardStepRecords(t *testing.T, pool *pgxpool.Pool) {
 		t.Fatalf("open the store: %v", err)
 	}
 	defer st.Close()
-	if applied, err := st.Migrate(t.Context()); err != nil || applied != 3 {
-		t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the three the ways back re-armed", applied, err)
+	if applied, err := st.Migrate(t.Context()); err != nil || applied != 4 {
+		t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the four the ways back re-armed", applied, err)
 	}
 	rebooted(t, pool)
 }
