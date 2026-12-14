@@ -239,8 +239,12 @@ async function installReadTiming(pages: readonly [Page, Page]): Promise<{
   };
 }
 
-/** Whether the reply pairs record their diagnostic traces and censuses. No verdict reads them. */
+/** Whether the reply pairs record their Chromium traces and read timing. No verdict reads them. */
 const TRACING = process.env.DISPATCH_E2E_THREAD_PAINT_TRACE === "1";
+/** Whether the reply pairs record their scroll and React commit censuses and keep the builds'
+ *  source maps: with the trace, or with the census alone, which adds no trace's load to a run
+ *  that reproduces an untraced one. No verdict reads them. */
+const RECORDING = TRACING || process.env.DISPATCH_E2E_THREAD_PAINT_CENSUS === "1";
 
 interface ScrollCensusWindow extends Window {
   __scrollCensus?: {
@@ -556,17 +560,22 @@ function onReactCommits<A extends "start" | "read">(page: Page, action: A) {
   }, action);
 }
 
-/** Copies each build's entry and chunk scripts with their hidden source maps (`build.sourcemap`
- *  "hidden") into the test's output, so a trace's script positions and the React commit census's
+/** Copies each build's entry and chunk scripts (`assets/*.js`) with their hidden source maps
+ *  (`build.sourcemap` "hidden", which the build's `hiddenSourceMaps` moves to `source-maps/` beside
+ *  `assets/`) into the test's output, so a trace's script positions and the React commit census's
  *  function sources can be named offline. */
 async function keepSourceMaps(info: TestInfo): Promise<void> {
   for (const build of ["a", "b"] as const) {
-    const assets = join(webDistOf(build), "assets");
     const into = info.outputPath("source-maps", build);
     await mkdir(into, { recursive: true });
-    for (const name of await readdir(assets))
-      if (name.endsWith(".js") || name.endsWith(".js.map"))
-        await copyFile(join(assets, name), join(into, name));
+    for (const [directory, suffix] of [
+      ["assets", ".js"],
+      ["source-maps", ".js.map"],
+    ] as const) {
+      const from = join(webDistOf(build), directory);
+      for (const name of await readdir(from))
+        if (name.endsWith(suffix)) await copyFile(join(from, name), join(into, name));
+    }
   }
 }
 
@@ -954,12 +963,12 @@ async function measureReplyUpdate(
   const readTiming = TRACING
     ? await pair.stages.run(`${stage}/read-timing-install`, () => installReadTiming(pair.pages))
     : undefined;
-  if (readTiming !== undefined) {
+  if (readTiming !== undefined)
     await pair.stages.run(`${stage}/trace-start`, () => pair.startTrace(info, `${key}-trace`));
+  if (RECORDING)
     await pair.stages.run(`${stage}/react-commits-start`, () =>
       Promise.all(pair.pages.map((page) => onReactCommits(page, "start")))
     );
-  }
   for (const hold of events) hold.hold();
   let released = false;
   try {
@@ -1001,7 +1010,7 @@ async function measureReplyUpdate(
     );
     const held = events.map((hold) => hold.events());
     const receiptIds = events.map((hold, side) => matching(hold, side).map((event) => event.id));
-    const scrolls = TRACING
+    const scrolls = RECORDING
       ? await pair.stages.run(`${stage}/scroll-census-install`, () =>
           installScrollCensus(pair.pages)
         )
@@ -1070,16 +1079,18 @@ async function measureReplyUpdate(
           censuses.map((read) => read().catch((error: unknown) => ({ error: String(error) })))
         ),
       });
+    const releasedAt = await measuring.then(
+      (result) => result.releasedAt,
+      () => null
+    );
     if (readTiming !== undefined) {
-      const releasedAt = await measuring.then(
-        (result) => result.releasedAt,
-        () => null
-      );
       await pair.stages.run(`${stage}/trace-stop`, () => pair.stopTrace(), 45_000, true);
       await attachJson(info, `${key}-read-timing`, {
         releasedAt,
         sides: await pair.stages.run(`${stage}/read-timing`, () => readTiming.read(releasedAt)),
       });
+    }
+    if (RECORDING) {
       const failed = await measuring.then(
         () => false,
         () => true
@@ -1337,7 +1348,7 @@ async function withReplyFixture<T>(
       if (process.env.DISPATCH_E2E_THREAD_SEND_READ_MARKS !== "1")
         await stages.run(`${name}/${side}/read-marks`, () => leaveReadMarksUnanswered(page));
     }
-    if (TRACING)
+    if (RECORDING)
       for (const [side, page] of pages.entries())
         await stages.run(`${name}/${side}/react-commit-census`, () =>
           installReactCommitCensus(page)
@@ -1416,7 +1427,7 @@ export async function recordReplyPairs(
   kind: ReplyPairKind,
   updates: readonly ReplyUpdate[] = REPLY_PAIR_UPDATES[kind]
 ): Promise<ParityRecord[]> {
-  if (TRACING) await keepSourceMaps(info);
+  if (RECORDING) await keepSourceMaps(info);
   const stages = paintStages(info, "native-paint-stages", 150_000);
   const records: ParityRecord[] = [];
   try {

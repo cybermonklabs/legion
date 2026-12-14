@@ -415,6 +415,7 @@ export interface ParityRecord {
   correction?: SelectedAgentCorrection;
   selectedProof?: SelectedConversationProof;
   replyPair?: ReplyUpdatePair;
+  anchoredOpen?: AnchoredOpenGeometry;
 }
 export interface ParitySnapshot {
   schema: 1;
@@ -639,6 +640,64 @@ export function firstWitnessFrame(
   deliveryFrame: number
 ): NativePaintFrame | undefined {
   return frames.find((frame) => frame.index >= deliveryFrame && frame.witness);
+}
+
+export interface PaneEdges {
+  top: number;
+  bottom: number;
+}
+
+/** An anchored comment thread's open once its placement settles and before the reader acts, in
+ *  one layout: the edges, in the page's pixels, of the pane's scroller, of the comment's mark in
+ *  the document (the union of its drawn spans), of the thread's root, and of its first unread
+ *  reply. */
+export interface AnchoredOpenGeometry {
+  layout: "desktop" | "intermediate" | "phone";
+  viewport: { width: number; height: number };
+  scroller: PaneEdges | null;
+  mark: PaneEdges | null;
+  root: PaneEdges | null;
+  firstUnread: (PaneEdges & { id: string }) | null;
+}
+
+/** The column scrolls by whole pixels while the rectangles it holds stand at fractions of one. */
+const PANE_EDGE_PX = 1;
+
+/**
+ * The placed stage of an anchored thread (R4: the same thread at its anchor) shows the first
+ * unread reply with its start inside the column, and, wherever the comment's mark and that start
+ * fit in the column together, the mark in view as well; only where both cannot be in view does
+ * the reply win (dispatch://LINUX-3826/comment/85770ada-0681-4a9b-a748-583f0dd29e7c).
+ */
+export function anchoredOpenDifferences(
+  geometry: AnchoredOpenGeometry | undefined,
+  path: string
+): string[] {
+  if (geometry === undefined) return [`${path}: no anchored open was measured`];
+  const { scroller, mark, firstUnread } = geometry;
+  const at = `${path} (${geometry.layout}, ${geometry.viewport.width}x${geometry.viewport.height})`;
+  if (scroller === null) return [`${at}: the pane has no scroller`];
+  if (firstUnread === null) return [`${at}: no unread reply is drawn`];
+  const out: string[] = [];
+  const startsInColumn = (y: number) => y >= scroller.top - PANE_EDGE_PX && y < scroller.bottom;
+  if (!startsInColumn(firstUnread.top))
+    out.push(
+      `${at}: the first unread reply ${firstUnread.id} starts at ${firstUnread.top}, outside the column ${scroller.top}..${scroller.bottom}`
+    );
+  if (mark === null) {
+    out.push(`${at}: the comment's mark is not drawn`);
+    return out;
+  }
+  const fit =
+    Math.max(mark.bottom, firstUnread.top) - Math.min(mark.top, firstUnread.top) <=
+    scroller.bottom - scroller.top;
+  const markInView =
+    mark.top >= scroller.top - PANE_EDGE_PX && mark.bottom <= scroller.bottom + PANE_EDGE_PX;
+  if (fit && !markInView)
+    out.push(
+      `${at}: the comment's mark at ${mark.top}..${mark.bottom} is out of the column ${scroller.top}..${scroller.bottom}, where it and the first unread reply's start fit together`
+    );
+  return out;
 }
 
 function registrySideDifferences(
@@ -1424,6 +1483,10 @@ export function compareParity(
     // A selected conversation outside the list window needs its focused read as the oracle.
     if (mode === "selected-agent-current" && record.key === "agent/old-window")
       selectedCorrectionDifferences(record, actual.get(record.key), result);
+    // Where an anchored open stands is held to the placed stage's rule; the base's own offset is
+    // no oracle for it, since the base has no unread placement.
+    else if (mode !== "base" && record.anchoredOpen !== undefined)
+      result.push(...anchoredOpenDifferences(actual.get(record.key)?.anchoredOpen, record.key));
     else differences(record, actual.get(record.key), record.key, result);
   }
   for (const key of actual.keys())
