@@ -178,7 +178,7 @@ func (startup *startupState) configureRuntime() {
 		GitHubRate:     gitHubCalls,
 		AgentStream:    agentStream,
 		AgentPublisher: agentPublisher,
-		PrivateBucket:  startup.privateBucket,
+		PrivateBucket:  api.NewPrivateBucketConfig(startup.privateBucket),
 		Files:          fileStore,
 		Lifetime:       ctx,
 		RewriteDefine:  rewriteDefine,
