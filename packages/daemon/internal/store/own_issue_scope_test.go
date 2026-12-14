@@ -11,10 +11,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// A push of LEGION's daemon to BET's issue branch takes no tree and no barrier of BET: its scope
-// names the issue for its own project only. The same scope of LEGION's own issue holds its tree.
-// Control: a take that keeps the other project's issue holds BET's barrier, and the test fails.
-func TestAPushToAnotherProjectsIssueBranchTakesNoTreeOfIt(t *testing.T) {
+// ForOwnIssueIfRecorded of BET's issue, taken by LEGION's daemon, takes no tree and no barrier of
+// BET: it names the issue for its own project only. It is the issue half of a push's scope; the
+// push's whole scope, which also holds the pull requests on the branch, is
+// intake's TestAPushToAnotherProjectsIssueBranchHoldsTheTreesOfThePullRequestsOnIt. Control: a take
+// that keeps the other project's issue holds BET's barrier, and the test fails.
+func TestForOwnIssueIfRecordedTakesNoTreeOfAnotherProjectsIssue(t *testing.T) {
 	t.Parallel()
 	legion, _ := twoProjectStores(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
