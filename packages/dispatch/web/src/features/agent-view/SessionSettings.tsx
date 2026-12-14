@@ -219,7 +219,12 @@ export function SessionSwitchLines({
           {status.reply === undefined ? null : (
             <MarkdownBody
               markdown={status.reply.body}
-              source={textSourceOf("message", status.reply.id, undefined)}
+              source={textSourceOf(
+                "message",
+                status.reply.id,
+                undefined,
+                status.reply.questionDocument
+              )}
               surface="session-switch-answer"
               tree={status.reply.tree}
               variant="inline"

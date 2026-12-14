@@ -6,10 +6,10 @@
  * which `__tests__/route-schema.ts` took from `8added0b` with only the components the route
  * reaches (`__fixtures__/answers-read-*-at-8added0b.json`, whose head says how to write them
  * again). The base schema is held closed: each object takes the properties it declares and the
- * ones INFRA-8121 adds (`ADDED`), which a deployed client ignores, and no other. A property the
- * head renamed is then one the base does not declare, and a renamed required one is missing too:
- * the last two rows hold the check to failing on exactly that, for a required property and for an
- * optional one.
+ * explicitly accounted additive fields (`ADDED`), which a deployed client ignores, and no other.
+ * Done's metadata stays v1-only; the question-map read names a document in both versions.
+ * Renaming a property still makes it one the base does not declare, and renaming a required one
+ * also leaves it missing. The last two rows retain both controls.
  */
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -23,12 +23,18 @@ function json<T>(path: string): T {
 
 type Json = RouteSchema["schema"];
 
-/** Each read's properties INFRA-8121 adds, by the component that gains them: a client deployed
- *  before it reads none of them, so ignores them. Any other property the base does not declare is
- *  one the head renamed, or added without naming it here. */
+/** Done's metadata never grows the v2 answers read. Keep this boundary separate from the
+ *  document-binding field both versions carry for question-map reads. */
+const DONE_V1_ONLY = ["event_id", "through_token", "waiting_on_person", "project", "root"] as const;
+
+/** Every additive field since the frozen base, by component. Any other undeclared property
+ *  is still refused, and the head's own schema separately checks each field's type. */
 const ADDED: Record<"v1" | "v2", Readonly<Record<string, readonly string[]>>> = {
-  v1: { MyAnswerRow: ["event_id", "through_token", "waiting_on_person", "project", "root"] },
-  v2: {},
+  v1: {
+    MyAnswerRow: [...DONE_V1_ONLY, "question_document"],
+    MyAnswerReply: ["question_document"],
+  },
+  v2: { MyAnswerRow: ["question_document"], MyAnswerReply: ["question_document"] },
 };
 
 /** `value` with every object schema in it, at any depth, that leaves `additionalProperties`
@@ -126,6 +132,10 @@ describe.each(["v1", "v2"] as const)("the %s answers read", (version) => {
   test("the head's recorded answer holds the properties this issue adds", () => {
     const rows = HEAD_ANSWERS[version][ROWS[version]] as Record<string, unknown>[];
     expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) {
+      expect(row).toHaveProperty("question_document");
+      if (row.reply !== undefined) expect(row.reply).toHaveProperty("question_document");
+    }
     // The v1 read carries the token, the event id and who the ask waits on; the v2 read carries
     // the act on the answer. Either way the recorded rows are the ones this issue reads.
     const token = rows.find((row) => {
@@ -140,7 +150,7 @@ describe.each(["v1", "v2"] as const)("the %s answers read", (version) => {
       ).toBe(true);
     } else {
       for (const row of rows) {
-        for (const property of ADDED.v1.MyAnswerRow ?? []) {
+        for (const property of DONE_V1_ONLY) {
           expect(row).not.toHaveProperty(property);
         }
       }

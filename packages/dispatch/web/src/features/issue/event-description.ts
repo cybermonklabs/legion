@@ -196,7 +196,7 @@ function describe(event: DispatchEvent): string | SentencePart[] {
           event,
           "payload.rewrite.original.body",
           event.payload.rewrite.original.body,
-          textSourceOf("ask", event.payload.id, event.issue_key)
+          textSourceOf("ask", event.payload.id, event.issue_key, event.question_document)
         ),
       ];
     case "ask.edited":
@@ -232,7 +232,7 @@ function describe(event: DispatchEvent): string | SentencePart[] {
             event,
             "payload.body",
             event.payload.body ?? "",
-            textSourceOf("message", event.payload.id, event.issue_key)
+            textSourceOf("message", event.payload.id, event.issue_key, event.question_document)
           ),
         ]
       );
@@ -257,7 +257,7 @@ function describe(event: DispatchEvent): string | SentencePart[] {
             event,
             "payload.body",
             event.payload.body ?? "",
-            textSourceOf("comment", event.payload.id, event.issue_key)
+            textSourceOf("comment", event.payload.id, event.issue_key, event.question_document)
           ),
         ]
       );
