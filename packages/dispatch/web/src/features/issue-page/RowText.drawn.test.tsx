@@ -5,9 +5,11 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { quietConsoleError } from "../../__tests__/act-warnings";
 import { countEngineParses, displayTree, type EngineParses } from "../../__tests__/display-trees";
 import { stepPageTasks } from "../../__tests__/page-tasks";
 import { api } from "../../api/client";
+import type { DisplayTree } from "../../api/types";
 import * as markdownBodyModule from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import {
@@ -571,23 +573,33 @@ test("a row whose one reference is an address draws it named when its name lands
   }
 });
 
-// A row's body draws raw HTML as its own characters, and the row's pass links a key written
-// there as it links one anywhere in the row's words, once the names name its issue. Neither its
-// words (`wordsOf`), which hold no character of the HTML, nor its stored text hold the key here:
-// a block's row draws the whole reading while its stored text is a shorter excerpt.
-test("a row whose raw HTML holds a key the names come to name links the key", async () => {
-  const html = "<div>\nBlocked on CORE-7 until the plan lands.\n</div>";
-  const row = (published: PublishedReferences) => (
+/** A row under a page that publishes `published`, drawing the reading `tree` while its stored
+ *  text is `markdown`, as a block's row draws the whole reading of a shorter excerpt. */
+function rowOf(markdown: string, tree: DisplayTree, published: PublishedReferences): ReactNode {
+  return (
     <>
       <Publisher published={published} />
       <PublishedReferenceNames published={published}>
-        <RowText markdown="Blocked until the plan lands." tree={readingOf(html)} />
+        <RowText markdown={markdown} tree={tree} />
       </PublishedReferenceNames>
     </>
   );
+}
+
+/** Draws `row` before any names answer and again once the names name `CITED`, whose key stands
+ *  in the row's painted text ending "until the plan lands" but outside its words, and checks that
+ *  the row links the key then and not before. The row names only references in its words
+ *  (`RowText.tsx`'s `useRowNames`), so it draws such a key as written, as a link to its issue.
+ *  `drawnFirst` checks the first draw. */
+async function expectKeyLinkedOnceNamed(
+  row: (published: PublishedReferences) => ReactNode,
+  where: string,
+  drawnFirst: (container: HTMLElement) => void = () => undefined
+): Promise<void> {
   const drawn = renderRowText(row(NOTHING_PUBLISHED));
   try {
     await waitFor(() => expect(drawn.view.container.textContent).toContain("Blocked on CORE-7"));
+    await waitFor(() => drawnFirst(drawn.view.container));
     expect(
       citedLink(drawn.view.container, "until the plan lands"),
       "the row linked a key no names answer named"
@@ -598,10 +610,67 @@ test("a row whose raw HTML holds a key the names come to name links the key", as
     await waitFor(() =>
       expect(
         citedName(drawn.view.container, "until the plan lands"),
-        "the row did not link the key its raw HTML holds once the names named its issue"
+        `the row did not link the key ${where} once the names named its issue`
       ).not.toBe("(no link to the issue)")
     );
   } finally {
     drawn.unmount();
   }
+}
+
+// A row's body draws raw HTML as its own characters, and the row's pass links a key written
+// there as it links one anywhere in the row's words, once the names name its issue. Neither the
+// row's words (`wordsOf`), which hold no character of the HTML, nor its stored text hold the key.
+test("a row whose raw HTML holds a key the names come to name links the key", async () => {
+  const html = readingOf("<div>\nBlocked on CORE-7 until the plan lands.\n</div>");
+  await expectKeyLinkedOnceNamed(
+    (published) => rowOf("Blocked until the plan lands.", html, published),
+    "its raw HTML holds"
+  );
+});
+
+// A typed block's header draws the block's attributes as characters, which the row's pass reads
+// as it reads the row's words. Neither the row's words, which hold the block's content alone, nor
+// its stored text hold the key.
+test("a row whose typed block's attribute holds a key the names come to name links the key", async () => {
+  const block = readingOf(
+    ':::check{#c1 run="Blocked on CORE-7 until the plan lands"}\nThe tab lists every check.\n:::'
+  );
+  await expectKeyLinkedOnceNamed(
+    (published) => rowOf("The tab lists every check.", block, published),
+    "its block's attribute holds"
+  );
+});
+
+// A reading the schema refuses is drawn as the stored text's own characters, which the row's pass
+// reads. The refused reading holds no words.
+test("a row drawn as its stored text, its reading refused, links a key the names come to name", async () => {
+  const refused: DisplayTree = { type: "no_such_node" };
+  const refusal = quietConsoleError();
+  try {
+    await expectKeyLinkedOnceNamed(
+      (published) => rowOf("Blocked on CORE-7 until the plan lands.", refused, published),
+      "its stored text holds"
+    );
+  } finally {
+    refusal.mockRestore();
+  }
+});
+
+// A key written right before an address is no key in the whole text, since a letter follows it;
+// once the row's pass links the address, the key stands alone in the text left before it. The
+// page asks its read for the address, so the row reads none of its own.
+test("a row whose key is written right before an address links the key the names come to name", async () => {
+  const plan = "dispatch://CORE-1/artifact/plan";
+  const glued = `Blocked on CORE-7${plan} until the plan lands.`;
+  await expectKeyLinkedOnceNamed(
+    (published) =>
+      rowOf(glued, readingOf(glued), { ...published, asked: new Set([...published.asked, plan]) }),
+    "left standing alone by the address",
+    (container) =>
+      expect(
+        container.querySelector(`a[data-row-reference="${plan}"]`),
+        "the row's pass did not link the address the key is written before"
+      ).not.toBeNull()
+  );
 });
