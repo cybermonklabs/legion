@@ -120,8 +120,9 @@ func frameSentOnlyInItsTerm(t *testing.T, c frameFenceCase) {
 	old.relays.receiptWait = 10 * time.Minute
 
 	sessionID := "ses_frame_fence_" + id.New()
-	// The session answers only the next holder's frames, so a frame the old pod sends after its
-	// term is over is left unanswered and cannot hide the next holder's delivery of its message.
+	// The session answers only the next holder's frames, so a frame the old pod sends past its
+	// term's end or its loss deadline is left unanswered and cannot hide the next holder's delivery
+	// of its message.
 	var nextListener atomic.Pointer[string]
 	standIn := startSessionStandIn(t, url, sessionID, func(frame relayedFrame) []string {
 		if next := nextListener.Load(); next != nil && frame.listener() == *next {
@@ -218,7 +219,7 @@ func frameSentOnlyInItsTerm(t *testing.T, c frameFenceCase) {
 	frames := standIn.receive(t, 2)
 	for _, frame := range frames {
 		if got := frame.listener(); got != nextInbox {
-			t.Fatalf("the session took seq %d (event %s) from %s, want every frame from the next holder %s: the old pod sent it after its term was over (frames %v)",
+			t.Fatalf("the session took seq %d (event %s) from %s, want every frame from the next holder %s: the old pod sent it past its term's end or its loss deadline (frames %v)",
 				frame.seq, frame.item.EventID, got, nextInbox, frameEvents(frames))
 		}
 	}
