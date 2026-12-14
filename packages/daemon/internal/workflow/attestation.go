@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -169,21 +170,39 @@ func joinedCurrent(stored *record.StoredPlan, task record.PlanTask) bool {
 	return true
 }
 
-// ownHeadCovered accepts a trusted ancestry read or the task's recorded merge at its last
-// own-step head. The recorded merge still proves that head after GitHub deletes its branch.
+// ownHeadCovered accepts a trusted ancestry read or the task's recorded merge at the head its last
+// own-step pass stands at (PassStandsAt). The recorded merge still proves that head after GitHub
+// deletes its branch. A read of the head the pass recorded covers a head merges of the base carried
+// the pass to, since the read that carried it found that head below it.
 func ownHeadCovered(task record.PlanTask, pr *record.PullRequest) bool {
-	return task.JoinedHead != "" && (task.JoinedInputs["head:"+task.Task] == task.JoinedHead ||
-		pr != nil && pr.State == record.PullRequestMerged && pr.HeadSHA == task.JoinedHead)
+	at, read := PassStandsAt(task, pr), task.JoinedInputs["head:"+task.Task]
+	return task.JoinedHead != "" && (read == task.JoinedHead || read == at ||
+		pr != nil && pr.State == record.PullRequestMerged && pr.HeadSHA == at)
 }
 
-// A final head is the head of the last own-step pass, not a branch tip an ancestry read found.
+// PassStandsAt is the head the last own-step pass of task stands at: the head the pass recorded
+// (record.PlanTask.JoinedHead), or pr's head where the record's forward read from that head to it
+// carries (classify.ForwardReadOf, dispatch.ForwardMergeAnswer.Carries): a merge of the base after
+// the pass makes no pass stale and runs no step again (R13). It is where the task finishes
+// (passedHeadCurrent) and the head its ancestry read reads (outbox's readTaskAttestations,
+// attestationJoined). The heads its dependents joined stay those the pass recorded.
+func PassStandsAt(task record.PlanTask, pr *record.PullRequest) string {
+	if pr != nil && task.JoinedHead != "" {
+		if read := classify.ForwardReadOf(*pr, task.JoinedHead); read != nil && read.Answer != nil && read.Answer.Carries() {
+			return pr.HeadSHA
+		}
+	}
+	return task.JoinedHead
+}
+
+// A final head is the head the last own-step pass stands at, not a branch tip an ancestry read found.
 func (e *Engine) passedHeadCurrent(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask) (bool, error) {
 	if task.JoinedHead == "" {
 		return false, nil
 	}
 	s, _ := scopeOn(issue, stored, task.Task)
 	pr, err := e.scopePullRequestRow(ctx, tx, s)
-	return (pr == nil || pr.HeadSHA == task.JoinedHead) && ownHeadCovered(task, pr), err
+	return (pr == nil || pr.HeadSHA == PassStandsAt(task, pr)) && ownHeadCovered(task, pr), err
 }
 
 func (e *Engine) finishAttested(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
@@ -675,7 +694,12 @@ func (e *Engine) attestationJoined(ctx context.Context, tx pgx.Tx, issue record.
 	if !found || !task.ReadsRun(run, fact.AttestationPosition, fact.AttestationEntry) {
 		return intake.Result{}, nil
 	}
-	if fact.Head != task.JoinedHead {
+	s, _ := scopeOn(issue, stored, task.Task)
+	pr, err := e.scopePullRequestRow(ctx, tx, s)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if fact.Head != PassStandsAt(task, pr) {
 		return intake.Result{Refusal: refused("ATTESTATION_STALE_READ", "The branch head has no last-step pass. Nothing was recorded.").Refusal, Unspent: true}, nil
 	}
 	evidence, err := e.store.Attestations(ctx, tx, issue.Key, issue.Generation)
@@ -691,17 +715,12 @@ func (e *Engine) attestationJoined(ctx context.Context, tx pgx.Tx, issue record.
 		return intake.Result{Refusal: refused("ATTESTATION_STALE_READ", "the inputs changed during the ancestry read").Refusal, Unspent: true}, nil
 	}
 	for id, head := range fact.Inputs {
-		if id == "head:"+task.Task && head == task.JoinedHead {
+		if id == "head:"+task.Task && head == fact.Head {
 			continue
 		}
 		if expected[id] != head {
 			return intake.Result{Refusal: refused("ATTESTATION_STALE_READ", "the read contains another source head").Refusal, Unspent: true}, nil
 		}
-	}
-	s, _ := scopeOn(issue, stored, task.Task)
-	pr, err := e.scopePullRequestRow(ctx, tx, s)
-	if err != nil {
-		return intake.Result{}, err
 	}
 	if pr != nil && pr.HeadSHA != fact.Head {
 		return intake.Result{Refusal: refused("ATTESTATION_STALE_READ", "the pull request moved during the ancestry read").Refusal, Unspent: true}, nil

@@ -11,23 +11,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// readForwardMerge queues, after a synchronize or a changed-head reopen that leaves the head pr's
-// review approved behind (approvedHead), the read of whether every commit pr's new head adds over
-// that head and its base lacks merges the base forward, wherever s's task stands at its reviewer's
-// step or after it (approvalCarries). Until the read answers, the approval waits rather than being
-// set aside (classify.ApprovalSetAside), and an answer that carries makes it stand at the new head
-// (classify.ApprovalStands). A head with no approval behind it, the approved head itself and a pull
-// request that names no base read nothing. It follows mergeForwardLanded, whose ask and messages it
-// leaves as they are. A later read replaces the pending identity, so an in-flight old answer
-// cannot apply.
+// readForwardMerge queues, after a synchronize or a changed-head reopen that leaves behind the
+// head whose standing a merge of the base decides (carryFrom), the read of whether every commit
+// pr's new head adds over that head and its base lacks merges the base forward. Until the read
+// answers, an approval of that head waits rather than being set aside (classify.ApprovalSetAside),
+// and an answer that carries makes it stand at the new head (classify.ApprovalStands), or, for a
+// task whose steps passed, lets the task finish there (PassStandsAt). A head with nothing behind it, that
+// head itself and a pull request that names no base read nothing. It follows mergeForwardLanded,
+// whose ask and messages it leaves as they are. A later read replaces the pending identity, so an
+// in-flight old answer cannot apply.
 func (e *Engine) readForwardMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
-	if pr.State != record.PullRequestOpen || pr.HeadSHA == "" || pr.Base == "" || !approvalCarries(s) {
+	if pr.State != record.PullRequestOpen || pr.HeadSHA == "" || pr.Base == "" {
 		return nil
 	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, s.issue.Tree); err != nil || lingers {
 		return err
 	}
-	from, err := e.approvedHead(ctx, tx, s, *pr)
+	from, err := e.carryFrom(ctx, tx, s, *pr)
 	if err != nil || from == "" || from == pr.HeadSHA {
 		return err
 	}
@@ -38,6 +38,41 @@ func (e *Engine) readForwardMerge(ctx context.Context, tx pgx.Tx, s TaskScope, p
 		return err
 	}
 	return e.enqueue(ctx, tx, s.issue.Key, read)
+}
+
+// carryFrom is the head whose standing at pr's head a merge of the base forward decides, "" for
+// none: on the own pull request of a task whose steps passed (passedAttested), the head its last
+// pass stands at (record.PlanTask.JoinedHead), where the task finishes (passedHeadCurrent);
+// otherwise, where the task stands at its reviewer's step or after it (approvalCarries), the head
+// its review approved (approvedHead).
+func (e *Engine) carryFrom(ctx context.Context, tx pgx.Tx, s TaskScope, pr record.PullRequest) (string, error) {
+	if task, passed := passedAttested(s); passed {
+		if pr.Linked {
+			return "", nil
+		}
+		return task.JoinedHead, nil
+	}
+	if !approvalCarries(s) {
+		return "", nil
+	}
+	return e.approvedHead(ctx, tx, s, pr)
+}
+
+// readOwed says whether a forward read of pr is owed where s's task stands: on its own pull request
+// while its steps passed (passedAttested), or where an approval of it carries (approvalCarries).
+func readOwed(s TaskScope, pr record.PullRequest) bool {
+	_, passed := passedAttested(s)
+	return passed && !pr.Linked || approvalCarries(s)
+}
+
+// passedAttested is s's task where its steps passed in a plan of attested tasks (record.TaskPassed):
+// it waits for the attestations of its work before it is done (finishAttested).
+func passedAttested(s TaskScope) (record.PlanTask, bool) {
+	if s.plan == nil || !s.plan.TaskAttestations {
+		return record.PlanTask{}, false
+	}
+	task, ok := s.plan.TaskOf(s.walk.Task)
+	return task, ok && task.State == record.TaskPassed
 }
 
 // approvalCarries says whether s's task stands where a merge of the base forward carries its
@@ -82,8 +117,9 @@ func (e *Engine) approvedHead(ctx context.Context, tx pgx.Tx, s TaskScope, pr re
 // once: a completed read is immutable. The answer can make the approval stand at the head or set
 // it aside, so the task's review round, where it stands in reviewing, is judged again on it
 // (reaskRound): a carried approval waits on GitHub's answer for the head, its own checks
-// included, and a set-aside one is told stuck. It queues no message and moves nothing anywhere
-// else, and the merge-forward ask is left as it is.
+// included, and a set-aside one is told stuck. An answer that carries the last pass of a task
+// whose steps passed lets the task finish at the head (PassStandsAt). It queues no message and
+// moves nothing anywhere else, and the merge-forward ask is left as it is.
 func (e *Engine) forwardMergeComputed(ctx context.Context, tx pgx.Tx, fact intake.ForwardMergeComputed) (intake.Result, error) {
 	pr, s, err := forwardMergeReadAt(ctx, e.store, tx, e.store.PullRequestByNumber, fact.Issue, fact.Read)
 	if err != nil {
@@ -115,8 +151,8 @@ func ForwardMergeReadAt(ctx context.Context, store record.Store, tx pgx.Tx, key 
 
 // forwardMergeReadAt is the common fence for ForwardMergeReadAt (read-only, PullRequestRowByNumber)
 // and Engine.forwardMergeComputed (which writes the pull request back, PullRequestByNumber), with
-// the scope of the pull request's task. The read is owed while its task stands where a merge of the
-// base carries an approval (approvalCarries) in a tree that does not linger. The read names its
+// the scope of the pull request's task. The read is owed while its task stands where it was queued
+// for (readOwed) in a tree that does not linger. The read names its
 // pull request by repository and number, as the record keys it, so a pull request the issue links
 // is found as a task's is, and one recorded for another issue is never the row the read is about.
 func forwardMergeReadAt(ctx context.Context, store record.Store, tx pgx.Tx,
@@ -138,7 +174,7 @@ func forwardMergeReadAt(ctx context.Context, store record.Store, tx pgx.Tx,
 		return nil, TaskScope{}, nil
 	}
 	s, err := pullRequestScope(ctx, store, tx, *issue, *pr)
-	if err != nil || !approvalCarries(s) {
+	if err != nil || !readOwed(s, *pr) {
 		return nil, TaskScope{}, err
 	}
 	if lingers, err := record.TreeLingers(ctx, store, tx, issue.Tree); err != nil || lingers {

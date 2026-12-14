@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/wait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // A read-only task_branch operation proves the needing task's second ancestry fence. Keeping
@@ -33,7 +34,7 @@ func (r *outbox) readTaskAttestations(ctx context.Context, payload record.TaskBr
 	var evidence []record.Attestation
 	var current bool
 	var starts int64
-	var mergedHead string
+	var mergedHead, passHead string
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		run, found, err := r.records.LatestRun(ctx, tx, issue.Key, task.Place.StepPlace(task.Task))
 		if err != nil {
@@ -55,7 +56,8 @@ func (r *outbox) readTaskAttestations(ctx context.Context, payload record.TaskBr
 		if err != nil {
 			return err
 		}
-		if pr != nil && pr.State == record.PullRequestMerged && pr.HeadSHA == task.JoinedHead {
+		passHead = workflow.PassStandsAt(task, pr)
+		if pr != nil && pr.State == record.PullRequestMerged && pr.HeadSHA == passHead {
 			mergedHead = pr.HeadSHA
 		}
 		return nil
@@ -79,8 +81,8 @@ func (r *outbox) readTaskAttestations(ctx context.Context, payload record.TaskBr
 			return err
 		}
 	}
-	if task.JoinedHead == "" || head != task.JoinedHead {
-		return fmt.Errorf("task %s branch head %s has no last-step pass (last passed head %s)", task.Task, head, task.JoinedHead)
+	if passHead == "" || head != passHead {
+		return fmt.Errorf("task %s branch head %s has no last-step pass (last pass stands at %s)", task.Task, head, passHead)
 	}
 	covered := make(map[string]string, len(inputs)+1)
 	for id, source := range inputs {

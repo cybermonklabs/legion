@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  In a plan with task attestations, a forward merge of the base after a task's last pass no longer leaves the task unfinished.
+  The move to the new head queues the read of the commits since the head of that pass. An answer that they only merge the base lets the task finish at the new head once its attestations and its ancestry read there are in.
+  The pass is not run again, and the heads its dependents joined do not change.
+time: 2026-12-14T09:32:11Z
+custom:
+    Issue: INFRA-3570
