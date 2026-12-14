@@ -54,6 +54,10 @@
 # case's compared/not-compared status there (evidence only; verdicts and B-to-H are unchanged) and
 # copies the records into the evidence output.
 #
+# IDENTIFIER_REFUSALS_EVIDENCE_DIR=<dir> keeps the run's record; complete mode requires it. The
+# wrapper then sets IDENTIFIER_REFUSALS_PRIVATE_ANSWERS=<dir>/private-answers, where the comparator
+# keeps every comparison's answers byte for byte, in every mode; it refuses a caller's own value.
+#
 # Missing required inputs fail before any test runs; no variable silently substitutes one mode
 # or build role for another. Uses lib/loopback-dsn.sh, lib/go-tests-passed.sh and
 # lib/run-verdict.sh; refuses any FAIL or SKIP line.
@@ -117,6 +121,8 @@ go_test_timeout=${IDENTIFIER_REFUSALS_GO_TEST_TIMEOUT:-}
 evidence_dir=${IDENTIFIER_REFUSALS_EVIDENCE_DIR:-}
 difference_inventory=${IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY:-}
 unset IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY
+caller_private_answers=${IDENTIFIER_REFUSALS_PRIVATE_ANSWERS:-}
+unset IDENTIFIER_REFUSALS_PRIVATE_ANSWERS
 shard=${IDENTIFIER_REFUSALS_SHARD:-}
 union_dir=${IDENTIFIER_REFUSALS_UNION:-}
 recovery_image=${RECOVERY_IMAGE:-}
@@ -355,6 +361,25 @@ if [ -n "$difference_inventory" ]; then
   note "W-to-B difference inventory (evidence only, never a verdict) records into $difference_inventory"
 fi
 
+[ -z "$caller_private_answers" ] ||
+  fail "IDENTIFIER_REFUSALS_PRIVATE_ANSWERS is set by the wrapper from IDENTIFIER_REFUSALS_EVIDENCE_DIR; set that instead"
+[ "$mode" != "complete" ] || [ -n "$evidence_dir" ] ||
+  fail "complete mode needs IDENTIFIER_REFUSALS_EVIDENCE_DIR: the run keeps every comparison's raw answers in <evidence>/private-answers (IDENTIFIER_REFUSALS_PRIVATE_ANSWERS)"
+private_answers=""
+if [ -n "$evidence_dir" ]; then
+  # The test runs from packages/envoy, so the store's path must not depend on this directory.
+  case $evidence_dir in
+    /*) private_answers=$evidence_dir/private-answers ;;
+    *) private_answers=$PWD/$evidence_dir/private-answers ;;
+  esac
+  if [ -e "$private_answers" ]; then
+    [ -d "$private_answers" ] || fail "$private_answers is not a directory"
+    [ -z "$(ls -A "$private_answers")" ] ||
+      fail "$private_answers must be empty so the answers of two runs never mix"
+  fi
+  note "every comparison's raw answers are kept in $private_answers (private, mode 0600)"
+fi
+
 for tool in go bun python3 git tar sha256sum; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
@@ -459,7 +484,7 @@ if [ -n "$incorporated_main" ] && [ "$(git -C "$root" rev-parse -q --verify "HEA
 fi
 checkout_tree=$(git -C "$root" rev-parse "HEAD^{tree}") || fail "cannot read the tree of $root's HEAD"
 
-note "mode=$mode database_host=$db_host checkout_head=$checkout_head head=$head_commit shard=${shard:-none} expected_tested_main=${expected_tested_main:-none} recovery_image=${recovery_image:-none} recovery_index_digest=${recovery_index_digest:-none} compat_list=$compat_list_version go_test_timeout=$go_test_timeout difference_inventory=${difference_inventory:-off}"
+note "mode=$mode database_host=$db_host checkout_head=$checkout_head head=$head_commit shard=${shard:-none} expected_tested_main=${expected_tested_main:-none} recovery_image=${recovery_image:-none} recovery_index_digest=${recovery_index_digest:-none} compat_list=$compat_list_version go_test_timeout=$go_test_timeout difference_inventory=${difference_inventory:-off} private_answers=${private_answers:-off}"
 pass
 
 begin build
@@ -1109,6 +1134,7 @@ fi
     IDENTIFIER_REFUSALS_E2E_DEV_SELECTOR="$dev_selector" \
     IDENTIFIER_REFUSALS_E2E_SHARD="$shard" \
     IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY="$difference_inventory" \
+    IDENTIFIER_REFUSALS_PRIVATE_ANSWERS="$private_answers" \
     TMPDIR="$work/tmp" \
     go -C "$root/packages/envoy" test -tags e2e -count=1 -v -timeout "$go_test_timeout" -run "$run" ./cmd/dispatch
 ) 2>&1 | tee "$log" || status=$?
