@@ -53,6 +53,8 @@ func (state *startupState) startLateBackgroundLoops() {
 		maintenanceInterval = boot.MaintenanceSweepInterval
 	}
 	go api.RunMaintenanceSweep(ctx, database.Pool, maintenanceInterval, maintenanceSweepLeases, background.ResumeDeliveries)
+	// Shutdown joins the warm-up before closing the pool it reads.
+	background.WarmCommentLists()
 	// The version census's completion and daily log runner: it takes no lease, since each pass
 	// claims the one capture_census_log_state row for update skip locked, and is a woken loop with
 	// no wake, since only its own due times move it: the next page, a retry, the next UTC day.
