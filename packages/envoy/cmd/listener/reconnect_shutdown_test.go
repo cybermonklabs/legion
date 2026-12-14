@@ -391,6 +391,16 @@ func (r *listenerRelay) close() {
 // attempt leaves the bind alone, SIGTERM and the released lookup let startup shut down in order,
 // with every later durable lookup kept from the server, so no recovery's bind of the durable the
 // old task holds is refused before the drain stops the client.
+//
+// The listener holds its request wait (heldRequestWaitListenerBinary), as drain_test.go's lost
+// lookup does, so no bind's lookup the row holds ends at the main client's 10 s JetStream wait
+// however late a loaded runner reaches the next step: neither the startup bind's, which
+// holdNextBind holds until the release, nor a recovery's, which the relay keeps from the server
+// after the signal while the stop may spend up to stopHTTPGrace and stopLaneGrace (15 s) before
+// the drain. A lookup that ended there would end its bind, and the next recovery attempt would
+// bind the durable the old task holds, which the server refuses and the bus logs at ERROR. Its
+// bucket reads keep their 10 s: held too, a watcher's stream read the server answered late stayed
+// in flight into the drain, which logs that at ERROR (4 of 192 runs on a loaded machine).
 func TestListenerReconnectWithBindInFlightShutsDownAfterForwardingRoles(t *testing.T) {
 	t.Parallel()
 	const (
@@ -420,7 +430,7 @@ func TestListenerReconnectWithBindInFlightShutsDownAfterForwardingRoles(t *testi
 		return "consumer is not push-bound", info.PushBound
 	})
 	relay.watchDurable(consumer)
-	listener := startListenerProcess(t, promptListenerBinary(t), relay.relayed, machineID)
+	listener := startListenerProcess(t, heldRequestWaitListenerBinary(t), relay.relayed, machineID)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the listener's output:\n%s", listener.Output.String())
@@ -535,9 +545,18 @@ func TestListenerReconnectWithBindInFlightShutsDownAfterForwardingRoles(t *testi
 	// bind and the bus logs that at ERROR (recoverUntilHealthy), as it does for every refused restore.
 	// From here the relay keeps every durable lookup from the server, so such a bind is still in
 	// flight when the drain closes the connection, after the stop, and the bus logs its end at INFO.
-	// Such a bind waits for its lookup's answer the main client's JetStream wait (bus.RequestTimeout,
-	// 10 s), so the drain has that long from the attempt to come, not the recovery's 1 s backoff:
-	// the row reads the shutdown, not whether the shutdown beat that backoff.
+	// Such a bind waits for its lookup's answer as long as the listener's held request wait, which
+	// outlasts the test binary, so it ends at the drain however long the stop takes: the row reads
+	// the shutdown, not whether the shutdown beat the recovery's backoff or a request's wait.
+	//
+	// One ordering costs the row time and decides nothing: the startup bind loop waits 100 ms after
+	// the released lookup's refusal (durableBindIntervalBuild) before it tries again, and a listener
+	// that handles the signal later than that sends one more lookup, the start's check of the durable,
+	// which the relay withholds too. That check ends at its own 10 s (durableNamesTimeout, which no
+	// build moves), the loop then reads the signal and the start shuts down, and the recoveries'
+	// binds are still in flight at the drain as above. Were that check held as long as a bind's
+	// lookup, the listener would not exit, and the row would fail at its give-up, slowly and never
+	// falsely.
 	relay.withholdEach(durableLookup(consumer))
 	listener.Terminate(t)
 	relay.release(t, publisher)

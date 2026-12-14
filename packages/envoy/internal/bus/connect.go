@@ -536,12 +536,14 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 		if sub == nil && peerClosedWrite(err) {
 			// nats.go's flusher writes what the client buffered and reports a failed write here
 			// (nats.go v1.55.0 flusher). A write the peer's close or reset of the connection failed
-			// is that connection's loss: its read loop sees the same close and reports it as the
-			// connection's disconnect, and the client reconnects. Whether this report runs before
-			// the read loop moves the connection to RECONNECTING is a race: after it, the branch
-			// above logs the write as a failed reconnect attempt at WARN; before it, the same drop
-			// logged an ERROR. It is a WARN either way: what the buffer held is lost, as with any
-			// drop. A write that failed otherwise, its deadline among them, stays an ERROR.
+			// is that connection's loss: its read loop sees the same close, and the client reconnects,
+			// or, on a connection it was draining, closes it, the drain cut off. On a connection that
+			// was connected, whether this report runs before the read loop moves the connection to
+			// RECONNECTING is a race: after it, the branch above logs the write as a failed reconnect
+			// attempt at WARN; before it, the same drop logged an ERROR. It is a WARN either way: what
+			// the buffer held is lost, as with any drop, and a drain the peer cut off is already
+			// reported by its caller. A write that failed otherwise, its deadline among them, stays an
+			// ERROR.
 			level = slog.LevelWarn
 		}
 		// The error by its class (natsconn.ConnectionClass), as every bus line names one: nats.go's
