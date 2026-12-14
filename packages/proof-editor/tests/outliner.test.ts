@@ -1440,7 +1440,7 @@ test("on a touch screen a mouse shows the control of the block under it and touc
 
 // A Tab from the editor moves the focus to the control. The page has no focused element from the
 // editor's blur to the control's focus, and the editor's own blur handlers dispatch in that span.
-test("the control of the caret's block stays shown while the focus moves to it from the editor, and hides once the focus leaves it", async () => {
+test("the control of the caret's block stays shown while the focus moves to it from the editor, and hides once the focus leaves it or a blur handler sends it elsewhere", async () => {
   await withMarksEditor("# Heading\n\nBody\n", ({ view }) => {
     const outside = document.body.appendChild(document.createElement("button"));
     const frames: FrameRequestCallback[] = [];
@@ -1467,6 +1467,23 @@ test("the control of the caret's block stays shown while the focus moves to it f
         expect(controls.hidden).toBe(false);
         outside.focus();
         expect(controls.hidden).toBe(true);
+        // A blur handler can send the focus elsewhere while it moves to the control. A browser
+        // leaves it there; happy-dom goes on to focus the control after the handler, so the
+        // control is read where the handler left the focus.
+        caretIn(view, "Heading", 2);
+        for (const callback of frames.splice(0)) callback(0);
+        expect(controls.hidden).toBe(false);
+        let hiddenWhereSent: boolean | undefined;
+        view.dom.addEventListener(
+          "blur",
+          () => {
+            outside.focus();
+            hiddenWhereSent = controls.hidden;
+          },
+          { once: true }
+        );
+        control.focus();
+        expect(hiddenWhereSent).toBe(true);
       });
     } finally {
       frame.mockRestore();

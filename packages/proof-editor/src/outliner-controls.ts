@@ -321,6 +321,14 @@ export const outlinerControlsPlugin = $prose(
               event.relatedTarget instanceof globalThis.Node &&
               wrapper.contains(event.relatedTarget);
         };
+        // The next focus ends the move `focusComing` marks. Where it lands outside the control, a
+        // blur handler sent it there, and the control, kept drawn for the move, is updated.
+        const arrived = (event: FocusEvent) => {
+          if (!focusComing) return;
+          focusComing = false;
+          if (!(event.target instanceof globalThis.Node && wrapper.contains(event.target)))
+            update();
+        };
         const resized = () => {
           if (active) schedulePosition();
         };
@@ -344,6 +352,7 @@ export const outlinerControlsPlugin = $prose(
         view.dom.addEventListener("focus", focus);
         view.dom.addEventListener("blur", blur);
         view.dom.ownerDocument.addEventListener("blur", leaving, true);
+        view.dom.ownerDocument.addEventListener("focusin", arrived, true);
         view.dom.ownerDocument.addEventListener("selectionchange", selectionChange);
         view.dom.ownerDocument.addEventListener("pointerup", release, true);
         view.dom.ownerDocument.addEventListener("pointercancel", release, true);
@@ -351,9 +360,6 @@ export const outlinerControlsPlugin = $prose(
         window.addEventListener("scroll", resized, true);
         window.addEventListener("resize", resized);
         window.addEventListener("blur", release);
-        control.addEventListener("focus", () => {
-          focusComing = false;
-        });
         control.addEventListener("blur", (event) => {
           if (
             destroyed ||
@@ -546,6 +552,7 @@ export const outlinerControlsPlugin = $prose(
             view.dom.removeEventListener("focus", focus);
             view.dom.removeEventListener("blur", blur);
             view.dom.ownerDocument.removeEventListener("blur", leaving, true);
+            view.dom.ownerDocument.removeEventListener("focusin", arrived, true);
             view.dom.ownerDocument.removeEventListener("selectionchange", selectionChange);
             view.dom.ownerDocument.removeEventListener("pointerup", release, true);
             view.dom.ownerDocument.removeEventListener("pointercancel", release, true);
