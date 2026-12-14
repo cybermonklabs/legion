@@ -10,10 +10,11 @@ package api
 // gains `backlog`, `{pausedAt, savedAt?, saveFailure?}` (`api.BacklogView`, projected from the
 // record's `issues.backlog_paused_at`, `backlog_saved_at` and `backlog_save_failure`,
 // record.Issue.Backlog): absent where no pause stands; `savedAt` absent while the save has still
-// to succeed, during which the issue keeps its slot; `saveFailure` says why the pause's work is
-// not yet safe on origin, a failed save or work its pod holds from after the save, which keeps the
-// pod. The migration 20261214120200_backlog_pause adds the columns. Why: a paused issue runs no
-// agent and, while its save fails, holds a slot, and without the key a reader of the state cannot
+// to succeed; `saveFailure` says why the pause's work is not yet safe on origin, a failed save or
+// work its pod holds from after the save, which keeps the pod and the slot. The issue keeps its
+// slot until the close of its pod finds nothing unsaved. The migration 20261214120200_backlog_pause
+// adds the columns. Why: a paused issue runs no agent and, until its work is safe, holds a slot,
+// and without the key a reader of the state cannot
 // tell either from a fault. The owning architect's backlog
 // write on its child is set back like any other session's status write, with a notice that only a
 // person or the project controller pauses work. A caller whose contract (the one it states, else

@@ -90,6 +90,7 @@ var mainEntriesBelowTheFloor = []int{
 	20261212205340, // lazy-plugin-relaunch
 	20261214065839, // completion-run-phase
 	20261214073354, // phase-entry-role
+	20261214094821, // backlog-pause
 	20261214113738, // working-copy-command
 }
 

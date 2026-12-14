@@ -4968,6 +4968,10 @@ type Store interface {
 	// or its pod holds work made after the save — and answers whether the pause held no failure
 	// before, which is the failure its owner is told of.
 	BacklogSaveFailed(ctx context.Context, tx pgx.Tx, issue, failure string) (bool, error)
+	// BacklogReleased records that the close of issue's pod found nothing unsaved, at at: the
+	// pause gives its slot back (Issue.PauseHoldsSlot) and shows no failure. A pause not saved, or
+	// already released, records nothing.
+	BacklogReleased(ctx context.Context, tx pgx.Tx, issue string, at time.Time) error
 	// EndBacklogPause clears issue's pause: a todo returned it, or took it back before its save.
 	EndBacklogPause(ctx context.Context, tx pgx.Tx, issue string) error
 	// ReleaseTreeSlots frees the slot of every issue of tree and clears Issue.ReleasedForWaitAt

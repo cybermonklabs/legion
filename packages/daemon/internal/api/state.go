@@ -921,9 +921,10 @@ type Issue struct {
 	// Backlog is the pause a person's or the project controller's move to backlog made of the
 	// issue (record.Issue.Backlog), absent where none stands. Its pausedAt is the move. Its savedAt
 	// is when every working copy's unpushed work was on origin, its agents stopped and its pod and
-	// slot given back; absent while the save has still to succeed, during which its agents run
-	// and the issue keeps its slot, and saveFailure says why the last save failed. A todo ends the
-	// pause once admission gives the issue a slot again. Absent from every issue of the body the
+	// slot given back; absent while the save has still to succeed, during which its agents run,
+	// and saveFailure says why its work is not yet safe on origin. The issue keeps its slot until
+	// the close of its pod finds nothing unsaved. A todo ends the pause at once on the slot it
+	// still holds, or once admission gives it one. Absent from every issue of the body the
 	// route serves a caller below backlogPauseContract (shapeIssue, withoutBacklog).
 	Backlog *BacklogView `json:"backlog,omitempty"`
 	// Ancestry is the keys of a labelled root's Dispatch parent chain, from its parent upward

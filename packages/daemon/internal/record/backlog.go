@@ -16,14 +16,16 @@ const BacklogStatus = "backlog"
 
 // BacklogPause is an issue's pause by a move to backlog (Issue.Backlog). At is the move. SavedAt
 // is when every working copy's unsaved work was on origin and its claims were stopped; nil while
-// the save has still to succeed, during which the issue keeps its slot (SlotRule.KeepsSlot).
-// SaveFailure is why the pause's work is not yet safe on origin: the last save failed, or the pod
-// holds work made after the save; "" before either and once the pod is gone. SavedHeads are the
-// working-copy commits the save pushed, which origin then holds, so the last read of the pod
-// leaves them out.
+// the save has still to succeed. ReleasedAt is when the close of its pod found nothing unsaved
+// and gave its slot back; nil until then, during which the issue keeps its slot
+// (Issue.PauseHoldsSlot, SlotRule.KeepsSlot). SaveFailure is why the pause's work is not yet safe
+// on origin: the last save failed, or the pod holds work made after the save; "" before either and
+// once the pod is gone. SavedHeads are the working-copy commits the save pushed, which origin then
+// holds, so the last read of the pod leaves them out.
 type BacklogPause struct {
 	At          time.Time
 	SavedAt     *time.Time
+	ReleasedAt  *time.Time
 	SaveFailure string
 	SavedHeads  []string
 }
@@ -33,6 +35,12 @@ func (i Issue) SavingForBacklog() bool {
 	return i.Backlog != nil && i.Backlog.SavedAt == nil
 }
 
+// PauseHoldsSlot is whether a move to backlog paused issue and its admission slot is still its
+// own: until the close of its pod finds nothing unsaved, its work may not be safe (R36).
+func (i Issue) PauseHoldsSlot() bool {
+	return i.Backlog != nil && i.Backlog.ReleasedAt == nil
+}
+
 // StoppedForBacklog is whether a move to backlog paused issue and its save succeeded: its agents
 // stand stopped with their sessions kept until admission brings it back.
 func (i Issue) StoppedForBacklog() bool {
@@ -40,13 +48,13 @@ func (i Issue) StoppedForBacklog() bool {
 }
 
 // ReturnsFromBacklog is whether a todo brought a saved pause back into the workflow: the issue
-// waits in the line for a slot (Waiting, LineReturnedFromBacklog), and its promotion starts its
-// claims where they stopped.
+// stands in the line (Waiting, LineReturnedFromBacklog), and its promotion starts its claims where
+// they stopped, at once on the slot it still holds, or on the slot admission gives it.
 func (i Issue) ReturnsFromBacklog() bool {
 	return i.StoppedForBacklog() && InWorkflow(i)
 }
 
-func backlogPauseOf(at, savedAt *time.Time, failure string, heads []string) *BacklogPause {
+func backlogPauseOf(at, savedAt, releasedAt *time.Time, failure string, heads []string) *BacklogPause {
 	if at == nil {
 		return nil
 	}
@@ -55,11 +63,16 @@ func backlogPauseOf(at, savedAt *time.Time, failure string, heads []string) *Bac
 		utc := savedAt.UTC()
 		pause.SavedAt = &utc
 	}
+	if releasedAt != nil {
+		utc := releasedAt.UTC()
+		pause.ReleasedAt = &utc
+	}
 	return pause
 }
 
 func (s *Postgres) PauseForBacklog(ctx context.Context, tx pgx.Tx, issue string, at time.Time) error {
-	tag, err := tx.Exec(ctx, `update issues set backlog_paused_at = $2, backlog_saved_at = null, backlog_save_failure = '', backlog_saved_heads = '{}'
+	tag, err := tx.Exec(ctx, `update issues set backlog_paused_at = $2, backlog_saved_at = null, backlog_released_at = null,
+			backlog_save_failure = '', backlog_saved_heads = '{}'
 		where key = $1`, issue, at.UTC())
 	if err != nil {
 		return fmt.Errorf("pause %s for backlog: %w", issue, err)
@@ -100,8 +113,19 @@ func (s *Postgres) BacklogSaveFailed(ctx context.Context, tx pgx.Tx, issue, fail
 	return before == "", nil
 }
 
+func (s *Postgres) BacklogReleased(ctx context.Context, tx pgx.Tx, issue string, at time.Time) error {
+	tag, err := tx.Exec(ctx, `update issues set backlog_released_at = $2, backlog_save_failure = ''
+		where key = $1 and backlog_saved_at is not null and backlog_released_at is null`, issue, at.UTC())
+	if err != nil {
+		return fmt.Errorf("record the release of the backlog pause of %s: %w", issue, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return nil
+}
+
 func (s *Postgres) EndBacklogPause(ctx context.Context, tx pgx.Tx, issue string) error {
-	tag, err := tx.Exec(ctx, `update issues set backlog_paused_at = null, backlog_saved_at = null, backlog_save_failure = '', backlog_saved_heads = '{}'
+	tag, err := tx.Exec(ctx, `update issues set backlog_paused_at = null, backlog_saved_at = null, backlog_released_at = null,
+			backlog_save_failure = '', backlog_saved_heads = '{}'
 		where key = $1 and backlog_paused_at is not null`, issue)
 	if err != nil {
 		return fmt.Errorf("end the backlog pause of %s: %w", issue, err)

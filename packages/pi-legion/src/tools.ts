@@ -1193,8 +1193,8 @@ export function createLegionTool(deps: {
         "for one issue in one turn, leave the issue to the next wake and say so in your reply. The daemon refuses an issue of " +
         "another Dispatch project before any write (ISSUE_OF_ANOTHER_PROJECT). " +
         "Follow the controller's role and deployment instructions for moves to backlog or icebox. Cite the reason on the issue. " +
-        "backlog pauses an issue: Legion saves its unpushed work, stops its agents and gives back its slot, and a later todo " +
-        "brings it back where it stands, with the same agents and work, once admission gives it a slot. " +
+        "backlog pauses an issue: Legion saves its unpushed work, stops its agents and, once its pod goes with nothing unsaved, " +
+        "gives back its slot, and a later todo brings it back where it stands, with the same agents and work. " +
         "To restart a root, set it to icebox. Use read_state on the root to check its architect and worker claims. " +
         "Set it to todo only when all those claims are suspended, failed or retired. Read last_seq again before that write. " +
         "If a claim has not stopped, or three ISSUE_CHANGED refusals prevent the todo write, comment within 10 minutes of the icebox write. " +

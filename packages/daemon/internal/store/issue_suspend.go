@@ -138,15 +138,6 @@ func (s *Store) IssueStopsLanded(ctx context.Context, project string, close Issu
 	return landed, err
 }
 
-// ClearBacklogSaveFailure clears the failure a paused issue's pause shows once its pod is gone:
-// nothing the pod held is left to keep it.
-func (s *Store) ClearBacklogSaveFailure(ctx context.Context, issue string) error {
-	if _, err := s.pool.Exec(ctx, `update issues set backlog_save_failure = '' where key = $1 and backlog_paused_at is not null`, issue); err != nil {
-		return fmt.Errorf("clear the backlog save failure of %s: %w", issue, err)
-	}
-	return nil
-}
-
 // issueStopFences are three checks a close's authorizer and a release's both make (a close's
 // last), in the order both make them and against the caller's own transaction: the tree's cleanup
 // reservation, the issue's own unfinished role stops, and a stored claim of the issue that may

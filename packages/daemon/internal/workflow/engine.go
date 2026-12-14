@@ -547,6 +547,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.backlogSaved(ctx, tx, fact)
 	case intake.BacklogSaveFailed:
 		return e.backlogSaveFailed(ctx, tx, fact)
+	case intake.BacklogReleased:
+		return e.backlogReleased(ctx, tx, fact)
 	case intake.PodBackstopDue:
 		return e.podBackstopDue(ctx, tx, fact)
 	case intake.VolumeNearFull:

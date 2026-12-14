@@ -19,3 +19,12 @@ type BacklogSaveFailed struct {
 }
 
 func (f BacklogSaveFailed) namedIssue() (string, bool) { return f.Issue, true }
+
+// BacklogReleased is the close of the pod of an issue a backlog paused at Generation, made once it
+// found nothing unsaved: the pause's work is safe, so its slot comes back.
+type BacklogReleased struct {
+	Issue      string
+	Generation uint64
+}
+
+func (f BacklogReleased) namedIssue() (string, bool) { return f.Issue, true }

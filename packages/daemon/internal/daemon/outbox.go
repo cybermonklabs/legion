@@ -348,7 +348,6 @@ type outboxTrees interface {
 	Pool() *store.Pool
 	IssueSuspension(ctx context.Context, project string, closing store.IssueClose, outOfWorkflow func(status string) bool) (bool, error)
 	IssueStopsLanded(ctx context.Context, project string, closing store.IssueClose) (bool, error)
-	ClearBacklogSaveFailure(ctx context.Context, issue string) error
 	IssueRelease(ctx context.Context, project string, release store.IssueReleased, outOfWorkflow func(status string) bool) (store.ReleaseDecision, error)
 	CommitIssueRelease(ctx context.Context, project string, release store.IssueReleased, outOfWorkflow func(status string) bool) (store.ReleaseDecision, error)
 	IssueReleaseStop(ctx context.Context, project, issue string, row int64) (store.ReleaseDecision, error)
@@ -5480,14 +5479,12 @@ func (r *outbox) stopWithoutMachine(ctx context.Context, row record.OutboxRow, t
 // its pod lock once the store authorizes the close (store.IssueSuspension), waits its pod out and deletes it
 // (runtime.IssueSuspender). A pod the runtime deleted, or found gone, once the store authorized
 // it, ends the pause's hold of that pod (podDeleted); a pod whose close the store did not refuse
-// ends (endPods). A backlog's pod is read a last time first (pausedPodHoldsWork).
+// ends (endPods). A backlog's pod is read a last time first (pausedPodHoldsWork), and the close
+// the store authorizes then gives the pause's slot back (intake.BacklogReleased). A runtime that
+// closes no pod, whose workspace outlives every stop, gives it back once every stop has landed.
 func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value record.IssueSuspend) error {
 	if r.supervisor == nil {
 		return errors.New("issue suspension executor has no claim supervisor")
-	}
-	suspender, ok := r.supervisor.deps.Runtime.(runtime.IssueSuspender)
-	if !ok {
-		return nil
 	}
 	closing := store.IssueClose{Issue: row.Issue, Tree: value.Tree, IssueGeneration: value.Generation,
 		TreeGeneration: value.TreeGeneration, Row: row.ID, TurnStart: value.TurnStart}
@@ -5496,6 +5493,17 @@ func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value r
 		return err
 	}
 	paused := issue != nil && issue.StoppedForBacklog()
+	suspender, ok := r.supervisor.deps.Runtime.(runtime.IssueSuspender)
+	if !ok {
+		if !paused {
+			return nil
+		}
+		landed, err := r.trees.IssueStopsLanded(ctx, r.project, closing)
+		if err != nil || !landed {
+			return err
+		}
+		return r.releasePause(ctx, *issue)
+	}
 	if paused {
 		if err := r.pausedPodHoldsWork(ctx, *issue, closing); err != nil {
 			return err
@@ -5532,7 +5540,7 @@ func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value r
 			return err
 		}
 		if paused {
-			if err := r.trees.ClearBacklogSaveFailure(ctx, row.Issue); err != nil {
+			if err := r.releasePause(ctx, *issue); err != nil {
 				return err
 			}
 		}
@@ -5541,6 +5549,14 @@ func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value r
 		r.endPods(ctx, row.Issue)
 	}
 	return nil
+}
+
+// releasePause records that issue's pause gave its slot back, its work safe
+// (intake.BacklogReleased).
+func (r *outbox) releasePause(ctx context.Context, issue record.Issue) error {
+	_, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("backlog-released:%s:%d", issue.Key, issue.Generation),
+		intake.BacklogReleased{Issue: issue.Key, Generation: issue.Generation}, r.handlers...)
+	return err
 }
 
 // pausedPodHoldsWork is a backlog's last read of its pod, once every stop of the issue has landed

@@ -11,8 +11,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -219,6 +221,58 @@ func TestWorkingCopyOfARestoringLaunchPutsTheTasksSavedWorkBack(t *testing.T) {
 	}
 	if refs := v.git(t, "--git-dir="+v.env["WINIT_REMOTE"], "for-each-ref", "--format=%(refname)", "refs/heads/legion-saved"); refs != "" {
 		t.Fatalf("the remote's saved branches after the restore are %q, want none", refs)
+	}
+}
+
+// The restore of a task's saved work in `legion working-copy` gets a budget of its own: a checkout
+// that ran past the command's slow-command budget, as a large repository's does under
+// workspace.CheckoutTimeout, leaves the restore that whole budget rather than none. The test runs
+// the command in this process, so that it can set that budget.
+func TestWorkingCopysRestoreGetsABudgetOfItsOwn(t *testing.T) {
+	// Not parallel: it sets commandBudget and environment variables of the whole process
+	// (t.Setenv).
+	const budget = 15 * time.Second
+	was := commandBudget
+	commandBudget = budget
+	t.Cleanup(func() { commandBudget = was })
+	v := newIssueVolume(t).withRemote(t, "main")
+	branch := "legion/" + workingCopyIssue + ".a"
+	saved := "refs/heads/legion-saved/" + workingCopyIssue + "/" + strings.ToLower(workingCopyIssue) + ".a"
+	v.commitAddingAFile(t, v.env["WINIT_REMOTE"], "refs/heads/main", "refs/heads/"+branch, "task.txt", "the task\n")
+	v.commitAddingAFile(t, v.env["WINIT_REMOTE"], "refs/heads/"+branch, saved, "saved.txt", "saved work\n")
+	ws := v.issueCopy(t)
+	task := filepath.Join(filepath.Dir(ws), strings.ToLower(workingCopyIssue)+".a")
+	jj, ok := lookpath.On(v.env["PATH"], "jj")
+	if !ok {
+		t.Fatalf("no jj on the volume's PATH %s", v.env["PATH"])
+	}
+	roleBin := t.TempDir()
+	allowFile := "#!/bin/sh\nGIT_ALLOW_PROTOCOL=\"$GIT_ALLOW_PROTOCOL:file\" exec \"$WINIT_REAL_GIT\" \"$@\"\n"
+	slowCheckout := fmt.Sprintf("#!/bin/sh\ncase \" $* \" in *\" sparse reset \"*) sleep %d ;; esac\nexec '%s' \"$@\"\n", int((budget + 3*time.Second).Seconds()), jj)
+	for name, script := range map[string]string{"git": allowFile, "jj": slowCheckout} {
+		if err := execfile.Write(filepath.Join(roleBin, name), []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v.env["PATH"] = roleBin + string(filepath.ListSeparator) + v.env["PATH"]
+	v.env["LEGION_ISSUE"] = workingCopyIssue
+	v.env["LEGION_RESTORE_SAVED_WORK"] = "1"
+	// The command's detached CodeGraph build starts this test binary, which runs as legion only
+	// with testMainEnv set, and runs the codegraph this process's PATH finds: the volume's stand-in.
+	t.Setenv(testMainEnv, "1")
+	t.Setenv("PATH", v.env["PATH"])
+
+	var stdout, stderr bytes.Buffer
+	command := newWorkingCopyCommand(&stdout, v.process())
+	command.SetArgs([]string{"--branch", branch})
+	command.SetOut(&stdout)
+	command.SetErr(&stderr)
+	if err := command.ExecuteContext(testwait.Context(t)); err != nil || stdout.String() != task+"\n" {
+		t.Fatalf("legion working-copy after a checkout past its budget = %v, stdout %q, stderr %q; want the saved work put back", err, stdout.String(), stderr.String())
+	}
+	v.awaitCodegraphBuild(t, task, 1)
+	if body, err := os.ReadFile(filepath.Join(task, "saved.txt")); err != nil || string(body) != "saved work\n" {
+		t.Fatalf("the task's working copy holds saved.txt as %q, %v; want the saved work", body, err)
 	}
 }
 

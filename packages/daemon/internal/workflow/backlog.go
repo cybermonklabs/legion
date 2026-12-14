@@ -104,8 +104,9 @@ func (e *Engine) pauseForBacklog(ctx context.Context, tx pgx.Tx, issue record.Is
 }
 
 // backlogSaved is the save of a pause made: the pause records it, every claim of the issue stops
-// with its session kept, and the issue's pod goes. A fact of a pause that is gone, already saved
-// or of another generation changes nothing.
+// with its session kept, and the issue's pod goes once its close finds nothing unsaved
+// (backlogReleased). A fact of a pause that is gone, already saved or of another generation
+// changes nothing.
 func (e *Engine) backlogSaved(ctx context.Context, tx pgx.Tx, fact intake.BacklogSaved) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil || !issue.SavingForBacklog() || issue.Generation != fact.Generation {
@@ -132,7 +133,7 @@ func (e *Engine) backlogSaved(ctx context.Context, tx pgx.Tx, fact intake.Backlo
 
 // backlogSaveFailed records why a pause's work is not safe — its save failed, or its pod holds
 // work made after the save — and tells the issue's owner at the first failure: the pod stays, and
-// so does the slot until a save succeeds.
+// so does the slot (record.Issue.PauseHoldsSlot).
 func (e *Engine) backlogSaveFailed(ctx context.Context, tx pgx.Tx, fact intake.BacklogSaveFailed) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil || issue.Backlog == nil || issue.Generation != fact.Generation {
@@ -147,11 +148,26 @@ func (e *Engine) backlogSaveFailed(ctx context.Context, tx pgx.Tx, fact intake.B
 			"Push the work it names, or ask a person to move %s to todo", issue.Key, fact.Failure, issue.Key)})
 }
 
+// backlogReleased is the close of a paused issue's pod, made once it found nothing unsaved: the
+// pause's work is safe, so it gives its slot back, which the admission pass this fact owes frees
+// for the line (record.SlotRule.KeepsSlot). A fact of a pause that is gone or of another
+// generation changes nothing.
+func (e *Engine) backlogReleased(ctx context.Context, tx pgx.Tx, fact intake.BacklogReleased) (intake.Result, error) {
+	issue, err := e.store.Issue(ctx, tx, fact.Issue)
+	if err != nil || issue == nil || !issue.StoppedForBacklog() || issue.Generation != fact.Generation {
+		return intake.Result{}, err
+	}
+	e.logOnCommit(ctx, "workflow: the pod of the paused issue is gone with nothing unsaved; its slot comes back",
+		"issue", issue.Key, "generation", issue.Generation)
+	return intake.Result{}, e.store.BacklogReleased(ctx, tx, issue.Key, e.now())
+}
+
 // returnFromBacklog is a todo on a paused issue. A pause whose save has not succeeded ends here:
-// nothing of the issue stopped. A saved pause waits in the line for a slot (record.Waiting).
+// nothing of the issue stopped. A saved pause stands in the line (record.Waiting), whose
+// promotion resumes it at once on the slot it still holds, or on the slot admission gives it.
 func (e *Engine) returnFromBacklog(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	if !issue.SavingForBacklog() {
-		e.logOnCommit(ctx, "workflow: a todo brings the paused issue back; it waits for a slot", "issue", issue.Key)
+		e.logOnCommit(ctx, "workflow: a todo brings the paused issue back into the line", "issue", issue.Key, "holds_slot", issue.PauseHoldsSlot())
 		return nil
 	}
 	e.logOnCommit(ctx, "workflow: a todo ends the pause of the issue before its save; nothing of it stopped", "issue", issue.Key)

@@ -200,8 +200,8 @@ When its last check closes, the issue's ordinary close removes any remaining pod
 
 - **To pause Legion's work on an issue**, move it to `backlog` from the Dispatch dashboard.
   Where the issue runs in a Kubernetes pod, Legion first pushes each working copy's unpushed commits and edits to origin, one branch for each working copy that holds any, named `legion-saved/<KEY>/<copy>`; under tmux the working copies stay on the daemon's disk.
-  Then it stops each of the issue's agents once the turn it is in ends, keeps their sessions, releases the issue's pod and gives its slot to the next issue in line.
-  Work that an agent makes after the save, in the turn it is in, is not saved.
+  Then it stops each of the issue's agents once the turn it is in ends and keeps their sessions; once every agent has stopped and a last read of the pod finds nothing that origin does not hold, it releases the pod and gives the issue's slot to the next issue in line.
+  Work that an agent makes after the save, in the turn it is in, is not on origin: the last read finds it and keeps the pod and the slot, and `issues.<KEY>.backlog.saveFailure` names it, until you push it.
   If the save fails, the issue keeps its slot and its pod, its agents run on, the issue's architect is told, `issues.<KEY>.backlog.saveFailure` in `legion state --json` says why, and Legion tries the save again.
   The pause is of that one issue: a root's pause stops the root's own agents, and its children run on.
   Legion starts none of a paused issue's agents, and writes no status on it, until it comes back.
@@ -215,8 +215,8 @@ When its last check closes, the issue's ordinary close removes any remaining pod
 - **To resume a paused issue or run a stopped one again**, set it back to `todo` with the label on, or approve its spec: a person's approval of a labelled issue's spec in `backlog` or `icebox` is queued by the daemon when the issue has no parent or a parent of another project, and the issue moves to `todo` itself.
   An approval that Dispatch carries in your name from an earlier one does not queue it.
   An approval that Legion applies after the issue's status changed again (it reached Legion late, or the operator replayed it) does not queue the issue either: set it to `todo`.
-  A paused issue then waits in the admission line among the work that came back.
-  Once it has a slot, it comes back at the same generation and step, with the same sessions, and each working copy is put back on its saved work, whose branch Legion then deletes.
+  A paused issue whose pod Legion still keeps comes back at once, on the slot it still holds; one whose pod is gone waits in the admission line among the work that came back.
+  Either way it comes back at the same generation and step, with the same sessions, and each working copy is put back on its saved work, whose branch Legion then deletes.
   A `todo` before the save succeeded ends the pause at once, since nothing stopped.
   A stopped root's tree starts over as a new generation, from its architect.
   [Find the work a pause saved](/legion/legion/troubleshooting/#find-the-work-a-pause-saved) says how to see the saved branches.
@@ -242,7 +242,7 @@ A move of your own between the workflow's own statuses — `in_progress`, `testi
 | --- | --- | --- |
 | `triage` | whoever files the issue | New. A person's `legion` label is queued by the daemon: the issue moves to `todo` itself. A label a session set goes to the controller, which decides whether to admit it now or leave it to you, and parks it only when a person asked for that or its work is done, folded into another issue or no longer needed. |
 | `icebox` | a person, the controller, or the architect that owns a child | Parked for the long term, or stopped: a person asked for that. A root also goes here when its work is done, folded into another issue or no longer needed. The architect that owns a child writes `icebox` on it only when a person asked for that, or as the first step of a restart (`icebox`, then `rerun_child`), and it closes a child whose work is done, folded or no longer needed with `done`. Legion does not run it. |
-| `backlog` | a person or the controller | Paused: a person asked for that, for example while it waits on a decision or a deploy. Legion saves the issue's unpushed work, stops its agents and gives back its slot, and a `todo` brings it back where it stopped ([Pause, stop or rerun](#pause-stop-or-rerun)). The daemon sets back an agent session's `backlog`. |
+| `backlog` | a person or the controller | Paused: a person asked for that, for example while it waits on a decision or a deploy. Legion saves the issue's unpushed work and stops its agents, and gives back its slot once its pod goes with nothing unsaved; a `todo` brings it back where it stopped ([Pause, stop or rerun](#pause-stop-or-rerun)). The daemon sets back an agent session's `backlog`. |
 | `todo` | a person, the controller, or the daemon for a person's handover | Ready. A labelled root is admitted when a slot is free and waits in line until then. A child in `todo` waits in the same line for a slot of its own, and shows `todo` only until its first phase: the move into its first step sets it to `in_progress`. |
 | `in_progress` | the daemon | Admitted: the architect is writing the spec or waiting for your approval, or the planner, the implementer or a role the deployment defines is working its step. Work sent back by a failed test, a review or the fail of such a role's step returns here. A head that conflicts with its base keeps the status it has: until every step of the task has run the implementer merges the base forward, and then the merger does when it merges, while the issue stays in its phase. |
 | `testing` | the daemon | The implementer opened the pull request and finished; the tester is checking the change. After the merge the issue shows `testing` again while it stands in `verifying`, until its checks pass: its document `close-wait.md` names what its close waits for. |

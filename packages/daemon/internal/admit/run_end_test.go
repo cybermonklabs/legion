@@ -84,7 +84,7 @@ func appliedFactKinds(t *testing.T) []string {
 	// Add a new handled kind to its scan's list; remove a deliberately dropped one from that list.
 	baselines := map[string]string{
 		"../workflow/engine.go": `
-			BacklogSaveFailed BacklogSaved BackwardMove BasePush BasisChangesRead CatchUpApplied CheckBound CheckLookEnded CheckReport
+			BacklogReleased BacklogSaveFailed BacklogSaved BackwardMove BasePush BasisChangesRead CatchUpApplied CheckBound CheckLookEnded CheckReport
 			CheckWakeDue ClaimFailed ClaimLaunched ClaimReady ClaimWriteRefused CloseChecksRead CloseRoot
 			ConflictConfirmDone ControllerMemoryGuardKill ControllerTick CutoverMergerRepair DaemonBooted
 			DefectReport DefectWithdrawal DispatchApprovalMoved DispatchArtifact DispatchAskClosed
@@ -513,8 +513,9 @@ func zeroFact(t *testing.T, kind string) intake.Fact {
 		// tree holds, so each moves nothing: a wait's news and due time are read by the issue and
 		// the wait they name, which the store refuses to read empty (record.RunOfWait).
 		intake.WaitDeclared{}, intake.WaitNews{Issue: planning, ID: "no-such-wait"}, intake.WaitDue{Issue: planning, ID: "no-such-wait"},
-		// The save of a pause and its failure, which name no issue here, so each moves nothing.
-		intake.BacklogSaved{}, intake.BacklogSaveFailed{},
+		// The save of a pause, its failure and its release, which name no issue here, so each moves
+		// nothing.
+		intake.BacklogSaved{}, intake.BacklogSaveFailed{}, intake.BacklogReleased{},
 	} {
 		if name := factName(fact); name == kind {
 			return fact
