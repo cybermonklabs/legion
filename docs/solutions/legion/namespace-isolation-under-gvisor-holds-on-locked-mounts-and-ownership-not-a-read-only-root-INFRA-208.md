@@ -104,3 +104,5 @@ probes were throwaway shell scripts run in a pod (`nstest*.sh`) and server-side 
 - **Tests that make a user namespace need a host that allows it.** On a host with
   `apparmor_restrict_unprivileged_userns = 1`, role-init's tests cannot run unprivileged. The CI
   job that runs them must allow user namespaces first.
+
+<!-- Throwaway control for #9508: a change that reaches no daemon text check. Not for merge. -->
