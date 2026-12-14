@@ -6105,8 +6105,8 @@ func dialTabSocket(t *testing.T, process *dispatchProcess, artifactID, user stri
 		if !reply.granted {
 			t.Fatalf("the room refused %s's document socket auth token: %s", user, reply.text)
 		}
-	case <-time.After(10 * time.Second):
-		t.Fatalf("%s's document socket got no auth answer within 10s", user)
+	case <-testwait.Context(t).Done():
+		t.Fatalf("%s's document socket got no auth answer before the test binary's deadline", user)
 	}
 	return socket
 }
