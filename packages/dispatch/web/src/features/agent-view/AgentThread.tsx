@@ -880,8 +880,9 @@ type LiveMessageBoxProps = ComponentPropsWithoutRef<typeof ComposerPrimitive.Inp
  * The input draws the composer text the store last published, and the store publishes a
  * keystroke's text only when the render that the keystroke started commits. A render of this box
  * that joins that pass, such as the width change or a parent's render, would draw the text from
- * before the keystroke and move the caret to the end. So the box draws the reader's own edit
- * until the store publishes something else, or until the composer holds a text of its own.
+ * before the keystroke and move the caret to the end. So the box draws the reader's own edit, or
+ * the undo or redo its history writes through `setText`, until the store publishes something else,
+ * or until the composer holds a text of its own.
  */
 function LiveMessageBox({
   box,
@@ -897,17 +898,21 @@ function LiveMessageBox({
   const [edit, setEdit] = useState<{ text: string; replaced: string } | null>(null);
   const pending = edit !== null && editing && published === edit.replaced && live === edit.text;
   if (edit !== null && !pending) setEdit(null);
+  const hold = (text: string) => {
+    if (aui.composer.getState().isEditing) setEdit({ text, replaced: published });
+  };
   const remember = (
     event: ChangeEvent<HTMLTextAreaElement> | CompositionEvent<HTMLTextAreaElement>
   ) => {
-    if (!event.defaultPrevented && aui.composer.getState().isEditing) {
-      setEdit({ text: event.currentTarget.value, replaced: published });
-    }
+    if (!event.defaultPrevented) hold(event.currentTarget.value);
   };
   const attachHistory = useTextareaHistory({
     hostRef: box,
     value: pending ? edit.text : published,
-    write: (next) => aui.composer.setText(next),
+    write: (next) => {
+      hold(next);
+      aui.composer.setText(next);
+    },
   });
   // assistant-ui empties the box as it sends; that write replaces the whole draft.
   useAuiEvent("composer.send", () => resetTextareaHistory(box.current, ""));
