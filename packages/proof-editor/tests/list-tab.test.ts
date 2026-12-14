@@ -81,6 +81,53 @@ for (const [key, offset] of [
   }
 }
 
+function caretAtEndOfTarget(view: EditorView): void {
+  let caret = 0;
+  view.state.doc.descendants((node, pos) => {
+    if (node.isText && node.text?.includes("Target"))
+      caret = pos + node.text.indexOf("Target") + "Target".length;
+  });
+  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, caret)));
+  view.dom.focus();
+}
+
+// Local history joins edits made within 500 ms; a list key starts a step of its own, as the shared
+// manager makes it (`dispatchListKey`).
+for (const markdown of LISTS) {
+  test(`one undo after typed words and Enter takes back the Enter and keeps the words: ${JSON.stringify(markdown)}`, async () => {
+    await withMarksEditor(
+      markdown,
+      ({ press, view }) => {
+        caretAtEndOfTarget(view);
+        typeText(view, " now");
+        const typed = view.state.doc.toJSON();
+        press("Enter");
+        expect(view.state.doc.toJSON()).not.toEqual(typed);
+        press("Mod-z");
+        expect(view.state.doc.toJSON()).toEqual(typed);
+      },
+      { proofMarks: false }
+    );
+  });
+
+  test(`one undo after typed words, Enter and Backspace brings the new item back and keeps the words: ${JSON.stringify(markdown)}`, async () => {
+    await withMarksEditor(
+      markdown,
+      ({ press, view }) => {
+        caretAtEndOfTarget(view);
+        typeText(view, " now");
+        press("Enter");
+        const split = view.state.doc.toJSON();
+        press("Backspace");
+        expect(view.state.doc.toJSON()).not.toEqual(split);
+        press("Mod-z");
+        expect(view.state.doc.toJSON()).toEqual(split);
+      },
+      { proofMarks: false }
+    );
+  });
+}
+
 for (const markdown of LISTS) {
   test(`shared undo takes back one list key at a time: ${JSON.stringify(markdown)}`, async () => {
     await withMarksEditor(

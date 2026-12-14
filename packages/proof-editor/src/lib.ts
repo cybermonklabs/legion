@@ -128,6 +128,7 @@ import { dispatchMarkPlugins } from "./dispatch-marks";
 import { registerPopoverHookInstance } from "./dispatch-popover-hook";
 import type { BlockMark, ChangeDecorations } from "./display-decorations";
 import { type DocumentJSON, documentFromJSON } from "./document-json";
+import { type DocumentLoadOptions, loadDocument } from "./document-load";
 import { BLOCK_ID_DOM_ATTR, blockIdOf } from "./editor/schema/block-ids";
 import { blockIdPlugins } from "./editor/schema/block-ids-plugin";
 import { withoutLeafMarks } from "./editor/schema/leaf-marks";
@@ -204,7 +205,7 @@ import {
   noneInHeaderCells,
   withNullAlignmentsAsNone,
 } from "./table-cell-alignment";
-import { DOCUMENT_LOAD_META, proofTableEditingPlugin } from "./table-editing";
+import { proofTableEditingPlugin } from "./table-editing";
 import { tableMenuPlugin } from "./table-menu";
 import { relaxTableContentCheck, tableRepairPlugin } from "./table-repair";
 import { trailingNewlineInputPlugin } from "./trailing-newline-input";
@@ -427,15 +428,17 @@ export interface ProofEditorHandle extends TypedBlockCommands {
   view: EditorView;
   /** Serialize the current document to markdown via the configured serializer. */
   getMarkdown(): string;
-  /** Replace the current document with parsed markdown. An editor with `'edit'` access writes
-   *  it, so it throws for content the editor may not create yet; one that takes no edits only
-   *  shows it. */
-  setMarkdown(markdown: string): void;
+  /** Replace the current document with parsed markdown, as a load that no Undo takes back
+   *  (./document-load.ts), or as an undo step where the person chose the text (`undoable`). An
+   *  editor with `'edit'` access writes it, so it throws for content the editor may not create
+   *  yet; one that takes no edits only shows it. */
+  setMarkdown(markdown: string, options?: DocumentLoadOptions): void;
   /** Replace the current document with `tree`, a document another reader of the same text has
    *  already built - Dispatch's Go reader of a stored text (`pmdoc.ReadForDisplay`) - as JSON,
-   *  so no parser of this editor's runs. Tolerant of the attributes those readers write, where
-   *  `Schema.nodeFromJSON` is not (./document-json.ts); throws for a node or mark type this
-   *  editor has no schema for, which the host draws in place of the document. */
+   *  so no parser of this editor's runs, as a load that no Undo takes back (./document-load.ts).
+   *  Tolerant of the attributes those readers write, where `Schema.nodeFromJSON` is not
+   *  (./document-json.ts); throws for a node or mark type this editor has no schema for, which
+   *  the host draws in place of the document. */
   setDocumentJSON(tree: DocumentJSON): void;
   /** Top offset of each mark's first span relative to the library root. */
   markOffsets(): Map<string, number>;
@@ -1041,7 +1044,7 @@ async function theConstruction(
       const serializer = editor.ctx.get(serializerCtx);
       return serializer(view.state.doc);
     },
-    setMarkdown(markdown: string): void {
+    setMarkdown(markdown: string, options?: DocumentLoadOptions): void {
       if (view.isDestroyed) return;
       // Markdown import, through a processor of its own over the parse list
       // (./remark-plugins.ts) with the headless engine's document policy: soft line breaks become
@@ -1068,14 +1071,7 @@ async function theConstruction(
       const parsed = withoutLeafMarks(importParser(markdown));
       if (opts.blockSchema && currentAccess === "edit")
         assertCreatable(opts.blockSchema, parsed.content);
-      const { state } = view;
-      // Marked as a load, which repairs no table: `fixTables` waits for the table's first edit
-      // (./table-editing.ts).
-      view.dispatch(
-        state.tr
-          .replaceWith(0, state.doc.content.size, parsed.content)
-          .setMeta(DOCUMENT_LOAD_META, true)
-      );
+      loadDocument(editor.ctx, view, parsed.content, options);
     },
     setDocumentJSON(tree: DocumentJSON): void {
       // No parser runs: the tree is a document already, and this only rebuilds it against this
@@ -1086,13 +1082,7 @@ async function theConstruction(
       const document = withNullAlignmentsAsNone(
         withoutLeafMarks(documentFromJSON(editor.ctx.get(schemaCtx), tree))
       );
-      const { state } = view;
-      // A load too, which repairs no table (./table-editing.ts).
-      view.dispatch(
-        state.tr
-          .replaceWith(0, state.doc.content.size, document.content)
-          .setMeta(DOCUMENT_LOAD_META, true)
-      );
+      loadDocument(editor.ctx, view, document.content);
     },
     markOffsets(): Map<string, number> {
       const offsets = new Map<string, number>();

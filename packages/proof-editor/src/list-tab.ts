@@ -348,10 +348,9 @@ export const listTabPlugin = $prose((ctx) => {
           armListTabExit(view.dom);
           return true;
         }
-        // A description is imported just before the first edit. Never merge that import or
-        // another list key into this key's undo step, in either of the editor's undo managers:
-        // `closeHistory` closes the local step, and `dispatchListKey` the shared one
-        // (./shared-undo.ts).
+        // Each list key is an undo step of its own, never joined to the edits before it, in
+        // either of the editor's undo managers: `closeHistory` closes the local step, and
+        // `dispatchListKey` the shared one (./shared-undo.ts).
         const itemKey = listItemKeyCommand(view, event, itemType, split);
         if (itemKey !== null) {
           return itemKey(view.state, (tr) => dispatchListKey(view, closeHistory(tr)), view);
