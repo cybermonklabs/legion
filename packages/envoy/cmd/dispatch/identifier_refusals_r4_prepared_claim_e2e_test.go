@@ -342,8 +342,8 @@ func r4PreparedClaimTitle(t *testing.T, h *identifierRefusalsHarness, kind, sour
 	}
 
 	run := func(role r4PreparedRole) *r4Observation {
-		obs := r4PreparedNewObservation(role.Name)
 		dbURL, seeded := r4PreparedSeedClaims(t, h, "native-"+kind+"-"+source, variants, kind == "contended")
+		obs := r4PreparedNewObservation(role.Name)
 		stack := r4PreparedStart(t, h, role, r4PreparedStackOptions{DatabaseURL: dbURL, Listener: kind != "unreachable-listener", Label: "claim-" + kind + "-" + source})
 		defer stack.stop(t)
 		assertR4APIHostSeededClaimsPreserved(t, role.Name+" native upgrade", stack.Pool, seeded)
@@ -379,18 +379,32 @@ func r4PreparedClaimTitle(t *testing.T, h *identifierRefusalsHarness, kind, sour
 				win := identifierTimeWindow{Start: time.Now()}
 				ans := stack.call(t, credSharedAgent, route.method, route.path, body, header)
 				win.End = time.Now()
-				r4PreparedObserveAnswer(obs, prefix, route.method, ans, win)
 				if ans.status != wantStatus || ans.code() != wantCode {
 					t.Fatalf("%s %s %s %s: status=%d code=%s, want %d %s", role.Name, kind, variant.name, route.name, ans.status, ans.code(), wantStatus, wantCode)
 				}
-				r4PreparedObserveRows(t, obs, prefix+"|claim_row", []string{"key"}, stack, `
+				claimRows := r4PreparedObserveRows(t, obs, prefix+"|claim_row", []string{"key"}, stack, `
 					select row_to_json(r)::text from (select key, claimed_by, claimed_at from issues where key = $1) r`, issueKey)
+				if len(claimRows) != 1 {
+					t.Fatalf("%s %s: read %d stored claim rows, want 1", role.Name, prefix, len(claimRows))
+				}
+				// The donor and target can hold identical claims, so value matching cannot identify
+				// which issues row the route read.
+				catalog := r4PreparedSourceCatalog{"issues": claimRows}
+				claimTime, ok := catalog.scalar("claimed_at", claimRows[0]["claimed_at"], r4PreparedResource{"issues", claimRows[0]})
+				if !ok {
+					t.Fatalf("%s %s: stored claim has no issues.claimed_at source", role.Name, prefix)
+				}
+				r4PreparedRememberSource(obs, r4TableLocation(prefix+"|claim_row", "key="+issueKey, "claimed_at").canonicalPath(), claimTime)
+				r4PreparedObserveAnswer(obs, prefix, route.method, ans, win)
+				if wantStatus == http.StatusConflict {
+					r4PreparedRememberSource(obs, "answer:"+prefix+":$.claim.at", claimTime)
+				}
 				holder := r4PreparedStoredHolder(t, stack, issueKey)
 				if role.Name == roles.Head.Name {
 					r4PreparedScanClaim(t, prefix, stack, ans, holder)
 				}
 				if wantStatus == http.StatusConflict {
-					r4PreparedRequireClaimAnswer(t, stack, issueKey, ans, variant, kind, role.Name == roles.Head.Name)
+					r4PreparedRequireClaimAnswer(t, stack, issueKey, route.method, ans, variant, kind, role.Name == roles.Head.Name)
 				}
 				if errorText, _ := r4PreparedDecodeMember(ans.body, "error").(string); kind == "unreachable-listener" && !strings.HasPrefix(errorText, r4PreparedUnreachableListenerPrefix) {
 					t.Fatalf("%s unreachable-listener %s %s: the 503 is not fetchHolderLiveness's unreachable-listener answer (%s)", role.Name, variant.name, route.name, r4PreparedShape(errorText))
@@ -413,6 +427,7 @@ func r4PreparedClaimTitle(t *testing.T, h *identifierRefusalsHarness, kind, sour
 						replay := stack.call(t, credSharedAgent, route.method, route.path, body, replayHeader)
 						win.End = time.Now()
 						r4PreparedObserveAnswer(obs, prefix+"|replay prefer="+prefer, route.method, replay, win)
+						r4PreparedRememberSource(obs, "answer:"+prefix+"|replay prefer="+prefer+":$.claim.at", claimTime)
 						if role.Name == roles.Head.Name {
 							r4PreparedScanClaim(t, prefix+" replay", stack, replay, holder)
 						}
@@ -431,7 +446,9 @@ func r4PreparedClaimTitle(t *testing.T, h *identifierRefusalsHarness, kind, sour
 					obs.Probes[prefix+" "+probe] = delta
 				}
 				if route.keyed {
-					r4PreparedObserveRequestKey(t, obs, prefix+"|request_keys", "idempotency_key="+idemKey, stack, idemKey)
+					if r4PreparedObserveRequestKey(t, obs, prefix+"|request_keys", "idempotency_key="+idemKey, stack, idemKey) && wantStatus < 500 {
+						r4PreparedRememberSource(obs, r4TableLocation(prefix+"|request_keys", "idempotency_key="+idemKey, "response.claim.at").canonicalPath(), claimTime)
+					}
 				}
 				r4PreparedEvidence(t, []string{"D25", "D38"}, fmt.Sprintf("role=%s kind=%s source=%s variant=%s route=%s status=%d", role.Name, kind, source, variant.name, route.name, ans.status),
 					"answer_sha="+r4PreparedDigest(string(ans.body)))
@@ -484,7 +501,7 @@ func r4PreparedClaimTitle(t *testing.T, h *identifierRefusalsHarness, kind, sour
 	r4PreparedCompare(t, fmt.Sprintf("claim-title/%s/%s", kind, source), wObs, nil, bObs, hObs, r4ComparisonConfig{}, bToH)
 }
 
-func r4PreparedRequireClaimAnswer(t *testing.T, stack *r4PreparedStack, key string, answer httpAnswer, variant r4PreparedClaimVariant, kind string, prepared bool) {
+func r4PreparedRequireClaimAnswer(t *testing.T, stack *r4PreparedStack, key, method string, answer httpAnswer, variant r4PreparedClaimVariant, kind string, prepared bool) {
 	t.Helper()
 	var rawActor []byte
 	var at time.Time
@@ -518,7 +535,11 @@ func r4PreparedRequireClaimAnswer(t *testing.T, stack *r4PreparedStack, key stri
 	}
 	want := label + " holds the claim on " + key + " as of this read; it changed twice while this request ran, so nothing was applied — read the issue and try again"
 	if kind == "issue-claimed" {
-		want = label + " claimed this issue at " + at.UTC().Format(time.RFC3339) + " and is still running; ask that session to release it, or a human can force the claim"
+		alternative := "or any human can"
+		if method == http.MethodPost || method == http.MethodPut {
+			alternative = "or a human can force the claim"
+		}
+		want = label + " claimed this issue at " + at.UTC().Format(time.RFC3339) + " and is still running; ask that session to release it, " + alternative
 	}
 	if got, _ := r4PreparedDecodeMember(answer.body, "error").(string); got != want {
 		t.Errorf("%s: claim sentence differs from selected title, stored holder and source time (got %s want %s)", variant.name, r4PreparedShape(got), r4PreparedShape(want))
@@ -696,11 +717,12 @@ func r4PreparedClaimHistoricalReplay(t *testing.T, h *identifierRefusalsHarness)
 				replay(hObs, head, entry, entry.hKey)
 			}
 			r4PreparedObserveSources(t, hObs, head)
-			bToH := r4ComparisonConfig{IDBinder: newIdentifierIDBinder()}
+			bToH := r4ComparisonConfig{IDBinder: newIdentifierIDBinder(), TableIDPaths: map[string]string{}}
 			for _, entry := range all {
 				if err := bToH.IDBinder.BindPair(entry.ownKey, entry.hKey, "idempotency key"); err != nil {
 					t.Fatal(err)
 				}
+				bToH.TableIDPaths[entry.claim.name+"|request_keys.headers.Idempotency-Key[0]"] = "idempotency key"
 			}
 			for _, entry := range all {
 				if !entry.claim.loneCR {
