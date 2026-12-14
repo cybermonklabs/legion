@@ -1410,20 +1410,6 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 				"summary": "Edited D11",
 				"actor":   map[string]string{"kind": "session", "id": idRefSharedAgentSess},
 			})
-			firstEdit, _, _ := wEph.Stack.sendBuilt(t, identifierBuiltRequest{
-				Method: http.MethodPost, Path: editPath, Body: string(editBody),
-				Credential: credPersonalPerson, IdempotencyKey: commitK,
-				UserAgent: h.nextUserAgent("d11-commit1-w-" + role),
-			})
-			if firstEdit.status < 200 || firstEdit.status >= 300 {
-				t.Fatalf("W D11 commit legacy filename version status=%d", firstEdit.status)
-			}
-			if err := wEph.Stack.Pool.QueryRow(context.Background(), `SELECT path FROM request_keys WHERE idempotency_key = $1`, commitK).Scan(&storedDocPath); err != nil {
-				t.Fatalf("W D11 read stored committed request_key: %v", err)
-			}
-			if !r4NativeHoldsLoneCR(storedDocPath) {
-				t.Fatalf("W D11 expected committed request_keys.path to hold decoded lone CR")
-			}
 			wEph.stop(t)
 
 			eph = r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
@@ -1434,6 +1420,22 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 				SkipSeedProject: true,
 			})
 			defer eph.stop(t)
+			// Verification places the committed legacy-filename edit on the target build, so its
+			// stored path is the decoded name this build's keyed layer wrote, not W's.
+			firstEdit, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
+				Method: http.MethodPost, Path: editPath, Body: string(editBody),
+				Credential: credPersonalPerson, IdempotencyKey: commitK,
+				UserAgent: h.nextUserAgent("d11-commit1-" + role),
+			})
+			if firstEdit.status < 200 || firstEdit.status >= 300 {
+				t.Fatalf("%s D11 commit legacy filename version status=%d", role, firstEdit.status)
+			}
+			if err := eph.Stack.Pool.QueryRow(context.Background(), `SELECT path FROM request_keys WHERE idempotency_key = $1`, commitK).Scan(&storedDocPath); err != nil {
+				t.Fatalf("%s D11 read stored committed request_key: %v", role, err)
+			}
+			if !r4NativeHoldsLoneCR(storedDocPath) {
+				t.Fatalf("%s D11 expected committed request_keys.path to hold decoded lone CR", role)
+			}
 		} else {
 			eph = r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
 				Role:  role + "-d11",
@@ -1680,6 +1682,8 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 		return out
 	}
 	for _, ctrl := range []struct{ name, value string }{
+		{"ordinary", "KEYORDAA-clean-KEYORDBB"},
+		{"lf", "KEYLFAA\nKEYLFBB"},
 		{"crlf", "KEYCLAA\r\nKEYCLBB"},
 		{"literal", `KEYBSAA\rKEYBSBB`},
 	} {

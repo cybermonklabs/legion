@@ -12,6 +12,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
+	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -1486,13 +1489,14 @@ func r4NativeCaseGitHubNamedVsUnlisted(t *testing.T, h *identifierRefusalsHarnes
 		err error
 	}
 
-	observeBoth := func(t *testing.T, role string, input identifierRoleInput, body string) bothObs {
+	observeBoth := func(t *testing.T, role string, input identifierRoleInput, form, body string, attempt int) bothObs {
 		t.Helper()
 		start := time.Now()
 		gh := r4NativeStartGitHubStandIn(t, repo)
 		installPath := "/repos/" + repo + "/installation"
 		var mu sync.Mutex
 		var failCheckSource, armed, sawGraphQL, holding, checkedSource bool
+		var heldAt time.Time
 		held, release := make(chan struct{}), make(chan struct{})
 		var releaseOnce sync.Once
 		openRelease := func() { releaseOnce.Do(func() { close(release) }) }
@@ -1526,6 +1530,7 @@ func r4NativeCaseGitHubNamedVsUnlisted(t *testing.T, h *identifierRefusalsHarnes
 			case armed && sawGraphQL:
 				holding = true
 				primaryRequests++
+				heldAt = time.Now()
 				mu.Unlock()
 				close(held)
 				<-release
@@ -1547,6 +1552,7 @@ func r4NativeCaseGitHubNamedVsUnlisted(t *testing.T, h *identifierRefusalsHarnes
 			CustomGitHubURL: gh.URL,
 			ExtraEnv: map[string]string{
 				"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "30s",
+				"DISPATCH_PPROF_PORT":                       "0",
 			},
 		})
 		defer eph.stop(t)
@@ -1635,6 +1641,91 @@ func r4NativeCaseGitHubNamedVsUnlisted(t *testing.T, h *identifierRefusalsHarnes
 		case <-time.After(10 * time.Second):
 			t.Fatalf("%s unlisted proxy request was not written", role)
 		}
+		profileLog := eph.Stack.Process.logLines(`msg="dispatch: pprof listening"`)
+		if len(profileLog) != 1 {
+			t.Fatalf("%s shared lookup profile: got %d profiler listening lines, want 1", role, len(profileLog))
+		}
+		listening := pprofListening.FindStringSubmatch(profileLog[0])
+		if listening == nil {
+			t.Fatalf("%s shared lookup profile: profiler log names no loopback endpoint", role)
+		}
+		profileURL := "http://" + listening[1] + "/debug/pprof/goroutine?debug=2"
+		select {
+		case <-release:
+			t.Fatalf("%s shared lookup was released before profile capture", role)
+		default:
+		}
+		captureStart := time.Now()
+		profileResponse, err := eph.Stack.DirectHTTP.Get(profileURL)
+		if err != nil {
+			t.Fatalf("%s fetch held lookup goroutine profile: %v", role, err)
+		}
+		profile, readErr := io.ReadAll(profileResponse.Body)
+		profileResponse.Body.Close()
+		captureEnd := time.Now()
+		select {
+		case <-release:
+			t.Fatalf("%s shared lookup was released during profile capture", role)
+		default:
+		}
+		if err := os.MkdirAll(h.Inputs.EvidenceDir, 0o700); err != nil {
+			t.Fatalf("%s create private profile evidence root: %v", role, err)
+		}
+		profileDir, err := os.MkdirTemp(h.Inputs.EvidenceDir, fmt.Sprintf("r4-github-shared-error-%s-%s-attempt-%d-", form, role, attempt))
+		if err != nil {
+			t.Fatalf("%s create private profile evidence directory: %v", role, err)
+		}
+		profileFile := filepath.Join(profileDir, "goroutine.debug2.txt")
+		if err := os.WriteFile(profileFile, profile, 0o600); err != nil {
+			t.Fatalf("%s retain private goroutine profile: %v", role, err)
+		}
+		profileSHA := hashFileSHA256(t, profileFile)
+		mu.Lock()
+		lookupHeldAt := heldAt
+		heldRequests := primaryRequests
+		mu.Unlock()
+		provenance, err := json.MarshalIndent(map[string]any{
+			"case":                           "r4/github/named-vs-unlisted-shared-error/" + form,
+			"test":                           t.Name(),
+			"mode":                           h.Inputs.Mode,
+			"role":                           role,
+			"attempt":                        attempt,
+			"process_role":                   eph.Stack.Role,
+			"source_commit":                  input.DispatchCommit,
+			"health_commit":                  eph.Stack.Health.Commit,
+			"executable_path":                input.DispatchBin,
+			"executable_sha256":              eph.Stack.BinarySHA,
+			"process_pid":                    eph.Stack.Process.Cmd.Process.Pid,
+			"process_endpoint":               eph.Stack.Process.url(""),
+			"pprof_listening_log":            profileLog[0],
+			"profile_endpoint":               profileURL,
+			"profile_file":                   "goroutine.debug2.txt",
+			"profile_sha256":                 profileSHA,
+			"profile_bytes":                  len(profile),
+			"profile_status":                 profileResponse.StatusCode,
+			"held_lookup_method":             http.MethodGet,
+			"held_lookup_endpoint":           gh.URL + installPath,
+			"held_lookup_requests":           heldRequests,
+			"lookup_held_at":                 lookupHeldAt.UTC(),
+			"capture_started_at":             captureStart.UTC(),
+			"capture_finished_at":            captureEnd.UTC(),
+			"lookup_unreleased_before_fetch": true,
+			"lookup_unreleased_after_fetch":  true,
+		}, "", "  ")
+		if err != nil {
+			t.Fatalf("%s encode private profile provenance: %v", role, err)
+		}
+		if err := os.WriteFile(filepath.Join(profileDir, "provenance.json"), provenance, 0o600); err != nil {
+			t.Fatalf("%s retain private profile provenance: %v", role, err)
+		}
+		t.Logf("r4/github/named-vs-unlisted-shared-error/%s role=%s attempt=%d private_profile=%s/goroutine.debug2.txt profile_bytes=%d profile_sha256=%s",
+			form, role, attempt, filepath.Base(profileDir), len(profile), profileSHA)
+		if readErr != nil {
+			t.Fatalf("%s read held lookup goroutine profile: %v", role, readErr)
+		}
+		if profileResponse.StatusCode != http.StatusOK || len(profile) == 0 {
+			t.Fatalf("%s held lookup goroutine profile: status=%d bytes=%d, want 200 and nonempty profile", role, profileResponse.StatusCode, len(profile))
+		}
 		openRelease()
 		proxy := <-proxyDone
 		if proxy.err != nil {
@@ -1695,7 +1786,7 @@ func r4NativeCaseGitHubNamedVsUnlisted(t *testing.T, h *identifierRefusalsHarnes
 		t.Helper()
 		var out bothObs
 		for attempt := 1; attempt <= 5; attempt++ {
-			out = observeBoth(t, role, input, body)
+			out = observeBoth(t, role, input, form, body, attempt)
 			t.Logf("r4/github/named-vs-unlisted-shared-error/%s role=%s attempt=%d pair_lookup_requests_after_both_complete=%d earlier_successful_lookup_requests=%d earlier_permission_lookup_requests=%d proxy_shared_held_answer=%t",
 				form, role, attempt, out.lookups, out.successfulLookups, out.permissionLookups, out.shared)
 			if out.shared {
@@ -1739,22 +1830,28 @@ func r4NativeCaseGitHubUnlistedMergeBot(t *testing.T, h *identifierRefusalsHarne
 		repo = "acme/r4unlisted"
 		path = "/api/v2/merge-bot/shadow?repo=" + repo + "&day=2026-12-01"
 	)
-	observe := func(t *testing.T, role string, input identifierRoleInput, body string) r4Observation {
+	observe := func(t *testing.T, role string, input identifierRoleInput, stage, body string) r4Observation {
 		t.Helper()
 		start := time.Now()
 		gh := r4NativeStartGitHubStandIn(t, repo)
 		installPath := "/repos/" + repo + "/installation"
+		failedPath := installPath
+		if stage == "workflow-page-response" {
+			failedPath = "/repos/" + repo + "/actions/workflows/.github/workflows/ci.yaml/runs"
+		}
+		var failedRequests atomic.Int64
 		gh.SetHandler(func(w http.ResponseWriter, r *http.Request) bool {
-			if r.Method != http.MethodGet || r.URL.Path != installPath {
+			if r.Method != http.MethodGet || r.URL.Path != failedPath {
 				return false
 			}
+			failedRequests.Add(1)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusUnprocessableEntity)
 			_, _ = io.WriteString(w, body)
 			return true
 		})
 		eph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
-			Role:            role + "-d15-merge-bot",
+			Role:            role + "-d15-merge-bot-" + stage,
 			Input:           input,
 			Rig:             h.Rig,
 			CustomGitHubURL: gh.URL,
@@ -1766,7 +1863,7 @@ func r4NativeCaseGitHubUnlistedMergeBot(t *testing.T, h *identifierRefusalsHarne
 		defer eph.stop(t)
 		ans, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
 			Method: http.MethodGet, Path: path, Credential: credPersonCookie,
-			UserAgent: h.nextUserAgent("d15-merge-bot-" + role),
+			UserAgent: h.nextUserAgent("d15-merge-bot-" + role + "-" + stage),
 		})
 		code, message := r4NativeJSONErrorField(t, ans.body)
 		if role == "W" {
@@ -1776,13 +1873,21 @@ func r4NativeCaseGitHubUnlistedMergeBot(t *testing.T, h *identifierRefusalsHarne
 			}
 			return r4Observation{Role: role}
 		}
-		underlying := "GET " + gh.URL + installPath + ": status 422: " + body
-		if ans.status != http.StatusBadGateway || code != "GITHUB_UNREADABLE" ||
-			!strings.HasPrefix(message, "read the .github/workflows/ci.yaml merge_group runs of "+repo+": ") ||
-			!strings.Contains(message, ".github/workflows/ci.yaml merge_group runs for "+repo+" in [") ||
-			!strings.HasSuffix(message, "page 1: mint installation token: "+underlying) {
-			t.Errorf("%s merge-bot shadow changed ListWorkflowEventRuns wrapping or the installation lookup's fmt.Errorf semantics (status=%d code=%q error_sha256=%s)",
-				role, ans.status, code, sha256HexString(message))
+		wrapping := strings.HasPrefix(message, "read the .github/workflows/ci.yaml merge_group runs of "+repo+": ") &&
+			strings.Contains(message, ".github/workflows/ci.yaml merge_group runs for "+repo+" in [")
+		switch stage {
+		case "installation-lookup":
+			underlying := "GET " + gh.URL + installPath + ": status 422: " + body
+			wrapping = wrapping && strings.HasSuffix(message, "page 1: mint installation token: "+underlying)
+		case "workflow-page-response":
+			wrapping = wrapping && strings.Contains(message, "page 1 (") && strings.HasSuffix(message, ": status 422: "+body)
+			if got := gh.mints.Load(); got != 1 {
+				t.Errorf("%s merge-bot workflow-page fixture minted %d tokens, want 1 successful token setup", role, got)
+			}
+		}
+		if ans.status != http.StatusBadGateway || code != "GITHUB_UNREADABLE" || !wrapping || failedRequests.Load() != 1 {
+			t.Errorf("%s merge-bot %s changed the unlisted failure or did not reach its one supplied response (status=%d code=%q failed_requests=%d error_sha256=%s)",
+				role, stage, ans.status, code, failedRequests.Load(), sha256HexString(message))
 		}
 		var decoded map[string]any
 		if err := json.Unmarshal(ans.body, &decoded); err != nil {
@@ -1796,23 +1901,29 @@ func r4NativeCaseGitHubUnlistedMergeBot(t *testing.T, h *identifierRefusalsHarne
 					"status": float64(ans.status), "content_type": ans.header.Get("Content-Type"), "body": decoded,
 				}}},
 				"github_wire": r4NativeGitHubWireRows(t, gh, start, time.Now(), func(call r4NativeGitHubExchange) bool {
-					return call.method == http.MethodGet && call.target == installPath && call.status == http.StatusUnprocessableEntity
+					target, err := url.ParseRequestURI(call.target)
+					return err == nil && call.method == http.MethodGet && target.Path == failedPath && call.status == http.StatusUnprocessableEntity
 				}),
 			},
+			Probes: map[string]int64{"supplied_failures": failedRequests.Load(), "successful_token_mints": gh.mints.Load()},
 		}
 	}
-	for _, form := range r4NativeGitHubDiagnosticBodies() {
-		t.Run(form.name, func(t *testing.T) {
-			body := `{"message":"` + form.message + `",` + form.separator + `"errors":[],"supplier":"held-lookup"}`
-			var bObs r4Observation
-			if h.Inputs.Mode == idRefModeComplete {
-				observe(t, "W", h.Inputs.Warning, body)
-				bObs = observe(t, "B", h.Inputs.Base, body)
-			}
-			hObs := observe(t, "H", h.Inputs.Head, body)
-			if h.Inputs.Mode == idRefModeComplete {
-				r4NativeAssertCompareTriple(t, "r4/github/unlisted-merge-bot-workflow/"+form.name, nil, bObs, hObs,
-					r4ComparisonConfig{}, r4ComparisonConfig{})
+	for _, stage := range []string{"installation-lookup", "workflow-page-response"} {
+		t.Run(stage, func(t *testing.T) {
+			for _, form := range r4NativeGitHubDiagnosticBodies() {
+				t.Run(form.name, func(t *testing.T) {
+					body := `{"message":"` + form.message + `",` + form.separator + `"errors":[],"supplier":"held-lookup"}`
+					var bObs r4Observation
+					if h.Inputs.Mode == idRefModeComplete {
+						observe(t, "W", h.Inputs.Warning, stage, body)
+						bObs = observe(t, "B", h.Inputs.Base, stage, body)
+					}
+					hObs := observe(t, "H", h.Inputs.Head, stage, body)
+					if h.Inputs.Mode == idRefModeComplete {
+						r4NativeAssertCompareTriple(t, "r4/github/unlisted-merge-bot-workflow/"+stage+"/"+form.name, nil, bObs, hObs,
+							r4ComparisonConfig{}, r4ComparisonConfig{})
+					}
+				})
 			}
 		})
 	}

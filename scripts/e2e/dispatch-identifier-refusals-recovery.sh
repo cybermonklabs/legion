@@ -131,24 +131,59 @@ harness_main() {
   export IDENTIFIER_REFUSALS_RECOVERY_COMMIT=$RECOVERY_COMMIT IDENTIFIER_REFUSALS_RECOVERY_ROLE=$RECOVERY_ROLE
   export IDENTIFIER_REFUSALS_RECOVERY_IMAGE=$RECOVERY_IMAGE IDENTIFIER_REFUSALS_RECOVERY_INDEX_DIGEST=$RECOVERY_INDEX_DIGEST
   export IDENTIFIER_REFUSALS_RECOVERY_EVIDENCE_DIR=/work/out/go
-  say "running TestIdentifierRefusalsRecoveryLive"
+  say "running recovery exercise and oracle controls"
   go -C /work/head/packages/envoy test -tags e2e ./cmd/dispatch/ \
-    -run '^TestIdentifierRefusalsRecoveryLive$' -count=1 -v -timeout=60m 2>&1 |
+    -run '^(TestIdentifierRefusalsRecoveryLive|TestIdentifierRecoveryOraclesRejectCorruption)$' -count=1 -v -timeout=60m 2>&1 |
     tee /work/out/go-test.log | while IFS= read -r line; do say "$line"; done || test_rc=$?
   [ "$test_rc" -eq 0 ] || { say "go test exited $test_rc"; exit "$test_rc"; }
-  missing=$(go_tests_passed /work/out/go-test.log TestIdentifierRefusalsRecoveryLive) ||
+  missing=$(go_tests_passed /work/out/go-test.log TestIdentifierRefusalsRecoveryLive TestIdentifierRecoveryOraclesRejectCorruption) ||
     { say "no --- PASS line for $missing"; exit 1; }
   if grep -Eq -- '^[[:space:]]*--- (FAIL|SKIP):|^FAIL([[:space:]]|$)' /work/out/go-test.log; then
     say "the recovery exercise printed a FAIL or SKIP line"
     exit 1
   fi
   bun -e '
+    const {createHash} = await import("node:crypto");
+    const root = "/work/out/go";
+    const digest = value => createHash("sha256").update(value).digest("hex");
     const report = await Bun.file("/work/out/go/recovery-exercise-report.json").json();
     const ok = report.versions_exit_code === 0 && report.historical_identity_exact === true &&
       report.negative_controls_passed === true && report.sidecar_starts === 1 &&
       report.healthz_commit === process.env.RECOVERY_COMMIT && report.role === process.env.RECOVERY_ROLE &&
-      (report.rehearsal_notice ?? "") === process.env.NOTICE && report.records?.length > 0;
+      (report.rehearsal_notice ?? "") === process.env.NOTICE && report.records?.length === 79 &&
+      report.raw_bindings_complete === true;
     if (!ok) throw new Error("the recovery report does not hold every passed assertion");
+    const raw = await Bun.file(`${root}/recovery-raw-exchanges.json`).json();
+    const keys = await Bun.file(`${root}/recovery-request-keys.json`).json();
+    for (const role of ["W", "H", report.target_label]) {
+      if (!raw.some(exchange => exchange.target_role === role)) throw new Error("an input role has no retained exchanges");
+    }
+    for (const exchange of raw) {
+      if (!Object.hasOwn(exchange, "transfer_encoding")) throw new Error("raw exchange omits transfer encoding");
+      const body = Buffer.from(exchange.response_body_b64 ?? "", "base64");
+      if (digest(body) !== exchange.response_body_sha256 || body.length !== exchange.response_body_len ||
+          (body.at(-1) === 10) !== exchange.response_trailing_lf) throw new Error("raw response bytes do not bind");
+    }
+    for (const key of keys.request_keys) {
+      if (!/^[0-9a-f]{64}$/.test(key.request_digest) || !Object.hasOwn(key, "leased_at") ||
+          key.full_row?.request_digest !== key.request_digest || !Object.hasOwn(key.full_row, "leased_at")) {
+        throw new Error("request key evidence omits digest, lease or full row");
+      }
+    }
+    if (!Array.isArray(keys.request_key_steps) || keys.request_key_steps.length !== 6) {
+      throw new Error("request key evidence omits the six completed step rows");
+    }
+    const index = (await Bun.file(`${root}/recovery-state-index.jsonl`).text()).trim().split("\n").map(line => JSON.parse(line));
+    if (!index.length) throw new Error("before and after state evidence is empty");
+    for (const entry of index) {
+      if (!/^state-[0-9a-f]{64}\.json$/.test(entry.file)) throw new Error("state index has an invalid file");
+      const bytes = await Bun.file(`${root}/${entry.file}`).arrayBuffer();
+      if (digest(Buffer.from(bytes)) !== entry.sha256) throw new Error("state snapshot bytes do not bind");
+      const state = JSON.parse(Buffer.from(bytes).toString("utf8"));
+      for (const table of ["issues", "comments", "events", "request_keys", "request_key_steps"]) {
+        if (!state.rows?.[table]?.Rows) throw new Error("full assertion state is missing");
+      }
+    }
   '
   say "every recovery assertion passed"
   exercise_passed=1

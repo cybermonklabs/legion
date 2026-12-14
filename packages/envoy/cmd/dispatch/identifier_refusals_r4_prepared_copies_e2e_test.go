@@ -81,6 +81,7 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 		transient string
 		cause     string
 		health    string
+		obs       *r4Observation
 		// copies is every table column of the program's database holding the case's tag, with
 		// its row count: the persisted copies of the value.
 		copies map[string]int
@@ -91,6 +92,7 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 		defer stack.stop(t)
 		r4PreparedAwaitDeliverySuccess(t, stack, gh)
 		var out observed
+		out.obs = r4PreparedNewObservation(role.Name)
 		switch name {
 		case "last-error-notification", "last-error-live-frame":
 			prefixLen, _ := r4PreparedCalibrateGraphQL(t, stack, gh)
@@ -115,11 +117,17 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 				Body:   r4PreparedGraphQLErrorBody(r4PreparedCRAtCutMessage(prefixLen, tag)),
 			})
 			out.stored = r4PreparedAwaitLastErrorContaining(t, stack, tag)
+			var raw []byte
 			if name == "last-error-notification" {
-				out.transient = r4PreparedAwaitFreshnessNotification(t, listen, tag)
+				out.transient, raw = r4PreparedAwaitFreshnessNotification(t, listen, tag)
 			} else {
-				out.transient = r4PreparedAwaitFreshnessFrame(t, conn, tag)
+				out.transient, raw = r4PreparedAwaitFreshnessFrame(t, conn, tag)
 			}
+			decoded, err := decodeStrictJSON(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r4PreparedObserveRow(out.obs, "transient", name, map[string]any{"payload": decoded})
 		case "last-error-reads":
 			const tag = "R4P17READ:"
 			gh.setOverride("graphql", &r4PreparedReconcileOverride{
@@ -128,6 +136,19 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 			})
 			out.stored = r4PreparedAwaitLastErrorContaining(t, stack, tag)
 			r4PreparedAssertFreshnessCopies(t, stack, out.stored)
+			for _, path := range []string{
+				"/api/v2/settings/delivery", "/api/v2/delivery/timeline",
+				"/api/v2/delivery/measures", "/api/v2/delivery/pipeline",
+			} {
+				win := identifierTimeWindow{Start: time.Now()}
+				answer := stack.call(t, credPersonalPerson, http.MethodGet, path, "", nil)
+				win.End = time.Now()
+				if answer.status != http.StatusOK {
+					t.Fatalf("%s copies read status=%d", role.Name, answer.status)
+				}
+				r4PreparedObserveAnswer(out.obs, path, http.MethodGet, answer, win)
+			}
+			r4PreparedObserveCopySnapshot(t, out.obs, stack, out.stored)
 		case "cause-healthz":
 			const tag = "R4P17CAUSE:"
 			gh.setOverride("graphql", &r4PreparedReconcileOverride{
@@ -153,6 +174,7 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 			}
 		}
 		out.copies = r4PreparedPersistedCopies(t, stack, r4PreparedCopiesTags[name])
+		r4PreparedObserveSources(t, out.obs, stack)
 		r4PreparedEvidence(t, []string{"D29"}, fmt.Sprintf("role=%s case=%s", role.Name, name),
 			"stored="+r4PreparedShape(out.stored), "transient="+r4PreparedShape(out.transient), "cause="+r4PreparedShape(out.cause))
 		return out
@@ -176,11 +198,11 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 	// transient; github_read_attempts_notify sends the read's name alone. The scan holds every
 	// program to that: any other column holding the value is an unclassified persisted copy.
 	owners := map[string]bool{"delivery_settings.last_error": true, "github_read_attempts.cause": true}
-	copiesObs := func(role string, got *observed) *r4Observation {
+	copiesObs := func(got *observed) *r4Observation {
 		if got == nil {
 			return nil
 		}
-		obs := r4PreparedNewObservation(role)
+		obs := got.obs
 		for _, column := range slices.Sorted(maps.Keys(got.copies)) {
 			r4PreparedObserveRow(obs, "persisted_copies", column, map[string]any{"rows": json.Number(strconv.Itoa(got.copies[column]))})
 		}
@@ -188,7 +210,7 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 			{"stored", got.stored}, {"transient", got.transient}, {"cause", got.cause}, {"health", got.health},
 		} {
 			if copy.value != "" {
-				r4PreparedObserveRow(obs, "copies", "copy="+copy.name, map[string]any{"value": r4PreparedUnclock(copy.value)})
+				r4PreparedObserveRow(obs, "copies", "copy="+copy.name, map[string]any{"value": copy.value})
 			}
 		}
 		return obs
@@ -199,17 +221,18 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 		}
 	}
 	if base != nil {
-		bObs := copiesObs("B", base)
+		bObs := copiesObs(base)
 		var permitted []r4PermittedTransform
 		if name == "last-error-reads" || name == "cause-healthz" {
-			rules := map[string]string{"copy=stored": "P10-last-error", "copy=cause": "P09-cause", "copy=health": "P09-cause-healthz"}
-			for _, row := range bObs.Tables["copies"] {
-				if value, _ := row.Columns["value"].(string); r4PreparedHoldsLoneCR(value) {
-					permitted = append(permitted, r4PreparedLineFeedsAt(rules[row.Key], r4TableLocation("copies", row.Key, "value")))
+			for _, value := range []struct{ rule, text string }{
+				{"P10-last-error", base.stored}, {"P09-cause", base.cause},
+			} {
+				if r4PreparedHoldsLoneCR(value.text) {
+					permitted = append(permitted, r4PreparedPermitCopies(value.rule, bObs, value.text)...)
 				}
 			}
 		}
-		r4PreparedCompare(t, "copies/"+name, copiesObs("W", warning), nil, bObs, copiesObs(roles.Head.Name, &head),
+		r4PreparedCompare(t, "copies/"+name, copiesObs(warning), nil, bObs, copiesObs(&head),
 			r4ComparisonConfig{}, r4ComparisonConfig{Permitted: permitted})
 	}
 
@@ -241,14 +264,13 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 			r4PreparedRequireSame(t, "copies/"+name+"/stored-crlf",
 				base.stored[strings.Index(base.stored, tag):], head.stored[strings.Index(head.stored, tag):])
 		}
-	case "last-error-reads":
-		if base != nil {
-			r4PreparedRequirePrepared(t, "copies/last-error-reads", base.stored, head.stored)
-		}
-	case "cause-healthz":
-		if base != nil {
-			r4PreparedRequirePrepared(t, "copies/cause-healthz/last_error", base.stored, head.stored)
-			r4PreparedRequirePrepared(t, "copies/cause-healthz/cause", base.cause, head.cause)
+	case "last-error-reads", "cause-healthz":
+		for _, value := range []struct{ name, text string }{
+			{"last_error", head.stored}, {"cause", head.cause}, {"health", head.health},
+		} {
+			if r4PreparedHoldsLoneCR(value.text) {
+				t.Errorf("copies/%s: newly stored or served %s holds a lone CR", name, value.name)
+			}
 		}
 	}
 }
@@ -297,7 +319,7 @@ func r4PreparedPersistedCopies(t *testing.T, s *r4PreparedStack, tag string) map
 	return found
 }
 
-func r4PreparedAwaitFreshnessNotification(t *testing.T, conn *pgx.Conn, tag string) string {
+func r4PreparedAwaitFreshnessNotification(t *testing.T, conn *pgx.Conn, tag string) (string, []byte) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), r4PreparedWait)
 	defer cancel()
@@ -313,7 +335,7 @@ func r4PreparedAwaitFreshnessNotification(t *testing.T, conn *pgx.Conn, tag stri
 			t.Fatalf("decode delivery_freshness payload: %v", err)
 		}
 		if row.LastError != nil && strings.Contains(*row.LastError, tag) {
-			return *row.LastError
+			return *row.LastError, []byte(notification.Payload)
 		}
 	}
 }
@@ -347,7 +369,7 @@ func r4PreparedOpenDeliveryLive(t *testing.T, s *r4PreparedStack) *gws.Conn {
 	return conn
 }
 
-func r4PreparedAwaitFreshnessFrame(t *testing.T, conn *gws.Conn, tag string) string {
+func r4PreparedAwaitFreshnessFrame(t *testing.T, conn *gws.Conn, tag string) (string, []byte) {
 	t.Helper()
 	deadline := time.Now().Add(r4PreparedWait)
 	_ = conn.SetReadDeadline(deadline)
@@ -358,12 +380,48 @@ func r4PreparedAwaitFreshnessFrame(t *testing.T, conn *gws.Conn, tag string) str
 				LastError *string `json:"last_error"`
 			} `json:"freshness"`
 		}
-		if err := conn.ReadJSON(&frame); err != nil {
+		_, raw, err := conn.ReadMessage()
+		if err != nil {
 			t.Fatalf("waited for a freshness frame holding %s: %v", tag, err)
 		}
-		if frame.Type == "freshness" && frame.Freshness.LastError != nil && strings.Contains(*frame.Freshness.LastError, tag) {
-			return *frame.Freshness.LastError
+		if err := json.Unmarshal(raw, &frame); err != nil {
+			t.Fatalf("decode freshness frame: %v", err)
 		}
+		if frame.Type == "freshness" && frame.Freshness.LastError != nil && strings.Contains(*frame.Freshness.LastError, tag) {
+			return *frame.Freshness.LastError, raw
+		}
+	}
+}
+
+func r4PreparedObserveCopySnapshot(t *testing.T, obs *r4Observation, stack *r4PreparedStack, lastError string) {
+	t.Helper()
+	conn := r4PreparedOpenDeliveryLive(t, stack)
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(r4PreparedWait))
+	for {
+		_, raw, err := conn.ReadMessage()
+		if err != nil {
+			t.Fatalf("%s read full delivery snapshot: %v", stack.Role, err)
+		}
+		var frame struct {
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal(raw, &frame); err != nil {
+			t.Fatal(err)
+		}
+		if frame.Type == "error" {
+			t.Fatal("delivery snapshot subscription was refused")
+		}
+		if frame.Type != "snapshot" {
+			continue
+		}
+		value, err := decodeStrictJSON(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r4PreparedRequireHolds(t, "copies/live-snapshot/last_error", r4PreparedFindStrings(raw, "last_error"), lastError)
+		r4PreparedObserveRow(obs, "live_snapshot", "timeline", map[string]any{"frame": value})
+		return
 	}
 }
 
@@ -391,9 +449,9 @@ type r4PreparedHistoryFixture struct {
 	artifactID string
 	variants   []*r4PreparedHistoryVariant
 	// lastBEventID is the newest event B wrote, so a case tells H's events from B's.
-	lastBEventID int64
-	// started is before B's first write, so each read's window holds every stored time.
-	started time.Time
+	lastBEventID   int64
+	historicalRows map[string]string
+	started        time.Time
 }
 
 var (
@@ -423,12 +481,9 @@ func r4PreparedHistory(t *testing.T, h *identifierRefusalsHarness, reader r4Prep
 	if r4PreparedHistoryFailed[key] {
 		t.Fatal("the historical fixture failed in an earlier case of this run")
 	}
-	roles := r4PreparedRolesOf(h)
-	if roles.Base == nil {
-		t.Fatal("historical attempt data requires B's unprotected producer (complete mode)")
-	}
+	baseSeed, _ := r4PreparedHistoricalSeedRoles(h)
 	owner := h.ownerT(t)
-	base := r4PreparedStart(owner, h, *roles.Base, r4PreparedStackOptions{Listener: true, NoNATS: true, Label: "history-b"})
+	base := r4PreparedStartHistorical(owner, h, baseSeed, r4PreparedStackOptions{Listener: true, NoNATS: true, Label: "history-b"})
 	// The processes belong to the harness's owner test, so a setup this case fails would leave them
 	// running into every later case's process slots.
 	ready := false
@@ -462,6 +517,8 @@ func r4PreparedHistory(t *testing.T, h *identifierRefusalsHarness, reader r4Prep
 	// historical/broadcast-id-slot covers the identifier slot through broadcast exclusions, which W
 	// and B do store.
 	for _, v := range []struct{ name, title string }{
+		{"ordinary", "R4P17HIST ordinary"},
+		{"mixed", "R4P17HMIXA\r\r\nR4P17HMIXB"},
 		{"lone-cr", "R4P17HISTA\rR4P17HISTB"},
 		{"crlf", "R4P17HCRLF\r\nX"},
 		{"lf", "R4P17HLF\nX"},
@@ -545,6 +602,7 @@ func r4PreparedHistory(t *testing.T, h *identifierRefusalsHarness, reader r4Prep
 			"resume_resolve_error="+r4PreparedShape(variant.storedResumeError),
 			fmt.Sprintf("events=%d comment_events=%d answer_sha=%s", len(variant.storedEvents), len(variant.storedCommentEvents), r4PreparedDigest(string(variant.storedAnswer))))
 	}
+	fixture.historicalRows = r4PreparedHistoricalStorage(t, base, fixture)
 	base.Process.Terminate(owner)
 	base.Process.WaitExit(owner, "stop B after historical seeding")
 	for _, variant := range fixture.variants {
@@ -560,8 +618,6 @@ func r4PreparedHistory(t *testing.T, h *identifierRefusalsHarness, reader r4Prep
 		t.Fatal(err)
 	}
 	fixture.reader = r4PreparedStart(owner, h, reader, r4PreparedStackOptions{Peer: base, Label: "history-reader"})
-	// The reader settles every owed attempt before any case reads, so a B reader a case starts on
-	// this database finds nothing owed to send.
 	for _, variant := range fixture.variants {
 		r4PreparedPoll(t, reader.Name+" settling the owed attempt of "+variant.name, r4PreparedWait, func() (string, bool) {
 			var state string
@@ -579,30 +635,28 @@ func r4PreparedHistory(t *testing.T, h *identifierRefusalsHarness, reader r4Prep
 // r4PreparedHistoryIDForms are broadcast session ids no listener holds a session for: the lone CR
 // and its controls. A send leaves each out and its keyed answer names it by its raw id.
 var r4PreparedHistoryIDForms = []struct{ name, id string }{
-	{"lone-cr", "r4p17-hbc-id\rlone"},
+	{"lone-cr", "R4HBCIDA\rR4HBCIDB"},
 	{"lf", "r4p17-hbc-id\nlf"},
 	{"crlf", "r4p17-hbc-id\r\ncrlf"},
 	{"literal", `r4p17-hbc-id\rliteral`},
 }
 
-// r4PreparedHistoricalBroadcastIDSlot has W and then B store, through their own broadcast
-// producer, keyed broadcasts whose session_ids name each id form: one beside a live session (201,
-// the id in excluded[].session_id) and one alone (400 BROADCAST_EMPTY, the id in its sentence).
-// Each key is stored twice. A B process replays one copy and H, on the same database, the other,
-// under both Prefer settings; H must answer B's bytes exactly, with the stored rows unchanged.
 func r4PreparedHistoricalBroadcastIDSlot(t *testing.T, h *identifierRefusalsHarness) {
 	roles := r4PreparedRolesOf(h)
-	if roles.Base == nil || roles.Warning == nil {
-		t.Fatal("historical broadcast identifier slots need W and B producers (complete mode)")
-	}
-	for _, producer := range []r4PreparedRole{*roles.Warning, *roles.Base} {
+	baseSeed, warningSeed := r4PreparedHistoricalSeedRoles(h)
+	for _, producer := range []r4PreparedRole{warningSeed, baseSeed} {
 		t.Run(producer.Name, func(t *testing.T) {
-			bObs, hObs := r4PreparedNewObservation(roles.Base.Name), r4PreparedNewObservation(roles.Head.Name)
-			stack := r4PreparedStart(t, h, producer, r4PreparedStackOptions{Listener: true, Label: "history-bc-" + producer.Name})
+			bObs, hObs := r4PreparedNewObservation(baseSeed.Name), r4PreparedNewObservation(roles.Head.Name)
+			producerObs := r4PreparedNewObservation(producer.Name)
+			r2Base := r4PreparedNewObservation(baseSeed.Name)
+			r2Head := r4PreparedNewObservation(roles.Head.Name)
+			stack := r4PreparedStartHistorical(t, h, producer, r4PreparedStackOptions{Listener: true, Label: "history-bc-" + producer.Name})
+			defer stack.stop(t)
 			const live = "r4p17-hbc-live"
 			r4PreparedRegister(t, stack, live, nil)
 			type stored struct {
 				prefix, body string
+				identifier   string
 				keys         map[*r4Observation]string
 				broadcasts   map[*r4Observation]string
 			}
@@ -616,13 +670,14 @@ func r4PreparedHistoricalBroadcastIDSlot(t *testing.T, h *identifierRefusalsHarn
 					entry := stored{
 						prefix:     form.name + "|" + shape + "|",
 						body:       r4PreparedJSON(t, map[string]any{"body": "R4 historical broadcast " + form.name, "delivery": "aside", "session_ids": ids}),
+						identifier: form.id,
 						keys:       map[*r4Observation]string{},
 						broadcasts: map[*r4Observation]string{},
 					}
 					for obs, side := range map[*r4Observation]string{bObs: "b", hObs: "h"} {
 						key := fmt.Sprintf("r4p17-hbc-%s-%s-%s-%s", producer.Name, form.name, shape, side)
 						entry.keys[obs] = key
-						first := stack.call(t, credPersonalPerson, http.MethodPost, "/api/v2/broadcasts", entry.body, http.Header{"Idempotency-Key": {key}})
+						first := r4PreparedSendBroadcast(t, producerObs, entry.prefix+"first|"+side, stack, "v2", entry.body, key, "")
 						r4PreparedRequireStoredIDSlot(t, stack, producer.Name, entry.prefix, form.name, form.id, shape, key, first)
 						if id, _ := r4PreparedDecodeMember(first.body, "id").(string); id != "" {
 							entry.broadcasts[obs] = id
@@ -636,24 +691,61 @@ func r4PreparedHistoricalBroadcastIDSlot(t *testing.T, h *identifierRefusalsHarn
 				for _, entry := range all {
 					key := entry.keys[obs]
 					before := r4PreparedKeySnapshot(t, s, key)
+					s.quiesce(t, s.Role+" before historical broadcast replays "+entry.prefix)
+					var beforeEffects identifierEffectSnapshot
+					var listenerBefore int64
+					if obs == hObs && r4PreparedHoldsLoneCR(entry.identifier) {
+						beforeEffects = captureEffectSnapshot(t, context.Background(), s.Pool, s.Probes, []string{"broadcasts", "messages", "message_deliveries"})
+						listenerBefore = r4PreparedListenerCalls(s, "")
+					}
 					for _, prefer := range []string{"", "return=representation"} {
-						r4PreparedSendBroadcast(t, obs, entry.prefix+"replay|prefer="+prefer, s, "v2", entry.body, key, prefer)
+						destination := obs
+						if r4PreparedHoldsLoneCR(entry.identifier) {
+							destination = r2Base
+							if obs == hObs {
+								destination = r2Head
+							}
+						}
+						answer := r4PreparedSendBroadcast(t, destination, entry.prefix+"replay|prefer="+prefer, s, "v2", entry.body, key, prefer)
+						if destination == r2Head {
+							famKeyedAssertPreClaimRefusal(t, "historical/broadcast-id-slot/R2-preclaim/"+entry.prefix,
+								http.StatusBadRequest, "BROADCAST_INPUT", "session_ids[]",
+								r4NativeLoneCRTokens("session_ids[]", entry.identifier), answer, strings.Split(s.Process.Output.String(), "\n"))
+						}
 					}
 					s.quiesce(t, s.Role+" after historical broadcast replays "+entry.prefix)
 					r4PreparedObserveRequestKey(t, obs, entry.prefix+"request_keys", "historical", s, key)
 					if r4PreparedKeySnapshot(t, s, key) != before {
 						t.Errorf("%s historical/broadcast-id-slot %s: the stored request-key row changed during replay", s.Role, entry.prefix)
 					}
+					if obs == hObs && r4PreparedHoldsLoneCR(entry.identifier) {
+						afterEffects := captureEffectSnapshot(t, context.Background(), s.Pool, s.Probes, []string{"broadcasts", "messages", "message_deliveries"})
+						r4PreparedClaimEffects(t, entry.prefix+" R2 preclaim", beforeEffects, afterEffects, "", "", false)
+						if r4PreparedListenerCalls(s, "") != listenerBefore {
+							t.Errorf("historical/broadcast-id-slot/%s: R2 preclaim retry called the listener", entry.prefix)
+						}
+					}
 				}
 			}
+			r4PreparedObserveSources(t, producerObs, stack)
 			stack.Process.Terminate(t)
 			stack.Process.WaitExit(t, "stop producer "+producer.Name)
-			reader := r4PreparedStart(t, h, *roles.Base, r4PreparedStackOptions{Peer: stack, Label: "history-bc-b-on-" + producer.Name})
+			reader := r4PreparedStart(t, h, baseSeed, r4PreparedStackOptions{Peer: stack, Label: "history-bc-b-on-" + producer.Name})
 			replay(bObs, reader)
+			r4PreparedObserveSources(t, bObs, reader)
+			r4PreparedObserveSources(t, r2Base, reader)
 			reader.Process.Terminate(t)
 			reader.Process.WaitExit(t, "stop the B reader on "+producer.Name+"'s keys")
 			head := r4PreparedStart(t, h, roles.Head, r4PreparedStackOptions{Peer: stack, Label: "history-bc-h-on-" + producer.Name})
+			defer head.stop(t)
 			replay(hObs, head)
+			r4PreparedObserveSources(t, hObs, head)
+			r4PreparedObserveSources(t, r2Head, head)
+			for name, answer := range r2Head.Answers {
+				r4PreparedEvidence(t, []string{"D37"}, "historical/broadcast-id-slot/R2-preclaim/"+name,
+					fmt.Sprintf("cause=session_ids-preclaim-rule baseline_status=%d head_status=%d baseline_body_sha=%s head_body_sha=%s",
+						r2Base.Answers[name].Status, answer.Status, r4PreparedDigest(string(r2Base.Answers[name].Body)), r4PreparedDigest(string(answer.Body))))
+			}
 
 			bToH := r4ComparisonConfig{IDBinder: newIdentifierIDBinder()}
 			facts := map[*r4Observation]map[string]r4PreparedBroadcastFacts{bObs: {}, hObs: {}}
@@ -773,6 +865,7 @@ func r4PreparedHistoryReads(t *testing.T, name string, fixture *r4PreparedHistor
 			seen++
 			r4PreparedObserveAnswer(obs, answerName, "WS", httpAnswer{status: http.StatusOK, body: raw}, identifierTimeWindow{Start: win.Start, End: time.Now()})
 		}
+		r4PreparedObserveSources(t, obs, s)
 		return
 	}
 	for _, variant := range fixture.variants {
@@ -805,6 +898,7 @@ func r4PreparedHistoryReads(t *testing.T, name string, fixture *r4PreparedHistor
 			r4PreparedObserveAnswer(obs, prefix, "CLI", httpAnswer{status: status, body: output}, identifierTimeWindow{Start: win.Start, End: time.Now()})
 		}
 	}
+	r4PreparedObserveSources(t, obs, s)
 }
 
 // r4PreparedFindID is the id of a created message or comment: the answer's own id, or its
@@ -882,28 +976,26 @@ var r4PreparedHistoryPassThrough = map[string]bool{"publication": true, "resumed
 
 func r4PreparedHistorical(t *testing.T, h *identifierRefusalsHarness, name string) {
 	roles := r4PreparedRolesOf(h)
+	baseSeed, _ := r4PreparedHistoricalSeedRoles(h)
+	baseFixture := r4PreparedHistory(t, h, baseSeed)
 	fixture := r4PreparedHistory(t, h, roles.Head)
+	r4PreparedAssertHistoricalStorage(t, baseFixture)
+	r4PreparedAssertHistoricalStorage(t, fixture)
 	if r4PreparedHistoryReadCases[name] {
-		bObs, hObs := r4PreparedNewObservation(roles.Base.Name), r4PreparedNewObservation(roles.Head.Name)
-		bObs.Window.Start, hObs.Window.Start = fixture.started, fixture.started
-		// A B process on the same database, without NATS so its outbox publishes nothing, makes
-		// the same reads H makes; H must serve B's stored bytes as B serves them.
-		// One as-of instant for both programs, after every stored write, so each as-of read names
-		// the same moment and its Dispatch-As-Of answer is comparable.
+		bObs, hObs := r4PreparedNewObservation(baseSeed.Name), r4PreparedNewObservation(roles.Head.Name)
+		bObs.Window.Start, hObs.Window.Start = baseFixture.started, fixture.started
 		asOf := time.Now().UTC().Format(time.RFC3339Nano)
-		reader := r4PreparedStart(t, h, *roles.Base, r4PreparedStackOptions{Peer: fixture.reader, NoNATS: true, Label: "history-b-" + name})
-		r4PreparedHistoryReads(t, name, fixture, reader, bObs, asOf)
-		reader.stop(t)
+		r4PreparedHistoryReads(t, name, baseFixture, baseFixture.reader, bObs, asOf)
 		r4PreparedHistoryReads(t, name, fixture, fixture.reader, hObs, asOf)
-		r4PreparedEvidence(t, []string{"D37"}, "historical/"+name+" read on B and H", fmt.Sprintf("answers=%d", len(hObs.Answers)))
+		r4PreparedEvidence(t, []string{"D37"}, "historical/"+name+" read on historical source and target", fmt.Sprintf("answers=%d", len(hObs.Answers)))
 		r4PreparedCompare(t, "historical/"+name, nil, nil, bObs, hObs, r4ComparisonConfig{}, r4ComparisonConfig{})
 	}
 	hObs := r4PreparedNewObservation(roles.Head.Name)
+	r4PreparedAssertHistoricalStorage(t, fixture)
 	hObs.Window.Start = fixture.started
 	hSeqs := r4PreparedHistoryCheck(t, name, fixture, hObs)
 	if r4PreparedHistoryPassThrough[name] {
-		baseFixture := r4PreparedHistory(t, h, *roles.Base)
-		bObs := r4PreparedNewObservation(roles.Base.Name)
+		bObs := r4PreparedNewObservation(baseSeed.Name)
 		bObs.Window.Start = baseFixture.started
 		bSeqs := r4PreparedHistoryCheck(t, name, baseFixture, bObs)
 		r4PreparedEvidence(t, []string{"D37"}, "historical/"+name+" written by a B reader and by H", fmt.Sprintf("tables=%d", len(hObs.Tables)))
@@ -911,19 +1003,53 @@ func r4PreparedHistorical(t *testing.T, h *identifierRefusalsHarness, name strin
 		bToH.TablePermissions = r4PreparedPublishedSeqBindings(bObs, hObs, bSeqs, hSeqs, bToH.IDBinder)
 		r4PreparedCompare(t, "historical/"+name+"/writes", nil, nil, bObs, hObs, r4ComparisonConfig{}, bToH)
 	}
+	r4PreparedAssertHistoricalStorage(t, fixture)
+	r4PreparedAssertHistoricalStorage(t, baseFixture)
 }
 
-// r4PreparedPublishedSeqBindings binds each published event's seq, a generated value, to the seq
-// its own reader's database stores for that event. B's writer appended the events of both
-// databases, and the order its concurrent deliveries committed in sets each event's issue seq, so
-// the two databases' seqs differ; each side must publish its own stored value. It is carried as a
-// core table permission only because that is the core's hook for a per-side check at a table
-// location; it permits no H-caused change. A row of H is the one the comparison pairs with B's
-// row: the same event id, or the id binder pairs with it.
+func r4PreparedHistoricalStorage(t *testing.T, stack *r4PreparedStack, fixture *r4PreparedHistoryFixture) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	for _, variant := range fixture.variants {
+		var snapshot string
+		if err := stack.Pool.QueryRow(context.Background(), `
+			select jsonb_build_object(
+				'message', (select to_jsonb(m) from messages m where m.id = $1),
+				'message_deliveries', (select jsonb_agg(to_jsonb(d) order by d.attempt) from message_deliveries d where d.message_id = $1),
+				'comment_deliveries', (select jsonb_agg(to_jsonb(d) order by d.attempt) from comment_deliveries d where d.comment_id = $2),
+				'request_key', (select to_jsonb(k) from request_keys k where k.idempotency_key = $3),
+				'message_events', (select jsonb_agg(jsonb_build_object('id', e.id, 'type', e.type, 'actor', e.actor,
+					'payload', e.payload, 'notify', e.notify, 'created_at', e.created_at, 'seq', e.seq) order by e.id)
+					from events e where e.type = 'message.delivery' and e.payload::text like '%' || $1::text || '%'),
+				'comment_events', (select jsonb_agg(jsonb_build_object('id', e.id, 'type', e.type, 'actor', e.actor,
+					'payload', e.payload, 'notify', e.notify, 'created_at', e.created_at, 'seq', e.seq) order by e.id)
+					from events e where e.type = 'comment.delivery' and e.payload::text like '%' || $2::text || '%')
+			)::text`, variant.messageID, variant.commentID, variant.idemKey).Scan(&snapshot); err != nil {
+			t.Fatal(err)
+		}
+		out[variant.name] = snapshot
+	}
+	return out
+}
+
+func r4PreparedAssertHistoricalStorage(t *testing.T, fixture *r4PreparedHistoryFixture) {
+	t.Helper()
+	current := r4PreparedHistoricalStorage(t, fixture.reader, fixture)
+	for name, old := range fixture.historicalRows {
+		if current[name] != old {
+			t.Errorf("historical/%s: source rows or stored answer bytes changed (before_sha=%s after_sha=%s)",
+				name, r4PreparedDigest(old), r4PreparedDigest(current[name]))
+		}
+	}
+}
+
+// Concurrent delivery completion assigns owner sequences independently on the two fixtures.
+// Bind each published or copied value to its own stored event, never to a replacement sequence.
 func r4PreparedPublishedSeqBindings(bObs, hObs *r4Observation, bSeqs, hSeqs map[string]int64, binder *identifierIDBinder) []r4TablePermission {
 	var permissions []r4TablePermission
 	for table, rows := range bObs.Tables {
-		if !strings.HasPrefix(table, "published|") {
+		published := strings.HasPrefix(table, "published|")
+		if !published && !strings.HasPrefix(table, "resumed-receipt|") && !strings.HasPrefix(table, "anchor-refreshed|") {
 			continue
 		}
 		hKeys := map[string]bool{}
@@ -932,9 +1058,14 @@ func r4PreparedPublishedSeqBindings(bObs, hObs *r4Observation, bSeqs, hSeqs map[
 		}
 		for _, row := range rows {
 			bID := strings.TrimPrefix(row.Key, "event_id=")
+			column := "event.seq"
+			if !published {
+				bID = fmt.Sprint(row.Columns["id"])
+				column = "seq"
+			}
 			permissions = append(permissions, r4TablePermission{
-				RuleID:   "generated-value-binding/D37 published event.seq = each reader's own stored events.seq (no H transform)",
-				Location: r4TableLocation(table, row.Key, "event.seq"),
+				RuleID:   "generated-value-binding/D37 event.seq = each reader's own stored events.seq (no H transform)",
+				Location: r4TableLocation(table, row.Key, column),
 				Check: func(left, right any) error {
 					hID := bID
 					if !hKeys[row.Key] {
@@ -1045,8 +1176,8 @@ func r4PreparedHistoryCheck(t *testing.T, name string, fixture *r4PreparedHistor
 			if replay.status/100 != 2 {
 				t.Fatalf("%s: kept answer replay status=%d", label, replay.status)
 			}
-			if !bytes.Equal(bytes.TrimRight(replay.body, "\n"), bytes.TrimRight(variant.storedAnswer, "\n")) {
-				t.Errorf("%s: replay differs from B's kept answer (replay sha=%s; kept sha=%s)", label,
+			if !bytes.Equal(replay.body, variant.storedAnswer) {
+				t.Errorf("%s: replay differs from B's kept answer, including its trailing newline (replay sha=%s; kept sha=%s)", label,
 					r4PreparedDigest(string(replay.body)), r4PreparedDigest(string(variant.storedAnswer)))
 			}
 		case "publication":
@@ -1119,12 +1250,12 @@ func r4PreparedHistoryCheck(t *testing.T, name string, fixture *r4PreparedHistor
 			}
 			r4PreparedRequireSame(t, label+"/receipt", strings.Join(variant.storedResumeReceipt, "\n"),
 				strings.Join(r4PreparedFindStrings(payload, "error"), "\n"))
-			receipt, err := decodeStrictJSON(payload)
-			if err != nil {
-				t.Fatalf("%s: decode the resumed receipt: %v", label, err)
-			}
-			r4PreparedObserveRow(obs, "resumed|"+variant.name, "attempt=1", map[string]any{"state": state, "resolve_error": resolveError})
-			r4PreparedObserveRow(obs, "resumed-receipt|"+variant.name, "type=comment.delivery", map[string]any{"payload": receipt})
+			head.quiesce(t, label+" before stored copy observations")
+			r4PreparedObserveRows(t, obs, "resumed|"+variant.name, []string{"comment_id", "target", "attempt"}, head, `
+				select row_to_json(d)::text from comment_deliveries d where comment_id = $1 and attempt = 1 order by target`, variant.resumeCommentID)
+			r4PreparedObserveRows(t, obs, "resumed-receipt|"+variant.name, []string{"id"}, head, `
+				select row_to_json(e)::text from events e where id > $1 and type = 'comment.delivery'
+					and payload::text like '%' || $2 || '%' order by id`, fixture.lastBEventID, variant.resumeCommentID)
 		case "audit":
 			cmd := exec.Command(head.Input.DispatchBin, "delivery-audit", "trace", "--comment", variant.commentID)
 			cmd.Env = []string{"DATABASE_URL=" + head.DatabaseURL, "HOME=" + t.TempDir()}
@@ -1149,13 +1280,29 @@ func r4PreparedHistoryCheck(t *testing.T, name string, fixture *r4PreparedHistor
 			})
 			values := append(r4PreparedFindStrings(payload, "resolve_error"), r4PreparedFindStrings(payload, "error")...)
 			r4PreparedRequireHolds(t, label, values, variant.storedCommentError)
-			refreshed, err := decodeStrictJSON(payload)
-			if err != nil {
-				t.Fatalf("%s: decode the anchor refresh event: %v", label, err)
-			}
-			r4PreparedObserveRow(obs, "anchor-refreshed|"+variant.name, "type=comment.anchor_refreshed", map[string]any{"payload": refreshed})
+			head.quiesce(t, label+" before stored anchor observations")
+			r4PreparedObserveRows(t, obs, "anchor-refreshed|"+variant.name, []string{"id"}, head, `
+				select row_to_json(e)::text from events e where type = 'comment.anchor_refreshed'
+					and payload::text like '%' || $1 || '%' order by id`, variant.commentID)
 		}
 	}
+	for table, rows := range obs.Tables {
+		if !strings.HasPrefix(table, "resumed-receipt|") && !strings.HasPrefix(table, "anchor-refreshed|") {
+			continue
+		}
+		for _, row := range rows {
+			id := fmt.Sprint(row.Columns["id"])
+			var source int64
+			if err := head.Pool.QueryRow(context.Background(), `select seq from events where id = $1`, id).Scan(&source); err != nil {
+				t.Fatal(err)
+			}
+			if fmt.Sprint(row.Columns["seq"]) != strconv.FormatInt(source, 10) {
+				t.Error("historical copied event sequence differs from its source column")
+			}
+			seqs[id] = source
+		}
+	}
+	r4PreparedObserveSources(t, obs, head)
 	return seqs
 }
 

@@ -125,6 +125,7 @@ func r4PreparedNewCauseGitHub(t *testing.T, mode r4PreparedCauseBodyMode) *r4Pre
 	}
 	g.server = githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
+		r4PreparedCaptureRequestClocks(r)
 		block := g.block
 		g.mu.Unlock()
 		if block != "" && strings.HasPrefix(r.URL.Path, block) {
@@ -427,9 +428,9 @@ func r4PreparedRunCause(t *testing.T, h *identifierRefusalsHarness, family githu
 			}
 			prefix := string(mode) + "|"
 			r4PreparedObserveRow(obs, prefix+"github_read_attempts", key, map[string]any{
-				"at": at.UTC().Format(time.RFC3339Nano), "succeeded": false, "cause": r4PreparedUnclock(dbCause),
+				"at": at.UTC().Format(time.RFC3339Nano), "succeeded": false, "cause": dbCause,
 			})
-			r4PreparedObserveRow(obs, prefix+"healthz", key, map[string]any{"state": "failed", "cause": r4PreparedUnclock(healthCause)})
+			r4PreparedObserveRow(obs, prefix+"healthz", key, map[string]any{"state": "failed", "cause": healthCause})
 			// The loop's log line carries the error the read returned, which no conversion touches.
 			lines := stack.Process.logLines("level=", r4PreparedCauseLogMessage[family], r4PreparedCauseLogToken[mode])
 			if len(lines) == 0 {
@@ -439,6 +440,7 @@ func r4PreparedRunCause(t *testing.T, h *identifierRefusalsHarness, family githu
 			}
 			out[mode] = dbCause
 			r4PreparedEvidence(t, []string{"D18", "D38"}, fmt.Sprintf("role=%s family=%s mode=%s", role.Name, family, mode), r4PreparedShape(dbCause))
+			r4PreparedObserveSources(t, obs, stack)
 		}
 		return out
 	}
@@ -446,7 +448,7 @@ func r4PreparedRunCause(t *testing.T, h *identifierRefusalsHarness, family githu
 	var wObs, bObs *r4Observation
 	if roles.Warning != nil {
 		wObs = r4PreparedNewObservation(roles.Warning.Name)
-		collectRole(*roles.Warning, wObs, modes[:1])
+		collectRole(*roles.Warning, wObs, modes)
 	}
 	if roles.Base != nil {
 		bObs = r4PreparedNewObservation(roles.Base.Name)
@@ -465,12 +467,10 @@ func r4PreparedRunCause(t *testing.T, h *identifierRefusalsHarness, family githu
 		}
 	}
 	bToH := r4ComparisonConfig{Permitted: permitted}
-	r4PreparedBindTableTimes(&bToH, bObs, "at")
 	var wToB r4ComparisonConfig
 	var wBase *r4Observation
 	if wObs != nil && bObs != nil {
-		wBase = r4PreparedOnly(bObs, string(modes[0])+"|")
-		r4PreparedBindTableTimes(&wToB, wObs, "at")
+		wBase = bObs
 	}
 	r4PreparedCompare(t, fmt.Sprintf("cause/%s/%s", family, branch), wObs, wBase, bObs, hObs, wToB, bToH)
 }
@@ -557,6 +557,7 @@ func r4PreparedRunCauseRetry(t *testing.T, h *identifierRefusalsHarness, kind st
 				r4PreparedObserveLog(obs, "search-error", lines[len(lines)-1:])
 			}
 		}
+		r4PreparedObserveSources(t, obs, stack)
 		r4PreparedEvidence(t, []string{"D18", "D38"}, fmt.Sprintf("role=%s kind=%s graphql502=%d graphql200=%d", role.Name, kind, got.served502, got.served200),
 			"cause="+r4PreparedShape(got.cause))
 		return obs, got
@@ -606,9 +607,7 @@ func r4PreparedRunCauseRetry(t *testing.T, h *identifierRefusalsHarness, kind st
 			r4PreparedLineFeedsAt("P10-last-error", r4TableLocation("delivery_settings", "singleton=true", "last_error")),
 		}
 	}
-	r4PreparedBindTableTimes(&bToH, bObs, "at", "last_reconcile_at")
 	var wToB r4ComparisonConfig
-	r4PreparedBindTableTimes(&wToB, wObs, "at", "last_reconcile_at")
 	r4PreparedCompare(t, "cause/delivery_reconcile/"+kind, wObs, nil, bObs, hObs, wToB, bToH)
 }
 
@@ -679,9 +678,10 @@ func r4PreparedRunCauseShutdown(t *testing.T, h *identifierRefusalsHarness, fami
 		}
 		if found {
 			r4PreparedObserveRow(obs, "github_read_attempts", key, map[string]any{
-				"at": at.UTC().Format(time.RFC3339Nano), "succeeded": succeeded, "cause": r4PreparedUnclock(cause),
+				"at": at.UTC().Format(time.RFC3339Nano), "succeeded": succeeded, "cause": cause,
 			})
 		}
+		r4PreparedObserveSources(t, obs, stack)
 		r4PreparedEvidence(t, []string{"D18", "D38"}, fmt.Sprintf("role=%s family=%s kind=shutdown attempt_found=%t", role.Name, family, found), "cause="+r4PreparedShape(cause))
 		return obs
 	}
@@ -703,8 +703,6 @@ func r4PreparedRunCauseShutdown(t *testing.T, h *identifierRefusalsHarness, fami
 		}
 	}
 	bToH := r4ComparisonConfig{Permitted: permitted}
-	r4PreparedBindTableTimes(&bToH, bObs, "at")
 	var wToB r4ComparisonConfig
-	r4PreparedBindTableTimes(&wToB, wObs, "at")
 	r4PreparedCompare(t, "cause/"+string(family)+"/shutdown", wObs, nil, bObs, hObs, wToB, bToH)
 }

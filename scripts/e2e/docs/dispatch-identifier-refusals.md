@@ -242,6 +242,9 @@ The test seeds one isolated database (`storetest.Empty`), which it drops at its 
 
 - `H` migrates the same database, and the test asserts that every `W` request key row and stored identifier is unchanged.
   `H` then writes object, 204 and array keys under each `Prefer` setting, recovery, re-read and finished status-change keys, and an abandoned status change.
+  Current `H` stores bare 204 and array answers, with recipient metadata in the private space-bearing stored-successor header, rather than a canonical public envelope.
+  Preferred responses are negotiated from that stored value.
+  The wire-answer migration repairs older canonical rows; that independent migration is not an identifier or R4 exception.
 
 - The recovery container runs `versions` once against that database.
   A nonzero exit, or a `/healthz` commit other than `--recovery-commit`, fails the run.
@@ -253,18 +256,21 @@ Against the recovery image the test asserts:
 
 - Each replay of each `W` and `H` key, with no `Prefer`, with `return=minimal` and with the recipients preference, so with a preference change on retry: exact status, headers and body bytes, trailing newline included.
   It compares against the stored answer, or against `H`'s own replay for the routes that rebuild their answer from the resource (the comment, the re-read and the finished status change).
+  Date presence and buffered HTTP/1.1 Content-Length or chunked transfer encoding are checked independently from the expected body, not copied from the observed answer.
 
 - Each replay writes nothing: the `captureEffectSnapshot` row digests of its default tables and of `artifacts`, `artifact_versions`, `comments`, `asks`, `ask_followers` and `architecture_sources` are equal before and after it.
 
 - Fresh object, 204 and array writes are each written once and replayed under every preference.
 
-- Each abandoned status change resumes once: one more `request_key_steps` row, both issues `in_progress`, and each later replay equal to the stored answer.
+- Each abandoned status change resumes once, preserving existing step rows and key identity while adding exactly one attempt and one step.
+  The full ordered changed entries, issue snapshots, moved values and recipient event values follow the pre-call sequence and independently read source events.
+  Exactly two linked system comments and the expected ordered events are added, and later replays add none.
 
 - A fresh lone-CR label write is accepted and stored byte for byte, with one warning in the recovery log that does not hold the value.
 
 - Historical identity: each request key row that the exercise does not resume, and each stored lone-CR identifier, is byte for byte what it was after `H`, and reads return the exact spellings.
 
-- Negative controls: the comparator refuses a dropped trailing byte, a leaked internal header, an unknown member and a changed recipient, and the versions gate refuses a nonzero exit.
+- Negative controls reject changed or missing Date, length and transfer encoding, dropped bytes, leaked private headers, absent or non-null envelope values, unknown members, changed recipient and status-entry values, missing evidence, duplicate effects and a nonzero versions exit.
 
 The test holds the `architecture-import`, `delivery-reconcile`, `ci-reconcile`, `webhook-redelivery` and `settlement-resumption` duty leases for the whole run (`holdIdleDuties`), so `W`, `H` and the recovery image skip those background passes.
 Before each effect snapshot it waits for live-document settlements to finish (`quiesce`).
@@ -283,11 +289,14 @@ Once the recovery container runs, the launcher reads its `imageID` on the worker
 ### Evidence and verdict
 
 The harness uploads `<--out>/<run>/evidence.tar.gz`.
-It holds the inputs, the image record and index membership, both source archives' digests, both builds' `go version -m`, the `versions` output and exit code, the recovery, `W` and `H` process logs, the `go test -v` output, `recovery-exercise-report.json`, every request and response (`recovery-raw-exchanges.json`) and every stored request key (`recovery-request-keys.json`).
+It holds the inputs, image record and index membership, source archive digests, both builds' `go version -m`, versions output, process logs and `go test -v` output.
+`recovery-raw-exchanges.json` retains original `W`/`H` requests and responses, dynamic `H` references, recovery answers and final historical GETs, with exact body bytes, transfer encoding and operation windows.
+`recovery-request-keys.json` includes complete key rows, digests, leases and step rows.
+`recovery-state-index.jsonl` binds each full before/after row snapshot to its file digest; `recovery-exercise-report.json` binds the asserted records to the raw exchanges.
 The launcher uploads `<--out>/<run>/submitter.tar.gz`: the Job, the pod status with the running `imageID`, the followed harness log and the Job's final conditions.
 It follows the harness log again from the last line's timestamp when the stream ends while the harness still runs, and keeps its record in its scratch directory, naming that directory, when the upload fails.
 Neither upload replaces an object.
-The run passes only when `TestIdentifierRefusalsRecoveryLive` prints `--- PASS` with no `FAIL` or `SKIP` line, the report holds each passed assertion, the Job completes, the running image is bound, and both uploads succeed.
+The run passes only when both `TestIdentifierRefusalsRecoveryLive` and the no-live-input `TestIdentifierRecoveryOraclesRejectCorruption` print `--- PASS` with no `FAIL` or `SKIP`, all 79 original recovery-record bindings and full state evidence validate, the Job completes, the running image is bound, and both uploads succeed.
 Its last line comes from [`lib/run-verdict.sh`](./lib/run-verdict.md#librun-verdictsh).
 With `--role rehearsal`, every line and both archives carry `recovery route rehearsed, not actual future image proved`, and the test labels its target `rehearsal`, never `W`, `R` or `T`.
 
