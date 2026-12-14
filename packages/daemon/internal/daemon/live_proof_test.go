@@ -199,6 +199,60 @@ func (p *liveProof) note(format string, args ...any) {
 	fmt.Printf("   "+format+"\n", args...)
 }
 
+// labelledSteps runs a proof's steps as stalled_work_live_test.go's driver does, for a proof whose
+// script has a control read the line its driver fails at: each step between its `== name` and
+// `ok name (<s>s)` lines, and the first that fails, printing `FAIL name at <assertion> (<s>s)`,
+// stops the proof. test is the proof's test, whose failure ends the step.
+type labelledSteps struct {
+	test     *testing.T
+	failedAt string
+}
+
+// run runs body as the step name and answers whether it passed. A failure body ends with fail
+// names its assertion; any other names none.
+func (s *labelledSteps) run(name string, body func()) bool {
+	s.failedAt = ""
+	started := time.Now()
+	failed := func() {
+		at := s.failedAt
+		if at == "" {
+			at = "none of its named assertions (a wait or a read of its own)"
+		}
+		fmt.Printf("FAIL %s at %s (%ds)\n", name, at, int(time.Since(started).Seconds()))
+	}
+	returned := false
+	defer func() {
+		if !returned {
+			failed()
+		}
+	}()
+	fmt.Printf("== %s\n", name)
+	body()
+	returned = true
+	if s.test.Failed() {
+		failed()
+		return false
+	}
+	fmt.Printf("ok %s (%ds)\n", name, int(time.Since(started).Seconds()))
+	return true
+}
+
+// fail ends the running step at assertion, the name a script's control reads.
+func (s *labelledSteps) fail(assertion, format string, args ...any) {
+	s.test.Helper()
+	s.failedAt = assertion
+	s.test.Fatalf(assertion+": "+format, args...)
+}
+
+// holds waits up to a minute for condition, asking ten times a second, and ends the running step
+// at assertion where it never held.
+func (s *labelledSteps) holds(assertion, what string, condition func() bool) {
+	s.test.Helper()
+	if !testwait.Holds(testwait.Bounded(s.test, time.Minute, time.Second), 100*time.Millisecond, condition) {
+		s.fail(assertion, "%s did not happen within a minute", what)
+	}
+}
+
 // issue is key as GET /legion/v1/state shows it now.
 func (p *liveProof) issue(key string) api.Issue {
 	p.t.Helper()

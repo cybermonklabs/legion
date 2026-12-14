@@ -290,6 +290,7 @@ go_test(
         "basis_seed_who_approved_test.go",
         "basis_stays_scratch_dispatch_test.go",
         "behind_entry_fence_live_test.go",
+        "blocker_merge_live_test.go",
         "blockers_scratch_dispatch_test.go",
         "boot_claim_release_test.go",
         "boot_failure_hold_test.go",

@@ -1,8 +1,8 @@
 // mutate.mjs ROOT CONTROL applies one negative control's mutation to the scratch copy of the
-// checkout at ROOT, which stalled-work.sh makes for that control alone and builds the control's
-// driver from (or a build Job builds driver-<control> from). It never touches
-// the checkout the script runs from. Each mutation replaces exact lines of the daemon's source, each of which must
-// occur exactly once, so a head that moved a line fails the control here rather than running it
+// checkout at ROOT, which a script makes for that control alone and builds the control's driver
+// from (or a build Job builds driver-<control> from). It never touches the checkout the script
+// runs from. Each mutation replaces exact lines of the daemon's source, each of which must occur
+// exactly once, so a head that moved a line fails the control here rather than running it
 // unmutated.
 //
 //   tell-once         packages/daemon/internal/workflow/review.go, recordRound: the pr-blocked
@@ -18,12 +18,27 @@
 //                     fail opens no round, so round 2 is never counted.
 //   conflict-excused  the transition: a round under an open merge request of the head opens no
 //                     round, so the conflict round is never counted.
+//   approval-exact-head
+//                     packages/daemon/internal/classify/decisions.go, ApprovalStands: an approval
+//                     stands at its own head alone, so no merge of the base carries it
+//                     (conflict-accepting.sh, conflict-retro.sh, conflict-reviewing.sh).
+//   carry-ignores-checks
+//                     RoundWaitsOnMergeState: a carried approval waits on no answer of GitHub's
+//                     for its head, so its round ends before the head's checks conclude
+//                     (conflict-reviewing.sh).
+//   blocker-done-only packages/daemon/internal/blockers/blockers.go, finished: a blocker finishes
+//                     at done alone, so its merge ends no wait (blocker-merge.sh).
+//   blocker-any-branch
+//                     workMerged: a merge into any branch ends the wait, the branch of another
+//                     issue among them (blocker-merge.sh).
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const [root, control] = process.argv.slice(2);
 const review = "packages/daemon/internal/workflow/review.go";
 const engine = "packages/daemon/internal/workflow/engine.go";
+const decisions = "packages/daemon/internal/classify/decisions.go";
+const blockers = "packages/daemon/internal/blockers/blockers.go";
 const mutations = {
   "tell-once": {
     file: review,
@@ -71,6 +86,44 @@ const mutations = {
         with:
           "\tif roundFailed && !openMergeForHead(pr) { // scratch-world conflict-excused: a round under an open merge request is no round.\n" +
           "\t\tif err := e.recordRound(ctx, tx, issue, w, open); err != nil {\n",
+      },
+    ],
+  },
+  "approval-exact-head": {
+    file: decisions,
+    edits: [
+      {
+        find: "\treturn reviewed != \"\" && !CodeOnItsWay(pr) && (reviewed == pr.HeadSHA || carried(pr, reviewed))\n",
+        with: "\treturn reviewed != \"\" && !CodeOnItsWay(pr) && reviewed == pr.HeadSHA // scratch-world approval-exact-head: no merge of the base carries an approval.\n",
+      },
+    ],
+  },
+  "carry-ignores-checks": {
+    file: decisions,
+    edits: [
+      {
+        find: "\t\tApprovalStands(*pr, reviewer.Decision.Head) && MergeOutcomeOf(*pr, pr.StateReadAt) != MergeEndsRound && !ConflictRound(*pr)\n",
+        with:
+          "\t\tApprovalStands(*pr, reviewer.Decision.Head) && MergeOutcomeOf(*pr, pr.StateReadAt) != MergeEndsRound && !ConflictRound(*pr) &&\n" +
+          "\t\t!carried(*pr, reviewer.Decision.Head) // scratch-world carry-ignores-checks: a carried approval waits on no check of its head.\n",
+      },
+    ],
+  },
+  "blocker-done-only": {
+    file: blockers,
+    edits: [
+      {
+        find: "\treturn ok && (row.Status == doneStatus || workMerged(row.Merge))\n",
+        with: "\treturn ok && row.Status == doneStatus // scratch-world blocker-done-only: a blocker's merge ends no wait.\n",
+      },
+    ],
+  },
+  "blocker-any-branch": {
+    file: blockers,
+    edits: [
+      {
+        find: "\t\t\tif pull.Base == pull.DefaultBranch && !pull.MergedAt.Before(merge.ReopenedAt) {\n",
+        with: "\t\t\tif !pull.MergedAt.Before(merge.ReopenedAt) { // scratch-world blocker-any-branch: a merge into any branch ends the wait.\n",
       },
     ],
   },

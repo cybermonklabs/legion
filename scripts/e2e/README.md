@@ -111,9 +111,11 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [conflict-no-takeover.sh](docs/conflict-no-takeover.md)
 
-## [conflict-accepting.sh and conflict-retro.sh](docs/conflict-accepting.md)
+## [conflict-accepting.sh, conflict-retro.sh and conflict-reviewing.sh](docs/conflict-accepting.md)
 
 ## [conflict-retro.sh](docs/conflict-retro.md)
+
+## [conflict-reviewing.sh](docs/conflict-reviewing.md)
 
 ## [conflict-merger.sh](docs/conflict-merger.md)
 
@@ -168,6 +170,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 ## [parent-waits.sh](docs/parent-waits.md)
 
 ## [held-merge-close.sh](docs/held-merge-close.md)
+
+## [blocker-merge.sh](docs/blocker-merge.md)
 
 ## [approved-version-news.sh](docs/approved-version-news.md)
 

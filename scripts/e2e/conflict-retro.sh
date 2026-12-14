@@ -1,12 +1,9 @@
 #!/usr/bin/env bash
-# Land an outstanding forward merge in retro after the reviewer's approval and architect's
-# sign-off. The live daemon must ask no new review, then start the merger at the merged head once
-# retro completes. Inputs, external stand-ins and the run are the same as
-# conflict-accepting.sh; CONFLICT_RETRO_EVIDENCE_DIR keeps this proof's transcript and daemon log.
+# Land a merge of the base in retro, after the review App's approval and the architect's sign-off:
+# conflict-accepting.sh --landing retro, with the same inputs and controls. The daemon asks no new
+# review, and the merger merges the merge once its required check passed.
+# CONFLICT_RETRO_EVIDENCE_DIR keeps this proof's transcript and daemon log.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
-# shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
-. "$root/scripts/e2e/lib/live-daemon-proof.sh"
-live_daemon_proof 'conflict retro' conflict-retro TestAForwardMergeInRetroAsksNoReviewLive \
-  "${CONFLICT_RETRO_EVIDENCE_DIR:-}"
+exec bash "$root/scripts/e2e/conflict-accepting.sh" --landing retro "$@"
