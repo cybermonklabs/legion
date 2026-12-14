@@ -82,8 +82,8 @@ func TestAnIssueThatRunsAtTheReleaseKeepsItsWorkingCopy(t *testing.T) {
 // Its control (the check's second): the boot starts each issue of one task that the release before
 // left at a step again at its first step. In workflow's booted (internal/workflow/resume.go), after
 // the status repair, each issue whose plan holds one task standing at a step past its first is
-// started there again (Engine.startAtFirstStep). The subtest of the issue left at its step 2 then
-// fails, because the issue starts again at its first step, the implementer's.
+// moved back to step 1 and started there (a plant). The subtest of the issue left at its step 2
+// then fails, because the issue starts again at its first step, the implementer's.
 func TestAnIssueOfOneTaskGoesOnAcrossTheRelease(t *testing.T) {
 	t.Parallel()
 	ofTwoSteps := []string{"implementer", "reviewer"}

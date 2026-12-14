@@ -1420,7 +1420,7 @@ type RunningStep struct {
 // step of the type implementation, which a merge row carries for this (pods.RunningRow). With no
 // plan rows the one step is the retro's of today's line. It is the one place that reading is
 // made, as StandsAtOf is for the phase, so each reader of a running step (RunningAt, RunsAt,
-// RolesAt, RunWorkerAt, WorkingRoles and the workflow's) answers for such a parent as
+// RolesAt, RunWorkerAt and the workflow's) answers for such a parent as
 // it does on that line, with no case of its own. A read that holds no hold reason (IssueStanding)
 // reads the merge row as it stands, and takes no open step from a held issue. A reader of the
 // task's own place reads the plan rows (StoredPlan.Running, StoredPlan.StoppedRole) or PlacedAtOf.

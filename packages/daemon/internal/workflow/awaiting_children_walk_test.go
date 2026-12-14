@@ -201,6 +201,10 @@ func TestARestartUnderAnOpenChildWaitsOnTheChild(t *testing.T) {
 	engine := returnEngine()
 	root := stoppedAtImplementing(t, pool, engine)
 	mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
+	// Dispatch shows the in_progress the gate's move wrote; this test runs the engine alone.
+	if _, err := pool.Exec(t.Context(), "update issues set dispatch_status = 'in_progress' where key = $1", root.Key); err != nil {
+		t.Fatalf("record the status Dispatch shows: %v", err)
+	}
 	implementers, statuses := len(roleStartsOf(t, pool, root.Key, claim.RoleImplementer)), len(statusWrites(t, pool, root.Key))
 
 	mustTake(t, "version 3", applyFacts(t, pool, engine)("version-3", restartVersion(t, root.Key, root.Generation)))
@@ -225,12 +229,15 @@ func TestARestartUnderAnOpenChildWaitsOnTheChild(t *testing.T) {
 		t.Fatalf("the awaiting-children notices = %+v, want one of the restart held, from implementing", told)
 	}
 
+	mark := lastOutboxID(t, pool)
 	returnsFromChildren(t, pool, engine, root.Key)
 
 	assertWalksAt(t, pool, engine, root.Key, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
-	started := roleStartsOf(t, pool, root.Key, claim.RoleImplementer)
-	if len(started) != implementers+1 || !strings.Contains(started[len(started)-1].Task, restartedBy) {
-		t.Fatalf("the implementer's starts = %+v, want one more, on the task the restart held, which holds %q", started, restartedBy)
+	// The gate's start of the implementer was never sent, so the return's start takes its place in
+	// the queue (record.Postgres.EnqueueStart); the starts since the mark count the return's alone.
+	if started := startsSince(t, pool, root.Key, mark); len(started) != 1 || started[0].Role != claim.RoleImplementer ||
+		!strings.Contains(started[0].Task, restartedBy) {
+		t.Fatalf("the starts of the return = %+v, want the implementer's one, on the task the restart held, which holds %q", started, restartedBy)
 	}
 }
 

@@ -131,12 +131,12 @@ func block(id, text string, needs ...string) plan.Task {
 // A stopped task starts again, when a later version changes it, only where each task it needs is
 // done; else it waits for them, and starts when they are done (startReady). Task a runs, b and d
 // ran and are stopped, d needing a, and c needs a, b and d, so c is the task that merges. A later
-// version that changes b and d starts b again at its first step, under its agent's claim, its pass
+// version that changes b and d starts b again at its place, its one step, under its agent's claim, its pass
 // raised, and d, whose need a is not done, waits at no act with its pass raised and its stop's
 // reason gone. The issue stands in implementing throughout: a runs.
 //
 // The fault it catches is a task that starts again before its needs are done (its control:
-// startAtFirstStep starting the stopped task at its first step whatever its needs, which starts d).
+// restartTask starting the stopped task at its place whatever its needs, which starts d).
 func TestAStoppedTaskStartsAgainOnlyWhereItsNeedsAreDone(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -172,7 +172,7 @@ func TestAStoppedTaskStartsAgainOnlyWhereItsNeedsAreDone(t *testing.T) {
 // A task stopped before its first step went out starts again with its pass where it was, since no
 // run of it ended: task a runs, b, which needs a, waits and is stopped there, at no act, and a
 // later version that changes b ends its stop. b waits for a again, its stop's reason gone and its
-// pass still 0 (startAtFirstStep raises the pass only where the task's place started).
+// pass still 0 (restartTask raises the pass only where the task's place started).
 //
 // The fault it catches is a pass raised for a run that never was (its control: the pass raised by
 // the task's state, for every task that was not waiting, which raises b's to 1).

@@ -497,8 +497,9 @@ func (relaunchSpecs) SpawnSpec(context.Context, supervise.Claim) (runtime.SpawnS
 // operatorsRetries is what the operator's retry answers of the claim of each of roles on
 // LEGION-208, each failed, through the daemon's API over h's rig (api.NewServer), whose facts the
 // rig's engine applies: `POST /legion/v1/operator/claims/{token}/retry`, for each role the status
-// it answers and each fact the route handed the workflow. A claim whose role works a step of the
-// issue where it stands (api's worksPhase) has the issue's held phase retried, which the workflow
+// it answers and each fact the route handed the workflow. A claim whose role holds a held step of
+// the issue, or runs a step where it stands (api's heldTaskOfClaim, record.Issue.RunsAt), has the
+// issue's held phase retried, which the workflow
 // refuses for a parent held for its children, and every other claim is its machine's to relaunch
 // on the fake runtime (api's restartWorkedPhase, machineRetry). The refusal's text is no part of
 // it: it names what the held parent waits before, which names the phase its hold is from
@@ -1012,7 +1013,7 @@ func heldParentReaders() []heldParentReader {
 				h.r.written(t, key, h.r.applying(laterPlan(t, generation, givenTask(t, "Build the widget.", "implementer", "tester", "reviewer")))),
 			}
 		}},
-		{"workflow startAtFirstStep: the owner's stop of the held parent, then a person's todo on the stopped root (releaseHeldRoot) or a later version of the plan that changes the stopped task (afterVersion)", func(t *testing.T, h heldParent) any {
+		{"workflow restartTask: the owner's stop of the held parent, then a person's todo on the stopped root (releaseHeldRoot), which starts nothing of it, or a later version of the plan that changes the stopped task (afterVersion)", func(t *testing.T, h heldParent) any {
 			issue := h.issue(t)
 			stop := h.r.applying(ownersStop(t, issue, "a"))
 			return []string{
@@ -1169,7 +1170,7 @@ func heldParentReaders() []heldParentReader {
 				return fmt.Sprintf("in hand %+v; a fresh read %+v", issue.Running, fresh.Running), nil
 			})
 		}},
-		{"api retryClaim, restartWorkedPhase and worksPhase: the operator's retry of each role's failed claim on the held parent (POST /legion/v1/operator/claims/{token}/retry), in a rig of its own (heldParentOn)", func(t *testing.T, h heldParent) any {
+		{"api retryClaim and restartWorkedPhase: the operator's retry of each role's failed claim on the held parent (POST /legion/v1/operator/claims/{token}/retry), in a rig of its own (heldParentOn)", func(t *testing.T, h heldParent) any {
 			return heldParentOn(t, h.onOldLine()).operatorsRetries(t, roles)
 		}},
 	}

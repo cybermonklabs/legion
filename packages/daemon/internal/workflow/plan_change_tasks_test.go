@@ -314,17 +314,17 @@ func TestALaterVersionAddsChangesAndRemovesTasks(t *testing.T) {
 	}
 }
 
-// A version that changes the stopped task of a held issue starts that task again at its first
-// step, where its needs are done, and the issue's hold goes: of the plan a to e (seedAToE), b done,
-// on its own pull request, and c stopped by its owner, a's implementation, on stepRoot's #42 on the
-// issue's branch, which a took, leaves a done and nothing running, so the issue is held from
-// implementing for the stopped task. A version that changes c's text starts c again at its step,
-// under its own agent, d waits for it, and the issue stands in implementing with no hold. c's start
-// again is the one start the version queues (startsSince), written over c's first start, which no
-// delivery ran (record.Postgres.EnqueueStart).
+// A version that changes a stopped task starts that task again at its place, where its needs are
+// done: of the plan a to e (seedAToE), b done, on its own pull request, and c stopped by its owner at
+// its step 1, a's implementation, on stepRoot's #42 on the issue's branch, which a took, leaves a
+// done and nothing running, and the issue stands in implementing, c's place, with no hold, since a
+// stop holds nothing. A version that changes c's text starts c again at its step, under its own
+// agent, d waits for it, and the issue stands in implementing with no hold. c's start again is the
+// one start the version queues (startsSince), written over c's first start, which no delivery ran
+// (record.Postgres.EnqueueStart).
 //
-// The fault it catches is a held issue that a change of its stopped task leaves held (its control:
-// afterVersion ending no stop of a held issue, under which c stays stopped and the issue held).
+// The fault it catches is a change of a stopped task that leaves it stopped (its control:
+// afterVersion ending no stop, under which c stays stopped and no start is queued).
 func TestAVersionThatChangesTheStoppedTaskStartsItAgain(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -337,8 +337,8 @@ func TestAVersionThatChangesTheStoppedTaskStartsItAgain(t *testing.T) {
 	apply := applyFacts(t, pool, engine)
 	mustTake(t, "the owner's stop of c", apply("stop-c", ownersStop(t, root, "c")))
 	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
-	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || issue.Hold == nil {
-		t.Fatalf("premise: %s once a is done stands in %s (hold %+v), want held for the stopped c", root.Key, issue.Phase, issue.Hold)
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing || issue.Hold != nil {
+		t.Fatalf("premise: %s once a is done stands in %s (hold %+v), want implementing, the stopped c's place, with no hold", root.Key, issue.Phase, issue.Hold)
 	}
 	mark := lastOutboxID(t, pool)
 

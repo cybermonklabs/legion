@@ -345,11 +345,11 @@ func runningRefusal() *intake.Refusal {
 // its steps is refused naming a, and writes nothing. A version that leaves a's block as it is, and
 // changes only the prose outside the task and role blocks, is taken, a goes on at its step, and
 // the run's plan node is written again at that version. A version at or below the one in force,
-// and a version of another document, are refused. A version given while a is stopped that leaves
-// its block as it is
-// is taken and a stays stopped; one with other steps is taken, and starts a again at its first
-// step on the new steps: the hold is cleared, the issue stands in that step's phase, its role is
-// started at a raised entry told why, the pass rises by one, and no pair, round or hook is counted.
+// and a version of another document, are refused. A version given while a is stopped at step 1
+// that leaves its block as it is is taken, a stays stopped and the issue stays at its place with no
+// hold; one with other steps is taken, and starts a again at its place, step 1, on the new steps:
+// the issue stands in that step's phase, its role is started at a raised entry told why, the pass
+// rises by one, and no pair, round or hook is counted.
 // A version that changes a task that is done, or one whose issue left the workflow, is refused.
 func TestALaterVersionChangesAWaitingOrStoppedTask(t *testing.T) {
 	t.Parallel()
@@ -411,10 +411,10 @@ func TestALaterVersionChangesAWaitingOrStoppedTask(t *testing.T) {
 		// and the one row queued is the run's plan node at version 5.
 		mustTake(t, "version 5 with a's block as it is", apply(planID(key, gen, 5), ownersPlan(t, key, gen, 5, built)))
 		still := planStandingOf(t, pool, engine, key, gen)
-		if task := still.task(t); task.State != record.TaskStopped || task.Place != stopped.task(t).Place || still.issue.Phase != phase.Held ||
-			still.outbox != stopped.outbox+1 {
-			t.Fatalf("task a after version 5 = %+v, %s %s, %d outbox rows queued, want it stopped where it stood, the issue held, one row, the plan node",
-				task, key, still.issue.Phase, still.outbox-stopped.outbox)
+		if task := still.task(t); task.State != record.TaskStopped || task.Place != stopped.task(t).Place || still.issue.Phase != phase.Implementing ||
+			still.issue.Hold != nil || still.outbox != stopped.outbox+1 {
+			t.Fatalf("task a after version 5 = %+v, %s %s (hold %+v), %d outbox rows queued, want it stopped where it stood, the issue at its place with no hold, one row, the plan node",
+				task, key, still.issue.Phase, still.issue.Hold, still.outbox-stopped.outbox)
 		}
 		node.Version = 5
 		if nodes := planWrites(t, pool, key); len(nodes) == 0 || !reflect.DeepEqual(nodes[len(nodes)-1], node) {
