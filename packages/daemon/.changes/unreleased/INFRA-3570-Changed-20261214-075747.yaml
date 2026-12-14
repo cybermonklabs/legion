@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  `review_round_cap` counts every round of returned work: a review's request for changes, a
+  tester's fail and the fail of a step of the type review or testing whose agent is not the owner.
+  A round opened while the daemon's request to merge the base forward onto the head stands open
+  counts as any other. The cap's message reads `Issue reached review_round_cap=N: M rounds
+  counted.`, and the prompts say "in place of another round". A worker's own move back still opens
+  no round. The migration 20261214052543 drops `phases.conflict_rounds` and
+  `plan_tasks.conflict_rounds`; its header holds the way back.
+time: 2026-12-14T07:57:47Z
+custom:
+  Issue: INFRA-3570

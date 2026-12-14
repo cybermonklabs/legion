@@ -738,33 +738,29 @@ Legion uses GitHub's own review mechanisms rather than labels:
   That route resolves the change's reasons through recorded results, not through this completion.
 - **Review threads** close one by one, and only once the thread's opener (or, for a thread a bot
   opened, Legion's reviewer, or the implementer on a task with no reviewer step) accepts the reply.
-- One limit flags a loop: after `review_round_cap` counted rounds (three by default) the daemon
+- One limit flags a loop: after `review_round_cap` rounds of returned work (three by default) the daemon
   posts a message on the issue, tells the architect and prompts each agent of the task's
   planning, implementation, testing and review steps: the architect gives its choice of remedy to
   the planner and the tester, who agree on Envoy a revised plan that answers every finding, and
   the implementer, the tester and the reviewer finish it together on Envoy in place of another
-  review round. On a task with no planner step the architect, who writes its plan, revises it.
+  round. On a task with no planner step the architect, who writes its plan, revises it.
   The prompt is kept for that agent's next session, wakes a released one and waits for it, and is
   dropped once an hour has passed since the round or that agent's last ready, whichever is later;
   it stops no worker.
   The message and the prompts go once for each value the cap holds, not on every round past it: a
   cap raised in `legion.yaml` tells again at its new number, a lowered one tells once on the next
-  counted round, and a new generation tells again from its own first crossing. The architect's
-  `pr-blocked` notice comes at that round and again at each counted round after it, never at a
-  conflict round; it names the `legion-stalled-work` skill.
+  round, and a new generation tells again from its own first crossing. The architect's
+  `pr-blocked` notice comes at that round and again at each round after it; it names the
+  `legion-stalled-work` skill.
   At the round cap the architect decides, in the turn the notice wakes, whether to narrow the next
   rounds, split work
   off (into a sibling child, or, on a root, an ask whether the rest needs an issue of its own), or
   let converging rounds run, and posts that decision on the issue. A review's request for changes
-  counts a round.
-  So does the fail of a step of the type review whose agent is not the owner.
-  A tester's fail, the fail of a step of any other type and a move back by a worker or the architect count none.
-  A round counted while the daemon's request to merge the base forward onto the current head is
-  open and not withdrawn is a conflict round, which `review_round_cap` does not count: the
-  implementer answers that request with a forward merge, which no reviewer asked for.
-  A round counted at a head that only conflicts with its base, with no such request open, counts
-  as any other.
-  The cap's message names both numbers, the rounds counted and the conflict rounds left out.
+  counts a round, and so does a tester's fail.
+  So does the fail of a step of the type review or testing whose agent is not the owner.
+  The fail of a step of any other type and a move back by a worker or the architect count none.
+  A round counts at whatever head, also while the daemon's request to merge the base forward onto
+  the head is open.
 - Each move back is counted by its kind, as the pair `<from>-<to>` of the phase it leaves
   and the phase it goes to — `testing-implementing`, `reviewing-implementing`, `merging-implementing`,
   or any other of the 41 moves back a task's line can make, such as `testing-reviewing` on a

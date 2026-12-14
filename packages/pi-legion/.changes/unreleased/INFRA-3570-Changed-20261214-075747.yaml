@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The `request_backward_move` description says that a tester's fail and the fail of a step of the
+  type review or testing each count a round, as a review's request for changes does, and that a
+  move back counts none.
+time: 2026-12-14T07:57:47Z
+custom:
+  Issue: INFRA-3570

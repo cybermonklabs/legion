@@ -1817,11 +1817,12 @@ type PhaseView struct {
 	// "<from>-<to>" as phase.MovePairs() writes the pairs: "testing-implementing",
 	// "reviewing-implementing", "merging-implementing" and the rest. It is absent, and never
 	// `{}`, for an issue that has had no move back, so a reader tells an issue that carries no
-	// counts at all from one whose counts the daemon holds. Rounds beside it counts review rounds
-	// alone, a conflict round included, and Pass counts every move back, where no pair counts a
-	// move made at a conflicting head, since nobody sent the work back. The counts start empty at
-	// the migration that added them and are never filled in from the past, so an issue already in
-	// flight reads counts that add up to less than its `pass`.
+	// counts at all from one whose counts the daemon holds. Rounds beside it counts the rounds of
+	// returned work, each request for changes, tester's fail and failed review or testing step, and
+	// Pass counts every move back, where no pair counts a move made at a conflicting head, since
+	// nobody sent the work back. The counts start empty at the migration that added them and are
+	// never filled in from the past, so an issue already in flight reads counts that add up to less
+	// than its `pass`.
 	BackwardMoves map[string]int `json:"backwardMoves,omitempty"`
 	// passHidden is set on the copy the state route serves a caller below the contract that added
 	// Pass (api's withoutStateMachineFields, below shaping.go's stateMachineContract): that reader
