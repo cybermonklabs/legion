@@ -2,6 +2,7 @@
 -- replaces: 20261201075933_graph_supertags_plan_role.up.sql sha256:de1fcf5c1e8dd0b683c085cf48a98a88396baadceba41fb4b4d94f35ff9dcc3a
 -- replaces: 20261201075933_graph_supertags_plan_role.up.sql sha256:0f2a971b7207506d42078f7ddf5f633fd3c7495bd5bb046dea57f7ad8d1cee0c
 -- replaces: 20261201075933_graph_supertags_plan_role.up.sql sha256:021303c354bdbc00931b34df4341a67f70b489676b10f23037179bcf66f1dccb
+-- replaces: 20261201075933_graph_supertags_plan_role.up.sql sha256:994e293c2f81ed259c92bdae569b632578ab76ffc41cb261aa643797bfcd3611
 --
 -- The block schema moves from version 12 to 13. `pmdoc/schema/blocks.json` gave the schema an
 -- eighth typed block type, `plan_role`, declared last, after `reading`, whose content is `block+`
@@ -10,7 +11,8 @@
 -- `plan_role` block is a role an owner's plan defines: the block's id is the role's name, `type`
 -- the type of its step, `model` its model and its text its prompt. A build of this release reads a
 -- document that holds one and refuses to put one into a document that holds none (pmdoc's
--- refuseUncreatable); later raises moved its creation to version 17 (20261210181500).
+-- refuseUncreatable); later raises moved its creation to version 17 (20261210181500) and then to
+-- 18 (20261211210457).
 --
 -- The raise keeps uncreatable the elements 20261129151022_graph_supertags_decision_reading
 -- stages: the block types `decision` and `reading`, `decision`'s eight attributes (`uncertainty`,
@@ -53,7 +55,7 @@
 -- and installs a store schema above its own version at its own version (pmdoc.Install's
 -- asOfVersion), so it serves its own version, 12, which leaves `plan_role` out, and keeps serving.
 -- No build of this release puts `plan_role` into a document that holds none, so a document holds
--- one only where a build that creates it, at version 17 or later, wrote it. The release before
+-- one only where a build that creates it, at version 18 or later, wrote it. The release before
 -- reads such a document as holding an element it does not know (pmdoc.ErrUnknownElement), which
 -- the document routes answer 409 DOC_NEWER_CONTENT. It reads `decision`, `reading`, their
 -- attributes and `ask`'s `shaped` from version 12 and creates none of them at 12, whether their

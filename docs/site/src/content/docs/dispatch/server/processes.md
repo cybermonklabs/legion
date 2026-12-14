@@ -466,8 +466,11 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A new member is additive and ignorable.
   A route decodes a body into the members it declares and ignores every other one (`api/server.go`, `decodeJSON`;
   the JSON upload, `jsonArtifactUpload`), and logs the ignored top-level names at debug with the route.
-  So a member whose loss changes what a request does (a precondition, a guard, a member that makes the request do something else) ships as a new route, never as a new member:
-  build N would ignore it and do the request without it.
+  So a member whose loss changes what a request does (a precondition, a guard, a member that makes the request do something else) ships as a new route unless the exception below applies:
+  build N would otherwise ignore it and do the request without it.
+  An existing route may take such a member when the caller requests no other change and a server that ignores the member changes nothing.
+  The caller must require an explicit acknowledgement of that member before reporting success, even when the requested change is a no-op.
+  The blocker commands (`dispatch issue blocker add` and `dispatch issue blocker remove`) use this exception: their issue PATCH sends `needs_add` or `needs_remove` without other issue changes, and they require `needs_change` in the answer.
   A member a route stops taking stays declared and is refused by name, so a page or command that still sends it is told rather than silently served without it:
   `primary` on the JSON upload, `idempotency_key` on a broadcast, whose key is the `Idempotency-Key` header.
   A test hook (`/_test/…`, mounted only in a test process, never in a real deployment) refuses every member it does not declare (`decodeJSONTestHook`): no client of another build calls one.
@@ -495,6 +498,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
 - **Response members.**
   A new member is optional to every reader: a page or command of build N+1 works when build N answers without it.
   A member is removed only once no page or command still serving reads it.
+  Keyed array and bodiless answers retain their unnegotiated status, headers and exact body bytes in `request_keys`, so an older server that replays those columns verbatim still answers a bare array or an empty `204`.
+  Recipient negotiation belongs to the server answering the request, not to the key's identity ([Keyed writes](/legion/dispatch/server/keyed-writes/)).
 
 - **Stored documents.**
 
@@ -512,10 +517,12 @@ So for each surface the two builds share, this is what build N+1 may change whil
     During the roll from 15 to 16, every document editor is read-only: while one process registers 16/16 and another 15/12, no page meets the fleet's bounds (Stored documents: the document socket, below), so every page of every document is read-only on every process until the last process of 15 stops, and writable again once every process runs 16.
     A later roll between builds of 16 adds no such freeze.
     After a rollback to 15, a page loaded at 16 stays read-only until it is reloaded, and a reload does not lift the refusal of a document that holds content 15 does not read (`409 DOC_NEWER_CONTENT`).
+    Block schema version 17, this build's, reads `plan_task`'s `issue`, one issue written as `dispatch://<KEY>`, and creates it from version 18, so this build refuses a write that adds `issue` to a document not already holding it ([migration `20261211210457`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261211210457_graph_supertags_plan_task_issue.up.sql)).
     This build reads and creates `decision`, `reading` and `ask`'s `shaped`, which version 12 reads and version 15 creates.
     A build of version 12, 13 or 14 refuses a write that adds any of them to a document not already holding that element.
     It accepts a write that adds one where the document already holds that element, and states none of its typed facts; the drain of `refs_decisions_forms_owed` indexes such a version with this build's pass, which states them ([migration `20261126040100`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261126040100_refs_forms_decisions_relay_trigger.up.sql)).
     The manifest gives each later element, such as the typed block `plan_role` and `check`'s `ci_repo`, its own `since` and `creatable_since`, so a build refuses a write that adds one it reads but may not create yet to a document not already holding it (`internal/dispatch/pmdoc/schema/blocks.json`).
+    [Migration `20261211210457`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261211210457_graph_supertags_plan_task_issue.up.sql) records how version 17 defers the creation of `plan_role` and `ci_repo` from 17 to 18 rather than activating them.
 
   - An element stays readable while stored documents may hold it: no release removes a readable element from the manifest.
     A build that still meets an element it does not know answers `409 DOC_NEWER_CONTENT` for that document, and its document socket closes with `4425` (`contracts.DocumentNewerContentCloseCode`; `DocNewerContent` in the [API error codes](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/apicode/codes.go)).
@@ -687,8 +694,12 @@ Beside the previous release it holds what each issue resolves by its chain (`Tes
 Beside the previous release, [`TestTwoBuildsKeepADependencyBothWays`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/twobuild_dependencies_test.go) checks the dependency list on issues of one project.
 Its `current_server_to_previous_server` case writes the same list under `needs` and `blocked_by` on this server and reads it back under `blocked_by` on the previous server.
 Its `previous_server_to_current_cli` case writes `blocked_by` on the previous server, reads that answer with this tree's `dispatch read`, and checks the `blocked_by` that `dispatch api` prints.
-Its `current_cli_to_previous_server` case sends this tree's `dispatch issue-update --blocked-by` to the previous server and checks both the stored list and the command's `blocked by <key>` output.
-A CLI that sends `needs` alone fails that last case beside a release before `needs`: that release ignores the new member and stores no dependency.
+Its `current_cli_to_previous_server` case runs this tree's `dispatch issue-update` with `--blocked-by` and with `--clear-blocked-by`, and each exits 2 before any HTTP request, names `dispatch issue blocker add` and `dispatch issue blocker remove`, and keeps the issue's nonempty dependency list.
+Against an earlier build that ignores `needs_add` and `needs_remove` and answers without `needs_change`, each blocker command exits 1, says that the server is older than the command and that the links did not change, and keeps that list.
+Both commands cover a request that would change a link and one already satisfied, since an unchanged list alone cannot prove that the server understood the request.
+The case reads `needs` when present, else `blocked_by`, and requires both lists to agree when both are answered.
+It probes each server directly for merge support, requiring it from the current server.
+Against a previous build that supports merges, including the same-tree pairing, the blocker commands instead exit 0 and print the resulting list and the added, removed or unchanged keys; every case keeps at least one dependency.
 It also runs the page admission across the earlier build's departure.
 Beside the previous release, a page of this tree is admitted by that release's numbers, and it stays writable throughout when they are this tree's own.
 The first rollout of the fleet's numbers needs a release before the fleet columns, so `build-dispatch-build.sh` builds the first-rollout build as well, with `--commit edb69e0d7588ec037847182e74a04a343a0664c9` (the release tagged `legion-envoy-v30.20.2`), and the test runs it and holds a page of this tree read-only while that build's process is live and writable once that process has left.

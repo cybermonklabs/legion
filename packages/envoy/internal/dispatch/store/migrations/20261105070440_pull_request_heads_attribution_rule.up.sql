@@ -9,21 +9,22 @@
 --                     before this column has, is the rule that took the first candidate the
 --                     five sources named outright, whatever repository that issue resolved to.
 --
--- A merged row is the one row nothing revisits. An open row comes round every five minutes, but
--- ListStalePullRequestHeads (delivery/pull_request_heads.go) took a merged row only while its
--- checked_at was null, a merge envelope that named a head repository stamps checked_at, and a
--- recorded result reads through only for a commit no head Dispatch knows. So a pull request
--- merged before the attribution changed keeps for ever whatever the rule of its day concluded —
--- for a title that named another repository's issue first, no issue at all, and every
--- `before_merge` result at that merged head reads `older` for ever (INFRA-1240's own witness,
--- example-org/deployment#2131 for INFRA-1219, merged at 2026-11-05T01:09:12Z, is such a row).
+-- Before this migration a merged row was the one row nothing revisited. An open row came round
+-- every five minutes, but ListStalePullRequestHeads (delivery/pull_request_heads.go) took a
+-- merged row only while its checked_at was null, a merge envelope that named a head repository
+-- stamped checked_at, and a recorded result read through only for a commit no head Dispatch
+-- knew. So a pull request merged before the attribution changed kept for ever whatever the rule
+-- of its day concluded — for a title that named another repository's issue first, no issue at
+-- all, and every `before_merge` result at that merged head read `older` for ever (INFRA-1240's
+-- own witness, example-org/deployment#2131 for INFRA-1219, merged at 2026-11-05T01:09:12Z, was
+-- such a row).
 --
--- This column is what bounds the repair. The reconcile takes a merged row credited to nobody
--- whose attribution_rule is below the rule the running build judges by, and the read stamps the
--- row at that rule whether or not it could attribute it, so every row stored before this deploy
--- is re-judged once and then left: one offer per rule version, not a merged row re-read every
--- pass for ever. A later change to the attribution reaches the merged rows already stored by
--- raising that constant by one, which is the only writer that ever revisits one.
+-- This column bounded the repair. The reconcile of this release took a merged row credited to
+-- nobody whose attribution_rule was below the rule the running build judged by, and the read
+-- stamped the row at that rule whether or not it could attribute it, so every row stored before
+-- this deploy was re-judged once and then left: one offer per rule version, not a merged row
+-- re-read every pass for ever. A later change to the attribution reaches the rows already stored
+-- by raising that constant by one (`delivery.ListStalePullRequestHeads`, below).
 --
 -- Adding a column with a constant default writes the catalog alone (Postgres 11 on), so the
 -- statement holds pull_request_heads' ACCESS EXCLUSIVE lock for milliseconds and rewrites no row,
@@ -54,6 +55,7 @@
 -- through the `drop index` and `create index` that follow. The table holds a row per pull request
 -- Dispatch has seen an event for.
 -- replaces: 20261105070440_pull_request_heads_attribution_rule.up.sql sha256:053dc3dd2f6586833dfb6c37f99d7b30de8be4fdcfcd98c09c5f7b9e71b1ee55
+-- replaces: 20261105070440_pull_request_heads_attribution_rule.up.sql sha256:0b7b47e2a0dcf958b92cf96f993433046731f1172e40489d782f4c82ed842151
 alter table pull_request_heads add column attribution_rule integer not null default 0;
 
 -- The merged arm's index follows the arm it serves. pull_request_heads_merged_unread

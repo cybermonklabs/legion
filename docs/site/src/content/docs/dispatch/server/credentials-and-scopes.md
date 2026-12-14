@@ -317,12 +317,17 @@ The check comes before a create's near-copy gate and its other checks of the bod
 Issue creates and patches accept `needs` and `blocked_by` as names for the same dependency list.
 A non-null `needs` takes precedence unless both members carry identical JSON bytes.
 Identical bytes select `blocked_by`, retaining its input and JSON-decoder refusals; equal decoded lists with different whitespace or escape bytes select `needs`.
-The `dispatch` command sends identical bytes under both names, so its writes keep the `blocked_by` refusals.
+The `dispatch issue` command sends identical bytes under both names, so its writes keep the `blocked_by` refusals.
 A null under either name is absent: a null `needs` leaves `blocked_by` to decide, and a patch with both null or absent leaves the dependencies unchanged.
 Either null is allowed beside the status-change options of a v2 issue patch; `[]` under either name clears the list.
 [`issue_relations.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/issue_relations.go) owns the member selection and refusals.
 Answers and state events carry both members with equal arrays over current `issue_links` storage, retaining `blocked_by` in the event index and as the graph edge kind.
 This write path adds no `graph_tuples` rows or projection columns.
+`PATCH /api/v1/issues/{key}` and `PATCH /api/v2/issues/{key}` also take `needs_add` and `needs_remove`, which add and remove the blocked-by links they name and keep every other link the issue holds.
+Each route's entry in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/) and the [HTTP API reference](https://cybermonklabs.github.io/legion/dispatch/reference/api/) gives how many keys each member takes, their refusals, the cycle code and the `needs_change` the answer carries.
+Only a key of `needs_add` is a target: the check before any lock and the check under the locks read those keys alone (`writeNeedsChange` under the locks).
+A key of `needs_remove` gets no check, since removing a link closes no cycle.
+The write takes the dependency locks that a replacement write takes (`lockIssueDependencyWrite`), reads the issue's links under them and merges the change into that read (`mergeNeeds`), so two such writes of one issue run one after the other and each keeps the change of the other.
 A result and its retraction are appended to the check's issue, which a parent of another project can put in another project, and which the path does not name.
 The two results routes, `POST /api/v1/issues/{key}/results` and its dry run (`POST /api/v1/issues/{key}/results/dry-run`), leave out each check of a private project that the credential does not name when they resolve the body's `check`.
 So such a check alone is `400 UNKNOWN_CHECK`, the answer for a check that does not exist, and a `409 CHECK_AMBIGUOUS` names no issue of that project.

@@ -1,5 +1,6 @@
 -- replaces: 20261201193844_graph_supertags_version_15.up.sql sha256:7d0862fd0d3d22c5e20560430470f404a6035a05ab7d84313a1b78a65e7a5723
 -- replaces: 20261201193844_graph_supertags_version_15.up.sql sha256:52b32192184ce040f0ab0a06f4651d2c7fb0e4136cc41d7d2fba784829d2a891
+-- replaces: 20261201193844_graph_supertags_version_15.up.sql sha256:7e6a68fdd4dbefb6092a9d5b6ca303a771131e152a14ad1dfd85684042e0a7a1
 -- 20261201193844_graph_supertags_version_15.up.sql
 --
 -- The block schema moves from version 14 to 15. `pmdoc/schema/blocks.json` declared version 15,
@@ -17,8 +18,9 @@
 -- `ci_repo`, which 20261201081635 adds, read from version 14. A raise of the version by a change
 -- that is not an element's writer sets that element's `creatable_since` to the new version plus one
 -- where it stands at the new version or below, and this release writes neither: the file then
--- created each from 16 (20261210181500 moves both to 17). This migration moves the `creatable_since`
--- of the type node `plan_role` and the attribute node `check/ci_repo` from 15 to 16 and leaves their
+-- created each from 16 (20261210181500 moves both to 17, and 20261211210457 to 18). This
+-- migration moves the `creatable_since` of the type node `plan_role` and the attribute node
+-- `check/ci_repo` from 15 to 16 and leaves their
 -- `since` as it was: a store at version 15 whose nodes kept 15 would have every build of this
 -- release create them. `plan_role`'s attributes `type` and `model` carry no element versions and
 -- follow their type, so their nodes stay as 20261201075933 wrote them.
@@ -67,8 +69,8 @@
 -- and leaves `ci_repo` out, and a build of version 14 reads both. Each reads a document this build
 -- writes with a decision, a reading or an ask's `shaped`, and creates none of them, since their
 -- `creatable_since`, 15, is above its version. None of them creates `plan_role` or `ci_repo`, whose
--- `creatable_since` is 17, and neither does this build, so a document holds one only where a build
--- of version 17 or above wrote it. The way back is the image alone, and the store stays at version
+-- `creatable_since` is 18, and neither does this build, so a document holds one only where a build
+-- of version 18 or above wrote it. The way back is the image alone, and the store stays at version
 -- 15: a build of version 12, 13 or 14 leaves a version schema_migrations records and it has no file
 -- of as it is (pgmigrate.Reconcile) and installs the store's schema at its own version, as above. A
 -- later return to this release finds the migration recorded and runs nothing.

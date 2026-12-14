@@ -17,9 +17,11 @@
 --   title, url         what the event or the App read said, for a reader.
 --   event_at           the pull request's updated_at as the event reported it; an older event
 --                      arriving after a newer one leaves the row as it is.
---   checked_at         the read stamp; a write can clear it to request another reconcile read
---                      (`delivery.ListStalePullRequestHeads`). Elapsed time alone does not
---                      trigger another read.
+--   checked_at         when Dispatch last read the pull request from GitHub: the reconcile or a
+--                      read-through reading it through the App, or a `pull_request` event whose
+--                      own read was complete. Null asks the reconcile to read the row at its next
+--                      pass; `delivery.UpsertPullRequestHead` lists the writes that leave it null.
+--                      Elapsed time alone does not trigger another read.
 --
 -- A new table: nothing existing is read, locked or rewritten, and the release before this one
 -- neither reads nor writes it, so it rolls beside this one
@@ -29,6 +31,7 @@
 -- replaces: 20261102122300_pull_request_heads.up.sql sha256:eb446943d114e8e14518343236da25df0825897cfa8b254c9edc302c3eaa2e3d
 -- replaces: 20261102122300_pull_request_heads.up.sql sha256:93a3c2cc0d3cc13de7de8af4ee4b4d0e20c08d194e60df3e14c6fcad63017cfd
 -- replaces: 20261102122300_pull_request_heads.up.sql sha256:5223eda555b98037553f43f3c05461a782a2570763315bc615755096a25e95de
+-- replaces: 20261102122300_pull_request_heads.up.sql sha256:2136de197e0be3ff984ddb7e9ab0ef3aa55e4431cb8345bfc8060c1df5a94cce
 --
 -- `repo` uses the name the row's writer gives the repository. Read-throughs can also create head
 -- rows without a `pull_request` event.

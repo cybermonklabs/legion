@@ -154,11 +154,13 @@ var (
 	ApprovalWaitsOnHuman = both("APPROVAL_WAITS_ON_HUMAN", http.StatusConflict)
 	ApproverMeOnly       = both("APPROVER_ME_ONLY", http.StatusBadRequest)
 	ArtifactAgentOwned   = both("ARTIFACT_AGENT_OWNED", http.StatusBadRequest)
-	// ArtifactDeleted refuses a read or a write of a document its delete marked. Routes keyed by
-	// the document answer it except delete, restore, events, comments, asks, reviews, check results
-	// and references, and so does an upload under its name or its slug. Its body names who deleted
-	// the document and when (deleted_at, deleted_by) beside the code and the message, which names
-	// the document, who deleted it and when, and says how it comes back (dispatch artifact-restore).
+	// ArtifactDeleted refuses a read or a write of a document its delete marked, and an upload
+	// under its name or its slug. Which routes that reach the document answer it, and what each of
+	// the others answers, is deletedDocumentAnswers (api's deleted_document_routes_test.go), which
+	// TestEveryRouteKeyedByADocumentHasItsDeletedAnswer holds to the mounted routes. Its body
+	// names who deleted the document and when (deleted_at, deleted_by) beside the code and the
+	// message, which names the document, who deleted it and when, and says how it comes back
+	// (dispatch artifact-restore).
 	// The answer carries Cache-Control: no-store, since a browser may keep a 410 that carries no
 	// cache header and read a restored document as deleted. The document websocket's counterpart
 	// is DOCUMENT_DELETED_CLOSE_CODE (4410).

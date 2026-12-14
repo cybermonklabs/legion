@@ -958,8 +958,8 @@ func decodePremortemEntries(raw json.RawMessage) ([]PremortemEntry, string) {
 // entry naming a check of another project, of a retired document or of the document {slug} itself,
 // which the conversion retires, is the store's 400 INVALID_POINTER, naming the entry, its risk and
 // the check, in a dry run as in a real one; no document {slug} of the issue is 404
-// ARTIFACT_NOT_FOUND, a document its delete marked is 410 ARTIFACT_DELETED with the mark, as every
-// route keyed by the document answers it (writeHandlerError), in a dry run as in a real one, and a
+// ARTIFACT_NOT_FOUND, a document its delete marked is 410 ARTIFACT_DELETED with the mark
+// (writeHandlerError), in a dry run as in a real one, and a
 // document that is no pre-mortem, or that something other than a conversion retired, 400
 // ARTIFACT_INPUT; an entry naming a check of a document whose block index is owed is 409
 // BLOCK_INDEX_OWED with its Retry-After, naming the entry, its risk, the document and the owed

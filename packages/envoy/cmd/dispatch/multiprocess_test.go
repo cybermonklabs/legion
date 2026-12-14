@@ -991,6 +991,9 @@ func TestEveryProcessOfAPairReportsALostStream(t *testing.T) {
 	waitForBoth([]string{})
 	bustest.RemoveStream(t, js)
 	waitForBoth([]string{bus.Stream})
+	// The deleted stream was the account's last, and the health wait does not wait for the
+	// goroutine that removes the account's empty directories. The provision must not race it.
+	testnats.AwaitStreamDeleteCleanups(t)
 	bustest.ProvisionStream(t, []string{pair.nats}, testnatsstream.Settings{})
 	waitForBoth([]string{})
 }
