@@ -264,7 +264,8 @@ envoy_token=$(openssl rand -hex 24)
 listener_port=""
 setting_flags PATH="$PATH" HOME=/nonexistent TMPDIR="$work/tmp" \
   ENVOY_MACHINE_ID="e2e-merge-state-$$" NATS_URLS="$nats_url" ENVOY_LISTEN_HOST=127.0.0.1 \
-  ENVOY_API_TOKEN="$envoy_token" ENVOY_WEBHOOKS=github ENVOY_GITHUB_WEBHOOK_SECRET="$webhook_secret"
+  ENVOY_API_TOKEN="$envoy_token" ENVOY_WEBHOOKS=github ENVOY_GITHUB_WEBHOOK_SECRET="$webhook_secret" \
+  ENVOY_VERDICT_APP_ID=2
 start_held listener listener_port ENVOY_LISTEN_FD "${setting_flags[@]}" --env 'PORT={port}' -- "$listener_bin"
 listener_url=http://127.0.0.1:$listener_port
 listener_healthy() {
