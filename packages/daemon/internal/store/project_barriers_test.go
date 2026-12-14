@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -274,5 +275,167 @@ func TestAnExclusiveRerunAfterAFailedRecheckKeepsTheProjectsOfItsAttempt(t *test
 	}
 	if want := []string{"BET ExclusiveLock true", "LEGION ExclusiveLock true"}; !slices.Equal(barriers, want) {
 		t.Fatalf("the exclusive rerun held the barriers %v (projects %v), want %v: it dropped BET, whose tree its attempt resolved", barriers, projects, want)
+	}
+}
+
+// takeOfTheReleaseBefore is the take of a daemon of the release before (C1's and C2's), which runs
+// every write under it: `select legion_take_exclusive($1)` as the first statement of the write.
+const takeOfTheReleaseBefore = "select legion_take_exclusive($1)"
+
+// A daemon of the release before and a daemon of this release on one database exclude each other
+// while the release rolls out. LEGION's old daemon takes its write's lock (takeOfTheReleaseBefore);
+// BET's new daemon's shared fact on BET-1 and its exclusive operation then wait for it, and, the
+// other way round, the old daemon's take waits for BET's shared fact: the old write may write a row
+// of BET's tree (a step resting on BET's issue) and cannot run again on LGT04, so its take holds
+// every project's barrier. Controls: the migration dropping legion_take_exclusive(text), as this
+// pull request's head before the fix did, fails the old take (42883); the take of C2's body (its
+// own project's barrier and legion.apply_fact) lets BET's shared fact run beside it.
+func TestADaemonOfTheReleaseBeforeAndOneOfThisReleaseExcludeEachOther(t *testing.T) {
+	t.Parallel()
+	waitingAt := func(t *testing.T, store *Store, ctx context.Context, done <-chan error, what string) {
+		t.Helper()
+		testwait.WithinPolling(t, 10*time.Second, testwait.Poll, what+" waiting at a barrier or legion.apply_fact", func() bool {
+			select {
+			case err := <-done:
+				t.Fatalf("%s ended while the other daemon's write held its lock: %v", what, err)
+			default:
+			}
+			var n int
+			_ = store.Pool().QueryRow(ctx, `select count(*) from pg_locks where locktype = 'advisory' and not granted
+				and database = (select oid from pg_database where datname = current_database())`).Scan(&n)
+			return n > 0
+		})
+	}
+	t.Run("the old write holds", func(t *testing.T) {
+		for _, fact := range []struct {
+			name  string
+			scope treelock.Scope
+		}{
+			{"BET's shared fact on BET-1", treelock.ForTrees("BET-1")},
+			{"BET's exclusive operation", treelock.Exclusive()},
+		} {
+			t.Run(fact.name, func(t *testing.T) {
+				t.Parallel()
+				legion, bet := twoProjectStores(t)
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				defer cancel()
+				old, err := legion.Pool().BeginTx(ctx, pgx.TxOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer old.Rollback(context.Background())
+				if _, err := old.Exec(ctx, takeOfTheReleaseBefore, "LEGION"); err != nil {
+					t.Fatalf("the take of a daemon of the release before: %v", err)
+				}
+				done := make(chan error, 1)
+				go func() {
+					done <- TransactScoped(ctx, bet.Pool(), fact.name, fact.scope, func(context.Context, pgx.Tx) error { return nil })
+				}()
+				waitingAt(t, bet, ctx, done, fact.name)
+				if err := old.Commit(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if err := <-done; err != nil {
+					t.Fatalf("%s after the old write ended: %v", fact.name, err)
+				}
+			})
+		}
+	})
+	t.Run("the new shared fact holds", func(t *testing.T) {
+		t.Parallel()
+		legion, bet := twoProjectStores(t)
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		held, finish := make(chan struct{}), make(chan struct{})
+		let := sync.OnceFunc(func() { close(finish) })
+		t.Cleanup(let)
+		betDone := make(chan error, 1)
+		go func() {
+			betDone <- TransactScoped(ctx, bet.Pool(), "BET's shared fact on BET-1", treelock.ForTrees("BET-1"), func(context.Context, pgx.Tx) error {
+				close(held)
+				<-finish
+				return nil
+			})
+		}()
+		<-held
+		oldDone := make(chan error, 1)
+		go func() {
+			oldDone <- pgx.BeginTxFunc(ctx, legion.Pool(), pgx.TxOptions{}, func(tx pgx.Tx) error {
+				_, err := tx.Exec(ctx, takeOfTheReleaseBefore, "LEGION")
+				return err
+			})
+		}()
+		waitingAt(t, legion, ctx, oldDone, "the old write's take")
+		let()
+		if err := <-betDone; err != nil {
+			t.Fatal(err)
+		}
+		if err := <-oldDone; err != nil {
+			t.Fatalf("the old write's take after BET's fact ended: %v", err)
+		}
+	})
+}
+
+// An exclusive operation of LEGION writes a row of BET-9, an issue of BET that no row records,
+// while a shared fact of BET holds that issue's key (as an unlabelled issue's update does). The
+// fence reads the row's project from the issue's key where no tree is recorded, refuses the first
+// attempt (LGT04), and the operation runs again holding BET's barrier, so it waits for BET's fact.
+// Control: the exclusive fence passing a row whose issue has no recorded tree, as it did: the write
+// commits while BET's fact still holds BET-9's key (review of #9298, finding 9).
+func TestAnExclusiveWriteOfAnotherProjectsUnrecordedIssueWaitsForItsKey(t *testing.T) {
+	t.Parallel()
+	legion, bet := twoProjectStores(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	held, finish := make(chan struct{}), make(chan struct{})
+	let := sync.OnceFunc(func() { close(finish) })
+	t.Cleanup(let)
+	betDone := make(chan error, 1)
+	betScope := treelock.Scope{Kind: treelock.KindTrees, OptionalIssues: []string{"BET-9"}, IssueKeys: []string{"BET-9"}}
+	go func() {
+		betDone <- TransactScoped(ctx, bet.Pool(), "BET's update of BET-9", betScope, func(ctx context.Context, tx pgx.Tx) error {
+			close(held)
+			<-finish
+			return nil
+		})
+	}()
+	<-held
+	var attempts int
+	legionDone := make(chan error, 1)
+	go func() {
+		legionDone <- TransactScoped(ctx, legion.Pool(), "LEGION's exclusive operation", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+			attempts++
+			_, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+				values ('supervise', 'BET-9', '{}', 0, now(), '')`)
+			return err
+		})
+	}()
+	var ended error
+	endedEarly := false
+	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "LEGION's operation waiting on BET's barrier in exclusive mode", func() bool {
+		select {
+		case ended = <-legionDone:
+			endedEarly = true
+			return true
+		default:
+		}
+		var n int
+		_ = legion.Pool().QueryRow(ctx, `select count(*) from pg_locks where locktype = 'advisory' and classid = 1208004
+			and objid::int = hashtext('BET') and mode = 'ExclusiveLock' and not granted
+			and database = (select oid from pg_database where datname = current_database())`).Scan(&n)
+		return n == 1
+	})
+	let()
+	if err := <-betDone; err != nil {
+		t.Fatal(err)
+	}
+	if endedEarly {
+		t.Fatalf("LEGION's write ended while BET's fact held BET-9's key (err %v, %d attempts)", ended, attempts)
+	}
+	if err := <-legionDone; err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 2 {
+		t.Fatalf("LEGION's operation ran %d times, want 2: refused once by the fence, then holding BET's barrier", attempts)
 	}
 }
