@@ -493,57 +493,51 @@ func TestAnEditsTableCellsTakeTheAlignmentTheirMarkdownReadsBackWith(t *testing.
 	}
 }
 
-// An edit that deletes a task's words before a paragraph of its own, or replaces them with hard
-// breaks, leaves a task whose first paragraph is written as nothing: the edit's settlement clears
-// its box (SettleDerived), its stored text is the plain item that writes the empty paragraph as an
-// empty link, and that text is judged to read back as the settled tree, which holds the empty
-// paragraph and After inside the item.
-func TestAnEditDeletingATasksWordsBeforeAParagraphIsStoredAsAPlainItem(t *testing.T) {
+// The empty link lets both readers keep a box on an emptied task before another paragraph.
+// Settlement must not clear that state before the stored text is judged.
+func TestAnEditDeletingATasksWordsBeforeAParagraphKeepsTheTask(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name string
-		edit treeEdit
-	}{
-		{"Gone deleted", deleting("Gone")},
-		{"Gone replaced by two hard breaks", insertingBreaks("Gone", 2, true, noSoftBreak)},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			before, err := Parse("- [ ] Gone\n\n  After\n")
-			if err != nil {
-				t.Fatal(err)
-			}
-			EnsureBlockIDs(before)
-			previous, err := Render(before)
-			if err != nil {
-				t.Fatal(err)
-			}
-			doc := cloneNode(before)
-			row.edit(t, doc)
-			settled := SettleDerived(before, doc, nil)
-			if checked, task := attrsOf[ListItemAttrs](settled.Children[0].Children[0].Attrs.Core).Checked.Get(); task {
-				t.Errorf("the settled item keeps its box, checked %v", checked)
-			}
-			rendered, err := Render(settled)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if rendered != "- []()\n\n  After\n" {
-				t.Errorf("the settled tree is stored as %q, want %q", rendered, "- []()\n\n  After\n")
-			}
-			verdict, err := RefuseMisreadStored(before, previous, settled, rendered)
-			if err != nil || verdict.Refusal != nil {
-				t.Fatalf("the settled text %q was refused: %v, %v", rendered, verdict.Refusal, err)
-			}
-			back, err := Parse(rendered)
-			if err != nil {
-				t.Fatalf("Parse(%q): %v", rendered, err)
-			}
-			want := &Node{Type: "doc", Children: []*Node{bulletList(false, listItem(true, paragraph(""), paragraph("After")))}}
-			if got, wantTree := itemTreeOf(back), itemTreeOf(want); !reflect.DeepEqual(got, wantTree) {
-				t.Errorf("%q reads back as\n\t%s\nwant\n\t%s", rendered, got, wantTree)
-			}
-		})
+	for _, state := range []struct {
+		box     string
+		checked bool
+	}{{"[ ]", false}, {"[x]", true}} {
+		for _, row := range []struct {
+			name string
+			edit treeEdit
+		}{
+			{"Gone deleted", deleting("Gone")},
+			{"Gone replaced by two hard breaks", insertingBreaks("Gone", 2, true, noSoftBreak)},
+		} {
+			t.Run(state.box+"/"+row.name, func(t *testing.T) {
+				t.Parallel()
+				before, err := Parse("- " + state.box + " Gone\n\n  After\n")
+				if err != nil {
+					t.Fatal(err)
+				}
+				EnsureBlockIDs(before)
+				previous := mustRender(t, before)
+				doc := cloneNode(before)
+				row.edit(t, doc)
+				settled := SettleDerived(before, doc, nil)
+				if checked, task := attrsOf[ListItemAttrs](settled.Children[0].Children[0].Attrs.Core).Checked.Get(); !task || checked != state.checked {
+					t.Errorf("the settled item has checked %v (task %v), want %v", checked, task, state.checked)
+				}
+				rendered := mustRender(t, settled)
+				if want := "- " + state.box + " []()\n\n  After\n"; rendered != want {
+					t.Errorf("the settled tree is stored as %q, want %q", rendered, want)
+				}
+				verdict, err := RefuseMisreadStored(before, previous, settled, rendered)
+				if err != nil || verdict.Refusal != nil {
+					t.Fatalf("the settled text %q was refused: %v, %v", rendered, verdict.Refusal, err)
+				}
+				back, err := Parse(rendered)
+				if err != nil {
+					t.Fatalf("Parse(%q): %v", rendered, err)
+				}
+				want := &Node{Type: "doc", Children: []*Node{bulletList(false, taskItem(state.checked, paragraph(""), paragraph("After")))}}
+				treeWriting{writer: "Go", markdown: rendered}.check(t, "Go", back, want)
+			})
+		}
 	}
 }
 
@@ -567,5 +561,72 @@ func TestASplicesEmptyHalfBeforeAParagraphInAnItemGoes(t *testing.T) {
 	}
 	if rendered := mustRender(t, settled); rendered != "- a\n\n  b\n- two\n" {
 		t.Errorf("the settlement renders as %q, want %q", rendered, "- a\n\n  b\n- two\n")
+	}
+}
+
+// An item whose leading run holds two paragraphs written as nothing, empty or of hard breaks alone,
+// before After is stored as every writer writes it, each paragraph of the run as an empty link,
+// and the write's checks take it holding every one of them: a whole document's write
+// (ParseForWrite), an edit's stored text (SettleDerived, RefuseMisreadStored) and an accept's
+// settlement (AgreeWithReadBack), which keeps each paragraph the item holds under a block id.
+func TestALeadingRunOfEmptyParagraphsIsStoredWhole(t *testing.T) {
+	t.Parallel()
+	hardBreak := &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}}
+	for _, row := range []struct {
+		name  string
+		first func() *Node
+	}{
+		{"two empty paragraphs", func() *Node { return paragraph("") }},
+		{"a paragraph of a hard break and an empty one", func() *Node { return &Node{Type: "paragraph", Children: []*Node{hardBreak}} }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			want := &Node{Type: "doc", Children: []*Node{bulletList(false, listItem(true, paragraph(""), paragraph(""), paragraph("After")))}}
+			doc := &Node{Type: "doc", Children: []*Node{bulletList(false, listItem(false, row.first(), paragraph(""), paragraph("After")))}}
+			EnsureBlockIDs(doc)
+			markdown := mustRender(t, doc)
+			if markdown != "- []()\n\n  []()\n\n  After\n" {
+				t.Errorf("Render = %q, want %q", markdown, "- []()\n\n  []()\n\n  After\n")
+			}
+			read, err := ParseForWrite(markdown, nil)
+			if err != nil {
+				t.Fatalf("ParseForWrite(%q): %v", markdown, err)
+			}
+			treeWriting{writer: "Go", markdown: markdown}.check(t, "Go", read, want)
+			if err := RefuseMisreadDocument(doc); err != nil {
+				t.Errorf("RefuseMisreadDocument: %v", err)
+			}
+
+			before, err := Parse("- Gone\n\n  Y\n\n  After\n")
+			if err != nil {
+				t.Fatal(err)
+			}
+			EnsureBlockIDs(before)
+			edited := cloneNode(before)
+			item := edited.Children[0].Children[0]
+			item.Children[0].Children = row.first().Children
+			item.Children[1].Children = nil
+			settled := SettleDerived(before, edited, nil)
+			stored := mustRender(t, settled)
+			verdict, err := RefuseMisreadStored(before, mustRender(t, before), settled, stored)
+			if err != nil || verdict.Refusal != nil {
+				t.Fatalf("the edit's stored text %q was refused: %v, %v", stored, verdict.Refusal, err)
+			}
+			back, err := Parse(stored)
+			if err != nil {
+				t.Fatalf("Parse(%q): %v", stored, err)
+			}
+			treeWriting{writer: "Go", markdown: stored}.check(t, "Go", back, want)
+
+			for _, halves := range []bool{false, true} {
+				agreed := AgreeWithReadBack(before, edited, 0, 0, halves)
+				if got := len(agreed.Children[0].Children[0].Children); got != 3 {
+					t.Errorf("AgreeWithReadBack with halves %v leaves the item %d blocks, want its 3", halves, got)
+				}
+				if rendered := mustRender(t, agreed); rendered != "- []()\n\n  []()\n\n  After\n" {
+					t.Errorf("AgreeWithReadBack with halves %v renders as %q", halves, rendered)
+				}
+			}
+		})
 	}
 }

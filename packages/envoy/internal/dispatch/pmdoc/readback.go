@@ -493,10 +493,11 @@ func spreadDifferences(doc, back *Node, first, last int, visit func(node, read *
 var spreadAside = skip{names: map[string]bool{"spread": true}}
 
 // dropUnwrittenHalves takes out of node, and the blocks under it, each empty paragraph without a
-// block id that writtenChildren leaves out but for a list item's first paragraph before a paragraph,
-// which the renderer writes as an empty link (writesEmptyFirstParagraph): an empty half Splice left
-// there holds nothing the replacement wrote, and kept it would write an empty paragraph ahead of
-// the replacement's text that neither the document before nor the replacement held.
+// block id that writtenChildren leaves out but for the paragraphs of a list item's leading run
+// before a paragraph, which the renderer writes as empty links (writesEmptyFirstParagraph): an empty
+// half Splice left there holds nothing the replacement wrote, and kept it would write an empty
+// paragraph ahead of the replacement's text that neither the document before nor the replacement
+// held.
 func dropUnwrittenHalves(node *Node) {
 	if isTextblock(node.Type) {
 		return
@@ -529,26 +530,19 @@ func blockSpreadDifferences(node, back *Node, visit func(node, read *Node)) {
 // written, except where the parser reads one as the browser editor does (emptyParagraphFirst), as
 // its container's only child, ahead of a list item's first block when that is not a paragraph, and
 // ahead of the first block of a typed block whose schema opens with a paragraph
-// (opensWithAParagraph), which both parsers fill in again; and except a list item's first paragraph
-// written as nothing before a paragraph, which is written as an empty link, the paragraphs written
-// as nothing between the two then writing no line (writesEmptyFirstParagraph). That run is judged
-// by writtenAsNothing, so a raw tree's paragraph of hard breaks alone answers as the rendering's
-// empty one does.
+// (opensWithAParagraph), which both parsers fill in again; and except each paragraph of a list
+// item's leading run of paragraphs written as nothing before a paragraph, each written as an empty
+// link (writesEmptyFirstParagraph). That run is judged by writtenAsNothing, so a raw tree's
+// paragraph of hard breaks alone answers as the rendering's empty one does.
 func writtenChildren(node *Node) []*Node {
 	only := len(node.Children) == 1
 	fills := node.Type == "list_item" || opensWithAParagraph(node.Type)
-	keepsFirst := writesEmptyFirstParagraph(node)
-	leading := keepsFirst
+	leading := writesEmptyFirstParagraph(node)
 	written := make([]*Node, 0, len(node.Children))
 	for index, child := range node.Children {
-		if leading && index > 0 {
-			if writtenAsNothing(child) {
-				continue
-			}
-			leading = false
-		}
+		leading = leading && writtenAsNothing(child)
 		readFirst := fills && index == 0 && len(node.Children) > 1 && node.Children[1].Type != "paragraph"
-		if only || readFirst || keepsFirst && index == 0 || child.Type != "paragraph" || len(child.Children) != 0 {
+		if only || readFirst || leading || child.Type != "paragraph" || len(child.Children) != 0 {
 			written = append(written, child)
 		}
 	}

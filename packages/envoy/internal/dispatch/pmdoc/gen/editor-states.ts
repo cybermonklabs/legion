@@ -4,8 +4,8 @@
 //
 // Markdown cannot hold some of the trees these edits leave, so no fixture holds them: a text's
 // trailing line feed, a paragraph's or a heading's trailing hard break, the box of a task whose
-// first paragraph is empty, an item's second empty paragraph, and the spread an edit leaves on a
-// list.
+// empty first paragraph a block other than a paragraph follows, an item's second empty paragraph,
+// and the spread an edit leaves on a list.
 // Each group below makes one of the shapes whose writing compare-writers.ts lets the head change,
 // a text of spaces or tabs alone and the marks on it among them, in the places that decide how it
 // is written: a task, a quote, a list's first line, the line right after a table, a heading's
@@ -103,7 +103,9 @@ export type Edit =
   | { readonly kind: "set-inline"; readonly runs: readonly InlineRun[] }
   /** Each of `words` deleted in turn, as Backspace over it deletes it, and then, where `tighten`,
    *  every list and list item made tight, as the editor's Enter and Tab make them. */
-  | { readonly kind: "delete"; readonly words: readonly string[]; readonly tighten: boolean };
+  | { readonly kind: "delete"; readonly words: readonly string[]; readonly tighten: boolean }
+  /** Each of `edits` made in turn, where a state needs more than one edit of one kind. */
+  | { readonly kind: "edits"; readonly edits: readonly Edit[] };
 
 export interface EditorState {
   readonly name: string;
@@ -204,8 +206,10 @@ for (const [name, seed] of [
   add(`X deleted (Backspace) from ${name}, in a quote`, quote(seed), deleted(["X"]));
 }
 
-// A task whose words are deleted, before a block: an empty first paragraph in a task, which no
-// Markdown reads back as a task, so each reads back as a plain item, every block inside it.
+// A task whose words are deleted, before a block: an empty first paragraph in a task. Before a
+// block other than a paragraph, no Markdown reads it back as a task, so each reads back as a plain
+// item, every block inside it; before a paragraph, each writer writes the task's box before the
+// empty link, so the task, checked or not, reads back with its box.
 for (const [name, seed] of [
   ["a task before a code block, tight", "- [ ] X\n  ```\n  c\n  ```\n"],
   ["a task before a code block, spread", "- [ ] X\n\n  ```\n  c\n  ```\n"],
@@ -216,15 +220,16 @@ for (const [name, seed] of [
   ["a sub-task under words, before a quote", "- P\n  - [ ] X\n    > q\n"],
   ["a task in a quote, before a code block", "> - [ ] X\n>   ```\n>   c\n>   ```\n"],
   ["a task before a paragraph", "- [ ] X\n\n  y\n"],
+  ["a checked task before a paragraph", "- [x] X\n\n  y\n"],
 ] as const)
   add(`X deleted (Backspace) from ${name}`, seed, deleted(["X"]));
 
 // An item's empty first paragraph, or one of hard breaks alone, before a paragraph that holds
 // words: a plain item, an emptied task and an emptied checked task, under each marker, at the top
 // level and in a quote; a sub-item, the first item of a sublist under an emptied item or right
-// after a table, a first paragraph of hard or soft line breaks alone, and a second empty paragraph
-// before the words; each tight and spread. The names are those writers_keep_tree_test.go gives
-// the same trees.
+// after a table, a first paragraph of hard or soft line breaks alone, and a leading run of two or
+// three empty paragraphs or of two paragraphs of hard breaks alone before the words; each tight and
+// spread. The names are those writers_keep_tree_test.go gives the same trees.
 for (const [marker, seed] of [
   ["`-`", "- X\n\n  After\n"],
   ["`*` right after a `-` list", "- A\n* X\n\n  After\n"],
@@ -253,6 +258,8 @@ for (const tight of [true, false]) {
     ["a sub-item under words", "- P\n  - X\n\n    After\n", ["X"]],
     ["the first item of a sublist under an emptied item", "- X\n  - Y\n\n    After\n", ["X", "Y"]],
     ["two empty paragraphs", "- X\n\n  Y\n\n  After\n", ["X", "Y"]],
+    ["three empty paragraphs", "- X\n\n  Y\n\n  Z\n\n  After\n", ["X", "Y", "Z"]],
+    ["an emptied checked task's two empty paragraphs", "- [x] X\n\n  Y\n\n  After\n", ["X", "Y"]],
   ] as const)
     add(`an empty first paragraph before After: ${where}, ${spread}`, seed, deleted(words, tight));
   for (const [name, breaks, soft] of [
@@ -274,6 +281,17 @@ for (const tight of [true, false]) {
         tighten: tight,
       }
     );
+  add(
+    `an empty first paragraph before After: a paragraph of one hard break and one of two, ${spread}`,
+    "- X\n\n  Y\n\n  After\n",
+    {
+      kind: "edits",
+      edits: [
+        { kind: "insert-breaks", word: "X", breaks: 1, empty: true },
+        { kind: "insert-breaks", word: "Y", breaks: 2, empty: true, tighten: tight },
+      ],
+    }
+  );
 }
 add(
   "an empty first paragraph before After: the first item of a sublist right after a table in an item, tight",
@@ -1126,5 +1144,8 @@ export function makeEdit(view: View, edit: Edit, TextSelection: TextSelectionCla
       if (edit.tighten) tightenEveryList(view);
       return;
     }
+    case "edits":
+      for (const each of edit.edits) makeEdit(view, each, TextSelection);
+      return;
   }
 }

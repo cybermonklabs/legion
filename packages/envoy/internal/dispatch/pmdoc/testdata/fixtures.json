@@ -94710,6 +94710,79 @@
     }
   },
   {
+    "name": "task-words-then-a-paragraph-checked",
+    "markdown": "- [x] Gone\n\n  After\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": true,
+                "checked": true,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Gone"
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "After"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AREBAAcBC3Byb3NlbWlycm9yAwtidWxsZXRfbGlzdAcAAQADCWxpc3RfaXRlbQcAAQEDCXBhcmFncmFwaAcAAQIGBAABAwRHb25lKAABAgdibG9ja0lkAXcIYi0wMDAwMDOHAQIDCXBhcmFncmFwaAcAAQkGBAABCgVBZnRlcigAAQkHYmxvY2tJZAF3CGItMDAwMDA0KAABAQVsYWJlbAF3A+KAoigAAQEIbGlzdFR5cGUBdwZidWxsZXQoAAEBBnNwcmVhZAF4KAABAQdjaGVja2VkAXgoAAEBB2Jsb2NrSWQBdwhiLTAwMDAwMigAAQAGc3ByZWFkAXkoAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMQA=",
+    "rendered_by_milkdown": "* [x] Gone\n\n  After\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Gone"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "After"
+        }
+      ]
+    }
+  },
+  {
     "name": "task-words-then-a-paragraph",
     "markdown": "- [ ] Gone\n\n  After\n",
     "pm_json": {

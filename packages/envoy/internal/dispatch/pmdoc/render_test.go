@@ -1063,17 +1063,17 @@ func TestRenderWritesAnEmptyTaskItemAsAnEmptyItem(t *testing.T) {
 	}
 }
 
-// A task item whose first paragraph is empty and that holds a block after it - the item Tab,
-// Backspace over a task's words or a paste leaves in the browser editor - is written as the plain
-// item, checked or not: the same list with the emptied item's box removed, since no markdown reads
-// a box before anything but words as a task. Its empty paragraph is written as nothing and the next
-// block on its marker's line, which both readers read as an item holding an empty paragraph first,
-// except before a paragraph, where no reader fills one in: there it is written as an empty link and
-// the paragraph after a blank line, and the item reads back spread. Its blocks and its sibling keep
-// their text and their own boxes when the markdown is read back. The rule changes no other shape: a
-// task with words keeps its box over any block, an empty task with nothing after it is written as an
-// empty item, and a plain or a mixed list writes no box on an item that has none.
-func TestRenderWritesAnEmptiedTaskHoldingBlocksAsAPlainItem(t *testing.T) {
+// A task item whose first paragraph is empty and that holds a block other than a paragraph after
+// it - the item Tab, Backspace over a task's words or a paste leaves in the browser editor - is
+// written as the plain item, checked or not: the same list with the emptied item's box removed. Its
+// empty paragraph is written as nothing and the next block on its marker's line, which both readers
+// read as an item holding an empty paragraph first, and a box on that line would read back as that
+// block's text. Its blocks and its sibling keep their text and their own boxes when the markdown is
+// read back. Before a paragraph the empty paragraph is written as an empty link, which a box can
+// stand before, so that task keeps its box. The rule changes no other shape: a task with words keeps
+// its box over any block, an empty task with nothing after it is written as an empty item, and a
+// plain or a mixed list writes no box on an item that has none.
+func TestRenderWritesATaskEmptiedBeforeABlockOtherThanAParagraphAsAPlainItem(t *testing.T) {
 	t.Parallel()
 	sublist := func() *Node {
 		return bulletList(false, taskItem(true, paragraph("C")), taskItem(false, paragraph("D")))
@@ -1090,24 +1090,19 @@ func TestRenderWritesAnEmptiedTaskHoldingBlocksAsAPlainItem(t *testing.T) {
 		)}}
 	}
 	// Each row's read is the tree its markdown reads back as, written out: the emptied item plain,
-	// holding its empty paragraph and every block after it, and spread is that item's spread.
+	// holding its empty paragraph and the block after it.
 	for _, test := range []struct {
 		name   string
 		blocks func() []*Node
 		want   string
 		read   *Node
-		spread bool
 	}{
 		{"a sublist", func() []*Node { return []*Node{sublist()} }, "- - [x] C\n  - [ ] D\n- [ ] S\n",
-			&Node{Type: "doc", Children: []*Node{bulletList(false, listItem(false, paragraph(""), sublist()), taskItem(false, paragraph("S")))}}, false},
+			&Node{Type: "doc", Children: []*Node{bulletList(false, listItem(false, paragraph(""), sublist()), taskItem(false, paragraph("S")))}}},
 		{"a code block", func() []*Node { return []*Node{code()} }, "- ```\n  x = 1\n  ```\n- [ ] S\n",
-			&Node{Type: "doc", Children: []*Node{bulletList(false, listItem(false, paragraph(""), code()), taskItem(false, paragraph("S")))}}, false},
+			&Node{Type: "doc", Children: []*Node{bulletList(false, listItem(false, paragraph(""), code()), taskItem(false, paragraph("S")))}}},
 		{"a quote", func() []*Node { return []*Node{quote()} }, "- > Q\n- [ ] S\n",
-			&Node{Type: "doc", Children: []*Node{bulletList(false, listItem(false, paragraph(""), quote()), taskItem(false, paragraph("S")))}}, false},
-		{"a paragraph", func() []*Node { return []*Node{paragraph("more")} }, "- []()\n\n  more\n- [ ] S\n",
-			&Node{Type: "doc", Children: []*Node{bulletList(false, listItem(true, paragraph(""), paragraph("more")), taskItem(false, paragraph("S")))}}, true},
-		{"two blocks", func() []*Node { return []*Node{paragraph("more"), sublist()} }, "- []()\n\n  more\n\n  - [x] C\n  - [ ] D\n- [ ] S\n",
-			&Node{Type: "doc", Children: []*Node{bulletList(false, listItem(true, paragraph(""), paragraph("more"), sublist()), taskItem(false, paragraph("S")))}}, true},
+			&Node{Type: "doc", Children: []*Node{bulletList(false, listItem(false, paragraph(""), quote()), taskItem(false, paragraph("S")))}}},
 	} {
 		for _, checked := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, checked %v", test.name, checked), func(t *testing.T) {
@@ -1128,14 +1123,15 @@ func TestRenderWritesAnEmptiedTaskHoldingBlocksAsAPlainItem(t *testing.T) {
 				if got, want := itemTreeOf(back), itemTreeOf(test.read); !reflect.DeepEqual(got, want) {
 					t.Errorf("%q reads back as\n\t%s\nwant\n\t%s", markdown, got, want)
 				}
-				if spread := listSpread(back.Children[0].Children[0]).Value(); spread != test.spread {
-					t.Errorf("%q reads back with the emptied item spread %v, want %v", markdown, spread, test.spread)
+				if spread := listSpread(back.Children[0].Children[0]).Value(); spread {
+					t.Errorf("%q reads back with the emptied item spread", markdown)
 				}
 			})
 		}
 	}
-	// A task with words keeps its box over any block, an empty task with nothing after it is written
-	// as an empty item, and a plain or a mixed list writes no box on an item that has none.
+	// A task with words keeps its box over any block, a task emptied before a paragraph keeps its box
+	// before the empty link, an empty task with nothing after it is written as an empty item, and a
+	// plain or a mixed list writes no box on an item that has none.
 	for _, test := range []struct {
 		name string
 		doc  *Node
@@ -1147,6 +1143,9 @@ func TestRenderWritesAnEmptiedTaskHoldingBlocksAsAPlainItem(t *testing.T) {
 		{"a checked task with words over a quote", list(true, "P", []*Node{quote()}, false), "- [x] P\n  > Q\n- [ ] S\n"},
 		{"a task with words over a paragraph", list(false, "P", []*Node{paragraph("more")}, false), "- [ ] P\n\n  more\n- [ ] S\n"},
 		{"a checked task with words over two blocks", list(true, "P", []*Node{paragraph("more"), sublist()}, false), "- [x] P\n\n  more\n  - [x] C\n  - [ ] D\n- [ ] S\n"},
+		{"an emptied task over a paragraph", list(false, "", []*Node{paragraph("more")}, false), "- [ ] []()\n\n  more\n- [ ] S\n"},
+		{"an emptied checked task over a paragraph", list(true, "", []*Node{paragraph("more")}, false), "- [x] []()\n\n  more\n- [ ] S\n"},
+		{"an emptied checked task over two blocks", list(true, "", []*Node{paragraph("more"), sublist()}, false), "- [x] []()\n\n  more\n\n  - [x] C\n  - [ ] D\n- [ ] S\n"},
 		{"an empty task with no block after it", list(false, "", nil, false), "- \n- [ ] S\n"},
 		{"an empty checked task with no block after it", list(true, "", nil, false), "- \n- [ ] S\n"},
 		{"a plain list over a sublist", list(nil, "", []*Node{sublist()}, nil), "- - [x] C\n  - [ ] D\n- S\n"},
@@ -1172,28 +1171,73 @@ func TestRenderWritesAnEmptiedTaskHoldingBlocksAsAPlainItem(t *testing.T) {
 // paragraph, so the item reads back holding both, spread. The item is written spread whatever its
 // tree holds, blank lines before each block after After and between a typed block's own blocks
 // too, so its reading is written to the same bytes again and a whole-document write of a tight one
-// is stored. A task of that shape is written as the plain item, and the run's other paragraphs are
-// written as nothing, so an item holding two empty paragraphs before After is written as the item
-// holding one. Each row is built as the editor made it: a seed, then the edit. Every other shape
-// keeps its bytes: a typed block that opens with a paragraph, words before a paragraph, an item
-// holding only an empty paragraph, an empty paragraph before code, and the exchange.
+// is stored. A task of that shape keeps its box, checked or not, before the empty link, which both
+// readers read back with it. Each later paragraph of the run is written as an empty link of its
+// own after a blank line, so an item holding two or three empty paragraphs, or paragraphs of hard
+// breaks alone, before After reads back holding every one of them. Each row is built as the editor
+// made it: a seed, then the edit. Every other shape keeps its bytes: a typed block that opens with a
+// paragraph, words before a paragraph, a task with words before a paragraph, an item holding only an
+// empty paragraph, an empty paragraph before code, a task emptied before code, and the exchange.
 func TestAnItemsEmptyFirstParagraphBeforeAParagraphIsWritten(t *testing.T) {
 	t.Parallel()
 	const calloutOpening = `:::callout{#c1 kind="note" title="T"}`
 	docOf := func(blocks ...*Node) *Node { return &Node{Type: "doc", Children: blocks} }
 	emptiedItem := func() *Node { return listItem(true, paragraph(""), paragraph("After")) }
+	// emptiedTask is emptiedItem with its checked state: nil for a plain item.
+	emptiedTask := func(checked any) *Node { return taskItem(checked, paragraph(""), paragraph("After")) }
 	type classRow struct {
 		name, seed, want string
 		edits            []treeEdit
 		read             *Node
 	}
 	var rows []classRow
-	for _, item := range []struct{ name, box string }{{"a plain item", ""}, {"an unchecked task", "[ ] "}, {"a checked task", "[x] "}} {
+	for _, item := range []struct {
+		name, box, dash string
+		checked         any
+	}{{"a plain item", "", "- ", nil}, {"an unchecked task", "[ ] ", "- [ ] ", false}, {"a checked task", "[x] ", "- [x] ", true}} {
 		seed := "- " + item.box + "X\n\n  After\n"
 		rows = append(rows,
-			classRow{item.name + ", spread", seed, "- []()\n\n  After\n", []treeEdit{deleting("X")}, docOf(bulletList(false, emptiedItem()))},
-			classRow{item.name + ", tight", seed, "- []()\n\n  After\n", []treeEdit{deleting("X"), tightening}, docOf(bulletList(false, emptiedItem()))},
+			classRow{item.name + ", spread", seed, item.dash + "[]()\n\n  After\n", []treeEdit{deleting("X")}, docOf(bulletList(false, emptiedTask(item.checked)))},
+			classRow{item.name + ", tight", seed, item.dash + "[]()\n\n  After\n", []treeEdit{deleting("X"), tightening}, docOf(bulletList(false, emptiedTask(item.checked)))},
+			classRow{item.name + " in a quote", quoted(seed), "> " + item.dash + "[]()\n>\n>   After\n", []treeEdit{deleting("X")},
+				docOf(&Node{Type: "blockquote", Children: []*Node{bulletList(false, emptiedTask(item.checked))}})},
+			classRow{item.name + " under `1.`", "1. " + item.box + "X\n\n   After\n", "1. " + item.box + "[]()\n\n   After\n", []treeEdit{deleting("X")},
+				docOf(&Node{Type: "ordered_list", Attrs: Attrs{Core: OrderedListAttrs{Order: Some(float64(1)), Spread: Some(false)}}, Children: []*Node{emptiedTask(item.checked)}})},
 		)
+	}
+	// Every paragraph of the leading run, empty or holding hard breaks alone, is written as its own
+	// empty link, so the item reads back holding each one before After.
+	for _, item := range []struct {
+		name, box string
+		checked   any
+	}{{"a plain item", "", nil}, {"an unchecked task", "[ ] ", false}, {"a checked task", "[x] ", true}} {
+		for _, run := range []struct {
+			name   string
+			count  int
+			breaks bool
+		}{{"two empty paragraphs", 2, false}, {"three empty paragraphs", 3, false}, {"a paragraph of one hard break and one of two", 2, true}} {
+			words := []string{"X", "Y", "Z"}[:run.count]
+			var edits []treeEdit
+			children := make([]*Node, 0, run.count+1)
+			for index, word := range words {
+				if run.breaks {
+					edits = append(edits, insertingBreaks(word, index+1, true, noSoftBreak))
+				} else {
+					edits = append(edits, deleting(word))
+				}
+				children = append(children, paragraph(""))
+			}
+			read := func() *Node { return taskItem(item.checked, append(slices.Clone(children), paragraph("After"))...) }
+			top := "- " + item.box + strings.Join(words, "\n\n  ") + "\n\n  After\n"
+			name := item.name + ", " + run.name
+			rows = append(rows,
+				classRow{name + ", top level", top, "- " + item.box + strings.Repeat("[]()\n\n  ", run.count) + "After\n", edits, docOf(bulletList(false, read()))},
+				classRow{name + ", in a quote", quoted(top), "> - " + item.box + strings.Repeat("[]()\n>\n>   ", run.count) + "After\n", edits,
+					docOf(&Node{Type: "blockquote", Children: []*Node{bulletList(false, read())}})},
+				classRow{name + ", under `1.`", "1. " + item.box + strings.Join(words, "\n\n   ") + "\n\n   After\n", "1. " + item.box + strings.Repeat("[]()\n\n   ", run.count) + "After\n", edits,
+					docOf(&Node{Type: "ordered_list", Attrs: Attrs{Core: OrderedListAttrs{Order: Some(float64(1)), Spread: Some(false)}}, Children: []*Node{read()}})},
+			)
+		}
 	}
 	ordered := func() *Node {
 		return &Node{Type: "ordered_list", Attrs: Attrs{Core: OrderedListAttrs{Order: Some(float64(1)), Spread: Some(false)}}, Children: []*Node{emptiedItem()}}
@@ -1221,7 +1265,6 @@ func TestAnItemsEmptyFirstParagraphBeforeAParagraphIsWritten(t *testing.T) {
 		{"a first paragraph of two hard breaks", "- X\n\n  After\n", "- []()\n\n  After\n", []treeEdit{insertingBreaks("X", 2, true, noSoftBreak)}, docOf(bulletList(false, emptiedItem()))},
 		{"a first paragraph of one soft break", "- X\n\n  After\n", "- []()\n\n  After\n", []treeEdit{insertingBreaks("X", 1, true, softFirst)}, docOf(bulletList(false, emptiedItem()))},
 		{"a first paragraph of a hard and a soft break", "- X\n\n  After\n", "- []()\n\n  After\n", []treeEdit{insertingBreaks("X", 2, true, softLast)}, docOf(bulletList(false, emptiedItem()))},
-		{"two empty paragraphs before After", "- X\n\n  Y\n\n  After\n", "- []()\n\n  After\n", []treeEdit{deleting("X"), deleting("Y")}, docOf(bulletList(false, emptiedItem()))},
 		// A class item is written spread whatever its tree holds, so a tight one writes a blank line
 		// before every block after After as well, and so does a typed block it holds between its
 		// own blocks: written tight, those lines would differ from what its spread reading writes.
@@ -1256,6 +1299,10 @@ func TestAnItemsEmptyFirstParagraphBeforeAParagraphIsWritten(t *testing.T) {
 			{"words before a paragraph", docOf(bulletList(false, listItem(true, paragraph("P"), paragraph("After")))), "- P\n\n  After\n"},
 			{"only an empty paragraph", docOf(bulletList(false, listItem(false, paragraph("")))), "- \n"},
 			{"before code", docOf(bulletList(false, listItem(false, paragraph(""), &Node{Type: "code_block", Attrs: Attrs{Core: CodeBlockAttrs{Language: Null[string]()}}, Children: []*Node{{Type: "text", Text: "c"}}}))), "- ```\n  c\n  ```\n"},
+			{"a task with words before a paragraph", docOf(bulletList(false, taskItem(true, paragraph("P"), paragraph("After")))), "- [x] P\n\n  After\n"},
+			{"an emptied task before code", docOf(bulletList(false, taskItem(true, paragraph(""), &Node{Type: "code_block", Attrs: Attrs{Core: CodeBlockAttrs{Language: Null[string]()}}, Children: []*Node{{Type: "text", Text: "c"}}}))), "- ```\n  c\n  ```\n"},
+			{"an emptied task before a list", docOf(bulletList(false, taskItem(false, paragraph(""), bulletList(false, listItem(false, paragraph("c")))))), "- - c\n"},
+			{"an emptied task alone", docOf(bulletList(false, taskItem(true, paragraph("")))), "- \n"},
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				if got := mustRender(t, row.doc); got != row.want {
@@ -1278,6 +1325,8 @@ func TestAnItemsEmptyFirstParagraphBeforeAParagraphIsWritten(t *testing.T) {
 		for _, doc := range []*Node{
 			docOf(bulletList(false, listItem(false, paragraph(""), paragraph("After")))),
 			docOf(bulletList(false, listItem(false, paragraph(""), paragraph("After"), bulletList(false, listItem(false, paragraph("c")))))),
+			docOf(bulletList(false, taskItem(false, paragraph(""), paragraph("After")))),
+			docOf(bulletList(false, taskItem(true, paragraph(""), paragraph("After")))),
 		} {
 			if err := RefuseMisreadDocument(doc); err != nil {
 				t.Errorf("RefuseMisreadDocument of %s = %v, want it stored: its item is written spread and reads back spread", itemTreeOf(doc), err)

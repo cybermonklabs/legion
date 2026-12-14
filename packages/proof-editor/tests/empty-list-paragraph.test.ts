@@ -62,7 +62,8 @@ function emptyTask(doc: ProseMirrorNode, words: string): readonly [ProseMirrorNo
   });
   const item = doc.resolve(at).before(-1);
   const emptied = new Transform(doc).delete(at, at + words.length).doc;
-  // No Markdown reads an empty task back as a task, so the item reopens as a plain item.
+  // No Markdown reads an empty task before a block other than a paragraph back as a task, so the
+  // item reopens as a plain item.
   return [emptied, itemTree(new Transform(emptied).setNodeAttribute(item, "checked", null).doc)];
 }
 
@@ -274,11 +275,11 @@ for (const [markdown, written, emptied] of emptySubItemRows) {
 }
 
 // An emptied task followed by a code block, a quote or a footnote definition is written as a plain
-// item (`isEmptiedTaskBeforeBlock` in src/empty-list-paragraph.ts), as the Go renderer writes every
-// task whose first paragraph is empty: remark's task writer would put the task's box at the start
-// of the line after the bare marker, and both readers would read the box and the block outside the
-// item. No Markdown reads an empty task back as a task, so the engine must read each writing back
-// as a plain item that holds the task's empty paragraph and then its block, the code with its text.
+// item (`isEmptiedTaskBeforeBlock` in src/empty-list-paragraph.ts), as the Go renderer writes such
+// a task: remark's task writer would put the task's box at the start of the line after the bare
+// marker, and both readers would read the box and the block outside the item. No Markdown reads
+// such an empty task back as a task, so the engine must read each writing back as a plain item
+// that holds the task's empty paragraph and then its block, the code with its text.
 // The first six rows are tight documents: three tasks as a task list's second item, written as a
 // bare marker with the block on the line after it, and three as the first sub-item under words,
 // written so after a blank line, since a bare marker interrupts no paragraph. The last three rows
@@ -520,8 +521,8 @@ for (const [description, markdown] of fillerRows) {
 // written as a bare marker line before the heading, the marker would interrupt no paragraph under
 // another item's words and read back as more of those words, and before a setext heading the blank
 // line after it would end the item. In the last row a task item's words `t` are deleted, so the
-// task holds an empty paragraph, then its heading; no Markdown reads an empty task back as a task,
-// so it must reopen as a plain item holding the same heading.
+// task holds an empty paragraph, then its heading; no Markdown reads such an empty task back as a
+// task, so it must reopen as a plain item holding the same heading.
 const emptyFirstParagraphRows: readonly (readonly [
   description: string,
   markdown: string,
@@ -1230,36 +1231,49 @@ for (const { state, seed, make, written, spread, read } of exactTreeRows) {
 
 // A bare marker loses the empty paragraph before After. An empty link and a blank line keep the
 // two paragraphs separate, and that blank line reads the item back spread, so each writer writes
-// it spread and a second writing of the reading gives the same bytes; later empty paragraphs have
-// no spelling of their own.
-const emptyThenAfterItem: ExactShape = {
+// it spread and a second writing of the reading gives the same bytes; a task keeps its box before
+// the link, and each later paragraph of the item's leading run of empty paragraphs is an empty
+// link of its own, after a blank line.
+/** The class item as the engine reads it back: `run` empty paragraphs, then After, and `checked`
+ *  where it is a task. */
+const classItem = (checked: boolean | null, run = 1): ExactShape => ({
   type: "list_item",
+  ...(checked === null ? {} : { checked }),
   content: [
-    { type: "paragraph" },
+    ...Array.from({ length: run }, () => ({ type: "paragraph" })),
     { type: "paragraph", content: [{ type: "text", text: "After" }] },
   ],
-};
+});
+const emptyThenAfterItem = classItem(null);
 const emptyThenAfter: ExactShape = {
   type: "doc",
   content: [{ type: "bullet_list", content: [emptyThenAfterItem] }],
 };
+/** Where a class item stands: the seed's lines before it and its marker, the lines both writers
+ *  write before it and the marker they write, and the document that holds `item`. */
 const classPlaces: readonly {
   readonly name: string;
-  readonly seed: (task: string) => string;
-  readonly written: string;
-  readonly read: ExactShape;
+  readonly before: string;
+  readonly marker: string;
+  readonly writtenBefore: string;
+  readonly writtenMarker: string;
+  readonly read: (item: ExactShape) => ExactShape;
 }[] = [
   {
     name: "dash",
-    seed: (task) => `- ${task}X\n\n  After\n`,
-    written: "* []()\n\n  After\n",
-    read: emptyThenAfter,
+    before: "",
+    marker: "- ",
+    writtenBefore: "",
+    writtenMarker: "* ",
+    read: (item) => ({ type: "doc", content: [{ type: "bullet_list", content: [item] }] }),
   },
   {
     name: "star after a dash list",
-    seed: (task) => `- A\n* ${task}X\n\n  After\n`,
-    written: "* A\n\n- []()\n\n  After\n",
-    read: {
+    before: "- A\n",
+    marker: "* ",
+    writtenBefore: "* A\n\n",
+    writtenMarker: "- ",
+    read: (item) => ({
       type: "doc",
       content: [
         {
@@ -1271,18 +1285,72 @@ const classPlaces: readonly {
             },
           ],
         },
-        { type: "bullet_list", content: [emptyThenAfterItem] },
+        { type: "bullet_list", content: [item] },
       ],
-    },
+    }),
   },
   {
     name: "ordered",
-    seed: (task) => `1. ${task}X\n\n   After\n`,
-    written: "1. []()\n\n   After\n",
-    read: {
+    before: "",
+    marker: "1. ",
+    writtenBefore: "",
+    writtenMarker: "1. ",
+    read: (item) => ({
       type: "doc",
-      content: [{ type: "ordered_list", order: 1, content: [emptyThenAfterItem] }],
+      content: [{ type: "ordered_list", order: 1, content: [item] }],
+    }),
+  },
+];
+
+/** Each of `words` replaced by that many hard breaks, and then, where `tighten`, every list made
+ *  tight. */
+const breaksInPlaceOf =
+  (words: readonly (readonly [word: string, breaks: number])[], tighten: boolean) =>
+  ({ view }: MarksEditor) => {
+    for (const [word, breaks] of words) {
+      const at = wordAt(view.state.doc, word);
+      const { hardbreak } = view.state.schema.nodes;
+      const nodes = Array.from({ length: breaks }, () => hardbreak.create({ isInline: false }));
+      view.dispatch(view.state.tr.replaceWith(at, at + word.length, nodes));
+    }
+    if (tighten) tightenEveryList(view);
+  };
+
+/** The leading runs of paragraphs written as nothing before After: the words the seed holds in
+ *  their place, and the edit that empties them. */
+const classRuns: readonly {
+  readonly name: string;
+  readonly words: readonly string[];
+  readonly make: (tighten: boolean) => (editor: MarksEditor) => void;
+}[] = [
+  { name: "", words: ["X"], make: (tighten) => deleteWord("X", tighten) },
+  {
+    name: "two empty paragraphs, ",
+    words: ["X", "Y"],
+    make: (tighten) => (editor) => {
+      deleteWord("X", false)(editor);
+      deleteWord("Y", tighten)(editor);
     },
+  },
+  {
+    name: "three empty paragraphs, ",
+    words: ["X", "Y", "Z"],
+    make: (tighten) => (editor) => {
+      deleteWords("X", "Y")(editor);
+      deleteWord("Z", tighten)(editor);
+    },
+  },
+  {
+    name: "a hard break, then two hard breaks, ",
+    words: ["X", "Y"],
+    make: (tighten) =>
+      breaksInPlaceOf(
+        [
+          ["X", 1],
+          ["Y", 2],
+        ],
+        tighten
+      ),
   },
 ];
 
@@ -1292,28 +1360,66 @@ const emptyLinkRows: (ExactTreeRow & {
   readonly breaks?: boolean[];
   /** The class item's blocks as the engine reads them, where they are not its two paragraphs. */
   readonly blocks?: string[];
+  /** The class item's checked state as the engine reads it, where it is a task. */
+  readonly checked?: boolean;
 })[] = [];
 for (const place of classPlaces) {
-  for (const [taskName, task] of [
-    ["plain", ""],
-    ["unchecked", "[ ] "],
-    ["checked", "[x] "],
-  ]) {
-    for (const inQuote of [false, true]) {
-      for (const tighten of [false, true]) {
-        emptyLinkRows.push({
-          state: `${place.name}, ${taskName}, ${inQuote ? "quoted" : "top level"}, ${tighten ? "tight" : "spread"}`,
-          seed: inQuote ? quoted(place.seed(task)) : place.seed(task),
-          make: deleteWord("X", tighten),
-          written: inQuote ? quoted(place.written) : place.written,
-          read: inQuote
-            ? { type: "doc", content: [{ type: "blockquote", content: place.read.content }] }
-            : place.read,
-        });
+  const indent = " ".repeat(place.marker.length);
+  const writtenIndent = " ".repeat(place.writtenMarker.length);
+  for (const [taskName, box, checked] of [
+    ["plain", "", null],
+    ["unchecked", "[ ] ", false],
+    ["checked", "[x] ", true],
+  ] as const) {
+    for (const run of classRuns) {
+      const seed = `${place.before}${place.marker}${box}${run.words.join(`\n\n${indent}`)}\n\n${indent}After\n`;
+      const links = run.words.map(() => "[]()").join(`\n\n${writtenIndent}`);
+      const written = `${place.writtenBefore}${place.writtenMarker}${box}${links}\n\n${writtenIndent}After\n`;
+      const read = place.read(classItem(checked, run.words.length));
+      for (const inQuote of [false, true]) {
+        for (const tighten of [false, true]) {
+          emptyLinkRows.push({
+            state: `${place.name}, ${taskName}, ${run.name}${inQuote ? "quoted" : "top level"}, ${tighten ? "tight" : "spread"}`,
+            seed: inQuote ? quoted(seed) : seed,
+            make: run.make(tighten),
+            written: inQuote ? quoted(written) : written,
+            read: inQuote
+              ? { type: "doc", content: [{ type: "blockquote", content: read.content }] }
+              : read,
+            blocks: run.words.map(() => "paragraph").concat("paragraph"),
+            ...(checked === null ? {} : { checked }),
+          });
+        }
       }
     }
   }
 }
+
+// The forms measured in both readers, which the rows above build.
+test("the class rows write the measured forms", () => {
+  const writtenBy = new Map(emptyLinkRows.map((row) => [row.state, row.written]));
+  for (const [state, written] of [
+    ["dash, plain, two empty paragraphs, top level, tight", "* []()\n\n  []()\n\n  After\n"],
+    [
+      "dash, unchecked, two empty paragraphs, top level, tight",
+      "* [ ] []()\n\n  []()\n\n  After\n",
+    ],
+    [
+      "dash, checked, two empty paragraphs, quoted, tight",
+      "> * [x] []()\n>\n>   []()\n>\n>   After\n",
+    ],
+    ["ordered, plain, two empty paragraphs, top level, tight", "1. []()\n\n   []()\n\n   After\n"],
+    [
+      "dash, plain, three empty paragraphs, top level, tight",
+      "* []()\n\n  []()\n\n  []()\n\n  After\n",
+    ],
+    [
+      "dash, checked, a hard break, then two hard breaks, top level, spread",
+      "* [x] []()\n\n  []()\n\n  After\n",
+    ],
+  ] as const)
+    expect(writtenBy.get(state)).toBe(written);
+});
 
 for (const tighten of [false, true]) {
   emptyLinkRows.push(
@@ -1365,16 +1471,6 @@ for (const tighten of [false, true]) {
           },
         ],
       },
-    },
-    {
-      state: `two empty paragraphs, ${tighten ? "tight" : "spread"}`,
-      seed: "- X\n\n  Y\n\n  After\n",
-      make: (editor) => {
-        deleteWord("X", false)(editor);
-        deleteWord("Y", tighten)(editor);
-      },
-      written: "* []()\n\n  After\n",
-      read: emptyThenAfter,
     }
   );
   emptyLinkRows.push({
@@ -1507,7 +1603,7 @@ function everyItem(items: readonly Item[]): Omit<Item, "items">[] {
   return items.flatMap(({ items: sub, ...item }) => [item, ...everyItem(sub)]);
 }
 
-for (const { state, seed, make, written, read, breaks, blocks } of emptyLinkRows) {
+for (const { state, seed, make, written, read, breaks, blocks, checked } of emptyLinkRows) {
   test(`an item's empty first paragraph before a paragraph is written as an empty link: ${state}`, async () => {
     const engine = await createHeadlessProof();
     await withMarksEditor(
@@ -1518,15 +1614,15 @@ for (const { state, seed, make, written, read, breaks, blocks } of emptyLinkRows
         if (breaks !== undefined) {
           const first = shown.firstChild?.firstChild?.firstChild;
           expect(first?.content.content.map((node) => node.attrs.isInline)).toEqual(breaks);
-          expect(heldByMarkdown(shapeOf(shown))).toEqual(read);
         }
+        expect(heldByMarkdown(shapeOf(shown))).toEqual(read);
         const check = (saved: string) => {
           expect(saved).toBe(written);
           const reopened = engine.parseMarkdown(saved);
           expect(shapeOf(reopened)).toEqual(read);
           expect(everyItem(itemTree(reopened))).toContainEqual({
             words: "",
-            checked: null,
+            checked: checked ?? null,
             blocks: blocks ?? ["paragraph", "paragraph"],
           });
         };
@@ -1573,6 +1669,25 @@ for (const [state, seed, make, written] of [
   ["words then a paragraph, spread", "- P\n\n  After\n", asSeeded(false), "* P\n\n  After\n"],
   ["words then a paragraph, tight", "- P\n\n  After\n", asSeeded(true), "* P\n\n  After\n"],
   ["an empty item alone", "- X\n", deleteWord("X", true), "*\n"],
+  [
+    "an emptied task before code",
+    "- [ ] X\n  ```\n  c\n  ```\n",
+    deleteWord("X", true),
+    "*\n  ```\n  c\n  ```\n",
+  ],
+  ["an emptied checked task before a list", "- [x] X\n  - c\n", deleteWord("X", true), "* * c\n"],
+  [
+    "a task with words before a paragraph",
+    "- [ ] P\n\n  After\n",
+    asSeeded(false),
+    "* [ ] P\n\n  After\n",
+  ],
+  [
+    "a checked task with words before a paragraph, tight",
+    "- [x] P\n\n  After\n",
+    asSeeded(true),
+    "* [x] P\n\n  After\n",
+  ],
   [
     "an empty paragraph before code",
     "- X\n  ```\n  c\n  ```\n",

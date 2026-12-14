@@ -43,10 +43,12 @@ func refuseCutLink(tree *pmdoc.Node, at pmdoc.TextblockAt, match pmdoc.Range, wi
 
 // settleAccepted makes what an accept wrote hold what its markdown reads back as where that is
 // unambiguous (pmdoc.AgreeWithReadBack): the empty halves a block replacement leaves of the
-// textblock it lands in go where the renderer does not write them, and the lists and list items in
-// the blocks it changed take the spread their markdown reads back with, except one it left
-// unchanged whose spread already read back otherwise. An empty replacement keeps the paragraph it
-// empties, which the renderer does not write beside other blocks. Everything else, block, mark and
+// textblock it lands in go where the renderer does not write them, and also where it writes one
+// only as a list item's empty link before a paragraph, which holds nothing the accept wrote; and
+// the lists and list items in the blocks it changed take the spread their markdown reads back
+// with, except one it left unchanged whose spread already read back otherwise. An empty
+// replacement keeps the paragraph it empties, which the renderer writes as nothing beside other
+// blocks, or as an empty link before a paragraph in a list item. Everything else, block, mark and
 // node, stays as it was.
 func settleAccepted(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, with string) *pmdoc.Node {
 	return pmdoc.AgreeWithReadBack(before.Node(), after, found.first, found.lastAfter(after), with != "")

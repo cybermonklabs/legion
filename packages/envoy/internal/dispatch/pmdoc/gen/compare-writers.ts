@@ -1737,13 +1737,14 @@ function emptied(node: DocumentJSON): DocumentJSON {
 // Entries no Markdown reads back as, compared after the fixtures. The head's engine reads each
 // `markdown` entry and makes its lists tight, and each text `X` is then taken out, so the task it
 // opens is emptied, as when a person deletes a task's words: no Markdown reads an empty task back
-// as a task. Each emptied task holds a code block, a quote or a footnote definition after its empty
-// paragraph, first as a task list's second item and then as the first item of a sublist under
-// words: an empty first paragraph, in a task. A `pm_json` entry is a tree as the record gives it,
-// pushed as it stands, since `tight` would rewrite its spread: the engine's reading of each of six
-// first writings of the browser grid, an emptied task before After, spread, under the names
-// writers_keep_tree_test.go gives them; and the tree written as the first of those writings, a
-// task whose first paragraph holds only a span's opening tag as an html node.
+// as a task before a block other than a paragraph. Each emptied task holds a code block, a quote
+// or a footnote definition after its empty paragraph, first as a task list's second item and then
+// as the first item of a sublist under words: an empty first paragraph, in a task. A `pm_json`
+// entry is a tree as the record gives it, pushed as it stands, since `tight` would rewrite its
+// spread: the engine's reading of each of six first writings of the browser grid, an emptied task
+// before After, spread, under the names writers_keep_tree_test.go gives them; and the tree written
+// as the first of those writings, a task whose first paragraph holds only a span's opening tag as
+// an html node.
 const emptiedTaskReading: DocumentJSON = {
   type: "doc",
   content: [

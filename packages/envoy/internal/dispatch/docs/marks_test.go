@@ -516,27 +516,39 @@ func TestRejectSuggestionRefusesARemovalTheDocumentCannotHold(t *testing.T) {
 	}
 }
 
-// A reject whose removal empties a task item's first paragraph above a block of its own is taken:
-// the document stores the item as the plain item, the same list with the emptied item's box
-// removed, the block after it kept, and reads on.
+// A reject whose removal empties a task item's first paragraph above a block of its own other than
+// a paragraph is taken: the document stores the item as the plain item, the same list with the
+// emptied item's box removed, the block after it kept, and reads on.
 func TestRejectSuggestionEmptyingATaskAboveABlockStoresThePlainItem(t *testing.T) {
 	t.Parallel()
-	for _, test := range []struct{ name, spec, want string }{
-		{"before a nested list", "- [ ] QQ\n  - child\n", "- - child\n"},
-		{"before a second paragraph", "- [ ] QQ\n\n  more\n", "- []()\n\n  more\n"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
+	rejectEmptyingATask(t, "- [ ] QQ\n  - child\n", "- - child\n")
+}
+
+// A reject whose removal empties a task item's first paragraph above a paragraph of its own is
+// taken, and the document stores the task with its box, checked or not, before the empty link that
+// keeps the emptied paragraph, and the paragraph after it inside the item.
+func TestRejectSuggestionEmptyingATaskAboveAParagraphKeepsTheTask(t *testing.T) {
+	t.Parallel()
+	for _, box := range []string{"[ ]", "[x]"} {
+		t.Run(box, func(t *testing.T) {
 			t.Parallel()
-			service, artifactID := newTestService(t)
-			service.settle = time.Hour
-			seedServiceText(t, service, artifactID, test.spec)
-			browserMarkWithAttrs(t, service, artifactID, "proofSuggestion", "QQ", testInsertMarkAttrs("ins", "user:bob"))
-			if err := joinedRejectSuggestion(service, artifactID, "ins", model.Actor{Kind: "user", ID: "alice"}); err != nil {
-				t.Fatalf("reject: %v", err)
-			}
-			waitForDocumentText(t, service, artifactID, test.want)
+			rejectEmptyingATask(t, "- "+box+" QQ\n\n  more\n", "- "+box+" []()\n\n  more\n")
 		})
 	}
+}
+
+// rejectEmptyingATask seeds spec, rejects an insert suggestion over its QQ and waits for the
+// document to read want.
+func rejectEmptyingATask(t *testing.T, spec, want string) {
+	t.Helper()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, spec)
+	browserMarkWithAttrs(t, service, artifactID, "proofSuggestion", "QQ", testInsertMarkAttrs("ins", "user:bob"))
+	if err := joinedRejectSuggestion(service, artifactID, "ins", model.Actor{Kind: "user", ID: "alice"}); err != nil {
+		t.Fatalf("reject: %v", err)
+	}
+	waitForDocumentText(t, service, artifactID, want)
 }
 
 func TestRejectSuggestionIsKindAware(t *testing.T) {

@@ -19,12 +19,14 @@ import (
 // seed parsed, then the edit made on the tree. They are an item whose first paragraph is empty, or
 // holds only hard breaks, before a paragraph that holds words, which each writer writes as `[]()`
 // on the marker's line, a blank line and that paragraph, so that both readers read both paragraphs
-// back in the item: a plain item, an emptied task and an emptied checked task, tight and spread,
-// under each marker, at the top level, in a quote, as a sub-item, right after a table and under an
-// empty item, and with a second empty paragraph, which is written as nothing; an empty item that
-// Enter leaves at the third or fourth list level, or under an item it empties, where a line of list
+// back in the item: a plain item, an emptied task and an emptied checked task, which keep their box
+// before `[]()`, tight and spread, under each marker, at the top level, in a quote, as a sub-item,
+// right after a table and under an empty item, and with two or three empty paragraphs or two
+// paragraphs of hard breaks alone, each written as `[]()` of its own; an empty item that Enter
+// leaves at the third or fourth list level, or under an item it empties, where a line of list
 // markers alone must read as neither a rule nor code and each sublist must stay under its item; a
-// task whose words are deleted before a block, which reads back as a plain item holding that block;
+// task whose words are deleted before a block other than a paragraph, which reads back as a plain
+// item holding that block;
 // a line feed typed at the end of a paragraph in a quote, whose empty line must keep the quote's
 // marker so that the quote does not end there; Shift+Enter at the end of a paragraph, a hard break
 // no Markdown can end a block with, which is written as nothing, and a space or a tab typed after
@@ -203,6 +205,39 @@ func TestBothWritersKeepTheEditorsTreeForBothReaders(t *testing.T) {
 				if _, err := ParseForWrite(second, nil); err != nil {
 					t.Errorf("%s writes the engine's reading as %q, which Go's write validation refuses: %v", writing.writer, second, err)
 				}
+			}
+		})
+	}
+}
+
+// Go's Render writes each row of TestBothWritersKeepTheEditorsTreeForBothReaders whose tree holds
+// an item of the class as the bytes the row gives, where it gives them, which Go's write validation
+// takes and reads back as the row's tree, a task with its checked state among them, and which Go
+// writes again as the same bytes. That test also asks the browser writers, whose writings it reads
+// from testdata/engine-answers.json, so it can hold Go's writing to the class only once those
+// answers are generated again; this one holds Go alone.
+func TestGoWritesEachRowOfTheClassAsItsTree(t *testing.T) {
+	t.Parallel()
+	for _, row := range writerTreeRows(t) {
+		if row.bytesOnly || !holdsEmptyFirstParagraphBeforeAParagraph(row.doc) {
+			continue
+		}
+		t.Run(row.name, func(t *testing.T) {
+			markdown := mustRender(t, row.doc)
+			if row.goWrites != "" && markdown != row.goWrites {
+				t.Errorf("Render = %q, want %q", markdown, row.goWrites)
+			}
+			back, err := ParseForWrite(markdown, nil)
+			if err != nil {
+				t.Fatalf("ParseForWrite(%q): %v", markdown, err)
+			}
+			want := row.read
+			if want == nil {
+				want = asMarkdownHoldsIt(row.doc)
+			}
+			treeWriting{writer: "Go", markdown: markdown}.check(t, "Go", back, want)
+			if again := mustRender(t, back); again != markdown {
+				t.Errorf("Render(ParseForWrite(%q)) = %q", markdown, again)
 			}
 		})
 	}
@@ -686,9 +721,10 @@ func itemHoldingBlockAfterContainer(node *Node) *Node {
 // a writer writes as nothing and no reader fills in, such as a paragraph of hard breaks alone
 // between two paragraphs, reads back as no paragraph at all, so its row names the tree both
 // readers read (writerTreeRow.read). A task item whose first paragraph is empty reads back as a
-// plain item. Both readers read every strong and emphasis mark with the marker `*`, so texts whose
-// marks differ only in a stored marker read back as one text (readMarkers). doc is left as it is:
-// each node above a change is a copy.
+// plain item, but for one of the class, whose box both writers write before `[]()`
+// (writesEmptyFirstParagraph). Both readers read every strong and emphasis mark with the marker
+// `*`, so texts whose marks differ only in a stored marker read back as one text (readMarkers). doc
+// is left as it is: each node above a change is a copy.
 func asMarkdownHoldsIt(doc *Node) *Node {
 	if len(doc.Children) == 0 {
 		return doc
@@ -728,10 +764,11 @@ func asMarkdownHoldsIt(doc *Node) *Node {
 	copied := *doc
 	copied.Children = children
 	opensEmpty := doc.Type == "list_item" && len(children) > 0 && children[0].Type == "paragraph" && len(children[0].Children) == 0
-	// A task's box stands only before words, so both writers write a task whose first paragraph is
-	// empty, its final run of hard breaks taken off, as a plain item, which both readers read back
-	// as one.
-	if opensEmpty {
+	// A box on the marker's line before a block other than a paragraph would read back as that
+	// block's text, so both writers write such a task, its first paragraph empty once its final run of
+	// hard breaks is taken off, as a plain item. Before a paragraph the empty paragraph is written as
+	// `[]()`, which the box stands before, and both readers read the task back.
+	if opensEmpty && !writesEmptyFirstParagraph(&copied) {
 		copied.Attrs = doc.Attrs.WithoutTaskChecked()
 	}
 	return &copied
@@ -1156,12 +1193,13 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 
 	// An item whose first paragraph is written as nothing, empty or holding only hard breaks, before
 	// a paragraph that holds words: each writer writes the first paragraph as `[]()` on the marker's
-	// line, then a blank line and the paragraph, so both readers read back both paragraphs in the
-	// item, and a task's box, which stands only before words, not at all (R1's plain item). A second
-	// empty paragraph before the paragraph is written as nothing, as each paragraph written as
-	// nothing is but an item's first, so that row reads back with one. Each expected tree is written
-	// out here (read).
+	// line, a task's box before it, then a blank line and the paragraph, so both readers read back
+	// both paragraphs in the item, and a task with its checked state. Each later paragraph of that
+	// leading run is written as `[]()` of its own after a blank line, so both readers read back every
+	// one of them. Each expected tree is written out here (read).
 	emptyThenAfter := func() *Node { return listItem(false, paragraph(""), paragraph("After")) }
+	// emptiedTaskThenAfter is emptyThenAfter with checked as its task state, nil for a plain item.
+	emptiedTaskThenAfter := func(checked any) *Node { return taskItem(checked, paragraph(""), paragraph("After")) }
 	docOf := func(blocks ...*Node) *Node { return &Node{Type: "doc", Children: blocks} }
 	orderedList := func(items ...*Node) *Node {
 		return &Node{Type: "ordered_list", Attrs: Attrs{Core: OrderedListAttrs{Order: Some(1.0), Spread: Some(false)}}, Children: items}
@@ -1181,8 +1219,12 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 	}
 	add(writerTreeRow{
 		name: "X deleted (Backspace) from a task before a paragraph",
-		read: docOf(bulletList(false, listItem(false, paragraph(""), paragraph("y")))),
+		read: docOf(bulletList(false, taskItem(false, paragraph(""), paragraph("y")))),
 	}, "- [ ] X\n\n  y\n", deleting("X"))
+	add(writerTreeRow{
+		name: "X deleted (Backspace) from a checked task before a paragraph",
+		read: docOf(bulletList(false, taskItem(true, paragraph(""), paragraph("y")))),
+	}, "- [x] X\n\n  y\n", deleting("X"))
 	for _, marker := range []struct {
 		name, seed string
 		// blocks is the document's blocks as both readers read them back, around item.
@@ -1194,14 +1236,17 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 		}},
 		{"`1.`", "1. X\n\n   After\n", func(item *Node) []*Node { return []*Node{orderedList(item)} }},
 	} {
-		for _, kind := range []struct{ name, box string }{
-			{"a plain item", ""}, {"an emptied task", "[ ] "}, {"an emptied checked task", "[x] "},
+		for _, kind := range []struct {
+			name, box string
+			checked   any
+		}{
+			{"a plain item", "", nil}, {"an emptied task", "[ ] ", false}, {"an emptied checked task", "[x] ", true},
 		} {
 			seed := strings.Replace(marker.seed, "X", kind.box+"X", 1)
 			for _, tight := range []bool{true, false} {
 				name := kind.name + " under " + marker.name
-				addClass(name+", top level", docOf(marker.blocks(emptyThenAfter())...), seed, tight, deleting("X"))
-				addClass(name+", in a quote", docOf(&Node{Type: "blockquote", Children: marker.blocks(emptyThenAfter())}), quoted(seed), tight, deleting("X"))
+				addClass(name+", top level", docOf(marker.blocks(emptiedTaskThenAfter(kind.checked))...), seed, tight, deleting("X"))
+				addClass(name+", in a quote", docOf(&Node{Type: "blockquote", Children: marker.blocks(emptiedTaskThenAfter(kind.checked))}), quoted(seed), tight, deleting("X"))
 			}
 		}
 	}
@@ -1225,7 +1270,14 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 			addClass("a first paragraph of "+breaks.name+" alone", docOf(bulletList(false, emptyThenAfter())),
 				"- X\n\n  After\n", tight, insertingBreaks("X", breaks.count, true, breaks.soft))
 		}
-		addClass("two empty paragraphs", docOf(bulletList(false, emptyThenAfter())), "- X\n\n  Y\n\n  After\n", tight, deleting("X"), deleting("Y"))
+		addClass("two empty paragraphs", docOf(bulletList(false, listItem(false, paragraph(""), paragraph(""), paragraph("After")))),
+			"- X\n\n  Y\n\n  After\n", tight, deleting("X"), deleting("Y"))
+		addClass("three empty paragraphs", docOf(bulletList(false, listItem(false, paragraph(""), paragraph(""), paragraph(""), paragraph("After")))),
+			"- X\n\n  Y\n\n  Z\n\n  After\n", tight, deleting("X"), deleting("Y"), deleting("Z"))
+		addClass("a paragraph of one hard break and one of two", docOf(bulletList(false, listItem(false, paragraph(""), paragraph(""), paragraph("After")))),
+			"- X\n\n  Y\n\n  After\n", tight, insertingBreaks("X", 1, true, noSoftBreak), insertingBreaks("Y", 2, true, noSoftBreak))
+		addClass("an emptied checked task's two empty paragraphs", docOf(bulletList(false, taskItem(true, paragraph(""), paragraph(""), paragraph("After")))),
+			"- [x] X\n\n  Y\n\n  After\n", tight, deleting("X"), deleting("Y"))
 	}
 	table := &Node{Type: "table", Children: []*Node{
 		{Type: "table_header_row", Children: []*Node{{Type: "table_header", Children: []*Node{paragraph("a")}}}},
@@ -1247,7 +1299,7 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 	for _, gridRow := range []int{2646, 2682, 2718, 2754, 2790, 2862} {
 		addTree(writerTreeRow{
 			name: fmt.Sprintf("the engine's reading of the first writing of browser grid row %d", gridRow),
-			read: docOf(bulletList(false, emptyThenAfter())),
+			read: docOf(bulletList(false, emptiedTaskThenAfter(false))),
 		}, emptiedTaskReading, "")
 	}
 	// The tree behind that grid's first writing: the task's first paragraph holds the span's opening
@@ -1275,9 +1327,14 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 		{"class-spread", `{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":true},"content":[{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]}`, docOf(bulletList(false, emptyThenAfter()))},
 		{"class-in-a-quote-tight", `{"type":"doc","content":[{"type":"blockquote","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]}]}`, docOf(inQuote(bulletList(false, emptyThenAfter())))},
 		{"class-in-a-quote-spread", `{"type":"doc","content":[{"type":"blockquote","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":true},"content":[{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]}]}`, docOf(inQuote(bulletList(false, emptyThenAfter())))},
-		{"two-empty-paragraphs", `{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]}`, docOf(bulletList(false, emptyThenAfter()))},
+		{"two-empty-paragraphs", `{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]}`, docOf(bulletList(false, listItem(false, paragraph(""), paragraph(""), paragraph("After"))))},
 		{"hard-break-first", `{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"hardbreak","attrs":{"isInline":false}}]},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]}`, docOf(bulletList(false, emptyThenAfter()))},
-		{"task-words-deleted", `{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":false,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]}`, docOf(bulletList(false, emptyThenAfter()))},
+		{"task-words-deleted", `{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":false,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]}`, docOf(bulletList(false, emptiedTaskThenAfter(false)))},
+		{"task-words-deleted-checked", `{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":true,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]}`, docOf(bulletList(false, emptiedTaskThenAfter(true)))},
+		{"two-empty-paragraphs-unchecked", `{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":false,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]}`, docOf(bulletList(false, taskItem(false, paragraph(""), paragraph(""), paragraph("After"))))},
+		{"two-empty-paragraphs-checked", `{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":true,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]}`, docOf(bulletList(false, taskItem(true, paragraph(""), paragraph(""), paragraph("After"))))},
+		{"hard-break-first-unchecked", `{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":false,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"hardbreak","attrs":{"isInline":false}}]},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]}`, docOf(bulletList(false, emptiedTaskThenAfter(false)))},
+		{"hard-break-first-checked", `{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":true,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"hardbreak","attrs":{"isInline":false}}]},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]}`, docOf(bulletList(false, emptiedTaskThenAfter(true)))},
 		{"seam-after-words", `{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"text","text":"Words"}]},{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"text","text":"X"}]}]}]}]}]}]}`, nil},
 		{"seam-after-words-emptied-task", `{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"text","text":"Words"}]},{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":false,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"}]}]}]}]}]}`, nil},
 		{"seam-after-a-table", `{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"text","text":"Words"}]},{"type":"table","content":[{"type":"table_header_row","content":[{"type":"table_header","attrs":{"colspan":1,"rowspan":1},"content":[{"type":"paragraph","content":[{"type":"text","text":"a"}]}]}]},{"type":"table_row","content":[{"type":"table_cell","attrs":{"colspan":1,"rowspan":1},"content":[{"type":"paragraph","content":[{"type":"text","text":"b"}]}]}]}]},{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"text","text":"X"}]}]}]}]}]}]}`, nil},
@@ -1904,13 +1961,13 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 	}
 
 	// The exact Markdown each writer writes for a few rows: an item's empty first paragraph before a
-	// paragraph as `[]()`, the paragraph after a blank line, and a second empty paragraph written as
-	// nothing; the markers of an empty item each on a line of their own, the quote's marker on the
-	// line a line feed opens, the blank line after a table, an emptied task's block inside its plain
-	// item, a text of spaces or tabs alone after a hard break, under a mark and as a task's words as
-	// character references, and a heading ATX without its final hard breaks. Parse reads a seed's
-	// `| - |` as a column with no alignment, whose delimiter row Go's Render writes as `| --- |` and
-	// the Proof editor as `| - |`.
+	// paragraph as `[]()`, the paragraph after a blank line, and each later empty paragraph before it
+	// as `[]()` of its own; the markers of an empty item each on a line of their own, the quote's
+	// marker on the line a line feed opens, the blank line after a table, an emptied task's block
+	// inside its plain item, a text of spaces or tabs alone after a hard break, under a mark and as a
+	// task's words as character references, and a heading ATX without its final hard breaks. Parse
+	// reads a seed's `| - |` as a column with no alignment, whose delimiter row Go's Render writes as
+	// `| --- |` and the Proof editor as `| - |`.
 	written := map[string]struct{ goWrites, proofWrites string }{
 		"Enter before Bravo, three markers": {"- Alpha\n- \n  - \n    - \n    - Bravo\n", "* Alpha\n*\n  *\n    *\n    * Bravo\n"},
 		`"Zed\n" typed as one text at the start of the outer item of the Bravo line, in a quote`:                      {"> - Alpha\n> - Zed\n>\n>   - Bravo\n> - Charlie\n", ""},
@@ -1941,10 +1998,17 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 		"an italic space after Zed":                                                                                   {"Ze&#100;*&#32;*\n", "Ze&#x64;*&#x20;*\n"},
 		"a strikethrough space between Zed and More":                                                                  {"Ze&#100;~~&#32;~~&#77;ore\n", "Ze&#x64;~~&#x20;~~&#x4D;ore\n"},
 		"a bold space alone": {"**&#32;**\n", "**&#x20;**\n"},
-		emptyFirst + "a plain item under `-`, top level, tight":  {"- []()\n\n  After\n", "* []()\n\n  After\n"},
-		emptyFirst + "a plain item under `-`, in a quote, tight": {"> - []()\n>\n>   After\n", "> * []()\n>\n>   After\n"},
-		emptyFirst + "a plain item under `1.`, top level, tight": {"1. []()\n\n   After\n", "1. []()\n\n   After\n"},
-		emptyFirst + "two empty paragraphs, tight":               {"- []()\n\n  After\n", "* []()\n\n  After\n"},
+		emptyFirst + "a plain item under `-`, top level, tight":              {"- []()\n\n  After\n", "* []()\n\n  After\n"},
+		emptyFirst + "a plain item under `-`, in a quote, tight":             {"> - []()\n>\n>   After\n", "> * []()\n>\n>   After\n"},
+		emptyFirst + "a plain item under `1.`, top level, tight":             {"1. []()\n\n   After\n", "1. []()\n\n   After\n"},
+		emptyFirst + "an emptied task under `-`, top level, tight":           {"- [ ] []()\n\n  After\n", "* [ ] []()\n\n  After\n"},
+		emptyFirst + "an emptied checked task under `-`, top level, tight":   {"- [x] []()\n\n  After\n", "* [x] []()\n\n  After\n"},
+		emptyFirst + "an emptied checked task under `-`, in a quote, tight":  {"> - [x] []()\n>\n>   After\n", "> * [x] []()\n>\n>   After\n"},
+		emptyFirst + "an emptied task under `1.`, top level, tight":          {"1. [ ] []()\n\n   After\n", "1. [ ] []()\n\n   After\n"},
+		emptyFirst + "an emptied checked task under `1.`, top level, tight":  {"1. [x] []()\n\n   After\n", "1. [x] []()\n\n   After\n"},
+		emptyFirst + "two empty paragraphs, tight":                           {"- []()\n\n  []()\n\n  After\n", "* []()\n\n  []()\n\n  After\n"},
+		emptyFirst + "three empty paragraphs, tight":                         {"- []()\n\n  []()\n\n  []()\n\n  After\n", "* []()\n\n  []()\n\n  []()\n\n  After\n"},
+		emptyFirst + "an emptied checked task's two empty paragraphs, tight": {"- [x] []()\n\n  []()\n\n  After\n", "* [x] []()\n\n  []()\n\n  After\n"},
 	}
 	for index := range rows {
 		if exact, held := written[rows[index].name]; held {

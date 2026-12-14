@@ -74,11 +74,13 @@ func taskCheckbox(item *ast.ListItem) *extensionast.TaskCheckBox {
 // CountTasks counts the document's task items as its rendering carries them, nested lists and
 // lists inside callouts and quotes included. A task item is a list item whose `checked` attribute
 // is set (Parse sets it from `- [ ]` and `- [x]`, and leaves it nil for a plain item) and whose
-// first paragraph holds text: the renderer writes an item whose first paragraph is empty as a
-// plain item (render.go, opensWithEmptyParagraph), so a blank checkbox a browser has just added is
-// not a task until it has words, nor is a task emptied of its words above blocks of its own, and
-// the count of a live tree equals the count of the markdown its version stores. Code is never a
-// list, so nothing inside a code block counts.
+// box its rendering writes: the renderer writes an item whose first paragraph is empty, or holds
+// hard breaks alone, as a plain item (render.go, opensWithEmptyParagraph), so a blank checkbox a
+// browser has just added is not a task until it has words, nor is a task emptied of its words above
+// a block other than a paragraph, and the count of a live tree equals the count of the markdown its
+// version stores. A task emptied above a paragraph keeps its box before the empty link its first
+// paragraph is written as (writesEmptyFirstParagraph), so it counts. Code is never a list, so
+// nothing inside a code block counts.
 func CountTasks(doc *Node) TaskProgress {
 	var progress TaskProgress
 	Walk(doc, func(node *Node) bool {
@@ -86,7 +88,7 @@ func CountTasks(doc *Node) TaskProgress {
 			return true
 		}
 		checked, task := attrsOf[ListItemAttrs](node.Attrs.Core).Checked.Get()
-		if !task || opensWithEmptyParagraph(node) {
+		if !task || opensWithEmptyParagraph(node) && !writesEmptyFirstParagraph(node) {
 			return true
 		}
 		progress.Total++
