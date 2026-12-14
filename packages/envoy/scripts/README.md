@@ -2896,6 +2896,16 @@ A missing sequence, a residual or any other change refuses, and `state.bytes` st
 `envoy-catchup`'s three read subscriptions (`read.session.*.*`, `read.daemon.*` and `read.>`, queue group `envoy-catchup`, one connection) share one handler, so a delivery compares as one subscription-id class where the receiving subscription's pattern matches the subject.
 Every other part of the delivery and its answer stays strict.
 
+`envoy-catchup`'s micro-service stop and its connection drain can each unsubscribe one service subscription while the programs stop.
+So for each lifetime of a catch-up service subscription (an endpoint under `envoy.catchup.v1.` in queue group `envoy-catchup`, or a `$SRV.PING`, `$SRV.INFO` or `$SRV.STATS` verb subscription), from its recorded `SUB` to the next `SUB` on its connection and SID, two identical client `UNSUB`s of the raw `shutdown` step with no maximum compare as one.
+The fold reads the raw step before selection relabels it `unclassified`.
+A lifetime with a third `UNSUB`, an `UNSUB` outside `shutdown` or one with a maximum, every other subscription, connection and program, and a missing `UNSUB` stay strict.
+`shutdown-unsubs.json` names, for each side, every folded `UNSUB` (program, raw index, the raw index it compares as and of its `SUB`, connection, SID and subject), and counts each program's raw `shutdown` `UNSUB`s apart from its strict `unclassified` ones: an `UNSUB` of a timer's request inbox is housekeeping, so the two counts differ.
+
+The listener mints the role wake (`notifications.legion.wake`) and the refusal exception (`notifications.envoy.exceptions.notifications.role.wire-unheld`) of step `role_lane_refused` each with its own clock.
+Where one side's two envelopes, each named by its own `event_id`, hold the same time and no other operation holds it, each keeps its own time placeholder through its publication, deliveries and a program's leader read of it.
+Every other time, including either envelope's time where it is held elsewhere or an origin is not established, keeps one placeholder everywhere and stays in the relationship check; fixed times stay literal, and a stored copy must still equal its publication.
+
 A program can read its own durable at startup while its startup publications are stored and delivered to it.
 So in a `CONSUMER.LIST` or `CONSUMER.INFO` answer a program receives during `startup`, the durable's `delivered`, `ack_floor`, `num_ack_pending`, `num_pending` and `num_redelivered` compare as equal only when, in each run, they together equal one whole state that the same program's startup deliveries and `+ACK`s to that durable pass through.
 Any other state, a durable the program did not consume at startup, any other field and any read after `startup` stay strict.
@@ -2914,7 +2924,7 @@ Both programs of both builds also receive `ENVOY_SESSION_LIVE_WINDOW=1h` and `EN
 The listener's start line and Dispatch's process environment must show both, and Dispatch must log no warning naming either; `<label>-<store>.session-windows.json` holds both readings.
 The undeployed-send step allows the deployed-subject cache's full sixty-second refresh interval.
 
-Output includes complete `base.raw.json` and `head.raw.json` transcripts with each run's cursor statistics and stored messages, normalized and selected forms, timer subsets, indexed exclusions, selection rules, both restart transcripts, `x0.json`, `xb.json`, `x1.json`, exact projection paths, `differences.json`, program logs and `go-test.log`.
+Output includes complete `base.raw.json` and `head.raw.json` transcripts with each run's cursor statistics and stored messages, normalized and selected forms, timer subsets, indexed exclusions, selection rules, both restart transcripts, `x0.json`, `xb.json`, `x1.json`, exact projection paths, `shutdown-unsubs.json`, `differences.json`, program logs and `go-test.log`.
 `announcements.json` retains the head commit, the complete leader GET request/response and its connection's server INFO version.
 `<side>.stream-bytes.json` holds each byte reconciliation with its per-sequence sizes and sources; `cursor-proof.json`, `cursor-migration.<side>.sql` and the two proof logs hold the PostgreSQL proofs.
 Failed steps also retain per-stack raw transcripts.

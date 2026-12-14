@@ -33,7 +33,10 @@ var (
 //
 // A value local to the run takes the placeholder <kind#n>, numbered by its first appearance in the
 // capture (its programs by name, each program's operations in order), so one value keeps one
-// placeholder everywhere it appears and two values never share one: inbox, the token after _INBOX.,
+// placeholder everywhere it appears and two values never share one, except one time: where the
+// listener's role wake and refusal exception of the refused-role step, each established by its own
+// event_id, both hold a time that no other operation holds, each keeps its own placeholder for it
+// in every copy of its envelope (learnClockOrigins). The kinds: inbox, the token after _INBOX.,
 // a custom inbox prefix's nuid or _R_. of a subject, and reply, each token after it; nuid, any other
 // token of 22 letters and digits that holds an upper-case letter, a lower-case letter and a digit
 // (nats.go's nuid); id, 32 lower-case hex digits (internal/id's id.New); commit, 40 lower-case hex
@@ -58,6 +61,7 @@ func Normalize(capture Capture) Capture {
 			n.learnRunFields(operation)
 		}
 	}
+	n.learnClockOrigins(names, capture.Programs)
 	programs := make(map[string][]Operation, len(capture.Programs))
 	for _, name := range names {
 		operations := make([]Operation, len(capture.Programs[name]))
@@ -81,6 +85,14 @@ type normalizer struct {
 	commits map[string]string
 	// uuids are primary artifact ids established by a generated field.
 	uuids map[string]bool
+	// origins are the event ids of the two clock origins while they share a time, or nil.
+	origins map[string]bool
+	// origin is the clock origin whose envelope the operation being written carries, or "".
+	origin string
+	// clockOrigins holds, while learnClockOrigins reads, the origins of each time's operations.
+	clockOrigins map[string]map[string]bool
+	// sharedClocks are the times both origins hold and no other operation holds.
+	sharedClocks map[string]bool
 }
 
 // placeholder is value's placeholder, of kind where value has none yet, or value itself where it
@@ -89,12 +101,16 @@ func (n *normalizer) placeholder(kind, value string) string {
 	if n.fixed[value] {
 		return value
 	}
-	if placeholder, ok := n.placeholders[value]; ok {
+	key := value
+	if kind == "time" {
+		key = n.clockKey(value)
+	}
+	if placeholder, ok := n.placeholders[key]; ok {
 		return placeholder
 	}
 	n.numbers[kind]++
 	placeholder := fmt.Sprintf("<%s#%d>", kind, n.numbers[kind])
-	n.placeholders[value] = placeholder
+	n.placeholders[key] = placeholder
 	return placeholder
 }
 
@@ -133,8 +149,10 @@ func (n *normalizer) operation(operation Operation) Operation {
 		if operation.Subject == "notifications.dispatch.server.started" {
 			payload = n.buildSummary(payload)
 		}
+		n.origin = n.originOf(operation)
 		operation.Payload = n.text(payload)
 	}
+	n.origin = ""
 	return operation
 }
 

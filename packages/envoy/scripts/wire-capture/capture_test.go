@@ -1463,6 +1463,10 @@ func verdict(t *testing.T, out string, base, head wirerecord.Capture, reads *sto
 	writeFile(t, out, "head.selected.json", wirerecord.Normalize(wirerecord.Select(head, steps)))
 	writeFile(t, out, "base.excluded.json", wirerecord.Excluded(base, steps))
 	writeFile(t, out, "head.excluded.json", wirerecord.Excluded(head, steps))
+	writeFile(t, out, "shutdown-unsubs.json", struct {
+		Base wirerecord.ShutdownUnsubscribes `json:"base"`
+		Head wirerecord.ShutdownUnsubscribes `json:"head"`
+	}{wirerecord.ShutdownUnsubReport(base, steps), wirerecord.ShutdownUnsubReport(head, steps)})
 	differences := differencesOf(base, head, reads, deltas, steps)
 	writeFile(t, out, "differences.json", append([]wirerecord.Difference{}, differences...))
 	for _, d := range differences {
