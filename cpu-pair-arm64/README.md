@@ -16,7 +16,7 @@ The commit `8443166b` that follows the head changes only the census, its seed te
 | 4 | head | `a table of \| cells/ParseRendering` | grew 2.59 times, 304.60 ms at 6544 units to 788.50 ms at 13088 units, bound 2.5 |
 
 On this machine, the predecessor fails both leaves with the same check as the candidate, at the same doubling.
-At each logged size, the head's CPU time differs from the base's by at most 2.38%.
+Every CPU time the harness reports for the head, including each failure line's remeasured smaller size, is within 2.5% of the base's; at the largest difference (106.00 ms against 108.73 ms) the head is the faster tree.
 The failure is not new with the correction.
 This record is not CI evidence, and it is not identical-runner evidence: CI leg 4 ran on a Neoverse-N2.
 It is not a pass of either leaf.
