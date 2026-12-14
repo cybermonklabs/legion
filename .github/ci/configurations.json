@@ -211,7 +211,7 @@
         "workflow": ".github/workflows/ci-job-daemon-go.yaml",
         "job": "daemon-go-legs",
         "matrix": [{ "leg": 1 }, { "leg": 2 }, { "leg": 3 }],
-        "deadline_minutes": 88,
+        "deadline_minutes": 89,
         "runner": "ubuntu-24.04"
       },
       "pattern_sets": [
@@ -320,7 +320,6 @@
       "execution": "bazel",
       "command": "test",
       "flags": [
-        "--test_env=DISPATCH_E2E_PG_CONNECTIONS",
         "--test_env=GITHUB_WORKSPACE",
         "--test_env=RUNNER_TEMP",
         "--test_env=PLAYWRIGHT_BROWSERS_PATH",
@@ -336,7 +335,7 @@
           { "project": "firefox-alone" },
           { "project": "webkit-alone" }
         ],
-        "deadline_minutes": 18,
+        "deadline_minutes": 22,
         "runner": "ubuntu-24.04"
       },
       "pattern_sets": [
@@ -359,7 +358,6 @@
       "flags": [
         "--test_env=HOME",
         "--test_env=DISPATCH_E2E_PG_IMAGE",
-        "--test_env=DISPATCH_E2E_PG_CONNECTIONS",
         "--test_env=GITHUB_WORKSPACE",
         "--test_env=RUNNER_TEMP",
         "--test_env=LC_ALL",
@@ -390,7 +388,6 @@
       "flags": [
         "--test_env=HOME",
         "--test_env=DISPATCH_E2E_PG_IMAGE",
-        "--test_env=DISPATCH_E2E_PG_CONNECTIONS",
         "--test_env=DISPATCH_E2E_PG_STALL_DIR",
         "--test_env=DISPATCH_E2E_RETENTION_BUILD",
         "--test_env=GITHUB_WORKSPACE",
@@ -418,9 +415,6 @@
       "execution": "bazel",
       "command": "test",
       "flags": [
-        "--test_env=DISPATCH_E2E_PG_CONNECTIONS",
-        "--test_env=DISPATCH_E2E_FILE_STORE_ENDPOINT",
-        "--test_env=DISPATCH_E2E_FILE_STORE_BUCKET",
         "--test_env=GITHUB_WORKSPACE",
         "--test_env=RUNNER_TEMP",
         "--test_env=PLAYWRIGHT_BROWSERS_PATH",
@@ -462,7 +456,6 @@
       "command": "test",
       "flags": [
         "--test_env=HOME",
-        "--test_env=DISPATCH_E2E_PG_CONNECTIONS",
         "--test_env=GITHUB_WORKSPACE",
         "--test_env=RUNNER_TEMP",
         "--test_env=LC_ALL",
@@ -472,7 +465,7 @@
         "workflow": ".github/workflows/dispatch-browser.yaml",
         "job": "visual",
         "matrix": [{}],
-        "deadline_minutes": 15,
+        "deadline_minutes": 17,
         "runner": "ubuntu-24.04"
       },
       "pattern_sets": [
@@ -505,7 +498,6 @@
       "flags": [
         "--test_env=HOME",
         "--test_env=DISPATCH_E2E_PG_IMAGE",
-        "--test_env=DISPATCH_E2E_PG_CONNECTIONS",
         "--test_env=GITHUB_WORKSPACE",
         "--test_env=RUNNER_TEMP",
         "--test_env=LC_ALL",
@@ -535,9 +527,6 @@
       "execution": "bazel",
       "command": "test",
       "flags": [
-        "--test_env=DISPATCH_E2E_PG_CONNECTIONS",
-        "--test_env=DISPATCH_E2E_FILE_STORE_ENDPOINT",
-        "--test_env=DISPATCH_E2E_FILE_STORE_BUCKET",
         "--test_env=GITHUB_WORKSPACE",
         "--test_env=RUNNER_TEMP",
         "--test_env=PLAYWRIGHT_BROWSERS_PATH",
@@ -579,9 +568,6 @@
       "execution": "bazel",
       "command": "test",
       "flags": [
-        "--test_env=DISPATCH_E2E_PG_CONNECTIONS",
-        "--test_env=DISPATCH_E2E_FILE_STORE_ENDPOINT",
-        "--test_env=DISPATCH_E2E_FILE_STORE_BUCKET",
         "--test_env=GITHUB_WORKSPACE",
         "--test_env=RUNNER_TEMP",
         "--test_env=PLAYWRIGHT_BROWSERS_PATH",
@@ -700,8 +686,8 @@
         "--test_timeout=1800",
         "--local_test_jobs=1",
         "--test_env=HOME",
+        "--test_env=RUNNER_TEMP",
         "--test_env=DISPATCH_E2E_PG_IMAGE",
-        "--test_env=DISPATCH_E2E_PG_CONNECTIONS",
         "--test_env=DISPATCH_PREVIOUS_BUILD",
         "--test_env=DISPATCH_FIRST_ROLLOUT_BUILD",
         "--test_env=FIRST_ROLLOUT_COMMIT"
@@ -1400,6 +1386,7 @@
         {
           "from": "envoy-go-race/store",
           "patterns": [
+            "//packages/envoy/internal/dispatch/api:api_no_database_test",
             "//packages/envoy/internal/dispatch/store:store_group1_test",
             "//packages/envoy/internal/dispatch/store:store_test"
           ]

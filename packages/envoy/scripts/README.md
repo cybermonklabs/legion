@@ -323,13 +323,16 @@ through the same helpers, `lib/listener-rig.sh`.
 A run takes 2 to 10 minutes, mostly waiting: the refusal case waits up to 330 s for the grant probe,
 and in an agent pod, where the probe came early, the whole run took 2.5 minutes. No CI job runs it.
 
+## dev-postgres.sh
+
+`dev-postgres.sh` refuses to start a stopped container created without `pg_textsearch.compress_segments=off`, and refuses a running one whose server reports that setting as anything but `off`;
+it prints the commands to preserve its databases and move them to a container with the setting.
+
 ## dev-broker.sh
 
 `dev-broker.sh` starts the local broker stack.
 See `docs/site/src/content/docs/broker/guides/run-locally.md` for setup.
 Without `DEV_BROKER_POSTGRES_URL`, the script uses the `dispatch-pg` container from `dev-postgres.sh`.
-`dev-postgres.sh` refuses to start a stopped container created without `pg_textsearch.compress_segments=off`, and refuses a running one whose server reports that setting as anything but `off`;
-it prints the commands to preserve its databases and move them to a container with the setting.
 The broker script waits for TCP (`pg_isready -h 127.0.0.1`) before it creates its database.
 The image's temporary setup server can answer on the Unix socket while Postgres's TCP port, which the broker connects to, remains closed.
 
@@ -991,7 +994,10 @@ place), `flush.encoded`, `store.create`, `api.worker`, `client.publish`, `meta.a
 `stream.apply`, and `dedupe.reset` and `dedupe.purged` (2.15.1 and 2.15.3: a stream update past its
 re-arm of the purge of remembered duplicate ids and before it stores the new window, and a purge
 that has done its work with the dedupe lock held; 2.10.29's purge takes the lock its update holds
-across both steps, so no purge runs between them there);
+across both steps, so no purge runs between them there), and `system.account` (2.10.29 alone: a
+start with its system account made and its Raft send queue started, before it stores the account
+the queue's goroutine reads, which reports `sendq.registered` with the account it registered its
+client with; a hold at the first until the second starts a member whose Raft messages go nowhere);
 `hooks.go` says where each one is. A server's shutdown, and its lame duck, report `server.shutdown`
 before they stop anything and `server.down` once the shutdown has waited for its goroutines: the
 hook releases every hold on that server at the first and parks none of its goroutines until the
@@ -1021,7 +1027,7 @@ Without the flag, `GO_TEST_TIMEOUT` sets the timeout, defaulting to `10m` if uns
 `ci.yaml`'s `envoy-go-race` job runs that test and three forced-order targets.
 The refusal harness, linked-server target and v2.15.3 target can run concurrently; the exclusive v2.10.29 target runs alone after them.
 The linked-server target names no `-server`, so it hooks the version the workspace links and runs `./internal/testnats/hooktest/`, `./internal/bus/`, `./consumernames/`, `./cmd/listener/`, `./internal/dispatch/legion/` and `./internal/topology/`.
-The Legion package's two regressions hold `stream.signal` to check that the intake rig's `quiet` and `judgedOrWaiting` wait for an acknowledged message that the durable has not counted.
+The Legion package's three regressions hold `stream.signal` to check that the intake rig's `quiet` and `judgedOrWaiting`, and the window read of `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute`, wait for an acknowledged message that the durable has not counted.
 They run on the linked server alone and need the job's Postgres service and `DISPATCH_TEST_DATABASE_URL`.
 The topology row runs `TestForcedOrderTheRemakeSendsAgainTheConsumerReadNoMemberAnswers` and `TestForcedOrderTheRemakeConfirmsAnUnansweredDelete` on the linked server alone; both hold `meta.apply`.
 It needs no Postgres service.
@@ -1943,11 +1949,13 @@ It downloads the dump under `DISPATCH_CORPUS_DIR` (default `$TMPDIR` or `/tmp`) 
 it is restored, whether or not the restore succeeded. `DISPATCH_CORPUS_CONTAINER` (default
 `dispatch-corpus-pg`), `DISPATCH_CORPUS_PORT` (default `55433`, on `127.0.0.1`) and
 `DISPATCH_CORPUS_DATABASE` (default `dispatch_corpus`) name the copy. Run again while the container
-holds the database, it prints the URL and restores nothing; `docker rm -f -v <container>` deletes the
-copy and its data volume.
+runs with compression off and holds the database, it prints the URL and restores nothing;
+`docker rm -f -v <container>` deletes the copy and its data volume.
 A stopped corpus container created without `pg_textsearch.compress_segments=off` is not started.
+A running one is refused before the download where its server reports `pg_textsearch.compress_segments`
+as anything but `off`, answers that read with an error, which the refusal prints, or does not answer it.
 Choose another `DISPATCH_CORPUS_CONTAINER` and port to restore a new copy without deleting the old one.
-`corpus-copy.test.sh` checks both paths with stand-in storage and Docker commands.
+`corpus-copy.test.sh` checks each of these paths with stand-in storage and Docker commands.
 CI runs it as `//packages/envoy/scripts:corpus_copy_test`.
 
 `corpus-copy.sh` restores the dump with `restore-dispatch-dump.sh <dump-file> [database-name]`,

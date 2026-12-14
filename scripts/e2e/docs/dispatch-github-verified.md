@@ -64,21 +64,21 @@ Each item below names an input and its default, then what it means.
 ## What it builds
 
 The run fetches each commit from `origin` into the repository it runs from (`git fetch origin <commit>`) and checks it out in a worktree of its own under `TMPDIR`, so the checkout's own files are never touched.
-At the Dispatch commit it builds what CI's jobs build, with their commands:
+At the Dispatch commit it builds what CI's browser jobs run:
 
 - `bun install --frozen-lockfile --ignore-scripts` at the root, as CI's browser jobs install
 
 - the contracts, `bun run build:dispatch` in `packages/contracts`
 
-- the dashboard, `bun run build:web` in `packages/dispatch`, as the `dashboard` job builds it, into the `web/dist` the harness serves
+- the dashboard, `bun run build:web` in `packages/dispatch`, the build CI makes as `//packages/dispatch:web_dist`, into the `web/dist` the harness serves
 
 - the verified profile's binaries into `packages/envoy/out/dispatch-verified-github`:
   `dispatch`, `listener`, `dev-oidc-issuer` and `natsd` with `go build`, and `dispatch-iap-e2e`, the test-only signed-IAP server, with `go test -c ./cmd/dispatch`.
   Where the commit holds `.github/scripts/dispatch-browser-verified-github-binaries.sh`, the script that builds them for the verified GitHub rows' CI job, the run builds them with it; where it does not, with that script's two lines
 
-- the ordinary profile's binaries, the `binaries` job's two `CGO_ENABLED=0 go build -ldflags='-s -w'` lines (`dispatch`, `dev-oidc-issuer`, `requestseed` and `natsd`, then `cipherd` as `broker`), into `packages/envoy/out/dispatch-e2e-broker`, where the `shard` job places them and the only directory `e2e/run-broker.sh` serves its broker from
+- the ordinary profile's binaries, with cgo off as `//packages/envoy:dispatch_e2e_binaries` builds them, by two `CGO_ENABLED=0 go build -ldflags='-s -w'` lines (`dispatch`, `dev-oidc-issuer`, `requestseed` and `natsd`, then `cipherd` as `broker`), into `packages/envoy/out/dispatch-e2e-broker`, the one directory a commit's `e2e/run-broker.sh` may serve its broker from
 
-- the connection limit of each browser stack's PostgreSQL, `go run ./internal/dispatch/store/cmd/connections`, as the `binaries` job reads it, which the specs get as `DISPATCH_E2E_PG_CONNECTIONS`
+- the connection limit of each browser stack's PostgreSQL, `go run ./internal/dispatch/store/cmd/connections`, the number `.github/scripts/dispatch-browser-built-inputs.sh` reads from the `connections` program of `//packages/envoy:dispatch_e2e_binaries`, which the specs get as `DISPATCH_E2E_PG_CONNECTIONS`
 
 At the listener commit it builds `packages/envoy/cmd/listener` with `go build`, the cache profile's `DISPATCH_E2E_LISTENER_BIN`, so the listener the snippet cache's rows run against is the one production serves even where the two commits differ.
 The Go builds, `verified-binaries`, `listener` and `static-binaries`, print the SHA-256 of each binary they made.
