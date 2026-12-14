@@ -427,7 +427,7 @@ func settledSnapshot(t *testing.T, name string, conn *natsgo.Conn) wirerecord.St
 }
 
 // stack is one commit's programs running on a store, each reaching NATS through a proxy that
-// records it as its own.
+// records it as its own, the listener's adding listenerRoundTrip to each round trip.
 type stack struct {
 	label    string
 	bins     programs
@@ -474,7 +474,7 @@ func startStack(t *testing.T, label string, bins programs, s *store, fixture inp
 	if first {
 		restarts = s.restarts
 	}
-	sweep := keptSweepEvidence{Metric: keptSweepMetric, Alignment: planSweepAlignment(time.Now(), keptSweepPhase(host), restarts)}
+	sweep := keptSweepEvidence{Metric: keptSweepMetric, Alignment: planSweepAlignment(time.Now(), keptSweepPhase(host), restarts), ListenerRoundTrip: listenerRoundTrip}
 	phaseFile := label + "-" + s.name + ".phase.json"
 	writeFile(t, out, phaseFile, sweep)
 	if first {
@@ -503,7 +503,7 @@ func startStack(t *testing.T, label string, bins programs, s *store, fixture inp
 		out:           out,
 		recorder:      recorder,
 		sweep:         sweep,
-		listenerProxy: testnats.StartProxy(t, s.url, recorder.Record(listenerProgram)),
+		listenerProxy: testnats.StartProxy(t, s.url, recorder.Record(listenerProgram), testnats.ProxyLatency(sweep.ListenerRoundTrip)),
 		dispatchProxy: testnats.StartProxy(t, s.url, recorder.Record(dispatchProgram)),
 		natstailProxy: testnats.StartProxy(t, s.url, recorder.Record(natstailProgram)),
 		delivered:     map[string]bool{},

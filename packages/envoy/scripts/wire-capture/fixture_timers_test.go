@@ -32,6 +32,14 @@ const (
 	redeliveryBootWindow = 90 * time.Second
 )
 
+// listenerRoundTrip is the round trip every stack's listener proxy adds (testnats.ProxyLatency, half
+// each way). The listener stamps each record one request writes with its own read of the
+// millisecond clock, made after the PubAck or the read answer that follows the record before it,
+// so a round trip of more than a millisecond keeps two such records out of one millisecond however
+// fast the runner is. Without it two records shared a millisecond on one side only, and the
+// comparison, which keeps a time two operations share as a relationship, refused the run.
+const listenerRoundTrip = 2 * time.Millisecond
+
 // meetsHourBoundary reports whether a stack started at start could run Dispatch's first
 // redelivery sweep in UTC minute :59 or :00.
 func meetsHourBoundary(start time.Time) bool {

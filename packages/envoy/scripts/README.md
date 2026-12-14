@@ -2886,7 +2886,10 @@ So the base run starts where its own Dispatch and both restarts, each at the nex
 The capture reads `envoy_role_kept_sweep_passes_total` at each step boundary: 0 before step 19, 1 before step 19's send and at stop, and 0 at both restart snapshots.
 A fixture stack stops 150 seconds after its aligned start, between the listener's second and third one-minute re-read of its role-claims bucket, and must have recorded exactly two re-reads.
 A pass, a re-read count or a stop anywhere else stops the run as an invalid fixture, never as a pass or a classified difference.
-Each stack's phase, start, sweep time, redelivery lease period, fixed stop, re-reads and readings are in `<label>-<store>.phase.json`.
+Every stack's listener reaches NATS through a recording proxy that adds a fixed 2 ms round trip, 1 ms each way (`testnats.ProxyLatency`).
+The listener stamps each record one request writes with its own millisecond clock read, made after the PubAck or read answer that follows the record before it, so the round trip keeps two such records out of one millisecond on any runner, and every time relationship stays compared.
+The validity rules above apply under it unchanged; in the recorded captures the steps before step 19's wait sent about 300 listener requests, under a second of added time, and that wait began at least 25 seconds before the kept-role sweep's pass.
+Each stack's phase, start, sweep time, redelivery lease period, listener round trip (`listener_round_trip_ns`), fixed stop, re-reads and readings are in `<label>-<store>.phase.json`.
 
 Before it builds anything, the script runs `TestCursorStatisticsCountsOneQueryAndNoStreamReads` and `TestCursorStatisticsRefusesAResetTable` on `LEGION_TEST_PG_DSN`'s server and fails the capture if either fails.
 After building, `TestCursorCreationProof` runs each commit's own `store.Open` and `Migrate`, built as `wire-capture-migrate` in that commit's worktree, on a fresh database, and records what creating `outbox_kept_expiry_cursor` adds to its statistics.

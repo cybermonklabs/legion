@@ -83,16 +83,19 @@ type keptSweepReading struct {
 }
 
 type keptSweepEvidence struct {
-	Metric         string             `json:"metric"`
-	Alignment      sweepAlignment     `json:"alignment"`
-	Fixture        bool               `json:"fixture"`
-	WaitStartedAt  time.Time          `json:"wait_started_at"`
-	WaitFinishedAt time.Time          `json:"wait_finished_at"`
-	StoppedAt      time.Time          `json:"stopped_at"`
-	FixedStopAt    time.Time          `json:"fixed_stop_at,omitzero"`
-	RoleRereads    int                `json:"role_claim_rereads,omitempty"`
-	Readings       []keptSweepReading `json:"readings"`
-	Invalid        []string           `json:"invalid,omitempty"`
+	Metric    string         `json:"metric"`
+	Alignment sweepAlignment `json:"alignment"`
+	// ListenerRoundTrip is the round trip the stack's listener proxy was built with
+	// (listenerRoundTrip).
+	ListenerRoundTrip time.Duration      `json:"listener_round_trip_ns"`
+	Fixture           bool               `json:"fixture"`
+	WaitStartedAt     time.Time          `json:"wait_started_at"`
+	WaitFinishedAt    time.Time          `json:"wait_finished_at"`
+	StoppedAt         time.Time          `json:"stopped_at"`
+	FixedStopAt       time.Time          `json:"fixed_stop_at,omitzero"`
+	RoleRereads       int                `json:"role_claim_rereads,omitempty"`
+	Readings          []keptSweepReading `json:"readings"`
+	Invalid           []string           `json:"invalid,omitempty"`
 }
 
 func (e *keptSweepEvidence) observe(reading keptSweepReading) error {
