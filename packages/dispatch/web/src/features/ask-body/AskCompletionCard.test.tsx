@@ -64,7 +64,7 @@ test("a native option answer keeps its stored labels at current option positions
       expect(rows).toHaveLength(2);
       expect(
         rows.map((row) => row.querySelector("a")?.textContent ?? row.textContent?.replace(/^✓/, ""))
-      ).toEqual(labels);
+      ).toEqual([...labels]);
       const ship = rows.find((row) => row.querySelector("a")?.textContent === "Ship");
       expect(ship?.querySelector("strong")?.textContent).toBe("Ship");
       expect(ship?.querySelector("a")?.getAttribute("href")).toBe("https://release.test/original");
@@ -216,7 +216,7 @@ test.each([
           within(view.getByRole("list", { name: "Options" }))
             .getAllByRole("listitem")
             .map((row) => row.textContent)
-        ).toEqual(before)
+        ).toEqual([...before])
       );
       expect(
         within(view.getByRole("list", { name: "Options" })).getByText("review", {
@@ -238,7 +238,7 @@ test.each([
           within(view.getByRole("list", { name: "Options" }))
             .getAllByRole("listitem")
             .map((row) => row.textContent)
-        ).toEqual(after)
+        ).toEqual([...after])
       );
     } finally {
       view.unmount();

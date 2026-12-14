@@ -41,7 +41,7 @@ import type { DwellRef } from "../shell/useDwell";
 import type { QuoteRef } from "../threads/quote-reply";
 import { AskApprovalLink } from "./AskApprovalLink";
 import { AskHeader, RECORD_DOT, useNotchRoom } from "./AskHeader";
-import { AskOptionList, answeredOptionRows, askOptionRows } from "./AskOptionList";
+import { AskOptionList, answeredOptionRows, recordOptionRows } from "./AskOptionList";
 import { AskAgent, AskResolutionActor } from "./ask-agent";
 import { ASK_LINK_WORDS, ASK_RECORD_WORDS } from "./ask-body-words";
 import {
@@ -134,7 +134,7 @@ export function AskEditHistory({
                   })}
                 </div>
                 <AskOptionList
-                  rows={askOptionRows(edit.previous.options ?? [])}
+                  rows={recordOptionRows(edit.previous.options ?? [])}
                   palette={palette}
                   renderText={renderText}
                   source={textSourceOf("ask", ask.id, ask.issue_key)}
@@ -517,7 +517,7 @@ function ResolvedAsk({
             </p>
           ) : null}
           <AskOptionList
-            rows={askOptionRows(ask.options ?? [])}
+            rows={recordOptionRows(ask.options ?? [])}
             palette={palette}
             renderText={renderText}
             source={textSourceOf("ask", ask.id, ask.issue_key)}

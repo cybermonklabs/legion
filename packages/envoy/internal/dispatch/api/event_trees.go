@@ -150,8 +150,11 @@ type askEventTexts struct {
 // comment is hundreds of them, and its texts stand in five places, so its payload is decoded in
 // one pass into the fields that can hold one rather than scanned for each.
 //
-// Chosen labels keep their answer's captured grammar and native rendering. The current choices
-// occupy the existing option-label paths; previous choices have their own selected-slot paths.
+// The superseded answer's labels stand under `payload.previous_answer.selected.<n>`, which the
+// Activity tab's `was:` line draws: such a label can name an option the ask no longer holds, so
+// no option's tree in the same payload stands for it. The current answer's labels take the path
+// of the option each one names, the tab's drawing of the chosen option. Both read the rendering
+// their own answer stored (chosen).
 //
 // A payload no text can be read from - one that is not a JSON object, which no payload Dispatch
 // appends is - decodes to no texts, and a field of an unexpected type is left as it stood, which

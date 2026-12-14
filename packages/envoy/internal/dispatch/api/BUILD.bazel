@@ -165,6 +165,7 @@ go_library(
         "message_queue_publish.go",
         "messages.go",
         "mounted_paths.go",
+        "native_options.go",
         "near_copy_checks.go",
         "new_issue_settings.go",
         "node_address.go",

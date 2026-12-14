@@ -7,7 +7,7 @@ import { textPrimaryOnSurface } from "../../theme/classes";
 import { dangerText, surfaceBg, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { AskCompletionCard } from "../ask-body/AskCompletionCard";
 import { AskHeader, RECORD_DOT } from "../ask-body/AskHeader";
-import { AskOptionList, askOptionRows } from "../ask-body/AskOptionList";
+import { AskOptionList, recordOptionRows } from "../ask-body/AskOptionList";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { AskCard } from "../inbox/AskCard";
 import { blockFragment } from "../refs/block-reference";
@@ -268,7 +268,7 @@ function AttributeRecord({
           on its own card; a block with no ask row behind it has none, and its `#id`s stay text. */}
       <AskOptionList
         rowClassName={surfaceBg}
-        rows={askOptionRows(facts.options, facts.selected)}
+        rows={recordOptionRows(facts.options, facts.selected)}
         source={textSourceOf("ask", ask?.id, ask?.issue_key)}
       />
       {otherText === "" ? null : (

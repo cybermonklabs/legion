@@ -328,7 +328,9 @@ func shapedAsks(asks []model.Ask, reader *displayTreeReader) []shapedAsk {
 	return reads
 }
 
-// Earlier answers keep the label renderings their own answer transactions captured.
+// askAnswerReads is a thread's answers with the trees of their texts and of the labels each
+// chose. An earlier answer can name an option the ask no longer holds, so each label's tree is
+// read from the rendering that answer stored, never from an option of the row.
 func askAnswerReads(askID string, answers []model.AskAnswer, reader *displayTreeReader) []displaymodel.AskAnswerWithTree {
 	if answers == nil {
 		return nil
@@ -973,7 +975,17 @@ func askAnswerWithTree(answer *model.AskAnswer) *displaymodel.AskAnswerWithTree 
 	return &displaymodel.AskAnswerWithTree{AskAnswer: *answer}
 }
 
-// registerChosenLabels gives answer the tree of each label it chose (displayTreeReader.chosenLabels).
+// registerChosenLabels registers each label answer chose with reader, each filling the entry of
+// SelectedTrees at its own index, so the page draws a chosen option from the tree of exactly the
+// label beside it and never parses one. The tree is read from the rendering the answer's own
+// transaction stored (queueChosenLabelSources), so a later rename, reorder or removal of the
+// option changes nothing the answer shows.
+//
+// Every answer a read gives carries the list, the ask's own current answer too, so a reader of an
+// answer is never handed a chosen label without its tree. With no reader the list stays nil and
+// is left out, so a caller that asked for no trees reads the bytes it read before; it is made
+// whole before any entry is registered, because each entry must stand where it will stand when
+// the reader resolves.
 func registerChosenLabels(reader *displayTreeReader, askID string, answer *displaymodel.AskAnswerWithTree) {
 	if reader == nil || answer == nil || len(answer.Selected) == 0 {
 		return

@@ -14,7 +14,7 @@ export interface AskOptionListRow {
 }
 
 /** The rows of options as they stand, each selected where `selected` names its label. */
-export function askOptionRows(
+export function recordOptionRows(
   options: readonly AskOptionWithTrees[],
   selected: readonly string[] = []
 ): AskOptionListRow[] {
