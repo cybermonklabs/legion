@@ -420,6 +420,7 @@ go_test(
         "settle_depth_test.go",
         "settle_search_vector_test.go",
         "settlement_credit_test.go",
+        "settlement_deferral_test.go",
         "settlement_lock_steps_test.go",
         "settlement_read_invariant_test.go",
         "settlement_render_once_test.go",

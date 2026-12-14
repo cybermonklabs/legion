@@ -7,6 +7,10 @@ body: |-
   Unknown or ambiguous readings use the byte rule. A block whose changed version another renderer
   stored can still be checked by KeepRespelled when its in-place reading is unknown.
   An owed pass indexes another build's stored bytes when they read as this build's rendering.
+  A write indexes its blocks in its own request only up to 1,500 blocks, down from 2,000, and a
+  settlement's version and a named version now keep that bound as an upload does, so the in-place
+  comparison keeps each write's in-request index inside 100 ms; a larger document's blocks reach
+  the index through the block-index reconciliation.
   A write that leaves its version to the block-index reconciliation, because the version has more
   blocks than a write indexes itself, because the index does not hold the version before it, or
   because an upload changed nothing in the live document, records the version's block listing
