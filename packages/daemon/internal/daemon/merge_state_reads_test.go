@@ -398,8 +398,8 @@ func TestTheMergeStateFollowsGitHubAfterASecondReadEndsOnUnknown(t *testing.T) {
 // `unknown`, or `mergeable` null - queues a ladder for the issue, which reads GitHub again and
 // records the state it answers then. A start read that answers a state queues none. The issue
 // stands in testing, where these merge-state answers queue no additional read. Only the start
-// read queues a ladder; in merging the start read is the one read and queues none
-// (TestABasePushOrAStartReadReadsAMergingHeadOnce).
+// read queues a ladder; in merging the start read is the one read and climbs nothing, and its
+// `unknown` is followed on the base's reads (TestABasePushOrAStartReadReadsAMergingHeadOnce).
 func TestTheMergeStateFollowsGitHubAcrossARestart(t *testing.T) {
 	t.Parallel()
 	const pull = `{"number":86,"state":"open","base":{"ref":"main"},"head":{"ref":"legion/CAPTURE-1","sha":"code"},`
@@ -639,29 +639,29 @@ func (rig *readRig) climbedAndFollowed(t *testing.T) {
 	})
 }
 
-// readOnceMovingNothing holds that GitHub was read once for CAPTURE-1, which stands in merging with
-// status retro, and that the answer, GitHub's `unknown`, asked for no read after it and moved
-// nothing (readsMovingNothing). why says why one read is all.
-func (rig *readRig) readOnceMovingNothing(t *testing.T, why string) {
-	t.Helper()
-	rig.readsMovingNothing(t, 1, record.MergeabilityUnknown, record.MergeStateUnknown, why)
-}
-
 // readsMovingNothing holds that GitHub was read reads times for CAPTURE-1, which stands in merging
 // with status retro, and that the last answer, which the record holds as mergeability and state,
 // asked for no read after it and moved nothing: the test waits out forty of the runtime's waits
 // (readRigWait) after the reads, so a climb's next read, one wait on, would be seen, and the
 // record then holds GitHub's answer as every read's answer is applied, with no base push standing
-// unanswered, no conflict read and no row in the outbox. why says why that many reads are all.
-func (rig *readRig) readsMovingNothing(t *testing.T, reads int32, mergeability record.Mergeability, state record.MergeState, why string) {
+// unanswered, no conflict read and no row in the outbox. followed says whether the last read is the
+// only read after the ladder: the first read of the base's follow, two of the ladder's waits after
+// the one read, which GitHub answered `unknown`, with no climb between them (baseOwed.once,
+// ladderAtStart); otherwise no read after the ladder was made. why says why that many reads are all.
+func (rig *readRig) readsMovingNothing(t *testing.T, reads int32, followed bool, mergeability record.Mergeability, state record.MergeState, why string) {
 	t.Helper()
 	testwait.Eventually(t, "the reads of GitHub", func() bool { return rig.reads.Load() >= reads })
 	time.Sleep(2 * mergeStateFollowWaits * rig.w.mergeStateWait())
 	if got := rig.reads.Load(); got != reads {
-		t.Fatalf("GitHub was read %d times, want %d: %s, and GitHub's answer asks for no climb and no follow", got, reads, why)
+		t.Fatalf("GitHub was read %d times, want %d: %s, and GitHub's last answer asks for no climb and no follow", got, reads, why)
 	}
-	if follows := rig.follows(t); len(follows) != 0 {
+	follows := rig.follows(t)
+	switch {
+	case !followed && len(follows) != 0:
 		t.Fatalf("the reads after the ladder logged %v, want none", follows)
+	case followed && (len(follows) != 1 || follows[0]["attempt"] != float64(1) || follows[0]["wait"] != float64(2*rig.w.mergeStateWait()) ||
+		follows[0]["answered"] != string(state)):
+		t.Fatalf("the reads after the ladder logged %v, want one, after twice the ladder's wait, answering %s", follows, state)
 	}
 	if running, waiting := ladders(rig.w); running != 0 || waiting != 0 {
 		t.Fatalf("%d issues are queued for a read and %d ladders are running, want none after the reads", waiting, running)
@@ -691,32 +691,38 @@ func (rig *readRig) readsMovingNothing(t *testing.T, reads int32, mergeability r
 }
 
 // A push to the base, and the daemon's start read, read the head of an issue that stands in
-// merging once (classify.MergeStateReadOnce): its pull request sits in GitHub's merge queue, and
-// GitHub answers `unknown` for a queued head, so a ladder there would climb and then follow the
-// head on the App's rate limit for an answer GitHub does not give while it is queued. The one
-// read's answer is applied as every read's is - the record holds GitHub's `unknown`, against the
-// push where a push asked it - and asks for nothing more: no climb, no follow, and the issue moves
-// nowhere. The same push or start over an issue in reviewing climbs and follows the head while
-// GitHub answers `unknown`, so the one read is the merging phase's rule,
-// not the push's or the start read's.
+// merging once, with no climb (classify.MergeStateReadOnce): its pull request sits in GitHub's
+// merge queue, and GitHub answers `unknown` for a queued head, so a climb there would spend its
+// reads on the App's rate limit for an answer GitHub does not give while it is queued. The one
+// read's answer is applied as every read's is, and its `unknown` hands the head to its base's
+// follow reads, the first of them two of the ladder's waits on: the follow's answer, clean here,
+// is recorded and ends the reads, and the issue moves nowhere. The same push or start over an
+// issue in reviewing climbs and follows the head while GitHub answers `unknown`, so the one read
+// is the merging phase's rule, not the push's or the start read's.
 func TestABasePushOrAStartReadReadsAMergingHeadOnce(t *testing.T) {
 	t.Parallel()
+	unknownThenClean := func(read int32) pullAnswer {
+		if read == 1 {
+			return unknownPull
+		}
+		return cleanPull
+	}
 	for _, tc := range []struct {
 		name, why string
 		trigger   func(t *testing.T, rig *readRig)
 	}{
-		{name: "a base push", why: "a base push reads a merging head once", trigger: func(t *testing.T, rig *readRig) {
+		{name: "a base push", why: "a base push reads a merging head once and follows its unknown", trigger: func(t *testing.T, rig *readRig) {
 			pushOntoMain(t, rig.pool, rig.w, "main-moved")
 		}},
-		{name: "the start read", why: "the start read of a merging head is its one read", trigger: func(_ *testing.T, rig *readRig) {
+		{name: "the start read", why: "the start read of a merging head is its one read, and its unknown is followed", trigger: func(_ *testing.T, rig *readRig) {
 			rig.w.readIssuesAtStart(context.Background())
 		}},
 	} {
-		t.Run(tc.name+": merging reads once and moves nothing", func(t *testing.T) {
-			rig := newReadRig(t, captureOnMain(phase.Merging, "retro"), forever)
+		t.Run(tc.name+": merging reads once, follows and moves nothing", func(t *testing.T) {
+			rig := newReadRig(t, captureOnMain(phase.Merging, "retro"), unknownThenClean)
 			rig.reading(t)
 			tc.trigger(t, rig)
-			rig.readOnceMovingNothing(t, tc.why)
+			rig.readsMovingNothing(t, 2, true, record.MergeabilityMergeable, record.MergeStateClean, tc.why)
 		})
 		t.Run(tc.name+": reviewing climbs and follows", func(t *testing.T) {
 			rig := newReadRig(t, captureOnMain(phase.Reviewing, "needs_review"), forever)
@@ -727,14 +733,74 @@ func TestABasePushOrAStartReadReadsAMergingHeadOnce(t *testing.T) {
 	}
 }
 
-// The one read of an issue that stands in merging ends on whatever GitHub answers, and not only on
-// `unknown`: a `blocked` answer missing part of what the round decides it on is an answer the
-// readers read again (answerIncomplete, classify.MergeAnswerIncomplete), and a ladder would climb
-// on it, but the issue's one read was made (baseOwed.once, ladderAtStart). Two incomplete answers
-// are read here. A base push's one read answers `blocked` with `mergeable` null, in the base's
-// batch. The start read answers `blocked` and MERGEABLE whose whole answer GitHub fails to give
-// (readWholeAnswer): the head's rollup and its count of review requests are then unread, which
-// is the one leg of the start read's answer that is not `mergeable` null (readIssuePullRequest), so
+// The one read of a merging head (classify.MergeStateReadOnce), a base push's or the daemon's start
+// read, that GitHub answers `unknown` hands the head to its base's follow reads, the first of them
+// two of the ladder's waits on, with no climb before it: GitHub can compute a conflict on that head
+// afterwards, and no event of the pull request comes to read it. The follow's CONFLICTING is
+// recorded as the head's first conflicting read, the second read a minute on confirms it, and the
+// merger is asked to merge the base forward (record.ConflictMergeNext). The negative control is a
+// one read that leaves its base's batch on `unknown`: nothing reads the head again, so no conflict
+// is read and the merger is never asked.
+func TestAMergingHeadWhoseOneReadAnswersUnknownIsReadUntilItsConflictIsConfirmed(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		trigger func(t *testing.T, rig *readRig)
+	}{
+		{name: "a base push", trigger: func(t *testing.T, rig *readRig) { pushOntoMain(t, rig.pool, rig.w, "main-moved") }},
+		{name: "the start read", trigger: func(_ *testing.T, rig *readRig) { rig.w.readIssuesAtStart(context.Background()) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newReadRig(t, captureOnMain(phase.Merging, "retro"), func(read int32) pullAnswer {
+				if read == 1 {
+					return unknownPull
+				}
+				return conflictingPull
+			})
+			rig.reading(t)
+			tc.trigger(t, rig)
+			testwait.Eventually(t, "a read after the one read to record GitHub's CONFLICTING and log itself", func() bool {
+				_, pr := capturePhase(t, rig.pool)
+				return pr.ConflictRead != nil && len(rig.follows(t)) >= 1
+			})
+			follows := rig.follows(t)
+			if len(follows) != 1 || follows[0]["attempt"] != float64(1) || follows[0]["wait"] != float64(2*readRigWait) ||
+				follows[0]["answered"] != string(record.MergeStateDirty) || follows[0]["head"] != "code" {
+				t.Fatalf("the reads after the one read logged %v, want one of head code, after twice the ladder's wait, answering dirty", follows)
+			}
+			if got := rig.reads.Load(); got != 2 {
+				t.Fatalf("GitHub was read %d times, want two: the one read and the follow's first, with no climb between them", got)
+			}
+			_, pr := capturePhase(t, rig.pool)
+			if pr.Mergeability != record.MergeabilityConflicting || pr.ConflictRead.Head != "code" || pr.ConflictingHead != "" || pr.MergeForward != nil {
+				t.Fatalf("the record holds %s, first read %+v, %q conflicting and merge forward %+v; want GitHub's CONFLICTING recorded as the first read of code and nothing asked",
+					pr.Mergeability, pr.ConflictRead, pr.ConflictingHead, pr.MergeForward)
+			}
+
+			if ran := runSecondReads(t, rig.runner, pr.ConflictRead.At.Add(time.Minute)); ran != 1 {
+				t.Fatalf("%d second reads ran a minute after the first read, want one", ran)
+			}
+			_, pr = capturePhase(t, rig.pool)
+			if pr.ConflictingHead != "code" || pr.ConflictRead != nil {
+				t.Fatalf("the record holds %q conflicting with first read %+v, want the conflict of code confirmed", pr.ConflictingHead, pr.ConflictRead)
+			}
+			if asked := pr.MergeForward; asked == nil || asked.Head != "code" || asked.Role != claim.RoleMerger || asked.Phase != phase.Merging ||
+				asked.Why != record.ConflictMergeNext {
+				t.Fatalf("the record holds merge forward %+v, want the merger asked of code in merging for %s", asked, record.ConflictMergeNext)
+			}
+		})
+	}
+}
+
+// The one read of an issue that stands in merging ends on whatever GitHub answers but `unknown`,
+// which its base's reads follow (TestAMergingHeadWhoseOneReadAnswersUnknownIsReadUntilItsConflictIsConfirmed):
+// a `blocked` answer missing part of what the round decides it on is an answer the readers read
+// again (answerIncomplete, classify.MergeAnswerIncomplete), and a ladder would climb on it, but the
+// issue's one read was made (baseOwed.once, ladderAtStart). Two incomplete answers are read here.
+// A base push's one read answers `blocked` with `mergeable` null, in the base's batch. The start
+// read answers `blocked` and MERGEABLE whose whole answer GitHub fails to give (readWholeAnswer):
+// the head's rollup and its count of review requests are then unread, which is the one leg of the
+// start read's answer that is not `mergeable` null (readIssuePullRequest), so
 // its two reads, the REST read and the whole answer's, are the one read. Each is read once for an
 // issue in merging, which moves nothing; the negative control is each of them for an issue in
 // reviewing, which climbs and follows on the same answers, so they are answers that are read again:
@@ -776,7 +842,7 @@ func TestABasePushOrAStartReadOfAMergingHeadThatAnswersIncompleteBlockedReadsItO
 			rig := newReadRig(t, captureOnMain(phase.Merging, "retro"), tc.answer)
 			rig.reading(t)
 			tc.trigger(t, rig)
-			rig.readsMovingNothing(t, tc.reads, tc.mergeability, record.MergeStateBlocked, tc.why)
+			rig.readsMovingNothing(t, tc.reads, false, tc.mergeability, record.MergeStateBlocked, tc.why)
 		})
 		t.Run(tc.name+": reviewing climbs and follows", func(t *testing.T) {
 			rig := newReadRig(t, captureOnMain(phase.Reviewing, "needs_review"), tc.answer)
@@ -793,10 +859,12 @@ func TestABasePushOrAStartReadOfAMergingHeadThatAnswersIncompleteBlockedReadsItO
 // answers `unknown` (followOnBase), as the round that waits on it needs. In
 // merging the start read was to be the issue's one read (classify.MergeStateReadOnce): its head sits
 // in GitHub's merge queue, where GitHub answers `unknown`, so the base's batch makes that one read
-// (readOnceOnBase) and no more, and the issue moves nowhere. The reads here are the failed one and
-// the base's one, which answers `unknown`. The negative control is a startReadFailed that gives
-// every issue to followOnBase. The merging issue is then read again on the follow's waits, as the
-// reviewing case expects.
+// at once (readOnceOnBase), with no climb, and the issue moves nowhere. The reads here are the
+// failed one; the base's one, which answers `unknown` and so hands the head to the base's follow;
+// and the follow's first, two of the ladder's waits on, which answers clean and ends them. The
+// negative control is a startReadFailed that gives every issue to followOnBase. The base's first
+// read of the merging issue is then a read of the follow, and a second follow read comes after it,
+// as the reviewing case expects.
 func TestAFailedStartReadOfAMergingHeadLeavesItsOneReadToItsBase(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -805,20 +873,28 @@ func TestAFailedStartReadOfAMergingHeadLeavesItsOneReadToItsBase(t *testing.T) {
 		prepare func(rig *readRig)
 	}{
 		{name: "GitHub's 502", answer: func(read int32) pullAnswer {
-			if read == 1 {
+			switch read {
+			case 1:
 				return unavailablePull
+			case 2:
+				return unknownPull
 			}
-			return unknownPull
+			return cleanPull
 		}, prepare: func(*readRig) {}},
-		{name: "GitHub's rate limit", answer: forever, prepare: func(rig *readRig) { rig.refuseREST.Store(true) }},
+		{name: "GitHub's rate limit", answer: func(read int32) pullAnswer {
+			if read <= 2 {
+				return unknownPull
+			}
+			return cleanPull
+		}, prepare: func(rig *readRig) { rig.refuseREST.Store(true) }},
 	} {
 		t.Run(tc.name+": merging reads once on its base and moves nothing", func(t *testing.T) {
 			rig := newReadRig(t, captureOnMain(phase.Merging, "retro"), tc.answer)
 			tc.prepare(rig)
 			rig.reading(t)
 			rig.w.readIssuesAtStart(context.Background())
-			rig.readsMovingNothing(t, 2, record.MergeabilityUnknown, record.MergeStateUnknown,
-				"the start read failed, and its base's batch made the one read of a merging head")
+			rig.readsMovingNothing(t, 3, true, record.MergeabilityMergeable, record.MergeStateClean,
+				"the start read failed, its base's batch made the one read of a merging head, and the follow's first read ended the reads")
 		})
 		t.Run(tc.name+": reviewing follows on its base", func(t *testing.T) {
 			rig := newReadRig(t, captureOnMain(phase.Reviewing, "needs_review"), tc.answer)

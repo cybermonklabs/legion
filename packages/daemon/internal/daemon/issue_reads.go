@@ -90,8 +90,9 @@ func (w *workflowRuntime) readNumberedPullRequest(ctx context.Context, pull pull
 // It answers whether GitHub is still computing the merge of the pull request's head: its read
 // found the pull request open with `mergeable` null, or an answer the readers read again
 // (answerIncomplete: `unknown`, or `blocked` missing part of what the round decides it on). The
-// start read queues a ladder of reads for such a pull request unless its issue stands in merging
-// (readIssuesAtStart, ladderAtStart), which a handoff's read does not.
+// start read queues a ladder of reads for such a pull request, or for an issue that stands in
+// merging hands a head GitHub answered `unknown` for to the reads of its base (readIssuesAtStart,
+// ladderAtStart), which a handoff's read does not.
 // A read whose reviews read must stop - ctx ended, or GitHub's rate limit, which the ladder's reads
 // would meet as well - answers false.
 func (w *workflowRuntime) readRecordedPullRequest(ctx context.Context, pr record.PullRequest) (bool, error) {
@@ -414,8 +415,9 @@ func issueRecord(ctx context.Context, pool *store.Pool, records record.Store, ke
 // on answering so (followOnBase, followBase).
 // The reads that followed GitHub's merge state before the daemon stopped were held in memory, and
 // this is what goes on with them after a restart. A computed merge state queues nothing.
-// An issue in merging queues nothing whatever the start read found, since that was its one read
-// (classify.MergeStateReadOnce).
+// An issue in merging queues no climb whatever the start read found, since that was its one read
+// (classify.MergeStateReadOnce); one whose read GitHub answered `unknown` is followed on the reads
+// of its base instead (ladderAtStart).
 func (w *workflowRuntime) readIssuesAtStart(ctx context.Context) {
 	reads, err := w.issuesInWorkflow(ctx)
 	if err != nil {
@@ -532,11 +534,20 @@ func (w *workflowRuntime) startReadFailed(ctx context.Context, read startRead) {
 // none when that read was the one read the issue is owed: it reads the issue's record once more,
 // as it stands after the start read applied what it found, and asks classify.MergeStateReadOnce,
 // which holds for an issue that stands in merging, whose head sits in the merge queue. For such an
-// issue the start read is its one read whichever of those answers it found. The decision is that
-// one rule's, which a base push of the same issue asks as well, so the daemon tests no phase of
-// its own. If the record read fails, queue the ladder so the pull request is still read again.
+// issue the start read is its one read whichever of those answers it found, and no climb follows
+// it. The pull request's record, as that read left it, then says whether anything reads it again:
+// GitHub's `unknown` hands it to the reads of its base (followOnBase), as the `unknown` of a base
+// push's one read is followed (baseOwed.once), since GitHub can compute a conflict on that head
+// afterwards; any other of those answers ends its reads. The decision is that one rule's, which a
+// base push of the same issue asks as well, so the daemon tests no phase of its own. If a record
+// read fails, queue the ladder so the pull request is still read again.
 func (w *workflowRuntime) ladderAtStart(ctx context.Context, issue string, pull pullRead) {
 	recorded, err := w.recordedIssue(ctx, issue)
+	once := err == nil && recorded != nil && classify.MergeStateReadOnce(*recorded)
+	var pr *record.PullRequest
+	if once {
+		pr, err = w.pullRequestRow(ctx, pull)
+	}
 	switch {
 	case err != nil:
 		if ctx.Err() == nil {
@@ -544,7 +555,11 @@ func (w *workflowRuntime) ladderAtStart(ctx context.Context, issue string, pull 
 				"issue", issue, "repo", pull.repo, "pullRequest", pull.number, "error", err)
 		}
 		w.queueMergeState(pull)
-	case recorded != nil && classify.MergeStateReadOnce(*recorded):
+	case once && pr != nil && pr.State == record.PullRequestOpen && pr.MergeState == record.MergeStateUnknown:
+		w.log.Info("github: the start read found GitHub's merge state unknown for an issue in merging, whose head sits in the merge queue; that read was its one read, and the reads of its base follow the head",
+			"issue", issue, "repo", pull.repo, "pullRequest", pull.number, "head", pr.HeadSHA)
+		w.followOnBase(*pr)
+	case once:
 		w.log.Info("github: the start read found GitHub still computing the merge state of an issue in merging, whose head sits in the merge queue; that read was its one read",
 			"issue", issue, "repo", pull.repo, "pullRequest", pull.number)
 	default:

@@ -49,13 +49,19 @@ type baseRead struct {
 // attempt, the reads on that ladder so far, wait, the wait before the
 // next one, and due, when that one is due. A pull request is read on its ladder no sooner than it
 // is due, and a climb of other pull requests leaves its ladder as it is. once is a place owed one
-// read and no more: a push to the base of an issue in merging (classify.MergeStateReadOnce), whose
-// head sits in GitHub's merge queue, where GitHub answers `unknown` while it is queued, or the
-// start read of such an issue, which failed and so read nothing (startReadFailed). It is in a
-// climb, so the batch reads it at its next read, and it leaves the batch after that read whatever
-// it came to: a state, an `unknown`, a `blocked` answer missing part of what the round decides it
-// on (answerIncomplete), an answer the record did not take, or an answer that left it out
-// (readChunk, missed). A failed query, a rate limit, or a token the implement App could not mint
+// read rather than a climb: a push to the base of an issue in merging
+// (classify.MergeStateReadOnce), whose head sits in GitHub's merge queue, where GitHub answers
+// `unknown` while it is queued, or the start read of such an issue, which failed and so read
+// nothing (startReadFailed). It is in a climb, so the batch reads it at its next read. After that
+// read it leaves the batch whatever it came to - a state, a `blocked` answer missing part of what
+// the round decides it on (answerIncomplete), an answer the record did not take, or an answer that
+// left it out (readChunk, missed) - except GitHub's `unknown`, after which it is a follow of the
+// head that read was made at, its first read two of the ladder's waits on: GitHub can compute a
+// conflict on that head afterwards, and no event of the pull request would read it. So a queued
+// head costs its one read and then a follow read one, two, four and eight minutes on and every ten
+// minutes after, until GitHub answers a state, its head moves or it merges or closes; a push to the
+// base while it is followed starts no climb and adds at most the one read that answers it
+// (queueBaseReads). A failed query, a rate limit, or a token the implement App could not mint
 // leaves that read owed. The place goes on along its climb and then its ladder until a query of
 // the batch is answered (missed). A climb or a follow outranks it (queueBaseReads).
 type baseOwed struct {
@@ -633,8 +639,10 @@ type chunkOutcome struct {
 // climb of its own, or another batch, took while the query ran has no answer applied. An open pull
 // request answered a decidable state leaves the batch. One answered `unknown` on another base moves
 // to that base's batch (moveBase); one answered `unknown` here goes on along its climb or its
-// ladder. An unanswered pull request, or one whose mergeability apply failed, goes on too, except
-// that a one-read place leaves after such an answer.
+// ladder. A one-read place answered `unknown` goes on as a follow of the head read, here or on that
+// other base, its first read two of the ladder's waits on, and one answered anything else leaves.
+// An unanswered pull request, or one whose mergeability apply failed, goes on too, except that a
+// one-read place leaves after such an answer.
 //
 // A query that failed has none of part touched, and its outcome says how it failed, which its
 // caller acts on (readBase).
@@ -705,12 +713,19 @@ func (w *workflowRuntime) readChunk(ctx context.Context, key string, repo ghrepo
 			w.log.Info(followReadLine, "issue", r.pr.Issue, "head", r.pr.HeadSHA, "attempt", next.attempt, "wait", r.owed.waitBefore(w.mergeStateWait()),
 				"answered", string(state))
 		}
+		if r.owed.once {
+			// A merging head gets no climb: its one read's `unknown` starts its follow as a head
+			// handed over does (queueBaseReads).
+			first := 2 * w.mergeStateWait()
+			next = baseOwed{head: r.pr.HeadSHA, asked: r.owed.asked, wait: first, due: got.readAt.Add(first)}
+		}
 		switch {
 		// An answer the round can decide on ends the pull request's reads; `unknown`, and a
-		// `blocked` answer missing part of what the round decides it on, keep them (answerIncomplete),
-		// except for a pull request owed one read (baseOwed.once), which leaves after it whatever
-		// GitHub answered.
-		case r.owed.once || answer.State != "open" || !answerIncomplete(fact):
+		// `blocked` answer missing part of what the round decides it on, keep them (answerIncomplete).
+		// A pull request owed one read (baseOwed.once) leaves after it on any answer but `unknown`:
+		// GitHub can compute a conflict on that head afterwards, and no event of the pull request
+		// would read it.
+		case answer.State != "open" || !answerIncomplete(fact) || (r.owed.once && state != record.MergeStateUnknown):
 			w.leaveBase(key, r.pull, r.owed.asked)
 		case answer.Base.Ref != "" && answer.Base.Ref != base:
 			w.log.Info("github: GitHub holds a pull request owed a merge-state read on another base; its reads go on there",

@@ -647,13 +647,12 @@ func TestARateLimitedBatchReadWaitsWhatGitHubAsks(t *testing.T) {
 }
 
 // A pull request owed one read (baseOwed.once, a base push's for an issue in merging, or a failed
-// start read's) leaves the batch after a read of it, whatever GitHub answered, but a query that
-// read nothing of it - one that fails, a 502 here, or one GitHub's rate limit refuses - made no read
-// of it, so it keeps its one read until a query answers (missed, readStopped): the next query
-// answers `unknown`, which ends it, and no query after that is made. The negative control is
-// missed dropping a one-read place on every read that answered nothing: the
-// record then stands at the state it held, GitHub is queried once, and no read of the head was
-// made.
+// start read's) leaves the batch after a read of it, whatever GitHub answered but `unknown`, but a
+// query that read nothing of it - one that fails, a 502 here, or one GitHub's rate limit refuses -
+// made no read of it, so it keeps its one read until a query answers (missed, readStopped): the
+// next query answers `blocked`, which ends it, and no query after that is made. The negative
+// control is missed dropping a one-read place on every read that answered nothing: the record then
+// stands at the state it held, GitHub is queried once, and no read of the head was made.
 func TestAOneReadWhoseQueryReadNothingIsMadeByTheNextQuery(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -673,7 +672,7 @@ func TestAOneReadWhoseQueryReadNothingIsMadeByTheNextQuery(t *testing.T) {
 				if query == 1 {
 					return tc.first(header)
 				}
-				return http.StatusOK, batchAnswer(t, asked, batchNode(86, "head-86", "UNKNOWN", "UNKNOWN"))
+				return http.StatusOK, batchAnswer(t, asked, batchNode(86, "head-86", "MERGEABLE", "BLOCKED"))
 			})
 
 			pushOntoMain(t, pool, rig.w, "main-2")
@@ -682,8 +681,8 @@ func TestAOneReadWhoseQueryReadNothingIsMadeByTheNextQuery(t *testing.T) {
 			if got := rig.queries.Load(); got != 2 {
 				t.Fatalf("GitHub was queried %d times, want twice: the first read nothing of the pull request, the second was its one read", got)
 			}
-			if got := recordedPull(t, pool, "CAPTURE-1").MergeState; got != record.MergeStateUnknown {
-				t.Fatalf("the record holds merge state %s, want unknown from the second query", got)
+			if got := recordedPull(t, pool, "CAPTURE-1").MergeState; got != record.MergeStateBlocked {
+				t.Fatalf("the record holds merge state %s, want blocked from the second query", got)
 			}
 		})
 	}
@@ -695,7 +694,7 @@ func TestAOneReadSurvivesAFailedPullRequestRecordRead(t *testing.T) {
 	t.Parallel()
 	rig := newReadRig(t, func(t *testing.T, pool *store.Pool) {
 		seedOnMain(t, pool, "CAPTURE-1", 86, phase.Merging, "retro", "U")
-	}, forever)
+	}, func(int32) pullAnswer { return cleanPull })
 	armed := &armedFailure{}
 	rig.w.records = failingPullRecords{Store: rig.w.records, armed: armed}
 	rig.w.readOnceOnBase(*recordedPull(t, rig.pool, "CAPTURE-1"))

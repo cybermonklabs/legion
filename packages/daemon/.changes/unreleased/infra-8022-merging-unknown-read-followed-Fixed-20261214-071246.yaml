@@ -1,0 +1,15 @@
+kind: Fixed
+body: >-
+  A pull request of an issue in `merging` whose one merge-state read GitHub answers `unknown`, the
+  read a push to its base owes or the daemon's start read, is now followed on its base's reads:
+  one, two, four and eight minutes later and every ten minutes after, each in one query with the
+  base's other reads then due, until GitHub answers a state, the head moves, or the pull request
+  merges or closes. Before, nothing read it again, so a conflict GitHub computed afterwards on that
+  head was never read and the merger was never asked to merge the base forward. The read still
+  makes no climb of five reads for a merging head, whose head GitHub answers `unknown` for as long
+  as it sits in the merge queue, and a push to the base while the head is followed starts no climb.
+  Any other answer to the one read, a `blocked` one missing part of what the round decides it on
+  included, still ends its reads.
+time: 2026-12-14T07:12:46Z
+custom:
+    Issue: infra-8022-merging-unknown-read-followed

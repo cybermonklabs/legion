@@ -44,12 +44,18 @@ import (
 // meanwhile ends the follow's wait and starts a climb at once. The reads are held in memory, as the
 // climb is: no row waits in the outbox, and a restart ends them; the daemon's start reads each
 // open pull request again and queues a ladder again for each one GitHub still answers `unknown`
-// for (readIssuesAtStart), which climbs and follows in turn - but for an issue in merging, for
-// which that start read was its one read (ladderAtStart, classify.MergeStateReadOnce), or, where it
-// failed, its base's batch makes that one read (startReadFailed), as a push to its base asks one
-// read of it (queueBaseMergeStates, baseOwed.once): its head sits in GitHub's merge queue, where
-// GitHub answers `unknown`. An issue can hold several pull requests, and each of these reads is of
-// one pull request (pullRead, its repository and its number): its ladder, its place in its base's
+// for (readIssuesAtStart), which climbs and follows in turn. An issue in merging gets no climb: its
+// head sits in GitHub's merge queue, where GitHub answers `unknown` while it is queued. Its start
+// read is its one read (ladderAtStart, classify.MergeStateReadOnce), or, where it failed, its
+// base's batch makes that one read (startReadFailed), as a push to its base asks one read of it
+// (queueBaseMergeStates, baseOwed.once). A one read GitHub answers `unknown` hands the head to its
+// base's follow reads, the first of them two of the ladder's waits on, since GitHub can compute a
+// conflict on that head afterwards; any other answer, a `blocked` one missing part of what the
+// round decides it on included, ends its reads. So a queued head costs its one read and then a
+// follow read one, two, four and eight minutes on and every ten minutes after, each in one query
+// with the base's other reads due then, until GitHub answers it a state, its head moves or it
+// merges or closes. An issue can hold several pull requests, and each of these reads is of one
+// pull request (pullRead, its repository and its number): its ladder, its place in its base's
 // batch and its log lines, which name the issue the record holds it for. `unknown` is no answer
 // about the head, so nobody is told of it, and a `blocked` answer missing part of what the round
 // decides it on - `mergeable` null, no rollup of the head's checks, no count of its review requests
@@ -332,8 +338,9 @@ func (w *workflowRuntime) climbMergeState(ctx context.Context, read pullRead) *r
 }
 
 // followOnBase hands pr, the pull request as the read before it held it - a climb whose last read
-// GitHub answered `unknown` for, a second read of a conflict that read no answer, or a start read
-// that failed - to the reads of the base it is on (queueBaseReads, as a follow), under its own
+// GitHub answered `unknown` for, a second read of a conflict that read no answer, a start read
+// that failed, or the start read of an issue in merging that GitHub answered `unknown` for
+// (ladderAtStart) - to the reads of the base it is on (queueBaseReads, as a follow), under its own
 // repository and number, so a follow of one pull request replaces no follow of another's: those
 // reads read its head again on the follow's waits, in one query with every other pull request of
 // that base GitHub still answers `unknown` for, until GitHub answers a state.

@@ -119,7 +119,7 @@ func (e *Engine) basePush(ctx context.Context, tx pgx.Tx, fact intake.BasePush) 
 // BaseRead identifies a pull request by its repository and number for a read of its merge state
 // in its base's batch (Config.ReadBaseMergeStates). Once asks for a single read rather than a
 // ladder of reads (classify.MergeStateReadOnce). GitHub answers unknown for a head in the merge
-// queue, and that answer needs no follow-up when Once is set.
+// queue, so with Once set the daemon follows that answer on the base's slower reads, with no climb.
 type BaseRead struct {
 	PullRequestKey
 	Once bool
