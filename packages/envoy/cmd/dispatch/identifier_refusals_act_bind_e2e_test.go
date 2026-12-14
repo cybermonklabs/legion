@@ -1111,8 +1111,8 @@ func TestActRowComparisonRejectsWrongRowBindings(t *testing.T) {
 		}
 		tokA = "dsp_" + tag + "AAAAsecret11111111"
 		tokB = "dsp_" + tag + "BBBBsecret22222222"
-		prefA = tokA[:12]
-		prefB = tokB[:12]
+		prefA = tokA[len("dsp_"):12]
+		prefB = tokB[len("dsp_"):12]
 		sumA := sha256.Sum256([]byte(tokA))
 		sumB := sha256.Sum256([]byte(tokB))
 		tokTsA = time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
