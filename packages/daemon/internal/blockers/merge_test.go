@@ -441,3 +441,53 @@ func TestARecordedBlockerIsJudgedFromItsPullRequestRecords(t *testing.T) {
 		}
 	})
 }
+
+// A pull request a recorded blocker links, on a branch that names no issue, reopened after the
+// blocker's merge takes no slot from an issue that started while the blocker had merged: the mirror
+// finds the blocker from the record of that pull request and accepts its merge for the started
+// issue before the reopen is recorded, while an issue that has not started waits again.
+func TestALinkedPullRequestReopenedTakesNoSlotFromAStartedIssue(t *testing.T) {
+	pool := migratedPool(t)
+	ctx := context.Background()
+	records := record.NewStore()
+	mirror := NewMirror(records, testProject)
+	now := time.Date(2026, 12, 13, 14, 0, 0, 0, time.UTC)
+	const waiting, started, blocker = "LEGION-1", "LEGION-2", "LEGION-9"
+	inTx(t, pool, func(tx pgx.Tx) {
+		seedMergeWaiter(t, tx, records, waiting, blocker, "verifying")
+		seedMergeWaiter(t, tx, records, started, blocker, "verifying")
+		if err := records.PutSlot(ctx, tx, record.Slot{Issue: started, Index: 0, AdmittedAt: now}); err != nil {
+			t.Fatal(err)
+		}
+		if err := records.PutIssue(ctx, tx, record.Issue{Key: blocker, Tree: blocker, Project: testProject, Title: blocker, Status: "verifying",
+			Phase: phase.Merging, Generation: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", HandedOver: true}); err != nil {
+			t.Fatal(err)
+		}
+		linked := record.PullRequest{Issue: blocker, Repo: "acme/widgets", Number: 9, Branch: "work", Base: "main", State: record.PullRequestClosed, HeadSHA: "head9"}
+		for _, pr := range []record.PullRequest{
+			{Issue: blocker, Repo: "acme/widgets", Number: 7, Branch: "legion/" + blocker, Base: "main", State: record.PullRequestMerged, HeadSHA: "head7", MergedAt: mergedAt},
+			linked,
+		} {
+			if err := records.PutPullRequest(ctx, tx, pr); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := mirror.Apply(ctx, tx, intake.PullRequestOpened{Repo: "acme/widgets", Number: 9, Branch: "work", HeadSHA: "head9", Base: "main", Reopened: true}); err != nil {
+			t.Fatal(err)
+		}
+		linked.State = record.PullRequestOpen
+		if err := records.PutPullRequest(ctx, tx, linked); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := Load(ctx, tx, records, testProject, []string{waiting, started})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := Unfinished(rows, waiting); !slices.Equal(got, []string{blocker}) {
+			t.Fatalf("the issue that has not started waits on %v, want %s: the reopened pull request holds it", got, blocker)
+		}
+		if got := waitsOf(rows, record.Issue{Key: started, Tree: started, Phase: phase.Implementing, Generation: 1}, record.LineFacts{}); len(got) != 0 {
+			t.Fatalf("the started issue waits on %v, want nothing: it accepted the merge before the linked pull request reopened", got)
+		}
+	})
+}

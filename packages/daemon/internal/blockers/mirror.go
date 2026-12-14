@@ -76,10 +76,20 @@ func (m *Mirror) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 			return intake.Result{}, err
 		}
 	case intake.PullRequestOpened:
-		if issue, onBranch := claim.BranchIssue(fact.Branch); onBranch {
-			if err := m.acceptStarted(ctx, tx, []string{issue}); err != nil {
+		// A pull request on no issue's branch is one an issue links; the record names its issue.
+		issue, onBranch := claim.BranchIssue(fact.Branch)
+		if !onBranch {
+			recorded, err := m.store.PullRequestByNumber(ctx, tx, fact.Repo, fact.Number)
+			if err != nil {
 				return intake.Result{}, err
 			}
+			if recorded == nil {
+				break
+			}
+			issue = recorded.Issue
+		}
+		if err := m.acceptStarted(ctx, tx, []string{issue}); err != nil {
+			return intake.Result{}, err
 		}
 	case intake.DispatchClaim:
 		if err := m.store.PutDispatchClaim(ctx, tx, fact.Key, fact.ClaimedBy, fact.Seq); err != nil {
