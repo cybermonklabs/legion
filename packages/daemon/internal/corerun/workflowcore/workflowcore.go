@@ -28,6 +28,11 @@ type Engine interface {
 	// start names owed, the owe_task effect it carries out.
 	StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, handoff record.PhaseRow,
 		from phase.Phase, movedBack bool, reason string, owed int64) error
+	// EnterStep moves task into place, the core's choice, whose phase is to, through the engine's own
+	// move, and starts its step there with all a move into a phase starts beside it, naming owed;
+	// the end of the run the task left stays the one the core named.
+	EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, place record.TaskPlace, to phase.Phase, handoff record.PhaseRow,
+		movedBack bool, reason string, owed int64) error
 	// SendOwedEntryOfStep sends the claim of run, which is behind its entry, the task of that entry.
 	SendOwedEntryOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep, run record.Run) error
 	// WriteIssue is the engine's one writer of an issue, which derives where it stands from its tasks.
