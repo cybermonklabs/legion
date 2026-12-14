@@ -99,10 +99,6 @@ func r4PreparedRequireSame(t *testing.T, what, baseline, other string) {
 	}
 }
 
-func r4PreparedUnclock(value string) string {
-	return value
-}
-
 func r4PreparedNewObservation(role string) *r4Observation {
 	return &r4Observation{
 		Role:    role,
@@ -774,4 +770,30 @@ func (s *r4PreparedStack) storeOf(t *testing.T) *store.Store {
 	t.Cleanup(opened.Pool.Close)
 	s.Store = opened
 	return opened
+}
+
+var r4PreparedDeliveryTo = time.Now().UTC().Truncate(time.Second).Add(time.Hour)
+
+func r4PreparedDeliveryReadPath(t *testing.T, path string) string {
+	t.Helper()
+	target, err := url.ParseRequestURI(path)
+	if err != nil {
+		t.Fatalf("parse prepared delivery read path: %v", err)
+	}
+	query := target.Query()
+	switch target.Path {
+	case "/api/v1/delivery/timeline", "/api/v2/delivery/timeline", "/api/v1/delivery/measures", "/api/v2/delivery/measures":
+		if !query.Has("from") && !query.Has("to") {
+			query.Set("from", r4PreparedDeliveryTo.Add(-7*24*time.Hour).Format(time.RFC3339Nano))
+			query.Set("to", r4PreparedDeliveryTo.Format(time.RFC3339Nano))
+		}
+	case "/api/v1/delivery/pipeline", "/api/v2/delivery/pipeline":
+		if !query.Has("at") {
+			query.Set("at", r4PreparedDeliveryTo.Format(time.RFC3339Nano))
+		}
+	default:
+		return path
+	}
+	target.RawQuery = query.Encode()
+	return target.String()
 }

@@ -287,6 +287,9 @@ func r4PreparedSeedDeliveryIssue(t *testing.T, s *r4PreparedStack, mergedAt time
 
 func r4PreparedObserveCall(t *testing.T, obs *r4Observation, name string, s *r4PreparedStack, method, path string) httpAnswer {
 	t.Helper()
+	if method == http.MethodGet {
+		path = r4PreparedDeliveryReadPath(t, path)
+	}
 	win := identifierTimeWindow{Start: time.Now()}
 	ans := s.call(t, credPersonalPerson, method, path, "", nil)
 	win.End = time.Now()
@@ -370,16 +373,35 @@ func r4PreparedObserveArchModel(t *testing.T, obs *r4Observation, s *r4PreparedS
 // hub derived, component titles included (api/delivery_live_diff.go, snapshot).
 func r4PreparedObserveLiveTimeline(t *testing.T, obs *r4Observation, s *r4PreparedStack) {
 	t.Helper()
+	r4PreparedObserveLiveTimelineNamed(t, obs, s, "live timeline")
+}
+
+func r4PreparedObserveLiveTimelineNamed(t *testing.T, obs *r4Observation, s *r4PreparedStack, name string) {
+	t.Helper()
 	conn := r4PreparedOpenDeliveryLive(t, s)
 	win := identifierTimeWindow{Start: time.Now()}
+	const subscription = "r4-prepared-fixed-window"
+	if err := conn.WriteJSON(map[string]any{
+		"type": "subscribe", "sub": subscription,
+		"view": map[string]any{"kind": "timeline", "window": map[string]any{
+			"from": r4PreparedDeliveryTo.Add(-7 * 24 * time.Hour).Format(time.RFC3339Nano),
+			"to":   r4PreparedDeliveryTo.Format(time.RFC3339Nano),
+		}},
+	}); err != nil {
+		t.Fatalf("%s subscribe the live timeline with fixture bounds: %v", s.Role, err)
+	}
 	_ = conn.SetReadDeadline(time.Now().Add(r4PreparedWait))
 	for {
 		var frame struct {
 			Type string          `json:"type"`
+			Sub  string          `json:"sub"`
 			Body json.RawMessage `json:"body"`
 		}
 		if err := conn.ReadJSON(&frame); err != nil {
 			t.Fatalf("%s read the live timeline snapshot: %v", s.Role, err)
+		}
+		if frame.Sub != subscription {
+			continue
 		}
 		if frame.Type == "error" {
 			t.Fatalf("%s the live timeline subscription was refused", s.Role)
@@ -388,7 +410,8 @@ func r4PreparedObserveLiveTimeline(t *testing.T, obs *r4Observation, s *r4Prepar
 			continue
 		}
 		win.End = time.Now()
-		r4PreparedObserveAnswer(obs, "live timeline", http.MethodGet, httpAnswer{status: http.StatusOK, header: http.Header{}, body: frame.Body}, win)
+		r4PreparedObserveAnswer(obs, name, http.MethodGet, httpAnswer{status: http.StatusOK, header: http.Header{}, body: frame.Body}, win)
+		r4PreparedObserveSources(t, obs, s)
 		return
 	}
 }
@@ -472,7 +495,7 @@ func r4PreparedArchTitleView(name string, base *r4Observation) *r4Observation {
 func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string) {
 	roles := r4PreparedRolesOf(h)
 	gh := r4PreparedNewArchGitHub(t)
-	mergedAt := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
+	mergedAt := r4PreparedDeliveryTo.Add(-time.Hour)
 	syncPath := "/api/v1/projects/" + r4PreparedArchTitleProject + "/architecture-sources/acme/arch-title/sync"
 	engine := r4PreparedArchTitleComponents()[0]
 

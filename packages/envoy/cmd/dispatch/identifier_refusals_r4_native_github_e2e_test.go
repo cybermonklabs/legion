@@ -11,7 +11,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/http/httptrace"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -1467,6 +1466,57 @@ func r4NativeGitHubDiagnosticBodies() []r4NativeGitHubDiagnosticBody {
 	}
 }
 
+type r4NativeGitHubInstallationWaiter struct {
+	id    uint64
+	block []byte
+}
+
+func r4NativeGitHubInstallationWaiters(profile []byte) ([2]r4NativeGitHubInstallationWaiter, bool) {
+	const app = "github.com/sjawhar/envoy/internal/dispatch/githubapp."
+	var waiters [2]r4NativeGitHubInstallationWaiter
+	for block := range bytes.SplitSeq(profile, []byte("\n\n")) {
+		header, stack, ok := bytes.Cut(block, []byte("\n"))
+		// The singleflight worker has get.func1/installationID.func1 frames, not a caller waiting at get.
+		if !ok || !bytes.HasPrefix(stack, []byte(app+"(*ttlCache[...]).get(")) {
+			continue
+		}
+		idAndState, ok := strings.CutPrefix(string(header), "goroutine ")
+		if !ok {
+			continue
+		}
+		idText, state, ok := strings.Cut(idAndState, " [")
+		if !ok {
+			continue
+		}
+		state, ok = strings.CutSuffix(state, "]:")
+		if !ok || state != "select" && !strings.HasPrefix(state, "select, ") {
+			continue
+		}
+		id, err := strconv.ParseUint(idText, 10, 64)
+		if err != nil || id == 0 {
+			continue
+		}
+		stack, _, _ = bytes.Cut(stack, []byte("\ncreated by "))
+		if !bytes.Contains(stack, []byte("\n"+app+"(*Client).installationID(")) {
+			continue
+		}
+		named := bytes.Contains(stack, []byte("\ngithub.com/sjawhar/envoy/internal/dispatch/delivery.fetchWorkflowRunsPage("))
+		proxy := bytes.Contains(stack, []byte("\ngithub.com/sjawhar/envoy/internal/dispatch/githubapi.proxyREST("))
+		if named == proxy {
+			continue
+		}
+		index := 0
+		if proxy {
+			index = 1
+		}
+		if waiters[index].id != 0 {
+			return waiters, false
+		}
+		waiters[index] = r4NativeGitHubInstallationWaiter{id: id, block: block}
+	}
+	return waiters, waiters[0].id != 0 && waiters[1].id != 0 && waiters[0].id != waiters[1].id
+}
+
 func r4NativeCaseGitHubNamedVsUnlisted(t *testing.T, h *identifierRefusalsHarness) {
 	const (
 		repo    = "acme/r4unlisted"
@@ -1489,7 +1539,7 @@ func r4NativeCaseGitHubNamedVsUnlisted(t *testing.T, h *identifierRefusalsHarnes
 		err error
 	}
 
-	observeBoth := func(t *testing.T, role string, input identifierRoleInput, form, body string, attempt int) bothObs {
+	observeBoth := func(t *testing.T, role string, input identifierRoleInput, form, body string) bothObs {
 		t.Helper()
 		start := time.Now()
 		gh := r4NativeStartGitHubStandIn(t, repo)
@@ -1614,8 +1664,6 @@ func r4NativeCaseGitHubNamedVsUnlisted(t *testing.T, h *identifierRefusalsHarnes
 		proxyHeader := eph.Stack.credentialHeaders(t, credPersonCookie, http.MethodGet, proxyPath)
 		proxyHeader.Set("User-Agent", h.nextUserAgent("d15-proxy-"+role))
 		proxyDone := make(chan proxyResult, 1)
-		proxyWritten := make(chan struct{})
-		var writtenOnce sync.Once
 		go func() {
 			req, err := http.NewRequest(http.MethodGet, eph.Stack.Process.url(proxyPath), nil)
 			if err != nil {
@@ -1624,9 +1672,6 @@ func r4NativeCaseGitHubNamedVsUnlisted(t *testing.T, h *identifierRefusalsHarnes
 			}
 			req.Host = idRefCanonicalHost
 			req.Header = proxyHeader
-			req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
-				WroteRequest: func(httptrace.WroteRequestInfo) { writtenOnce.Do(func() { close(proxyWritten) }) },
-			}))
 			resp, err := eph.Stack.DirectHTTP.Do(req)
 			if err != nil {
 				proxyDone <- proxyResult{err: err}
@@ -1636,11 +1681,6 @@ func r4NativeCaseGitHubNamedVsUnlisted(t *testing.T, h *identifierRefusalsHarnes
 			answer, err := io.ReadAll(resp.Body)
 			proxyDone <- proxyResult{ans: httpAnswer{status: resp.StatusCode, header: resp.Header, body: answer}, err: err}
 		}()
-		select {
-		case <-proxyWritten:
-		case <-time.After(10 * time.Second):
-			t.Fatalf("%s unlisted proxy request was not written", role)
-		}
 		profileLog := eph.Stack.Process.logLines(`msg="dispatch: pprof listening"`)
 		if len(profileLog) != 1 {
 			t.Fatalf("%s shared lookup profile: got %d profiler listening lines, want 1", role, len(profileLog))
@@ -1650,82 +1690,114 @@ func r4NativeCaseGitHubNamedVsUnlisted(t *testing.T, h *identifierRefusalsHarnes
 			t.Fatalf("%s shared lookup profile: profiler log names no loopback endpoint", role)
 		}
 		profileURL := "http://" + listening[1] + "/debug/pprof/goroutine?debug=2"
-		select {
-		case <-release:
-			t.Fatalf("%s shared lookup was released before profile capture", role)
-		default:
-		}
-		captureStart := time.Now()
-		profileResponse, err := eph.Stack.DirectHTTP.Get(profileURL)
-		if err != nil {
-			t.Fatalf("%s fetch held lookup goroutine profile: %v", role, err)
-		}
-		profile, readErr := io.ReadAll(profileResponse.Body)
-		profileResponse.Body.Close()
-		captureEnd := time.Now()
-		select {
-		case <-release:
-			t.Fatalf("%s shared lookup was released during profile capture", role)
-		default:
-		}
 		if err := os.MkdirAll(h.Inputs.EvidenceDir, 0o700); err != nil {
 			t.Fatalf("%s create private profile evidence root: %v", role, err)
 		}
-		profileDir, err := os.MkdirTemp(h.Inputs.EvidenceDir, fmt.Sprintf("r4-github-shared-error-%s-%s-attempt-%d-", form, role, attempt))
+		profileDir, err := os.MkdirTemp(h.Inputs.EvidenceDir, fmt.Sprintf("r4-github-shared-error-%s-%s-", form, role))
 		if err != nil {
 			t.Fatalf("%s create private profile evidence directory: %v", role, err)
 		}
-		profileFile := filepath.Join(profileDir, "goroutine.debug2.txt")
-		if err := os.WriteFile(profileFile, profile, 0o600); err != nil {
-			t.Fatalf("%s retain private goroutine profile: %v", role, err)
-		}
-		profileSHA := hashFileSHA256(t, profileFile)
-		mu.Lock()
-		lookupHeldAt := heldAt
-		heldRequests := primaryRequests
-		mu.Unlock()
-		provenance, err := json.MarshalIndent(map[string]any{
-			"case":                           "r4/github/named-vs-unlisted-shared-error/" + form,
-			"test":                           t.Name(),
-			"mode":                           h.Inputs.Mode,
-			"role":                           role,
-			"attempt":                        attempt,
-			"process_role":                   eph.Stack.Role,
-			"source_commit":                  input.DispatchCommit,
-			"health_commit":                  eph.Stack.Health.Commit,
-			"executable_path":                input.DispatchBin,
-			"executable_sha256":              eph.Stack.BinarySHA,
-			"process_pid":                    eph.Stack.Process.Cmd.Process.Pid,
-			"process_endpoint":               eph.Stack.Process.url(""),
-			"pprof_listening_log":            profileLog[0],
-			"profile_endpoint":               profileURL,
-			"profile_file":                   "goroutine.debug2.txt",
-			"profile_sha256":                 profileSHA,
-			"profile_bytes":                  len(profile),
-			"profile_status":                 profileResponse.StatusCode,
-			"held_lookup_method":             http.MethodGet,
-			"held_lookup_endpoint":           gh.URL + installPath,
-			"held_lookup_requests":           heldRequests,
-			"lookup_held_at":                 lookupHeldAt.UTC(),
-			"capture_started_at":             captureStart.UTC(),
-			"capture_finished_at":            captureEnd.UTC(),
-			"lookup_unreleased_before_fetch": true,
-			"lookup_unreleased_after_fetch":  true,
-		}, "", "  ")
-		if err != nil {
-			t.Fatalf("%s encode private profile provenance: %v", role, err)
-		}
-		if err := os.WriteFile(filepath.Join(profileDir, "provenance.json"), provenance, 0o600); err != nil {
-			t.Fatalf("%s retain private profile provenance: %v", role, err)
-		}
-		t.Logf("r4/github/named-vs-unlisted-shared-error/%s role=%s attempt=%d private_profile=%s/goroutine.debug2.txt profile_bytes=%d profile_sha256=%s",
-			form, role, attempt, filepath.Base(profileDir), len(profile), profileSHA)
-		if readErr != nil {
-			t.Fatalf("%s read held lookup goroutine profile: %v", role, readErr)
-		}
-		if profileResponse.StatusCode != http.StatusOK || len(profile) == 0 {
-			t.Fatalf("%s held lookup goroutine profile: status=%d bytes=%d, want 200 and nonempty profile", role, profileResponse.StatusCode, len(profile))
-		}
+		sample := 0
+		r4NativeWaitUntil(t, 10*time.Second, role+" distinct named and proxy installation-cache waiters", func() bool {
+			select {
+			case <-release:
+				t.Fatalf("%s shared lookup was released before profile capture", role)
+			default:
+			}
+			captureStart := time.Now()
+			profileResponse, err := eph.Stack.DirectHTTP.Get(profileURL)
+			if err != nil {
+				t.Fatalf("%s fetch held lookup goroutine profile: %v", role, err)
+			}
+			profile, readErr := io.ReadAll(profileResponse.Body)
+			profileResponse.Body.Close()
+			captureEnd := time.Now()
+			select {
+			case <-release:
+				t.Fatalf("%s shared lookup was released during profile capture", role)
+			default:
+			}
+			sample++
+			profileName := fmt.Sprintf("goroutine-%04d.debug2.txt", sample)
+			profileFile := filepath.Join(profileDir, profileName)
+			if err := os.WriteFile(profileFile, profile, 0o600); err != nil {
+				t.Fatalf("%s retain private goroutine profile: %v", role, err)
+			}
+			profileSHA := hashFileSHA256(t, profileFile)
+			waiters, ready := r4NativeGitHubInstallationWaiters(profile)
+			controls := map[string]any{}
+			if ready {
+				for index, name := range []string{"named", "proxy"} {
+					without := bytes.Replace(profile, waiters[index].block, nil, 1)
+					_, accepted := r4NativeGitHubInstallationWaiters(without)
+					controlName := fmt.Sprintf("goroutine-%04d.without-%s.debug2.txt", sample, name)
+					controlFile := filepath.Join(profileDir, controlName)
+					if err := os.WriteFile(controlFile, without, 0o600); err != nil {
+						t.Fatalf("%s retain private %s-waiter removal control: %v", role, name, err)
+					}
+					if accepted {
+						t.Fatalf("%s profile barrier accepted the actual sample without its %s waiter", role, name)
+					}
+					controls[name] = map[string]any{
+						"profile_file":      controlName,
+						"profile_sha256":    hashFileSHA256(t, controlFile),
+						"removed_goroutine": waiters[index].id,
+						"accepted":          accepted,
+					}
+				}
+			}
+			mu.Lock()
+			lookupHeldAt := heldAt
+			heldRequests := primaryRequests
+			mu.Unlock()
+			provenance, err := json.MarshalIndent(map[string]any{
+				"case":                           "r4/github/named-vs-unlisted-shared-error/" + form,
+				"test":                           t.Name(),
+				"mode":                           h.Inputs.Mode,
+				"role":                           role,
+				"sample":                         sample,
+				"process_role":                   eph.Stack.Role,
+				"source_commit":                  input.DispatchCommit,
+				"health_commit":                  eph.Stack.Health.Commit,
+				"executable_path":                input.DispatchBin,
+				"executable_sha256":              eph.Stack.BinarySHA,
+				"process_pid":                    eph.Stack.Process.Cmd.Process.Pid,
+				"process_endpoint":               eph.Stack.Process.url(""),
+				"pprof_listening_log":            profileLog[0],
+				"profile_endpoint":               profileURL,
+				"profile_file":                   profileName,
+				"profile_sha256":                 profileSHA,
+				"profile_bytes":                  len(profile),
+				"profile_status":                 profileResponse.StatusCode,
+				"held_lookup_method":             http.MethodGet,
+				"held_lookup_endpoint":           gh.URL + installPath,
+				"held_lookup_requests":           heldRequests,
+				"lookup_held_at":                 lookupHeldAt.UTC(),
+				"capture_started_at":             captureStart.UTC(),
+				"capture_finished_at":            captureEnd.UTC(),
+				"lookup_unreleased_before_fetch": true,
+				"lookup_unreleased_after_fetch":  true,
+				"named_waiter_goroutine":         waiters[0].id,
+				"proxy_waiter_goroutine":         waiters[1].id,
+				"distinct_waiters_observed":      ready,
+				"waiter_removal_controls":        controls,
+			}, "", "  ")
+			if err != nil {
+				t.Fatalf("%s encode private profile provenance: %v", role, err)
+			}
+			if err := os.WriteFile(filepath.Join(profileDir, fmt.Sprintf("provenance-%04d.json", sample)), provenance, 0o600); err != nil {
+				t.Fatalf("%s retain private profile provenance: %v", role, err)
+			}
+			t.Logf("r4/github/named-vs-unlisted-shared-error/%s role=%s sample=%d private_profile=%s/%s profile_bytes=%d profile_sha256=%s distinct_waiters_observed=%t",
+				form, role, sample, filepath.Base(profileDir), profileName, len(profile), profileSHA, ready)
+			if readErr != nil {
+				t.Fatalf("%s read held lookup goroutine profile: %v", role, readErr)
+			}
+			if profileResponse.StatusCode != http.StatusOK || len(profile) == 0 {
+				t.Fatalf("%s held lookup goroutine profile: status=%d bytes=%d, want 200 and nonempty profile", role, profileResponse.StatusCode, len(profile))
+			}
+			return ready
+		})
 		openRelease()
 		proxy := <-proxyDone
 		if proxy.err != nil {
@@ -1784,16 +1856,12 @@ func r4NativeCaseGitHubNamedVsUnlisted(t *testing.T, h *identifierRefusalsHarnes
 	}
 	observeShared := func(t *testing.T, role string, input identifierRoleInput, form, body string) bothObs {
 		t.Helper()
-		var out bothObs
-		for attempt := 1; attempt <= 5; attempt++ {
-			out = observeBoth(t, role, input, form, body, attempt)
-			t.Logf("r4/github/named-vs-unlisted-shared-error/%s role=%s attempt=%d pair_lookup_requests_after_both_complete=%d earlier_successful_lookup_requests=%d earlier_permission_lookup_requests=%d proxy_shared_held_answer=%t",
-				form, role, attempt, out.lookups, out.successfulLookups, out.permissionLookups, out.shared)
-			if out.shared {
-				return out
-			}
+		out := observeBoth(t, role, input, form, body)
+		t.Logf("r4/github/named-vs-unlisted-shared-error/%s role=%s pair_lookup_requests_after_both_complete=%d earlier_successful_lookup_requests=%d earlier_permission_lookup_requests=%d proxy_shared_held_answer=%t",
+			form, role, out.lookups, out.successfulLookups, out.permissionLookups, out.shared)
+		if !out.shared {
+			t.Errorf("%s %s: the unlisted proxy did not share the named reconcile's uniquely supplied installation lookup failure", role, form)
 		}
-		t.Errorf("%s %s: the unlisted proxy never shared the named reconcile's installation lookup in 5 attempts", role, form)
 		return out
 	}
 

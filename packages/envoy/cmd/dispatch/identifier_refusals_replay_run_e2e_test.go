@@ -12,11 +12,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -160,8 +162,11 @@ func famReplayAssertStoredReplay(t *testing.T, c famReplayCase, ans httpAnswer, 
 	if gotMap["code"] != storedMap["code"] {
 		t.Errorf("%s: code=%v, want %v", c.Name, gotMap["code"], storedMap["code"])
 	}
-	gotErr, _ := gotMap["error"].(string)
-	storedErr, _ := storedMap["error"].(string)
+	gotErr, gotOK := gotMap["error"].(string)
+	storedErr, storedOK := storedMap["error"].(string)
+	if !gotOK || !storedOK || storedErr == "" {
+		t.Fatalf("%s: stored and replayed error members must be nonempty strings", c.Name)
+	}
 	for _, problem := range famReplayErrorCorrectionProblems(c, storedErr, gotErr) {
 		t.Errorf("%s: %s", c.Name, problem)
 	}
@@ -181,48 +186,93 @@ func famReplayAssertStoredReplay(t *testing.T, c famReplayCase, ans httpAnswer, 
 		if c.SpecForm && (k == "refusal" || k == "findings" || k == "changes_reason") {
 			continue
 		}
-		if !reflect.DeepEqual(gotMap[k], sv) {
+		if got, present := gotMap[k]; !present || !reflect.DeepEqual(got, sv) {
 			t.Errorf("%s: replay member %q changed", c.Name, k)
 		}
 	}
+	for k := range gotMap {
+		if _, present := storedMap[k]; !present {
+			t.Errorf("%s: replay added a member (name sha256=%s)", c.Name, sha256HexString(k))
+		}
+	}
 	if c.SpecForm {
-		famReplayAssertSpecFormMembers(t, c.Name, storedMap, gotMap)
+		famReplayAssertSpecFormMembers(t, c, storedMap, gotMap)
 	}
 }
 
-// famReplayErrorCorrectionProblems is each way gotErr, the error a replay answered, fails to be
-// storedErr with its lone-CR identifier slots replaced; empty when it is that correction.
 func famReplayErrorCorrectionProblems(c famReplayCase, storedErr, gotErr string) []string {
-	var problems []string
-	if c.Question {
-		if !strings.Contains(gotErr, strconv.Quote(famKeyedQuestionPlaceholder)) {
-			problems = append(problems, fmt.Sprintf("T35 replay error missing whole-question placeholder (sha256=%s)", sha256HexString(gotErr)))
-		}
-		if strings.Contains(gotErr, "Approve ") {
-			problems = append(problems, "T35 replay leaked original question prefix")
-		}
-	} else if !strings.Contains(gotErr, famKeyedValuePlaceholder) {
-		problems = append(problems, fmt.Sprintf("replay error missing placeholder (sha256=%s)", sha256HexString(gotErr)))
+	if storedErr == "" {
+		return []string{"stored error is missing"}
 	}
-	if gotErr == storedErr {
-		problems = append(problems, fmt.Sprintf("replay error was not corrected (sha256=%s)", sha256HexString(gotErr)))
+	want, err := famReplayReplaceSourceSlots(c, storedErr, true)
+	if err != nil {
+		return []string{err.Error()}
 	}
-	if famReplayHoldsRawLoneCR(gotErr) {
-		problems = append(problems, fmt.Sprintf("replay error still holds raw lone CR (sha256=%s)", sha256HexString(gotErr)))
+	if gotErr != want {
+		return []string{fmt.Sprintf("replay error differs from its exact source-slot correction (got sha256=%s want sha256=%s)",
+			sha256HexString(gotErr), sha256HexString(want))}
 	}
-	if famReplayHoldsEscapedLoneCR(gotErr) {
-		problems = append(problems, fmt.Sprintf("replay error still holds escaped lone CR (sha256=%s)", sha256HexString(gotErr)))
-	}
-	for _, rawVal := range c.SlotValues {
-		if strings.Contains(gotErr, rawVal) || strings.Contains(gotErr, strconv.Quote(rawVal)) {
-			problems = append(problems, fmt.Sprintf("replay error still carries original slot value (sha256=%s)", sha256HexString(gotErr)))
-		}
-	}
-	return problems
+	return nil
 }
 
-// famReplayStoredErrorPermissions is the one B-to-H difference a replay of a stored refusal may
-// hold: H's error is B's, the stored error, with its lone-CR identifier slots replaced.
+func famReplayReplaceSourceSlots(c famReplayCase, stored string, requireSources bool) (string, error) {
+	if c.SlotLoneCR && len(c.SlotValues) == 0 {
+		return "", fmt.Errorf("unsafe replay has no source slot values")
+	}
+	if c.Question && len(c.SlotValues) != 1 {
+		return "", fmt.Errorf("question replay requires exactly one complete source question")
+	}
+	type replacement struct{ from, to string }
+	var replacements []replacement
+	seen := map[string]bool{}
+	unsafe := 0
+	for _, value := range c.SlotValues {
+		if value == "" {
+			return "", fmt.Errorf("replay source slot is empty")
+		}
+		if seen[value] {
+			continue
+		}
+		seen[value] = true
+		if !famReplayHoldsRawLoneCR(value) {
+			continue
+		}
+		unsafe++
+		if !c.SlotLoneCR {
+			return "", fmt.Errorf("safe replay declares an unsafe source slot")
+		}
+		quoted := strconv.Quote(value)
+		matched := strings.Contains(stored, quoted)
+		placeholder := famKeyedValuePlaceholder
+		if c.Question {
+			placeholder = famKeyedQuestionPlaceholder
+		} else {
+			matched = matched || strings.Contains(stored, value)
+			replacements = append(replacements, replacement{value, placeholder})
+		}
+		if requireSources && !matched {
+			return "", fmt.Errorf("stored error does not contain its complete source slot (sha256=%s)", sha256HexString(value))
+		}
+		replacements = append(replacements, replacement{quoted, strconv.Quote(placeholder)})
+	}
+	if c.SlotLoneCR && unsafe == 0 {
+		return "", fmt.Errorf("unsafe replay declares no unsafe source slot")
+	}
+	if len(replacements) == 0 {
+		return stored, nil
+	}
+	slices.SortFunc(replacements, func(a, b replacement) int { return len(b.from) - len(a.from) })
+	pairs := make([]string, 0, 2*len(replacements))
+	for _, replacement := range replacements {
+		pairs = append(pairs, replacement.from, replacement.to)
+	}
+	shown := strings.NewReplacer(pairs...).Replace(stored)
+	if c.SlotLoneCR && !c.SpecForm && (famReplayHoldsRawLoneCR(shown) || famReplayHoldsEscapedLoneCR(shown)) {
+		return "", fmt.Errorf("stored error holds unsafe text outside the declared source slots")
+	}
+	return shown, nil
+}
+
 func famReplayStoredErrorPermissions(c famReplayCase) []identifierR4Permission {
 	if !c.SlotLoneCR {
 		return nil
@@ -297,34 +347,91 @@ func famReplayRunRefusedRun(t *testing.T, h *identifierRefusalsHarness, upgraded
 	}
 }
 
-func famReplayAssertSpecFormMembers(t *testing.T, label string, storedMap, gotMap map[string]any) {
+func famReplayAssertSpecFormMembers(t *testing.T, c famReplayCase, storedMap, gotMap map[string]any) {
 	t.Helper()
-	if gotRefusal, _ := gotMap["refusal"].(string); famReplayHoldsRawLoneCR(gotRefusal) || famReplayHoldsEscapedLoneCR(gotRefusal) {
-		t.Errorf("%s: SPEC_FORM refusal text still holds lone CR", label)
+	for _, problem := range famReplaySpecFormProblems(c, storedMap, gotMap) {
+		t.Errorf("%s: %s", c.Name, problem)
 	}
-	if gotReason, _ := gotMap["changes_reason"].(string); famReplayHoldsRawLoneCR(gotReason) || famReplayHoldsEscapedLoneCR(gotReason) {
-		t.Errorf("%s: SPEC_FORM changes_reason still holds lone CR", label)
-	}
-	gotFindings, ok := gotMap["findings"].([]any)
-	if !ok {
-		return
-	}
-	storedFindings, _ := storedMap["findings"].([]any)
-	if len(gotFindings) != len(storedFindings) {
-		t.Fatalf("%s: findings len=%d, want %d", label, len(gotFindings), len(storedFindings))
-	}
-	for i := range gotFindings {
-		gf, _ := gotFindings[i].(map[string]any)
-		sf, _ := storedFindings[i].(map[string]any)
-		if gf["artifact_id"] != sf["artifact_id"] || gf["rule"] != sf["rule"] || gf["version"] != sf["version"] {
-			t.Errorf("%s: finding[%d] metadata changed", label, i)
+}
+
+func famReplaySpecFormProblems(c famReplayCase, storedMap, gotMap map[string]any) []string {
+	expected := maps.Clone(storedMap)
+	for _, key := range []string{"error", "refusal", "changes_reason"} {
+		value, present := storedMap[key]
+		if !present {
+			if key == "error" {
+				return []string{"stored structured refusal has no error"}
+			}
+			continue
 		}
-		for _, slot := range []string{"document", "node", "where", "detail"} {
-			if v, _ := gf[slot].(string); famReplayHoldsRawLoneCR(v) || famReplayHoldsEscapedLoneCR(v) {
-				t.Errorf("%s: finding[%d].%s still holds lone CR", label, i, slot)
+		text, ok := value.(string)
+		if !ok || (key == "error" && text == "") {
+			return []string{"stored structured refusal has an invalid " + key}
+		}
+		shown, err := famReplayReplaceSourceSlots(c, text, key == "error")
+		if err != nil {
+			return []string{err.Error()}
+		}
+		expected[key] = shown
+	}
+	exactName := func(value any) any {
+		for _, source := range c.SlotValues {
+			if famReplayHoldsRawLoneCR(source) && value == source {
+				return famKeyedValuePlaceholder
 			}
 		}
+		return value
 	}
+	whereName := func(value any) any {
+		text, ok := value.(string)
+		if ok {
+			for _, source := range c.SlotValues {
+				if famReplayHoldsRawLoneCR(source) && strings.HasPrefix(text, source+" version ") {
+					return famKeyedValuePlaceholder + text[len(source):]
+				}
+			}
+		}
+		return value
+	}
+	if value, present := storedMap["findings"]; present {
+		findings, ok := value.([]any)
+		if !ok {
+			return []string{"stored structured findings are not an array"}
+		}
+		shown := make([]any, len(findings))
+		for i, value := range findings {
+			finding, ok := value.(map[string]any)
+			if !ok {
+				return []string{"stored structured finding is not an object"}
+			}
+			shownFinding := maps.Clone(finding)
+			if value, present := finding["document"]; present {
+				if name, ok := value.(string); ok && famReplayHoldsRawLoneCR(name) && !slices.Contains(c.SlotValues, name) {
+					return []string{"stored finding has no complete document-source metadata"}
+				}
+				shownFinding["document"] = exactName(value)
+			}
+			if value, present := finding["where"]; present {
+				shownFinding["where"] = whereName(value)
+			}
+			if finding["kind"] == "document" && finding["rule"] == "unreadable" {
+				if value, present := finding["node"]; present {
+					shownFinding["node"] = exactName(value)
+				}
+			}
+			if finding["rule"] == "term-second-definition" {
+				if value, present := finding["detail"]; present {
+					shownFinding["detail"] = whereName(value)
+				}
+			}
+			shown[i] = shownFinding
+		}
+		expected["findings"] = shown
+	}
+	if !reflect.DeepEqual(expected, gotMap) {
+		return []string{"structured replay differs outside its exact source-name corrections"}
+	}
+	return nil
 }
 
 func famReplayCheckFixtureIndex(t *testing.T) {
@@ -400,7 +507,7 @@ func famReplayRunT35OnHead(t *testing.T, h *identifierRefusalsHarness, head *ide
 		row := row
 		t.Run(row.variant, func(t *testing.T) {
 			r.t = t
-			ex, askID := r.famReplayT35Open(row, true)
+			ex, askID, _ := r.famReplayT35Open(row, true)
 
 			readAsk := func() string {
 				var q string
@@ -659,6 +766,7 @@ func famReplayRunT2InFlightBarrier(t *testing.T, h *identifierRefusalsHarness, h
 		StoredBody:   bAns.body,
 		SlotLoneCR:   true,
 		Tokens:       famReplayTok("external_links[].url", "FRTIBAA", ""),
+		SlotValues:   []string{link},
 	}, hAns, logLines)
 }
 
@@ -976,4 +1084,128 @@ func famReplayRunNativeCaptured(t *testing.T, h *identifierRefusalsHarness, upgr
 			}
 		})
 	}
+}
+
+func TestStoredReplayCorrectionPreservesOtherText(t *testing.T) {
+	for _, quoted := range []bool{false, true} {
+		t.Run(strconv.FormatBool(quoted), func(t *testing.T) {
+			value := "REPLAYLEFT\rREPLAYRIGHT.md"
+			slot, replacement := value, famKeyedValuePlaceholder
+			if quoted {
+				slot, replacement = strconv.Quote(value), strconv.Quote(replacement)
+			}
+			c := famReplayCase{SlotLoneCR: true, SlotValues: []string{value}}
+			stored := "before [" + slot + "] after 23"
+			want := "before [" + replacement + "] after 23"
+			if problems := famReplayErrorCorrectionProblems(c, stored, want); len(problems) != 0 {
+				t.Fatal("the exact component replacement must be accepted")
+			}
+			for _, changed := range []string{
+				replacement,
+				"changed " + want,
+				strings.Replace(want, "23", "24", 1),
+				strings.TrimSuffix(want, " after 23"),
+			} {
+				if len(famReplayErrorCorrectionProblems(c, stored, changed)) == 0 {
+					t.Fatal("protecting an identifier cannot authorize changing or dropping surrounding text")
+				}
+			}
+		})
+	}
+	t.Run("whole-question", func(t *testing.T) {
+		question := "Approve REPLAYLEFT\rREPLAYRIGHT.md? Keep the summary."
+		c := famReplayCase{SlotLoneCR: true, Question: true, SlotValues: []string{question}}
+		stored := "before " + strconv.Quote(question) + " after"
+		want := "before " + strconv.Quote(famKeyedQuestionPlaceholder) + " after"
+		if problems := famReplayErrorCorrectionProblems(c, stored, want); len(problems) != 0 {
+			t.Fatal("the exact whole-question replacement must be accepted")
+		}
+		if len(famReplayErrorCorrectionProblems(c, stored, strings.TrimSuffix(want, " after"))) == 0 {
+			t.Fatal("the question replacement cannot authorize dropping surrounding text")
+		}
+	})
+	t.Run("source-metadata-is-required", func(t *testing.T) {
+		value := "REPLAYLEFT\rREPLAYRIGHT.md"
+		stored := "before " + strconv.Quote(value) + " after"
+		for _, values := range [][]string{nil, {""}, {"another\rsource.md"}, {"safe.md"}} {
+			c := famReplayCase{SlotLoneCR: true, SlotValues: values}
+			if len(famReplayErrorCorrectionProblems(c, stored, strconv.Quote(famKeyedValuePlaceholder))) == 0 {
+				t.Fatal("missing or unrelated source metadata cannot establish an exact correction")
+			}
+		}
+		incomplete := famReplayCase{SlotLoneCR: true, SlotValues: []string{value}}
+		stored = value + "; another\rsource.md"
+		if len(famReplayErrorCorrectionProblems(incomplete, stored, famKeyedValuePlaceholder+"; another\rsource.md")) == 0 {
+			t.Fatal("an undeclared unsafe source cannot be kept as an unexplained part of the correction")
+		}
+		c := famReplayCase{SlotLoneCR: true, Question: true, SlotValues: []string{value}}
+		question := "Approve " + value + "? Keep the summary."
+		if len(famReplayErrorCorrectionProblems(c, "before "+strconv.Quote(question)+" after", "before "+strconv.Quote(famKeyedQuestionPlaceholder)+" after")) == 0 {
+			t.Fatal("a document name cannot stand in for the complete stored question")
+		}
+	})
+	t.Run("all-source-occurrences-and-safe-controls", func(t *testing.T) {
+		value := "REPLAYLEFT\rREPLAYRIGHT.md"
+		other := "OTHERLEFT\\\rOTHERRIGHT.png"
+		c := famReplayCase{SlotLoneCR: true, SlotValues: []string{value, other, value}}
+		stored := "before " + strconv.Quote(value) + " (" + value + "); " + strconv.Quote(other) + " after 23"
+		want := "before " + strconv.Quote(famKeyedValuePlaceholder) + " (" + famKeyedValuePlaceholder + "); " + strconv.Quote(famKeyedValuePlaceholder) + " after 23"
+		if problems := famReplayErrorCorrectionProblems(c, stored, want); len(problems) != 0 {
+			t.Fatal("every raw and quoted source occurrence must take exactly its component replacement")
+		}
+		for _, value := range []string{"SAFELEFT\nSAFERIGHT.md", "SAFELEFT\r\nSAFERIGHT.md", `SAFELEFT\rSAFERIGHT.md`} {
+			c := famReplayCase{SlotValues: []string{value}}
+			stored := "before " + strconv.Quote(value) + " after 23"
+			if problems := famReplayErrorCorrectionProblems(c, stored, stored); len(problems) != 0 {
+				t.Fatal("safe controls must keep every byte")
+			}
+			if len(famReplayErrorCorrectionProblems(c, stored, strings.TrimSuffix(stored, " after 23"))) == 0 {
+				t.Fatal("a safe control cannot lose its original suffix")
+			}
+		}
+	})
+	t.Run("structured-refusal-preserves-all-other-members", func(t *testing.T) {
+		value := "REPLAYLEFT\rREPLAYRIGHT.md"
+		c := famReplayCase{SlotLoneCR: true, SpecForm: true, SlotValues: []string{value}}
+		message := "before " + value + " version 3 after 23"
+		corrected := "before " + famKeyedValuePlaceholder + " version 3 after 23"
+		stored := map[string]any{
+			"code": "SPEC_FORM", "error": message, "refusal": message, "changes_reason": message, "next_step": "keep this",
+			"findings_total": float64(1), "extra": map[string]any{"kept": "verbatim"},
+			"findings": []any{map[string]any{"document": value, "where": value + " version 3", "node": "run-check", "kind": "procedure",
+				"rule": "sentence-words", "detail": "unchanged", "excerpt": "free\rtext", "version": float64(3), "extra": "kept"}},
+		}
+		got := map[string]any{
+			"code": "SPEC_FORM", "error": corrected, "refusal": corrected, "changes_reason": corrected, "next_step": "keep this",
+			"findings_total": float64(1), "extra": map[string]any{"kept": "verbatim"},
+			"findings": []any{map[string]any{"document": famKeyedValuePlaceholder, "where": famKeyedValuePlaceholder + " version 3", "node": "run-check", "kind": "procedure",
+				"rule": "sentence-words", "detail": "unchanged", "excerpt": "free\rtext", "version": float64(3), "extra": "kept"}},
+		}
+		if problems := famReplaySpecFormProblems(c, stored, got); len(problems) != 0 {
+			t.Fatal("only declared document slots may change in a complete structured refusal")
+		}
+		for _, mutate := range []func(map[string]any){
+			func(v map[string]any) { delete(v, "next_step") },
+			func(v map[string]any) { v["unknown"] = true },
+			func(v map[string]any) { v["refusal"] = famKeyedValuePlaceholder },
+			func(v map[string]any) { v["findings_total"] = float64(2) },
+			func(v map[string]any) { v["findings"] = []any{} },
+			func(v map[string]any) {
+				v["findings"].([]any)[0].(map[string]any)["excerpt"] = famKeyedValuePlaceholder
+			},
+			func(v map[string]any) {
+				delete(v["findings"].([]any)[0].(map[string]any), "extra")
+			},
+		} {
+			var changed map[string]any
+			raw, err := json.Marshal(got)
+			if err != nil || json.Unmarshal(raw, &changed) != nil {
+				t.Fatal("copy structured control")
+			}
+			mutate(changed)
+			if len(famReplaySpecFormProblems(c, stored, changed)) == 0 {
+				t.Fatal("a structured correction cannot excuse missing, added or changed non-slot members")
+			}
+		}
+	})
 }

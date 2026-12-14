@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
@@ -16,9 +17,11 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -360,6 +363,7 @@ func r4PreparedRunCause(t *testing.T, h *identifierRefusalsHarness, family githu
 		modes = []r4PreparedCauseBodyMode{r4PreparedCauseCutCRLF, r4PreparedCauseCutClean}
 	}
 	key := "read=" + string(family)
+	cursorAt := time.Now().UTC().Truncate(time.Second).Add(-6 * time.Hour)
 
 	gh := r4PreparedNewCauseGitHub(t, modes[0])
 	var collectRole func(role r4PreparedRole, obs *r4Observation, runModes []r4PreparedCauseBodyMode) map[r4PreparedCauseBodyMode]string
@@ -378,9 +382,14 @@ func r4PreparedRunCause(t *testing.T, h *identifierRefusalsHarness, family githu
 			GitHubURL: gh.server.URL,
 			Env:       r4PreparedCauseEnv(t, family),
 			Label:     string(family) + "-" + branch,
+			NoNATS:    family == githubreads.WebhookRedelivery,
 		})
 		defer stack.stop(t)
 		r4PreparedSeedCauseFamily(t, stack, family)
+		var observeCursor func(string)
+		if family == githubreads.WebhookRedelivery {
+			observeCursor = r4PreparedSeedRedeliveryCursor(t, obs, stack, cursorAt)
+		}
 		// The at-start import pass records its lease period served, so the restarted process's own
 		// at-start pass would skip that period without reading GitHub; forget the served period.
 		forgetServedImport := func() {
@@ -437,9 +446,18 @@ func r4PreparedRunCause(t *testing.T, h *identifierRefusalsHarness, family githu
 				t.Errorf("%s %s (%s): the loop logged no line holding the returned error", role.Name, family, mode)
 			} else {
 				r4PreparedObserveLog(obs, prefix+"loop-error", lines[len(lines)-1:])
+				if observeCursor != nil {
+					wantPrefix := "list webhook deliveries since " + cursorAt.Add(-2*time.Minute).Format(time.RFC3339) + ": "
+					if !strings.HasPrefix(parseSlogTextLine(lines[len(lines)-1])["error"], wantPrefix) {
+						t.Errorf("%s %s (%s): the loop error does not use its captured cursor cutoff", role.Name, family, mode)
+					}
+				}
 			}
 			out[mode] = dbCause
 			r4PreparedEvidence(t, []string{"D18", "D38"}, fmt.Sprintf("role=%s family=%s mode=%s", role.Name, family, mode), r4PreparedShape(dbCause))
+			if observeCursor != nil {
+				observeCursor(prefix)
+			}
 			r4PreparedObserveSources(t, obs, stack)
 		}
 		return out
@@ -628,15 +646,21 @@ func r4PreparedRunCauseShutdown(t *testing.T, h *identifierRefusalsHarness, fami
 	roles := r4PreparedRolesOf(h)
 	gh := r4PreparedNewCauseGitHub(t, r4PreparedCauseShortLoneCR)
 	key := "read=" + string(family)
+	cursorAt := time.Now().UTC().Truncate(time.Second).Add(-6 * time.Hour)
 	run := func(role r4PreparedRole) *r4Observation {
 		obs := r4PreparedNewObservation(role.Name)
 		gh.setBlock("")
 		gh.setMode(r4PreparedCauseShortLoneCR)
 		stack := r4PreparedStart(t, h, role, r4PreparedStackOptions{
 			GitHubURL: gh.server.URL, Env: r4PreparedCauseEnv(t, family), Label: string(family) + "-shutdown",
+			NoNATS: family == githubreads.WebhookRedelivery,
 		})
 		defer stack.stop(t)
 		r4PreparedSeedCauseFamily(t, stack, family)
+		var observeCursor func(string)
+		if family == githubreads.WebhookRedelivery {
+			observeCursor = r4PreparedSeedRedeliveryCursor(t, obs, stack, cursorAt)
+		}
 		// The at-start import pass records its lease period served, which a restarted process's
 		// at-start pass would skip without reading GitHub.
 		restart := func() {
@@ -681,6 +705,9 @@ func r4PreparedRunCauseShutdown(t *testing.T, h *identifierRefusalsHarness, fami
 				"at": at.UTC().Format(time.RFC3339Nano), "succeeded": succeeded, "cause": cause,
 			})
 		}
+		if observeCursor != nil {
+			observeCursor("after|")
+		}
 		r4PreparedObserveSources(t, obs, stack)
 		r4PreparedEvidence(t, []string{"D18", "D38"}, fmt.Sprintf("role=%s family=%s kind=shutdown attempt_found=%t", role.Name, family, found), "cause="+r4PreparedShape(cause))
 		return obs
@@ -705,4 +732,44 @@ func r4PreparedRunCauseShutdown(t *testing.T, h *identifierRefusalsHarness, fami
 	bToH := r4ComparisonConfig{Permitted: permitted}
 	var wToB r4ComparisonConfig
 	r4PreparedCompare(t, "cause/"+string(family)+"/shutdown", wObs, nil, bObs, hObs, wToB, bToH)
+}
+
+func r4PreparedSeedRedeliveryCursor(t *testing.T, obs *r4Observation, stack *r4PreparedStack, at time.Time) func(string) {
+	t.Helper()
+	if !stack.noNATS {
+		t.Fatal("redelivery cursor must be written before the NATS-enabled process starts")
+	}
+	js, err := stack.Probes.NATSConn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := redeliver.OpenState(context.Background(), stack.Probes.NATSConn, js, 1)
+	if err != nil {
+		t.Fatalf("%s open the native redelivery state: %v", stack.Role, err)
+	}
+	value := fmt.Sprintf(`{"at":%q,"indexed":true}`, at.Format(time.RFC3339Nano))
+	revision, err := state.Put("cursor", []byte(value))
+	if err != nil {
+		t.Fatalf("%s seed the native redelivery cursor: %v", stack.Role, err)
+	}
+	observe := func(prefix string) {
+		entry, err := state.Get("cursor")
+		if err != nil {
+			t.Fatalf("%s read the native redelivery cursor: %v", stack.Role, err)
+		}
+		if entry.Revision() != revision || string(entry.Value()) != value {
+			t.Errorf("%s a failed/interrupted redelivery pass changed its captured cursor", stack.Role)
+		}
+		decoded, err := decodeStrictJSON(entry.Value())
+		if err != nil {
+			t.Fatalf("%s decode the native redelivery cursor: %v", stack.Role, err)
+		}
+		r4PreparedObserveRow(obs, prefix+"redelivery_cursor", "key=cursor", map[string]any{
+			"bucket": bus.WebhookRedeliveryBucket, "revision": json.Number(strconv.FormatUint(entry.Revision(), 10)), "value": decoded,
+		})
+	}
+	observe("seed|")
+	stack.noNATS = false
+	stack.restart(t, nil)
+	return observe
 }
