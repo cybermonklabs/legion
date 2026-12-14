@@ -36,10 +36,11 @@ const noDockerForLeftSettings = "no docker on PATH, so the test cannot start the
 // client, whose own statements end before one would. The admin holds the row of the case's session
 // FOR UPDATE while the client's Append waits for it, for leftRowHold from the moment the watcher
 // sees the Append wait (heldAppend), which a left statement_timeout or lock_timeout of 50 ms
-// cancels. The tracer waits leftPause, sending nothing, at two places where a left
-// idle_in_transaction_session_timeout of 50 ms ends the connection, each named by the operation it
-// comes before (rollbackPause, readPause): before the ROLLBACK that follows the refused work of the
-// case's first Written, and before the second statement of the case's first Read transaction.
+// cancels. The tracer waits leftPause, sending nothing, at two places in the transaction of the
+// case's first operation, Written with the tables missing, where a left
+// idle_in_transaction_session_timeout of 50 ms ends the connection, each named by where it waits
+// (openingPause, rollbackPause): between its BEGIN and its second statement, and before the
+// ROLLBACK that follows its refused work.
 const (
 	leftRowHold = 150 * time.Millisecond
 	leftPause   = 150 * time.Millisecond
@@ -677,65 +678,90 @@ func clientOf(conn *Conn, control bool) leftClient {
 	return packageClient{conn}
 }
 
-// pauseInNextTransaction has trace wait leftPause, sending nothing, before the second statement
-// of the next transaction its connection opens, so that a left idle_in_transaction_session_timeout
-// acts inside it: under the client, between the opening and the work; under the control, between
-// begin and its first SET LOCAL.
-func pauseInNextTransaction(trace *tracer) {
+// opens reports whether sql opens a transaction: the client's opening, or the control's begin.
+func opens(sql string) bool {
+	return sql == OpenRead || sql == OpenWrite || strings.HasPrefix(sql, "begin")
+}
+
+// pauseInNextTransaction is a pause for the tracer's hook (operate): it waits leftPause, sending
+// nothing, before the second statement of the next transaction its connection opens, so that a left
+// idle_in_transaction_session_timeout acts inside it right after its BEGIN: under the client, between
+// the opening and the work; under the control, between begin and its first SET LOCAL.
+func pauseInNextTransaction() func(sql string) {
 	opened, paused := false, false
-	trace.hook(func(_ *pgx.Conn, sql string) {
+	return func(sql string) {
 		switch {
 		case paused:
 		case opened:
 			paused = true
 			time.Sleep(leftPause)
-		case sql == OpenRead || sql == OpenWrite || strings.HasPrefix(sql, "begin"):
+		case opens(sql):
 			opened = true
 		}
-	})
+	}
 }
 
-// The test's two pauses of a left idle_in_transaction_session_timeout's window, each named by the
-// operation it comes before, the key of that operation's outcome in leftOutcome.errs, so that a
-// control that proves one pause reads the operation that pause comes before (leftIdleControl).
+// The keys in leftOutcome.errs of the transaction of the case's first operation, Written with the
+// tables missing, in which the test takes its two pauses: the operation's own outcome, and the
+// outcomes of its BEGIN and of its ROLLBACK, which the tracer reads (transactionEnds).
 const (
-	// rollbackPause comes before the ROLLBACK that follows the refused work of the case's first
-	// Written (pauseBeforeRollback).
-	rollbackPause = "the ROLLBACK after Written with the tables missing"
-	// readPause comes before the second statement of the case's first Read (pauseInNextTransaction).
-	readPause = "Read"
+	firstWritten  = "Written with the tables missing"
+	firstBegin    = "the BEGIN of Written with the tables missing"
+	firstRollback = "the ROLLBACK after Written with the tables missing"
 )
 
-// pauseBeforeRollback has trace wait leftPause, sending nothing, before the next ROLLBACK its
-// connection sends, which follows an error, so that a left idle_in_transaction_session_timeout acts
-// while the transaction the error aborted waits for it: under the client, after the opening's
-// SAVEPOINT, which keeps each value the opening set until that ROLLBACK; under the control, after
-// its BEGIN, where the left value holds.
-func pauseBeforeRollback(trace *tracer) {
+// The test's two pauses of a left idle_in_transaction_session_timeout's window, both in the
+// transaction of firstWritten, each named by where it waits (leftCase.pause), so that a control
+// that proves one pause reads the outcome that pause comes before and the one just ahead of it
+// (leftIdleControl).
+const (
+	// openingPause waits after the BEGIN, before the transaction's second statement
+	// (pauseInNextTransaction): the outcome ahead of it is the BEGIN's alone.
+	openingPause = "after the BEGIN of Written with the tables missing"
+	// rollbackPause waits before the ROLLBACK that follows the refused work (pauseBeforeRollback).
+	rollbackPause = "before the ROLLBACK after Written with the tables missing"
+)
+
+// pauseBeforeRollback is a pause for the tracer's hook (operate): it waits leftPause, sending
+// nothing, before the next ROLLBACK its connection sends, which follows an error, so that a left
+// idle_in_transaction_session_timeout acts while the transaction the error aborted waits for it:
+// under the client, after the opening's SAVEPOINT, which keeps each value the opening set until that
+// ROLLBACK; under the control, after its BEGIN, where the left value holds.
+func pauseBeforeRollback() func(sql string) {
 	paused := false
-	trace.hook(func(_ *pgx.Conn, sql string) {
+	return func(sql string) {
 		if !paused && strings.EqualFold(sql, "rollback") {
 			paused = true
 			time.Sleep(leftPause)
 		}
-	})
+	}
 }
 
-// rollbackEnd has trace note how the next ROLLBACK its connection sends ends, and answers a function
-// that stops the noting and reports it: whether a ROLLBACK was sent, and its error, nil where the
-// server took it. pgx's BeginTxFunc and the client's helper both drop a failed ROLLBACK's error, so
-// the operation that sent it cannot report it.
-func rollbackEnd(trace *tracer) func() (sent bool, err error) {
-	var sent bool
-	var err error
-	trace.hookEnd(func(sql string, ended error) {
-		if !sent && strings.EqualFold(sql, "rollback") {
-			sent, err = true, ended
+// ended is how a statement the tracer noted ended: whether it was sent, and its error, nil where the
+// server took it.
+type ended struct {
+	sent bool
+	err  error
+}
+
+// transactionEnds has trace note how the opening of the next transaction its connection opens ends
+// (opens) and how the next ROLLBACK it sends ends, and answers a function that stops the noting and
+// reports both. pgx's BeginTxFunc and the client's helper both drop a failed ROLLBACK's error, and
+// an operation's error does not say which of its statements failed, so the operation that sent them
+// cannot report either.
+func transactionEnds(trace *tracer) func() (begin, rollback ended) {
+	var begin, rollback ended
+	trace.hookEnd(func(sql string, err error) {
+		switch {
+		case !begin.sent && opens(sql):
+			begin = ended{sent: true, err: err}
+		case !rollback.sent && strings.EqualFold(sql, "rollback"):
+			rollback = ended{sent: true, err: err}
 		}
 	})
-	return func() (bool, error) {
+	return func() (ended, ended) {
 		trace.hookEnd(nil)
-		return sent, err
+		return begin, rollback
 	}
 }
 
@@ -946,8 +972,8 @@ func (r *leftRun) onBackend(t *testing.T, client leftClient, address string, rea
 // and records in o what each answered (operations), what the tables hold after each write (data),
 // and the client's application_name and isolation level (app, isolation). backend is the backend
 // the entry was left on, which the client's transactions must run on. pause is the one of the two
-// pauses it takes, both where "" (leftCase.pause). It answers the backend the client's own read
-// inside its transaction ran on.
+// pauses it takes in the transaction of its first operation, both where "" (leftCase.pause). It
+// answers the backend the client's own read inside its transaction ran on.
 func (r *leftRun) operate(t *testing.T, client leftClient, trace *tracer, backend uint32, pause string, o *leftOutcome) uint32 {
 	t.Helper()
 	ctx := context.Background()
@@ -956,17 +982,30 @@ func (r *leftRun) operate(t *testing.T, client leftClient, trace *tracer, backen
 	if _, err := r.admin.Exec(ctx, "DROP TABLE IF EXISTS public.omp_session_files, public.omp_session_files_parts"); err != nil {
 		t.Fatalf("drop the tables: %v", err)
 	}
-	if pause == "" || pause == rollbackPause {
-		pauseBeforeRollback(trace)
+	var pauses []func(sql string)
+	if pause == "" || pause == openingPause {
+		pauses = append(pauses, pauseInNextTransaction())
 	}
-	rolledBack := rollbackEnd(trace)
+	if pause == "" || pause == rollbackPause {
+		pauses = append(pauses, pauseBeforeRollback())
+	}
+	trace.hook(func(_ *pgx.Conn, sql string) {
+		for _, wait := range pauses {
+			wait(sql)
+		}
+	})
+	ends := transactionEnds(trace)
 	at, found, err := client.written(ctx, path)
 	trace.hook(nil)
-	if o.ran("Written with the tables missing", err) != nil || found {
-		o.fail(condOperations, "Written with the tables missing = %v, %t, %v; want no session", at, found, err)
+	began, rolledBack := ends()
+	if o.ran(firstWritten, err) != nil || found {
+		o.fail(condOperations, "%s = %v, %t, %v; want no session", firstWritten, at, found, err)
 	}
-	if sent, err := rolledBack(); sent && o.ran(rollbackPause, err) != nil {
-		o.fail(condOperations, "%s = %v; want the server to take it", rollbackPause, err)
+	if began.sent && o.ran(firstBegin, began.err) != nil {
+		o.fail(condOperations, "%s = %v; want the server to take it", firstBegin, began.err)
+	}
+	if rolledBack.sent && o.ran(firstRollback, rolledBack.err) != nil {
+		o.fail(condOperations, "%s = %v; want the server to take it", firstRollback, rolledBack.err)
 	}
 	if err := o.ran("CreateTables", client.createTables(ctx)); err != nil {
 		o.fail(condOperations, "CreateTables = %v", err)
@@ -983,11 +1022,7 @@ func (r *leftRun) operate(t *testing.T, client leftClient, trace *tracer, backen
 	if got, found, err := client.findByID(ctx, id); o.ran("FindByID", err) != nil || !found || got != path {
 		o.fail(condOperations, "FindByID(%q) = %q, %t, %v; want %q", id, got, found, err, path)
 	}
-	if pause == "" || pause == readPause {
-		pauseInNextTransaction(trace)
-	}
 	content, found, err := client.read(ctx, path)
-	trace.hook(nil)
 	if o.ran("Read", err) != nil || !found || !bytes.Equal(content, leftFirst) {
 		o.fail(condOperations, "Read = %q, %t, %v; want %q", content, found, err, leftFirst)
 	}
@@ -1458,8 +1493,8 @@ type leftControl struct {
 var leftControls = []leftControl{
 	{entry: "statement_timeout", named: condOperations, caught: func(o *leftOutcome) bool { return o.carries("57014") }},
 	{entry: "lock_timeout", named: condOperations, caught: func(o *leftOutcome) bool { return o.carries("55P03") }},
-	leftIdleControl(rollbackPause, "Written with the tables missing"),
-	leftIdleControl(readPause, "FindByID"),
+	leftIdleControl(openingPause, firstWritten, firstBegin),
+	leftIdleControl(rollbackPause, firstRollback, firstWritten),
 	{entry: "exit_on_error", named: condPID, caught: func(*leftOutcome) bool { return true }},
 	{entry: "client_encoding", named: condData, caught: func(*leftOutcome) bool { return true }, directOnly: true},
 	{entry: "default_tablespace", named: condOperations, caught: func(o *leftOutcome) bool { return o.errs["CreateTables"] != nil }},
@@ -1480,17 +1515,17 @@ var leftControls = []leftControl{
 
 // leftIdleControl is the control of idle_in_transaction_session_timeout that proves one of the
 // test's two pauses: its case takes that pause alone, on a connection of its own, and is caught only
-// where the operation the pause comes before failed as a connection the server ended does (no
-// SQLSTATE, or 25P03), on a connection that was still open for before, the operation just ahead of
-// it. A pause that stops working, or a reorder that ends the connection at another place, fails the
-// control rather than passing it on a closed connection.
-func leftIdleControl(pause, before string) leftControl {
-	return leftControl{entry: "idle_in_transaction_session_timeout", name: "idle_in_transaction_session_timeout, the pause before " + pause,
+// where after, the outcome the pause comes before, failed as a connection the server ended does (no
+// SQLSTATE, or 25P03), while ahead, the outcome just ahead of the pause, ran on a connection that
+// was still open. A pause that stops working, or a reorder that ends the connection at another place,
+// fails the control rather than passing it on a closed connection.
+func leftIdleControl(pause, after, ahead string) leftControl {
+	return leftControl{entry: "idle_in_transaction_session_timeout", name: "idle_in_transaction_session_timeout, the pause " + pause,
 		pause: pause, named: condOperations, caught: func(o *leftOutcome) bool {
-			err, ran := o.errs[pause]
-			ahead, aheadRan := o.errs[before]
+			err, ran := o.errs[after]
+			aheadErr, aheadRan := o.errs[ahead]
 			code := sqlstate(err)
-			return ran && err != nil && (code == "" || code == "25P03") && aheadRan && ahead == nil
+			return ran && err != nil && (code == "" || code == "25P03") && aheadRan && aheadErr == nil
 		}}
 }
 
@@ -1707,18 +1742,18 @@ func postgresVersion(t *testing.T, conn *pgx.Conn) string {
 // which the server's own parameters of context user must not outgrow (userSettings); the pooled run
 // leaves out the six parameters PgBouncer resets for each client (poolerResets). Each case leaves
 // its entry with the entry's session-level statement on the server connection the client then gets
-// and runs the client's operations on it (operate): Written with the tables missing, whose
-// ROLLBACK the test holds back for leftPause, CreateTables, Import, Written, FindByID, Read, an
-// Import PostgreSQL refuses, an Append while the admin holds the row, Replace and Read, each at a
-// session of the case's own whose content holds a multi-byte character. It wants each condition
-// to hold, each named when it fails: operations, data, temp, app, isolation and pid
-// (leftConditions). Each run's fixed cases are an empty search_path, one server connection the
-// client cannot repair, four in a row directly or a pool of four with three through PgBouncer, and
-// the database's read-only default (fixedCases); and each run's count of cases must be its entries
-// plus its fixed cases. Its controls run the helper as it stood before the openings
-// (beforeOpenings) on the entries and the fixed cases it breaks, and, through PgBouncer, the client
-// in pgx's default query mode on one entry, and each must fail the condition it names
-// (leftControls).
+// and runs the client's operations on it (operate): Written with the tables missing, in whose
+// transaction the test waits leftPause after the BEGIN and again before the ROLLBACK, CreateTables,
+// Import, Written, FindByID, Read, an Import PostgreSQL refuses, an Append while the admin holds
+// the row, Replace and Read, each at a session of the case's own whose content holds a multi-byte
+// character. It wants each condition to hold, each named when it fails: operations, data, temp,
+// app, isolation and pid (leftConditions). Each run's fixed cases are an empty search_path, one
+// server connection the client cannot repair, four in a row directly or a pool of four with three
+// through PgBouncer, and the database's read-only default (fixedCases); and each run's count of
+// cases must be its entries plus its fixed cases. Its controls run the helper as it stood before
+// the openings (beforeOpenings) on the entries and the fixed cases it breaks, and, through
+// PgBouncer, the client in pgx's default query mode on one entry, and each must fail the condition
+// it names (leftControls).
 // At the end of each run the server's jsonlog shows legion-session-client on every statement of
 // every transaction of the client (holdLog). The test's last line is its summary, which CI's run
 // of the test records.
