@@ -681,6 +681,7 @@ func (s *r4PreparedStack) launch(t *testing.T) {
 	proc.waitHealthy(t)
 	s.BinarySHA = verifyRunningProcessExecutable(t, "envoy-dispatch-"+s.Role, proc.Cmd.Process.Pid, s.Input.DispatchBin)
 	s.Health = verifyDispatchProcessHealth(t, s.Role, proc, s.Input.DispatchCommit)
+	s.ClockAlignment = identifierRecordProcessAlignment(t, s.Role, s.Input.DispatchCommit, proc)
 	backendURL, err := url.Parse(proc.url(""))
 	if err != nil {
 		t.Fatal(err)

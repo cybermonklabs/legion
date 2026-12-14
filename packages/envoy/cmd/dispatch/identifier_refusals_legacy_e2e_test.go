@@ -727,10 +727,14 @@ func famLegacyRun(t *testing.T, h *identifierRefusalsHarness) {
 	t.Run("session-group", func(t *testing.T) {
 		readGroup := func(t *testing.T) (string, []string) {
 			t.Helper()
-			ans := getJSON(t, "/api/v2/delivery/timeline")
+			const path = "/api/v2/delivery/timeline"
+			bracket := stack.beginClockBracket(t, http.MethodGet, path)
+			ans := getJSON(t, path)
+			clocks := bracket.end(t)
 			if ans.status != http.StatusOK {
 				t.Fatalf("GET v2 delivery timeline: status=%d body=%s", ans.status, string(ans.body))
 			}
+			famLegacyCheckDefaultWindow(t, ans.body, clocks)
 			var out struct {
 				SessionGroups []struct {
 					ID       string   `json:"id"`
@@ -982,4 +986,33 @@ func famLegacyRun(t *testing.T, h *identifierRefusalsHarness) {
 		}
 		t.Logf("verified %d legacy row digests unchanged between pre-head-boot and post-read", len(keys))
 	})
+}
+
+// famLegacyCheckDefaultWindow holds a timeline read that named no window to its witness, the one
+// bracket of the request that generated both of its clock samples, and to its producer's exact
+// window derivations.
+func famLegacyCheckDefaultWindow(t *testing.T, body []byte, clocks map[string]identifierClockValue) {
+	t.Helper()
+	root, err := decodeStrictJSON(body)
+	if err != nil {
+		t.Fatalf("decode the default-window timeline: %v", err)
+	}
+	if len(clocks) == 0 {
+		t.Fatal("the default-window timeline read carries no mapped clock value to witness")
+	}
+	for _, path := range sortedMapKeys(clocks, nil) {
+		value, _ := identifierJSONPathValue(root, path)
+		raw, ok := value.(string)
+		if !ok {
+			t.Errorf("default-window timeline %s is not a timestamp string", path)
+			continue
+		}
+		if err := identifierClockValueError(raw, clocks[path].identifierMappedClock, clocks[path].Witness); err != nil {
+			t.Errorf("default-window timeline %s: %v", path, err)
+		}
+	}
+	if err := identifierDefaultWindowError(root, []string{"$.window", "$.measures.window"}, "$.measures.computed_at"); err != nil {
+		t.Errorf("default-window timeline: %v", err)
+	}
+	t.Logf("default-window timeline witness: %s", clocks["$.measures.computed_at"].Witness.summary())
 }

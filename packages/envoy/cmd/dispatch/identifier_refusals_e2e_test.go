@@ -1235,6 +1235,7 @@ type identifierRoleStack struct {
 	Process            *dispatchProcess
 	BinarySHA          string
 	Health             dispatchHealthzSnapshot
+	ClockAlignment     *identifierProcessAlignment
 	FrontDoor          string
 	HTTPClient         *http.Client
 	DirectHTTP         *http.Client
@@ -1362,6 +1363,7 @@ func startIdentifierRoleStackWith(t *testing.T, role string, input identifierRol
 	proc.waitHealthy(t)
 	binarySHA := verifyRunningProcessExecutable(t, "envoy-dispatch-"+role, proc.Cmd.Process.Pid, input.DispatchBin)
 	health := verifyDispatchProcessHealth(t, role, proc, input.DispatchCommit)
+	alignment := identifierRecordProcessAlignment(t, role, input.DispatchCommit, proc)
 
 	pool, err := pgxpool.New(context.Background(), databaseURL)
 	if err != nil {
@@ -1395,6 +1397,7 @@ func startIdentifierRoleStackWith(t *testing.T, role string, input identifierRol
 		Process:          proc,
 		BinarySHA:        binarySHA,
 		Health:           health,
+		ClockAlignment:   alignment,
 		FrontDoor:        frontDoor,
 		HTTPClient:       httpClient,
 		DirectHTTP:       directClient,
