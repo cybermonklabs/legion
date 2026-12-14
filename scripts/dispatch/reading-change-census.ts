@@ -1186,6 +1186,36 @@ export function holdsClassShape(tree: PmNode | null | undefined): boolean {
 }
 
 /**
+ * A spread list item holding, before its last block, a list whose last item holds only an empty
+ * paragraph: the tree the change's writer writes otherwise. Both writers write that empty item as
+ * its bare marker; the base's writer puts the item's next block on the line right after it, which
+ * reads back with the item tight, and the change's writer writes the blank line that keeps it
+ * spread. A tight item is written alike by both.
+ */
+export function holdsWriterShape(tree: PmNode | null | undefined): boolean {
+  const emptyItem = (item: PmNode | undefined) =>
+    item?.type === "list_item" &&
+    item.content?.length === 1 &&
+    item.content[0].type === "paragraph" &&
+    (item.content[0].content?.length ?? 0) === 0;
+  const walk = (node: PmNode): boolean => {
+    const children = node.content ?? [];
+    if (node.type === "list_item" && node.attrs?.spread === true) {
+      for (const child of children.slice(0, -1)) {
+        if (
+          (child.type === "bullet_list" || child.type === "ordered_list") &&
+          emptyItem(child.content?.at(-1))
+        ) {
+          return true;
+        }
+      }
+    }
+    return children.some(walk);
+  };
+  return tree !== null && tree !== undefined && walk(tree);
+}
+
+/**
  * A live document's standing: in the class where its tree holds a top-level block that the base
  * reading of one of its stored versions makes and the change's reading of that version does not;
  * else bounded where its tree holds the class's shape; else outside it.
@@ -1238,6 +1268,9 @@ export interface CensusReport {
   readonly readerChanges: Readonly<Partial<Record<ReaderName, number>>>;
   readonly classes: readonly ClassCount[];
   readonly bounds: readonly Bound[];
+  /** Live documents whose room tree holds the tree the change's writer writes otherwise
+   *  (holdsWriterShape): the next save of each writes it otherwise, whatever its stored text. */
+  readonly liveWriterShape: number;
   readonly unknown: readonly Unknown[];
   /** Whether every text of the one snapshot was read by every reader. Rooms' unstored updates and
    *  tabs' unsent edits stay unknown exposure whatever the run, and a bound stays a bound. */
@@ -1249,6 +1282,7 @@ export class Tally {
   private readonly items = new Map<ReadingClass, Map<Source, number>>();
   readonly read: Partial<Record<Source, number>> = {};
   liveBound = 0;
+  liveWriterShape = 0;
   readonly panics: Partial<Record<Source, number>> = {};
   readonly typescriptMissing: Partial<Record<Source, number>> = {};
   /** The texts a reader did not read in either tree, by source, each counted once, with every
@@ -1389,6 +1423,7 @@ export function censusReport(snapshot: Snapshot, tally: Tally): CensusReport {
     readerChanges: tally.readers,
     classes: tally.counts(),
     bounds,
+    liveWriterShape: tally.liveWriterShape,
     unknown,
     complete:
       Object.keys(tally.panics).length === 0 &&
@@ -1418,6 +1453,9 @@ function printReport(report: CensusReport): void {
   );
   console.log("Upper bounds");
   console.table(report.bounds);
+  console.log(
+    `live documents whose tree the change's writer writes otherwise: ${report.liveWriterShape}`
+  );
   console.log("Unknown exposure");
   console.table(report.unknown);
   console.log(`complete: ${report.complete}`);
@@ -1596,6 +1634,7 @@ async function readAndClass(
     const standing = liveClass(live.tree, versions.get(live.text.artifact ?? "") ?? []);
     if (standing === "actual") tally.add(live.text, live.text.id, ["live document"]);
     if (standing === "bound") tally.liveBound += 1;
+    if (holdsWriterShape(live.tree)) tally.liveWriterShape += 1;
   }
   return censusReport(corpus.snapshot, tally);
 }
