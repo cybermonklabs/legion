@@ -389,7 +389,7 @@ func (b *goldenBuild) mergedKinds(r goldenRendering) {
 			WaitingRoles: waiterRoles(waiters), Waiting: podWaiterFacts(waiters), Holds: holds, RoundOpens: new(holds != texts.PodHeldWorkspaceNoReader)}
 		want := goldenWant("issue", issue.Key, "pod", pod, "waiting_roles", []string{string(waiters[0].role), string(claim.RoleTester)},
 			"holds", holds, "round_opens", holds != texts.PodHeldWorkspaceNoReader, "pod_waiting#", 2, "pod_waiting[0].role", waiters[0].role,
-			"pod_waiting[0].slot", waiters[0].slot, "pod_waiting[0].branch", waiters[0].branch, "pod_waiting[0].lacks_slot", true,
+			"pod_waiting[0].slot", string(waiters[0].slot), "pod_waiting[0].branch", waiters[0].branch, "pod_waiting[0].lacks_slot", true,
 			"pod_waiting[0].lacks_role", true, "pod_waiting[0].lacks_branch", true, "pod_waiting[0].plan_role", true)
 		switch holds {
 		case texts.PodHeldPause:
