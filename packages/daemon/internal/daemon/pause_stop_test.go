@@ -344,7 +344,7 @@ func TestAPauseStopOfANonWorkerClaimOfTheRoleArmsNoBackstop(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		run, works := record.RunOfRole(open, pauseIssue, claim.RoleImplementer)
+		run, works := recordtest.RunOfRole(open, pauseIssue, claim.RoleImplementer)
 		if !works {
 			return errors.New("the implementer works no open run")
 		}

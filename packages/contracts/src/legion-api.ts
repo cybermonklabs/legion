@@ -1399,6 +1399,12 @@ const legionIssue = z.object({
    * which is why a reader takes both as optional. */
   phaseEntry: z.number().int().nonnegative().optional(),
   givenEntry: z.number().int().nonnegative().optional(),
+  /** The role `phaseEntry` and `givenEntry` are of (contract 20261214073354): the role of the step
+   * whose open run raised `phaseEntry`, else of the running step the plan names at the issue's
+   * phase, and the architect at `admitted`. Several tasks of one issue at several steps leave the
+   * issue's phase naming no role, so a reader names the two numbers' role by this. Absent for a
+   * phase no role works, and from a daemon or for a caller before that contract. */
+  phaseEntryRole: z.string().optional(),
   /** The two times of a claim's handshake of the last entry it was queued a task of (contract
    * 146): when a task of that entry was first queued to the claim, and when a turn of that
    * claim's worker first confirmed one. The claim keeps both in a record of its own, so they

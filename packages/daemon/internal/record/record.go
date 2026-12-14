@@ -1614,8 +1614,8 @@ func (i Issue) RolesAt(p phase.Phase) []claim.Role {
 // the step names; "" for a step place no plan step names, and for a task at no act. It is the rule
 // a start writes on the run it inserts, over the plan rows in force then (Run.Role, the store's
 // step_run_role, Postgres.StartRun), here for a place no run is read for: an issue's
-// running steps (stepOfRow, RunningOf), the held tasks (HeldTasks), the running tasks of a plan
-// (StoredPlan.Running) and the role of a phase of today's line (TodaysRole) each read it.
+// running steps (stepOfRow, RunningOf), the held tasks (HeldTasks) and the running tasks of a plan
+// (StoredPlan.Running) each read it.
 func PlaceRole(kind string, step PlanStep) claim.Role {
 	switch kind {
 	case PlaceMerge:
@@ -1645,22 +1645,6 @@ var TodaysSteps = func() []PlanStep {
 	}
 	return steps
 }()
-
-// TodaysRole is the role that works p on today's line, phase.Order, the line of the task default
-// of a run with no plan rows (TodaysSteps, then Legion's retro and merge): PlaceRole at the place
-// of p on that line (PlaceOn), the planner, the implementer, the tester, the reviewer, the issue's
-// own architect at the owner's acceptance, the implementer at the retro and the merger at the
-// merge; and "" for a phase that line holds no place of, admitted, step and every wait among them.
-// It is the read of a reader that holds no run and no plan of its own: a text or a check of an
-// outbox row that names a phase alone (MergeForwardMessage), and the role a run with no plan rows
-// runs at a phase (RunningOf).
-func TodaysRole(p phase.Phase) claim.Role {
-	place, ok := PlaceOn(phase.Order, p)
-	if !ok {
-		return ""
-	}
-	return PlaceRoleAt(TodaysSteps, place)
-}
 
 // TakesWork says whether step, a running step of the issue, takes work: no step does while the
 // issue is held, whose hold holds each step it runs, and of the others each one that is not held
@@ -1937,7 +1921,7 @@ type PhaseRow struct {
 	// entry the runs hold (PhaseRowAt reads the row of a step). An issue with no plan rows keeps ""
 	// and 0, one row for each role, and so does every row the release before the column wrote, and
 	// the architect's, which runs no step. A new generation folds the rows of each role into its
-	// row now (RoleRowNow) and clears both fields with the entry's task (ClearGeneration), since the
+	// row now (RoleRowNowRun) and clears both fields with the entry's task (ClearGeneration), since the
 	// task ids belong to one generation's plan; a carried hand-over keeps its rows, and the step with
 	// them.
 	StepTask  string
@@ -4399,7 +4383,7 @@ type Store interface {
 	// same branch and pull request), its design gates with what their holders took of them
 	// (DesignTold), each role's handoff, review rounds, verdict and summary, and the step each of
 	// its phases rows ran, a step of the last generation's plan, the rows of a role folded first
-	// into its row now (RoleRowNow, rowNowOrder). Each role keeps its claim and the handoff it last
+	// into its row now (RoleRowNowRun, rowNowOrder). Each role keeps its claim and the handoff it last
 	// named, so a commit an earlier generation reported is never new again; each run keeps its
 	// entry, and the task of that entry goes with the generation (RunEntry.Task, RunEntry.Given).
 	// It answers each issue whose gate
@@ -4437,7 +4421,7 @@ type Store interface {
 	// statements but the gate's and what its holders took of it. The merged pull request goes,
 	// with its clock kept in cleared_pull_requests and its merge saved as the issue's snapshot, and
 	// each role's handoff, review rounds, verdict and summary go, with the step each of its phases
-	// rows ran, the rows of a role folded first into its row now (RoleRowNow), as ClearGeneration
+	// rows ran, the rows of a role folded first into its row now (RoleRowNowRun), as ClearGeneration
 	// folds them. For a tree root the tree's architect's phases rows stay whole as well, each with
 	// its step, since the tree's architect runs on the tree's generation, which a next change does
 	// not raise. No other issue's row is touched, nothing of the gate is published, and no forget
@@ -4589,9 +4573,10 @@ type Store interface {
 	TakeSignOff(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (SignOffTaken, error)
 	// UnprovedSignOffs counts unfinished issues of project with an unproved sign-off.
 	UnprovedSignOffs(ctx context.Context, tx pgx.Tx, project string) (int64, error)
-	// OpenStep is the open run of a step of issue whose start wrote the latest moment, of the
-	// several an issue can have open (Postgres.OpenStep), and the zero StepEntry where none is open.
-	OpenStep(ctx context.Context, tx pgx.Tx, issue string) (StepEntry, error)
+	// OpenStep is the open run of a step of issue at generation, of task where task is not "",
+	// whose start wrote the latest moment, of the several an issue can have open (Postgres.OpenStep),
+	// and the zero StepEntry where none is open.
+	OpenStep(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) (StepEntry, error)
 	// EndRun marks the run ref names ended at endCommit, the commit its end names ("" for none),
 	// and answers it and true, in the transaction that writes the run's end (workflow's endRun);
 	// false where that run has its end already, so one run gets one end.
@@ -5729,7 +5714,7 @@ func MergedInMerging(pr *PullRequest, at phase.Phase) bool {
 // standing says (the read of its pod, pods.StepStanding, whose phase is the copy the workflow's one
 // writer keeps), with the running steps that read gives (IssueStanding): the entry its role stands
 // on and whether the row of that entry's step records a completion, for a phase worker the entry
-// of its run now and that run's step's row (RoleEntryRun, RoleRowNow, over Store.EntryRuns) and
+// of its run now and that run's step's row (RoleEntryRun, RoleRowNowRun, over Store.EntryRuns) and
 // for the architect its own row (ArchitectRow), zero and false where the role holds none; whether
 // a merge forward of the pull request of the claim's task holds the role, the one the claim's run
 // names, an ended run's too (PullRequestOfRunIn), and for a claim that runs none, the pull request

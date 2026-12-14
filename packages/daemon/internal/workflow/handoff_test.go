@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // A rework round ends with that round's own implementer handoff. The implementer's pushes during
@@ -79,8 +80,8 @@ func TestTheHandoffWriterOfEachPhaseIsTheRoleTheWorkflowStartsOnIt(t *testing.T)
 			continue
 		}
 		handoffs++
-		if writer != record.TodaysRole(p) || handoffWord(writer) != word {
-			t.Errorf("phase %s: phase.Handoff names %q written by %q; record.TodaysRole names %q, and handoffWord(%q) is %q", p, word, writer, record.TodaysRole(p), writer, handoffWord(writer))
+		if writer != recordtest.LineRole(p) || handoffWord(writer) != word {
+			t.Errorf("phase %s: phase.Handoff names %q written by %q; record.TodaysRole names %q, and handoffWord(%q) is %q", p, word, writer, recordtest.LineRole(p), writer, handoffWord(writer))
 		}
 	}
 	if handoffs != 4 {

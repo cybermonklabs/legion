@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	. "github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // storedOf is what Plan reads for the rows ownersPlan writes, which define no role.
@@ -123,10 +124,10 @@ func TestAPhaseRowCarriesItsStep(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		rows, err := NewStore().Phases(ctx, tx, planIssue)
 		must(t, err)
-		if got := RoleRowNow(rows, nil, planIssue, claim.RoleReviewer); got.StepTask != "a" || got.StepPlace != 2 {
+		if got := recordtest.RowNow(rows, nil, planIssue, claim.RoleReviewer); got.StepTask != "a" || got.StepPlace != 2 {
 			t.Fatalf("the reviewer's row runs step %d of task %q, want step 2 of task a as it was written", got.StepPlace, got.StepTask)
 		}
-		if got := RoleRowNow(rows, nil, planIssue, claim.RoleImplementer); got.StepTask != "" || got.StepPlace != 0 {
+		if got := recordtest.RowNow(rows, nil, planIssue, claim.RoleImplementer); got.StepTask != "" || got.StepPlace != 0 {
 			t.Fatalf("the implementer's row runs step %d of task %q, want no step: it was written with none", got.StepPlace, got.StepTask)
 		}
 	})
@@ -163,7 +164,7 @@ func TestANewGenerationClearsTheStepOfAPhaseRow(t *testing.T) {
 		seedEntry(t, tx, planIssue, claim.RoleReviewer, RunEntry{Entry: 2, Task: "Review it."}, planGivenAt)
 		rows, err := NewStore().Phases(ctx, tx, planIssue)
 		must(t, err)
-		if got := RoleRowNow(rows, nil, planIssue, claim.RoleReviewer); got.StepTask != "a" || got.StepPlace != 2 {
+		if got := recordtest.RowNow(rows, nil, planIssue, claim.RoleReviewer); got.StepTask != "a" || got.StepPlace != 2 {
 			t.Fatalf("the reviewer's row before the new generation runs step %d of task %q, want step 2 of task a as it was written", got.StepPlace, got.StepTask)
 		}
 		if got := entry(tx); got.Entry != 2 || got.Task != "Review it." {
@@ -180,7 +181,7 @@ func TestANewGenerationClearsTheStepOfAPhaseRow(t *testing.T) {
 		}
 		rows, err := NewStore().Phases(ctx, tx, planIssue)
 		must(t, err)
-		got := RoleRowNow(rows, nil, planIssue, claim.RoleReviewer)
+		got := recordtest.RowNow(rows, nil, planIssue, claim.RoleReviewer)
 		if got.Role != claim.RoleReviewer || got.Claim != row.Claim {
 			t.Fatalf("the reviewer's row after a new generation = %+v, want the row the fixture wrote, kept", got)
 		}

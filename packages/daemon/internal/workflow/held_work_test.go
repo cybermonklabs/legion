@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // heldWork is one issue a path that resumes work is read against: a task its owner stopped, held
@@ -41,7 +42,7 @@ func (h heldWork) held() bool { return h.reason != "" }
 
 // role is the role whose work the hold keeps from the issue, the role of its phase on today's line
 // for a twin (record.TodaysRole).
-func (h heldWork) role() claim.Role { return record.TodaysRole(h.from) }
+func (h heldWork) role() claim.Role { return recordtest.LineRole(h.from) }
 
 // stand writes issue as h stands: a twin in h.from on today's plan (seedAt); a held issue with the
 // plan `implementer tester` of task a, its task stopped at step 2 by its owner or held for its

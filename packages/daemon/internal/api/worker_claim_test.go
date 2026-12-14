@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -220,7 +221,7 @@ func movesTheTesterStep(t *testing.T, h *harness) claim.Token {
 		if err != nil {
 			return err
 		}
-		run, found := record.RunOfRole(runs, "LEGION-209", claim.RoleTester)
+		run, found := recordtest.RunOfRole(runs, "LEGION-209", claim.RoleTester)
 		if !found {
 			return errors.New("the tester has no open run to move")
 		}

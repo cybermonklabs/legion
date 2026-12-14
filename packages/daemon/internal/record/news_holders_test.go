@@ -55,7 +55,7 @@ func TestOnlyAPhaseWorkerHoldsAMembersPhase(t *testing.T) {
 	} {
 		member := IssueStanding("LEGION-801", pods.StepStanding{Phase: tc.phase})
 		claims := &NewsClaims{project: "legion"}
-		holder, held, err := PhaseHolder(t.Context(), nil, claims, noPhaseRows{}, member, claim.Agent(TodaysRole(tc.phase)))
+		holder, held, err := PhaseHolder(t.Context(), nil, claims, noPhaseRows{}, member, claim.Agent(lineRole(tc.phase)))
 		if err != nil {
 			t.Fatalf("the holder of a member in %s: %v", tc.phase, err)
 		}

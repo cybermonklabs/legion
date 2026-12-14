@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -867,7 +868,7 @@ func phaseRowOf(t *testing.T, st *Store, issue string, role claim.Role) record.P
 	}); err != nil {
 		t.Fatalf("read the phases rows of %s: %v", issue, err)
 	}
-	return record.RoleRowNow(rows, nil, issue, role)
+	return recordtest.RowNow(rows, nil, issue, role)
 }
 
 // A daemon upgraded in place has workers holding tasks delivered before the delivery carried its

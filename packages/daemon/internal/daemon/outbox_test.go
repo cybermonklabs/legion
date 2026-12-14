@@ -3544,7 +3544,7 @@ func TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast(t *tes
 				}
 				var entry record.StepEntry
 				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-					entry, err = records.OpenStep(ctx, tx, issue.Key)
+					entry, err = records.OpenStep(ctx, tx, issue.Key, issue.Generation, "")
 					return err
 				}); err != nil {
 					t.Fatalf("read the run of accepting: %v", err)

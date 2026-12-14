@@ -194,7 +194,7 @@ func PullRequestOfRunIn(prs []PullRequest, named *RunPullRequest) *PullRequest {
 // its place on today's line (TodaysSteps); "" for a step no plan step named when the store's
 // upgrade filled the run (store migration 20261207052831). A later version of the plan that puts
 // another role at the run's place, or takes its step off the line, leaves the run its role. It is
-// what tells which run of an issue a role works (RunOfRole), and the claim of that
+// what tells which runs of an issue a role works, and the claim of that
 // run is the claim of the agent that works the role's step: a step's agent can be the agent of a
 // key, whose claim is the one it started on an earlier step of another role, so neither the role's
 // own token nor the claim's role names it.
@@ -241,40 +241,6 @@ func RunWorker(project, issue string, role claim.Role, run Run, found bool) (cla
 	return claim.NewToken(project, issue, role)
 }
 
-// RunOfRole is the first of runs that is of issue and that role works (Run.Role), in the order runs
-// come in, and true; the zero Run and false where role works none of them. runs is one read of the
-// issues' runs a caller made once for every role it asks of them (Store.OpenRuns, by task, kind and
-// place), so a pass over many roles or many issues reads the runs in one statement; a role that
-// works two open runs reads as the first in that order to every reader of a role's worker.
-func RunOfRole(runs []Run, issue string, role claim.Role) (Run, bool) {
-	for _, run := range runs {
-		if run.Ref.Issue() == issue && run.Role == role {
-			return run, true
-		}
-	}
-	return Run{}, false
-}
-
-// RoleLastRun is the run that role works (Run.Role) now or worked last at generation, among runs,
-// the latest run of each place of one issue (Store.Runs): its first open run in input order, else
-// its run whose start came last; and true. It is the zero Run and false where role ran none at generation.
-func RoleLastRun(runs []Run, generation uint64, role claim.Role) (Run, bool) {
-	var last Run
-	found := false
-	for _, run := range runs {
-		if run.Role != role || run.Ref.Generation() != generation {
-			continue
-		}
-		if run.Mark == RunOpen {
-			return run, true
-		}
-		if !found || run.StartedAt.After(last.StartedAt) {
-			last, found = run, true
-		}
-	}
-	return last, found
-}
-
 // RunOfStep is the first of runs that is of issue at the place of step, a running step of issue
 // (Issue.Running): of step's task, at the kind and the position of its place (TaskPlace.StepPlace);
 // and true. It is the zero Run and false where runs hold none there: a step whose run is not among
@@ -289,22 +255,19 @@ func RunOfStep(runs []Run, issue string, step RunningStep) (Run, bool) {
 	return Run{}, false
 }
 
-// RunWorkerAt is the role that works the issue at p: the role of the first of its running steps at
-// p (Running, in task id order), of task where task is not "", whose run is open among runs, the
-// issue's open runs as one read gave them (Store.OpenRuns); where no such run is open, the role of
-// the first of those steps, the step the plan names there, whose run has not started yet (the
-// worker a promotion or a transition starts next) or is a merge GitHub made, which no agent runs;
-// and where no step runs at p, the architect at admitted, which no step of a plan runs and the
-// issue's architect works, and the role that works p on today's line (TodaysRole) at any other
-// phase, none at a wait. Outside step that is the role of every step there either way, since a
-// running step at any other phase is the role of Legion's own step there (RunningStep.Role); at
-// step, where every role the deployment defines runs and the plan names the role, it is the role
-// of the open run, where two tasks stand at step with different roles.
+// RunWorkerAt is the role that works the issue at p: the role of the step whose open run RunAt
+// reads, where one is open; else the role of the first of its running steps at p (Running, in task
+// id order), of task where task is not "", the step the plan names there, whose run has not started
+// yet (the worker a promotion or a transition starts next) or is a merge GitHub made, which no agent
+// runs; and where no step runs at p, the architect at admitted, which no step of a plan runs and the
+// issue's architect works, and none at any other phase: a role is read from a step the issue runs,
+// never from the phase alone.
 func (i Issue) RunWorkerAt(runs []Run, task string, p phase.Phase) claim.Role {
-	named, found := TodaysRole(p), false
+	var named claim.Role
 	if p == phase.Admitted {
 		named = claim.RoleArchitect
 	}
+	found := false
 	for _, step := range i.Running {
 		if step.Phase != p || task != "" && step.Task != task {
 			continue
@@ -317,6 +280,21 @@ func (i Issue) RunWorkerAt(runs []Run, task string, p phase.Phase) claim.Role {
 		}
 	}
 	return named
+}
+
+// RunAt is the open run among runs of the first running step of the issue at p, of task where task
+// is not "", whose run is open: the run whose step RunWorkerAt answers the role of, and true; the
+// zero Run and false where no such run is open.
+func (i Issue) RunAt(runs []Run, task string, p phase.Phase) (Run, bool) {
+	for _, step := range i.Running {
+		if step.Phase != p || task != "" && step.Task != task {
+			continue
+		}
+		if run, open := RunOfStep(runs, i.Key, step); open {
+			return run, true
+		}
+	}
+	return Run{}, false
 }
 
 // RunStart is what a start writes beside its task identity, place and allocated attempt:
@@ -618,8 +596,7 @@ func (s *Postgres) LatestRun(ctx context.Context, tx pgx.Tx, issue string, place
 
 // OpenRuns is every open run of each of issues, by issue, task, kind and place, in one read: what
 // the end of a step's run reads of the issues one fact touched (workflow's settleRuns), and every
-// other reader of the runs that have no end yet. A role that works two open runs is read the first
-// in that order (RunOfRole). No issues read nothing.
+// other reader of the runs that have no end yet. No issues read nothing.
 func (s *Postgres) OpenRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]Run, error) {
 	if len(issues) == 0 {
 		return nil, nil
@@ -649,8 +626,8 @@ func (s *Postgres) Runs(ctx context.Context, tx pgx.Tx, issues []string) ([]Run,
 
 // LastRunOfRole is the run role works now or worked last on task of issue at generation: an open
 // run first, of open runs the one whose start came last, else the ended run whose start came
-// last. RoleLastRun instead takes the first open run in its input order. The generation is
-// selected before the run, so a later generation at the same place cannot hide it as Runs does.
+// last. The generation is selected before the run, so a later generation at the same place cannot
+// hide it as Runs does.
 // The role is the one the run stored at its start, not the role a later plan gives its place.
 // An empty task discovers the task only where one task has a run of role at that generation;
 // several tasks are refused, naming their runs, rather than guessing which task's worker to use.
@@ -917,27 +894,29 @@ type StepEntry struct {
 	Starts int64
 }
 
-// OpenStep is the run of a step of issue that has no end yet whose start wrote the latest moment,
-// a run whose start wrote none coming after every one that wrote one. A start of the step the
-// issue stands in is such a start: it first ends each run of the issue that is over (workflow's
-// startStep), then writes the moment now. An issue can have several runs open at once, of several
-// places, since the fact's settle ends each run when its own end rule holds (workflow's
-// settleRuns): a run whose place no step of its walk holds stays open beside the issue's current
-// run until a settle of the issue ends it (workflow's endOffWalk). A run the daemon's boot opened
-// for a step that started under an earlier release (OpenUncountedStep) is open as any other, and is
-// answered with the count it was opened at: 0 where the place had no run. It is the zero StepEntry
-// where no run is open. An architect's request about the step an issue stands in names the run its
-// route read here, and the fact refuses it where another run stands under the fact lock (sign_off,
-// request_backward_move).
-func (s *Postgres) OpenStep(ctx context.Context, tx pgx.Tx, issue string) (StepEntry, error) {
+// OpenStep is the run of a step of issue at generation, of task where task is not "", that has no
+// end yet whose start wrote the latest moment, a run whose start wrote none coming after every one
+// that wrote one. A start of a step is such a start: it first ends each run of the issue that is
+// over (workflow's startStep), then writes the moment now. An issue can have several runs open at
+// once, of several places and of several tasks, since the fact's settle ends each run when its own
+// end rule holds (workflow's settleRuns), and each task of a plan runs its own step. A run the
+// daemon's boot opened for a step that started under an earlier release (OpenUncountedStep) is open
+// as any other, and is answered with the count it was opened at: 0 where the place had no run. It is
+// the zero StepEntry where no run is open. An architect's request about the step a task stands in
+// names the run its route read here, and the fact reads that run's task again at the same generation
+// and refuses the request where another run of that task stands under the fact lock (sign_off,
+// request_backward_move), so a start of another task's step between the two reads refuses nothing.
+func (s *Postgres) OpenStep(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) (StepEntry, error) {
 	var entry StepEntry
-	err := tx.QueryRow(ctx, `select task, kind, place, starts from step_starts where issue = $1 and run = 'open'
-		order by started_at desc nulls last, task, kind, place limit 1`, issue).Scan(&entry.Place.Task, &entry.Place.Kind, &entry.Place.Place, &entry.Starts)
+	err := tx.QueryRow(ctx, `select task, kind, place, starts from step_starts
+		where issue = $1 and generation = $2 and ($3 = '' or task = $3) and run = 'open'
+		order by started_at desc nulls last, task, kind, place limit 1`, issue, int64(generation), task).
+		Scan(&entry.Place.Task, &entry.Place.Kind, &entry.Place.Place, &entry.Starts)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return StepEntry{}, nil
 	}
 	if err != nil {
-		return StepEntry{}, fmt.Errorf("read the open step of %s: %w", issue, err)
+		return StepEntry{}, fmt.Errorf("read the open step of %s at generation %d on task %q: %w", issue, generation, task, err)
 	}
 	return entry, nil
 }

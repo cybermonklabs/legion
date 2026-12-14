@@ -143,7 +143,7 @@ func rowNowOf(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) rec
 			return err
 		}
 		runs, err := records.EntryRuns(ctx, tx, []string{key})
-		row = record.RoleRowNow(rows, runs, key, role)
+		row = recordtest.RowNow(rows, runs, key, role)
 		return err
 	})
 	return row

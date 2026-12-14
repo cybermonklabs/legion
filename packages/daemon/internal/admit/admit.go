@@ -2457,8 +2457,7 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 			if carried == nil {
 				return fmt.Errorf("hold the carried start of %s: its new generation is not recorded", stored.Key)
 			}
-			role := record.TodaysRole(carried.Phase)
-			scope, err := a.engine.PromotedScope(ctx, tx, *carried, role)
+			scope, role, err := a.engine.TaskStepScope(ctx, tx, *carried, carriedWait.Owner.String())
 			if err != nil {
 				return err
 			}

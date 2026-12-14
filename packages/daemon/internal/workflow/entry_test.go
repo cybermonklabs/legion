@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // entryIssue is the issue every case of this file stands on.
@@ -436,7 +437,7 @@ func phaseResumeTask(t *testing.T, pool *pgxpool.Pool, engine *Engine, key strin
 	if err != nil || issue == nil {
 		t.Fatalf("read %s for its resume task: the record holds it %t, error %v", key, issue != nil, err)
 	}
-	s, err := engine.PromotedScope(ctx, tx, *issue, record.TodaysRole(issue.Phase))
+	s, err := engine.PromotedScope(ctx, tx, *issue, recordtest.LineRole(issue.Phase))
 	if err != nil {
 		t.Fatalf("read the scope of %s for its resume task: %v", key, err)
 	}

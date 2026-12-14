@@ -960,7 +960,7 @@ func TestAMergersAskIsNotAskedAgainWhileItsParentIsHeldForItsChildren(t *testing
 		if err != nil {
 			return err
 		}
-		reached, err := issueRoleWorker(ctx, r.engine.store, tx, *stored, claim.RoleMerger)
+		reached, err := roleWorkerIn(ctx, r.engine.store, tx, *stored, claim.RoleMerger)
 		if err != nil {
 			return err
 		}

@@ -836,7 +836,7 @@ type Issue struct {
 	// its hold took it out of step (record.Issue.ObservedStepRole): a role of the deployment or of
 	// the issue's plan, which no
 	// phase names, so the phase alone does not say who works the issue. Absent at every other
-	// phase, whose role is Legion's own step's there (record.TodaysRole).
+	// phase, whose role is Legion's own step's there (PhaseEntryRole names it).
 	StepRole string `json:"stepRole,omitempty"`
 	// Status is the status the daemon means the issue to have and writes to Dispatch
 	// (record.Issue.Status). It is not the status Dispatch shows: that is
@@ -1042,6 +1042,13 @@ type Issue struct {
 	// where PhaseView.Claim is a required value no reader parses empty.
 	PhaseEntry int64 `json:"phaseEntry,omitempty"`
 	GivenEntry int64 `json:"givenEntry,omitempty"`
+	// PhaseEntryRole is the role PhaseEntry and GivenEntry are of (contract 20261214073354): the
+	// role of the step whose open run raised PhaseEntry, else of the running step the plan names at
+	// the issue's phase (record.Issue.RunWorkerAt), and the architect at admitted. A reader names the
+	// two numbers' role by it, since several tasks of one issue at several steps leave the issue's
+	// phase naming none. Absent for a phase no role works, where neither number is written, and for
+	// a caller below that contract.
+	PhaseEntryRole claim.Role `json:"phaseEntryRole,omitempty"`
 	// EntryQueuedAt is when a task of an entry was first queued to a claim, and EntryConfirmedAt
 	// is when a turn of that claim's worker first confirmed one (the turn the task's prompt
 	// started). They are the two halves of the handshake between the daemon and the role it hands

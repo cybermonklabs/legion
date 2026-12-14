@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -169,7 +170,7 @@ func TestAnOpenChildHoldsEveryPhaseStartFromPlanningThroughAccepting(t *testing.
 		t.Run(fmt.Sprintf("%s on %s to %s", row.From, row.Trigger, row.To), func(t *testing.T) {
 			cwSeedParent(t, pool, key, row.From, number)
 			seedMirrorChild(t, pool, child, "todo", key)
-			handoff := record.PhaseRow{Issue: key, Role: record.TodaysRole(row.From), Summary: "the work of " + string(row.From), Verdict: cwVerdict(row.Trigger)}
+			handoff := record.PhaseRow{Issue: key, Role: recordtest.LineRole(row.From), Summary: "the work of " + string(row.From), Verdict: cwVerdict(row.Trigger)}
 
 			cwTransition(t, pool, engine, key, row.Trigger, row.To, handoff, "the words of the move")
 

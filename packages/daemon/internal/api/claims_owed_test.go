@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -753,7 +754,7 @@ func mergeForwardAsked(t *testing.T, h *harness, engine *workflow.Engine, in pha
 	if !queuedMergeForward(t, h, asker, record.MergeForwardAsk) {
 		t.Fatalf("the %s was not asked to merge main forward", asker)
 	}
-	worker := record.TodaysRole(in)
+	worker := recordtest.LineRole(in)
 	if held, want := queuedMergeForward(t, h, worker, record.MergeForwardHold),
 		in != phase.Implementing && worker != asker && record.MergeForwardReaches(record.MergeForwardHold, worker); held != want {
 		t.Fatalf("the %s of %s was held = %t, want %t", worker, in, held, want)
@@ -1241,7 +1242,7 @@ func TestClaimOwedIsThePhaseOfTheClaimThatWorksTheStepAlone(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				if run, found := record.RunOfRole(runs, key, claim.RoleTester); found {
+				if run, found := recordtest.RunOfRole(runs, key, claim.RoleTester); found {
 					if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
 						return err
 					}

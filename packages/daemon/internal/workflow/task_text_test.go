@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // textEngine is stepEngine whose runtime places an issue's working copy at /work/<KEY>
@@ -699,7 +700,7 @@ func TestAStoredTaskTakesALaterTextInPlaceOfItsOwnersPart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return namingTheReviewRound(compose(issue, at), record.TodaysRole(p), p, nil,
+		return namingTheReviewRound(compose(issue, at), recordtest.LineRole(p), p, nil,
 			reviewRunRow(record.PhaseRow{ReviewedHead: reviewed}, reviewer), "")
 	}
 	start := func(issue record.Issue, at Standing) string {

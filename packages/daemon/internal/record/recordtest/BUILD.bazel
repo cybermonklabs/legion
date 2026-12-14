@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "recordtest",
-    srcs = ["recordtest.go"],
+    srcs = [
+        "recordtest.go",
+        "roles.go",
+    ],
     importpath = "github.com/sjawhar/legion/daemon/internal/record/recordtest",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [

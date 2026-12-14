@@ -16,6 +16,7 @@ import (
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -54,7 +55,7 @@ func TestOnlyAPhaseWorkerHoldsAMembersPhase(t *testing.T) {
 		member := record.IssueStanding("LEGION-801", pods.StepStanding{Phase: tc.phase})
 		member.Project = "LEGION"
 		claims := record.NewNewsClaims(member, nil)
-		holder, held, err := record.PhaseHolder(t.Context(), nil, claims, noOpenRuns{}, member, claim.Agent(record.TodaysRole(tc.phase)))
+		holder, held, err := record.PhaseHolder(t.Context(), nil, claims, noOpenRuns{}, member, claim.Agent(recordtest.LineRole(tc.phase)))
 		if err != nil {
 			t.Fatalf("the holder of a member in %s: %v", tc.phase, err)
 		}

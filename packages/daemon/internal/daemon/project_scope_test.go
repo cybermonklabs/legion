@@ -726,7 +726,7 @@ func TestARestingRootOfAnotherProjectHoldsTheSignOff(t *testing.T) {
 		t.Helper()
 		var refusal *intake.Refusal
 		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-			entry, err := raw.OpenStep(ctx, tx, "LEGION-1")
+			entry, err := openStepNow(ctx, tx, raw, "LEGION-1")
 			if err != nil {
 				return err
 			}

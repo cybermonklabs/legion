@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -601,7 +602,7 @@ func (r *rigDaemon) wantMomentDelivery(pane *stepClaimant, file rigWorldFile, at
 	case "accepting":
 		previous := stepPhase(r.t, file.Steps[slices.Index(file.Steps, "acceptance:owner")-1])
 		r.wantMomentNotice(pane.token, "the preceding step's phase-finished notice", func(n record.Notice) bool {
-			return n.Kind == "phase-finished" && n.Role == record.TodaysRole(previous) && n.Phase == previous
+			return n.Kind == "phase-finished" && n.Role == recordtest.LineRole(previous) && n.Phase == previous
 		})
 	case "child-status":
 		child := r.issueRow(file.Child.Issue)

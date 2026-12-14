@@ -33,7 +33,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/daemon"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/pause"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -1548,9 +1547,8 @@ func strandedSummary(stranded []api.StrandedClaim, suspended api.Suspenders) str
 
 // entryBehind is one issue the plain state names for its phase entry: the issue, the role it is
 // named for, the entry the open run of the role of its current phase raised and the entry that
-// role was given (the architect at admitted, at step the role of the running step, and the role
-// of the phase on today's line otherwise: the role the state's two numbers are of), and, for a
-// root's architect, the arms the state names for it.
+// role was given (the role the state serves the two numbers with, api.Issue.PhaseEntryRole), and,
+// for a root's architect, the arms the state names for it.
 type entryBehind struct {
 	issue string
 	role  legionclaim.Role
@@ -1579,26 +1577,17 @@ type entryBehind struct {
 // past its architect's phases are its phase worker's, which the line names for no root. The
 // numbers are named for the role a phase worker works on any other issue, which is
 // dispatch://INFRA-2800's line; a role of the architect's, a child at admitted among them, whose
-// phase the architect works, is named for nothing. The role is read as the projection reads it
-// where no step's run is open (record.Issue.RunWorkerAt), from the plan's line, since the state
-// serves no role beside the two numbers: the architect at admitted, which no step runs; at step
-// the role that runs the issue's step, which the state names (api.Issue.StepRole) and no phase
-// does, as record.Issue.ObservedStepRole records it; and at every other phase the role that works
-// it on today's line (record.TodaysRole), which is Legion's own step's role there whatever the
-// plan. An issue whose current phase names no role at all, a held one among them, carries neither
+// phase the architect works, is named for nothing. The role is the one the state serves beside the
+// two numbers (api.Issue.PhaseEntryRole), which the daemon read from the step whose run raised the
+// entry, never from the phase alone, since several tasks of one issue can stand at several steps.
+// An issue whose current phase names no role at all, a held one among them, carries neither
 // number and is never named for them: the projection writes them only where a role works the
 // issue's phase, and that is the role this reads back for the line.
 func entriesBehind(issues map[string]api.Issue) []entryBehind {
 	var behind []entryBehind
 	for _, key := range slices.Sorted(maps.Keys(issues)) {
 		issue := issues[key]
-		role := record.TodaysRole(issue.Phase)
-		switch issue.Phase {
-		case phase.Admitted:
-			role = legionclaim.RoleArchitect
-		case phase.Step:
-			role = legionclaim.Role(issue.StepRole)
-		}
+		role := issue.PhaseEntryRole
 		if legionclaim.IsTreeRoot(key, issue.Tree) {
 			if len(issue.ArchitectStalls) == 0 {
 				continue

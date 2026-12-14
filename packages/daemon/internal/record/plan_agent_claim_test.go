@@ -195,12 +195,12 @@ func TestStepWorkerOfRunningKeepsTheRecordedWorkerWithoutPlanRows(t *testing.T) 
 	for i, role := range []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer,
 		claim.RoleArchitect, claim.RoleImplementer, claim.RoleMerger} {
 		run := openRun(t, tx, key, i+1, role, "legion-legion-legion-208-recorded-2")
-		selected, found := RunOfRole([]Run{run}, key, role)
+		selected, found := runOfRole([]Run{run}, key, role)
 		worker, err := RunWorker("legion", key, role, selected, found)
 		if err != nil || worker != run.Claim {
 			t.Fatalf("role %s read %s, %v, want its stored %s", role, worker, err, run.Claim)
 		}
-		if selected, found := RunOfRole(nil, key, role); found || selected.Ref != (StepRef{}) {
+		if selected, found := runOfRole(nil, key, role); found || selected.Ref != (StepRef{}) {
 			t.Fatalf("role %s with no run selected %+v", role, selected)
 		}
 	}

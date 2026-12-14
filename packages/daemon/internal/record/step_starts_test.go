@@ -359,7 +359,7 @@ func TestTheOpenRunOfARole(t *testing.T) {
 		if err != nil {
 			t.Fatalf("OpenRuns: %v", err)
 		}
-		return RunOfRole(runs, "LEGION-1", role)
+		return runOfRole(runs, "LEGION-1", role)
 	}
 	inTx(t, st, func(tx pgx.Tx) {
 		if _, err := tx.Exec(t.Context(), `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
@@ -678,7 +678,7 @@ func TestARunKeepsItsRoleWhenALaterVersionChangesItsPlace(t *testing.T) {
 						t.Fatalf("the open runs of LEGION-1 %s: %v", when, err)
 					}
 					for role, want := range map[claim.Role]bool{tc.role: true, claim.RoleReviewer: false} {
-						if got, ran := RunOfRole(runs, "LEGION-1", role); ran != want || ran && got.Ref != run.Ref {
+						if got, ran := runOfRole(runs, "LEGION-1", role); ran != want || ran && got.Ref != run.Ref {
 							t.Fatalf("the %s's open run %s = %+v, %t; want the %s's run: %t", role, when, got.Ref, ran, tc.role, want)
 						}
 					}

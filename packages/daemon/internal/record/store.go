@@ -1590,15 +1590,15 @@ func rowRunEntry(alias string) string {
 }
 
 // rowNowOrder is the order that puts first a role's row now among its phases rows named alias, as
-// RoleRowNow picks it: the row of the step whose runs raised the role's highest entry
+// RoleRowNowRun picks it: the row of the step whose runs raised the role's highest entry
 // (rowRunEntry), or, where the role's runs raised none above it, the row whose own entry, which a
 // release before the runs held entries raised there, is highest (PhaseRowsEntry); of rows level on
 // that, the later step, by task and then place. The statements that pick that row among many
 // issues' rows order each issue's rows of a role by it, and so does the fold of a new generation
 // (runStatements), which keeps that row of each role. The task is compared in the "C" collation,
-// which is Go's byte order, the order RoleRowNow compares two tasks in: the database's own
+// which is Go's byte order, the order RoleRowNowRun compares two tasks in: the database's own
 // collation (en_US.utf8 in CI) passes over a hyphen at its first level, so it would put `a-c`
-// above `ab` where Go puts it below, and the statements and RoleRowNow would pick different rows.
+// above `ab` where Go puts it below, and the statements and RoleRowNowRun would pick different rows.
 func rowNowOrder(alias string) string {
 	return `greatest(` + alias + `.entry, ` + rowRunEntry(alias) + `) desc, ` + alias + `.step_task collate "C" desc, ` + alias + `.step_place desc`
 }
@@ -1630,7 +1630,7 @@ func (s *Postgres) Phases(ctx context.Context, tx pgx.Tx, issue string) ([]Phase
 // listedPhaseColumns is the columns of a phases row that AllPhases reads, in scanListedPhase's
 // order: the columns the state route reads of a row (projection.Project, projection.Observe),
 // with the step the row runs, its task and its place, which with the role's runs pick a role's row
-// now among its rows (RoleRowNow), and the row's own entry, which the architect's row holds and a
+// now among its rows (RoleRowNowRun), and the row's own entry, which the architect's row holds and a
 // worker's row holds where a release before this one raised it.
 const listedPhaseColumns = `issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, rounds, backward_moves, decision, entry, step_task, step_place`
 

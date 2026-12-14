@@ -345,12 +345,13 @@ func (r issueRecords) implementing() (record.StepPlace, bool) {
 // judgedTask is the task of stored, the plan of an issue at its generation, whose pull request the
 // per-issue read judges, and whether it has one, for a plan of any count of tasks, one among them:
 // the task named, which a completion names (handoffCompleted) or the start lists
-// (issuesInWorkflow), none where the plan holds no such task; else the task of the run the issue's
-// implementer runs or ran last (implementerTask), where the plan holds it; else, for an implementer
-// that ran no step at the issue's generation, or one of a task a later version took off the plan,
-// the task that merges (record.StoredPlan.MergingTask), none where no one task merges. So the one
-// task of a plan of one is judged whatever the run names, as the issue's own pull request was. An
-// issue with no plan rows judges its own work, the zero task, on the issue's branch.
+// (issuesInWorkflow), none where the plan holds no such task; else the task of the runs the issue's
+// implementer runs or ran at the issue's generation (implementerTask), where they are of one task
+// and the plan holds it; else, for an implementer that ran no step at the issue's generation, one
+// that ran steps of two tasks, or one of a task a later version took off the plan, the task that
+// merges (record.StoredPlan.MergingTask), none where no one task merges. So the one task of a plan
+// of one is judged whatever the run names, as the issue's own pull request was. An issue with no
+// plan rows judges its own work, the zero task, on the issue's branch.
 func judgedTask(stored *record.StoredPlan, implementer, named string) (record.PlanTask, bool) {
 	switch {
 	case stored == nil:
@@ -365,14 +366,23 @@ func judgedTask(stored *record.StoredPlan, implementer, named string) (record.Pl
 	return stored.TaskOf(merging)
 }
 
-// implementerTask is the task of the run of issue the implementer works now or worked last, among
-// runs, the latest run of each place of the issue (record.Store.Runs, record.RoleLastRun); "" where
-// it ran none at the issue's generation.
+// implementerTask is the task of the runs of issue the implementer works or worked at the issue's
+// generation, among runs, the latest run of each place of the issue (record.Store.Runs), where they
+// are all of one task; "" where it ran none at the issue's generation, and where it ran steps of two
+// tasks, whose implementer neither run names alone.
 func implementerTask(issue record.Issue, runs []record.Run) string {
-	if run, ok := record.RoleLastRun(runs, issue.Generation, claim.RoleImplementer); ok {
-		return run.Ref.Task().String()
+	task := ""
+	for _, run := range runs {
+		if run.Role != claim.RoleImplementer || run.Ref.Generation() != issue.Generation {
+			continue
+		}
+		if of := run.Ref.Task().String(); task == "" {
+			task = of
+		} else if of != task {
+			return ""
+		}
 	}
-	return ""
+	return task
 }
 
 // implementerDecides says whether the implementer's run can change what judgedTask answers for

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // firstConflictRead is when the first CONFLICTING read of these tests is made. Each later read is
@@ -82,7 +83,7 @@ func seedConflictIssueOn(t *testing.T, at phase.Phase, status string, pr record.
 	raised := firstConflictRead.Add(-time.Hour)
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer})
 	seedStandingEntry(t, pool, "LEGION-208", claim.RoleImplementer, record.RunEntry{Entry: 1}, raised)
-	if worker := record.TodaysRole(at); worker != "" && worker != claim.RoleImplementer && worker != claim.RoleArchitect {
+	if worker := recordtest.LineRole(at); worker != "" && worker != claim.RoleImplementer && worker != claim.RoleArchitect {
 		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: worker})
 		seedStandingEntry(t, pool, "LEGION-208", worker, record.RunEntry{Entry: 1}, raised)
 	}
@@ -541,12 +542,17 @@ func TestAWorkersReadyReadsTheIssuesPhasesRowsOnce(t *testing.T) {
 		// The boot's pass the daemon runs before any fact runs first, outside the count
 		// (bootBefore), and the ready is applied alone.
 		bootBefore(t, pool, engine)
-		// The ready is of the claim that works the role's step (issueRoleWorker), named only where
-		// it is not the role's own token, as a ready names a claim (intake.NamedClaim).
+		// The ready is of the claim that works the role's step (RoleWorker over the issue's open
+		// runs), named only where it is not the role's own token, as a ready names a claim
+		// (intake.NamedClaim).
 		issue := storedIssue(t, pool, "LEGION-208")
 		var token claim.Token
 		seedRecord(t, pool, func(tx pgx.Tx) error {
-			worker, err := issueRoleWorker(t.Context(), engine.store, tx, issue, role)
+			runs, err := engine.store.OpenRuns(t.Context(), tx, []string{issue.Key})
+			if err != nil {
+				return err
+			}
+			worker, err := RoleWorker("legion", issue.Key, role, runs)
 			if err != nil {
 				return err
 			}

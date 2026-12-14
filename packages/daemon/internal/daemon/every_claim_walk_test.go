@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -349,7 +350,7 @@ func retireLookReachesSecondClaim(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		prior, found := record.RunOfRole(runs, child, claim.RoleTester)
+		prior, found := recordtest.RunOfRole(runs, child, claim.RoleTester)
 		if !found {
 			return errors.New("the child at testing has no open tester run")
 		}
@@ -640,7 +641,7 @@ func removeTaskCopyWaitsForSecondClaim(t *testing.T) {
 	if ownMachine, found := sup.Machine(own); !found || ownMachine.Claim().Pending != nil {
 		t.Fatalf("premise: the own claim %s stands with no pending delivery, found %t", own, found)
 	}
-	row := rig.enqueue(t, copyIssue.Key, record.TaskCopyRemove{Generation: 1, Task: "b", Branch: branch})
+	row := rig.enqueue(t, copyIssue.Key, record.TaskCopyRemove{Task: "b", Branch: branch})
 	err := rig.runner.execute(ctx, row)
 	if !errors.Is(err, wait.ErrWaiting) || len(rig.removed) != 0 {
 		t.Fatalf("the removal of b's working copy = %v (removed %+v), want a wait and nothing removed while the second claim %s holds a delivery on %s",

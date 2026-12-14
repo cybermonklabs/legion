@@ -35,7 +35,7 @@ func TestTheRowNowOrderPicksRoleRowNowsRowInTheDatabase(t *testing.T) {
 		task  string
 		place int
 	}
-	now := RoleRowNow(rows, nil, issue, claim.RoleImplementer)
+	now := rowNow(rows, nil, issue, claim.RoleImplementer)
 	want := step{now.StepTask, now.StepPlace}
 	values := make([]string, len(rows))
 	args := make([]any, 0, 5*len(rows))

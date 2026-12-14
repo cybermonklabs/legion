@@ -30,11 +30,12 @@ import (
 // numbers, and its worker is not named for the numbers at all. An issue that is not its tree's
 // root is named for its numbers where they differ, as every role a phase worker works is.
 //
-// The role is the one that works the issue's current phase on today's line (record.TodaysRole),
-// the architect at admitted, and at step the role of the running step, which the state names
-// (api.Issue.StepRole): an issue whose phase no role works carries neither number, so the line
-// never names one, and neither does an issue held from step, which names its step's role and
-// carries no number.
+// The role is the one the state serves the two numbers with (api.Issue.PhaseEntryRole), which the
+// daemon reads from the step whose run raised the entry: the architect at admitted, at step the
+// role of the running step, and at accepting the role of the acceptance step, which need not be the
+// architect's. An issue whose phase no role works carries neither number nor role, so the line never
+// names one, and neither does an issue held from step, which names its step's role and carries no
+// number.
 func TestStatePlainNamesTheRolesBehindTheirEntryAndTheRootsTheStateNamesAnArmFor(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	now := time.Now().UTC()
@@ -45,12 +46,16 @@ func TestStatePlainNamesTheRolesBehindTheirEntryAndTheRootsTheStateNamesAnArmFor
 	// running step, are behind the entry their rows name, LEGION-209's tester holds the work its
 	// row names, and LEGION-211 and LEGION-213, held from step, are held, a phase that names no
 	// role and carries neither number.
-	workers := `"LEGION-208":{"key":"LEGION-208","generation":1,"phase":"implementing","status":"in_progress","workers":{},"phaseEntry":3,"givenEntry":2},` +
-		`"LEGION-209":{"key":"LEGION-209","generation":1,"phase":"testing","status":"testing","workers":{},"phaseEntry":2,"givenEntry":2},` +
-		`"LEGION-210":{"key":"LEGION-210","generation":2,"phase":"reviewing","status":"needs_review","workers":{},"phaseEntry":5,"givenEntry":4},` +
+	workers := `"LEGION-208":{"key":"LEGION-208","generation":1,"phase":"implementing","status":"in_progress","workers":{},"phaseEntry":3,"givenEntry":2,"phaseEntryRole":"implementer"},` +
+		`"LEGION-209":{"key":"LEGION-209","generation":1,"phase":"testing","status":"testing","workers":{},"phaseEntry":2,"givenEntry":2,"phaseEntryRole":"tester"},` +
+		`"LEGION-210":{"key":"LEGION-210","generation":2,"phase":"reviewing","status":"needs_review","workers":{},"phaseEntry":5,"givenEntry":4,"phaseEntryRole":"reviewer"},` +
 		`"LEGION-211":{"key":"LEGION-211","generation":1,"phase":"held","status":"in_progress","workers":{}},` +
-		`"LEGION-212":{"key":"LEGION-212","generation":1,"phase":"step","stepRole":"checker","status":"in_progress","workers":{},"phaseEntry":3,"givenEntry":1},` +
+		`"LEGION-212":{"key":"LEGION-212","generation":1,"phase":"step","stepRole":"checker","status":"in_progress","workers":{},"phaseEntry":3,"givenEntry":1,"phaseEntryRole":"checker"},` +
 		`"LEGION-213":{"key":"LEGION-213","generation":1,"phase":"held","heldFrom":"step","stepRole":"checker","status":"in_progress","workers":{}}`
+	// LEGION-214 stands in accepting on a plan whose acceptance step is no owner's, so its numbers
+	// are its acceptance worker's, which the line names; a reader of the phase alone would read the
+	// architect there and name nothing.
+	acceptance := `"LEGION-214":{"key":"LEGION-214","generation":1,"phase":"accepting","status":"in_progress","workers":{},"phaseEntry":4,"givenEntry":3,"phaseEntryRole":"acceptance"}`
 	// A root whose transition raised an entry the daemon has still to deliver, which reads as
 	// behind and is no failure. Beside it three roots whose fields alone look like each arm — a
 	// task queued twenty minutes ago that no turn confirmed, a failed architect claim, two hours at
@@ -58,19 +63,19 @@ func TestStatePlainNamesTheRolesBehindTheirEntryAndTheRootsTheStateNamesAnArmFor
 	// reading is what names a root, so the line names none of the four.
 	unnamed := fmt.Sprintf(`"LEGION-300":{"key":"LEGION-300","generation":1,"phase":"admitted","status":"in_progress","tree":"LEGION-300",`+
 		`"workers":{},"architect":{"session":"ses_architect_300","state":"working","pluginContract":81},`+
-		`"phaseEntry":2,"givenEntry":1,"slot":{"index":0,"admittedAt":%q},`+
+		`"phaseEntry":2,"givenEntry":1,"phaseEntryRole":"architect","slot":{"index":0,"admittedAt":%q},`+
 		`"designGate":{"artifactId":"d-300","currentVersion":1,"approvedVersion":null}},`+
 		`"LEGION-301":{"key":"LEGION-301","generation":1,"phase":"admitted","status":"in_progress","tree":"LEGION-301",`+
 		`"workers":{},"architect":{"session":"ses_architect_301","state":"ready","pluginContract":81},`+
-		`"phaseEntry":1,"givenEntry":1,"entryQueuedAt":%q,"slot":{"index":1,"admittedAt":%q},`+
+		`"phaseEntry":1,"givenEntry":1,"phaseEntryRole":"architect","entryQueuedAt":%q,"slot":{"index":1,"admittedAt":%q},`+
 		`"designGate":{"artifactId":"d-301","currentVersion":1,"approvedVersion":null}},`+
 		`"LEGION-302":{"key":"LEGION-302","generation":1,"phase":"admitted","status":"in_progress","tree":"LEGION-302",`+
 		`"workers":{},"architect":{"session":"ses_architect_302","state":"failed","pluginContract":81},`+
-		`"phaseEntry":2,"givenEntry":1,"slot":{"index":2,"admittedAt":%q},`+
+		`"phaseEntry":2,"givenEntry":1,"phaseEntryRole":"architect","slot":{"index":2,"admittedAt":%q},`+
 		`"designGate":{"artifactId":"d-302","currentVersion":1,"approvedVersion":null}},`+
 		`"LEGION-303":{"key":"LEGION-303","generation":1,"phase":"admitted","status":"in_progress","tree":"LEGION-303",`+
 		`"workers":{},"architect":{"session":"ses_architect_303","state":"working","pluginContract":81},`+
-		`"phaseEntry":1,"givenEntry":1,"entryQueuedAt":%q,"entryConfirmedAt":%q,"slot":{"index":3,"admittedAt":%q}}`,
+		`"phaseEntry":1,"givenEntry":1,"phaseEntryRole":"architect","entryQueuedAt":%q,"entryConfirmedAt":%q,"slot":{"index":3,"admittedAt":%q}}`,
 		at(-time.Minute), at(-20*time.Minute), at(-25*time.Minute), at(-30*time.Minute),
 		at(-115*time.Minute), at(-114*time.Minute), at(-2*time.Hour))
 	// One root for each arm the state names, a root it names two arms for, and a root in
@@ -78,22 +83,22 @@ func TestStatePlainNamesTheRolesBehindTheirEntryAndTheRootsTheStateNamesAnArmFor
 	// entry its row names: its architect is named with the arm and no numbers, and its
 	// implementer is not named, since a root is named for its arms alone.
 	named := `"LEGION-400":{"key":"LEGION-400","generation":1,"phase":"admitted","status":"in_progress","tree":"LEGION-400",` +
-		`"workers":{},"phaseEntry":1,"givenEntry":1,"architectStalls":["took-nothing"]},` +
+		`"workers":{},"phaseEntry":1,"givenEntry":1,"phaseEntryRole":"architect","architectStalls":["took-nothing"]},` +
 		`"LEGION-401":{"key":"LEGION-401","generation":1,"phase":"admitted","status":"in_progress","tree":"LEGION-401",` +
-		`"workers":{},"phaseEntry":2,"givenEntry":1,"architectStalls":["claim-unreachable"]},` +
+		`"workers":{},"phaseEntry":2,"givenEntry":1,"phaseEntryRole":"architect","architectStalls":["claim-unreachable"]},` +
 		`"LEGION-402":{"key":"LEGION-402","generation":1,"phase":"admitted","status":"in_progress","tree":"LEGION-402",` +
-		`"workers":{},"phaseEntry":1,"givenEntry":1,"architectStalls":["slow-before-gate"]},` +
+		`"workers":{},"phaseEntry":1,"givenEntry":1,"phaseEntryRole":"architect","architectStalls":["slow-before-gate"]},` +
 		`"LEGION-403":{"key":"LEGION-403","generation":1,"phase":"admitted","status":"in_progress","tree":"LEGION-403",` +
-		`"workers":{},"phaseEntry":1,"givenEntry":1,"architectStalls":["took-nothing","claim-unreachable"]},` +
+		`"workers":{},"phaseEntry":1,"givenEntry":1,"phaseEntryRole":"architect","architectStalls":["took-nothing","claim-unreachable"]},` +
 		`"LEGION-404":{"key":"LEGION-404","generation":1,"phase":"implementing","status":"in_progress","tree":"LEGION-404",` +
-		`"workers":{},"phaseEntry":3,"givenEntry":2,"architectStalls":["claim-unreachable"]}`
+		`"workers":{},"phaseEntry":3,"givenEntry":2,"phaseEntryRole":"implementer","architectStalls":["claim-unreachable"]}`
 	// A root in planning whose planner is behind the entry its row names and for which the state
 	// names no arm, beside a child of its tree in implementing whose implementer is behind its
 	// own: the child is named for its numbers, and the root for nothing.
 	rootAndChild := `"LEGION-500":{"key":"LEGION-500","generation":1,"phase":"planning","status":"in_progress","tree":"LEGION-500",` +
-		`"workers":{},"phaseEntry":3,"givenEntry":2},` +
+		`"workers":{},"phaseEntry":3,"givenEntry":2,"phaseEntryRole":"planner"},` +
 		`"LEGION-501":{"key":"LEGION-501","generation":1,"phase":"implementing","status":"in_progress","tree":"LEGION-500",` +
-		`"workers":{},"phaseEntry":4,"givenEntry":3}`
+		`"workers":{},"phaseEntry":4,"givenEntry":3,"phaseEntryRole":"implementer"}`
 	for _, tc := range []struct {
 		name, issues, want string
 	}{
@@ -102,6 +107,11 @@ func TestStatePlainNamesTheRolesBehindTheirEntryAndTheRootsTheStateNamesAnArmFor
 			issues: `{"issues":{` + workers + `}}`,
 			want: "roles not given their phase entry, and roots a wake names: 3 — LEGION-208 implementer: entry 3, given 2; " +
 				"LEGION-210 reviewer: entry 5, given 4; LEGION-212 checker: entry 3, given 1\n",
+		},
+		{
+			name:   "an acceptance worker behind its entry, read from the role the state serves and not from the phase",
+			issues: `{"issues":{` + acceptance + `}}`,
+			want:   "roles not given their phase entry, and roots a wake names: 1 — LEGION-214 acceptance: entry 4, given 3\n",
 		},
 		{
 			name:   "a root whose entries merely differ, and roots whose fields look stalled while the state names no arm",
@@ -125,7 +135,7 @@ func TestStatePlainNamesTheRolesBehindTheirEntryAndTheRootsTheStateNamesAnArmFor
 		},
 		{
 			name:   "none",
-			issues: `{"issues":{` + `"LEGION-209":{"key":"LEGION-209","generation":1,"phase":"testing","status":"testing","workers":{},"phaseEntry":2,"givenEntry":2}` + `}}`,
+			issues: `{"issues":{` + `"LEGION-209":{"key":"LEGION-209","generation":1,"phase":"testing","status":"testing","workers":{},"phaseEntry":2,"givenEntry":2,"phaseEntryRole":"tester"}` + `}}`,
 			want:   "roles not given their phase entry, and roots a wake names: none\n",
 		},
 	} {

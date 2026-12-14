@@ -3443,9 +3443,9 @@ func (r *outbox) workerToken(ctx context.Context, issue string, role claim.Role)
 
 // roleWorkerTx is the claim of the agent that works role's step of issue now, in project (a
 // project token, claim.ProjectToken), read in tx from the issue's open runs
-// (record.Store.OpenRuns) by workflow.RoleWorker's rule, for the daemon's readers that hold an
-// issue's key and no read of its runs: the merge queue's message (workerToken) and the bound of a
-// look after a pause (lookBoundAfterPause).
+// (record.Store.OpenRuns) by workflow.RoleWorker's rule, which refuses a role whose open runs name
+// two claims, for the daemon's reader that holds an issue's key and no read of its runs: the merge
+// queue's message (workerToken).
 func roleWorkerTx(ctx context.Context, tx pgx.Tx, records record.Store, project, issue string, role claim.Role) (claim.Token, error) {
 	runs, err := records.OpenRuns(ctx, tx, []string{issue})
 	if err != nil {
@@ -7415,8 +7415,9 @@ func (r *outbox) checkLook(ctx context.Context, row record.OutboxRow, payload re
 // the latest pause ended, or in a project no pause has ended, keeps the bound its row was due at.
 // The pause is read as admit's readStallFloor reads it (store.OpenOrLastPauseTx), with the claim
 // of the look, in one read-only transaction: the claim the look's start reaches, the worker on the
-// check role's step (roleWorkerTx, read from the issue's open runs), since two claims of one issue
-// can hold one role (a numbered agent `<role>-<n>` of it beside the role's own claim), and the other's ready
+// check role's step of the check's task (record.Store.LastRunOfRole on check.Task, record.RunWorker),
+// since two claims of one issue can hold one role (a numbered agent `<role>-<n>` of it beside the
+// role's own claim, or the steps of two tasks), and the other's ready
 // says nothing of when the look's claim could take a turn. While the project is paused the row is
 // held and does not run, so a pause read open here began after the row was claimed, and the row
 // ends the look as it would have.
@@ -7434,7 +7435,11 @@ func (r *outbox) lookBoundAfterPause(ctx context.Context, row record.OutboxRow, 
 			latest = store.Pause{}
 			return err
 		}
-		token, err := roleWorkerTx(ctx, tx, r.records, r.project, row.Issue, check.Role)
+		run, ran, err := r.records.LastRunOfRole(ctx, tx, row.Issue, check.Generation, check.Task, check.Role)
+		if err != nil {
+			return err
+		}
+		token, err := record.RunWorker(r.project, row.Issue, check.Role, run, ran)
 		if err != nil {
 			return err
 		}

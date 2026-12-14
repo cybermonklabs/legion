@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -139,7 +140,7 @@ func pwMidPhaseOn(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, 
 	t.Helper()
 	spSeedParent(t, pool, key, at, true, nil)
 	pwPullRequest(t, pool, key, record.PullRequestOpen)
-	role := record.TodaysRole(at)
+	role := recordtest.LineRole(at)
 	token := putWorkerClaim(t, pool, key, key, role, 1, state, by)
 	markGivenEntry(t, pool, token, entry.Entry)
 	spSeedPhase(t, pool, record.PhaseRow{Issue: key, Role: role, Claim: token})
@@ -1709,7 +1710,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 			admission := pwAdmission(t, 2)
 			spSeedParent(t, pool, spParent, held.from, true, nil)
 			pwPullRequest(t, pool, spParent, record.PullRequestOpen)
-			role := record.TodaysRole(held.from)
+			role := recordtest.LineRole(held.from)
 			pwApplied(t, pool, admission, "supervisor", "failed", intake.ClaimFailed{Issue: spParent, Role: role,
 				Reason: "the launch budget ran out"})
 			if got := issue(t, pool, spParent); got.Phase != phase.Held || got.Hold == nil || got.Hold.From != held.from {
@@ -1972,8 +1973,8 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 				t.Fatalf("the promoted root = phase %s, held start %+v, handed over from %q; want %s in a tree of its own, nothing held",
 					got.Phase, got.ChildrenWait, got.HandedOverFrom, carries)
 			}
-			if starts := pwWorkerStarts(t, pool, spParent); len(starts) != 1 || starts[0].role != record.TodaysRole(carries) || starts[0].task == "" {
-				t.Fatalf("worker starts = %+v, want the %s's start of the phase the root carries", starts, record.TodaysRole(carries))
+			if starts := pwWorkerStarts(t, pool, spParent); len(starts) != 1 || starts[0].role != recordtest.LineRole(carries) || starts[0].task == "" {
+				t.Fatalf("worker starts = %+v, want the %s's start of the phase the root carries", starts, recordtest.LineRole(carries))
 			}
 		})
 		if carries == phase.Implementing {
@@ -1997,7 +1998,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 				t.Fatalf("the promoted root's wait names %v, handed over from %q; want %s alone and a tree of its own",
 					got.ChildrenWait.Children, got.HandedOverFrom, spChild)
 			}
-			noWorkerLaunch(t, pool, spParent, record.TodaysRole(carries))
+			noWorkerLaunch(t, pool, spParent, recordtest.LineRole(carries))
 		})
 	}
 

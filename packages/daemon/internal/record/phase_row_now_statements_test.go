@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	. "github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // The deferred-review statements pick the row RoleRowNow picks over the same rows (Phases) and
@@ -107,7 +108,7 @@ func TestEveryStatementOfARolesRowAnswersFromItsRowNow(t *testing.T) {
 		} {
 			read, err := records.Phases(ctx, tx, want.issue)
 			must(t, err)
-			row := RoleRowNow(read, runs, want.issue, want.role)
+			row := recordtest.RowNow(read, runs, want.issue, want.role)
 			if row.Claim != want.claim {
 				t.Fatalf("RoleRowNow(%s's %s) = the row of %q, want %q", want.issue, want.role, row.Claim, want.claim)
 			}

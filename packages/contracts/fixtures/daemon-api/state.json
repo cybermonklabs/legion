@@ -439,6 +439,7 @@
       "memoryDrawnAt": "2126-09-20T11:04:05Z",
       "phaseEntry": 4,
       "givenEntry": 4,
+      "phaseEntryRole": "implementer",
       "entryQueuedAt": "2126-09-22T08:58:14Z",
       "entryConfirmedAt": "2126-09-22T08:58:51Z",
       "treeMovedAt": "2126-09-22T09:17:12Z",
@@ -501,6 +502,7 @@
       "memoryGroup": "memory",
       "memoryDrawMode": "random",
       "memoryDrawnAt": "2126-09-20T11:04:05Z",
+      "phaseEntryRole": "architect",
       "treeMovedAt": "2126-09-22T09:17:12Z",
       "quietHours": 0.013333333333333334,
       "assignments": [
@@ -683,6 +685,7 @@
       },
       "phaseEntry": 2,
       "givenEntry": 1,
+      "phaseEntryRole": "implementer",
       "treeMovedAt": "2126-09-21T09:18:00Z",
       "quietHours": 24,
       "tasks": [
@@ -810,7 +813,8 @@
       "why": {
         "state": "unlisted",
         "reason": "It is the root of its own tree and its record says the legion label is off, so nothing hands it to the daemon."
-      }
+      },
+      "phaseEntryRole": "architect"
     },
     "LEGION-215": {
       "key": "LEGION-215",
@@ -840,6 +844,7 @@
         "state": "unlisted",
         "reason": "Its Dispatch chain reaches live work above it: LEGION-208. It stands as that tree's unreleased work."
       },
+      "phaseEntryRole": "architect",
       "treeMovedAt": "2126-09-22T07:45:00Z",
       "quietHours": 1.55
     },
@@ -880,6 +885,7 @@
         "state": "waiting",
         "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority that has not started, in Dispatch's delivery rank. It waits on LEGION-210, which is not done."
       },
+      "phaseEntryRole": "architect",
       "treeMovedAt": "2126-09-22T08:30:00Z",
       "quietHours": 0.8
     },
@@ -995,6 +1001,7 @@
       },
       "phaseEntry": 1,
       "givenEntry": 1,
+      "phaseEntryRole": "reviewer",
       "treeMovedAt": "2126-09-22T09:07:21Z",
       "quietHours": 0.1775,
       "tasks": [
@@ -1149,6 +1156,7 @@
       },
       "phaseEntry": 2,
       "givenEntry": 2,
+      "phaseEntryRole": "reviewer",
       "architectStalls": [
         "claim-unreachable"
       ],
@@ -1257,6 +1265,7 @@
       "memoryDrawnAt": "2126-09-20T11:04:05Z",
       "phaseEntry": 1,
       "givenEntry": 1,
+      "phaseEntryRole": "implementer",
       "treeMovedAt": "2126-09-22T09:17:12Z",
       "quietHours": 0.013333333333333334,
       "assignments": [
@@ -1337,6 +1346,7 @@
         "since": "2126-09-22T08:36:09Z"
       },
       "phaseEntry": 1,
+      "phaseEntryRole": "checker",
       "treeMovedAt": "2126-09-22T08:36:09Z",
       "quietHours": 0.6975,
       "startWaitsForPod": [

@@ -332,7 +332,7 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 				var entry record.StepEntry
 				seedRecord(t, pool, func(tx pgx.Tx) error {
 					var err error
-					entry, err = record.NewStore().OpenStep(t.Context(), tx, child)
+					entry, err = openStepNow(t.Context(), tx, record.NewStore(), child)
 					return err
 				})
 				apply("api", "sign-off", intake.SignOff{Issue: child, By: architect, Generation: 1, Entry: entry})

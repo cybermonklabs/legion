@@ -1296,7 +1296,7 @@ func TestTheIdleViewKeepsEveryClaimsOpenRun(t *testing.T) {
 			}
 			first, err := ReadOnly(ctx, st.Pool(), "read the open runs of "+rootIssue, func(ctx context.Context, tx pgx.Tx) (claim.Token, error) {
 				open, err := record.NewStore().OpenRuns(ctx, tx, []string{rootIssue})
-				run, _ := record.RunOfRole(open, rootIssue, claim.RoleImplementer)
+				run, _ := recordtest.RunOfRole(open, rootIssue, claim.RoleImplementer)
 				return run.Claim, err
 			})
 			if err != nil || first != tc.carried {

@@ -398,6 +398,8 @@ go_test(
         "reviewer_task_by_task_test.go",
         "rig_world_test.go",
         "role_entries_test.go",
+        "role_lookup_fixture_test.go",
+        "role_lookups_test.go",
         "roles_pull_requests_test.go",
         "roll_forward_hold_test.go",
         "root_close_generation_test.go",

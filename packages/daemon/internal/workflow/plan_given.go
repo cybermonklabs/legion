@@ -614,7 +614,7 @@ func (e *Engine) removeTaskCopies(ctx context.Context, tx pgx.Tx, fact intake.Pl
 		if !slices.Contains(removed, task.Task) || branch == claim.IssueBranch(fact.Issue) {
 			continue
 		}
-		if err := e.enqueue(ctx, tx, fact.Issue, record.TaskCopyRemove{Generation: fact.Generation, Task: task.Task, Branch: branch}); err != nil {
+		if err := e.enqueue(ctx, tx, fact.Issue, record.TaskCopyRemove{Task: task.Task, Branch: branch}); err != nil {
 			return err
 		}
 		e.logOnCommit(ctx, "workflow: the working copy of a task the plan removed is queued for removal",
