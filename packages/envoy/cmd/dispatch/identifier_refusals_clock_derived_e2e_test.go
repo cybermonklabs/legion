@@ -249,17 +249,6 @@ func identifierRunsStepKey(workflowPath string) string {
 	return "runs " + sha256HexString(workflowPath)[:16]
 }
 
-// identifierPassScopes is how one program names its pass's steps: the repository the merged
-// search names (delivery/github_prs.go searchScopeLabel of the one installation's repositories),
-// how a diagnostic names a workflow path (delivery/github_runs.go shownWorkflowPath), and whether
-// the case observes the runs backfills, whose rows are then read before and after the pass. A
-// case that observes them starts no process on the database after the pass's.
-type identifierPassScopes struct {
-	SearchRepo string
-	Shown      func(workflowPath string) string
-	Backfills  bool
-}
-
 // identifierReconcilePassStart reads, while no process serves s's database, each windowed step's
 // stored progress (delivery/reconcile.go stepSince and delivery/reconcile_backfill.go backfillRuns
 // read it by step and scope), then the harness clock, and marks the reading on gh, the stand-in the
@@ -273,30 +262,7 @@ func identifierReconcilePassStart(t *testing.T, s *identifierRoleStack, scopes i
 		from delivery_settings where singleton`).Scan(&deployRepo, &deployPath, &prPath, &authors, &excluded); err != nil {
 		t.Fatalf("%s read the delivery settings a reconcile pass reads: %v", s.Role, err)
 	}
-	runs := func(kind, path string) identifierReconcileStep {
-		return identifierReconcileStep{Scope: scopes.Shown(path) + " workflow runs for " + deployRepo, Step: "runs/" + kind,
-			ProgressScope: deployRepo + " " + path, WorkflowPath: path}
-	}
-	backfill := func(step, kind, path string) identifierReconcileStep {
-		return identifierReconcileStep{Scope: "list " + kind + " workflow runs: " + scopes.Shown(path) + " workflow runs for " + deployRepo, Step: step,
-			ProgressScope: deployRepo + " " + path, WorkflowPath: path, Backfill: &identifierBackfillRows{}}
-	}
-	// The stand-in's App has one installation, 1, covering the deploy repository alone, which the
-	// merged search names by its repositories.
-	steps := []identifierReconcileStep{{
-		Scope: "search merged PRs for " + scopes.SearchRepo, Step: "merged_pull_requests/installation/1",
-		ProgressScope: fmt.Sprintf("authors=%s excluded=%s deploy=%s", strings.Join(authors, ","), strings.Join(excluded, ","), deployRepo),
-	}, runs("deploy", deployPath)}
-	if prPath != deployPath {
-		steps = append(steps, runs("pr_checks", prPath))
-	}
-	if scopes.Backfills {
-		steps = append(steps, backfill("backfill/runs/deploy", "deploy", deployPath))
-		if prPath != deployPath {
-			steps = append(steps, backfill("backfill/runs/pr_checks", "pr_checks", prPath))
-		}
-		steps = append(steps, backfill("backfill/created_at/deploy", "deploy", deployPath))
-	}
+	steps := identifierPassSteps(deployRepo, deployPath, prPath, authors, excluded, scopes)
 	for index := range steps {
 		step := &steps[index]
 		if step.Backfill != nil {
