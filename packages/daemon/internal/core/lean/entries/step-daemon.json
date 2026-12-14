@@ -1,10 +1,13 @@
 {
   "id": "step-daemon",
-  "protocol": "the composed step's obligation table: StepTable (internal/core/daemon)",
+  "protocol": "the composed step: its obligation table, StepTable, and the workflow core's place in it, StepWorkflow (internal/core/daemon)",
   "owner": "INFRA-6532",
   "limit": "5m",
   "code": [
     "packages/daemon/internal/core/daemon/",
+    "packages/daemon/internal/core/daemon/workflow.go",
+    "packages/daemon/internal/core/workflow/",
+    "packages/daemon/internal/core/lean/Cores/Workflow/",
     "packages/daemon/internal/core/core.go",
     "packages/daemon/internal/core/lean/Cores/Daemon/",
     "packages/daemon/internal/core/lean/Cores/Core.lean",
@@ -29,9 +32,13 @@
       "Cores.Daemon.Faults.LateOutagePoint",
       "Cores.Daemon.Faults.TellAtWorkPoint",
       "Cores.Daemon.Faults.TellBeforeWorkPoint",
-      "Cores.Daemon.Faults.KeepEnded"
+      "Cores.Daemon.Faults.KeepEnded",
+      "Cores.Daemon.WorkflowProofs",
+      "Cores.Daemon.Faults.WorkflowStartBound",
+      "Cores.Daemon.Faults.WorkflowMootPassed",
+      "Cores.Daemon.Faults.WorkflowNoOwnerCheck"
     ],
-    "archive": "Cores.Daemon.TableLink"
+    "archive": "Cores.Daemon.WorkflowLink"
   },
   "go": {
     "packages": [
@@ -39,7 +46,7 @@
     ],
     "fuzz": {
       "package": "./internal/core/daemon",
-      "target": "FuzzStepAgreesWithLean"
+      "target": "FuzzWorkflowStepAgreesWithLean"
     }
   },
   "theorems": [
@@ -87,6 +94,41 @@
       "name": "Daemon.Witness.pastAllowance_breaks_deadline",
       "module": "Cores.Daemon.TableWitnesses",
       "test": "TestLean_pastAllowance_breaks_deadline"
+    },
+    {
+      "name": "Daemon.workflow_obligation_created",
+      "module": "Cores.Daemon.WorkflowProofs",
+      "test": "TestLean_workflow_obligation_created"
+    },
+    {
+      "name": "Daemon.workflow_obligation_kept",
+      "module": "Cores.Daemon.WorkflowProofs",
+      "test": "TestLean_workflow_obligation_kept"
+    },
+    {
+      "name": "Daemon.workflow_owner_told_at_check",
+      "module": "Cores.Daemon.WorkflowProofs",
+      "test": "TestLean_workflow_owner_told_at_check"
+    },
+    {
+      "name": "Daemon.workflow_keeps_inv",
+      "module": "Cores.Daemon.WorkflowProofs",
+      "test": "TestLean_workflow_keeps_inv"
+    },
+    {
+      "name": "Daemon.workflow_obligation_created_coverage",
+      "module": "Cores.Daemon.WorkflowProofs",
+      "test": "TestLean_workflow_obligation_created_coverage"
+    },
+    {
+      "name": "Daemon.workflow_obligation_kept_coverage",
+      "module": "Cores.Daemon.WorkflowProofs",
+      "test": "TestLean_workflow_obligation_kept_coverage"
+    },
+    {
+      "name": "Daemon.workflow_owner_told_at_check_coverage",
+      "module": "Cores.Daemon.WorkflowProofs",
+      "test": "TestLean_workflow_owner_told_at_check_coverage"
     }
   ],
   "faults": [
@@ -241,6 +283,42 @@
       "kind": "go",
       "test": "TestStepAgreesWithLean/the_step_answers_no_effects_as_an_empty_list_that_is_not_nil",
       "refutes": "TestStepAgreesWithLean"
+    },
+    {
+      "id": "workflow-start-bound",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.WorkflowStartBound",
+      "refutes": "Daemon.workflow_obligation_created",
+      "witness": "Daemon.Faults.start_bound_breaks_workflow_obligation_created",
+      "test": "TestLean_start_bound_breaks_workflow_obligation_created"
+    },
+    {
+      "id": "workflow-moot-passed",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.WorkflowMootPassed",
+      "refutes": "Daemon.workflow_obligation_kept",
+      "witness": "Daemon.Faults.moot_passed_breaks_workflow_obligation_kept",
+      "test": "TestLean_moot_passed_breaks_workflow_obligation_kept"
+    },
+    {
+      "id": "workflow-no-owner-check",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.WorkflowNoOwnerCheck",
+      "refutes": "Daemon.workflow_owner_told_at_check",
+      "witness": "Daemon.Faults.no_owner_check_breaks_workflow_owner_told_at_check",
+      "test": "TestLean_no_owner_check_breaks_workflow_owner_told_at_check"
+    },
+    {
+      "id": "lean-route-no-owner-check",
+      "kind": "go",
+      "test": "TestWorkflowStepAgreesWithLean_PlantedFault/lean_no_owner_check",
+      "refutes": "TestWorkflowStepAgreesWithLean"
+    },
+    {
+      "id": "go-delivery-keeps-entry",
+      "kind": "go",
+      "test": "TestWorkflowStepAgreesWithLean_PlantedFault/go_delivery_keeps_entry",
+      "refutes": "TestWorkflowStepAgreesWithLean"
     }
   ]
 }
