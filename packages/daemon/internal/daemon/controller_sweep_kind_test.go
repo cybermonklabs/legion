@@ -121,12 +121,14 @@ func controllerSweepKindRuntime(ctx context.Context, cfg config.Config, listener
 
 // controllerSweepKindSpec is the project controller's launch as the proof makes it: the
 // controller's token and role, no issue, tree or repository, the launch secret the file's
-// envoy_token_file names, and prompt as its role prompt.
+// envoy_token_file names, prompt as its role prompt, and the answer the controller's machine gives
+// its launch, that it commits nothing in its phase (supervise.Machine.spawnSpec).
 func controllerSweepKindSpec(project, bootToken, prompt string) runtime.SpawnSpec {
 	return runtime.SpawnSpec{
 		Claim: claim.ControllerToken(project), Project: project, Role: claim.RoleController, Generation: 1, BootToken: bootToken,
 		Env: map[string]string{}, Secrets: map[string]string{"ENVOY_TOKEN": "placeholder-envoy-token"},
-		Prompt: runtime.PromptParts{RolePromptPaths: []string{prompt}},
+		Prompt:       runtime.PromptParts{RolePromptPaths: []string{prompt}},
+		PhaseCommits: runtime.PhaseCommits{Known: true, Commits: false},
 	}
 }
 

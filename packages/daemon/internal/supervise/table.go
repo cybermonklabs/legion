@@ -339,10 +339,11 @@ type StallBackstop struct {
 	Step     StepRecord
 }
 
-// ReviewHeadMoved is a reviewer's process launched for a head other than the one its record holds
-// for the issue's pull request now (Deps.ReviewHead). Its launch's spec records that head
+// ReviewHeadMoved is a review role's process launched for a head other than the one Deps.ReviewHead
+// answers now: the task pull request head of the step its agent runs, or the issue pull request's
+// head where its agent runs no step. Its launch's spec records that head
 // (runtime.SpawnSpec.ReviewHead), which stays unchanged while the process runs. The machine posts
-// it to itself (raiseReviewRelaunch) where a send to the reviewer,
+// it to itself (raiseReviewRelaunch) where a send to the review role,
 // a message the daemon holds for it (ReviewHeadHolds) or the end of its turn (reviewTurnEnded)
 // finds the two heads apart, and the row replaces the process at that head as a stale plugin's is
 // replaced, on the same session: the launch's spec is built again, reading the record's head.
@@ -2671,7 +2672,7 @@ func turnStarted(m *Machine, ctx context.Context, ev Event) error {
 // delivery is that prompt's turn, and is in no doubt.
 func (m *Machine) beginTurn(ctx context.Context, start StreamTurnStart, dateStart func(delivery string)) error {
 	p := m.claim.Pending
-	news, basis := m.turnAnswers()
+	news, basis := m.turnAnswers(ctx)
 	own := p != nil && p.ConfirmedAt.IsZero() && (start.DeliveryID == p.ID || (start.DeliveryID == "" && basis != turnNone))
 	// The write is the confirmation where this start is the pending delivery's turn, and the
 	// claim alone where it is a foreign one; the delivery is named in the start's line for the
@@ -3632,12 +3633,8 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 func noTurn(m *Machine, ctx context.Context, _ Event) error {
 	if id, held := m.heldPrompt(); held {
 		m.answeredBusy = ""
-		if p := m.claim.Pending; p != nil && m.adopts(*p) {
-			if conn, ok := m.deps.Conns.Conn(m.claim.Token); ok {
-				if streaming, _ := m.streaming(ctx, conn); streaming {
-					return m.recordAgentTurn(ctx, adoptionOutstandingTurnLog)
-				}
-			}
+		if m.adoptingPromptStreams(ctx) {
+			return m.recordAgentTurn(ctx, adoptionOutstandingTurnLog)
 		}
 		m.answered(id)
 		m.log.Warn("supervise: the prompt the handoff held started no turn; its task goes again under its id once nothing holds it, charged nothing",
@@ -3651,6 +3648,33 @@ func noTurn(m *Machine, ctx context.Context, _ Event) error {
 	m.log.Warn("supervise: acknowledged, and no turn started within the wait", "wait", m.deps.Timeouts.RPC,
 		"delivery", pendingID(m.claim.Pending), "outcome", string(outcome))
 	return m.promptFailed(ctx, outcome, read)
+}
+
+// adoptingPromptStreams is whether the agent of a claim whose held prompt started no turn says it
+// is streaming (noTurn): asked only for a pending phase task that adopts the working copy (adopts,
+// by the claim's role's answer the send that held the prompt read for this launch and the task's
+// entry, roleCommits), and only where the claim has a connection to ask on. Where the store does
+// not answer, the agent is not asked: the send noTurn makes next holds the task on that same read,
+// and the next decision asks again.
+func (m *Machine) adoptingPromptStreams(ctx context.Context) bool {
+	p := m.claim.Pending
+	if p == nil {
+		return false
+	}
+	commits, err := m.roleCommits(ctx)
+	if err != nil {
+		m.log.Warn("supervise: the store did not answer whether this claim's role commits in its phase; the agent is not asked whether it is in a turn of its own", "delivery", p.ID, "error", err)
+		return false
+	}
+	if !m.adopts(*p, commits) {
+		return false
+	}
+	conn, ok := m.deps.Conns.Conn(m.claim.Token)
+	if !ok {
+		return false
+	}
+	streaming, _ := m.streaming(ctx, conn)
+	return streaming
 }
 
 // spawn launches a queued claim, in the place its caller took for it when it carries one

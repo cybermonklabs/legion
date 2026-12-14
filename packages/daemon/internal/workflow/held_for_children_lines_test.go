@@ -602,7 +602,7 @@ func heldParentReaders() []heldParentReader {
 			rules := &record.BaseRules{Required: []string{"ci"}, Strict: true}
 			w := readOnlyWalk(t, h.r.pool, h.r.engine, key)
 			place, _ := w.placeIn(record.PlacedAt(issue))
-			return fmt.Sprintf("needs %q, comes next %t, stands %t, defers %t", classify.ConflictNeedsMerge(issue.Phase, issue.Hold, h.line, &pr, nil, rules, nil),
+			return fmt.Sprintf("needs %q, comes next %t, stands %t, defers %t", classify.ConflictNeedsMerge(issue.Phase, issue.Hold, issue.ReviewOpen(), h.line, &pr, nil, rules, nil),
 				classify.MergeComesNext(issue.Phase, issue.Hold, h.line), mergeForwardStands(w, place), classify.ConflictDefersForRound(issue.Phase, issue.Hold))
 		}},
 		{"classify MergeStateReadOnce, and basePush's batch of reads of a push onto the held parent's base (Config.ReadBaseMergeStates), in a rig of its own (heldParentOn)", func(t *testing.T, h heldParent) any {

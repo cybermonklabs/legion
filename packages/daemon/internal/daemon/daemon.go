@@ -1782,12 +1782,16 @@ type plan struct {
 	// missing, not checked out, or still carrying a checkout marker (workflowRuntime.ensureWorkspace);
 	// nil without a workflow.
 	ensureWorkspace func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
-	// prepareReview fills an issue workspace's shared object store with a tmux reviewer launch's
-	// two commits (workflowRuntime.ensureReviewObjects); nil without a workflow.
+	// prepareReview fills an issue workspace's shared object store with a tmux review role's
+	// launch's two commits (workflowRuntime.ensureReviewObjects); nil without a workflow.
 	prepareReview func(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error
-	// reviewHead fences delivery and held messages to the head in the store.
-	reviewHead    func(ctx context.Context, issue string, token claim.Token) (string, error)
-	reviewCommits func(ctx context.Context, issue string, token claim.Token) (head, base string, err error)
+	// reviewHead fences delivery and held messages to the head selected for the claim's run,
+	// including the preliminary-review and no-run cases (workflowRuntime.recordedReviewPR);
+	// nil without a workflow.
+	reviewHead func(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, error)
+	// reviewCommits binds that same pull request's recorded head and the forge's base tip to one
+	// launch of a review claim (workflowRuntime.reviewCommits); nil without a workflow.
+	reviewCommits func(ctx context.Context, issue string, role claim.Role, token claim.Token) (head, base string, err error)
 	// roleFile is a repository's role file for a role at a branch, and controllerRoleFile the
 	// controller's, from the project's default repository (workflowRuntime.roleFiles: the reads of
 	// repositoryRoles), which every launch composes with Legion's role text as its mode says
@@ -2934,8 +2938,8 @@ type supervision struct {
 	backends roleBackend
 	// planRole is the reader of a role an issue's plan defines that run builds (planRoleOf), which
 	// the stall backstop reads for a role the deployment gives a bound of its own (stallBackstopOf)
-	// and the pod-update walk for a start that waits in a slot of another name (readPodPlanRoles);
-	// nil in a supervision a test builds by hand reads no plan.
+	// and the pod-update walk for a start that waits on its pod or a claim on it
+	// (readPodPlanRoles); nil in a supervision a test builds by hand reads no plan.
 	planRole planRoleReader
 	// afterRefreshAdmit is a test's seam between Admit and supervisor.post in
 	// refreshStalePlugins, run for each admitted claim with no lock held; nil runs nothing. A
@@ -3119,6 +3123,11 @@ type supervision struct {
 	// sessionStops counts the clean stops of session registrations in flight, which stop waits for
 	// last (sessionStopsInFlight says which).
 	sessionStops *sessionStopsInFlight
+	// reviewRolePods holds the tasks and held messages of a review role the deployment or the
+	// issue's plan defines in an issue pod whose role-init prepares no recorded review commits for
+	// it (reviewer_pod.go, Deps.DeliveryWaits, outbox.deliverHeld). Nil holds nothing, as under a
+	// runtime without issue pods.
+	reviewRolePods *reviewRolePods
 }
 
 // promptAgents is the sorted names of every task agent the role prompts dispatch
@@ -3316,6 +3325,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		Store:                     pruning(gateLaunch(tokens.Recording(st), p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
 		Specs:                     launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole),
 		Identity:                  adoptIdentity(p.identity, p.repository),
+		RoleCommits:               roleCommits(cfg.Deployment(), planRole),
 		IssueInTurn:               sup.claimInTurn,
 		ReviewHead:                p.reviewHead,
 		IssueBackgroundWork:       sup.claimBackgroundWork,
@@ -3409,6 +3419,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	// any machine exists, as every answer the workflow lends supervision is on the plan built
 	// before it.
 	sup.deps.StallBackstopped = supervisionOf.stallBackstopped
+	supervisionOf.holdReviewDeliveries(sup)
 	return supervisionOf, nil
 }
 
@@ -3457,6 +3468,19 @@ func newSupervision(cfg config.Config, log *slog.Logger, p plan, rt runtime.Runt
 	return &supervision{
 		cfg: cfg, log: log, plan: p, runtime: rt, supervisor: sup, claims: claims,
 		reports: reportsOfClaims(reports, claims), cacheStatuses: repositoryCachesOf(rt),
+		reviewRolePods: newReviewRolePods(rt, p.clock.Now, log),
+	}
+}
+
+// holdReviewDeliveries makes sup's machines and the outbox hold the deliveries to a review role
+// whose pod lacks its recorded review commits through s's one record of those holds
+// (reviewRolePods): the gate both read (supervise.Deps.DeliveryWaits), the end a machine's
+// retirement of its held task gives (supervise.Deps.DeliveryHoldEnds), and the record the outbox
+// ends a row's hold in (supervisor.reviewHolds, outbox.releaseReviewHold).
+func (s *supervision) holdReviewDeliveries(sup *supervisor) {
+	sup.deps.DeliveryWaits, sup.reviewHolds = s.reviewRolePods.waits, s.reviewRolePods
+	sup.deps.DeliveryHoldEnds = func(c supervise.Claim, source string) {
+		s.reviewRolePods.release(c.Issue, c.Token, source)
 	}
 }
 

@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -18,137 +20,202 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// The send of the work an entry owes (workflow.Engine.SendOwedEntry, which admission, the boot and
-// the silence repair all reach) carries the agent of the step the issue stands in
-// (record.SuperviseRequest.Agent), and the claim that start reaches records it as the agent of its
-// session (supervise.Claim.SessionAgent). So a claim that holds the step's agent already resumes
-// its session — one spawn's worth of launches more, none — while a claim whose session is another
-// agent's starts in a session of its own. The root's plan runs its implementer at step 1, step:1:p,
-// so the owed start of its implementer names that agent, and the implementer's claim records it.
+// An owed-entry start carries its step's agent through SendOwedEntry and the outbox to the supervisor.
+// The implementer case runs alone.
+// Each joined case resumes the later step of tester+reviewer or reviewer+tester.
+// The plan-critic case resumes the step after the join of a role of type review the issue's plan
+// defines and the deployment does not, whose start carries its step's agent as every role's does.
+// The request keeps the join's leading phase, which the outbox's phase fence checks.
+// After execution, a claim that holds the intended agent must retain SessionAgent and ses-held.
+// That case adds one Resume call and no Spawn call.
+// A claim that holds another agent must add one Spawn call, with no Resume call or reuse of ses-held.
 // The fault: the owed-entry start named no agent, so the claim took whatever session it held.
 func TestAnOwedEntryStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 	t.Parallel()
-	stepAgent := stepplan.Agent{Task: "p", Place: 1}.ID()
 	otherAgent := stepplan.Agent{Task: "p", Place: 2}.ID()
-	for _, tc := range []struct {
-		name string
-		// held is the agent the claim records before the owed start; resumes is whether the owed
-		// start keeps that session rather than beginning one of its own.
-		held    stepplan.AgentID
-		resumes bool
+	critic := record.PlanRole{Role: "critic", PlanVersion: 2, Type: stepplan.TypeReview, Prompt: "# Critic"}
+	for _, line := range []struct {
+		name  string
+		at    phase.Phase
+		roles []claim.Role
+		// together is the place of the step that runs together with the step before it, 0 for none.
+		together int
+		place    int
+		start    int
+		planned  []record.PlanRole
 	}{
-		{name: "the claim holds the step's own agent", held: stepAgent, resumes: true},
-		{name: "the claim holds another agent's session", held: otherAgent},
+		{name: "unjoined", at: phase.Implementing, roles: []claim.Role{claim.RoleImplementer, claim.RoleReviewer, claim.RoleTester}, place: 1, start: 1},
+		{name: "tester+reviewer", at: phase.Testing, roles: []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}, together: 3, place: 2, start: 3},
+		{name: "reviewer+tester", at: phase.Reviewing, roles: []claim.Role{claim.RoleImplementer, claim.RoleReviewer, claim.RoleTester}, together: 3, place: 2, start: 3},
+		{name: "tester+reviewer critic", at: phase.Step, roles: []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, "critic"}, together: 3, place: 4, start: 4,
+			planned: []record.PlanRole{critic}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			ctx := context.Background()
-			pool := isolatedOutboxPool(t)
-			records := record.NewStore()
-			const key = "LEGION-208"
-			issue := record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-				Project: "LEGION", Tree: key, Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress"}
+		stepAgent := stepplan.Agent{Task: "p", Place: line.start}.ID()
+		role := line.roles[line.start-1]
+		for _, tc := range []struct {
+			name string
+			// held is the agent the claim records before the owed start; resumes is whether the owed
+			// start keeps that session rather than beginning one of its own.
+			held    stepplan.AgentID
+			resumes bool
+		}{
+			{name: "the claim holds the step's own agent", held: stepAgent, resumes: true},
+			{name: "the claim holds another agent's session", held: otherAgent},
+		} {
+			t.Run(line.name+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				ctx := context.Background()
+				pool := isolatedOutboxPool(t)
+				records := record.NewStore()
+				const key = "LEGION-208"
+				issue := record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+					Project: "LEGION", Tree: key, Title: "Workflow", Phase: line.at, Generation: 1, Status: "in_progress"}
 
-			owner := mustClaimToken(t, key, claim.RoleArchitect)
-			roles := stepplan.BuiltinRoles()
-			steps := record.NameAgents(nil, nil, nil, []record.PlanStep{
-				{Issue: key, Generation: 1, Task: "p", Position: 1, Role: "implementer", Type: roles["implementer"].Type},
-				{Issue: key, Generation: 1, Task: "p", Position: 2, Role: "reviewer", Type: roles["reviewer"].Type},
-				{Issue: key, Generation: 1, Task: "p", Position: 3, Role: "tester", Type: roles["tester"].Type},
-			})
-			version := record.PlanVersion{Issue: key, Generation: 1, Version: 2, ArtifactID: "plan-artifact",
-				Source: record.PlanSourceOwner, GivenBy: owner, GivenAt: time.Date(2026, 11, 22, 0, 0, 0, 0, time.UTC)}
-			task := record.PlanTask{Issue: key, Generation: 1, Task: "p", PlanVersion: 2, BlockText: "Build the widget.",
-				State: record.TaskWaiting}
-			// The plan is written first, so the issue's seed places its task at the implementer's
-			// step 1 and opens that step's run (putOutboxIssue).
-			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-				return records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps)
-			}); err != nil {
-				t.Fatalf("write the plan: %v", err)
-			}
-			putOutboxIssue(t, pool, records, issue)
-			token := mustClaimToken(t, key, claim.RoleImplementer)
-			// The run of the implementer's step holds the entry whose work the owed start sends, as a
-			// transition of the run before raised it.
-			run := seedEntryRun(t, pool, key, claim.RoleImplementer,
-				record.RunEntry{Entry: 3, Task: "Continue the widget. Issue: LEGION-208. Phase: implementing."}, time.Time{})
+				owner := mustClaimToken(t, key, claim.RoleArchitect)
+				roles := stepplan.BuiltinRoles()
+				for _, defined := range line.planned {
+					roles[defined.Role] = stepplan.RoleDef{Name: defined.Role, Type: defined.Type}
+				}
+				var planSteps []record.PlanStep
+				for i, stepRole := range line.roles {
+					planSteps = append(planSteps, record.PlanStep{Issue: key, Generation: 1, Task: "p", Position: i + 1, Role: string(stepRole),
+						Type: roles[string(stepRole)].Type, Together: i+1 == line.together})
+				}
+				steps := record.NameAgents(nil, nil, nil, planSteps)
+				version := record.PlanVersion{Issue: key, Generation: 1, Version: 2, ArtifactID: "plan-artifact",
+					Source: record.PlanSourceOwner, GivenBy: owner, GivenAt: time.Date(2026, 11, 22, 0, 0, 0, 0, time.UTC)}
+				task := record.PlanTask{Issue: key, Generation: 1, Task: "p", PlanVersion: 2, BlockText: "Build the widget.",
+					State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: line.place}}
+				// The plan is written first, so the issue's seed finds its task at its step and opens
+				// that step's run (putOutboxIssue).
+				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
+						return err
+					}
+					planned := slices.Clone(line.planned)
+					for i := range planned {
+						planned[i].Issue, planned[i].Generation = key, 1
+					}
+					if len(planned) > 0 {
+						return records.PutPlanRoles(ctx, tx, key, 1, 2, planned)
+					}
+					return nil
+				}); err != nil {
+					t.Fatalf("write the plan: %v", err)
+				}
+				putOutboxIssue(t, pool, records, issue)
+				token := mustClaimToken(t, key, role)
+				// The run of the role's step holds the entry whose work the owed start sends, as a
+				// transition of the run before raised it: a phase worker's entry is its run's, never its
+				// phases row's (seedEntryRun).
+				seedEntryRun(t, pool, key, role,
+					record.RunEntry{Entry: 3, Task: fmt.Sprintf("Continue the widget. Issue: %s. Phase: %s.", key, line.at)}, time.Time{})
 
-			// A claim the daemon suspended, recording held as the agent of its session ses-held.
-			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-			machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: key, Issue: key,
-				Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
-			if err != nil {
-				t.Fatalf("create the implementer's claim: %v", err)
-			}
-			if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, Exempt: true, Start: supervise.StartWork{Agent: tc.held}}); err != nil {
-				t.Fatalf("spawn the held agent: %v", err)
-			}
-			launch := machine.Claim().Generation
-			if err := machine.Handle(ctx, supervise.RequestRegister{Claim: token, Generation: launch, Session: "ses-held", SessionFile: "/tmp/ses-held.jsonl"}); err != nil {
-				t.Fatalf("register the held session: %v", err)
-			}
-			if err := machine.Handle(ctx, supervise.RequestReady{Claim: token, Generation: launch, Session: "ses-held"}); err != nil {
-				t.Fatalf("ready the held session: %v", err)
-			}
-			if err := machine.Handle(ctx, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByDaemon, Reason: "its task was stopped"}); err != nil {
-				t.Fatalf("suspend the held agent: %v", err)
-			}
-			if got := machine.Claim().SessionAgent; got != tc.held {
-				t.Fatalf("the claim records the agent %q of its session, want the held %q", got, tc.held)
-			}
-			spawns, resumes := len(rt.CallsOf("Spawn")), len(rt.CallsOf("Resume"))
-
-			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
-				Steps: config.DesignGateOff.Steps()}, quietLogger())
-			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-				fctx := engine.OpenFact(ctx)
-				scope, err := engine.PromotedScope(fctx, tx, issue, claim.RoleImplementer)
+				// A claim the daemon suspended, recording held as the agent of its session ses-held.
+				sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+				machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: key, Issue: key,
+					Role: role, State: supervise.StateQueued}, "")
 				if err != nil {
-					return err
+					t.Fatalf("create the %s's claim: %v", role, err)
 				}
-				if err := engine.SendOwedEntry(fctx, tx, scope, claim.RoleImplementer, run); err != nil {
-					return err
+				if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, Exempt: true, Start: supervise.StartWork{Agent: tc.held}}); err != nil {
+					t.Fatalf("spawn the held agent: %v", err)
 				}
-				return engine.SettleFact(fctx, tx)
-			}); err != nil {
-				t.Fatalf("send the implementer the work its entry owes: %v", err)
-			}
+				launch := machine.Claim().Generation
+				if err := machine.Handle(ctx, supervise.RequestRegister{Claim: token, Generation: launch, Session: "ses-held", SessionFile: "/tmp/ses-held.jsonl"}); err != nil {
+					t.Fatalf("register the held session: %v", err)
+				}
+				if err := machine.Handle(ctx, supervise.RequestReady{Claim: token, Generation: launch, Session: "ses-held"}); err != nil {
+					t.Fatalf("ready the held session: %v", err)
+				}
+				if err := machine.Handle(ctx, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByDaemon, Reason: "its task was stopped"}); err != nil {
+					t.Fatalf("suspend the held agent: %v", err)
+				}
+				if got := machine.Claim().SessionAgent; got != tc.held {
+					t.Fatalf("the claim records the agent %q of its session, want the held %q", got, tc.held)
+				}
+				spawns, resumes := len(rt.CallsOf("Spawn")), len(rt.CallsOf("Resume"))
 
-			starts := roleStartRows(t, pool, key, claim.RoleImplementer)
-			if len(starts) != 1 {
-				t.Fatalf("the implementer's owed-entry start rows = %+v, want the one SendOwedEntry wrote", starts)
-			}
-			start := starts[0]
-			if start.request.Agent != stepAgent {
-				t.Fatalf("the owed-entry start names the agent %q, want the step's %q", start.request.Agent, stepAgent)
-			}
+				engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
+					Steps: config.DesignGateOff.Steps()}, quietLogger())
+				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					fctx := engine.OpenFact(ctx)
+					standing, err := records.Issue(fctx, tx, key)
+					if err != nil {
+						return err
+					}
+					if standing == nil {
+						return fmt.Errorf("the record holds no issue %s", key)
+					}
+					stored, err := records.Plan(fctx, tx, key, issue.Generation)
+					if err != nil {
+						return err
+					}
+					rows, err := records.Phases(fctx, tx, key)
+					if err != nil {
+						return err
+					}
+					runs, err := records.OpenRuns(fctx, tx, []string{key})
+					if err != nil {
+						return err
+					}
+					// Admission selects the owed entry's scope and its run through OpenStepWorkers too.
+					workers, err := workflow.OpenStepWorkers(*standing, stored, rows, runs)
+					if err != nil {
+						return err
+					}
+					for _, worker := range workers {
+						if worker.Step.Role != role {
+							continue
+						}
+						if err := engine.SendOwedEntry(fctx, tx, worker.Scope, role, worker.Run); err != nil {
+							return err
+						}
+						return engine.SettleFact(fctx, tx)
+					}
+					return fmt.Errorf("%s has no open step for %s", key, role)
+				}); err != nil {
+					t.Fatalf("send the %s the work its entry owes: %v", role, err)
+				}
 
-			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
-				tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-				acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + key}, nil
-				}},
-			}
-			if err := runner.execute(ctx, start.row); err != nil {
-				t.Fatalf("run the owed-entry start row: %v", err)
-			}
-			machine.Wait()
-			if got := machine.Claim().SessionAgent; got != stepAgent {
-				t.Fatalf("the implementer's claim records the agent %q of its session after the start, want the step's %q", got, stepAgent)
-			}
-			nowSpawns, nowResumes := len(rt.CallsOf("Spawn")), len(rt.CallsOf("Resume"))
-			if tc.resumes {
-				if nowResumes-resumes != 1 || nowSpawns != spawns || machine.Claim().Session != "ses-held" {
-					t.Fatalf("the start for the step's own agent made %d spawns and %d resumes, session %q; want the held session resumed once",
+				starts := roleStartRows(t, pool, key, role)
+				if len(starts) != 1 {
+					t.Fatalf("the %s's owed-entry start rows = %+v, want the one SendOwedEntry wrote", role, starts)
+				}
+				start := starts[0]
+				if start.request.Agent != stepAgent {
+					t.Errorf("the owed-entry start names the agent %q, want the step's %q", start.request.Agent, stepAgent)
+				}
+				if start.request.Phase != line.at {
+					t.Fatalf("the owed-entry start names phase %q, want the task's leading phase %q", start.request.Phase, line.at)
+				}
+
+				runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
+					tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
+					acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+						return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + key}, nil
+					}},
+				}
+				if err := runner.execute(ctx, start.row); err != nil {
+					t.Fatalf("run the owed-entry start row: %v", err)
+				}
+				machine.Wait()
+				if got := machine.Claim().SessionAgent; got != stepAgent {
+					t.Errorf("the %s's claim records the agent %q of its session after the start, want the step's %q", role, got, stepAgent)
+				}
+				nowSpawns, nowResumes := len(rt.CallsOf("Spawn")), len(rt.CallsOf("Resume"))
+				if tc.resumes {
+					if nowResumes-resumes != 1 || nowSpawns != spawns || machine.Claim().Session != "ses-held" {
+						t.Fatalf("the start for the step's own agent made %d spawns and %d resumes, session %q; want the held session resumed once",
+							nowSpawns-spawns, nowResumes-resumes, machine.Claim().Session)
+					}
+					return
+				}
+				if nowSpawns-spawns != 1 || nowResumes != resumes || machine.Claim().Session == "ses-held" {
+					t.Fatalf("the start for another agent made %d spawns and %d resumes, session %q; want one spawn of a new session",
 						nowSpawns-spawns, nowResumes-resumes, machine.Claim().Session)
 				}
-				return
-			}
-			if nowSpawns-spawns != 1 || nowResumes != resumes || machine.Claim().Session == "ses-held" {
-				t.Fatalf("the start for another agent made %d spawns and %d resumes, session %q; want one spawn of a new session",
-					nowSpawns-spawns, nowResumes-resumes, machine.Claim().Session)
-			}
-		})
+			})
+		}
 	}
 }

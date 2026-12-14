@@ -3905,36 +3905,44 @@ A release that raises no floor reaches each running issue pod at its idle releas
 The controller's pod is outside the floor: no round covers it, and its next launch that installs no plugin replaces it on another image ("Pinning a release that drops what a running pod still uses" above).
 
 The contract floor remains the `reviewer-own-clone` entry (id 20261130013039).
-The reviewer starts in the ordinary writable issue workspace that `LEGION_WORKSPACE` names.
-Fresh and resumed reviewers use the ordinary workspace launch and backend session-resume paths.
-The reviewer can use normal Git, jj, shell and file tools, edit tracked and untracked files, build, test and debug.
+The reviewer and each role of type `review` that the deployment or the issue's plan defines (the plan's type decides for a name both define) start in the ordinary writable issue workspace that `LEGION_WORKSPACE` names.
+Fresh and resumed review roles use the ordinary workspace launch and backend session-resume paths.
+A review role can use normal Git, jj, shell and file tools, edit tracked and untracked files, build, test and debug.
+The recorded head and base are those of the pull request of the review role's own step's task, a task branch's included.
+A claim whose agent runs a step of another role is given no head.
+While no pull request is recorded, a role of type `review` that the deployment or the issue's plan defines (the plan's type decides for a name both define) is given no head at its own step before its task's implementer step, when its agent runs no step, and for an issue with no plan rows or no record.
+Its own step after that implementer step is refused a launch with no pull request, as a built-in reviewer is in every state.
+When the agent runs no step, including after its review step in accepting, merging or retro, it is given the issue pull request's head and base.
 
 Role initialization fills missing pull request commits in the existing object store and refuses an unverifiable launch head or base.
-It fetches each commit by its full ID with the reviewer's own GitHub credential helper, never by a branch, so the last head of a pull request whose branch was deleted when it merged still reaches the store.
+It does so for every role told `LEGION_REVIEW_HEAD`, which the runtime tells review roles alone; it reads that variable, not its `--role` flag, which names the agent's pod slot and may differ when an agent is numbered or runs another role's step.
+It fetches each commit by its full ID with the role's own GitHub credential helper, never by a branch, so the last head of a pull request whose branch was deleted when it merged still reaches the store.
 After verification, role-init writes the workspace path and both full commit IDs to the pod's `roles` log:
 `role-init: recorded review commits verified in <dir>: head <head>, base <base>` (`prepareReviewObjects`, `internal/launcher/roleinit_linux.go`).
 A refused preparation writes no success line.
-The line proves verification, not reviewer registration, which a check reads separately.
+The line proves verification, not the role's registration, which a check reads separately.
 A pod's log disappears with the pod, so a check must save the line while the pod runs.
 The launch supplies the recorded head as `LEGION_REVIEW_HEAD` and base tip as `LEGION_REVIEW_BASE`.
-The reviewer identifies those commits and the exact range in its evidence.
+The review role identifies those commits and the exact range in its evidence.
 Ordinary Git can read the recorded change, for example with `git diff "$LEGION_REVIEW_BASE...$LEGION_REVIEW_HEAD"`.
-For each build, test or debug run, the reviewer records the command, output, source commit and tracked or untracked local edits.
+For each build, test or debug run, the review role records the command, output, source commit and tracked or untracked local edits.
 It distinguishes those edited runs from reads of the recorded commits and preserves other roles' work.
 
 The optional `legion review-read file`, `legion review-read diff` and `legion review-read ls` commands verify recorded objects without loading workspace Git configuration.
 Their input bounds and verification checks apply only to the helper, not to other tools or directories.
 A helper failure does not prevent ordinary inspection, testing or a verdict supported by those tools.
 
-Before sending a task or merge-forward message after the recorded head moves, the daemon starts another reviewer generation in the same session.
-The daemon also checks for a changed recorded head when the reviewer's own turn ends.
+Before sending a task or merge-forward message after the recorded head moves, the daemon starts another generation of the review role in the same session (`supervise.ReviewHeadMoved`).
+The daemon also checks for a changed recorded head when the review role's own turn ends.
 The next generation uses the daemon's record, which can lag GitHub after a push.
-The claim's row keeps the head each launch was given (`claims.review_launch_head` and `claims.review_launch_generation`), so a daemon that restarts goes on sending a live reviewer its tasks in the process it found while the head has not moved; only a process an earlier release launched, whose row records no head, is started again at its next task.
+The claim's row keeps the head each launch was given (`claims.review_launch_head` and `claims.review_launch_generation`), so a daemon that restarts goes on sending a live review role its tasks in the process it found while the head has not moved; only a process an earlier release launched, whose row records no head, is started again at its next task.
 The task or message goes to that generation once it is ready.
-A relaunch whose launch still gives the reviewer another head is not raised a second time for that head: the task waits, with one error line, until the record holds another head.
+A relaunch whose launch still gives the review role another head is not raised a second time for that head: the task waits, with one error line, until the record holds another head.
+A review role's phase task adopts no working copy, and its turns, sends and background jobs hold another role's adoption of the shared checkout as every role's do.
 For idle release and replacement, `sandbox.Runtime.WorkspaceWork` first asks the role's own shim to read its workspace.
-A reviewer whose recorded plugin contract equals this daemon's uses that answer directly.
-A legacy or unrecorded-contract reviewer can retain `LEGION_WORKSPACE` pointing at its retired private clone.
+A built-in reviewer whose recorded plugin contract equals this daemon's uses that answer directly.
+Each role of type `review` that the deployment or the issue's plan defines (the plan's type decides for a name both define) uses its own shim's answer directly, regardless of its recorded contract.
+A legacy or unrecorded-contract built-in reviewer can retain `LEGION_WORKSPACE` pointing at its retired private clone.
 If that reviewer's shim reports no work, the launcher also reads the ordinary issue workspace in the same recorded pod, with the same merged heads.
 A work-bearing or failed shim read returns directly.
 
@@ -3946,6 +3954,15 @@ In a microVM pod it keeps the container's `/proc`, as the role does, and the lau
 Reviewers have no separate contract-floor launch or delivery wait.
 Until the general paced update round replaces a below-floor pod, reviewers launch, resume and receive tasks and held messages as other roles do, subject to the ordinary launch and delivery rules.
 All round openings follow the project's opening limits and pause holds.
+
+A role of type `review` that the deployment or the issue's plan defines (the plan's type decides for a name both define) needs more than the floor: a pod whose role-init prepares the recorded review commits for every role told `LEGION_REVIEW_HEAD`, the targeted capability of contract entry `20261206090929_joined-step-reports` (`sandbox.Contracts.ReviewRolesGap`).
+An older pod's role-init prepares them for the built-in reviewer alone.
+The Sandbox runtime refuses such a role's launch into an older pod until the pod's update round replaces it (`reviewRoleAwaitsCommits`, `internal/runtime/sandbox/relaunch.go`), and such a role whose process already runs there is handed no task and no held message there (`reviewRolePods.waits`, `internal/daemon/reviewer_pod.go`).
+The runtime's drift judges no role: the daemon's pod-update sweep gives the missing capability as a reason for each claim on the pod, running there or waiting on it, whose role is a review role by the claim's role and the plan in force, and for each such waiting start (`reviewCommitsDrift`, `waitReasons`, `internal/daemon/podupdate.go`), and the normal update round opens over it.
+A task or message held for such a role whose process runs in the pod dates that wait from that claim's hold, which ends when a delivery gets through, when the held delivery ends undelivered, or when the claim fails or retires (`reviewRolePods`); so a decline read before the hold holds the round back no longer, and a decline, a limit or a pause that holds the round back names the wait in its notice, saying that the role runs in the pod and the daemon holds its tasks and messages there ("before it could prepare the recorded review commits of" the role).
+The daemon logs the wait once for the pod:
+`supervise: the issue pod is replaced before a review role the deployment or the issue's plan defines starts, because its role-init prepares no recorded review commits for that role`.
+This does not raise the project's general API floor, and it delays no reviewer, tester, implementer, architect or controller start.
 
 Pin the daemon and matching worker image together.
 A retained pod on another image whose maker is below the task-branch-adoption threshold resumes no Oh My Pi session (`resumeDirectoryUnknown`); the claim starts a fresh session instead ([Resume](#resume)).
@@ -6294,9 +6311,9 @@ Under [`controller_only_exchange`](#the-controllers-own-dispatch-credential-cont
 | `DISPATCH_TOKEN_FILE` | `/var/run/legion/private/g<generation>/DISPATCH_TOKEN` | `manifest.go`, over `generationDir`, `names.go` |
 | `LEGION_ROOT_WORKSPACE` | the runtime sets it in no container | — |
 | `LEGION_WORKSPACE` | `/legion/workspaces/<owner>/<repo>/<key-lower>` for every issue role | `agentEnv`, `podkind.go` |
-| `LEGION_REVIEW_HEAD` | the recorded pull request head, for the reviewer alone; set in no container where the daemon records no head | `agentEnv`, `podkind.go` |
-| `LEGION_REVIEW_BASE` | the base tip from the same pull request record as the head, for the reviewer alone; set in no container where the daemon records no head | `agentEnv`, `podkind.go` |
-| `LEGION_REVIEW_GIT` | the compiled Git used to prepare the recorded commits and supplied to the optional `legion review-read` helper; set only for a reviewer told `LEGION_REVIEW_HEAD` | `prepareReviewObjects`, `roleinit_linux.go` |
+| `LEGION_REVIEW_HEAD` | the recorded head of the pull request of the role's own step's task, or of the issue's pull request where the role's agent runs no step, for the reviewer and each role of type `review` that the deployment or the issue's plan defines (the plan's type decides for a name both define) alone; set in no container where the daemon records no head | `agentEnv`, `podkind.go` |
+| `LEGION_REVIEW_BASE` | the base tip from the same pull request record as the head, for the reviewer and each role of type `review` that the deployment or the issue's plan defines (the plan's type decides for a name both define) alone; set in no container where the daemon records no head | `agentEnv`, `podkind.go` |
+| `LEGION_REVIEW_GIT` | the compiled Git used to prepare the recorded commits and supplied to the optional `legion review-read` helper; set only for a role told `LEGION_REVIEW_HEAD` | `prepareReviewObjects`, `roleinit_linux.go` |
 | `LEGION_BOOT_TOKEN_FILE` | `/var/run/legion/private/g<generation>/LEGION_BOOT_TOKEN` | `launcherCommand`, `launcher.go` |
 | `LEGION_TERMINATION_GRACE_SECONDS` | the runtime sets it in no container; the pod's grace reaches the shim as its `--stop-grace` argument | `launcherCommand`, `launcher.go` |
 | `ENVOY_TOKEN_FILE` (when the daemon has an Envoy bearer) | `/var/run/legion/private/g<generation>/ENVOY_TOKEN` | `manifest.go` |
@@ -6529,7 +6546,7 @@ The roles of an issue share one scratch, the state homes under its `state` direc
 — the four the issue's roles share, plus the shared Go pair
 — before Oh My Pi starts (`podsafety.EnsureScratch`), since a role told a temporary directory nothing created cannot run;
 `podsafety.EnsureStateHome` makes Oh My Pi's profile directory under the state home.
-A reviewer's role-init makes none of them: its fill of the launch commits makes its own Git directory under the role's own `/tmp`, never under `TMPDIR`, so a reviewer that is the first role a new issue pod starts needs no scratch before its shim starts (`roleWorkspace`, `internal/launcher/roleinit_linux.go`).
+A review role's role-init, the reviewer's or that of each role of type `review` that the deployment or the issue's plan defines (the plan's type decides for a name both define), makes none of them: its fill of the launch commits makes its own Git directory under the role's own `/tmp`, never under `TMPDIR`, so a review role that is the first role a new issue pod starts needs no scratch before its shim starts (`roleWorkspace`, `internal/launcher/roleinit_linux.go`).
 The volume's directories carry the set-group-ID bit, which the kubelet sets with the pod's `fsGroup`, and Linux gives that bit to every directory made under one:
 so `podsafety.EnsureScratch` clears it on `TMPDIR`, one it makes and one it finds on a retained volume, and a directory a role's tool makes `0700` in its temporary directory is exactly `0700`.
 It changes nothing else: not `TMPDIR`'s access bits, owner or group, not its parent, and not the other directories of the scratch.
@@ -7046,7 +7063,7 @@ the `roles` container's spec holds only what the kubelet resolves, which is `POD
 The shell starts in the issue's workspace, the container's working directory.
 The clone is at `/legion/repos/github.com/<owner>/<repo>` and the issue workspace is at `/legion/workspaces/<owner>/<repo>/<issue key lowercased>` (`workspace.Location`).
 No other issue's workspace is on this volume.
-Every issue role, including the reviewer, starts in this workspace.
+Every issue role, including the reviewer and each role of type `review` that the deployment or the issue's plan defines (the plan's type decides for a name both define), starts in this workspace.
 Every role can write the issue's shared clone and workspace, so a role can plant configuration there that starts a program
 — for jj a legacy `config.toml` without its `config-id` or a workspace's `.jj/repo` file pointing at a repository of the role's own, for git a filter, fsmonitor or promisor remote, for `omp` an extension under the workspace's `.omp/` — and a `jj`, `git` or `omp` run in this shell obeys it, as user 1000 outside every role's namespaces, with every role's credentials in reach.
 No flag makes a jj read safe: `--ignore-working-copy --no-pager` still verifies a signature through a planted `signing.backends.gpg.program`, and the migration of a planted legacy file writes the pod's shared config home.
@@ -8780,7 +8797,7 @@ A kind drains where the pod's roles can keep working under it, since the old pod
 A kind breaks where a role can lose a credential or a store it writes, or cannot work at all: the ServiceAccount, the secrets broker's enrollment, the exchange identity where a launch into the pod is refused until its round replaces it (`exchange_identity`), the session store, the two gh layouts from before contract 152 (a repository directory in the gh volume, and a Secret projection with no pairs file), and the repository the pod was built from where the issue's record has moved to another (`repository`, which the daemon decides itself).
 A recorded shape that cannot be read breaks, and so does a pod below the floor ([Contract discipline](#contract-discipline)); a kind no declaration names breaks too.
 One kind that drains is also declared as one a start waits on (`StartWaits`): `roles`, since a role the pod was built without cannot start in it, and its start waits on its row (`roleWaitsForItsPod`) and a launch of it with no row writes nothing and waits, charged nothing, with the pod named on its claim (`runtime.AwaitsPodUpdate`).
-The daemon adds a reason of that kind for each such start itself, where the runtime still says the issue's pod lacks the role (`waitingStartDrift`), as it adds `repository`.
+The daemon adds a reason of that kind for each such start itself, where the runtime still says the issue's pod lacks the role or, for a review role, its recorded review commits (`waitingStartDrift`, `waitReasons`), and for each claim of a review role whose pod lacks its recorded review commits (`reviewCommitsDrift`), as it adds `repository`.
 A pod whose drift holds only kinds that drain and that no start waits on opens no round, whatever its age and however many daemon restarts pass, and no key bounds that age:
 it keeps working on its old image and settings until one of the other ends above, its idle release above all, and the issue's next pod is built from the configuration then ([Idle release](#idle-release)).
 A pod with a kind that breaks, or that a start waits on, opens a round at once, under the two limits below, and the round's reasons, and the log line that opens it, name every kind the pod has drifted on, the kinds that drain among them.

@@ -1544,7 +1544,7 @@ test("a retro report on a done issue with an open check posts the rating and no 
 });
 
 // The retro beside the merge is a task of no phase the implementer does while its issue stands in
-// merging, beside the merger, and goes on once the merge closes the issue. Its report is the
+// merging, beside the merger, and goes on after the merge and the close. Its report is the
 // implementer's completion with the rating of the plan and its reason and no verdict, as the
 // report of the retro after a close is: the retro writes no handoff and pushes nothing, so the
 // tool looks nothing up and posts no commit, in merging and on the done issue alike, wherever the
@@ -1627,6 +1627,55 @@ test("the report of a retro beside the merge posts no handoff and no commit whil
     planRating: 4,
     planReason: reason,
   });
+});
+
+// The retro beside the merge goes on after the merge, while its issue waits in verifying for its
+// close: the daemon still gives and fences its task there (record.RetroTaskHolds reads merging and
+// verifying alike), takes its report there, and its record says the claim serves that retro. Its
+// report is the same report as in merging, so the tool looks nothing up and posts no commit and no
+// handoff record. On the step path the tool would ask the pane for the report of the phase the
+// daemon names for the claim and attach what the pane reports, here REPORT, a handoff record and
+// its head, to the report of a retro, which writes no handoff and pushes nothing. The merger's
+// completion of the merge is owed still in verifying, and the merger runs no retro: its record
+// says its claim serves none and names merging, so its completion there with a rating is no
+// retro's report: it follows the step completion path, as in merging.
+test("the report of a retro beside the merge posts no handoff and no commit while its issue stands in verifying, and the merger's rated completion there takes a step's path", async () => {
+  const reason = "The plan named the tests the change needed.";
+  const { ops, lookups, posted } = runtime(implementer, stateAtPhase("verifying"), {
+    report: REPORT,
+    completionPhases: { [implementer.claimToken]: "retro" },
+    retroReports: { [implementer.claimToken]: true },
+  });
+  await expect(
+    executePhaseOp(ops, {
+      op: "handoff_complete",
+      summary: "Retro beside the merge done.",
+      plan_rating: 4,
+      plan_reason: reason,
+    })
+  ).resolves.toEqual(daemonFixture("handoff-complete.json"));
+  expect(lookups).toEqual([]);
+  expect(posted.at(-1)).toEqual({
+    grantId: "grant-for-one-command",
+    summary: "Retro beside the merge done.",
+    verdict: "",
+    planRating: 4,
+    planReason: reason,
+  });
+
+  const merger = runtime({ ...implementer, role: "merger" }, stateAtPhase("verifying"), {
+    report: { commit: "d".repeat(40) },
+    completionPhases: { [implementer.claimToken]: "merging" },
+    retroReports: { [implementer.claimToken]: false },
+  });
+  await executePhaseOp(merger.ops, {
+    op: "handoff_complete",
+    summary: "Merged.",
+    plan_rating: 4,
+    plan_reason: reason,
+  });
+  expect(merger.lookups).toEqual(["verifying merger of merging"]);
+  expect(merger.posted.at(-1)).toMatchObject({ commit: "d".repeat(40), planRating: 4 });
 });
 
 // A parent held for its children waits before its merge and its retro, whatever its hold is from:

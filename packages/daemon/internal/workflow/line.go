@@ -108,8 +108,9 @@ type Walk struct {
 }
 
 // todaysWalk is the walk of a run with no plan rows: the task default walking today's steps
-// (record.TodaysSteps, the default steps of a project that names none, never the configured
-// project's) on today's line, phase.Order, which merges, with Stored false.
+// (record.TodaysSteps, the five serial steps of a project that names none, the tester before the
+// reviewer, never the configured project's) on today's line, phase.Order, which merges, with
+// Stored false.
 func todaysWalk() Walk {
 	return Walk{Task: defaultTask, Steps: record.TodaysSteps, Line: phase.Order, Merges: true}
 }
@@ -246,8 +247,12 @@ func (w Walk) storedTask() string {
 	return ""
 }
 
-// runPlace is the place of role's run on w, by the rule every role-row and entry lookup uses.
+// runPlace is the place of role's run on w. A role of a join reads its own joined step, not an
+// earlier step of the same role; other roles use the ordinary nearest-place rule.
 func (w Walk) runPlace(role claim.Role) (record.StepPlace, bool) {
+	if at := w.joinedPlace(role); at > 0 {
+		return (record.TaskPlace{Kind: record.PlaceStep, Position: at}).StepPlace(w.Task), true
+	}
 	return record.RunPlaceAt(role, w.storedTask(), w.Place, w.Steps, w.Merges, w.placePhase())
 }
 
@@ -833,12 +838,13 @@ func returnStep(issue record.Issue, w Walk, from stepSite, n int, act returnAct)
 }
 
 // table is the table of w's line: Table for a run with no plan rows, which is TableOf(phase.Order)
-// built once, and the table of the task's line with its places otherwise (StoredTableOf).
+// built once, and the table of the task's line with its places otherwise (StoredTableOf), with
+// each join of its steps moving as one (joinedTable).
 func (w Walk) table() []Row {
 	if !w.Stored {
 		return Table
 	}
-	return StoredTableOf(w.Line)
+	return joinedTable(w.Line, w.Steps)
 }
 
 // reviewFails reads the run's recorded type, so changing the plan cannot recast a completed review.

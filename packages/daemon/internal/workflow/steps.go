@@ -116,6 +116,28 @@ func standingStep(s TaskScope) (standing, bool) {
 	return stepAt(s.walk, s.issue, standingIn(s.placedAt()))
 }
 
+// standingSteps is each step s's task stands in on its walk: the step standingStep finds, and where
+// the task stands at a join (Walk.joinAt), each later step of the join at its own place, at the
+// phase its own role runs as, in place order. Each runs a run of its own while the task stands at
+// the join, opened by its start and ended by the move out of the join (nameMoveEnd, nameJoinEnds),
+// so the end rule holds none of them over while the task stands there (runOverByStanding).
+func standingSteps(s TaskScope) []standing {
+	first, ok := standingStep(s)
+	if !ok {
+		return nil
+	}
+	w := s.walk
+	steps := []standing{first}
+	if places := w.joinAt(first.place.TaskPlace()); len(places) > 1 {
+		for _, at := range places[1:] {
+			if step, ok := stepAt(w, s.issue, placeNamed(record.TaskPlace{Kind: record.PlaceStep, Position: at}, w.steps()[at-1])); ok {
+				steps = append(steps, step)
+			}
+		}
+	}
+	return steps
+}
+
 // StandingStepAgent is the role and the agent of the step issue stands in now, on the walk of the
 // task whose standing is the issue's computed phase, as store holds it in tx (standingScopeOn, as
 // LineOf reads it, then standingStep): the role that works that task's step and the identity of
@@ -891,19 +913,35 @@ func (e *Engine) runHead(ctx context.Context, tx pgx.Tx, ref record.StepRef) (st
 // (settleStart) ends that old run before it opens the new one. A member its plan holds starts no
 // step (standingStep): its stopped task runs again only when a later version of the plan starts
 // the task at its first step, and a parent held for its children has started no retro. Each task is
-// read on its own scope (scopes).
+// read on its own scope (scopes). A task that stands at a join starts each step of it that has no
+// open run (standingSteps), each later one on its own view (TaskScope.of) with that step's run.
 func (e *Engine) StartStepRecord(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	scopes, err := e.scopes(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
+	var runs []record.Run
+	read := false
 	for _, s := range scopes {
-		step, ok := standingStep(s)
-		if !ok || s.run.Kind() != "" {
-			continue
-		}
-		if err := e.startNamedStep(ctx, tx, s, step, taskPull{}); err != nil {
-			return err
+		for _, step := range standingSteps(s) {
+			view := s.of(claim.Role(step.role))
+			if view.walk.Place != s.walk.Place {
+				// A later step of the join runs a run of its own at its own place, which the
+				// scope of the task (scopes) does not hold: read it for the view.
+				if !read {
+					if runs, err = e.store.OpenRuns(ctx, tx, []string{issue.Key}); err != nil {
+						return err
+					}
+					read = true
+				}
+				view.attachRun(runs)
+			}
+			if view.run.Kind() != "" {
+				continue
+			}
+			if err := e.startNamedStep(ctx, tx, view, step, taskPull{}); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

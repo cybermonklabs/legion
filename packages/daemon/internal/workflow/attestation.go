@@ -26,7 +26,7 @@ func completionAttestations(s TaskScope, row record.PhaseRow, run record.Run, fa
 		}
 		return nil, nil
 	}
-	w := s.walk
+	w := s.of(fact.Role).walk
 	inputs := s.plan.AttestedInputs(w.Task, w.Place.Position)
 	fails := fact.Verdict == "fail" || fact.Role == claim.RoleReviewer && (len(fact.FailedTasks) > 0 || row.Decision != nil && row.Decision.State == "changes_requested")
 	failed, refusal := intake.AttestationReport(s.plan, w.Task, w.Place.Position, fact.FailedTasks, fails)
@@ -237,7 +237,11 @@ func (e *Engine) finishAttested(ctx context.Context, tx pgx.Tx, issue record.Iss
 // gate. A review of another head is not a read of the joined inputs, even if GitHub moves its
 // commit_id. A route-time comparison may prove a changed read, but only on this entry/attempt.
 func (e *Engine) approveAttestation(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow) (bool, error) {
-	inputs := s.plan.AttestedInputs(s.walk.Task, s.walk.Place.Position)
+	position := s.walk.Place.Position
+	if joined := s.walk.joinedPlace(claim.RoleReviewer); joined > 0 {
+		position = joined
+	}
+	inputs := s.plan.AttestedInputs(s.walk.Task, position)
 	if len(inputs) == 0 {
 		return true, nil
 	}
@@ -260,7 +264,7 @@ func (e *Engine) approveAttestation(ctx context.Context, tx pgx.Tx, s TaskScope,
 	for _, id := range inputs {
 		input, _ := s.plan.TaskOf(id)
 		head := row.Decision.Head
-		a, read := evidenceOf(evidence, id, task.Task, task.Place.Position)
+		a, read := evidenceOf(evidence, id, task.Task, position)
 		if read && a.Entry == run.Entry.Entry && a.Attempt == task.JoinAttempt && a.Verdict == "fail" {
 			return false, nil
 		}
@@ -270,7 +274,7 @@ func (e *Engine) approveAttestation(ctx context.Context, tx pgx.Tx, s TaskScope,
 			return false, nil
 		}
 		approvals = append(approvals, record.Attestation{Issue: s.issue.Key, Generation: s.issue.Generation, Task: id, Attester: task.Task,
-			Position: task.Place.Position, Entry: run.Entry.Entry, Attempt: task.JoinAttempt, SourceHead: input.PassedHead, ReadHead: head, Verdict: "pass", Report: row.HandoffRecord})
+			Position: position, Entry: run.Entry.Entry, Attempt: task.JoinAttempt, SourceHead: input.PassedHead, ReadHead: head, Verdict: "pass", Report: row.HandoffRecord})
 	}
 	for _, a := range approvals {
 		if err := e.store.PutAttestation(ctx, tx, a); err != nil {
@@ -280,10 +284,10 @@ func (e *Engine) approveAttestation(ctx context.Context, tx pgx.Tx, s TaskScope,
 	return true, nil
 }
 
-func failedInputs(stored *record.StoredPlan, task record.PlanTask, entry int64, evidence []record.Attestation) []string {
+func failedInputs(stored *record.StoredPlan, task record.PlanTask, position int, entry int64, evidence []record.Attestation) []string {
 	var failed []string
-	for _, id := range stored.AttestedInputs(task.Task, task.Place.Position) {
-		a, ok := evidenceOf(evidence, id, task.Task, task.Place.Position)
+	for _, id := range stored.AttestedInputs(task.Task, position) {
+		a, ok := evidenceOf(evidence, id, task.Task, position)
 		if ok && a.Verdict == "fail" && a.Entry == entry && a.Attempt == task.JoinAttempt {
 			failed = append(failed, id)
 		}
@@ -291,33 +295,70 @@ func failedInputs(stored *record.StoredPlan, task record.PlanTask, entry int64, 
 	return failed
 }
 
-func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, row record.PhaseRow) error {
+func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, row record.PhaseRow, joinedReports ...[]record.PhaseRow) error {
 	evidence, err := e.store.Attestations(ctx, tx, s.issue.Key, s.issue.Generation)
 	if err != nil {
 		return err
 	}
 	task, _ := s.plan.TaskOf(s.walk.Task)
-	run, err := e.entryRunOn(ctx, tx, s.issue, s.walk, s.walk.endingRole(s.workPhase()))
-	if err != nil {
-		return err
+	var reports []record.PhaseRow
+	if len(joinedReports) > 0 {
+		reports = joinedReports[0]
 	}
-	failed := failedInputs(s.plan, task, run.Entry.Entry, evidence)
-	if len(failed) == 0 {
+	if reports == nil {
+		reports = []record.PhaseRow{row}
+	}
+	type failedReport struct {
+		position int
+		row      record.PhaseRow
+		evidence record.Attestation
+	}
+	failed := make(map[string]failedReport)
+	var failedOrder []string
+	countsRound := trigger == TriggerReviewRejected
+	for _, report := range reports {
+		position := task.Place.Position
+		if report.StepTask == task.Task && report.StepPlace > 0 {
+			position = report.StepPlace
+		}
+		run, err := e.entryRunOn(ctx, tx, s.issue, s.walk, report.Role)
+		if err != nil {
+			return err
+		}
+		if trigger == TriggerStepFailed && s.walk.reviewFails(run) {
+			countsRound = true
+		}
+		for _, id := range failedInputs(s.plan, task, position, run.Entry.Entry, evidence) {
+			if _, exists := failed[id]; exists {
+				continue
+			}
+			a, _ := evidenceOf(evidence, id, task.Task, position)
+			failed[id] = failedReport{position: position, row: report, evidence: a}
+			failedOrder = append(failedOrder, id)
+		}
+	}
+	if len(failedOrder) == 0 {
 		return fmt.Errorf("return inputs of task %s: the failure identifies no failed input", task.Task)
 	}
-	// A return counts a review round where transition counts one: a review's request for changes,
-	// and the fail of a step of the type review whose agent is not the owner (Walk.reviewFails).
-	countsRound := trigger == TriggerReviewRejected || trigger == TriggerStepFailed && s.walk.reviewFails(run)
 	if err := e.waitAttestation(ctx, tx, s, trigger, row); err != nil {
 		return err
 	}
-	for _, id := range failed {
-		a, _ := evidenceOf(evidence, id, task.Task, task.Place.Position)
+	var joinedText string
+	if len(reports) > 1 {
+		var text strings.Builder
+		for _, report := range reports {
+			text.WriteString(attestationReport(s.issue, report))
+		}
+		joinedText = text.String()
+	}
+	for _, id := range failedOrder {
+		a := failed[id].evidence
 		if err := e.tellInputHead(ctx, tx, s.issue, s.plan, id, a.SourceHead, "failed", a.ReadHead); err != nil {
 			return err
 		}
 	}
-	for _, id := range failed {
+	for _, id := range failedOrder {
+		report := failed[id]
 		current, err := e.store.Issue(ctx, tx, s.issue.Key)
 		if err != nil {
 			return err
@@ -353,21 +394,25 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 				return err
 			}
 		}
-		why := fmt.Sprintf("task %s step %d failed input %s at %s: %s", task.Task, task.Place.Position, id, input.PassedHead, attestationReport(s.issue, row))
+		reportText := joinedText
+		if reportText == "" {
+			reportText = attestationReport(s.issue, report.row)
+		}
+		why := fmt.Sprintf("task %s step %d failed input %s at %s: %s", task.Task, report.position, id, input.PassedHead, reportText)
 		if len(open) > 0 {
 			if err := e.holdForChildren(ctx, tx, back, TriggerBackward, to, record.TaskPlace{Kind: record.PlaceStep, Position: step.Position},
-				row, pr, why, open, back.walk.endingRole(back.at())); err != nil {
+				report.row, pr, why, open, back.walk.endingRole(back.at()), nil); err != nil {
 				return err
 			}
 			continue
 		}
-		from, _, err := e.arrive(ctx, tx, &back, TriggerBackward, to, record.TaskPlace{Kind: record.PlaceStep, Position: step.Position}, nil, row, pr, why)
+		from, _, err := e.arrive(ctx, tx, &back, TriggerBackward, to, record.TaskPlace{Kind: record.PlaceStep, Position: step.Position}, nil, report.row, pr, why)
 		if err != nil {
 			return err
 		}
 		// pr judges the input's ended work. startMove chooses the new run's pull request.
 		if err := e.startMove(ctx, tx, back, pr, moveStart{into: to, role: claim.Role(step.Role),
-			start: record.WaitedStart{StepWaitFrom: from, StartMovedBack: true, StartReport: startReport(s.issue, row, priorReportsOf(back.walk)), StartReason: why}}); err != nil {
+			start: record.WaitedStart{StepWaitFrom: from, StartMovedBack: true, StartReport: startReport(s.issue, report.row, priorReportsOf(back.walk)), StartReason: why}}); err != nil {
 			return err
 		}
 	}
@@ -422,7 +467,8 @@ func (e *Engine) requeueJoin(ctx context.Context, tx pgx.Tx, issue record.Issue,
 func firstAttestingPlace(stored *record.StoredPlan, task string) record.TaskPlace {
 	for _, step := range stored.Steps[task] {
 		if record.AttestingStep(step) {
-			return record.TaskPlace{Kind: record.PlaceStep, Position: step.Position}
+			position := plan.JoinStart(step.Position, func(at int) bool { return stored.Steps[task][at-1].Together })
+			return record.TaskPlace{Kind: record.PlaceStep, Position: position}
 		}
 	}
 	return record.TaskPlace{Kind: record.PlaceStep, Position: 1}
@@ -446,7 +492,7 @@ func (e *Engine) rejoinAttester(ctx context.Context, tx pgx.Tx, issue record.Iss
 	}
 	if len(open) > 0 {
 		if err := e.holdForChildren(ctx, tx, s, TriggerBackward, to, place, record.PhaseRow{}, pr,
-			"read the corrected joined inputs", open, s.walk.endingRole(s.at())); err != nil {
+			"read the corrected joined inputs", open, s.walk.endingRole(s.at()), nil); err != nil {
 			return err
 		}
 		_, err := e.store.WaitForJoin(ctx, tx, issue.Key, issue.Generation, task.Task, e.now())
@@ -463,6 +509,25 @@ func (e *Engine) rejoinAttester(ctx context.Context, tx pgx.Tx, issue record.Iss
 	s.walk.Wait, s.walk.JoinAttempt = record.StepWaitJoin, attempt
 	return e.startMove(ctx, tx, s, nil, moveStart{into: to, role: s.walk.endingRole(to), start: record.WaitedStart{
 		StepWaitFrom: from, StartMovedBack: true, StartReason: "Fetch the task branch and read the corrected joined inputs. Keep your own commits; do not reset the branch."}})
+}
+
+// joinedAttestationNeedsRejoin checks every report held at a joined attestation wait. The lead's
+// pass cannot hide a later step's failure, and an input-head change requires a fresh join.
+func joinedAttestationNeedsRejoin(stored *record.StoredPlan, task record.PlanTask, w Walk, rows []record.PhaseRow) bool {
+	if stored.Implements(task.Task) {
+		return false
+	}
+	if !joinedCurrent(stored, task) {
+		return true
+	}
+	for _, position := range w.joinAt(task.Place) {
+		role := record.PlaceRoleAt(w.Steps, record.TaskPlace{Kind: record.PlaceStep, Position: position})
+		row, _ := record.StepRowOf(rows, role, task.Task, position)
+		if row.Verdict == "fail" || row.Decision != nil && row.Decision.State == "changes_requested" {
+			return true
+		}
+	}
+	return false
 }
 
 // settleAttestations is run for every relevant fact, including boot/replay and late head facts.
@@ -507,6 +572,28 @@ func (e *Engine) settleAttestations(ctx context.Context, tx pgx.Tx, keys []strin
 			}
 			s, _ := scopeOn(*issue, stored, task.Task)
 			if record.StartHeldByChildren(*issue, stored, task.Task, s.walk.placePhase()) {
+				continue
+			}
+			if s.walk.joins() {
+				// A join waits after all its reports, not just the lead's. A failure of either
+				// step requires rejoining the repaired inputs even if the lead passed.
+				rows, err := e.store.Phases(ctx, tx, issue.Key)
+				if err != nil {
+					return err
+				}
+				if joinedAttestationNeedsRejoin(stored, task, s.walk, rows) {
+					if err := e.rejoinAttester(ctx, tx, *issue, stored, task); err != nil {
+						return err
+					}
+					continue
+				}
+				pr, err := e.scopePullRequestRow(ctx, tx, s)
+				if err != nil {
+					return err
+				}
+				if err := e.settleJoin(ctx, tx, s, pr); err != nil {
+					return err
+				}
 				continue
 			}
 			row, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, s.walk.endingRole(s.walk.placePhase()))
@@ -583,7 +670,11 @@ func (e *Engine) mergeAttested(ctx context.Context, tx pgx.Tx, s *TaskScope) (bo
 
 func (e *Engine) rejectedAttestation(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow) (bool, error) {
 	task, _ := s.plan.TaskOf(s.walk.Task)
-	inputs := s.plan.AttestedInputs(task.Task, task.Place.Position)
+	position := task.Place.Position
+	if joined := s.walk.joinedPlace(claim.RoleReviewer); joined > 0 {
+		position = joined
+	}
+	inputs := s.plan.AttestedInputs(task.Task, position)
 	if len(inputs) == 0 {
 		return true, nil
 	}
@@ -595,10 +686,10 @@ func (e *Engine) rejectedAttestation(ctx context.Context, tx pgx.Tx, s TaskScope
 	if err != nil {
 		return false, err
 	}
-	failed := failedInputs(s.plan, task, run.Entry.Entry, evidence)
+	failed := failedInputs(s.plan, task, position, run.Entry.Entry, evidence)
 	if len(failed) > 0 && row.Decision != nil {
 		for _, id := range failed {
-			a, _ := evidenceOf(evidence, id, task.Task, task.Place.Position)
+			a, _ := evidenceOf(evidence, id, task.Task, position)
 			input, _ := s.plan.TaskOf(id)
 			if a.ReadHead != row.Decision.Head || a.SourceHead != input.PassedHead {
 				return false, nil
@@ -620,7 +711,7 @@ func (e *Engine) rejectedAttestation(ctx context.Context, tx pgx.Tx, s TaskScope
 		return false, nil
 	}
 	err = e.store.PutAttestation(ctx, tx, record.Attestation{Issue: s.issue.Key, Generation: s.issue.Generation,
-		Task: input.Task, Attester: task.Task, Position: task.Place.Position, Entry: run.Entry.Entry, Attempt: task.JoinAttempt,
+		Task: input.Task, Attester: task.Task, Position: position, Entry: run.Entry.Entry, Attempt: task.JoinAttempt,
 		SourceHead: input.PassedHead, ReadHead: head, Verdict: "fail", Report: row.HandoffRecord})
 	return err == nil, err
 }
@@ -839,7 +930,7 @@ func (e *Engine) deliverLateAttestationReport(ctx context.Context, tx pgx.Tx, s 
 		return fmt.Errorf("deliver the late attestation report: its original run is not stored")
 	}
 	task, _ := s.plan.TaskOf(s.walk.Task)
-	for _, id := range failedInputs(s.plan, task, run.Entry.Entry, evidence) {
+	for _, id := range failedInputs(s.plan, task, run.Ref.Position(), run.Entry.Entry, evidence) {
 		back, _ := scopeOn(s.issue, s.plan, id)
 		step, ok := record.StepOfPlace(back.walk.Steps, record.TaskPlace{Kind: record.PlaceRetro})
 		if !ok {

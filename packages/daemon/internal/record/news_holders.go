@@ -65,6 +65,9 @@ type NewsHolder struct {
 
 // PhaseHolder reads the claim of the stored run that works agent's open step.
 // A step that has not started uses the assigned claim name until its run exists.
+// Each step's run is read at the step's own place (RunOfStep, RunningStep.At), so where two tasks
+// each stand at a step of one role, each agent's holder is the claim of its own step, and a later
+// step of a join is held by the run at its own place, not by the run of the join's first step.
 func PhaseHolder(ctx context.Context, tx pgx.Tx, c *NewsClaims, records Store, member Issue, agent claim.Agent) (NewsHolder, bool, error) {
 	if len(member.Running) == 0 {
 		return NewsHolder{}, false, nil
@@ -387,7 +390,9 @@ type OwedHolder struct {
 // an error (NewsClaims.Member). The daemon's reconcile asks it of the rows it sends news to, and
 // the root architect's summary of the record of each agent of a member owed news, to say how each
 // is told.
-// Worker entries come from their own stored runs. The architect retains its own phase row.
+// Worker entries come from their own stored runs (EntryRuns, by the holder's claim and role), so
+// two claims of one role on steps of two tasks each read their own step's entry and task, never
+// another step's of their role. The architect retains its own phase row.
 func ReadOwedHolders(ctx context.Context, tx pgx.Tx, records Store, claims *NewsClaims, keys []ToldKey) (map[ToldKey]OwedHolder, error) {
 	holders := make(map[ToldKey]OwedHolder, len(keys))
 	for _, key := range keys {
@@ -503,17 +508,20 @@ func HoldsUntakenTask(held *RoleClaim) bool {
 }
 
 // NewsClaimTakes is the one rule for whether a news-only start may hand its news to a claim the
-// caller holds, over what says it: it was given the entry its role's phases row names (entry, 0
-// where the row names none), since a claim behind that entry is owed its phase start, which
+// caller holds, over what says it: it was given the entry of its own step's run (entry, 0 where
+// it names none), since a claim behind that entry is owed its phase start, which
 // carries the news — a root's architect among them, whose start of an entry carries its summary
 // as a phase worker's carries its news; it has not ended (ClaimEnded), since a failed or retired
 // claim is revived by its phase's own repair, whose start carries the news; and no suspension that
 // holds is over its agent (suspensionHolds): the operator's or the controller's
 // (supervise.SuspendSource.Holds), which no start the daemon queues gets past. A claim an idle pod
 // release suspended takes the news, and the start that carries it wakes the claim as any start
-// wakes one. Both readers state it through this: the reconcile and the architect's summary over
-// the claim the record holds (RecordedClaimTakesNews), and the daemon's start over the claim its
-// machine holds.
+// wakes one. A phase worker's entry is the entry of its own step's run, the run its claim works
+// (ReadOwedHolders, EntryRuns), so where two claims of one role work steps of two tasks, each is
+// weighed at its own step's entry; an architect's is its own phases row. Both readers state it
+// through this: the reconcile and the architect's summary over the claim the record holds
+// (RecordedClaimTakesNews, at OwedHolder.Entry), and the daemon's start over the claim its machine
+// holds, at the entry of the run that claim runs (Store.RunOfClaim).
 func NewsClaimTakes(given, entry int64, state supervise.ClaimState, suspensionHolds bool) bool {
 	return given == entry && !ClaimEnded(state) && !suspensionHolds
 }

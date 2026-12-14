@@ -220,7 +220,7 @@ func TestOnlyTheSignOffAndTheMergeWaitForDispatch(t *testing.T) {
 // holds exactly one record of testing for that run, ended, under the id its start wrote.
 func TestTheDaemonRestartsInTheMiddleOfAStep(t *testing.T) {
 	t.Parallel()
-	r := newStepRecordsRig(t, 1)
+	r := newStepRecordsRig(t, 1, (*stepRecordsRig).seedStoredDefaultReviewJoin)
 	r.plan()
 	r.implement()
 	tester := r.worker(claim.RoleTester)
@@ -233,11 +233,18 @@ func TestTheDaemonRestartsInTheMiddleOfAStep(t *testing.T) {
 		}
 		return nil
 	})
+	// The reviewer starts with the tester on the same head, takes its task while the tester works,
+	// and its pane too outlives the daemon and connects to the new one.
+	reviewer := r.worker(claim.RoleReviewer)
+	reviewer.take()
 	r.restart()
 	// A restarted daemon knows no model until the agent answers again (supervise.StreamAnswered).
 	tester.ownTurn()
-	r.finish(tester, "test", testCompletion(stepRecordsHead), phase.Reviewing)
-	r.review("APPROVED", phase.Accepting)
+	r.finish(tester, "test", testCompletion(stepRecordsHead), phase.Testing)
+	reviewer.ownTurn()
+	reviewer.endTurn()
+	r.approve(reviewer, r.number)
+	r.waitPhase(phase.Accepting)
 	r.accept()
 	r.retro()
 	r.merge()
@@ -601,14 +608,28 @@ func (r *stepRecordsRig) rollBackStepKey() {
 // (docs/kubernetes.md, "Rolling back the release whose owner's plan picks the steps"), which drops
 // the plan's tables and columns, so the roll forward creates them again empty. The way back of the
 // key of a phases row by its step runs before it (rollBackStepKey,
-// the last paragraph of its migration's header), since this one drops step_task and step_place
-// and that key with them. The migrations above the phase key already ran through
-// rollBackAboveTheStepKey, or, for plan roles, rollBackPlanRoles after the reads.
-// This helper runs the remaining selected plan-table conversions, including outbox kinds before
-// task copies, which rewrites its kind check and drops branch.
+// the last paragraph of its migration's header), since this one drops step_task and step_place,
+// and that key with them. The ways back of the later migrations of those tables run too, newest
+// first as their migrations' headers give them, before it, but for those above the key by step,
+// which run in rollBackAboveTheStepKey, including join reports, or, for plan roles, in
+// rollBackPlanRoles after the reads.
+// This helper first drops plan_steps.together and deletes that migration's version row.
+// It then runs the outbox kinds' way back, which restores outbox_kind_check from the table's rows.
+// That way back drops the outbox's foreign key to outbox_kinds, then drops the table and deletes
+// its version row: that migration stands above the task copies', whose way back writes the check
+// again, and run while the outbox kinds' version stayed recorded, that way back would leave the
+// check and the foreign key together. Then the task copies', in the header of the one whose name
+// ends _task_copies.up.sql, which drops plan_tasks.branch, plan_tasks.join_conflicts and
+// plan_branches and deletes its version row; then the name of each step's agent, in the header of
+// the one whose name ends _plan_step_agent.up.sql, which drops plan_steps.agent and deletes its
+// version row; and then the givers of a plan version's, in the header of the one whose name ends
+// _plan_earlier_givers.up.sql. So the roll forward adds their columns and table again to the
+// tables it creates, which this release reads, and puts the outbox kinds' table and foreign key
+// back: left standing, a version row would keep its migration from running again, and every read
+// of the plan rows would fail.
 func (r *stepRecordsRig) rollBackOwnersPlans() {
 	r.t.Helper()
-	for _, suffix := range []string{"_outbox_kinds.up.sql", "_task_copies.up.sql", "_plan_step_agent.up.sql", "_plan_earlier_givers.up.sql", inFlightPlanMigration} {
+	for _, suffix := range []string{"_plan_step_together.up.sql", "_outbox_kinds.up.sql", "_task_copies.up.sql", "_plan_step_agent.up.sql", "_plan_earlier_givers.up.sql", inFlightPlanMigration} {
 		r.exec(strings.ReplaceAll(wayBackOf(r.t, suffix), "<PROJECT>", r.cfg.Project))
 	}
 }

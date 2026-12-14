@@ -254,6 +254,37 @@ func TestAPlannedKeyedStepReadsTheRunsOfItsRole(t *testing.T) {
 	}
 }
 
+// A plan's step word that joins steps that run together with `+` (`tester+reviewer`) is taken by
+// the plan route, and the steps read answers each of its steps at a place of its own, named by its
+// own word, standing where the runs of that step stand: the tester at place 2 running, the reviewer
+// at place 3 passed, beside it. The fault is the joined word read as one planned step, which no
+// run's role is and whose place shifts each step after it (its control: issueStepTasks with the
+// word uncut, under which the read answers three planned steps, the second not started).
+func TestAPlannedJoinIsEachOfItsStepsAtAPlaceOfItsOwn(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	daemon := daemonSessionOf("LEG")
+	issue := createTestIssue(t, handler, "LEG", "A plan whose tester and reviewer run together")
+	putPlanRecordOK(t, handler, issue, uuid.NewString(), map[string]any{
+		"actor": daemon, "generation": 1, "source": "default",
+		"tasks": []map[string]any{{"id": "default", "steps": []string{"implementer", "tester+reviewer", "acceptance:owner"}, "needs": []string{}}},
+	})
+	end := func(run, role string, place, minute int) {
+		putStepOK(t, handler, issue, run, map[string]any{"actor": daemon, "task": "default", "step": place, "kind": "step",
+			"role": role, "generation": 1, "result": "passed", "ended_at": at(minute)})
+	}
+	end(startRun(t, handler, "LEG", issue, "default", "implementer", 1, 1, at(0)), "implementer", 1, 5)
+	startRun(t, handler, "LEG", issue, "default", "tester", 2, 1, at(10))
+	end(startRun(t, handler, "LEG", issue, "default", "reviewer", 3, 1, at(10)), "reviewer", 3, 15)
+	tasks := stepsTasks(readSteps(t, handler, issue))
+	if len(tasks) == 0 {
+		t.Fatalf("the steps of %s list no task", issue)
+	}
+	if got, want := tasks[0].Planned, []string{"1 implementer passed", "2 tester running", "3 reviewer passed", "4 acceptance:owner not started"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the planned steps = %q, want %q: each step of tester+reviewer at a place of its own", got, want)
+	}
+}
+
 // A plan write records each task's needs as the ids it names, and answers them; a task written
 // with no needs answers them null. A need that names no task of the plan is refused, and nothing
 // is written. The fault is a node that holds a need no task of it answers to; the control is a

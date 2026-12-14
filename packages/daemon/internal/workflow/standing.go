@@ -736,14 +736,14 @@ func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.Ph
 	words := plan.Words(record.NamedSteps(w.Steps))
 	switch place.Kind {
 	case record.PlaceMerge:
-		at.lines = lines + stepsLine(words, w.Merges, w.RetroBesideMerge)
+		at.lines = lines + stepsLine(words, w.Steps, w.Merges, w.RetroBesideMerge)
 		return at, nil
 	case record.PlaceRetro:
-		at.lines, at.owners = lines+stepsLine(words, w.Merges, w.RetroBesideMerge), ownersText(strings.TrimSpace(w.Text))
+		at.lines, at.owners = lines+stepsLine(words, w.Steps, w.Merges, w.RetroBesideMerge), ownersText(strings.TrimSpace(w.Text))
 		return at, nil
 	}
 	lines += fmt.Sprintf(" Step %d of %d: %s.", place.Position, len(w.Steps), words[place.Position-1])
-	lines += stepsLine(words, w.Merges, w.RetroBesideMerge)
+	lines += stepsLine(words, w.Steps, w.Merges, w.RetroBesideMerge)
 	if place.Position == 1 {
 		lines += startsFrom(w.Needs) + joinToRepair(issue.Key, w.Branch, at.where, w.Needs, told)
 	}
@@ -905,25 +905,34 @@ func approvalStands(pr record.PullRequest) bool {
 
 // stepsLine is ` Steps: 1 <role>, 2 <role>, ….`: each step of a task by its place, words, the steps
 // as its plan writes them (plan.Words), in the order they run, each at its place from 1
-// (Walk.Steps). Where merges, the task is the one that merges (Walk.Merges), whose line ends with
+// (Walk.Steps). The steps that run together, steps' joins (record.PlanStep.Together), are written
+// with ` + ` between them in place of the comma, each still at its own place: `3 tester + 4
+// reviewer`. Where merges, the task is the one that merges (Walk.Merges), whose line ends with
 // Legion's retro and merge after its last step, and so does this line:
 // ` Steps: 1 <role>, 2 <role>, … then Legion's retro and merge.` A run of the retro beside the
 // merge (besideMerge) ends it ` then Legion's merge, with Legion's retro beside it.`: the last
 // step's pass starts both, and the merge waits for no retro. Any other task is done when its last
 // step passes, and its line ends there.
-func stepsLine(words []string, merges, besideMerge bool) string {
-	named := make([]string, len(words))
+func stepsLine(words []string, steps []record.PlanStep, merges, besideMerge bool) string {
+	var named strings.Builder
 	for i, word := range words {
-		named[i] = fmt.Sprintf("%d %s", i+1, word)
+		switch {
+		case i == 0:
+		case i < len(steps) && steps[i].Together:
+			named.WriteString(" + ")
+		default:
+			named.WriteString(", ")
+		}
+		fmt.Fprintf(&named, "%d %s", i+1, word)
 	}
 	if !merges {
-		return fmt.Sprintf(" %s: %s.", stepsLabel, strings.Join(named, ", "))
+		return fmt.Sprintf(" %s: %s.", stepsLabel, named.String())
 	}
 	after := "Legion's retro and merge"
 	if besideMerge {
 		after = "Legion's merge, with Legion's retro beside it"
 	}
-	return fmt.Sprintf(" %s: %s then %s.", stepsLabel, strings.Join(named, ", "), after)
+	return fmt.Sprintf(" %s: %s then %s.", stepsLabel, named.String(), after)
 }
 
 // startsFrom tells the first step which needed tasks supply its working copy's starting work

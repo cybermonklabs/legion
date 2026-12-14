@@ -102,6 +102,7 @@ go_test(
         "handoff_admission_test.go",
         "handshake_test.go",
         "harness_test.go",
+        "identity_joined_review_test.go",
         "identity_test.go",
         "interrupted_test.go",
         "issue_close_test.go",

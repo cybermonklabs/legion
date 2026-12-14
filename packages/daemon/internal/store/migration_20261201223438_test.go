@@ -145,12 +145,7 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 // leaves neither version row, rather than failing on the defects table block B dropped and
 // stranding its own version. Block B has taken the done-by-checks version row, so the statements
 // that read the defects table and restore the two kind checks are guarded off, and the
-// unconditional deletes, the column drop and the version-row delete still run. The store is
-// migrated through 20261204000400_tree_run, and the way back of each migration above this one that
-// it recorded runs first, newest first, as a rollback past them runs them
-// (runTheWaysBackFromTheTreeRunThroughTheTaskCopies). The store holds no migration above
-// 20261204000400, so no way back of one runs here. So the release before done-by-checks is the
-// database of every migration below 20261201223437.
+// unconditional deletes, the column drop and the version-row delete still run.
 //
 // It fails on the migration before the guard: the way back's first notice reads the dropped
 // defects table and the whole transaction rolls back with SQLSTATE 42P01.

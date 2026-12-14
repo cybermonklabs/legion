@@ -724,12 +724,13 @@ export async function readBuild(runtime: {
  * it goes straight to the daemon with no record or commit lookup, with the look_id it gives or
  * none. Without it, the tool reads the issue's record for its claim: a completion carrying a plan
  * rating and no verdict whose record says the claim serves a retro of no phase
- * (`completionRetroReport`), after the close or beside the merge, is posted as that retro's
- * report with no handoff or commit lookup; every other call without check_opened_at follows the
- * step completion path and reads the phase the record names for the claim's completion
- * (`completionPhase`) to find its handoff, refusing a record that names none. Neither the role
- * nor the issue's phase decides the call's meaning. The daemon selects the call again from its
- * own snapshot, and decides the check's state, its role, whether the look id is the current
+ * (`completionRetroReport`), after the close or beside the merge (in `merging`, or in `verifying`
+ * while the merged issue waits for its close), is posted as that retro's report with no handoff or
+ * commit lookup; every other call without check_opened_at follows the step completion path and
+ * reads the phase the record names for the claim's completion (`completionPhase`) to find its
+ * handoff, refusing a record that names none. Neither the role nor the issue's phase decides the
+ * call's meaning. The daemon selects the call again from its own snapshot, and decides the check's
+ * state, its role, whether the look id is the current
  * look's and the last-look wake rules; a plan rating is sent as given.
  */
 export async function executePhaseOp(
@@ -1136,10 +1137,12 @@ async function completeHandoff(
   const record = await recordFrom(daemon, claim.issue, claim.claimToken);
   // A completion carrying a rating of the plan and no verdict, from a claim the daemon's record
   // says serves a retro Legion runs as a task of no phase (the retro after a close, or the retro
-  // beside the merge), is that retro's report. Neither retro writes a handoff or pushes anything,
-  // so no record or commit is looked up. The descriptor is read before any phase is asked for and
-  // names no phase: a record that says false, or says nothing, sends the call down the step path
-  // below, which reads `completionPhase` alone. The daemon selects the call again from its own
+  // beside the merge, which goes on while a failed merger's claim holds the issue in merging and
+  // after the merge while the issue waits in verifying for its close, as the daemon gives its task:
+  // record.RetroTaskHolds), is that retro's report. Neither retro writes a handoff or pushes
+  // anything, so no record or commit is looked up. The descriptor is read before any phase is asked
+  // for and names no phase: a record that says false, or says nothing, sends the call down the step
+  // path below, which reads `completionPhase` alone. The daemon selects the call again from its own
   // snapshot when it arrives.
   if (record.completionRetroReport === true && rating !== undefined && args.verdict === undefined) {
     if (args.failed_tasks !== undefined) {

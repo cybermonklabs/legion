@@ -96,7 +96,7 @@ export const UNATTESTED_PLAN = PlanRequest.parse({
   blocks: [task("rig-a", { steps: "implementer" })],
 });
 /** The key a step role takes in the attestation probe's step word: acceptance's, the one key this
- * release carries out for that role (packages/daemon's plan/validate.go stepReasons refuses
+ * release carries out for that role (packages/daemon's plan/validate_steps.go stepReasons refuses
  * acceptance with no key, and plan.go's movesBack walks it as `acceptance:owner`), the word the
  * project's default steps use. Every other role is probed by its bare name. */
 const ROLE_KEYS: Readonly<Record<string, string>> = { acceptance: "owner" };

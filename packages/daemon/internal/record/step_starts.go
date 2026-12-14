@@ -242,11 +242,18 @@ func RunWorker(project, issue string, role claim.Role, run Run, found bool) (cla
 }
 
 // RunOfStep is the first of runs that is of issue at the place of step, a running step of issue
-// (Issue.Running): of step's task, at the kind and the position of its place (TaskPlace.StepPlace);
-// and true. It is the zero Run and false where runs hold none there: a step whose run is not among
-// them, such as a merge GitHub made, which no agent runs and the store keeps no run of.
+// (Issue.Running): of step's task, at the kind and the position of its own place (RunningStep.At,
+// TaskPlace.StepPlace), the place where the task stands (RunningStep.Place) for a step that names
+// none; and true. A later step of a join stands at the place of the join's first step and runs at
+// its own, so it reads its own run, never the run of the join's first step. It is the zero Run and
+// false where runs hold none there: a step whose run is not among them, such as a merge GitHub
+// made, which no agent runs and the store keeps no run of.
 func RunOfStep(runs []Run, issue string, step RunningStep) (Run, bool) {
-	place := step.Place.StepPlace(step.Task)
+	at := step.At
+	if at == (TaskPlace{}) {
+		at = step.Place
+	}
+	place := at.StepPlace(step.Task)
 	for _, run := range runs {
 		if run.Ref.Issue() == issue && run.Ref.Place() == place {
 			return run, true
@@ -429,15 +436,42 @@ var phaseOrderSQL = builtSQL(func() string {
 }())
 
 // stepStandsFence is the shared fence of a start or delivery: the actual claim token runs an open
-// run of issue at generation in current, and its task is neither held nor stopped. issue,
-// generation, token and current are SQL expressions; taskMatches is the condition on the run's
-// task that follows them, empty for a reader with no selected task (queuedStartStandsSQL writes
-// the queued plan task's, where an empty name keeps legacy starts claim-scoped).
+// run of issue at generation in current, and its task is neither held nor stopped. A run belonging
+// to the task's current join stands at its lead run's stored role's phase, or its lead plan step's
+// phase before that run starts, and ceases to stand when its own report is taken. Other runs keep
+// their stored role's phase. issue, generation, token and current are SQL expressions; taskMatches
+// is the condition on the run's task that follows them, empty for a reader with no selected task
+// (queuedStartStandsSQL writes the queued plan task's, where an empty name keeps legacy starts
+// claim-scoped).
 func stepStandsFence(issue, generation, token, current, taskMatches string) string {
 	runPhase := `case r.kind when 'retro' then 'retro' when 'merge' then 'merging'
 		when 'step' then case ` + runRoleSQL("r") + string(stepRolePhasesSQL) + ` else null end`
-	return `exists (select 1 from step_starts r where r.issue = ` + issue + ` and r.generation = ` + generation + `
-		and r.claim = ` + token + ` and r.run = 'open' and (` + runPhase + `) = ` + current + taskMatches + `
+	leadPhase := `case joined.lead_role` + string(stepRolePhasesSQL) + ` else null end`
+	return `exists (select 1 from step_starts r
+		left join lateral (select coalesce(nullif((select lr.role from step_starts lr
+				where lr.issue = t.issue and lr.generation = t.generation and lr.task = t.task
+					and lr.kind = 'step' and lr.place = t.position
+					and (lr.run = 'open' or t.position = any(t.join_reported))
+				order by (lr.run = 'open') desc, lr.starts desc limit 1), ''), lead.role) as lead_role, t.join_reported
+			from plan_tasks t
+			join plan_steps lead on lead.issue = t.issue and lead.generation = t.generation
+				and lead.task = t.task and lead.position = t.position
+			where t.issue = r.issue and t.generation = r.generation and t.task = r.task
+				and t.running_kind = 'step' and r.kind = 'step' and r.place >= t.position
+				and exists (select 1 from plan_steps following where following.issue = t.issue
+					and following.generation = t.generation and following.task = t.task
+					and following.position = t.position + 1 and following.together)
+				and exists (select 1 from plan_steps own where own.issue = t.issue
+					and own.generation = t.generation and own.task = t.task and own.position = r.place)
+				and not exists (select 1 from plan_steps gap where gap.issue = t.issue
+					and gap.generation = t.generation and gap.task = t.task
+					and gap.position > t.position and gap.position <= r.place and not gap.together)
+		) joined on true
+		where r.issue = ` + issue + ` and r.generation = ` + generation + `
+		and r.claim = ` + token + ` and r.run = 'open'
+		and (case when joined.lead_role is not null then (` + leadPhase + `)
+			else (` + runPhase + `) end) = ` + current + taskMatches + `
+		and (joined.lead_role is null or not r.place = any(joined.join_reported))
 		and not exists (select 1 from plan_tasks t where t.issue = r.issue and t.generation = r.generation
 			and t.task = r.task and t.state in ('held', 'stopped')))`
 }
@@ -762,15 +796,14 @@ func (s *Postgres) RunOfEntry(ctx context.Context, tx pgx.Tx, issue string, gene
 // run they resolved (RunOfClaim, RunOfEntry).
 func (r Run) Phase() (phase.Phase, bool) { return pods.RunPhase(r.Ref.kind, r.Role) }
 
-// StepStands says whether token runs an open run of issue at generation whose place's phase is at
-// (pods.RunPhase, the phase Run.Phase reads of a run, from the role it stores) and whose task is not
-// held: its task row is neither held nor stopped (plan_tasks.state; a held task's run stays open
-// while its hold stands, and a stop ends its task's run), and a run with no plan rows has no task
-// row to hold. It is the one check of whether a delivery or a start queued for the phase at, on run
-// generation, is still the work of its claim: the supervisor drops a delivery, and refuses a start's
-// launch, that it answers false for (supervise.Deps.StepStands, the daemon's
-// workflowRuntime.stepStands), and the outbox finishes a start row it answers false for without
-// acting. It reads the runs and the task rows, never the copy of the issue's phase.
+// StepStands says whether token runs an open run of issue at generation whose standing phase is at
+// and whose task is not held or stopped. A run at a join stands at the lead step's phase while its
+// own report remains untaken; another run's phase is the phase of its stored role (Run.Phase).
+// A run with no plan rows has no task row to hold. It is the shared check of whether a delivery or
+// a start queued for at, on generation, is still the work of its claim: the supervisor drops a
+// delivery, and refuses a start's launch, that it answers false for (supervise.Deps.StepStands,
+// the daemon's workflowRuntime.stepStands), and the outbox finishes a start row it answers false
+// for without acting. It reads the runs and the task rows, never the copy of the issue's phase.
 func (s *Postgres) StepStands(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, at phase.Phase) (bool, error) {
 	var stands bool
 	if err := tx.QueryRow(ctx, string(stepStandsSQL), issue, int64(generation), string(token), string(at)).Scan(&stands); err != nil {

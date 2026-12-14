@@ -163,8 +163,8 @@ func TestTheRetroTaskOfAnOpenIssueWhosePullRequestMergedNamesReportDefect(t *tes
 // merged into main, whose retro phase task carries openMergedFindingsClause and names no root
 // architect's topic. Each merges in testing, after the implementer's move on, which no merge into
 // another issue's branch lets the issue make (record.LetsImplementationMove), and walks on from
-// there to its retro by the moves walkTo makes (retroRig.walkTo, which starts its walk at
-// implementing).
+// there to its retro by the moves walkTo makes (retroRig.walkTo, which starts its walk at the
+// issue's current place).
 func TestAStackedRetroSendsItsFindingsToTheRootArchitect(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

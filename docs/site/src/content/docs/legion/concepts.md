@@ -259,6 +259,8 @@ An agent that needs a reserved name instead gets a numbered name such as `implem
 A step keeps its stored name when its agent belongs to that step's role, unless another configured role reserves that name.
 Otherwise it uses the step role's own claim.
 The shared key records identity, but does not implement arbitrary cross-role session reuse.
+This release refuses every join written with `+`, through the same plan check used by the
+project loader for `default_steps`. The grammar and stored plans retain their join marks.
 The owner writes the plan as the issue's `plan.md` document, with one `plan_task` block such as
 `:::plan_task{#a steps="implementer reviewer"}` whose text says what the task must deliver, and
 gives that version to Legion with the `legion` tool's `register_plan` before the issue's work
@@ -379,9 +381,10 @@ review.
 An issue with a live binding in `accepting`, `retro` or `merging` gives no slot back for a link wait.
 A parent that its open children stop moves into `awaiting_children` and gives its slot back, also
 after its approval, and comes back through the line.
-A parent that Legion holds before its retro for the issues beneath it holds no slot while the hold
-stands. When its retro starts, a parent with a live binding takes a slot again before the start
-can be claimed.
+A parent that Legion holds for the issues beneath it holds no slot while the hold stands.
+On a new run, that hold is before both the merge and the retro.
+At release, a parent with a live binding takes its slot before the merger's start can be claimed.
+On an old run, it takes the slot before the retro phase's start can be claimed instead.
 
 A wait on another issue in a phase that keeps a slot is the exception: a started issue that Dispatch shows
 blocked by an issue that is not `done`, or whose own first phase waits on an open child under
@@ -796,11 +799,11 @@ Legion uses GitHub's own review mechanisms rather than labels:
 
 ## The merge
 
-When the issue's steps have passed — in the default steps, the reviewer has approved and the
-architect has accepted — the merger, which the last step's pass starts together with the retro and
-which waits for no retro, reads each pull request of the issue and merges it itself, a linked one
-only where an approval stands at its head, as the implement App and at the head it read, which it
-names as
+When the issue's steps have passed — in the default steps, the tester has passed, the reviewer has
+approved and the architect has accepted — the merger, which the last step's pass starts together
+with the retro and which waits for no retro, reads each pull request of the issue and merges it
+itself, a linked one only where an approval stands at its head, as the implement App and at the
+head it read, which it names as
 the head GitHub must match (`gh pr merge <n> --squash --match-head-commit <head>`). On a base with
 a merge queue it enqueues the pull request instead, with GraphQL `enqueuePullRequest` and the same
 head as `expectedHeadOid`, and watches the pull request until GitHub merges it or takes it out of
@@ -998,6 +1001,8 @@ A gap found before that goes back as any gap does, and in `accepting` by the own
 The retro reports defects or findings from its evidence read.
 It moves no work back, for any cause, and holds neither the merge nor the close.
 Its task and its skill say where each defect goes.
+For an open issue whose own pull request merged, it reports a missing `before_merge` pass with `report_defect`.
+The checks themselves can still hold the close until their required passes stand.
 A next change for repository work opens a new pull request of the same issue, on the same branch `legion/<KEY>`.
 Legion first moves the branch to the head of the base of the merge the change starts from, the newest merge of the run in the issue's own repository; where the run merged nothing there, Legion does not move the branch, and makes it at the default branch only where GitHub has none.
 It runs the default steps, or the steps of a plan that its owning architect gives before its first step.

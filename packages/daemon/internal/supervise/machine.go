@@ -787,13 +787,15 @@ type Claim struct {
 	// forget clears it with the session (forgetStored). No other code writes it. The store keeps it
 	// in claims.agent_resume_generation.
 	AgentResumeGeneration uint64
-	// ReviewLaunchHead is the head a reviewer's launch gave it (runtime.SpawnSpec.ReviewHead, ""
+	// ReviewLaunchHead is the head a review role's launch gave it (runtime.SpawnSpec.ReviewHead, ""
 	// for a launch given none), and ReviewLaunchGeneration that launch's generation: the one
-	// commit the reviewer's process reads (LEGION_REVIEW_HEAD), which nothing changes while the
-	// process runs. spawnSpec sets both for a reviewer, and they reach the store with the write
-	// that records the process the launch started (launchNow), so a daemon that restarts and
-	// re-adopts a live reviewer knows which head its process reads (reviewHeadHolds). A
-	// generation other than the claim's own — 0 on a row whose columns hold
+	// commit the review role's process reads (LEGION_REVIEW_HEAD), which nothing changes while the
+	// process runs. spawnSpec sets both for the reviewer and every role of type review the
+	// deployment or the claim's issue's plan defines (Machine.reviewsRecordedHead), and they reach
+	// the store with the write that records the process the launch started (launchNow), so a daemon
+	// that restarts and re-adopts a live review role knows which head its process reads
+	// (reviewHeadHolds). A generation other than the
+	// claim's own — 0 on a row whose columns hold
 	// null, as a release before this one leaves them, which the store reads as "" and 0 — says
 	// nothing of the process the claim records, whose next task waits for a launch at the record's
 	// head. Every other role leaves both empty. The store keeps them in the nullable
@@ -1494,6 +1496,11 @@ type Timeouts struct {
 	ClaimWrite time.Duration
 }
 
+// PendingTaskHold is the hold source a claim's machine names its pending task by when it asks
+// Deps.DeliveryWaits whether that task waits, and when it ends that hold (Deps.DeliveryHoldEnds).
+// A machine holds at most one pending task, so one source serves it, whatever id the task carries.
+const PendingTaskHold = "the claim's pending task"
+
 // Deps is what a machine is built from.
 type Deps struct {
 	Runtime  runtime.Runtime
@@ -1568,6 +1575,14 @@ type Deps struct {
 	// before the task (adopts). nil, for a daemon with no workflow or no GitHub Apps, adopts
 	// nothing.
 	Identity func(ctx context.Context, role claim.Role, issue string) (runtime.GitIdentity, error)
+	// RoleCommits says whether a claim's role commits to its issue's shared working copy in its
+	// phase, by the definition the issue's plan in force gives the role, else the deployment's or
+	// Legion's (plan.RoleCommits, internal/daemon's roleCommits): a phase task of one that does
+	// adopts the working copy (adopts), and one that does not is a review role
+	// (reviewsRecordedHead). The machine asks it at most once for each launch and each phase entry
+	// of its tasks, and not for a launch whose spec carries the answer (roleCommits). Nil reads
+	// Legion's built-in roles alone.
+	RoleCommits plan.RoleCommits
 	// IssueInTurn names a claim of the adoption's issue other than the adopting one whose turn or
 	// send holds adoption of the working copy the adoption is of, and reports whether there is one.
 	// A working copy can be shared by the roles of an issue, so a task that would adopt it waits
@@ -1579,16 +1594,38 @@ type Deps struct {
 	// turn is in another task's working copy holds nothing, and one whose working copy its machine
 	// does not know holds every copy of its issue. nil holds no delivery back.
 	IssueInTurn func(adoption AdoptionCopy) (claim.Token, bool)
-	// ReviewHead is the head of the reviewer's pull request as the daemon's record holds it now, ""
-	// where it records none (internal/daemon's workflowRuntime.reviewHead): the head a reviewer's
-	// task is for. A reviewer's launch is given the head its spec names
-	// (runtime.SpawnSpec.ReviewHead) as the commit it reviews, and nothing changes that while its
-	// process runs, so a reviewer's task, and a message the daemon holds for it (ReviewHeadHolds),
-	// goes only to a process launched at the head this answers, and a process launched at another
-	// is replaced first, on its session (reviewHeadHolds, ReviewHeadMoved), as is one that ran a
-	// turn while this answered another head (reviewTurnEnded). It is asked only of a reviewer.
-	// nil asks nothing and holds nothing back.
-	ReviewHead func(ctx context.Context, issue string, token claim.Token) (string, error)
+	// DeliveryWaits is the wait the delivery source of c waits on, unsent, for a reason of the
+	// daemon's that nothing of the claim records, and nil where it waits on none: a review role the
+	// deployment or the issue's plan defines works only in an issue pod whose role-init prepares
+	// its recorded review commits, so a task for one whose process runs in a pod that lacks it
+	// waits for the pod that replaces it (internal/daemon's reviewRolePods, whose wait names the pod
+	// and the capability). reviews is the caller's answer to whether c's role is a review role on
+	// its issue (plan.ReviewWorker over the claim's roleCommits), so the wait reads no role's
+	// definition. source names the held thing, so the daemon holds one record for each: a machine
+	// names its pending task by PendingTaskHold, the one source it has, since it holds at most one
+	// pending task and a take-back gives that task a new id; the outbox names each row by its own
+	// id (deliverHeld). The task stays pending and charged nothing, and the next decision asks
+	// again (sendPending). nil holds no delivery back.
+	DeliveryWaits func(c Claim, reviews bool, source string) error
+	// DeliveryHoldEnds ends the hold DeliveryWaits recorded for source, where the machine retires
+	// its pending task (retirePendingWithCompletion, with PendingTaskHold): nothing of that task
+	// waits on the pod now, so the daemon's record of what waits, and the moment it began, keeps
+	// the claim's other holds alone (internal/daemon's reviewRolePods.release). nil records nothing
+	// to end.
+	DeliveryHoldEnds func(c Claim, source string)
+	// ReviewHead is the head of the pull request a review claim reviews as the daemon's record holds
+	// it now, "" where it records none (internal/daemon's workflowRuntime.reviewHead): that of the
+	// task of the step the claim's agent runs as role, or the issue's pull request when the agent
+	// runs no step. A running step of another role reads no head. A review role's launch is given
+	// the head its spec names (runtime.SpawnSpec.ReviewHead) as the commit it reviews, and nothing
+	// changes that while its process runs, so a review role's task,
+	// and a message the daemon holds for it (ReviewHeadHolds), goes only to a process launched at
+	// the head this answers, and a process launched at another is replaced first, on its session
+	// (reviewHeadHolds, ReviewHeadMoved), as is one that ran a turn while this answered another head
+	// (reviewTurnEnded). It is asked only of a review role (reviewsRecordedHead): the reviewer,
+	// or a role of type review the deployment or the issue's plan defines. nil asks nothing and
+	// holds nothing back.
+	ReviewHead func(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, error)
 	// IssueBackgroundWork names a live claim holding the adoption: a claim of the adoption's issue
 	// whose agent may work in the working copy the adoption is of (ClaimView.MayWorkIn), or the
 	// adopting claim itself, whatever copy it works in. nil holds no delivery. A hold that awaits
@@ -2313,6 +2350,11 @@ type Machine struct {
 	reviewRaising   bool
 	reviewRaisedFor reviewAt
 	reviewRefused   string
+	// committing is the claim's role's answer to Deps.RoleCommits for the launch and the pending
+	// task's phase entry it was given for or read for (roleCommits): memory only, so a machine a
+	// restart rebuilt reads it again. A rebuild after a refused write keeps it: its generation and
+	// entry fence it to the launch and the entry it answers.
+	committing rolePhase
 	// refusedEarlierRelease is the generation at which the fence refused the registration of a
 	// process an earlier release started, for a claim that records a session and no file
 	// (markRollEdge), and 0 where no such refusal is outstanding. Such a process is a fresh agent
@@ -5806,8 +5848,22 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 	// The head this launch's process will work at, which a build at a later generation replaces.
 	// It reaches the store with the write that records the process the launch started (launchNow);
 	// a try that never starts leaves the head of a generation no process runs at, which no send
-	// reads, since a send reads it only of the process the claim records (reviewHeadHolds).
-	if m.claim.Role == claim.RoleReviewer {
+	// reads, since a send reads it only of the process the claim records (reviewHeadHolds). Whether
+	// the claim's role commits in its phase, and so whether it reviews a recorded head, is the
+	// launch's own answer where the builder gave one (runtime.SpawnSpec.PhaseCommits), kept for this
+	// launch's generation and its pending task's entry as a read of it is, so the process it starts
+	// is judged by the definition of its role the launch was built by (roleCommits); a builder that
+	// gave none has it read here. The spec carries that one answer to the runtime either way, which
+	// so reads it no second time (sandbox's Runtime.prepare).
+	if spec.PhaseCommits.Known {
+		m.committing = rolePhase{generation: m.claim.Generation, entry: m.roleEntry(), commits: spec.PhaseCommits.Commits, read: true}
+	}
+	commits, err := m.roleCommits(ctx)
+	if err != nil {
+		return runtime.SpawnSpec{}, fmt.Errorf("build the launch of %s: %w", m.claim.Token, err)
+	}
+	spec.PhaseCommits = runtime.PhaseCommits{Known: true, Commits: commits}
+	if plan.ReviewWorker(m.claim.Role, commits) {
 		m.claim.ReviewLaunchHead, m.claim.ReviewLaunchGeneration = spec.ReviewHead, m.claim.Generation
 		// A launch that gave the reviewer a head other than the one a relaunch was raised for read
 		// a record that had moved on from that head, and says nothing of it: the refusal of a second

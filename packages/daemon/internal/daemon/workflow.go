@@ -1894,6 +1894,13 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 // task text is the workflow's prose. The phase is typed data, persisted with the delivery, and no
 // path rewrites it.
 //
+// The steps of a join stand at the phase of its first step, `testing` for tester+reviewer, so the
+// issue stays in it while a step that has reported waits for the other. So a task of the tester or
+// the reviewer is judged by the claim's own run too, never by the issue's phase: a task queued for
+// a step whose run has ended, one a provider error took back among them, holds no longer, since the
+// ladder would hand its agent the work it has reported. A start names no task (supervise's
+// startHolds, a delivery with no id), and is judged by the same read of its claim's run.
+//
 // A claim on an issue the daemon does not record holds too. The workflow never deletes an issue,
 // so there is no record only for a claim the workflow never made — the operator's own spawn, whose
 // issue key need not be an issue key at all.
@@ -1916,7 +1923,13 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 			stands = false
 			return nil
 		}
-		if stands, err = stepStandsIn(ctx, tx, w.records, c.Issue, generation, c.Token, d.Phase); err != nil || !stands {
+		if stands, err = stepStandsIn(ctx, tx, w.records, c.Issue, generation, c.Token, d.Phase); err != nil {
+			return err
+		}
+		if !stands && d.ID == "" {
+			stands, err = reportedJoinedStartStands(ctx, tx, w.records, *issue, generation, c, d)
+		}
+		if err != nil || !stands {
 			return err
 		}
 		// A task of an entry its claim's run has left is dropped rather than sent, the rule the
@@ -1949,6 +1962,54 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 		return false, fmt.Errorf("read %s for the step of its task: %w", c.Issue, err)
 	}
 	return stands, nil
+}
+
+// reportedJoinedStartStands preserves a start that brings a reported joined worker back while its
+// task still stands at that join. It never admits a queued task: those must not repeat the report.
+func reportedJoinedStartStands(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, generation uint64, c supervise.Claim, d supervise.Delivery) (bool, error) {
+	if c.Role != claim.RoleTester && c.Role != claim.RoleReviewer {
+		return false, nil
+	}
+	run, found, err := records.RunOfClaim(ctx, tx, issue.Key, generation, c.Token)
+	if err != nil || !found {
+		return false, err
+	}
+	if run.Mark != record.RunOpen || run.Role != c.Role || run.Ref.Kind() != record.PlaceStep ||
+		d.PlanTask != "" && d.PlanTask != run.Ref.Task().String() || d.Role != "" && d.Role != run.Role {
+		return false, nil
+	}
+	stored, err := records.Plan(ctx, tx, issue.Key, generation)
+	if err != nil || stored == nil {
+		return false, err
+	}
+	task, found := stored.TaskOf(run.Ref.Task().String())
+	if !found || task.State != record.TaskRunning || task.Place.Kind != record.PlaceStep ||
+		!slices.Contains(task.JoinReported, run.Ref.Position()) {
+		return false, nil
+	}
+	steps := stored.Steps[task.Task]
+	lead := slices.IndexFunc(steps, func(step record.PlanStep) bool { return step.Position == task.Place.Position })
+	if lead < 0 || lead+1 >= len(steps) || !steps[lead+1].Together {
+		return false, nil
+	}
+	end := lead + 1
+	for end+1 < len(steps) && steps[end+1].Together {
+		end++
+	}
+	if run.Ref.Position() < steps[lead].Position || run.Ref.Position() > steps[end].Position {
+		return false, nil
+	}
+	leadRole := claim.Role(steps[lead].Role)
+	leadRun, found, err := records.LatestRun(ctx, tx, issue.Key, task.Place.StepPlace(task.Task))
+	if err != nil {
+		return false, err
+	}
+	if found && leadRun.Ref.Generation() == generation &&
+		(leadRun.Mark == record.RunOpen || slices.Contains(task.JoinReported, task.Place.Position)) {
+		leadRole = leadRun.Role
+	}
+	at, ok := pods.RunPhase(record.PlaceStep, leadRole)
+	return ok && at == d.Phase, nil
 }
 
 // stepStandsIn is the one rule of whether the step a task or a start of token's claim was queued
@@ -2838,9 +2899,9 @@ func (w *workflowRuntime) ensureWorkspace(ctx context.Context, issue string, rep
 	return w.outbox.ensureWorkspace(ctx, issue, repo, defaultBranch)
 }
 
-// ensureReviewObjects fills an issue workspace's shared object store with a tmux reviewer launch's
-// two commits through the outbox (outbox.ensureReviewObjects), which orders it with every other
-// provision of the shared clone, as ensureWorkspace does.
+// ensureReviewObjects fills an issue workspace's shared object store with a tmux review role's
+// launch's two commits through the outbox (outbox.ensureReviewObjects), which orders it with every
+// other provision of the shared clone, as ensureWorkspace does.
 func (w *workflowRuntime) ensureReviewObjects(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error {
 	if w.outbox == nil {
 		return fmt.Errorf("prepare review of %s: the workflow's outbox is not attached", issue)

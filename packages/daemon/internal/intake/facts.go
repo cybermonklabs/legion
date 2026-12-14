@@ -3152,9 +3152,10 @@ type Handler interface {
 // which the route writes as its answer (api's reportDefect, withdrawDefect), and nil for every
 // other fact and for a refusal.
 //
-// Started names the next step's worker whose start this completion queued in its transaction.
-// It is empty for any other start, including a child's architect revival, and while that step
-// waits for its agent rather than queuing a start.
+// Started names each next-step worker whose start this completion queued in its transaction, in
+// the order queued: one role, or each step of a join the completion started (the tester and the
+// reviewer). It is nil for any other start, including a child's architect revival, and while that
+// step waits for its agent rather than queuing a start.
 //
 // OutdatedBy is, for an issue fact of an issue the workflow records nothing of at or below that
 // issue's applied sequence (settleObserved), that sequence; 0 for every other fact. Such an event
@@ -3166,7 +3167,7 @@ type Result struct {
 	Defect     *DefectAnswer
 	Wait       *record.Run
 	WaitEnded  bool
-	Started    claim.Role
+	Started    []claim.Role
 	OutdatedBy int64
 }
 
@@ -3639,6 +3640,12 @@ func NoStepOfPlan(role claim.Role, issue string) *Refusal {
 // A completion at admitted is answered so too, whichever role sends it: no step runs there
 // (record.RunningOf), so no role works it, the architect, whose own phase it is, among them.
 //
+// At a join, whose steps run together at the phase of its first step, each step of it that has
+// not reported is a running step of its own role at that phase (record.RunningStep), so the
+// reviewer of tester+reviewer works testing while the join runs, and its completion there is
+// judged by its own row's entry as the tester's is by the tester's. The record its phase ends with
+// is then that of the phase its own role runs as (completionPhase).
+//
 // An entry above the row's is refused with the entry below it (unraisedEntry), though the record
 // should never produce it: the transition raises the row's entry in the transaction that composes
 // that entry's task, so no delivery can carry an entry the row does not already name, and a row's
@@ -3654,12 +3661,26 @@ func EntryFence(issue record.Issue, at phase.Phase, role claim.Role, entry, curr
 	if entry > current {
 		return &Refusal{Status: 409, Code: StaleEntryCode, Message: unraisedEntry(issue.Key, role, at, current, entry)}
 	}
-	// The role works at, so the record at ends with, if any, is this role's (phase.Handoff).
-	_, _, recordBacked := phase.Handoff(at)
+	// The role works at, so the record its step ends with, if any, is this role's (phase.Handoff of
+	// the phase the role's completion is of, completionPhase: at itself outside a join).
+	_, _, recordBacked := phase.Handoff(completionPhase(at, role))
 	if clause := BehindEntryClause(recordBacked, commit, pr, movedBack); clause != "" {
 		return StaleEntry(issue.Key, role, at, current, entry, pending, clause)
 	}
 	return nil
+}
+
+// completionPhase is the phase role's completion is of while its step runs at at: at itself
+// outside a join, and, at a join, whose steps run together at the phase of its first step, the
+// phase role's own step runs as (plan.RunsAs), so the reviewer of tester+reviewer completes
+// reviewing while the join stands at testing. A phase whose handoff record another role writes
+// (phase.Handoff) is a join's where role runs a step at it, since outside a join only the writer of
+// that record runs a step there; at every other phase role's completion is of at itself.
+func completionPhase(at phase.Phase, role claim.Role) phase.Phase {
+	if _, writer, ok := phase.Handoff(at); ok && writer != role {
+		return plan.RunsAs(string(role))
+	}
+	return at
 }
 
 // unraisedEntry is the refusal of a completion of a phase entry above the one the role's phases
@@ -4041,8 +4062,8 @@ func OnCommitBeforeNextFact(ctx context.Context, fn func()) {
 }
 
 // ApplyHandlers runs handlers on fact in order, inside the caller's transaction, and combines what
-// they answer: the first refusal and the first non-empty started role any of them gives, every
-// handler run whatever an earlier one refused, and whether any left the fact unspent.
+// they answer: the first refusal and the first non-empty list of started roles any of them gives,
+// every handler run whatever an earlier one refused, and whether any left the fact unspent.
 // The first error stops the run and is the whole answer.
 // It is ApplyFact's one combination of its handlers, which a handler made of handlers
 // (the daemon's test seam that drops a consumed event) answers with as well.
@@ -4063,7 +4084,7 @@ func ApplyHandlers(ctx context.Context, tx pgx.Tx, fact Fact, handlers []Handler
 			result.Wait = applied.Wait
 		}
 		result.WaitEnded = result.WaitEnded || applied.WaitEnded
-		if result.Started == "" {
+		if len(result.Started) == 0 {
 			result.Started = applied.Started
 		}
 		result.Unspent = result.Unspent || applied.Unspent

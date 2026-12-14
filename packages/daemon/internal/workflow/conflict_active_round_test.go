@@ -1,10 +1,14 @@
 package workflow
 
 import (
+	"context"
 	"reflect"
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
@@ -12,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 func TestConflictDoesNotInterruptActiveRound(t *testing.T) {
@@ -116,6 +121,35 @@ func TestReviewFinishesBeforeAConflictBlocksApproval(t *testing.T) {
 	approvesAsTheReviewer(t, pool, readsAfter(6*time.Minute), 1, forwardHead, firstConflictRead.Add(6*time.Minute))
 	if got := issuePhase(t, pool); got != phase.Accepting {
 		t.Fatalf("phase after approval of the new head = %s, want accepting", got)
+	}
+}
+
+func TestAJoinedTechnicalReviewRequestsTheConflictingHeadsMerge(t *testing.T) {
+	t.Parallel()
+	pool, engine, root := joinRoot(t)
+	implementerPasses(t, pool, engine, root.Key, conflictHead, "implement-1")
+	rules := &record.BaseRules{Required: []string{"ci"}}
+	confirmsConflict(t, pool, rules)
+	if got := mergeForwardMessages(t, pool); len(got) != 0 {
+		t.Fatalf("the active joined review got %+v, want no merge request before the technical handoff", got)
+	}
+	var reads []PullRequestKey
+	engine.cfg.ReadMergeState = func(key PullRequestKey) { reads = append(reads, key) }
+	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: root.Key,
+		Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "technical review finished, required pull_request CI cannot run",
+		Commit: conflictHead, HandoffRecord: "review-1", HandoffVersion: 1})
+	if !slices.Equal(reads, []PullRequestKey{{Repo: root.GitHubRepo, Number: 42}}) || capNotices(t, pool, "review-stuck") != 0 {
+		t.Fatalf("the joined technical handoff queued reads %v and %d stuck notices, want one read and no notice", reads, capNotices(t, pool, "review-stuck"))
+	}
+	applyRefusingNothing(t, pool, readsAfter(3*time.Minute), conflictingRead(rules))
+	pr := recordedPR(t, pool, root.Key)
+	ask := pr.MergeForward
+	if ask == nil || ask.Asked() != claim.RoleImplementer || ask.Head != conflictHead ||
+		ask.Phase != phase.Testing || ask.Why != record.ConflictCheckNotGreen {
+		t.Fatalf("after the joined technical review, merge request = %+v, want the implementer asked at testing for the missing check", ask)
+	}
+	if got := issuePhase(t, pool); got != phase.Testing {
+		t.Fatalf("phase after requesting the merge = %s, want testing without approval", got)
 	}
 }
 
@@ -252,6 +286,178 @@ func TestDeferredTechnicalReviewWaitExpiresWithoutGitHub(t *testing.T) {
 	if got := reviewerDecision(t, pool); got != nil {
 		t.Errorf("the deadline left a decision = %+v, want none", got)
 	}
+}
+
+func deferredReviewDue(t *testing.T, pool *pgxpool.Pool, records record.Store, project string, at time.Time) bool {
+	t.Helper()
+	due, err := store.ReadOnly(t.Context(), pool, "read whether a deferred review is due", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		return HasDeferredReviewDue(ctx, tx, records, project, at)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return due
+}
+
+// Stored review joins use the serial technical-review deadline, in either order. The tester's
+// report must never carry the reviewer's deferred decision, even at the same conflicting head.
+func TestAStoredJoinedTechnicalReviewWaitExpiresWithoutGitHub(t *testing.T) {
+	t.Parallel()
+	for _, reviewerFirst := range []bool{false, true} {
+		name, at := "tester+reviewer", phase.Testing
+		if reviewerFirst {
+			name, at = "reviewer+tester", phase.Reviewing
+		}
+		t.Run(name, func(t *testing.T) {
+			pool, engine, root := joinRootInOrder(t, reviewerFirst)
+			implementerPasses(t, pool, engine, root.Key, conflictHead, "implement-1")
+			confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
+			engine = readsAfter(2 * time.Minute)
+			engine.cfg.ReadMergeState = func(PullRequestKey) {}
+			testerReports(t, pool, engine, root.Key, "pass", conflictHead, "test-1", 0)
+			if row := phaseRowOf(t, pool, claim.RoleTester); row.Decision != nil && row.Decision.DeferredStuck != nil {
+				t.Fatalf("the tester's report stored a reviewer-only deferred decision: %+v", row.Decision)
+			}
+			applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: root.Key,
+				Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "technical review finished", Commit: conflictHead,
+				HandoffRecord: "review-1", HandoffVersion: 1})
+			if decision := reviewerDecision(t, pool); decision == nil || decision.DeferredStuck == nil {
+				t.Fatalf("the joined technical review stored no deferred wait: %+v", decision)
+			}
+			before := taskOf(t, pool, engine, root.Key)
+			bound := 2*time.Minute + classify.NullMergeableTellAfter
+			applyRefusingNothing(t, pool, readsAfter(bound-time.Second), intake.EntrySweep{})
+			if got := capNotices(t, pool, "review-stuck"); got != 0 {
+				t.Fatalf("joined review-stuck notices before the bound = %d, want none", got)
+			}
+			if !deferredReviewDue(t, pool, engine.store, root.Project, firstConflictRead.Add(bound)) {
+				t.Fatal("the joined review's expired wait leaves the entry-sweep gate closed")
+			}
+			for _, elapsed := range []time.Duration{bound, bound + time.Minute} {
+				applyRefusingNothing(t, pool, readsAfter(elapsed), intake.EntrySweep{})
+				if got := capNotices(t, pool, "review-stuck"); got != 1 {
+					t.Fatalf("joined review-stuck notices at %s = %d, want one at the existing deadline", elapsed, got)
+				}
+			}
+			if got := reviewStuckNotices(t, pool); len(got) != 1 || got[0].Summary != "the wait for a merge-state answer expired" {
+				t.Fatalf("joined review-stuck notices = %+v, want one deadline notice", got)
+			}
+			if got := reviewerDecision(t, pool); got != nil {
+				t.Errorf("the joined deadline left a decision = %+v, want none", got)
+			}
+			if got := issuePhase(t, pool); got != at {
+				t.Errorf("the joined deadline moved the issue to %s, want %s", got, at)
+			}
+			if got := taskOf(t, pool, engine, root.Key); !reflect.DeepEqual(got, before) {
+				t.Errorf("the joined deadline changed its task from %+v to %+v", before, got)
+			}
+		})
+	}
+}
+
+// The SQL's testing prefilter also sees serial testing. That is not an open review, and must
+// neither send the review notice nor consume its wait before the serial review resumes.
+func TestADeferredTechnicalReviewDoesNotExpireInUnrelatedTesting(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	pool := seedConflictIssue(t, phase.Reviewing, "needs_review", record.PullRequest{ConflictingHead: conflictHead})
+	engine := readsAfter(time.Minute)
+	engine.cfg.ReadMergeState = func(PullRequestKey) {}
+	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleReviewer,
+		Claim: "reviewer-claim", Summary: "technical review finished", Commit: conflictHead,
+		HandoffRecord: "review-1", HandoffVersion: 1})
+	before := reviewerDecision(t, pool)
+	issue := issueOf(t, pool, engine, key)
+	issue.Phase = phase.Testing
+	seedIssue(t, pool, issue)
+	bound := time.Minute + classify.NullMergeableTellAfter
+	if deferredReviewDue(t, pool, engine.store, issue.Project, firstConflictRead.Add(bound)) {
+		t.Fatal("unrelated serial testing opened the deferred-review sweep gate")
+	}
+	applyRefusingNothing(t, pool, readsAfter(bound), intake.EntrySweep{})
+	if got := capNotices(t, pool, "review-stuck"); got != 0 {
+		t.Fatalf("an unrelated testing phase got %d review-stuck notices, want none", got)
+	}
+	if got := reviewerDecision(t, pool); before == nil || before.DeferredStuck == nil || !reflect.DeepEqual(got, before) {
+		t.Fatalf("unrelated testing changed the review's wait from %+v to %+v", before, got)
+	}
+	issue.Phase = phase.Reviewing
+	seedIssue(t, pool, issue)
+	if !deferredReviewDue(t, pool, engine.store, issue.Project, firstConflictRead.Add(bound)) {
+		t.Fatal("the resumed serial review did not open its deferred-review sweep gate")
+	}
+	applyRefusingNothing(t, pool, readsAfter(bound+time.Minute), intake.EntrySweep{})
+	if got := capNotices(t, pool, "review-stuck"); got != 1 {
+		t.Fatalf("the resumed serial review got %d deadline notices, want one", got)
+	}
+}
+
+// pullRequestReadCount is a store that counts its reads of a pull request's row by its number
+// (record.Store.PullRequestRowByNumber).
+type pullRequestReadCount struct {
+	record.Store
+	reads int
+}
+
+func (s *pullRequestReadCount) PullRequestRowByNumber(ctx context.Context, tx pgx.Tx, repo string, number int) (*record.PullRequest, error) {
+	s.reads++
+	return s.Store.PullRequestRowByNumber(ctx, tx, repo, number)
+}
+
+// The entry-sweep gate reads a due wait's pull request only where the sweep could leave the wait,
+// in a review that is not open. The sweep clears or expires a due wait of an open review whatever
+// its pull request holds, so the gate opens on it with no read of the pull request, and the sweep
+// it lets run reads it once. In serial testing the gate reads it: it stays shut on a wait that
+// still holds there, and opens on a dead one, which the sweep then clears with no notice, reading
+// its pull request once.
+//
+// The faults it catches are a gate that reads every due wait's pull request, as the sweep does
+// (its control: the gate as the sweep's whole read, which reads #42 once in the open review), a
+// gate that reads the pull request in serial testing but opens on no wait there (its control:
+// dueWait.acts answering false after heldOn), and a sweep that reads a wait's pull request twice
+// (its control: heldOn reading again when it has read).
+func TestTheDeferredReviewGateReadsAPullRequestOnlyWhereTheSweepCouldLeaveTheWait(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	pool := seedConflictIssue(t, phase.Reviewing, "needs_review", record.PullRequest{ConflictingHead: conflictHead})
+	engine := readsAfter(time.Minute)
+	engine.cfg.ReadMergeState = func(PullRequestKey) {}
+	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleReviewer,
+		Claim: "reviewer-claim", Summary: "technical review finished", Commit: conflictHead,
+		HandoffRecord: "review-1", HandoffVersion: 1})
+	issue := issueOf(t, pool, engine, key)
+	at := firstConflictRead.Add(time.Minute + classify.NullMergeableTellAfter)
+	gate := func(name string, want bool, reads int) {
+		t.Helper()
+		counting := &pullRequestReadCount{Store: engine.store}
+		if got := deferredReviewDue(t, pool, counting, issue.Project, at); got != want || counting.reads != reads {
+			t.Fatalf("the gate on %s = %t after %d reads of the pull request, want %t after %d", name, got, counting.reads, want, reads)
+		}
+	}
+	gate("a due wait in the open review", true, 0)
+
+	issue.Phase = phase.Testing
+	seedIssue(t, pool, issue)
+	gate("a wait that still holds in serial testing", false, 1)
+
+	moved := recordedPR(t, pool, key)
+	moved.HeadSHA = forwardHead
+	seedPR(t, pool, moved)
+	gate("a dead wait in serial testing", true, 1)
+	sweep := readsAfter(time.Minute + classify.NullMergeableTellAfter)
+	sweeping := &pullRequestReadCount{Store: sweep.store}
+	sweep.store = sweeping
+	applyRefusingNothing(t, pool, sweep, intake.EntrySweep{})
+	if sweeping.reads != 1 {
+		t.Fatalf("the sweep of a dead wait in serial testing read its pull request %d times, want once", sweeping.reads)
+	}
+	if got := reviewerDecision(t, pool); got != nil && got.DeferredStuck != nil {
+		t.Fatalf("the sweep left the dead wait in serial testing: %+v", got)
+	}
+	if got := capNotices(t, pool, "review-stuck"); got != 0 {
+		t.Fatalf("the sweep of a dead wait sent %d review-stuck notices, want none", got)
+	}
+	gate("no due wait", false, 0)
 }
 
 func TestRequestChangesAtARecordedConflictCountsAgainstTheCap(t *testing.T) {

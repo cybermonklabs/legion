@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -205,6 +206,12 @@ func TestAReturnWhileTheRetroRunsStopsItAndRefusesItsLateReport(t *testing.T) {
 	}
 
 	// The next sign-off starts the merger alone and opens no second retro.
+	beforeRetro := slices.DeleteFunc(r.stepStarts(), func(start string) bool {
+		return !strings.HasPrefix(start, "a retro ")
+	})
+	if len(beforeRetro) != 1 || !strings.HasPrefix(beforeRetro[0], "a retro 0 starts 1 ") {
+		t.Fatalf("retro starts before second sign-off = %v, want the one stopped retro's start", beforeRetro)
+	}
 	if into := r.signOff(r.key); into != phase.Merging {
 		t.Fatalf("the owner's second sign-off of %s moved it into %s, want merging", r.key, into)
 	}
@@ -213,13 +220,11 @@ func TestAReturnWhileTheRetroRunsStopsItAndRefusesItsLateReport(t *testing.T) {
 		t.Fatalf("the merger's second task = %q, want Phase: merging.", mergeTask)
 	}
 	merger.endTurn()
-	var retroRows int
-	if err := r.st.Pool().QueryRow(context.Background(),
-		`select count(*) from run_retros where issue = $1`, r.key).Scan(&retroRows); err != nil {
-		t.Fatalf("count run_retros rows of %s: %v", r.key, err)
-	}
-	if retroRows != 1 {
-		t.Fatalf("run_retros rows of %s after second sign-off = %d, want 1", r.key, retroRows)
+	afterRetro := slices.DeleteFunc(r.stepStarts(), func(start string) bool {
+		return !strings.HasPrefix(start, "a retro ")
+	})
+	if !slices.Equal(afterRetro, beforeRetro) {
+		t.Fatalf("retro starts after second sign-off = %v, want unchanged from %v", afterRetro, beforeRetro)
 	}
 	select {
 	case unexpected := <-implementer.prompts:

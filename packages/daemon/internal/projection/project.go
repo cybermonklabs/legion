@@ -1379,7 +1379,7 @@ func checkView(check record.ProductionCheck) api.CheckView {
 // that carried no clock are each a fact of their own, which a zero instant on the wire would read
 // as a moment in 1 CE.
 func mergeWaitView(issue record.Issue, reviewer record.PhaseRow, pr *record.PullRequest) *api.MergeWaitView {
-	if !classify.RoundWaitsOnMergeState(issue.Phase, reviewer, pr) {
+	if !classify.RoundWaitsOnMergeState(issue.Phase, issue.ReviewRoundOpen(), reviewer, pr) {
 		return nil
 	}
 	view := &api.MergeWaitView{WaitsOn: pr.HeadSHA, MergeState: string(pr.MergeState)}
@@ -1536,8 +1536,9 @@ func taskView(issue *record.Issue, task *record.PlanTask, act record.RunningStep
 	if pr != nil {
 		reviewer := reviewerOfTask(rows, runs, issue.Key, task.Task)
 		view.PullRequest = pullRequestView(pr, reviewer)
-		if task.State == record.TaskRunning && task.StepWait == record.StepWaitNone && act.Phase == phase.Reviewing {
-			view.MergeWait = mergeWaitView(record.Issue{Phase: act.Phase}, reviewer, pr)
+		joinedReview := slices.Contains(issue.JoinedReviewTasks, task.Task)
+		if task.State == record.TaskRunning && task.StepWait == record.StepWaitNone && (act.Phase == phase.Reviewing || joinedReview) {
+			view.MergeWait = mergeWaitView(record.Issue{Phase: act.Phase, JoinedReviewTasks: issue.JoinedReviewTasks}, reviewer, pr)
 		}
 	}
 	return view

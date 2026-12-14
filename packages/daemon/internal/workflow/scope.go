@@ -23,13 +23,16 @@ import (
 // (noPlanScope). Every function that starts, moves, holds, stops or restarts a step takes one, and
 // its fields are unexported, so no package but workflow can make or change a scope: a bare
 // record.Issue reaches no step, and the one place a run with no plan rows becomes a scope is
-// noPlanScope.
+// noPlanScope. join is the phase the task stands at where the scope is the view of a later step
+// of the join at the task's place (stepView), whose walk stands at that step's own place; "" for
+// every other scope.
 type TaskScope struct {
 	issue  record.Issue
 	walk   Walk
 	plan   *record.StoredPlan
 	taskID record.TaskID
 	run    record.StepRef
+	join   phase.Phase
 }
 
 // standing is where s's task stands: for a run with plan rows the phase and the hold its walk's
@@ -88,6 +91,90 @@ func (s TaskScope) workPhase() phase.Phase {
 // role of a running step there (RunsAt) works it. At every other phase it answers true.
 func (s TaskScope) stepIsOf(role claim.Role) bool {
 	return s.at() != phase.Step || s.issue.RunsAt(phase.Step, role)
+}
+
+// reviewerRunsAt says whether the reviewer's step of this task runs at p. At a join, the task's
+// own plan row determines whether the reviewer has reported or waits; this does not depend on the
+// aggregate issue phase. Outside a join, the task's running-step rows determine the answer.
+func (s TaskScope) reviewerRunsAt(p phase.Phase) bool {
+	if joined := s.walk.joinedPlace(claim.RoleReviewer); joined > 0 {
+		if p != s.walk.placePhase() || s.at() != p || s.walk.State != record.TaskRunning ||
+			s.walk.Wait != record.StepWaitNone || s.plan == nil {
+			return false
+		}
+		task, ok := s.plan.TaskOf(s.walk.Task)
+		return ok && !slices.Contains(task.JoinReported, joined)
+	}
+	return slices.ContainsFunc(s.issue.Running, func(step record.RunningStep) bool {
+		return step.Task == s.walk.Task && step.Phase == p && step.Role == claim.RoleReviewer
+	})
+}
+
+// stepOfClaimAgent finds the running step of this task served by agent in the fresh running-step
+// read. Engine.running fills RunsAsAgent from each open run, including migrated unnamed steps.
+func (s TaskScope) stepOfClaimAgent(running []record.RunningStep, agent claim.Agent) (record.RunningStep, bool) {
+	if agent == "" {
+		return record.RunningStep{}, false
+	}
+	for _, step := range running {
+		if step.Task == s.walk.Task && step.RunsAsAgent == agent {
+			return step, true
+		}
+	}
+	return record.RunningStep{}, false
+}
+
+// joinsReview says whether s's task stands at a join that holds the reviewer's step
+// (Walk.joinedPlace) while it stands at p, a phase of a step (standsAtStep), whether that step
+// runs, waits for its agent or has reported.
+func (s TaskScope) joinsReview(p phase.Phase) bool {
+	return standsAtStep(p) && s.walk.joinedPlace(claim.RoleReviewer) > 0
+}
+
+// standsAtStep says whether p is a phase a task stands at a step in: today's phases and step, and
+// none of admitted, awaiting_person, awaiting_children, held, verifying and done.
+func standsAtStep(p phase.Phase) bool {
+	return p == phase.Step || slices.Contains(phase.Order, p)
+}
+
+// reviewOpen says whether s's task stands where its reviewer's step runs (record.Issue.ReviewOpen,
+// read on the task's standing, TaskScope.at): in reviewing, the phase the reviewer runs as, or at a
+// join whose reviewer's step runs (reviewerRunsAt). A held task's reviewer runs neither way: the
+// hold stops its step until the retry restores it. The readers of the reviewer's own work read it;
+// whether the round itself is open, at every join that holds the reviewer's step, is
+// reviewRoundOpen.
+func (s TaskScope) reviewOpen() bool {
+	at := s.at()
+	return at == phase.Reviewing || s.reviewerRunsAt(at)
+}
+
+// reviewRoundOpen says whether the review round of s's task is open (record.Issue.ReviewRoundOpen,
+// read on the task's standing): reviewOpen, or, for a task that is not held and stands at a step, a
+// join of its task that holds the reviewer's step (joinsReview), whether that step runs, waits for
+// its agent or has reported. The readers that decide, wait on or re-ask the round read it here, so
+// the engine and the state agree on the round of a join whatever its reviewer's step is doing.
+func (s TaskScope) reviewRoundOpen() bool {
+	at, hold := s.standing()
+	return at == phase.Reviewing || s.reviewerRunsAt(at) || hold == nil && s.joinsReview(at)
+}
+
+// reviewRoundStands is reviewRoundOpen read where s's task stands (standsAt), as
+// record.Issue.ReviewRoundStands reads it: a hold from reviewing, from a join whose review step ran,
+// or from a join that holds the reviewer's step, counts as standing there, so the round a retry puts
+// back keeps the decision a review gave it during the hold.
+func (s TaskScope) reviewRoundStands() bool {
+	at := s.standsAt()
+	return at == phase.Reviewing || s.reviewerRunsAt(at) || s.joinsReview(at)
+}
+
+// roundAt is the phase the review round of s's task is judged at (reviewRound): reviewing where the
+// round is open (reviewRoundOpen), at a join that holds the reviewer's step among them, and the
+// phase the task stands at otherwise, where no round is judged.
+func (s TaskScope) roundAt() phase.Phase {
+	if s.reviewRoundOpen() {
+		return phase.Reviewing
+	}
+	return s.at()
 }
 
 // running is the running steps a fresh read of s's issue gives where s's task stands, its hold with
@@ -402,20 +489,22 @@ func (e *Engine) issueOfPullRequest(ctx context.Context, tx pgx.Tx, pr record.Pu
 	return pullRequestIssueScope(ctx, e.store, tx, pr)
 }
 
-// StandingOfPullRequest is the phase and hold of pr's task (TaskScope.standing), and the line of
-// phases that task walks (Walk.Line), as store holds them in tx. They come from the scope each
-// handler of a fact of the pull request acts on (issueOfPullRequest), never from the issue's
-// aggregate phase copy. A run with no plan rows uses its own states and today's line. ok is false
-// where the record holds no such issue. The daemon uses this standing to decide whether a read
-// of a conflicting head needs its checks too (classify.ConflictReadsHeadChecks), on the same task
-// the workflow decides the confirmed conflict on (mergeability).
-func StandingOfPullRequest(ctx context.Context, store record.Store, tx pgx.Tx, pr record.PullRequest) (phase.Phase, *record.Hold, []phase.Phase, bool, error) {
+// StandingOfPullRequest is the phase and hold of pr's task (TaskScope.standing), whether the
+// reviewer's step of that task runs at that phase (TaskScope.reviewerRunsAt: at a join whose
+// reviewer's step runs, as tester+reviewer's in testing), and the line of phases that task walks
+// (Walk.Line), as store holds them in tx. They come from the scope each handler of a fact of the
+// pull request acts on (issueOfPullRequest), never from the issue's aggregate phase copy. A run
+// with no plan rows uses its own states and today's line. ok is false where the record holds no
+// such issue. The daemon uses this standing to decide whether a read of a conflicting head needs
+// its checks too (classify.ConflictReadsHeadChecks), on the same task the workflow decides the
+// confirmed conflict on (mergeability).
+func StandingOfPullRequest(ctx context.Context, store record.Store, tx pgx.Tx, pr record.PullRequest) (phase.Phase, *record.Hold, bool, []phase.Phase, bool, error) {
 	s, ok, err := pullRequestIssueScope(ctx, store, tx, pr)
 	if err != nil || !ok {
-		return "", nil, nil, false, err
+		return "", nil, false, nil, false, err
 	}
 	at, hold := s.standing()
-	return at, hold, s.walk.Line, true, nil
+	return at, hold, s.reviewerRunsAt(at), s.walk.Line, true, nil
 }
 
 // pullRequestIssueScope is the scope of the issue pr is recorded for, read through store in tx on
@@ -491,7 +580,7 @@ func scopeOfStepOn(issue record.Issue, stored *record.StoredPlan, step record.Ru
 	if !ok {
 		return TaskScope{}, fmt.Errorf("read %s at generation %d for the step of task %s: its plan holds no such task", issue.Key, issue.Generation, step.Task)
 	}
-	return s, nil
+	return s.of(step.Role), nil
 }
 
 // scopeOfRole selects a stored run by its claim and role, then its canonical task scope.
@@ -938,11 +1027,13 @@ func (s TaskScope) pullRequestTask() string {
 
 // PromotedScope is the scope of role's first open step of issue: the scope of the task whose step
 // role works among the steps that take work (OpenStepsOf, the first in task id order), else the
-// plan's task that merges. A run with no plan rows is its issue. The promotion of a re-admitted
-// tree (admit's startMidPhaseMembers) does not read it: it starts each open step's worker on that
-// step's own scope (OpenStepWorkers' Scope, StartPromotedWorker), so two open steps of one role
-// each start on their own task, and a hand-over reads the scope of its carried wait's owner
-// (TaskStepScope). Tests read it for the scope of a role's step.
+// plan's task that merges. A run with no plan rows is its issue. Where role works a later step of
+// the join that task stands at, the scope is that step's view (TaskScope.of) with that step's own
+// run, so the entry it raises, its task and its step record are that step's own. The promotion of
+// a re-admitted tree (admit's startMidPhaseMembers) does not read it: it starts each open step's
+// worker on that step's own scope (OpenStepWorkers' Scope, StartPromotedWorker), so two open steps
+// of one role each start on their own task, and a hand-over reads the scope of its carried wait's
+// owner (TaskStepScope). Tests read it for the scope of a role's step.
 func (e *Engine) PromotedScope(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (TaskScope, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
@@ -951,7 +1042,7 @@ func (e *Engine) PromotedScope(ctx context.Context, tx pgx.Tx, issue record.Issu
 	open := OpenStepsOf(issue)
 	if at := slices.IndexFunc(open, func(step record.RunningStep) bool { return step.Role == role }); at >= 0 {
 		if s, ok := scopeOn(issue, stored, open[at].Task); ok {
-			return scopeWithRun(ctx, e.store, tx, s)
+			return scopeWithRun(ctx, e.store, tx, s.of(role))
 		}
 	}
 	s, err := mergingScopeOn(issue, stored)

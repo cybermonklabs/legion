@@ -608,6 +608,19 @@ type IssuePodTaskBranches interface {
 	PodLacksTaskBranch(issue string) (pod string, lacks bool)
 }
 
+// IssuePodReviewCommits answers whether the issue's Sandbox holds a live pod in which role would
+// wait for a role-init that prepares its recorded review commits, were role a review role on issue:
+// that pod's uid, the one reason role waits by there (the Sandbox runtime's
+// Contracts.ReviewRolesGap), and true. It reads no role's definition: whether role is a review role
+// on issue (a role of type review the deployment or the issue's plan defines) is the caller's to
+// read, which internal/daemon's readPodPlanRoles reads only for a role this answers true for. The
+// pod's record of its maker decides it, as that rule reads the record: a missing, an unreadable or
+// a lower record; the image the pod runs decides nothing. A runtime with no pods (tmux) does not
+// implement it.
+type IssuePodReviewCommits interface {
+	PodLacksReviewCommits(issue string, role claim.Role) (pod string, reason DriftReason, lacks bool)
+}
+
 // IssuePodMergedHeads answers whether the issue's Sandbox holds a live pod whose shim and launcher
 // ignore merged heads of a workspace read, and that pod's uid.
 // The daemon gives such a pod DriftMergedHeads when the issue's record names a merged head.
@@ -1183,26 +1196,37 @@ func (k Known) Validate() error {
 // project does not name, for a launch with no repository, and for the controller, which works
 // neither. Backend is the harness the process runs (`worker_backends`, or Oh My Pi for a role
 // the plan of Issue defines; Backends); "" is Oh My Pi (Of). ReviewHead and ReviewBase are the
-// commits a reviewer's launch is given: the head of the issue's pull request the daemon records
-// and the pull request's base tip read from the forge (internal/daemon's specs reads them,
-// reviewCommits); "" for every other role and for a launch with no repository. The Sandbox runtime
-// tells a pod's reviewer them as workspace.ReviewHeadEnv and workspace.ReviewBaseEnv, and its
-// role-init fills any of them the shared object store lacks before its shim starts
+// commits a review role's launch is given, the reviewer's or that of a role of type review the
+// deployment or the plan of Issue defines, the plan's definition deciding where both define the
+// name (plan.RoleCommits): the recorded head of the pull request internal/daemon's
+// recordedReviewPR selects (the task pull request of the step the claim's agent runs as its role,
+// or the issue's pull request
+// where its agent runs no step) and that pull request's base tip read from the forge
+// (internal/daemon's specs reads them, reviewCommits); "" for every other role, for a review claim
+// whose agent runs a step of another role, and for a launch with no repository. The Sandbox
+// runtime tells a pod's review role them as workspace.ReviewHeadEnv and workspace.ReviewBaseEnv,
+// and its role-init fills any of them the shared object store lacks before its shim starts
 // (internal/launcher's prepareReviewObjects). The tmux runtime ignores them: the daemon fills them
 // itself and puts the variables in Env before the launch (internal/daemon's reviewerEnvironment).
 // Neither moves the issue workspace's checkout. They are the commits of this launch alone: a
-// reviewer whose record's head has moved since is started again, on its session, at the new head
-// (supervise's ReviewHeadMoved). Model is the model the harness runs, the `model` the settings
-// give a role of the deployment (`roles.<name>.model`), or the `model` a role of the plan of Issue
-// names; "" is the profile's own: Oh My Pi's `@default` role (OhMyPiModel), and no model named to
-// Claude Code. PlanRole is whether Role is a role the plan in force of Issue defines, which the
-// plan's definition decides even where the deployment defines a role of that name: such a launch
-// takes none of the settings the deployment keys by the role's name, so a runtime names none of
-// the overlays `role_config_files` names for it.
+// review role whose recorded head has moved since is started again, on its session, at the new
+// head (supervise's ReviewHeadMoved). Model is the model the harness runs, the `model` the
+// settings give a role of the deployment (`roles.<name>.model`), or the `model` a role of the plan
+// of Issue names; "" is the profile's own: Oh My Pi's `@default` role (OhMyPiModel), and no model
+// named to Claude Code. PlanRole is whether Role is a role the plan in force of Issue defines,
+// which the plan's definition decides even where the deployment defines a role of that name: such
+// a launch takes none of the settings the deployment keys by the role's name, so a runtime names
+// none of the overlays `role_config_files` names for it.
 // MergedHeads are the final heads of the issue's merged pull requests at launch.
 // A runtime.PodWorkspaceReader receives them before replacing the issue pod, so its
 // workspace-taken notice does not count merged heads as work taken by the replacement.
-// Other runtimes carry none.
+// Other runtimes carry none. PhaseCommits is the launch's one answer to whether Role commits in
+// its phase on Issue, which also says whether Role is a review role given ReviewHead and
+// ReviewBase (plan.ReviewWorker). internal/daemon's specs sets it for each worker's launch.
+// supervise's Machine.spawnSpec keeps the answer the builder gave, reads it itself where the
+// builder gave none (the controller's launch, or a test builder's), and so writes one into every
+// spec it hands a runtime. The Sandbox runtime takes it from the spec and reads it nowhere else: it
+// refuses a spec that carries none. Other runtimes do not read it.
 type SpawnSpec struct {
 	Claim             claim.Token
 	Project           string
@@ -1230,6 +1254,14 @@ type SpawnSpec struct {
 	Model             string
 	MergedHeads       []string
 	PlanRole          bool
+	PhaseCommits      PhaseCommits
+}
+
+// PhaseCommits is a launch's answer to whether its role commits to its issue's shared working copy
+// in its phase (plan.RoleCommits): Commits, where Known. The zero value is no answer.
+type PhaseCommits struct {
+	Known   bool
+	Commits bool
 }
 
 // OhMyPiDefaultModel is `@default`, Oh My Pi's own name for its `default` model role: the model an

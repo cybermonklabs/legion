@@ -459,18 +459,14 @@ func (e *Engine) samePhaseExempt(ctx context.Context, tx pgx.Tx, s TaskScope) (r
 // (putScope). The hold keeps the task the start would have given its worker, built as transition
 // builds one (task) on the task standing in to, at the standing of the work there (standingPart),
 // as it was composed, with none of the decorations the start would have added, which the return's
-// start adds once to the task it gives, after the words that name the return and the children
-// that merged (ReturnFromChildren, start). The testing task the return builds for a held testing
-// is a task of its own, built over the implementer's handoff as the held one is, with the return's
-// reason before the text of the task's block (taskReported), so it does not open with the held
-// task's words. The release of a hold (retryPhase) holds the task the same way, built on
-// the task it has put back in the held phase. The notice it sends carries what the one it replaces
-// (noticeFor) would have carried, with ended, the role whose step the move ends. It tells no role
-// that its phase ended: each move it holds is the completion or the move back of the role it
-// leaves, or the daemon's own move on a review it read, which leaves the reviewer that has just
-// made that review.
+// start adds once after the words naming the return and children that merged. A rebuilt testing
+// task carries the implementer's handoff and the return's reason (taskReported). For a move of a
+// join, reports contains every step's row, and the held task tells each report (moveReport). The
+// release of a hold (retryPhase) holds the task the same way. The notice carries what noticeFor
+// would have carried, with ended, the role whose step the move ends.
 func (e *Engine) holdForChildren(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, to phase.Phase,
 	place record.TaskPlace, handoff record.PhaseRow, pr *record.PullRequest, reason string, open []record.OpenChild, ended claim.Role,
+	reports []record.PhaseRow,
 ) error {
 	issue, from := s.issue, s.at()
 	if err := e.nameMoveEnd(ctx, s, trigger, placeNamed(place, to), handoff); err != nil {
@@ -492,7 +488,8 @@ func (e *Engine) holdForChildren(ctx context.Context, tx pgx.Tx, s TaskScope, tr
 	// The wait is written on the issue as the move found it, its task where the move put it.
 	waiting := s
 	waiting.walk = moved.walk
-	return e.awaitChildren(ctx, tx, waiting, from, childrenHold{Start: to, Task: task(moved.issue, at, handoff, reason), TaskPull: pull.snapshot(),
+	report := moveReport(moved.issue, handoff, reports, at.reports)
+	return e.awaitChildren(ctx, tx, waiting, from, childrenHold{Start: to, Task: taskReported(moved.issue, at, report, reason), TaskPull: pull.snapshot(),
 		Cause: heldCause(trigger, from, ended, replaced, reason), Open: open,
 		Summary: replaced.Summary, Verdict: replaced.Verdict, Readmission: readmissionIn(ctx, issue.Key)})
 }
@@ -945,8 +942,12 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 	}
 	// The return sends the held bytes with their saved selection. A wait for the agent keeps
 	// both, including an unknown selection for work composed before snapshots existed.
-	if err := e.start(ctx, tx, c.back, c.role, record.WaitedStart{StartTask: c.work, StartPull: c.pull.snapshot(),
-		StepWaitFrom: phase.AwaitingChildren, StartMovedBack: true, Readmission: c.held.Readmission}, c.pull); err != nil {
+	begun := record.WaitedStart{StartTask: c.work, StartPull: c.pull.snapshot(),
+		StepWaitFrom: phase.AwaitingChildren, StartMovedBack: true, Readmission: c.held.Readmission}
+	if c.back.walk.joins() {
+		begun.StartReport, begun.StartReason = c.report, c.reason
+	}
+	if err := e.start(ctx, tx, c.back, c.role, begun, c.pull); err != nil {
 		return err
 	}
 	if err := e.queueMovedNews(ctx, tx, back.issue); err != nil {
@@ -967,16 +968,15 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 // childrenBack is the start the return out of awaiting_children sends (ReturnFromChildren): back,
 // the scope of the wait's owner, and held, the wait that start was held on (ownerStart); then,
 // once the task is taken back (goBack), back moved where the return takes it, the role the return
-// starts there and the task it gives that role, whether it starts a worker at all (starts), the
-// pull request of the task as the return read it (pr), whose merge during the wait prMerged reads,
-// and whether the return moved the task instead onto a step whose role the engine's deployment no
-// longer defines (stopped), at the place lost, for which the return sends nothing. The return
-// stops that task at lost after its one write of the issue.
+// starts there and the task it gives that role, with the report and reason for joined starts;
+// whether it starts a worker (starts); the task's pull request and its saved selection; and whether
+// it instead stopped at a lost role, at lost.
 type childrenBack struct {
 	back            TaskScope
 	held            record.ChildrenWait
 	role            claim.Role
 	work            string
+	report, reason  string
 	pr              *record.PullRequest
 	pull            taskPull
 	lost            record.TaskPlace
@@ -1073,7 +1073,7 @@ func (e *Engine) goBack(ctx context.Context, tx pgx.Tx, c *childrenBack) error {
 		if err != nil {
 			return err
 		}
-		if work, err = e.returnTask(ctx, tx, held, back.issue, back.walk, at, returns, rebuilt); err != nil {
+		if work, c.report, c.reason, err = e.returnTask(ctx, tx, held, back.issue, back.walk, at, returns, rebuilt); err != nil {
 			return err
 		}
 	}
@@ -1085,32 +1085,43 @@ func (e *Engine) goBack(ctx context.Context, tx pgx.Tx, c *childrenBack) error {
 // implementation report and the task-specific standing; other returns retain the held task.
 func (e *Engine) returnTask(ctx context.Context, tx pgx.Tx, held record.ChildrenWait, back record.Issue, w Walk, at Standing,
 	returns childrenReturn, rebuilt bool,
-) (string, error) {
+) (work, report, reason string, err error) {
 	merged, err := e.mergedChildren(ctx, tx, back.Key, held.Children)
 	if err != nil {
-		return "", err
+		return "", "", "", err
 	}
-	if !rebuilt {
-		work := held.Task
+	if !rebuilt && !w.joins() {
+		work = held.Task
 		if merged != "" {
 			work += " " + merged + "."
 		}
-		return work, nil
+		return work, "", "", nil
 	}
 	implementer, err := e.phaseRowOn(ctx, tx, back, w, claim.RoleImplementer)
 	if err != nil {
-		return "", err
+		return "", "", "", err
+	}
+	report = startReport(back, implementer, at.reports)
+	if !rebuilt {
+		work = held.Task
+		reason = fmt.Sprintf("%s goes back from awaiting_children now that no Dispatch child of it is open, to the start of %s it held. The held start was for this: %s",
+			back.Key, returns.Held.named(), held.Reason)
+		if merged != "" {
+			work += " " + merged + "."
+			reason += ". " + merged
+		}
+		return work, report, reason, nil
 	}
 	ran := "tested its head"
 	if at.phase != phase.Testing {
 		ran = "ran"
 	}
-	reason := fmt.Sprintf("%s goes back from awaiting_children now that no Dispatch child of it is open, and starts %s, since no round before the wait %s on a base that carries its children's merges. The held start of %s was for this: %s",
+	reason = fmt.Sprintf("%s goes back from awaiting_children now that no Dispatch child of it is open, and starts %s, since no round before the wait %s on a base that carries its children's merges. The held start of %s was for this: %s",
 		back.Key, returnStarts(returns), ran, returns.Held.named(), held.Reason)
 	if merged != "" {
 		reason += ". " + merged
 	}
-	return task(back, at, implementer, reason), nil
+	return taskReported(back, at, report, reason), report, reason, nil
 }
 
 // mergedChildren names each of children, the children a wait of parent was on

@@ -308,6 +308,8 @@ func startRowOnPlan(ctx context.Context, tx pgx.Tx, store record.Store, issue st
 }
 
 // RoundTask names the round of the stored run this start addresses, never another task's role row.
+// A task at a join whose review step runs (TaskScope.reviewOpen, tester+reviewer in testing) is
+// named as in reviewing, since the reviewer works its round there.
 func RoundTask(ctx context.Context, tx pgx.Tx, store record.Store, issue string, start *record.SuperviseRequest) (string, error) {
 	return roundTaskOnPlan(ctx, tx, store, issue, start, nil)
 }
@@ -360,6 +362,10 @@ func roundTaskOnPlan(ctx context.Context, tx pgx.Tx, store record.Store, issue s
 	at, _ := run.Phase()
 	if scope, ok := scopeOn(*standing, stored, run.Ref.Task().String()); ok {
 		at = scope.at()
+		// A task at a join whose review step runs is named as in reviewing (RoundTask).
+		if scope.reviewOpen() {
+			at = phase.Reviewing
+		}
 	}
 	var roles []record.PlanRole
 	if stored != nil {
@@ -648,6 +654,11 @@ func (e *Engine) suspend(ctx context.Context, tx pgx.Tx, issue record.Issue, rol
 // testerVerdictLabel labels the tester's verdict a started worker's task carries.
 const testerVerdictLabel = "Tester's verdict"
 
+// reviewerVerdictLabel labels the review's decision, with the head it read, that the task of the
+// start after a join carries beside the tester's verdict (joinedStartReport): approved or
+// changes_requested, as the reviewer's phases row keeps it (record.ReviewDecision.State).
+const reviewerVerdictLabel = "Reviewer's verdict"
+
 // start is startWith with no mark of its caller's.
 func (e *Engine) start(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, begun record.WaitedStart, pull taskPull) error {
 	return e.startWith(ctx, tx, s, role, begun, startMarks{}, pull)
@@ -732,6 +743,19 @@ func (e *Engine) startWaited(ctx context.Context, tx pgx.Tx, s TaskScope, role c
 // else, for the first step's start of a generation a re-admission opened — the move out of
 // admitted, whose phase the wait keeps (record.WaitedStart.StepWaitFrom) — that re-admission
 // (record.Issue.Readmitted), read when the start is made. Every other start names none.
+//
+// Where the task stands at a join (Walk.joins, tester+reviewer), each step of it whose report the
+// join has not taken starts here, together, on the head begun names (stepsToStart): role is the
+// role of the join's first step, and each later step starts on its own view of s (stepView), as
+// its own role, with its role's handoff cleared as the transition clears the first's
+// (clearHandoff), so no report of an earlier round stands for it. Every start of the join clears
+// them once, whether its steps then wait for their agents or start, but the start after the join's
+// wait for its agents (the walk waited for its agent, Walk.Wait): that start clears nothing, so a
+// person's decision given during the wait stands in the round it raises, as it does for a step of
+// its own. Each of them names the re-admission begun keeps, so each claim the join reaches resets
+// once, and carries marks and the one pull request the start selected.
+// They wait for their agents as one: where the agent of any of them is busy, the join waits, and
+// the hand-on starts it whole.
 func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, begun record.WaitedStart, marks startMarks, pull taskPull) error {
 	if begun.Readmission == nil {
 		begun.Readmission = readmissionIn(ctx, s.issue.Key)
@@ -767,9 +791,20 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 		}
 		return e.tellOwnersAcceptance(ctx, tx, s, pull, func(at Standing) string { return startTaskOf(begun, s.issue, at) })
 	}
+	waited := s.walk.Wait == record.StepWaitAgent
 	waits, err := e.waitForAgent(ctx, tx, &s, role)
 	if err != nil {
 		return err
+	}
+	if !waited {
+		for _, step := range s.stepsToStart() {
+			if step.join == "" {
+				continue
+			}
+			if err := e.clearHandoff(ctx, tx, step.issue, step.walk, step.walk.endingRole(step.walk.placePhase())); err != nil {
+				return err
+			}
+		}
 	}
 	if waits {
 		return e.store.KeepWaitedStart(ctx, tx, s.issue.Key, s.issue.Generation, s.walk.Task, begun)
@@ -777,6 +812,26 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 	if pull, err = e.resolvedFirst(ctx, tx, s, pull); err != nil {
 		return err
 	}
+	for _, step := range s.stepsToStart() {
+		stepRole, told := role, begun
+		if step.join != "" {
+			// A later step of the join is told a task of its own, composed from begun's report and
+			// reason at its own standing, never the task begun holds as written, which is the
+			// first step's (ReturnFromChildren).
+			stepRole, told.StartTask = step.walk.endingRole(step.walk.placePhase()), ""
+		}
+		if err := e.startOne(ctx, tx, step, stepRole, told, marks, pull); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// startOne starts role's worker on the step s's task stands at, which waits for no agent: the
+// entry it raises (enter), with the task composed from where the work stands and begun
+// (startTaskOf), and the start that sends it (started) with marks, startWith's, on pull, the pull
+// request startWith selected.
+func (e *Engine) startOne(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, begun record.WaitedStart, marks startMarks, pull taskPull) error {
 	at, err := e.standingPart(ctx, tx, s, nil, pull)
 	if err != nil {
 		return err
@@ -793,18 +848,20 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 		return err
 	}
 	if started, _ := ctx.Value(completionStartKey{}).(*completionStart); started != nil &&
-		started.issue == s.issue.Key && started.task == s.walk.Task && started.role == "" {
-		started.role = role
+		started.issue == s.issue.Key && started.task == s.walk.Task && !slices.Contains(started.roles, role) {
+		started.roles = append(started.roles, role)
 	}
 	return nil
 }
 
-// completionStart records only the next worker of the task a handoff completes. A start reaches
-// it after queuing the worker's task, never on a wait or on the architect's separate revival.
+// completionStart records the next workers of the task a handoff completes, each role once, in
+// the order their starts were queued: one role, or each step of a join the completion started. A
+// start reaches it after queuing the worker's task, never on a wait or on the architect's separate
+// revival.
 type completionStart struct {
 	issue string
 	task  string
-	role  claim.Role
+	roles []claim.Role
 }
 
 type completionStartKey struct{}
@@ -851,11 +908,24 @@ func startTaskOf(begun record.WaitedStart, issue record.Issue, at Standing) stri
 
 // waitForAgent says whether the step at the place of s's task waits for its agent rather than
 // starts. Both the logical agent and the actual claim must be free.
-// A busy step keeps its WaitedStart without raising an entry or inserting a run.
+// A busy step keeps its WaitedStart without raising an entry or inserting a run. At a join, every
+// step of it is a step at the task's place (stepAgentsOfPlace, Walk.joinAt), and the join waits
+// where the agent of any of them is busy.
 func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.Role) (bool, error) {
 	issue, w := s.issue, &s.walk
-	agents, ok := stepAgentsAt(*w)
-	if !ok {
+	agents := stepAgentsForStart(*s)
+	if len(agents) == 0 {
+		if w.Wait == record.StepWaitAgent {
+			if err := e.store.SetStepWait(ctx, tx, issue.Key, issue.Generation, w.Task, record.StepWaitNone, nil); err != nil {
+				return false, err
+			}
+			w.Wait, w.WaitSince = record.StepWaitNone, nil
+			running, err := e.running(ctx, tx, *s)
+			if err != nil {
+				return false, err
+			}
+			s.issue.Running = running
+		}
 		return false, nil
 	}
 	on := issue
@@ -865,7 +935,7 @@ func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role
 			return false, err
 		}
 		if stored == nil {
-			return false, fmt.Errorf("read whether agent %s of %s is busy for task %s: the record holds no such issue", agents.name(), issue.Key, w.Task)
+			return false, fmt.Errorf("read whether agents %v of %s are busy for task %s: the record holds no such issue", placedNames(agents), issue.Key, w.Task)
 		}
 		on = *stored
 	}
@@ -873,26 +943,39 @@ func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role
 	if err != nil {
 		return false, err
 	}
-	for _, step := range running {
-		if step.Task == w.Task && step.Place == w.Place && step.RunsAsAgent != "" {
-			agents.claim = step.RunsAsAgent
+	var (
+		holder  record.RunningStep
+		busy    bool
+		named   stepAgents
+		behind  string
+		waiters []record.RunningStep
+	)
+	for at := range agents {
+		named = agents[at].agents
+		for _, step := range running {
+			if step.Task == w.Task && agents[at].stands(step) && step.RunsAsAgent != "" {
+				named.claim = step.RunsAsAgent
+				break
+			}
+		}
+		if holder, busy = agentBusyIn(running, on, s.plan, named, w.Task); busy {
 			break
 		}
-	}
-	holder, busy := agentBusyIn(running, on, s.plan, agents, w.Task)
-	behind := ""
-	if !busy {
-		waiters, err := e.store.AgentWaiters(ctx, tx, issue.Key, issue.Generation)
-		if err != nil {
-			return false, err
+		if at == 0 {
+			if waiters, err = e.store.AgentWaiters(ctx, tx, issue.Key, issue.Generation); err != nil {
+				return false, err
+			}
 		}
 		for _, waiter := range waiters {
-			if !agents.holds(waiter) || record.StartHeldByChildren(on, s.plan, waiter.Task, waiter.Phase) {
+			if !named.holds(waiter) || record.StartHeldByChildren(on, s.plan, waiter.Task, waiter.Phase) {
 				continue
 			}
 			if waiter.Task != w.Task {
 				behind = waiter.Task
 			}
+			break
+		}
+		if behind != "" {
 			break
 		}
 	}
@@ -914,7 +997,7 @@ func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role
 		}
 		w.Wait, w.WaitSince = record.StepWaitAgent, &since
 	}
-	args := []any{"issue", issue.Key, "tree", issue.Tree, "task", w.Task, "place", placeWords(w.Place), "role", role, "agent", agents.name()}
+	args := []any{"issue", issue.Key, "tree", issue.Tree, "task", w.Task, "place", placeWords(w.Place), "role", role, "agent", named.name()}
 	if busy {
 		args = append(args, "runs", fmt.Sprintf("%s %d", holder.Task, holder.Place.Position))
 	} else {
@@ -930,10 +1013,76 @@ type stepAgents struct{ claim, planned claim.Agent }
 // stepAgentsAt reads both names through PlaceAgents. No agent reserves an unstored walk,
 // a merge, or a step of the key owner.
 func stepAgentsAt(w Walk) (stepAgents, bool) {
-	step, ok := w.stepAt(w.Place)
-	planned, claimAgent := record.PlaceAgents(step, ok, w.endingRole(w.placePhase()))
+	return stepAgentsOf(w, w.Place, w.endingRole(w.placePhase()))
+}
+
+// stepAgentsOf reads both names of the agent of the step at place of w's task, whose role is role,
+// through PlaceAgents, as stepAgentsAt reads the step at the task's place.
+func stepAgentsOf(w Walk, place record.TaskPlace, role claim.Role) (stepAgents, bool) {
+	step, ok := w.stepAt(place)
+	planned, claimAgent := record.PlaceAgents(step, ok, role)
 	agents := stepAgents{claim: claimAgent, planned: planned}
 	return agents, ok && agents.claim != ""
+}
+
+// placedAgents is the agents of the step at place, one step at the place of a task.
+type placedAgents struct {
+	place  record.TaskPlace
+	agents stepAgents
+}
+
+// stands says whether step, a running step of the task, is the step at a's place: its own place
+// (record.RunningStep.At), or the task's place where the running step names no place of its own.
+func (a placedAgents) stands(step record.RunningStep) bool {
+	if step.At != (record.TaskPlace{}) {
+		return step.At == a.place
+	}
+	return step.Place == a.place
+}
+
+// stepAgentsOfPlace is the agents of each step at the place of w's task: the step at w.Place
+// (stepAgentsAt), and, where the task stands at a join (Walk.joinAt), each later step of it at its
+// own place with its own role (record.PlaceRoleAt), in place order, since the steps of a join wait
+// for their agents as one. A step whose agent reserves nothing (stepAgentsOf's false) is left out.
+func stepAgentsOfPlace(w Walk) []placedAgents {
+	var all []placedAgents
+	if agents, ok := stepAgentsAt(w); ok {
+		all = append(all, placedAgents{place: w.Place, agents: agents})
+	}
+	if places := w.joinAt(w.Place); len(places) > 1 {
+		for _, at := range places[1:] {
+			place := record.TaskPlace{Kind: record.PlaceStep, Position: at}
+			if agents, ok := stepAgentsOf(w, place, record.PlaceRoleAt(w.Steps, place)); ok {
+				all = append(all, placedAgents{place: place, agents: agents})
+			}
+		}
+	}
+	return all
+}
+
+// stepAgentsForStart leaves out joined steps whose reports are already held. They are not being
+// started again, so their agents cannot hold a stale step's retry in another task.
+func stepAgentsForStart(s TaskScope) []placedAgents {
+	agents := stepAgentsOfPlace(s.walk)
+	if !s.walk.joins() || s.plan == nil {
+		return agents
+	}
+	task, ok := s.plan.TaskOf(s.walk.Task)
+	if !ok {
+		return agents
+	}
+	return slices.DeleteFunc(agents, func(agent placedAgents) bool {
+		return slices.Contains(task.JoinReported, agent.place.Position)
+	})
+}
+
+// placedNames is the name of the agent of each of agents (stepAgents.name), as an error names them.
+func placedNames(agents []placedAgents) []claim.Agent {
+	names := make([]claim.Agent, len(agents))
+	for i, placed := range agents {
+		names[i] = placed.agents.name()
+	}
+	return names
 }
 
 // holds says whether step reserves either the same claim or the same nonempty plan name.
@@ -1205,11 +1354,19 @@ func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 	work := run.Entry.Task
 	if work == "" {
 		var err error
-		if work, err = e.resumeTaskFrom(ctx, tx, s, rows); err != nil {
+		// The resume task is composed for the role's own step, a later step of a join among them
+		// (TaskScope.of).
+		if work, err = e.resumeTaskFrom(ctx, tx, s.of(role), rows); err != nil {
 			return err
 		}
+		// The resume task of the reviewer, and of a review step of a role of the deployment or of
+		// the plan, names its round at the phase the task stands at, reviewing where the reviewer's
+		// step runs at a join (TaskScope.reviewOpen).
 		if NamesTheRound(role) {
 			at := s.at()
+			if s.reviewOpen() {
+				at = phase.Reviewing
+			}
 			if rows == nil {
 				if rows, err = e.store.Phases(ctx, tx, s.issue.Key); err != nil {
 					return err
@@ -1389,9 +1546,9 @@ type startMarks struct {
 // the one place a start of a phase worker is built, so a reader
 // asking what such a row carries reads this request and no other, and a field added here
 // reaches every one of those starts. The agent of the step the start is a run of
-// (record.SuperviseRequest.Agent, plan.AgentID) is worked out by its builder (startRequest) from
-// s's walk, the walk of the task's run, at the place the issue stands in (stepAgent), so a start
-// of a phase worker is never built without it. It is
+// (record.SuperviseRequest.Agent, plan.AgentID) comes from role's own step on s's task.
+// startRequest uses s.of(role) and stepAgent, including a later joined step.
+// The same rule applies to every phase-worker start. Its agent is
 // "" only where stepAgent names none: an issue whose key records no steps, a walk with
 // no plan rows, the merge, and a step of the key owner. The claim a named start reaches records
 // that agent as its session's, resuming its session where it holds that agent already and beginning
@@ -1509,19 +1666,21 @@ func startAtOf(s TaskScope) *record.StartAt {
 // whose step it starts (record.SuperviseRequest.PlanTask) for every start of a run with plan rows,
 // and none for a run with none (the task pullRequestTask answers), which is what
 // Store.EnqueueStart matches a pending start by, the phase of the place of that step
-// (TaskScope.workPhase), which the run it opens works and every judge of the start reads it by
-// (record.Store.StepStands), and the generation its start serves (record.Issue.GenerationOf), as
-// every writer of a start reads it. It names worker, the claim of the worker on role's step as a
-// supervise row names it (record.SuperviseClaimNamed: none for the role's own token), which each
-// caller reads, and the agent of the step the start is a run of (record.SuperviseRequest.Agent,
-// stepAgent of s, at the place s's task stands in), so a start of a phase worker is never
-// built without either.
+// (TaskScope.workPhase), or the join's lead phase for each joined step (TaskScope.join), which
+// record.Store.StepStands uses to fence delivery. It names the generation the start serves
+// (record.Issue.GenerationOf), worker's claim (record.SuperviseClaimNamed), and the agent of the
+// role's own step (s.of(role), stepAgent), including a later joined step.
 func startRequest(s TaskScope, role claim.Role, worker claim.Token, task string, entry int64, marks startMarks) record.SuperviseRequest {
 	issue := s.issue
+	view := s.of(role)
+	queuedPhase := s.workPhase()
+	if s.join != "" {
+		queuedPhase = s.join
+	}
 	return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Claim: worker, Task: task, PlanTask: s.pullRequestTask(),
-		Generation: issue.GenerationOf("start", role), Phase: s.workPhase(), Entry: entry, ResendEntry: marks.resend,
+		Generation: issue.GenerationOf("start", role), Phase: queuedPhase, Entry: entry, ResendEntry: marks.resend,
 		ResumeTask: marks.resumeTask, RoundNamed: marks.roundNamed && NamesTheRound(role), RuleResume: marks.ruleResume,
-		FreshSession: marks.freshSession, AfterSignOff: marks.afterSignOff && role == claim.RoleMerger, Agent: stepAgent(s),
+		FreshSession: marks.freshSession, AfterSignOff: marks.afterSignOff && role == claim.RoleMerger, Agent: stepAgent(view),
 		Readmission: marks.readmission}
 }
 
@@ -1617,13 +1776,17 @@ const (
 // The row is written through Store.EnqueueStart, the one statement that takes out the start the
 // issue already owes the same task and writes this one in its place: a start of a run with plan
 // rows names the plan task whose step it starts (startRequest), and one of a run with none names
-// none, so the row is matched by its plan task and not by its role or its claim. The starts of two
-// tasks' steps stand side by side, whatever agents work them, and the start of a task's later step
-// takes the place of its earlier step's, of another role and agent as well. The row's creation time
-// is the issue's place in the waiting line: an issue that already owes a start of that task and has
-// not had its slot keeps that place — what is written is a row of its own carrying that creation
-// time — and carries the later transition's task instead, so two transitions of one task before
-// the slot start its worker once. The superseded step never starts, which is right — the task has
+// none, so the row is matched by its plan task and not by its claim, and by its role only at a
+// join. The starts of two tasks' steps stand side by side, whatever agents work them, and so do a
+// tester's and a reviewer's start of one plan task at one phase, the starts of tester+reviewer,
+// the one join this release runs: Store.EnqueueStart leaves a pending start of the same plan task
+// and the same phase alone only where the two starts' roles differ and both are roles that run
+// together (plan.RolesThatRunTogether). Every other start of a task's later step takes the place
+// of its earlier step's, of another role and agent as well. The row's creation time is the issue's
+// place in the waiting line: an issue that already owes a start of that task and has not had its
+// slot keeps that place — what is written is a row of its own carrying that creation time — and
+// carries the later transition's task instead, so two transitions of one task before the slot
+// start its worker once. The superseded step never starts, which is right — the task has
 // left it, so its role never had work to do, while the role the later transition names has it. A
 // row that names no plan task, of a run with no plan rows or one the release before wrote, is
 // taken out by any start. Where there is no such row — the first start, or one the lane has
@@ -2126,7 +2289,8 @@ func deploymentReportInStanding(to priorReports, handoff record.PhaseRow) bool {
 // waits for the join of its task's needs or for its agent keeps it as written (Engine.start), and
 // the start after the wait tells it in its place; the standing of that start names the task's pull
 // request (Standing.own, Standing.pullNotes). A report told as no start's, such as a reason, passes
-// the zero priorReports and names the report whole.
+// the zero priorReports and names the report whole. The start after a join tells the report of
+// each step of it (joinedStartReport, moveReport).
 func startReport(issue record.Issue, handoff record.PhaseRow, to priorReports) string {
 	var text string
 	if handoff.HandoffRecord != "" {

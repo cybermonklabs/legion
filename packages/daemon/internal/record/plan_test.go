@@ -42,6 +42,9 @@ func removedTask(t *testing.T, tx pgx.Tx, issue string, generation uint64, task 
 // steps read back as they were written, every column of each, and the generation beside it reads
 // no plan at all. A plan given before the daemon records its issue is written at generation 0, and
 // no row of the issues table is needed for it: the plan names an issue the daemon has not recorded.
+// The reviewer's step runs together with the implementer's (PlanStep.Together), a join
+// plan.Supported refuses, which the record stores as it stores any step: it judges no plan. Plan
+// and PlansOf each read that mark back.
 func TestPlanRowsRoundTrip(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
@@ -50,6 +53,7 @@ func TestPlanRowsRoundTrip(t *testing.T) {
 	tasks[0].State, tasks[0].StoppedReason = TaskStopped, "task a of LEGION-208 was stopped by its owner"
 	tasks[0].Place = TaskPlace{Kind: PlaceStep, Position: 2}
 	tasks[0].Counts = ReturnCounts{Pass: 3, Rounds: 2, ConflictRounds: 1, BackwardMoves: map[string]int{"reviewing-implementing": 2}, CapTold: 3}
+	steps[1].Together = true
 	early, earlyTasks, earlySteps := ownersPlan(unrecorded, 0, 1, otherOwner, planGivenAt.Add(time.Hour))
 
 	inTx(t, st, func(tx pgx.Tx) {
@@ -66,6 +70,11 @@ func TestPlanRowsRoundTrip(t *testing.T) {
 		}
 		if got, want := readPlan(t, tx, unrecorded, 0), storedOf(early, earlyTasks, earlySteps); !reflect.DeepEqual(got, want) {
 			t.Fatalf("the plan of unrecorded %s at generation 0 = %#v, want %#v", unrecorded, got, want)
+		}
+		plans, err := NewStore().PlansOf(ctx, tx, []string{planIssue})
+		must(t, err)
+		if got := plans[planIssue]; got == nil || len(got.Steps["a"]) != 2 || !got.Steps["a"][1].Together {
+			t.Fatalf("PlansOf reads the plan of %s as %#v, want task a's step 2 joined to the step before it", planIssue, got)
 		}
 		recorded, err := NewStore().Issue(ctx, tx, unrecorded)
 		must(t, err)

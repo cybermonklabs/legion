@@ -356,7 +356,7 @@ func TestAMergeForwardAtTheImplementationStepAsksItsAgentAlone(t *testing.T) {
 				t.Errorf("%d checks-red notices, want none: the work the conflict needs is already where the task stands", told)
 			}
 			own := fmt.Sprintf("Your own assignment in %s stands, and so does its completion.", tc.at)
-			if text := asked[0].Message("LEGION-208", recordedPR(t, pool, "LEGION-208")); !strings.Contains(text, own) {
+			if text := asked[0].MessageOf("LEGION-208", recordedPR(t, pool, "LEGION-208"), false); !strings.Contains(text, own) {
 				t.Errorf("the ask reads %q, want it to say %q", text, own)
 			}
 

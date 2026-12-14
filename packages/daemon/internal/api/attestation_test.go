@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -28,9 +29,18 @@ func TestAmbiguousAttestationFailureRecordsNothingAndCorrectedReportApplies(t *t
 
 func attestationHandoffFixture(t *testing.T, role claim.Role, adjust func(*Options)) (*harness, *factRecorder, liveClaim, HandoffCompleteRequest) {
 	t.Helper()
+	return attestationHandoffFixtureWithJoin(t, role, adjust, false)
+}
+
+func attestationHandoffFixtureWithJoin(t *testing.T, role claim.Role, adjust func(*Options), joined bool) (*harness, *factRecorder, liveClaim, HandoffCompleteRequest) {
+	t.Helper()
 	at, stepType, word, verdict := phase.Testing, plan.TypeTesting, "test", "fail"
 	if role == claim.RoleReviewer {
 		at, stepType, word, verdict = phase.Reviewing, plan.TypeReview, "review", ""
+	}
+	position := 1
+	if joined {
+		at, position = phase.Testing, 2
 	}
 	h, facts := newHandoffHarnessWith(t, newHandoffGitHub(t), nil, nil, adjust)
 	const key = "LEGION-211"
@@ -46,7 +56,10 @@ func attestationHandoffFixture(t *testing.T, role claim.Role, adjust func(*Optio
 			steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: id, Position: 1, Role: "implementer", Type: "implementation", Agent: claim.Agent("implementer-" + id)})
 		}
 		tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: "c", PlanVersion: 1, Needs: []string{"a", "b"}, State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})
-		steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "c", Position: 1, Role: string(role), Type: stepType, Agent: claim.Agent(role)})
+		if joined {
+			steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "c", Position: 1, Role: "tester", Type: plan.TypeTesting, Agent: "tester"})
+		}
+		steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "c", Position: position, Role: string(role), Type: stepType, Agent: claim.Agent(role), Together: joined})
 		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
 			return err
 		}
@@ -59,7 +72,7 @@ func attestationHandoffFixture(t *testing.T, role claim.Role, adjust func(*Optio
 			}
 		}
 		if role == claim.RoleReviewer {
-			if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: role, StepTask: "c", StepPlace: 1,
+			if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: role, StepTask: "c", StepPlace: position,
 				Decision: &record.ReviewDecision{State: "changes_requested", Head: "joined-head"}}); err != nil {
 				return err
 			}
@@ -75,7 +88,7 @@ func attestationHandoffFixture(t *testing.T, role claim.Role, adjust func(*Optio
 		task := storedTaskID(t, tx, records, key, 1, "c")
 		started := time.Now()
 		var err error
-		run, err = records.StartRun(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.RunStart{
+		run, err = records.StartRun(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: position}, record.RunStart{
 			Claim: tester.token, StartedAt: started, Entry: record.RunEntry{Entry: 1, Task: "Attest the work of A and B."},
 			Record: func(ref record.StepRef) record.StepRecord {
 				return record.StepRecord{ID: workflow.StepID(key, ref.Generation(), ref.Place(), ref.Starts()),
@@ -112,6 +125,49 @@ func testAmbiguousAttestationRole(t *testing.T, role claim.Role) {
 	keys := completionKeys(t, h, key)
 	if len(facts.recorded()) != before+1 || len(keys) != 1 || !strings.HasSuffix(keys[0], `:failedTasks:["a"]`) {
 		t.Fatalf("the corrected report did not get its own completion identity: %v, %v", keys, facts.recorded())
+	}
+}
+
+// A later joined member attests its own run's step, not the join's leading standing.
+func TestJoinedReviewerAttestationNamesItsOwnStep(t *testing.T) {
+	h, facts, reviewer, req := attestationHandoffFixtureWithJoin(t, claim.RoleReviewer, nil, true)
+	req.GrantID, req.FailedTasks = reviewer.grant(t), []string{"a"}
+	completion(t, h.complete(req))
+	recorded := facts.recorded()
+	if len(recorded) != 1 {
+		t.Fatalf("recorded %d facts, want one completion", len(recorded))
+	}
+	fact, ok := recorded[0].(intake.HandoffComplete)
+	if !ok || fact.AttestationRead == nil {
+		t.Fatalf("recorded fact = %#v, want a completion with attestation evidence", recorded[0])
+	}
+	proof := fact.AttestationRead
+	if proof.Task != "c" || proof.Position != 2 || proof.Entry != 1 || proof.Head != "joined-head" ||
+		proof.Inputs["a"] != "source-a" || proof.Inputs["b"] != "source-b" {
+		t.Fatalf("attestation = %+v, want task c's reviewer at step 2 with both inputs", proof)
+	}
+}
+
+// The reviewer's first handoff can arrive after its rejection put the joined task into
+// attestation wait. It records the rejection without asking GitHub to prove the old head again.
+func TestLateJoinedReviewerAttestationHandoffDuringInputWait(t *testing.T) {
+	tokens := &attestationTokenCalls{}
+	h, facts, reviewer, req := attestationHandoffFixtureWithJoin(t, claim.RoleReviewer, func(o *Options) { o.Tokens = tokens }, true)
+	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		since := time.Now()
+		return record.NewStore().SetStepWait(ctx, tx, reviewer.issue, 1, "c", record.StepWaitAttestation, &since)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	req.GrantID, req.FailedTasks = reviewer.grant(t), []string{"a"}
+	completion(t, h.complete(req))
+	recorded := facts.recorded()
+	if len(recorded) != 1 {
+		t.Fatalf("recorded %d facts, want one late completion", len(recorded))
+	}
+	fact, ok := recorded[0].(intake.HandoffComplete)
+	if !ok || fact.AttestationRead != nil || len(fact.FailedTasks) != 1 || fact.FailedTasks[0] != "a" || tokens.mints.Load() != 0 {
+		t.Fatalf("late completion = %#v, token mints %d; want failed input a without another ancestry read", recorded[0], tokens.mints.Load())
 	}
 }
 

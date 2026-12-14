@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -112,7 +113,7 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 		publisher.holdBy(func() string { return machine.View().Claim.Session })
 		drainAt(t, runner, 10*time.Minute, "the row's attempt once the session holds the role")
 		_, delivered := publisher.snapshot()
-		if len(delivered) != 1 || delivered[0].topic != topic || delivered[0].message != ask.Message("LEGION-208", record.PullRequest{Repo: "acme/widgets"}) ||
+		if len(delivered) != 1 || delivered[0].topic != topic || delivered[0].message != ask.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, false) ||
 			delivered[0].key != record.OutboxKey(id) || delivered[0].keep {
 			t.Fatalf("delivered %+v, want the ask once to %s under its row's key", delivered, topic)
 		}
@@ -176,7 +177,7 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 
 		drainAt(t, runner, 0, "the row's attempt")
 		_, delivered := publisher.snapshot()
-		if len(delivered) != 1 || delivered[0].topic != tester || delivered[0].message != told.Message("LEGION-208", record.PullRequest{Repo: "acme/widgets"}) ||
+		if len(delivered) != 1 || delivered[0].topic != tester || delivered[0].message != told.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, false) ||
 			delivered[0].key != record.OutboxKey(id) || delivered[0].keep {
 			t.Fatalf("delivered %+v, want the landed once to %s under its row's key", delivered, tester)
 		}
@@ -202,7 +203,7 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 
 		drainAt(t, runner, 0, "the row's attempt")
 		_, delivered := publisher.snapshot()
-		if len(delivered) != 1 || delivered[0].topic != reviewer || delivered[0].message != review.Message("LEGION-208", record.PullRequest{Repo: "acme/widgets"}) {
+		if len(delivered) != 1 || delivered[0].topic != reviewer || delivered[0].message != review.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, true) {
 			t.Fatalf("delivered %+v, want the review once to %s", delivered, reviewer)
 		}
 		if left := outboxRows(t, pool); left != 0 {
@@ -227,7 +228,7 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 
 		drainAt(t, runner, 0, "the row's attempt")
 		_, delivered := publisher.snapshot()
-		if len(delivered) != 1 || delivered[0].topic != merger || delivered[0].message != told.Message("LEGION-208", record.PullRequest{Repo: "acme/widgets"}) {
+		if len(delivered) != 1 || delivered[0].topic != merger || delivered[0].message != told.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, false) {
 			t.Fatalf("delivered %+v, want the landed once to %s", delivered, merger)
 		}
 	})
@@ -248,6 +249,65 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 			t.Fatalf("the row logged %v, want one line naming the retired claim", lines)
 		}
 	})
+}
+
+// The outbox composes each hold and landed message with its role's review policy, read for the
+// row's issue (supervise.Deps.RoleCommits): the deployment's type of the role, and, where the
+// issue's plan defines the role, the plan's type over the deployment's. A review role is told that
+// its process starts again at the new head, and every other role is told as a writer is.
+func TestMergeForwardMessagesUseTheReviewPolicyOfTheirRole(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name              string
+		role              claim.Role
+		deployed, planned planwords.Type
+		reviews           bool
+	}{
+		{name: "the deployment's review role", role: "critic", deployed: planwords.TypeReview, reviews: true},
+		{name: "the deployment's testing role", role: "checker", deployed: planwords.TypeTesting},
+		{name: "the plan's review role over the deployment's testing role", role: "critic", deployed: planwords.TypeTesting, planned: planwords.TypeReview, reviews: true},
+		{name: "the plan's testing role over the deployment's review role", role: "critic", deployed: planwords.TypeReview, planned: planwords.TypeTesting},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			planned := map[claim.Role]planwords.Type{}
+			if tc.planned != "" {
+				planned[tc.role] = tc.planned
+			}
+			for _, step := range []record.MergeForwardStep{record.MergeForwardHold, record.MergeForwardLanded} {
+				t.Run(string(step), func(t *testing.T) {
+					t.Parallel()
+					deployment, planRole := planRolesFixture("LEGION-208", map[claim.Role]planwords.Type{tc.role: tc.deployed}, planned, nil)
+					asked := &record.MergeForward{Head: "sha-1", Base: "main", Phase: phase.Step,
+						Why: record.ConflictCheckNotGreen, AskedAt: time.Now()}
+					payload := record.MergeForwardMessage{Role: tc.role, Step: step, Head: asked.Head, Base: asked.Base,
+						Phase: phase.Step, PullRequest: 86, Why: asked.Why}
+					if step == record.MergeForwardLanded {
+						asked.Landed, payload.Landed = "sha-2", "sha-2"
+					}
+					publisher := &holderPublisher{}
+					runner, sup, pool, _ := mergeForwardRunnerAt(t, publisher, phase.Step, "in_progress", record.PullRequestOpen, asked)
+					runner.deployment, sup.deps.RoleCommits = deployment, roleCommits(deployment, planRole)
+					token := launchedClaim(t, sup, "LEGION-208", "LEGION-208", tc.role)
+					enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", payload, time.Now().Add(-time.Minute)))
+					drainAt(t, runner, 0, "the role's merge-forward message")
+					_, delivered := publisher.snapshot()
+					if len(delivered) != 1 || delivered[0].topic != notify.RoleTopicPrefix+string(token) {
+						t.Fatalf("delivered %+v, want one message to %s", delivered, token)
+					}
+					if want := payload.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, tc.reviews); delivered[0].message != want {
+						t.Fatalf("%s's %s message differs from MessageOf with reviews=%t", tc.role, step, tc.reviews)
+					}
+					if other := payload.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, !tc.reviews); delivered[0].message == other {
+						t.Fatalf("%s's %s message equals MessageOf with reviews=%t", tc.role, step, !tc.reviews)
+					}
+					if left := outboxRows(t, pool); left != 0 {
+						t.Fatalf("%d outbox rows remain after delivery, want none", left)
+					}
+				})
+			}
+		})
+	}
 }
 
 // A merge forward's hold or landed to a role of the deployment, queued by the daemon before a
@@ -345,7 +405,7 @@ func TestAMergeForwardAskInMergingGoesToTheMerger(t *testing.T) {
 
 		drainAt(t, runner, 0, "the row's attempt")
 		_, delivered := publisher.snapshot()
-		if len(delivered) != 1 || delivered[0].topic != merger || delivered[0].message != toMerger.Message("LEGION-208", record.PullRequest{Repo: "acme/widgets"}) ||
+		if len(delivered) != 1 || delivered[0].topic != merger || delivered[0].message != toMerger.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, false) ||
 			delivered[0].key != record.OutboxKey(id) || delivered[0].keep {
 			t.Fatalf("delivered %+v, want the ask once to %s under its row's key", delivered, merger)
 		}

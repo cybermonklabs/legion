@@ -18,8 +18,10 @@ import (
 // and stored the plan in force of the issue's run, nil for a run with no plan rows, which gives the
 // step row runs its type (stepTypeOf). For the reviewer it is task followed by the
 // daemon's two sentences of the review round (reviewround.Sentences), always its last two, in each
-// phase. In reviewing they name this task's last reviewed commit (PhaseRow.ReviewedHead), or
-// `none` for the first round, then the entry of the selected run while that run still holds its
+// phase. In reviewing, which is where a review step of a join stands for this (the start of the
+// reviewer of tester+reviewer on its own view of the step, stepView, and RoundTask read it so while
+// the join's review step runs), they name this task's last reviewed commit (PhaseRow.ReviewedHead),
+// or `none` for the first round, then the entry of the selected run while that run still holds its
 // task. reviewRunRow supplies those transient entry fields; worker phase writes retain no entry.
 // A generation clear empties the run's task until the next entry. Outside reviewing they name
 // `none` for both: a wake queued there is no task of the round, and the outbox can deliver it

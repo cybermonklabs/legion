@@ -194,7 +194,7 @@ func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, s TaskScope
 	if classify.ConflictRound(*pr) && (open || at == phase.Merging) {
 		// With no rules the decision never answers required-check-not-green, so the ask names no
 		// check.
-		if why := classify.ConflictNeedsMerge(current, hold, s.walk.Line, pr, nil, nil, nil); why != "" {
+		if why := classify.ConflictNeedsMerge(current, hold, s.reviewerRunsAt(current), s.walk.Line, pr, nil, nil, nil); why != "" {
 			if err := e.mergeForward(ctx, tx, s, pr, why, nil); err != nil {
 				return err
 			}
@@ -766,7 +766,7 @@ func (e *Engine) tellRole(ctx context.Context, tx pgx.Tx, s TaskScope, pr *recor
 // repository and number, the ask's why, and token, the claim of the worker on role's step it is
 // for, where that claim is not role's own token (record.SuperviseClaimNamed under issue's project
 // token): what mergeForward, tellRole and queueAsk queue. The ask and the hold, which state the
-// reason (record.MergeForwardMessage.Message), name the checks the record's ask names
+// reason (record.MergeForwardMessage.MessageOf), name the checks the record's ask names
 // (record.MergeForward.Checks: the required checks with no pass on the head, for
 // required-check-not-green), so an ask sent again and a hold at a later start name what the first
 // ask named, and an ask a release before the checks made names none. A withdrawal states no
@@ -1444,7 +1444,8 @@ func mergedForwardHead(pr record.PullRequest) bool {
 // completion is taken, and the troubleshooting guide's "The work loops or stops" says how an
 // operator finds it and sends the task back to the step.
 //
-// It answers false where it does not refuse.
+// It answers false where it does not refuse. Whether role is a review role (Reviews) is its
+// caller's to read (mergedForwardRefusalOf).
 func mergedForwardRefusal(issue record.Issue, runs []record.Run, role claim.Role, reported phase.Phase, commit string, pr *record.PullRequest) (mergedForwardFence, bool) {
 	switch reported {
 	case phase.Planning, phase.Testing, phase.Reviewing, phase.Step, phase.Retro:
@@ -1476,7 +1477,10 @@ func mergedForwardRefusal(issue record.Issue, runs []record.Run, role claim.Role
 	return fence, true
 }
 
-// mergedForwardRefusalOf weighs the completion on its canonical task and stored workers.
+// mergedForwardRefusalOf weighs the completion on its canonical task and stored workers. Where
+// the fence tells the worker to wait for a merge it owns, it tells that worker to make the merge
+// instead (oneAgent). It reads whether role is a review role from the task's deployment and plan
+// (Walk.deployment, ReviewsRecordedHead), so its refusal names the review restart.
 func (e *Engine) mergedForwardRefusalOf(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, reported phase.Phase, commit string,
 	pr *record.PullRequest) (mergedForwardFence, bool, error) {
 	issue := s.issue
@@ -1488,8 +1492,12 @@ func (e *Engine) mergedForwardRefusalOf(ctx context.Context, tx pgx.Tx, s TaskSc
 		}
 	}
 	fence, fenced := mergedForwardRefusal(issue, runs, role, reported, commit, pr)
-	if !fenced || !fence.Wait {
-		return fence, fenced, nil
+	if !fenced {
+		return fence, false, nil
+	}
+	fence.Reviews = s.walk.deployment(e.cfg.Deployment).ReviewsRecordedHead(role, nil)
+	if !fence.Wait {
+		return fence, true, nil
 	}
 	asked := pr.MergeForward.Asked()
 	one, err := oneAgent(s, runs, role, asked)
@@ -1513,7 +1521,10 @@ func (e *Engine) mergedForwardRefusalOf(ctx context.Context, tx pgx.Tx, s TaskSc
 // told only to the role the ask's hold told to wait (heldWorker). Own is the role that open merge
 // was asked of where the completing agent works that role's step too (mergedForwardRefusalOf),
 // "" otherwise: that agent is told to make the merge itself and push it, and do the phase's work
-// at the head it leaves. Otherwise the role is told to do the phase's work at Head now.
+// at the head it leaves. Otherwise the role is told to do the phase's work at Head now. Reviews
+// is whether Role is a review role (plan.Deployment.ReviewsRecordedHead: the reviewer, or a role
+// of type review the deployment or the issue's plan defines), which is told that the daemon starts
+// its process again at Head.
 type mergedForwardFence struct {
 	Issue    string
 	Role     claim.Role
@@ -1525,6 +1536,7 @@ type mergedForwardFence struct {
 	Landed   string
 	Wait     bool
 	Own      claim.Role
+	Reviews  bool
 }
 
 // Message is the refusal's sentence: what the completion reports, the merge forward that replaced
@@ -1551,7 +1563,7 @@ func (f mergedForwardFence) Message() string {
 	case f.Own != "":
 		next = fmt.Sprintf("Pull request #%d stands at head %s now, and the merge of %s forward onto head %s is asked of you, as the %s, and has not landed: the merge is yours to make. Merge %s forward and push it, do the phase's work at the head that merge leaves, then %s; this completion changed nothing",
 			f.Number, f.Head, f.Base, f.Head, f.Own, f.Base, again)
-	case f.Role == claim.RoleReviewer:
+	case f.Reviews:
 		since := ""
 		if f.Replaced != "" {
 			since = fmt.Sprintf(" and `git diff %s %s`", f.Replaced, f.Head)

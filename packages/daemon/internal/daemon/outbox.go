@@ -4122,7 +4122,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			var stands bool
 			if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 				var err error
-				stands, err = stepStandsIn(ctx, tx, r.records, issue.Key, payload.Generation, token, payload.Phase)
+				stands, err = outboxStartStands(ctx, tx, r.records, issue.Key, token, payload)
 				return err
 			}); err != nil {
 				return fmt.Errorf("read whether the step of outbox row %d of %s stands: %w", row.ID, issue.Key, err)
@@ -6047,11 +6047,11 @@ func (r *outbox) ensureWorkspace(ctx context.Context, key string, repo ghrepo.Re
 }
 
 // ensureReviewObjects fills key's workspace's shared object store with the two commits a tmux
-// reviewer's launch reads, base and head, where it lacks them (workspace.PrepareReviewObjects),
-// with the same compiled Git the reviewer reads with, under the issue's turn and the store lock,
-// as a provision of the issue's workspace takes them. The reviewer reads that store without
+// review role's launch reads, base and head, where it lacks them (workspace.PrepareReviewObjects),
+// with the same compiled Git the review role reads with, under the issue's turn and the store lock,
+// as a provision of the issue's workspace takes them. The review role reads that store without
 // changing the checkout. Under a runtime whose pods provision their own workspaces it does
-// nothing: the reviewer's role-init prepares the objects there.
+// nothing: the review role's role-init prepares the objects there.
 //
 // The acts make the preparation (paneActs.PrepareReview): in this process with no pane user, and
 // in the pane user's helper under one, since the shared clone is then that user's. A commit the
@@ -6679,6 +6679,23 @@ func (r *outbox) readGateSnapshot(ctx context.Context, issue record.Issue, withR
 func (r *outbox) designGateClosed(ctx context.Context, issue record.Issue) (bool, error) {
 	snapshot, err := r.readGateSnapshot(ctx, issue, false)
 	return snapshot.closed, err
+}
+
+// outboxStartStands applies the run fence to an outbox operation. Only a start with no work may
+// bring back a joined worker that has already reported; a start carrying work must not replay it.
+func outboxStartStands(ctx context.Context, tx pgx.Tx, records record.Store, issue string, token claim.Token, payload record.SuperviseRequest) (bool, error) {
+	stands, err := stepStandsIn(ctx, tx, records, issue, payload.Generation, token, payload.Phase)
+	if err != nil || stands || payload.Op != "start" || payload.Task != "" ||
+		payload.Entry != 0 || payload.News || payload.ResumeTask {
+		return stands, err
+	}
+	current, err := records.Issue(ctx, tx, issue)
+	if err != nil || current == nil || current.Generation != payload.Generation {
+		return false, err
+	}
+	return reportedJoinedStartStands(ctx, tx, records, *current, payload.Generation,
+		supervise.Claim{Issue: issue, Role: payload.Role, Token: token},
+		supervise.Delivery{Phase: payload.Phase, Generation: payload.Generation, PlanTask: payload.PlanTask})
 }
 
 // startNewsOf is what a start carries of news of the approved design, or that the start finishes

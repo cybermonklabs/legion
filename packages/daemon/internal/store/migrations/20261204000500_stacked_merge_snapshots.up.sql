@@ -6,9 +6,9 @@
 -- that merge went into another issue's branch. A merge into another issue's branch is not the
 -- issue's merge, and keeping such a snapshot makes merge history take it as the known merge and
 -- makes a next change start its branch from the other issue's branch. This migration sets all six
--- snapshot columns to null (issues_merge_snapshot_check requires all or none) on each issue whose
--- snapshot's merge_base is the branch of another issue's pull request in the same project and
--- repository (compared without case on repo), where default_branch and merge_base are non-empty
+-- snapshot columns to null (issues_merge_snapshot_check forbids other snapshot fields without
+-- merge_number) on each issue whose snapshot's merge_base is the branch of another issue's pull
+-- request in the same project and repository (compared without case on repo), where default_branch and merge_base are non-empty
 -- and merge_base differs from default_branch — the same test 20261203030000_merged_into_issue_base
 -- uses. A snapshot whose base is the default branch, a base of the project's own (no pull request
 -- of another issue has it as its branch), the issue's own branch, a branch of another repository,

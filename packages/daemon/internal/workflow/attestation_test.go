@@ -259,6 +259,129 @@ func TestAttestationCompletionFencesOldHeadsEntriesAttemptsAndSources(t *testing
 	}
 }
 
+func TestJoinedAttestationUsesEachReportingStepsPosition(t *testing.T) {
+	t.Parallel()
+	for _, first := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
+		t.Run(string(first), func(t *testing.T) {
+			roles := []claim.Role{claim.RoleTester, claim.RoleReviewer}
+			if first == claim.RoleReviewer {
+				roles[0], roles[1] = roles[1], roles[0]
+			}
+			steps := make([]record.PlanStep, len(roles))
+			for i, role := range roles {
+				typ := plan.TypeTesting
+				if role == claim.RoleReviewer {
+					typ = plan.TypeReview
+				}
+				steps[i] = record.PlanStep{Task: "c", Position: i + 1, Role: string(role), Type: typ, Agent: claim.Agent(role), Together: i > 0}
+			}
+			task := record.PlanTask{Task: "c", State: record.TaskRunning, Place: stepPlace(1), Needs: []string{"a"},
+				JoinedHead: "joined", JoinedInputs: map[string]string{"a": "source"}, JoinAttempt: 3}
+			stored := &record.StoredPlan{TaskAttestations: true, Tasks: []record.PlanTask{
+				{Task: "a", State: record.TaskPassed, PassedHead: "source"}, task,
+			}, Steps: map[string][]record.PlanStep{
+				"a": {{Position: 1, Role: "implementer", Type: plan.TypeImplementation}},
+				"c": steps,
+			}}
+			issue := record.Issue{Key: "LEGION-208", Generation: 1}
+			s := scopeOfTask(issue, stored, task, "c")
+			reportedPlan := *stored
+			reportedPlan.Tasks = slices.Clone(stored.Tasks)
+			reportedPlan.Tasks[1].JoinReported = []int{1}
+			waiting := s
+			waiting.plan = &reportedPlan
+			agents := stepAgentsForStart(waiting)
+			if len(agents) != 1 || agents[0].place.Position != 2 {
+				t.Fatalf("retry agents = %+v, want only the unreported second step", agents)
+			}
+			if got := firstAttestingPlace(stored, "c"); got != stepPlace(1) {
+				t.Fatalf("rejoin starts at %+v, want the join's lead", got)
+			}
+			reports := make([]record.PhaseRow, len(roles))
+			for i, role := range roles {
+				reports[i] = record.PhaseRow{Issue: issue.Key, Role: role, StepTask: "c", StepPlace: i + 1}
+			}
+			if joinedAttestationNeedsRejoin(stored, task, s.walk, reports) {
+				t.Fatal("a current joined wait with no failed reports requested a rejoin")
+			}
+			for i, role := range roles {
+				failed := slices.Clone(reports)
+				if role == claim.RoleReviewer {
+					failed[i].Decision = &record.ReviewDecision{State: "changes_requested"}
+				} else {
+					failed[i].Verdict = "fail"
+				}
+				if !joinedAttestationNeedsRejoin(stored, task, s.walk, failed) {
+					t.Fatalf("%s failure did not request a rejoin", role)
+				}
+			}
+			staleTask := task
+			staleTask.JoinedInputs = map[string]string{"a": "old-source"}
+			if !joinedAttestationNeedsRejoin(stored, staleTask, s.walk, reports) {
+				t.Fatal("a joined wait with changed inputs did not request a rejoin")
+			}
+			run := record.Run{Entry: record.RunEntry{Entry: 4}}
+			var evidence []record.Attestation
+			for i, role := range roles {
+				request := startRequest(s.of(role), role, "", "work", 4, startMarks{})
+				if request.Phase != s.workPhase() {
+					t.Fatalf("%s start phase = %s, want join lead %s for the delivery fence", role, request.Phase, s.workPhase())
+				}
+				fact := intake.HandoffComplete{Task: "c", Role: role, Commit: "joined", Entry: 4}
+				if role == claim.RoleTester {
+					fact.Verdict = "fail"
+					fact.FailedTasks = []string{"a"}
+				}
+				rows, refusal := completionAttestations(s, record.PhaseRow{}, run, fact, true)
+				if refusal != nil || len(rows) != 1 || rows[0].Position != i+1 {
+					t.Fatalf("%s evidence = %+v, refusal = %+v; want its own position %d", role, rows, refusal, i+1)
+				}
+				evidence = append(evidence, rows...)
+			}
+			testerPlace := slices.Index(roles, claim.RoleTester) + 1
+			reviewerPlace := slices.Index(roles, claim.RoleReviewer) + 1
+			if got := failedInputs(stored, task, testerPlace, 4, evidence); !slices.Equal(got, []string{"a"}) {
+				t.Fatalf("tester failed inputs = %v, want [a]", got)
+			}
+			if got := failedInputs(stored, task, reviewerPlace, 4, evidence); len(got) != 0 {
+				t.Fatalf("reviewer inherited tester failure: %v", got)
+			}
+			stale := intake.HandoffComplete{Task: "c", Role: roles[1], Commit: "other", Entry: 4,
+				AttestationRead: &intake.AttestationRead{Task: "c", Position: 1, Entry: 4, Attempt: 3, Head: "other", Inputs: map[string]string{"a": "source"}}}
+			if _, refusal := completionAttestations(s, record.PhaseRow{}, run, stale, true); refusal == nil {
+				t.Fatal("a later joined step accepted the lead step's ancestry proof")
+			}
+			stale.AttestationRead.Position = 2
+			if rows, refusal := completionAttestations(s, record.PhaseRow{}, run, stale, true); refusal != nil || len(rows) != 1 || rows[0].Position != 2 {
+				t.Fatalf("a proof at the later step was not accepted: rows=%+v refusal=%+v", rows, refusal)
+			}
+		})
+	}
+}
+
+func TestJoinedReviewUsesItsOwnRunAfterAnEarlierReviewStep(t *testing.T) {
+	t.Parallel()
+	steps := []record.PlanStep{
+		{Task: "c", Position: 1, Role: "reviewer", Type: plan.TypeReview},
+		{Task: "c", Position: 2, Role: "tester", Type: plan.TypeTesting},
+		{Task: "c", Position: 3, Role: "reviewer", Type: plan.TypeReview, Together: true},
+	}
+	w := Walk{Stored: true, Task: "c", State: record.TaskRunning, Place: stepPlace(2), Steps: steps,
+		Line: record.Line(steps, false)}
+	place, ok := w.runPlace(claim.RoleReviewer)
+	if !ok || place.Place != 3 || place.Task != "c" {
+		t.Fatalf("joined review run = %+v, %t; want c step 3", place, ok)
+	}
+	rows := []record.PhaseRow{
+		{Role: claim.RoleReviewer, StepTask: "c", StepPlace: 1, HandoffRecord: "old"},
+		{Role: claim.RoleReviewer, StepTask: "c", StepPlace: 3, HandoffRecord: "joined"},
+	}
+	row, position, _ := roleRowIn(rows, w, claim.RoleReviewer)
+	if position != 3 || row.HandoffRecord != "joined" {
+		t.Fatalf("joined review row = %+v at %d, want step 3", row, position)
+	}
+}
+
 func TestEveryAttesterAndEveryCoReadInputMustPassBeforeDone(t *testing.T) {
 	t.Parallel()
 	stored := &record.StoredPlan{TaskAttestations: true, Tasks: []record.PlanTask{
