@@ -149,7 +149,7 @@ func (e *Engine) dispatchArtifact(ctx context.Context, tx pgx.Tx, fact intake.Di
 	}
 	switch handover.kind {
 	case handoverRefused:
-		if err := e.raiseQuietly(ctx, tx, cached, fact); err != nil {
+		if err := e.raiseQuietly(ctx, tx, cached, handover.root, fact); err != nil {
 			return intake.Result{}, err
 		}
 		step := record.DesignStepSpec
@@ -158,7 +158,7 @@ func (e *Engine) dispatchArtifact(ctx context.Context, tx pgx.Tx, fact intake.Di
 		}
 		return intake.Result{}, e.refuseHandover(ctx, tx, fact, handover, step)
 	case handoverQueued:
-		if err := e.raiseQuietly(ctx, tx, cached, fact); err != nil {
+		if err := e.raiseQuietly(ctx, tx, cached, handover.root, fact); err != nil {
 			return intake.Result{}, err
 		}
 		pending, err := e.store.PersonHandoverPending(ctx, tx, fact.Key)
@@ -194,8 +194,18 @@ func (e *Engine) seedUncachedDocument(ctx context.Context, tx pgx.Tx, fact intak
 
 // raiseQuietly raises cached, the cached approval of fact's document, to the version a person's
 // approval in fact approves, telling nobody: a parked root's handover has no architect to tell.
-func (e *Engine) raiseQuietly(ctx context.Context, tx pgx.Tx, cached *record.DesignApproval, fact intake.DispatchArtifact) error {
-	if cached == nil || !raises(*cached, fact.ArtifactID, fact.Version) {
+// The document is root's primary document (intake.DispatchArtifact.MayQueueHandover), so where no
+// row holds it and the daemon records root, the approval is written as root's spec row: a root
+// parked before any read of its documents has no other record of the approval, and a changes
+// request kept before it would otherwise outlive it (SupersedingApproval).
+func (e *Engine) raiseQuietly(ctx context.Context, tx pgx.Tx, cached *record.DesignApproval, root *record.Issue, fact intake.DispatchArtifact) error {
+	if cached == nil {
+		if root == nil {
+			return nil
+		}
+		cached = &record.DesignApproval{Issue: root.Key, Step: record.DesignStepSpec}
+	}
+	if !raises(*cached, fact.ArtifactID, fact.Version) {
 		return nil
 	}
 	return e.store.PutApproval(ctx, tx, approvedRow(*cached, fact.ArtifactID, fact.Version, fact.Mark))
