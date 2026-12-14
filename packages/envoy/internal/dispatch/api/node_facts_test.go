@@ -746,10 +746,13 @@ func TestABlockSeenFirstAtItsDocumentsFirstIndexingHasNoMaker(t *testing.T) {
 
 // R12 for a pinned block reference: a pin to a current block carries that block's facts; a pin to
 // a block no current version holds is made as the block was, last changed by the version that
-// removed it, and part of the latest version indexed before that, the last known to hold it.
+// removed it, and part of the latest version indexed before that, the last known to hold it. The
+// deletion's write leaves its blocks to the block-index reconciliation, since the index does not
+// hold the version before it, one an older build wrote; the reconciliation indexes that version
+// and the deletion in order, so that version is the last known to hold the block.
 func TestAPinnedBlockCarriesItsFacts(t *testing.T) {
 	t.Parallel()
-	handler, database := blockIndexHandler(t)
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
 	ctx := context.Background()
 	createReferenceAPIProject(t, handler, "CORE")
 	issue, blockRef := createShipItSpec(t, handler, "CORE")
@@ -779,13 +782,16 @@ func TestAPinnedBlockCarriesItsFacts(t *testing.T) {
 	if removed.Number != 4 {
 		t.Fatalf("the deletion is version %d, want 4", removed.Number)
 	}
+	reconcileBlockIndexPass(t, deps)
+	requireIndexedAt(t, database, spec, removed.Number)
 	removedAt := versionOf(t, database, spec, removed.Number).CreatedAt
 	pin := readNode(t, handler, blockRef+"@v2")
 	if pin.Pin == nil || pin.Pin.State != "removed" || pin.Pin.RemovedVersion != removed.Number {
 		t.Fatalf("the pin to version 2 = %#v, want removed in version %d", pin.Pin, removed.Number)
 	}
+	lastHeld := removed.Number - 1
 	requireFacts(t, "the pin to the removed block", pin, nodeFacts{
-		MadeBy: []string{"user:alice"}, MadeAt: &v1At, ChangedBy: []string{"user:bob"}, ChangedAt: &removedAt, Parent: ofSpec, ParentVersion: &v2.Number,
+		MadeBy: []string{"user:alice"}, MadeAt: &v1At, ChangedBy: []string{"user:bob"}, ChangedAt: &removedAt, Parent: ofSpec, ParentVersion: &lastHeld,
 	})
 }
 
