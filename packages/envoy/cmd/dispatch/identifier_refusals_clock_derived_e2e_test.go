@@ -153,6 +153,15 @@ type identifierPassRecord struct {
 	alignment *identifierProcessAlignment
 	gh        identifierPassStandIn
 	pool      *pgxpool.Pool
+	// settled is the witness settle read while pool was open, for a stack that closes its pool
+	// before the comparison runs.
+	settled *identifierReconcilePass
+}
+
+// settle reads the record's witness now, once its process has exited, so a later pass() answers
+// it after the stack's pool has closed.
+func (r *identifierPassRecord) settle() {
+	r.settled = r.pass()
 }
 
 // identifierPassStandIn is a GitHub stand-in that marks each launch of a process that reads it and
@@ -342,6 +351,9 @@ func (r *identifierPassRecord) launched(s *identifierRoleStack) {
 func (r *identifierPassRecord) pass() *identifierReconcilePass {
 	gap := func(format string, args ...any) *identifierReconcilePass {
 		return &identifierReconcilePass{Gap: r.role + " " + fmt.Sprintf(format, args...)}
+	}
+	if r.settled != nil {
+		return r.settled
 	}
 	if r.gh == nil || r.process == nil {
 		return gap("reconcile pass was never launched")

@@ -521,6 +521,8 @@ type r4NativeEphemeralStack struct {
 	env          map[string]string
 	dispatchNATS string
 	without      []string
+	// The witnessed passes its relaunches ran, settled at stop while the pool is open.
+	passes []*identifierPassRecord
 }
 
 func (e *r4NativeEphemeralStack) stop(t *testing.T) {
@@ -528,8 +530,19 @@ func (e *r4NativeEphemeralStack) stop(t *testing.T) {
 	if e == nil {
 		return
 	}
-	if e.Stack != nil {
-		e.Stack.stop(t)
+	if s := e.Stack; s != nil {
+		if len(e.passes) > 0 && s.Process != nil {
+			select {
+			case <-s.Process.Exited:
+			default:
+				s.Process.Terminate(t)
+				s.Process.WaitExit(t, "stop "+s.Role+" before settling its passes")
+			}
+			for _, record := range e.passes {
+				record.settle()
+			}
+		}
+		s.stop(t)
 	}
 	if e.ListenerProxy != nil {
 		e.ListenerProxy.Close()
