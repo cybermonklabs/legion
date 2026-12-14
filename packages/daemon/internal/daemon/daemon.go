@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
@@ -1100,7 +1101,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		workflow.attach(s)
 		if o.supervising != nil {
 			o.supervising(s.supervisor, func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error) {
-				return intake.ApplyFact(ctx, workflow.pool, source, eventID, fact, workflow.handlers...)
+				return intake.ApplyFact(ctx, workflow.pool, source, eventID, fact,
+					append([]intake.Handler{workflowcore.Completion(workflow.runner, eventID)}, workflow.handlers...)...)
 			})
 		}
 		// Both waited out whatever they waited out on ctx, which the boot budget does not bound:
@@ -4542,9 +4544,9 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	// of an issue's status to coordinate with, and the server takes a set of its own.
 	var acceptance api.AcceptanceJudge
 	var issueLocks *issuelock.Locks
-	// The workflow's engine queues the task of the entry a phase is on to a claim whose completion
-	// the route refuses as of a stale entry; a daemon without one leaves it the nil interface.
-	var staleEntry api.StaleEntrySender
+	// The workflow core's runner decides a phase worker's completion; a daemon without a workflow
+	// applies it through the handlers alone.
+	var completions workflowcore.CompletionRunner
 	// The working copy a completion's remedy names is the one the engine's task text names
 	// (workflow.Engine.WorkingCopyArg); a daemon without a workflow names the issue's for every
 	// branch.
@@ -4567,7 +4569,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		}
 		giveUps = replays
 		stateRun = workflow.stateRun
-		acceptance, issueLocks, staleEntry = workflow.engine, workflow.issueLocks, workflow.engine
+		acceptance, issueLocks, completions = workflow.engine, workflow.issueLocks, workflow.runner
 		workingCopyArg = workflow.engine.WorkingCopyArg
 	}
 	// Under `controller: daemon` the keeper launches and keeps the project's controller, and takes
@@ -4648,7 +4650,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		StatusWriteRead:         p.statusWriteRead,
 		AfterSignOffStatusWrite: p.afterSignOffStatusWrite,
 		Acceptance:              acceptance,
-		StaleEntry:              staleEntry,
+		Completions:             completions,
 		IssueLocks:              issueLocks,
 		Pause:                   pauses,
 		P0BoundConfigured:       cfg.AdmissionP0Bound,
