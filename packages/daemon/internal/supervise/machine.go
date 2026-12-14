@@ -2465,6 +2465,17 @@ type Machine struct {
 	// a later end of that process could record. It is memory only: a daemon restarted inside such
 	// a park records the end without it, from what the claim still holds.
 	cutTurnOf string
+	// replaced is the id of the pending task a take-back from a turn its process could no longer
+	// finish took back (interrupted), until a prompt of the task goes out again (startSend). That
+	// take-back replaces the prompt the agent was running and ends the wait for its result, and the
+	// task keeps its one id (Delivery), so a result or a replayed start naming the id while this
+	// names it is the replaced prompt's, and stale (fence): even where a read later finds the
+	// process running over the death, the task goes again to that process behind the sentence of a
+	// task sent again, with no provider-error note or retry for the replaced prompt
+	// (Delivery.message, EndedWork.SentAgain). The shim answers that send from its record where it
+	// still holds the prompt, so a turn that ran the prompt to its result settles the task then. It
+	// is memory only, a fence of this daemon's run.
+	replaced string
 	// carried is which of the claim's two untold records a prompt this machine sent to the claim's
 	// current process carried the sentence of (sentences, Delivery.message): the session the claim
 	// abandoned, and what its last let-go ended, each marked only where the prompt's text carries
@@ -2898,7 +2909,7 @@ func (m *Machine) build(c Claim, event string) {
 	m.workAdvance = WorkAdvance{}
 	m.askFirst, m.unansweredAsks = false, 0
 	m.held, m.heldLaunch, m.staleRelaunch, m.turnRepoint, m.busyTurn = nil, false, nil, nil, false
-	m.turnsDelivery, m.cutTurnOf, m.carried = "", "", sentences{}
+	m.turnsDelivery, m.cutTurnOf, m.replaced, m.carried = "", "", "", sentences{}
 	m.compacting, m.lostCompaction, m.heldStopBack = nil, nil, ""
 	m.processGone, m.goneDeath = false, runtime.Observation{}
 	m.relaunch, m.podRoundWaiting, m.awaitsPod = nil, false, nil
@@ -4302,7 +4313,7 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 			return false, nil
 		}
 	case StreamTurnStart:
-		if ev.DeliveryID != "" && (pending == nil || pending.ID != ev.DeliveryID) {
+		if ev.DeliveryID != "" && (pending == nil || pending.ID != ev.DeliveryID || m.replaced == ev.DeliveryID) {
 			m.dropStale("StreamTurnStart", "delivery", ev.DeliveryID, pendingID(pending))
 			return false, nil
 		}
@@ -4311,10 +4322,10 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 		// a newer task — answers a question nothing is still asking. Every prompt of the pending
 		// task carries its one id (Delivery), and the shim lets one of them reach Oh My Pi until Oh
 		// My Pi's answer leaves the task still to do (shimwire's Dedupe), so a result naming the
-		// pending id is the task's, whichever send of it Oh My Pi took: after the wait for its turn
-		// took the task back, after a later send's busy answer, and after a death's take-back that
-		// a read then finds wrong, where the process ran the task on.
-		if pending == nil || pending.ID != ev.DeliveryID {
+		// pending id is the task's, whichever send of it Oh My Pi took, after the wait for its turn
+		// took the task back among them. The one exception is the prompt a take-back of the task
+		// from its turn replaced (interrupted), until the task goes out again (Machine.replaced).
+		if pending == nil || pending.ID != ev.DeliveryID || m.replaced == ev.DeliveryID {
 			m.dropStale("StreamPromptResult", "delivery", ev.DeliveryID, pendingID(pending))
 			return false, nil
 		}

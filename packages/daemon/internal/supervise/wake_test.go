@@ -1198,8 +1198,8 @@ func TestATaskDeliveredWhileALaunchWaitsItsTurnWaitsForTheProcessThatLaunchStart
 // confirmed by that turn is one settle retires as served the moment the launch writes the claim
 // launching, though the turn was cut off by the launch itself (retirePending). So the launch's
 // turn takes such a turn back before it lets the process go, exactly as replaceProcess does
-// before the relaunch it makes (interrupted): the task goes back unconfirmed under a new id,
-// marked interrupted, and the resumed agent is told to carry on from where the turn stopped.
+// before the relaunch it makes (interrupted): the task goes back unconfirmed under its id, marked
+// interrupted, and the resumed agent is told to carry on from where the turn stopped.
 //
 // A prompt acknowledged before the park is not one of those turns any more: the park disarms the
 // wait for it with the rest of the dead-or-replaced process's timers (waitOnMachine), so a bare
@@ -1230,9 +1230,9 @@ func TestATurnTheReplacedProcessConfirmedIsTakenBackAtTheLaunchsTurn(t *testing.
 
 	h.wantState(StateLaunching)
 	p := h.pending()
-	if !p.ConfirmedAt.IsZero() || !p.Interrupted || p.ID == sent {
-		t.Fatalf("the task at the launch's turn is %+v, want it taken back unconfirmed under a new id and marked interrupted: the launch cut its turn off",
-			p)
+	if !p.ConfirmedAt.IsZero() || !p.Interrupted || p.ID != sent {
+		t.Fatalf("the task at the launch's turn is %+v, want %s taken back unconfirmed under its id and marked interrupted: the launch cut its turn off",
+			p, sent)
 	}
 	if p.Task != task || p.DeliveredAt.IsZero() {
 		t.Fatalf("the task taken back is %+v, want %q with the read mark it kept: its turn ran", p, task)
@@ -2077,8 +2077,7 @@ func TestALaunchRefusedAtItsTurnLeavesItsBootingProcessWatched(t *testing.T) {
 // an unpaced daemon's refusal leaves it charged and waiting (noTurn, promptFailed).
 //
 // The negative control is the arming reverted (runWake's watchAgain): nothing then bounds the
-// acknowledged prompt, so the task keeps its id past the wait and nothing is charged, which
-// this test reads at the pending task and the budgets.
+// acknowledged prompt, so nothing is charged past the wait, which this test reads at the budgets.
 func TestALaunchRefusedAtItsTurnBindsTheTurnItsAcknowledgedPromptAwaits(t *testing.T) {
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateReady)
@@ -2118,8 +2117,8 @@ func TestALaunchRefusedAtItsTurnBindsTheTurnItsAcknowledgedPromptAwaits(t *testi
 	h.advance(testRPC)
 
 	h.wantBudgets(Budgets{PromptFailures: 1})
-	if p := h.pending(); p.ID == acked || p.DeliveredAt.IsZero() {
-		t.Fatalf("the task is %+v, want it back under a new id with its read mark, past the bound of prompt %s", p, acked)
+	if p := h.pending(); p.ID != acked || p.DeliveredAt.IsZero() {
+		t.Fatalf("the task is %+v, want %s back under its id with its read mark, past the bound of its prompt", p, acked)
 	}
 }
 

@@ -2084,13 +2084,15 @@ func reprobe(m *Machine, ctx context.Context, _ Event) error {
 //
 // An acknowledgement of a send made after the wait for the turn of the task's prompt ran out,
 // while that prompt is still outstanding and unanswered (Machine.waitedOut), is the shim answering
-// from its record of that prompt (shimwire's Dedupe): Oh My Pi still holds it, and its turn is the
-// session's next. It is the agent's word that its session is in a prompt, as Oh My Pi's busy
-// answer to a second prompt would be, so the claim is recorded working for that prompt's turn
-// (recordAgentTurn), no second wait is armed and nothing is charged: a slow
-// start is not walked to the retirement one sweep at a time, and the prompt's start confirms the
-// task and its result settles it. Where the sweep's question has since found the agent in no
-// prompt and ended the wait for it (askTurnOver), the acknowledgement is taken as any other.
+// from its record of that prompt (shimwire's Dedupe), not Oh My Pi: it says the shim holds the
+// prompt, not that Oh My Pi still works on it. So the agent is asked. One that says it is streaming
+// is in that prompt's pre-turn work, since the pinned Oh My Pi admits one prompt at a time, so the
+// claim is recorded working for that prompt's turn (recordAgentTurn), no second wait is armed and
+// nothing is charged: a slow start is not walked to the retirement one sweep at a time, and the
+// prompt's start confirms the task and its result settles it. Otherwise the acknowledgement is
+// taken as any other, and the wait it arms charges the prompt again: no send of that id reaches
+// Oh My Pi while the shim holds it, so a prompt Oh My Pi took and dropped walks the budget to the
+// relaunch, whose shim holds no record.
 func acked(m *Machine, ctx context.Context, ev Event) error {
 	again := m.waitedOutOf(m.claim.Pending.ID) && slices.ContainsFunc(m.outstanding, func(o awaitedPrompt) bool { return !o.held })
 	p := m.takeAck(ev)
@@ -2102,7 +2104,11 @@ func acked(m *Machine, ctx context.Context, ev Event) error {
 		return err
 	}
 	if again {
-		return m.recordAgentTurn(ctx, waitedOutTurnLog)
+		if conn, ok := m.deps.Conns.Conn(m.claim.Token); ok {
+			if streaming, _ := m.streaming(ctx, conn); streaming {
+				return m.recordAgentTurn(ctx, waitedOutTurnLog)
+			}
+		}
 	}
 	m.markRead(p)
 	m.copyTurnNews(p)

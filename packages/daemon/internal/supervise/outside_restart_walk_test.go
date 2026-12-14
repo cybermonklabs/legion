@@ -583,7 +583,7 @@ func (w *outsideWalk) step(name string, run func() error) {
 		}
 		w.cutSince = w.cutSince || cut
 	}
-	if p, q := pre.Pending, post.Pending; p != nil && q != nil && p.ID != q.ID && !p.ConfirmedAt.IsZero() && q.ConfirmedAt.IsZero() {
+	if p, q := pre.Pending, post.Pending; p != nil && q != nil && p.ID == q.ID && !p.ConfirmedAt.IsZero() && q.ConfirmedAt.IsZero() {
 		w.takenBack = q.ID
 	}
 	w.ending = false
