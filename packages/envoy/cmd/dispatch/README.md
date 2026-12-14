@@ -6929,6 +6929,12 @@ A refusal that an `Idempotency-Key` stored under an earlier build, which printed
 The members that return a record the caller can read (`claim`, `state`, `changed[].issue`, and a `deleted_by` the caller can read) stay exactly as stored.
 Delivery reconciliation shows a failed request on a workflow path that holds a lone carriage return as `GET` and the path words with only its status or response limit, and GitHub's text in its other failures, the jobs-unfetchable reason included, with each lone carriage return shown as a line feed; every other caller of the GitHub client keeps the client's own error text.
 
+New GitHub read causes and reconciliation failures convert lone CR to LF after their existing length bound and marker.
+`RecordReconcileError` preserves a legacy byte cut when it is storable; otherwise it repairs the original source and cuts at a whole character before the final conversion.
+Architecture import failures and component titles, CI refusal reasons, broadcast exclusion titles, the four fresh-roster display fields (`title`, `dir`, `tmux_place.window_name`, `tmux_place.layout`) and newly formatted claim-holder titles are prepared before their new stored or returned copies.
+Old rows, snapshots, successful keyed answers and broadcast recovery points are not rewritten.
+The SQL and live hub's transient 1,000-character freshness cuts stay unchanged, even when a cut leaves the CR of a CR LF pair at its end.
+
 Recovery from the enforcement release uses the input-pinned and actually exercised signed warning-stage release `R`, or a migration-preserving forward build at `T`, never an unconditional downgrade to an earlier build whose schema misses later migrations.
 The bounded `auth.CallerLog` limiter (at most 10,000 callers, sweeping expired entries once a window and logging an unremembered caller on each request while full) still serves the previous-shared-token warning line unchanged.
 

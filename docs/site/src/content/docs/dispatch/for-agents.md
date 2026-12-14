@@ -51,6 +51,9 @@ Dispatch does not rewrite or alias stored identities: reads keep exact lookup be
 A refusal or log line that would print an identifier holding a lone carriage return shows it as `a value that holds a lone carriage return` (a path as `a path that holds a lone carriage return`), and so does a refusal stored under an `Idempotency-Key` when it is delivered again; members that return a record you can read, such as `claim`, stay as stored.
 An identifier without the lone CR is a distinct identifier and keeps no ownership of the old one, so a post written under the old spelling can no longer be edited under it and a follower row stored with an interior CR stays.
 Existing field validation and trims still apply, a CR LF or a line feed causes no lone-CR identifier refusal, and free-text and markdown fields keep the first stage's line-feed normalization and stored-text reader repairs.
+New GitHub read causes and reconciliation failures convert lone CR to LF after their length limits.
+New architecture display titles and failure text, CI refusal reasons, broadcast exclusion titles, fresh roster display fields and claim-holder title text use the same conversion before their new copies are stored or returned.
+Existing stored values remain unchanged; the transient freshness display keeps its existing 1,000-character cut, even if that cut splits a CR LF pair.
 
 ## Connecting an agent
 
