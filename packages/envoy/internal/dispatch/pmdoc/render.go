@@ -424,10 +424,6 @@ func definedFootnoteLabels(doc *Node) footnoteLabelSet {
 	return labels
 }
 
-func (r *renderer) blocks(nodes []*Node, prefix string) {
-	r.blocksFrom(nodes, nodes, prefix)
-}
-
 func (r *renderer) blocksFrom(nodes, sources []*Node, prefix string) {
 	otherMarkers := otherListMarkers(nodes)
 	for i, n := range nodes {

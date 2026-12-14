@@ -723,10 +723,7 @@ func replayTreeCopy(tree *pmdoc.Node) *pmdoc.Node {
 		}
 	}
 	if tree.Marks != nil {
-		copied.Marks = make([]pmdoc.Mark, 0, len(tree.Marks))
-		for _, mark := range tree.Marks {
-			copied.Marks = append(copied.Marks, mark)
-		}
+		copied.Marks = append(make([]pmdoc.Mark, 0, len(tree.Marks)), tree.Marks...)
 	}
 	for _, child := range tree.Children {
 		copied.Children = append(copied.Children, replayTreeCopy(child))

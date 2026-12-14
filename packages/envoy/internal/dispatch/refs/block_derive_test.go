@@ -117,7 +117,7 @@ func TestADerivedIndexRestoresABlockDroppedEarlierInTheTransaction(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	drop := deriveComparedPlan(t, d, tx, 2, without, second, BlockIndex{})
 	if !slices.Contains(drop.deleted, "restored") {
 		t.Fatal("the first plan dropped no restored block")
@@ -146,7 +146,7 @@ func TestADerivedIndexTakesAQueuedWholeIndex(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	index, err := ReadBlockIndex(ctx, tx, d.artifact)
 	if err != nil {
 		t.Fatal(err)
@@ -208,7 +208,7 @@ func TestADerivedIndexPlacesBlocksFromOneScan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	q := &deriveScanCounter{Queryer: tx}
 	index, err := DeriveBlockIndex(ctx, q, d.artifact, next.markdown, next.blocks, BlockIndex{})
 	if err != nil {

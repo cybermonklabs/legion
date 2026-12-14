@@ -167,7 +167,7 @@ func (stand editIndexAllocStand) inTransaction(tb testing.TB, run func(ctx conte
 	if err != nil {
 		tb.Fatalf("begin the measured index of the %d-paragraph document: %v", stand.paragraphs, err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	run(ctx, tx)
 }
 
@@ -364,7 +364,7 @@ func editIndexWonFenceMeasure(t *testing.T, paragraphs int) uint64 {
 		if err != nil {
 			t.Fatalf("begin the measured index of the %d-paragraph document: %v", paragraphs, err)
 		}
-		defer tx.Rollback(ctx)
+		defer func() { _ = tx.Rollback(ctx) }()
 		if _, _, err := f.service.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, blocks, nil, nil, nil); err != nil {
 			t.Fatalf("index version %d of the %d-paragraph document: %v", version, paragraphs, err)
 		}

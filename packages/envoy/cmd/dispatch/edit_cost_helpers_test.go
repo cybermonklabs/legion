@@ -47,7 +47,7 @@ func runAgentEditShare(t *testing.T, env map[string]string, lines string, args .
 	if err != nil {
 		t.Fatalf("open the lines the run reads: %v", err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	previous := os.Stdin
 	os.Stdin = file
 	defer func() { os.Stdin = previous }()

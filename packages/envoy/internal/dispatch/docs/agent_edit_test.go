@@ -22,7 +22,6 @@ import (
 	"go/token"
 	"log/slog"
 	"maps"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
@@ -726,7 +725,7 @@ func TestARefusedOrRolledBackEditLeavesTheLiveRoomUnchanged(t *testing.T) {
 				if err != nil {
 					t.Fatalf("begin the row's transaction: %v", err)
 				}
-				defer tx.Rollback(ctx)
+				defer func() { _ = tx.Rollback(ctx) }()
 				joined, ledger := service.Join(ctx, tx)
 				defer ledger.Discard()
 				if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "replace", Find: "Alpha paragraph holds", With: "Alpha paragraph firmly holds"}}, editCostActor, nil); err != nil {
@@ -1550,7 +1549,7 @@ func TestAStoredAskAttributeIsStrippedBySplice(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer tx.Rollback(context.Background())
+			defer func() { _ = tx.Rollback(context.Background()) }()
 			stripped, err := storableVersionTree(context.Background(), tx, artifactID, tree)
 			if err != nil {
 				t.Fatal(err)
@@ -1966,47 +1965,47 @@ func editCostCraftContentMove(t *testing.T, doc *crdt.Doc, text *crdt.YXmlText) 
 
 // editCostYgoContentTypes is every content type the ygo this build pins holds: the types of its
 // crdt package whose name opens with Content and which have a Len() uint64 method, read from the
-// module's own source with go/parser, so the inventory is ygo's and not a list copied here.
+// module's own source with go/parser, so the inventory is ygo's and not a list copied here. go list
+// names the package's directory and the non-test files its build constraints select.
 func editCostYgoContentTypes(t *testing.T) []string {
 	t.Helper()
-	out, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "github.com/reearth/ygo").Output()
+	out, err := exec.Command("go", "list", "-f", "{{.Dir}}{{range .GoFiles}}\n{{.}}{{end}}", "github.com/reearth/ygo/crdt").Output()
 	if err != nil {
-		t.Fatalf("find the ygo module this build pins: %v", err)
+		t.Fatalf("find the crdt package of the ygo module this build pins: %v", err)
 	}
-	dir := strings.TrimSpace(string(out))
-	if dir == "" {
-		t.Fatal("the ygo module this build pins has no directory")
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(lines) < 2 || lines[0] == "" {
+		t.Fatalf("go list names no directory or no file of ygo's crdt package: %q", out)
 	}
-	files, err := parser.ParseDir(token.NewFileSet(), filepath.Join(dir, "crdt"),
-		func(info os.FileInfo) bool { return !strings.HasSuffix(info.Name(), "_test.go") }, 0)
-	if err != nil {
-		t.Fatalf("parse ygo's crdt package: %v", err)
-	}
+	dir, names := lines[0], lines[1:]
+	fileSet := token.NewFileSet()
 	named := map[string]bool{}
 	lengths := map[string]bool{}
-	for _, pkg := range files {
-		for _, file := range pkg.Files {
-			for _, declaration := range file.Decls {
-				switch declaration := declaration.(type) {
-				case *ast.GenDecl:
-					for _, spec := range declaration.Specs {
-						typed, ok := spec.(*ast.TypeSpec)
-						if ok && strings.HasPrefix(typed.Name.Name, "Content") {
-							named[typed.Name.Name] = true
-						}
+	for _, name := range names {
+		file, err := parser.ParseFile(fileSet, filepath.Join(dir, name), nil, 0)
+		if err != nil {
+			t.Fatalf("parse ygo's crdt package: %v", err)
+		}
+		for _, declaration := range file.Decls {
+			switch declaration := declaration.(type) {
+			case *ast.GenDecl:
+				for _, spec := range declaration.Specs {
+					typed, ok := spec.(*ast.TypeSpec)
+					if ok && strings.HasPrefix(typed.Name.Name, "Content") {
+						named[typed.Name.Name] = true
 					}
-				case *ast.FuncDecl:
-					if declaration.Name.Name != "Len" || declaration.Recv == nil || len(declaration.Recv.List) != 1 {
-						continue
-					}
-					star, ok := declaration.Recv.List[0].Type.(*ast.StarExpr)
-					if !ok {
-						continue
-					}
-					receiver, ok := star.X.(*ast.Ident)
-					if ok {
-						lengths[receiver.Name] = true
-					}
+				}
+			case *ast.FuncDecl:
+				if declaration.Name.Name != "Len" || declaration.Recv == nil || len(declaration.Recv.List) != 1 {
+					continue
+				}
+				star, ok := declaration.Recv.List[0].Type.(*ast.StarExpr)
+				if !ok {
+					continue
+				}
+				receiver, ok := star.X.(*ast.Ident)
+				if ok {
+					lengths[receiver.Name] = true
 				}
 			}
 		}

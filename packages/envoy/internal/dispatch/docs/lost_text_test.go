@@ -212,7 +212,7 @@ func aParkedDeleteAtTheReadPoint(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the agent's write: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
 	if err := service.JoinWrite(joined, artifactID); err != nil {
@@ -273,7 +273,7 @@ func aRoomLeftBehindTheHead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the agent's write: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	joined, ledger := pair.taskA.Join(ctx, tx)
 	defer ledger.Discard()
 	if _, err := pair.taskA.ApplyOps(joined, pair.artifactID, []model.EditOp{{
@@ -463,7 +463,7 @@ func aParkOnlyCommitWithTheRoomEvicted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the agent's write: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	joined, ledger := pair.taskA.Join(ctx, tx)
 	defer ledger.Discard()
 	if err := pair.taskA.JoinWrite(joined, pair.artifactID); err != nil {
@@ -523,7 +523,7 @@ func aQueuedBrowserParagraphWithTheRoomReloaded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the agent's write: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
 	if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{{

@@ -25,7 +25,7 @@ func inStoredStateTx(ctx context.Context, db StoredOrderDB, what string, read fu
 	if err != nil {
 		return fmt.Errorf("begin %s: %w", what, err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	if err := read(tx); err != nil {
 		return err
 	}

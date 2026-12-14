@@ -57,7 +57,7 @@ func editIndexLayoutRoomAhead(t *testing.T, f *editIndexFixture, artifactID stri
 	if err != nil {
 		t.Fatalf("begin the index of %s: %v", artifactID, err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	index, err := f.service.versionBlockIndex(ctx, tx, artifactID, markdown, blocks, false)
 	if err != nil {
 		t.Fatalf("read the block index of %s: %v", artifactID, err)

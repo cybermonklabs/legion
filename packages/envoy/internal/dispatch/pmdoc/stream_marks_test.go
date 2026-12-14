@@ -64,9 +64,7 @@ func TestTheStreamedMarksAreTheTreesMarks(t *testing.T) {
 			)}},
 		),
 	}}
-	for _, named := range corpusTrees(t) {
-		rows = append(rows, named)
-	}
+	rows = append(rows, corpusTrees(t)...)
 	for _, named := range rows {
 		t.Run(named.name, func(t *testing.T) {
 			t.Parallel()

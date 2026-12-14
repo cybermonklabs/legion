@@ -539,11 +539,11 @@ func TestTheLocatorsAnswerWhatTheWholeTreeAnswers(t *testing.T) {
 		quotes, positions := textblockQuotes(tree, 24)
 		for index, text := range quotes {
 			near := positions[min(index/3, len(positions)-1)]
-			quote(t, name, doc, fragment, tree, text, &near)
+			_, _ = quote(t, name, doc, fragment, tree, text, &near)
 		}
 		for _, text := range []string{"the", "a", "no text of any document holds this quote"} {
 			near := Size(tree) / 2
-			quote(t, name, doc, fragment, tree, text, &near)
+			_, _ = quote(t, name, doc, fragment, tree, text, &near)
 		}
 		spans(t, name+" past its end", doc, fragment, Range{From: Size(tree) + 2, To: Size(tree) + 2})
 		// A range ending exactly where the first block ends, and one starting there: that
@@ -557,7 +557,7 @@ func TestTheLocatorsAnswerWhatTheWholeTreeAnswers(t *testing.T) {
 				continue
 			}
 			title := TextContent(heading)
-			quote(t, name, doc, fragment, tree, "## "+title, nil)
+			_, _ = quote(t, name, doc, fragment, tree, "## "+title, nil)
 			for _, occurrence := range occurrences {
 				want, wantErr := FindHeading(tree, title, occurrence)
 				got, err := findHeading(doc, fragment, title, occurrence)
@@ -618,7 +618,7 @@ func TestTheLocatorsAnswerWhatTheWholeTreeAnswers(t *testing.T) {
 		func(t *testing.T, doc *crdt.Doc, fragment *crdt.YXmlFragment, tree *Node) {
 			for index := range tree.Children {
 				near := Size(document(tree.Children[:index]...)) + 3
-				quote(t, fmt.Sprintf("near paragraph %d", index), doc, fragment, tree, "the repeated phrase", &near)
+				_, _ = quote(t, fmt.Sprintf("near paragraph %d", index), doc, fragment, tree, "the repeated phrase", &near)
 			}
 		})
 	row("A and ten spaces, B, and A  B", document(paragraphOf(textOf("A          ")), paragraphOf(textOf("B")), paragraphOf(textOf("A  B"))),
@@ -627,7 +627,7 @@ func TestTheLocatorsAnswerWhatTheWholeTreeAnswers(t *testing.T) {
 			if err != nil || got.From >= Size(document(tree.Children[0])) || got.To <= Size(document(tree.Children[0])) {
 				t.Errorf("the whole tree's occurrence 0 of %q is %s; want a match spanning the first two paragraphs", "A B", quoteAnswer(got, err))
 			}
-			quote(t, "A B", doc, fragment, tree, "A B", nil)
+			_, _ = quote(t, "A B", doc, fragment, tree, "A B", nil)
 		})
 	row("two matching headings, the second chosen", document(headingOf(2, "Twice"), paragraphOf(textOf("Between.")), headingOf(2, "Twice")),
 		func(t *testing.T, doc *crdt.Doc, fragment *crdt.YXmlFragment, tree *Node) {
@@ -665,7 +665,7 @@ func TestTheLocatorsAnswerWhatTheWholeTreeAnswers(t *testing.T) {
 	row("near choosing between matches with skipped blocks between them", document(spaced...),
 		func(t *testing.T, doc *crdt.Doc, fragment *crdt.YXmlFragment, tree *Node) {
 			for _, near := range []int{0, Size(tree) / 2, Size(tree)} {
-				quote(t, fmt.Sprintf("near %d", near), doc, fragment, tree, "the needle", &near)
+				_, _ = quote(t, fmt.Sprintf("near %d", near), doc, fragment, tree, "the needle", &near)
 			}
 		})
 	row("occurrence counting across runs", document(paragraphOf(textOf("one mark one mark")), paragraphOf(textOf("Other.")), paragraphOf(textOf("mark three")), paragraphOf(textOf("Other.")), paragraphOf(textOf("last mark"))),
@@ -683,12 +683,12 @@ func TestTheLocatorsAnswerWhatTheWholeTreeAnswers(t *testing.T) {
 			if _, err := FindQuote(tree, "beta delta", nil, nil); !errors.Is(err, ErrTargetNotFound) {
 				t.Fatalf("the whole tree finds %q: %v; want a miss", "beta delta", err)
 			}
-			quote(t, "beta delta", doc, fragment, tree, "beta delta", nil)
+			_, _ = quote(t, "beta delta", doc, fragment, tree, "beta delta", nil)
 		})
 	row("an exact match in one run and normalised matches in others", document(paragraphOf(textOf("exact words here")), paragraphOf(textOf("Other.")), paragraphOf(textOf("exact  words")), paragraphOf(textOf("Other.")), paragraphOf(textOf("exact\twords"))),
 		func(t *testing.T, doc *crdt.Doc, fragment *crdt.YXmlFragment, tree *Node) {
-			quote(t, "exact words", doc, fragment, tree, "exact words", nil)
-			quote(t, "exact  words", doc, fragment, tree, "exact  words", nil)
+			_, _ = quote(t, "exact words", doc, fragment, tree, "exact words", nil)
+			_, _ = quote(t, "exact  words", doc, fragment, tree, "exact  words", nil)
 		})
 	row("a list-item selector that misses as text beside an untouched paragraph", parsedTree(t, "Intro paragraph.\n\n1. deploy\n2. test\n"),
 		func(t *testing.T, doc *crdt.Doc, fragment *crdt.YXmlFragment, tree *Node) {
@@ -2683,7 +2683,7 @@ func TestTouchedBlockReadBackVerdictEqualsTheWholeVerdict(t *testing.T) {
 	shapes := 0
 	for _, shape := range editCostCorpus(t) {
 		for _, change := range corpusWrites(t, shape.tree) {
-			check(t, shape.name+": "+change.name, shape.tree, change)
+			_ = check(t, shape.name+": "+change.name, shape.tree, change)
 		}
 		shapes++
 	}
@@ -3612,7 +3612,7 @@ func TestTheReadBackRendersNoWholeDocument(t *testing.T) {
 			continue
 		}
 		if checks, renders := wholeWork(func() {
-			verdict(shape.tree, r.layout, change.next, change.runs)
+			_ = verdict(shape.tree, r.layout, change.next, change.runs)
 			readsBack(shape.tree, r.layout, change.next, change.runs)
 		}); checks != 0 || renders != 0 {
 			t.Errorf("%s: %s takes the whole read-back check %d times and renders %d whole documents; want neither, the shape reading back", shape.name, change.name, checks, renders)
@@ -3629,7 +3629,7 @@ func TestTheReadBackRendersNoWholeDocument(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			r := renderingOf(t, row.before)
-			checks, renders := wholeWork(func() { verdict(row.before, r.layout, row.change.next, row.change.runs) })
+			checks, renders := wholeWork(func() { _ = verdict(row.before, r.layout, row.change.next, row.change.runs) })
 			if checks != row.checks || renders != row.renders {
 				t.Errorf("the verdict takes the whole read-back check %d times and renders %d whole documents; want %d and %d", checks, renders, row.checks, row.renders)
 			}

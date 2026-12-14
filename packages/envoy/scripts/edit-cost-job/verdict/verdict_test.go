@@ -30,7 +30,7 @@ func outcomeEvents(t *testing.T, events []event) *reading {
 	encoder := json.NewEncoder(file)
 	for _, ev := range events {
 		if err := encoder.Encode(ev); err != nil {
-			file.Close()
+			_ = file.Close()
 			t.Fatal(err)
 		}
 	}

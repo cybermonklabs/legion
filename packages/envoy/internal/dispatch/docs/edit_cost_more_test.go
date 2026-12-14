@@ -956,7 +956,7 @@ func editIndexRetractParents(t *testing.T, f *editIndexFixture, artifactID strin
 	if err != nil {
 		t.Fatalf("begin the retraction of %s's parents: %v", artifactID, err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	if err := graphstore.Write(ctx, tx, nil, tuples); err != nil {
 		t.Fatalf("retract the parents of %s: %v", artifactID, err)
 	}

@@ -711,7 +711,7 @@ func (c *carryComposer) compose(n *carrySelection, prefix string, other, asteris
 			if renderSkipsEmpty(item) {
 				from = 1
 			}
-			bare := from == 1 && firstLineHoldsMarkersAlone(item) && !(index == 0 && afterTable)
+			bare := from == 1 && firstLineHoldsMarkersAlone(item) && (index != 0 || !afterTable)
 			context.enterItem(item, indent, loose)
 			if bare {
 				c.syntax("\n" + indent)

@@ -79,7 +79,7 @@ func readReplay(path string) ([]replayRow, []string, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	var rows []replayRow
 	var raw []string
 	lines := bufio.NewScanner(file)
@@ -251,9 +251,9 @@ func replayCompare(w io.Writer, basePath, headPath string) error {
 		}
 		return count
 	}
-	fmt.Fprintf(w, "replay-compare: %d rows, equal column by column after the rename of %d shape-scoped minted ids at the base and %d at the head; %d seeded ids kept their bytes\n",
+	_, err = fmt.Fprintf(w, "replay-compare: %d rows, equal column by column after the rename of %d shape-scoped minted ids at the base and %d at the head; %d seeded ids kept their bytes\n",
 		len(base), countNames(baseNames), countNames(headNames), len(seededNames(baseRaw)))
-	return nil
+	return err
 }
 
 // seededNames lists the seeded ids a tree's file holds, which the rename leaves as they are; the

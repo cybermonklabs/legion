@@ -65,7 +65,7 @@ func stampedRowsAreAtTheCommit(t *testing.T, row string, tracked bool) {
 	if err != nil {
 		t.Fatalf("%s: begin the write's transaction: %v", row, err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
 	if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{

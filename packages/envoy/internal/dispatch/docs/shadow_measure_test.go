@@ -365,7 +365,7 @@ func aTransactionThatOutlastsTheTail(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the agent's write: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
 	if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "delete", Find: "Second."}}, storedOrderAgent, nil); err != nil {
@@ -519,7 +519,7 @@ func parkedAgainstTheWrite(t *testing.T, park func(t *testing.T, service *Servic
 	if err != nil {
 		t.Fatalf("begin the agent's write: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
 	if err := service.JoinWrite(joined, artifactID); err != nil {

@@ -493,7 +493,6 @@ func TestADecodableStatePastTheClockThresholdIsNotCopied(t *testing.T) {
 	if got := len(live.GetMap(marksMapName).Entries()); got != retainedComments {
 		t.Fatalf("the document retains %d margin records, want %d", got, retainedComments)
 	}
-	encoded = nil
 	versions := latestVersionNumber(t, service, artifactID)
 	ops := []model.EditOp{{Op: "replace", Find: "Paragraph 4 holds", With: "Paragraph 4 firmly holds"}}
 

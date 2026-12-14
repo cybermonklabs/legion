@@ -416,7 +416,7 @@ func (m *sequenceMatcher) groupedOpCodes(n int) [][]diffOp {
 		}
 		group = append(group, diffOp{c.tag, i1, i2, j1, j2})
 	}
-	if len(group) > 0 && !(len(group) == 1 && group[0].tag == 'e') {
+	if len(group) > 0 && (len(group) != 1 || group[0].tag != 'e') {
 		groups = append(groups, group)
 	}
 	return groups

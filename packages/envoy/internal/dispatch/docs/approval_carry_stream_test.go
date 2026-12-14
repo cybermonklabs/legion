@@ -96,7 +96,7 @@ func TestTheBlockCarryEqualsTheWholeCarry(t *testing.T) {
 		for _, version := range trees {
 			for subset := range 4 {
 				for _, carriedTo := range []int{0, 7} {
-					compareTheBlockCarryToWhole(t, carryInput{approved: approved, approvedText: texts[ai], version: version,
+					_, _, _ = compareTheBlockCarryToWhole(t, carryInput{approved: approved, approvedText: texts[ai], version: version,
 						approverAnswered: map[string]bool{"q1": subset&1 != 0}, answered: map[string]bool{"q1": subset&2 != 0}, carriedTo: carriedTo})
 					trials++
 				}

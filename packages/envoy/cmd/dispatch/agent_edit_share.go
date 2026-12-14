@@ -134,13 +134,11 @@ func agentEditShare(ctx context.Context, args []string, databaseURL string, in i
 		return 2
 	}
 	if flags.NArg() > 0 {
-		fmt.Fprintf(out, "%s: %q is no argument of this command\n", agentEditShareLabel, flags.Arg(0))
-		return 2
+		return agentEditRefuse(out, fmt.Sprintf("%q is no argument of this command", flags.Arg(0)))
 	}
 	if *tally {
 		if *printFilter || *from != "" || *hours != 0 {
-			fmt.Fprintf(out, "%s: --tally counts the lines it is given and takes no window\n", agentEditShareLabel)
-			return 2
+			return agentEditRefuse(out, "--tally counts the lines it is given and takes no window")
 		}
 		return agentEditTally(in, out)
 	}
@@ -149,31 +147,36 @@ func agentEditShare(ctx context.Context, args []string, databaseURL string, in i
 		return 2
 	}
 	if *printFilter {
-		fmt.Fprintln(out, agentEditFilter(window))
+		if _, err := fmt.Fprintln(out, agentEditFilter(window)); err != nil {
+			return 2
+		}
 		return 0
 	}
 	if strings.TrimSpace(databaseURL) == "" {
-		fmt.Fprintf(out, "%s: DATABASE_URL names no database to read the documents' states from\n", agentEditShareLabel)
-		return 2
+		return agentEditRefuse(out, "DATABASE_URL names no database to read the documents' states from")
 	}
 	measured := newAgentEditMeasurement(window)
 	if err := agentedits.Read(in, measured.take); err != nil {
-		fmt.Fprintf(out, "%s: %v\n", agentEditShareLabel, err)
-		return 2
+		return agentEditRefuse(out, err.Error())
 	}
 	// One connection, no pool: the read login's limit is two, and every statement reads one
 	// document's rows for one range (pgx.Connect).
 	conn, err := pgx.Connect(ctx, databaseURL)
 	if err != nil {
-		fmt.Fprintf(out, "%s: open the database: %v\n", agentEditShareLabel, err)
-		return 2
+		return agentEditRefuse(out, fmt.Sprintf("open the database: %v", err))
 	}
-	defer conn.Close(ctx)
+	defer func() { _ = conn.Close(ctx) }()
 	if err := measured.classify(ctx, conn); err != nil {
-		fmt.Fprintf(out, "%s: %v\n", agentEditShareLabel, err)
-		return 2
+		return agentEditRefuse(out, err.Error())
 	}
 	return measured.report(out)
+}
+
+// agentEditRefuse prints why the command could not run and answers its exit status, 2. A failed
+// write of that line leaves the status as it is.
+func agentEditRefuse(out io.Writer, reason string) int {
+	_, _ = fmt.Fprintf(out, "%s: %s\n", agentEditShareLabel, reason)
+	return 2
 }
 
 // agentEditWindow is the day measured.
@@ -186,11 +189,11 @@ type agentEditWindow struct {
 func readAgentEditWindow(from string, hours int, out io.Writer) (agentEditWindow, bool) {
 	start, err := time.Parse(time.RFC3339, from)
 	if err != nil {
-		fmt.Fprintf(out, "%s: --from takes an RFC 3339 time\n", agentEditShareLabel)
+		agentEditRefuse(out, "--from takes an RFC 3339 time")
 		return agentEditWindow{}, false
 	}
 	if hours <= 0 {
-		fmt.Fprintf(out, "%s: --hours takes the hours the window runs, above zero\n", agentEditShareLabel)
+		agentEditRefuse(out, "--hours takes the hours the window runs, above zero")
 		return agentEditWindow{}, false
 	}
 	return agentEditWindow{from: start, to: start.Add(time.Duration(hours) * time.Hour), hours: hours}, true
@@ -890,7 +893,7 @@ func (r *agentEditRequest) settle(markdownStands bool) {
 // one run's lines count the population the run before it counted.
 func (r *agentEditRequest) unknownToTheFold() bool {
 	return r.states.markdown+r.states.unread > 0 &&
-		!(r.states.foldedFlagged > 0 && r.states.folded > r.states.foldedFlagged)
+		(r.states.foldedFlagged <= 0 || r.states.folded <= r.states.foldedFlagged)
 }
 
 // exactToTheFold reports whether the fold read every state the request could have read and they
@@ -1193,9 +1196,19 @@ func (h agentEditHistory) versionAbove(cursor int64) bool {
 	return slices.ContainsFunc(h.versions, func(version agentEditVersion) bool { return version.cursor > cursor })
 }
 
-// report prints what the run measured, one line per fact, and answers the verdict's exit status.
-// No line holds a document's text, a path, an id or a caller.
-func (m *agentEditMeasurement) report(out io.Writer) int {
+// report prints what the run measured, one line per fact, and answers the verdict's exit status,
+// or 2 where out refuses the lines. No line holds a document's text, a path, an id or a caller.
+func (m *agentEditMeasurement) report(w io.Writer) int {
+	var out strings.Builder
+	code := m.writeReport(&out)
+	if _, err := io.WriteString(w, out.String()); err != nil {
+		return 2
+	}
+	return code
+}
+
+// writeReport writes report's lines to out and answers the verdict's exit status.
+func (m *agentEditMeasurement) writeReport(out *strings.Builder) int {
 	fmt.Fprintf(out, "%s: window from=%s to=%s hours=%d\n", agentEditShareLabel,
 		m.window.from.Format(time.RFC3339), m.window.to.Format(time.RFC3339), m.window.hours)
 	fmt.Fprintf(out, "%s: lines read=%d requests=%d other=%d\n", agentEditShareLabel, m.linesRead, m.requestLines, m.otherLines)
@@ -1371,7 +1384,7 @@ func (m *agentEditMeasurement) narrowedTotals(agentEdits int) agentEditNarrowedT
 // reportNarrowed prints the shared narrowed totals and the states behind them, followed by the
 // folded-label bracket, separate from the verbatim-block share. agentEdits is the
 // window's agent edits, the denominator of every share here.
-func (m *agentEditMeasurement) reportNarrowed(out io.Writer, agentEdits int, totals *agentEditNarrowedTotals) {
+func (m *agentEditMeasurement) reportNarrowed(out *strings.Builder, agentEdits int, totals *agentEditNarrowedTotals) {
 	fmt.Fprintf(out, "%s: narrowed agent edits=%d flagged=%d not_flagged=%d uncertain=%d\n", agentEditShareLabel,
 		totals.flagged+totals.notFlagged+totals.uncertain, totals.flagged, totals.notFlagged, totals.uncertain)
 	fmt.Fprintf(out, "%s: narrowed uncertain %s\n", agentEditShareLabel, agentEditCounts(agentEditReasonNames[:], totals.reasons[:]))
@@ -1565,7 +1578,7 @@ func agentEditTagLetter(char byte) bool {
 // flagged and not flagged among them as the lines above write a share; the table of the exact
 // class against the stored markdown's, which the rule reads; and the states the run flagged by
 // the writer that flags them. It holds counts alone, as every line before it does.
-func (d agentEditDiagnostic) report(out io.Writer) {
+func (d agentEditDiagnostic) report(out *strings.Builder) {
 	for _, group := range []struct {
 		name, missing string
 		counts        [agentEditClasses]int
@@ -1760,19 +1773,22 @@ func agentEditTally(in io.Reader, out io.Writer) int {
 			verbatim++
 		}
 	}); err != nil {
-		fmt.Fprintf(out, "%s: %v\n", agentEditShareLabel, err)
-		return 2
+		return agentEditRefuse(out, err.Error())
 	}
-	fmt.Fprintf(out, "%s: agent edits=%d\n", agentEditShareLabel, edits)
+	var lines strings.Builder
+	fmt.Fprintf(&lines, "%s: agent edits=%d\n", agentEditShareLabel, edits)
 	counted := make([]string, 0, len(agentEditPathKinds)+len(pathOrder))
 	for _, path := range append(slices.Clone(agentEditPathKinds), pathOrder...) {
 		counted = append(counted, fmt.Sprintf("%s=%d", path, paths[path]))
 	}
-	fmt.Fprintf(out, "%s: path %s\n", agentEditShareLabel, strings.Join(counted, " "))
+	fmt.Fprintf(&lines, "%s: path %s\n", agentEditShareLabel, strings.Join(counted, " "))
 	for _, cause := range causeOrder {
-		fmt.Fprintf(out, "%s: cause %q edits=%d\n", agentEditShareLabel, cause, causes[cause])
+		fmt.Fprintf(&lines, "%s: cause %q edits=%d\n", agentEditShareLabel, cause, causes[cause])
 	}
-	fmt.Fprintf(out, "%s: share cause %q=%.2f\n", agentEditShareLabel, agentEditVerbatimCause,
+	fmt.Fprintf(&lines, "%s: share cause %q=%.2f\n", agentEditShareLabel, agentEditVerbatimCause,
 		agentEditShareOf(verbatim, edits))
+	if _, err := io.WriteString(out, lines.String()); err != nil {
+		return 2
+	}
 	return 0
 }

@@ -106,7 +106,7 @@ func readReading(path string) (*reading, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	read := &reading{Tests: map[string]*outcome{}}
 	lines := bufio.NewScanner(file)
 	// A panic prints a goroutine dump, whose lines are long; a test's own output can be longer.
@@ -331,7 +331,7 @@ func readRuns(dir string) ([]runRecord, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	var runs []runRecord
 	lines := bufio.NewScanner(file)
 	for lines.Scan() {
@@ -387,7 +387,9 @@ func outcomes(w io.Writer, mode, out string, trees map[string]string) error {
 	declaredIn := map[string]map[string]bool{}
 	ran := map[ranIn]bool{}
 	table := tabwriter.NewWriter(w, 2, 8, 2, ' ', 0)
-	fmt.Fprintf(table, "tree\trun\ttest\tkind\twanted\tgot\n")
+	if _, err := fmt.Fprintf(table, "tree\trun\ttest\tkind\twanted\tgot\n"); err != nil {
+		return err
+	}
 	for _, run := range runs {
 		if run.Mode != mode {
 			note("run %s of %s was made in the %s mode, and this verdict is the %s mode's", run.Name, run.Tree, run.Mode, mode)
@@ -457,7 +459,9 @@ func outcomes(w io.Writer, mode, out string, trees map[string]string) error {
 			} else {
 				note("run %s of %s: %s: %s", run.Name, run.Tree, each, got)
 			}
-			fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\n", run.Tree, run.Name, each, kind, wantedWord, got)
+			if _, err := fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\n", run.Tree, run.Name, each, kind, wantedWord, got); err != nil {
+				return err
+			}
 		}
 	}
 	if err := table.Flush(); err != nil {
@@ -473,8 +477,8 @@ func outcomes(w io.Writer, mode, out string, trees map[string]string) error {
 		for key := range ran {
 			counted[key.Name] = true
 		}
-		fmt.Fprintf(w, "\noutcomes: %d runs, %d tests and benchmarks, every outcome as the table holds it\n", len(runs), len(counted))
-		return nil
+		_, err := fmt.Fprintf(w, "\noutcomes: %d runs, %d tests and benchmarks, every outcome as the table holds it\n", len(runs), len(counted))
+		return err
 	}
 	slices.Sort(problems)
 	return fmt.Errorf("%d outcomes are not what the table holds:\n  %s", len(problems), strings.Join(problems, "\n  "))

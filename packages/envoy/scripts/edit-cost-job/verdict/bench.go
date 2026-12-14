@@ -89,7 +89,7 @@ func readBench(path string) (map[string][]benchSample, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	rows := map[string][]benchSample{}
 	open := ""
 	lines := bufio.NewScanner(file)
@@ -348,13 +348,19 @@ func bench(w io.Writer, mode, out string) error {
 		if err != nil {
 			return fmt.Errorf("the %s tree: %w", tree, err)
 		}
-		printRows(w, tree, taken)
+		if err := printRows(w, tree, taken); err != nil {
+			return err
+		}
 		if tree != "head" || mode != "acceptance" {
-			fmt.Fprintf(w, "\nthe %s tree in the %s mode holds no bound: its rows are posted as they are\n", tree, mode)
+			if _, err := fmt.Fprintf(w, "\nthe %s tree in the %s mode holds no bound: its rows are posted as they are\n", tree, mode); err != nil {
+				return err
+			}
 			continue
 		}
 		readings, err := boundsOf(taken, boundTargets)
-		printBounds(w, readings)
+		if writeErr := printBounds(w, readings); writeErr != nil {
+			return writeErr
+		}
 		if err != nil {
 			return err
 		}
@@ -372,30 +378,42 @@ func bench(w io.Writer, mode, out string) error {
 }
 
 // printRows prints every row of one tree, its median over the six runs.
-func printRows(w io.Writer, tree string, taken map[string]map[string]float64) {
-	fmt.Fprintf(w, "\nthe %s tree, the median of %d runs of each row\n", tree, benchRuns)
+func printRows(w io.Writer, tree string, taken map[string]map[string]float64) error {
+	if _, err := fmt.Fprintf(w, "\nthe %s tree, the median of %d runs of each row\n", tree, benchRuns); err != nil {
+		return err
+	}
 	table := tabwriter.NewWriter(w, 2, 8, 2, ' ', tabwriter.AlignRight)
-	fmt.Fprint(table, "row\tns/op\tB/op\tallocs/op\tmarkdown-bytes\t\n")
+	if _, err := fmt.Fprint(table, "row\tns/op\tB/op\tallocs/op\tmarkdown-bytes\t\n"); err != nil {
+		return err
+	}
 	for _, row := range slices.Sorted(maps.Keys(taken)) {
 		metrics := taken[row]
-		fmt.Fprintf(table, "%s\t%.0f\t%.0f\t%.0f\t%.0f\t\n", row, metrics["ns/op"], metrics[bytesPerOp], metrics["allocs/op"], metrics[markdownBytes])
+		if _, err := fmt.Fprintf(table, "%s\t%.0f\t%.0f\t%.0f\t%.0f\t\n", row, metrics["ns/op"], metrics[bytesPerOp], metrics["allocs/op"], metrics[markdownBytes]); err != nil {
+			return err
+		}
 	}
-	table.Flush()
+	return table.Flush()
 }
 
 // printBounds prints each bounded row: what it allocated, what came off it, the figure the bound
 // holds and the bound itself.
-func printBounds(w io.Writer, readings []boundReading) {
-	fmt.Fprint(w, "\nthe allocation bounds at the head\n")
+func printBounds(w io.Writer, readings []boundReading) error {
+	if _, err := fmt.Fprint(w, "\nthe allocation bounds at the head\n"); err != nil {
+		return err
+	}
 	table := tabwriter.NewWriter(w, 2, 8, 2, ' ', tabwriter.AlignRight)
-	fmt.Fprint(table, "row\tsize\tB/op\tless\tfigure\tbound\tverdict\t\n")
+	if _, err := fmt.Fprint(table, "row\tsize\tB/op\tless\tfigure\tbound\tverdict\t\n"); err != nil {
+		return err
+	}
 	for _, reading := range readings {
 		verdict := "within"
 		if !reading.Within {
 			verdict = "PAST"
 		}
-		fmt.Fprintf(table, "%s\t%s\t%.0f\t%.0f\t%.0f\t%.0f\t%s\t\n",
-			reading.Target.Bench+"/"+reading.Target.Row, reading.Size, reading.Row, reading.Taken, reading.Figure, reading.Bound, verdict)
+		if _, err := fmt.Fprintf(table, "%s\t%s\t%.0f\t%.0f\t%.0f\t%.0f\t%s\t\n",
+			reading.Target.Bench+"/"+reading.Target.Row, reading.Size, reading.Row, reading.Taken, reading.Figure, reading.Bound, verdict); err != nil {
+			return err
+		}
 	}
-	table.Flush()
+	return table.Flush()
 }
