@@ -10,6 +10,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -197,7 +198,21 @@ func holdFirstPhaseCompletion(t *testing.T, r *rig) (<-chan struct{}, func()) {
 	var reachedOnce, releaseOnce sync.Once
 	release := func() { releaseOnce.Do(func() { close(released) }) }
 	proxy := httputil.NewSingleHostReverseProxy(target)
+	type activeRequest struct {
+		method, path, remote, agent string
+		started                     time.Time
+	}
+	var activeMu sync.Mutex
+	active := make(map[*http.Request]activeRequest)
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		activeMu.Lock()
+		active[req] = activeRequest{req.Method, req.URL.Path, req.RemoteAddr, req.UserAgent(), time.Now()}
+		activeMu.Unlock()
+		defer func() {
+			activeMu.Lock()
+			delete(active, req)
+			activeMu.Unlock()
+		}()
 		if req.Method == http.MethodPost && req.URL.Path == "/legion/v1/handoff/complete" {
 			reachedOnce.Do(func() { close(ready) })
 			select {
@@ -214,7 +229,80 @@ func holdFirstPhaseCompletion(t *testing.T, r *rig) (<-chan struct{}, func()) {
 		t.Fatal(err)
 	}
 	server.Start()
-	t.Cleanup(server.Close)
+	t.Cleanup(func() {
+		started := time.Now()
+		closed := make(chan struct{})
+		go func() {
+			server.Close()
+			close(closed)
+		}()
+		select {
+		case <-closed:
+			t.Logf("PROXY-CLOSE completed in %s without blocking", time.Since(started))
+			return
+		case <-time.After(6 * time.Second):
+		}
+		t.Logf("PROXY-CLOSE blocked after %s", time.Since(started))
+		activeMu.Lock()
+		if len(active) == 0 {
+			t.Error("PROXY-CLOSE has no visible active request")
+		}
+		for _, request := range active {
+			t.Logf("PROXY-ACTIVE method=%s path=%s remote=%s agent=%q age=%s", request.method, request.path, request.remote, request.agent, time.Since(request.started))
+		}
+		activeMu.Unlock()
+		r.rt.mu.Lock()
+		for _, pane := range r.rt.started {
+			t.Logf("PROXY-PANE claim=%s pid=%d running=%t", pane.spec.Claim, pane.pid, pane.running())
+		}
+		r.rt.mu.Unlock()
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		for _, command := range [][]string{{"ss", "-ntp"}, {"ps", "-eo", "pid,ppid,pgid,comm"}} {
+			output, err := exec.CommandContext(ctx, command[0], command[1:]...).CombinedOutput()
+			t.Logf("PROXY-PROCESS %v error=%v\n%s", command, err, output)
+		}
+		cfg := r.st.Pool().Config().ConnConfig.Copy()
+		cfg.RuntimeParams["application_name"] = "teardown-diag-control"
+		control, err := pgx.ConnectConfig(ctx, cfg)
+		if err != nil {
+			t.Errorf("PROXY-PG control connection: %v", err)
+		} else {
+			rows, err := r.st.Pool().Query(ctx, `select pid, coalesce(datname,''), coalesce(application_name,''), backend_start, coalesce(state,''), coalesce(wait_event_type,''), coalesce(wait_event,'') from pg_stat_activity where backend_type = 'client backend' order by pid`)
+			if err != nil {
+				t.Errorf("PROXY-PG snapshot: %v", err)
+			} else {
+				count, controls := 0, 0
+				for rows.Next() {
+					var pid int
+					var db, app, state, waitType, wait string
+					var began time.Time
+					if err := rows.Scan(&pid, &db, &app, &began, &state, &waitType, &wait); err != nil {
+						t.Errorf("PROXY-PG scan: %v", err)
+						break
+					}
+					count++
+					if app == "teardown-diag-control" {
+						controls++
+					}
+					t.Logf("PROXY-PG pid=%d database=%q application_name=%q backend_start=%s state=%q wait=%s/%s", pid, db, app, began.UTC().Format(time.RFC3339Nano), state, waitType, wait)
+				}
+				if err := rows.Err(); err != nil {
+					t.Errorf("PROXY-PG rows: %v", err)
+				}
+				rows.Close()
+				t.Logf("PROXY-PG rows=%d control=%d", count, controls)
+				if controls != 1 {
+					t.Errorf("PROXY-PG control count=%d, want 1", controls)
+				}
+			}
+			if err := control.Close(ctx); err != nil {
+				t.Errorf("PROXY-PG close control: %v", err)
+			}
+		}
+		<-closed
+		t.Logf("PROXY-CLOSE completed in %s", time.Since(started))
+	})
 	t.Cleanup(release)
 	r.rt.daemonURL = server.URL
 	return ready, release
