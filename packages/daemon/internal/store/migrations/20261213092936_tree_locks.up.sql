@@ -57,9 +57,20 @@
 -- upsert whatever the order of two reports. So a listener's ready report, which writes that row
 -- alone, runs with no tree (intake.ScopeOf) instead of exclusive.
 --
--- Dropping and creating a function reads no row of any table. The way back recreates C3's
--- legion_take_trees and C1's legion_take_exclusive, and 20261212140121_tree_fence's
--- legion_tree_fence, whose triggers keep calling it. Stop the daemons before it.
+-- legion_take_exclusive(text), C1's take, which every write of a daemon of the release before
+-- calls (C1's and C2's daemons hold the barrier exclusive for each write), stays while that release
+-- can still run beside this one on a database the daemons of several projects share. It now takes,
+-- in exclusive mode, the barrier of its own project and of every project that owns a recorded
+-- tree, in ascending order of their lock keys as every other take does, then legion.apply_fact, and
+-- sets no fence, as before. Such a write may write a row of any project's tree and cannot run
+-- again on LGT04, so it holds every project's barrier: it excludes every shared fact of this
+-- release, of any project, and every exclusive operation, as it did when each write took
+-- legion.apply_fact. A later migration drops it once no daemon of the release before can run.
+--
+-- Dropping and creating a function reads no row of any table. The way back recreates
+-- 20261212173549_tree_scope_heads's legion_take_trees, C1's legion_take_exclusive and
+-- 20261212140121_tree_fence's legion_tree_fence, whose triggers keep calling it. Stop the daemons
+-- before it.
 --
 -- begin;
 -- drop function if exists legion_take_trees(text, text[], text[], text[], text[], int[], text[], text[], text[], text[], text[]);
@@ -85,7 +96,7 @@
 --   perform set_config('legion.fence', 'trees:' || array_to_string(resolved, ','), true);
 --   return resolved;
 -- end $$;
--- create function legion_take_exclusive(p_project text) returns void language plpgsql as $$
+-- create or replace function legion_take_exclusive(p_project text) returns void language plpgsql as $$
 -- begin
 --   perform pg_advisory_xact_lock(1208004, hashtext(p_project));
 --   perform pg_advisory_xact_lock(hashtext('legion.apply_fact'));
@@ -130,11 +141,23 @@
 -- delete from schema_version where version = 20261213092936;
 -- commit;
 drop function legion_take_trees(text, text[], text[], text[], text[], int[], text[], text[], text[]);
-drop function legion_take_exclusive(text);
 
 create function legion_tree_project(p_root text) returns text language sql immutable as $$
   select upper(split_part(p_root, '-', 1))
 $$;
+
+-- The take of the release before's daemons (the header): every project's barrier, then
+-- legion.apply_fact, with no fence.
+create or replace function legion_take_exclusive(p_project text) returns void language plpgsql as $$
+declare
+  h int;
+begin
+  for h in select distinct hashtext(p) from (select upper(p_project) as p
+      union select legion_tree_project(tree) from issues where tree <> '') s order by 1 loop
+    perform pg_advisory_xact_lock(1208004, h);
+  end loop;
+  perform pg_advisory_xact_lock(hashtext('legion.apply_fact'));
+end $$;
 
 create function legion_take_trees(p_project text, p_issues text[], p_optional_issues text[], p_trees text[], p_pr_repos text[], p_pr_numbers int[],
     p_claims text[], p_head_repos text[], p_head_branches text[], p_issue_keys text[], p_projects text[], out roots text[], out projects text[])
