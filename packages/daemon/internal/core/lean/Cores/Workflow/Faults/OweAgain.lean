@@ -45,6 +45,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   let place := rolePlace t r.role
   let mut row := rowAt s.rows t.id place r.role
   let (entry, ran) := entryRun s.runs t.id place r.role
+  let (entry, ran) := if place == 0 then roleEntryRun s.runs r.role else (entry, ran)
   let mut worker := entry.claim
   let (_, ok) := stepAt t place
   if ok && !ran then
@@ -124,8 +125,8 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     row := { row with decision.deferred := deferredStuck s.pullRequest row }
   st := { st with s.rows := putRow st.s.rows row }
   st := { st with s.movedAt := «at» }
-  st := closeOwed st (fun o => o.task == t.id && o.place == place && o.role == r.role && o.entry == entry.entry)
-    OutcomeAdvanced
+  st := closeOwed st (fun o => o.task == entry.task && o.place == entry.place && o.role == r.role &&
+    o.entry == entry.entry) OutcomeAdvanced
   if current && s.attests then
     st := keepAttestations st ti r kept
   if !current then
@@ -136,7 +137,8 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
       st := (emit st { (default : Effect) with
         kind := EffectReportStep
         step := { (default : StepRecord) with
-          task := t.id, place, role := r.role, claim := row.claim, entry := entry.entry, record := row.record } }).2
+          task := entry.task, place := entry.place, role := r.role, claim := row.claim, entry := entry.entry,
+          record := row.record } }).2
     return settleStep st
   if !takes then
     word := ""
