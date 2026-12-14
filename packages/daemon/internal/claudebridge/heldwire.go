@@ -83,6 +83,16 @@ func (b *bridge) retireHeld(d delivery) {
 	b.reportSession()
 }
 
+// retireUnread retires d's local hold as retireHeld does, unless d holds the undecided input: an
+// answer that no read of the transcript decided it ends only the transport wait, and Claude Code
+// may still have d, so d stays one of the session's held identities.
+func (b *bridge) retireUnread(d delivery) {
+	if b.heldSends[JournalAttempt{ID: d.id, UUID: d.uuid}].reason == HeldUndecidedInput {
+		return
+	}
+	b.retireHeld(d)
+}
+
 // holdBehind counts every queued frame, including agents, while Claude Code may still hold one,
 // and saves each line whose client waits on it with every later delivery (saveBehind).
 func (b *bridge) holdBehind() {

@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The Claude Code bridge keeps a Send held as the undecided input in the session's held count
+  when it answers that Send transcript_unread: that answer ends only the wait for a transcript
+  read, and Claude Code may still have the Send. Every other final non-take answer still
+  removes the Send from the count.
+time: 2026-12-14T20:56:37Z
+custom:
+  Issue: pr7226

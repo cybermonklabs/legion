@@ -361,7 +361,8 @@ func heldBehindFirst(t *testing.T, held *fakeHeld, script string) (*rig, *inboxC
 
 // A final non-take retires the bridge's local hold: an answer, or the refused line of a marked line
 // answered undecided while it was held. Only Dispatch's settlement clears the attempt: clearing it
-// here could make a receipt-less plugin's card falsely say Delivered.
+// here could make a receipt-less plugin's card falsely say Delivered. The one answer that keeps
+// the local hold is transcript_unread to an attempt holding the undecided input.
 func TestANonTakeAnswerRetiresOnlyTheLocalHeldCount(t *testing.T) {
 	retired := func(r *rig, held *fakeHeld, report heldCall) {
 		r.t.Helper()
@@ -413,11 +414,15 @@ func TestANonTakeAnswerRetiresOnlyTheLocalHeldCount(t *testing.T) {
 			t.Fatalf("exiting cleared an unresolved attempt:\n%s", heldCallsString(calls))
 		}
 	})
+	// The restart's owed frame holds the undecided input. An answer that no read of the transcript
+	// decided it ends only the transport wait, so it stays in the local count; the frame given up at
+	// its third refusal is the control that leaves it.
 	for _, row := range []struct {
 		name    string
 		after   []JournalRecord
 		prepare func(config string)
 		answer  func(inbox *inboxClient)
+		stays   bool
 	}{
 		{name: "given up at its third refusal",
 			after: []JournalRecord{
@@ -436,7 +441,8 @@ func TestANonTakeAnswerRetiresOnlyTheLocalHeldCount(t *testing.T) {
 					t.Fatal(err)
 				}
 			},
-			answer: func(inbox *inboxClient) { inbox.refusedAs("send", codeTranscriptUnread) }},
+			answer: func(inbox *inboxClient) { inbox.refusedAs("send", codeTranscriptUnread) },
+			stays:  true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			seed, _ := earlierHandover(t, nil, row.after, nil)
@@ -447,7 +453,16 @@ func TestANonTakeAnswerRetiresOnlyTheLocalHeldCount(t *testing.T) {
 			inbox := r.dialInbox()
 			inbox.writeLine(marked("send", dispatchUUID, sendScript))
 			row.answer(inbox)
-			retired(r, held, report)
+			if !row.stays {
+				retired(r, held, report)
+				return
+			}
+			calls := held.taken()
+			after := calls[slices.Index(calls, report)+1:]
+			if slices.Contains(after, heldCall{method: "Session", count: 0, reason: HeldNone}) ||
+				slices.Contains(after, heldCall{method: "Message", message: "dispatch-send", reason: HeldNone}) {
+				t.Fatalf("the undecided input left the local count or its attempt at a transcript_unread answer:\n%s", heldCallsString(calls))
+			}
 		})
 	}
 }
