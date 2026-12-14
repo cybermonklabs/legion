@@ -932,7 +932,7 @@ func stepAgentsAt(w Walk) (stepAgents, bool) {
 	step, ok := w.stepAt(w.Place)
 	planned, claimAgent := record.PlaceAgents(step, ok, w.endingRole(w.placePhase()))
 	agents := stepAgents{claim: claimAgent, planned: planned}
-	return agents, (ok || false && w.Stored && w.Place.Kind == record.PlaceMerge) && agents.claim != ""
+	return agents, (ok || w.Stored && w.Place.Kind == record.PlaceMerge) && agents.claim != ""
 }
 
 // holds says whether step reserves either the same claim or the same nonempty plan name.

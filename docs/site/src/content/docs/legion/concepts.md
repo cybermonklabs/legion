@@ -947,7 +947,11 @@ A merge no longer closes the issue by itself: once the last pull request of the 
 its close merges, the issue moves to `verifying`, and [the close](#the-close) says what it waits
 for.
 
-Each task of a plan that no task needs merges by itself, so a plan of two such tasks merges twice: the merge of one ends that task alone while the other still runs, closes the pull request of no other task that merges, and opens no check; the issue moves to `verifying` after the last of them, and the close then opens a production check of each merge.
+Each task of a plan that no task needs merges by itself, so a plan of two such tasks merges twice.
+The merge of one ends that task alone while the other still runs: it closes the pull request of
+no other task that merges, and opens no check. The issue moves to `verifying` after the last of
+them, and the close then opens a production check of each merge. The issue has one merger, so
+its merges run one at a time, and a merge waits only for the tasks whose work it carries.
 
 ## The close
 
