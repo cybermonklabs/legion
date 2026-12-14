@@ -1,0 +1,55 @@
+package leancodec
+
+import "github.com/sjawhar/legion/daemon/internal/core"
+
+func PutOpen(w *Writer, o core.Open) {
+	w.String(o.Kind)
+	w.String(o.Subject)
+	w.Int64(o.Episode)
+	w.String(o.Owner)
+	w.String(string(o.WorkLimit))
+	w.Int64(int64(o.Until))
+}
+
+func GetOpen(r *Reader) core.Open {
+	return core.Open{Kind: r.String(), Subject: r.String(), Episode: r.Int64(), Owner: r.String(),
+		WorkLimit: core.Bound(r.String()), Until: core.Time(r.Int64())}
+}
+
+func PutClose(w *Writer, c core.Close) {
+	w.String(c.Kind)
+	w.String(c.Subject)
+	w.Int64(c.Episode)
+	w.String(c.Outcome)
+}
+
+func GetClose(r *Reader) core.Close {
+	return core.Close{Kind: r.String(), Subject: r.String(), Episode: r.Int64(), Outcome: r.String()}
+}
+
+func PutMoot(w *Writer, m core.Moot) {
+	w.String(m.Kind)
+	w.String(m.Subject)
+	w.Int64(m.Episode)
+	w.String(m.By)
+}
+
+func GetMoot(r *Reader) core.Moot {
+	return core.Moot{Kind: r.String(), Subject: r.String(), Episode: r.Int64(), By: r.String()}
+}
+
+func MarkOpen(_ int64, o core.Open) core.Open {
+	return core.Open{Kind: MarkString(1, o.Kind), Subject: MarkString(2, o.Subject), Episode: MarkInt64(3, o.Episode),
+		Owner: MarkString(4, o.Owner), WorkLimit: core.Bound(MarkString(5, string(o.WorkLimit))),
+		Until: core.Time(MarkInt64(6, int64(o.Until)))}
+}
+
+func MarkClose(_ int64, c core.Close) core.Close {
+	return core.Close{Kind: MarkString(1, c.Kind), Subject: MarkString(2, c.Subject), Episode: MarkInt64(3, c.Episode),
+		Outcome: MarkString(4, c.Outcome)}
+}
+
+func MarkMoot(_ int64, m core.Moot) core.Moot {
+	return core.Moot{Kind: MarkString(1, m.Kind), Subject: MarkString(2, m.Subject), Episode: MarkInt64(3, m.Episode),
+		By: MarkString(4, m.By)}
+}
