@@ -52,7 +52,7 @@ func (st *stepping) issueFacts(ev IssueFacts) {
 	ofIssue := func(a Agent) bool { return a.Issue == ev.Issue }
 	switch {
 	case prev != Backlog && ev.Status == Backlog:
-		st.mootWaits(ofIssue, waitBacklog)
+		st.mootWaits(ofIssue, core.Backlog)
 	case prev == Backlog && ev.Status == Workflow:
 		st.reopenWaits(ofIssue)
 	}

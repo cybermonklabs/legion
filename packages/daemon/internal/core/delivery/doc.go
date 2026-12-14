@@ -25,7 +25,8 @@
 //     Phase (queued, rendering, preparing, prompting, accepted, running); Sends; the open invocation
 //     Inv (ID, LastSend, Launch, Rendered, Digest, Prepared, Accepted, SawStart, RefusalTold);
 //     Closed, the last send of every closed invocation; the render, prepare or prompt Effect in
-//     flight; Started, Doubt, SendAt, Deadline, ProviderErrors, Interrupted, Note, Withdrawn.
+//     flight; Started, Doubt, SendAt, Deadline, ProviderErrors, Interrupted, Note, and Withdrawn, the
+//     word its records were mooted by.
 //   - Notices, by Seq: each notice owed to To: its Route, Phase (waiting, publishing, accepted), the
 //     current Attempt (N, Recipient, Launch, Effect, AcceptedAt), Attempts, RetryAt, Telling (a
 //     notice the composed step made to tell an owner, no obligation of its own) and Cause.
@@ -110,6 +111,11 @@
 //     of it cancelled first, so that publish's result only leaves Pending.
 //   - Every no_need removes its id from the route's Needs; carriage and withdrawal take back the
 //     need whenever the id is there.
+//   - Every moot names one of the shared leaf's withdrawal words: task_withdrawn and
+//     notice_withdrawn moot by TaskWithdrawn, whatever reason the producer gives; a render with
+//     nothing left to say by NothingToTell; a block by Backlog when the facts say backlog, by
+//     ProjectPause when they say paused, and by TaskStopped otherwise. A superseded entry moots
+//     nothing: its records pass to the task that supersedes it.
 //   - A carriage report carries a notice whose exact attempt (N, recipient, launch) is publishing or
 //     accepted: it may come before the publish's result, which then finds no notice and only leaves
 //     Pending.

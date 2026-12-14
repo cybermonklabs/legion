@@ -541,7 +541,7 @@ func closing(outcome string) func(Owed) Effect {
 	}
 }
 
-func mooting(by string) func(Owed) Effect {
+func mooting(by core.Withdrawal) func(Owed) Effect {
 	return func(o Owed) Effect {
 		return Effect{Kind: EffectMoot, Moot: core.Moot{Kind: o.Kind, Subject: o.Subject, Episode: o.Episode, By: by}}
 	}
@@ -556,13 +556,13 @@ func (st *stepping) closeCarried(task, outcome string) {
 	st.endOwed(carriedBy(task), closing(outcome))
 }
 
-// mootCarried moots, by the cause by names, each deliver obligation the task carries.
-func (st *stepping) mootCarried(task, by string) {
+// mootCarried moots, by the withdrawal by names, each deliver obligation the task carries.
+func (st *stepping) mootCarried(task string, by core.Withdrawal) {
 	st.endOwed(carriedBy(task), mooting(by))
 }
 
-// mootAgent moots, by the cause by names, each deliver obligation a task of agent carries.
-func (st *stepping) mootAgent(agent, by string) {
+// mootAgent moots, by the withdrawal by names, each deliver obligation a task of agent carries.
+func (st *stepping) mootAgent(agent string, by core.Withdrawal) {
 	st.endOwed(func(o Owed) bool {
 		ti, ok := st.taskIndex(o.Carrier)
 		return o.Kind == KindDeliver && ok && st.s.Tasks[ti].Agent == agent

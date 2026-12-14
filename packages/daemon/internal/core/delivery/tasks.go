@@ -88,8 +88,8 @@ func (st *stepping) taskWithdrawn(ev Withdrawn) {
 		return
 	}
 	u := &st.s.Tasks[ti]
-	u.Withdrawn = ev.Why
-	st.mootCarried(u.ID, ev.Why)
+	u.Withdrawn = core.TaskWithdrawn
+	st.mootCarried(u.ID, u.Withdrawn)
 	switch u.Phase {
 	case TaskQueued:
 		st.removeTask(ti)
@@ -123,7 +123,7 @@ func (st *stepping) rendered(ev Rendered) {
 	u.Effect = 0
 	u.Phase = TaskQueued
 	if ev.Nothing {
-		u.Withdrawn = "nothing left to say"
+		u.Withdrawn = core.NothingToTell
 		st.mootCarried(u.ID, u.Withdrawn)
 		st.removeTask(ti)
 		return
@@ -474,7 +474,7 @@ func (st *stepping) facts(ev AgentFacts) {
 	st.s.Sessions[si].Facts, st.s.Sessions[si].Known = f, true
 	switch {
 	case known && was == "" && f.Blocked != "":
-		st.mootAgent(ev.Agent, f.Blocked)
+		st.mootAgent(ev.Agent, blockWithdrawal(f.Blocked))
 	case (!known || was != "") && f.Blocked == "":
 		for ti, u := range st.s.Tasks {
 			if u.Agent == ev.Agent && u.Withdrawn == "" && u.Phase != TaskRunning && !st.carries(u.ID) {
@@ -482,6 +482,18 @@ func (st *stepping) facts(ev AgentFacts) {
 			}
 		}
 	}
+}
+
+// blockWithdrawal is the word a block moots the agent's deliver obligations by. The sessions core
+// blocks an agent by one of three words; task_stopped, the third, takes every word but the first two.
+func blockWithdrawal(blocked string) core.Withdrawal {
+	switch blocked {
+	case BlockedBacklog:
+		return core.Backlog
+	case BlockedPaused:
+		return core.ProjectPause
+	}
+	return core.TaskStopped
 }
 
 // relaunchRecord gives a worker whose last session ended holding nothing the record's task that

@@ -2,7 +2,10 @@ package sessions
 
 import (
 	"fmt"
+	"slices"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
 type episode struct {
@@ -72,5 +75,59 @@ func TestEveryEndNamesAnOpenedEpisode(t *testing.T) {
 	}
 	if _, planted := unopenedEnds(shifted); len(planted) == 0 {
 		t.Error("the check finds nothing in a Step whose closes and moots name episodes it never opened")
+	}
+}
+
+// withdrawals are the shared leaf's words for a moot, the only ones the composed step ends an entry
+// by.
+var withdrawals = []core.Withdrawal{core.TaskStopped, core.EntrySuperseded, core.TaskWithdrawn, core.NoLongerWanted,
+	core.Backlog, core.ProjectPause, core.RunEnd, core.NothingToTell}
+
+// foreignWithdrawals runs every table case through run and returns how many moot effects it read and
+// those whose By is not one of withdrawals.
+func foreignWithdrawals(run stepFunc) (int, []string) {
+	moots := 0
+	var bad []string
+	for _, tb := range tables() {
+		for _, c := range tb.cases {
+			s := c.start
+			for _, st := range c.steps {
+				var effects []Effect
+				s, effects = run(c.limits, s, st.event)
+				for _, e := range effects {
+					if e.Kind != EffectMoot {
+						continue
+					}
+					moots++
+					if !slices.Contains(withdrawals, e.Moot.By) {
+						bad = append(bad, fmt.Sprintf("%s/%s: moot by %q", tb.name, c.name, e.Moot.By))
+					}
+				}
+			}
+		}
+	}
+	return moots, bad
+}
+
+func TestEveryMootNamesASharedWithdrawal(t *testing.T) {
+	t.Parallel()
+	moots, bad := foreignWithdrawals(Step)
+	if moots == 0 {
+		t.Fatal("the tables' events made Step emit no moot at all, so this check read nothing")
+	}
+	for _, b := range bad {
+		t.Errorf("a moot names no shared withdrawal: %s", b)
+	}
+	foreign := func(l Limits, s State, e Event) (State, []Effect) {
+		got, effects := Step(l, s, e)
+		for i := range effects {
+			if effects[i].Kind == EffectMoot {
+				effects[i].Moot.By = "not wanted"
+			}
+		}
+		return got, effects
+	}
+	if _, planted := foreignWithdrawals(foreign); len(planted) == 0 {
+		t.Error("the check finds nothing in a Step whose moots carry a word outside the shared set")
 	}
 }

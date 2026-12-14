@@ -40,6 +40,13 @@ type Facts struct {
 	Role       string
 }
 
+// The words of Facts.Blocked: why the sessions core holds an agent from new work. "" is no block.
+const (
+	BlockedBacklog     = "backlog"
+	BlockedPaused      = "paused"
+	BlockedTaskStopped = "task_stopped"
+)
+
 // Work is what the delivery core tells the sessions core about an agent's work.
 type Work struct {
 	Busy   bool
@@ -115,6 +122,7 @@ const (
 )
 
 // Task is one task entry owed to an agent. Its ID stays the same across every send and resend.
+// Withdrawn is the word its deliver obligations were mooted by, "" while it is owed.
 type Task struct {
 	ID             string
 	Agent          string
@@ -137,7 +145,7 @@ type Task struct {
 	ProviderErrors int64
 	Interrupted    bool
 	Note           string
-	Withdrawn      string
+	Withdrawn      core.Withdrawal
 }
 
 // NoticePhase is where a notice stands.

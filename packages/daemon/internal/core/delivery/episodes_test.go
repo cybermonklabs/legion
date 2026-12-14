@@ -2,7 +2,10 @@ package delivery
 
 import (
 	"fmt"
+	"slices"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
 type episode struct {
@@ -70,5 +73,57 @@ func TestEveryEndNamesAnOpenedEpisode(t *testing.T) {
 	}
 	if _, planted := unopenedEnds(shifted); len(planted) == 0 {
 		t.Error("the check finds nothing in a Step whose closes and moots name episodes it never opened")
+	}
+}
+
+// sharedWithdrawals are the words the shared leaf lets a Moot name.
+var sharedWithdrawals = []core.Withdrawal{core.TaskStopped, core.EntrySuperseded, core.TaskWithdrawn, core.NoLongerWanted,
+	core.Backlog, core.ProjectPause, core.RunEnd, core.NothingToTell}
+
+// foreignMoots runs every table case through run and returns how many moot effects it read and
+// those whose By is none of the shared leaf's words: the composed step cannot end such an entry.
+func foreignMoots(run stepper) (int, []string) {
+	moots := 0
+	var bad []string
+	for _, tb := range tables() {
+		for _, c := range tb.cases() {
+			s := c.start
+			for _, st := range c.steps {
+				var effects []Effect
+				s, effects = run(limits(), s, st.event)
+				for _, e := range effects {
+					if e.Kind != EffectMoot {
+						continue
+					}
+					moots++
+					if !slices.Contains(sharedWithdrawals, e.Moot.By) {
+						bad = append(bad, fmt.Sprintf("%s/%s: moot of %s %s by %q", tb.name, c.name, e.Moot.Kind, e.Moot.Subject, e.Moot.By))
+					}
+				}
+			}
+		}
+	}
+	return moots, bad
+}
+
+func TestEveryMootNamesASharedWithdrawal(t *testing.T) {
+	t.Parallel()
+	moots, bad := foreignMoots(Step)
+	if moots == 0 {
+		t.Fatal("the tables' events made Step emit no moot at all, so this check read nothing")
+	}
+	t.Logf("%d moots read", moots)
+	for _, b := range bad {
+		t.Errorf("a moot names a word the shared leaf does not: %s", b)
+	}
+	reworded := func(l Limits, s State, e Event) (State, []Effect) {
+		got, effects := Step(l, s, e)
+		for i := range effects {
+			effects[i].Moot.By = "superseded"
+		}
+		return got, effects
+	}
+	if _, planted := foreignMoots(reworded); len(planted) == 0 {
+		t.Error("the check finds nothing in a Step whose moots name a word outside the shared set")
 	}
 }

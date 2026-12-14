@@ -35,7 +35,7 @@ func (st *stepping) noticeWithdrawn(ev Withdrawn) {
 	}
 	n := st.s.Notices[ni]
 	st.unneed(n)
-	st.endOwed(noticeWait(n.ID), mooting(ev.Why))
+	st.endOwed(noticeWait(n.ID), mooting(core.TaskWithdrawn))
 	if n.Phase == NoticePublishing {
 		st.cancel(n.Attempt.Effect)
 	}

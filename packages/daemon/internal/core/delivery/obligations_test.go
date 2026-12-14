@@ -133,6 +133,28 @@ func obligations() []sequence {
 		s.Owed = []Owed{{Kind: KindDeliver, Subject: taskA, Episode: 2, Carrier: taskA}, {Kind: KindDeliver, Subject: taskB, Episode: 3, Carrier: taskB}}
 	})
 
+	// The block-words case: a backlog, then a stopped task, blocks agentA while taskA waits.
+	blockedBy := func(word string) Facts {
+		f := readyFacts("implementer", 1)
+		f.Sendable, f.Recipient, f.Blocked = false, false, word
+		return f
+	}
+	backlogged := with(queuedBehindTurn(), func(s *State) {
+		s.Now, s.LastEffect = 3000, 3
+		s.Sessions[0].Facts = blockedBy(BlockedBacklog)
+		s.Owed = nil
+	})
+	backFromBacklog := with(backlogged, func(s *State) {
+		s.Now, s.LastEffect, s.LastEpisode = 3100, 4, 2
+		s.Sessions[0].Facts = readyFacts("implementer", 1)
+		s.Owed = []Owed{{Kind: KindDeliver, Subject: taskA, Episode: 2, Carrier: taskA}}
+	})
+	taskStopped := with(backFromBacklog, func(s *State) {
+		s.Now, s.LastEffect = 3200, 5
+		s.Sessions[0].Facts = blockedBy(BlockedTaskStopped)
+		s.Owed = nil
+	})
+
 	// The running-unblock case: a pause and a resume while taskA's turn runs.
 	runningPaused := with(runningA(), func(s *State) {
 		s.Now = 3500
@@ -301,10 +323,20 @@ func obligations() []sequence {
 			control: "an unblock opens nothing, so a paused agent's tasks are owed to no one after the resume",
 			start:   queuedBehindTurn(),
 			steps: []step{
-				{NewFacts(3000, agentA, blockedFacts), blocked, []Effect{mootDeliver(3, taskA, 1, "paused")}},
+				{NewFacts(3000, agentA, blockedFacts), blocked, []Effect{mootDeliver(3, taskA, 1, core.ProjectPause)}},
 				{NewTaskReady(3100, readyAt(taskB, "run-2", 2)), blockedB, nil},
 				{NewFacts(3200, agentA, readyFacts("implementer", 1)), unblocked, []Effect{openDeliver(4, taskA, 2, core.DeliverBound),
 					openDeliver(5, taskB, 3, core.DeliverBound)}},
+			},
+		},
+		{
+			name:    "a backlog block moots the agent's deliver records by backlog, and a stopped task's block by task_stopped",
+			control: "a block moots by one word whatever blocked the agent",
+			start:   queuedBehindTurn(),
+			steps: []step{
+				{NewFacts(3000, agentA, blockedBy(BlockedBacklog)), backlogged, []Effect{mootDeliver(3, taskA, 1, core.Backlog)}},
+				{NewFacts(3100, agentA, readyFacts("implementer", 1)), backFromBacklog, []Effect{openDeliver(4, taskA, 2, core.DeliverBound)}},
+				{NewFacts(3200, agentA, blockedBy(BlockedTaskStopped)), taskStopped, []Effect{mootDeliver(5, taskA, 2, core.TaskStopped)}},
 			},
 		},
 		{
@@ -334,7 +366,7 @@ func obligations() []sequence {
 			start:   promptingA(),
 			steps: append(append([]step{}, carriedTwice...),
 				step{NewRendered(2600, Rendered{Effect: 9, Nothing: true}), bothMooted, []Effect{
-					mootDeliver(12, taskA, 1, "nothing left to say"), mootDeliver(13, taskB, 2, "nothing left to say"),
+					mootDeliver(12, taskA, 1, core.NothingToTell), mootDeliver(13, taskB, 2, core.NothingToTell),
 					work(14, agentA, Work{Quiet: true})}}),
 		},
 		{

@@ -432,7 +432,7 @@ func notices() []sequence {
 			steps: []step{
 				{NewNoticeReady(2000, readyNotice(noticeA, agentA)), needed, []Effect{openNotice(1, noticeA, 1, agentA), need(2, agentA, noticeA)}},
 				{NewNoticeWithdrawn(2100, noticeA, "superseded"), withdrawnWaiting, []Effect{noNeed(3, agentA, noticeA),
-					{ID: 4, Kind: EffectMoot, Moot: core.Moot{Kind: KindNotice, Subject: noticeA, Episode: 1, By: "superseded"}}}},
+					{ID: 4, Kind: EffectMoot, Moot: core.Moot{Kind: KindNotice, Subject: noticeA, Episode: 1, By: core.TaskWithdrawn}}}},
 			},
 		},
 		{
@@ -441,7 +441,7 @@ func notices() []sequence {
 			start:   acceptedNotice,
 			steps: []step{
 				{NewNoticeWithdrawn(4200, noticeA, "superseded"), withdrawnAccepted, []Effect{noNeed(5, agentA, noticeA),
-					{ID: 6, Kind: EffectMoot, Moot: core.Moot{Kind: KindNotice, Subject: noticeA, Episode: 1, By: "superseded"}}}},
+					{ID: 6, Kind: EffectMoot, Moot: core.Moot{Kind: KindNotice, Subject: noticeA, Episode: 1, By: core.TaskWithdrawn}}}},
 				{NewNoticeShown(4300, NoticeShown{Agent: agentA, Launch: 1, Notice: noticeA, Attempt: 1}),
 					with(withdrawnAccepted, func(s *State) { s.Now = 4300 }), nil},
 			},
@@ -454,7 +454,7 @@ func notices() []sequence {
 			start: publishingStart,
 			steps: []step{
 				{NewNoticeWithdrawn(2000, noticeA, "superseded"), withdrawnPublishing, []Effect{
-					{ID: 6, Kind: EffectMoot, Moot: core.Moot{Kind: KindNotice, Subject: noticeA, Episode: 1, By: "superseded"}}}},
+					{ID: 6, Kind: EffectMoot, Moot: core.Moot{Kind: KindNotice, Subject: noticeA, Episode: 1, By: core.TaskWithdrawn}}}},
 				{NewPublished(2100, 5, PublishFailed), failedAfterWithdrawal, nil},
 				{NewTick(2100 + 30_000), with(failedAfterWithdrawal, func(s *State) { s.Now = 2100 + 30_000 }), nil},
 			},

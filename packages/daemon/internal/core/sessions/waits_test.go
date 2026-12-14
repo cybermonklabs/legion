@@ -124,7 +124,7 @@ func waitSequences() []sequence {
 			link{endWaitEvent(50000, WaitEndedRunEnd), func(s *State) {
 				s.Waits = nil
 				agentIn(s, impl).Told = readyFacts(1)
-			}, []Effect{mootEff(12, subjectW1, 1, "run end"), factsEff(13, impl, readyFacts(1))}},
+			}, []Effect{mootEff(12, subjectW1, 1, core.RunEnd), factsEff(13, impl, readyFacts(1))}},
 		),
 		seq("a fresh session carries the wait over, open, and once its time has passed the wanted agent is woken",
 			"wait_ended of fresh ends the wait, so the fresh session is never woken",
@@ -144,7 +144,7 @@ func waitSequences() []sequence {
 				s.Paused = true
 				s.Waits[0].Episode = 0
 				agentIn(s, impl).Told = paused
-			}, []Effect{mootEff(12, subjectW1, 1, "project pause"), factsEff(13, impl, paused)}},
+			}, []Effect{mootEff(12, subjectW1, 1, core.ProjectPause), factsEff(13, impl, paused)}},
 			link{NewPauseSet(120000, false), func(s *State) {
 				s.Paused = false
 				s.Waits[0].Episode, s.LastEpisode = 2, 2
@@ -165,7 +165,7 @@ func waitSequences() []sequence {
 				i.Op = Op{Kind: OpPark, Phase: PhaseDraining, Epoch: 2, Admission: 5, DrainBy: 1850000}
 				s.Waits[0].Episode = 0
 				agentIn(s, impl).Told = parked
-			}, []Effect{mootEff(12, subjectW1, 1, "backlog"), factsEff(13, impl, parked), alarmEff(14, 1850000)}},
+			}, []Effect{mootEff(12, subjectW1, 1, core.Backlog), factsEff(13, impl, parked), alarmEff(14, 1850000)}},
 			link{issueFacts(60000, Workflow), func(s *State) {
 				s.Issues[0].Status, s.Issues[0].Epoch = Workflow, 3
 				s.Waits[0].Episode, s.LastEpisode = 2, 2
@@ -262,7 +262,7 @@ func TestWorkPointTableCatchesPlantedFaults(t *testing.T) {
 						got.Waits = append(got.Waits[:i], got.Waits[i+1:]...)
 						got.LastEffect++
 						effects = append(effects, Effect{ID: got.LastEffect, Kind: EffectMoot,
-							Moot: core.Moot{Kind: KindWait, Subject: e.WorkPoint.Subject, Episode: e.WorkPoint.Episode, By: "not wanted"}})
+							Moot: core.Moot{Kind: KindWait, Subject: e.WorkPoint.Subject, Episode: e.WorkPoint.Episode, By: core.NoLongerWanted}})
 						break
 					}
 				}

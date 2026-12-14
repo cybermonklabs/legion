@@ -8,14 +8,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
-// Outcomes and withdrawals of a wait's obligation this core names itself; Close's other outcomes
-// are the causes wait_ended carries.
+// Outcomes of a wait's obligation this core names itself; Close's other outcomes are the causes
+// wait_ended carries.
 const (
-	waitNewWait      = "new_wait"
-	waitWoken        = "woken"
-	waitRunEnd       = "run end"
-	waitBacklog      = "backlog"
-	waitProjectPause = "project pause"
+	waitNewWait = "new_wait"
+	waitWoken   = "woken"
 )
 
 func (st *stepping) waitOf(agent string) (int, bool) {
@@ -68,7 +65,7 @@ func (st *stepping) waitEnded(ev WaitEnded) {
 	case WaitEndedRunEnd:
 		w := st.s.Waits[j]
 		st.s.Waits = removed(st.s.Waits, j)
-		st.moot(w, waitRunEnd)
+		st.moot(w, core.RunEnd)
 	default:
 		st.endWait(j, ev.Cause)
 	}
@@ -83,7 +80,7 @@ func (st *stepping) endWait(j int, outcome string) {
 	}
 }
 
-func (st *stepping) moot(w Wait, by string) {
+func (st *stepping) moot(w Wait, by core.Withdrawal) {
 	if w.Episode != 0 {
 		st.emit(Effect{Kind: EffectMoot, Moot: core.Moot{Kind: KindWait, Subject: waitSubject(w), Episode: w.Episode, By: by}})
 	}
@@ -128,7 +125,7 @@ func (st *stepping) wake(j int) bool {
 
 // mootWaits withdraws the open waits of the agents in, by by, and keeps them to open again; one
 // whose time has passed is due.
-func (st *stepping) mootWaits(in func(Agent) bool, by string) {
+func (st *stepping) mootWaits(in func(Agent) bool, by core.Withdrawal) {
 	for j := range st.s.Waits {
 		w := &st.s.Waits[j]
 		i, ok := st.agentAt(w.Agent)
@@ -163,7 +160,7 @@ func (st *stepping) pauseSet(paused bool) {
 	all := func(Agent) bool { return true }
 	switch {
 	case paused && !was:
-		st.mootWaits(all, waitProjectPause)
+		st.mootWaits(all, core.ProjectPause)
 	case !paused && was:
 		st.reopenWaits(all)
 	}

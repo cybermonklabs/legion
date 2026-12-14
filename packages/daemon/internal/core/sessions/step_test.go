@@ -397,6 +397,6 @@ func closeEff(id core.EffectID, subject string, episode int64, outcome string) E
 	return Effect{ID: id, Kind: EffectClose, Close: core.Close{Kind: KindWait, Subject: subject, Episode: episode, Outcome: outcome}}
 }
 
-func mootEff(id core.EffectID, subject string, episode int64, by string) Effect {
+func mootEff(id core.EffectID, subject string, episode int64, by core.Withdrawal) Effect {
 	return Effect{ID: id, Kind: EffectMoot, Moot: core.Moot{Kind: KindWait, Subject: subject, Episode: episode, By: by}}
 }
