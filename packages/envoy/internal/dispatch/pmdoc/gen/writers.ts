@@ -152,6 +152,9 @@ export async function browserWriters(checkout: string, window: Window) {
     readFileSync(pmdocPath(checkout, "schema", "blocks.json"), "utf8")
   );
   const engine = await createHeadlessProof({ blockSchema });
+  // The serializer keeps its state when it throws, and the next writing would begin with the
+  // refused document's output, so the headless writer takes a new engine after a throw.
+  let serializer = engine;
 
   /**
    * Runs `run` on a fresh live editor over `ydoc`, built as tests/marks-editor.ts builds one:
@@ -193,9 +196,14 @@ export async function browserWriters(checkout: string, window: Window) {
     prosemirrorToYXmlFragment,
     withEditor,
     headless: (documents: DocumentJSON[]) =>
-      renderEach(documents, (doc) =>
-        engine.serializeMarkdown(documentFromJSON(engine.schema, doc))
-      ),
+      renderEach(documents, async (doc) => {
+        try {
+          return serializer.serializeMarkdown(documentFromJSON(serializer.schema, doc));
+        } catch (error) {
+          serializer = await createHeadlessProof({ blockSchema });
+          throw error;
+        }
+      }),
     live: (documents: DocumentJSON[]) =>
       renderEach(documents, (doc) => {
         const ydoc = new Doc();

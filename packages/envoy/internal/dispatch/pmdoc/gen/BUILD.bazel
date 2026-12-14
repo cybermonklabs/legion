@@ -89,5 +89,22 @@ bun_test(
     tags = ["x86_64"],
 )
 
+# Job envoy-go-build (unit envoy-go-build/envoy-go-build): the headless writer of writers.ts writes a
+# document after one it refused as it writes it alone. writers.ts imports the proof editor by path
+# and reads pmdoc's schema/blocks.json, as `check` does.
+bun_test(
+    name = "writers_test",
+    srcs = ["writers.test.ts"],
+    bun_args = ["writers.test.ts"],
+    data = [
+        "package.json",
+        "writers.ts",
+        "//packages/envoy/internal/dispatch/pmdoc:gen_check_inputs",
+        "//packages/proof-editor:srcs",
+    ],
+    script = None,
+    tags = ["x86_64"],
+)
+
 # This package's all_files, context_files and go_files (bazel/go/defs.bzl).
 all_files()

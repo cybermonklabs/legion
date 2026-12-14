@@ -1180,6 +1180,7 @@
             "//packages/envoy/internal/dispatch/pmdoc/gen:typecheck",
             "//packages/envoy/internal/dispatch/pmdoc/gen:differential_test",
             "//packages/envoy/internal/dispatch/pmdoc/gen:editor_states_test",
+            "//packages/envoy/internal/dispatch/pmdoc/gen:writers_test",
             "//packages/envoy/cmd/dispatch:openapi_check",
             "//packages/envoy/cmd/spec-check:guard_repository",
             "//.github/ci/jobs:envoy-go-build_steps"
