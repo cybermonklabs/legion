@@ -560,16 +560,19 @@ instance : Mark TaskReady where
 instance : Wire Withdrawn where
   put x rest :=
     Wire.put x.id <|
-    Wire.put x.why <| rest
+    Wire.put x.why <|
+    Wire.put x.agent <| rest
   get bs := do
     let (f1, bs) ← Wire.get bs
     let (f2, bs) ← Wire.get bs
-    pure (⟨f1, f2⟩, bs)
+    let (f3, bs) ← Wire.get bs
+    pure (⟨f1, f2, f3⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark Withdrawn where
   mark p x := ⟨Mark.mark (p + 1) x.id,
-    Mark.mark (p + 2) x.why⟩
+    Mark.mark (p + 2) x.why,
+    Mark.mark (p + 3) x.agent⟩
 
 instance : Wire NoticeReady where
   put x rest :=

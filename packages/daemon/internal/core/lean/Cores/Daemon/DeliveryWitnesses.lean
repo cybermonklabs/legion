@@ -33,8 +33,8 @@ def factsOf (controller : Bool) : Delivery.Facts :=
     launch := 1, ready := true, sendable := true, recipient := true, controller := controller,
     owner := "ctl", owners := ["ctl"] }
 
-def owedTask : ID := ⟨Delivery.KindDeliver, "T1", 1⟩
-def ownerTelling : String := "tell:owner:deliver:T1:1"
+def owedTask : ID := ⟨Delivery.KindDeliver, "worker-a/T1", 1⟩
+def ownerTelling : String := "tell:owner:deliver:worker-a/T1:1"
 
 /-! The task is ready at 2000, so its entry's work point is at 122000. The delivery core's effects
 that the later events name are its render (effect 4), its prompt (effect 6) and the publish of the
@@ -95,7 +95,7 @@ theorem toldAndCarried_ends_the_entry :
     -- the highest of its kind and subject, so it never opens again.
     (stateAt toldAndCarried 10).table.entries = [] ∧
     (stateAt toldAndCarried 10).tellings = [] ∧
-    (stateAt toldAndCarried 10).table.highest = [⟨Delivery.KindDeliver, "T1", 1⟩] := by
+    (stateAt toldAndCarried 10).table.highest = [⟨Delivery.KindDeliver, "worker-a/T1", 1⟩] := by
   decide +kernel
 
 /-- info: 'Daemon.DeliveryWitness.toldAndCarried_ends_the_entry' depends on axioms: [propext, Classical.choice, Quot.sound] -/

@@ -134,14 +134,14 @@ theorem St.setPending_ext (ps : List Pending) : Ext (Allowed O e) st (st.setPend
   Ext.of_same rfl rfl rfl
 theorem St.onSession_ext (a : String) (f : Session → Session) : Ext (Allowed O e) st (st.onSession a f) :=
   Ext.of_same rfl rfl rfl
-theorem St.onTask_ext (id : String) (f : Task → Task) : Ext (Allowed O e) st (st.onTask id f) :=
+theorem St.onTask_ext (seq : Int64) (f : Task → Task) : Ext (Allowed O e) st (st.onTask seq f) :=
   Ext.of_same rfl rfl rfl
 theorem St.onNotice_ext (id : String) (f : Notice → Notice) : Ext (Allowed O e) st (st.onNotice id f) :=
   Ext.of_same rfl rfl rfl
 theorem St.onNoticeIdx_ext (i : Nat) (f : Notice → Notice) : Ext (Allowed O e) st (st.onNoticeIdx i f) :=
   Ext.of_same rfl rfl rfl
 theorem St.addTask_ext (u : Task) : Ext (Allowed O e) st (st.addTask u) := Ext.of_same rfl rfl rfl
-theorem St.removeTask_ext (id : String) : Ext (Allowed O e) st (st.removeTask id) := Ext.of_same rfl rfl rfl
+theorem St.removeTask_ext (seq : Int64) : Ext (Allowed O e) st (st.removeTask seq) := Ext.of_same rfl rfl rfl
 theorem St.removeNotice_ext (id : String) : Ext (Allowed O e) st (st.removeNotice id) :=
   Ext.of_same rfl rfl rfl
 theorem St.begin_ext (id : Core.EffectID) : Ext (Allowed O e) st (st.begin id) := Ext.of_same rfl rfl rfl
@@ -174,7 +174,7 @@ theorem St.entry_ext (a role : String) (f : RoleEntry → RoleEntry) :
   · exact Ext.of_same rfl rfl rfl
   · exact Ext.of_same rfl rfl rfl
 
-theorem St.dropWithdrawn_ext (id : String) : Ext (Allowed O e) st (st.dropWithdrawn id).1 := by
+theorem St.dropWithdrawn_ext (seq : Int64) : Ext (Allowed O e) st (st.dropWithdrawn seq).1 := by
   unfold St.dropWithdrawn; split
   · split
     · exact Ext.of_same rfl rfl rfl
@@ -228,14 +228,12 @@ theorem Ext.open_owe (o : Core.Open) (ow : Owed) (hs : OpenShape o)
     · exact Or.inl ⟨o', ho', rfl⟩
 
 /-- `openDeliver` opens the next episode under the deliver or the start bound. -/
-theorem St.openDeliver_ext (id : String) : Ext (Allowed O e) st (st.openDeliver id) := by
+theorem St.openDeliver_ext (a id : String) : Ext (Allowed O e) st (st.openDeliver a id) := by
   unfold St.openDeliver
+  dsimp only
   split
   · exact Ext.refl _
-  · dsimp only
-    split
-    · exact Ext.refl _
-    · exact Ext.open_owe _ _ _ ⟨rfl, Or.inl ⟨rfl, by split <;> simp⟩⟩ rfl rfl
+  · exact Ext.open_owe _ _ _ ⟨rfl, Or.inl ⟨rfl, by split <;> simp⟩⟩ rfl rfl
 
 /-- `addNotice` opens the next episode of a new notice that tells no obligation. -/
 theorem St.addNotice_ext (id to issue cause : String) (telling : Bool) :
@@ -337,9 +335,9 @@ theorem St.endOwed_ext (p : Owed → Bool) (mk : Owed → Effect)
 
 /-- `closeCarried` at a turn's start: a Close of each deliver obligation the task carries, which the
 core held. -/
-theorem St.closeCarried_ext (task : String) (hO : ∀ o ∈ st.s.owed, o ∈ O)
+theorem St.closeCarried_ext (u : Task) (hO : ∀ o ∈ st.s.owed, o ∈ O)
     (he : e.kind = EventTurnStarted ∨ e.kind = EventPromptAnswer ∨ e.kind = EventPromptResult) :
-    Ext (Allowed O e) st (st.closeCarried task "started") := by
+    Ext (Allowed O e) st (st.closeCarried u "started") := by
   unfold St.closeCarried
   refine St.endOwed_ext _ _ _ fun o ho hp =>
     ⟨by show ("close" : String) ≠ "open"; decide, ?_, Or.inl ⟨rfl, rfl⟩⟩
@@ -347,9 +345,9 @@ theorem St.closeCarried_ext (task : String) (hO : ∀ o ∈ st.s.owed, o ∈ O)
   exact allowed_close _ rfl (Or.inl ⟨hk, rfl, he⟩) ⟨o, hO o ho, rfl, rfl, rfl⟩
 
 /-- `mootCarried` at a withdrawing event that names its cause `by_`. -/
-theorem St.mootCarried_ext (task by_ : String) (hO : ∀ o ∈ st.s.owed, o ∈ O)
+theorem St.mootCarried_ext (u : Task) (by_ : String) (hO : ∀ o ∈ st.s.owed, o ∈ O)
     (hm : ∀ o : Owed, o.kind = KindDeliver → MootAt e ⟨o.kind, o.subject, o.episode, by_⟩) :
-    Ext (Allowed O e) st (st.mootCarried task by_) := by
+    Ext (Allowed O e) st (st.mootCarried u by_) := by
   unfold St.mootCarried
   refine St.endOwed_ext _ _ _ fun o ho hp =>
     ⟨by show ("moot" : String) ≠ "open"; decide, ?_, Or.inr ⟨rfl, rfl⟩⟩
@@ -365,15 +363,15 @@ theorem St.mootAgent_ext (a by_ : String) (hO : ∀ o ∈ st.s.owed, o ∈ O)
   have hk : o.kind = KindDeliver := by simp at hp; exact hp.1
   exact allowed_moot _ rfl (hm o hk) ⟨o, hO o ho, rfl, rfl, rfl⟩
 
-theorem St.requeued_ext (id : String) : Ext (Allowed O e) st (st.requeued id) := by
+theorem St.requeued_ext (seq : Int64) : Ext (Allowed O e) st (st.requeued seq) := by
   unfold St.requeued
   split
   · exact Ext.refl _
   · split
     · exact Ext.refl _
-    · exact St.openDeliver_ext _ _
+    · exact St.openDeliver_ext _ _ _
 
-theorem St.requeueOrDrop_ext (id : String) : Ext (Allowed O e) st (st.requeueOrDrop id) := by
+theorem St.requeueOrDrop_ext (seq : Int64) : Ext (Allowed O e) st (st.requeueOrDrop seq) := by
   unfold St.requeueOrDrop
   dsimp only
   split
@@ -453,9 +451,9 @@ elab "ext_peel" : tactic => withMainContext do
   extFirst
 
 /-- `confirm` at a turn's start: the carried obligations close as started. -/
-theorem St.confirm_ext (id : String) (hO : ∀ o ∈ st.s.owed, o ∈ O)
+theorem St.confirm_ext (seq : Int64) (hO : ∀ o ∈ st.s.owed, o ∈ O)
     (he : e.kind = EventTurnStarted ∨ e.kind = EventPromptAnswer ∨ e.kind = EventPromptResult) :
-    Ext (Allowed O e) st (st.confirm id) := by
+    Ext (Allowed O e) st (st.confirm seq) := by
   unfold St.confirm
   split
   · exact Ext.refl _
@@ -548,7 +546,7 @@ lemmas of `confirm` and of the Moots carry over the writes before them. -/
   unfold St.cancel; split
   · rfl
   · split <;> rfl
-@[simp] theorem St.dropWithdrawn_owed (id : String) : (st.dropWithdrawn id).1.s.owed = st.s.owed := by
+@[simp] theorem St.dropWithdrawn_owed (seq : Int64) : (st.dropWithdrawn seq).1.s.owed = st.s.owed := by
   unfold St.dropWithdrawn; split
   · split <;> rfl
   · rfl
@@ -558,7 +556,7 @@ lemmas of `confirm` and of the Moots carry over the writes before them. -/
   unfold St.ensureSession; split <;> rfl
 
 @[simp] theorem St.setState_s' (s : State) : (st.setState s).s = s := rfl
-@[simp] theorem St.onTask_owed (id : String) (f : Task → Task) : (st.onTask id f).s.owed = st.s.owed := rfl
+@[simp] theorem St.onTask_owed (seq : Int64) (f : Task → Task) : (st.onTask seq f).s.owed = st.s.owed := rfl
 @[simp] theorem St.onSession_owed (a : String) (f : Session → Session) :
     (st.onSession a f).s.owed = st.s.owed := rfl
 @[simp] theorem St.onNotice_owed (id : String) (f : Notice → Notice) :
@@ -568,7 +566,7 @@ lemmas of `confirm` and of the Moots carry over the writes before them. -/
 @[simp] theorem St.emit_owed (x : Effect) : (st.emit x).s.owed = st.s.owed := rfl
 @[simp] theorem St.emitAwaited_owed (x : Effect) : (st.emitAwaited x).1.s.owed = st.s.owed := rfl
 @[simp] theorem St.addTask_owed (u : Task) : (st.addTask u).s.owed = st.s.owed := rfl
-@[simp] theorem St.removeTask_owed (id : String) : (st.removeTask id).s.owed = st.s.owed := rfl
+@[simp] theorem St.removeTask_owed (seq : Int64) : (st.removeTask seq).s.owed = st.s.owed := rfl
 @[simp] theorem St.removeNotice_owed (id : String) : (st.removeNotice id).s.owed = st.s.owed := rfl
 @[simp] theorem St.setTasks_owed (us : List Task) : (st.setTasks us).s.owed = st.s.owed := rfl
 @[simp] theorem St.setSessions_owed (xs : List Session) : (st.setSessions xs).s.owed = st.s.owed := rfl
@@ -806,9 +804,9 @@ theorem St.updateAlarm_ext : Ext (Allowed O e) st st.updateAlarm := by
 
 theorem Ext.ite {P : Effect → Prop} {st a b : St} {c : Prop} [Decidable c] (ha : c → Ext P st a)
     (hb : ¬ c → Ext P st b) : Ext P st (if c then a else b) := by
-  by_cases h : c
-  · rw [if_pos h]; exact ha h
-  · rw [if_neg h]; exact hb h
+  split
+  · rename_i h; exact ha h
+  · rename_i h; exact hb h
 
 /-- Every row of `apply`, with the event's kind its branch tested. -/
 theorem St.apply_ext (hO : ∀ o ∈ st.s.owed, o ∈ O) : Ext (Allowed O e) st (st.apply e) := by

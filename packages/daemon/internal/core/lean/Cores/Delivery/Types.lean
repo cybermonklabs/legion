@@ -303,10 +303,12 @@ structure TaskReady where
   assignment : Assignment
   deriving DecidableEq, Repr, Inhabited
 
-/-- `delivery.Withdrawn` -/
+/-- `delivery.Withdrawn`. `agent` is the withdrawn task's agent, since a task id is unique per agent
+only; a `notice_withdrawn` leaves it empty. -/
 structure Withdrawn where
   id : String
   why : String
+  agent : String
   deriving DecidableEq, Repr, Inhabited
 
 /-- `delivery.NoticeReady` -/

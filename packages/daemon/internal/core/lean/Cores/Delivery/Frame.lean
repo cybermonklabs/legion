@@ -36,16 +36,16 @@ theorem St.emitAwaited_eq (e : Effect) : st.emitAwaited e =
 
 theorem St.onSession_eq (a : String) (f : Session → Session) :
     st.onSession a f = { st with s := { st.s with sessions := modifyFirst (·.agent == a) f st.s.sessions } } := rfl
-theorem St.onTask_eq (id : String) (f : Task → Task) :
-    st.onTask id f = { st with s := { st.s with tasks := modifyFirst (·.id == id) f st.s.tasks } } := rfl
+theorem St.onTask_eq (seq : Int64) (f : Task → Task) :
+    st.onTask seq f = { st with s := { st.s with tasks := modifyFirst (·.seq == seq) f st.s.tasks } } := rfl
 theorem St.onNotice_eq (id : String) (f : Notice → Notice) :
     st.onNotice id f = { st with s := { st.s with notices := modifyFirst (·.id == id) f st.s.notices } } := rfl
 theorem St.onNoticeIdx_eq (i : Nat) (f : Notice → Notice) :
     st.onNoticeIdx i f = { st with s := { st.s with notices := modifyIdx i f st.s.notices } } := rfl
 theorem St.addTask_eq (u : Task) :
     st.addTask u = { st with s := { st.s with tasks := insertBy compareTasksLt u st.s.tasks } } := rfl
-theorem St.removeTask_eq (id : String) :
-    st.removeTask id = { st with s := { st.s with tasks := removeFirst (·.id == id) st.s.tasks } } := rfl
+theorem St.removeTask_eq (seq : Int64) :
+    st.removeTask seq = { st with s := { st.s with tasks := removeFirst (·.seq == seq) st.s.tasks } } := rfl
 theorem St.removeNotice_eq (id : String) :
     st.removeNotice id = { st with s := { st.s with notices := removeFirst (·.id == id) st.s.notices } } := rfl
 theorem St.owe_eq (o : Owed) :
