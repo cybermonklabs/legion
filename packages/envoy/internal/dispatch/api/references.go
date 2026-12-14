@@ -899,7 +899,7 @@ func (s *server) blockWithText(ctx context.Context, who model.Actor, address str
 		return model.GraphNode{}, false, blockIndexOwed(node.Document, node.Ref, node.ChangedVersion)
 	}
 	node.Text = text
-	err = refs.KeepUnchangedVersion(ctx, pool, &node)
+	err = refs.KeepUnchangedVersion(ctx, pool, &s.owedVersionTexts, &node)
 	return node, true, err
 }
 

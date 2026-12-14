@@ -78,6 +78,7 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
   Unknown or ambiguous readings use the byte rule, with the existing `KeepRespelled` check still available when another renderer stored the block's changed version.
   A write that leaves its version owed records the version's block listing (`document_version_listings`), and `internal/dispatch/docs`'s reconciliation indexes owed versions in order, one per transaction, so each comparison is between a version and the one before it.
   A version with no listing, which only an earlier build writes, carries forward only the rows whose blocks read the same in their places there (`refs.CarryRows`), and every other row takes a new version.
+  While a document's block index is owed, the references read of one of its blocks keeps the indexed row's changed version only where every version since the indexed one holds the block in the same bytes, read from each write's listing, whose first block of that id is the one the reconciliation indexes, or, for an earlier build's version, from its stored markdown, where a version that repeats the id does not hold the block (`refs.KeepUnchangedVersion`); otherwise it answers the owed version.
 
 - An ask waits on its explicit recipient, else its issue's assignee, else the project's default assignee, until somebody hands it to another person (`internal/dispatch/api/ask_asked_of.go`).
 

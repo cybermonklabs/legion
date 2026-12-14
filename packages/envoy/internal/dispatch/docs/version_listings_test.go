@@ -126,7 +126,7 @@ func storeDeferredVersion(t *testing.T, document listedDocument, number, stamp i
 		t.Fatalf("store version %d: %v", number, err)
 	}
 	if blocks != nil {
-		if err := recordVersionListing(ctx, tx, document.id, number, blocks); err != nil {
+		if err := recordVersionListing(ctx, tx, document.id, number, markdown, blocks); err != nil {
 			t.Fatalf("record the listing of version %d: %v", number, err)
 		}
 	}

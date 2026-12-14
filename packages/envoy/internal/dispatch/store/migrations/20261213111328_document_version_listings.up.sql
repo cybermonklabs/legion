@@ -1,5 +1,6 @@
 -- The block listing of a document version that the block-index reconciliation has not indexed
--- yet: each block's id, type, byte range in the version's markdown and written attributes.
+-- yet: each block's id, type, byte range in the version's markdown and written attributes, and in
+-- a write's listing the sum of its text.
 -- Stored Markdown carries no id of an untyped block, so without the listing the reconciliation
 -- could index only the latest version, from the live document. A write that leaves its version
 -- owed records the listing of the tree it rendered (carried false), and the reconciliation indexes

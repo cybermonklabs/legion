@@ -29,20 +29,29 @@ type versionKey struct {
 }
 
 // versionEntry is one version a VersionTexts holds: its key, so an eviction drops the map's entry
-// from the list's own element, and the text of each block of its stored markdown by block id
-// (versionTextsOf). The markdown itself is not held.
+// from the list's own element, and what versionTextsOf read of its stored markdown. The markdown
+// itself is not held.
 type versionEntry struct {
-	key   versionKey
-	texts map[string]string
+	key    versionKey
+	blocks versionBlocks
+}
+
+// versionBlocks is the text of each block of a version's stored markdown by block id, the first
+// block of each id, and the ids more than one of its blocks holds, as a paste of a block beside
+// itself leaves them (versionTextsOf).
+type versionBlocks struct {
+	texts    map[string]string
+	repeated map[string]struct{}
 }
 
 // VersionTexts holds the block texts of the stored versions that the references reads of a block
-// of a document whose block index is owed read (BlockText), by (artifact_id, version): at most
-// versionTextsHeld of them, the least recently read leaving first. Dispatch writes a version's
-// markdown once, with its artifact_versions row, and deletes that row only with its whole document
-// (artifact removal), whose uuid no later document takes, so an entry never goes stale. Its zero
-// value holds nothing. Every method is safe to call from concurrent requests. A server holds one
-// for its process, every request shares it, and each test's server holds its own.
+// of a document whose block index is owed read (BlockText, OnlyBlockText), by (artifact_id,
+// version): at most versionTextsHeld of them, the least recently read leaving first. Dispatch
+// writes a version's markdown once, with its artifact_versions row, and deletes that row only with
+// its whole document (artifact removal), whose uuid no later document takes, so an entry never
+// goes stale. Its zero value holds nothing. Every method is safe to call from concurrent requests.
+// A server holds one for its process, every request shares it, and each test's server holds its
+// own.
 type VersionTexts struct {
 	mu sync.Mutex
 	// entries finds each held version's element of order, which lists the held versions most
@@ -55,24 +64,41 @@ type VersionTexts struct {
 }
 
 // BlockText is the text of block blockID in version of document artifactID, as the block index's
-// renderer cuts that version's stored markdown (versionTextsOf), and held false where the version
-// holds no such block or its markdown does not read back. A version held answers from memory, and
-// nothing is read or parsed. Any other version's markdown is read from artifact_versions and
-// parsed once (parse), and the version is held from then on: the first read of each version in a
-// process pays that parse.
+// renderer cuts that version's stored markdown (versionTextsOf), the first block of that id, and
+// held false where the version holds no such block, holds no markdown, or its markdown does not
+// read back. A version held answers from memory, and nothing is read or parsed. Any other
+// version's markdown is read from artifact_versions and parsed once (parse), and the version is
+// held from then on: the first read of each version in a process pays that parse.
 func (c *VersionTexts) BlockText(ctx context.Context, q store.Queryer, artifactID string, version int, blockID string) (text string, held bool, err error) {
-	key := versionKey{artifactID: artifactID, version: version}
-	texts, found := c.get(key)
-	if !found {
-		var markdown string
-		if err := q.QueryRow(ctx, `select markdown from artifact_versions where artifact_id = $1::uuid and number = $2`,
-			artifactID, version).Scan(&markdown); err != nil {
-			return "", false, fmt.Errorf("read the markdown of version %d of %s: %w", version, artifactID, err)
-		}
-		texts = c.parse(key, markdown)
+	blocks, err := c.versionBlocks(ctx, q, artifactID, version)
+	text, held = blocks.texts[blockID]
+	return text, held, err
+}
+
+// OnlyBlockText is BlockText, held false also where more than one block of the version holds the
+// id, whose history no one text then stands for.
+func (c *VersionTexts) OnlyBlockText(ctx context.Context, q store.Queryer, artifactID string, version int, blockID string) (text string, held bool, err error) {
+	blocks, err := c.versionBlocks(ctx, q, artifactID, version)
+	if _, repeated := blocks.repeated[blockID]; repeated {
+		return "", false, err
 	}
-	text, held = texts[blockID]
-	return text, held, nil
+	text, held = blocks.texts[blockID]
+	return text, held, err
+}
+
+// versionBlocks is what c holds of version of document artifactID, read and parsed where it holds
+// nothing yet.
+func (c *VersionTexts) versionBlocks(ctx context.Context, q store.Queryer, artifactID string, version int) (versionBlocks, error) {
+	key := versionKey{artifactID: artifactID, version: version}
+	if blocks, found := c.get(key); found {
+		return blocks, nil
+	}
+	var markdown string
+	if err := q.QueryRow(ctx, `select coalesce(markdown, '') from artifact_versions where artifact_id = $1::uuid and number = $2`,
+		artifactID, version).Scan(&markdown); err != nil {
+		return versionBlocks{}, fmt.Errorf("read the markdown of version %d of %s: %w", version, artifactID, err)
+	}
+	return c.parse(key, markdown), nil
 }
 
 // Parses is how many versions c has parsed (parse): one for each version a read found unheld,
@@ -81,48 +107,48 @@ func (c *VersionTexts) Parses() uint64 {
 	return c.parses.Load()
 }
 
-// parse is the texts of key's stored markdown (versionTextsOf), held from then on. Reads that
-// miss one version at the same moment share one parse, and a read whose miss came before another
-// read's parse of the version ended finds the version held and parses nothing. Each read has
-// read the markdown on its own context, so no read's end fails another's parse.
-func (c *VersionTexts) parse(key versionKey, markdown string) map[string]string {
+// parse is what versionTextsOf reads of key's stored markdown, held from then on. Reads that miss
+// one version at the same moment share one parse, and a read whose miss came before another
+// read's parse of the version ended finds the version held and parses nothing. Each read has read
+// the markdown on its own context, so no read's end fails another's parse.
+func (c *VersionTexts) parse(key versionKey, markdown string) versionBlocks {
 	parsed, _, _ := c.parsing.Do(key.artifactID+"@"+strconv.Itoa(key.version), func() (any, error) {
-		if texts, found := c.get(key); found {
-			return texts, nil
+		if blocks, found := c.get(key); found {
+			return blocks, nil
 		}
-		texts := versionTextsOf(markdown)
+		blocks := versionTextsOf(markdown)
 		c.parses.Add(1)
-		c.put(key, texts)
-		return texts, nil
+		c.put(key, blocks)
+		return blocks, nil
 	})
-	return parsed.(map[string]string)
+	return parsed.(versionBlocks)
 }
 
-// get is the texts c holds of key, which it marks the most recently read, and found false where
-// it holds none.
-func (c *VersionTexts) get(key versionKey) (map[string]string, bool) {
+// get is what c holds of key, which it marks the most recently read, and found false where it
+// holds nothing.
+func (c *VersionTexts) get(key versionKey) (versionBlocks, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	element, found := c.entries[key]
 	if !found {
-		return nil, false
+		return versionBlocks{}, false
 	}
 	c.order.MoveToFront(element)
-	return element.Value.(*versionEntry).texts, true
+	return element.Value.(*versionEntry).blocks, true
 }
 
-// put holds texts as key's, the most recently read, and drops the least recently read version
+// put holds blocks as key's, the most recently read, and drops the least recently read version
 // once c holds more than versionTextsHeld. key must not be held: parse, the one caller, reads get
 // inside that version's singleflight call first. A second put of a held key would overwrite
 // entries[key] and leave the old element in order, and evicting that element later would delete
 // the live entry's slot.
-func (c *VersionTexts) put(key versionKey, texts map[string]string) {
+func (c *VersionTexts) put(key versionKey, blocks versionBlocks) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.entries == nil {
 		c.entries = make(map[versionKey]*list.Element, versionTextsHeld+1)
 	}
-	c.entries[key] = c.order.PushFront(&versionEntry{key: key, texts: texts})
+	c.entries[key] = c.order.PushFront(&versionEntry{key: key, blocks: blocks})
 	if c.order.Len() > versionTextsHeld {
 		oldest := c.order.Remove(c.order.Back()).(*versionEntry)
 		delete(c.entries, oldest.key)
@@ -131,18 +157,24 @@ func (c *VersionTexts) put(key versionKey, texts map[string]string) {
 
 // versionTextsOf is the text of each block of a version's stored markdown by its block id, as the
 // renderer cuts it for the block index (versionBlockOffsets), the first block of each id: the
-// texts a pass indexing that version from its stored markdown records. Each text is a slice of
-// the one rendering. A version that does not read back holds no block.
-func versionTextsOf(markdown string) map[string]string {
+// texts a pass indexing that version from its stored markdown records, with the ids a later block
+// repeats. Each text is a slice of the one rendering. A version that does not read back holds no
+// block.
+func versionTextsOf(markdown string) versionBlocks {
 	rendered, offsets, read := versionBlockOffsets(markdown)
 	if !read {
-		return nil
+		return versionBlocks{}
 	}
-	texts := make(map[string]string, len(offsets))
+	blocks := versionBlocks{texts: make(map[string]string, len(offsets))}
 	for _, offset := range offsets {
-		if _, seen := texts[offset.ID]; !seen {
-			texts[offset.ID] = rendered[offset.From:offset.To]
+		if _, seen := blocks.texts[offset.ID]; seen {
+			if blocks.repeated == nil {
+				blocks.repeated = map[string]struct{}{}
+			}
+			blocks.repeated[offset.ID] = struct{}{}
+			continue
 		}
+		blocks.texts[offset.ID] = rendered[offset.From:offset.To]
 	}
-	return texts
+	return blocks
 }

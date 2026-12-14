@@ -53,12 +53,18 @@ func heldVersions(t *testing.T, c *VersionTexts) []int {
 // versions put in turn leave the last thirty-two held, the newest first, and the first gone. A
 // read of the oldest held moves it to the newest, so the next version evicts the one after it
 // instead. A held version answers its block's text, and that it holds no other block, reading
-// nothing of the store and parsing nothing.
+// nothing of the store and parsing nothing. Of a block whose id it holds more than once, it
+// answers the first text, and that it holds no one block of that id.
 func TestAThirtyThirdVersionEvictsTheOneReadLeastRecently(t *testing.T) {
 	t.Parallel()
 	const document = "00000000-0000-4000-8000-000000000001"
 	key := func(version int) versionKey { return versionKey{artifactID: document, version: version} }
-	texts := func(version int) map[string]string { return map[string]string{"b": "version " + strconv.Itoa(version)} }
+	texts := func(version int) versionBlocks {
+		return versionBlocks{
+			texts:    map[string]string{"b": "version " + strconv.Itoa(version), "r": "first"},
+			repeated: map[string]struct{}{"r": {}},
+		}
+	}
 	var cache VersionTexts
 	for version := 1; version <= versionTextsHeld+1; version++ {
 		cache.put(key(version), texts(version))
@@ -87,6 +93,15 @@ func TestAThirtyThirdVersionEvictsTheOneReadLeastRecently(t *testing.T) {
 	}
 	if text, held, err := cache.BlockText(ctx, storeUnread{t}, document, 2, "c"); err != nil || held || text != "" {
 		t.Fatalf("block c of held version 2, which it does not hold, answers %q, held %t, error %v, want no text", text, held, err)
+	}
+	if text, held, err := cache.OnlyBlockText(ctx, storeUnread{t}, document, 2, "b"); err != nil || !held || text != "version 2" {
+		t.Fatalf("the one block b of held version 2 answers %q, held %t, error %v, want %q", text, held, err, "version 2")
+	}
+	if text, held, err := cache.BlockText(ctx, storeUnread{t}, document, 2, "r"); err != nil || !held || text != "first" {
+		t.Fatalf("block r of held version 2, which holds that id twice, answers %q, held %t, error %v, want the first, %q", text, held, err, "first")
+	}
+	if text, held, err := cache.OnlyBlockText(ctx, storeUnread{t}, document, 2, "r"); err != nil || held || text != "" {
+		t.Fatalf("the one block r of held version 2, which holds that id twice, answers %q, held %t, error %v, want none", text, held, err)
 	}
 	if parses := cache.Parses(); parses != 0 {
 		t.Fatalf("the cache parsed %d versions, want none: every version was put or held", parses)
