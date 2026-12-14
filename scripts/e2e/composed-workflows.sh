@@ -132,7 +132,7 @@ git -C "$source_repo" archive "$pinned" >"$scratch/producer.tar"
 sha256sum "$scratch/producer.tar" | awk '{print $1}' >"$evidence/producer-archive.sha256"
 tar -xf "$scratch/producer.tar" -C "$scratch/previous"
 (cd "$scratch/previous" &&
-  retry_fetch "the producer tree's dependencies" 180 -- bun install --frozen-lockfile --ignore-scripts)
+  retry_fetch "the producer tree's dependencies" 180 -- bun install --frozen-lockfile --ignore-scripts >&2)
 # The reader case starts the previous release's Dispatch, before and after the current one, and
 # runs that release's daemon client (PlanDocument) against the current server. The client's test
 # binary is compiled from the same archive with one _test.go file added after the Dispatch build;
