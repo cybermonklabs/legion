@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -24,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -987,6 +989,12 @@ func r4PreparedHistoricalBroadcastIDSlot(t *testing.T, h *identifierRefusalsHarn
 								http.StatusBadRequest, "BROADCAST_INPUT", "session_ids[]",
 								r4NativeLoneCRTokens("session_ids[]", entry.identifier), answer, strings.Split(s.Process.Output.String(), "\n"))
 						}
+						if destination != obs {
+							continue
+						}
+						if err := r4PreparedEchoedKey(answer, key); err != nil {
+							t.Errorf("%s historical/broadcast-id-slot %sreplay|prefer=%s: %v", s.Role, entry.prefix, prefer, err)
+						}
 					}
 					s.quiesce(t, s.Role+" after historical broadcast replays "+entry.prefix)
 					r4PreparedObserveRequestKey(t, obs, entry.prefix+"request_keys", "historical", s, key)
@@ -1022,13 +1030,20 @@ func r4PreparedHistoricalBroadcastIDSlot(t *testing.T, h *identifierRefusalsHarn
 						r2Base.Answers[name].Status, answer.Status, r4PreparedDigest(string(r2Base.Answers[name].Body)), r4PreparedDigest(string(answer.Body))))
 			}
 
+			bToH := r4ComparisonConfig{IDBinder: newIdentifierIDBinder()}
 			for _, entry := range all {
 				name := fmt.Sprintf("historical broadcast %s %s", producer.Name, entry.prefix)
 				for obs, s := range map[*r4Observation]*r4PreparedStack{bObs: reader, hObs: head} {
 					r4PreparedHistoryBroadcastSources(t, obs, s, name, entry.prefix, entry.keys[obs], entry.broadcasts[obs], entry.requests[obs], entry.settled[obs])
 				}
+				// Every answer to a keyed request carries its key back in its Idempotency-Key header
+				// (api/request_keys.go:569), each side's replays were held to the key the case sent
+				// on that side (r4PreparedEchoedKey), and only that pair stands for one another.
+				if err := bToH.IDBinder.BindPair(entry.keys[bObs], entry.keys[hObs], name+" request_keys.idempotency_key"); err != nil {
+					t.Fatal(err)
+				}
 			}
-			r4PreparedCompare(t, "historical/broadcast-id-slot/"+producer.Name, nil, nil, bObs, hObs, r4ComparisonConfig{}, r4ComparisonConfig{})
+			r4PreparedCompare(t, "historical/broadcast-id-slot/"+producer.Name, nil, nil, bObs, hObs, r4ComparisonConfig{}, bToH)
 		})
 	}
 }
@@ -1160,6 +1175,16 @@ func r4PreparedHistoryBroadcastSources(t *testing.T, obs *r4Observation, s *r4Pr
 	}
 }
 
+// r4PreparedEchoedKey answers why answer does not name back, byte for byte, the key its keyed
+// request sent: every answer the keyed layer judges carries the request's key in its
+// Idempotency-Key header (api/request_keys.go:569), a replay included.
+func r4PreparedEchoedKey(answer httpAnswer, key string) error {
+	if echoed := answer.header.Values(contracts.IdempotencyKeyHeader); len(echoed) != 1 || echoed[0] != key {
+		return fmt.Errorf("the answer names Idempotency-Key %q, not the %q its request sent", echoed, key)
+	}
+	return nil
+}
+
 // r4PreparedRequireStoredIDSlot checks one producer's first send and stored answer: the id is left
 // out by its raw bytes, in excluded[].session_id beside a live session and in the BROADCAST_EMPTY
 // sentence alone. A lone-CR id that is not stored so is no writer evidence and stops the case.
@@ -1199,13 +1224,20 @@ func r4PreparedRequireStoredIDSlot(t *testing.T, s *r4PreparedStack, producer, p
 // database: each runs them on a B reader and on H and compares the two completely.
 var r4PreparedHistoryReadCases = map[string]bool{"deliveries": true, "asof": true, "feed": true, "live": true, "success-replay": true, "audit": true}
 
+// r4PreparedHistoryRead is what one program's historical reads bind beyond their values' sources:
+// the stored seq each audit transaction_events seq copies, by answer and path, and the ETag the
+// comment list's route derives for the list it read, by answer.
+type r4PreparedHistoryRead struct {
+	seqs  map[string]map[string]string
+	etags map[string]string
+}
+
 // r4PreparedHistoryReads makes one program's reads of the historical data for case name and gives
-// obs the rows their values copy. For an audit it answers the stored seq each transaction_events
-// seq copies, by answer and path.
-func r4PreparedHistoryReads(t *testing.T, name string, fixture *r4PreparedHistoryFixture, s *r4PreparedStack, obs *r4Observation, asOf string) map[string]map[string]string {
+// obs the rows their values copy.
+func r4PreparedHistoryReads(t *testing.T, name string, fixture *r4PreparedHistoryFixture, s *r4PreparedStack, obs *r4Observation, asOf string) r4PreparedHistoryRead {
 	t.Helper()
 	r4PreparedHistoryRememberWrites(t, obs, fixture)
-	seqs := map[string]map[string]string{}
+	read := r4PreparedHistoryRead{seqs: map[string]map[string]string{}, etags: map[string]string{}}
 	get := func(answerName, path string) httpAnswer {
 		win := identifierTimeWindow{Start: time.Now()}
 		ans := s.call(t, credPersonalPerson, http.MethodGet, path, "", nil)
@@ -1220,7 +1252,15 @@ func r4PreparedHistoryReads(t *testing.T, name string, fixture *r4PreparedHistor
 	}
 	switch name {
 	case "deliveries":
+		// The route's ETag stands on the list's basis as it read it, which the read itself moves
+		// nothing of; a basis that moved during the read is no input to bind.
+		basis := r4PreparedReadCommentListBasis(t, s, fixture.issueKey)
 		get("comments", "/api/v1/issues/"+url.PathEscape(fixture.issueKey)+"/comments")
+		if after := r4PreparedReadCommentListBasis(t, s, fixture.issueKey); after != basis {
+			t.Errorf("%s historical/deliveries: the comment list's basis moved during its read (%+v, then %+v)", s.Role, basis, after)
+		} else {
+			read.etags["comments"] = r4PreparedCommentListETag(fixture.issueKey, basis, s.Health.Commit)
+		}
 	case "live":
 		conn := r4PreparedOpenEventsLive(t, s)
 		want := map[int64]string{}
@@ -1311,12 +1351,46 @@ func r4PreparedHistoryReads(t *testing.T, name string, fixture *r4PreparedHistor
 				t.Fatal(err)
 			}
 			r4PreparedObserveAnswer(obs, prefix, "CLI", httpAnswer{status: status, body: body}, win)
-			seqs[prefix] = r4PreparedHistoryAuditSources(t, obs, prefix, s, variant, results)
+			read.seqs[prefix] = r4PreparedHistoryAuditSources(t, obs, prefix, s, variant, results)
 		}
 	}
 	r4PreparedObserveSources(t, obs, s)
 	r4PreparedHistoryRememberTokens(obs, fixture)
-	return seqs
+	return read
+}
+
+// r4PreparedCommentListBasis is what api's readCommentListBasis (api/comment_queries.go:169) reads
+// for an issue's comment list: the list's watermark, the issue's last_seq and its created_at.
+type r4PreparedCommentListBasis struct {
+	watermark, lastSeq, createdMicros int64
+}
+
+func r4PreparedReadCommentListBasis(t *testing.T, s *r4PreparedStack, issueKey string) r4PreparedCommentListBasis {
+	t.Helper()
+	var basis r4PreparedCommentListBasis
+	var created time.Time
+	if err := s.Pool.QueryRow(context.Background(), `
+		select coalesce((select seq from comment_watermarks where issue_key = $1), 0), coalesce(i.last_seq, 0), i.created_at
+		from issues i where i.key = $1`, issueKey).Scan(&basis.watermark, &basis.lastSeq, &created); err != nil {
+		t.Fatalf("%s read the comment list's basis: %v", s.Role, err)
+	}
+	basis.createdMicros = created.UnixMicro()
+	return basis
+}
+
+// r4PreparedCommentListETag is the ETag api answers an issue's whole comment list under when it is
+// read with no display trees and no page: commentListETag's lines over basis
+// (api/comment_queries.go:203), closed by listETag's with the display parser version and the build
+// commit of the process that answered (api/list_answers.go:264). B (main at fd466c8eb295) and H
+// hold both functions at those lines, byte for byte, and the parser version as the constant
+// pmdoc.DisplayTreeVersion (pmdoc/display_tree_version.go:30), which this test, built from H's
+// tree, reads. Each input comes from the answering side alone, so a tag that side's function did
+// not produce from it fails the comparison.
+func r4PreparedCommentListETag(issueKey string, basis r4PreparedCommentListBasis, commit string) string {
+	hash := sha256.New()
+	_, _ = fmt.Fprintf(hash, "issue=%s\ncreated=%d\nartifact=\nfilter=\nwatermark=%d\nlast_seq=%d\n", issueKey, basis.createdMicros, basis.watermark, basis.lastSeq)
+	_, _ = fmt.Fprintf(hash, "trees=false\nparser=%d\nbuild=%q\n", pmdoc.DisplayTreeVersion, commit)
+	return `"` + hex.EncodeToString(hash.Sum(nil)) + `"`
 }
 
 // r4PreparedAuditResult is one result delivery-audit writes: its header line and its rows.
@@ -1463,21 +1537,29 @@ func r4PreparedHistoryAuditSources(t *testing.T, obs *r4Observation, name string
 	return seqs
 }
 
-// r4PreparedAuditSeqs holds each audit seq that copies an event's stored seq to each program's
-// own stored seq of the event its row names (r4PreparedSeqRule), at the paths bSeqs and hSeqs
-// name by answer.
-func r4PreparedAuditSeqs(bSeqs, hSeqs map[string]map[string]string) r4ComparisonConfig {
+// r4PreparedHistoryReadBindings holds each audit seq that copies an event's stored seq to each
+// program's own stored seq of the event its row names (r4PreparedSeqRule), and each comment list's
+// ETag to the one its route derives from that program's own list basis (r4PreparedCommentListETag).
+func r4PreparedHistoryReadBindings(b, h r4PreparedHistoryRead) r4ComparisonConfig {
 	cfg := r4ComparisonConfig{AnswerConfigs: map[string]identifierComparisonConfig{}}
-	for name, paths := range bSeqs {
-		var answer identifierComparisonConfig
+	for name, paths := range b.seqs {
+		answer := cfg.AnswerConfigs[name]
 		for path, bStored := range paths {
-			hStored, ok := hSeqs[name][path]
+			hStored, ok := h.seqs[name][path]
 			answer.R4Permissions = append(answer.R4Permissions, identifierR4Permission{RuleID: r4PreparedSeqRule, Path: path, Check: func(left, right any) error {
 				if !ok || left != bStored || right != hStored {
 					return fmt.Errorf("seq left=%v right=%v, stored left=%s right=%s (right stored=%t)", left, right, bStored, hStored, ok)
 				}
 				return nil
 			}})
+		}
+		cfg.AnswerConfigs[name] = answer
+	}
+	for name, bTag := range b.etags {
+		answer := cfg.AnswerConfigs[name]
+		hTag := h.etags[name]
+		answer.DeriveETag = func(identifierObservedAnswer, identifierObservedAnswer) (string, string, string) {
+			return bTag, hTag, "api commentListETag over each program's own list basis, display parser version and build commit"
 		}
 		cfg.AnswerConfigs[name] = answer
 	}
@@ -1568,10 +1650,10 @@ func r4PreparedHistorical(t *testing.T, h *identifierRefusalsHarness, name strin
 		bObs, hObs := r4PreparedNewObservation(baseSeed.Name), r4PreparedNewObservation(roles.Head.Name)
 		bObs.Window.Start, hObs.Window.Start = baseFixture.started, fixture.started
 		asOf := time.Now().UTC().Format(time.RFC3339Nano)
-		bSeqs := r4PreparedHistoryReads(t, name, baseFixture, baseFixture.reader, bObs, asOf)
-		hSeqs := r4PreparedHistoryReads(t, name, fixture, fixture.reader, hObs, asOf)
+		bRead := r4PreparedHistoryReads(t, name, baseFixture, baseFixture.reader, bObs, asOf)
+		hRead := r4PreparedHistoryReads(t, name, fixture, fixture.reader, hObs, asOf)
 		r4PreparedEvidence(t, []string{"D37"}, "historical/"+name+" read on historical source and target", fmt.Sprintf("answers=%d", len(hObs.Answers)))
-		r4PreparedCompare(t, "historical/"+name, nil, nil, bObs, hObs, r4ComparisonConfig{}, r4PreparedAuditSeqs(bSeqs, hSeqs))
+		r4PreparedCompare(t, "historical/"+name, nil, nil, bObs, hObs, r4ComparisonConfig{}, r4PreparedHistoryReadBindings(bRead, hRead))
 	}
 	hObs := r4PreparedNewObservation(roles.Head.Name)
 	r4PreparedAssertHistoricalStorage(t, fixture)
@@ -1625,10 +1707,60 @@ func r4PreparedAssertHistoricalStorage(t *testing.T, fixture *r4PreparedHistoryF
 	}
 }
 
+// r4PreparedStoredSequences is what a reader's database holds, by event id, of the owner sequences
+// the written rows copy: each event's seq, its outbox record's owed_seq (nil where no record wrote
+// one), its owner and that owner's last_seq when the row was read, and its published_at (zero
+// while unpublished).
+type r4PreparedStoredSequences struct {
+	seq       map[string]int64
+	owed      map[string]*int64
+	owner     map[string]string
+	ownerLast map[string]int64
+	published map[string]time.Time
+}
+
+// r4PreparedOwedSeqRule binds an event's owed_seq to each program's own stored record of it. The
+// outbox writes there its owner's last_seq as the batch that recorded the event read it
+// (outbox/batch_read.go:44, pendingEvent.ownerSeq; written by recordBatch, outbox/publisher.go:1061),
+// so it lies between the event's own seq and the owner's last_seq, and two fixtures whose batches
+// record in other orders hold other values.
+const r4PreparedOwedSeqRule = "generated-value-binding/D37 events.owed_seq = each reader's own stored outbox record of its owner's last_seq (no H transform)"
+
+// r4PreparedOwedOrder holds one program's published events to the order its outbox records them
+// in. The statement that publishes an event writes its published_at as now() and its owed_seq as
+// the owner's last_seq its batch read (outbox/publisher.go:1045 and :1061); an owner is recorded
+// before its next events are read (outbox/publisher.go:291); and an owner's last_seq only grows,
+// each append taking one past it (events/broker.go:122). So over one owner's published events in
+// published_at order, owed_seq never falls, and two events published at one instant, by one
+// statement, hold one owed_seq.
+func r4PreparedOwedOrder(stored r4PreparedStoredSequences) error {
+	byOwner := map[string][]string{}
+	for id, owed := range stored.owed {
+		if owed != nil && !stored.published[id].IsZero() {
+			byOwner[stored.owner[id]] = append(byOwner[stored.owner[id]], id)
+		}
+	}
+	for owner, ids := range byOwner {
+		slices.SortFunc(ids, func(a, b string) int { return stored.published[a].Compare(stored.published[b]) })
+		for index := 1; index < len(ids); index++ {
+			before, after := ids[index-1], ids[index]
+			tied := stored.published[after].Equal(stored.published[before])
+			if *stored.owed[after] < *stored.owed[before] || tied && *stored.owed[after] != *stored.owed[before] {
+				return fmt.Errorf("owner %s's event %s published at %s holds owed_seq %d against event %s's owed_seq %d published at %s",
+					owner, after, stored.published[after].Format(time.RFC3339Nano), *stored.owed[after],
+					before, *stored.owed[before], stored.published[before].Format(time.RFC3339Nano))
+			}
+		}
+	}
+	return nil
+}
+
 // Concurrent delivery completion assigns owner sequences independently on the two fixtures, so
-// each published or copied seq binds to its own row's stored event, never to a replacement
-// sequence. A table's rows pair by their key, which names what each row is on both sides.
-func r4PreparedPublishedSeqBindings(bObs, hObs *r4Observation, bSeqs, hSeqs map[string]int64) []r4TablePermission {
+// each published or copied seq, and each copied owed_seq, binds to its own row's stored event,
+// never to a replacement sequence. A table's rows pair by their key, which names what each row is
+// on both sides.
+func r4PreparedPublishedSeqBindings(bObs, hObs *r4Observation, b, h r4PreparedStoredSequences) []r4TablePermission {
+	bOrder, hOrder := r4PreparedOwedOrder(b), r4PreparedOwedOrder(h)
 	eventOf := func(columns map[string]any, published bool) string {
 		if published {
 			event, _ := columns["event"].(map[string]any)
@@ -1656,13 +1788,43 @@ func r4PreparedPublishedSeqBindings(bObs, hObs *r4Observation, bSeqs, hSeqs map[
 				RuleID:   r4PreparedSeqRule,
 				Location: r4TableLocation(table, row.Key, column),
 				Check: func(left, right any) error {
-					bStored, bOK := bSeqs[bID]
-					hStored, hOK := hSeqs[hID]
+					bStored, bOK := b.seq[bID]
+					hStored, hOK := h.seq[hID]
 					if !bOK || !hOK {
 						return fmt.Errorf("no stored seq for event %s on B or event %s on H", bID, hID)
 					}
 					if fmt.Sprint(left) != strconv.FormatInt(bStored, 10) || fmt.Sprint(right) != strconv.FormatInt(hStored, 10) {
 						return fmt.Errorf("published seq left=%v right=%v, stored left=%d right=%d", left, right, bStored, hStored)
+					}
+					return nil
+				},
+			})
+			if published {
+				continue
+			}
+			permissions = append(permissions, r4TablePermission{
+				RuleID:      r4PreparedOwedSeqRule,
+				Location:    r4TableLocation(table, row.Key, "owed_seq"),
+				AllowAbsent: true,
+				Check: func(left, right any) error {
+					for _, side := range []struct {
+						name   string
+						value  any
+						stored r4PreparedStoredSequences
+						id     string
+						order  error
+					}{{"B", left, b, bID, bOrder}, {"H", right, h, hID, hOrder}} {
+						if side.order != nil {
+							return fmt.Errorf("%s: %w", side.name, side.order)
+						}
+						owed := side.stored.owed[side.id]
+						if owed == nil || fmt.Sprint(side.value) != strconv.FormatInt(*owed, 10) {
+							return fmt.Errorf("%s owed_seq %v of event %s is not its stored record", side.name, side.value, side.id)
+						}
+						if *owed < side.stored.seq[side.id] || *owed > side.stored.ownerLast[side.id] {
+							return fmt.Errorf("%s owed_seq %d of event %s lies outside its seq %d and its owner's last_seq %d",
+								side.name, *owed, side.id, side.stored.seq[side.id], side.stored.ownerLast[side.id])
+						}
 					}
 					return nil
 				},
@@ -1674,10 +1836,11 @@ func r4PreparedPublishedSeqBindings(bObs, hObs *r4Observation, bSeqs, hSeqs map[
 
 // r4PreparedHistoryCheck holds fixture's reader to B's stored bytes on name's surface, and adds to
 // obs what a surface that writes left: the envelopes published for each variant's comment, its
-// resumed attempt and receipt, and its anchor refresh event. It answers the stored seq of each
-// published event by event id.
-func r4PreparedHistoryCheck(t *testing.T, name string, fixture *r4PreparedHistoryFixture, obs *r4Observation) map[string]int64 {
-	seqs := map[string]int64{}
+// resumed attempt and receipt, and its anchor refresh event. It answers the stored sequences of
+// each published or copied event by event id.
+func r4PreparedHistoryCheck(t *testing.T, name string, fixture *r4PreparedHistoryFixture, obs *r4Observation) r4PreparedStoredSequences {
+	sequences := r4PreparedStoredSequences{seq: map[string]int64{}, owed: map[string]*int64{}, owner: map[string]string{},
+		ownerLast: map[string]int64{}, published: map[string]time.Time{}}
 	head := fixture.reader
 	refresh := identifierTimeWindow{Start: time.Now()}
 	if name == "anchor-refresh" {
@@ -1820,7 +1983,7 @@ func r4PreparedHistoryCheck(t *testing.T, name string, fixture *r4PreparedHistor
 				if published, _ := event["seq"].(json.Number); published.String() != strconv.FormatInt(stored, 10) {
 					t.Errorf("%s: %s published event %s with seq %s, not its stored seq %d", label, head.Role, id, published, stored)
 				}
-				seqs[id.String()] = stored
+				sequences.seq[id.String()] = stored
 			}
 		case "resumed-copy":
 			var state, resolveError string
@@ -1893,14 +2056,23 @@ func r4PreparedHistoryCheck(t *testing.T, name string, fixture *r4PreparedHistor
 		}
 		for _, row := range rows {
 			id := fmt.Sprint(row.Columns["id"])
-			var source int64
-			if err := head.Pool.QueryRow(context.Background(), `select seq from events where id = $1`, id).Scan(&source); err != nil {
+			var source, ownerLast int64
+			var owed *int64
+			var owner string
+			var published *time.Time
+			if err := head.Pool.QueryRow(context.Background(), `
+				select e.seq, e.owed_seq, i.key, i.last_seq, e.published_at
+				from events e join issues i on i.key = e.issue_key
+				where e.id = $1`, id).Scan(&source, &owed, &owner, &ownerLast, &published); err != nil {
 				t.Fatal(err)
 			}
 			if fmt.Sprint(row.Columns["seq"]) != strconv.FormatInt(source, 10) {
 				t.Error("historical copied event sequence differs from its source column")
 			}
-			seqs[id] = source
+			sequences.seq[id], sequences.owed[id], sequences.owner[id], sequences.ownerLast[id] = source, owed, owner, ownerLast
+			if published != nil {
+				sequences.published[id] = *published
+			}
 		}
 	}
 	r4PreparedObserveSources(t, obs, head)
@@ -1909,7 +2081,7 @@ func r4PreparedHistoryCheck(t *testing.T, name string, fixture *r4PreparedHistor
 		r4PreparedHistoryRememberPublished(t, obs, fixture)
 	}
 	r4PreparedHistoryRememberTokens(obs, fixture)
-	return seqs
+	return sequences
 }
 
 func r4PreparedOpenEventsLive(t *testing.T, s *r4PreparedStack) *gws.Conn {
