@@ -566,7 +566,7 @@ func behindRows() []behindRow {
 			s.narrow = s.notListed("APP_KEY")
 			var req Request
 			s.act = func(t *testing.T) (err error) {
-				req, err = m.CreateNarrowed(t.Context(), enr, compact, "", *narrowing)
+				req, err = m.CreateNarrowed(t.Context(), enr, compact, "", *narrowing, "")
 				return err
 			}
 			s.allowed = func(t *testing.T, head policyrev.Head, err error) {
@@ -585,7 +585,7 @@ func behindRows() []behindRow {
 		{"narrowed_reuse", func(t *testing.T) *behindScene {
 			s, enr, narrowing, ask := narrowedFixture(t)
 			m := s.m
-			first, err := m.CreateNarrowed(t.Context(), enr, ask(), "", *narrowing)
+			first, err := m.CreateNarrowed(t.Context(), enr, ask(), "", *narrowing, "")
 			if err != nil || first.GrantID == nil {
 				t.Fatalf("CreateNarrowed(APP_KEY) = %+v, %v; want a grant at once", first, err)
 			}
@@ -593,7 +593,7 @@ func behindRows() []behindRow {
 			s.narrow = s.notListed("APP_KEY")
 			var req Request
 			s.act = func(t *testing.T) (err error) {
-				req, err = m.CreateNarrowed(t.Context(), enr, compact, "", *narrowing)
+				req, err = m.CreateNarrowed(t.Context(), enr, compact, "", *narrowing, "")
 				return err
 			}
 			s.allowed = func(t *testing.T, _ policyrev.Head, err error) {
@@ -615,7 +615,7 @@ func behindRows() []behindRow {
 		{"narrowed_values", func(t *testing.T) *behindScene {
 			s, enr, narrowing, ask := narrowedFixture(t)
 			m := s.m
-			granted, err := m.CreateNarrowed(t.Context(), enr, ask(), "", *narrowing)
+			granted, err := m.CreateNarrowed(t.Context(), enr, ask(), "", *narrowing, "")
 			if err != nil || granted.GrantID == nil {
 				t.Fatalf("CreateNarrowed(APP_KEY) = %+v, %v; want a grant at once", granted, err)
 			}

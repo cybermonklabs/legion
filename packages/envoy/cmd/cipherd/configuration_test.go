@@ -251,7 +251,7 @@ func gitHubFieldOutcome(t *testing.T, b configurationBoot) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, err := b.machine.CreateNarrowed(t.Context(), enrollment, compact, "", requests.GitHubAppNarrowing{Owner: "ada", ReadOnly: true})
+	req, err := b.machine.CreateNarrowed(t.Context(), enrollment, compact, "", requests.GitHubAppNarrowing{Owner: "ada", ReadOnly: true}, "")
 	switch {
 	case err == nil && req.State == "granted":
 		return "granted"

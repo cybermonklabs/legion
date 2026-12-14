@@ -944,7 +944,7 @@ func (r *configurationRig) podAsks(m *requests.Machine) string {
 func (r *configurationRig) narrowed(m *requests.Machine) string {
 	r.t.Helper()
 	enrollment, key := ciphertest.InsertSession(r.t, r.st.Pool, "ada@example.com")
-	request, err := m.CreateNarrowed(r.t.Context(), enrollment, r.signed(m, key, "APP_KEY"), "", requests.GitHubAppNarrowing{Owner: "ada", ReadOnly: true})
+	request, err := m.CreateNarrowed(r.t.Context(), enrollment, r.signed(m, key, "APP_KEY"), "", requests.GitHubAppNarrowing{Owner: "ada", ReadOnly: true}, "")
 	switch {
 	case err == nil:
 		r.recorded(m, request)

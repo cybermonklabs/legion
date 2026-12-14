@@ -329,7 +329,7 @@ func TestALiveGrantThatCoversTheAskedLifetimeAnswersIt(t *testing.T) {
 				m, enr, key := targetFixture(t, policy.TierAgent, "")
 				m.GitHubAppFieldSecrets = []string{"APP_KEY"}
 				s := &coverScene{m: m, enr: enr, key: key, approver: fixtureOperator, judged: fakeJudge(m)}
-				req, err := m.CreateNarrowed(t.Context(), enr, signAsk(t, m, key, new(oneDay), nil, "APP_KEY"), "", GitHubAppNarrowing{Owner: "ada", ReadOnly: true})
+				req, err := m.CreateNarrowed(t.Context(), enr, signAsk(t, m, key, new(oneDay), nil, "APP_KEY"), "", GitHubAppNarrowing{Owner: "ada", ReadOnly: true}, "")
 				if err != nil || req.State != "granted" || req.GrantID == nil {
 					t.Fatalf("CreateNarrowed(APP_KEY, ada, read-only) = %+v, %v; want a grant at once", req, err)
 				}
@@ -489,7 +489,7 @@ func TestEveryCoveringReuseRetainsTheExistingChecks(t *testing.T) {
 				s := automaticGrant(t, m, enr, key, day, []string{"https://github.com/ada"}, "APP_KEY")
 				return s, func(*testing.T) {
 					s.ask = func(t *testing.T) (Request, error) {
-						return m.CreateNarrowed(t.Context(), enr, signAsk(t, m, key, nil, nil, "APP_KEY"), "", GitHubAppNarrowing{Owner: "ada"})
+						return m.CreateNarrowed(t.Context(), enr, signAsk(t, m, key, nil, nil, "APP_KEY"), "", GitHubAppNarrowing{Owner: "ada"}, "")
 					}
 				}
 			},

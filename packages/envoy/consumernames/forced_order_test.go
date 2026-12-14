@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/forcedorder"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The held-write collision through the protocol itself, on the hooked server
@@ -78,11 +79,14 @@ func (r *protocolRig) heldConsumer(t *testing.T, name string, seqs []uint64) for
 	consumer := r.awaitLed(t, name)
 	batch, err := consumer.Fetch(protocolMessages, jetstream.FetchMaxWait(10*time.Second))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("%s (nats-server %s): fetch %s: %v", t.Name(), natsserver.VERSION, name, err)
 	}
 	var msgs []jetstream.Msg
 	for msg := range batch.Messages() {
 		msgs = append(msgs, msg)
+	}
+	if err := batch.Error(); err != nil {
+		t.Fatalf("%s (nats-server %s): fetch %s batch: %v (delivered %d of %d)", t.Name(), natsserver.VERSION, name, err, len(msgs), protocolMessages)
 	}
 	if len(msgs) != protocolMessages {
 		t.Fatalf("%s delivered %d of %d", name, len(msgs), protocolMessages)
@@ -101,26 +105,57 @@ func (r *protocolRig) heldConsumer(t *testing.T, name string, seqs []uint64) for
 	return held
 }
 
-// protocolLed bounds how long a row waits for a consumer to be led (awaitLed).
+// protocolLed bounds how long anEnsureWhoseHeldCandidateReadsAbsent waits for its held candidate
+// to be applied.
 const protocolLed = 60 * time.Second
 
-// awaitLed answers consumer name once the server answers it led (led), within protocolLed. Ensure
-// can answer a consumer before its servers have applied its assignment, when it settled a create
-// that timed out with an info that found the candidate, and an unled consumer delivers nothing
-// (TestForcedOrderAConsumerEnsureAnsweredBeforeItIsLedIsFetchedOnceItIs).
+type pullReadiness struct {
+	Server   string
+	Leader   string
+	Exact    bool
+	Err      error
+	consumer jetstream.Consumer
+}
+
+// Ensure can answer a consumer before its servers apply its assignment, and an unled consumer
+// delivers nothing (TestForcedOrderAConsumerEnsureAnsweredBeforeItIsLedIsFetchedOnceItIs). A led
+// consumer's pull subscription can reach the client's server after its info does, on a different
+// route. The $JS.API.> service-import wildcard also matches the pull subject but cannot serve it,
+// so generic subscription interest is insufficient.
 func (r *protocolRig) awaitLed(t *testing.T, name string) jetstream.Consumer {
 	t.Helper()
-	deadline := time.Now().Add(protocolLed)
-	for {
-		consumer, err := r.live.js.Consumer(context.Background(), testStream, name)
-		if err == nil && led(r.live.conn, consumer.CachedInfo()) {
-			return consumer
+	ctx := testwait.Context(t)
+	reads := testnats.NewReadLimit()
+	subject := fmt.Sprintf("$JS.API.CONSUMER.MSG.NEXT.%s.%s", testStream, name)
+	what := fmt.Sprintf("%s (nats-server %s): consumer %s led, and the exact subscription of %s on the client's server",
+		t.Name(), natsserver.VERSION, name, subject)
+	return testwait.Until(t, what, func() (pullReadiness, bool) {
+		reading := pullReadiness{Server: r.live.conn.ConnectedServerName()}
+		reading.consumer, reading.Err = r.readConsumer(ctx, reads, name)
+		if reading.Err != nil {
+			return reading, false
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("consumer %s had no leader within %s: %v", name, protocolLed, err)
+		info := reading.consumer.CachedInfo()
+		if info.Cluster != nil {
+			reading.Leader = info.Cluster.Leader
 		}
-		time.Sleep(50 * time.Millisecond)
-	}
+		if !led(r.live.conn, info) {
+			return reading, false
+		}
+		reading.Exact = testnats.HasExactSubscription(t, r.live.conn, subject)
+		return reading, reading.Exact
+	}).consumer
+}
+
+// readConsumer reads consumer name, sent again while no server answers it (testnats.ReadAgain).
+// nats-server v2.15.1 answers a CONSUMER.INFO from no member while the consumer's new group elects
+// its leader, and nats.go sends a request once, so a read bound to ctx alone waits for ctx's end:
+// under testwait.Context that is the test binary's deadline less its margin
+// (TestForcedOrderAReadinessWaitSendsAgainAConsumerReadNoServerAnswers).
+func (r *protocolRig) readConsumer(ctx context.Context, reads *testnats.ReadLimit, name string) (jetstream.Consumer, error) {
+	return testnats.ReadAgain(ctx, reads, func(ctx context.Context) (jetstream.Consumer, error) {
+		return r.live.js.Consumer(ctx, testStream, name)
+	})
 }
 
 // releaseAndRestart waits for the replacement's own first state write on every host, releases the
@@ -136,11 +171,12 @@ func (r *protocolRig) releaseAndRestart(t *testing.T, mark int, held forcedorder
 
 // delivered reads consumer name for protocolWindow, acking each, until it has every one of until,
 // and answers the stream sequences, sorted and once each. Its read of the consumer is sent again
-// while no member answers it (testnats.ReadAgain), each send bounded by one run of reads, so a
+// while no member answers it (readConsumer), each send bounded by one run of reads, so a
 // CONSUMER.INFO the server leaves unanswered costs that bound rather than the rest of the window.
 // internal/bus's forcedPull reads its consumer the same way.
 func (r *protocolRig) delivered(t *testing.T, name string, until []uint64) []uint64 {
 	t.Helper()
+	r.awaitLed(t, name)
 	ctx, cancel := context.WithTimeout(context.Background(), protocolWindow)
 	defer cancel()
 	var seqs []uint64
@@ -153,24 +189,24 @@ func (r *protocolRig) delivered(t *testing.T, name string, until []uint64) []uin
 		return true
 	}
 	reads := testnats.NewReadLimit()
-	read := func(ctx context.Context) (jetstream.Consumer, error) {
-		return r.live.js.Consumer(ctx, testStream, name)
-	}
 	for ctx.Err() == nil && !complete() {
-		consumer, err := testnats.ReadAgain(ctx, reads, read)
+		consumer, err := r.readConsumer(ctx, reads, name)
 		if err != nil {
 			time.Sleep(100 * time.Millisecond)
 			continue
 		}
 		batch, err := consumer.Fetch(protocolMessages, jetstream.FetchMaxWait(time.Second))
 		if err != nil {
-			continue
+			t.Fatalf("%s (nats-server %s): fetch %s: %v", t.Name(), natsserver.VERSION, name, err)
 		}
 		for msg := range batch.Messages() {
 			if meta, err := msg.Metadata(); err == nil {
 				seqs = append(seqs, meta.Sequence.Stream)
 			}
 			_ = msg.Ack()
+		}
+		if err := batch.Error(); err != nil {
+			t.Fatalf("%s (nats-server %s): fetch %s batch: %v (delivered sequences %v)", t.Name(), natsserver.VERSION, name, err, seqs)
 		}
 	}
 	slices.Sort(seqs)
