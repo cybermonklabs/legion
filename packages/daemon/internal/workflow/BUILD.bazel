@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
@@ -386,6 +386,13 @@ go_test(
         "stacked_merge_rename_test.go",
         "stacked_merge_test.go",
         "stale_request_planless_test.go",
+        "stall_model_captured_trace_test.go",
+        "stall_model_controls_test.go",
+        "stall_model_notice_test.go",
+        "stall_model_readme_test.go",
+        "stall_model_runs_test.go",
+        "stall_model_test.go",
+        "stall_probe_catalogue_test.go",
         "start_agent_numbered_test.go",
         "start_append_only_test.go",
         "start_branch_test.go",
@@ -451,6 +458,15 @@ go_test(
         "working_copy_name_test.go",
         "workspace_after_release_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored([
+            "TestStallNoticeAgreesWithTheModel",
+            "TestStallNoticeCapturedTraceAgreesWithTheModel",
+            "TestStallNoticeModelControls",
+            "TestStallNoticeReadmeNamesEveryClaim",
+        ]),
+    ],  # keep
     data = [
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
         "//packages/daemon/cmd/legion:main.go",  # keep
@@ -462,6 +478,7 @@ go_test(
         "//packages/daemon/internal/intake:all_files",  # keep
         "//packages/daemon/internal/phase:phase.go",  # keep
         "//packages/daemon/internal/record:all_files",  # keep
+        "//tests/models:tree",  # keep
     ],
     embed = [":workflow"],
     # Its tests start NATS containers through the runner's Docker (testnats).
@@ -497,6 +514,8 @@ go_test(
         "//packages/daemon/internal/store/migrations",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/testlog",
+        "//packages/daemon/internal/testmodels",
+        "//packages/daemon/internal/testmodels/stallrates",
         "//packages/daemon/internal/testnats",
         "//packages/daemon/internal/testpg",
         "//packages/daemon/internal/testpg/testdb",
@@ -504,11 +523,28 @@ go_test(
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/wait",
         "//packages/envoy/dispatchbody",
+        "//packages/envoy/modelreplay",
         "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+# These comparisons need the pinned Quint and run through formal-models, not daemon-go.
+# keep
+go_test_part(
+    name = "workflow_stall_notice_test",
+    of = "workflow_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestStallNoticeAgreesWithTheModel",
+            "TestStallNoticeCapturedTraceAgreesWithTheModel",
+            "TestStallNoticeModelControls",
+            "TestStallNoticeReadmeNamesEveryClaim",
+        ]),
     ],
 )
 

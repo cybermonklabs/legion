@@ -232,6 +232,7 @@
             "-//packages/daemon/internal/supervise:supervise_table_pins_test",
             "-//packages/daemon/internal/api:api_census_test",
             "-//packages/daemon/internal/api:api_merge_order_test",
+            "-//packages/daemon/internal/workflow:workflow_stall_notice_test",
             "-//packages/daemon:all",
             "//.github/ci/jobs:daemon-go_steps"
           ]
@@ -1671,6 +1672,8 @@
           "from": "formal-models/formal-models",
           "patterns": [
             "//packages/envoy/modelreplay/fixturelock:fixturelock_test",
+            "//packages/daemon/internal/daemon:daemon_stall_notice_test",
+            "//packages/daemon/internal/workflow:workflow_stall_notice_test",
             "//packages/envoy/internal/cipher/proxyrules:proxyrules_airlock_test",
             "//packages/envoy/internal/cipher/proxyrules:proxyrules_fuzz_test",
             "//packages/envoy/internal/cipher/proxyrules:airlock_model",

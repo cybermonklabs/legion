@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "testmodels",
+    srcs = ["depth.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/testmodels",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+go_test(
+    name = "testmodels_test",
+    srcs = ["depth_test.go"],
+    embed = [":testmodels"],
+)

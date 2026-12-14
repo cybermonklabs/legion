@@ -373,6 +373,7 @@ go_test(
         "conflict_live_test.go",
         "conflict_merger_live_test.go",
         "conflict_no_takeover_live_test.go",
+        "conflict_no_takeover_trace_test.go",
         "conflict_notice_delivery_test.go",
         "conflict_notice_lock_test.go",
         "conflict_second_read_test.go",
@@ -949,6 +950,8 @@ go_test(
         "stale_plugin_boot_test.go",
         "stale_plugin_read_test.go",
         "stale_task_after_stop_test.go",
+        "stall_model_delivery_test.go",
+        "stall_model_reads_test.go",
         "stall_stopped_test.go",
         "stallbackstop_test.go",
         "stalled_work_live_test.go",
@@ -1037,7 +1040,10 @@ go_test(
     # job's tests are daemon_plugin_pack_test's.
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + PLUGIN_PACK),
+        anchored(GROUPS[0] + GROUPS[1] + PLUGIN_PACK + [
+            "TestStallNoticeDeliveryAgreesWithTheModel",
+            "TestStallNoticeReadsAgreeWithTheModel",
+        ]),
     ],  # keep
     data = _DAEMON_TEST_DATA,  # keep
     embed = [":daemon"],
@@ -1125,6 +1131,7 @@ go_test(
         "//packages/daemon/internal/testgolden",
         "//packages/daemon/internal/testkernel",
         "//packages/daemon/internal/testlog",
+        "//packages/daemon/internal/testmodels",
         "//packages/daemon/internal/testnats",
         "//packages/daemon/internal/testnkeys",
         "//packages/daemon/internal/testpg",
@@ -1149,6 +1156,7 @@ go_test(
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenfd",
         "//packages/envoy/lockwaittest",
+        "//packages/envoy/modelreplay",
         "//packages/envoy/natsgrant",
         "//packages/envoy/roleholder",
         "//packages/envoy/sessiontiming",
@@ -1193,6 +1201,21 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+# These comparisons need the pinned Quint and run through formal-models, not daemon-go.
+# keep
+go_test_part(
+    name = "daemon_stall_notice_test",
+    of = "daemon_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestStallNoticeDeliveryAgreesWithTheModel",
+            "TestStallNoticeReadsAgreeWithTheModel",
+        ]),
+    ],
+    data = _DAEMON_TEST_DATA + ["//tests/models:tree"],
 )
 
 # The race legs' first two groups of the package's tests (test_groups.bzl); daemon_test runs the rest.

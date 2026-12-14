@@ -1,0 +1,8 @@
+[
+  {
+    "name": "the-tested-head-notice-taken-out",
+    "drop": [102],
+    "why": "Seq 102 is the conflict notice the daemon published to the issue's tester after the second read (seq 94) confirmed the conflict in testing. Without it the run shows no notice for that confirmed conflict, and the model queues one at the read that confirms it.",
+    "refusedAt": 94
+  }
+]

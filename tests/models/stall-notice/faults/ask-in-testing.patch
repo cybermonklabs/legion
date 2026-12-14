@@ -1,0 +1,11 @@
+--- a/tests/models/stall-notice/stall_notice.qnt
++++ b/tests/models/stall-notice/stall_notice.qnt
+@@ -363,7 +363,7 @@
+   /// read gave it: a required check with no pass waits while a check of the head runs.
+   def conflictNeedsMerge(p: str, r: Rules, haveRules: bool, ci: str): str =
+     if (p == MERGING) MERGE_NEXT
+-    else if ((not(MAIN_RULES) and conflictDefersForRound(p)) or mergeComesNext(p)) ""
++    else if ((not(MAIN_RULES) and p == REVIEWING) or mergeComesNext(p)) ""
+     else if (not(haveRules) or r.unread) RULES_UNREAD
+     else if (r.strict) REQUIRES_CURRENT
+     else if (r.required and ci != CI_GREEN and (MAIN_RULES or ci != CI_RUNNING)) CHECK_NOT_GREEN

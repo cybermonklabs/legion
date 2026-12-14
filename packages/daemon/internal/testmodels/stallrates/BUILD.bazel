@@ -1,0 +1,26 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "stallrates",
+    srcs = [
+        "capture.go",
+        "headpush.go",
+        "json.go",
+        "measure.go",
+        "readme.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/testmodels/stallrates",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+go_test(
+    name = "stallrates_test",
+    srcs = [
+        "headpush_test.go",
+        "json_test.go",
+        "measure_test.go",
+        "readme_test.go",
+    ],
+    data = ["//tests/models:tree"],  # keep
+    embed = [":stallrates"],
+)
