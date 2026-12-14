@@ -603,7 +603,7 @@ func TestAReviewsReportIsItsCompletionsWhicheverLandsFirst(t *testing.T) {
 				// The review started under the release before, which counted no start of it
 				// (startedUncounted).
 				startedUncounted(t, pool, "LEGION-208", placeOf("step", 4))
-				engine := testEngine(config.DesignGateOff, nil)
+				engine := testEngine(config.DesignGateRootIssues, nil)
 				var starts int64
 				if counted {
 					// The start this release counted is in the store before the daemon boots, so

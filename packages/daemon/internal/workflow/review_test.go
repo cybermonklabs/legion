@@ -853,7 +853,7 @@ func TestAnApprovalStandsOnlyForTheHeadItNames(t *testing.T) {
 				verdict = ""
 			}
 			seedReview(t, pool, verdict)
-			engine := testEngine(config.DesignGateOff, nil)
+			engine := testEngine(config.DesignGateRootIssues, nil)
 			// A head's push replaces the head before it, and a step's word for a head is the
 			// 40 hexadecimal characters the fixture seeds it as (stepHeads).
 			before := map[string]string{headTwo: headOne, headThree: headTwo}

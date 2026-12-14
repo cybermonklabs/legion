@@ -1504,12 +1504,33 @@ func (e *Engine) leftItsPhase(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 		return false, nil
 	}
 	// No role works a phase no step runs at, and a role that works one there, the step its stopped
-	// task stood at among them (workingRoles), has left no phase.
+	// task stood at among them (workingRoles), has left no phase. A step whose start waits for its
+	// agent, its join or approval runs nothing yet (pods.RunningColumn leaves it out), and the phase
+	// is its work all the same: a role that left the phase before is recorded as it is while the
+	// start waits.
 	works, err := workingRoles(ctx, e.store, tx, s, at)
-	if err != nil || len(works) == 0 || slices.Contains(works, role) {
+	if err != nil {
 		return false, err
 	}
+	if len(works) == 0 {
+		if waiting, waits := waitingRole(s, at); waits {
+			works = []claim.Role{waiting}
+		}
+	}
+	if len(works) == 0 || slices.Contains(works, role) {
+		return false, nil
+	}
 	return e.ranUnreported(issue, row, entry, token), nil
+}
+
+// waitingRole is the role of the step whose start s's task keeps waiting at p (Walk.Wait), and
+// false where the task's step waits for nothing or stands at another phase.
+func waitingRole(s TaskScope, p phase.Phase) (claim.Role, bool) {
+	if s.walk.Wait == record.StepWaitNone || s.placedAt() != p {
+		return "", false
+	}
+	role := s.walk.endingRole(p)
+	return role, role != ""
 }
 
 // leavesAPhase says whether role works a step of a task's line and so can leave one: Legion's own

@@ -672,11 +672,12 @@ func TestArchitectUnchangedByItsCompletionAtAdmitted(t *testing.T) {
 }
 
 // newEntryHarness serves the daemon's routes with the workflow deciding every fact they apply
-// (newWorkflowHarness), configured as a project that checks nothing in production.
+// (newWorkflowHarness), configured as a project that checks nothing in production and requires no
+// approval, so the implementer's start a move back to implementing queues waits for no approval read.
 func newEntryHarness(t *testing.T) (*harness, *workflow.Engine, *factRecorder) {
 	t.Helper()
 	return newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3})
+		Steps: config.DesignGateOff.Steps(), ReviewRoundCap: 3})
 }
 
 // applyEntryFact applies fact to the workflow under id, as the route that carries it would, and

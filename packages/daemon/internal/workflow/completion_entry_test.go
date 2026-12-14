@@ -58,7 +58,7 @@ func TestACompletionOfALeftPhaseOfAnEntryRaisedSinceIsRefused(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			engine := testEngine(config.DesignGateOff, nil)
+			engine := testEngine(config.DesignGateRootIssues, nil)
 			root := stepRoot(t, pool, phase.Implementing)
 			seedAt(t, pool, root, phase.Implementing)
 			tester := seedPhaseWorker(t, pool, root.Key, claim.RoleTester, "")

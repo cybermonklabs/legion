@@ -338,20 +338,42 @@ func rigDaemonOver(t *testing.T, proof liveProof, dispatch *scratchDispatch, sta
 	return r
 }
 
-// start seeds the daemon's store with the issue as Dispatch handed it to Legion and opens the
-// gate on spec, which the person approved in that Dispatch (seedAt). It publishes GitHub's opened
-// event for the pull request rigDaemonOver opened in the stand-in. It boots the daemon
-// over o, puts the recording handler in front of the daemon's HTTP API, and registers the tree's
-// architect, a fake claimant, at the boot's relaunch.
+// start seeds the daemon's store with the issue as Dispatch handed it to Legion, once the person
+// has approved its Verification document too (approveVerification), with the record's cache of
+// spec, which the person approved in that Dispatch (seedAt). It publishes GitHub's opened event
+// for the pull request rigDaemonOver opened in the stand-in. It boots the daemon over o, puts the
+// recording handler in front of the daemon's HTTP API, and registers the tree's architect, a fake
+// claimant, at the boot's relaunch.
 func (r *rigDaemon) start(o overrides, handed createdIssue, spec string) {
 	t := r.t
 	t.Helper()
+	handed = r.approveVerification(handed)
 	r.seedAt(handed.Rank, handed.LastSeq, spec)
 	r.onTodaysLine(true)
 	opened := r.publishPull(r.number, "opened")
 	t.Logf("GitHub opened pull request #%d of %s from %s at %s: envelope %s", r.number, r.githubRepository, claim.IssueBranch(r.key), r.world.head, opened)
 	r.bootRig(o)
 	r.worker(claim.RoleArchitect)
+}
+
+// approveVerification has the person approve handed's Verification document, where it has one,
+// and answers handed as Dispatch holds it after, so the seed's sequence covers that approval. A
+// root's implementation waits for a person's approval of each document its project requires
+// (record.RequiredSteps), and a project that names spec requires the root's Verification document
+// as well once the root has one.
+func (r *rigDaemon) approveVerification(handed createdIssue) createdIssue {
+	r.t.Helper()
+	var issue struct {
+		createdIssue
+		VerificationArtifactID string `json:"verification_artifact_id"`
+	}
+	r.person(http.MethodGet, "/api/v1/issues/"+handed.Key, nil, http.StatusOK, &issue)
+	if issue.VerificationArtifactID == "" {
+		return handed
+	}
+	r.person(http.MethodPost, "/api/v1/artifacts/"+issue.VerificationArtifactID+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
+	r.person(http.MethodGet, "/api/v1/issues/"+handed.Key, nil, http.StatusOK, &issue)
+	return issue.createdIssue
 }
 
 // rigAppTokens gives each App a bot email, as appauth.botIdentity does for real leases.

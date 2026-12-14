@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -77,17 +78,17 @@ const (
 // and reason. Issue C gives `implementer reviewer tester`: the reviewer runs before the tester.
 //
 // Controls: (1) a role with no model (prober) has its step record name stand-in/model, the model
-// its agent answered with for a launch that named none; (2) an issue given B's plan whose plan
-// rows are deleted before its first step starts walks the default steps, so a planner starts, and
-// the walk's assertion fails on it;
+// its agent answered with for a launch that named none; (2) an issue whose owner gives no plan of
+// its own before the walk walks the default steps, so a planner starts, and the walk's assertion
+// fails on it;
 // (3) with checker taken out of the settings, register_plan of B's plan is refused naming checker.
 func TestEachIssueWalksItsOwnStepsWithADeploymentRole(t *testing.T) {
 	t.Parallel()
 	roles := deploymentRoles(t)
 	r := newDeploymentRolesRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), roles,
 		[]string{"Default walk lands its change", "Checker verifies widget output", "Reviewer precedes tester ordering",
-			"Prober answers without model", "Deleted rows bring planner", "Refusal names absent role"})
-	byDefault, checked, reordered, unmodelled, rowsDeleted, refused := r.issues[0].key, r.issues[1].key, r.issues[2].key,
+			"Prober answers without model", "A missing plan brings planner", "Refusal names absent role"})
+	byDefault, checked, reordered, unmodelled, planless, refused := r.issues[0].key, r.issues[1].key, r.issues[2].key,
 		r.issues[3].key, r.issues[4].key, r.issues[5].key
 
 	r.on(byDefault)
@@ -164,13 +165,11 @@ func TestEachIssueWalksItsOwnStepsWithADeploymentRole(t *testing.T) {
 		})
 	})
 
-	t.Run("control 2: the plan rows deleted before the first step", func(t *testing.T) {
-		r.on(rowsDeleted)
-		r.givePlan("implementer", "checker")
-		r.deletePlanRows()
+	t.Run("control 2: no plan of the owner's before the walk", func(t *testing.T) {
+		r.on(planless)
 		err := r.walkImplementerChecker()
-		if want := rowsDeleted + "'s first step is planning"; err == nil || !strings.Contains(err.Error(), want) {
-			t.Fatalf("the walk's assertion on %s, whose plan rows were deleted before its first step, says %v; want it to say %q", rowsDeleted, err, want)
+		if want := planless + "'s first step is planning"; err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("the walk's assertion on %s, given no plan of its own, says %v; want it to say %q", planless, err, want)
 		}
 		// The planner's start is the outbox's, which runs after the move to planning commits.
 		r.awaitLaunch(r.token(claim.RolePlanner))
@@ -178,7 +177,7 @@ func TestEachIssueWalksItsOwnStepsWithADeploymentRole(t *testing.T) {
 
 	t.Run("control 3: checker taken out of the settings", func(t *testing.T) {
 		withoutChecker := slices.DeleteFunc(slices.Clone(roles), func(role config.Role) bool { return role.Name == deploymentChecker })
-		r.restartWith(withoutChecker, rowsDeleted, refused)
+		r.restartWith(withoutChecker, planless, refused)
 		r.on(refused)
 		status, body := r.registerPlan(r.document("plan.md", deploymentPlanOf("implementer", "checker")), 1)
 		if status != http.StatusConflict || !strings.Contains(body, "PLAN_REFUSED") || !strings.Contains(body, "checker") {
@@ -588,12 +587,13 @@ func (r *deploymentRolesRig) givePlan(steps ...string) {
 	}
 }
 
-// openGate starts the walk's issue's first step: its owner gives it a plan of one task that names
-// no steps where its generation holds no plan yet (givePlan), since a root's design is complete
-// once its plan is given, and a person approves its spec on Dispatch where the deployment requires
-// approval (config.Gates.Steps: an unset `gates.design` requires the spec), which an
-// implementation step waits for. The waiting line then starts the issue's first step. It answers
-// the phase the issue stands in once it has left admitted.
+// openGate starts the walk's issue's first step: where its generation holds no plan yet its owner
+// gives a plan of the one default task naming no steps, which walks the default steps as a run
+// given no plan does, since a root's design is complete once its plan is given; and a person
+// approves its spec on Dispatch where the deployment requires approval (config.Gates.Steps: an
+// unset `gates.design` requires the spec), which an implementation step waits for. The waiting
+// line then starts the issue's first step. It answers the phase the issue stands in once it has
+// left admitted.
 func (r *deploymentRolesRig) openGate() phase.Phase {
 	r.t.Helper()
 	var given bool
@@ -602,7 +602,10 @@ func (r *deploymentRolesRig) openGate() phase.Phase {
 		r.t.Fatalf("read whether %s holds a plan: %v", r.key, err)
 	}
 	if !given {
-		r.givePlan()
+		plan := ":::plan_task{#" + stepplan.DefaultTask + " steps=\"\"}\n" + deploymentTaskText + "\n:::\n"
+		if status, body := r.registerPlan(r.document("plan.md", plan), 1); status != http.StatusOK {
+			r.t.Fatalf("register_plan of %s's default task = %d %s, want 200", r.key, status, body)
+		}
 	}
 	if len(r.cfg.Gates.Steps()) > 0 {
 		r.person(http.MethodPost, "/api/v1/artifacts/"+r.specs[r.key]+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
@@ -626,17 +629,6 @@ func (r *deploymentRolesRig) launches(role claim.Role) []string {
 		}
 	}
 	return methods
-}
-
-// deletePlanRows deletes the walk's issue's rows from plan_steps, plan_tasks and issue_plans, at
-// every generation, from the daemon's store.
-func (r *deploymentRolesRig) deletePlanRows() {
-	r.t.Helper()
-	for _, table := range []string{"plan_steps", "plan_tasks", "issue_plans"} {
-		if _, err := r.st.Pool().Exec(context.Background(), "delete from "+table+" where issue = $1", r.key); err != nil {
-			r.t.Fatalf("delete the %s rows of %s: %v", table, r.key, err)
-		}
-	}
 }
 
 // restartWith stops the daemon and boots it again on the same store, the same Dispatch and the
