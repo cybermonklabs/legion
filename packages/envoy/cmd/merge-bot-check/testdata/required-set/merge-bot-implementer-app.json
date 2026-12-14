@@ -1,4 +1,0 @@
-{
-  "repo": "cybermonklabs/legion",
-  "ruleset": {"id": 12331919, "rules": [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "pr-title", "integration_id": 15368}, {"context": "merge-bot", "integration_id": 5341240}]}}]}
-}

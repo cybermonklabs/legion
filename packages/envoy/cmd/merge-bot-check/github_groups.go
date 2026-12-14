@@ -14,9 +14,9 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 )
 
-// queueWriterAppID is Dispatch's GitHub App (legion-envoy), which posts the merge-bot check and
+// queueWriterAppID is Legion's GitHub App (legion-implementer), which posts the merge-bot check and
 // enqueues each pull request.
-const queueWriterAppID int64 = 5341305
+const queueWriterAppID int64 = 5341240
 
 // The head check and enqueue use the same immutable installation token.
 func requiredEnqueueIdentity(pr pullRequest) bool {

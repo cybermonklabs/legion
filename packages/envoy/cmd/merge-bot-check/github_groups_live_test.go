@@ -18,7 +18,7 @@ func TestGithubGroupsLiveCreatesAndMeasuresTheWholeGroup(t *testing.T) {
 	for _, tc := range []struct {
 		different bool
 		appID     int64
-	}{{false, 5341305}, {true, 5341305}, {false, 5341240}, {false, 1}, {false, 0}} {
+	}{{false, 5341240}, {true, 5341240}, {false, 5341305}, {false, 1}, {false, 0}} {
 		different := tc.different
 		t.Run(fmt.Sprintf("different=%v/app=%d", different, tc.appID), func(t *testing.T) {
 			var mu sync.Mutex
@@ -138,7 +138,7 @@ func TestGithubGroupsLiveCreatesAndMeasuresTheWholeGroup(t *testing.T) {
 			}
 			var stdout, stderr bytes.Buffer
 			want := 0
-			if tc.appID != 5341305 {
+			if tc.appID != 5341240 {
 				want = 3
 			}
 			if code := run(t.Context(), args, &stdout, &stderr); code != want {

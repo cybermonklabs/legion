@@ -33,7 +33,8 @@ Both help forms accept `-h` and exit successfully without reading an API.
 - `required-set` checks ruleset 12331919 for `pr-title` and `merge-bot`, allowing
   `legion-verdict` and `private-names` as they join. Other required checks fail.
   `pr-title` must be pinned to GitHub Actions (App 15368) and `merge-bot` to
-  Dispatch's App (5341305); an unpinned or differently pinned one fails.
+  Legion's GitHub App, legion-implementer (5341240); an unpinned or differently
+  pinned one fails.
 - `writer` matches every queue addition and removal with a confirmed journal
   entry. A manual removal needs `dequeue`. Every other removal needs `removed`
   with the same reason. The ruleset must explicitly list no bypass actor. Missing
@@ -92,7 +93,7 @@ The recording must retain all these settings. An absent setting gives UNKNOWN.
 Use an installation token in `GH_TOKEN` that can create refs, commits, pull
 requests and check runs, and enqueue pull requests.
 For each pull request, retain the head check made with that same enqueue token.
-Its `app.id` must identify Dispatch's GitHub App, 5341305, and its head must match the pull request.
+Its `app.id` must identify Legion's GitHub App, legion-implementer (5341240), and its head must match the pull request.
 Missing, different or unbound App identity gives UNKNOWN, before any queue entry.
 
 ```sh
