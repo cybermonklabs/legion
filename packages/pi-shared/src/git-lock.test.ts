@@ -1,14 +1,12 @@
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { lstat, mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
+import { lstat, mkdir, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { staleGitLockNote } from "./git-lock";
 
-const scratch: string[] = [];
-afterEach(async () => {
-  for (const directory of scratch.splice(0)) await rm(directory, { recursive: true, force: true });
-});
+const scratchDir = temporaryDirectories("legion-git-lock");
 
 const NOW = Date.parse("2026-10-13T21:53:36Z");
 
@@ -20,8 +18,7 @@ const AGE_WORDS = "31m4s";
 /** A git lock file at `name` (which may name directories under it) in a scratch directory, last
  * written `ageMs` before NOW. */
 async function staleLock(name: string, ageMs: number): Promise<string> {
-  const dir = await mkdtemp(path.join(tmpdir(), "legion-git-lock-"));
-  scratch.push(dir);
+  const dir = scratchDir();
   const lock = path.join(dir, name);
   await mkdir(path.dirname(lock), { recursive: true });
   await writeFile(lock, "");
@@ -126,8 +123,7 @@ for (const [name, opening, report] of reportCases) {
   });
 
   test(`names a lock whose path holds the report's opening: ${name}`, async () => {
-    const suffixDir = await mkdtemp(path.join(tmpdir(), "legion-git-lock-"));
-    scratch.push(suffixDir);
+    const suffixDir = scratchDir();
     const suffix = path.join(suffixDir, "index.lock");
     const lock = await staleLock(`checkout ${opening}${suffix}`, NOTE_AGE_MS);
     await expect(lstat(suffix)).rejects.toMatchObject({ code: "ENOENT" });
