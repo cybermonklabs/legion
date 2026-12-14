@@ -112,8 +112,8 @@ type requestContextRig struct {
 	hold   *heldWrite
 }
 
-// newRequestContextRig opens the rig's store, with verify on or off, and holds the first of the
-// store's writes that is op ("create", "put" or "delete") of key.
+// newRequestContextRig opens the rig's store, with verify on or off, and holds each of the store's
+// writes that is op ("create", "put" or "delete") of key until the rig releases it (heldWrite).
 func newRequestContextRig(t *testing.T, verify bool, op, key string) *requestContextRig {
 	t.Helper()
 	conn, cleanup := connectNATS(t)

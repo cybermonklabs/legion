@@ -490,29 +490,42 @@ func (r *Registry) ReapRoleClaims(ctx context.Context, isAlive func(string) bool
 // StartReaper runs Reap in a background goroutine at the given interval until ctx ends, and returns
 // a channel closed once it has returned: a pass in flight when ctx ends finishes first. Each pass
 // reaps within ctx, so such a pass sends no stop or delete after ctx ends: the next one ends the
-// pass, which logs it as a failed cycle with ctx's error. A pass lists the bucket through watchers
-// whose consumers nats.go creates and deletes, so the listener's shutdown waits for it before it
-// drains NATS (kvwatch.Watcher.End says what a drain does to such a delete). Each pass then
-// collects the chunks no interest record names (collectInterestChunks), within ctx, whether or not
-// the reap failed, since the collection reads only the cache and the reap's failure says nothing
-// about it. Each pass logs how many interests it reaped, how many it stopped, how many chunks it
-// collected and how long it took (elapsed_ms). Its ticks come on the registry's timer clock
-// (WithTimerClock, everyInterval).
+// pass. A pass lists the bucket through watchers whose consumers nats.go creates and deletes, so
+// the listener's shutdown waits for it before it drains NATS (kvwatch.Watcher.End says what a
+// drain does to such a delete). Each pass then collects the chunks no interest record names
+// (collectInterestChunks), within ctx, whether or not the reap failed, since the collection reads
+// only the cache and the reap's failure says nothing about it. Each pass logs how many interests
+// it reaped, how many it stopped, how many chunks it collected and how long it took (elapsed_ms).
+// Its ticks come on the registry's timer clock (WithTimerClock, everyInterval).
+//
+// A reap or a collection that fails logs at ERROR, except where ctx has ended under the pass: the
+// listener ends ctx to shut down, so that pass is part of an ordered shutdown rather than a failure
+// of the reaper's. It logs at INFO, and a reap it cut short logs as a cycle that ended with its
+// loop. The level reads ctx rather than the error, as StartRoleClaimReaper's does and for its
+// reasons.
 func (r *Registry) StartReaper(ctx context.Context, live func(sessionID string) (bool, error), heartbeat func(string) int64, interval, graceWindow time.Duration) <-chan struct{} {
 	return everyInterval(ctx, r.timerClock(), interval, func() {
 		started := time.Now()
 		sweep, reapErr := r.Reap(ctx, live, heartbeat, graceWindow)
 		collected, err := r.collectInterestChunks(ctx)
+		stopping := ctx.Err() != nil
 		if err != nil {
-			r.logger().Error("reaper could not collect the chunks no interest record names",
+			failed := r.logger().Error
+			if stopping {
+				failed = r.logger().Info
+			}
+			failed("reaper could not collect the chunks no interest record names",
 				slog.Int("chunks_collected", collected), slog.String("error", err.Error()))
 		}
-		if reapErr != nil {
+		switch {
+		case reapErr != nil && stopping:
+			r.logger().Info("reaper cycle ended with its loop", slog.String("error", reapErr.Error()), slog.Int("chunks_collected", collected))
+		case reapErr != nil:
 			r.logger().Error("reaper cycle failed", slog.String("error", reapErr.Error()), slog.Int("chunks_collected", collected))
-			return
+		default:
+			r.logger().Info("reaper cycle", slog.Int("reaped", sweep.Reaped), slog.Int("stopped", sweep.Stopped),
+				slog.Int("chunks_collected", collected), slog.Int64("elapsed_ms", time.Since(started).Milliseconds()))
 		}
-		r.logger().Info("reaper cycle", slog.Int("reaped", sweep.Reaped), slog.Int("stopped", sweep.Stopped),
-			slog.Int("chunks_collected", collected), slog.Int64("elapsed_ms", time.Since(started).Milliseconds()))
 	})
 }
 

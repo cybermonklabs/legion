@@ -32,8 +32,10 @@ func TestAnInterestDeleteEndsWithTheReapersContext(t *testing.T) {
 // its one topic topic, past its allowance, and holds the pass's write of the row before it is
 // sent: the stop's update, or the delete when deletes. The reaper's context is cancelled while the
 // write is held, and the write is then let go. The context the write was handed must report that
-// cancellation at once, the bucket must still hold the row as it was, and the pass must log its
-// failure with the context's error.
+// cancellation at once, and the bucket must still hold the row as it was. The pass must log that
+// its cycle ended with its loop, at INFO with the context's error, and nothing at ERROR: the
+// listener ends the reaper's context to shut down, and a SIGTERM is an ordered shutdown, not a
+// failure (cmd/listener/shutdown_test.go, which cannot put a pass in flight at its signal).
 //
 // The reaper's context has no deadline, so the held write is handed that very context rather than
 // a child the bus derives for a caller with a deadline (bus.KeyValue.UpdateWithin, DeleteWithin),
@@ -92,15 +94,25 @@ func requireTheHeldReapWriteEndsWithTheReapersContext(t *testing.T, sessionID, t
 	case entry.Revision() != stored:
 		t.Errorf("the bucket holds %s's row at revision %d after the cancelled pass; want the row it held at revision %d, not stopped", sessionID, entry.Revision(), stored)
 	}
-	var failed map[string]any
+	var endedLine map[string]any
+	var failures []string
 	for line := range strings.Lines(logs.String()) {
 		var fields map[string]any
-		if json.Unmarshal([]byte(line), &fields) == nil && fields["msg"] == "reaper cycle failed" {
-			failed = fields
+		if json.Unmarshal([]byte(line), &fields) != nil {
+			continue
+		}
+		if fields["level"] == slog.LevelError.String() {
+			failures = append(failures, line)
+		}
+		if fields["msg"] == "reaper cycle ended with its loop" {
+			endedLine = fields
 		}
 	}
-	if reason, _ := failed["error"].(string); !strings.Contains(reason, context.Canceled.Error()) {
-		t.Errorf("the cancelled pass logged no reaper cycle failed line with the context's error %q; it logged:\n%s", context.Canceled, logs.String())
+	if len(failures) > 0 {
+		t.Errorf("the pass the reaper's own context ended logged %d lines at ERROR; want none, since that pass ended with the listener rather than failing:\n%s", len(failures), strings.Join(failures, ""))
+	}
+	if reason, _ := endedLine["error"].(string); endedLine["level"] != slog.LevelInfo.String() || !strings.Contains(reason, context.Canceled.Error()) {
+		t.Errorf("the cancelled pass logged no INFO reaper cycle ended with its loop line with the context's error %q; it logged:\n%s", context.Canceled, logs.String())
 	}
 }
 
