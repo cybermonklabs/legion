@@ -57,6 +57,7 @@ data=$TEST_TMPDIR/pg-$PORT
 # glibc's locale command otherwise enumerates the runner's locale archive even with LOCPATH set.
 locale_bin="$TEST_TMPDIR/pg-$PORT-locale-bin"
 mkdir -p "$locale_bin"
+rm -f -- "$locale_bin/locale"
 printf '%s\n' '#!/bin/sh' \
   '[ "$#" -eq 1 ] && [ "$1" = "-a" ] || exit 2' \
   "printf '%s\\n' C C.utf8 en_US.utf8 POSIX" >"$locale_bin/locale"

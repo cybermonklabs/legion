@@ -106,7 +106,7 @@ filegroup(
     name = "tree",
     srcs = glob(
         ["bin/**", "lib/**", "share/**"],
-        exclude = ["share/doc/**", "share/locale/**"],
+        exclude = ["share/doc/**", "share/locale/**", "share/locale-input.sha256"],
     ),
     visibility = ["//visibility:public"],
 )
@@ -128,6 +128,7 @@ filegroup(
         "share/locale/en_US.UTF-8/**",
         "share/locale/en_US.UTF8/**",
     ]) + [
+        "share/locale-input.sha256",
         "share/locale/aa_DJ.utf8/LC_COLLATE",
         "share/locale/aa_ET/LC_NUMERIC",
         "share/locale/bi_VU/LC_NAME",
@@ -219,6 +220,12 @@ def _postgresql_impl(rctx):
                 result = rctx.execute([cp, "-a", "share/locale/" + source, "share/locale/" + alias])
                 if result.return_code:
                     fail("%s: cannot create locale spelling %s: %s" % (rctx.name, alias, result.stderr))
+        # Key the service on both source archives, even when the selected locale bytes match.
+        rctx.file(
+            "share/locale-input.sha256",
+            rctx.attr.locales_sha256 + "\n" + rctx.attr.libc_bin_sha256 + "\n",
+            executable = False,
+        )
         rctx.delete("locales.deb")
         rctx.delete("libc-bin.deb")
         required += ["share/locale/C.utf8/LC_CTYPE", "share/locale/en_US.utf8/LC_COLLATE"]
