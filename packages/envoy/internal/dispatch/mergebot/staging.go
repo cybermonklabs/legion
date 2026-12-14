@@ -419,22 +419,12 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	} else {
 		state = judgeRun(jobs)
 	}
-	if !push.CompletedAt.IsZero() && state != RunIncomplete {
-		ready, judged := b.stagingReadyAtConclusion(ctx, s)
-		if !judged {
-			return false, nil
-		}
-		if !ready {
-			return b.endStaging(ctx, s, push.N, push.Run, StagingNotReady, nil, nil)
-		}
-	}
-	if b.CIMode == "dispatch" && !push.CompletedAt.IsZero() && dispatchRun.Completed &&
+	// A failed dispatch run is split whole: neither a restart nor a retry applies to it.
+	dispatchFailed := b.CIMode == "dispatch" && !push.CompletedAt.IsZero() && dispatchRun.Completed &&
 		(cievidence.Conclusion(dispatchRun.Conclusion).Class() == cievidence.ClassFail ||
-			slices.ContainsFunc(jobs, func(job RunJob) bool { return cievidence.Conclusion(job.Conclusion).IsExactTimeout() })) {
-		return b.finishDispatchFailure(ctx, s, push, dbNow)
-	}
+			slices.ContainsFunc(jobs, func(job RunJob) bool { return cievidence.Conclusion(job.Conclusion).IsExactTimeout() }))
 	var failedJobs []FailedJob
-	if slices.ContainsFunc(jobs, func(job RunJob) bool {
+	if !dispatchFailed && slices.ContainsFunc(jobs, func(job RunJob) bool {
 		return job.FailedInSetupStep
 	}) {
 		failures, err := readRunFailures(ctx, b.StagingGitHub, s.Repo, GroupRun{ID: push.Run, Attempt: 1}, cache)
@@ -443,7 +433,9 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		}
 		failedJobs = failures.Jobs
 	}
-	if recovery := recoveryOf(jobs, failedJobs); recovery.Restart {
+	// An outside cancel restarts before readiness is judged, so waiting for the window's next
+	// judgement cannot hold it past its 15-minute bound; the restarted run's end reads readiness.
+	if recovery := recoveryOf(jobs, failedJobs); !dispatchFailed && recovery.Restart {
 		if len(push.Retry) > 0 {
 			executed, readErr := b.StagingGitHub.ExecutedTargets(ctx, s.Repo, push.Run)
 			if readErr != nil {
@@ -453,6 +445,18 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 			}
 		}
 		return b.cancelStaging(ctx, s, push, recovery.Works, PushOutsideCancel)
+	}
+	if !push.CompletedAt.IsZero() && state != RunIncomplete {
+		ready, judged := b.stagingReadyAtConclusion(ctx, s)
+		if !judged {
+			return false, nil
+		}
+		if !ready {
+			return b.endStaging(ctx, s, push.N, push.Run, StagingNotReady, nil, nil)
+		}
+	}
+	if dispatchFailed {
+		return b.finishDispatchFailure(ctx, s, push, dbNow)
 	}
 	if b.CIMode == "dispatch" && dispatchRun.Completed && cievidence.Conclusion(dispatchRun.Conclusion).Class() == cievidence.ClassCancelled && state != RunRed {
 		return b.cancelStaging(ctx, s, push, []string{"workflow"}, PushOutsideCancel)
