@@ -320,10 +320,11 @@ func TestTheCounterOfEachKindRisesByTheTimeChargedToIt(t *testing.T) {
 // Each request's time is charged to its caller in order: a signed-in person by the login, a
 // session by its id whichever credential named or proved it, a personal or Kubernetes
 // service-account token by its own id (never its owner or subject, so two tokens of one owner or
-// one service account take two keys), and a request whose credential names no caller or no token
-// id - the shared token alone, no credential, a broker token proving no session, or a token with
-// an empty id - by the address the line writes, which behind a trusted proxy is the client its
-// X-Forwarded-For names, never the proxy.
+// one service account take two keys) and a GitHub Actions token by its run's check run, and a
+// request whose credential names no caller or no token id - the shared token alone, no
+// credential, a broker token proving no session, or a token with an empty id - by the address the
+// line writes, which behind a trusted proxy is the client its X-Forwarded-For names, never the
+// proxy.
 func TestTheChargeKeysEachCredentialByItsCaller(t *testing.T) {
 	trusted := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
 	direct := func(*testing.T) *http.Request { return httptest.NewRequest(http.MethodGet, "/r", nil) }
@@ -413,6 +414,15 @@ func TestTheChargeKeysEachCredentialByItsCaller(t *testing.T) {
 			kind:        "address",
 			key:         "192.0.2.1",
 			lineCarries: []string{"caller_kind=service caller=" + serviceSubject + " ", "address=192.0.2.1 "},
+		},
+		{
+			name:        "a GitHub Actions token, by its run's check run",
+			request:     direct,
+			note:        func(ctx context.Context) { Note(ctx, KindActionsToken, "ci-run:example-org/example-repo#97") },
+			kind:        "token",
+			key:         "ci-run:example-org/example-repo#97",
+			lineCarries: []string{"caller_kind=actions-token caller=ci-run:example-org/example-repo#97 ", "address=192.0.2.1 "},
+			wantCaller:  [2]string{KindActionsToken, "ci-run:example-org/example-repo#97"},
 		},
 		{
 			name:        "a broker token that names no actor, by its session",

@@ -607,10 +607,10 @@
 //     broker-issued token proved it.
 //   - token: a personal token or a service-account token, by the token's own id (agent_tokens.id or
 //     agent_read_tokens.id, or the verified jti, else the bound pod's uid), never its owner or
-//     subject.
+//     subject; a CI job's GitHub Actions token, by the run's check run the line names
+//     (ci-run:<repository>#<check run>).
 //   - address: the line's address. This takes the shared token with no session, a request with no
-//     credential, a broker-issued token that proved no session, and a personal or service-account
-//     token whose own id is empty.
+//     credential, a broker-issued token that proved no session, and a token whose own id is empty.
 //
 // The key is cut to 256 bytes, as the line cuts its text. A charge sends no statement and refuses
 // no request.

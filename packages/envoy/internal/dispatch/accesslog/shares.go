@@ -34,7 +34,8 @@ const (
 	chargePerson chargeKind = iota
 	// chargeSession is an agent session, keyed by the session id the line names.
 	chargeSession
-	// chargeToken is a token keyed by its own id.
+	// chargeToken is a token keyed by its own id, or a GitHub Actions token keyed by its run's
+	// check run.
 	chargeToken
 	// chargeAddress is a request whose credential names no caller this ledger can key, keyed by
 	// the address the line names (auth.ForwardedAddress).
@@ -50,10 +51,11 @@ func (k chargeKind) String() string { return chargeKindNames[k] }
 // person by the login the line names; else a session by the id the line names,
 // whether named in the request's actor or proved by a broker token; else a personal token or
 // Kubernetes service-account token by its own id (agent_tokens.id or agent_read_tokens.id, or
-// verified jti else bound pod uid), never its owner or subject; else the address the line names
-// (address, auth.ForwardedAddress, never peer), which takes the shared token with no session, no
-// credential, a broker token that proved no session, and a token whose id is empty. The key is the
-// line's own cut of the text (Clip).
+// verified jti else bound pod uid), never its owner or subject, and a CI job's GitHub Actions token
+// by the run's check run the line names (ci-run:<repository>#<check run>); else the address the
+// line names (address, auth.ForwardedAddress, never peer), which takes the shared token with no
+// session, no credential, a broker token that proved no session, and a token whose id is empty.
+// The key is the line's own cut of the text (Clip).
 func (c callerFacts) chargeKey(address string) (chargeKind, string) {
 	switch c.kind {
 	case KindUser:
@@ -68,6 +70,11 @@ func (c callerFacts) chargeKey(address string) (chargeKind, string) {
 	case KindToken, KindService:
 		if c.tokenID != "" {
 			return chargeToken, Clip(c.tokenID)
+		}
+		return chargeAddress, Clip(address)
+	case KindActionsToken:
+		if c.id != "" {
+			return chargeToken, Clip(c.id)
 		}
 		return chargeAddress, Clip(address)
 	default:
