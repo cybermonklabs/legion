@@ -83,8 +83,9 @@
 //     task, ID "", whose line is the default steps.
 //   - Runs, by (Task, Place, Role, Entry): each start of a step: its Claim, the Entry it raised, one
 //     above the highest entry its role held on the issue, whether the move that raised it moved the
-//     task back (MovedBack), whether the entry's task was written on it (Given), and ReviewType,
-//     whether the step record its start kept names the type review (record.Run.Kept.Type).
+//     task back (MovedBack), whether the entry's task was written on it (Given), Phase, the phase
+//     its start recorded (record.Run.Phase), which a later version of the plan does not change, and
+//     ReviewType, whether the step record its start kept names the type review (record.Run.Kept.Type).
 //   - Rows, by (Task, Place, Role): each role's phases row at one place: the Claim that completed it,
 //     the Commit, Verdict and Summary it reported, the handoff Record and Version the daemon wrote,
 //     the Report body and the Session the record was written under, Completed (the time it was
@@ -306,7 +307,9 @@
 // with role on its place. rolePlace(T, role) is T's place where role works it, else the first place
 // of T whose role is role, else 0. stepOfRole(T, role) is the first step place of T whose role is
 // role, else 0. row is role's row at rolePlace(T, role), the zero row where none is kept, and entry
-// the run there of role with the highest Entry, the zero run where none is.
+// the run there of role with the highest Entry, the zero run where none is; where rolePlace(T, role)
+// is 0, T giving role no place, entry is role's run of its highest entry on the issue, of the later
+// task and then the later place where entries are equal.
 //
 // Before every rule below, r.ReturnTo below 0 is refused 400 INVALID_RETURN_TO with the words of
 // intake.InvalidReturnTo, unspent, the state as it was: no step has a place below 1, and the route
@@ -344,9 +347,10 @@
 //     holds that claim, task, place and entry; either way refuse 409 HANDOFF_STALE_ENTRY; unspent.
 //     Otherwise the report goes on.
 //  9. reported is the phase of r's run: the first run, in Runs' order, of r.Claim and r.Role at
-//     r.Entry where r.Entry is above 0, else the first run of r.Claim of the highest entry, at its
-//     place on its task's line; phase(T) where r.Claim is "", no run is found, or its place is off
-//     the line. current says reported is phase(T), and at step, runsAt(step, r.Role).
+//     r.Entry where r.Entry is above 0, else the first run of r.Claim of the highest entry; the
+//     phase its start recorded, else the phase of its place on its task's line; phase(T) where
+//     r.Claim is "", no run is found, or it records no phase and its place is off the line. current
+//     says reported is phase(T), and at step, runsAt(step, r.Role).
 //  10. Not current: the report left its phase where (stoodAt(T) is at') the merger reports at
 //     verifying while MergerOwed, or else at' is not admitted, some role works at' (a running
 //     task's step there, a step held for its children there, or T's stopped step where T stopped
@@ -408,10 +412,10 @@
 //     r.Commit and its JoinedInputs the read's inputs, T's own left out. Not current, the merger's
 //     report at verifying while MergerOwed clears MergerOwed, Receipts gains (r.Claim, r.Commit,
 //     s.Generation, entry's Entry), and judge_close follows; a report of a run a move already ended
-//     writes that run's step record (report_step: Task, Place, Role, row's Claim, entry's Entry,
-//     row's Record) where row names a Record; nothing moves. A late review (14b) sends the review's
-//     report to the worker of the last implementing step of each input its evidence of r's entry
-//     failed (late_review); nothing moves. Otherwise, current, by phase(T):
+//     writes that run's step record (report_step: entry's Task and Place, Role, row's Claim, entry's
+//     Entry, row's Record) where row names a Record; nothing moves. A late review (14b) sends the
+//     review's report to the worker of the last implementing step of each input its evidence of r's
+//     entry failed (late_review); nothing moves. Otherwise, current, by phase(T):
 //     planning and retro move on, the retro's Rating written (rate_retro) where r rates the plan;
 //     implementing moves on where PullRequest lets an implementation move (open, or merged other
 //     than into another issue's branch), but where GitHubUnread and it is open at another head than
