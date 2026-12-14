@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { onlineManager, QueryClient } from "@tanstack/react-query";
 import { act, screen } from "@testing-library/react";
-import { type ReactNode, StrictMode, useMemo } from "react";
+import { memo, type ReactNode, StrictMode, useMemo } from "react";
 import { Route, Routes, useLocation } from "react-router-dom";
 import { tick } from "../../__tests__/fake-clock";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
@@ -263,6 +263,60 @@ test("101 ids are read in two chunks, the first of 100 and the second of one, an
     );
     expect(view.reads.slice(polled).map(({ sessions }) => sessions)).toEqual([["s-100", "s-101"]]);
     expect(text("last")).toBe("s-101:running:-");
+  } finally {
+    view.end();
+  }
+});
+
+/** A states reader that counts its draws in `draws` under `name`. Memoized, so only what it reads
+ *  of the registry draws it again. */
+const CountedReader = memo(function CountedReader({
+  draws,
+  name,
+  sessions,
+}: {
+  readonly draws: Map<string, number>;
+  readonly name: string;
+  readonly sessions: readonly string[];
+}): ReactNode {
+  draws.set(name, (draws.get(name) ?? 0) + 1);
+  useAgentRegistry({ sessions });
+  return null;
+});
+
+test("a name added to the set draws again only the readers of the chunk it joins: a reader naming nobody and a reader of another chunk draw nothing again", async () => {
+  const ids = Array.from({ length: 102 }, (_, index) => `s-${String(index).padStart(3, "0")}`);
+  const listed = ids.map((id) => session(id));
+  const view = page(() => listed);
+  const draws = new Map<string, number>();
+  const readers = (
+    <>
+      <CountedReader draws={draws} name="nobody" sessions={[]} />
+      <CountedReader draws={draws} name="first chunk" sessions={ids.slice(0, 100)} />
+      <CountedReader draws={draws} name="last chunk" sessions={["s-100"]} />
+    </>
+  );
+  try {
+    await view.show(
+      <>
+        {readers}
+        {null}
+      </>
+    );
+    expect(view.reads.map(({ sessions }) => sessions)).toEqual([ids.slice(0, 100), ["s-100"]]);
+    const before = new Map(draws);
+    // The grown chunk's read stays out, so no answer to it draws a reader either.
+    view.states.mockImplementationOnce(() => new Promise(() => {}));
+    await view.show(
+      <>
+        {readers}
+        <Reader name="late" sessions={["s-101"]} />
+      </>
+    );
+    expect(view.states.mock.calls.at(-1)?.[0]).toEqual(["s-100", "s-101"]);
+    expect(draws.get("nobody")).toBe(before.get("nobody"));
+    expect(draws.get("first chunk")).toBe(before.get("first chunk"));
+    expect(draws.get("last chunk")).toBeGreaterThan(before.get("last chunk") ?? 0);
   } finally {
     view.end();
   }

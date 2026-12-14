@@ -89,7 +89,9 @@ class RegistryPage extends Subscribed {
   #stale = false;
   #telling = false;
   #awaiting = 0;
-  // Stable chunk arrays prevent external-store readers from seeing a change on every snapshot.
+  // Each view's chunk array, kept across every cut that leaves its chunks as they were, so an
+  // external-store reader sees a change only where one of its own chunks changed: a new name in
+  // another chunk would otherwise draw every reader on the page again.
   #views = new Map<string, readonly (readonly string[])[]>();
   // Readers of the polling mode must not subscribe to every change in page membership.
   readonly full = new ReaderCount();
@@ -180,11 +182,12 @@ class RegistryPage extends Subscribed {
     }
     const ordered = [...indices].sort((left, right) => left - right);
     const view = ordered.join(",");
-    let chunks = this.#views.get(view);
-    if (chunks === undefined) {
-      chunks = ordered.map((index) => this.#chunks[index] ?? []);
-      this.#views.set(view, chunks);
+    const kept = this.#views.get(view);
+    if (kept?.every((chunk, at) => chunk === this.#chunks[ordered[at]])) {
+      return kept;
     }
+    const chunks = ordered.map((index) => this.#chunks[index] ?? []);
+    this.#views.set(view, chunks);
     return chunks;
   }
 
@@ -238,7 +241,6 @@ class RegistryPage extends Subscribed {
     if (kept && chunks.every((chunk, index) => chunk === this.#chunks[index])) return;
     this.#chunks = chunks;
     this.#chunkOf = new Map(chunks.flatMap((chunk, index) => chunk.map((value) => [value, index])));
-    this.#views = new Map();
     this.#poll = { ...this.#poll, chunks };
   }
 }
