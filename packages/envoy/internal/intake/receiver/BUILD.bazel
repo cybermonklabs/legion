@@ -65,6 +65,7 @@ go_test(
         "//packages/envoy/listenerwire",
         "//packages/envoy/testcheckout",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_stretchr_testify//require",
     ],
 )

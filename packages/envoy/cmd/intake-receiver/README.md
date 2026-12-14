@@ -112,7 +112,7 @@ Each refusal writes `intake refused` with `sender_id`, `route`, `hook`, `reason`
 Each stored or duplicate GitHub delivery writes `intake stored` with `sender_id`, `outcome`, `time`, `X-GitHub-Hook-ID` and `X-GitHub-Hook-Installation-Target-Type` exactly as received.
 The metric/stored-delivery hook label is the bare `X-GitHub-Hook-ID`, never an App id or a target-type prefix.
 An unverified request uses only `unverified`, not its supplied hook headers.
-A 431 counts under the route its request line names, or `none` for any other path, with the hook `unverified`.
+A 431 counts under the route its request line names with the hook `unverified`, or under `none` for any other path and for a request sent before the answer to the one before it.
 For missing-ID Slack objects and signed invalid or non-object JSON, refusal logs use the raw body's receipt token in `sender_id`.
 No raw request body is logged.
 Pre-body and signature failures have no validated Slack receipt identity and do not invent a token.
