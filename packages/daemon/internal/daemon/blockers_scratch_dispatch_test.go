@@ -46,10 +46,10 @@ import (
 //     carries, not when the blocker is merely moved to backlog, which stops an issue without
 //     finishing it;
 //  3. a blocker linked to a root already in its slot holds that root's own first phase and
-//     nothing before it: the root keeps its row while its design gate is closed, since its
-//     architect is writing the design, and once the gate opens it gives the row back, is named
-//     blocked by that issue, and takes the row again and starts its planning when the issue
-//     closes;
+//     nothing before it: the root keeps its row while its design is not complete, since its
+//     architect is writing the design, and once its owner's plan completes it the root gives the
+//     row back, is named blocked by that issue, and takes the row again and starts its planning
+//     when the issue closes;
 //  4. a child released through release_children is held, the answer naming the issue it waits on,
 //     and starts when that issue closes, the architect above it (here its tree's) told so by a
 //     child-status notice naming the issue it waited on; and a child released out of backlog is
@@ -94,7 +94,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	// not be what step 6 sees: an hour before the runtime's first tick (o.controllerFirstWake,
 	// below) and an hour between ticks mean this run applies no tick at all.
 	cfg.ControllerWakeInterval = time.Hour
-	// Gating no step, the architect's own registration opens its tree, which is what makes
+	// Requiring approval of no step, the owner's plan alone opens its tree, which is what makes
 	// starting a released child possible at all.
 	cfg.Gates.Design = config.DesignGateOff.Steps()
 	cfg.DispatchURL = baseURL
@@ -192,13 +192,13 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	// 3. A blocker linked to a root already in its slot holds that root's own first phase, and
 	// nothing before it. A root's links are read when promotion admits it into a slot, and the
 	// root behind the blocked one is past that moment: its architect is launched and its tree
-	// runs. A person now links it to an issue nobody has finished. While its design gate is
-	// closed, the architect writing the design is the whole of that tree's work, so the root
-	// keeps its row and the link holds nothing. The opening of the gate hands the work to its
-	// children, and from then the link holds the root's own first phase: the root gives its row
-	// back, the state names it blocked by the issue it waits on, and the close of that issue, a
-	// real Dispatch write, brings the row back and starts its planning. The grant that registers
-	// the gate is the real one its launched claim mints.
+	// runs. A person now links it to an issue nobody has finished. While its design is not
+	// complete, the architect writing the design is the whole of that tree's work, so the root
+	// keeps its row and the link holds nothing. The owner's plan completes the design and hands
+	// the work to its children, and from then the link holds the root's own first phase: the root
+	// gives its row back, the state names it blocked by the issue it waits on, and the close of
+	// that issue, a real Dispatch write, brings the row back and starts its planning. The grant
+	// that registers the plan is the real one its launched claim mints.
 	project, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
 		t.Fatalf("the project token of %s: %v", cfg.Project, err)
@@ -238,25 +238,25 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	if !slices.Equal(linked.BlockedBy, []string{pending}) {
 		t.Fatalf("Dispatch answered the link of %s to %s with blocked_by %v", free, pending, linked.BlockedBy)
 	}
-	// The state names no root whose gate is closed in `blocked`, so the link's arrival is read off
-	// the daemon's own mirror of Dispatch, at the sequence Dispatch gave the link. Every state read
-	// until the gate opens is judged as well: the architect holds that tree's work, so none may name it.
+	// The state names no root whose design is not complete in `blocked`, so the link's arrival is
+	// read off the daemon's own mirror of Dispatch, at the sequence Dispatch gave the link. Every
+	// state read until the design is complete is judged as well: the architect holds that tree's work, so none may name it.
 	raw, err := pgxpool.New(t.Context(), cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the daemon's database: %v", err)
 	}
 	pool := store.NewPool(raw)
 	t.Cleanup(pool.Close)
-	var namedGateClosed []api.BlockedIssue
-	judgeGateClosed := func(s api.State) {
-		if _, ok := blockedOn(s, free); ok && namedGateClosed == nil {
-			namedGateClosed = s.Admission.Blocked
+	var namedBeforeTheDesign []api.BlockedIssue
+	judgeBeforeTheDesign := func(s api.State) {
+		if _, ok := blockedOn(s, free); ok && namedBeforeTheDesign == nil {
+			namedBeforeTheDesign = s.Admission.Blocked
 		}
 	}
 	var mirrored []string
 	var mirroredSeq int64
 	settled(t, d, "consume the event of "+free+"'s link to "+pending, func(s api.State) bool {
-		judgeGateClosed(s)
+		judgeBeforeTheDesign(s)
 		if err := pool.QueryRow(t.Context(), `select blockers, dispatch_seq from dispatch_issues where key = $1`, free).
 			Scan(&mirrored, &mirroredSeq); err != nil {
 			t.Fatalf("read the daemon's mirror of %s: %v", free, err)
@@ -264,7 +264,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		return mirroredSeq >= linked.LastSeq
 	})
 	state, body = settled(t, d, "answer its own state", func(api.State) bool { return true })
-	judgeGateClosed(state)
+	judgeBeforeTheDesign(state)
 	t.Logf("the daemon consumed the link of %s, in its slot, to %s, mirroring it at Dispatch's sequence %d as waiting on %v:\n%s",
 		free, pending, mirroredSeq, mirrored, body)
 	if !slices.Equal(mirrored, []string{pending}) {
@@ -272,41 +272,43 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 			free, mirroredSeq, mirrored, pending, linked.LastSeq, body)
 	}
 	if !slices.Contains(state.Admission.Active, free) || state.Issues[free].Phase != phase.Admitted {
-		t.Fatalf("Legion shows %s at %s with active = %v once it consumed the link; want it in its slot at %s, its gate not yet "+
-			"registered and its architect writing the design\nstate %s",
+		t.Fatalf("Legion shows %s at %s with active = %v once it consumed the link; want it in its slot at %s, its design not yet "+
+			"complete and its architect writing it\nstate %s",
 			free, state.Issues[free].Phase, state.Admission.Active, phase.Admitted, body)
 	}
-	if namedGateClosed != nil {
-		t.Fatalf("Legion named %s in admission.blocked = %v while its design gate was closed; its architect holds that tree's "+
-			"whole work, so the link holds nothing yet\nstate %s", free, namedGateClosed, body)
+	if namedBeforeTheDesign != nil {
+		t.Fatalf("Legion named %s in admission.blocked = %v while its design was not complete; its architect holds that tree's "+
+			"whole work, so the link holds nothing yet\nstate %s", free, namedBeforeTheDesign, body)
 	}
 
-	// The tree's design gate is what lets any child of it start; with the policy off, registering
-	// the root's own document opens it.
-	if status, answer := d.request(http.MethodPost, "/legion/v1/gates/register", api.GateRegisterRequest{
-		GrantID: grant(), Issue: free, ArtifactID: dispatchPrimaryArtifact(t, baseURL, free), Version: 1,
-	}, false); status != http.StatusOK {
-		t.Fatalf("the architect's design-gate registration on %s = %d; body %s", free, status, answer)
+	// The root's own plan is what completes its design and lets any child of it start.
+	var planDocument struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
 	}
-	state, body = settled(t, d, "record the design gate of "+free+" open and its row given back", func(s api.State) bool {
-		gate := s.Issues[free].DesignGate
-		if gate == nil || gate.ApprovedVersion == nil {
-			return false
-		}
+	dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues/"+free+"/artifacts",
+		map[string]any{"name": "plan.md", "content": ":::plan_task{#a}\nBuild the widget.\n:::\n"}, &planDocument)
+	if status, answer := d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
+		GrantID: grant(), Issue: free, ArtifactID: planDocument.Artifact.ID, Version: 1,
+	}, false); status != http.StatusOK {
+		t.Fatalf("the architect's register_plan on %s = %d; body %s", free, status, answer)
+	}
+	state, body = settled(t, d, "record the design of "+free+" complete and its row given back", func(s api.State) bool {
 		_, named := blockedOn(s, free)
 		return named && !slices.Contains(s.Admission.Active, free)
 	})
-	t.Logf("the state once the design gate of %s, in its slot and linked to %s after its admission, opened:\n%s", free, pending, body)
+	t.Logf("the state once the design of %s, in its slot and linked to %s after its admission, was complete:\n%s", free, pending, body)
 	if got := state.Issues[free].Phase; got != phase.Admitted {
-		t.Fatalf("Legion opened the design gate of %s and left it at %s; want it still at %s, waiting on %s with nothing of its "+
+		t.Fatalf("Legion took the plan of %s and left it at %s; want it still at %s, waiting on %s with nothing of its "+
 			"own first phase started\nstate %s", free, got, phase.Admitted, pending, body)
 	}
 	if slices.Contains(state.Admission.Active, free) || !slices.Contains(state.Admission.Waiting, free) {
-		t.Fatalf("Legion keeps %s in active = %v and out of the waiting line %v once its gate opened; an issue waiting on another "+
-			"holds no slot and stands in the line\nstate %s", free, state.Admission.Active, state.Admission.Waiting, body)
+		t.Fatalf("Legion keeps %s in active = %v and out of the waiting line %v once its design was complete; an issue waiting on "+
+			"another holds no slot and stands in the line\nstate %s", free, state.Admission.Active, state.Admission.Waiting, body)
 	}
 	if waits, ok := blockedOn(state, free); !ok || !slices.Equal(waits, []string{pending}) {
-		t.Fatalf("the state's admission.blocked is %v once the gate of %s opened; want it named as waiting on %s\nstate %s",
+		t.Fatalf("the state's admission.blocked is %v once the design of %s was complete; want it named as waiting on %s\nstate %s",
 			state.Admission.Blocked, free, pending, body)
 	}
 

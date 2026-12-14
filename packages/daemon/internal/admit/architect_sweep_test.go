@@ -104,7 +104,9 @@ func seedArchitectSweepRoot(t *testing.T, pool *pgxpool.Pool, f architectSweepFi
 			}
 		}
 		if f.gateOpened {
-			seedDesignIn(ctx, t, tx, f.key)
+			if err := seedDesignIn(ctx, tx, t, f.key); err != nil {
+				t.Fatalf("give the plan of %s: %v", f.key, err)
+			}
 		}
 	})
 	if f.entry != 0 {

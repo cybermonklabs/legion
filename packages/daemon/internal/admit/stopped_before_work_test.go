@@ -139,8 +139,7 @@ func assertStartsItsFirstStepOnce(t *testing.T, pool *pgxpool.Pool, key string) 
 func TestATaskStoppedBeforeItsFirstStepWaitsForWhatStartsThatStep(t *testing.T) {
 	t.Parallel()
 	const blocker = "LEGION-BLOCKER"
-	openGate := intake.GateRegistered{Issue: pathsRoot, ArtifactID: "artifact-root", Version: 1, ApprovedVersion: 1,
-		ApprovedMark: record.EventMark{Seq: 9, At: reviewedAt}}
+	givePlan := intake.PlanGiven{Issue: pathsRoot, Generation: 1}
 	for _, end := range []struct {
 		name string
 		end  func(*testing.T, *pgxpool.Pool, *Admission)
@@ -161,8 +160,8 @@ func TestATaskStoppedBeforeItsFirstStepWaitsForWhatStartsThatStep(t *testing.T) 
 
 			end.end(t, pool, admission)
 
-			assertWaitsForItsFirstStep(t, pool, pathsRoot, "with its design gate closed")
-			applyFact(t, pool, admission, "root-gate", openGate)
+			assertWaitsForItsFirstStep(t, pool, pathsRoot, "with its design not complete")
+			applyFact(t, pool, admission, "root-plan", givePlan)
 			assertStartsItsFirstStepOnce(t, pool, pathsRoot)
 		})
 	}
@@ -171,7 +170,7 @@ func TestATaskStoppedBeforeItsFirstStepWaitsForWhatStartsThatStep(t *testing.T) 
 		pool := migratedPool(t)
 		admission := quiet(t, 2)
 		seedSlottedInPhase(t, pool, testProject, pathsRoot, "A", phase.Implementing, nil)
-		seedGate(t, pool, record.DesignGate{Issue: pathsRoot, ArtifactID: "artifact-root", LatestVersion: 1, ApprovedVersion: new(1)})
+		seedDesign(t, pool, pathsRoot, reviewedAt)
 		parent := pathsRoot
 		putIssue(t, pool, record.Issue{Key: pathsChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: pathsRoot,
 			Project: testProject, Title: "child", Parent: &parent, Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "B", LastDispatchSeq: 1})
@@ -191,7 +190,7 @@ func TestATaskStoppedBeforeItsFirstStepWaitsForWhatStartsThatStep(t *testing.T) 
 		pool := migratedPool(t)
 		admission := quiet(t, 1)
 		seedSlotted(t, pool, pathsRoot, "A")
-		seedGate(t, pool, record.DesignGate{Issue: pathsRoot, ArtifactID: "artifact-root", LatestVersion: 1, ApprovedVersion: new(1)})
+		seedDesign(t, pool, pathsRoot, reviewedAt)
 		applyOwnersCall(t, pool, admission, "plan-v1", ownersVersion(t, pathsRoot, 1, "Build the widget."))
 		assertStartsItsFirstStepOnce(t, pool, pathsRoot)
 		first := implementerEntries(t, pool, pathsRoot)

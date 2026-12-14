@@ -815,7 +815,6 @@ func newNewsModel(t *testing.T, seed int64) *newsModel {
 	child.record("").base, root.record("").base = 4, 4
 	reviewer := child.record(claim.Agent(claim.RoleReviewer))
 	reviewer.written, reviewer.base = true, 4
-	m.markOpenings(m.rows()...)
 	for _, row := range m.rows() {
 		for _, a := range row.agents {
 			a.messages = len(r.publishedTo(a.token))
@@ -824,24 +823,12 @@ func newNewsModel(t *testing.T, seed int64) *newsModel {
 	return m
 }
 
-// markOpenings reads the opening number each record of rows holds now, and takes the opening that
-// stands as one nothing owes it: a record an entry wrote, or a clear emptied, owes no opening.
-func (m *newsModel) markOpenings(rows ...*newsModelRow) {
-	m.t.Helper()
-	told := m.toldRows()
-	for _, row := range rows {
-		for _, rec := range row.records {
-			rec.openSeq = told[record.ToldKey{Issue: row.issue, Audience: row.audience, Agent: rec.agent}].Opening
-			rec.told[rec.openSeq] = true
-		}
-	}
-}
+// markOpenings is deleted with the opening it read.
 
 // stepRecord is the record of the agent of the child's running step (record.Issue.Running, under
 // the name of the step's claim, record.RunningStep.RunsAsAgent) as that agent reads it
-// (newsModelRow.reads): the one record of the child an opening of the gate settles (tellGateMoved,
-// workflow.OpenStepsOf) and the reconcile weighs and settles (record.OwedNews), the tester's while
-// the child stands in testing and the reviewer's while it stands in reviewing.
+// (newsModelRow.reads): the one record of the child the reconcile weighs and settles
+// (record.OwedNews), the tester's while
 func (m *newsModel) stepRecord() *newsModelRecord {
 	m.t.Helper()
 	child := readIssue(m.t, m.r.pool, pathChild)
@@ -932,9 +919,9 @@ func (m *newsModel) state() string {
 		for _, rec := range row.records {
 			told := rows[record.ToldKey{Issue: row.issue, Audience: row.audience, Agent: rec.agent}]
 			took, known := told.Took(record.DesignStepSpec)
-			links, _ := m.standing(row, rec, stored)
-			parts = append(parts, fmt.Sprintf("%s took %s owed %t (opening %d); run %d written %t base %d final %v standing %v",
-				row.recordName(rec), versionWords(took, known), told.OpeningOwed, told.Opening, row.run, rec.written, rec.base, rec.final, links))
+			parts = append(parts, fmt.Sprintf("%s took %s; run %d written %t base %d final %v standing %v",
+				row.recordName(rec), versionWords(took, known), row.run, rec.written, rec.base, rec.final,
+				m.standing(row, rec, stored)))
 		}
 	}
 	for _, a := range m.agents() {
@@ -980,12 +967,8 @@ func (m *newsModel) observeAgent(a *newsModelAgent) {
 	prompts := a.conn.Prompts()
 	gen, treeGen := m.gens(row)
 	for _, prompt := range prompts[a.seen:] {
-		told := &newsModelPrompt{text: prompt.Message, run: row.run, gen: gen, treeGen: treeGen, record: rec.agent, opening: newsModelNoOpening}
-		var opened bool
-		told.pairs, opened = row.named(prompt.Message)
-		if opened {
-			told.opening = rec.openSeq
-		}
+		told := &newsModelPrompt{text: prompt.Message, run: row.run, gen: gen, treeGen: treeGen, record: rec.agent}
+		told.pairs = row.named(prompt.Message)
 		row.prompts[prompt.DeliveryID] = told
 		a.next = prompt.DeliveryID
 		if told.tells() {
@@ -1004,10 +987,9 @@ func (m *newsModel) observeAgent(a *newsModelAgent) {
 // namesExactly is "" where encoded, the news a delivery records for the prompt p, is the news p
 // carried: the start's own text it names is in the prompt (for a reviewer's task that ends with the
 // daemon's two sentences of its round, the text before them is, and the prompt ends with them,
-// after the news: renderNews), it carries exactly the version pairs the prompt's text names and
-// the opening it said opened, each to the record of row p told (record.DeliveryNewsItem.Agent,
-// record.DeliveryOpening.Agent), and each marked with the run the prompt was sent in. Otherwise it
-// says what differs.
+// after the news: renderNews), and it carries exactly the version pairs the prompt's text names,
+// each to the record of row p told (record.DeliveryNewsItem.Agent) and each marked with the run
+// the prompt was sent in. Otherwise it says what differs.
 func (m *newsModel) namesExactly(row *newsModelRow, p *newsModelPrompt, encoded []byte) string {
 	var news record.DeliveryNews
 	if len(encoded) > 0 {
@@ -1032,26 +1014,8 @@ func (m *newsModel) namesExactly(row *newsModelRow, p *newsModelPrompt, encoded 
 		}
 		pairs = append(pairs, newsModelLinkOf(item))
 	}
-	opening := newsModelNoOpening
-	for _, carried := range news.Openings {
-		if carried.Issue != row.issue || carried.Audience != row.audience || carried.Closed {
-			continue
-		}
-		if carried.Agent != p.record {
-			return fmt.Sprintf("it carries the opening %d on the record of agent %q, which is not the record the prompt told, of the %s",
-				carried.Seq, carried.Agent, row.recordName(row.record(p.record)))
-		}
-		if carried.Generation != p.gen || carried.TreeGeneration != p.treeGen {
-			return fmt.Sprintf("it marks its opening with generation %d in generation %d of its tree, but the prompt was sent in %d of %d",
-				carried.Generation, carried.TreeGeneration, p.gen, p.treeGen)
-		}
-		opening = carried.Seq
-	}
 	if !newsModelSameLinks(pairs, p.pairs) {
 		return fmt.Sprintf("it carries the version pairs %v, but the prompt's text names %v", pairs, p.pairs)
-	}
-	if opening != p.opening {
-		return fmt.Sprintf("it carries the opening %d, but the prompt told the opening %d (%d is none)", opening, p.opening, newsModelNoOpening)
 	}
 	return ""
 }
@@ -1112,7 +1076,7 @@ func (m *newsModel) quiesce() {
 		// The record the reviewer reads, as the rig and the model each name it.
 		told := m.r.toldOf(pathChild, record.AudienceHolder)
 		took, _ := told.Took(record.DesignStepSpec)
-		if rev.turn == "" && rev.next == "" && rev.machine.Claim().Pending == nil && took == m.latest && !told.OpeningOwed {
+		if rev.turn == "" && rev.next == "" && rev.machine.Claim().Pending == nil && took == m.latest {
 			if upper := m.truth(rev.reads(), m.child.toldPrompts(rev.reads(), false), true); upper != m.latest {
 				m.fail("at quiescence the record says version %d and the model %d", took, upper)
 			}

@@ -35,7 +35,7 @@ func TestReworkRoundAdvancesOnlyOnThatRoundsHandoff(t *testing.T) {
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, HandoffCommit: "round-0", HandoffRecord: "implement-0", HandoffVersion: 1, LastHandoff: "implement-0"})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, HandoffRecord: "review-1", HandoffVersion: 1, LastHandoff: "review-1"})
 	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(config.DesignGateOff, nil)
 
 	apply := func(eventID string, fact intake.Fact) {
 		t.Helper()
@@ -358,7 +358,7 @@ func TestASecondReviewRoundIsNotCompletedByTheFirstRoundsRecord(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedReviewOf(t, pool, headOne, "green")
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(config.DesignGateOff, nil)
 	toSecondReviewRound(t, pool, engine)
 	applyRefusingNothing(t, pool, engine,
 		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headTwo, HeadSHA: headTwo, Author: testReviewApp, Body: reviewBody("ship it", headTwo)})
@@ -393,7 +393,7 @@ func TestARerunTesterIsNotCompletedByItsLastRunsRecord(t *testing.T) {
 	implementer, tester := wakeTokenOf(t, "LEGION-208", claim.RoleImplementer), wakeTokenOf(t, "LEGION-208", claim.RoleTester)
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, HandoffRecord: "implement-1", HandoffVersion: 1, LastHandoff: "implement-1"})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: tester})
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(config.DesignGateOff, nil)
 	applyRefusingNothing(t, pool, engine,
 		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: tester, Summary: "two scenarios fail", Verdict: "fail", HandoffRecord: "test-1", HandoffVersion: 1})
 	assertPhase(t, pool, phase.Implementing)
@@ -614,7 +614,7 @@ func TestAHandoffCompletionsResultNamesTheStartItQueued(t *testing.T) {
 				row.Decision = &record.ReviewDecision{State: "approved", Head: pr.HeadSHA}
 			}
 			seedPhase(t, pool, row)
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(config.DesignGateOff, nil)
 			got := applyFacts(t, pool, engine)("completed", intake.HandoffComplete{
 				Generation: run.Ref.Generation(), Issue: key, Task: run.Ref.Task().String(), Role: tc.role, Claim: run.Claim, Entry: run.Entry.Entry,
 				Commit: pr.HeadSHA, Verdict: "pass", HandoffRecord: "handoff", HandoffVersion: 1,

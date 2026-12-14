@@ -142,7 +142,7 @@ func lineEntryOf(t *testing.T, pool *pgxpool.Pool, key string) (record.LineEntry
 		if err != nil {
 			t.Fatalf("list slots: %v", err)
 		}
-		facts, err := record.ReadLineFacts(ctx, tx, records, testProject, issues, nil)
+		facts, err := record.ReadLineFacts(ctx, tx, records, testProject, issues)
 		if err != nil {
 			t.Fatalf("read the line facts: %v", err)
 		}
@@ -424,8 +424,7 @@ func TestEveryLineKindOfAnInheritedP0IssueTakesItsSlotAtAFullCap(t *testing.T) {
 			k.shape(&standing)
 			putIssue(t, pool, standing)
 			seedLifecycle(t, pool, root)
-			seedGate(t, pool, record.DesignGate{Issue: root, ArtifactID: "artifact-" + root, LatestVersion: 1, ApprovedVersion: new(1),
-				ApprovedMark: record.EventMark{Seq: 4, At: fixedNow.Add(-time.Hour)}, EverOpened: true})
+			seedDesign(t, pool, root, fixedNow.Add(-time.Hour))
 			assertStandsAs(t, pool, root, record.LineFirstPhase, record.PartReturned, false)
 
 			tick(t, pool, admission, "tick")
@@ -673,7 +672,7 @@ func capReadings(t *testing.T, pool *pgxpool.Pool, admission *Admission, candida
 		if err != nil {
 			t.Fatalf("list slots: %v", err)
 		}
-		facts, err := record.ReadLineFacts(ctx, tx, records, testProject, issues, admission.engine.GatedSteps())
+		facts, err := record.ReadLineFacts(ctx, tx, records, testProject, issues)
 		if err != nil {
 			t.Fatalf("read the line facts: %v", err)
 		}

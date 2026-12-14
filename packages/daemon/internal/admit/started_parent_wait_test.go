@@ -124,7 +124,7 @@ func spSeedPhase(t *testing.T, pool *pgxpool.Pool, row record.PhaseRow) {
 // spNotices is every awaiting-children notice queued for key, in outbox order.
 func spNotices(t *testing.T, pool *pgxpool.Pool, key string) []record.Notice {
 	t.Helper()
-	return gateNotices(t, pool, key, workflow.AwaitingChildrenNoticeKind)
+	return issueNotices(t, pool, key, workflow.AwaitingChildrenNoticeKind)
 }
 
 // spRetired is every task retirement queued for key (a `retire_task` supervise row), in outbox
@@ -155,7 +155,7 @@ func spLine(t *testing.T, pool *pgxpool.Pool) []record.LineEntry {
 		if err != nil {
 			t.Fatalf("list slots: %v", err)
 		}
-		facts, err := record.ReadLineFacts(ctx, tx, records, testProject, issues, nil)
+		facts, err := record.ReadLineFacts(ctx, tx, records, testProject, issues)
 		if err != nil {
 			t.Fatalf("read the line facts: %v", err)
 		}

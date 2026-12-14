@@ -18,10 +18,9 @@ import (
 // through, and the rules each record is held to after every step.
 
 // credits is what the copy carried credits rec, a record of row, with, by the model's rule: each
-// item to that record (record.DeliveryNewsItem.Agent) as a link, and each opening it says opened on
-// that record, by its number, counting only what was rendered for the run the issue stands in now
-// (design_news_current).
-func (m *newsModel) credits(row *newsModelRow, rec *newsModelRecord, carried []byte) ([]newsModelLink, map[int]bool) {
+// item to that record (record.DeliveryNewsItem.Agent) as a link, counting only what was rendered
+// for the run the issue stands in now (design_news_current).
+func (m *newsModel) credits(row *newsModelRow, rec *newsModelRecord, carried []byte) []newsModelLink {
 	m.t.Helper()
 	var news record.DeliveryNews
 	if err := json.Unmarshal(carried, &news); err != nil {
@@ -35,23 +34,15 @@ func (m *newsModel) credits(row *newsModelRow, rec *newsModelRecord, carried []b
 			links = append(links, newsModelLinkOf(item))
 		}
 	}
-	opens := map[int]bool{}
-	for _, opening := range news.Openings {
-		if opening.Issue == row.issue && opening.Audience == row.audience && opening.Agent == rec.agent && !opening.Closed &&
-			opening.Generation == gen && opening.TreeGeneration == treeGen {
-			opens[opening.Seq] = true
-		}
-	}
-	return links, opens
+	return links
 }
 
 // standing is the credit row's claims hold on rec in the claim store as stored reads it
 // (storedClaims): the copy each confirmed delivery whose turn's result has not said it ran holds
 // (credits).
-func (m *newsModel) standing(row *newsModelRow, rec *newsModelRecord, stored map[claim.Token]*supervise.Delivery) ([]newsModelLink, map[int]bool) {
+func (m *newsModel) standing(row *newsModelRow, rec *newsModelRecord, stored map[claim.Token]*supervise.Delivery) []newsModelLink {
 	m.t.Helper()
 	var links []newsModelLink
-	opens := map[int]bool{}
 	for _, a := range row.agents {
 		if a.machine == nil {
 			continue
@@ -60,26 +51,16 @@ func (m *newsModel) standing(row *newsModelRow, rec *newsModelRecord, stored map
 		if d == nil || d.ConfirmedAt.IsZero() || d.Ran || len(d.Carried) == 0 {
 			continue
 		}
-		credited, opened := m.credits(row, rec, d.Carried)
-		links = append(links, credited...)
-		maps.Copy(opens, opened)
+		links = append(links, m.credits(row, rec, d.Carried)...)
 	}
-	return links, opens
-}
-
-// owesOpening says whether rec owes the opening that stands, by the model's rule: no role message
-// told it, it never reached the record, no final credit's fold settled it, and no standing credit
-// (opens) carried it.
-func (m *newsModel) owesOpening(rec *newsModelRecord, opens map[int]bool) bool {
-	return !rec.told[rec.openSeq] && !rec.cleared[rec.openSeq] && !opens[rec.openSeq]
+	return links
 }
 
 // drain reads every write of a delivery the claim store took since the last drain, in order. A
 // write whose copy is new is the acknowledgement of a prompt, and the copy is held to that prompt's
 // text (invariant 1). A write of a confirmed delivery whose turn's result said it ran folds its copy
 // into each record of the row its claim credits that the copy names (the claim store's
-// settleDesignNews): each credit of the run the issue stands in is final, and an opening it says
-// opened is settled where the record still holds that number (design_news_opening_told).
+// settleDesignNews): each credit of the run the issue stands in is final.
 func (m *newsModel) drain() {
 	m.t.Helper()
 	for _, w := range m.claims.drain() {
@@ -107,11 +88,7 @@ func (m *newsModel) drain() {
 		}
 		a.finalized[d.ID] = true
 		for _, rec := range row.records {
-			links, opens := m.credits(row, rec, d.Carried)
-			rec.final = append(rec.final, links...)
-			if opens[rec.openSeq] {
-				rec.cleared[rec.openSeq] = true
-			}
+			rec.final = append(rec.final, m.credits(row, rec, d.Carried)...)
 		}
 	}
 }
@@ -143,7 +120,6 @@ func (m *newsModel) endInherited(w newsModelWrite) {
 					return false
 				case confirmed && len(d.Carried) > 0:
 					in.base, _ = newsModelClosure(in.base, credit.links)
-					in.told = in.told || credit.opens[in.seq]
 				default:
 					given = true
 				}
@@ -181,20 +157,6 @@ func (m *newsModel) truth(rec *newsModelRecord, prompts []*newsModelPrompt, clos
 		}
 	}
 	return took
-}
-
-// owes says whether rec's agent has not been told the opening that stands, by the role messages,
-// by its never reaching the record, or by any of prompts.
-func (m *newsModel) owes(rec *newsModelRecord, prompts []*newsModelPrompt) bool {
-	if rec.told[rec.openSeq] {
-		return false
-	}
-	for _, p := range prompts {
-		if p.opening == rec.openSeq {
-			return false
-		}
-	}
-	return true
 }
 
 // lagging says whether the claim store, as stored reads it (storedClaims), holds a's delivery
@@ -317,13 +279,13 @@ func (m *newsModel) replaced(a *newsModelAgent, pending *supervise.Delivery) boo
 // (newNewsModel). The model takes that as the run's start of the record at the reconcile that reads
 // it (settled), and holds the record to it from that step on. A record no entry wrote in the run,
 // and no write for an agent with no record of its own made, is not there, and is held to know no
-// version and owe no opening.
+// version.
 func (m *newsModel) checkRecord(row *newsModelRow, rec *newsModelRecord, stored map[claim.Token]*supervise.Delivery, told record.DesignTold,
 	lagging bool) {
 	m.t.Helper()
 	name := row.recordName(rec)
 	took, known := told.Took(record.DesignStepSpec)
-	links, opens := m.standing(row, rec, stored)
+	links := m.standing(row, rec, stored)
 	credited := append(slices.Clone(rec.final), links...)
 	if rec.base != newsModelUnknown && !known {
 		m.fail("exactly: the %s knows no version of the spec, but its run started from version %d: %+v", name, rec.base, told)
@@ -338,19 +300,6 @@ func (m *newsModel) checkRecord(row *newsModelRow, rec *newsModelRecord, stored 
 	if !lagging && rec.base != newsModelUnknown {
 		if lower := m.truth(rec, row.creditedPrompts(rec), false); took < lower {
 			m.fail("level with what it read: the record says the %s took version %d, but it read the news up to %d", name, took, lower)
-		}
-	}
-	if !told.OpeningOwed && m.owes(rec, row.toldPrompts(rec, lagging)) {
-		m.fail("never ahead of what it was told: the record owes the %s no opening, but no message or read prompt told it opening %d", name, rec.openSeq)
-	}
-	if want := m.owesOpening(rec, opens); told.OpeningOwed != want {
-		m.fail("exactly: the record owes the %s the opening %d: %t, but the role messages and what the claim store credits say %t (told by a message or never reaching it %t, settled by a final credit %t, carried by a standing credit %t)",
-			name, rec.openSeq, told.OpeningOwed, want, rec.told[rec.openSeq], rec.cleared[rec.openSeq], opens[rec.openSeq])
-	}
-	if !lagging {
-		if owed := m.owes(rec, row.creditedPrompts(rec)); told.OpeningOwed != owed {
-			m.fail("level with what it read: the record owes the %s the opening %d: %t, but by the messages and the prompts whose credit stands it is %t",
-				name, rec.openSeq, told.OpeningOwed, owed)
 		}
 	}
 }

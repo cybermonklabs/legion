@@ -23,23 +23,27 @@ import (
 // startTaskNow is the text an architect start of key delivers: a resume carries the wait it
 // answers and no text (record.SuperviseRequest.Awaiting), and its send writes it from the record
 // (the daemon's rootTask, workflow.ResumeAwaitedRootTask), so it is written here from the record
-// as tx reads it, under steps; any other start carries its own text.
-func startTaskNow(ctx context.Context, tx pgx.Tx, records record.Store, key string, steps []record.DesignStep, start record.SuperviseRequest) (string, error) {
+// as tx reads it; any other start carries its own text.
+func startTaskNow(ctx context.Context, tx pgx.Tx, records record.Store, key string, start record.SuperviseRequest) (string, error) {
 	if start.Awaiting == nil {
 		return start.Task, nil
 	}
-	return workflow.ResumeAwaitedRootTask(ctx, tx, records, key, *start.Awaiting, steps)
+	return workflow.ResumeAwaitedRootTask(ctx, tx, records, key, *start.Awaiting)
 }
 
-// resumeDocument is the primary document of mainPathRoot these tests register its gate on.
+// resumeDocument is the primary document of mainPathRoot the record caches the approval of.
 const resumeDocument = "artifact-451"
 
-// putSpecGate writes the root's spec gate as the record holds it.
-func (r *mainPathRig) putSpecGate(gate record.DesignGate) {
+// putSpecApproval writes the record's cache of the root's spec, approved at approved and recorded
+// at mark; approved 0 writes a row with no version approved.
+func (r *mainPathRig) putSpecApproval(approved int, mark record.EventMark) {
 	r.t.Helper()
-	gate.Issue, gate.Step, gate.ArtifactID = r.key, record.DesignStepSpec, resumeDocument
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error { return r.records.PutGate(ctx, tx, gate) }); err != nil {
-		r.t.Fatalf("register the spec gate: %v", err)
+	row := record.DesignApproval{Issue: r.key, Step: record.DesignStepSpec, ArtifactID: resumeDocument}
+	if approved > 0 {
+		row.ApprovedVersion, row.ApprovedMark = &approved, mark
+	}
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error { return r.records.PutApproval(ctx, tx, row) }); err != nil {
+		r.t.Fatalf("record the cache of the root's spec: %v", err)
 	}
 }
 

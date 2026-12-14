@@ -618,7 +618,7 @@ func TestAStuckWakeStrandsTheReleasedClaimItWasForAndNotAnotherClaimOfItsRole(t 
 		if wakes, err = strandedReleaseWakes(ctx, st, tx, "legion", claims, now); err != nil {
 			return err
 		}
-		stranded, err = workflow.Stranded(ctx, tx, records, issue.Project, nil, claims, wakes, now)
+		stranded, err = workflow.Stranded(ctx, tx, records, issue.Project, claims, wakes, now)
 		return err
 	}); err != nil {
 		t.Fatalf("read the claims nothing will wake as the boot's report reads them: %v", err)

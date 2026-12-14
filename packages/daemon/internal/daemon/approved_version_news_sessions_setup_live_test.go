@@ -312,6 +312,22 @@ func (r *sessionsRun) seed() {
 			}
 		}
 		for i, member := range r.members {
+			if member.serves == "" {
+				continue
+			}
+			giver, err := claim.NewToken(r.project, member.tree, claim.RoleArchitect)
+			if err != nil {
+				return err
+			}
+			serves := []string{"dispatch://" + member.tree + "/spec#b-" + member.serves}
+			if err := seedPlan(ctx, tx, r.records, issues[i], giver, "", versionNewsPlanSteps, serves); err != nil {
+				return err
+			}
+			if _, err := seedIssueAt(ctx, tx, r.records, issues[i], seededPhase(member.phase, member.roles)); err != nil {
+				return err
+			}
+		}
+		for i, member := range r.members {
 			if !gated || member.spec == "" {
 				continue
 			}

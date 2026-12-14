@@ -494,13 +494,17 @@ type sessionsMember struct {
 	key, tree, parent string
 	phase             phase.Phase
 	roles             []claim.Role
-	spec              string
-	verification      string
-	check             string
-	tasks             map[claim.Role]string
-	notes             map[claim.Role]string
-	title, head       string
-	number            int
+	// serves is the one block of the root's spec the member's plan task cites, "" for a member the
+	// run gives no plan: a change of that block alone is news to the task's agents (the daemon's
+	// holderReach), and the step that needs one names it (sessionsRun.seed).
+	serves       string
+	spec         string
+	verification string
+	check        string
+	tasks        map[claim.Role]string
+	notes        map[claim.Role]string
+	title, head  string
+	number       int
 }
 
 // ownArchitect says whether the run seeds the member's own architect on a child: the claim #4203
@@ -665,11 +669,22 @@ func sessionsStatus(p phase.Phase) string {
 	return "in_progress"
 }
 
-// sessionsSpec is a root spec: a `## Summary`, a `## Design` of design and a `## Later work`
-// section of later.
+// sessionsSpec is a root spec: a `## Summary`, a `## Design` holding the requirement block
+// sessionsDesignBlock, which reads design, and a `## Later work` holding sessionsLaterBlock, which
+// reads later. A task's `serves` cites a requirement block, so each section a step changes holds
+// one.
 func sessionsSpec(summary, design, later string) string {
-	return "# The reader\n\n## Summary\n\n" + summary + "\n\n## Design\n\n" + design + "\n\n## Later work\n\n" + later + "\n"
+	return "# The reader\n\n## Summary\n\n" + summary + "\n\n## Design\n\n" +
+		":::requirement{#" + sessionsDesignBlock + "}\n" + design + "\n:::\n\n## Later work\n\n" +
+		":::requirement{#" + sessionsLaterBlock + "}\n" + later + "\n:::\n"
 }
+
+// The requirement blocks of a root spec's two sections (sessionsSpec), which a member's plan task
+// cites in its `serves` (sessionsMember.serves).
+const (
+	sessionsDesignBlock = "design"
+	sessionsLaterBlock  = "later"
+)
 
 // token is the claim token of role on member.
 func (r *sessionsRun) token(member *sessionsMember, role claim.Role) claim.Token {

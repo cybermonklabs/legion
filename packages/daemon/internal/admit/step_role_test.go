@@ -210,7 +210,7 @@ func TestTheAdmissionReadsTheRunningDeploymentRole(t *testing.T) {
 			standing(record.Issue{Key: "LEGION-731", Phase: phase.Held, Hold: &record.Hold{From: phase.Step}}, true),
 			standing(record.Issue{Key: "LEGION-732", Phase: phase.Testing}, false),
 		}
-		reason := stalledTreeReason("LEGION-730", record.TreeQuiet{Quiet: 3 * time.Hour}, members, nil, nil)
+		reason := stalledTreeReason("LEGION-730", record.TreeQuiet{Quiet: 3 * time.Hour}, members, nil, nil, nil)
 		for _, want := range []string{
 			"\nLEGION-730 is in step. The checker has the turn. ",
 			"\nLEGION-731 is in held. The checker has the turn. ",
@@ -252,7 +252,7 @@ func TestTheStalledTextGivesTheTurnToTheRoleOfEachRunningStep(t *testing.T) {
 		ofTasks(record.Issue{Key: "LEGION-736", Phase: phase.Admitted}),
 	}
 	stopped := map[string]claim.Role{"LEGION-734": claim.RoleImplementer, "LEGION-735": claim.RoleTester}
-	reason := stalledTreeReason("LEGION-733", record.TreeQuiet{Quiet: 3 * time.Hour}, members, nil, stopped)
+	reason := stalledTreeReason("LEGION-733", record.TreeQuiet{Quiet: 3 * time.Hour}, members, nil, stopped, nil)
 	for _, want := range []string{
 		"\nLEGION-733 is in implementing. The implementer has the turn. The checker has the turn. The record holds no pull request.",
 		"\nLEGION-734 is in held. The tester has the turn. The implementer has the turn. The record holds no pull request.",

@@ -356,8 +356,9 @@ func TestTheLegacyReviewerRunsMigrationServesTheEarlierReviewDecision(t *testing
 		}
 	}
 	store.MigrateThrough(t, st, legacyReviewerRunsVersion-1)
-	store.ApplyVersion(t, st, store.SavedStartPullVersion)
-	store.ApplyVersion(t, st, store.ApprovalTransitionVersion)
+	// This release's readers name columns the migrations above this one add, the saved start's
+	// pull-request selection and the plan task's `serves` among them.
+	store.ApplyAfter(t, st, legacyReviewerRunsVersion)
 
 	keys := []string{"LEGION-301", "LEGION-303", "LEGION-305", "LEGION-307"}
 	const reviewer305 = "legion-legion-legion-305-reviewer"

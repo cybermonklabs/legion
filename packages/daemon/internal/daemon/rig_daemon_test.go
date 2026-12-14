@@ -472,8 +472,9 @@ func (r *rigDaemon) seedAt(rank string, seq int64, spec string) {
 				return err
 			}
 			if ancestor.PrimaryArtifactID != "" {
-				if err := r.records.PutGate(ctx, tx, record.DesignGate{
-					Issue: ancestor.Key, ArtifactID: ancestor.PrimaryArtifactID, LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true,
+				if err := r.records.PutApproval(ctx, tx, record.DesignApproval{
+					Issue: ancestor.Key, Step: record.DesignStepSpec, ArtifactID: ancestor.PrimaryArtifactID,
+					ApprovedVersion: &approved, ApprovedMark: record.EventMark{Seq: ancestor.LastSeq},
 				}); err != nil {
 					return err
 				}
@@ -501,8 +502,8 @@ func (r *rigDaemon) seedAt(rank string, seq int64, spec string) {
 			values ($1, $2, $3, $4, false)`, issue.Key, int64(issue.Generation), issue.Tree, time.Now()); err != nil {
 			return err
 		}
-		if err := r.records.PutGate(ctx, tx, record.DesignGate{
-			Issue: r.key, ArtifactID: spec, LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true,
+		if err := r.records.PutApproval(ctx, tx, record.DesignApproval{
+			Issue: r.key, Step: record.DesignStepSpec, ArtifactID: spec, ApprovedVersion: &approved, ApprovedMark: record.EventMark{Seq: seq},
 		}); err != nil {
 			return err
 		}

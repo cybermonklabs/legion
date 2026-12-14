@@ -27,20 +27,13 @@ import (
 func slotTree(t *testing.T, pool *pgxpool.Pool, approved bool) {
 	t.Helper()
 	stands, status := phase.Admitted, "in_progress"
-	gate := record.DesignGate{Issue: "LEGION-1", ArtifactID: "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26", LatestVersion: 1}
 	if approved {
 		stands, status = phase.Accepting, "needs_review"
-		gate.ApprovedVersion = new(1)
-		gate.ApprovedMark = record.EventMark{Seq: 4, At: fixedNow.Add(-time.Hour)}
 	}
 	putIssue(t, pool, record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
 		Title: "LEGION-1", Tree: "LEGION-1", Phase: stands, Generation: 1, Status: status, DispatchStatus: status, Rank: "A", HandedOver: true})
 	seedLifecycle(t, pool, "LEGION-1")
-	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutGate(context.Background(), tx, gate); err != nil {
-			t.Fatalf("seed gate: %v", err)
-		}
-	})
+	seedDesign(t, pool, "LEGION-1", reviewedAt)
 }
 
 // slotMember records key in LEGION-1's tree at stands, with the Dispatch status a member in that

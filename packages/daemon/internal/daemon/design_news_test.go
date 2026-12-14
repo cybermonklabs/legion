@@ -594,8 +594,8 @@ func TestADecisionOnlyChangeRaisesWhatEachHolderTookAndSendsNothing(t *testing.T
 // work, as an ask-only one does: the record keeps the pair as unchanged, each holder's told
 // version and the root architect's rise straight to the approved one, and no task is sent, though
 // both holders are in a turn and the claim of each would take one. The control is the same tree
-// answered with a changed section: the pair is not unchanged, nothing rises, and each holder and
-// the root architect gets a news-only start.
+// answered with a changed section and a changed block each member's task serves: the pair is not
+// unchanged, nothing rises, and each holder and the root architect gets a news-only start.
 func TestAnUnchangedVersionRaisesWhatEachWorkingHolderTookAndSendsNoNews(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -605,7 +605,8 @@ func TestAnUnchangedVersionRaisesWhatEachWorkingHolderTookAndSendsNoNews(t *test
 		starts []string
 	}{
 		{name: "an unchanged version", answer: dispatch.ArtifactChanges{Unchanged: true}, took: 5, starts: []string{}},
-		{name: "a changed section", answer: dispatch.ArtifactChanges{Sections: []dispatch.SectionChange{{Heading: "Design", Change: dispatch.ChangeChanged}}},
+		{name: "a changed section", answer: dispatch.ArtifactChanges{Sections: []dispatch.SectionChange{{Heading: "Design", Change: dispatch.ChangeChanged}},
+			Blocks: []dispatch.BlockChange{{ID: servedBlock, Type: "requirement", Change: dispatch.ChangeChanged}}},
 			took: 4, starts: []string{reconcileRoot + "/architect@", reconcileRoot + "/reviewer@reviewing", reconcileChild + "/implementer@implementing"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -915,8 +916,8 @@ func TestTheSweepQueuesTheReconcileOfATreeOwedNewsAndOfNoOther(t *testing.T) {
 	putOutboxIssue(t, r.pool, r.records, record.Issue{Key: quiet, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "LEGION", Tree: quiet, Title: quiet, Phase: phase.Reviewing, Generation: 1, Status: "in_progress", Rank: quiet})
 	r.inTx(func(tx pgx.Tx) error {
-		if err := r.records.PutGate(r.ctx, tx, record.DesignGate{Issue: quiet, Step: record.DesignStepSpec, ArtifactID: "artifact-700",
-			LatestVersion: 5, ApprovedVersion: new(5), EverOpened: true}); err != nil {
+		if err := r.records.PutApproval(r.ctx, tx, record.DesignApproval{Issue: quiet, Step: record.DesignStepSpec,
+			ArtifactID: "artifact-700", ApprovedVersion: new(5)}); err != nil {
 			return err
 		}
 		if err := r.records.RaiseTold(r.ctx, tx, quiet, record.AudienceHolder, "", raisedTo(map[record.DesignStep]int{record.DesignStepSpec: 5}), time.Now()); err != nil {

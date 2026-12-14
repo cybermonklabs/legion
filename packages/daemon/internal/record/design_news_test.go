@@ -70,6 +70,12 @@ func criteriaNews(from *int, to int) NewsItem {
 	return NewsItem{Step: DesignStepCriteria, ArtifactID: newsCriteriaDoc, From: from, To: to}
 }
 
+// owedTo is what a member standing in at is owed on its own record, under the task of the step
+// newsMember runs there.
+func owedTo(issue string, at phase.Phase, items ...NewsItem) MemberNews {
+	return MemberNews{Issue: issue, Phase: at, Tasks: []string{"a"}, Items: items}
+}
+
 // OwedNews is the one rule for what a tree owes of its approved design, and each row of this table
 // is one of its conditions: the step must be one the project requires approved, the approved
 // version above what the holder took or a version the record does not know, the step one that

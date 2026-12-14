@@ -1054,13 +1054,6 @@ func TestReadmissionClearsTheGenerationOfEveryIssueOfTheTree(t *testing.T) {
 
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
-		gates, err := records.GatesOf(context.Background(), tx, "LEGION-CHILD")
-		if err != nil {
-			t.Fatalf("read the child's gate: %v", err)
-		}
-		if len(gates) != 0 {
-			t.Errorf("the child kept the last generation's design gate: %#v", gates)
-		}
 		told, err := records.TreeTold(context.Background(), tx, "LEGION-LINGER")
 		if err != nil {
 			t.Fatalf("read what the tree's holders took: %v", err)

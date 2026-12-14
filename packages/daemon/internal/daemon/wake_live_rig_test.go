@@ -776,10 +776,10 @@ func (r *pacingLive) catchUpFamily(parentN, childN int, priority liveDispatchPri
 		r.idleRole(parentN+2, parent, parent, claim.RoleImplementer, api.DaemonAPIVersion()))
 	approved := 1
 	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutGate(ctx, tx, record.DesignGate{Issue: parent, ArtifactID: "spec-" + parent,
-			LatestVersion: 1, ApprovedVersion: &approved})
+		return r.records.PutApproval(ctx, tx, record.DesignApproval{Issue: parent, Step: record.DesignStepSpec,
+			ArtifactID: "spec-" + parent, ApprovedVersion: &approved, ApprovedMark: record.EventMark{Seq: 1}})
 	}); err != nil {
-		r.t.Fatalf("approve the live parent's design gate: %v", err)
+		r.t.Fatalf("record the person's approval of the live parent's spec: %v", err)
 	}
 	level, _ := record.DispatchPriority(priority.own)
 	putOutboxIssue(r.t, r.st.Pool(), r.records, record.Issue{Key: child, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo,

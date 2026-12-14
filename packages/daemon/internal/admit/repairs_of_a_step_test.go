@@ -352,7 +352,7 @@ func TestAWorkersPendingTaskKeepsItsOwnPhaseWhileAnotherTaskRuns(t *testing.T) {
 							issue.Running[1].Task != "b" || issue.Running[1].Phase != phase.Reviewing {
 							t.Fatalf("premise: the member reads phase %s with steps %+v, want a implementing beside b reviewing", issue.Phase, issue.Running)
 						}
-						facts, err := record.ReadLineFacts(ctx, tx, records, testProject, issues, admission.engine.GatedSteps())
+						facts, err := record.ReadLineFacts(ctx, tx, records, testProject, issues)
 						if err != nil {
 							t.Fatal(err)
 						}
@@ -398,7 +398,7 @@ func TestAWorkersPendingTaskKeepsItsOwnPhaseWhileAnotherTaskRuns(t *testing.T) {
 							t.Fatal(err)
 						}
 						for _, kind := range []record.NoticeKind{"worker-silent", record.WorkerBackgroundStalledNotice} {
-							notices := gateNotices(t, pool, twoStepsKey, kind)
+							notices := issueNotices(t, pool, twoStepsKey, kind)
 							want := !tc.covered && !tc.background
 							if kind == record.WorkerBackgroundStalledNotice {
 								want = !tc.covered && tc.background

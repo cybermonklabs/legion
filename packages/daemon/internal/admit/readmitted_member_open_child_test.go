@@ -240,7 +240,7 @@ func TestAPromotedCarriedRootStartsItsPhaseWhileAMemberUnderItWaitsOnItsChild(t 
 				takeSlot(t, pool, crRoot)
 				midPhaseChild(t, pool, crRoot, crMember, phase.Implementing, "in_progress")
 				if gate.open {
-					seedGate(t, pool, record.DesignGate{Issue: crRoot, ArtifactID: "artifact-400", LatestVersion: 1, ApprovedVersion: new(1), EverOpened: true})
+					seedDesign(t, pool, crRoot, reviewedAt)
 				}
 				if row.child {
 					seedMirrorChild(t, pool, crMember, "in_progress", crRoot)

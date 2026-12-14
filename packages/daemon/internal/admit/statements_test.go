@@ -127,8 +127,8 @@ func TestAFactAsksAsManyStatementsWhateverNumberOfSlotsIsHeld(t *testing.T) {
 		handlers := []intake.Handler{blockers.NewMirror(record.NewStore(), testProject), admission.engine, admission}
 		if stalled {
 			registerController(t, pool)
-			if _, err := pool.Exec(context.Background(), `update slots set admitted_at = $1`, fixedNow.Add(-pastTheGate)); err != nil {
-				t.Fatalf("age the slots of %d roots past the gate arm's bound: %v", held, err)
+			if _, err := pool.Exec(context.Background(), `update slots set admitted_at = $1`, fixedNow.Add(-pastTheDesign)); err != nil {
+				t.Fatalf("age the slots of %d roots past the design arm's bound: %v", held, err)
 			}
 			if _, err := applyRankedFact(t, context.Background(), pool, "entry-sweep", "tell-the-stalls", intake.EntrySweep{}, handlers...); err != nil {
 				t.Fatalf("apply the fact that tells the controller of %d stalled roots: %v", held, err)
@@ -141,7 +141,7 @@ func TestAFactAsksAsManyStatementsWhateverNumberOfSlotsIsHeld(t *testing.T) {
 		}
 		// The document the version fact names is the first root's registered spec, at the
 		// version before the fact's, so the fact writes the gate and its pass is counted.
-		seedGate(t, pool, record.DesignGate{Issue: slottedKey(0), ArtifactID: "spec", LatestVersion: 1})
+		seedApproval(t, pool, record.DesignApproval{Issue: slottedKey(0), ArtifactID: "spec"})
 		sent := make([]int64, len(facts))
 		for i, tc := range facts {
 			counter.sent.Store(0)

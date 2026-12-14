@@ -30,7 +30,7 @@ func reviewedRoot(t *testing.T, pool *pgxpool.Pool, key string, index int, waits
 func reviewedRootOnPR(t *testing.T, pool *pgxpool.Pool, key string, index, number int, waits ...string) record.Slot {
 	t.Helper()
 	slot := slottedRoot(t, pool, key, phase.Reviewing, "needs_review", "B", index, waits...)
-	seedGate(t, pool, record.DesignGate{Issue: key, ArtifactID: "spec-" + key, LatestVersion: 1, ApprovedVersion: new(1)})
+	seedDesign(t, pool, key, reviewedAt)
 	pwPullRequestNumbered(t, pool, key, number, record.PullRequestOpen)
 	seedStandingEntry(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: roleToken(t, key, claim.RoleReviewer), Summary: pwReviewSummary,
 		HandoffCommit: "head-42", HandoffRecord: "review-1", HandoffVersion: 1, CompletedAt: fixedNow.Add(-time.Hour)}, 1, "", fixedNow.Add(-2*time.Hour))
@@ -224,7 +224,7 @@ func TestARealApprovalKeepsApprovedWorkMovingUnderTheCap(t *testing.T) {
 			admission := pwAdmission(t, 1)
 			const work, prerequisite = "LEGION-230", "LEGION-930"
 			slottedRoot(t, pool, work, phase.Implementing, "in_progress", "B", 0, prerequisite)
-			seedGate(t, pool, record.DesignGate{Issue: work, ArtifactID: "spec-" + work, LatestVersion: 1, ApprovedVersion: new(1)})
+			seedDesign(t, pool, work, reviewedAt)
 			pwPullRequest(t, pool, work, record.PullRequestOpen)
 			seedKeptSlotPlan(t, pool, work, 1, tc.steps...)
 			seedMirror(t, pool, prerequisite, "in_progress")

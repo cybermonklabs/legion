@@ -179,7 +179,7 @@ func pnState(t *testing.T, pool *pgxpool.Pool, admission *Admission) api.State {
 	inTx(t, pool, func(tx pgx.Tx) {
 		var err error
 		if state, err = projection.Project(context.Background(), projection.Inputs{Tx: tx, Store: record.NewStore(), Project: testProject,
-			Steps: admission.engine.GatedSteps(), Now: fixedNow}); err != nil {
+			Now: fixedNow}); err != nil {
 			t.Fatalf("project the state: %v", err)
 		}
 	})
@@ -1169,10 +1169,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 	})
 
 	t.Run("a parent in a tree whose design gate is closed at a newer version comes back without an approval", func(t *testing.T) {
-		approved := 2
-		gate := record.DesignGate{Issue: spParent, ArtifactID: "5b0c2d7e-1f43-4a8e-9c6d-2e7f1a3b8d40", LatestVersion: 3,
-			ApprovedVersion: &approved, EverOpened: true}
-		pool, admission, _ := pnMovedParent(t, phase.Implementing, func(t *testing.T, pool *pgxpool.Pool) { seedGate(t, pool, gate) },
+		pool, admission, _ := pnMovedParent(t, phase.Implementing, func(t *testing.T, pool *pgxpool.Pool) { seedDesign(t, pool, spParent, reviewedAt) },
 			"api", implemented, phase.Testing, "the implementer completed implementing")
 
 		back := pnChildDone(t, pool, admission)
@@ -1186,10 +1183,9 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 			t.Fatalf("starts of %s = %+v, slots %v; want the tester's released by a slot, the closed gate holding nothing", spParent, starts, pnSlotted(t, pool))
 		}
 		inTx(t, pool, func(tx pgx.Tx) {
-			gates, err := record.NewStore().GatesOf(context.Background(), tx, spParent)
-			got := record.SpecGate(gates)
-			if err != nil || got == nil || got.LatestVersion != 3 || got.ApprovedVersion == nil || *got.ApprovedVersion != 2 {
-				t.Fatalf("the design gate after the return = %+v, %v; want version 3 still unapproved, approved at 2", got, err)
+			given, err := record.NewStore().PlansGivenAt(context.Background(), tx, []record.Issue{issue(t, pool, spParent)})
+			if _, designed := given[spParent]; err != nil || !designed {
+				t.Fatalf("the designs after the return = %+v, %v; want the parent's plan still given", given, err)
 			}
 		})
 	})
@@ -1440,7 +1436,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 				seedPut(ctx, tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
 					Project: testProject, Title: child, Parent: &parent, Phase: phase.AwaitingChildren, Generation: 1, Status: "in_progress", Rank: "B",
 					LastDispatchSeq: 1, ChildrenWait: &held, ChildrenWaitedAt: &waited}),
-				records.PutGate(ctx, tx, record.DesignGate{Issue: root, ArtifactID: artifact, LatestVersion: 2, ApprovedVersion: new(2)}),
+				seedDesignIn(ctx, tx, t, root),
 				records.PutPullRequest(ctx, tx, record.PullRequest{Issue: child, Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-209",
 					HeadSHA: "head-42", Generation: 1, State: record.PullRequestOpen}),
 				records.PutPhase(ctx, tx, record.PhaseRow{Issue: child, Role: claim.RoleImplementer, Claim: pwRoleToken(t, child, claim.RoleImplementer)}),
@@ -1497,10 +1493,6 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 			pr, err := records.PullRequestOnBranch(ctx, tx, child, claim.IssueBranch(child))
 			if err != nil || pr == nil || pr.HeadSHA != "head-42" || pr.Generation != 1 {
 				t.Fatalf("carried pull request = %+v, %v; want head-42 with its settlement's generation 1 kept", pr, err)
-			}
-			gates, err := records.GatesOf(ctx, tx, child)
-			if gate := record.SpecGate(gates); err != nil || gate == nil || gate.ArtifactID != artifact {
-				t.Fatalf("carried gate = %+v, %v; want the old root's", gates, err)
 			}
 		})
 		if run := entryRun(t, pool, child, claim.RoleImplementer); run.Entry.Entry != 2 || run.Entry.Task != task {

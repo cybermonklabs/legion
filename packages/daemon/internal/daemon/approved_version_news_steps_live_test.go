@@ -340,8 +340,10 @@ func reviewerNote(issue, spec string) string {
 // stale reviewer must move its issue back with a reason naming the version; the current one,
 // asked for no answer, must stay in reviewing and make no move.
 func (r *sessionsRun) answers() (sessionsOutcome, string) {
-	stale := &sessionsMember{phase: phase.Reviewing, roles: []claim.Role{claim.RoleArchitect, claim.RoleReviewer}, notes: map[claim.Role]string{}}
-	current := &sessionsMember{phase: phase.Reviewing, roles: []claim.Role{claim.RoleArchitect, claim.RoleReviewer}, notes: map[claim.Role]string{}}
+	stale := &sessionsMember{phase: phase.Reviewing, roles: []claim.Role{claim.RoleArchitect, claim.RoleReviewer}, notes: map[claim.Role]string{},
+		serves: sessionsDesignBlock}
+	current := &sessionsMember{phase: phase.Reviewing, roles: []claim.Role{claim.RoleArchitect, claim.RoleReviewer}, notes: map[claim.Role]string{},
+		serves: sessionsLaterBlock}
 	r.tree(sessionsSpec("A reader that pages.", sessionsDesign, sessionsLater), stale)
 	r.tree(sessionsSpec("A reader that pages.", sessionsDesign, sessionsLater), current)
 	for _, member := range []*sessionsMember{stale, current} {

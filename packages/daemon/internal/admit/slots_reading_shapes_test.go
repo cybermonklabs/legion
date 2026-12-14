@@ -75,9 +75,9 @@ func TestTheSlotsReadingNamesAWaitingParentAndARootWaitingOnAPerson(t *testing.T
 		})
 		takeSlotAt(t, pool, "ACME-5", askSince.Add(-time.Hour))
 		acmeRoot(t, pool, "ACME-6", phase.AwaitingPerson, "in_progress", "c", nil, func(root *record.Issue) {
-			root.Awaiting = &record.Awaiting{GateVersion: 1, Artifact: "spec-ACME-6", Since: record.EventMark{Seq: 5, At: gateSince}}
+			root.Awaiting = &record.Awaiting{Ask: "ask-approval", Since: record.EventMark{Seq: 5, At: gateSince}}
 		})
-		seedGate(t, pool, record.DesignGate{Issue: "ACME-6", ArtifactID: "spec-ACME-6", LatestVersion: 1})
+		seedApproval(t, pool, record.DesignApproval{Issue: "ACME-6", ArtifactID: "spec-ACME-6"})
 		takeSlotAt(t, pool, "ACME-6", gateSince.Add(-time.Hour))
 
 		tickThrough(t, pool, ruledAdmission(t, 5, rule, silent()), "tick")

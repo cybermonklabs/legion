@@ -19,10 +19,10 @@ import (
 // (renderNews), whichever builder writes the task: a phase entry's start, a start queued for news
 // alone, the root architect's entry start, the send of a held task again, and the narrowing of a
 // root architect's held task whose decision left the tree. For each, the news the task carries is
-// exactly the news its text names: every item it carries is told in the text by its pair, an
-// opening it carries says the gate opened, and nothing else is told. The fixed point says the same
-// thing whole: rendering the news a builder recorded, as a send would, gives back that very text
-// and that very news, so no builder kept a news field beside a text it did not render with it.
+// exactly the news its text names: every item it carries is told in the text by its pair, and
+// nothing else is told. The fixed point says the same thing whole: rendering the news a builder
+// recorded, as a send would, gives back that very text and that very news, so no builder kept a
+// news field beside a text it did not render with it.
 func TestEveryBuilderRecordsExactlyTheNewsItsTextNames(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -31,7 +31,6 @@ func TestEveryBuilderRecordsExactlyTheNewsItsTextNames(t *testing.T) {
 	r.told(reconcileRoot, record.AudienceHolder, 4)
 	r.told(reconcileChild, record.AudienceHolder, 4)
 	r.told(reconcileRoot, record.AudienceArchitect, 3)
-	r.owesOpening(reconcileChild, record.AudienceHolder)
 	r.record(record.VersionPair{ArtifactID: reconcileDoc, From: 4, To: 5}, "")
 	r.record(record.VersionPair{ArtifactID: reconcileDoc, From: 3, To: 5}, "")
 	childToken := r.holder(reconcileChild, claim.RoleImplementer, supervise.StateIdle, "", 1)
@@ -118,8 +117,8 @@ func TestEveryBuilderRecordsExactlyTheNewsItsTextNames(t *testing.T) {
 }
 
 // wantTextNamesExactly fails the test unless text carries news and names exactly that news: the
-// start's own text first, each item told by its pair, the opened gate where an opening it carries
-// says the gate opened, and no item told that the news does not carry.
+// start's own text first, each item told by its pair, and no item told that the news does not
+// carry.
 func wantTextNamesExactly(t *testing.T, text string, encoded []byte) {
 	t.Helper()
 	if len(encoded) == 0 {
@@ -146,13 +145,5 @@ func wantTextNamesExactly(t *testing.T, text string, encoded []byte) {
 	}
 	if got, want := strings.Count(told, ", which you last took")+strings.Count(told, ", which your phase last took"), len(pairs); got != want {
 		t.Fatalf("the task %q tells %d items by their pair, want the %d the news carries", text, got, want)
-	}
-	opened := false
-	for _, opening := range news.Openings {
-		opened = opened || !opening.Closed
-	}
-	if saysOpened := strings.Contains(told, "opened:"); saysOpened != opened {
-		t.Fatalf("the task %q says the gate opened: %t, want %t, as the openings it carries say (%+v)",
-			text, saysOpened, opened, news.Openings)
 	}
 }

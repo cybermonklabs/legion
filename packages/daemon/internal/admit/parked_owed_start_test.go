@@ -63,7 +63,7 @@ func TestAStartOwedBeforeAParkIsFinishedRatherThanCarriedAcrossIt(t *testing.T) 
 		if err != nil {
 			t.Fatalf("list the live issues: %v", err)
 		}
-		facts, err := record.ReadLineFacts(context.Background(), tx, record.NewStore(), testProject, issues, nil)
+		facts, err := record.ReadLineFacts(context.Background(), tx, record.NewStore(), testProject, issues)
 		if err != nil {
 			t.Fatalf("read the line's facts: %v", err)
 		}

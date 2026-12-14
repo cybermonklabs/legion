@@ -123,8 +123,7 @@ func TestAWaitingIssueHoldsNoSlot(t *testing.T) {
 	// A root at admitted under an open design gate whose own first phase waits for an open
 	// Dispatch child under it, which no link of it names.
 	seedStarted(t, pool, childWait, phase.Admitted, nil)
-	seedGate(t, pool, record.DesignGate{Issue: childWait, ArtifactID: "artifact-11", LatestVersion: 1,
-		ApprovedVersion: new(1), EverOpened: true})
+	seedDesign(t, pool, childWait, reviewedAt)
 	seedMirror(t, pool, childWait, "in_progress")
 	seedMirrorChild(t, pool, openChild, "backlog", childWait)
 
@@ -191,12 +190,12 @@ func TestAWaitingIssueHoldsNoSlot(t *testing.T) {
 		if err != nil {
 			t.Fatalf("list the project's issues: %v", err)
 		}
-		facts, err := record.ReadLineFacts(ctx, tx, records, testProject, issues, nil)
+		facts, err := record.ReadLineFacts(ctx, tx, records, testProject, issues)
 		if err != nil {
 			t.Fatalf("read the line facts: %v", err)
 		}
-		if !record.CanWaitOnPerson(root, facts.Gates[root.Tree], true) {
-			t.Fatalf("the root whose gate has never opened may wait on no person, want it able to: it kept the slot that says the daemon started it")
+		if !record.CanWaitOnPerson(root, facts.IsDesigned(root.Tree), true) {
+			t.Fatalf("the root whose design is not complete may wait on no person, want it able to: it kept the slot that says the daemon started it")
 		}
 	})
 

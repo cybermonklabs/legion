@@ -887,7 +887,7 @@ func signOffOf(t *testing.T, pool *pgxpool.Pool, key string) intake.SignOff {
 // version, so the gate stands open and has opened (record.TreeGate.EverOpened).
 func approvedGate(t *testing.T, pool *pgxpool.Pool, root string) {
 	t.Helper()
-	seedGate(t, pool, record.DesignGate{Issue: root, ArtifactID: "spec-" + root, LatestVersion: 1, ApprovedVersion: new(1)})
+	seedDesign(t, pool, root, reviewedAt)
 }
 
 // openChild writes what Dispatch says of a child of parent that the daemon has never recorded:
@@ -1005,7 +1005,7 @@ func lineUnder(t *testing.T, pool *pgxpool.Pool, rule record.SlotRule) ([]record
 		if err != nil {
 			t.Fatalf("list the slots: %v", err)
 		}
-		if facts, err = record.ReadLineFactsUnder(ctx, tx, records, acmeProject, issues, config.DesignGate("").Steps(), rule); err != nil {
+		if facts, err = record.ReadLineFactsUnder(ctx, tx, records, acmeProject, issues, rule); err != nil {
 			t.Fatalf("read the line facts: %v", err)
 		}
 		if _, facts, line, held, err = blockers.JudgeLine(ctx, tx, records, acmeProject, issues, record.OwnSlots(issues, slots), facts, nil, fixedNow); err != nil {

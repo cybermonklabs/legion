@@ -56,10 +56,10 @@ func newNewsRig(t *testing.T) *newsRig {
 		}
 		putOutboxIssue(t, pool, records, issue)
 	}
-	// The spec stands approved at version 5, the version Dispatch recorded last, and the
-	// Verification document at version 4.
-	r.gate(record.DesignStepSpec, "artifact-spec", 5, 5)
-	r.gate(record.DesignStepCriteria, "artifact-checks", 4, 4)
+	// The record holds the spec approved at version 5, the newest version a person approved, and
+	// the Verification document at version 4.
+	r.approval(record.DesignStepSpec, "artifact-spec", 5)
+	r.approval(record.DesignStepCriteria, "artifact-checks", 4)
 	r.inTx(func(tx pgx.Tx) error {
 		for _, told := range []struct {
 			issue    string
@@ -74,9 +74,6 @@ func newNewsRig(t *testing.T) *newsRig {
 			if err := records.RaiseTold(r.ctx, tx, told.issue, told.audience, "", raisedTo(told.versions), time.Now()); err != nil {
 				return err
 			}
-		}
-		if err := records.SettleOpening(r.ctx, tx, newsRoot, record.AudienceHolder, "", true); err != nil {
-			return err
 		}
 		// What changed in the spec from version 3 to 5 is recorded; from 4 to 5 is not yet.
 		return records.PutDesignChanges(r.ctx, tx, record.DesignChanges{
@@ -94,16 +91,16 @@ func (r *newsRig) inTx(write func(pgx.Tx) error) {
 	}
 }
 
-// gate writes the root's row of step: document artifact at version latest, approved at approved.
-func (r *newsRig) gate(step record.DesignStep, artifact string, latest, approved int) {
+// approval writes the root's record of step: document artifact, approved at version approved.
+func (r *newsRig) approval(step record.DesignStep, artifact string, approved int) {
 	r.t.Helper()
 	seq := int64(30)
 	if step == record.DesignStepSpec {
 		seq = 31
 	}
 	r.inTx(func(tx pgx.Tx) error {
-		return r.records.PutGate(r.ctx, tx, record.DesignGate{Issue: newsRoot, Step: step, ArtifactID: artifact,
-			LatestVersion: latest, ApprovedVersion: new(approved), ApprovedMark: record.EventMark{Seq: seq}, EverOpened: true})
+		return r.records.PutApproval(r.ctx, tx, record.DesignApproval{Issue: newsRoot, Step: step, ArtifactID: artifact,
+			ApprovedVersion: new(approved), ApprovedMark: record.EventMark{Seq: seq}})
 	})
 }
 
@@ -152,28 +149,25 @@ func newsItem(issue string, audience record.DesignAudience, step record.DesignSt
 }
 
 // The text of a task carrying news is rendered at its send from the record as it stands then.
-// An item stands while the gate's approved version of its step is still the version it tells and
-// its audience has not taken it; it renders with the change set recorded for its pair. An item the
-// gate approved past since is dropped, and so is one its audience already took, and one whose
-// change set is not recorded yet, each from the text and from the news the delivery goes on
+// An item stands while the record's approved version of its step is still the version it tells and
+// its audience has not taken it; it renders with the change set recorded for its pair. An item a
+// person has approved past since is dropped, and so is one its audience already took, and one
+// whose change set is not recorded yet, each from the text and from the news the delivery goes on
 // carrying, and a send that drops one queues the reconcile of its tree's news once, which weighs
 // again what the tree is owed now. A phase start left with no news is sent as its own text; a task
-// queued for its news alone is left with nothing to say. And the gate sentence is said of the gate
-// at the send: a task composed while the gate stood open and sent after a later version closed it
-// says closed.
+// queued for its news alone is left with nothing to say.
 func TestTheNewsATaskCarriesIsWhatTheRecordSaysAtItsSend(t *testing.T) {
 	t.Parallel()
 	r := newNewsRig(t)
 	const ownText = "Implement the plan. Issue: LEGION-500. Phase: implementing."
 	standing := newsItem(newsRoot, record.AudienceHolder, record.DesignStepSpec, "artifact-spec", 3, 5)
 	approvedPast := newsItem(newsRoot, record.AudienceHolder, record.DesignStepCriteria, "artifact-checks", 2, 3)
-	implementer := record.DeliveryNews{Task: ownText, Items: []record.DeliveryNewsItem{standing, approvedPast},
-		Openings: []record.DeliveryOpening{{Issue: newsRoot, Audience: record.AudienceHolder}}}
+	implementer := record.DeliveryNews{Task: ownText, Items: []record.DeliveryNewsItem{standing, approvedPast}}
 
 	task, carried := r.send(newsRoot, claim.RoleImplementer, implementer)
 
-	if !strings.HasPrefix(task, ownText+"\n\nThe design gate of LEGION-500 opened: a person approved version 5 of its spec document (artifact-spec)") {
-		t.Fatalf("task = %q, want the start's own text, a blank line, then the opened gate sentence", task)
+	if !strings.HasPrefix(task, ownText+"\n\nThe approved design of LEGION-500 changed") {
+		t.Fatalf("task = %q, want the start's own text, a blank line, then what changed", task)
 	}
 	for _, want := range []string{"version 5, since version 3, which your phase last took", `"Design" changed`, `"r2" changed`} {
 		if !strings.Contains(task, want) {
@@ -181,10 +175,10 @@ func TestTheNewsATaskCarriesIsWhatTheRecordSaysAtItsSend(t *testing.T) {
 		}
 	}
 	if strings.Contains(task, "artifact-checks") {
-		t.Fatalf("task = %q, want no word of the Verification document item the gate has approved past", task)
+		t.Fatalf("task = %q, want no word of the Verification document item a person has approved past", task)
 	}
-	if carried == nil || !reflect.DeepEqual(carried.Items, []record.DeliveryNewsItem{standing}) || len(carried.Openings) != 1 {
-		t.Fatalf("the task still carries %+v, want the standing spec item and the opening alone", carried)
+	if carried == nil || !reflect.DeepEqual(carried.Items, []record.DeliveryNewsItem{standing}) {
+		t.Fatalf("the task still carries %+v, want the standing spec item alone", carried)
 	}
 	var queued int
 	if err := r.pool.QueryRow(r.ctx, `select count(*) from outbox where kind = 'design_changes' and issue = $1`, newsRoot).Scan(&queued); err != nil {
@@ -211,17 +205,13 @@ func TestTheNewsATaskCarriesIsWhatTheRecordSaysAtItsSend(t *testing.T) {
 		t.Fatalf("the tester's task = %q carrying %+v, want its own text alone and no news", task, carried)
 	}
 
-	// The writer saves version 6 of the spec after the implementer's task was queued: the gate
-	// closes, and the task sent now says so. The approval of version 5 still stands below it.
-	r.gate(record.DesignStepSpec, "artifact-spec", 6, 5)
-
+	// A writer saves version 6 of the spec after the implementer's task was queued: a draft nobody
+	// has approved, which replaces no approved version (R37), so the task sent now tells the
+	// approval of version 5 as it did and says nothing of version 6.
 	task, carried = r.send(newsRoot, claim.RoleImplementer, implementer)
 
-	if !strings.HasPrefix(task, ownText+"\n\nThe design gate of LEGION-500 closed: version 6 of its spec document (artifact-spec) is with its reviewer") {
-		t.Fatalf("task = %q, want the closed gate sentence, said of the gate at the send", task)
-	}
-	if strings.Contains(task, "opened") || !strings.Contains(task, "version 5, since version 3") {
-		t.Fatalf("task = %q, want no opened sentence and the standing spec item still told", task)
+	if !strings.Contains(task, "version 5, since version 3") || strings.Contains(task, "version 6") {
+		t.Fatalf("task = %q, want the standing spec item still told and nothing of the draft", task)
 	}
 	if carried == nil || !reflect.DeepEqual(carried.Items, []record.DeliveryNewsItem{standing}) {
 		t.Fatalf("the task still carries %+v, want the standing spec item", carried)
@@ -434,10 +424,8 @@ func TestTheRootArchitectsSummaryNamesAParentAwaitingChildrenAsToldNothing(t *te
 }
 
 // A member whose owed news is ask blocks alone is told nothing, and the summary says so: the
-// reconcile raises what its holder took and sends nothing. A member whose holder row also owes the
-// opening is sent a task with it, which says nothing its issue holds changed, so the summary names
-// that member as owed and how its holder is told, never as told nothing.
-func TestTheRootArchitectsSummaryNamesADecisionOnlyMemberOwedTheOpeningAsTold(t *testing.T) {
+// reconcile raises what its holder took and sends nothing.
+func TestTheRootArchitectsSummaryNamesADecisionOnlyMemberAsToldNothing(t *testing.T) {
 	t.Parallel()
 	summaryOfAMemberOwedNoWork(t, record.DesignChanges{
 		VersionPair: record.VersionPair{ArtifactID: "artifact-spec", From: 4, To: 5}, State: record.DesignChangesRead,
@@ -446,9 +434,8 @@ func TestTheRootArchitectsSummaryNamesADecisionOnlyMemberOwedTheOpeningAsTold(t 
 
 // A member whose owed version holds the same text as the one it took is told nothing, as an
 // ask-only one is, and the summary says so in words true of it: the approved version holds
-// the same text, and no ask block is said to have changed. A member whose holder row also owes
-// the opening is named as owed and how its holder is told, as an ask-only one is.
-func TestTheRootArchitectsSummaryNamesAnUnchangedMemberAsToldNothingAndOneOwedTheOpeningAsTold(t *testing.T) {
+// the same text, and no ask block is said to have changed.
+func TestTheRootArchitectsSummaryNamesAnUnchangedMemberAsToldNothing(t *testing.T) {
 	t.Parallel()
 	summaryOfAMemberOwedNoWork(t, record.DesignChanges{
 		VersionPair: record.VersionPair{ArtifactID: "artifact-spec", From: 4, To: 5}, State: record.DesignChangesRead,
@@ -457,9 +444,7 @@ func TestTheRootArchitectsSummaryNamesAnUnchangedMemberAsToldNothingAndOneOwedTh
 
 // summaryOfAMemberOwedNoWork records changes, a pair from version 4 to 5 that changes nothing of
 // the work (record.DesignChanges.WorkUnchanged), and reads the tester's line of the root
-// architect's summary twice: owed no opening, it is told nothing in words true of either such pair;
-// owed the opening, it is owed the version and its next start carries it, and the summary names
-// the pair with no change list, empty or not.
+// architect's summary: it is told nothing, in words true of either such pair.
 func summaryOfAMemberOwedNoWork(t *testing.T, changes record.DesignChanges) {
 	t.Helper()
 	r := newNewsRig(t)
@@ -467,73 +452,23 @@ func summaryOfAMemberOwedNoWork(t *testing.T, changes record.DesignChanges) {
 		return r.records.PutDesignChanges(r.ctx, tx, changes)
 	})
 	const tested = "- LEGION-502, in testing: "
-	line := func(task string) string {
-		t.Helper()
-		for _, line := range strings.Split(task, "\n") {
-			if strings.HasPrefix(line, tested) {
-				return line
-			}
-		}
-		t.Fatalf("summary = %q, want a line for LEGION-502", task)
-		return ""
-	}
-
 	task, _ := r.sendAlone(newsRoot, claim.RoleArchitect, rootSummary())
-	if got, want := line(task), tested+"told nothing: the approved version holds the same text as the one it took, apart from ask blocks."; got != want {
-		t.Fatalf("the tester's line, owed no opening = %q, want %q", got, want)
+	for _, line := range strings.Split(task, "\n") {
+		if !strings.HasPrefix(line, tested) {
+			continue
+		}
+		if want := tested + "told nothing: the approved version holds the same text as the one it took, apart from ask blocks."; line != want {
+			t.Fatalf("the tester's line = %q, want %q", line, want)
+		}
+		return
 	}
-
-	r.inTx(func(tx pgx.Tx) error {
-		return r.records.SettleOpening(r.ctx, tx, newsTested, record.AudienceHolder, "", true)
-	})
-	task, _ = r.sendAlone(newsRoot, claim.RoleArchitect, rootSummary())
-	if got, want := line(task), tested+"owed version 5 of the spec document, since version 4, which its phase last took; "+
-		"the next start of its tester carries it."; got != want {
-		t.Fatalf("the tester's line, owed the opening = %q, want %q", got, want)
-	}
-	if pair := "- The spec document (artifact-spec): version 5, since version 4. "; !strings.Contains(task, pair) || strings.Contains(task, "Dispatch named no") {
-		t.Fatalf("summary = %q, want the pair from version 4 named as %q with no change list", task, pair)
-	}
+	t.Fatalf("summary = %q, want a line for LEGION-502", task)
 }
 
 // rootSummary is the root architect's news-only summary of spec version 5, since version 3.
 func rootSummary() record.DeliveryNews {
 	return record.DeliveryNews{Task: "A person approved a new version of the design of LEGION-500.",
 		Items: []record.DeliveryNewsItem{newsItem(newsRoot, record.AudienceArchitect, record.DesignStepSpec, "artifact-spec", 3, 5)}}
-}
-
-// A summary sent after a later version closed the gate again still tells the architect the
-// approval it names, which stands below the new version, but no member it was owed to is told
-// anything while the gate is closed, and no start will tell it: each such member is told nothing
-// yet, and why, and no line says a task or a start carries its news.
-func TestTheRootArchitectsSummarySentAfterTheGateClosedAgainTellsOwedMembersNothingYet(t *testing.T) {
-	t.Parallel()
-	r := newNewsRig(t)
-	r.gate(record.DesignStepSpec, "artifact-spec", 6, 5)
-
-	task, carried := r.sendAlone(newsRoot, claim.RoleArchitect, rootSummary())
-
-	const nothingYet = "told nothing yet: the gate closed again before this was sent; what it is owed goes once a person approves " +
-		"the version now with its reviewer."
-	for _, want := range []string{
-		"version 5, since version 3, which you last took",
-		"- LEGION-500, in implementing: " + nothingYet,
-		"- LEGION-502, in testing: " + nothingYet,
-		"- LEGION-501, in reviewing: told nothing: only the root's checks changed",
-		"- LEGION-503, in admitted: told nothing: it has not started",
-	} {
-		if !strings.Contains(task, want) {
-			t.Fatalf("summary = %q, want it to say %q", task, want)
-		}
-	}
-	for _, never := range []string{"the next start of", "a task tells"} {
-		if strings.Contains(task, never) {
-			t.Fatalf("summary = %q, want no member said to be told by %q while the gate is closed", task, never)
-		}
-	}
-	if carried == nil || len(carried.Items) != 1 {
-		t.Fatalf("the summary still carries %+v, want its one standing item", carried)
-	}
 }
 
 // Linger holds every member of a tree where it stood, and nothing goes to a lingering tree: a

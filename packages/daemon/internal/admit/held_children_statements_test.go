@@ -94,7 +94,7 @@ func TestOneFactStartsTheChildOfTheTreeWhoseGateIsOpenAndLeavesTheOtherHeld(t *t
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
 		for _, root := range []string{open, closed} {
-			if err := seedDesignIn(context.Background(), t, tx, root); err != nil {
+			if err := seedDesignIn(context.Background(), tx, t, root); err != nil {
 				t.Fatalf("give the plan of %s: %v", root, err)
 			}
 		}

@@ -318,6 +318,9 @@ func TestCapturedApprovedReviewFlowsThroughConsumeToAccepting(t *testing.T) {
 // The third counted review round posts one Dispatch message and sends one pr-blocked notice to
 // the architect. It prompts the planner, implementer, tester and reviewer once each.
 // The fourth round posts no message and prompts nobody, but tells the architect again.
+//
+// The project requires no approval, so the implementer the move back starts is started by the
+// move; the hold an implementation step waits under is approval_wait_test.go's.
 func TestReviewRoundCapPostsOneMessageAndNoticeForTheThirdRound(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -336,7 +339,7 @@ func TestReviewRoundCapPostsOneMessageAndNoticeForTheThirdRound(t *testing.T) {
 			seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
 			seedReturnCounts(t, pool, "LEGION-208", record.ReturnCounts{Rounds: tc.rounds - 1})
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(config.DesignGateOff, nil)
 
 			if _, err := intake.ApplyFact(ctx, pool, "github", "changes-requested", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "changes_requested", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("fix the widget", headOne)}, engine, admissionStub{}); err != nil {
 				t.Fatalf("ApplyFact review: %v", err)
@@ -560,7 +563,9 @@ func assertOutboxCount(t *testing.T, pool *pgxpool.Pool, kind string, want int) 
 // Every forward row short of the close applies through intake with its status, start and notice,
 // and none suspends the worker whose phase it ends: a role stays live from its first assignment
 // until its issue closes. (The merge's row is the close itself, which suspends the tree:
-// TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace.)
+// TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace.) The project requires no
+// approval, so each row's own start is what these rows are read by; the wait an implementation
+// step takes where approval is required is approval_wait_test.go's.
 func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -622,7 +627,7 @@ func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
 			// The root's architect signs off the run of accepting the seed opened (seedAt), which
 			// its route reads (rootsSignOff).
 			fact: func(t *testing.T, pool *pgxpool.Pool) intake.Fact {
-				return rootsSignOff(t, pool, testEngine(config.DesignGateRootIssues, nil), "LEGION-208")
+				return rootsSignOff(t, pool, testEngine(config.DesignGateOff, nil), "LEGION-208")
 			},
 			wantPhase: phase.Retro, wantStatus: "retro", wantOutbox: []string{"dispatch_status", "supervise"},
 		},
@@ -637,7 +642,7 @@ func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
 			if tc.setup != nil {
 				tc.setup(t, pool)
 			}
-			if _, err := intake.ApplyFact(context.Background(), pool, "fact", tc.name, tc.fact(t, pool), testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+			if _, err := intake.ApplyFact(context.Background(), pool, "fact", tc.name, tc.fact(t, pool), testEngine(config.DesignGateOff, nil), admissionStub{}); err != nil {
 				t.Fatalf("ApplyFact: %v", err)
 			}
 			var gotPhase, gotStatus string
@@ -695,7 +700,7 @@ func TestEveryBackwardEdgeAppliesThroughIntake(t *testing.T) {
 				role := recordtest.LineRole(from)
 				seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "backward", Phase: from, Generation: 1, Status: "in_progress", Rank: "U"}, from)
 				seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: role, Claim: "claim"})
-				engine := testEngine(config.DesignGateRootIssues, nil)
+				engine := testEngine(config.DesignGateOff, nil)
 				move := intake.BackwardMove{Issue: "LEGION-208", Requester: role, To: to, Reason: "correct"}
 				if role == claim.RoleArchitect {
 					move = rootsMoveBack(t, pool, engine, "LEGION-208", to, "correct")
@@ -1070,7 +1075,7 @@ func TestABackwardMoveOfAMergedIssueIsRefused(t *testing.T) {
 				pr.Base, pr.MergedIntoIssueBase = "legion/LEGION-300", true
 			}
 			seedPR(t, pool, pr)
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(config.DesignGateOff, nil)
 			move := intake.BackwardMove{Issue: "LEGION-208", Requester: role, To: tc.to, Reason: "the spec changed"}
 			if role == claim.RoleArchitect {
 				// An architect's request names the claim, the generation and the run of accepting

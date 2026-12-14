@@ -256,14 +256,14 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 			if err != nil {
 				t.Fatalf("list the project's issues: %v", err)
 			}
-			facts, err := record.ReadLineFacts(ctx, tx, records, testProject, issues, admission.engine.GatedSteps())
+			facts, err := record.ReadLineFacts(ctx, tx, records, testProject, issues)
 			if err != nil {
 				t.Fatalf("read the line facts: %v", err)
 			}
-			if !record.CanWaitOnPerson(stored, facts.Gates[stored.Tree], true) {
-				t.Fatalf("the root whose gate has never opened may wait on no person, want it able to: the row it kept is what says the daemon started it")
+			if !record.CanWaitOnPerson(stored, facts.IsDesigned(stored.Tree), true) {
+				t.Fatalf("the root whose design is not complete may wait on no person, want it able to: the row it kept is what says the daemon started it")
 			}
-			waits, err := record.WaitsForSlot(ctx, tx, records, stored, admission.engine.GatedSteps())
+			waits, err := record.WaitsForSlot(ctx, tx, records, stored)
 			if err != nil {
 				t.Fatalf("read whether %s waits for its slot: %v", root, err)
 			}

@@ -168,7 +168,7 @@ func TestTheArchitectStalledArmsCountNoTimeAPauseHeldTheProject(t *testing.T) {
 	seedArchitectWakeRoot(t, pool, fixture)
 
 	fixture = architectWakeRoot(unsent)
-	fixture.registered, fixture.state, fixture.confirmed = true, supervise.StateSuspended, false
+	fixture.designed, fixture.state, fixture.confirmed = true, supervise.StateSuspended, false
 	fixture.admittedAt, fixture.raisedAt, fixture.queuedAt = before, before, before
 	seedArchitectWakeRoot(t, pool, fixture)
 	if _, err := pool.Exec(ctx, `update claims set suspended_by = $2 where token = $1`,
@@ -177,12 +177,12 @@ func TestTheArchitectStalledArmsCountNoTimeAPauseHeldTheProject(t *testing.T) {
 	}
 
 	fixture = architectWakeRoot(unclaimed)
-	fixture.registered, fixture.claimed, fixture.task = true, false, false
+	fixture.designed, fixture.claimed, fixture.task = true, false, false
 	fixture.admittedAt, fixture.raisedAt = before, before
 	seedArchitectWakeRoot(t, pool, fixture)
 
 	fixture = architectWakeRoot(failed)
-	fixture.registered, fixture.state, fixture.task = true, supervise.StateFailed, false
+	fixture.designed, fixture.state, fixture.task = true, supervise.StateFailed, false
 	fixture.admittedAt, fixture.raisedAt = before, before
 	seedArchitectWakeRoot(t, pool, fixture)
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -253,10 +253,10 @@ func TestTheArchitectStalledArmsCountNoTimeAPauseHeldTheProject(t *testing.T) {
 		t.Fatalf("the architect wakes of %s eleven minutes after the pause = %q, want none: the gate's bound is 90 minutes", slow, reasons)
 	}
 
-	now = ended.Add(pastTheGate)
+	now = ended.Add(pastTheDesign)
 	applySweep(t, pool, admission, "after-the-pause-2")
-	floored(slow, []record.ArchitectStallArm{record.ArchitectSlowBeforeGate},
-		"it has stood at admitted with no gate step past the gate's bound since the pause ended")
+	floored(slow, []record.ArchitectStallArm{record.ArchitectSlowDesign},
+		"it has stood at admitted with no plan given past the design bound since the pause ended")
 	for _, root := range []string{unsent, unclaimed, failed} {
 		if reasons := architectWakes(t, pool, root); len(reasons) != 1 {
 			t.Fatalf("the architect wakes of %s = %q, want the one told already", root, reasons)
@@ -328,7 +328,7 @@ func TestTheTookNothingArmCountsNoTimeBeforeTheArchitectsLetOut(t *testing.T) {
 			endTestPause(t, pool, pauseTestProject(t, pool, began), ended)
 			const root = "LEGION-880"
 			fixture := architectWakeRoot(root)
-			fixture.registered, fixture.state, fixture.lastReady = true, tc.state, tc.lastReady
+			fixture.designed, fixture.state, fixture.lastReady = true, tc.state, tc.lastReady
 			fixture.admittedAt, fixture.raisedAt, fixture.queuedAt, fixture.confirmed = tc.admitted, tc.admitted, tc.queued, false
 			seedArchitectWakeRoot(t, pool, fixture)
 
@@ -442,7 +442,7 @@ func TestTheGateArmCountsNoTimeBeforeTheArchitectsLetOut(t *testing.T) {
 			}
 
 			now = tc.from.Add(91 * time.Minute)
-			want := []record.ArchitectStallArm{record.ArchitectSlowBeforeGate}
+			want := []record.ArchitectStallArm{record.ArchitectSlowDesign}
 			if arms := architectStallArmsOf(t, pool, admission, root); !slices.Equal(arms, want) {
 				t.Fatalf("the state's reading of %s 91 minutes after %s names the arms %v, want %v: %s", root, tc.from, arms, want, tc.why)
 			}
@@ -487,7 +487,7 @@ func TestTheGateArmTellsOfAnEntryNoTurnOfTheArchitectConfirmed(t *testing.T) {
 		}
 	})
 
-	want := []record.ArchitectStallArm{record.ArchitectSlowBeforeGate}
+	want := []record.ArchitectStallArm{record.ArchitectSlowDesign}
 	why := "no turn of the architect has confirmed a task of the root's entry in the 91 minutes since its admission, which the wake pacing does not explain"
 	if arms := architectStallArmsOf(t, pool, admission, root); !slices.Equal(arms, want) {
 		t.Fatalf("the state's reading of %s names the arms %v, want %v: %s", root, arms, want, why)

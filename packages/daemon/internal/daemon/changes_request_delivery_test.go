@@ -223,8 +223,8 @@ func soleNoticeRow(t *testing.T, pool *store.Pool, kind record.NoticeKind) queue
 // first attempt finds no session holding the controller's role, and waits; the person's approval
 // of the version reviewed lands; the registered controller session takes the role and the next
 // attempt runs. The review and the approval reach the engine as Dispatch's artifact events do,
-// and a gate's move to another document as register_gate's registration does, on a running tree
-// whose architect's claim failed, so every row is one the workflow and the relay write.
+// and a step's move to another document as the approval seed's read of Dispatch does, on a running
+// tree whose architect's claim failed, so every row is one the workflow and the relay write.
 //
 // Where the approval followed the request, the request's row finishes with nothing published and
 // one line naming the row, the issue, the root, the ref and both versions, and the approval's own
@@ -232,12 +232,10 @@ func soleNoticeRow(t *testing.T, pool *store.Pool, kind record.NoticeKind) queue
 // relayed or after, when the decision kept on the document's reference is the approval in the
 // request's place (record.Store.AddParkedDecision): what is kept beside the row decides nothing.
 // The controls are a request no approval followed, one Dispatch recorded after the person's
-// approval of the same version, and one on a document the step's gate has since left for another,
-// which the person approved at the version reviewed: each is told, since the review's mark and
-// its document, not the version alone, decide whether the approval answered it. Where the request
-// came after the approval, the approval's own relay is not told: the request cleared it from the
-// gate before the relay asked, so it is no longer the person's word, and the one predicate answers
-// a relayed approval as it answers every approval.
+// approval of the same version, which that approval does not answer, and one on a document the
+// step has since left for another, which the person approved at the version reviewed: each is
+// told, since the review's mark and its document, not the version alone, decide whether the
+// approval answered it.
 func TestAChangesRequestRelayedToTheControllerIsNotToldOnceApproved(t *testing.T) {
 	t.Parallel()
 	reviewed := time.Date(2026, 11, 19, 9, 0, 0, 0, time.UTC)
@@ -249,7 +247,7 @@ func TestAChangesRequestRelayedToTheControllerIsNotToldOnceApproved(t *testing.T
 	}
 	approved := approval(9, reviewed.Add(5*time.Minute))
 	earlier := approval(7, reviewed.Add(-5*time.Minute))
-	moved := movedGate(reviewed.Add(5 * time.Minute))
+	moved := movedDocument(reviewed.Add(5 * time.Minute))
 	changesKind := record.DecisionDesignChangesRequested
 	approvalKind := record.DecisionDesignApproved
 	for _, tc := range []struct {
@@ -257,13 +255,11 @@ func TestAChangesRequestRelayedToTheControllerIsNotToldOnceApproved(t *testing.T
 		// queued are the facts applied before the relay's first attempt, and waited those
 		// applied while its row waits for the controller. told is every decision the controller
 		// is then told, in order. keptFirst has the approval's own notice relayed, and kept in
-		// the request's place, before the request's row runs again. cleared is an approval whose
-		// relay finds the request has cleared it from the gate.
+		// the request's place, before the request's row runs again.
 		queued, waited []intake.Fact
 		told           []record.DecisionKind
 		superseded     bool
 		keptFirst      bool
-		cleared        bool
 	}{
 		{name: "the person approved the reviewed version after the request",
 			queued: []intake.Fact{changes}, waited: []intake.Fact{approved},
@@ -276,8 +272,8 @@ func TestAChangesRequestRelayedToTheControllerIsNotToldOnceApproved(t *testing.T
 			told:   []record.DecisionKind{changesKind}},
 		{name: "the request came after the person's approval",
 			queued: []intake.Fact{earlier, changes},
-			told:   []record.DecisionKind{changesKind}, cleared: true},
-		{name: "the gate moved to another document the person approved at the version reviewed",
+			told:   []record.DecisionKind{approvalKind, changesKind}},
+		{name: "the step moved to another document the person approved at the version reviewed",
 			queued: []intake.Fact{changes}, waited: []intake.Fact{moved},
 			told: []record.DecisionKind{changesKind, approvalKind}},
 	} {
@@ -287,14 +283,14 @@ func TestAChangesRequestRelayedToTheControllerIsNotToldOnceApproved(t *testing.T
 			records := record.NewStore()
 			noticeTree(t, pool, records, false)
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-				return records.PutGate(ctx, tx, record.DesignGate{Issue: "LEGION-1", Step: record.DesignStepSpec, ArtifactID: "artifact-1", LatestVersion: 3})
+				return records.PutApproval(ctx, tx, record.DesignApproval{Issue: "LEGION-1", Step: record.DesignStepSpec, ArtifactID: "artifact-1"})
 			}); err != nil {
-				t.Fatalf("register the spec gate at version 3: %v", err)
+				t.Fatalf("record the spec document of LEGION-1: %v", err)
 			}
 			// One clock for the engine and the outbox: the rows the engine queues come due by it,
 			// and the waiting row's backoff counts from it. The facts applied while the row waits
 			// land a minute after it waited, so that row is due before the notice they queue, and
-			// asks the gate while the decision kept for it is still the request. Where the
+			// asks the record while the decision kept for it is still the request. Where the
 			// approval is kept first, they land at the moment the row waited, so their notice is
 			// due while the row's backoff still holds it.
 			clock := reviewed.Add(time.Hour)
@@ -359,13 +355,6 @@ func TestAChangesRequestRelayedToTheControllerIsNotToldOnceApproved(t *testing.T
 			if told := controllerDecisions(publisher); !slices.Equal(told, tc.told) {
 				t.Fatalf("told the controller %v, want %v; log %s", told, tc.told, logged.String())
 			}
-			// An approval's relay that finds the gate holds no approval names no version that
-			// replaced it: the line says the gate no longer holds it, and names no approved version.
-			unheld := textLines(logged.String(), `msg="outbox parked decision not relayed: the gate no longer holds the approval it reports"`)
-			if tc.cleared != (len(unheld) == 1) || tc.cleared && (!strings.Contains(unheld[0], "version=3") || strings.Contains(unheld[0], "approved=")) {
-				t.Fatalf("logged %q, want one line that the gate no longer holds the approval (%t), naming version 3 and no approved version",
-					unheld, tc.cleared)
-			}
 			dropped := textLines(logged.String(), `msg="outbox relayed changes request finished without publishing`)
 			if !tc.superseded {
 				if len(dropped) != 0 {
@@ -384,9 +373,9 @@ func TestAChangesRequestRelayedToTheControllerIsNotToldOnceApproved(t *testing.T
 
 // A person's changes request the outbox still holds when a clear of its generation runs is
 // finished by that clear, unpublished, once the person's approval followed it
-// (dispatch://INFRA-3136/spec R2): the clear deletes the issue's gates, the only record of that
-// approval, so the request's next attempt, asked of no gate, would read as the person's word
-// again. The request waits for its tree's architect, whose role no session holds, or, relayed
+// (dispatch://INFRA-3136/spec R2): the clear deletes the issue's approvals, the only record of
+// that approval, so the request's next attempt, asked of no approval, would read as the person's
+// word again. The request waits for its tree's architect, whose role no session holds, or, relayed
 // because that architect's claim failed, for the controller, whose role no session holds; the
 // person's approval of the version reviewed lands; the generation is cleared, of the tree as a
 // re-admission clears it (workflow.Engine.ClearTreeGeneration) or of the issue alone
@@ -394,7 +383,7 @@ func TestAChangesRequestRelayedToTheControllerIsNotToldOnceApproved(t *testing.T
 // is told to nobody, the clear writes one Info line naming the row, the issue, the root, the ref
 // and both versions, and the approval's own notice still goes. A runner that held the relay's
 // lease through the clear finishes it unpublished too, since it reads its lease in the snapshot
-// it asks the gates in. The controls are requests no approval followed, which the clear leaves
+// it asks the approvals in. The controls are requests no approval followed, which the clear leaves
 // and their holder is told.
 func TestAQueuedChangesRequestAClearFindsApprovedIsToldToNobody(t *testing.T) {
 	t.Parallel()
@@ -405,15 +394,15 @@ func TestAQueuedChangesRequestAClearFindsApprovedIsToldToNobody(t *testing.T) {
 	approved := intake.DispatchArtifact{Key: "LEGION-1", ArtifactID: "artifact-1",
 		Kind: intake.DispatchArtifactApproved, Version: 3, Actor: alice,
 		Mark: record.EventMark{Seq: 9, At: reviewed.Add(5 * time.Minute)}}
-	clearTree := func(ctx context.Context, tx pgx.Tx, engine *workflow.Engine, at time.Time) error {
-		return engine.ClearTreeGeneration(ctx, tx, "LEGION-1", 1, at)
+	clearTree := func(ctx context.Context, tx pgx.Tx, engine *workflow.Engine) error {
+		return engine.ClearTreeGeneration(ctx, tx, "LEGION-1", 1)
 	}
-	clearIssue := func(ctx context.Context, tx pgx.Tx, engine *workflow.Engine, at time.Time) error {
+	clearIssue := func(ctx context.Context, tx pgx.Tx, engine *workflow.Engine) error {
 		issue, err := record.NewStore().Issue(ctx, tx, "LEGION-1")
 		if err != nil {
 			return err
 		}
-		return engine.ClearGeneration(ctx, tx, *issue, at)
+		return engine.ClearGeneration(ctx, tx, *issue)
 	}
 	for _, tc := range []struct {
 		name string
@@ -421,7 +410,7 @@ func TestAQueuedChangesRequestAClearFindsApprovedIsToldToNobody(t *testing.T) {
 		// approved has the person approve it before the clear, and leased has a runner hold the
 		// relay's lease through the clear and then run it.
 		relayed, approved, leased bool
-		clear                     func(context.Context, pgx.Tx, *workflow.Engine, time.Time) error
+		clear                     func(context.Context, pgx.Tx, *workflow.Engine) error
 	}{
 		{name: "for the architect, approved, then the tree's clear", approved: true, clear: clearTree},
 		{name: "for the architect, approved, then the issue's clear", approved: true, clear: clearIssue},
@@ -440,10 +429,10 @@ func TestAQueuedChangesRequestAClearFindsApprovedIsToldToNobody(t *testing.T) {
 			records := record.NewStore()
 			noticeTree(t, pool, records, false)
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-				return records.PutGate(ctx, tx, record.DesignGate{Issue: "LEGION-1",
-					Step: record.DesignStepSpec, ArtifactID: "artifact-1", LatestVersion: 3})
+				return records.PutApproval(ctx, tx, record.DesignApproval{Issue: "LEGION-1",
+					Step: record.DesignStepSpec, ArtifactID: "artifact-1"})
 			}); err != nil {
-				t.Fatalf("register the spec gate at version 3: %v", err)
+				t.Fatalf("record the spec document of LEGION-1: %v", err)
 			}
 			clock := reviewed.Add(time.Hour)
 			now := func() time.Time { return clock }
@@ -499,7 +488,7 @@ func TestAQueuedChangesRequestAClearFindsApprovedIsToldToNobody(t *testing.T) {
 				held.LeaseToken = leaseOutboxRow(t, pool, request.id)
 			}
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-				return tc.clear(ctx, tx, engine, clock)
+				return tc.clear(ctx, tx, engine)
 			}); err != nil {
 				t.Fatalf("clear the generation: %v", err)
 			}
@@ -579,17 +568,17 @@ func TestAQueuedChangesRequestAClearFindsApprovedIsToldToNobody(t *testing.T) {
 // asked whether the request is still the person's word they answer alike
 // (dispatch://INFRA-3136/spec R2): the kept row holds the document reviewed, as the relay does
 // (record.ParkedDecision.Artifact, record.Notice.Artifact), so the approval of a document the
-// step's gate has moved to answers no review of the one it left, for either. The request is on
+// step has moved to answers no review of the one it left, for either. The request is on
 // artifact-1 at version 3, and the architect's claim failed, so the outbox relays it and the relay
-// waits for the controller's role. The gate moves to artifact-2, which the person approved at
-// version 3 after the request (movedGate), and the generation is cleared, of the tree or of the
-// issue alone, which asks the kept row and the queued relay before it deletes the gates
+// waits for the controller's role. The step moves to artifact-2, which the person approved at
+// version 3 after the request (movedDocument), and the generation is cleared, of the tree or of
+// the issue alone, which asks the kept row and the queued relay before it deletes the approvals
 // (workflow.Engine.ClearGeneration). The request stands for both: it is still kept, under the
 // document reviewed, its relay is still queued, and once the registered controller session holds
 // the controller's role the controller is told it before the approval. The negative control is a
 // kept row asked of its step alone, which the approval of artifact-2 answers: the clear forgets it
 // while the relay stands.
-func TestAKeptAndARelayedChangesRequestStandAlikeOnceTheGateLeavesTheirDocument(t *testing.T) {
+func TestAKeptAndARelayedChangesRequestStandAlikeOnceTheStepLeavesTheirDocument(t *testing.T) {
 	t.Parallel()
 	reviewed := time.Date(2026, 11, 19, 9, 0, 0, 0, time.UTC)
 	changes := intake.DispatchArtifact{Key: "LEGION-1", ArtifactID: "artifact-1",
@@ -597,17 +586,17 @@ func TestAKeptAndARelayedChangesRequestStandAlikeOnceTheGateLeavesTheirDocument(
 		Actor: alice, Mark: record.EventMark{Seq: 8, At: reviewed}}
 	for _, tc := range []struct {
 		name  string
-		clear func(context.Context, pgx.Tx, *workflow.Engine, time.Time) error
+		clear func(context.Context, pgx.Tx, *workflow.Engine) error
 	}{
-		{name: "the tree's clear", clear: func(ctx context.Context, tx pgx.Tx, engine *workflow.Engine, at time.Time) error {
-			return engine.ClearTreeGeneration(ctx, tx, "LEGION-1", 1, at)
+		{name: "the tree's clear", clear: func(ctx context.Context, tx pgx.Tx, engine *workflow.Engine) error {
+			return engine.ClearTreeGeneration(ctx, tx, "LEGION-1", 1)
 		}},
-		{name: "the issue's clear", clear: func(ctx context.Context, tx pgx.Tx, engine *workflow.Engine, at time.Time) error {
+		{name: "the issue's clear", clear: func(ctx context.Context, tx pgx.Tx, engine *workflow.Engine) error {
 			issue, err := record.NewStore().Issue(ctx, tx, "LEGION-1")
 			if err != nil {
 				return err
 			}
-			return engine.ClearGeneration(ctx, tx, *issue, at)
+			return engine.ClearGeneration(ctx, tx, *issue)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -616,10 +605,10 @@ func TestAKeptAndARelayedChangesRequestStandAlikeOnceTheGateLeavesTheirDocument(
 			records := record.NewStore()
 			noticeTree(t, pool, records, false)
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-				return records.PutGate(ctx, tx, record.DesignGate{Issue: "LEGION-1",
-					Step: record.DesignStepSpec, ArtifactID: "artifact-1", LatestVersion: 3})
+				return records.PutApproval(ctx, tx, record.DesignApproval{Issue: "LEGION-1",
+					Step: record.DesignStepSpec, ArtifactID: "artifact-1"})
 			}); err != nil {
-				t.Fatalf("register the spec gate at version 3: %v", err)
+				t.Fatalf("record the spec document of LEGION-1: %v", err)
 			}
 			clock := reviewed.Add(time.Hour)
 			now := func() time.Time { return clock }
@@ -662,9 +651,9 @@ func TestAKeptAndARelayedChangesRequestStandAlikeOnceTheGateLeavesTheirDocument(
 			}
 
 			clock = clock.Add(time.Minute)
-			applyFacts(t, pool, engine, []intake.Fact{movedGate(reviewed.Add(5 * time.Minute))})
+			applyFacts(t, pool, engine, []intake.Fact{movedDocument(reviewed.Add(5 * time.Minute))})
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-				return tc.clear(ctx, tx, engine, clock)
+				return tc.clear(ctx, tx, engine)
 			}); err != nil {
 				t.Fatalf("clear the generation: %v", err)
 			}

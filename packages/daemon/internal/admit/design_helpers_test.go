@@ -36,7 +36,7 @@ func seedDesign(t *testing.T, pool *pgxpool.Pool, root string, at time.Time) {
 // seedDesignIn is seedDesign inside a transaction a caller holds, for a fixture that writes the
 // root's own record in that same transaction: it reads the generation the record now holds and
 // gives the plan at reviewedAt.
-func seedDesignIn(ctx context.Context, t *testing.T, tx pgx.Tx, root string) error {
+func seedDesignIn(ctx context.Context, tx pgx.Tx, t *testing.T, root string) error {
 	t.Helper()
 	stored, err := record.NewStore().Issue(ctx, tx, root)
 	if err != nil {

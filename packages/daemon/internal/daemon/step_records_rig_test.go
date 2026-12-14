@@ -312,7 +312,7 @@ func stepRecordsPullRequest(issue string, number int) record.PullRequest {
 }
 
 // seed records the issue as the daemon holds it the moment its architect's spec is approved: a
-// root handed to Legion at admitted, its gate opened on spec, its primary document, which the
+// root handed to Legion at admitted, the record's cache of spec, its primary document, which the
 // person approved at version 1, its lifecycle under the workflow and its architect's claim a
 // launch a previous daemon began and never recorded, which the boot relaunches.
 // Its pull request is recorded open at stepRecordsHead, which GitHub reports clean, so a review
@@ -330,8 +330,8 @@ func (r *stepRecordsRig) seed(rank string, seq int64, spec string) {
 		}); err != nil {
 			return err
 		}
-		if err := r.records.PutGate(ctx, tx, record.DesignGate{
-			Issue: r.key, ArtifactID: spec, LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true,
+		if err := r.records.PutApproval(ctx, tx, record.DesignApproval{
+			Issue: r.key, Step: record.DesignStepSpec, ArtifactID: spec, ApprovedVersion: &approved, ApprovedMark: record.EventMark{Seq: seq},
 		}); err != nil {
 			return err
 		}

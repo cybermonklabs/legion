@@ -836,7 +836,7 @@ describe("the control's adaptations", () => {
   });
 
   test("leave the copied files as they are where the base holds every seam", () => {
-    const run = controlCompat(true, true, true, true);
+    const run = controlCompat(() => true);
     expect(run.code).toBe(0);
     expect(run.err).toBe("");
     const copied = partOneDriverFiles.map((path) => readFileSync(join(run.tree, path), "utf8"));

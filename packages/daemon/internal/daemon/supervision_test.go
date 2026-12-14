@@ -1525,15 +1525,15 @@ func TestRunRelaunchesAStaleAddressChargingNothing(t *testing.T) {
 // Every architect's addressing joins the models a role of its plan can name (ModelsFragment): the
 // deployment's listed models, each in the file's order, or the fragment of a deployment that lists
 // none. The fragment follows the rest of the addressing; a root architect's addressing then ends
-// with its design gate's line, then the project's production check, and a sub-architect's with the
-// production check alone. No other launch is told the models.
+// with the approval steps its project requires, then the project's production check, and a
+// sub-architect's with the production check alone. No other launch is told the models.
 func TestAnArchitectsAddressingJoinsTheListedModelsInTheirOrder(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	gate := DesignGateFragment(config.DesignGateRootIssues.Steps())
+	approvals := ApprovalStepsFragment(config.DesignGateRootIssues.Steps())
 	addressing := func(models []string, issue string, role claim.Role) string {
 		t.Helper()
 		token, err := claim.NewToken("s1", issue, role)
@@ -1550,8 +1550,8 @@ func TestAnArchitectsAddressingJoinsTheListedModelsInTheirOrder(t *testing.T) {
 	}
 
 	root := addressing([]string{"m-one", "m-two"}, "S1-1", claim.RoleArchitect)
-	if want := " " + ModelsFragment([]string{"m-one", "m-two"}) + " " + gate + " " + ProductionCheckFragment(""); !strings.HasSuffix(root, want) {
-		t.Errorf("the root architect's addressing = %q, want it to end with %q: the models, then the design gate's line and the production check", root, want)
+	if want := " " + ModelsFragment([]string{"m-one", "m-two"}) + " " + approvals + " " + ProductionCheckFragment(""); !strings.HasSuffix(root, want) {
+		t.Errorf("the root architect's addressing = %q, want it to end with %q: the models, then the approval steps and the production check", root, want)
 	}
 	reversed := addressing([]string{"m-two", "m-one"}, "S1-2", claim.RoleArchitect)
 	if want := " " + ModelsFragment([]string{"m-two", "m-one"}) + " " + ProductionCheckFragment(""); !strings.HasSuffix(reversed, want) {
@@ -1573,7 +1573,7 @@ func TestAnArchitectsAddressingJoinsTheListedModelsInTheirOrder(t *testing.T) {
 // its step and, where the settings give one, the model its agent starts with. An architect under
 // another deployment is told that deployment's roles and none of these, one under a deployment
 // that defines no role is told none of them, and no other launch is told the deployment's roles.
-// A root architect's addressing still ends with its design gate's line, then the project's
+// A root architect's addressing still ends with the approval steps its project requires, then the
 // production check (ProductionCheckFragment), which every architect is told last. The test holds
 // the values the settings give, not the words that carry them.
 func TestTheOwnersPromptListsTheDeploymentsRoles(t *testing.T) {
@@ -1587,7 +1587,7 @@ func TestTheOwnersPromptListsTheDeploymentsRoles(t *testing.T) {
 		{Name: "audit", Type: "security", PromptFile: "/etc/legion/audit.md"},
 	}
 	other := []config.Role{{Name: "critic", Type: "review", PromptFile: "/etc/legion/critic.md", Model: "critic-model"}}
-	gate := DesignGateFragment(config.DesignGateRootIssues.Steps())
+	approvals := ApprovalStepsFragment(config.DesignGateRootIssues.Steps())
 	addressing := func(roles []config.Role, issue string, role claim.Role) string {
 		t.Helper()
 		token, err := claim.NewToken("s1", issue, role)
@@ -1630,7 +1630,7 @@ func TestTheOwnersPromptListsTheDeploymentsRoles(t *testing.T) {
 		}
 	}
 	root := addressing(deployed, "S1-1", claim.RoleArchitect)
-	if check := " " + gate + " " + ProductionCheckFragment(""); !strings.HasSuffix(root, check) {
+	if check := " " + approvals + " " + ProductionCheckFragment(""); !strings.HasSuffix(root, check) {
 		t.Errorf("the root architect's addressing = %q, want it to end with %q", root, check)
 	}
 	tester := addressing(deployed, "S1-2", claim.RoleTester)

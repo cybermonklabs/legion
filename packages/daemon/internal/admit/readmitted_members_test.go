@@ -133,7 +133,7 @@ func runningTree(t *testing.T, pool *pgxpool.Pool, cleaned bool) {
 // openRootGate records the root's spec approved at version 3 and its gate opened at every step.
 func openRootGate(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	seedGate(t, pool, record.DesignGate{Issue: rmRoot, ArtifactID: "artifact-300", LatestVersion: 3, ApprovedVersion: new(3), EverOpened: true})
+	seedDesign(t, pool, rmRoot, reviewedAt)
 }
 
 // registerApprovedSpec starts the root's architect and applies its register_gate of the spec a
@@ -147,8 +147,7 @@ func registerApprovedSpec(t *testing.T, pool *pgxpool.Pool, admission *Admission
 	if states := claimStates(t, pool); states[string(architectToken(t, rmRoot))] != "ready" {
 		t.Fatalf("the claims = %v, want %s's architect started before it registers its spec", states, rmRoot)
 	}
-	applyFact(t, pool, admission, id, intake.GateRegistered{Issue: rmRoot, ArtifactID: "artifact-300", Version: 3, ApprovedVersion: 3,
-		ApprovedMark: record.EventMark{Seq: 9, At: reviewedAt}})
+	applyFact(t, pool, admission, id, intake.PlanGiven{Issue: rmRoot, Generation: issue(t, pool, rmRoot).Generation})
 }
 
 // promoteRoot frees LEGION-750's slot, which promotes the waiting root.

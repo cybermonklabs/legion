@@ -38,7 +38,7 @@ func seedLiveTree(t *testing.T, pool *pgxpool.Pool) {
 		root.Phase, root.LastDispatchSeq = phase.Implementing, 1
 		for _, put := range []error{
 			seedPut(ctx, tx, records, *root),
-			seedDesignIn(ctx, t, tx, bootRoot),
+			seedDesignIn(ctx, tx, t, bootRoot),
 		} {
 			if put != nil {
 				t.Fatalf("seed the live tree: %v", put)

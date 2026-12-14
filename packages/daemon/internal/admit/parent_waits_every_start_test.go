@@ -1114,7 +1114,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		if len(posts) != 1 || !strings.HasPrefix(posts[0].Body, opens) {
 			t.Fatalf("messages = %+v, want the cap's one, opening with %q", posts, opens)
 		}
-		capped := gateNotices(t, pool, spParent, "pr-blocked")
+		capped := issueNotices(t, pool, spParent, "pr-blocked")
 		if len(capped) != 1 || capped[0].Role != claim.RoleArchitect {
 			t.Fatalf("pr-blocked notices = %+v, want one to the architect", capped)
 		}
@@ -1241,9 +1241,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		// closed, its document's latest version 3 above the approved version 2.
 		{name: "a tree whose design gate is closed at a version above the approved one holds the start", status: "backlog",
 			seed: func(t *testing.T, pool *pgxpool.Pool) {
-				approved := 2
-				seedGate(t, pool, record.DesignGate{Issue: spParent, ArtifactID: "5b0c2d7e-1f43-4a8e-9c6d-2e7f1a3b8d40", LatestVersion: 3,
-					ApprovedVersion: &approved, EverOpened: true})
+				seedDesign(t, pool, spParent, reviewedAt)
 				seedMirrorChild(t, pool, spChild, "backlog", spParent)
 			}},
 	} {

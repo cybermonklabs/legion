@@ -852,6 +852,26 @@ func applyVersion(t *testing.T, store *Store, version int) {
 	}
 }
 
+// applyAfter applies, in stamp order, each embedded migration stamped above version, so a fixture
+// built with migrateThrough below one migration still reads through this release's readers, which
+// name columns the migrations above it add. It leaves the one stamped version unapplied: that is
+// the migration such a fixture is built to meet.
+func applyAfter(t *testing.T, store *Store, version int) {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	for _, migration := range all {
+		if migration.Version <= version {
+			continue
+		}
+		if _, err := store.apply(context.Background(), migration); err != nil {
+			t.Fatalf("apply %s: %v", migration.Name, err)
+		}
+	}
+}
+
 // phaseRowOf is the phases row of role on issue, read through st as the record reads a role's row
 // now where no run raised an entry (record.RoleRowNowRun over no runs: the row with the highest entry,
 // which the releases these migrations meet raised on the row, of rows level on it the later step),
