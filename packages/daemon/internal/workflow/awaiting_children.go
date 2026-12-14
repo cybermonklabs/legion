@@ -824,9 +824,8 @@ func undeliveredStart(issue record.Issue, at phase.Phase, role claim.Role, owed 
 //     then writes the issue once, as for every return, where its tasks put it with that task at
 //     step, and writes the status of that phase once. After that write, the task stops at step
 //     as stop_task stops it, naming the step and the role (stopLostRole), on its scope read again
-//     (scopeAgain). Where no other task of the issue runs, the stop holds the issue from step and
-//     keeps the status the return wrote; where another task runs, the issue stands where its tasks
-//     then put it, as after every stop_task. The task's owner is told once. Only a rebuilt return
+//     (scopeAgain). A stop holds nothing, so the issue stands where its tasks then put it, as
+//     after every stop_task, and keeps the status the return wrote. The task's owner is told once. Only a rebuilt return
 //     lands on such a step: a step that runs as a phase of its own is one of Legion's own roles,
 //     which every deployment defines, and a role of a deployment's own runs as step. Nothing below
 //     is made for that task (childrenBack.stopped): no task is built, no handoff cleared and no

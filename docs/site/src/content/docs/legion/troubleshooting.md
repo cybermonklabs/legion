@@ -2370,7 +2370,7 @@ the reviewer, where the merge follows its technical review, or, at `step`, the r
 deployment whose step runs, is told to stop writing the workspace and not to complete its phase at
 the old head, and is then told the new head, and `workflow: the merge forward landed` names both
 heads.
-At `step`, a role the deployment no longer defines is told neither, since its task stays stopped until the role is defined again.
+At `step`, a role the deployment no longer defines is told neither, since its task stays stopped until its owner gives a later version of the plan that changes it.
 A hold or a landed queued for such a role before the restart that dropped it is not sent either: the
 restarted daemon logs `outbox merge-forward message finished undelivered: the workflow no longer
 delivers it` with `why` naming `the deployment no longer defines the role <role>`, and the role's

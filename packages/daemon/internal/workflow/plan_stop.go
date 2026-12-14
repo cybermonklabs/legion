@@ -528,26 +528,71 @@ func (e *Engine) restartTask(ctx context.Context, tx pgx.Tx, s TaskScope, before
 }
 
 // restartPlace is where a stopped task that stood at stopped, whose steps were before and are
-// after once a later version changed it, starts again (restartTask): the earliest step whose role,
-// agent key or type differs at its position, where that comes before stopped, else stopped itself,
-// and its last step where stopped lies past it. A task that stood at no act, as a new task of a
-// later version does, starts at its first step.
+// after once a later version changed it, starts again (restartTask). Steps are matched by what
+// they are, their role, agent key and type, on a longest common run of the two lists
+// (keptSteps), so a step the version only moved up or down keeps its work. The place is the
+// earliest step of after that the version added or altered (one with no match) before the
+// stopped step, else the stopped step at its position in after; where the version removed the
+// stopped step, the next step that stays, and where it removed every step from there on, the
+// task's last step. A task stopped at its retro or its merge stands past every step: it starts at
+// the earliest step the version added or altered, else where it stopped. A task that stood at no
+// act, as a new task of a later version does, starts at its first step.
 func restartPlace(before, after []record.PlanStep, stopped record.TaskPlace) record.TaskPlace {
 	if !stopped.Started() {
 		return record.TaskPlace{Kind: record.PlaceStep, Position: 1}
 	}
-	for i := range after {
-		if stopped.Kind == record.PlaceStep && i+1 >= stopped.Position {
-			break
-		}
-		if i >= len(before) || before[i].Role != after[i].Role || before[i].AgentKey != after[i].AgentKey || before[i].Type != after[i].Type {
-			return record.TaskPlace{Kind: record.PlaceStep, Position: i + 1}
+	at := len(before)
+	if stopped.Kind == record.PlaceStep {
+		at = stopped.Position - 1
+	}
+	for j, kept := range keptSteps(before, after) {
+		if kept < 0 || kept >= at {
+			return record.TaskPlace{Kind: record.PlaceStep, Position: j + 1}
 		}
 	}
-	if stopped.Kind == record.PlaceStep && stopped.Position > len(after) {
+	if stopped.Kind == record.PlaceStep {
 		return record.TaskPlace{Kind: record.PlaceStep, Position: len(after)}
 	}
 	return stopped
+}
+
+// keptSteps is, for each step of after, the index in before of the step it keeps on a longest
+// common run of the two lists by role, agent key and type, or -1 for a step the version added or
+// altered.
+func keptSteps(before, after []record.PlanStep) []int {
+	same := func(i, j int) bool {
+		return before[i].Role == after[j].Role && before[i].AgentKey == after[j].AgentKey && before[i].Type == after[j].Type
+	}
+	n, m := len(before), len(after)
+	run := make([][]int, n+1)
+	for i := range run {
+		run[i] = make([]int, m+1)
+	}
+	for i := n - 1; i >= 0; i-- {
+		for j := m - 1; j >= 0; j-- {
+			if same(i, j) {
+				run[i][j] = run[i+1][j+1] + 1
+			} else {
+				run[i][j] = max(run[i+1][j], run[i][j+1])
+			}
+		}
+	}
+	kept := make([]int, m)
+	for j := range kept {
+		kept[j] = -1
+	}
+	for i, j := 0, 0; i < n && j < m; {
+		switch {
+		case same(i, j) && run[i][j] == run[i+1][j+1]+1:
+			kept[j] = i
+			i, j = i+1, j+1
+		case run[i+1][j] >= run[i][j+1]:
+			i++
+		default:
+			j++
+		}
+	}
+	return kept
 }
 
 // waitForFirstStep ends the stop of s's task, a task stopped before its first step went out, which

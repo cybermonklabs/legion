@@ -514,8 +514,8 @@ type Issue struct {
 	// StartHeldRetro).
 	Running []RunningStep
 	// TasksStopped says that a task of the issue's run stands stopped and every other task of it
-	// is stopped, done or left (plan_tasks.state, tasksStoppedColumn): nothing of its work runs or
-	// waits, and it waits for its owner's later version of the plan. It keeps no admission slot
+	// is stopped, done or left (plan_tasks.state, tasksStoppedColumn): nothing of its work runs,
+	// and it waits for its owner's later version of the plan. It keeps no admission slot
 	// (SlotRule.KeepsSlot), no worker of it has work (AtWork), and its first phase is offered to no
 	// line (firstPhaseStartsNow). It is read only, as Running is.
 	TasksStopped bool
@@ -914,9 +914,10 @@ type PhaseCopy struct {
 // an issue stands at held itself (StandsAt, PlacedAt), and the copy writes its From as null
 // (PutStanding), so Dispatch's API names no phase for it. A known From is never "".
 //
-// Since is read from issue_holds, which each of the engine's three moves into held writes
-// (workflow's holdBegan, Store.MarkHoldBegan): a failed claim's hold, a parent's hold before its
-// retro and the move of a task that leaves the issue held for another task's hold. PutStanding
+// Since is read from issue_holds, which each of the engine's four moves into held writes
+// (workflow's holdBegan, Store.MarkHoldBegan): a failed claim's hold, the stop of a task that
+// leaves the issue held for another task's hold, a parent's hold before its retro and the move of
+// a task that leaves the issue held for another task's hold. PutStanding
 // never writes it: a hold that began before the release that keeps the time,
 // and one a test writes by hand, carries none. Nor does a hold whose origin the record does not
 // know: no move of this release begins one, so a time issue_holds keeps beside it is an earlier

@@ -4733,7 +4733,7 @@ func mergeClosesAtMove(pr *record.PullRequest, into phase.Phase) bool {
 // its step at its retro (record.RunningOf), so the caller reads on s the steps a fresh read of the
 // issue gives. Wherever the issue's write puts the issue in held, the hold it stands in is dated
 // (holdBegan): the hold given, or another task's hold where the move leaves no task running, as a
-// task's move to done does while another task stands stopped. holdBegan reads the phase the
+// task's move to done does while another task stands held for a failed claim. holdBegan reads the phase the
 // issue's record stood in before the write, read from the record, since s's task stood where it
 // stood and not where the issue did, so an issue that stood held already keeps the moment its hold
 // began. s is left standing where its task now stands. The status written is the one of the phase
@@ -4828,7 +4828,7 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 	// Two of the four moves into held, each of which dates its hold (holdBegan), are this write
 	// where it puts the issue in held: the hold the move writes, a parent's before its retro
 	// (holdBeforeRetro), and another task's hold where the move leaves no task running, as a task's
-	// move to done does while another task stands stopped. The hold begins now, unless the issue
+	// move to done does while another task stands held for a failed claim. The hold begins now, unless the issue
 	// stood held already (left): its hold keeps the moment it began. A hold the write leaves on one
 	// task alone, while another task's running phase decides where the issue stands
 	// (tasksStanding), holds no issue and dates none.

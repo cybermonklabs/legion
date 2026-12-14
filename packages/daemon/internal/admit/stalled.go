@@ -526,9 +526,9 @@ func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record
 // left (tasks_stopped). A held parent has had its start and stands in held, which
 // lineHolds.waitsByDesign reads as stopped before it reads any word, so its row here is never what
 // decides, and false says the same as that rule; it is then judged as a parent that waits in
-// accepting for its children is judged, and each issue beneath it by its own word. A stopped task
-// waits for its owner's next version of the plan, the tree's own work
-// (TestAHoldOfAPlanIsNoWaitByDesign).
+// accepting for its children is judged, and each issue beneath it by its own word. An issue whose
+// tasks are each stopped has had its start too, and waits for its owner's later version of the
+// plan, which is the tree's own work, so a quiet tree of it is told (TestAHoldOfAPlanIsNoWaitByDesign).
 //
 // A word with no row here fails admit's TestTheMeasureAnswersEveryHeldReason, which reads the
 // words from the record package's own source: a word added to the vocabulary and left out of

@@ -545,11 +545,11 @@ func seedDefaultPlan(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 // A version that replaces the stopped task of the default steps starts the new task. An issue on
 // the project's default steps runs its planner. While the task default runs, a
 // version whose one block is a, which removes default, is refused naming default and writes
-// nothing. The owner stops default: the issue is held from planning for the stopped task, and the
+// nothing. The owner stops default: the issue stays in planning with no hold, and the
 // planner's process is stopped. The same version given again is taken: the default version stays
 // beside the owner's, the task default and its steps are gone, a alone holds the version's steps
 // and runs at step 1 with every count 0 (a new task, so no pass is raised and no pair or round is
-// counted), the hold is cleared, the planner's start the issue still owed gives way to the
+// counted), the planner's start the issue still owed gives way to the
 // implementer's, and the implementer is started at a raised entry and told which version started
 // it. A version that keeps default and adds a, where neither needs the other, has two tasks that no
 // task needs, which the route refuses (plan.Supported, api's

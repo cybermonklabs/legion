@@ -1060,3 +1060,49 @@ func TestALaterVersionGivenInBacklogStartsNothing(t *testing.T) {
 		t.Fatalf("version 3 wrote %d step records and %d status writes on %s in backlog, want none", w-writes, s-statuses, root.Key)
 	}
 }
+
+// The place a later version starts a stopped task again at is the step where it stopped, matched
+// by what the step is (its role, agent key and type), not by its position, unless the version
+// added or altered a step before it, where the earliest such step is the place. A version that
+// only removes an earlier step moves the stopped step up and adds or alters nothing before it, so
+// the task starts again at its own step, at its new position. Where the version removes the stopped
+// step itself, the next step that stays is the place, and where it removes every step from there on,
+// the task's last step. A task stopped at its merge starts at the earliest step the version added
+// or altered, else at its merge, and a task stopped at no act starts at its first step.
+//
+// The fault it catches is a place read by position (its control: restartPlace comparing before[i]
+// with after[i], under which the removal of step 2 starts the task again at the passed step that
+// moved into position 2).
+func TestARestartPlaceIsTheStoppedStepWhereNothingBeforeItWasAddedOrAltered(t *testing.T) {
+	t.Parallel()
+	steps := func(roles ...string) []record.PlanStep {
+		var out []record.PlanStep
+		for i, role := range roles {
+			name, key, _ := strings.Cut(role, ":")
+			out = append(out, record.PlanStep{Task: "a", Position: i + 1, Role: name, AgentKey: key})
+		}
+		return out
+	}
+	merge := record.TaskPlace{Kind: record.PlaceMerge}
+	for _, tc := range []struct {
+		name          string
+		before, after []record.PlanStep
+		stopped, want record.TaskPlace
+	}{
+		{"the same steps", steps("implementer", "tester", "reviewer", "checker"), steps("implementer", "tester", "reviewer", "checker"), stepPlace(4), stepPlace(4)},
+		{"an earlier step altered", steps("implementer", "tester", "reviewer", "checker"), steps("implementer", "tester:second", "reviewer", "checker"), stepPlace(4), stepPlace(2)},
+		{"an earlier step removed", steps("implementer", "tester", "reviewer", "checker"), steps("implementer", "reviewer", "checker"), stepPlace(4), stepPlace(3)},
+		{"an earlier step added", steps("implementer", "reviewer", "checker"), steps("implementer", "tester", "reviewer", "checker"), stepPlace(3), stepPlace(2)},
+		{"the stopped step removed", steps("implementer", "tester", "reviewer", "checker"), steps("implementer", "tester", "checker"), stepPlace(3), stepPlace(3)},
+		{"the stopped step and every later one removed", steps("implementer", "tester", "reviewer"), steps("implementer", "tester"), stepPlace(3), stepPlace(2)},
+		{"the stopped step altered", steps("implementer", "tester", "reviewer"), steps("implementer", "tester", "reviewer:second"), stepPlace(3), stepPlace(3)},
+		{"a later step altered", steps("implementer", "tester", "reviewer"), steps("implementer", "tester", "reviewer:second"), stepPlace(2), stepPlace(2)},
+		{"stopped at its merge, a step altered", steps("implementer", "reviewer"), steps("implementer", "tester"), merge, stepPlace(2)},
+		{"stopped at its merge, the same steps", steps("implementer", "reviewer"), steps("implementer", "reviewer"), merge, merge},
+		{"stopped at no act", steps("implementer", "reviewer"), steps("tester", "reviewer"), record.TaskPlace{}, stepPlace(1)},
+	} {
+		if got := restartPlace(tc.before, tc.after, tc.stopped); got != tc.want {
+			t.Errorf("%s: the restart place = %+v, want %+v", tc.name, got, tc.want)
+		}
+	}
+}
