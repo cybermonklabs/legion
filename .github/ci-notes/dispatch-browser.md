@@ -132,6 +132,23 @@ The visual browser step also had a 120 s run; its budget still holds the slower 
 The visual suite runs Playwright in the pinned image through the runner's Docker, whose configuration is under `HOME`.
 
 
+## Scheduled recording budget
+
+The `re-record` job of `.github/workflows/dispatch-browser-nightly.yaml` uses a completed capture, not a timeout, to set its bounds.
+[Run 49199429149, job 151353237415](https://github.com/cybermonklabs/legion/actions/runs/49199429149/job/151353237415), at `28801fdc18c8d183375913daf44981f27df3d8f4`, selected and passed 225 rows: 160 stub, 17 phone and 48 layout cases.
+Two workers used separate pinned PostgreSQL stacks, with the layout project still capped at one worker.
+The recording step ran from 02:45:18Z to 03:30:08Z on 2026-12-14, 2,690 s, so its budget is `ceil(2690 x 1.15 / 60) = 52` minutes.
+The other steps without a limit totalled 250 s; with the unchanged 4-minute Chromium-install limit, the job's bound is `ceil(52 + 4 + 250/60) = 61` minutes.
+All 445 expected recording files were present, and the route-status comparison passed.
+The measured recording bound changes no shard, alone or visual ceiling and says nothing about a passing full browser lane.
+
+Both schedules, 02:17 and 13:41 UTC, start the recording job, so it has two scheduled starts a day; a manual dispatch adds one run.
+At GitHub's [standard Linux gross price](https://docs.github.com/en/billing/reference/actions-runner-pricing) of $0.006/minute, read on 2026-12-14, the completed job's 2,953 s bills as 50 minutes: $0.300/run, or $0.600/day for two equivalent runs.
+The preceding incomplete capture, run 49020810216 job 150781746586, used 2,561 s and bills as 43 minutes: $0.258/run, or $0.516/day.
+That earlier run completed only 214 rows; its cost is observed spend, not a completed-population runtime or evidence of a speedup.
+The historical 46-minute job limit exposed $0.276/run ($0.552/day), the one-run 69-minute diagnostic allowance exposed $0.414/run ($0.828/day), and the measured 61-minute limit exposes $0.366/run ($0.732/day).
+Those ceiling amounts are maximum gross exposures, not measured spend; standard public-repository minutes are free on GitHub's bill.
+
 ## Bazel units
 
 The shard job carries one unit for each job of ci.yaml that calls this file, and a second for the pull-request job's reference rows: its lane's six leg targets, all six reading the same data (`:e2e_data`), so ci.yaml's first job lists all six legs of a unit or none.

@@ -103,15 +103,14 @@ jobs:
   # same runners for the same ten minutes, and `concurrency` keeps it from overlapping the
   # 02:17 run.
   #
-  # Diagnostic allowances for one complete scheduled capture, not measured permanent budgets.
-  # The 69-minute backstop covers the 60-minute body, the existing 4-minute Chromium install
-  # and 250 seconds for the other steps, rounded up. The two-worker invocation retains the
-  # serial layout cap; no modeled shard, alone or visual ceiling changes.
-  # Derive permanent bounds by .github/ci-notes/dispatch-browser.md's step/job rule only from
-  # a complete successful population capture, never from a timeout or a single-case trace.
+  # Bounds by .github/ci-notes/dispatch-browser.md's step/job rule, from the first complete
+  # capture of the current population: run 49199429149 (job 151353237415) recorded all 225
+  # rows in 2,690 s with two workers and the serial layout cap. The step's budget is
+  # ceil(2,690 x 1.15 / 60) = 52 minutes; the job's is 52 + the 4-minute Chromium install +
+  # the 250 s its unbudgeted steps took, rounded up: 61 minutes.
   re-record:
     runs-on: ubuntu-24.04
-    timeout-minutes: 69
+    timeout-minutes: 61
     # This job stays on the runner rather than in the browser image the shard and alone jobs
     # moved into, for the reason the multiprocess job stays: nothing can make it launch an
     # engine other than Chromium, so it keeps that one download, and it runs `go` through the
@@ -162,7 +161,7 @@ jobs:
         run: bunx playwright install chromium
         working-directory: packages/dispatch
       - name: Re-record every stubbed row against the real harness
-        timeout-minutes: 60
+        timeout-minutes: 52
         # Into a directory of its own, never over the committed set: a recording compared with
         # itself can never differ, so the committed recording that no row writes any more -
         # a row deleted, or one that stopped reading what it read - would be found by nobody.
