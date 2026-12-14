@@ -249,7 +249,7 @@ func TestClaudeBridgeBackgroundFailureIsJudgedOnce(t *testing.T) {
 			}
 			t.Log("consumer: background report handled, providerErrorRun live=1 stored=1")
 			r.release(t)
-			consumeBridgeConsumerUntil(t, h, r.listener, "consumer-boundary-1")
+			seen := consumeBridgeConsumerUntil(t, h, r.listener, "consumer-boundary-1")
 			if own == "runs" {
 				testwait.ReceiveWithin(t, helperWait(t), "clean report", "no clean report reached the consumer", r.reports)
 			}
@@ -268,7 +268,10 @@ func TestClaudeBridgeBackgroundFailureIsJudgedOnce(t *testing.T) {
 				t.Log("consumer: task retired, serving=7, providerErrorRun live=0 stored=0")
 				return
 			}
-			kept := h.pending()
+			if seen.afterTurnEnd == nil {
+				t.Fatalf("the refused turn's end left no pending task; original id %s", first)
+			}
+			kept := *seen.afterTurnEnd
 			if kept.ID == first || kept.Task != "consumer task" || !kept.ConfirmedAt.IsZero() {
 				t.Fatalf("unrun prompt was not made eligible to resend: %+v; original id %s", kept, first)
 			}
@@ -812,6 +815,10 @@ type consumerSeen struct {
 	promptResults int
 	promptStatus  string
 	promptError   string
+	// afterTurnEnd is the claim's pending delivery as the Machine left it once it handled the
+	// newest turn end, nil where it left none. The Machine sends a task it keeps as it handles that
+	// end, and the bridge's start of that send can reach the stream before the boundary does.
+	afterTurnEnd *Delivery
 }
 
 func consumeBridgeConsumerUntil(t *testing.T, h *harness, listener *stream.Listener, boundary string) consumerSeen {
@@ -825,6 +832,11 @@ func consumeBridgeConsumerUntil(t *testing.T, h *harness, listener *stream.Liste
 			h.mustQuiet(StreamTurnStart{Claim: ev.Claim, DeliveryID: ev.DeliveryID})
 		case stream.TurnEnd:
 			h.mustQuiet(StreamTurnEnd{Claim: ev.Claim})
+			seen.afterTurnEnd = nil
+			if p := h.claim().Pending; p != nil {
+				kept := *p
+				seen.afterTurnEnd = &kept
+			}
 		case stream.PromptResult:
 			seen.promptResults++
 			seen.promptStatus, seen.promptError = ev.Status, ev.Error
