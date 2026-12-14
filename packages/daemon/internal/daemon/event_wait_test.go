@@ -2661,17 +2661,19 @@ func designGateOpening(t *testing.T, pool *store.Pool, records record.Store, gat
 	}
 }
 
-// R6 (E2, E3): a merger's start that its tree's closed design gate holds
+// R6 (E2, E3) and R4: a merger's start that its tree's closed design gate holds
 // (mergerWaitsForTheDesignGate) waits for the gate to open on the capped backoff, at most 12 runs
 // an hour once at the cap, and the gate's opening makes it due at once (putGateTold). The
 // opening approves a version the merger has not read, so the start then waits for what changed to
 // be recorded, and the reconcile's record of it makes the start due at once (designChanges), which
-// then starts the merger.
+// then starts the merger. While the gate is closed, the start logs only its wait's start.
 func TestEventWaitDesignGateRunsTheMergerStartWhenItOpens(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
 	clock := microClock()
 	r.runner.now = clock.Now
+	logs := &syncBuffer{}
+	r.runner.log = debugLogTo(logs)
 	r.member(reconcileRoot, "", phase.Merging)
 	r.told(reconcileRoot, record.AudienceHolder, 5)
 	r.holder(reconcileRoot, claim.RoleMerger, supervise.StateQueued, "", 0)
@@ -2679,7 +2681,7 @@ func TestEventWaitDesignGateRunsTheMergerStartWhenItOpens(t *testing.T) {
 		LatestVersion: 6, ApprovedVersion: new(5), ApprovedMark: record.EventMark{Seq: 30}, EverOpened: true})
 	id := queueRow(t, r.pool, r.records, mustOutboxRow(t, reconcileRoot, record.SuperviseRequest{Op: "start", Tree: reconcileRoot,
 		Role: claim.RoleMerger, Generation: 1, Phase: phase.Merging, Entry: 1, Task: "Merge it."}, clock.Now()))
-	start := &eventWaitRow{t: t, runner: r.runner, pool: r.pool, clock: clock, id: id}
+	start := &eventWaitRow{t: t, runner: r.runner, pool: r.pool, clock: clock, id: id, logs: logs}
 
 	start.waitsOnToTheCap(record.WaitForGate(reconcileRoot))
 	if spawns := len(r.rt.CallsOf("Spawn")); spawns != 0 {
@@ -2699,6 +2701,8 @@ func TestEventWaitDesignGateRunsTheMergerStartWhenItOpens(t *testing.T) {
 			got.key, got.queued, record.WaitForNews(reconcileRoot))
 	}
 
+	// The news wait runs only twice here, fewer than the three attempts its log check reads.
+	start.logs = nil
 	start.waitsOn(record.WaitForNews(reconcileRoot), 2)
 	start.dueAtItsEvent(func() {
 		clock.advance(reconcileAt.Sub(clock.Now()))
@@ -2712,11 +2716,11 @@ func TestEventWaitDesignGateRunsTheMergerStartWhenItOpens(t *testing.T) {
 	}
 }
 
-// R6 (E2, E4): a held message (deliverHeld) to a released role while its tree's design gate is
+// R6 (E2, E4) and R4: a held message (deliverHeld) to a released role while its tree's design gate is
 // closed waits for the gate to open on the capped backoff, at most 12 runs an hour once at the
 // cap, and the gate's opening makes it due at once: to a released merger, by the rule that holds
 // the merger's start (mergerWaitsForTheDesignGate), and to a released role of another kind, by the
-// gate alone (designGateClosed).
+// gate alone (designGateClosed). The wait logs only its start and its end.
 func TestEventWaitDesignGateRunsAHeldMessageWhenItOpens(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -2734,7 +2738,8 @@ func TestEventWaitDesignGateRunsAHeldMessageWhenItOpens(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			clock := microClock()
-			runner, sup, pool := runnerIn(t, tc.at, tc.status, &outboxPublisher{}, quietLogger())
+			logs := &syncBuffer{}
+			runner, sup, pool := runnerIn(t, tc.at, tc.status, &outboxPublisher{}, debugLogTo(logs))
 			// Dispatch shows the approval standing, so the read before a merger's wake
 			// (designGateStandsInDispatch) lets the opening through, and answers the reconcile
 			// the opening queues: version 1 was approved before version 2.
@@ -2755,7 +2760,7 @@ func TestEventWaitDesignGateRunsAHeldMessageWhenItOpens(t *testing.T) {
 			open := designGateOpening(t, pool, runner.records, record.DesignGate{Issue: "LEGION-208", Step: record.DesignStepSpec,
 				ArtifactID: "artifact-208", LatestVersion: 2, ApprovedVersion: new(1)})
 			id := queueRow(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", tc.payload, clock.Now()))
-			held := &eventWaitRow{t: t, runner: runner, pool: pool, clock: clock, id: id}
+			held := &eventWaitRow{t: t, runner: runner, pool: pool, clock: clock, id: id, logs: logs}
 
 			held.waitsOnToTheCap(record.WaitForGate("LEGION-208"))
 			held.dueAtItsEvent(open)
