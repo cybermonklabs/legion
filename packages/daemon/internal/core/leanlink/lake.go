@@ -20,33 +20,64 @@ var axiomsLine = regexp.MustCompile(`'([^']+)' (?:depends on axioms: \[([^\]]*)\
 
 // Theorems are the theorems of one Lean module of a copy, each with a Go test TestLean_<theorem>
 // that Check runs. The first Check builds the module with lake build and prints the axioms of every
-// theorem in one Lean process; each Check then reads its own.
+// theorem in one Lean process; each Check then reads its own. Made with NewTheorems, every Theorems
+// of the same project in the test binary shares one lake build and one Lean process instead.
 type Theorems struct {
 	// Project is the Lake project's directory, relative to the test's package directory.
 	Project string
 	Module  string
 	Names   []string
 
-	once   sync.Once
-	err    error
-	axioms map[string][]string
+	once  sync.Once
+	batch *batch
+	found printed
 }
 
-func (th *Theorems) load() {
-	dir, err := filepath.Abs(th.Project)
+// printed is what one Lean process printed: the axioms of each theorem by name, or why it printed
+// nothing.
+type printed struct {
+	err   error
+	names map[string][]string
+}
+
+type batch struct {
+	mu      sync.Mutex
+	members []*Theorems
+	once    sync.Once
+	found   printed
+}
+
+var batches sync.Map
+
+// NewTheorems is a Theorems whose first Check loads, in one lake build and one Lean process, every
+// Theorems that NewTheorems made for the same project, as package variables are all made before a
+// test runs.
+func NewTheorems(project, module string, names ...string) *Theorems {
+	b, _ := batches.LoadOrStore(project, &batch{})
+	th := &Theorems{Project: project, Module: module, Names: names, batch: b.(*batch)}
+	th.batch.mu.Lock()
+	th.batch.members = append(th.batch.members, th)
+	th.batch.mu.Unlock()
+	return th
+}
+
+// printAxioms builds modules with lake build in the Lake project at project, and prints the axioms of
+// names in one Lean process that imports them all.
+func printAxioms(project string, modules, names []string) printed {
+	dir, err := filepath.Abs(project)
 	if err != nil {
-		th.err = err
-		return
+		return printed{err: err}
 	}
-	build := exec.Command("lake", "build", th.Module)
+	build := exec.Command("lake", append([]string{"build"}, modules...)...)
 	build.Dir = dir
 	if out, err := build.CombinedOutput(); err != nil {
-		th.err = fmt.Errorf("lake build %s: %w\n%s", th.Module, err, out)
-		return
+		return printed{err: fmt.Errorf("lake build %s: %w\n%s", strings.Join(modules, " "), err, out)}
 	}
 	var src strings.Builder
-	fmt.Fprintf(&src, "import %s\n", th.Module)
-	for _, name := range th.Names {
+	for _, module := range modules {
+		fmt.Fprintf(&src, "import %s\n", module)
+	}
+	for _, name := range names {
 		fmt.Fprintf(&src, "#print axioms %s\n", name)
 	}
 	print := exec.Command("lake", "env", "lean", "--stdin")
@@ -54,19 +85,40 @@ func (th *Theorems) load() {
 	print.Stdin = strings.NewReader(src.String())
 	out, err := print.CombinedOutput()
 	if err != nil {
-		th.err = fmt.Errorf("#print axioms of %s: %w\n%s", th.Module, err, out)
-		return
+		return printed{err: fmt.Errorf("#print axioms of %s: %w\n%s", strings.Join(modules, " "), err, out)}
 	}
-	th.axioms = map[string][]string{}
+	found := printed{names: map[string][]string{}}
 	for _, m := range axiomsLine.FindAllStringSubmatch(string(out), -1) {
-		var axioms []string
+		var list []string
 		for _, axiom := range strings.Split(m[2], ",") {
 			if axiom = strings.TrimSpace(axiom); axiom != "" {
-				axioms = append(axioms, axiom)
+				list = append(list, axiom)
 			}
 		}
-		th.axioms[m[1]] = axioms
+		found.names[m[1]] = list
 	}
+	return found
+}
+
+func (th *Theorems) printed() printed {
+	if th.batch == nil {
+		th.once.Do(func() { th.found = printAxioms(th.Project, []string{th.Module}, th.Names) })
+		return th.found
+	}
+	b := th.batch
+	b.once.Do(func() {
+		b.mu.Lock()
+		var modules, names []string
+		for _, member := range b.members {
+			if !slices.Contains(modules, member.Module) {
+				modules = append(modules, member.Module)
+			}
+			names = append(names, member.Names...)
+		}
+		b.mu.Unlock()
+		b.found = printAxioms(th.Project, modules, names)
+	})
+	return b.found
 }
 
 // Verify is nil when the theorem name, one of Names, builds and rests only on Lean's three standard
@@ -75,11 +127,11 @@ func (th *Theorems) Verify(name string) error {
 	if !slices.Contains(th.Names, name) {
 		return fmt.Errorf("%s is not one of the theorems of %s", name, th.Module)
 	}
-	th.once.Do(th.load)
-	if th.err != nil {
-		return th.err
+	found := th.printed()
+	if found.err != nil {
+		return found.err
 	}
-	axioms, ok := th.axioms[name]
+	axioms, ok := found.names[name]
 	if !ok {
 		return fmt.Errorf("#print axioms printed no line for %s", name)
 	}

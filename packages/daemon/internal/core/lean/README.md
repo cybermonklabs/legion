@@ -21,7 +21,8 @@ Lean proves the core's theorems over the copy.
 - Its Go package `internal/core/<core>/leancopy` names those symbols for `internal/core/leanlink` in `link.go` (tags `leancopy && cgo`), and `stub.go` names none.
   Its encoders, readers and marks of the core's types are in the same package, untagged.
 - Its comparison `TestStepAgreesWithLean` and its round trip are in the core's package; both skip when `leanlink.Available` is false.
-- Each theorem has a Go test `TestLean_<theorem>` in `leancopy` (tags `leancopy && cgo`), which builds the theorem's module once per test binary and requires `#print axioms` to name only `propext`, `Classical.choice` and `Quot.sound`.
+- Each theorem has a Go test `TestLean_<theorem>` in `leancopy` (tags `leancopy && cgo`), which requires `#print axioms` to name only `propext`, `Classical.choice` and `Quot.sound`.
+  Declare each module's theorems with `leanlink.NewTheorems(project, module, names...)`: every module so declared in the test binary is built by one `lake build` and printed by one Lean process.
 - Each module of theorems also ends with `#guard_msgs in #print axioms` of each theorem, so `lake build` fails on any other axiom.
 - A planted fault in a rule is a module under `Cores/<Core>/Faults/` holding the faulted definition and a theorem `¬ <theorem>`, proved by a concrete sequence with `decide` or an explicit proof, never `native_decide`.
   A planted fault in Go is a subtest of the comparison that runs it against a faulted step and asserts the first event that differs.
