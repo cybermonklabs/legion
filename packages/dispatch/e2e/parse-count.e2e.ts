@@ -17,6 +17,7 @@
  */
 import { type BrowserContext, expect, type Locator, type Page, test } from "@playwright/test";
 
+import { DECISION_ACT_WORDS } from "../web/src/features/decision-card/decision-card-words";
 import { pane } from "./agent-workspace";
 import { listedSession, plannerSession, reviewerSession, setLiveSessions } from "./agents";
 import {
@@ -125,6 +126,10 @@ const brassLabel = "The brass sextant";
 /** The open ask handed on to bob, so it is no turn of alice's and her Dashboard's questions tile
  *  counts it. Its link there is its plain projection. */
 const compassQuestion = "Does the **compass** need calibration?";
+
+/** The question of the ask that alice answers twice, replies to and cites in a comment. Its plain
+ *  words are its name wherever the page names it. */
+const instrumentQuestion = "Which **instrument** takes the altitude?";
 
 /** The words of the Verification document's one check, which serves `r1`, and what its one result
  *  observed. */
@@ -269,7 +274,7 @@ async function seedStoredTexts(): Promise<Seeded> {
     issue.key,
     {
       options: [{ label: sextant }, { label: astrolabe }],
-      question: "Which **instrument** takes the altitude?",
+      question: instrumentQuestion,
     },
     session
   );
@@ -655,6 +660,14 @@ function surfaces(seeded: Seeded): Surface[] {
         await page.goto(`/issues/${key}`);
         await expect(bold(page, "spec")).toBeVisible();
         await expect(gateReasonWord(page)).toBeVisible();
+        // The margin offers Change on the agent's decision once it has its anchor's quote, which
+        // with no tree served is the stored-text reader's own read: so the counts are read after
+        // that reader's chunk was asked for and ran, however late the Decisions read answers.
+        await expect(
+          page
+            .getByRole("region", { name: "Decisions" })
+            .getByRole("button", { exact: true, name: DECISION_ACT_WORDS.change })
+        ).toBeVisible();
       },
       words: async (page) => [
         await wordsOf(documentEditor(page)),
@@ -691,7 +704,7 @@ function surfaces(seeded: Seeded): Surface[] {
     },
     {
       name: "the activity feed",
-      seeds: ["Which instrument takes the altitude?"],
+      seeds: [plain(instrumentQuestion)],
       show: async (page) => {
         await page.goto(`/issues/${key}/activity`);
         // The feed draws each event as a line of its own rather than as a body: the line of
@@ -894,6 +907,14 @@ function surfaces(seeded: Seeded): Surface[] {
         await expect(bold(page, "sighting")).toBeVisible();
         await expect(contentsLine(page, "The sighting question is")).toBeVisible();
         await expect(foldedLine(page, plain("A **thread** alice opened."))).toBeVisible();
+        // The row and its Contents line name the cited ask by what the batched read of the page's
+        // references answers, so both walks read their words once that name is drawn.
+        await expect
+          .poll(() => wordsAround(bold(page, "sighting")))
+          .toContain(plain(instrumentQuestion));
+        await expect(contentsLine(page, "The sighting question is")).toContainText(
+          plain(instrumentQuestion)
+        );
       },
       words: async (page) => [
         await wordsAround(bold(page, "sighting")),
@@ -1311,7 +1332,7 @@ function activityLine(page: Page): Locator {
   return page
     .getByRole("list", { name: "Issue activity" })
     .getByRole("listitem")
-    .filter({ hasText: "replied to “Which instrument takes the altitude?”" });
+    .filter({ hasText: `replied to “${plain(instrumentQuestion)}”` });
 }
 
 /** The body of version `version` of a document, as its read-only editor draws it. */

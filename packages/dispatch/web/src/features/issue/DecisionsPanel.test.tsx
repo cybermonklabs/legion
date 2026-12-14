@@ -839,8 +839,9 @@ const SHAPED = [
 /** A refusal of a read, as Dispatch answers one it cannot serve now. */
 const REFUSED = new ApiError(503, { code: "UNAVAILABLE", error: "the read is refused" });
 
-/** A decision that waits for review whose ties name their statements by address alone, as the
- *  bare decisions read does today, so the words of each come from the names read alone. */
+/** A decision that waits for review whose ties name their statements by address alone, with no
+ *  words, as the decisions read sends a statement whose text is empty (`text` is omitted then),
+ *  so the words of each come from the names read alone. */
 function unnamedView(): IssueDecisions {
   return waitingView({
     shaped: SHAPED.map(({ block, ref }) => ({

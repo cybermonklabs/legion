@@ -46,6 +46,9 @@ import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { agentsQuery } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { parseIssuePath } from "../refs/page-routes";
+// A row whose body ends within the box's debounce of the draft and its target (`useSettled`, the
+// picker's `SEARCH_DEBOUNCE_MS`) ends with `settleRefPickerSearch`, which lets that wait run out
+// inside act: a timer still set as the body ends fires outside it (`refPickerTest` says why).
 import { settleRefPickerSearch } from "../refs/ref-picker-fixture";
 import { relativeTimeLabel } from "../refs/relative-time";
 import { nodeRouteFromHref, shortForm } from "../refs/routes";
@@ -996,6 +999,7 @@ test("a link to the agent the reader writes at the front, in place of the box's 
   await user.keyboard("{Escape}");
   await waitFor(() => expect(targetWords()).toBeNull());
   expect(writeField().value).toBe(OWN_LINK_IN_FRONT);
+  await settleRefPickerSearch();
 });
 
 // The same finding through a move of the host's: the draft kept for the reply keeps no mention of
@@ -1012,6 +1016,7 @@ test("a link to the agent the reader writes at the front, in place of the box's 
   await user.keyboard("{Escape}");
   await waitFor(() => expect(targetWords()).toBeNull());
   expect(writeField().value).toBe(OWN_LINK_IN_FRONT);
+  await settleRefPickerSearch();
 });
 
 // The mentions the box wrote for a reply are read where a draft is kept, as the box holds them
@@ -1372,6 +1377,7 @@ test("a link to the agent the reader writes at the front, in place of the box's 
   await user.keyboard("{Escape}");
   await waitFor(() => expect(targetWords()).toBeNull());
   expect(writeField().value).toBe(OWN_LINK_IN_FRONT);
+  await settleRefPickerSearch();
 });
 
 // R5: the box answers no ask (`OutlineWriter.answer`). The writer's answer to an open question,
@@ -1662,6 +1668,7 @@ test("the box's list of who a comment is delivered to reads a stopped session by
       .getAllByRole("listitem")
       .map((item) => item.textContent)
   ).toEqual(["Planner", CONTROL_LABELS.unnamed_author, "planner"]);
+  await settleRefPickerSearch();
 });
 
 // Decision 548: the box's picker names the image a party's row draws its agent as (`RowAgent`) by
@@ -2455,6 +2462,7 @@ test("the target line names an agent's state mark in the page's words, in each s
     unknown: CONTROL_LABELS.unchecked,
     unresponsive: `${CONTROL_LABELS.unresponsive}${agent_seen}${JUST_NOW}${agent_unresponsive_note}`,
   });
+  await settleRefPickerSearch();
 });
 
 /** What `element` and everything inside it draw in a colour of the dashboard's palette, which
