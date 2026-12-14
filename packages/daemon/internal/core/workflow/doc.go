@@ -1,0 +1,177 @@
+// Package workflow is the pure step that applies a phase worker's report to its issue: the one
+// completion call (handoff_complete) a worker of a step sends, with its report, once the daemon has
+// written the report's Dispatch handoff record. Step decides whether the report is taken, refused or
+// already recorded, which phases row it completes, where its task moves, and which task is owed to
+// which claim. It reads no clock, database, network or random source and starts no goroutine; the
+// runner (the daemon's handoff) builds State, applies one Event, commits the next State with the
+// effects in one transaction, and carries the effects out.
+//
+// # Conventions
+//
+// Every list is a slice sorted by its key, and no map appears in a state, an event or an effect.
+// The zero value of every field is its empty value: "" no text, 0 no number or no time, false no.
+// Step returns nil for every list it empties. Time is the runner's monotone time in milliseconds,
+// carried by each event and never read; every event's At is above 0, so a Completed time of 0 reads
+// as not completed. An effect's id is minted from the state: LastEffect is the id of the last effect
+// minted, the next effect takes LastEffect+1, and 0 names no effect.
+//
+// # State
+//
+// State is one issue as the decision reads it:
+//
+//   - Issue, Tree: the issue's key and its tree's root key; Generation: the issue's run.
+//   - Owner: the claim every notice of the issue's tasks is told to (the owning architect).
+//   - Lingers: the tree's root left the workflow and the tree lingers.
+//   - MergerOwed: the issue waits in verifying for its merger's completion of the merge.
+//   - Attests: the issue's plan attests its tasks' inputs.
+//   - PullRequest: the pull request the record holds for the issue: State "" (none), "open",
+//     "merged" or "closed", and its Head.
+//   - MovedAt: the time of the last report that moved the issue.
+//   - Tasks, by ID: each task's Line, its steps in order, place 1 the first; At, the place the task
+//     stands at, 0 before its first; State, "running", "passed" (its steps passed and it waits for
+//     attestation), "stopped", "verifying" or "done"; StoppedReason; and Pass, the count of its
+//     returns. A Step is the phase it runs as, its Role, the Claim its start runs under, and
+//     Implements, whether its type is implementation. Steps stand first on a line; the retro and
+//     the merge, where a line holds them, stand after its last step. A place whose phase is neither
+//     retro nor merging is a step place. An issue with no plan rows is one task, ID "", whose line is
+//     the default steps.
+//   - Runs, by (Task, Place, Role, Entry): each start of a step: its Claim, the Entry it raised, one
+//     above the highest entry its role held on the issue, whether the move that raised it moved the
+//     task back (MovedBack), and whether the entry's task was written on it (Given).
+//   - Rows, by (Task, Place, Role): each role's phases row at one place: the Claim that completed it,
+//     the Commit, Verdict and Summary it reported, the handoff Record and Version the daemon wrote,
+//     the Report body and the Session the record was written under, Completed (the time it was
+//     applied), FailedTasks, the reviewer's Decision ("approved" or "changes_requested") with the
+//     DecisionHead it was given at, and the retro's Rating with its Reason.
+//   - Applied, by Key: each report key applied, with the report body it was applied with. The
+//     runner may load only the entry of the event's key: Step reads no other.
+//   - Owed, by Effect: each task owed to a claim and not yet delivered: the effect that owed it, the
+//     Claim, the Task, the Place and the Entry.
+//   - LastEffect.
+//
+// No field lives only in memory.
+//
+// # Events
+//
+//   - Report (NewReport): one completion call. Key, the report's key (intake idempotency); Claim and
+//     Role of the caller; Task, the task the route named; Generation, the issue's run the route read,
+//     and Serving, the run the claim serves; Entry, the entry the claim serves (0 none); Commit,
+//     Verdict, Summary; ReturnTo, the step a fail names to return to (0 none); FailedTasks; Body,
+//     the report; Write, the outcome of the runner's write of its handoff record ("" none written,
+//     "written", "key_reused", "failed"); Record and Version, the record written; Session, the
+//     claim's session it was written under; GitHubUnread, the route could not read GitHub's pull
+//     request of an implementer's completion; Rating and Reason, the plan's rating (0 none);
+//     MustRate, whether the caller's plugin must rate.
+//   - Delivered (NewDelivered): the task an owe effect owed was delivered; Effect names it.
+//   - Restart (NewRestart): the runner started again.
+//
+// # Effects
+//
+// Each effect has an ID minted from the state. The answer to the caller, where there is one, is the
+// last effect of a step.
+//
+//   - owe_task: the next task is owed to Owe.Claim: the Role, Task, Place and Phase of the step,
+//     its new Entry and MovedBack, and the Report the task carries (the handoff word, version,
+//     author role and session, head, verdict, summary and body of the report it follows).
+//   - owe_entry: the task of the entry the reporting claim is behind, the run's own given task, is
+//     owed to that claim again: Owe names the run (Role, Task, Place, Phase, Entry, MovedBack) and
+//     carries no Report.
+//   - stop: a task stopped, or a report met its stop: Notice tells To (the Owner) of Kind
+//     "task-stopped" or "late-report" why, naming the Task and Place.
+//   - notice: Notice tells To of Kind "pull-request-at-another-head" or "review-stuck" why.
+//   - refuse: the caller is answered Refuse: Status, Code and Words.
+//
+// A report already applied with the same body has no effect: the runner answers it
+// HANDOFF_ALREADY_RECORDED (Recorded).
+//
+// # Rules of Step
+//
+// Delivered drops the owed task of its Effect and emits nothing. Restart changes nothing and emits
+// nothing: no field lives only in memory, and the runner carries the effects it committed.
+//
+// A Report r at time t is judged by the first of these rules that answers. A refusal marked spent
+// adds (r.Key, r.Body) to Applied, so the same report again is already recorded; an unspent one does
+// not, so the same report is judged again. T is the task r.Task names.
+//
+// Where a task stands: phase(T) is admitted at place 0, the phase of its place while it runs or
+// waits for attestation, held while stopped, verifying, or done. stoodAt(T) is the phase of its
+// place while stopped, and phase(T) otherwise. runsAt(p, role) says some running task stands at p
+// with role on its place. rolePlace(T, role) is T's place where role works it, else the first place
+// of T whose role is role, else 0. stepOfRole(T, role) is the first step place of T whose role is
+// role, else 0. row is role's row at rolePlace(T, role), the zero row where none is kept, and entry
+// the run there of role with the highest Entry, the zero run where none is.
+//
+//  1. Applied holds r.Key: with r.Body, no effect; with another body, refuse 409
+//     HANDOFF_RETRY_CHANGED, the state as it was.
+//  2. r.Write is "key_reused": refuse 409 HANDOFF_RETRY_CHANGED; "failed": refuse 502
+//     DISPATCH_WRITE_FAILED. Both unspent.
+//  3. r.Serving or r.Generation is not s.Generation: refuse 409 HANDOFF_STALE_GENERATION, naming
+//     Serving where it differs and Generation otherwise; spent.
+//  4. r.Role is the architect: refuse 409 ACCEPTANCE_IS_SIGN_OFF; spent.
+//  5. No task has ID r.Task: refuse 409 HANDOFF_NOT_CURRENT_PHASE (no step of the plan); spent.
+//  6. T is passed: refuse 409 HANDOFF_NOT_CURRENT_PHASE (waits for attestation); spent.
+//  7. The step's worker is entry's claim, or where no run is, the claim of the step at
+//     rolePlace(T, role), or none at place 0. A worker that is not r.Claim, both named: refuse 409
+//     HANDOFF_NOT_THE_STEPS_WORKER; unspent.
+//  8. r.Entry and entry's Entry are both above 0 and differ, at = phase(T):
+//     a. not runsAt(at, r.Role): refuse 409 HANDOFF_NOT_CURRENT_PHASE; unspent.
+//     b. r.Entry is above entry's: refuse 409 HANDOFF_STALE_ENTRY (an entry no task carried);
+//     unspent.
+//     c. at ends with no handoff record, or entry was raised by a move back, or r.Commit is ""
+//     or is not PullRequest.Head: owe_entry of entry to r.Claim, unless Owed already holds that
+//     claim, task, place and entry, then refuse 409 HANDOFF_STALE_ENTRY; unspent.
+//     Otherwise the report goes on.
+//  9. reported is the phase of r's run: the run of r.Claim and r.Role at r.Entry, else r.Claim's
+//     run of the highest entry, at its place on its task's line; phase(T) where none is, or its
+//     place is off the line. current says reported is phase(T), and at step, runsAt(step, r.Role).
+//  10. Not current: the report left its phase where (stoodAt(T) is at') the merger reports at
+//     verifying while MergerOwed, or else at' is not admitted, some role works at' (a running
+//     task's step there, or T's stopped step where T stopped there) and r.Role is none of them; and
+//     in both cases r ran unreported: r.Claim named, row not completed, entry given. Else the report
+//     is late where T is stopped, stoodAt(T) is reported, stepOfRole(T, r.Role) is T's place, a step
+//     place, and r ran unreported. Neither: refuse 409 HANDOFF_NOT_CURRENT_PHASE; spent.
+//  11. Lingers: refuse 409 TREE_LINGERING; spent.
+//  12. Late: stop (late-report, T's place) to Owner, then refuse 409 TASK_STOPPED; spent.
+//  13. r.ReturnTo above 0, judged from site, T's place where current and stepOfRole(T, r.Role)
+//     otherwise: site 0, ReturnTo past T's last step, or ReturnTo not before site: refuse 409
+//     RETURN_REFUSED; spent.
+//  14. r.FailedTasks named, unless current, Attests and T at a step place: refuse 409
+//     FAILED_TASKS_UNEXPECTED; unspent.
+//  15. reported ends with a handoff record its writer is r.Role: no r.Body, refuse 400
+//     HANDOFF_REPORT_REQUIRED; otherwise r.Body, refuse 400 HANDOFF_REPORT_UNEXPECTED. Unspent.
+//  16. r ends the retro (current at retro) with no Rating while MustRate: refuse 400
+//     PLAN_RATING_REQUIRED; any other with a Rating: refuse 400 PLAN_RATING_UNEXPECTED. Unspent.
+//  17. Taken: Applied gains (r.Key, r.Body); row takes r's Claim, Commit, Verdict, Summary, Record,
+//     Version, Body, Session and FailedTasks, Completed t, and the Rating and Reason where r ends the
+//     retro; MovedAt is t. Not current, the merger's report at verifying clears MergerOwed, and
+//     nothing moves. Current, by phase(T):
+//     planning and retro move on;
+//     implementing moves on where PullRequest is open or merged, but where GitHubUnread and it is
+//     open at another head than r.Commit, notice (pull-request-at-another-head) to Owner;
+//     testing and step move on at pass and return at fail;
+//     reviewing returns at row's Decision changes_requested, moves on at approved with DecisionHead
+//     the PullRequest's Head, and otherwise notices (review-stuck) to Owner;
+//     any other phase moves nothing.
+//
+// To move on: past the last place T is done; otherwise T stands at the next place, which is entered.
+// To return: to place ReturnTo, else to the first step place before T's whose step Implements; T
+// stands there, Pass rises by one, and the place is entered moved back. With no such place T is
+// stopped, StoppedReason says why, and stop (task-stopped, T's place) tells Owner.
+// To enter a place: its role's entry rises to one above the highest that role holds on any run of the
+// issue; a run of the place's role and claim at that entry, given, is kept; that role's row there
+// loses its completion (Commit, Verdict, Summary, Record, Version, Report, Session, Completed,
+// FailedTasks, Decision, DecisionHead, Rating, Reason); and owe_task owes the step's task, carrying
+// the report row now holds, and Owed keeps it.
+//
+// # Words
+//
+// Each refusal's and notice's words are composed in words.go from the values the rule read. Where the
+// completion route answers the same refusal before the fact, its words are the route's.
+//
+// # What this step leaves to others
+//
+// Attestation of a task's inputs, the fence of a merge forward, the review round's linked pull
+// requests and deferred technical read, a parent's wait for its children, an owner's retro, the next
+// change a merger's completion lets start, and the Dispatch step records and ratings a run's end
+// writes are not decided here.
+package workflow

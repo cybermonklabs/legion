@@ -1,0 +1,11 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "workflow",
+    srcs = [
+        "doc.go",
+        "types.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/core/workflow",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
