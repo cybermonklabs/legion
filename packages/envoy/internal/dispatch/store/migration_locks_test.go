@@ -143,6 +143,12 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261211035406_agent_token_scopes_issue_create": {
 			"agent_tokens": {"AccessExclusiveLock"},
 		},
+		"20261214053932_check_results_archive": {
+			"artifacts":                {"ShareRowExclusiveLock"},
+			"issues":                   {"ShareRowExclusiveLock"},
+			"check_results":            {"ShareRowExclusiveLock", "ShareUpdateExclusiveLock"},
+			"check_result_retractions": {"ShareRowExclusiveLock", "ShareUpdateExclusiveLock"},
+		},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))

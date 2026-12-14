@@ -138,6 +138,12 @@ var checkKinds = map[string]checkClass{
 	"check_results.check_results_failed_check":             testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
 	"check_results.check_results_skipped_check":            testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
 	"check_results.check_results_verdict_check":            testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
+	"check_results_cold.check_results_check":               testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
+	"check_results_cold.check_results_commit_sha_check":    testedIn("api.resultCommitSHA", "api.TestTheCheckRowsAgreeWithResultCommitSHA"),
+	"check_results_cold.check_results_excluded_check":      testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
+	"check_results_cold.check_results_failed_check":        testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
+	"check_results_cold.check_results_skipped_check":       testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
+	"check_results_cold.check_results_verdict_check":       testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
 	"comment_deliveries.comment_deliveries_delivery_check": testedIn("api.validDelivery", "api.TestTheCheckRowsAgreeWithValidDelivery"),
 	"comment_mentions.comment_mentions_delivery_check":     testedIn("api.validDelivery", "api.TestTheCheckRowsAgreeWithValidDelivery"),
 	"deploys.deploys_commit_sha_check":                     testedIn("api.resultCommitSHA", "api.TestTheCheckRowsAgreeWithResultCommitSHA"),
@@ -167,6 +173,11 @@ var checkKinds = map[string]checkClass{
 		kind: predicate, reason: "resultRoleOf reads the holder's role, which legionclaim.IsRole decides",
 		rows: resultRoleRows, unmirroredClause: "role = ''",
 		clauseReason: "resultRoleOf produces an empty role inline when it cannot take a session's held role",
+	},
+	"check_results_cold.check_results_role_check": {
+		kind: predicate, reason: "the inherited role CHECK admits the same public result roles as its parent",
+		rows: resultRoleRows, unmirroredClause: "role = ''",
+		clauseReason: "resultRoleOf produces an empty role when no session holds a role",
 	},
 	"issue_role_holders.issue_role_holders_role_check":                 testedBy("legionclaim.IsRole", issueRoleRows),
 	"issue_role_session_holders.issue_role_session_holders_role_check": testedBy("legionclaim.IsRole", issueRoleRows),
@@ -207,10 +218,13 @@ var checkKinds = map[string]checkClass{
 	"broker_revocations.broker_revocations_issuer_check":                              canonicalText,
 	"broker_revocations.broker_revocations_subject_check":                             canonicalText,
 	"check_result_retractions.check_result_retractions_reason_check":                  canonicalText,
+	"check_result_retractions_cold.check_result_retractions_reason_check":             canonicalText,
+	"check_results_archive.check_results_archive_check":                               rowInvariant,
+	"check_results_archive.check_results_archive_id_check":                            singleton,
 	"check_results_retention.check_results_retention_check":                           rowInvariant,
 	"check_results_retention.check_results_retention_id_check":                        singleton,
-	"check_results_retention_held.check_results_retention_held_commit_sha_check":      onlySQL("judgeRetentionIssues copies each held commit from a check_results row it read, where check_results_commit_sha_check holds the same pattern; no Go code checks the held copy"),
-	"check_results_retention_held.check_results_retention_held_reason_check":          onlySQL("judgeRetentionIssues writes the constants heldOpenPullRequest and heldGitHubUnanswered; no Go set lists the reasons"),
+	"check_results_retention_held.check_results_retention_held_commit_sha_check":      onlySQL("legacy compatibility state; archival neither reads nor writes held GitHub pairs"),
+	"check_results_retention_held.check_results_retention_held_reason_check":          onlySQL("legacy compatibility state; archival neither reads nor writes held GitHub pairs"),
 	"ci_reconcile_passes.ci_reconcile_passes_ended_with_an_outcome":                   rowInvariant,
 	"comment_blocks.comment_blocks_check":                                             rowInvariant,
 	"comment_fallback_copies.comment_fallback_copies_check":                           rowInvariant,
@@ -702,8 +716,7 @@ func TestEveryPredicateCheckAgreesWithItsGoCode(t *testing.T) {
 			if len(rows) == 0 {
 				t.Fatal("predicate has no rows")
 			}
-			_, name, _ := strings.Cut(id, ".")
-			storetest.HoldCheckRows(t, db, name, rows)
+			storetest.HoldCheckRows(t, db, id, rows)
 		})
 	}
 }

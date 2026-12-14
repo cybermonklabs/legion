@@ -18,11 +18,13 @@ A test that calls `storetest.Restore` (`packages/envoy/internal/dispatch/store/s
 Restore dumps the test's database with `pg_dump` and restores the dump into a new database with `pg_restore`, and it fails the test, never skips it, when either tool does not run or its major is not the server's.
 It runs the tools from `PATH`, or, where `DISPATCH_TEST_PG_TOOLS` (`storetest.PGToolsEnv`) is set, through the command prefix it names, split on spaces.
 Wherever that prefix runs them, the tools dial the host and port of the URL in `DISPATCH_TEST_DATABASE_URL`, with the password in `PGPASSWORD`, so a prefix works only where that host and port reach the server.
-Three CI Bazel steps set `DISPATCH_TEST_PG_TOOLS` to `docker exec -i -e PGPASSWORD <the service container>`; their configurations in `.github/ci/configurations.json` pass `--test_env=DISPATCH_TEST_PG_TOOLS`:
+Four CI Bazel steps set `DISPATCH_TEST_PG_TOOLS` to `docker exec -i -e PGPASSWORD <the service container>`; their configurations in `.github/ci/configurations.json` pass `--test_env=DISPATCH_TEST_PG_TOOLS`:
 
 - `Race-test the Dispatch API` in job `envoy-go-race-api-legs` of `.github/workflows/ci-job-envoy-go-race-api.yaml`, using configuration `envoy-go-race-api-legs` (`envoy-go-race-api/legs`).
 
 - `Race-test delivery, bus, store helpers, session, kvwatch, natscred, testnats, natscallout and oidc` in job `envoy-go-race-packages` of `.github/workflows/ci-job-envoy-go-race.yaml`, using configuration `envoy-go-race-packages` (`envoy-go-race/packages`).
+
+- `Race-test internal/dispatch/store` in job `envoy-go-race-store` of `.github/workflows/ci-job-envoy-go-race.yaml`, using configuration `envoy-go-race-store` (`envoy-go-race/store`).
 
 - `Test the timing-sensitive and xid-window rows, alone` in job `envoy-go-alone` of `.github/workflows/ci-job-envoy-go.yaml`, using configuration `envoy-go-alone` (`envoy-go/alone`).
 

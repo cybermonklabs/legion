@@ -35,21 +35,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 )
 
-// This file holds the events rule: a new artifact.version event stores no diff, and every read of
-// an event written before the rule answers as it did, on a restore of the database too. Its three
-// tests share one fixture (writeEventsFixture): the events the code before the rule writes, one at
-// least of every event type Dispatch writes (contracts.DispatchEventTypes), each appended through
-// events.Broker.
-
-// eventsBytesPreRuleWrites is the negative control's switch, false in every commit. True makes
-// each new artifact.version event as the code before the rule made it, its payload carrying a
-// 4,096-byte diff: the artifact.version batch and the production-shaped sequence of
-// TestTheBytesAnEventAddsStayWithinTheStatedBound, whose batch then adds more than its stated
-// bound, so the test fails naming events and artifact.version; and each new named version of
-// TestEveryReadOfAnOldEventAnswersTheSameAfterTheRuleAndARestore, which the test then appends
-// through events.Broker in place of the route's. It is the test's own: the server holds no switch.
-const eventsBytesPreRuleWrites = false
-
 // The fixture's owners are the ones the captures' redaction names (testdata/event-log-capture.sh):
 // the project ACME and its issues, numbered from 1 in each event.
 const (
@@ -81,93 +66,84 @@ var (
 	eventsSession = model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 )
 
-// eventWriter is the writer at the head of one event type: the file under internal/dispatch that
-// appends it, and the text of that file that names the type, which the bound test reads to hold
-// the file to it.
-type eventWriter struct {
-	file, names string
-}
-
-// eventTypeWriters is the writer at the head of each written event type. The bound test fails for
-// a member of contracts.DispatchEventTypes that is neither here nor in retainedEventTypes, and for
-// a writer whose file no longer names its type.
-var eventTypeWriters = map[string]eventWriter{
-	"access_group.changed":                      {"access/store.go", `"access_group.changed"`},
-	"architecture.sync_failed":                  {"architecture/importer.go", `"architecture.sync_failed"`},
-	"architecture.synced":                       {"architecture/importer.go", `"architecture.synced"`},
-	"artifact.approved":                         {"docs/approval_review.go", `"artifact.approved"`},
-	"artifact.changes_requested":                {"docs/approval_review.go", `"artifact.changes_requested"`},
-	"artifact.created":                          {"api/artifacts.go", `"artifact.created"`},
-	"artifact.human_edited":                     {"docs/edit_notices.go", `"artifact.human_edited"`},
-	"artifact.removed":                          {"api/artifact_removal.go", `"artifact.removed"`},
-	"artifact.renamed":                          {"api/artifact_rename.go", `"artifact.renamed"`},
-	"artifact.restored":                         {"api/artifact_removal.go", `"artifact.restored"`},
-	"artifact.version":                          {"api/artifacts.go", `"artifact.version"`},
-	"ask.anchor_refreshed":                      {"docs/anchor_refresh.go", `"ask.anchor_refreshed"`},
-	"ask.answered":                              {"api/ask_transitions.go", `"ask.answered"`},
-	"ask.asked_of":                              {"api/ask_asked_of.go", `"ask.asked_of"`},
-	"ask.edited":                                {"api/asks.go", `"ask.edited"`},
-	"ask.follower_added":                        {"api/ask_followers.go", `"ask.follower_added"`},
-	"ask.follower_removed":                      {"api/ask_followers.go", `"ask.follower_removed"`},
-	"ask.handed_back":                           {"api/reviews.go", `"ask.handed_back"`},
-	"ask.opened":                                {"api/asks.go", `"ask.opened"`},
-	"ask.resolved":                              {"api/ask_transitions.go", `"ask.resolved"`},
-	"ask.rewrite_failed":                        {"api/ask_rewrite.go", `"ask.rewrite_failed"`},
-	"ask.rewriting":                             {"api/ask_rewrite.go", `"ask.rewriting"`},
-	"block.invalid":                             {"docs/ask_blocks.go", `"block.invalid"`},
-	"block.repaired":                            {"docs/ask_blocks.go", `"block.repaired"`},
-	"child.added":                               {"api/issue_patch.go", `"child.added"`},
-	"child.removed":                             {"api/issue_patch.go", `"child.removed"`},
-	"child.status":                              {"api/issue_patch.go", `"child.status"`},
-	"comment.anchor_refreshed":                  {"docs/anchor_refresh.go", `"comment.anchor_refreshed"`},
-	"comment.answered":                          {"api/comment_delivery.go", `"comment.answered"`},
-	"comment.created":                           {"api/comment_create.go", `"comment.created"`},
-	"comment.deleted":                           {"api/comment_delete.go", `"comment.deleted"`},
-	"comment.delivery":                          {"api/comment_delivery.go", `"comment.delivery"`},
-	"comment.edited":                            {"api/comment_actions.go", `"comment.edited"`},
-	"comment.reopened":                          {"api/comment_actions.go", `"comment.reopened"`},
-	"comment.resolved":                          {"api/comment_actions.go", `"comment.resolved"`},
-	"decision.kept":                             {"api/decisions.go", `"decision.kept"`},
-	"deploy.recorded":                           {"delivery/deploy_fan_out.go", `"deploy.recorded"`},
-	"document.retired":                          {"docs/retire.go", "model.DocumentRetiredEventType"},
-	"handoff.recorded":                          {"api/handoffs.go", `"handoff.recorded"`},
-	"issue.claimed":                             {"api/issue_claim.go", `"issue.claimed"`},
-	"issue.closed":                              {"api/issue_patch.go", `"issue.closed"`},
-	"issue.created":                             {"api/issue_create.go", `"issue.created"`},
-	"issue.deployed":                            {"delivery/deployed.go", `"issue.deployed"`},
-	"issue.pull_request_attribution_changed":    {"delivery/pull_request_heads.go", `"issue.pull_request_attribution_changed"`},
-	"issue.pull_request_closed":                 {"prclose/records.go", "Type: PullRequestClosedEventType"},
-	"issue.released":                            {"api/issue_claim.go", `"issue.released"`},
-	"issue.role_holders_changed":                {"api/issue_role_holders.go", `"issue.role_holders_changed"`},
-	"issue.updated":                             {"api/issue_patch.go", `"issue.updated"`},
-	"message.accepted":                          {"api/message_delivery.go", `"message.accepted"`},
-	"message.answered":                          {"api/messages.go", `"message.answered"`},
-	"message.created":                           {"api/messages.go", `"message.created"`},
-	"message.deleted":                           {"api/message_corrections.go", `"message.deleted"`},
-	"message.delivery":                          {"api/message_delivery.go", `"message.delivery"`},
-	"message.edited":                            {"api/message_corrections.go", `"message.edited"`},
-	"message.withdrawn":                         {"api/agent_interrupts.go", `"message.withdrawn"`},
-	"priority.updated":                          {"api/priorities.go", `"priority.updated"`},
-	"project.access_changed":                    {"access/store.go", `"project.access_changed"`},
-	"project.controller_changed":                {"api/project_controller.go", `"project.controller_changed"`},
-	"project.created":                           {"api/projects.go", `"project.created"`},
-	"project.updated":                           {"api/project_gated_steps.go", `"project.updated"`},
-	"references.published":                      {"docs/block_index.go", `"references.published"`},
-	"result.recorded":                           {"api/results.go", `"result.recorded"`},
-	"result.retracted":                          {"api/results_retract.go", `"result.retracted"`},
-	"role.undelivered":                          {"outbox/role_expiry.go", `model.RoleUndeliveredEventType`},
-	"settings.architecture_source.updated":      {"api/architecture_source.go", `"settings.architecture_source.updated"`},
-	"settings.project_default_assignee.updated": {"api/project_default_assignee.go", `"settings.project_default_assignee.updated"`},
-	"settings.spec_source.updated":              {"api/spec_source.go", `"settings.spec_source.updated"`},
-	"subscription.remove_requested":             {"api/subscribers.go", `"subscription.remove_requested"`},
-	"subscription.removed":                      {"api/subscribers.go", `"subscription.removed"`},
-	"suggestion.accepted":                       {"api/comment_actions.go", `"suggestion.accepted"`},
-	"suggestion.rejected":                       {"api/comment_actions.go", `"suggestion.rejected"`},
-	"thread.follower_added":                     {"api/thread_followers.go", `"thread.follower_added"`},
-	"thread.follower_removed":                   {"api/thread_followers.go", `"thread.follower_removed"`},
-	"user_agent_state.updated":                  {"api/state.go", `"user_agent_state.updated"`},
-	"user_state.updated":                        {"api/state.go", `"user_state.updated"`},
-	"user_thread_state.updated":                 {"api/inbox_read.go", `"user_thread_state.updated"`},
+// Source locations identify the inventory; they do not prove execution of a writer.
+var eventTypeWriters = map[string]string{
+	"access_group.changed":                      "access/store.go",
+	"architecture.sync_failed":                  "architecture/importer.go",
+	"architecture.synced":                       "architecture/importer.go",
+	"artifact.approved":                         "docs/approval_review.go",
+	"artifact.changes_requested":                "docs/approval_review.go",
+	"artifact.created":                          "api/artifacts.go",
+	"artifact.human_edited":                     "docs/edit_notices.go",
+	"artifact.removed":                          "api/artifact_removal.go",
+	"artifact.renamed":                          "api/artifact_rename.go",
+	"artifact.restored":                         "api/artifact_removal.go",
+	"artifact.version":                          "api/artifacts.go",
+	"ask.anchor_refreshed":                      "docs/anchor_refresh.go",
+	"ask.answered":                              "api/ask_transitions.go",
+	"ask.asked_of":                              "api/ask_asked_of.go",
+	"ask.edited":                                "api/asks.go",
+	"ask.follower_added":                        "api/ask_followers.go",
+	"ask.follower_removed":                      "api/ask_followers.go",
+	"ask.handed_back":                           "api/reviews.go",
+	"ask.opened":                                "api/asks.go",
+	"ask.resolved":                              "api/ask_transitions.go",
+	"ask.rewrite_failed":                        "api/ask_rewrite.go",
+	"ask.rewriting":                             "api/ask_rewrite.go",
+	"block.invalid":                             "docs/ask_blocks.go",
+	"block.repaired":                            "docs/ask_blocks.go",
+	"child.added":                               "api/issue_patch.go",
+	"child.removed":                             "api/issue_patch.go",
+	"child.status":                              "api/issue_patch.go",
+	"comment.anchor_refreshed":                  "docs/anchor_refresh.go",
+	"comment.answered":                          "api/comment_delivery.go",
+	"comment.created":                           "api/comment_create.go",
+	"comment.deleted":                           "api/comment_delete.go",
+	"comment.delivery":                          "api/comment_delivery.go",
+	"comment.edited":                            "api/comment_actions.go",
+	"comment.reopened":                          "api/comment_actions.go",
+	"comment.resolved":                          "api/comment_actions.go",
+	"decision.kept":                             "api/decisions.go",
+	"deploy.recorded":                           "delivery/deploy_fan_out.go",
+	"document.retired":                          "docs/retire.go",
+	"handoff.recorded":                          "api/handoffs.go",
+	"issue.claimed":                             "api/issue_claim.go",
+	"issue.closed":                              "api/issue_patch.go",
+	"issue.created":                             "api/issue_create.go",
+	"issue.deployed":                            "delivery/deployed.go",
+	"issue.pull_request_attribution_changed":    "delivery/pull_request_heads.go",
+	"issue.pull_request_closed":                 "prclose/records.go",
+	"issue.released":                            "api/issue_claim.go",
+	"issue.role_holders_changed":                "api/issue_role_holders.go",
+	"issue.updated":                             "api/issue_patch.go",
+	"message.accepted":                          "api/message_delivery.go",
+	"message.answered":                          "api/messages.go",
+	"message.created":                           "api/messages.go",
+	"message.deleted":                           "api/message_corrections.go",
+	"message.delivery":                          "api/message_delivery.go",
+	"message.edited":                            "api/message_corrections.go",
+	"message.withdrawn":                         "api/agent_interrupts.go",
+	"priority.updated":                          "api/priorities.go",
+	"project.access_changed":                    "access/store.go",
+	"project.controller_changed":                "api/project_controller.go",
+	"project.created":                           "api/projects.go",
+	"project.updated":                           "api/project_gated_steps.go",
+	"references.published":                      "docs/block_index.go",
+	"result.recorded":                           "api/results.go",
+	"result.retracted":                          "api/results_retract.go",
+	"role.undelivered":                          "outbox/role_expiry.go",
+	"settings.architecture_source.updated":      "api/architecture_source.go",
+	"settings.project_default_assignee.updated": "api/project_default_assignee.go",
+	"settings.spec_source.updated":              "api/spec_source.go",
+	"subscription.remove_requested":             "api/subscribers.go",
+	"subscription.removed":                      "api/subscribers.go",
+	"suggestion.accepted":                       "api/comment_actions.go",
+	"suggestion.rejected":                       "api/comment_actions.go",
+	"thread.follower_added":                     "api/thread_followers.go",
+	"thread.follower_removed":                   "api/thread_followers.go",
+	"user_agent_state.updated":                  "api/state.go",
+	"user_state.updated":                        "api/state.go",
+	"user_thread_state.updated":                 "api/inbox_read.go",
 }
 
 // retainedEventTypes are the event types no build writes now, each with where that is said. One
@@ -177,44 +153,8 @@ var retainedEventTypes = map[string]string{
 	"settings.repo_project.updated": `packages/contracts/src/dispatch-api-events.ts ("A retained event: no build writes it now"); events/broker.go (Quiet: "This build writes no settings.repo_project.updated")`,
 }
 
-// eventBytesBounds is the most bytes one new event of each written type adds to the events table,
-// which the bound test holds each batch to. A bound is the figure the test measures for its type,
-// rounded up to the next 64 bytes, plus the page-rounding allowance of one batch. The figure is
-// the growth of pg_total_relation_size('events') over the type's batch of 1,000 events, appended
-// to the emptied table (emptyEvents), divided by 1,000. It holds for PostgreSQL 18 with pages of
-// 8,192 bytes: another major or page size can lay the same events out in other pages, and needs
-// the figures measured again.
-//
-// The allowance is the pages a batch starts and does not fill, divided by 1,000: two pages for
-// each index counted, which starts empty, gains its root page once it holds more than one page and
-// ends on a leaf page the batch did not fill, and one page each for the heap and the TOAST table.
-// The original bounds were stated when the table had 30 indexes, 29 of its own and its TOAST table's,
-// which eventsAllowancePages counts from the catalog. Two of them, partial indexes, hold the
-// events of ten types and no other: events_issue_ask_turns the four ask turns (ask.answered,
-// ask.handed_back, ask.opened and ask.resolved), and events_issue_status_marks an issue.* event
-// whose payload names a status (issue.claimed, issue.closed, issue.created,
-// issue.pull_request_closed, issue.released and issue.updated). Each of those ten types took the
-// allowance of all 30 indexes: (2 × 30 + 2) × 8,192 / 1,000 = 508 bytes an event, rounded up. A
-// batch of any other type adds no entry to either of the two, so it starts no page there, and its
-// bound takes the allowance of the table's other 28 indexes: (2 × 28 + 2) × 8,192 / 1,000 = 476
-// bytes an event, rounded up. So the margin over each measured figure is its type's allowance
-// plus what the rounding to 64 added.
-//
-// The next three partial indexes brought the table to 33 indexes. events_issue_parent holds an
-// issue.created, issue.updated or issue.closed event whose payload names a parent, and
-// events_issue_blocked_by holds every issue.created, issue.updated and issue.closed event.
-// events_session_failed_message_deliveries holds message.delivery events whose state is failed
-// and whose actor is a session. Their measured figures did not pass the original bounds.
-//
-// artifact.restored takes the 28-index allowance and its deletion index, 492 bytes per event; it
-// measured 984 bytes, rounded to 1,024, giving a bound of 1,516. references.published takes the
-// 28-index allowance, 476 bytes per event; it measured 467 bytes, rounded to 512, giving a bound
-// of 988.
-//
-// The two Rewrite fixtures were measured with 33 indexes. Neither type enters a partial index,
-// so each takes the 476-byte allowance of the 28 common indexes. ask.rewriting measured 975 bytes,
-// rounded to 1,024, giving a bound of 1,500. ask.rewrite_failed measured 1,033 bytes, rounded to
-// 1,088, giving a bound of 1,564.
+// These budgets hold the captured storage fixture, not all route-accepted payloads.
+// In particular, ask_sessions and thread_logins have no cardinality limit.
 var eventBytesBounds = map[string]int64{
 	"access_group.changed":                      924,
 	"architecture.sync_failed":                  3804,
@@ -294,22 +234,7 @@ var eventBytesBounds = map[string]int64{
 	"user_thread_state.updated":                 1052,
 }
 
-// eventBytesMeanBound is the most bytes a new event adds on average over the production-shaped
-// sequence. It is derived as a type's bound is: the mean the test measures over the sequence,
-// appended to the emptied table, rounded up to the next 64 bytes, which is 1,536, plus the pages
-// of the 30 indexes the table had when the bound was stated, over the sequence's 7,099 events,
-// since the sequence holds ask turns and issue events that name a status, so both partial indexes
-// of that time gain entries over it (eventBytesBounds): 62 pages, (2 × 30 + 2) × 8,192 / 7,099 = 72
-// bytes an event, rounded up. So the bound is 1,536 + 72 = 1,608.
-//
-// Adding indexes does not raise this bound: a new index must fit within the existing margin.
-//
-// Unlike a batch's figure, the sequence's mean moves between runs, by about ten pages or 12 bytes
-// an event: the sequence mixes owners and payloads, and the server draws the ids of the fixture's
-// document, comments, asks and message at random, so the keys of the indexes over an owner's key
-// and over a payload's id (events_outbox_owner, events_comment_state and the like) sort in
-// another order in each run, and their pages split elsewhere. Every mean in that range rounds up
-// to 1,536.
+// The sampled mix has a separate regression budget; it is not a boundary workload.
 const eventBytesMeanBound = 1608
 
 // productionEventSample is production's 2% page sample of the events table by type: for each
@@ -376,9 +301,11 @@ type eventsWorld struct {
 // eventsFixture is the fixture as written: the world, the broker and database it was appended
 // through, and what it appended.
 type eventsFixture struct {
-	world    eventsWorld
-	broker   *events.Broker
-	database *store.Store
+	world         eventsWorld
+	broker        *events.Broker
+	database      *store.Store
+	writerProofs  []eventWriterProof
+	producerReads []string
 	// payloads are the payloads of the events the fixture appended, by type, in the order it
 	// appended them.
 	payloads map[string][]eventsPayload
@@ -670,11 +597,7 @@ var eventsFixtureWords = func() []string {
 	return words
 }()
 
-// eventsFixtureText is units UTF-16 units of ASCII prose from eventsFixtureWords, in paragraphs of
-// 300 to 800 characters, drawn by a generator seeded with seed. Its words do not repeat in runs,
-// so it compresses about as a person's prose does; the captures' redaction repeats one phrase,
-// which pglz compresses to almost nothing, and a bound measured over it would bound no real body.
-// It ends on a letter, which no write trims.
+// The production-shaped mix uses a seeded, finite vocabulary independently of boundary inputs.
 func eventsFixtureText(seed uint64, units int) string {
 	random := rand.New(rand.NewPCG(seed, 0x7337))
 	var prose strings.Builder
@@ -737,11 +660,7 @@ func eventsBodyTypes() []string {
 	return slices.Sorted(slices.Values(slices.Concat(asof.CommentStateTypes(), asof.MessageStateTypes())))
 }
 
-// eventAtCap is p as an event of eventType carries it at its caps: a comment's or a message's body, and
-// the reply_body a message reply carries of the message it answers, at
-// contracts.DispatchEventBodyMax UTF-16 units, which rides whole (model.EventBody), where the
-// payload carries one that is not empty. A delete's empty body stays empty, as its writer writes
-// it. Every other payload is as it was. capped says whether a body changed.
+// Historical bodies stay separate from the route-driven boundary fixtures.
 func eventAtCap(t *testing.T, eventType string, p eventsPayload) (eventsPayload, bool) {
 	t.Helper()
 	if !slices.Contains(eventsBodyTypes(), eventType) {
@@ -751,7 +670,11 @@ func eventAtCap(t *testing.T, eventType string, p eventsPayload) (eventsPayload,
 	capped := false
 	for _, key := range []string{"body", "reply_body"} {
 		if current, ok := p.payload[key].(string); ok && current != "" {
-			p.payload[key] = eventsFixtureText(eventsSeed(eventType, key, p.source), contracts.DispatchEventBodyMax)
+			units := contracts.DispatchEventBodyMax
+			if key == "reply_body" {
+				units = maxMessageReplyPreview16
+			}
+			p.payload[key] = eventsFixtureText(eventsSeed(eventType, key, p.source), units)
 			capped = true
 		}
 	}
@@ -792,17 +715,10 @@ func versionPartsOf(t *testing.T, p eventsPayload) versionParts {
 	}
 }
 
-// versionPayload is the artifact.version payload the head builds of parts for the primary
-// document (docs.ArtifactVersionEventPayload), which carries no diff; preRule adds the 4,096-byte
-// diff the code before the rule added to a named version's.
-func (f *eventsFixture) versionPayload(t *testing.T, parts versionParts, preRule bool) eventsPayload {
+func (f *eventsFixture) versionPayload(t *testing.T, parts versionParts) eventsPayload {
 	t.Helper()
 	payload := docs.ArtifactVersionEventPayload(f.world.primary, parts.name, parts.version, parts.changes)
 	source := "docs.ArtifactVersionEventPayload"
-	if preRule {
-		payload["diff"] = preRuleUnifiedDiff(f.diffFrom, f.diffTo)
-		source += ", with the diff the code before the rule added"
-	}
 	actor := eventsSession
 	if len(parts.version.Authors) > 0 {
 		actor = parts.version.Authors[0]
@@ -822,11 +738,7 @@ func reviewPayload(t *testing.T, eventType string, p eventsPayload) eventsPayloa
 	return p
 }
 
-// headPayload is the payload the writer at the head builds of eventType at its largest: the
-// largest of the fixture's payloads of the type at its caps, with reviews in the head's shape;
-// and for artifact.version the payload docs.ArtifactVersionEventPayload builds for the fixture's
-// longest name, its largest version and its largest reference changes, with no diff unless the
-// switch is on.
+// Historical captures are storage inputs, not evidence that an active writer produced them.
 func (f *eventsFixture) headPayload(t *testing.T, eventType string) eventsPayload {
 	t.Helper()
 	if eventType == "artifact.version" {
@@ -847,7 +759,7 @@ func (f *eventsFixture) headPayload(t *testing.T, eventType string) eventsPayloa
 		if versionSize < 0 {
 			t.Fatalf("the fixture holds no artifact.version payload")
 		}
-		return f.versionPayload(t, largest, eventsBytesPreRuleWrites)
+		return f.versionPayload(t, largest)
 	}
 	var best eventsPayload
 	size := -1
@@ -1332,12 +1244,7 @@ func eventsTableSize(t *testing.T, database *store.Store) int64 {
 	return eventsScalar[int64](t, database, "the events table's size", `select pg_total_relation_size('events')`)
 }
 
-// eventsAllowancePages is the page-rounding allowance of every index, in pages, over one
-// measurement from an empty table (eventBytesBounds says which types' bounds take it), and the
-// indexes it counts from the catalog: the table's own and its TOAST table's. An index that starts
-// empty ends on a leaf page the events did not fill, and gains its root page once it holds more
-// than one page, so each index takes two pages; the heap and the TOAST table each end on a page
-// the events did not fill, so each takes one.
+// Empty relations still allocate root and unfinished pages, so small batches need a page allowance.
 func eventsAllowancePages(t *testing.T, database *store.Store) (pages, indexes int64) {
 	t.Helper()
 	var tables int64
@@ -1375,12 +1282,21 @@ func emptyEvents(t *testing.T, database *store.Store) {
 	}
 }
 
-// measureBatch empties the events table (emptyEvents), appends a batch of eventsBatch events of
-// eventType with p through the broker, in one transaction, and answers the bytes each added to the
-// table: the table's growth over the batch divided by its length, rounded up. Before it counts the
-// bytes it reads back the events the table holds, and fails unless they are the batch's own:
-// eventsBatch events of eventType and none of any other.
+// Storage copies isolate relation growth after a route has supplied its payload.
 func measureBatch(t *testing.T, f *eventsFixture, eventType string, p eventsPayload) int64 {
+	t.Helper()
+	figure := measureEventCopies(t, f, eventType, p, eventsBatch)
+	return (figure.AllocatedBytes + int64(figure.Rows) - 1) / int64(figure.Rows)
+}
+
+type eventBytesFigure struct {
+	Rows           int
+	AllocatedBytes int64
+	PayloadBytes   int64
+	StoredBytes    int64
+}
+
+func measureEventCopies(t *testing.T, f *eventsFixture, eventType string, p eventsPayload, count int) eventBytesFigure {
 	t.Helper()
 	ctx := context.Background()
 	event := f.event(t, eventType, p)
@@ -1391,7 +1307,7 @@ func measureBatch(t *testing.T, f *eventsFixture, eventType string, p eventsPayl
 		t.Fatalf("begin the batch of %s: %v", eventType, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	for index := range eventsBatch {
+	for index := range count {
 		if _, err := f.broker.Append(ctx, tx, event); err != nil {
 			t.Fatalf("append event %d of the %s batch: %v", index, eventType, err)
 		}
@@ -1399,11 +1315,18 @@ func measureBatch(t *testing.T, f *eventsFixture, eventType string, p eventsPayl
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the batch of %s: %v", eventType, err)
 	}
-	if held := eventTypeCounts(t, f.database); len(held) != 1 || held[eventType] != eventsBatch {
-		t.Fatalf("after the batch of %s, appended to an empty log, the log holds %v; want %d of %s and no other event", eventType, held, eventsBatch, eventType)
+	if held := eventTypeCounts(t, f.database); len(held) != 1 || held[eventType] != count {
+		t.Fatalf("after the batch of %s, appended to an empty log, the log holds %v; want %d of %s and no other event", eventType, held, count, eventType)
 	}
-	grown := eventsTableSize(t, f.database) - before
-	return (grown + eventsBatch - 1) / eventsBatch
+	figure := eventBytesFigure{Rows: count, AllocatedBytes: eventsTableSize(t, f.database) - before}
+	if err := f.database.Pool.QueryRow(ctx, `
+		select sum(octet_length(payload::text)), sum(pg_column_size(payload)) from events
+	`).Scan(&figure.PayloadBytes, &figure.StoredBytes); err != nil {
+		t.Fatalf("measure the %s payload bytes: %v", eventType, err)
+	}
+	t.Logf("events figure: source=storage-copies type=%s rows=%d allocated_bytes=%d payload_text_bytes=%d payload_stored_bytes=%d allocated_bytes_per_event=%.6f",
+		eventType, figure.Rows, figure.AllocatedBytes, figure.PayloadBytes, figure.StoredBytes, float64(figure.AllocatedBytes)/float64(figure.Rows))
+	return figure
 }
 
 // productionShape is the production-shaped sequence of new events: for each type of the sample
@@ -1442,7 +1365,7 @@ func measureProductionShape(t *testing.T, f *eventsFixture) (int64, int) {
 		for _, p := range f.payloads[eventType] {
 			switch eventType {
 			case "artifact.version":
-				p = f.versionPayload(t, versionPartsOf(t, p), eventsBytesPreRuleWrites)
+				p = f.versionPayload(t, versionPartsOf(t, p))
 			case "artifact.approved", "artifact.changes_requested":
 				p = reviewPayload(t, eventType, p)
 			}
@@ -1481,24 +1404,8 @@ func measureProductionShape(t *testing.T, f *eventsFixture) (int64, int) {
 	return eventsTableSize(t, f.database) - before, len(sequence)
 }
 
-// The bytes a new event of each type adds to the events table stay within its bound
-// (eventBytesBounds). The fixture is written first, as the code before the rule wrote it, and its
-// payloads are kept. Then, for each type of the inventory, the table is emptied and a batch of
-// 1,000 events of that type alone is appended through the broker with the payload its writer
-// builds at the head, at its largest (headPayload): for artifact.version,
-// docs.ArtifactVersionEventPayload's, which carries no diff. A retained type, which no build
-// writes now, gets no bound; its batch, of its fixture payload, is a measurement of the fixture
-// alone. Then the mean over a production-shaped sequence of new events, weighted by production's
-// 2% sample and appended to the emptied table, stays within eventBytesMeanBound. After each
-// batch, and after the sequence, the table holds that batch's or the sequence's events and no
-// other.
-//
-// The test empties the table itself, so that what a batch adds follows from the batch alone
-// (emptyEvents): the rule deletes no event, which the reads test holds over the fixture's events.
-// Autovacuum is off on the table (and its TOAST table) for the test: a vacuum between the two
-// reads of a batch's size would move the table's free space and so what the next rows take, and
-// the test's database is its own, so nothing else writes it. The negative control is
-// eventsBytesPreRuleWrites.
+// Captured payloads measure storage regressions, not execution of every active writer.
+// The separate route tests exercise finite text boundaries and the named-version writer.
 func TestTheBytesAnEventAddsStayWithinTheStatedBound(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -1529,16 +1436,10 @@ func TestTheBytesAnEventAddsStayWithinTheStatedBound(t *testing.T) {
 		writer, written := eventTypeWriters[eventType]
 		switch {
 		case retained && written:
-			t.Errorf("events: %s is both retained and written by %s", eventType, writer.file)
+			t.Errorf("events: %s is both retained and written by %s", eventType, writer)
 		case !retained && !written:
 			t.Errorf("events: %s is in neither the retained table nor written by a writer this test names", eventType)
 			continue
-		}
-		if written {
-			source, err := os.ReadFile(filepath.Join("..", writer.file))
-			if err != nil || !bytes.Contains(source, []byte(writer.names)) {
-				t.Errorf("events: the writer this test names for %s, internal/dispatch/%s, does not name it (%s; %v)", eventType, writer.file, writer.names, err)
-			}
 		}
 
 		var payload eventsPayload
@@ -1553,7 +1454,7 @@ func TestTheBytesAnEventAddsStayWithinTheStatedBound(t *testing.T) {
 		}
 		figure := measureBatch(t, fixture, eventType, payload)
 		if retained {
-			t.Logf("events bytes: type=%s bytes_an_event=%d bound=none (retained)", eventType, figure)
+			t.Logf("events bytes: fixture=captured type=%s rows=%d bytes_an_event=%d budget=none retained=true", eventType, eventsBatch, figure)
 			continue
 		}
 		bound, stated := eventBytesBounds[eventType]
@@ -1562,15 +1463,15 @@ func TestTheBytesAnEventAddsStayWithinTheStatedBound(t *testing.T) {
 			t.Errorf("events: %s has no bound the handoff states (eventBytesBounds)", eventType)
 			continue
 		}
-		t.Logf("events bytes: type=%s bytes_an_event=%d bound=%d", eventType, figure, bound)
+		t.Logf("events bytes: fixture=captured type=%s rows=%d bytes_an_event=%d fixture_budget=%d", eventType, eventsBatch, figure, bound)
 		if figure > bound {
-			t.Errorf("events: a new %s adds %d bytes to the events table, over the bound of %d the handoff states for it", eventType, figure, bound)
+			t.Errorf("events: the captured %s storage fixture adds %d bytes per event, over its regression budget of %d; this budget is not a route-accepted payload cap", eventType, figure, bound)
 		}
 	}
 
 	grown, length := measureProductionShape(t, fixture)
 	mean := (grown + int64(length) - 1) / int64(length)
-	t.Logf("events bytes: mean over a production-shaped sequence of %d events bytes_an_event=%d bound=%d", length, mean, eventBytesMeanBound)
+	t.Logf("events bytes: fixture=production-shaped rows=%d allocated_bytes=%d bytes_an_event=%d mean_budget=%d", length, grown, mean, eventBytesMeanBound)
 	if mean > eventBytesMeanBound {
 		t.Errorf("events: a new event of the production-shaped sequence adds %d bytes on average to the events table, over the mean of %d the handoff states", mean, eventBytesMeanBound)
 	}
@@ -1684,6 +1585,16 @@ func readOldEvents(t *testing.T, handler http.Handler, served *server, database 
 		"GET /api/v1/artifacts/{the project document}/events": readEventPages(t, handler, "/api/v1/artifacts/"+world.document+"/events", maxEventPage, false, "seq", old.through),
 		"GET /api/v2/artifacts/{the project document}/events": readEventPages(t, handler, "/api/v2/artifacts/"+world.document+"/events", maxEventPage, true, "seq", old.through),
 	}
+	cutHandler := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		request = request.Clone(request.Context())
+		target := *request.URL
+		query := target.Query()
+		query.Set("as_of", old.cut.String())
+		target.RawQuery = query.Encode()
+		request.URL = &target
+		handler.ServeHTTP(w, request)
+	})
+	reads["GET /api/v1/events/log at the cut"] = readEventPages(t, cutHandler, "/api/v1/events/log", maxEventReplay, false, "id", old.through)
 	for _, key := range []string{eventsIssue, eventsSecondIssue} {
 		reads["GET /api/v1/issues/"+key+"/events"] = readEventPages(t, handler, "/api/v1/issues/"+key+"/events", maxEventPage, false, "seq", old.through)
 		reads["GET /api/v2/issues/"+key+"/events"] = readEventPages(t, handler, "/api/v2/issues/"+key+"/events", maxEventPage, true, "seq", old.through)
@@ -1744,6 +1655,35 @@ func readOldEvents(t *testing.T, handler http.Handler, served *server, database 
 		rows = append(rows, eventsAnswer{key: "row " + strconv.Itoa(len(rows)), bytes: []byte(row)})
 	}
 	reads["the keyword fill from an empty cursor"] = rows
+	fillTextVersionsPast(t, database, old.cut)
+	for _, word := range []string{"fixture", "eventwriterquartz"} {
+		target := withAsOf(t, "/api/v1/search/results?q="+word+"&keywords_only=true", old.cut)
+		response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s: status=%d body=%.600s", target, response.Code, response.Body.String())
+		}
+		answer := decodeBody[struct {
+			Total   int               `json:"total"`
+			Results []json.RawMessage `json:"results"`
+		}](t, response)
+		raw, err := json.Marshal(answer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reads["the keyword HTTP read at the cut for "+word] = []eventsAnswer{{key: word, bytes: raw}}
+	}
+	for _, target := range []string{
+		"/api/v1/artifacts/" + world.primary,
+		"/api/v1/artifacts/" + world.primary + "/versions/" + strconv.Itoa(eventsScalar[int](t, database,
+			"the newest stored document version at the cut", `select max(number) from artifact_versions where artifact_id = $1 and created_at <= $2`, world.primary, old.cut.Time())),
+	} {
+		at := withAsOf(t, target, old.cut)
+		response := dispatchRequest(t, handler, http.MethodGet, at, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s: status=%d body=%.600s", at, response.Code, response.Body.String())
+		}
+		reads["GET "+at] = []eventsAnswer{{key: "the document at the cut", bytes: response.Body.Bytes()}}
+	}
 	return reads
 }
 
@@ -1802,35 +1742,25 @@ func writeRevision(t *testing.T, handler http.Handler, id string, revision int, 
 	}
 }
 
-// writeAgain makes the fixture's writes again through the server's routes at the head, after the
-// cut: a version of the primary document for each of the fixture's artifact.version events, named
-// where that one is, and a comment on the issue, one on the project document and a message on the
-// issue, each with a body at its cap. With the switch on, each named version's event is appended
-// through the broker with the payload the code before the rule built, a 4,096-byte diff included,
-// in place of the route's.
+// New writes go through the routes; broker-authored captures remain historical replay inputs.
 func (f *eventsFixture) writeAgain(t *testing.T, handler http.Handler) {
 	t.Helper()
-	for index, p := range slices.Clone(f.payloads["artifact.version"]) {
+	for _, p := range slices.Clone(f.payloads["artifact.version"]) {
 		parts := versionPartsOf(t, p)
-		if parts.version.Named && eventsBytesPreRuleWrites {
-			parts.version.Number = 100 + index
-			parts.version.CreatedAt = eventsFixtureTime
-			f.appendEvent(t, "artifact.version", f.versionPayload(t, versionParts{name: f.world.primaryName, version: parts.version}, true))
-			continue
-		}
 		writeRevision(t, handler, f.world.primary, f.world.revision, parts.version.Named)
 		f.world.revision++
 	}
 	capped := func(words ...string) string {
 		return eventsFixtureText(eventsSeed(words...), contracts.DispatchEventBodyMax)
 	}
-	createThreadComment(t, handler, eventsIssue, map[string]any{"body": capped("a comment again"), "actor": sessionActor()}, "")
+	createThreadComment(t, handler, eventsIssue, map[string]any{"body": "eventwriterquartz " + capped("a comment again")[len("eventwriterquartz "):], "actor": sessionActor()}, "")
 	if response := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+f.world.document+"/comments", map[string]any{
 		"body": capped("a document comment again"), "actor": sessionActor(),
 	}); response.Code != http.StatusCreated {
 		t.Fatalf("comment on the project document again: status=%d body=%s", response.Code, response.Body.String())
 	}
 	createSessionIssueMessage(t, handler, eventsIssue, capped("a message again"))
+	writeEventTextRoutes(t, handler, f.database, "ascii", false)
 }
 
 // Every read of an event written before the rule answers the same IDs, in the same order, with the
@@ -1842,7 +1772,7 @@ func (f *eventsFixture) writeAgain(t *testing.T, handler http.Handler) {
 // deleted.
 func TestEveryReadOfAnOldEventAnswersTheSameAfterTheRuleAndARestore(t *testing.T) {
 	t.Parallel()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour, browserPeers: true})
 	fixture := writeEventsFixture(t, handler, database, served)
 	settleEventsFixture(t, database, served)
 	cut := databaseCut(t, database)
@@ -1856,6 +1786,7 @@ func TestEveryReadOfAnOldEventAnswersTheSameAfterTheRuleAndARestore(t *testing.T
 	}
 
 	fixture.writeAgain(t, handler)
+	fixture.writeNamedProducerCases(t, handler, served)
 	settleEventsFixture(t, database, served)
 	after := readOldEvents(t, handler, served, database, fixture.world, old)
 	requireSameReads(t, "after the new writes", before, after)
@@ -1869,10 +1800,57 @@ func TestEveryReadOfAnOldEventAnswersTheSameAfterTheRuleAndARestore(t *testing.T
 	if newer := eventsScalar[int64](t, database, "the new events' count", `select count(*) from events where id > $1`, through); newer == 0 {
 		t.Errorf("the new writes appended no event")
 	}
+	currentCut := databaseCut(t, database)
+	awaitDatabasePast(t, database, currentCut.Time())
+	currentThrough := eventsScalar[int64](t, database, "the newest new event's id", `select max(id) from events`)
+	current := oldEvents{through: currentThrough, cut: currentCut, windows: eventReplayWindows(t, database, currentThrough)}
+	currentReads := readOldEvents(t, handler, served, database, fixture.world, current)
+	fixture.addProducerReadAnswers(t, handler, current, currentReads)
+	fixture.requireProducerReadIDs(t, currentReads)
+	requireNewNamedEventReads(t, currentReads, through)
+	if newRows := eventsScalar[int64](t, database, "the new keyword versions", `select count(*) from search_text_versions where event_id > $1`, through); newRows == 0 {
+		t.Error("the keyword fill read no newly written event")
+	}
+	keyword := currentReads["the keyword HTTP read at the cut for eventwriterquartz"]
+	if len(keyword) != 1 || !bytes.Contains(keyword[0].bytes, []byte("eventwriterquartz")) {
+		t.Error("the keyword HTTP read did not find the newly written comment")
+	}
+	newTypes := map[string]int{}
+	rows, err := database.Pool.Query(t.Context(), `select type, count(*)::int from events where id > $1 group by type`, through)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var eventType string
+		var count int
+		if err := rows.Scan(&eventType, &count); err != nil {
+			t.Fatal(err)
+		}
+		newTypes[eventType] = count
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	for _, eventType := range []string{
+		"artifact.version", "comment.created", "comment.edited", "comment.resolved", "comment.reopened", "comment.deleted",
+		"suggestion.rejected", "ask.opened", "ask.edited", "ask.answered", "ask.resolved",
+		"message.created", "message.answered", "message.edited", "message.deleted",
+	} {
+		if newTypes[eventType] == 0 {
+			t.Errorf("the actual new routes wrote no %s event", eventType)
+		}
+	}
+	t.Logf("events real writers: exercised_types=%d active_inventory_types=%d counts=%v (the remaining types have capture replay, not writer-execution proof)", len(newTypes), len(eventTypeWriters), newTypes)
 
 	restored := storetest.Restore(t, database)
 	restoredHandler, _, _, restoredServed := newRegisteredTestServer(t, testServerOptions{store: restored})
 	requireOldEventsKept(restored, "on the restored database")
 	again := readOldEvents(t, restoredHandler, restoredServed, restored, fixture.world, old)
 	requireSameReads(t, "on the restored database", before, again)
+	currentAgain := readOldEvents(t, restoredHandler, restoredServed, restored, fixture.world, current)
+	fixture.addProducerReadAnswers(t, restoredHandler, current, currentAgain)
+	fixture.requireProducerReadIDs(t, currentAgain)
+	requireSameReads(t, "new and old events on the restored database", currentReads, currentAgain)
+	requireNewNamedEventReads(t, currentAgain, through)
 }

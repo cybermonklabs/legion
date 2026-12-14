@@ -6,9 +6,14 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -33,9 +38,9 @@ var roundTripBodies = map[string][2]map[string]any{
 	"POST /api/v2/markdown-file-round-trips": {{"file": []byte("1. one\n1. two\n")}, {"file": []byte("1. three\n")}},
 }
 
-// keptAnswer is what the key of a request holds: its status, whether it holds headers, and the
+// keptKeyAnswer is what the key of a request holds: its status, whether it holds headers, and the
 // bytes of its kept answer, -1 for none.
-func keptAnswer(t *testing.T, database *store.Store, key string) (status int, headers bool, bytes int) {
+func keptKeyAnswer(t *testing.T, database *store.Store, key string) (status int, headers bool, bytes int) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
 		select coalesce(status, 0), headers is not null, coalesce(octet_length(response), -1)
@@ -147,7 +152,7 @@ func TestEveryRouteThatWritesNothingKeepsItsStatusAlone(t *testing.T) {
 			t.Fatalf("%s: %d bytes of the answer had reached the client after the handler's first write, and the client was answered %q; want none (the answer held), then the whole answer",
 				pattern, reached, response.Body.String())
 		}
-		status, headers, bytes := keptAnswer(t, database, key)
+		status, headers, bytes := keptKeyAnswer(t, database, key)
 		if status != http.StatusOK || !headers || (bytes > 0) != wantBody {
 			t.Fatalf("%s's key keeps status %d, headers %t and %d bytes; want status 200, its headers, and a body kept %t",
 				pattern, status, headers, bytes, wantBody)
@@ -175,7 +180,7 @@ func TestARoundTripKeepsItsStatusAloneUnderItsKey(t *testing.T) {
 				first.Header().Get(contracts.IdempotencyKeyHeader), first.Body.String())
 		}
 		answered[key] = first.Body.Len()
-		status, headers, bytes := keptAnswer(t, database, key)
+		status, headers, bytes := keptKeyAnswer(t, database, key)
 		var digest string
 		if err := database.Pool.QueryRow(context.Background(), `select request_digest from request_keys where idempotency_key = $1`, key).Scan(&digest); err != nil {
 			t.Fatalf("%s: read the key's digest: %v", name, err)
@@ -201,7 +206,7 @@ func TestARoundTripKeepsItsStatusAloneUnderItsKey(t *testing.T) {
 		t.Fatalf("the keyed comment: status=%d body=%s", comment.Code, comment.Body.String())
 	}
 	answered["a-comment"] = comment.Body.Len()
-	if _, _, bytes := keptAnswer(t, database, "a-comment"); bytes != comment.Body.Len() {
+	if _, _, bytes := keptKeyAnswer(t, database, "a-comment"); bytes != comment.Body.Len() {
 		t.Fatalf("the comment's key keeps %d bytes of its answer of %d; want it whole", bytes, comment.Body.Len())
 	}
 
@@ -451,5 +456,267 @@ func TestARefusedRoundTripRepeatsItsRefusalUnderItsKey(t *testing.T) {
 				name, key, again.Code, replayed(again), code, contracts.TextRefusalHeader, again.Header().Get(contracts.TextRefusalHeader), text,
 				first.Code, firstCode, contracts.TextRefusalHeader, first.Header().Get(contracts.TextRefusalHeader), firstText)
 		}
+	}
+}
+
+// productionKeyRoutes holds the observed route frequencies and total kept-answer bytes of one
+// production snapshot so the fixture measures representative per-route and whole-table storage
+// under the 1 MiB cap versus the route rule. The snapshot holds no status or within-route size
+// distribution; each route uses its mean width with non-repetitive payloads so TOAST compression
+// does not collapse synthetic answers to nothing.
+var productionKeyRoutes = []struct {
+	method   string
+	route    string
+	keys     int
+	response int64
+}{
+	{"POST", "/api/v1/markdown/round-trip", 12038, 534515250},
+	{"POST", "/api/v1/markdown/file-round-trip", 6374, 363738517},
+	{"POST", "/api/v1/issues/{key}/comments", 47845, 108639274},
+	{"POST", "/api/v1/issues/{key}/artifacts", 30143, 91093260},
+	{"POST", "/api/v1/issues/{key}/results", 15776, 42551459},
+	{"POST", "/api/v1/projects/{project}/artifacts", 790, 35135940},
+	{"POST", "/api/v1/artifacts/{id}/edits", 10919, 20458408},
+	{"PATCH", "/api/v1/comments/{id}", 807, 14088482},
+	{"POST", "/api/v1/projects/{project}/related", 4240, 3609697},
+	{"PATCH", "/api/v1/issues/{key}", 739, 1049646},
+	{"POST", "/api/v1/artifacts/{id}/plan-reviews", 1493, 999148},
+	{"POST", "/api/v1/issues/{key}/messages", 343, 678441},
+	{"POST", "/api/v1/issues/{key}/asks", 490, 671715},
+	{"POST", "/api/v1/asks/{id}/answer", 265, 517825},
+	{"POST", "/api/v1/issues", 312, 477331},
+	{"POST", "/api/v1/results/{id}/retract", 591, 449911},
+	{"POST", "/api/v1/issues/{key}/results/dry-run", 1744, 366167},
+	{"POST", "/api/v1/issues/{key}/claim", 227, 343076},
+	{"POST", "/api/v1/issues/{key}/handoffs/implement", 773, 326077},
+	{"POST", "/api/v1/messages/{id}/reply", 199, 235408},
+	{"POST", "/api/v1/issues/{key}/handoffs/test", 560, 230392},
+	{"POST", "/api/v1/issues/{key}/handoffs/review", 509, 210346},
+	{"POST", "/api/v1/artifacts/{id}/approval-requests", 112, 190194},
+	{"POST", "/api/v1/agents/{id}/messages", 131, 178233},
+	{"PATCH", "/api/v1/asks/{id}", 69, 129744},
+	{"POST", "/api/v1/asks/{id}/resolve", 59, 101417},
+	{"POST", "/api/v2/issues/{key}/status-writes", 27, 39650},
+	{"POST", "/api/v1/messages/{id}/deliveries/1/accept", 111, 25037},
+	{"POST", "/api/v1/issues/{key}/handoffs/plan", 57, 24955},
+	{"POST", "/api/v1/comments/{id}/resolve", 12, 22036},
+	{"POST", "/api/v1/issues/{key}/handoffs/architect", 46, 21955},
+	{"POST", "/api/v1/asks/{id}/decline", 9, 18978},
+	{"POST", "/api/v1/artifacts/{id}/comments", 4, 12618},
+	{"POST", "/api/v1/artifacts/{id}/versions/3/reviews", 16, 12325},
+	{"PATCH", "/api/v1/messages/{id}", 5, 11441},
+	{"POST", "/api/v1/artifacts/{id}/versions/4/reviews", 13, 10260},
+	{"POST", "/api/v1/artifacts/{id}/versions/2/reviews", 7, 5448},
+	{"POST", "/api/v2/issues/{key}/comments", 4, 5153},
+	{"POST", "/api/v1/artifacts/{id}/versions/5/reviews", 6, 4833},
+	{"POST", "/api/v1/me/inbox/dismiss", 277, 4709},
+	{"POST", "/api/v1/search-records/{id}/opened-hits", 25, 3599},
+	{"POST", "/api/v1/asks/{id}/rewrites", 2, 3256},
+	{"POST", "/api/v1/artifacts/{id}/versions/16/reviews", 4, 3211},
+	{"POST", "/api/v1/artifacts/{id}/versions/6/reviews", 4, 3193},
+	{"POST", "/api/v1/artifacts/{id}/versions/11/reviews", 4, 2861},
+	{"POST", "/api/v1/artifacts/{id}/versions/10/reviews", 3, 2398},
+	{"POST", "/api/v1/artifacts/{id}/versions/17/reviews", 3, 2225},
+	{"POST", "/api/v1/artifacts/{id}/versions/20/reviews", 2, 1970},
+	{"POST", "/api/v1/artifacts/{id}/versions/48/reviews", 2, 1896},
+	{"POST", "/api/v1/artifacts/{id}/versions/59/reviews", 2, 1642},
+	{"POST", "/api/v1/artifacts/{id}/versions/21/reviews", 2, 1627},
+	{"POST", "/api/v2/artifacts/{id}/edits", 1, 1607},
+	{"POST", "/api/v1/artifacts/{id}/versions/50/reviews", 2, 1575},
+	{"POST", "/api/v1/artifacts/{id}/versions/8/reviews", 2, 1558},
+	{"POST", "/api/v1/artifacts/{id}/versions/9/reviews", 2, 1485},
+	{"POST", "/api/v1/artifacts/{id}/versions/37/reviews", 2, 1389},
+	{"POST", "/api/v1/artifacts/{id}/versions/43/reviews", 1, 965},
+	{"POST", "/api/v1/artifacts/{id}/versions/70/reviews", 1, 900},
+	{"POST", "/api/v1/artifacts/{id}/versions/127/reviews", 1, 887},
+	{"POST", "/api/v1/artifacts/{id}/versions/182/reviews", 1, 843},
+	{"POST", "/api/v1/artifacts/{id}/versions/117/reviews", 1, 838},
+	{"POST", "/api/v1/artifacts/{id}/versions/189/reviews", 1, 829},
+	{"POST", "/api/v1/artifacts/{id}/versions/65/reviews", 1, 825},
+	{"POST", "/api/v1/artifacts/{id}/versions/71/reviews", 1, 810},
+	{"POST", "/api/v1/artifacts/{id}/versions/66/reviews", 1, 799},
+	{"POST", "/api/v1/artifacts/{id}/versions/14/reviews", 1, 799},
+	{"POST", "/api/v1/artifacts/{id}/versions/58/reviews", 1, 787},
+	{"POST", "/api/v1/artifacts/{id}/versions/45/reviews", 1, 784},
+	{"POST", "/api/v1/artifacts/{id}/versions/184/reviews", 1, 784},
+	{"POST", "/api/v1/artifacts/{id}/versions/18/reviews", 1, 777},
+	{"POST", "/api/v1/artifacts/{id}/versions/15/reviews", 1, 772},
+	{"POST", "/api/v1/artifacts/{id}/versions/52/reviews", 1, 763},
+	{"POST", "/api/v1/artifacts/{id}/versions/72/reviews", 1, 749},
+	{"POST", "/api/v1/artifacts/{id}/versions/32/reviews", 1, 747},
+	{"POST", "/api/v1/artifacts/{id}/versions/25/reviews", 1, 710},
+	{"POST", "/api/v1/deploys", 2, 650},
+}
+
+func keyFixtureAnswer(size int, stream, row uint64) []byte {
+	if size == 0 {
+		return nil
+	}
+	if size < len(`{"evidence":""}`) {
+		return []byte(strings.Repeat("x", size))
+	}
+	body := make([]byte, size)
+	copy(body, `{"evidence":"`)
+	random := rand.New(rand.NewPCG(stream, row))
+	const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"
+	for i := len(`{"evidence":"`); i < len(body)-2; i++ {
+		body[i] = alphabet[random.IntN(len(alphabet))]
+	}
+	copy(body[len(body)-2:], `"}`)
+	return body
+}
+
+// Measures request_keys on a production-shaped fixture across the observed routes, comparing the
+// previous 1 MiB answer cap with the current route policy through settleRequestKey.
+func TestTheKeySizesOnAProductionShapedFixture(t *testing.T) {
+	t.Parallel()
+	totalObserved := 0
+	for _, route := range productionKeyRoutes {
+		totalObserved += route.keys
+	}
+	const targetRows = 2048
+	type routeSize struct {
+		Route                   string  `json:"route"`
+		Rows                    int     `json:"rows"`
+		AnswerBytes             int64   `json:"answer_bytes"`
+		TupleBytes              int64   `json:"tuple_bytes"`
+		HeaderBytes             int64   `json:"header_bytes"`
+		EstimatedAllocatedBytes float64 `json:"estimated_allocated_bytes"`
+	}
+	type fixtureSize struct {
+		Policy      string      `json:"policy"`
+		Rows        int64       `json:"rows"`
+		TotalBytes  int64       `json:"total_bytes"`
+		HeapBytes   int64       `json:"heap_bytes"`
+		IndexBytes  int64       `json:"index_bytes"`
+		AnswerBytes int64       `json:"answer_bytes"`
+		BytesPerKey float64     `json:"bytes_per_key"`
+		Routes      []routeSize `json:"routes"`
+	}
+	results := map[string]fixtureSize{}
+	var noWrite map[string]bool
+	for _, policy := range []string{"previous_1MiB_cap_model", "current_route_policy"} {
+		_, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+		noWrite = map[string]bool{}
+		for _, declaration := range served.routes() {
+			if keyedMethod(declaration) && declaration.Scope == scopeNoWrite {
+				noWrite[declaration.Method+" "+declaration.Pattern] = true
+			}
+		}
+		for routeIndex, route := range productionKeyRoutes {
+			count := max(1, int(math.Round(float64(route.keys)*targetRows/float64(totalObserved))))
+			width := int(math.Round(float64(route.response) / float64(route.keys)))
+			path := strings.NewReplacer(
+				"{key}", "SHAPE-1",
+				"{id}", "00000000-0000-0000-0000-000000000001",
+				"{project}", "SHAPE",
+			).Replace(route.route)
+			for row := range count {
+				key := fmt.Sprintf("shape-%03d-%05d", routeIndex, row)
+				digest := sha256.Sum256([]byte(key))
+				if _, err := database.Pool.Exec(context.Background(), `
+					insert into request_keys (login, idempotency_key, request_digest, method, path)
+					values ('measurement', $1, $2, $3, $4)`,
+					key, hex.EncodeToString(digest[:]), route.method, path); err != nil {
+					t.Fatal(err)
+				}
+				request := httptest.NewRequest(route.method, path, nil)
+				answer := &keyedAnswer{
+					w:             httptest.NewRecorder(),
+					request:       request,
+					writesNothing: policy == "current_route_policy" && noWrite[route.method+" "+route.route],
+				}
+				answer.Header().Set("Content-Type", "application/json")
+				answer.WriteHeader(http.StatusOK)
+				if _, err := answer.Write(keyFixtureAnswer(width, uint64(routeIndex+1), uint64(row+1))); err != nil {
+					t.Fatal(err)
+				}
+				served.settleRequestKey(context.Background(), request, requestKeyClaim{login: "measurement", key: key, attempt: 1}, answer, true, false)
+			}
+		}
+		var unfinished int
+		if err := database.Pool.QueryRow(context.Background(), `
+			select count(*) from request_keys where status is null or leased_at is not null`).Scan(&unfinished); err != nil || unfinished != 0 {
+			t.Fatalf("%s left %d unsettled keys (%v)", policy, unfinished, err)
+		}
+		var size fixtureSize
+		size.Policy = policy
+		if err := database.Pool.QueryRow(context.Background(), `
+			select count(*), pg_total_relation_size('request_keys'),
+			       pg_relation_size('request_keys'), pg_indexes_size('request_keys'),
+			       coalesce(sum(octet_length(response)), 0)
+			  from request_keys`).Scan(&size.Rows, &size.TotalBytes, &size.HeapBytes, &size.IndexBytes, &size.AnswerBytes); err != nil {
+			t.Fatal(err)
+		}
+		size.BytesPerKey = float64(size.TotalBytes) / float64(size.Rows)
+		mux := keyRoutes(served)
+		rows, err := database.Pool.Query(context.Background(), `
+			select method, path, count(*), coalesce(sum(octet_length(response)), 0),
+			       sum(pg_column_size(k)), coalesce(sum(pg_column_size(headers)), 0)
+			  from request_keys k group by method, path`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		grouped := map[string]*routeSize{}
+		for rows.Next() {
+			var method, path string
+			var count int
+			var answerBytes, tupleBytes, headerBytes int64
+			if err := rows.Scan(&method, &path, &count, &answerBytes, &tupleBytes, &headerBytes); err != nil {
+				rows.Close()
+				t.Fatal(err)
+			}
+			name := registeredRouteOf(mux, method, path)
+			entry := grouped[name]
+			if entry == nil {
+				entry = &routeSize{Route: name}
+				grouped[name] = entry
+			}
+			entry.Rows += count
+			entry.AnswerBytes += answerBytes
+			entry.TupleBytes += tupleBytes
+			entry.HeaderBytes += headerBytes
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			t.Fatal(err)
+		}
+		rows.Close()
+		for _, name := range slices.Sorted(maps.Keys(grouped)) {
+			entry := grouped[name]
+			entry.EstimatedAllocatedBytes = float64(entry.AnswerBytes) +
+				float64(entry.Rows)*float64(size.TotalBytes-size.AnswerBytes)/float64(size.Rows)
+			size.Routes = append(size.Routes, *entry)
+		}
+		encoded, err := json.Marshal(size)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("request_keys production-shaped sizes: %s", encoded)
+		results[policy] = size
+	}
+	previous := results["previous_1MiB_cap_model"]
+	current := results["current_route_policy"]
+	if current.Rows != previous.Rows {
+		t.Fatalf("fixture row counts differ: current=%d previous=%d", current.Rows, previous.Rows)
+	}
+	prevByRoute := map[string]routeSize{}
+	for _, r := range previous.Routes {
+		prevByRoute[r.Route] = r
+	}
+	for _, r := range current.Routes {
+		if noWrite[r.Route] {
+			if r.AnswerBytes != 0 {
+				t.Errorf("%s kept %d answer bytes under current_route_policy, want 0", r.Route, r.AnswerBytes)
+			}
+			continue
+		}
+		if r.AnswerBytes != prevByRoute[r.Route].AnswerBytes {
+			t.Errorf("%s kept %d answer bytes under current_route_policy, want %d", r.Route, r.AnswerBytes, prevByRoute[r.Route].AnswerBytes)
+		}
+	}
+	if current.AnswerBytes*2 >= previous.AnswerBytes || current.TotalBytes*2 >= previous.TotalBytes {
+		t.Fatalf("current_route_policy did not cut production-shaped storage by more than half: answer %d vs %d, total %d vs %d",
+			current.AnswerBytes, previous.AnswerBytes, current.TotalBytes, previous.TotalBytes)
 	}
 }

@@ -661,6 +661,29 @@ Its selectors use the existing PR identity, not the new reason, so the pre-chang
 Use the PostgreSQL 18 provider above with `DATABASE_URL` unset, or replace that provider with an isolated loopback `DATABASE_URL`; the harness empties its database.
 Run neither variant against production.
 
+### Access-event question-map refresh
+
+`e2e/access-question-map.e2e.ts` opens a real issue Conversation with the corpus `ask` document and a comment citing its `#ask-1`.
+It asserts the comment's identity, the resolved ask link, and the source and document question-map requests before sending either event.
+A priority created through the API supplies a non-access control: its ownerless event must refresh neither map.
+The row then inserts the access-group producer's ownerless event shape into the isolated database.
+Dispatch's real relay and live socket deliver it, and the browser must reread both mounted maps and receive successful answers without reconnecting.
+The row tests the frontend consumer, not an access-group writer or an authorization change.
+It records the committed event, delivered frame and map requests in `access-question-map.json`, attached to the row, with before and after screenshots under `testInfo.outputPath()`.
+
+With dependencies and Chromium installed, select the one row from this package:
+
+```bash
+DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin \
+  bun run e2e -- --project=chromium --workers=1 --retries=0 e2e/access-question-map.e2e.ts
+```
+
+Use an isolated database or the provider above, never production.
+Run the same row unchanged on the before-change consumer build and the head build.
+For a consumer-only baseline, use `event-refresh.ts`, `activity-model.ts` and `event-description.ts` from `fd466c8eb29549598b0eaa4e26aba8b8429543ab` with the head's contracts, server, test and fixture.
+The expected baseline failure is the assertion that the access event refreshes both mounted question maps, after the fixture, resolved link, non-access control and delivered-event assertions pass.
+A separate selector control changes only the seeded comment's `#ask-1` to `#not-the-block`; it must fail the initial resolved-link assertion.
+
 ### Lists of options
 
 `e2e/table-controls-interactions.e2e.ts` generates six independent tests under the title prefix `every list of options a reader picks from holds a text box that narrows it, at 1440 and 390`: Search, Issues and Inbox, Agents, Documents, Issue properties and Settings, and Delivery.

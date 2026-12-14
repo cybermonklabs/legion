@@ -14,7 +14,7 @@ import (
 
 // serverResultsState holds what the check and results routes keep across requests: their
 // process-scoped GitHub caches, the counter of result writes that named a role, and the clock and
-// live-window overrides a test sets.
+// live-window overrides and the hooks a test sets.
 type serverResultsState struct {
 	// specReads keeps the check runs, the spec files and the jobs of the workflow files the
 	// results route (spec_results.go) reads of GitHub for the life of the process
@@ -36,6 +36,29 @@ type serverResultsState struct {
 	// an answer is believed for is the test's choice rather than a wait of that span on the wall
 	// clock.
 	resultsClock func() time.Time
+	// resultsPrefetched is called by each results read once its speculative reads of commits' pull
+	// requests have all returned and before its serial walk applies any of them
+	// (comparisonReader.learn); nil, which every server the deployment builds leaves it, calls
+	// nothing. Only a test sets it, to hold a read between the two while it moves resultsClock.
+	resultsPrefetched func()
+	// resultsReadingThrough, resultsClaiming and resultsClaimed are called by a results read at
+	// three points of its read-through of one commit's pull requests (comparisonReader.readThroughHead),
+	// each given the read's own context, the repository and the commit: before the read asks whether
+	// a head Dispatch stores is that commit (headStoredAt); before it takes the commit's claim, or, a
+	// read-only caller's, before it reads what holds the claim (Claim, Held); and, a writer's alone,
+	// once its claim is granted and before it applies or stores GitHub's answer. Each is nil, which
+	// calls nothing, in every server the deployment builds. Only a test sets them, to hold one of two
+	// reads of the results at one of those points while the other goes on.
+	resultsReadingThrough func(ctx context.Context, repo, sha string)
+	resultsClaiming       func(ctx context.Context, repo, sha string)
+	resultsClaimed        func(ctx context.Context, repo, sha string)
+	// storedHeadsReadContext is the context a results read reads the stored pull request heads of
+	// one repository at one commit on, before it asks GitHub about that commit
+	// (storedHeadsReadOn: comparisonReader.headStoredAt and prefetchCommitPulls), given the read's
+	// own; nil, which every server the deployment builds leaves it, reads each on the read's own.
+	// Only a test sets it, to make the read of one commit fail as a database read that does not
+	// answer fails, while every other read of the results goes on.
+	storedHeadsReadContext func(ctx context.Context, repo, sha string) context.Context
 	// branches is what the results reads last learned about each repository's default branch
 	// (delivery.Branches), held across requests so the Verification tab's refetch on every
 	// result.recorded does not spend one GET /repos/{owner}/{repo} apiece. It answers about
@@ -43,38 +66,34 @@ type serverResultsState struct {
 	// a named branch holds of a commit is kept in the database (branch_commits). The policy is
 	// delivery's; the server holds the one cache the process shares.
 	branches delivery.Branches
-	// commitPulls holds the claim and settle deadlines for each repository and commit
+	// commitPulls holds what holds each repository and commit, and until when
 	// (delivery.CommitPullReads, comparisonReader.readThroughHead). Claim grants one writer
-	// permission to apply its answer and holds later reads for CommitPullReadStaleAfter.
+	// permission to ask GitHub and apply its answer, and holds later reads for
+	// CommitPullReadStaleAfter, in flight until the writer completes, fails or releases it.
 	// Settle extends that hold to CommitPullSettledFor when GitHub puts the head elsewhere.
 	// Speculative reads planned before a claim can each fetch the pair from GitHub.
-	// A read-only caller takes no claim and stores no answer. It reads the writers' holds
-	// (Refuses), so its request leaves this process's claims unchanged.
+	// A read-only caller takes no claim and stores no answer. It reads what holds the pair
+	// (Held, Refuses), so its request leaves this process's claims unchanged.
 	commitPulls delivery.CommitPullReads
 	// retractionBeforeLock runs in a retraction between its first read of the result and the
 	// check issue's owner lock (retractCheckResultAs); nil, which every server the deployment
 	// builds leaves it, runs nothing. Only a test sets it, to hold a retraction there while the
-	// check-result retention deletes the result under that lock, so the order of the two is the
-	// test's choice rather than a race (TestARetractionRacingTheRetentionAnswersEitherRetractedOrNotFound).
+	// check-result archive moves the result's physical row under that lock.
 	retractionBeforeLock func()
-	// retentionTestBounds overrides the bounds of one pass of the check-result retention
-	// (retentionBounds, results_retention.go). Only a test sets it, so a row that proves what a
-	// full batch, a full held budget or a full read budget leaves to the next pass seeds a few rows
-	// rather than a thousand; a zero field, as every server the deployment builds leaves each one,
-	// means the package's constant (retentionBatch and its siblings).
+	// retentionTestBounds overrides the bounds of one archival pass (retentionBounds,
+	// results_retention.go); a zero field, as every server the deployment builds leaves each one,
+	// means the package's constant. Only a test sets it, so a full batch seeds a few rows.
 	retentionTestBounds retentionBounds
-	// retentionDeletesMergedHeads makes the check-result retention take a result at a merged
-	// pull request's head as at no head, which its rule never does. Only a test sets it: it is
-	// the negative control of the test that an old merged head still answers its result
-	// (TestEveryKeptResultAnswersTheSameAfterTheRetentionAndARestore).
+	// retentionDeletesMergedHeads makes the archive delete each result it moved whose commit is a
+	// merged pull request's head instead of keeping it cold, which the rule never does. Only a test
+	// sets it: it is the negative control of TestEveryKeptResultAnswersTheSameAfterTheRetentionAndARestore.
 	retentionDeletesMergedHeads bool
 	// retentionBeforeJudge lets a test record a result between the pass's first read and its
 	// locked read. It is nil on a deployed server.
 	retentionBeforeJudge func()
-	// retentionBeforeCommit runs in the check-result retention's transaction just before its
-	// commit, and its error stands in for the transaction failing; nil, which every server the
-	// deployment builds leaves it, runs nothing. Only a test sets it, to show that a pass whose
-	// transaction fails deletes, holds, moves and logs nothing.
+	// retentionBeforeCommit runs in the archive's transaction just before its commit, and its
+	// error stands in for the transaction failing; nil, which every server the deployment builds
+	// leaves it, runs nothing. Only a test sets it.
 	retentionBeforeCommit func(context.Context, pgx.Tx) error
 	// resultsReads holds the GitHub-capable results computations of this process to
 	// resultsComputationConcurrency (8). Each computation fans out at most resultsReadConcurrency
@@ -110,4 +129,14 @@ func (s *server) takeResultsRead(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// storedHeadsReadOn is the context the stored pull request heads of repo at sha are read on for a
+// results read whose context is ctx: ctx itself, or what storedHeadsReadContext gives where a test
+// set one.
+func (s *server) storedHeadsReadOn(ctx context.Context, repo, sha string) context.Context {
+	if s.storedHeadsReadContext == nil {
+		return ctx
+	}
+	return s.storedHeadsReadContext(ctx, repo, sha)
 }

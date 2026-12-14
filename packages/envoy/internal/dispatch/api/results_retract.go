@@ -259,8 +259,8 @@ func claimingSession(ctx context.Context, q queryer, key string) (string, error)
 
 // readRetractedResult reads the result a retraction names, before the route takes the owner's
 // lock, and again once it holds it: the result names that owner (check_issue_key), and the
-// check-result retention deletes results under that lock (results_retention.go). The route's one other read before that
-// lock is the check of the owner's project for a credential that names one
+// archive moves physical rows under that lock (results_retention.go). The route's one other read
+// before that lock is the check of the owner's project for a credential that names one
 // (refuseRetractionOfUncoveredCheck). This read takes no row lock, so it leaves the transaction
 // without a transaction id for the wait on that lock. A row lock here would serialise nothing the
 // owner's lock does not: check_results is written once, by the record route under the check

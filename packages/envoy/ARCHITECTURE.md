@@ -68,6 +68,11 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 - Two processes serve one database, and while a release rolls they are of two builds (`cmd/dispatch/README.md`, "Running more than one process" and "Two builds at once").
   So state that a later request needs lives in Postgres or in a signed cookie, never in one process's memory.
 
+- `internal/dispatch/store` owns inherited cold result storage and atomic full-row transfers.
+  Logical parent reads preserve current and historical evidence for both builds; physical archival and measurements use `ONLY`.
+  Explicit child constraints, indexes and count triggers preserve identity and cascades, and a promotion bridge keeps older retraction `INSERT RETURNING` writes valid.
+  The API maintenance pass selects bounded eligible work under the issue-owner protocol, after its other sweeps.
+
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 
 - `internal/dispatch/text` is a leaf: it imports no other package of the server.
@@ -102,7 +107,7 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 - A topic is compared only through `contracts.TopicForms`, never as one string: issue, agent and role subjects have an old and a project form.
 
 - The Legion daemon (`packages/daemon`) is a Go module of its own, and Go's internal rule bars it from `internal/`.
-  A package it needs sits at this module's root instead, as `listenerwire`, `steprecord`, `subjectforms` and `cipherclient` do; `cipherclient` re-exports the token client of `internal/cipherclient` for that reason alone.
+  A package it needs sits at this module's root instead, as `listenerwire`, `steprecord`, `subjectforms` and `cipherclient` do; `cipherclient` re-exports, for that reason alone, the token client of `internal/cipherclient` and its readers of the broker's secret-request refusals (`LifetimeBound`, `GrantNeverEnds` and `SuccessorNotLater`, with their error types and codes).
 
 ## Component notes
 

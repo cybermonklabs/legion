@@ -1555,9 +1555,11 @@ func execOnAdmin(admin url.URL, statement string) error {
 // go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const storeTestParallelism = 8
 
-// TestMain sets the package's default -parallel, runs its tests, then drops every template the
-// package's ladder built (migratedTemplates.dropAll), and fails the run when a drop fails.
-func TestMain(m *testing.M) {
+// RunTestsForTest sets the package's default -parallel, runs its tests, then drops every template
+// the package's ladder built (migratedTemplates.dropAll), and answers 1 when a drop fails. The
+// package's TestMain (main_test.go) runs it inside storetest.Run, so a test can restore a
+// database of the ladder (storetest.Restore).
+func RunTestsForTest(m *testing.M) int {
 	if err := flag.Set("test.parallel", strconv.Itoa(storeTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
@@ -1572,7 +1574,7 @@ func TestMain(m *testing.M) {
 			}
 		}
 	}
-	os.Exit(code)
+	return code
 }
 
 func seedGraphAt0007(t *testing.T, store *Store) string {

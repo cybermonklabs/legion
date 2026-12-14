@@ -83,10 +83,9 @@ func ShadowedTables() []string {
 // its insert.
 //
 // A deleted row is left out at every cut, since the shadow reads the present rows. The
-// check-result retention (api/results_retention.go) deletes rows of check_results, a superseded
-// before_merge result of two issues done a week, and with each its rows of
-// check_result_retractions (the foreign key cascades), keeping no copy, so a read at a cut before
-// such a delete leaves out the result and its retraction, which the cut held.
+// check-result archive (api/results_retention.go) deletes no logical row: a parent read takes its
+// inherited cold rows too, with their original created_at, so an archived result and its
+// retraction stay at every cut.
 func createdByTheCut(table string) func(cut string) string {
 	return func(cut string) string {
 		return "select * from public." + table + " where created_at <= " + cut

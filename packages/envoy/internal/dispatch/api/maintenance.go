@@ -42,9 +42,8 @@ const maintenanceLease = "suggestion-outcomes"
 // clock too, and a delivery is owed because the process that claimed it died, which commits
 // nothing for a notification to carry.
 // They share one loop so they need only one lease connection (store.LeasePoolSize).
-// The retention has no commit to wake it either: a result becomes deletable as a week passes
-// after its issues closed. Its GitHub reads and its whole pass have deadlines 30 and 45 seconds
-// after the retention starts, both below MaintenanceSweepInterval.
+// Archival becomes eligible as a week passes after both issues close. Its whole pass has a
+// 45-second deadline below MaintenanceSweepInterval and reads no upstream service.
 //
 // Each pass runs under maintenanceLease for one interval, so one process sweeps per interval
 // however many serve the database and a second process's tick, which falls between the first's

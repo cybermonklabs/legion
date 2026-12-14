@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 # packages/envoy/internal/dispatch/delivery/githubcaptures/commit_pulls/capture.sh
 #
-# Captures, from GitHub's REST API, the answers the tests of a commit's pull requests
-# (delivery's fetchCommitPullPayloads), of the check-result retention's default-branch reads
-# (delivery/retention_branch.go) and of the retention pass itself (api/results_retention.go)
-# serve from their stand-in GitHub. Each file holds one answer as `gh api -i` prints it: the
+# Captures GitHub's REST answers for commit-pull discovery tests
+# (delivery's fetchCommitPullPayloads) and their stand-in GitHub.
+# Each file holds one answer as `gh api -i` prints it: the
 # status line, the headers, a blank line and the body. githubcaptures.Capture reads it and
 # githubcaptures.Answer.Serve answers with its status, its `Link`, `Content-Type` and
 # `X-Ratelimit-*` headers and its body.

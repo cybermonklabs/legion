@@ -60,7 +60,11 @@ func HoldCheckRows(t testing.TB, db *store.Store, constraint string, rows []Chec
 		join pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.attnum
 		where c.oid = (
 			select oid from pg_constraint
-			where contype = 'c' and connamespace = 'public'::regnamespace and conname = $1
+			where contype = 'c' and connamespace = 'public'::regnamespace
+			  and conname = case when strpos($1, '.') > 0 then split_part($1, '.', 2) else $1 end
+			  and case when strpos($1, '.') > 0
+			           then conrelid = to_regclass('public.' || split_part($1, '.', 1))
+			           else coninhcount = 0 end
 		)
 		group by c.oid
 	`, constraint).Scan(&definition, &columns, &types)
@@ -71,13 +75,19 @@ func HoldCheckRows(t testing.TB, db *store.Store, constraint string, rows []Chec
 		t.Fatalf("check %s: no column references", constraint)
 	}
 
+	// A table-qualified identifier names the constraint of one table; the probe's own constraint
+	// takes the bare name, since a dotted one would pass PostgreSQL's 63-byte identifier limit.
+	name := constraint
+	if _, bare, qualified := strings.Cut(constraint, "."); qualified {
+		name = bare
+	}
 	fields, quoted, params := make([]string, len(columns)+1), make([]string, len(columns)), make([]string, len(columns))
 	for i, column := range columns {
 		quoted[i] = pgx.Identifier{column}.Sanitize()
 		fields[i] = quoted[i] + " " + types[i]
 		params[i] = fmt.Sprintf("$%d", i+1)
 	}
-	fields[len(columns)] = "constraint " + pgx.Identifier{constraint}.Sanitize() + " " + strings.TrimSuffix(definition, " NOT VALID")
+	fields[len(columns)] = "constraint " + pgx.Identifier{name}.Sanitize() + " " + strings.TrimSuffix(definition, " NOT VALID")
 	if _, err := tx.Exec(ctx, "create temporary table check_row_probe ("+strings.Join(fields, ", ")+")"); err != nil {
 		t.Fatalf("check %s: create probe table: %v", constraint, err)
 	}
@@ -105,7 +115,7 @@ func HoldCheckRows(t testing.TB, db *store.Store, constraint string, rows []Chec
 		accepted := insertErr == nil
 		if !accepted {
 			var pgErr *pgconn.PgError
-			if !errors.As(insertErr, &pgErr) || pgErr.Code != "23514" || pgErr.ConstraintName != constraint {
+			if !errors.As(insertErr, &pgErr) || pgErr.Code != "23514" || pgErr.ConstraintName != name {
 				t.Fatalf("check %s %s: unexpected insert error: %v", constraint, row.Name, insertErr)
 			}
 		}

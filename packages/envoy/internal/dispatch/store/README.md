@@ -73,6 +73,25 @@ The decoders that make this true are the listener's (`cmd/listener/delivery.go`)
 
 `../../../cmd/dispatch/README.md` has the rule for each surface ("Two builds at once") and for migrations with their examples ("Database migrations"), the naming and the identifiers a set is refused for, and the migration lint and timeouts.
 
+**Result archival preserves the parent-table contract.**
+`check_results` and `check_result_retractions` remain physical hot parents of inherited cold tables.
+An ordinary parent `SELECT`, including a past-cut shadow, reads both tiers once; adding a child `UNION` would duplicate cold evidence.
+The seven-day background pass moves complete superseded `before_merge` rows under both issue-owner locks, not through a migration or a GitHub absence inference.
+Each check's newest result per role and historical rows that fail an inherited CHECK remain hot.
+The archival predicate captures the parent's inheritable CHECK expressions when its migration installs it; a later CHECK change must keep that predicate compatible with the child.
+
+Inheritance supplies neither primary/foreign keys nor statement-count triggers.
+The cold tables therefore have explicit constraints and indexes, serialized hot/cold ID checks and balancing result-count triggers.
+Transfers preserve all columns and move existing retractions atomically.
+A cold result is promoted before an older retraction writer's `INSERT RETURNING`, so its original FK and returned timestamp still work.
+A top-level parent deletion cannot erase cold evidence, while issue/artifact foreign-key cascades still remove their dependent rows.
+
+Physical measurements use `ONLY` for each tier's row counts and size each relation separately.
+The parent relation's `pg_total_relation_size` and exporter gauges do not include its inherited child.
+Archival frees hot space for reuse and grows cold storage; it does not promise immediate file shrink or lower total database storage.
+Full database backups retain both tiers, their inheritance, functions, constraints and triggers.
+The expanding schema remains readable and writable by the supported older build, including after rollback; it requires no reader-activation window.
+
 **Copied approvals retain the review's carried version.**
 Migration `20261210180602_asks_fill_approved_carries_version` fills a missing `approval.approved.carries_version` from the one matching approved review.
 It backfills existing requests and fills older builds' later writes, without overwriting an explicit member or rewriting events.
@@ -95,7 +114,8 @@ So a read at a cut runs the filters, the joins, the order and the pages of the r
 A shadow answers the columns of its table at the cut (`asof.ShadowedTables`, `TestEveryShadowAnswersEveryColumnOfItsTable`).
 It reads `events`, the tables whose rows are only inserted, never updated into a past state (`asof`'s `createdByTheCut`), `post_body_history`, `schema_migrations`, and the present rows of `issues`, `issue_links`, `issue_components`, `priority_tuples`, `projects`, `project_rank_orders`, `asks`, `comments`, `messages`, `comment_deliveries`, `message_deliveries` and `artifacts`.
 It keeps a present row only where the row existed at the cut, and takes the row's values at the cut from the events where they record them.
-Some of the tables `createdByTheCut` reads lose rows: the check-result retention deletes rows of `check_results`, and by cascade of `check_result_retractions`, and the removal of a document that no person touched deletes its rows of `artifact_versions`, so a read at a cut before such a delete leaves out the rows that the cut held.
+Result and retraction archival preserves each original row and timestamp in inherited cold storage, so `createdByTheCut` keeps reading the same logical history.
+The removal of a document that no person touched can still delete its `artifact_versions` rows, so a cut before that separate deletion leaves those rows out.
 The cut is a `timestamptz` literal in each shadow, written from the parsed time and never from the text of a request.
 Each base table in a shadow is named with the schema `public`, so no shadow reads another shadow.
 `Bind` refuses a statement that is not a read, and a string that holds more than one statement, so the pool sends nothing and returns the refusal (`*asof.RefusedError`).

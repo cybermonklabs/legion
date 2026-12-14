@@ -327,25 +327,18 @@ const storeDeletes = [
   },
 ].map(({ table, keep }) => ({ table, rows: `${table} WHERE NOT (${keep})` }));
 
-// The singleton rows the reset keeps and writes back to the value their migration seeded, because
-// each holds a pass's place in rows this reset deletes and the next scenario writes again. The
-// suggestion outcome sweep's cursor (migration 0154) is the highest event id a pass judged, and a
-// pass reads only the events above it (internal/dispatch/api/suggestion_outcomes.go): left where
-// an earlier scenario moved it, it would pass over every event of the next one below that id. The
-// check-result retention's row (migration 20261202084234) holds its pass's cursor over the done
-// issues by (closed_at, key), the run in progress with its totals, and first_run_ended_at, the
-// end of the first run, which the pass logs once (internal/dispatch/api/results_retention.go).
-// Left where a scenario moved it, the cursor names the (closed_at, key) of an issue the reset
-// deletes and the next scenario writes again under the same key, and a pass judges only the done
-// issues after it; a run that a scenario started or ended would carry over, and so would
-// first_run_ended_at. Each pass needs its row, so the row is written back rather than deleted,
-// and it is locked beside the tables the reset empties, so a pass holding it waits for the reset
-// rather than meeting it in a cycle.
+// A cursor left over a reset can skip rows reseeded under the same keys and sequences.
+// Singleton rows stay because their passes update them rather than recreate them.
+// Both result cursors are reset: an earlier build can still use the legacy row on this schema.
 const rewrites = [
   { table: "suggestion_outcome_cursor", set: "event_id = NULL" },
   {
     table: "check_results_retention",
     set: "cursor_closed_at = NULL, cursor_issue_key = NULL, run_started_at = NULL, run_ended_at = NULL, first_run_ended_at = NULL, issues_judged = 0, results_deleted = 0, pairs_held = 0, pairs_read = 0, pairs_incomplete = 0",
+  },
+  {
+    table: "check_results_archive",
+    set: "cursor_closed_at = NULL, cursor_issue_key = NULL, run_started_at = NULL, run_ended_at = NULL, first_run_ended_at = NULL, issues_judged = 0, results_archived = 0",
   },
 ];
 

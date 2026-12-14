@@ -1,16 +1,14 @@
 kind: Changed
 body: |-
-  Dispatch now deletes a superseded `before_merge` check result once its check's issue and its
-  recording issue have both been done for 7 days, and only where its commit is the head of no
-  open or merged pull request, which it learns from a whole one-page read of GitHub's pull
-  requests of the commit, bracketed by two reads of the repository's default branch. Every result
-  at a merged head, every `after_merge` and `default_branch` result and each check's newest result
-  for each role are kept. The pass runs last in the once-a-minute maintenance sweep, in batches of
-  at most 1,000 results, and logs `dispatch: check result retention pass` and, once,
-  `dispatch: check result retention finished its first complete run`. Migrations
-  `20261202084234_check_results_retention` and `20261202084235_issues_done_closed` add its cursor
-  and held tables and the index it walks. A retraction of a result the pass deleted answers `404`.
-  A read of an issue's results at a past cut leaves out a result deleted since.
+  Dispatch archives superseded `before_merge` results after both the check's issue and recording
+  issue have been done for seven days. Complete results and their retractions remain readable
+  through inherited cold storage, including at past cuts and after backup restoration. Each
+  check's newest result per role and grandfathered rows that fail an inherited CHECK remain hot.
+  An older retraction writer can still retract a cold result through a promotion bridge.
+  The pass runs last in the maintenance sweep, moves at most 1,000 results per pass, resumes its
+  durable cursor and logs `dispatch: check result archival finished its first complete run`
+  once. It reads no GitHub service. Physical hot and cold sizes are reported separately;
+  archival frees hot space for reuse rather than promising smaller database files.
 time: 2026-12-02T10:51:26Z
 custom:
     Issue: check-result-retention

@@ -40,7 +40,7 @@ func (state *startupState) startLateBackgroundLoops() {
 		Workflow:     factsWorkflow,
 	})
 	// The Idempotency-Keys past their 24 hours, the deliveries a process that died left owed and
-	// the check results the retention deletes, once a minute across the processes under the
+	// the superseded check results moved into cold storage, once a minute under the
 	// suggestion-outcomes lease. It is a timer and not a woken loop because no commit announces
 	// any of them, and it starts here because it resumes those deliveries, and judges those
 	// results, through the API server prepareServer builds (routes.New) just before this stage.

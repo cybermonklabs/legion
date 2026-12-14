@@ -378,14 +378,8 @@ func TestReadThroughCommitPullsStoresEveryPullRequestNamedForACommit(t *testing.
 	readsEveryPageGitHubAnswers(t, ctx, pool)
 }
 
-// readsEveryPageGitHubAnswers holds the read to every page GitHub answers for a commit, from
-// answers captured from GitHub (githubcaptures, commit_pulls/capture.sh): one page of one merged
-// pull request is complete on one page; a first page of 100 and a second of one store all 101
-// and are complete on two pages; GitHub's 422 for a commit the repository lacks stores nothing
-// and is not complete; ten full pages, with an eleventh GitHub would answer, are read and not
-// complete, and the eleventh is never asked for; and a 502 on the second page fails the read.
-// That read waits between its tries on a fake the helper moves past each wait once the read has
-// armed it (movePastPageRetries), so its retries cost the test no time.
+// Captured answers exercise one page, two pages, 422, the page bound and a later-page failure.
+// The failed read's retry clock is controlled so none of its waits spends wall-clock time.
 func readsEveryPageGitHubAnswers(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	const repo = "cybermonklabs/legion"
@@ -451,16 +445,16 @@ func readsEveryPageGitHubAnswers(t *testing.T, ctx context.Context, pool *store.
 	client := fake.newTestClient()
 	tokenFor := func() (string, error) { return client.RepositoryToken(ctx, "cybermonklabs", "legion") }
 
-	one, err := NewAttributor().ReadCommitPulls(ctx, pool, client, repo, merged, time.Now())
-	if err != nil || len(one.Heads) != 1 || !one.Complete || one.Pages != 1 || one.AtHead {
-		t.Fatalf("the read of %s = %d heads, complete %t on %d pages, at head %t, %v; want #6358 alone, complete on one page, not at its head",
-			merged, len(one.Heads), one.Complete, one.Pages, one.AtHead, err)
+	beforeOne := asked.Load()
+	one, err := NewAttributor().ReadCommitPulls(ctx, pool, client, nil, repo, merged, time.Now())
+	if err != nil || len(one.Heads) != 1 || one.AtHead || asked.Load()-beforeOne != 1 {
+		t.Fatalf("one-page read: heads=%d at_head=%t pages=%d error=%v", len(one.Heads), one.AtHead, asked.Load()-beforeOne, err)
 	}
 
-	two, err := NewAttributor().ReadCommitPulls(ctx, pool, client, repo, "1111111111111111111111111111111111111111", time.Now())
-	if err != nil || len(two.Heads) != 101 || !two.Complete || two.Pages != 2 || !two.AtHead {
-		t.Fatalf("the read of a commit of 101 pull requests = %d heads, complete %t on %d pages, at head %t, %v; want 101, complete on two pages, at #6358's head",
-			len(two.Heads), two.Complete, two.Pages, two.AtHead, err)
+	beforeTwo := asked.Load()
+	two, err := NewAttributor().ReadCommitPulls(ctx, pool, client, nil, repo, "1111111111111111111111111111111111111111", time.Now())
+	if err != nil || len(two.Heads) != 101 || !two.AtHead || asked.Load()-beforeTwo != 2 {
+		t.Fatalf("two-page read: heads=%d at_head=%t pages=%d error=%v", len(two.Heads), two.AtHead, asked.Load()-beforeTwo, err)
 	}
 	written, err := StoreCommitPulls(ctx, pool, nil, two)
 	if err != nil || written != 101 {
@@ -472,29 +466,28 @@ func readsEveryPageGitHubAnswers(t *testing.T, ctx context.Context, pool *store.
 		}
 	}
 
-	unknown, err := NewAttributor().ReadCommitPulls(ctx, pool, client, repo, "0000000000000000000000000000000000000001", time.Now())
-	if err != nil || len(unknown.Heads) != 0 || unknown.Complete || unknown.Pages != 1 {
-		t.Fatalf("the read of a commit GitHub answers 422 for = %d heads, complete %t on %d pages, %v; want none, not complete, one page, no error",
-			len(unknown.Heads), unknown.Complete, unknown.Pages, err)
+	beforeUnknown := asked.Load()
+	unknown, err := NewAttributor().ReadCommitPulls(ctx, pool, client, nil, repo, "0000000000000000000000000000000000000001", time.Now())
+	if err != nil || len(unknown.Heads) != 0 || unknown.AtHead || asked.Load()-beforeUnknown != 1 {
+		t.Fatalf("422 read: heads=%d at_head=%t pages=%d error=%v", len(unknown.Heads), unknown.AtHead, asked.Load()-beforeUnknown, err)
 	}
 
 	before := asked.Load()
 	bounded, err := fetchCommitPullPayloads(ctx, clock.Real(), client, tokenFor, "cybermonklabs", "legion", "2222222222222222222222222222222222222222")
-	if err != nil || len(bounded.payloads) != 100*commitPullPages || bounded.complete || bounded.pages != commitPullPages {
-		t.Fatalf("the read of a commit past the page bound = %d pull requests, complete %t on %d pages, %v; want %d, not complete, %d pages",
-			len(bounded.payloads), bounded.complete, bounded.pages, err, 100*commitPullPages, commitPullPages)
+	if err != nil || len(bounded) != 100*commitPullPages {
+		t.Fatalf("page-bound read: pull_requests=%d error=%v; want %d", len(bounded), err, 100*commitPullPages)
 	}
 	if pages := asked.Load() - before; pages != commitPullPages {
 		t.Fatalf("the read past the page bound asked GitHub for %d pages; want %d, and no page past the bound", pages, commitPullPages)
 	}
 
 	waits := clocktest.New(time.Now())
-	var failed commitPullAnswer
+	var failed []pullRequestPayload
 	movePastPageRetries(t, waits, func() {
 		failed, err = fetchCommitPullPayloads(ctx, waits, client, tokenFor, "cybermonklabs", "legion", "3333333333333333333333333333333333333333")
 	})
-	if err == nil || failed.complete || len(failed.payloads) != 0 {
-		t.Fatalf("the read whose second page GitHub answers 502 = %d pull requests, complete %t, %v; want an error and nothing", len(failed.payloads), failed.complete, err)
+	if err == nil || len(failed) != 0 {
+		t.Fatalf("failed second page: pull_requests=%d error=%v; want an error and no payloads", len(failed), err)
 	}
 }
 
@@ -609,12 +602,12 @@ func TestHeadStoredAtFindsARowWrittenUnderGitHubsOwnSpelling(t *testing.T) {
 		t.Fatalf("store a head row under GitHub's spelling of the repository: %v", err)
 	}
 
-	stored, err := HeadStoredAt(ctx, pool, "acme/widgets", sha, HeadAnswers{})
+	stored, _, err := HeadStoredAt(ctx, pool, "acme/widgets", sha, "", HeadAnswers{})
 	if err != nil || !stored {
 		t.Fatalf("HeadStoredAt(acme/widgets) = %v, %v; want true: the row is that repository's, spelt as GitHub spells it",
 			stored, err)
 	}
-	elsewhere, err := HeadStoredAt(ctx, pool, "acme/gadgets", sha, HeadAnswers{})
+	elsewhere, _, err := HeadStoredAt(ctx, pool, "acme/gadgets", sha, "", HeadAnswers{})
 	if err != nil || elsewhere {
 		t.Fatalf("HeadStoredAt(acme/gadgets) = %v, %v; want false: another repository's commit is not this one's",
 			elsewhere, err)
@@ -640,7 +633,7 @@ func TestHeadStoredAtLaysAnswersWhateverTheRepositorySpelling(t *testing.T) {
 	}
 	check := func(sha string, want bool) {
 		t.Helper()
-		got, err := HeadStoredAt(ctx, pool, "acme/widgets", sha, answers)
+		got, _, err := HeadStoredAt(ctx, pool, "acme/widgets", sha, "", answers)
 		if err != nil || got != want {
 			t.Errorf("HeadStoredAt(%s) = %v, %v; want %v and no error", sha, got, err, want)
 		}
@@ -945,16 +938,15 @@ func TestCommitPullsAndCommitOnBranchReadThroughTheApp(t *testing.T) {
 	}
 
 	tokenFor := func() (string, error) { return token, nil }
-	answer, err := fetchCommitPullPayloads(ctx, clock.Real(), client, tokenFor, "acme", "widgets", "6666666666666666666666666666666666666666")
+	pulls, err := fetchCommitPullPayloads(ctx, clock.Real(), client, tokenFor, "acme", "widgets", "6666666666666666666666666666666666666666")
 	if err != nil {
 		t.Fatalf("fetch the pull requests of a commit: %v", err)
 	}
-	pulls := answer.payloads
-	if len(pulls) != 1 || pulls[0].Number != 3 || pulls[0].MergedAt == nil || pulls[0].Base.Ref != "main" || !answer.complete || answer.pages != 1 {
-		t.Fatalf("the pull requests of a commit = %+v, want one merged pull request #3 onto main, complete on one page", answer)
+	if len(pulls) != 1 || pulls[0].Number != 3 || pulls[0].MergedAt == nil || pulls[0].Base.Ref != "main" {
+		t.Fatalf("the pull requests of a commit = %+v, want one merged pull request #3 onto main", pulls)
 	}
-	if none, err := fetchCommitPullPayloads(ctx, clock.Real(), client, tokenFor, "acme", "widgets", "0000000000000000000000000000000000000000"); err != nil || len(none.payloads) != 0 || none.complete {
-		t.Fatalf("the pull requests of a commit the repository lacks = %+v, %v; want none, no error, and not complete", none, err)
+	if none, err := fetchCommitPullPayloads(ctx, clock.Real(), client, tokenFor, "acme", "widgets", "0000000000000000000000000000000000000000"); err != nil || len(none) != 0 {
+		t.Fatalf("the pull requests of a commit the repository lacks = %+v, %v; want none and no error", none, err)
 	}
 	if _, err := fetchCommitPullPayloads(ctx, clock.Real(), client, tokenFor, "acme", "hidden", "6666666666666666666666666666666666666666"); !errors.Is(err, githubapp.ErrRepositoryUnreadable) {
 		t.Fatalf("the pull requests of a commit of an unreadable repository = %v, want ErrRepositoryUnreadable", err)
@@ -1739,7 +1731,7 @@ func TestFreshPullRequestHeadSaysWhetherGitHubAnswered(t *testing.T) {
 		before, _ := readRow()
 
 		t.Run("read-only refresh", func(t *testing.T) {
-			pulls, err := attributor.ReadPullRequestHead(ctx, pool, client, gadgetsRepo, notFound, now, HeadAnswers{})
+			pulls, err := attributor.ReadPullRequestHead(ctx, pool, client, nil, gadgetsRepo, notFound, now, HeadAnswers{})
 			if err != nil || !pulls.stamped || len(pulls.Heads) != 1 {
 				t.Fatalf("missing head: read-only refresh = %+v, %v; want one stamped answer", pulls, err)
 			}
@@ -1803,7 +1795,7 @@ func TestAttributionAndAHeadRefreshAnswerWithRepoProjectsDropped(t *testing.T) {
 	})
 	client := fake.newTestClient()
 	now := time.Now()
-	if err := attributor.RefreshPullRequestHead(ctx, pool, client, nil, gadgetsRepo, 524, now); err != nil {
+	if err := attributor.RefreshPullRequestHead(ctx, pool, client, nil, nil, gadgetsRepo, 524, now); err != nil {
 		t.Fatalf("refresh %s#524: %v", gadgetsRepo, err)
 	}
 	if row := readHead(t, ctx, pool, gadgetsRepo, 524); row.IssueKey == nil || *row.IssueKey != issue {
@@ -1879,8 +1871,8 @@ func TestABranchAnswerAlreadyStoredSurvivesAnUnreadableRepository(t *testing.T) 
 	if answer := branches.ApplyCommitOnBranch(ctx, pool, client, HeadAnswers{}, nil, "acme/widgets", "", landedCommit, later, nil); answer != BranchCarries {
 		t.Fatalf("a stored yes while the repository is unreadable = %v, want %v", answer, BranchCarries)
 	}
-	if _, canRead := branches.DefaultBranchOf(ctx, client, "acme/widgets", later); canRead {
-		t.Fatal("DefaultBranchOf while the App cannot read the repository = true, want false")
+	if _, read := branches.DefaultBranchOf(ctx, client, "acme/widgets", later); read != RepositoryUnseen {
+		t.Fatalf("DefaultBranchOf while the App cannot read the repository = %v, want %v", read, RepositoryUnseen)
 	}
 	if answer := branches.ApplyCommitOnBranch(ctx, pool, client, HeadAnswers{}, nil, "acme/widgets", "", unaskedCommit, later, nil); answer != BranchUnknown {
 		t.Fatalf("a commit with no stored answer while the repository is unreadable = %v, want %v", answer, BranchUnknown)
@@ -1890,6 +1882,79 @@ func TestABranchAnswerAlreadyStoredSurvivesAnUnreadableRepository(t *testing.T) 
 	// stored answer about, so it is unknown rather than answered from another repository's.
 	if answer := branches.ApplyCommitOnBranch(ctx, pool, client, HeadAnswers{}, nil, "acme/hidden", "", landedCommit, later, nil); answer != BranchUnknown {
 		t.Fatalf("a commit of a repository no read ever named a branch for = %v, want %v", answer, BranchUnknown)
+	}
+}
+
+// A read of the repository that fails for a reason other than the App not seeing it, here a 500,
+// is an answer of its own (RepositoryReadFailed) rather than the App's refusal, and it holds no
+// later read off GitHub. The steps of the read that met it believe it: a walk of the default
+// branch makes no second read of the repository and no compare read, and answers unknown
+// (readCommitOnBranch). The next read's own read of the repository asks GitHub again however
+// fresh the failure is, a read-only read's as a writer's (DefaultBranchOf, ReadDefaultBranchOf),
+// and answers the branch once GitHub does.
+func TestARepositoryReadThatFailedHoldsOnlyTheStepsOfItsOwnRead(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	var failing atomic.Bool
+	var repoReads, compares atomic.Int32
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets", func(w http.ResponseWriter, _ *http.Request) {
+		repoReads.Add(1)
+		if failing.Load() {
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprint(w, `{"message":"Internal Server Error"}`)
+			return
+		}
+		mustEncode(t, w, map[string]any{"full_name": "acme/widgets", "default_branch": "main"})
+	})
+	fake.handle("GET /repos/acme/widgets/compare/{basehead}", func(w http.ResponseWriter, _ *http.Request) {
+		compares.Add(1)
+		mustEncode(t, w, map[string]any{"status": "diverged"})
+	})
+	client := fake.newTestClient()
+	branches := &Branches{}
+	asked := time.Now()
+	if branch, read := branches.DefaultBranchOf(ctx, client, "acme/widgets", asked); branch != "main" || read != RepositoryReadable {
+		t.Fatalf("the first read of the repository = %q, %v; want main, %v", branch, read, RepositoryReadable)
+	}
+
+	// The name goes stale, and GitHub fails the next read of the repository.
+	failing.Store(true)
+	later := asked.Add(BranchCommitStaleAfter)
+	if branch, read := branches.DefaultBranchOf(ctx, client, "acme/widgets", later); branch != "main" || read != RepositoryReadFailed {
+		t.Fatalf("the read GitHub answers 500 = %q, %v; want main, the name it held, and %v", branch, read, RepositoryReadFailed)
+	}
+	if answer := branches.ApplyCommitOnBranch(ctx, pool, client, HeadAnswers{}, nil, "acme/widgets", "main", unaskedCommit, later, nil); answer != BranchUnknown {
+		t.Fatalf("a commit of the default branch after the failed read = %v, want %v", answer, BranchUnknown)
+	}
+	if reads, compared := repoReads.Load(), compares.Load(); reads != 2 || compared != 0 {
+		t.Fatalf("the walk after the failed read made %d reads of the repository in all and %d compare reads, want 2 and none: "+
+			"the steps of the read that met the failure believe it", reads, compared)
+	}
+
+	// A read-only read that begins while the failure is fresh asks the repository again, and its
+	// own steps believe what it found, as a writer's do.
+	var carry BranchCarry
+	if branch, read := branches.ReadDefaultBranchOf(ctx, client, &carry, "acme/widgets", later); branch != "main" || read != RepositoryReadFailed {
+		t.Fatalf("a read-only read's read of the repository = %q, %v; want main and %v", branch, read, RepositoryReadFailed)
+	}
+	if answer := branches.ApplyCommitOnBranch(ctx, pool, client, HeadAnswers{}, &carry, "acme/widgets", "main", unaskedCommit, later, nil); answer != BranchUnknown {
+		t.Fatalf("the read-only read's walk after its failed read = %v, want %v", answer, BranchUnknown)
+	}
+	if reads, compared := repoReads.Load(), compares.Load(); reads != 3 || compared != 0 {
+		t.Fatalf("the read-only read made the reads of the repository %d in all and %d compare reads, want 3 and none", reads, compared)
+	}
+
+	// GitHub answers again, and the next read asks the repository again at the same moment.
+	failing.Store(false)
+	if branch, read := branches.DefaultBranchOf(ctx, client, "acme/widgets", later); branch != "main" || read != RepositoryReadable {
+		t.Fatalf("the read after GitHub recovered = %q, %v; want main, %v", branch, read, RepositoryReadable)
+	}
+	if answer := branches.ApplyCommitOnBranch(ctx, pool, client, HeadAnswers{}, nil, "acme/widgets", "main", unaskedCommit, later, nil); answer != BranchDoesNotCarry {
+		t.Fatalf("a commit of the default branch once GitHub answers = %v, want %v", answer, BranchDoesNotCarry)
+	}
+	if reads, compared := repoReads.Load(), compares.Load(); reads != 4 || compared != 1 {
+		t.Fatalf("the read after GitHub recovered made the reads of the repository %d in all and %d compare reads, want 4 and one", reads, compared)
 	}
 }
 

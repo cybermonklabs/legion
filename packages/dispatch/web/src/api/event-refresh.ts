@@ -1760,6 +1760,12 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     // What the reader may see of each question map is read again by `questionMapTargets`.
     return [];
   }
+  if (event.type === "access_group.changed") {
+    // An access group belongs to no project, issue or document, and no read of the dashboard
+    // carries one. What the reader may see of each question map is read again by
+    // `questionMapTargets`.
+    return [];
+  }
   if (event.type === "project.controller_changed") {
     // No dashboard read includes the controller binding.
     return [];
