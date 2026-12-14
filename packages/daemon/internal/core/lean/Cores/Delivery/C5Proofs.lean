@@ -397,15 +397,27 @@ def peelable : List Lean.Name :=
    ``St.onTask, ``St.onNotice, ``St.onNoticeIdx, ``St.setSessions, ``St.setTasks, ``St.setNotices,
    ``St.setPending, ``St.setState, ``St.emit, ``St.emitAwaited, ``St.confirm, ``St.closeCarried,
    ``St.mootCarried, ``St.mootAgent, ``St.answerRejected, ``St.answerOutcome, ``St.resultError,
-   ``St.resultOutcome]
+   ``St.resultOutcome, ``St.replayedStart, ``St.endOwed, ``St.setOwed, ``St.downNotices, ``St.round,
+   ``St.roundSessions, ``St.roundNotices, ``St.dispatchNotice, ``St.noticeRoute, ``St.noticeVoid,
+   ``St.noticeSend, ``St.voidPublishing, ``St.ask, ``St.relaunchRecord, ``St.send, ``St.expireOne,
+   ``St.tellWork, ``St.updateAlarm]
+
+open Lean Elab Tactic Meta in
+/-- Puts the goals that are `Ext` first, the side conditions after them. -/
+def extFirst : TacticM Unit := do
+  let gs ← getGoals
+  let isExt := fun (g : MVarId) => do return (← instantiateMVars (← g.getType)).isAppOf ``Ext
+  let exts ← gs.filterM isExt
+  let others ← gs.filterM fun g => do return !(← isExt g)
+  setGoals (exts ++ others)
 
 open Lean Elab Tactic Meta in
 /-- Peels the outermost call of the chain on the right of an `Ext` goal: the goal `Ext P st (f X …)`
 becomes `Ext P st X`, and `Ext P X (f X …)` is closed by `f`'s lemma. It reads the call's head, so
 it never unfolds a function to match another. -/
-elab "ext_peel" : tactic => do
+elab "ext_peel" : tactic => withMainContext do
   let g ← getMainGoal
-  let ty ← instantiateMVars (← g.getType)
+  let ty := (← instantiateMVars (← g.getType)).consumeMData
   let args := ty.getAppArgs
   if args.size < 3 then throwError "ext_peel: not an Ext goal"
   let st := args[args.size - 2]!
@@ -417,6 +429,15 @@ elab "ext_peel" : tactic => do
     evalTactic (← `(tactic| dsimp only))
     return
   let call := if t.isAppOfArity ``Prod.fst 3 then t.appArg!.consumeMData.headBeta else t
+  if call.isAppOfArity ``List.foldl 5 then
+    if t.isAppOfArity ``Prod.fst 3 then
+      let lem := mkIdent `Delivery.foldl_ext_pair
+      evalTactic (← `(tactic| refine Ext.trans ?_ ($lem _ ?_ _ _)))
+    else
+      let lem := mkIdent `Delivery.foldl_ext_st
+      evalTactic (← `(tactic| refine Ext.trans ?_ ($lem _ ?_ _ _)))
+    extFirst
+    return
   let some h := call.getAppFn.constName? | throwError "ext_peel: no call in {call.ctorName}: {call}"
   unless peelable.contains h do throwError "ext_peel: {h} is not peeled"
   let some x := call.getAppArgs[0]? | throwError "ext_peel: no argument"
@@ -429,11 +450,7 @@ elab "ext_peel" : tactic => do
   evalTactic (← `(tactic| apply $lem:ident))
   if h == ``St.emit || h == ``St.emitAwaited then evalTactic (← `(tactic| kinds))
   if h == ``St.setState then evalTactic (← `(tactic| (rfl; rfl)))
-  let gs ← getGoals
-  let isExt := fun (g : MVarId) => do return (← instantiateMVars (← g.getType)).isAppOf ``Ext
-  let exts ← gs.filterM isExt
-  let others ← gs.filterM fun g => do return !(← isExt g)
-  setGoals (exts ++ others)
+  extFirst
 
 /-- `confirm` at a turn's start: the carried obligations close as started. -/
 theorem St.confirm_ext (id : String) (hO : ∀ o ∈ st.s.owed, o ∈ O)
@@ -630,6 +647,228 @@ theorem St.rendered_ext (ev : Rendered) (hO : ∀ o ∈ st.s.owed, o ∈ O)
     | (rename_i hn; intro o hk
        exact Or.inr (Or.inr (Or.inr ⟨hk, he.1, by rw [← he.2]; simpa using hn, rfl⟩)))
 
+theorem St.noticeOf_id {id : String} {n : Notice} (h : st.noticeOf id = some n) : n.id = id := by
+  have := List.find?_some h
+  simpa using this
+
+theorem St.setOwed_ext (f : Owed → Owed) (hf : ∀ o, oKey (f o) = oKey o) :
+    Ext (Allowed O e) st (st.setOwed (st.s.owed.map f)) :=
+  Ext.of_keys rfl rfl
+    (fun o ho => by
+      simp only [St.setOwed_eq, List.mem_map] at ho
+      obtain ⟨o', ho', rfl⟩ := ho
+      exact ⟨o', ho', (hf o').symm⟩)
+    (fun o ho => ⟨f o, by simp only [St.setOwed_eq]; exact List.mem_map.2 ⟨o, ho, rfl⟩, hf o⟩)
+
+/-- A row's body: peel the chain's outermost call where it is one; else inline the `let`s, or split
+the outermost `if` or `match`. Peeling comes first, so `split` never looks inside a call. -/
+macro "ext_body" : tactic => `(tactic| repeat' (first | ext_peel | dsimp only | split))
+
+/-- A fold's step: its body for every accumulator and element. -/
+macro "ext_fold" : tactic => `(tactic| (intro _ _; ext_body))
+
+theorem St.turnStarted_ext (ev : Turn) (hO : ∀ o ∈ st.s.owed, o ∈ O)
+    (he : e.kind = EventTurnStarted) : Ext (Allowed O e) st (st.turnStarted ev) := by
+  unfold St.turnStarted; ext_body
+  all_goals first | owed_from hO | close_kind he
+
+theorem St.facts_ext (ev : AgentFacts) (hO : ∀ o ∈ st.s.owed, o ∈ O)
+    (he : e.kind = EventFacts ∧ ev = e.facts) : Ext (Allowed O e) st (st.facts ev) := by
+  obtain ⟨hk, rfl⟩ := he
+  unfold St.facts; dsimp only
+  split
+  · rename_i hc
+    have hb : e.facts.facts.blocked ≠ "" := by
+      intro h; simp [h] at hc
+    ext_body
+    all_goals first
+      | owed_from hO
+      | (intro o hko; exact Or.inr (Or.inr (Or.inl ⟨hko, hk, hb, rfl⟩)))
+  · ext_body
+    all_goals ext_fold
+
+theorem St.noticeWithdrawn_ext (w : Withdrawn) (hO : ∀ o ∈ st.s.owed, o ∈ O)
+    (he : e.kind = EventNoticeWithdrawn ∧ w = e.withdrawn) : Ext (Allowed O e) st (st.noticeWithdrawn w) := by
+  obtain ⟨hk, rfl⟩ := he
+  unfold St.noticeWithdrawn
+  split
+  · exact Ext.refl _
+  · rename_i n hn
+    ext_body
+    all_goals
+      intro o ho hp
+      simp only [noticeWait, Bool.and_eq_true, beq_iff_eq] at hp
+      refine ⟨by show ("moot" : String) ≠ "open"; decide,
+        allowed_moot _ rfl ?_ ⟨o, hO o (by simpa using ho), rfl, rfl, rfl⟩, Or.inr ⟨rfl, rfl⟩⟩
+      exact Or.inr (Or.inl ⟨hp.1, hk, hp.2.trans (St.noticeOf_id _ hn), rfl⟩)
+
+theorem St.noticeShown_ext (ev : NoticeShown) (hO : ∀ o ∈ st.s.owed, o ∈ O)
+    (he : e.kind = EventNoticeShown ∧ ev = e.noticeShown) : Ext (Allowed O e) st (st.noticeShown ev) := by
+  obtain ⟨hk, rfl⟩ := he
+  unfold St.noticeShown
+  split
+  · exact Ext.refl _
+  · rename_i n hn
+    dsimp only
+    split
+    · exact Ext.refl _
+    · refine Ext.trans ?_ (St.removeNotice_ext _ _)
+      refine Ext.trans ?_ (Ext.emit _ _ (by show ("notice_carried" : String) ≠ "open"; decide)
+        (allowed_carried _ rfl ⟨hk, St.noticeOf_id _ hn, rfl, rfl⟩))
+      repeat ext_peel
+      all_goals
+        intro o ho hp
+        simp only [noticeWait, Bool.and_eq_true, beq_iff_eq] at hp
+        exact ⟨by show ("close" : String) ≠ "open"; decide,
+          allowed_close _ rfl (Or.inr ⟨hp.1, rfl, hk, hp.2.trans (St.noticeOf_id _ hn)⟩)
+            ⟨o, hO o (by simpa using ho), rfl, rfl, rfl⟩, Or.inl ⟨rfl, rfl⟩⟩
+
+theorem St.taskReady_ext (ev : TaskReady) : Ext (Allowed O e) st (st.taskReady ev) := by
+  unfold St.taskReady
+  split
+  · exact Ext.refl _
+  · ext_body
+    all_goals first
+      | (intro o; split <;> rfl)
+      | (ext_fold; all_goals (intro o; split <;> rfl))
+
+theorem St.downNotices_ext (agent : String) (launch : Int64) :
+    Ext (Allowed O e) st (st.downNotices agent launch) := by
+  unfold St.downNotices; ext_body
+  all_goals ext_fold
+
+theorem St.down_ext (ev : Down) : Ext (Allowed O e) st (st.down ev) := by
+  unfold St.down; ext_body
+  all_goals ext_fold
+
+theorem St.expireOne_ext (d : Due) : Ext (Allowed O e) st (st.expireOne d) := by
+  unfold St.expireOne; ext_body
+
+theorem St.expire_ext : Ext (Allowed O e) st st.expire := by
+  unfold St.expire; ext_body
+  all_goals ext_fold
+
+theorem St.ask_ext (b : String) : Ext (Allowed O e) st (st.ask b).1 := by
+  unfold St.ask; ext_body
+
+theorem St.relaunchRecord_ext (b : String) : Ext (Allowed O e) st (st.relaunchRecord b).1 := by
+  unfold St.relaunchRecord; ext_body
+
+theorem St.send_ext (b : String) : Ext (Allowed O e) st (st.send b).1 := by
+  unfold St.send; ext_body
+
+theorem St.voidPublishing_ext (i : Nat) (n : Notice) : Ext (Allowed O e) st (st.voidPublishing i n).1 := by
+  unfold St.voidPublishing; ext_body
+
+theorem St.noticeRoute_ext (i : Nat) (n : Notice) : Ext (Allowed O e) st (st.noticeRoute i n).1 := by
+  unfold St.noticeRoute; ext_body
+
+theorem St.noticeVoid_ext (i : Nat) : Ext (Allowed O e) st (st.noticeVoid i).1 := by
+  unfold St.noticeVoid; ext_body
+
+theorem St.noticeSend_ext (i : Nat) : Ext (Allowed O e) st (st.noticeSend i).1 := by
+  unfold St.noticeSend; ext_body
+
+theorem St.dispatchNotice_ext (i : Nat) : Ext (Allowed O e) st (st.dispatchNotice i).1 := by
+  unfold St.dispatchNotice; ext_body
+
+theorem St.roundSessions_ext (ch : Bool) : Ext (Allowed O e) st (st.roundSessions ch).1 := by
+  unfold St.roundSessions; ext_body
+  all_goals ext_fold
+
+theorem St.roundNotices_ext (ch : Bool) : Ext (Allowed O e) st (st.roundNotices ch).1 := by
+  unfold St.roundNotices; ext_body
+  all_goals ext_fold
+
+theorem St.round_ext : Ext (Allowed O e) st st.round.1 := by
+  unfold St.round; ext_body
+
 end
+
+theorem dispatchN_ext {O : List Owed} {e : Event} : ∀ (n : Nat) (st : St), Ext (Allowed O e) st (dispatchN n st)
+  | 0, _ => Ext.refl _
+  | n + 1, st => by
+    unfold dispatchN; dsimp only; split
+    · exact (St.round_ext st).trans (dispatchN_ext n _)
+    · exact St.round_ext st
+
+section
+variable {O : List Owed} {e : Event} (st : St)
+
+theorem St.dispatch_ext : Ext (Allowed O e) st st.dispatch := dispatchN_ext _ _
+
+theorem St.tellWork_ext : Ext (Allowed O e) st st.tellWork := by
+  unfold St.tellWork; ext_body
+  all_goals ext_fold
+
+theorem St.updateAlarm_ext : Ext (Allowed O e) st st.updateAlarm := by
+  unfold St.updateAlarm; ext_body
+
+theorem Ext.ite {P : Effect → Prop} {st a b : St} {c : Prop} [Decidable c] (ha : c → Ext P st a)
+    (hb : ¬ c → Ext P st b) : Ext P st (if c then a else b) := by
+  by_cases h : c
+  · rw [if_pos h]; exact ha h
+  · rw [if_neg h]; exact hb h
+
+/-- Every row of `apply`, with the event's kind its branch tested. -/
+theorem St.apply_ext (hO : ∀ o ∈ st.s.owed, o ∈ O) : Ext (Allowed O e) st (st.apply e) := by
+  unfold St.apply
+  repeat' with_reducible refine Ext.ite (fun hc => ?_) (fun _ => ?_)
+  all_goals first
+    | exact Ext.refl _
+    | (have hk := beq_iff_eq.mp hc
+       try dsimp only
+       first
+        | exact St.taskReady_ext _ _
+        | exact St.taskWithdrawn_ext _ _ hO hk
+        | exact St.addNotice_ext _ _ _ _ _ _
+        | exact St.noticeWithdrawn_ext _ _ hO ⟨hk, rfl⟩
+        | exact St.compactAsked_ext _ _
+        | exact St.begin_ext _ _
+        | exact St.workPoint_ext _ _
+        | exact St.connected_ext _ _
+        | exact St.turnStarted_ext _ _ hO hk
+        | exact St.turnEnded_ext _ _
+        | exact St.stepSeen_ext _ _
+        | exact St.activityReported_ext _ _
+        | exact St.promptResult_ext _ _ hO hk
+        | exact St.lateRefusal_ext _ _
+        | exact St.turnOutcome_ext _ _
+        | exact St.noticeShown_ext _ _ hO ⟨hk, rfl⟩
+        | exact St.rendered_ext _ _ hO ⟨hk, rfl⟩
+        | exact St.prepared_ext _ _
+        | exact St.promptAnswer_ext _ _ hO hk
+        | exact St.agentState_ext _ _
+        | exact St.published_ext _ _
+        | exact St.compactEnded_ext _ _ _
+        | exact St.up_ext _ _
+        | exact St.down_ext _ _
+        | exact St.facts_ext _ _ hO ⟨hk, rfl⟩
+        | exact St.restart_ext _)
+
+theorem St.expireOne_owed (d : Due) : (st.expireOne d).s.owed = st.s.owed := by
+  unfold St.expireOne; (try dsimp only); (repeat' split) <;> simp
+
+theorem St.expire_owed : st.expire.s.owed = st.s.owed := by
+  unfold St.expire; dsimp only
+  suffices h : ∀ (L : List Due) (st' : St), (L.foldl St.expireOne st').s.owed = st'.s.owed from h _ _
+  intro L
+  induction L with
+  | nil => intro _; rfl
+  | cons d ds ih => intro st'; simp only [List.foldl_cons]; rw [ih, St.expireOne_owed]
+
+end
+
+/-- The step that applies `e` to `s` appends only effects allowed at `e`, given the obligations `s`
+held, and keeps or ends each of them. -/
+theorem step_ext (l : Limits) (s : State) (e : Event) :
+    ∃ st' : St, step l s e = (st'.s, st'.effects) ∧
+      Ext (Allowed s.owed e) ⟨l, { s with now := max s.now e.at }, []⟩ st' := by
+  refine ⟨_, rfl, ?_⟩
+  refine (St.expire_ext _).trans ((St.apply_ext _ ?_).trans ((St.dispatch_ext _).trans
+    ((St.tellWork_ext _).trans (St.updateAlarm_ext _))))
+  intro o ho
+  rw [St.expire_owed] at ho
+  exact ho
 
 end Delivery
