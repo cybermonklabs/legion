@@ -98,6 +98,10 @@ const tables = [
   "doc_updates",
   "artifact_versions",
   "artifacts",
+  // The bucket objects a file's delete owes a removal of (migration 20261201174912), keyed by the
+  // object's hash with no foreign key, so the closure below does not reach them from artifacts: a
+  // row a scenario left would carry its owed removal into the next scenario.
+  "artifact_object_removals",
   "issue_external_links",
   "issues",
   "projects",
@@ -364,6 +368,8 @@ const kept: Readonly<Record<string, string>> = {
     "each live server process's registration of how it reads the keyword table's issue versions (migration 20261202072449), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the keyword table's pass would narrow nothing (internal/dispatch/processes)",
   server_process_mergeable_barriers:
     "each live print server process's mergeability cutoff (migration 20261210080924), written with its server_processes row at boot and kept with it (internal/dispatch/processes)",
+  server_process_file_removal:
+    "each live server process's registration that its uploads take part in the removal pass of deleted files' objects (migration 20261213173553), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the removal pass would delete no object (internal/dispatch/processes)",
   server_build_announcements:
     "the one announcement of each build the whole fleet serves, a row each time the commit every live server process serves changes (internal/dispatch/startup/started.go): the fleet's, not a scenario's",
   owner_lock_legacy_mark:
