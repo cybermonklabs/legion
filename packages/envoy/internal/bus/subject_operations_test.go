@@ -17,13 +17,17 @@ import (
 )
 
 // subjectOperations are the operations on one subject of a stream: its two leader reads and the
-// id-less conditional write.
-var subjectOperations = []string{"LastBySubject", "NextBySubject", "PublishIfLastSubjectSequence"}
+// id-less conditional writes.
+var subjectOperations = []string{"LastBySubject", "NextBySubject", "PublishIfLastSubjectSequence", "PublishIfLastSubjectAndStreamSequence"}
 
-// conditionalRecords are the records the id-less conditional write, PublishIfLastSubjectSequence,
-// is for: each is fenced on the last sequence of its subject and carries no publication id. A
-// transfer key's state is none of them: its writes are key-value compare-and-set writes on the
-// key's own revision.
+// conditionalWrites are the id-less conditional writes: PublishIfLastSubjectSequence, and its form
+// that also holds the stream's last sequence.
+var conditionalWrites = []string{"PublishIfLastSubjectSequence", "PublishIfLastSubjectAndStreamSequence"}
+
+// conditionalRecords are the records the id-less conditional writes are for: each is fenced on the
+// last sequence of its subject and carries no publication id. A transfer key's state is none of
+// them, nor is any other key-value value that carries no Nats-TTL: those writes are the key-value
+// operations, compare-and-set on the key's own revision.
 var conditionalRecords = []string{
 	"fan-out fence",
 	"fan-out authority",
@@ -37,19 +41,20 @@ var conditionalRecords = []string{
 	"transfer-key Nats-TTL deletion marker",
 }
 
-// conditionalWriter is a function that uses PublishIfLastSubjectSequence: its package's directory
+// conditionalWriter is a function that uses an id-less conditional write: its package's directory
 // under the module's root, its name as conditionalFunction writes it, and the record of
 // conditionalRecords it writes.
 type conditionalWriter struct {
 	dir, function, record string
 }
 
-// conditionalWriters are the functions that use PublishIfLastSubjectSequence. A change that adds
-// a function writing one of conditionalRecords through it adds the function here, with its
+// conditionalWriters are the functions that use an id-less conditional write. A change that adds
+// a function writing one of conditionalRecords through one adds the function here, with its
 // record.
 var conditionalWriters = []conditionalWriter{
-	{"internal/catchup", "(*Service).writeRecord", "catch-up context"},
 	{"internal/catchup", "(*Service).storeDeadLetter", "catch-up dead-letter"},
+	{"internal/catchup", "(*collection).deleteKey", "collector Nats-TTL deletion marker"},
+	{"internal/catchup", "(*collection).removeHead", "collector Nats-TTL deletion marker"},
 	{"internal/senderbudget", "(*Budget).write", "catch-up sender-budget"},
 }
 
@@ -79,7 +84,7 @@ func TestEachSubjectOperationHasOneForm(t *testing.T) {
 	}
 }
 
-// Every use of PublishIfLastSubjectSequence among the module's non-test Go files, a call or a
+// Every use of an id-less conditional write among the module's non-test Go files, a call or a
 // method value, is in a function of conditionalWriters, which names the record it writes; a use
 // anywhere else fails, whatever its package. The boundary lint lets the packages of those records
 // call the write, and only this test tells a function of such a package that writes another
@@ -104,7 +109,7 @@ func TestTheConditionalWriteHasOnlyItsNamedCallers(t *testing.T) {
 type subjectSource struct {
 	files        int                             // the files read outside internal/bus
 	declarations map[string][]subjectDeclaration // each declaration of a subject operation, by its name
-	writes       []conditionalWrite              // each use of PublishIfLastSubjectSequence
+	writes       []conditionalWrite              // each use of an id-less conditional write
 	aliases      map[string]subjectAlias         // the type aliases internal/bus declares, by name
 }
 
@@ -117,9 +122,9 @@ type subjectDeclaration struct {
 	imports  map[string]string // the import names of its file, to their paths
 }
 
-// conditionalWrite is one use of PublishIfLastSubjectSequence.
+// conditionalWrite is one use of an id-less conditional write, by the write's name.
 type conditionalWrite struct {
-	at, dir, function string
+	at, dir, function, write string
 }
 
 // subjectAlias is a type alias's right-hand side and the import names of its file.
@@ -212,8 +217,8 @@ func (s *subjectSource) read(fset *token.FileSet, dir string, file *ast.File, in
 		}
 		function := conditionalFunction(fn)
 		ast.Inspect(decl, func(node ast.Node) bool {
-			if selector, ok := node.(*ast.SelectorExpr); ok && selector.Sel.Name == "PublishIfLastSubjectSequence" {
-				s.writes = append(s.writes, conditionalWrite{at: subjectAt(fset, selector.Sel.Pos()), dir: dir, function: function})
+			if selector, ok := node.(*ast.SelectorExpr); ok && slices.Contains(conditionalWrites, selector.Sel.Name) {
+				s.writes = append(s.writes, conditionalWrite{at: subjectAt(fset, selector.Sel.Pos()), dir: dir, function: function, write: selector.Sel.Name})
 			}
 			return true
 		})
@@ -250,14 +255,14 @@ func (s *subjectSource) formProblems() []string {
 	return problems
 }
 
-// callerProblems names each use of PublishIfLastSubjectSequence that no entry of
+// callerProblems names each use of an id-less conditional write that no entry of
 // conditionalWriters holds, and each entry whose record is none of conditionalRecords. It logs
 // each use an entry holds, with its record, and each entry with no use.
 func (s *subjectSource) callerProblems(logf func(format string, args ...any)) []string {
 	var problems []string
 	for _, w := range conditionalWriters {
 		if !slices.Contains(conditionalRecords, w.record) {
-			problems = append(problems, fmt.Sprintf("conditionalWriters names %s in %s as writing a %q record, which is none of the records the id-less conditional write is for (%s)", w.function, w.dir, w.record, strings.Join(conditionalRecords, "; ")))
+			problems = append(problems, fmt.Sprintf("conditionalWriters names %s in %s as writing a %q record, which is none of the records the id-less conditional writes are for (%s)", w.function, w.dir, w.record, strings.Join(conditionalRecords, "; ")))
 		}
 	}
 	used := map[conditionalWriter]bool{}
@@ -268,15 +273,15 @@ func (s *subjectSource) callerProblems(logf func(format string, args ...any)) []
 			if function == "" {
 				function = "a package-level declaration"
 			}
-			problems = append(problems, fmt.Sprintf("%s: %s in %s uses PublishIfLastSubjectSequence, and conditionalWriters names no record it writes: only %s records go through the id-less conditional write, and the change that adds a function writing one adds it there with its record", write.at, function, write.dir, strings.Join(conditionalRecords, ", ")))
+			problems = append(problems, fmt.Sprintf("%s: %s in %s uses %s, and conditionalWriters names no record it writes: only %s records go through the id-less conditional writes, and the change that adds a function writing one adds it there with its record", write.at, function, write.dir, write.write, strings.Join(conditionalRecords, ", ")))
 			continue
 		}
 		used[conditionalWriters[i]] = true
-		logf("%s: %s in %s writes a %s record through PublishIfLastSubjectSequence", write.at, write.function, write.dir, conditionalWriters[i].record)
+		logf("%s: %s in %s writes a %s record through %s", write.at, write.function, write.dir, conditionalWriters[i].record, write.write)
 	}
 	for _, w := range conditionalWriters {
 		if !used[w] {
-			logf("conditionalWriters names %s in %s, which uses no PublishIfLastSubjectSequence in this tree", w.function, w.dir)
+			logf("conditionalWriters names %s in %s, which uses no id-less conditional write in this tree", w.function, w.dir)
 		}
 	}
 	return problems

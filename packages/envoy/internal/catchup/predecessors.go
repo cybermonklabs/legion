@@ -85,24 +85,28 @@ func (s *Service) readChain(ctx context.Context, sid string) ([]ChainRow, error)
 }
 
 type progressKey struct {
-	subject string
-	last    uint64
-	value   listenerwire.CatchupPredecessorProgress
+	key, subject string
+	last         uint64
+	value        listenerwire.CatchupPredecessorProgress
 }
 
 func (s *Service) readProgress(ctx context.Context, sid, cid, pred, identity string) (progressKey, error) {
+	name, err := native.PredecessorProgressKey(sid, cid, pred)
+	if err != nil {
+		return progressKey{}, err
+	}
 	subject, err := native.PredecessorProgressKeySubject(sid, cid, pred)
 	if err != nil {
 		return progressKey{}, err
 	}
 	msg, err := s.store.LastBySubject(ctx, positionsStream, subject)
 	if errors.Is(err, bus.ErrNoMessage) {
-		return progressKey{subject: subject}, nil
+		return progressKey{key: name, subject: subject}, nil
 	}
 	if err != nil {
 		return progressKey{}, fmt.Errorf("read the predecessor progress %s: %w", subject, err)
 	}
-	key := progressKey{subject: subject, last: msg.Sequence}
+	key := progressKey{key: name, subject: subject, last: msg.Sequence}
 	if op := headerValue(msg.Header, kvOperationHeader); op == kvDeleted || op == kvPurged {
 		return key, nil
 	}
@@ -139,7 +143,7 @@ func (s *Service) changeProgress(ctx context.Context, sid, cid, pred, identity s
 			return false, fmt.Errorf("encode the predecessor progress %s: %w", key.subject, err)
 		}
 		attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
-		_, err = s.store.PublishIfLastSubjectSequence(attempt, positionsStream, bus.SubjectWrite{Subject: key.subject, Data: data}, "", key.last)
+		_, err = s.store.UpdateKey(attempt, native.PositionsBucket, key.key, data, key.last)
 		cancel()
 		switch {
 		case err == nil:
