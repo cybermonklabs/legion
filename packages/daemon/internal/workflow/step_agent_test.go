@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // stepOfWalk gives the identity of the agent at each place of a walk (plan.Agent.ID, stepAgentOf),
@@ -148,7 +149,7 @@ func TestEachResumeStartNamesItsStepsAgent(t *testing.T) {
 		seedSlot(t, pool, record.Slot{Issue: "LEGION-209", Index: 0})
 		seedRunningPlan(t, pool, "LEGION-209", 1, 3, "implementer", "reviewer", "tester")
 		seedPhaseWorker(t, pool, "LEGION-209", claim.RoleTester, "")
-		if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "supervise:tester:2:ready",
+		if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:tester:2:ready",
 			intake.ClaimReady{Issue: "LEGION-209", Role: claim.RoleTester, Launch: 2},
 			testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 			t.Fatalf("apply the ready: %v", err)
@@ -164,7 +165,7 @@ func TestEachResumeStartNamesItsStepsAgent(t *testing.T) {
 		seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
 		seedRunningPlan(t, pool, "LEGION-208", 1, 1, "implementer", "reviewer", "tester")
 		seedSuspendedClaim(t, pool, "LEGION-208", claim.RoleImplementer)
-		if _, err := intake.ApplyFact(t.Context(), pool, "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1},
+		if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1},
 			testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 			t.Fatalf("apply the boot: %v", err)
 		}

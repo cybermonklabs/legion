@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -64,7 +65,7 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 		watch := watchDeletes(t, js.Conn().ConnectedUrl())
 		logs.Reset()
 
-		if _, err := OpenConsumers(ctx, js, pool, spec); err != nil {
+		if _, err := OpenConsumers(ctx, js, testpg.ForProject(pool), spec); err != nil {
 			t.Fatalf("the start: %v", err)
 		}
 		requireConsumers(t, stream, kept)
@@ -82,7 +83,7 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 		if err != nil {
 			t.Fatalf("open JetStream on the restarted daemon's connection: %v", err)
 		}
-		if _, err := OpenConsumers(ctx, restartedJS, pool, spec); err != nil {
+		if _, err := OpenConsumers(ctx, restartedJS, testpg.ForProject(pool), spec); err != nil {
 			t.Fatalf("the second start, with %s gone: %v", earlier, err)
 		}
 		requireConsumers(t, stream, kept)
@@ -121,7 +122,7 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 		requireConsumers(t, stream, slices.Concat(earlier, current))
 		watch := watchDeletes(t, js.Conn().ConnectedUrl())
 
-		if _, err := OpenConsumers(ctx, js, pool, spec); err != nil {
+		if _, err := OpenConsumers(ctx, js, testpg.ForProject(pool), spec); err != nil {
 			t.Fatalf("the start: %v", err)
 		}
 		requireConsumers(t, stream, current)
@@ -147,7 +148,7 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 		boot, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		started := time.Now()
-		if _, err := OpenConsumers(boot, js, pool, spec); err != nil {
+		if _, err := OpenConsumers(boot, js, testpg.ForProject(pool), spec); err != nil {
 			t.Fatalf("the start under a grant without the delete: %v\n%s", err, logs)
 		}
 		took := time.Since(started)
@@ -187,7 +188,7 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 		defer cancel()
 		done := make(chan error, 1)
 		go func() {
-			_, err := OpenConsumers(boot, js, pool, spec)
+			_, err := OpenConsumers(boot, js, testpg.ForProject(pool), spec)
 			done <- err
 		}()
 		// A start that ends before NATS refuses its delete sent no delete that could wait, and
@@ -234,7 +235,7 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 		boot, cancel := context.WithTimeout(context.Background(), within)
 		defer cancel()
 		started := time.Now()
-		if _, err := OpenConsumers(boot, js, pool, spec); err != nil {
+		if _, err := OpenConsumers(boot, js, testpg.ForProject(pool), spec); err != nil {
 			t.Fatalf("the start whose deadline fell while the refused delete waited, after its three opens: %v\n%s", err, logs)
 		}
 		if took := time.Since(started); took < within || took >= previousConsumerDeleteBound {
@@ -292,7 +293,7 @@ func daemonGrantStream(t *testing.T, spec ConsumerSpec, earlier []string) (*test
 // opens them, so a later start updates them as it does a restarted daemon's.
 func openCurrentConsumers(t *testing.T, js jetstream.JetStream, pool store.TxPool, spec ConsumerSpec) {
 	t.Helper()
-	if _, err := OpenConsumers(context.Background(), js, pool, spec); err != nil {
+	if _, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec); err != nil {
 		t.Fatalf("open %s's current consumers: %v", spec.Project, err)
 	}
 }

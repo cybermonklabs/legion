@@ -65,7 +65,7 @@ func standsOn(gate record.DesignGate, basis record.GateBasis) bool {
 // (BASIS_ACCEPTED, R1's first condition), and answers that refusal, or a result that refuses
 // nothing. register_gate read the ancestor outside any transaction, and an ancestor's sign-off,
 // or its close_root, can commit between that read and this one. Each applies as a fact, under the
-// one lock every fact takes (intake.SerializeFacts), so the two apply in one order: a sign-off or
+// project barrier every fact holds exclusive (treelock), so the two apply in one order: a sign-off or
 // close applied first is read here, the close by the status it wrote on the ancestor's record
 // before Dispatch's event of it comes back, and refuses the registration; one applied after reads
 // the row the registration wrote among the roots that rest on the ancestor (record.RestingRoots)
@@ -734,7 +734,7 @@ func ownDocumentEnded(root string, gate, updated record.DesignGate, fact intake.
 // it, a version that owes its digest (a prose edit of the ancestor's document) and a verdict that
 // the approval stands among them.
 func (e *Engine) basisArtifact(ctx context.Context, tx pgx.Tx, fact intake.DispatchArtifact) error {
-	gates, err := e.store.GatesForBasisArtifact(ctx, tx, fact.ArtifactID)
+	gates, err := e.store.GatesForBasisArtifact(ctx, tx, fact.Key, fact.ArtifactID)
 	if err != nil {
 		return err
 	}
@@ -1290,9 +1290,11 @@ func (e *Engine) readBasisOnCue(ctx context.Context, tx pgx.Tx, fact intake.Fact
 		if fact.State == "answered" || fact.Kind == record.AskQuestion {
 			return nil
 		}
-		gates, err = e.store.GatesByPendingAsk(ctx, tx, fact.Ask)
+		gates, err = e.store.GatesByPendingAsk(ctx, tx, fact.Key, fact.Ask)
 	case intake.DispatchIssue:
-		if ancestorLeft(fact.Key, "", fact.Status, fact.HandedOver) == "" {
+		// The read below crosses trees; the ancestor guard allows it under the issue's key, which
+		// the update's scope holds (intake.ScopeOf).
+		if !fact.ShowsLeave() {
 			return nil
 		}
 		gates, err = e.store.GatesRestingOn(ctx, tx, fact.Key)

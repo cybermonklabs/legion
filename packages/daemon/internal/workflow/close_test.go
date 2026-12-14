@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // A child leaving the workflow ends only the child: the shipped daemon lingers the closed issue's
@@ -52,7 +53,7 @@ func TestAChildLeavingTheWorkflowNeverClosesItsTree(t *testing.T) {
 			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-209", Repo: "sjawhar/legion", Number: 43, Branch: "legion/LEGION-209", HeadSHA: "head-43", Failing: []string{}})
 			engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester, Repositories: testRepositories, Clock: func() time.Time { return now }}, nil)
 
-			result, err := intake.ApplyFact(context.Background(), pool, "api", "child-leaves", tc.fact, engine, admissionStub{})
+			result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", "child-leaves", tc.fact, engine, admissionStub{})
 			if err != nil || result.Refusal != nil {
 				t.Fatalf("ApplyFact = %#v, %v", result, err)
 			}
@@ -108,7 +109,7 @@ func TestARootMovedToTriageLingersItsTree(t *testing.T) {
 	now := time.Date(2026, 9, 23, 4, 0, 0, 0, time.UTC)
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Implementing)
 	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester, Repositories: testRepositories, Clock: func() time.Time { return now }}, nil)
-	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "root-triage", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "triage", Title: "root", Rank: "U"}, engine, admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "dispatch", "root-triage", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "triage", Title: "root", Rank: "U"}, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact: %v", err)
 	}
 	var rootPhase phase.Phase
@@ -235,7 +236,7 @@ func TestTheRecordKeepsWhetherItsPullRequestMergedOrClosed(t *testing.T) {
 			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: tc.at, Generation: 1, Status: "needs_review", Rank: "U"}, tc.at)
 			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head",
 				Failing: []string{}, CheckRuns: []record.AttemptRun{}})
-			if _, err := intake.ApplyFact(context.Background(), pool, "github", "pr-finished", tc.fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "github", "pr-finished", tc.fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("ApplyFact: %v", err)
 			}
 			var state record.PullRequestState
@@ -319,7 +320,7 @@ func TestTheNoticeOfAChildsMoveNamesItsOpenPullRequestAndEachIssueUnderItNotDone
 				kind = "issue.closed"
 			}
 			move := intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: seq, Type: kind, Status: tc.status, Title: "LEGION-209", Parent: "LEGION-208", Rank: "V"}
-			if result, err := intake.ApplyFact(context.Background(), pool, "dispatch", "child-moves", move, engine, admissionStub{}); err != nil || result.Refusal != nil {
+			if result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "dispatch", "child-moves", move, engine, admissionStub{}); err != nil || result.Refusal != nil {
 				t.Fatalf("ApplyFact = %#v, %v", result, err)
 			}
 			var told []record.Notice
@@ -357,7 +358,7 @@ func TestAMergeOfTheOpenPullRequestOfAClosedChildClosesNothing(t *testing.T) {
 	seedMergingChild(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
 	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckBound: 48 * time.Hour, ProductionCheckRole: claim.RoleTester, Repositories: testRepositories, Clock: func() time.Time { return now }}, nil)
 	done := intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.closed", Status: "done", Title: "child", Parent: "LEGION-208", Rank: "V"}
-	if result, err := intake.ApplyFact(context.Background(), pool, "dispatch", "child-done", done, engine, admissionStub{}); err != nil || result.Refusal != nil {
+	if result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "dispatch", "child-done", done, engine, admissionStub{}); err != nil || result.Refusal != nil {
 		t.Fatalf("ApplyFact done = %#v, %v", result, err)
 	}
 	// Admission records the done's status beneath the engine (admit's recordObservation), and the
@@ -382,7 +383,7 @@ func TestAMergeOfTheOpenPullRequestOfAClosedChildClosesNothing(t *testing.T) {
 	}
 
 	merge := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43", HeadSHA: "head-43"}
-	if result, err := intake.ApplyFact(context.Background(), pool, "github", "merged", merge, engine, admissionStub{}); err != nil || result.Refusal != nil {
+	if result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "github", "merged", merge, engine, admissionStub{}); err != nil || result.Refusal != nil {
 		t.Fatalf("ApplyFact merge = %#v, %v", result, err)
 	}
 

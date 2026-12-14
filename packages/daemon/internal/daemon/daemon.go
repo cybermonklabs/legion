@@ -66,6 +66,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -418,6 +419,11 @@ type overrides struct {
 	// on it, so a test reads what the daemon does with an event it missed. nil, in production,
 	// drops nothing.
 	dropConsumedEvent func(intake.Fact) bool
+	// afterFactHandlers runs inside the transaction of each fact the intake consumers deliver,
+	// after the workflow's handlers applied it (workflowRuntime.consumerHandlers), so a test can
+	// hold a fact there, past admission's Apply and holding its barrier and keys, until another
+	// fact arrives. nil, in production, runs nothing, and the handlers are not wrapped.
+	afterFactHandlers func(ctx context.Context, fact intake.Fact)
 	// failOutboxFinish answers whether the workflow's outbox's finish of row fails (outbox.finish):
 	// an error is the finish's failure, as a finish whose transaction did not commit fails, so the
 	// row is left leased and runs again once its lease lapses (outbox.settle); nil lets the finish
@@ -432,6 +438,14 @@ type overrides struct {
 	// through (pause_rig_test.go). A daemon with no workflow hands nothing. nil, in production, is
 	// nothing.
 	supervising func(sup *supervisor, apply func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error))
+	// applyOn hands a whole-daemon test, beside supervising, a function that applies one fact with
+	// the workflow's own handlers (no consumer seam around them) on a pool the test names, once run
+	// has built them, so the test applies a fact on a pool of its own: such a fact meets the
+	// daemon's facts at the database's barrier alone, not at the daemon's fact gate, and the reads
+	// its commit asks for are the daemon's (trees_no_tree_order_test.go). It hands a function, as
+	// supervising does, and not the handlers, so no handler value leaves run for code the record
+	// walks cannot read. nil, in production, is nothing.
+	applyOn func(apply func(ctx context.Context, pool store.TxPool, source, eventID string, fact intake.Fact) (intake.Result, error))
 	// streamWaitBegan runs, naming the claim, once an agent's request has queued its mark on the
 	// worker stream and begins to wait for the claim's machine to handle what the stream read
 	// before it (supervision.awaitStreamWithin); nil, in production, is nothing. It is the seam a
@@ -635,6 +649,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 		return err
 	}
+	// Every write the daemon runs under the project barrier names this project's barrier
+	// (treelock.Take), and `fact_scope: serial` makes every one of them take it exclusive.
+	st.Pool().UseProject(cfg.Project)
+	treelock.UseSerial(cfg.FactScope == config.FactScopeSerial)
 	// The project's hold is the first thing after the open, before the claims check, the
 	// migrations and the boot's record: a live daemon of the project on this database is waited for
 	// and then refused by name (takeProjectHold), before this boot reads or writes the store. A stop
@@ -1094,6 +1112,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		if o.supervising != nil {
 			o.supervising(s.supervisor, func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error) {
 				return intake.ApplyFact(ctx, workflow.pool, source, eventID, fact, workflow.handlers...)
+			})
+		}
+		if o.applyOn != nil {
+			o.applyOn(func(ctx context.Context, pool store.TxPool, source, eventID string, fact intake.Fact) (intake.Result, error) {
+				return intake.ApplyFact(ctx, pool, source, eventID, fact, workflow.handlers...)
 			})
 		}
 		// Both waited out whatever they waited out on ctx, which the boot budget does not bound:
@@ -2014,8 +2037,8 @@ type plan struct {
 	// enqueueOnce also marks an event in processed_events, for adoption notices across restarts.
 	enqueueOnce func(ctx context.Context, issue, eventID string, notice record.Notice) (bool, error)
 	// holdOutbox, beforeStartTask, gateRegistrationRead, statusWriteRead, afterSignOffStatusWrite,
-	// beforeOutboxStatusWrite, dropConsumedEvent and failOutboxFinish are the overrides of those
-	// names; nil holds, runs, tells, drops and fails nothing.
+	// beforeOutboxStatusWrite, dropConsumedEvent, afterFactHandlers and failOutboxFinish are the
+	// overrides of those names; nil holds, runs, tells, drops and fails nothing.
 	holdOutbox              func(record.OutboxRow) bool
 	outboxLaneCount         func(int)
 	beforeStartTask         func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
@@ -2024,6 +2047,7 @@ type plan struct {
 	afterSignOffStatusWrite func(ctx context.Context, issue string)
 	beforeOutboxStatusWrite func(record.OutboxRow)
 	dropConsumedEvent       func(intake.Fact) bool
+	afterFactHandlers       func(ctx context.Context, fact intake.Fact)
 	failOutboxFinish        func(record.OutboxRow) error
 	// streamWaitBegan is overrides.streamWaitBegan; nil runs nothing.
 	streamWaitBegan func(claim.Token)
@@ -2257,6 +2281,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
 		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, gateRegistrationRead: o.gateRegistrationRead, statusWriteRead: o.statusWriteRead, dropConsumedEvent: o.dropConsumedEvent,
 		outboxLaneCount:         o.outboxLaneCount,
+		afterFactHandlers:       o.afterFactHandlers,
 		afterSignOffStatusWrite: o.afterSignOffStatusWrite, beforeOutboxStatusWrite: o.beforeOutboxStatusWrite, failOutboxFinish: o.failOutboxFinish,
 		streamWaitBegan: o.streamWaitBegan, beforeDecision: o.beforeDecision, streamListen: o.streamListen,
 		fleetAlerts: o.fleetAlerts,
@@ -4715,6 +4740,12 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 			workflow.runBooted(store.ForConcurrentWorker(serving), bootID)
 			return nil
 		})
+		// The minute line of the facts in flight reads the consumers and the barrier's counts, and
+		// no database.
+		group.Go(func() error {
+			logFactMinutes(serving, p.clock, workflow.consumers, cfg.Revision, s.log)
+			return nil
+		})
 	}
 	if keeper != nil {
 		group.Go(func() error {
@@ -5317,21 +5348,6 @@ func (s projectRecords) wakeOnCommit(ctx context.Context, row record.OutboxRow) 
 	s.logger().Error("outbox row written outside a commit scope; its lane is woken at once",
 		"kind", row.Kind, "issue", row.Issue, "file", file, "line", line)
 	s.wake(row.Issue, row.Kind)
-}
-
-// serializedTx runs write in one Transact under the lock every fact applies under
-// (intake.SerializeFacts), so no fact applies with a copy of a record read before write wrote it
-// or read it: the backfill's writes (fillRepositories, nameRepositories), the rename pass's
-// (renamePass.write) and the refresher's read of the live records (refreshLive). write runs on the
-// transaction's context, where its commit hooks register (store.OnCommit). A lock not taken is the
-// error what names, wrapping the lock's own.
-func serializedTx(ctx context.Context, pool *store.Pool, what string, write func(ctx context.Context, tx pgx.Tx) error) error {
-	return store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			return fmt.Errorf("%s: %w", what, err)
-		}
-		return write(ctx, tx)
-	})
 }
 
 // State is the project's state through tx, and the project's claims it read through tx to build

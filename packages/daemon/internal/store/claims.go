@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 var _ supervise.Store = (*Store)(nil)
@@ -930,6 +931,9 @@ func (s *Store) EveryClaimOfProject(ctx context.Context, project string) ([]supe
 // stranded report read it with their durable issue and outbox reads, so a claim's state and the
 // queued start that might wake it cannot come from two moments.
 func (s *Store) EveryClaimOfProjectTx(ctx context.Context, tx pgx.Tx, project string) ([]supervise.Claim, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	return readClaims(ctx, tx, " where c.project = $1", project)
 }
 
@@ -947,6 +951,9 @@ func (s *Store) LiveClaims(ctx context.Context, project string) ([]supervise.Cla
 // LiveClaimsTx is LiveClaims through tx's snapshot, planned as LiveClaims plans, in a savepoint
 // of tx that it rolls back and releases. tx keeps its own random_page_cost and savepoint nesting.
 func (s *Store) LiveClaimsTx(ctx context.Context, tx pgx.Tx, project string) ([]supervise.Claim, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	return liveRead(ctx, tx, func() ([]supervise.Claim, error) {
 		return readClaims(ctx, tx, " where c.project = $1 and not c.retired", project)
 	})
@@ -1003,6 +1010,9 @@ func (s *Store) IssuesClaimsTx(ctx context.Context, tx pgx.Tx, project string, i
 // does, with random_page_cost at liveReadPageCost in a savepoint of tx that it rolls back and
 // releases (liveRead), so its live arm reads claims_live and tx keeps its own value.
 func (s *Store) RecordClaimsTx(ctx context.Context, tx pgx.Tx, project string, issues []string) ([]supervise.Claim, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	if issues == nil {
 		issues = []string{}
 	}
@@ -1069,6 +1079,9 @@ func (s *Store) ClaimsPage(ctx context.Context, project string, after claim.Toke
 		return nil, false, fmt.Errorf("a page of claims holds 1 to %d claims, not %d", ClaimsPageLimit, limit)
 	}
 	claims, err := ReadOnly(ctx, s.pool, "read a page of the claims of project "+project, func(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return nil, err
+		}
 		return queryClaims(ctx, tx, claimSelect+` where c.project = $1 and c.token > $2 collate "C" order by c.project, c.token collate "C" limit $3`,
 			project, string(after), limit+1)
 	})
@@ -1355,6 +1368,9 @@ func (s *Store) IssueRunsElsewhere(ctx context.Context, project, issue, tree str
 func (s *Store) HasLegacySandboxClaims(ctx context.Context, project string) (bool, error) {
 	var legacy bool
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return err
+		}
 		return tx.QueryRow(ctx, `select exists (
 			select 1 from claims where project = $1 and locator->>'runtime' = 'sandbox'
 			and (locator->'sandbox'->>'podUid' is null or locator->'sandbox'->>'container' is null
@@ -1377,6 +1393,9 @@ func (s *Store) HasLegacySandboxClaims(ctx context.Context, project string) (boo
 // ClaimByBootTokenHash finds the claim whose current launch minted the boot token with this hash
 // — how a shim's hello and an agent's registration find the claim they belong to.
 func (s *Store) ClaimByBootTokenHash(ctx context.Context, hash []byte) (supervise.Claim, bool, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return supervise.Claim{}, false, err
+	}
 	return s.claimWhere(ctx, "c.boot_token_hash = $1", hash)
 }
 

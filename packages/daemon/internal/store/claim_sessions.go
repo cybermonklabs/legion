@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // errHeldElsewhere rolls back a HoldSessions transaction one of whose names another claim holds,
@@ -46,6 +47,9 @@ func (s *Store) HoldSessions(ctx context.Context, project string, token claim.To
 	})
 	holders := make([]claim.Token, len(holds))
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return err
+		}
 		added := int64(0)
 		for _, i := range order {
 			h := holds[i]
@@ -177,6 +181,9 @@ type SessionConflict struct {
 // recording it; one only an abandoned session records is left out, since nothing resumes or
 // enrolls it.
 func recordedNames(ctx context.Context, q pgx.Tx, project string) (current, abandoned, unholdable map[supervise.Hold][]claim.Token, err error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, nil, nil, err
+	}
 	rows, err := q.Query(ctx, `select token, session, session_file,
 			case when coalesce(abandoned_session ->> 'released', '') = '' then coalesce(abandoned_session ->> 'session', '') else '' end,
 			case when coalesce(abandoned_session ->> 'released', '') = '' then coalesce(abandoned_session ->> 'sessionFile', '') else '' end
@@ -311,6 +318,9 @@ const conflictHoldersQuery = `select r.kind, r.name, h.claim
 func (s *Store) SessionConflicts(ctx context.Context, project string) ([]SessionConflict, error) {
 	var conflicts []SessionConflict
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return err
+		}
 		current, abandoned, unholdable, err := recordedNames(ctx, tx, project)
 		if err != nil {
 			return err

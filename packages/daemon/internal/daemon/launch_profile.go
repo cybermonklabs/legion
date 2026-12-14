@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // launchStarted records a process that Runtime.Spawn/Resume actually started. It runs inside the
@@ -52,6 +53,9 @@ func (w *workflowRuntime) applyLaunch(ctx context.Context, fact intake.ClaimLaun
 func (w *workflowRuntime) replayLaunches(ctx context.Context, budget time.Duration) error {
 	read, cancel := store.BoundAfterAcquire(ctx, replayAcquire, budget)
 	facts, err := store.ReadOnly(read, w.pool, "read unapplied actual launches", func(ctx context.Context, tx pgx.Tx) ([]intake.ClaimLaunched, error) {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return nil, err
+		}
 		rows, err := tx.Query(ctx, `select c.issue, l.claim, l.generation, coalesce(l.role_profile, '')
 			from claim_launches l join claims c on c.token = l.claim
 			where c.project = $1 and c.role <> 'controller' and not exists (

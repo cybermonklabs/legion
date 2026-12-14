@@ -229,6 +229,75 @@ func TestAJoinedWriteThatFailsKeepsNeitherItsWritesNorItsHooks(t *testing.T) {
 	}
 }
 
+// OnCommitOnce runs the first hook of a key once at the commit, whatever later registrations of an
+// equal key the transaction makes; a joined write that fails forgets the keys it registered with
+// its hooks, so a later registration of that key runs. The control: OnCommit in place of
+// OnCommitOnce runs both registrations of "a".
+func TestOnCommitOnceRunsOneHookPerKeyAndForgetsAFailedJoinsKeys(t *testing.T) {
+	t.Parallel()
+	rig := newCommitRig(t)
+	ctx := WithTransactionTracking(context.Background())
+	planted := errors.New("planted")
+	registers := map[string]func(ctx context.Context, key string, fn func()){
+		"once":    func(ctx context.Context, key string, fn func()) { OnCommitOnce(ctx, key, fn) },
+		"control": func(ctx context.Context, _ string, fn func()) { OnCommit(ctx, fn) },
+	}
+	want := map[string][]string{
+		"once":    {"a first", "b after the cut"},
+		"control": {"a first", "a again", "b after the cut"},
+	}
+	for name, register := range registers {
+		var hooks joinedHooks
+		err := Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+			register(ctx, "a", hooks.hook("a first"))
+			register(ctx, "a", hooks.hook("a again"))
+			if cut := Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+				register(ctx, "b", hooks.hook("b cut"))
+				return planted
+			}); !errors.Is(cut, planted) {
+				t.Errorf("%s: the failing join = %v, want the planted error", name, cut)
+			}
+			register(ctx, "b", hooks.hook("b after the cut"))
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got := hooks.order(); !slices.Equal(got, want[name]) {
+			t.Errorf("%s: hooks = %v, want %v", name, got, want[name])
+		}
+	}
+}
+
+// A hook a joined write registers before its transaction's release (OnCommitBeforeRelease) is cut
+// with the write when the write fails, and the hooks before the release that stay run first, then
+// the release, then the ordinary hooks.
+func TestAFailedJoinCutsItsHooksBeforeTheRelease(t *testing.T) {
+	t.Parallel()
+	rig := newCommitRig(t)
+	ctx := WithTransactionTracking(context.Background())
+	planted := errors.New("planted")
+	var hooks joinedHooks
+	err := Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		OnCommitReleasing(ctx, hooks.hook("release"))
+		OnCommit(ctx, hooks.hook("after"))
+		if cut := Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+			OnCommitBeforeRelease(ctx, hooks.hook("before, cut"))
+			return planted
+		}); !errors.Is(cut, planted) {
+			t.Errorf("the failing join = %v, want the planted error", cut)
+		}
+		OnCommitBeforeRelease(ctx, hooks.hook("before"))
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := hooks.order(), []string{"before", "release", "after"}; !slices.Equal(got, want) {
+		t.Fatalf("hooks = %v, want %v", got, want)
+	}
+}
+
 // A joined write that fails once its own context has ended is still rolled back to its savepoint:
 // the rollback runs on the commit's context, which outlives the joined context by
 // commitReplyBound, so it reaches the server. An outer body that then returns nil commits neither

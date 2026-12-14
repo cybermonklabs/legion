@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -96,7 +97,7 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	if err != nil {
 		t.Fatalf("open the daemon's database: %v", err)
 	}
-	pool := store.NewPool(raw)
+	pool := testpg.ForProject(raw).(*store.Pool)
 	t.Cleanup(pool.Close)
 	// Each issue's tree is admitted: its record, the slot its work holds and its open lifecycle are
 	// written in one transaction, as promotion writes them. The lifecycle is what says the tree
@@ -125,7 +126,10 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 			if err := records.PutSlot(context.Background(), tx, record.Slot{Issue: issue, Index: index, AdmittedAt: time.Now()}); err != nil {
 				return err
 			}
-			_, err = records.OpenTreeLifecycle(context.Background(), tx, token, issue, authority)
+			if err := testpg.TakeExclusive(ctx, tx); err != nil {
+				return err
+			}
+			_, err = records.OpenTreeLifecycle(ctx, tx, token, issue, authority)
 			return err
 		}); err != nil {
 			t.Fatalf("record the running tree %s: %v", issue, err)

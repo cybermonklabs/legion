@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // Dispatch's redelivery sweep asks GitHub for a failed delivery again for up to 72 hours, so a
@@ -54,7 +55,7 @@ func tablesText(t *testing.T, pool *pgxpool.Pool, tables ...string) string {
 func githubFacts(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(id string, fact intake.Fact) {
 	return func(id string, fact intake.Fact) {
 		t.Helper()
-		if _, err := intake.ApplyFact(context.Background(), pool, "github", id, fact, engine, admissionStub{}); err != nil {
+		if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "github", id, fact, engine, admissionStub{}); err != nil {
 			t.Fatalf("apply %s (%T): %v", id, fact, err)
 		}
 	}

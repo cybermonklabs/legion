@@ -251,8 +251,8 @@ func pgxTx(loaded []*packages.Package) (*types.Interface, error) {
 // expression, such as r.Context() (bodyContexts). Such a call runs outside the commit scope, so a
 // hook it registers panics, a wake it sends comes before the commit, and a transaction it opens is
 // its own. A body is every function literal of a transaction body's type (isBodyType), whatever
-// function it is passed to: store.Transact, store.ReadOnly, a wrapper such as serializedTx, or a
-// variable; and decl itself when it declares a function the module names where a body goes
+// function it is passed to: store.Transact, store.ReadOnly, a wrapper such as the outbox's settling,
+// or a variable; and decl itself when it declares a function the module names where a body goes
 // (namedBodies), such as store.ReadOnly(ctx, pool, "read claims", readClaims).
 func mixedContexts(info *types.Info, decl ast.Decl, named map[*types.Func]bool) []token.Pos {
 	var found []token.Pos
@@ -373,16 +373,14 @@ func takesContextFirst(info *types.Info, call *ast.CallExpr) bool {
 	return ok && signature.Params().Len() > 0 && signature.Params().At(0).Type().String() == "context.Context"
 }
 
-// contextDerivations are the functions the daemon's transaction bodies derive a context with, each
-// named by its one kind of caller: intake.OpenSettlers, the run settlers that ApplyFact, the
-// reconcile (reconcileListing) and the outbox's settling bodies open on their own context; and
-// intake.beforeNextFact, which ApplyFact's body uses for the hooks that run before the next fact.
-// Each takes a context first and answers, as its first result, that context with its hooks added,
-// so the context it answers is still in the body's commit scope. A derivation no body uses is not
-// admitted: the body that first needs one names it here.
+// contextDerivations are the functions the daemon's transaction bodies derive a context with:
+// intake.OpenSettlers, the run settlers that ApplyFact, the reconcile (reconcileListing) and the
+// outbox's settling bodies open on their own context. Each takes a context first and answers, as
+// its first result, that context with its hooks added, so the context it answers is still in the
+// body's commit scope. A derivation no body uses is not admitted: the body that first needs one
+// names it here.
 var contextDerivations = []string{
 	modulePath + "/internal/intake.OpenSettlers",
-	modulePath + "/internal/intake.beforeNextFact",
 }
 
 // bodyContexts is what R4 admits as a context argument in one transaction body: the body's own
@@ -665,7 +663,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// plantedWrapper runs write in a transaction, as serializedTx does: write is a body all the same.
+// plantedWrapper runs write in a transaction, as the outbox's settling does: write is a body all the
+// same.
 func plantedWrapper(ctx context.Context, pool *store.Pool, write func(context.Context, pgx.Tx) error) error {
 	return store.Transact(ctx, pool, write)
 }

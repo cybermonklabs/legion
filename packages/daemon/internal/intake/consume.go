@@ -81,9 +81,9 @@ const WindowsPerLimit = boundedReadsPerFact + 1
 // So the bounded reads never take more than three quarters of the limit.
 //
 // That one window of headroom is a judgement, and what it is a judgement about is the lock wait:
-// ApplyFact's wait on pg_advisory_xact_lock(hashtext('legion.apply_fact')) cannot be derived from
-// the window at all, because Run works three durable consumers at once and the daemon's own
-// lifecycle writes take the same lock, so what a fact waits for is what else is applying, not how
+// ApplyFact's wait on the project barrier (treelock) cannot be derived from the window at all,
+// because Run works three durable consumers at once and the daemon's own lifecycle writes take the
+// same barrier, so what a fact waits for is what else is applying, not how
 // long a read is given. The limit therefore states a share — a quarter of it left for the
 // unbounded part — instead of a duration.
 //
@@ -218,6 +218,9 @@ type ConsumerSpec struct {
 	// Now is the clock Consumers reads when it records a consumer opened or a message handled,
 	// and when Lag measures a stall and the oldest waiting message's age; nil is time.Now.
 	Now func() time.Time
+	// MinuteNow is the daemon's clock, which stamps each message's first delivery for the minute
+	// line (PrefixLag, whose now the line reads from the same clock); nil is Now.
+	MinuteNow func() time.Time
 	// ReviewPermission answers whether review's author has write access or higher to its
 	// repository, which is what lets a review decide a review round
 	// (PullRequestReview.AuthorCanWrite). The workflow decides inside a transaction and performs no
@@ -777,13 +780,17 @@ type ConsumerLag struct {
 
 // consumerProgress is what Lag needs of one durable consumer that JetStream does not keep: when
 // this daemon opened it (OpenConsumers) and when it last handled a message of it (Run). Run's
-// consumer loop writes handled while a state read reads it, so it is kept under mu.
+// consumer loop writes handled while a state read reads it, so it is kept under mu. unfinished is
+// the minute line's record of its delivered messages that have not finished and of the facts it
+// applied (PrefixLag, TakeApplied).
 type consumerProgress struct {
 	name   string
 	opened time.Time
 
 	mu      sync.Mutex
 	handled time.Time
+
+	unfinished unfinished
 }
 
 func (p *consumerProgress) handle(at time.Time) {
@@ -942,10 +949,16 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Cons
 			metadata = nil
 		}
 		lag.observe(message, metadata)
+		if metadata != nil {
+			progress.unfinished.deliver(metadata.Sequence.Stream, c.spec.MinuteNow())
+		}
 		run := consumerRun{spec: c.spec, repositories: c.repositories(), links: c.links, pool: c.pool, maxAge: c.maxAge, names: names, remade: c.remade,
-			dropped: dropped, applied: applied}
+			dropped: dropped, applied: applied, countApplied: progress.unfinished.apply}
 		if consumeMessage(ctx, message, metadata, run, handlers) {
 			progress.handle(c.spec.Now())
+			if metadata != nil {
+				progress.unfinished.finish(metadata.Sequence.Stream)
+			}
 		}
 	}, jetstream.PullMaxMessages(consumerFetchBatch))
 	if err != nil {
@@ -1292,13 +1305,13 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	}
 	position := run.position(metadata, mayHaveFailed)
 	// A copy of a fact this consumer applied from another message, which the store still holds as
-	// applied, is dropped here, before its fact's preparation and without the pool's fact turn or
-	// the fact lock (appliedCopy): Dispatch publishes every issue event under both forms of its
+	// applied, is dropped here, before its fact's preparation and without the pool's fact gate or
+	// the barrier (appliedCopy): Dispatch publishes every issue event under both forms of its
 	// name, so the Dispatch durable hears each issue event of the daemon's project twice.
 	// handleMessage would find a Dispatch fact's second copy applied before any preparation too
-	// (readDispatchFact), but would record it through recordDuplicate, which waits for the turn
-	// and takes the lock behind whatever fact applies at that moment; a copy of any other fact
-	// would be prepared first. Its position is recorded and its open failure deleted as a
+	// (readDispatchFact), but would record it through recordDuplicate, which waits for the gate
+	// and the barrier behind whatever exclusive fact holds them at that moment; a copy of any other
+	// fact would be prepared first. Its position is recorded and its open failure deleted as a
 	// duplicate's are, and it writes the duplicate line as ApplyFact's duplicate does.
 	if run.appliedCopy(work, metadata, position, decoded) {
 		stop()
@@ -1339,6 +1352,12 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 		}
 	}
 
+	// The fact of an applied outcome has committed by now (handleMessage returns after its
+	// transaction ends), so a fact whose transaction kept a new mark counts as applied here, once:
+	// its redelivery, if the acknowledgement is lost, is a duplicate.
+	if outcome.kind == outcomeApplied && outcome.marked && run.countApplied != nil {
+		run.countApplied()
+	}
 	switch outcome.kind {
 	case outcomeNak:
 		return run.failed(ctx, message, metadata, decoded, outcome)
@@ -1401,19 +1420,24 @@ const (
 // one of the outcomes outcomeKind names, and for a nak what nakResolve logs and the failure. Only
 // its five constructors make one. handleMessage returns one rather than ending the message
 // itself, so its caller can stop the progress keeper before the one terminal call, and so a
-// replay, which has no message to end, reads it as the record's outcome (GiveUps.Replay).
+// replay, which has no message to end, reads it as the record's outcome (GiveUps.Replay). marked
+// says, of an applied fact, that its committed transaction kept a new processed_events mark.
 type messageOutcome struct {
 	kind    outcomeKind
 	what    string
 	nakWhat string
 	err     error
+	marked  bool
 }
 
 // ackOutcome asks for the acknowledgement of a message handled with no transaction.
 func ackOutcome() messageOutcome { return messageOutcome{kind: outcomeAcked} }
 
-// appliedOutcome asks for the acknowledgement of a fact ApplyFact committed.
-func appliedOutcome() messageOutcome { return messageOutcome{kind: outcomeApplied} }
+// appliedOutcome asks for the acknowledgement of a fact ApplyFact committed, whose transaction kept
+// a new processed_events mark where marked.
+func appliedOutcome(marked bool) messageOutcome {
+	return messageOutcome{kind: outcomeApplied, marked: marked}
+}
 
 // duplicateOutcome asks for the acknowledgement of a fact found applied already.
 func duplicateOutcome() messageOutcome { return messageOutcome{kind: outcomeDuplicate} }
@@ -1495,7 +1519,7 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 	}
 	decoded.Fact = fact
 
-	result, err := ApplyFact(withStreamPosition(work, position), pool, decoded.Source, decoded.EventID, decoded.Fact, handlers...)
+	result, marked, err := applyFact(withStreamPosition(work, position), pool, decoded.Source, decoded.EventID, decoded.Fact, handlers...)
 	if err != nil {
 		return nakOutcome("retryable intake processing failure", "nak intake processing failure", err)
 	}
@@ -1519,7 +1543,7 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 			"error", result.Refusal.Message,
 		)
 	}
-	return appliedOutcome()
+	return appliedOutcome(marked)
 }
 
 // readDispatchFact reads a decoded Dispatch fact back from Dispatch before any other read and
@@ -1688,9 +1712,9 @@ func DispatchEventID(id int64) string {
 // duplicate happened and a line without its metadata is better evidence than no line. So the
 // subject, the delivery count and the replay are what tell them apart. A copy of a fact this
 // consumer applied from another message since it started costs one transaction, which reads the
-// fact's mark and writes the copy's position, with no fact turn and no fact lock
-// (consumerRun.appliedCopy); every other line is the consumer's share of what the fact turn and
-// the fact lock cost before the dedupe (ApplyFact, recordDuplicate).
+// fact's mark and writes the copy's position, with no fact gate and no barrier
+// (consumerRun.appliedCopy); every other line is the consumer's share of what the fact gate and
+// the barrier cost before the dedupe (ApplyFact, recordDuplicate).
 func logDuplicate(log messageLog, decoded decodedMessage, consumer string, delivered uint64) {
 	log(slog.LevelInfo, "an intake fact was delivered again and dropped as already applied",
 		"consumer", consumer,
@@ -1898,6 +1922,9 @@ func normalizedSpec(spec ConsumerSpec) (ConsumerSpec, error) {
 	}
 	if spec.Now == nil {
 		spec.Now = time.Now
+	}
+	if spec.MinuteNow == nil {
+		spec.MinuteNow = spec.Now
 	}
 	spec.watched = newWatchedRuns(spec.WatchedWorkflows)
 	if spec.Alerts == nil {

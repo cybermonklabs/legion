@@ -19,8 +19,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -116,7 +116,7 @@ func TestASecondBootOnTheSameStoreLeavesEverySlotStartAndPlaceAsItWas(t *testing
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -229,14 +229,25 @@ func preReleaseStore(t *testing.T) *store.Store {
 	return st
 }
 
+// treeFenceMigration is the write fence, which gives a trigger to every table of tree state, so it
+// names every table a migration before it creates (dispatchValueSequencesMigration's
+// dispatch_issue_refills among them). storeWithholding withholds it beside any version it
+// withholds, and Store.Migrate applies it after them, in version order.
+const treeFenceMigration = 20261214060129
+
+// treeLocksMigration replaces the fence's function and two of its triggers (production_checks',
+// listener_reports'), so it is withheld wherever treeFenceMigration is, and applied after it.
+const treeLocksMigration = 20261214060131
+
 // storeWithholding is a database of the test's own, named after database, carrying every embedded
-// migration but versions, each applied as Store.Migrate applies it (applyMigrationsByHand), so a
-// later Store.Migrate, the test's own or a booting daemon's, applies the versions it withholds. It
-// answers the store, for the test's seeds and reads, and its URL, for a daemon's configuration.
+// migration but versions, and but treeFenceMigration and treeLocksMigration where it withholds
+// any, each applied as Store.Migrate applies it (applyMigrationsByHand), so a later Store.Migrate,
+// the test's own or a booting daemon's, applies the versions it withholds. It answers the store,
+// for the test's seeds and reads, and its URL, for a daemon's configuration.
 func storeWithholding(t *testing.T, database string, versions ...int) (*store.Store, string) {
 	t.Helper()
 	dsn := testdb.Database(t, database)
-	st, err := store.Open(context.Background(), dsn)
+	st, err := testpg.OpenStore(context.Background(), dsn)
 	if err != nil {
 		t.Fatalf("open the store of %s: %v", database, err)
 	}
@@ -244,6 +255,9 @@ func storeWithholding(t *testing.T, database string, versions ...int) (*store.St
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	if len(versions) > 0 {
+		versions = append(slices.Clone(versions), treeFenceMigration, treeLocksMigration)
 	}
 	applyMigrationsByHand(t, st, slices.DeleteFunc(all, func(migration migrations.Migration) bool {
 		return slices.Contains(versions, migration.Version)
@@ -337,14 +351,17 @@ func TestTheFirstBootOnTheReleaseKeepsEveryWorkingIssueAtItsTurn(t *testing.T) {
 				return err
 			}
 		}
+		// The lifecycles of the three trees, as the pre-release daemon opened them: this release's
+		// OpenTreeLifecycle takes the tree locks of treeLocksMigration, which this store does not
+		// hold until the boot's Migrate.
+		for _, root := range []string{spec, running, lingering} {
+			if _, err := tx.Exec(ctx, `insert into tree_lifecycles (project, tree, epoch, authority) values ($1, $2, 1, 'workflow')`, project, root); err != nil {
+				return err
+			}
+		}
 		return nil
 	}); err != nil {
 		t.Fatalf("seed the pre-release records: %v", err)
-	}
-	for _, root := range []string{spec, running, lingering} {
-		if _, err := st.OpenTreeLifecycle(ctx, project, root, treelifecycle.AuthorityWorkflow); err != nil {
-			t.Fatalf("open the lifecycle of %s: %v", root, err)
-		}
 	}
 
 	if _, err := st.Migrate(ctx); err != nil {

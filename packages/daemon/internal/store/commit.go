@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"sync/atomic"
 	"time"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/store/noticelog"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // TxPool is what TransactWith opens its transaction on, and the outcome read of a lost commit
@@ -222,14 +224,19 @@ func (begunError) WriteBegun() bool { return true }
 type commitHooksKey struct{}
 
 // commitScope is one open transaction of TransactWith: the hooks its body registers, those it
-// registers for a commit whose outcome the store cannot say (unknown, OnCommitOutcomeUnknown), the
-// transaction, its pool and its options, whether its body still runs, and the error of each joined
-// write whose savepoint was neither rolled back nor released (savepointNotEnded), which keeps the
-// transaction from committing. A TransactWith called on a context whose scope's body still runs
-// joins that transaction (join).
+// registers for a commit whose outcome the store cannot say (unknown, OnCommitOutcomeUnknown),
+// those that run before its fact gate's release (beforeRelease, OnCommitBeforeRelease), the keys
+// of the hooks registered once (OnCommitOnce), whether a release hook leads its hooks
+// (OnCommitReleasing), the transaction, its pool and its options, whether its body still runs, and
+// the error of each joined write whose savepoint was neither rolled back nor released
+// (savepointNotEnded), which keeps the transaction from committing. A TransactWith called on a
+// context whose scope's body still runs joins that transaction (join).
 type commitScope struct {
 	hooks             []func()
 	unknown           []func()
+	beforeRelease     []func()
+	once              []any
+	releasing         bool
 	tx                pgx.Tx
 	pool              TxPool
 	options           pgx.TxOptions
@@ -273,6 +280,20 @@ func OnCommit(ctx context.Context, fn func()) {
 	scope.hooks = append(scope.hooks, fn)
 }
 
+// OnCommitOnce is OnCommit for the first fn registered under key in ctx's transaction: a later
+// call with an equal key registers nothing, so asks of one thing made by several writes of one
+// transaction run once at its commit. key must be comparable. A joined write's savepoint rollback
+// forgets its keys with its hooks, so a later write of the transaction can register the key again.
+// It panics where OnCommit does.
+func OnCommitOnce(ctx context.Context, key any, fn func()) {
+	scope := writingScope(ctx, "store.OnCommitOnce")
+	if slices.Contains(scope.once, key) {
+		return
+	}
+	scope.once = append(scope.once, key)
+	scope.hooks = append(scope.hooks, fn)
+}
+
 // OnCommitOutcomeUnknown runs fn once if the commit of ctx's TransactWith loses its reply while the
 // store cannot say whether the transaction committed (ErrCommitOutcomeUnknown): on the owner's
 // goroutine, before TransactWith returns and before the watcher that may run the transaction's
@@ -289,6 +310,36 @@ func OnCommit(ctx context.Context, fn func()) {
 func OnCommitOutcomeUnknown(ctx context.Context, fn func()) {
 	scope := writingScope(ctx, "store.OnCommitOutcomeUnknown")
 	scope.unknown = append(scope.unknown, fn)
+}
+
+// OnCommitReleasing makes release the first of the transaction's commit hooks: once the
+// transaction commits, release runs right after the hooks registered with OnCommitBeforeRelease,
+// and before every other commit hook. TransactScoped calls it first in each attempt's body, with
+// the attempt's fact gate release, which it also calls when the attempt returns, so a transaction
+// that does not commit releases its gate too.
+func OnCommitReleasing(ctx context.Context, release func()) {
+	scope := writingScope(ctx, "store.OnCommitReleasing")
+	scope.releasing = true
+	scope.hooks = append(scope.hooks, func() {
+		runHooks(scope.beforeRelease)
+		release()
+	})
+}
+
+// OnCommitBeforeRelease runs fn once ctx's transaction has committed and before its fact gate is
+// released (OnCommitReleasing), so what fn records in memory is there before any later holder of
+// the gate starts. It relies on OnCommitReleasing having run first in the transaction, as
+// TransactScoped calls it before the write; in a transaction where it has not, which holds no
+// gate, fn is an ordinary commit hook (OnCommit). Like OnCommit it writes nothing to the store,
+// waits on nothing, and a joined write's savepoint rollback cuts it. It holds the gate while it
+// runs.
+func OnCommitBeforeRelease(ctx context.Context, fn func()) {
+	scope := writingScope(ctx, "store.OnCommitBeforeRelease")
+	if !scope.releasing {
+		scope.hooks = append(scope.hooks, fn)
+		return
+	}
+	scope.beforeRelease = append(scope.beforeRelease, fn)
 }
 
 // writingScope is ctx's commit scope for caller to register a hook on: it panics on a context no
@@ -457,6 +508,10 @@ func TransactWith(ctx context.Context, pool TxPool, options pgx.TxOptions, write
 
 	scope := &commitScope{tx: tx, pool: pool, options: options}
 	scoped := context.WithValue(ctx, commitHooksKey{}, scope)
+	// The transaction's held barrier and keys (treelock): a new transaction starts with none, its
+	// joined writes' savepoints rewind what they took (join), and its end forgets them.
+	scoped = treelock.WithHeld(scoped, ProjectOf(pool), isolation(options))
+	defer treelock.HeldOf(scoped).End()
 	if err := runWrite(scoped, scope, write); err != nil {
 		return err
 	}
@@ -502,10 +557,13 @@ func runWrite(scoped context.Context, scope *commitScope, write func(ctx context
 // join runs write inside the scope's open transaction, on ctx, the scope's own context, under a
 // savepoint of that transaction, and answers nil only for a write whose rows and hooks commit or
 // roll back with the open transaction's. A write that fails is rolled back to the savepoint, and
-// the hooks it registered, its uncertainty hooks among them (OnCommitOutcomeUnknown), are cut from
-// the scope's lists, so an outer body that swallows its error commits neither, and an outcome of
-// the open transaction's commit the store cannot say runs none of them. A write that succeeds
-// releases the savepoint and keeps its hooks of both kinds on the scope.
+// the hooks it registered, its uncertainty hooks, its hooks before the gate's release and its
+// once-keys among them (OnCommitOutcomeUnknown, OnCommitBeforeRelease, OnCommitOnce), are cut
+// from the scope's lists, so an outer body that swallows its error commits neither, and an
+// outcome of the open transaction's commit the store cannot say runs none of them; the take of
+// the barrier and keys the write made is forgotten too (treelock.Held.Rewind), since PostgreSQL
+// releases the advisory locks a rolled-back savepoint took. A write that succeeds releases the
+// savepoint and keeps its hooks of every kind on the scope.
 // The rollback and the release run on the commit's context (commitContext), as TransactWith's
 // rollback and commit do: on ctx alone, a ctx that has ended sends neither, and a join whose write
 // succeeded would answer an error for rows and hooks that commit. A rollback or a release that
@@ -525,13 +583,22 @@ func (s *commitScope) join(ctx context.Context, pool TxPool, options pgx.TxOptio
 	if err != nil {
 		return err
 	}
-	registered, uncertain := len(s.hooks), len(s.unknown)
+	registered, uncertain, before, once := len(s.hooks), len(s.unknown), len(s.beforeRelease), len(s.once)
+	held := treelock.HeldOf(ctx)
+	mark := false
+	if held != nil {
+		mark = held.Mark()
+	}
 	written := write(ctx, savepoint)
 	ending, stop := commitContext(ctx)
 	defer stop()
 	var ended error
 	if written != nil {
 		s.hooks, s.unknown = s.hooks[:registered], s.unknown[:uncertain]
+		s.beforeRelease, s.once = s.beforeRelease[:before], s.once[:once]
+		if held != nil {
+			held.Rewind(mark)
+		}
 		ended = savepoint.Rollback(ending)
 	} else {
 		ended = savepoint.Commit(ending)
@@ -563,6 +630,19 @@ func access(options pgx.TxOptions) pgx.TxAccessMode {
 func samePool(a, b TxPool) bool {
 	kind := reflect.TypeOf(a)
 	return kind == reflect.TypeOf(b) && kind != nil && kind.Comparable() && a == b
+}
+
+// ProjectNamer is a pool that names the project whose barrier its transactions take
+// (Pool.UseProject). A wrapper of such a pool names the project of the pool it wraps.
+type ProjectNamer interface{ Project() string }
+
+// ProjectOf is the project pool names (ProjectNamer), or "" for a pool that names none, on which
+// treelock refuses to take a barrier.
+func ProjectOf(pool TxPool) string {
+	if named, ok := pool.(ProjectNamer); ok {
+		return named.Project()
+	}
+	return ""
 }
 
 // settleLostReply is TransactWith's answer for a commit whose reply was lost with lost, for the

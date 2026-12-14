@@ -83,6 +83,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -312,7 +313,7 @@ func newUpgradeRun(t *testing.T) *upgradeRun {
 	r.dsn = testDSN(t)
 	ctx := context.Background()
 	var err error
-	if r.st, err = store.Open(ctx, r.dsn); err != nil {
+	if r.st, err = testpg.OpenStore(ctx, r.dsn); err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(r.st.Close)

@@ -51,6 +51,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -182,6 +183,10 @@ type workflowRuntime struct {
 	// dropConsumedEvent is overrides.dropConsumedEvent, taken at attach: the facts of the intake
 	// consumers the workflow's handlers skip (consumerHandlers). nil, in production, skips none.
 	dropConsumedEvent func(intake.Fact) bool
+	// afterFactHandlers is overrides.afterFactHandlers, taken at attach: run inside each consumed
+	// fact's transaction after the workflow's handlers (consumerHandlers). nil, in production,
+	// runs nothing.
+	afterFactHandlers func(ctx context.Context, fact intake.Fact)
 	// bootID disambiguates this boot's synthetic Dispatch consumer position facts from another
 	// boot's, or another project's daemon: processed_events is keyed only on (source, event_id),
 	// shared by every project's daemon in the database, and a stream recreated by a later boot
@@ -1830,6 +1835,9 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		PrepareRepository: w.prepareRepository, PrepareArtifact: w.prepareArtifact,
 		WakeOutbox: w.wakeOutbox,
 		RankWatch:  w.admission.RankWatch,
+		// The minute line reads the daemon's clock (logFactMinutes), so each delivery is stamped
+		// on it.
+		MinuteNow: w.now,
 	}
 	// Every Dispatch fact is read back by the daemon's own Dispatch client before it applies
 	// (intake.ConsumerSpec.ReadDispatchEvent and ReadDispatchProjectEvent). A workflow with no
@@ -2142,7 +2150,7 @@ func (w *workflowRuntime) rootHears(ctx context.Context, c supervise.Claim, _ su
 // It is the machine that asks, because the machine owns the pending delivery: the hand-over that
 // moved the issue commits in a transaction of its own, with no lock on this claim, and a task
 // rewritten there would be overwritten by the machine's next write of what memory still held. The
-// write here serializes with every fact (intake.SerializeFacts), since it writes the catch-up a
+// write here runs under the project barrier held exclusive, as every fact does, since it writes the catch-up a
 // ready would write, and takes no lock of the daemon's: the machine asks it holding its own.
 //
 // A resume task of a root a person answered (supervise.Delivery.Resume) is written here as well,
@@ -2219,10 +2227,7 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 	var root *record.Issue
 	var start workflow.ArchitectStart
 	var left []record.DecisionMark
-	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			return fmt.Errorf("serialize the narrowing with every fact: %w", err)
-		}
+	if err := store.TransactScoped(ctx, w.pool, "narrow a root", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		holds, err := w.records.HeldKeptRefs(ctx, tx, c.Token, d.ID)
 		if err != nil {
 			return err
@@ -2657,27 +2662,20 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 	}
 	// The reconcile is its own transaction, so it owns the commit hooks its admission and workflow
 	// changes register (store.OnCommit), as ApplyFact does for a fact, and it records issues, so it
-	// takes the lock every fact applies under: a read of the live records for the repository
-	// caches (refreshLive) never publishes over an issue it is recording. It settles the runs its
-	// writes end as a fact does (intake.OpenSettlers), before it commits.
-	// Keep the fact turn until the listing's pass report reaches the owed-pass timer, before
-	// another fact takes its turn.
-	turn, err := w.pool.FactTurn(ctx)
-	if err != nil {
-		return nil, nil, fmt.Errorf("wait for the reconcile's fact turn: %w", err)
-	}
-	defer turn()
+	// runs under the project barrier held exclusive, as every fact does: a read of the live records
+	// for the repository caches (refreshLive) never publishes over an issue it is recording. It
+	// settles the runs its writes end as a fact does (intake.OpenSettlers), before it commits. The
+	// listing's pass report reaches the owed-pass timer before the runner releases the pool's fact
+	// gate (intake.OnCommitBeforeNextFact), before another fact takes the gate.
 	var refused []string
-	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(ctx, w.pool, "reconcile admission", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		refused = nil
 		ctx, settle := intake.OpenSettlers(ctx, w.handlers...)
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			return fmt.Errorf("serialize the reconcile with every fact: %w", err)
-		}
 		// The boot's whole listing refills the project's rows of the copy of Dispatch's issues
 		// where the project's mark asks for it (record.Store.TakeDispatchRefill): the first boot
 		// of a project on the release of 20261120055717_dispatch_issue_value_sequences empties
 		// the project's rows here, and the mirror below fills them from this listing, so the
-		// empty, the fill and the mark's stamp commit together, under the fact lock and before
+		// empty, the fill and the mark's stamp commit together, under the barrier and before
 		// admission's pass, the boot's first decision. A transaction that fails leaves the mark,
 		// and the next attempt refills. A recovery's listing is a part of the project, and it
 		// never refills. Dispatch deletes no issue and moves none to another project, and the
@@ -2994,7 +2992,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox.laneCount = supervision.plan.outboxLaneCount
 	w.outbox.beforeStatusWrite, w.outbox.failFinish = supervision.plan.beforeOutboxStatusWrite, supervision.plan.failOutboxFinish
 	w.outbox.issueLocks = w.issueLocks
-	w.dropConsumedEvent = supervision.plan.dropConsumedEvent
+	w.dropConsumedEvent, w.afterFactHandlers = supervision.plan.dropConsumedEvent, supervision.plan.afterFactHandlers
 	w.outbox.readPullRequest, w.outbox.applyMergeability, w.outbox.mergeStateWait = w.readPullRequest, w.applyMergeability, w.mergeStateWait
 	w.outbox.followHead = w.followHead
 	w.outbox.readMergeabilityAnswer, w.outbox.applyMergeabilityAnswer = w.readMergeabilityAnswer, w.applyMergeabilityAnswer
@@ -3317,10 +3315,7 @@ func (w *workflowRuntime) repairCutoverMergers(ctx context.Context) error {
 // zero included, how many issues stand on a sign-off the backfill could not prove
 // (record.Store.UnprovedSignOffs); the start each owes is named when it is written with no mark.
 func (w *workflowRuntime) openUncountedRuns(ctx context.Context) error {
-	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			return fmt.Errorf("serialize the open of the uncounted runs with every fact: %w", err)
-		}
+	if err := store.TransactScoped(ctx, w.pool, "open the uncounted runs", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		opened, err := w.engine.OpenUncountedRuns(ctx, tx)
 		if err != nil {
 			return err
@@ -3353,10 +3348,7 @@ const unprovedSignOffsLine = "sign-offs an earlier release made that the records
 // how many looks it gave an id and how many checks it gave a generation when it gave any, once
 // its transaction has committed, and never a look id or a task.
 func (w *workflowRuntime) repairOpenChecks(ctx context.Context) error {
-	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			return fmt.Errorf("serialize the repair of the open production checks with every fact: %w", err)
-		}
+	if err := store.TransactScoped(ctx, w.pool, "repair the open production checks", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		looks, generations, err := w.engine.RepairOpenChecks(ctx, tx)
 		if err != nil {
 			return err
@@ -3379,14 +3371,14 @@ func (w *workflowRuntime) repairOpenChecks(ctx context.Context) error {
 // state, so it is worth landing even while the daemon is going down, and nothing of the stop can
 // make it untrue.
 //
-// No deadline ends it either: the fact waits its turn on the fact serializer (intake.ApplyFact's
-// one advisory lock) for as long as the facts queued ahead of it take, and is applied once the
-// serializer is free. That lock is a queue behind every fact, and intake gives a message at least
+// No deadline ends it either: the fact waits its turn on the project barrier (intake.ApplyFact's
+// exclusive scope) for as long as the facts queued ahead of it take, and is applied once the
+// barrier is free. That barrier is a queue behind every fact, and intake gives a message at least
 // ten minutes for the same wait (intake.HandlerLimitFor), so a wait of tens of seconds is load and
 // not a fault; and an error here ends the workflow (w.failed) and with it the daemon, so a bound
 // would turn a slow queue into a restart. The wait still ends
 // when the real work ahead of it ends. By default the pool's connections carry the idle bound
-// (internal/store's idleBound, 30 s), so a holder of the serializer that sits in its transaction
+// (internal/store's idleBound, 30 s), so a holder of the barrier that sits in its transaction
 // with no statement running loses its connection, and the lock with it. A DSN can override or
 // disable that default (store.Open).
 // The boot's bound stays the boot's own:
@@ -3478,29 +3470,42 @@ func terminalEventID(c supervise.Claim, state supervise.ClaimState) string {
 }
 
 // consumerHandlers are the handlers the intake consumers apply each fact they deliver with: the
-// workflow's own, or, under a test's dropConsumedEvent, one handler that asks it once of each fact
-// and runs the workflow's own unless it drops the fact. A dropped fact is still applied as a fact —
-// acknowledged, and its processed_events row written in its transaction — with no handler acting
-// on it, which is how a test reads what the daemon does with an event it missed.
+// workflow's own, or, under a test's dropConsumedEvent or afterFactHandlers, one handler that asks
+// drop once of each fact and runs the workflow's own unless it drops the fact, then runs after. A
+// dropped fact is still applied as a fact — acknowledged, and its processed_events row written in
+// its transaction — with no handler acting on it, which is how a test reads what the daemon does
+// with an event it missed. With neither seam set, as in production, the handlers are the
+// workflow's own, unwrapped.
 func (w *workflowRuntime) consumerHandlers() []intake.Handler {
-	if w.dropConsumedEvent == nil {
+	if w.dropConsumedEvent == nil && w.afterFactHandlers == nil {
 		return w.handlers
 	}
-	return []intake.Handler{droppingHandlers{handlers: w.handlers, drop: w.dropConsumedEvent}}
+	return []intake.Handler{droppingHandlers{handlers: w.handlers, drop: w.dropConsumedEvent, after: w.afterFactHandlers}}
 }
 
 // droppingHandlers runs handlers on each fact drop does not drop, in order, and combines their
-// results as intake.ApplyFact combines those of the handlers it is given (intake.ApplyHandlers).
+// results as intake.ApplyFact combines those of the handlers it is given (intake.ApplyHandlers);
+// after runs then, inside the fact's transaction, on every fact whose handlers did not fail. Either
+// hook may be nil.
 type droppingHandlers struct {
 	handlers []intake.Handler
 	drop     func(intake.Fact) bool
+	after    func(ctx context.Context, fact intake.Fact)
 }
 
 func (h droppingHandlers) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
-	if h.drop(fact) {
-		return intake.Result{}, nil
+	var result intake.Result
+	if h.drop == nil || !h.drop(fact) {
+		applied, err := intake.ApplyHandlers(ctx, tx, fact, h.handlers)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		result = applied
 	}
-	return intake.ApplyHandlers(ctx, tx, fact, h.handlers)
+	if h.after != nil {
+		h.after(ctx, fact)
+	}
+	return result, nil
 }
 
 // OpenFact and SettleFact are intake.Settler's: they open and settle each settler among handlers, as

@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // PullRequestKey names one pull request by its repository, as the record's row spells it, and its
@@ -62,10 +63,21 @@ func keyOf(pr record.PullRequest) PullRequestKey {
 // Only the walk still has the previous base commit that distinguishes a new push from a
 // redelivery. It collects all the reads and queues them after the transaction commits so the
 // daemon reads the pull requests in GraphQL batches instead of one REST call per pull request.
+//
+// A base push takes no tree (intake.ScopeOf, treelock.ForBase), since it writes only where an open
+// recorded pull request is based on its branch, and those can be of several trees. That lookup is
+// the condition it holds no tree on, read here in its transaction under the shared barrier: where
+// it finds one, the attempt ends before it writes (treelock.ErrConditionFailed), and the push runs
+// again exclusive. A pull request opened or reopened on the base by a fact that commits after this
+// read is read after that fact commits (workflow's askMergeState, causeMove), so the move this push
+// would have recorded on it is read in its place.
 func (e *Engine) basePush(ctx context.Context, tx pgx.Tx, fact intake.BasePush) (intake.Result, error) {
 	open, err := e.store.OpenPullRequestsOnBase(ctx, tx, fact.Repo, fact.Branch)
 	if err != nil {
 		return intake.Result{}, err
+	}
+	if len(open) != 0 && treelock.NoTree(ctx) {
+		return intake.Result{}, treelock.ErrConditionFailed
 	}
 	var owed []BaseRead
 	for _, pr := range open {

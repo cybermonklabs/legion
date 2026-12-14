@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -93,7 +94,7 @@ func TestAHandedOverChildsHeldCheckStartsItsFirstLookAtItsClose(t *testing.T) {
 	}
 	read := intake.CloseChecksRead{Issue: child, Generation: done.Generation, ReadAt: fixedNow.Add(time.Second),
 		Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: child}}}
-	if result, err := intake.ApplyFact(context.Background(), pool, "outbox", "close-read", read, engine, admission); err != nil || result.Refusal != nil {
+	if result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "outbox", "close-read", read, engine, admission); err != nil || result.Refusal != nil {
 		t.Fatalf("apply the read of %s's checks = %+v, %v", child, result.Refusal, err)
 	}
 	done = issue(t, pool, child)

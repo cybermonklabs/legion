@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // treeArchitectsRead is what an architect route reads of key for the architect of key's tree root
@@ -184,7 +185,7 @@ func TestAnOwnersStopIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 				// The same owner gives the new run a plan whose task has the same id.
 				todo := intake.DispatchIssue{Key: child.Key, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "todo",
 					Title: child.Key, Parent: "LEGION-208", Rank: "V"}
-				if _, err := intake.ApplyFact(t.Context(), pool, "dispatch", "todo", todo, engine, admissionStub{}); err != nil {
+				if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "dispatch", "todo", todo, engine, admissionStub{}); err != nil {
 					t.Fatalf("the person's todo: %v", err)
 				}
 				now := issueOf(t, pool, engine, child.Key)

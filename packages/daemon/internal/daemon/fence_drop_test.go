@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -183,7 +184,7 @@ func (s *factPutsTheFenceAgain) Handover(ctx context.Context, tx pgx.Tx, issue s
 				return err
 			}
 			backend <- pid
-			if err := intake.SerializeFacts(context.Background(), tx); err != nil {
+			if err := testpg.TakeExclusive(context.Background(), tx); err != nil {
 				return err
 			}
 			return s.Store.PutHandover(context.Background(), tx, record.Handover{Issue: issue, Tree: read.Tree, Generation: read.Generation})

@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -205,7 +206,7 @@ func dropConsumer(t *testing.T, logs *lockedBuffer) (context.Context, ConsumerSp
 // over pool, with no handler.
 func consumeDropped(ctx context.Context, message jetstream.Msg, spec ConsumerSpec, pool store.TxPool, names *issueNames, dropped *droppedSettlements) bool {
 	metadata, _ := message.Metadata()
-	run := consumerRun{spec: spec, repositories: capturedRepositories, pool: pool, names: names, remade: &remadeFailures{}, dropped: dropped}
+	run := consumerRun{spec: spec, repositories: capturedRepositories, pool: testpg.ForProject(pool), names: names, remade: &remadeFailures{}, dropped: dropped}
 	return consumeMessage(ctx, message, metadata, run, nil)
 }
 

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // entryIssue is the issue every case of this file stands on.
@@ -57,7 +58,7 @@ func TestEveryPhaseStartRaisesTheRolesEntryAndWritesItsTask(t *testing.T) {
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	apply := func(eventID string, fact intake.Fact) {
 		t.Helper()
-		result, err := intake.ApplyFact(ctx, pool, "fact", eventID, fact, engine, admissionStub{})
+		result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "fact", eventID, fact, engine, admissionStub{})
 		if err != nil {
 			t.Fatalf("ApplyFact %s: %v", eventID, err)
 		}
@@ -156,7 +157,7 @@ func TestTheBootsResumeRaisesNoEntry(t *testing.T) {
 	// of that entry (OwedEntry) and the resume is the whole of what it needs.
 	seedGivenEntry(t, pool, token, seededEntry)
 
-	if _, err := intake.ApplyFact(ctx, pool, "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1},
+	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1},
 		testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("apply the boot: %v", err)
 	}
@@ -399,7 +400,7 @@ func TestTheReadyOfAWorkerBehindItsEntrySendsThatEntrysWork(t *testing.T) {
 			seedEntryRow(t, pool, claim.RoleTester, token)
 
 			engine := testEngine(config.DesignGateRootIssues, nil)
-			if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "supervise:tester:2:ready",
+			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:tester:2:ready",
 				intake.ClaimReady{Issue: entryIssue, Role: claim.RoleTester, Launch: 2}, engine, admissionStub{}); err != nil {
 				t.Fatalf("apply the ready: %v", err)
 			}

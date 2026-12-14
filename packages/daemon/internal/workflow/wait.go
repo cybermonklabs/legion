@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // Every deployment uses these inclusive bounds, measured from the daemon's declaration stamp.
@@ -190,7 +191,7 @@ func (r WaitReconciler) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Resu
 func (r WaitReconciler) OpenFact(ctx context.Context) context.Context { return ctx }
 
 func (r WaitReconciler) SettleFact(ctx context.Context, tx pgx.Tx) error {
-	runs, err := r.Engine.store.WaitingRuns(ctx, tx, r.Engine.cfg.Project)
+	runs, err := r.waitingRuns(ctx, tx)
 	if err != nil {
 		return err
 	}
@@ -213,6 +214,21 @@ func (r WaitReconciler) SettleFact(ctx context.Context, tx pgx.Tx) error {
 		}
 	}
 	return nil
+}
+
+// waitingRuns is the open waits ctx's fact may settle. A wait's end turns on its run's own tree
+// alone (record.WaitEndCause), so a fact under a tree scope reads and settles the waits of the trees
+// it holds, which another fact cannot write beside it, and a fact that holds no tree settles none.
+func (r WaitReconciler) waitingRuns(ctx context.Context, tx pgx.Tx) ([]record.Run, error) {
+	roots, all := treelock.HeldTrees(ctx)
+	switch {
+	case all:
+		return r.Engine.store.WaitingRuns(ctx, tx, r.Engine.cfg.Project)
+	case len(roots) != 0:
+		return r.Engine.store.WaitingRunsOfTrees(ctx, tx, roots)
+	default:
+		return nil, nil
+	}
 }
 
 // HandsNoNewWork identifies repeats of work taken before the declaration. A resume without

@@ -18,8 +18,8 @@ import (
 
 // A read-only task_branch operation proves the needing task's second ancestry fence. Keeping
 // this operation in the outbox makes GitHub outages and a head not yet repaired durable waits,
-// without making network calls under SerializeFacts or resetting any agent's branch. An input
-// still at work and a head that does not yet hold every attestation head are waits
+// without making network calls under the project barrier or resetting any agent's branch. An
+// input still at work and a head that does not yet hold every attestation head are waits
 // (wait.ErrWaiting), not failures: each ends once that input passes or the task's agent merges.
 func (r *outbox) readTaskAttestations(ctx context.Context, payload record.TaskBranch, issue record.Issue, stored *record.StoredPlan, task record.PlanTask) error {
 	if !stored.TaskAttestations || task.JoinAttempt != payload.Attempt ||

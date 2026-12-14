@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 const (
@@ -179,7 +180,7 @@ func TestADroppedSettlementLogsWhy(t *testing.T) {
 
 	t.Run("a drop whose transaction rolls back", func(t *testing.T) {
 		rig := newWakeRig(t)
-		if _, err := intake.ApplyFact(context.Background(), rig.pool, "api", "rolled-back", ofAnother, rig.engine, laterHandlerFails{}); err == nil {
+		if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(rig.pool), "api", "rolled-back", ofAnother, rig.engine, laterHandlerFails{}); err == nil {
 			t.Fatal("the fact applied, want the later handler's failure to roll it back")
 		}
 		if lines := droppedSettlementLines(rig.logged.String()); len(lines) != 0 {

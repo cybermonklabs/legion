@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // These two tests are a check of their own (dispatch://INFRA-3589, check l2), and its negative
@@ -27,7 +28,7 @@ import (
 // (CancelIssueRelease).
 func releaseStore(t *testing.T, pool *pgxpool.Pool) *store.Store {
 	t.Helper()
-	st, err := store.Open(context.Background(), pool.Config().ConnString())
+	st, err := testpg.OpenStore(context.Background(), pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store over the test pool: %v", err)
 	}
@@ -137,7 +138,7 @@ func setClaimState(t *testing.T, pool *pgxpool.Pool, role claim.Role, state, sou
 // applyWake applies one listener report as the intake does, and answers its error: the rig's own
 // apply fails the test on an error, and a retry is an error.
 func applyWake(rig wakeRig, id string, fact intake.Fact) error {
-	_, err := intake.ApplyFact(context.Background(), rig.pool, "api", id, fact, rig.engine, admissionStub{})
+	_, err := intake.ApplyFact(context.Background(), testpg.ForProject(rig.pool), "api", id, fact, rig.engine, admissionStub{})
 	return err
 }
 

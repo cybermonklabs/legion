@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // testDSN is the devbox and CI Postgres the store tests run against. Without it there is nothing
@@ -57,7 +58,8 @@ func testDSN(t *testing.T) string {
 }
 
 // emptyStore opens a store on a database of its own, so "an empty database" in a
-// test means one, and tests never see each other's rows.
+// test means one, and tests never see each other's rows. Its pool's transactions take
+// testProject's barrier.
 func emptyStore(t *testing.T) *Store {
 	t.Helper()
 	dsn := emptyDatabase(t)
@@ -65,6 +67,7 @@ func emptyStore(t *testing.T) *Store {
 	if err != nil {
 		t.Fatalf("open the empty database: %v", err)
 	}
+	store.Pool().UseProject(testProject)
 	t.Cleanup(store.Close)
 	return store
 }
@@ -108,15 +111,46 @@ func emptyDatabase(t *testing.T) string {
 	return testURL.String()
 }
 
-// migratedStore is an empty database with the schema applied.
+// testProject, takeExclusiveForTest and heldForTest stand for testpg.Project, testpg.TakeExclusive
+// and testpg.Held in this package's own tests: testpg imports store, so a test in package store
+// cannot import it.
+
+// testProject is the project whose barrier the transactions of a test store's pool take
+// (migratedStore): a pool that names no project refuses every barrier (treelock.ErrNoHeld). It is
+// the project of this package's fixtures (issues of project LEGION, LEGION-<n>), as a daemon's pool
+// names the project its issues are of: an exclusive write to a tree of another project runs again
+// holding that project's barrier too (the fence's LGT04).
+const testProject = "LEGION"
+
+// migratedStore is an empty database with the schema applied, its pool's transactions taking
+// testProject's barrier.
 func migratedStore(t *testing.T) *Store {
 	t.Helper()
 	store, err := Open(context.Background(), migratedStoreTemplate.Clone(t, "legion_store_test"))
 	if err != nil {
 		t.Fatalf("open the cloned database: %v", err)
 	}
+	store.Pool().UseProject(testProject)
 	t.Cleanup(store.Close)
 	return store
+}
+
+// takeExclusiveForTest takes the project barrier exclusive in tx, as a write the store runs under
+// treelock.Exclusive does, so the store's writes wait for tx (treelock.HoldExclusiveForTests).
+func takeExclusiveForTest(ctx context.Context, tx pgx.Tx) error {
+	return treelock.HoldExclusiveForTests(ctx, tx, testProject)
+}
+
+// heldForTest is ctx carrying a held record of testProject, for a test that calls a function
+// taking the barrier (treelifecycle, treelock) on a transaction it began itself: such a caller
+// states its project, and its transaction stands for the runner's (treelock.Held.MarkRunner). The
+// record ends with the test.
+func heldForTest(t *testing.T, ctx context.Context) context.Context {
+	t.Helper()
+	ctx = treelock.WithHeld(ctx, testProject, pgx.ReadCommitted)
+	treelock.HeldOf(ctx).MarkRunner()
+	t.Cleanup(treelock.HeldOf(ctx).End)
+	return ctx
 }
 
 func randomSuffix(t *testing.T) string {
@@ -489,8 +523,9 @@ func TestMigrateAppliesNothingASecondTime(t *testing.T) {
 // Two branches can each take the next migration number, and they land in either order: a database
 // migrated by a daemon with the higher one first has to take the lower one when it arrives. Migrate
 // applies every embedded migration the database has not recorded, not only those above its highest,
-// so a database at 0001-0040 and 0042 and later takes 0041 — here child_release_retries, a table no
-// later migration alters — and ends with every version recorded.
+// so a database holding every migration but 20261201154351 takes that one — admission_rank, a
+// table no later migration names (the tree fence gives triggers to the tables of tree state, and
+// admission_rank's fence class is open) — and ends with every version recorded.
 func TestMigrateAppliesALowerMigrationADatabaseAlreadyPastItLacks(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -499,7 +534,7 @@ func TestMigrateAppliesALowerMigrationADatabaseAlreadyPastItLacks(t *testing.T) 
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	const skipped = 41
+	const skipped = 20261201154351
 	for _, migration := range all {
 		if migration.Version == skipped {
 			continue
@@ -508,16 +543,16 @@ func TestMigrateAppliesALowerMigrationADatabaseAlreadyPastItLacks(t *testing.T) 
 			t.Fatalf("apply %s: %v", migration.Name, err)
 		}
 	}
-	childReleaseRetries := func() bool {
+	admissionRank := func() bool {
 		t.Helper()
 		var exists bool
-		if err := store.pool.QueryRow(ctx, "select to_regclass('public.child_release_retries') is not null").Scan(&exists); err != nil {
-			t.Fatalf("look for the child_release_retries table: %v", err)
+		if err := store.pool.QueryRow(ctx, "select to_regclass('public.admission_rank') is not null").Scan(&exists); err != nil {
+			t.Fatalf("look for the admission_rank table: %v", err)
 		}
 		return exists
 	}
-	if version, err := store.SchemaVersion(ctx); err != nil || version != all[len(all)-1].Version || childReleaseRetries() {
-		t.Fatalf("before Migrate: schema version %d (%v), child_release_retries table %t; want the latest, and no table", version, err, childReleaseRetries())
+	if version, err := store.SchemaVersion(ctx); err != nil || version != all[len(all)-1].Version || admissionRank() {
+		t.Fatalf("before Migrate: schema version %d (%v), admission_rank table %t; want the latest, and no table", version, err, admissionRank())
 	}
 
 	applied, err := store.Migrate(ctx)
@@ -525,8 +560,8 @@ func TestMigrateAppliesALowerMigrationADatabaseAlreadyPastItLacks(t *testing.T) 
 	if err != nil || applied != 1 {
 		t.Fatalf("migrate = %d, %v; want the one missing migration applied", applied, err)
 	}
-	if !childReleaseRetries() {
-		t.Error("migration 0041 was recorded as applied, but the child_release_retries table does not exist")
+	if !admissionRank() {
+		t.Errorf("migration %d was recorded as applied, but the admission_rank table does not exist", skipped)
 	}
 	var recorded []int
 	rows, err := store.pool.Query(ctx, "select version from schema_version order by version")

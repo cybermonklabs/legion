@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole checks that a walk this package owns over
@@ -626,7 +627,7 @@ func beginLingerReachesSecondClaim(t *testing.T) {
 func lingerCloseReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	pool, engine, root, member, second := lingeringTreeOfTwoClaims(t)
-	if _, err := intake.ApplyFact(context.Background(), pool, "outbox", LingerEventID(root.Key, root.Generation),
+	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "outbox", LingerEventID(root.Key, root.Generation),
 		intake.LingerExpired{Issue: root.Key, Generation: root.Generation}, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact the expiry of the linger of %s: %v", root.Key, err)
 	}
@@ -675,7 +676,7 @@ func suspendedOwnerReachesSecondClaim(t *testing.T) {
 			const key = "LEGION-208"
 			pool := migratedPool(t)
 			engine, id, fact := tc.seed(t, pool)
-			if _, err := intake.ApplyFact(t.Context(), pool, "daemon", id, fact, engine, admissionStub{}); err != nil {
+			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", id, fact, engine, admissionStub{}); err != nil {
 				t.Fatalf("apply %s: %v", id, err)
 			}
 			second, own := walkSecondAgent(t, key, tc.role), claim.Token(treeRoleToken(t, key, tc.role))

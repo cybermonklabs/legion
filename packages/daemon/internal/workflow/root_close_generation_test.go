@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // A root's close episode is fenced on the root's own generation, which its next change raises,
@@ -37,7 +38,7 @@ func TestARootsCloseIsFencedOnItsOwnGeneration(t *testing.T) {
 	}, nil)
 	apply := func(source, id string, fact intake.Fact) {
 		t.Helper()
-		result, err := intake.ApplyFact(ctx, pool, source, id, fact, engine, admissionStub{})
+		result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), source, id, fact, engine, admissionStub{})
 		if err != nil || result.Refusal != nil {
 			t.Fatalf("apply %s: %+v, %v", id, result.Refusal, err)
 		}

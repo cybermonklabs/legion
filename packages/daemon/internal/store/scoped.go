@@ -1,0 +1,118 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/treelock"
+)
+
+// factGated is a pool with a fact gate (Pool.FactGate). A pool without one, such as a test's pgx
+// pool, lets every attempt in at once.
+type factGated interface {
+	FactGate(ctx context.Context, exclusive bool) (release func(), err error)
+}
+
+// TransactScoped is the one runner of a write that takes the project barrier, and the only opener
+// of a transaction in which treelock takes it (treelock.ErrNotRunner): each attempt takes the
+// pool's fact gate (exclusive for an exclusive scope), then runs one transaction that takes
+// scope's barrier and keys (treelock.Take) before write. The gate is released as the first commit
+// hook, after the hooks registered with OnCommitBeforeRelease, and when the attempt returns, so an
+// attempt that does not commit releases it too. An attempt refused for a reason treelock.Next
+// names is tried again under the scope Next picks, at most treelock.MaxAttempts times in all, and
+// asks for its gate only after the failed attempt released its own; each such retry is counted and
+// logged (treelock.NoteFallback, which names the write by what). A wait for the gate or a take of
+// the barrier that fails names the write by what; every error of write returns as write answered
+// it, so a caller sees the error its write returned. A write whose commit's outcome the store
+// cannot say is not retried. On a context whose transaction is open, write joins it under a
+// savepoint and takes the barrier there with no gate and no retry of its own: the open
+// transaction's runner retries it.
+func TransactScoped(ctx context.Context, pool TxPool, what string, scope treelock.Scope, write func(context.Context, pgx.Tx) error) error {
+	if CommitScoped(ctx) {
+		return TransactWith(ctx, pool, pgx.TxOptions{}, scopedWrite(what, scope, write, nil, nil))
+	}
+	// The fact this write applies counts here alone: a write its handlers open is no fact.
+	factName := treelock.FactOf(ctx)
+	ctx = treelock.WithFact(ctx, "")
+	for attempt := 1; ; attempt++ {
+		taken, err := scopedAttempt(ctx, pool, what, scope, write)
+		if err == nil {
+			if factName != "" && (scope.Kind == treelock.KindExclusive || treelock.Serial()) {
+				treelock.NoteExclusiveCommit(factName)
+			}
+			return nil
+		}
+		if errors.Is(err, ErrCommitOutcomeUnknown) {
+			return err
+		}
+		if _, ok := treelock.StartOf(err); ok && attempt == 1 && scope.Kind != treelock.KindExclusive {
+			// The first attempt took nothing and wrote nothing: the write begins exclusive for the
+			// start's reason (treelock.SlotOwed) and counts no fallback.
+			scope = treelock.ExclusiveOf(scope.Projects...)
+			continue
+		}
+		next, reason, retry := treelock.Next(scope, err, attempt)
+		if !retry {
+			return err
+		}
+		if next.Kind == treelock.KindExclusive {
+			// An attempt that runs again exclusive keeps the projects whose trees the attempt
+			// before it resolved (spec R2), so it excludes the shared facts of those projects too.
+			for _, project := range taken {
+				if !slices.Contains(next.Projects, project) {
+					next.Projects = append(next.Projects, project)
+				}
+			}
+		}
+		treelock.NoteFallback(what, reason)
+		scope = next
+	}
+}
+
+// scopedAttempt is one attempt of TransactScoped: the gate, then one transaction; it answers the
+// projects whose barriers the attempt's take held, nil where it took none. An exclusive
+// attempt's wait, which the minute line reports, runs from its request for the gate to the end of
+// its exclusive take (treelock.WithExclusiveWait): in a single daemon the gate is where it waits.
+func scopedAttempt(ctx context.Context, pool TxPool, what string, scope treelock.Scope, write func(context.Context, pgx.Tx) error) ([]string, error) {
+	if scope.Kind == treelock.KindExclusive || treelock.Serial() {
+		var endWait func()
+		ctx, endWait = treelock.WithExclusiveWait(ctx)
+		defer endWait()
+	}
+	release := func() {}
+	if gate, ok := pool.(factGated); ok {
+		var err error
+		if release, err = gate.FactGate(ctx, scope.Kind == treelock.KindExclusive); err != nil {
+			return nil, fmt.Errorf("%s: wait for the pool's fact gate: %w", what, err)
+		}
+	}
+	defer release()
+	var taken []string
+	err := TransactWith(ctx, pool, pgx.TxOptions{}, scopedWrite(what, scope, write, release, &taken))
+	return taken, err
+}
+
+// scopedWrite is the body of a transaction under the runner: the take of scope, then write. In an
+// attempt's own transaction, release is the attempt's gate release, which becomes the first commit
+// hook, and the held record is marked the runner's; a join (release nil) takes under the record of
+// the transaction it joins. Where taken is not nil, the take's projects are written to it.
+func scopedWrite(what string, scope treelock.Scope, write func(context.Context, pgx.Tx) error, release func(), taken *[]string) func(context.Context, pgx.Tx) error {
+	return func(ctx context.Context, tx pgx.Tx) error {
+		if release != nil {
+			OnCommitReleasing(ctx, release)
+			treelock.HeldOf(ctx).MarkRunner()
+			treelock.HeldOf(ctx).MarkFenced()
+		}
+		if err := treelock.Take(ctx, tx, scope); err != nil {
+			return fmt.Errorf("%s: %w", what, err)
+		}
+		if taken != nil {
+			*taken = treelock.HeldOf(ctx).Projects()
+		}
+		return write(ctx, tx)
+	}
+}

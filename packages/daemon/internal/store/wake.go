@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // wakeClaimSelect reads a claim of this daemon's project as a wake reads it. It is deliberately
@@ -75,7 +76,9 @@ func (p *PodRecords) ClaimByToken(ctx context.Context, tx pgx.Tx, token string) 
 // ClaimBySession is the claim that keeps session, the session a listener's report names a message
 // was sent to, and whether this daemon's project holds one. A released claim keeps its session
 // id, which is what lets a message addressed to that session find the pod that must come back
-// for it.
+// for it. It reads one session's claim, so it is no project read: a wake of a session takes the
+// tree of the claim that holds it (treelock.ForSessions), and a write to a claim of another tree
+// trips the write fence.
 func (p *PodRecords) ClaimBySession(ctx context.Context, tx pgx.Tx, session string) (supervise.Claim, bool, error) {
 	// The digest is claims_session's key and the literal `session <> ''` its predicate, so a
 	// generic plan of this statement can read the index; `session = $2` keeps the answer exact.
@@ -391,6 +394,9 @@ func (s *Store) DuePodBackstops(ctx context.Context, project string, now time.Ti
 }
 
 func duePodBackstops(ctx context.Context, tx pgx.Tx, log *slog.Logger, project string, now time.Time) ([]PodWakeBackstop, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select id, project, issue, claim, role, release_id, armed_at, due_at
 		from pod_wake_backstops where project = $1 and not fired and due_at <= $2 order by due_at, id`,
 		project, now)
@@ -432,6 +438,9 @@ type ReleasedOwner struct {
 // its acceptance where it is silent (workflow's ownerBackstopFired).
 func (s *Store) ReleasedOwnersWithNoBackstop(ctx context.Context, project string) ([]ReleasedOwner, error) {
 	return ReadOnly(ctx, s.pool, "read the released owners with no backstop of "+project, func(ctx context.Context, tx pgx.Tx) ([]ReleasedOwner, error) {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return nil, err
+		}
 		rows, err := tx.Query(ctx, `select c.issue, c.token from claims c join issues i on i.key = c.issue
 			where c.project = $1 and not c.retired and c.role = $2 and c.state = $3 and c.suspended_by = $4 and i.phase = $5
 			and not exists (select 1 from pod_wake_backstops b
@@ -817,6 +826,7 @@ func (p *PodRecords) ReleasedClaimOfToken(ctx context.Context, tx pgx.Tx, issue 
 // release stops a role's process before it records the claim as released, so a wake report that
 // comes in that gap finds this claim and no released one. Workflow's listenerWake reads this
 // first, and the claim of that session in any state (ClaimBySession) only when this finds none.
+// Like ClaimBySession, it reads one session's claim and is no project read.
 func (p *PodRecords) ClaimInReleaseBySession(ctx context.Context, tx pgx.Tx, session string) (supervise.Claim, time.Time, bool, error) {
 	return claimInRelease(ctx, tx, `md5(c.session) = md5($2) and c.session = $2 and c.session <> ''`, p.project, session, "session")
 }

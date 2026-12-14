@@ -187,6 +187,9 @@ type Admission struct {
 	// its reports from passes; nil, which a test that registers none leaves, tells nothing.
 	lingerWake func(pass uint64, deadline time.Time)
 	passes     atomic.Uint64
+
+	// todoCheckHook is the test seam UseTodoCheckHook sets; nil in production.
+	todoCheckHook atomic.Pointer[func(issue string)]
 }
 
 // operation owns the state of one fact or listing.
@@ -398,7 +401,7 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 // where it exists to judge the block whatever it wrote: the controller tick and the linger
 // deadline. A fact that wrote such a record and ran no pass owes the judgement with the pass (the
 // pass that pays the owe judges it, whether or not the pause stops that pass), so it reads nothing
-// of the project (finalJudgement) under the lock every fact takes (intake.SerializeFacts). Any
+// of the project (finalJudgement) under the barrier every fact holds exclusive (treelock). Any
 // other fact took neither and wrote no record the block reads, so judging it would cost that read
 // for a block no write of its own moved. So neither an owed pass that runs no pass nor a pass the
 // pause stops that pays only the owes of facts that wrote nothing judges the block.
@@ -3216,7 +3219,10 @@ func (a *operation) promote(ctx context.Context, tx pgx.Tx) (int, []string, erro
 // owed count it reads now and writes its own line once the fact commits (passed), with what it
 // admitted and released and whether the pause stopped it.
 func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bool, kind signals.PassKind) (admitted int, released []string, err error) {
-	run := a.beginPass()
+	run, err := a.beginPass(ctx)
+	if err != nil {
+		return 0, nil, err
+	}
 	defer func() {
 		if run != nil {
 			run.admitted += admitted

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -45,8 +46,10 @@ const (
 // dropOutboxKindsMigration, so the store keeps pull_requests keyed by the issue and the branch,
 // has no issues.next_change_follows_repo and still holds outbox_kinds. It also skips this
 // release's stepRunsMigration and legacyReviewerRunsMigration: main holds neither and the
-// step-run fill reads pull_requests.merged_as_own, which the rekey adds. The daemon's boot
-// applies all five in version order, whose versions schema_version does not record.
+// step-run fill reads pull_requests.merged_as_own, which the rekey adds. It withholds
+// treeFenceMigration too, which gives the rekey's pull_request_links a trigger, and
+// treeLocksMigration, which replaces the fence's triggers. The daemon's boot applies all seven in
+// version order, whose versions schema_version does not record.
 // It does not stop at the rekey's version: a version is the moment its author made the migration,
 // not the order main merged them in, and main holds migrations numbered above the rekey that a
 // store of main's records and this release's writers need (20261205154717's claims.starting_since,
@@ -61,7 +64,8 @@ func migrateBeforePullRequestRekey(t *testing.T, st *store.Store) {
 	widened := false
 	for _, migration := range all {
 		switch migration.Version {
-		case pullRequestRekeyMigration, nextChangeFollowsRepoMigration, dropOutboxKindsMigration, stepRunsMigration, legacyReviewerRunsMigration:
+		case pullRequestRekeyMigration, nextChangeFollowsRepoMigration, dropOutboxKindsMigration, stepRunsMigration, legacyReviewerRunsMigration,
+			treeFenceMigration, treeLocksMigration:
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -129,6 +133,32 @@ func (r *stepRecordsRig) seedAsMain(at phase.Phase, status, rank string, seq int
 	}
 }
 
+// seedArchitectAsMain records, as main's daemon did, what seedArchitect records through this
+// release's writers: the issue's lifecycle under the workflow and its architect's claim a launch
+// began and never recorded. This release's writers take the tree locks of
+// 20261214060131_tree_locks, which a store of main's migrations does not hold until the boot
+// upgrades it (migrateBeforePullRequestRekey withholds it).
+func (r *stepRecordsRig) seedArchitectAsMain() {
+	r.t.Helper()
+	ctx := context.Background()
+	architect := r.token(claim.RoleArchitect)
+	for _, seed := range []struct {
+		sql  string
+		args []any
+	}{
+		{`insert into tree_lifecycles (project, tree, epoch, authority) values ($1, $2, 1, 'workflow')`, []any{r.project, r.key}},
+		{`insert into claims (token, project, tree, issue, role, generation, session, session_file, state, launch_failures,
+				prompt_failures, prompt_retires, uncertain_streak, boot_token_hash, tree_epoch)
+			values ($1, $2, $3, $3, 'architect', 1, '', '', $4, 0, 0, 0, 0, $5, 1)`,
+			[]any{string(architect), r.project, r.key, string(supervise.StateLaunching), supervise.HashBootToken("interrupted-" + randomSuffix(r.t))}},
+	} {
+		if _, err := r.st.Pool().Exec(ctx, seed.sql, seed.args...); err != nil {
+			r.t.Fatalf("record %s's architect as main's daemon did: %v", r.key, err)
+		}
+	}
+	writePrompt(r.t, r.cfg, architect)
+}
+
 // implementerRow is the claim, the handoff commit and the entry of the issue's implementer's
 // phases row.
 func (r *stepRecordsRig) implementerRow() string {
@@ -180,7 +210,7 @@ func TestARunningIssueKeepsItsPhaseWhenALinkedPullRequestJoinsTheSet(t *testing.
 			stand := stands[len(before)]
 			linked := r.linkInDispatch(r.linkedNumber(), nil)
 			r.seedAsMain(stand.at, stand.status, created.Rank, linked.LastSeq, spec)
-			r.seedArchitect()
+			r.seedArchitectAsMain()
 			before[r.key] = r.implementerRow()
 			return true
 		})

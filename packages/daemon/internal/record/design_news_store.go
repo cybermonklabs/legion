@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 const toldColumns = `issue, audience, agent, session, versions, opening_owed, opening_seq, opening_mark, told_at`
@@ -42,7 +43,13 @@ func scanTold(row scanner) (DesignTold, error) {
 // only while the record still holds the run it was rendered in (DeliveryNewsItem.Generation and
 // TreeGeneration), so every reader of a told row — OwedNews, the reconcile's settlement and raise,
 // a start and a send — weighs the same answer, and the give-back of a credit needs no write here.
+//
+// Under a shared scope the read is allowed where the scope holds tree and the tree of every claim
+// whose standing delivery carries news of it (treelock.ProjectReadOfNews).
 func (s *Postgres) TreeTold(ctx context.Context, tx pgx.Tx, tree string) ([]DesignTold, error) {
+	if err := treelock.ProjectReadOfNews(ctx, tx, tree); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select `+toldColumns+` from design_news_told_in($1)`, tree)
 	if err != nil {
 		return nil, fmt.Errorf("read what the holders of tree %s took: %w", tree, err)

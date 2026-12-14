@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // slotsReadingSaid is a slots reading as its JSON reads, which is how the tick notice carries it
@@ -192,7 +193,7 @@ func TestATickWhoseSlotsReadingFailsStillPromotesAndWakesTheController(t *testin
 	seedWaiting(t, pool, "LEGION-212", "D")
 	seedFixtureRank(t, pool, admission)
 
-	if _, err := intake.ApplyFact(context.Background(), pool, "controller", "tick-unread", intake.ControllerTick{}, engineStub{}, admission); err != nil {
+	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "controller", "tick-unread", intake.ControllerTick{}, engineStub{}, admission); err != nil {
 		t.Fatalf("the tick whose slots reading failed = %v, want its fact to commit as it would without the reading", err)
 	}
 	if unread.reads != 1 {

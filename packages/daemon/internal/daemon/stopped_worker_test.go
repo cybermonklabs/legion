@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -288,7 +289,7 @@ func workingPane(token claim.Token) *runtime.Locator {
 func seedWaitingMember(t *testing.T, dsn string, member record.Issue, worker supervise.Claim, owed record.SuperviseRequest) {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, dsn)
+	st, err := testpg.OpenStore(ctx, dsn)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -457,7 +458,7 @@ func TestAStopEndsTheOwedStartOfAWaitingIssue(t *testing.T) {
 // The stop and the slot coming free have to reach the daemon as one state: a pass that met the
 // stop with the cap still full would end the owed row with no slot to give out, and the pass
 // that freed the slot would have nothing left to decide. So the test makes both while it holds
-// the lock every fact applies under (intake.SerializeFacts, which boot_replay_test.go's live
+// the lock every fact applies under (the project barrier, which boot_replay_test.go's live
 // fact holds in the same way). The daemon's own ticks wait on that lock, and the first pass to
 // take it once the test lets it go is the pass this test is about: one pass, with the retired
 // claim and the free slot both in front of it.
@@ -506,8 +507,8 @@ func TestAFreedSlotGoesPastTheStoppedIssueToTheNextInLine(t *testing.T) {
 	// A failed read below must not leave the lock held: the pool's close at cleanup waits for
 	// this connection.
 	defer func() { _ = lock.Rollback(context.Background()) }()
-	if err := intake.SerializeFacts(context.Background(), lock); err != nil {
-		t.Fatalf("take the lock every fact applies under, which holds the daemon's passes: %v", err)
+	if err := testpg.TakeExclusive(context.Background(), lock); err != nil {
+		t.Fatalf("take the project barrier exclusive, which holds the daemon's passes: %v", err)
 	}
 	theOperatorStops(t, d, stoppedTester)
 	finish(t, pool, record.NewStore(), other)
@@ -566,29 +567,42 @@ func heldAndRetried(t *testing.T, pool store.TxPool, d *daemon, engine *workflow
 	applyFact(t, pool, "api", "retry:"+issue, intake.RetryOrEscalate{Issue: issue, Decision: intake.RetryDecision}, engine)
 }
 
-// factHold is the lock every fact applies under (intake.SerializeFacts), which every admission
-// pass of the daemon's takes, held by the test at a session's level on a connection of its own
-// (holdFacts). TestAFreedSlotGoesPastTheStoppedIssueToTheNextInLine holds that lock in a
-// transaction, which suits writes the daemon reads only once the passes run; a fact the test
-// applies is a transaction of its own, which would wait for that one. A session that holds an
-// advisory lock is granted it again at once, so a fact applied on conn takes the lock, commits,
-// and leaves it held: the daemon's routes read what the fact wrote while its passes still wait.
+// factHold is the lock every fact applies under (the project barrier), which every admission
+// pass of the daemon's takes exclusive, held by the test exclusive at a session's level on a
+// connection of its own (holdFacts). TestAFreedSlotGoesPastTheStoppedIssueToTheNextInLine holds
+// that lock in a transaction, which suits writes the daemon reads only once the passes run; a
+// fact the test applies is a transaction of its own, which would wait for that one. A session
+// that holds an advisory lock is granted it again at once, in either mode, so a fact applied on
+// conn takes the barrier, commits, and leaves it held: the daemon's routes read what the fact
+// wrote while its passes still wait. The hold is the barrier and not the key an exclusive take
+// takes after it (legion_take_exclusive): a pass that held the barrier while it waited for that
+// key would hold the test's own facts behind it.
 type factHold struct {
-	conn *pgx.Conn
-	key  int64
+	conn    projectConn
+	barrier [2]int32
 }
 
+// projectConn is a connection naming project as the project whose barrier its transactions take
+// (store.ProjectNamer), as the pool it was opened from names it.
+type projectConn struct {
+	*pgx.Conn
+	project string
+}
+
+func (c projectConn) Project() string { return c.project }
+
 // holdFacts holds the fact lock until release, or until the test ends, on a connection of its
-// own to pool's database. The lock's key is read from the lock SerializeFacts takes on that
-// connection (pg_locks gives a bigint key as its high half in classid and its low half in
-// objid), so the hold is that lock and no copy of its key: the session-level hold is taken under
-// it, and outlives the transaction that took it.
+// own to pool's database. The barrier's key is read from the lock an exclusive take holds on that
+// connection (pg_locks gives the barrier's two int4 keys in classid and objid, its objsubid 2),
+// so the hold is that lock and no copy of its key: the session-level hold is taken under it, and
+// outlives the transaction that took it.
 //
 // The connection is opened from the pool's own configuration and runs the pool's AfterConnect,
 // the store's codec rule (registerStorableCodecs), so a fact applied on it writes what the
-// daemon's writes would. It is no store.Pool, so a fact applied on it is not under that pool's
-// refusal of a nested acquire (store.Pool's guard); the two facts this test applies on it, a
-// claim's failure and a retry, run the engine's handlers inside the fact's own transaction and
+// daemon's writes would, and it names the pool's project (projectConn), so a fact applied on it
+// takes that project's barrier. It is no store.Pool, so a fact applied on it is not under that
+// pool's refusal of a nested acquire (store.Pool's guard); the two facts this test applies on it,
+// a claim's failure and a retry, run the engine's handlers inside the fact's own transaction and
 // ask for no other connection. The wait for the lock, behind a pass that holds it, is
 // bounded by the test binary's deadline less testwait's margin (testwait.Remaining).
 func holdFacts(t *testing.T, pool *store.Pool) *factHold {
@@ -605,16 +619,17 @@ func holdFacts(t *testing.T, pool *store.Pool) *factHold {
 			t.Fatalf("run the pool's AfterConnect on the connection the fact lock is held on: %v", err)
 		}
 	}
-	hold := &factHold{conn: conn}
-	if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
+	hold := &factHold{conn: projectConn{Conn: conn, project: pool.Project()}}
+	if err := store.Transact(ctx, hold.conn, func(ctx context.Context, tx pgx.Tx) error {
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
 			return err
 		}
-		if err := tx.QueryRow(ctx, `select (classid::bigint << 32) | objid::bigint from pg_locks
-			where locktype = 'advisory' and objsubid = 1 and granted and pid = pg_backend_pid()`).Scan(&hold.key); err != nil {
-			return fmt.Errorf("read the fact lock's key: %w", err)
+		if err := tx.QueryRow(ctx, `select classid::int4, objid::int4 from pg_locks
+			where locktype = 'advisory' and objsubid = 2 and mode = 'ExclusiveLock' and granted and pid = pg_backend_pid()`).
+			Scan(&hold.barrier[0], &hold.barrier[1]); err != nil {
+			return fmt.Errorf("read the barrier's key: %w", err)
 		}
-		_, err := tx.Exec(ctx, "select pg_advisory_lock($1)", hold.key)
+		_, err := tx.Exec(ctx, "select pg_advisory_lock($1, $2)", hold.barrier[0], hold.barrier[1])
 		return err
 	}); err != nil {
 		t.Fatalf("hold the lock every fact applies under, which holds the daemon's passes: %v", err)
@@ -628,7 +643,7 @@ func (h *factHold) release(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
 	defer cancel()
 	var released bool
-	if err := h.conn.QueryRow(ctx, "select pg_advisory_unlock($1)", h.key).Scan(&released); err != nil || !released {
+	if err := h.conn.QueryRow(ctx, "select pg_advisory_unlock($1, $2)", h.barrier[0], h.barrier[1]).Scan(&released); err != nil || !released {
 		t.Fatalf("give the daemon's passes the fact lock back: released %t, %v", released, err)
 	}
 }

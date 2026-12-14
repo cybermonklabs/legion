@@ -1,0 +1,12 @@
+kind: Changed
+body: >-
+  Facts of different issue trees now apply at the same time: each fact takes its project's barrier
+  in shared mode and the keys of the trees it names, and a fact that spans trees, runs admission's
+  pass in its own transaction, writes outside its trees or reads tree state across the project runs
+  exclusive, as every fact ran before. The store migration 20261214060130_tree_scope_heads lets a
+  scope name a pull request's head branch; its header holds its way back. The daemon logs `trees:
+  facts in flight over the last minute` once a minute, and a transaction's merge-state reads of one
+  pull request fold into one read.
+time: 2026-12-12T19:58:01Z
+custom:
+    Issue: INFRA-9065

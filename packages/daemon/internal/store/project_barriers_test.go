@@ -1,0 +1,163 @@
+package store
+
+import (
+	"context"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
+)
+
+// twoProjectStores are two daemons' stores on one database: LEGION's and BET's pools, whose
+// transactions meet only at PostgreSQL's locks. BET-1 is a recorded issue of BET in its own tree.
+func twoProjectStores(t *testing.T) (legion, bet *Store) {
+	t.Helper()
+	url := migratedStoreTemplate.Clone(t, "legion_store_test")
+	for _, store := range []**Store{&legion, &bet} {
+		opened, err := Open(context.Background(), url)
+		if err != nil {
+			t.Fatalf("open the cloned database: %v", err)
+		}
+		t.Cleanup(opened.Close)
+		*store = opened
+	}
+	legion.Pool().UseProject("LEGION")
+	bet.Pool().UseProject("BET")
+	if _, err := legion.Pool().Exec(context.Background(), `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('BET-1', 'BET-1', 'BET', 'a root of BET', 'implementing', 1, 'in_progress', 'A', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	return legion, bet
+}
+
+// barrierLocks are the barriers (namespace 1208004) of the projects named that backend pid holds
+// or waits on, as "<project> <mode> <granted>".
+func barrierLocks(t *testing.T, store *Store, pid uint32, projects ...string) []string {
+	t.Helper()
+	var got []string
+	err := store.Pool().QueryRow(context.Background(), `select coalesce(array_agg(p.name || ' ' || l.mode || ' ' || l.granted order by p.name), '{}')
+		from pg_locks l join unnest($2::text[]) p(name) on l.objid::int = hashtext(p.name)
+		where l.pid = $1 and l.locktype = 'advisory' and l.classid = 1208004`, pid, projects).Scan(&got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+// A shared fact of LEGION that names BET's issue holds, in shared mode, the barrier of LEGION and of
+// BET, the project whose tree it resolves, and reports both as the projects it holds. Control: a
+// legion_take_trees that takes its own project's barrier alone holds no barrier of BET.
+func TestASharedFactHoldsTheBarrierOfEachProjectWhoseTreeItResolves(t *testing.T) {
+	t.Parallel()
+	legion, _ := twoProjectStores(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	err := TransactScoped(ctx, legion.Pool(), "a registration resting on BET-1", treelock.ForIssues("BET-1"), func(ctx context.Context, tx pgx.Tx) error {
+		var pid uint32
+		if err := tx.QueryRow(ctx, "select pg_backend_pid()").Scan(&pid); err != nil {
+			return err
+		}
+		if got, want := barrierLocks(t, legion, pid, "BET", "LEGION"), []string{"BET ShareLock true", "LEGION ShareLock true"}; !slices.Equal(got, want) {
+			t.Errorf("barriers held = %v, want %v", got, want)
+		}
+		if got := treelock.HeldOf(ctx).Projects(); len(got) != 2 || !slices.Contains(got, "BET") || !slices.Contains(got, "LEGION") {
+			t.Errorf("projects held = %v, want BET and LEGION", got)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An exclusive operation of LEGION writes a row of BET's tree, which it did not name, while a
+// shared fact of BET holds that tree. The fence refuses the first attempt (LGT04), and the operation
+// runs again holding BET's barrier in exclusive mode, so it waits for BET's fact and commits after
+// it. Control: with the fence off, the write commits while BET's fact still holds its tree.
+func TestAnExclusiveWriteToAnotherProjectsTreeWaitsForThatProjectsSharedFact(t *testing.T) {
+	t.Parallel()
+	legion, bet := twoProjectStores(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	held, finish := make(chan struct{}), make(chan struct{})
+	betDone := make(chan error, 1)
+	go func() {
+		betDone <- TransactScoped(ctx, bet.Pool(), "BET's fact", treelock.ForTrees("BET-1"), func(ctx context.Context, tx pgx.Tx) error {
+			close(held)
+			<-finish
+			return nil
+		})
+	}()
+	<-held
+	var attempts int
+	legionDone := make(chan error, 1)
+	go func() {
+		legionDone <- TransactScoped(ctx, legion.Pool(), "LEGION's exclusive operation", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+			attempts++
+			_, err := tx.Exec(ctx, "update issues set title = 'written by LEGION' where key = 'BET-1'")
+			return err
+		})
+	}()
+	var ended error
+	endedEarly := false
+	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "LEGION's operation waiting on BET's barrier in exclusive mode", func() bool {
+		select {
+		case ended = <-legionDone:
+			endedEarly = true
+			return true
+		default:
+		}
+		var n int
+		_ = legion.Pool().QueryRow(ctx, `select count(*) from pg_locks where locktype = 'advisory' and classid = 1208004
+			and objid::int = hashtext('BET') and mode = 'ExclusiveLock' and not granted`).Scan(&n)
+		return n == 1
+	})
+	close(finish)
+	if err := <-betDone; err != nil {
+		t.Fatal(err)
+	}
+	if endedEarly {
+		t.Fatalf("LEGION's write ended while BET's fact held BET-1 (err %v, %d attempts)", ended, attempts)
+	}
+	if err := <-legionDone; err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 2 {
+		t.Fatalf("LEGION's operation ran %d times, want 2: refused once by the fence, then holding BET's barrier", attempts)
+	}
+}
+
+// A row of no tree, such as the controller's claim (its tree ”) or a tree lifecycle opened for it,
+// is of no project's tree, so the cross-project fence does not read a project from it: an exclusive
+// operation of LEGION writes it on its first attempt, holding LEGION's barrier alone. Control: the
+// fence reading the project of tree ” as ” refuses the first attempt (LGT04 with detail ”), and
+// the operation runs again holding a barrier of the project ”.
+func TestAnExclusiveWriteOfARowOfNoTreeRunsOnce(t *testing.T) {
+	t.Parallel()
+	legion, _ := twoProjectStores(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	var attempts int
+	var barriers []string
+	if err := TransactScoped(ctx, legion.Pool(), "LEGION's exclusive operation", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		attempts++
+		if _, err := tx.Exec(ctx, `insert into tree_lifecycles (project, tree, epoch, authority) values ('legion', '', 1, 'operator')`); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `select coalesce(array_agg(p.name order by p.name), '{}') from pg_locks l
+			join unnest(array['LEGION', '']) p(name) on l.objid::int = hashtext(p.name)
+			where l.pid = pg_backend_pid() and l.locktype = 'advisory' and l.classid = 1208004 and l.granted`).Scan(&barriers)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 1 {
+		t.Fatalf("LEGION's operation ran %d times, want 1: a row of no tree is of no other project", attempts)
+	}
+	if !slices.Equal(barriers, []string{"LEGION"}) {
+		t.Fatalf("LEGION's operation held the barriers of %q, want LEGION's alone", barriers)
+	}
+}

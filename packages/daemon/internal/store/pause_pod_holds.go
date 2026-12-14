@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // The holds a project's pause puts on its issues' pods (project_pause_pod_holds, decisions 12 and
@@ -26,7 +27,7 @@ import (
 // every key project_pauses admits (^[A-Z][A-Z0-9]*$).
 
 // LockIssueForPause takes the transaction-scoped advisory lock every writer of issue's pod hold
-// takes first, after treelifecycle.Serialize where that writer takes it at all (decisions 6 and 13
+// takes first, after the project barrier where that writer takes it at all (decisions 6 and 13
 // of dispatch://INFRA-3759): two stops of one pod's roles, a resume's end of the pod's hold and
 // a role's ready then run one after another, and the later reads what the earlier wrote. The
 // lock is released when tx ends.
@@ -276,6 +277,9 @@ func (s *Store) PausePodHoldOf(ctx context.Context, project, issue string) (Paus
 func (s *Store) OpenPausePodHolds(ctx context.Context, project string) ([]PausePodHold, error) {
 	var holds []PausePodHold
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return err
+		}
 		rows, err := tx.Query(ctx, `select `+pausePodHoldColumns+` from project_pause_pod_holds h
 			where project = $1 and ended_at is null order by issue`, project)
 		if err != nil {
@@ -450,6 +454,9 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 				(r.first_turn_at is null and r.closed_at is null and r.pod_ready_at is null))
 	) `
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return err
+		}
 		// The claims inventory reads the whole query; Join avoids a left-deep expression.
 		query := strings.Join([]string{
 			candidates, `select `, pausePodHoldColumns, `,

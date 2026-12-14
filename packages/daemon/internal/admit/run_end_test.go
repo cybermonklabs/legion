@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // appliedFactKinds is every fact type the workflow's and admission's entry functions act on, read
@@ -255,7 +256,7 @@ func TestTheEndOfARunReadsNoOtherIssuesRuns(t *testing.T) {
 		})
 		counter := &statementCounter{}
 		counted := countedPool(t, pool, counter)
-		if _, err := intake.ApplyFact(context.Background(), counted, "dispatch", "park-planning", intake.DispatchIssue{Key: planning, ResolvedRepo: "acme/widgets", Seq: 4,
+		if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(counted), "dispatch", "park-planning", intake.DispatchIssue{Key: planning, ResolvedRepo: "acme/widgets", Seq: 4,
 			Type: "issue.updated", Status: "backlog", Title: planning, Parent: finishedRoot, Rank: "B", HandedOver: true}, engine); err != nil {
 			t.Fatalf("park %s: %v", planning, err)
 		}

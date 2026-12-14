@@ -10,6 +10,7 @@ go_library(
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/store",
+        "//packages/daemon/internal/treelock",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

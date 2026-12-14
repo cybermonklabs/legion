@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // noReaderReholdRig is LEGION-1's pod pod-a, recorded as a read that no path can make with its two
@@ -38,7 +39,7 @@ func newNoReaderReholdRig(t *testing.T, lingers bool, publisher outboxNotices) *
 	architectClaimOn(t, sup, "LEGION-1", supervise.StateWorking, "ses_arch")
 	rig.runner = &outbox{log: quietLogger(), pool: rig.pool, dispatchProject: "LEGION", records: rig.records, notices: publisher,
 		supervisor: sup, project: "legion", now: func() time.Time { return rig.clock }}
-	st, err := store.Open(ctx, rig.pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, rig.pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}

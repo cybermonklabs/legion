@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // An issue fact of an issue the workflow records nothing of, at or below the applied sequence of
@@ -30,6 +31,7 @@ import (
 func TestAnIssueFactAtOrBelowTheAppliedSequenceOfItsUnrecordedIssueIsOutdated(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	counted := testpg.ForProject(pool)
 	ctx := context.Background()
 	event := func(key string, seq int64) DispatchIssue {
 		return DispatchIssue{Key: key, Seq: seq, Type: "issue.updated", Status: "todo", Title: key, Rank: "A", HandedOver: true,
@@ -95,7 +97,7 @@ func TestAnIssueFactAtOrBelowTheAppliedSequenceOfItsUnrecordedIssueIsOutdated(t 
 				}
 				return Result{}, nil
 			})
-			result, err := ApplyFact(ctx, pool, "dispatch", "fact-of-"+row.key, row.fact, recorder)
+			result, err := ApplyFact(ctx, counted, "dispatch", "fact-of-"+row.key, row.fact, recorder)
 			if err != nil {
 				t.Fatalf("ApplyFact: %v", err)
 			}
@@ -121,6 +123,7 @@ func TestAnIssueFactAtOrBelowTheAppliedSequenceOfItsUnrecordedIssueIsOutdated(t 
 func TestAViewOfARecordedIssueReadsNoAppliedSequence(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	counted := testpg.ForProject(pool)
 	ctx := context.Background()
 	const key = "LEGION-912"
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
@@ -143,7 +146,7 @@ func TestAViewOfARecordedIssueReadsNoAppliedSequence(t *testing.T) {
 		handed = append(handed, fact)
 		return Result{}, nil
 	})
-	if _, err := ApplyFact(ctx, pool, "api", "own-write-of-"+key, view, recorder); err != nil {
+	if _, err := ApplyFact(ctx, counted, "api", "own-write-of-"+key, view, recorder); err != nil {
 		t.Fatalf("ApplyFact of the recorded issue's view: %v", err)
 	}
 	if len(handed) != 1 || handed[0].(DispatchIssue).Observed || handed[0].(DispatchIssue).Seq != 6 {

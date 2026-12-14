@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // RankLess compares Dispatch board ranks as bytes, then breaks ties by issue key.
@@ -441,15 +442,11 @@ func SupersededSetBacks(ctx context.Context, store Store, tx pgx.Tx, key string,
 // eachSetBack calls each with the id and the payload of every set-back of key still in the outbox
 // (ReassertStatusRow), oldest first, read in key's own project (claim.ProjectOfKey).
 func eachSetBack(ctx context.Context, store Store, tx pgx.Tx, key string, each func(id int64, write StatusWrite)) error {
-	project := claim.ProjectOfKey(key)
-	rows, err := store.PendingStatusWrites(ctx, tx, project)
+	rows, err := store.PendingStatusWritesOf(ctx, tx, key)
 	if err != nil {
-		return fmt.Errorf("read the pending status writes of %s: %w", project, err)
+		return fmt.Errorf("read the pending status writes of %s: %w", key, err)
 	}
 	for _, row := range rows {
-		if row.Issue != key {
-			continue
-		}
 		payload, err := DecodeOutboxPayload(row)
 		if err != nil {
 			return err
@@ -1174,6 +1171,9 @@ func gatesOf(ctx context.Context, tx pgx.Tx, store Store, roots []string, steps 
 // word. Read over both, one issue reads one word wherever it is read (C1 of
 // dispatch://INFRA-3107). It costs no further read: the keys join one Gates call.
 func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue, steps []DesignStep) (LineFacts, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return LineFacts{}, err
+	}
 	lifecycles, err := ReadLifecycles(ctx, tx, store, project, issues)
 	if err != nil {
 		return LineFacts{}, err
@@ -1235,6 +1235,9 @@ func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, 
 func ReadLineFactsUnder(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue, steps []DesignStep,
 	rule SlotRule,
 ) (LineFacts, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return LineFacts{}, err
+	}
 	facts, err := ReadLineFacts(ctx, tx, store, project, issues, steps)
 	if err != nil {
 		return LineFacts{}, err

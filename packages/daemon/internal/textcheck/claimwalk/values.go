@@ -90,14 +90,16 @@ type ssaFrameKey struct {
 }
 
 type ssaValueReader struct {
-	program      *sourceProgram
-	roots        map[*ssa.Function]*ssaReadFrame
-	frames       map[ssaFrameKey]*ssaReadFrame
-	open         map[ssaOperand]bool
-	directives   map[*types.Var]string
-	depth        int
-	relation     *tableRelation
-	observed     map[ssa.Value]bool
+	program    *sourceProgram
+	roots      map[*ssa.Function]*ssaReadFrame
+	frames     map[ssaFrameKey]*ssaReadFrame
+	open       map[ssaOperand]bool
+	directives map[*types.Var]string
+	depth      int
+	// relations are the tables whose texts the reader observes; observed holds, for each, the
+	// values it read a text of that names the table (observeText).
+	relations    []*tableRelation
+	observed     map[*tableRelation]map[ssa.Value]bool
 	provedMemory map[ssaMemoryKey]ssaMemoryProof
 	// returning holds each function whose returns the reader is reading.
 	returning map[*ssa.Function]bool
@@ -107,7 +109,7 @@ func newSSAValueReader(program *sourceProgram) *ssaValueReader {
 	return &ssaValueReader{
 		program: program, roots: map[*ssa.Function]*ssaReadFrame{},
 		frames: map[ssaFrameKey]*ssaReadFrame{}, open: map[ssaOperand]bool{},
-		directives: map[*types.Var]string{}, observed: map[ssa.Value]bool{},
+		directives: map[*types.Var]string{}, observed: map[*tableRelation]map[ssa.Value]bool{},
 		provedMemory: map[ssaMemoryKey]ssaMemoryProof{}, returning: map[*ssa.Function]bool{},
 	}
 }
@@ -1837,17 +1839,22 @@ func (p *sourceProgram) storedOnce(allocation *ssa.Alloc) ssa.Value {
 	return stored
 }
 
-// observeText marks value, which the reader read as alternatives, where a
-// text of them names the table as a relation (tableRelation.namesRelation),
-// for the unread-use audit of unconsumed calls' arguments.
+// observeText marks value, which the reader read as alternatives, for each
+// relation a text of them names as a relation (tableRelation.namesRelation),
+// for that relation's unread-use audit of unconsumed calls' arguments.
 func (r *ssaValueReader) observeText(value ssa.Value, alternatives []ssaAlternative) {
-	if r.relation == nil || r.observed[value] {
-		return
-	}
-	for _, alternative := range alternatives {
-		if text, known := alternative.data.string(); known && r.relation.namesRelation(text) {
-			r.observed[value] = true
-			return
+	for _, relation := range r.relations {
+		if r.observed[relation][value] {
+			continue
+		}
+		for _, alternative := range alternatives {
+			if text, known := alternative.data.string(); known && relation.namesRelation(text) {
+				if r.observed[relation] == nil {
+					r.observed[relation] = map[ssa.Value]bool{}
+				}
+				r.observed[relation][value] = true
+				break
+			}
 		}
 	}
 }

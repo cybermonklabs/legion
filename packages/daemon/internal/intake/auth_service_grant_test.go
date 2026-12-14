@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -206,7 +207,7 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	names := []string{dispatchConsumerName(spec.Project), githubConsumerName(spec.Project), wakeConsumerName(spec.Project)}
 
 	first := connect("first")
-	if _, err := OpenConsumers(ctx, first, pool, spec); err != nil {
+	if _, err := OpenConsumers(ctx, first, testpg.ForProject(pool), spec); err != nil {
 		t.Fatalf("OpenConsumers under the auth service's daemon grant: %v\n%s", err, refusals())
 	}
 	for _, name := range names {
@@ -216,7 +217,7 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	}
 	first.Conn().Close()
 
-	consumers, err := OpenConsumers(ctx, connect("restarted"), pool, spec)
+	consumers, err := OpenConsumers(ctx, connect("restarted"), testpg.ForProject(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers on a new connection, over the consumers the first made: %v\n%s", err, refusals())
 	}

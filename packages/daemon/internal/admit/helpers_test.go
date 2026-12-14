@@ -444,7 +444,7 @@ func seedLifecycleTxForProject(t *testing.T, tx pgx.Tx, project, key string) {
 	if err != nil {
 		t.Fatalf("project token: %v", err)
 	}
-	if _, err := record.NewStore().OpenTreeLifecycle(context.Background(), tx, token, key, treelifecycle.AuthorityWorkflow); err != nil {
+	if _, err := record.NewStore().OpenTreeLifecycle(testpg.Held(t, context.Background()), tx, token, key, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatalf("open the tree lifecycle of %s: %v", key, err)
 	}
 }
@@ -527,7 +527,7 @@ func reconcileWithPosition(t *testing.T, pool *pgxpool.Pool, admission *Admissio
 		listed[i] = intake.ListedIssue(summary)
 	}
 	var refused []string
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(context.Background(), testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
 		ctx, settle := intake.OpenSettlers(ctx, admission)
 		var err error
 		if refused, err = admission.Reconcile(ctx, tx, listed, target, position); err != nil {

@@ -194,8 +194,10 @@ type Pool struct {
 	pool *pgxpool.Pool
 	// maxConns is the pgx pool's size, read once when it is wrapped, which bounds BeginTx's retries.
 	maxConns int
-	// factTurn holds the one turn this pool gives at a time to a fact (FactTurn).
-	factTurn chan struct{}
+	// gate is the pool's fact gate (FactGate).
+	gate factGate
+	// project is the project whose barrier the pool's transactions take (UseProject).
+	project atomic.Pointer[string]
 	// log is where the pool's refusals (logRefusal), Transact's lines about a commit over the
 	// pool (logOf) and the due read's line about a backstop it does not fire (DuePodBackstops) are
 	// written, and nil writes them to the process's default logger, as the daemon's are. A test
@@ -208,13 +210,13 @@ type Pool struct {
 
 // NewPool wraps an open pgx pool. The daemon's own pool is opened by Open; a test that builds a
 // pool of its own wraps it here, so that it exercises what this type adds to any pool it wraps:
-// the guard (ErrNestedAcquire), the argument rule (storableArgs) and the fact turn (FactTurn). The
+// the guard (ErrNestedAcquire), the argument rule (storableArgs) and the fact gate (FactGate). The
 // codec rule, which is what makes a string storable, belongs to the pgx pool instead: it runs only
 // on a pool built from PoolConfig (testpg.ClonePool's is), and a pool built without it sends a NUL,
 // an invalid byte or a \u0000 escape to the server as pgx's own codecs write it, and the server
 // refuses the write.
 func NewPool(pool *pgxpool.Pool) *Pool {
-	return &Pool{pool: pool, maxConns: int(pool.Config().MaxConns), factTurn: make(chan struct{}, 1),
+	return &Pool{pool: pool, maxConns: int(pool.Config().MaxConns),
 		refused: refusalSites{seen: map[[refusalDepth]uintptr]struct{}{}}}
 }
 
@@ -226,27 +228,17 @@ func (p *Pool) logger() *slog.Logger {
 	return slog.Default()
 }
 
-// FactTurn waits for this pool's turn to apply a fact, which it gives to one caller at a time and
-// in the order they asked, and returns the release that hands it to the next; it returns ctx's
-// error, holding nothing, once ctx ends first. intake.ApplyFact takes it before it asks for a
-// connection and hands it on at its COMMIT. Facts apply one at a time anyway, each holding the
-// fact lock (intake.SerializeFacts, a transaction-scoped advisory lock) until it commits, so the
-// turn moves their wait out of the pool at a small cost: a fact that follows another at once now
-// begins its transaction after the other's COMMIT rather than beside it, about two round trips to
-// the server (the BEGIN and the lock) more per back-to-back fact. Without the turn, every fact
-// waiting on the lock held a connection while it waited, and a burst of facts larger than the pool
-// held every connection, so any other read of the pool queued behind the whole burst. With it, at
-// most one fact applied through ApplyFact on each pool waits on the lock: a second daemon process
-// on the same database holds a pool and a turn of its own, and so at most one more. The turn is
-// also taken by listing reconciliation, so its admission pass reports before another fact begins.
-// Other transactions that take the fact lock still hold a connection while waiting on it.
-func (p *Pool) FactTurn(ctx context.Context) (release func(), err error) {
-	select {
-	case p.factTurn <- struct{}{}:
-		return sync.OnceFunc(func() { <-p.factTurn }), nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
+// UseProject sets the project whose barrier and tree keys the pool's transactions take
+// (treelock.Take, which the transaction layer reads through Project). The daemon calls it once at
+// boot, before any transaction; a pool with none refuses every barrier.
+func (p *Pool) UseProject(project string) { p.project.Store(&project) }
+
+// Project is the project UseProject set, or "".
+func (p *Pool) Project() string {
+	if project := p.project.Load(); project != nil {
+		return *project
 	}
+	return ""
 }
 
 // storableArgs is the argument rule: args, with each string argument that the store's text rule

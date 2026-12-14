@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -130,9 +129,9 @@ func TestAnIssueEventWhoseTitleHoldsNULIsAppliedOnceWithAReplacementCharacter(t 
 }
 
 // runNULConsumers runs the daemon's durable consumers on a stream of their own with the handlers
-// the daemon runs, applying facts through store.NewPool(pool), the pool every fact of the daemon
-// is written through, and reading each Dispatch fact back from the feed it answers, which a row
-// fills before it publishes its event. The consumer and the handlers log at warn and above into
+// the daemon runs, applying facts through testpg.ForProject(pool), the pool every fact of the
+// daemon is written through, and reading each Dispatch fact back from the feed it answers, which a
+// row fills before it publishes its event. The consumer and the handlers log at warn and above into
 // the returned buffer, which is where a refused fact's error, and its SQLSTATE, is to be read.
 // GitHub answers that every reviewer can write to the repository.
 func runNULConsumers(t *testing.T, pool *pgxpool.Pool) (jetstream.JetStream, jetstream.Stream, *testlog.Buffer, *dispatchtest.Feed) {
@@ -149,7 +148,7 @@ func runNULConsumers(t *testing.T, pool *pgxpool.Pool) (jetstream.JetStream, jet
 	// the rows' subject: a fixed one let the machine decide whether a slow read was cut and its
 	// message delivered a second time, which these rows count. It is what is left of the test
 	// binary's deadline less 30 s (testwait.Remaining), so a read however slow is waited out.
-	consumers, err := intake.OpenConsumers(t.Context(), js, store.NewPool(pool), intake.ConsumerSpec{
+	consumers, err := intake.OpenConsumers(t.Context(), js, testpg.ForProject(pool), intake.ConsumerSpec{
 		Project: nulProject, Repositories: []ghrepo.Repository{ghrepo.MustParse(nulRepo)},
 		AckWait: testwait.Remaining(t), NakDelay: time.Second, Logger: log, ReadDispatchEvent: feed.Read,
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the NUL consumers"),

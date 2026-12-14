@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // PodRelease is one release of an issue pod: which roles were in it and when their claims were
@@ -208,6 +210,9 @@ func (s *Store) RecordPodRelease(ctx context.Context, rel PodRelease) (id int64,
 		return 0, false, errors.New("a pod release record needs its project and issue")
 	}
 	err = Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return err
+		}
 		id, wrote = 0, false
 		named, last, recorded, err := lockMarkForRecord(ctx, tx, rel.Project, rel.Issue, rel.Release)
 		if err != nil {
@@ -367,6 +372,9 @@ const wakeTakenUnderMark = `r.project = m.project and r.issue = m.issue
 // and locks nothing more. Otherwise, before the caller writes anything, it locks the project's open
 // pause row `for share` (LockOpenPauseByTokenTx), and recorded is 0, which no record's id is.
 func lockMarkForRecord(ctx context.Context, tx pgx.Tx, project, issue string, release int64) (named, last, recorded int64, err error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return 0, 0, 0, err
+	}
 	var mark int64
 	err = tx.QueryRow(ctx, `select id, last_row from issue_releases where project = $1 and issue = $2 for update`,
 		project, issue).Scan(&mark, &last)
@@ -612,6 +620,9 @@ func (s *Store) UnfinishedPodResumesTx(ctx context.Context, tx pgx.Tx, project s
 // its resume starts the clock again.
 // A queued launch has not been let out, so its clock is not running either.
 func podResumesWithoutAFirstTurn(ctx context.Context, tx pgx.Tx, project string, before time.Time, unmarked bool) ([]PodResume, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, podResumesWithoutAFirstTurnQuery(unmarked), project, before)
 	if err != nil {
 		return nil, fmt.Errorf("read the unfinished resumes of %s: %w", project, err)
@@ -737,6 +748,9 @@ func scanPodHold(row pgx.Row, hold *PodHold) error {
 // the newest pass, which is the reason the rule read last. A row's detail is answered whole:
 // what of it a reader is shown is that reader's to cut.
 func (s *Store) StandingPodHoldsTx(ctx context.Context, tx pgx.Tx, project string) (map[string]PodHold, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select distinct on (issue) `+podHoldColumns+`
 		from pod_holds where project = $1 and not ended order by issue, at desc, id desc`, project)
 	if err != nil {
@@ -790,6 +804,9 @@ func (s *Store) PodReleaseRecords(ctx context.Context, project string, since tim
 }
 
 func podReleaseRecords(ctx context.Context, tx pgx.Tx, project string, since time.Time) (PodReleaseRecords, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return PodReleaseRecords{}, err
+	}
 	var out PodReleaseRecords
 	releases, err := tx.Query(ctx, `select id, project, issue, generation, roles, claims, at, bundle_bytes, coalesce(issue_release_id, 0)
 		from pod_releases where project = $1 and at >= $2 order by id`, project, since)

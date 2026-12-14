@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -84,7 +85,7 @@ func (r *stateRig) seed(t *testing.T, write func(ctx context.Context, tx pgx.Tx,
 // nothing filled in. It answers the claim store, which the route reads the claims through.
 func (r *stateRig) serveState(t *testing.T, view source) *store.Store {
 	t.Helper()
-	st, err := store.Open(context.Background(), r.pool.Config().ConnString())
+	st, err := testpg.OpenStore(context.Background(), r.pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -727,6 +728,9 @@ func (r *admissionStateRig) running(t *testing.T, key, rank string) {
 			return err
 		}
 		if err := records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: 0, AdmittedAt: time.Now()}); err != nil {
+			return err
+		}
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
 			return err
 		}
 		_, err := records.OpenTreeLifecycle(ctx, tx, "legion", key, treelifecycle.AuthorityWorkflow)

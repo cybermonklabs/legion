@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -84,7 +85,10 @@ func openStatusRepairLifecycle(t *testing.T, pool *store.Pool, records record.St
 		if err != nil {
 			return err
 		}
-		_, err = records.OpenTreeLifecycle(context.Background(), tx, project, tree, treelifecycle.AuthorityWorkflow)
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
+			return err
+		}
+		_, err = records.OpenTreeLifecycle(ctx, tx, project, tree, treelifecycle.AuthorityWorkflow)
 		return err
 	}); err != nil {
 		t.Fatalf("open the lifecycle of %s: %v", tree, err)
@@ -223,7 +227,10 @@ func putStatusRepairSlot(t *testing.T, pool *store.Pool, records record.Store, i
 		if err != nil {
 			return err
 		}
-		_, err = records.OpenTreeLifecycle(context.Background(), tx, project, issue, treelifecycle.AuthorityWorkflow)
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
+			return err
+		}
+		_, err = records.OpenTreeLifecycle(ctx, tx, project, issue, treelifecycle.AuthorityWorkflow)
 		return err
 	}); err != nil {
 		t.Fatalf("seed the slot of %s: %v", issue, err)

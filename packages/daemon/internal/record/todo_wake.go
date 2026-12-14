@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // TodoHeldAt is the next_at of a controller todo wake awaiting an admission pass's slot
@@ -20,7 +21,8 @@ var TodoHeldAt = time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
 // HeldTodoWake reads and locks project's held controller todo wake, or answers a zero row where
 // none stands. covered says a publishable todo already waits for the project, so the held wake
 // can be consumed instead of released. An ordinary event coalesces through ControllerNoticePending,
-// which counts held rows too; under intake's fact lock that leaves at most one held wake per
+// which counts held rows too; the event that holds a wake is of an issue with no record, which
+// runs under the exclusive barrier, and so does every pass, which leaves at most one held wake per
 // project. The paying pass keeps this row locked until its release or consumption commits.
 //
 // Both reads go through outbox_project_todo (project, next_at, id), which holds the controller
@@ -37,6 +39,9 @@ var TodoHeldAt = time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
 // outbox_pkey the cheaper plan) (TestHeldTodoWakeReadsOnlyItsProjectsHeldRows,
 // TestHeldTodoWakeDoesNotStartFromTheSharedHeldMoment).
 func HeldTodoWake(ctx context.Context, tx pgx.Tx, project string) (held OutboxRow, covered bool, err error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return OutboxRow{}, false, err
+	}
 	held, err = scanOutbox(tx.QueryRow(ctx, `select `+outboxColumns+`, exists (
 		select 1 from outbox publishable where publishable.kind = 'controller_notice'
 			and publishable.project = $1 and publishable.payload->>'kind' = 'todo'

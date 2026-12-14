@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // dueReviewRows is the from and where of the reads of due technical reviews, with the project as
@@ -21,6 +22,9 @@ var dueReviewRows = builtSQL(` from (select distinct on (issue, step_task) * fro
 	where completed_at <= $3 and decision ? 'deferredStuck'`)
 
 func (s *Postgres) HasDeferredReviewRows(ctx context.Context, tx pgx.Tx, project string, completedBy time.Time) (bool, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return false, err
+	}
 	var due bool
 	if err := tx.QueryRow(ctx, `select exists(select 1`+string(dueReviewRows)+`)`,
 		project, claim.RoleReviewer, completedBy).Scan(&due); err != nil {
@@ -30,6 +34,9 @@ func (s *Postgres) HasDeferredReviewRows(ctx context.Context, tx pgx.Tx, project
 }
 
 func (s *Postgres) DeferredReviewRows(ctx context.Context, tx pgx.Tx, project string, completedBy time.Time) ([]PhaseRow, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select `+phaseColumns+string(dueReviewRows)+` order by issue, step_task`, project, claim.RoleReviewer, completedBy)
 	if err != nil {
 		return nil, fmt.Errorf("list due technical reviews: %w", err)
