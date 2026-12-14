@@ -174,6 +174,14 @@ const engineCostGrowth = 7.6
 // that stopped there would show no margin between the verdict and the cost it must catch.
 const engineCostControlMargin = 1.1
 
+// engineCostShortReading is the thread CPU time under which a size's reading is the least of
+// engineCostShortReadings: such a window holds one or a few calls, so one pause of the engine's
+// collector or compiler of a few milliseconds is most of it, while a longer reading spreads one
+// pause over many calls. The rule holds for every size, so no failing ratio triggers a reading.
+const engineCostShortReading = 10 * time.Millisecond
+
+const engineCostShortReadings = 3
+
 // engineCostRows holds each engine cost row's leaves, which its child finds by shape and
 // operation. Each leaf's operation calls the editor's engine through the server's adapter.
 var engineCostRows = map[string]func() []countedShape{
@@ -293,11 +301,12 @@ func refusedAtItsBound(err error) bool {
 // down to it from the largest where the series runs from the top (countedShape.seriesFromTop), while
 // the body stays within the most a document may hold (MaxDocumentBytes) and within the leaf's own end
 // (countedShape.seriesEnd), and answers the first size that cost more than engineCostGrowth times
-// the CPU time of a quarter of it, or "". Each size is read once, and a passing series logs its
-// largest ratio. Each size's log line also holds the elapsed time of the same calls, which the
-// verdict does not read. Each run checks its operation's outcome. A refusal for the elements or
-// the nesting the document makes ends the series past the recorded sizes, and fails it within
-// them. A series that ends before four times its smallest size judged nothing, and fails, a
+// the CPU time of a quarter of it, or "". Each size is read once, or as the least of
+// engineCostShortReadings where its reading is under engineCostShortReading, and a passing series
+// logs its largest ratio. Each size's log line also holds the elapsed time of the same calls,
+// which the verdict does not read. Each run checks its operation's outcome. A refusal for the
+// elements or the nesting the document makes ends the series past the recorded sizes, and fails it
+// within them. A series that ends before four times its smallest size judged nothing, and fails, a
 // control's as well as a leaf's. A control calls the operation on the whole input once for each
 // smallest size it holds, and its series runs to four times its leaf's ends: a control is a
 // constructed workload, not the shape's input, and near the leaf's sizes each call's fixed cost
@@ -359,6 +368,11 @@ func engineCostSeries(t *testing.T, leaf countedShape, control bool) string {
 			}
 			t.Logf("engine CPU: %s: the operation's own bound ends the series at %d units, %d bytes: %v", leaf.name, size, characters, capped)
 			break
+		}
+		for again := 1; again < engineCostShortReadings && cpu < engineCostShortReading; again++ {
+			if next, nextWall, _ := engineCPU(t, leaf, size, step, reads); next < cpu {
+				cpu, wall = next, nextWall
+			}
 		}
 		t.Logf("engine CPU: %s: %d units, %d bytes: %v, elapsed %v", leaf.name, size, characters, cpu, wall)
 		sizes, cpus = append(sizes, size), append(cpus, cpu)
