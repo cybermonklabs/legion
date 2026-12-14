@@ -1755,16 +1755,17 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   claim write back with the delete and it is made again at the claim's next decision. The store's
   other refusal of the same delete — `the claim's row holds another delivery`, naming both the
   delivery asked for and the one the row holds — is not this one and writes no line of its own. It
-  means a write that rotated the delivery's id, an interruption or a take-back, committed after
-  its answer was cut off, so the store holds one delivery where the daemon's memory holds another.
-  That refusal fails the decision as any other store failure does, reaching the log as `supervise:
-  an event failed` with the store's message, and owes no write: read as a retirement already made
-  it would drop the delivery memory holds and leave the stored one pending and retired by nobody.
+  means a write that put another delivery on the claim's row, a newer task's among them, committed
+  after its answer was cut off, so the store holds one delivery where the daemon's memory holds
+  another. That refusal fails the decision as any other store failure does, reaching the log as
+  `supervise: an event failed` with the store's message, and owes no write: read as a retirement
+  already made it would drop the delivery memory holds and leave the stored one pending and
+  retired by nobody.
   The decision that met it is the one event lost. The daemon marks the delivery its memory holds
-  unwritten, so it writes that delivery over the row the rotation left, at the latest at the
+  unwritten, so it writes that delivery over the row the other write left, at the latest at the
   claim's next decision, and the retirement that follows it, once the task's turn is over, finds
   it under the id memory holds; the claim decides every event after the one the refusal cost, and
-  no restart is needed to bring the row and memory together. A person's decision the rotated row
+  no restart is needed to bring the row and memory together. A person's decision the other row
   held is not lost: the tree's next start or catch-up names it again, at worst a second time.
 - **`supervise: a claim write the database did not take was made`** at Info, with `store=` (the
   store method that landed), is the close of that story: the owed write landed, and the row says
@@ -1835,15 +1836,15 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   the task is retired once and nothing more is logged. Nothing to do; the next line says when no
   result came.
 - **`supervise: no result came for a task whose confirmation was in doubt; it is taken back and
-  goes out again`** at Info, with `delivery=` (the delivery in doubt), `sentAs=` (the id the task
-  holds once the take-back returns: the new id, or the id it kept where the take-back's write
-  failed) and `event=` (as above), means no result of that task came within
+  goes out again`** at Info, with `delivery=` (the delivery in doubt, which keeps its id) and
+  `event=` (as above), means no result of that task came within
   `worker_rpc_timeout_seconds` after the turn's end as the daemon sees it (the hello, for a claim
   whose turn ended while the daemon was down), or by the end of the write window after a refused
   write if that is later, so the daemon took the task back and sends it again. The line records
-  that decision: a pause, a held suspension or an answered update round holds the send, a busy
-  answer or a rewrite at the send gives the task another id, and a refused write of the take-back
-  logs the line again for the same delivery. The agent may get the task twice; it never loses it.
+  that decision: a pause, a held suspension or an answered update round holds the send, and a
+  refused write of the take-back logs the line again for the same delivery. A shim that still
+  holds the delivery answers the send from its record, the turn's result included, so the agent
+  does not run the task twice; it never loses it.
   Nothing to do unless the line repeats for the same `delivery=`, the second time with
   `event=refused claim write`, which points at a refused write.
 - **`supervise: a turn started`** and **`supervise: a turn ended`** at Info, each with the claim

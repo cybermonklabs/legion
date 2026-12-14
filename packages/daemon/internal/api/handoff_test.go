@@ -1921,21 +1921,19 @@ func (c *turnClock) fire(after time.Duration) int {
 // it is handoff_complete, is accepted. The tester served an entry of its phase before this one, so
 // the completion is the new task's only once the turn confirms that task. The task's prompt is
 // acknowledged, Oh My Pi's pre-turn work outlasts the daemon's five-second wait, which takes the
-// task back under a new id, and the turn starts late; a busy re-send of the task lands while it
-// runs. Before, the late start confirmed nothing and every completion was refused as the earlier
-// task's (HANDOFF_STALE_ASSIGNMENT when the case was measured, HANDOFF_STALE_ENTRY since) until a
-// relaunch. Now the start is matched to the first prompt, still
-// outstanding (supervise's Machine.outstanding), and the re-send's busy answer takes back nothing
-// of that turn, in both orders the harness can give one event at a time: the re-send refused at
-// its send after the turn's start, and the re-send acknowledged and then answered busy, by a late
-// refusal or by its result.
+// task back under its id, and the turn starts late; a re-send of the task lands while it runs.
+// Before, the late start confirmed nothing and every completion was refused as the earlier task's
+// (HANDOFF_STALE_ASSIGNMENT when the case was measured, HANDOFF_STALE_ENTRY since) until a
+// relaunch. Now the start is matched to the first prompt, still outstanding (supervise's
+// Machine.outstanding), and the re-send takes back nothing of that turn, whether the shim answers
+// it from its record of the first prompt or the agent refuses it busy at its send.
 func TestACompletionInALateTurnWithABusyResendIsAccepted(t *testing.T) {
 	// Oh My Pi's busy answer as the stream hands it on: its words for the log, and the outcome the
 	// stream minted from its code, which is all the daemon decides by.
 	const busy = "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion."
 	for _, tc := range []struct {
 		name string
-		// resend is the busy re-send of the task under id, landing in the late turn.
+		// resend is the re-send of the task under its id, landing in the late turn.
 		resend func(t *testing.T, machine *supervise.Machine, token claim.Token, id string)
 	}{
 		{name: "the re-send refused at its send, after the turn's start", resend: func(t *testing.T, machine *supervise.Machine, token claim.Token, id string) {
@@ -1945,22 +1943,10 @@ func TestACompletionInALateTurnWithABusyResendIsAccepted(t *testing.T) {
 				t.Fatalf("refuse the re-send: %v", err)
 			}
 		}},
-		{name: "the re-send acknowledged, then refused late", resend: func(t *testing.T, machine *supervise.Machine, token claim.Token, id string) {
+		{name: "the re-send answered from the shim's record, after the turn's start", resend: func(t *testing.T, machine *supervise.Machine, token claim.Token, id string) {
 			t.Helper()
 			if err := machine.Handle(context.Background(), supervise.PromptAcked{Claim: token, Generation: machine.Claim().Generation, DeliveryID: id}); err != nil {
 				t.Fatalf("acknowledge the re-send: %v", err)
-			}
-			if err := machine.Handle(context.Background(), supervise.StreamLateRefusal{Claim: token, DeliveryID: id, Error: busy, Outcome: runtime.OutcomeAgentBusy}); err != nil {
-				t.Fatalf("refuse the re-send late: %v", err)
-			}
-		}},
-		{name: "the re-send acknowledged, then answered busy by its result", resend: func(t *testing.T, machine *supervise.Machine, token claim.Token, id string) {
-			t.Helper()
-			if err := machine.Handle(context.Background(), supervise.PromptAcked{Claim: token, Generation: machine.Claim().Generation, DeliveryID: id}); err != nil {
-				t.Fatalf("acknowledge the re-send: %v", err)
-			}
-			if err := machine.Handle(context.Background(), supervise.StreamPromptResult{Claim: token, DeliveryID: id, Error: busy, Outcome: runtime.OutcomeAgentBusy}); err != nil {
-				t.Fatalf("answer the re-send busy: %v", err)
 			}
 		}},
 	} {
@@ -1993,8 +1979,8 @@ func TestACompletionInALateTurnWithABusyResendIsAccepted(t *testing.T) {
 				t.Fatalf("fired %d waits for the prompt's turn, want the one its acknowledgement armed", fired)
 			}
 			resend := machine.Claim().Pending.ID
-			if resend == first {
-				t.Fatalf("pending after the wait ran out is still %s, want the task taken back under an id of its own", first)
+			if resend != first {
+				t.Fatalf("pending after the wait ran out is %s, want the task waiting under its id %s", resend, first)
 			}
 
 			if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: tester.token}); err != nil {

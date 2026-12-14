@@ -140,6 +140,92 @@ func TestTheDeliveryDedupeReproducesTheShimsBehaviour(t *testing.T) {
 			},
 		},
 		{
+			// OMP took the prompt and its result says no turn ran: nothing will ever start for
+			// it, so the record goes and the daemon's next send of the same id reaches OMP.
+			name: "a result that ran no turn drops the delivery, and the same id starts over",
+			steps: []step{
+				{daemon: from("r1", "d1"), wantForward: true},
+				{agent: ack("r1")},
+				{agent: PromptResult{ID: "r1", AgentInvoked: false, Error: &PromptError{Message: "no model"}}},
+				{daemon: from("r2", "d1"), wantForward: true},
+			},
+		},
+		{
+			// A prompt OMP finished locally completes on its response (data.agentInvoked false),
+			// with no prompt_result behind it, so that response drops the record as well.
+			name: "an acknowledgement that says no turn ran drops the delivery, and the same id starts over",
+			steps: []step{
+				{daemon: from("r1", "d1"), wantForward: true},
+				{agent: Response{ID: "r1", Command: TypePrompt, Success: true, Data: []byte(`{"agentInvoked":false}`)}},
+				{daemon: from("r2", "d1"), wantForward: true},
+			},
+		},
+		{
+			// The turn ran and ended in a provider error, and the daemon sends the same task to
+			// this session again: that send reaches OMP.
+			name: "a result of a turn that ended in an error drops the delivery, and the same id starts over",
+			steps: []step{
+				{daemon: from("r1", "d1"), wantForward: true},
+				{agent: ack("r1")},
+				{agent: AgentStart{}},
+				{agent: AgentEnd{}},
+				{agent: PromptResult{ID: "r1", AgentInvoked: true, Status: "error", Error: &PromptError{Message: "overloaded", HTTPStatus: 529, Retryable: true}}},
+				{daemon: from("r2", "d1"), wantForward: true},
+			},
+		},
+		{
+			// A turn that ran to its result is the task's: a later send of the same id is answered
+			// from the record and never reaches OMP, and the record replays the result under the
+			// later send's request id, so a daemon that missed the turn learns how it ended.
+			name: "a result of a turn that ran keeps the delivery, and a retry replays the turn and its result",
+			steps: []step{
+				{daemon: from("r1", "d1"), wantForward: true},
+				{agent: ack("r1")},
+				{agent: AgentStart{}},
+				{agent: AgentEnd{}},
+				{agent: PromptResult{ID: "r1", AgentInvoked: true, Status: "completed"}},
+				{
+					daemon:      from("r2", "d1"),
+					wantForward: false,
+					wantOut: []Frame{ack("r2"), AgentStart{DeliveryID: "d1"}, AgentEnd{},
+						PromptResult{ID: "r2", AgentInvoked: true, Status: "completed"}},
+				},
+			},
+		},
+		{
+			// A turn already running when the prompt went out is not the prompt's, so no start is
+			// attributed to it, but its result still says the prompt's work is over: a retry gets
+			// the answer and the result.
+			name: "a result of a prompt whose start was never attributed is replayed with the answer",
+			steps: []step{
+				{agent: AgentStart{}},
+				{daemon: from("r1", "d1"), wantForward: true},
+				{agent: ack("r1")},
+				{agent: AgentEnd{}},
+				{agent: AgentStart{}},
+				{agent: AgentEnd{}},
+				{agent: PromptResult{ID: "r1", AgentInvoked: true, Status: "completed"}},
+				{
+					daemon:      from("r2", "d1"),
+					wantForward: false,
+					wantOut:     []Frame{ack("r2"), PromptResult{ID: "r2", AgentInvoked: true, Status: "completed"}},
+				},
+			},
+		},
+		{
+			// A result names its prompt by request id. One for a request of another delivery says
+			// nothing of the one the shim carries now.
+			name: "a result of another delivery's prompt keeps the delivery in hand",
+			steps: []step{
+				{daemon: from("r1", "d1"), wantForward: true},
+				{agent: ack("r1")},
+				{daemon: from("r2", "d2"), wantForward: true},
+				{agent: ack("r2")},
+				{agent: PromptResult{ID: "r1", AgentInvoked: false}},
+				{daemon: from("r3", "d2"), wantForward: false, wantOut: []Frame{ack("r3")}},
+			},
+		},
+		{
 			// :376 records whether a turn was already running when the prompt went out, and
 			// :278 only attributes a start to the delivery when it was not. A foreign turn's
 			// agent_start never advances someone else's delivery to started, so a retry replays

@@ -69,11 +69,11 @@ const (
 // (currentWorkingCopy, Deps.WorkingCopy), so every send names the directory the answer gives at
 // that send: the first send of a task composed for another directory, and a resend after a send
 // the transport lost, which went out before the answer moved. The task it writes is persisted
-// before it goes, under a new id, so a restart reads what was sent and the shim forwards the new
-// text. An answer that fails sends nothing and drops nothing: the task waits, charged nothing, and
-// the next trigger sends it naming the answer's directory. The task of the retro Legion runs after
-// an issue's close names no phase and opens with the same line, composed at the close, so it is
-// asked as a phase's is. Any other task of no phase, an operator's own, is never asked about.
+// before it goes, under the id it keeps, so a restart reads what was sent. An answer that fails
+// sends nothing and drops nothing: the task waits, charged nothing, and the next trigger sends it
+// naming the answer's directory. The task of the retro Legion runs after an issue's close names no
+// phase and opens with the same line, composed at the close, so it is asked as a phase's is. Any
+// other task of no phase, an operator's own, is never asked about.
 func TestEverySendOfAPhaseTaskNamesTheWorkingCopyTheAnswerGivesAtThatSend(t *testing.T) {
 	ready := func(t *testing.T, answer *workingCopyAnswer) *harness {
 		h := newBareHarness(t)
@@ -93,9 +93,9 @@ func TestEverySendOfAPhaseTaskNamesTheWorkingCopyTheAnswerGivesAtThatSend(t *tes
 		}
 		p := h.pending()
 		stored, ok := h.store.delivery(testToken)
-		if p.Task != workingCopyTask(movedDirectory) || !ok || stored.Task != p.Task || stored.ID != p.ID || p.ID == task.ID {
-			t.Fatalf("the delivery after the send = %+v, stored %+v (%v); want the task naming %s, persisted, under a new id",
-				p, stored, ok, movedDirectory)
+		if p.Task != workingCopyTask(movedDirectory) || !ok || stored.Task != p.Task || stored.ID != p.ID || p.ID != task.ID {
+			t.Fatalf("the delivery after the send = %+v, stored %+v (%v); want the task naming %s, persisted, under its id %s",
+				p, stored, ok, movedDirectory, task.ID)
 		}
 	}
 
@@ -148,9 +148,9 @@ func TestEverySendOfAPhaseTaskNamesTheWorkingCopyTheAnswerGivesAtThatSend(t *tes
 			t.Fatalf("the retro's task was sent as %q, naming the directory it was composed for at the close; want %q", sent, want)
 		}
 		p := h.pending()
-		if stored, ok := h.store.delivery(testToken); !ok || stored.Task != p.Task || stored.ID != p.ID || p.ID == retro.ID || p.RetroRun != retro.RetroRun {
-			t.Fatalf("the retro's delivery after the send = %+v, stored %+v (%v); want the task naming %s, persisted under a new id, still of run %d",
-				p, stored, ok, movedDirectory, retro.RetroRun)
+		if stored, ok := h.store.delivery(testToken); !ok || stored.Task != p.Task || stored.ID != p.ID || p.ID != retro.ID || p.RetroRun != retro.RetroRun {
+			t.Fatalf("the retro's delivery after the send = %+v, stored %+v (%v); want the task naming %s, persisted under its id %s, still of run %d",
+				p, stored, ok, movedDirectory, retro.ID, retro.RetroRun)
 		}
 	})
 

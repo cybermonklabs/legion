@@ -5,8 +5,10 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -69,10 +71,10 @@ type RetroRun uint64
 // retroWakeTaskPrefix starts the delivery id of the task of a retro's wake of a tree root's
 // architect (record.SuperviseRequest.RetroWake): the wake a finding of a retro after a close brings
 // that architect back for. The task names no phase, no run, no entry, no look and no retro run, so
-// the id is the one record of what it is, as the relaunch's prefix is (relaunchTaskPrefix), and
-// every take-back keeps it (rotateTaskID). Two readers ask it: the send, which drops the task once
-// its tree takes such a wake no more (sendPending, Deps.RetroWakeHolds), and the workflow's end of
-// a tree's last retro after a close, which leaves an architect holding one to its idle release
+// the id is the one record of what it is, as the relaunch's prefix is (relaunchTaskPrefix), and the
+// delivery keeps that id for as long as it waits. Two readers ask it: the send, which drops the task
+// once its tree takes such a wake no more (sendPending, Deps.RetroWakeHolds), and the workflow's end
+// of a tree's last retro after a close, which leaves an architect holding one to its idle release
 // rather than suspend it (Delivery.RetroWake).
 const retroWakeTaskPrefix = "retro-wake:"
 
@@ -132,16 +134,18 @@ func (p PhaseCompletion) Matches(session string, generation uint64, current phas
 // judged by wherever the claim has a run behind it; a claim that has served no run at all is
 // working the one task it holds whether or not that mark is set (Claim.ServingRun).
 //
-// The id is the daemon's and travels on the prompt frame; a shim that sees the same id twice
-// answers it without a second turn. The id is kept across a send that failed in transit, so a
-// retry is recognised, and rotated after a prompt that was acknowledged and started no turn, so
-// the retry is a new prompt rather than an echo of the acknowledged one.
+// The id is the daemon's and travels on the prompt frame. It names the task entry, and the
+// delivery keeps it across every send, take-back and rewrite of its text, so one task is never two
+// prompts the agent could run twice: a shim that holds the id answers a send of it from its record
+// without a second turn (shimwire's Dedupe), and forgets it once Oh My Pi's answer leaves the task
+// still to do — a refusal, an answer or a result that ran no turn, a turn that ended in an error —
+// so the send that follows reaches Oh My Pi as a real prompt.
 //
 // Phase is the issue phase the task was queued for, which is what says whether the task is still
-// the work to do: it is carried here, persisted, because the id is rewritten by that rotation and
-// the task text is the workflow's to write. A delivery of no phase — an operator's own, an
-// architect's — is never dropped for the phase its issue reaches, and a suspension does not take
-// it either: it waits the suspension out and goes on the resume (settle).
+// the work to do: it is carried here, persisted, because the task text is the workflow's to write.
+// A delivery of no phase — an operator's own, an architect's — is never dropped for the phase its
+// issue reaches, and a suspension does not take it either: it waits the suspension out and goes on
+// the resume (settle).
 type Delivery struct {
 	ID   string
 	Task string
@@ -328,6 +332,14 @@ type Delivery struct {
 	// (takeBackConfirmation, takeBackInterrupted), so the result of an earlier confirmation never
 	// backs a later one.
 	Ran bool
+	// ShimRecord is what this delivery's last write knew of the shim's record of its id
+	// (Machine.shimCopy, shimRecord), the zero value where it knew of none: the shim answers every
+	// prompt of an id it holds from the record of the first, so the agent read that record's news,
+	// and a machine built from the row (a daemon start, the read after a refused claim write)
+	// credits a confirmation with exactly that news, or with none where it may differ. A prompt
+	// goes out only after the write of the News it carries, so a prompt no write of the row saw
+	// carried the row's own News.
+	ShimRecord ShimRecord
 	// NewsOnly says the task was queued for news of the approved design alone
 	// (RequestDeliver.NewsOnly, the daemon's news-only start). It names its member's phase and run,
 	// so that it is dropped once that step no longer stands (stepStands), but it is no task of
@@ -529,7 +541,7 @@ type sentences struct{ abandoned, ended bool }
 //     read put it back (reportedProcess), told by the confirmation that told it. Where the
 //     death's take-back was refused, the result of that confirmation's prompt that takes the
 //     task back, a provider error or one that ran no turn, takes that telling back too
-//     (takeBackPending, moveTelling), so the retry tells that end in its own sentence, with its
+//     (takeBackPending, untellBy), so the retry tells that end in its own sentence, with its
 //     background work, and with its death kind's out-of-memory note where the task carries that
 //     end's out-of-memory mark (the item above), as with no false death.
 //   - A task a death the daemon judged of its process took back, sent again to that same process
@@ -556,7 +568,7 @@ type sentences struct{ abandoned, ended bool }
 //     carries no provider-error note and no retry for that prompt. The sentence of a task sent
 //     again is that task's alone, and only while the process it went to again lives: a task of
 //     another id never carries it, a prompt of the task that comes to nothing, or a send that
-//     rewrites it for its news, moves the mark to the id the task takes (takeBackPending,
+//     rewrites it for its news, leaves the mark on the id the task keeps (takeBackPending,
 //     rewritePending), a turn that runs the task's prompt to its result and the task's retirement
 //     end the mark (promptResulted, retirePending), and so does the let-go of the process
 //     (letGo), so the next process's prompt carries none.
@@ -681,7 +693,7 @@ func pendingID(p *Delivery) string {
 // A request whose entry the claim has already been queued a task of — an Entry at or below the
 // entry of the request's role the claim was given (Claim.GivenEntryOf: GivenEntry for the claim's
 // own role, its RoleEntries for another) — is accepted and queues nothing, whether that delivery
-// is still pending, was taken back under a new id, or has been retired: that entry's work was given
+// is still pending, was taken back, or has been retired: that entry's work was given
 // once, and a second row carrying it must not give it again. The rows that carry one entry twice
 // are a row written while an older row of the same entry was leased, and a row run again after a
 // failure that followed its delivery or a crash before the row finished. The entry is weighed
@@ -1205,7 +1217,7 @@ func (c Claim) openRoundHoldsTask() bool {
 // deploy gets the round's Envoy ask as well. A claim that has answered its open round reaches no
 // drop here (answeredOpenRound): the task waits for the round's end, which takes back an ask of
 // that round (dropUpdateTask), and the send after the end drops an ask of any other round here.
-// The delivery id names the round, and keeps it across every take-back (rotateTaskID), so an ask
+// The delivery id names the round, and the delivery keeps it across every take-back, so an ask
 // whose turn a death cut off comes back still an ask and is dropped here rather than sent again.
 // That drop and the phase check's are one shape below, and both leave through the answer every
 // drop of a delivery gives the mark armed for it (answerAskFirstAfterDrop).
@@ -1362,21 +1374,6 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	// (currentNews) rewrites the delivery and sends nothing.
 	if !m.sessionHeld(ctx, *p) {
 		return nil
-	}
-	// No prompt goes out under an id a prompt's result has already answered (Machine.resulted).
-	// Every answer that keeps the task takes it back under a new id first (takeBackPending), but a
-	// take-back whose write the store did not take keeps the id it could not move the task from,
-	// and the shim answers a prompt it has a record of from that record, without a second turn
-	// (shimwire's dedupe): a retry sent under that id would be answered by the turn that already
-	// ended, its replayed acknowledgement and turn taken for a retry that never ran. So the task is
-	// taken back again here, and goes under the id that take-back gives it once the store has taken
-	// it; while the store takes nothing, the task waits under the old id and nothing is sent.
-	if p.ID == m.resulted {
-		if err := m.takeBackPending(ctx, taskRead); err != nil {
-			m.log.Warn("supervise: the task still carries the id of a prompt whose result came, and its new id was not written; it waits rather than go under the old one",
-				"delivery", p.ID, "error", err)
-			return err
-		}
 	}
 	// A root architect's task of a run (asksRoot) is one of the two deliveries the question a
 	// restart left never answers (the other is below): such a task may be one nobody has ever
@@ -1705,14 +1702,11 @@ func (m *Machine) rootHears(ctx context.Context, d Delivery) (bool, error) {
 // gives it again. A task that carries news of the approved design is narrowed in the start's own
 // text, which its news follows, and the answer renders both again through the one render a send of
 // news goes through, so the news it carries is exactly what its text names and no later send
-// renders a released decision from the text the start wrote. The id is kept where the rewrite
-// leaves the news as it was (renderedID), which is a task that carries no news: it is this
-// delivery, under the row that queued it, and a send under that id that reached the agent before
-// is one the shim answers from its record, so the agent keeps the text it read then, which named
-// more than the rewrite or told an item as the record held it then. A task that carries news holds
-// its text in that news (record.DeliveryNews.Task), so every rewrite of it changes the news and
-// takes a new id. The narrowed task is persisted before it is sent, so a restart reads the same
-// task this send carried.
+// renders a released decision from the text the start wrote. The id is kept (Delivery): a send
+// under it that reached the agent before is one the shim answers from its record, so the agent
+// keeps the text it read then, and the news a confirmation credits is what the shim's record
+// carries (Machine.shimCopy). The narrowed task is persisted before it is sent, so a restart reads
+// the same task this send carried.
 func (m *Machine) currentRootTask(ctx context.Context) (bool, error) {
 	p := m.claim.Pending
 	if m.deps.RootTask == nil {
@@ -1730,65 +1724,32 @@ func (m *Machine) currentRootTask(ctx context.Context) (bool, error) {
 			"delivery", p.ID, "issue", m.claim.Issue, "run", p.Generation)
 		return false, m.retirePending(ctx)
 	}
-	was := p.ID
-	id := renderedID(was, news, p.News)
-	if err := m.rewritePending(ctx, id, task, kept, news); err != nil {
+	if err := m.rewritePending(ctx, task, kept, news); err != nil {
 		return false, err
 	}
 	if len(p.Resume) > 0 {
 		m.log.Info("supervise: the resume task is written from the record as it stands at this send",
-			"delivery", id, "was", was, "issue", m.claim.Issue, "run", p.Generation)
+			"delivery", p.ID, "issue", m.claim.Issue, "run", p.Generation)
 		return true, nil
 	}
 	m.log.Info("supervise: this held task is written again as the record stands at this send, without any item that is no longer this tree's to tell now",
-		"delivery", id, "was", was, "issue", m.claim.Issue, "run", p.Generation)
+		"delivery", p.ID, "issue", m.claim.Issue, "run", p.Generation)
 	return true, nil
 }
 
-// renderedID is the id a held task takes when a send rewrites it with news, held being the news
-// it carried under was: the same id where the news is the same, and a new one (rotateTaskID) where
-// it is not. A delivery id names one rendering of the news, and never two (currentNews says why).
-func renderedID(was string, news, held []byte) string {
-	if bytes.Equal(news, held) {
-		return was
-	}
-	return rotateTaskID(was)
-}
-
-// rewritePending writes the pending delivery back under id with task as its text, and kept and
-// news as the decisions and the news it carries, then holds that delivery in memory: the one
-// persist-and-swap of a held task read again at its send (currentRootTask, currentTaskText for a
-// task that carries no news, currentNews, currentWorkingCopy), each of which keeps its own rule for
-// when to rewrite and when to retire. Its callers render the task's text and its news together, so
-// news is always what task names. The write comes first, so a restart reads the task the send that
-// follows carries, and a failed write leaves memory as the record holds it.
-//
-// A rewrite under a new id (renderedID) takes the mark of a task sent again to a process a read
-// found running with it (EndedWork.SentAgain), as a take-back does (takeBackPending): the task is
-// the same one, and the prompt the send makes of it says again that it is sent again because the
-// daemon read the process wrongly as ended. The claim then goes with the delivery in one write,
-// and a write that fails leaves the mark on the id the task keeps.
-func (m *Machine) rewritePending(ctx context.Context, id, task string, kept, news []byte) error {
+// rewritePending writes the pending delivery back with task as its text, and kept and news as the
+// decisions and the news it carries, then holds that delivery in memory: the one persist-and-swap
+// of a held task read again at its send (currentRootTask, currentTaskText for a task that carries
+// no news, currentNews, currentWorkingCopy), each of which keeps its own rule for when to rewrite
+// and when to retire. Its callers render the task's text and its news together, so news is always
+// what task names. The write comes first, so a restart reads the task the send that follows
+// carries, and a failed write leaves memory as the record holds it.
+func (m *Machine) rewritePending(ctx context.Context, task string, kept, news []byte) error {
 	next := *m.claim.Pending
-	was := next.ID
-	next.ID, next.Task, next.Kept, next.News = id, task, kept, news
-	again := id != was && m.claim.EndedWork.SentAgain == was
-	method := "PutDelivery"
-	var err error
-	if again {
-		stored := m.stored()
-		stored.EndedWork.SentAgain = id
-		method = "PutClaimAndDelivery"
-		err = m.putClaimAndDelivery(ctx, stored, next)
-		m.recorded(ctx, err)
-	} else {
-		err = m.putDelivery(ctx, next)
-	}
-	if m.saved(m.writeFailed(method, err)) != nil {
+	next.Task, next.Kept, next.News = task, kept, news
+	err := m.putDelivery(ctx, next)
+	if m.saved(m.writeFailed("PutDelivery", err)) != nil {
 		return err
-	}
-	if again {
-		m.claim.EndedWork.SentAgain = id
 	}
 	*m.claim.Pending = next
 	return nil
@@ -1813,10 +1774,10 @@ func (m *Machine) rewritePending(ctx context.Context, id, task string, kept, new
 // currentNews renders it and writes the two together, so no failure between them leaves a task
 // on record whose news its text does not name.
 //
-// The id is kept, as currentRootTask keeps it across a rewrite of the text: a send under that id
-// that reached the agent before is one the shim answers from its record, and the agent then keeps
-// the start task it already read. A task taken back from a turn carries a new id already
-// (rotateTaskID), so its send is a new prompt.
+// The id is kept, as every rewrite of the task keeps it (Delivery): a send under that id that
+// reached the agent before is one the shim answers from its record, and the agent then keeps the
+// start task it already read. A task taken back from a turn its process could not finish goes to
+// the relaunched process, whose shim holds no record, so that send is a real prompt.
 //
 // The retro's task ends with the owner's part, as a step's start does (workflow's retroTask), and
 // it waits as a step's start waits: for the ready of the process its start brings back (an
@@ -1845,7 +1806,7 @@ func (m *Machine) currentTaskText(ctx context.Context) (Delivery, error) {
 		next.Task, next.News = task, news
 		return next, nil
 	}
-	if err := m.rewritePending(ctx, p.ID, task, p.Kept, news); err != nil {
+	if err := m.rewritePending(ctx, task, p.Kept, news); err != nil {
 		return Delivery{}, err
 	}
 	return *m.claim.Pending, nil
@@ -1865,26 +1826,16 @@ func (m *Machine) currentTaskText(ctx context.Context) (Delivery, error) {
 // acknowledged: a render here that adds an opening, before the restart's question is asked or for
 // a resend Oh My Pi answers busy, adds nothing to the copy of a prompt that went out before it.
 //
-// A rewrite that changes the news takes a new id (renderedID), so a delivery id names one
-// rendering of the news and never two. The acknowledgement of a prompt is what records the news it
-// carried (acked), and the shim answers a send under a delivery id it already holds from its own
-// record, without forwarding it to Oh My Pi (shimwire's Dedupe): the acknowledgement of such a
-// resend is the first send's, and the agent read the first send's text. A resend under the same id
-// carrying a new rendering would record news the agent never read — after a restart whose question
-// finds the agent out of the turn, or after the answer to the first send was lost on the way back
-// and the reconnect's hello sends the task again (refused keeps the id for that dedupe). Under a new
-// id the shim forwards the new rendering, so Oh My Pi either takes it or answers it busy, and what
-// is recorded is what it took. Keeping the first send's news for the id instead is not enough: the
-// daemon learns what a send carried only from its acknowledgement, and a lost acknowledgement leaves
-// it nothing to keep. The cost of the new id is a prompt sent twice where the earlier one's turn
-// still runs or already ran: told twice, never not at all. A restart's question that finds the
-// agent in the earlier prompt's turn confirms the task under the new id with the copy that prompt
-// carried, and that prompt's result is then fenced as another id's. That confirmation rests on the
-// agent's word alone, so it waits for a result of its own (Machine.restoredDoubt), which does not
-// come: the bound takes the task back, which ends that credit with the confirmation
-// (takeBackConfirmation, Delivery.credit), and the task goes out again carrying its news. A
-// rewrite of the text alone keeps the id, as currentRootTask's does: what a confirmation credits is
-// the news.
+// A rewrite keeps the id (Delivery), so one id can carry two renderings of the news, and the shim
+// answers a send under an id it already holds from its own record, without forwarding it to Oh My
+// Pi (shimwire's Dedupe): the acknowledgement of such a resend is the first send's, and the agent
+// read the first send's text — after a restart whose question finds the agent out of the turn, or
+// after the answer to the first send was lost on the way back and the reconnect's hello sends the
+// task again. So the news an acknowledgement records is not the rendering this send carries but
+// what the shim's record of the id carries, as far as this machine knows it (Machine.shimCopy,
+// promptCopy): the first rendering written under the id since the shim last forgot it, or none
+// where a later prompt of the id carried another rendering or this machine cannot say. A copy it
+// cannot say credits nothing, and the news is told again: told twice, never not at all.
 //
 // A task queued for its news alone that is left with nothing to say is not sent, and the answer
 // is false: sendPending retires it through the one exit every drop leaves by, which answers the
@@ -1896,8 +1847,7 @@ func (m *Machine) currentTaskText(ctx context.Context) (Delivery, error) {
 //
 // d is the held task as currentTaskText answers it, whose news can carry a later text of the
 // task's block that nothing wrote yet: the render reads it from d, and the one write here saves the
-// text and the news together. The id is judged against d's news, so a later text of the task's
-// block alone keeps it.
+// text and the news together.
 //
 // Nor is a resume task (Delivery.Resume) asked here: the start queued it with no text of its own,
 // so the news it carries follows an empty text, and a render of that alone would send the news
@@ -1919,13 +1869,11 @@ func (m *Machine) currentNews(ctx context.Context, d Delivery) (bool, error) {
 	if task == p.Task && bytes.Equal(news, p.News) {
 		return true, nil
 	}
-	was := p.ID
-	id := renderedID(was, news, d.News)
-	if err := m.rewritePending(ctx, id, task, p.Kept, news); err != nil {
+	if err := m.rewritePending(ctx, task, p.Kept, news); err != nil {
 		return false, err
 	}
 	m.log.Info("supervise: the news this task carries was read again from the record; the task is sent as it reads now",
-		"delivery", id, "was", was, "issue", m.claim.Issue)
+		"delivery", p.ID, "issue", m.claim.Issue)
 	return true, nil
 }
 
@@ -2301,19 +2249,19 @@ func (m *Machine) retroAfterCloseHolds(ctx context.Context, d Delivery) (bool, e
 //
 // The store's other refusal of a delete that removed no row — the claim's row holding a delivery
 // under another id (ErrOtherDelivery) — is no retirement already made, and is returned as the
-// failure it is. The row holds a delivery this machine is not retiring: a write that rotated the
-// id (interrupted, takeBackPending) had its answer cut off by the claim-write bound and
-// committed all the same, so the store holds the new delivery while memory holds the old. Read
-// as a retirement already made, it would drop the delivery memory holds and leave the stored one
-// behind, pending, unconfirmed and never retired, with the decisions it keeps never released.
+// failure it is. The row holds a delivery this machine is not retiring: a write that put another
+// delivery on the row had its answer cut off by the claim-write bound and committed all the same,
+// so the store holds that delivery while memory holds this one. Read as a retirement already
+// made, it would drop the delivery memory holds and leave the stored one behind, pending,
+// unconfirmed and never retired, with the decisions it keeps never released.
 //
 // So the decision fails, and the delivery memory holds is marked unsaved on the way out, because
 // the refusal says exactly what the row is missing: that delivery. The next settle writes it
 // before it retires anything (putClaimAndPending), which puts the row back under memory's own id
-// — PutDelivery upserts on the claim token (internal/store's claims.go), so the row the rotation
-// left is the one it writes over — and the retirement that follows it, where that settle
-// retires at all, then finds the delivery it is of. What the rotated row held of the decisions
-// it keeps is held under an id no row carries any more, and a hold whose delivery is not stored
+// — PutDelivery upserts on the claim token (internal/store's claims.go), so the row the other
+// write left is the one it writes over — and the retirement that follows it, where that settle
+// retires at all, then finds the delivery it is of. What the other row held of the decisions it
+// keeps is held under an id no row carries any more, and a hold whose delivery is not stored
 // unconfirmed counts for nothing (keptCounts in internal/record), so the tree's next start or
 // catch-up names those decisions again: at worst one is told twice, and none is lost.
 //
@@ -2510,12 +2458,11 @@ func (m *Machine) streaming(ctx context.Context, conn runtime.Conn) (streaming, 
 // later send (StartAt.Carried) and reads no mark.
 //
 // The news of the approved design this prompt carries is the pending delivery's own (d.News, as
-// sendPending's render and currentWorkingCopy left it), and nothing keeps a second copy of it:
-// every rendering takes a new id (currentNews, currentRootTask, currentWorkingCopy) and the fence
-// passes only an outcome of the pending id (fenceOutcome), so while this send is the pending
-// delivery's, the pending delivery's News is what it carries. Its acknowledgement records that
-// news with the prompt (acked), and a turn taken for the task's while the send is in flight
-// credits the same (turnAnswers).
+// sendPending's render and currentWorkingCopy left it). The id carries every rendering of the task
+// (Delivery), and the shim answers a send of an id it holds from its record, so the send records
+// what it carries against what the shim's record of the id may carry (Machine.shimCopy), and its
+// acknowledgement, and a turn taken for the task's while it is in flight, credit that record's
+// copy (promptCopy, acked, turnAnswers).
 func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	if err := m.currentWorkingCopy(ctx); err != nil {
 		return err
@@ -2535,7 +2482,8 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 		p.Prompted = true
 	}
 	send := &sending{id: d.ID, generation: generation}
-	m.send, m.helloDuringSend, m.heldSend = send, false, ""
+	m.send, m.helloDuringSend, m.heldSend, m.replaced = send, false, "", ""
+	m.shimCopy.wrote(d.ID, generation, d.News)
 	if seq := conn.Sequence(); seq > m.sentThrough {
 		m.sentThrough = seq
 	}
@@ -2594,10 +2542,9 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 // carries a line its process does not work in and none goes without one.
 //
 // A task the answer leaves as it is is sent as it is. One it rewrites is persisted before it is
-// sent, so a restart reads the task this send carries, under a new id (rotateTaskID): the shim
-// answers a send under an id it already holds from its own record without forwarding it
-// (shimwire's Dedupe), so an earlier send of this task under the same id, whose prompt named
-// another directory, would be the one the agent read.
+// sent, so a restart reads the task this send carries, under the id it keeps (Delivery). The line
+// changes where the process does, and a process the claim was relaunched into has a shim with no
+// record of the id, so the send reaches the agent naming the directory it works.
 func (m *Machine) currentWorkingCopy(ctx context.Context) error {
 	p := m.claim.Pending
 	if m.deps.WorkingCopy == nil || (p.Phase == "" && p.RetroRun == 0) || p.NewsOnly {
@@ -2610,13 +2557,11 @@ func (m *Machine) currentWorkingCopy(ctx context.Context) error {
 	if task == p.Task && bytes.Equal(news, p.News) {
 		return nil
 	}
-	was := p.ID
-	id := rotateTaskID(was)
-	if err := m.rewritePending(ctx, id, task, p.Kept, news); err != nil {
+	if err := m.rewritePending(ctx, task, p.Kept, news); err != nil {
 		return err
 	}
 	m.log.Info("supervise: the working copy this task names was written again for the process it goes to; the task is sent naming the workspace that process works",
-		"delivery", id, "was", was, "issue", m.claim.Issue)
+		"delivery", p.ID, "issue", m.claim.Issue)
 	return nil
 }
 
@@ -2702,7 +2647,7 @@ func (m *Machine) raiseBranchStart(ctx context.Context) {
 // (Delivery.message, Machine.carried), since the turn starting is the agent reading that prompt,
 // and it records the delivery whose confirmation told it (ToldBy). A confirmation later taken
 // back takes that telling back with it, so the next prompt carries the sentence again
-// (moveTelling); one a let-go takes back once the prompt's result has come keeps it
+// (untellBy); one a let-go takes back once the prompt's result has come keeps it
 // (interrupted). Neither is marked at the prompt's acknowledgement (acked): the pinned Oh My Pi
 // acknowledges a prompt at its admission and can then answer it busy, and a sentence marked told
 // there would never reach the agent, since the prompt sent after the busy answer would carry none.
@@ -2800,7 +2745,7 @@ const (
 //   - Otherwise, while a send of the pending task is in flight and no answer has made it moot
 //     (sendUnanswered), the turn is that send's (turnBySend; the INFRA-264 race, where the
 //     prompt's own turn starts before its acknowledgement), and its confirmation credits what that
-//     send carries, the pending delivery's own news (startSend says why that is the send's). A
+//     send carried to the agent, the copy of the shim's record of the pending id (promptCopy). A
 //     turn of another input's that starts while the send still reads the issue's mark of its
 //     start at the branch is taken the same way, and the send's own outcome takes it back with
 //     its credit wherever the prompt does not then run: a refused or lost send, a busy answer or a
@@ -2809,23 +2754,20 @@ const (
 //     wait for the task's own result (restoredResultDue, takeBackPending). Where the prompt does
 //     run, its news was read, so the credit stands.
 //   - A send in flight under another id, its answer still to come, carried another delivery's
-//     news, or this task's under an id it has left — a retired task that a newer one replaced
-//     while its send was out, or one taken back under a new id since — so the turn is taken for
-//     the task's (turnBySend), and credits nothing of it: told twice, never credited for a prompt
-//     that was not this delivery's.
+//     news — a retired task that a newer one replaced while its send was out — so the turn is
+//     taken for the task's (turnBySend), and credits nothing of it: told twice, never credited for
+//     a prompt that was not this delivery's.
 //   - A send whose answer has come (sending.resulted) is read as no send at all, under any id, so
 //     a turn that starts after that answer is the task's only by the bullet below. The answer has
 //     said what became of the prompt: a result that ran a turn says which turn that was
-//     (promptResulted), and a no-turn answer takes the task back under a new id (promptFailed,
-//     takeBackPending) or, where that write fails, leaves it under the send's own id with its
-//     confirmation cleared, so the pending task's own send is read by its answer too, not by its
-//     id alone. Taken for the task's, such a turn would confirm a task with nothing left to come
-//     that could take the confirmation back: a let-go in that turn would vouch for it
+//     (promptResulted), and a no-turn answer takes the task back (promptFailed, takeBackPending)
+//     with its confirmation cleared, so the pending task's own send is read by its answer, not by
+//     its id alone. Taken for the task's, such a turn would confirm a task with nothing left to
+//     come that could take the confirmation back: a let-go in that turn would vouch for it
 //     (confirmationInDoubt), and the end of the turn a busy answer named would retire the task as
 //     served (settle). A resend that an earlier prompt's result marked answered, that result's
-//     turn having ended in a provider error, is read the same way, though the resend's own turn
-//     can still run after that one: nothing confirms the task, the retry sends it again, and the
-//     resend's result is fenced, as when the resend's acknowledgement is read before that result.
+//     turn having ended in a provider error, is read the same way: nothing confirms the task, and
+//     the retry sends it again.
 //   - Otherwise the turn is taken for the task's while the wait for an acknowledged prompt's turn
 //     is armed (turnByTurnTimer), or while a restart's question stands for a task it may take
 //     (askFirst, askFirstNeverTakes; turnByQuestion), and it credits the copy the delivery holds:
@@ -2839,7 +2781,7 @@ func (m *Machine) turnAnswers() (news []byte, basis turnBasis) {
 	case m.awaitsResult():
 		return m.turnNews(), turnByPrompt
 	case m.sendUnanswered() && p != nil && m.send.id == p.ID:
-		return p.News, turnBySend
+		return m.promptCopy(p), turnBySend
 	case m.sendUnanswered():
 		return nil, turnBySend
 	}
@@ -2961,7 +2903,7 @@ func (m *Machine) settle(ctx context.Context) error {
 // sendUnproven is whether the pending task's confirmation is in doubt (confirmationInDoubt, which
 // reads the pending task, its confirmation and the successful result) and rests on nothing Oh My
 // Pi admitted: no acknowledged prompt of the task is outstanding, and either the task's own send is
-// still in flight, only held prompts are outstanding (awaitedPrompt's two states), or the
+// still in flight, a held prompt is outstanding (awaitedPrompt's two states), or the
 // confirmation is one no send or prompt of this machine's own can settle (restoredDoubtStands): a
 // build from the store found it with no result recorded, or the question a restart leaves made it
 // on the agent's word. A turn took the task for its own on the strength of a send whose answer has
@@ -2970,7 +2912,7 @@ func (m *Machine) settle(ctx context.Context) error {
 // the one reading of that rule there. A confirmation in doubt with no send of the task in flight
 // has no send to read, so the send is read only where there is one.
 func (m *Machine) sendUnproven() bool {
-	if !m.confirmationInDoubt() || slices.ContainsFunc(m.outstanding, func(o awaitedPrompt) bool { return !o.held }) {
+	if !m.confirmationInDoubt() || m.acknowledgedPrompt() {
 		return false
 	}
 	return m.awaitsResult() || (m.send != nil && m.send.id == m.claim.Pending.ID) || m.restoredDoubtStands()
@@ -3025,8 +2967,8 @@ const sentAgainTask = "This task is sent to you again because the daemon wrongly
 // sent again to that process, which a read found running (EndedWork.SentAgain): the record names
 // d's id. A task of another id is not, and neither is the task once a turn has run its prompt to
 // its result or once the process is let go, each of which ends the mark (promptResulted, letGo);
-// a prompt of the task that came to nothing, or a send that rewrote it for its news, moves the
-// mark to the id the task takes (takeBackPending, rewritePending). The record can be an earlier
+// a prompt of the task that came to nothing, or a send that rewrote it for its news, leaves the
+// mark on the id the task keeps (takeBackPending, rewritePending). The record can be an earlier
 // launch's end that the read put back (EndedWork.Earlier), so its launch says nothing here.
 func (c Claim) sentAgain(d Delivery) bool {
 	return c.EndedWork.SentAgain != "" && d.ID == c.EndedWork.SentAgain
@@ -3162,9 +3104,9 @@ func outOfMemoryNote(ended EndedWork) string {
 // interrupted takes back the pending task whose turn the claim's process can no longer finish — it
 // died, or a forced stop is about to end it — so the relaunched agent's ready sends it again: Oh My
 // Pi does not resume the turn itself. why names which, for the line it logs. The turn ran,
-// so the agent read the task and it keeps its read mark; it goes back unconfirmed under a new id
-// the new process's shim has no record of, marked Interrupted, so it is sent behind the sentence
-// of its interruption (message). outOfMemory says that end was the pod running out of memory,
+// so the agent read the task and it keeps its read mark; it goes back unconfirmed under its id,
+// which the new process's shim holds no record of, marked Interrupted, so it is sent behind the
+// sentence of its interruption (message). outOfMemory says that end was the pod running out of memory,
 // which adds outOfMemoryTask to what is sent; it is written on every call, true or false, so a
 // second interruption of the same task for another reason clears a note that no longer
 // describes it.
@@ -3173,8 +3115,8 @@ func outOfMemoryNote(ended EndedWork) string {
 // the task confirmed, is taken back as one whose turn still runs: no result has said that turn was
 // the task's (resultPending), and the process that would send it is going. A task no turn has
 // confirmed is left as it is: the relaunch sends it as it was. An older daemon's ask of an update
-// round is the one task the relaunch never sends: it keeps its round across the new id
-// (rotateTaskID), and sendPending drops it.
+// round is the one task the relaunch never sends: it keeps its id, which names its round, and
+// sendPending drops it.
 //
 // The taken-back task becomes the claim's only once its write has landed. A write that fails
 // leaves the task confirmed in memory as in the store, and the process is still recorded, so the
@@ -3192,20 +3134,19 @@ func outOfMemoryNote(ended EndedWork) string {
 // is concerned, and whose next settlement retires a task no turn ever finished. A take-back that
 // did land leaves the task unconfirmed, which settle retires in no state at all.
 //
-// A take-back that lands also marks the task, under its new id, as taken from a turn of the
-// process the claim records (Machine.cutTurnOf), and the let-go that follows records from that
-// mark that the task's turn was cut off, whatever the claim's state (recordEnd): the confirmation
-// it clears is what that let-go would otherwise read, and it reads that only where a turn still
-// runs. A decision that records its let-go before this take-back marks the task first, under the
-// id it holds (recordGoneEnd), and this moves the mark to the new id.
+// A take-back that lands also marks the task as taken from a turn of the process the claim records
+// (Machine.cutTurnOf), and the let-go that follows records from that mark that the task's turn was
+// cut off, whatever the claim's state (recordEnd): the confirmation it clears is what that let-go
+// would otherwise read, and it reads that only where a turn still runs. A decision that records
+// its let-go before this take-back marks the task first (recordGoneEnd).
 //
 // What the confirmation it clears told stays told (confirmCarrying) where the result of the prompt
 // it confirmed has come: that result says a turn ran the prompt, so the agent read the sentence the
-// prompt carried, and the let-go that cuts that turn off takes no telling back (moveTelling). A
+// prompt carried, and the let-go that cuts that turn off takes no telling back (untellBy). A
 // confirmation a turn took while the send of its prompt was still in flight, or while a prompt of
-// the task still waited on its result, may be another input's, and goes back to untold before the
-// id moves (untellInFlight, where that rule is), in the same write as the delivery when a telling
-// moved. The untelling stands in memory while that write is owed, since untold is the safe way
+// the task still waited on its result, may be another input's, and goes back to untold with the
+// confirmation (untellInFlight, where that rule is), in the same write as the delivery when a
+// telling moved. The untelling stands in memory while that write is owed, since untold is the safe way
 // round, and the claim's next write carries it; a write the rule refuses ends the decision with
 // the machine built again over the claim's row (settleRefusal), which holds the telling the store
 // holds. The record of the let-go that cut the turn off is new words, and is told by a prompt of
@@ -3218,15 +3159,14 @@ func outOfMemoryNote(ended EndedWork) string {
 // memory takes it once the write lands, as it takes TookBack. That is the untelling
 // untellInFlight makes while the prompt's result is awaited, for the case it cannot see: after a
 // restart this machine waits on no prompt of the task, and a read that finds the process running
-// would otherwise put back a record told by an id that no prompt carries any more. The marks the
+// would otherwise put back a record told by a confirmation the task no longer holds. The marks the
 // earlier end's take-back left on the task are saved for that read (EndedWork.TookBackEarlierTask,
 // TookBackEarlierOutOfMemory) where the task carries them and this daemon has taken no clean
 // result of the prompt this replaces: a turn that ran that prompt to its result was not
 // interrupted, so the task sent again after the read says nothing of an interruption. Both rules
 // read a clean result this daemon took since it started, since ranTask is memory only. After a
 // restart between that result and the death, this reads no clean result: it stores the record
-// untold and saves the marks, and the task sent again tells that end again with its interruption,
-// as where this take-back makes a result that comes after it stale (fence).
+// untold and saves the marks, and the task sent again tells that end again with its interruption.
 //
 // The claim's handshake gives back the same confirmation by the same reading (Claim.Handshake,
 // EntryHandshake.unconfirmed), where it was this task's: a turn that may be another input's is no
@@ -3257,7 +3197,7 @@ func (m *Machine) takeBackInterrupted(ctx context.Context, why string, outOfMemo
 	}
 	m.log.Warn("supervise: "+why+"; the task waits for the relaunch", "delivery", p.ID)
 	next := *p
-	next.ID, next.ConfirmedAt, next.Interrupted, next.OutOfMemory = rotateTaskID(p.ID), time.Time{}, true, outOfMemory
+	next.ConfirmedAt, next.Interrupted, next.OutOfMemory = time.Time{}, true, outOfMemory
 	// The confirmation goes, and with it the credit its copy held: the write ends it with the
 	// copy, where the turn's result had not yet made it final, and the relaunch's prompt carries
 	// the news again.
@@ -3265,11 +3205,11 @@ func (m *Machine) takeBackInterrupted(ctx context.Context, why string, outOfMemo
 	doubt := m.confirmationInDoubt()
 	untold := m.untellInFlight()
 	stored := m.stored()
-	// Store the new id and the earlier task's marks with the new delivery so a restart
-	// can undo the take-back: the death's record keeps an earlier launch's (EndedWork.Earlier),
-	// told or not, whose take-back may have marked this task. A prompt run to a clean result this
-	// daemon took (ran) was no interrupted turn, and a telling by the confirmation this clears
-	// with no such result goes back to untold, in a copy that memory takes once the write lands.
+	// Store the take-back and the earlier task's marks with the delivery so a restart can undo
+	// the take-back: the death's record keeps an earlier launch's (EndedWork.Earlier), told or
+	// not, whose take-back may have marked this task. A prompt run to a clean result this daemon
+	// took (ran) was no interrupted turn, and a telling by the confirmation this clears with no
+	// such result goes back to untold, in a copy that memory takes once the write lands.
 	e := &stored.EndedWork
 	keptEarlier := e.Died && e.Generation == m.claim.Generation && e.Earlier != nil
 	if keptEarlier {
@@ -3306,7 +3246,7 @@ func (m *Machine) takeBackInterrupted(ctx context.Context, why string, outOfMemo
 	m.claim.EndedWork.Earlier = stored.EndedWork.Earlier
 	m.forgetOutstanding()
 	m.clearRestoredDoubt()
-	m.cutTurnOf = next.ID
+	m.cutTurnOf, m.replaced = next.ID, next.ID
 	return method, nil
 }
 
@@ -3327,11 +3267,12 @@ const (
 const ordinaryEnd = false
 
 // markRead and clearReadMark are the only writers of the pending task's read mark: its
-// acknowledgement time (DeliveredAt) and the delivery id the acknowledged prompt carried
-// (MarkedBy) are set together and cleared together, so the prompt a late refusal is judged against
-// is always the one whose acknowledgement set the mark standing now. Each also records that a
-// prompt of this task went out (Delivery.Prompted), as the send itself does: an outcome of either
-// kind is proof that the agent was put to it.
+// acknowledgement time (DeliveredAt), the delivery id the acknowledged prompt carried (MarkedBy)
+// and the connection that acknowledgement came on (Machine.markedThrough, the connection the send
+// went through) are set together and cleared together, so the prompt a late refusal is judged
+// against is always the one whose acknowledgement set the mark standing now. Each also records
+// that a prompt of this task went out (Delivery.Prompted), as the send itself does: an outcome of
+// either kind is proof that the agent was put to it.
 //
 // clearReadMark is a prompt that came to nothing unread, so the copy of the news an unconfirmed
 // task holds (Delivery.Carried) goes back to that of the first prompt still outstanding, or to none
@@ -3339,10 +3280,12 @@ const ordinaryEnd = false
 // confirmation credited, which only that confirmation's own take-back moves.
 func (m *Machine) markRead(p *Delivery) {
 	p.DeliveredAt, p.MarkedBy, p.Prompted = m.deps.Clock.Now(), p.ID, true
+	m.markedThrough = m.sentThrough
 }
 
 func (m *Machine) clearReadMark(p *Delivery) {
 	p.DeliveredAt, p.MarkedBy, p.Prompted = time.Time{}, "", true
+	m.markedThrough = 0
 	m.copyTurnNews(p)
 }
 
@@ -3388,18 +3331,154 @@ func (d *Delivery) credit(news []byte) {
 	d.Carried, d.Ran = news, false
 }
 
-// awaitResult records id as a prompt of the pending task Oh My Pi acknowledged, whose result is
+// awaitResult records id as the prompt of the pending task Oh My Pi acknowledged, whose result is
 // still to come (Machine.outstanding), with news, the news of the approved design that prompt
-// carried. An id already held is held once, with the news its first acknowledgement reported: the
-// shim answers a prompt it has a record of without a second turn (shimwire's dedupe), so its
+// carried (promptCopy). An id already recorded keeps the news its first acknowledgement reported:
+// the shim answers a prompt it has a record of without a second turn (shimwire's dedupe), so its
 // acknowledgement can come twice for one prompt, and the agent read what the send the shim
-// forwarded carried. Every send under one id carries the same news (currentNews takes a new id for
-// a new rendering), so keeping the first is that rule's backstop.
+// forwarded carried.
 func (m *Machine) awaitResult(id string, news []byte) {
 	if m.outstandingPrompt(id) {
 		return
 	}
-	m.outstanding = append(m.outstanding, awaitedPrompt{id: id, news: news})
+	m.outstanding = &awaitedPrompt{id: id, news: news}
+}
+
+// shimCopy is what this machine knows of the news of the approved design that the shim's record
+// of a delivery id carries (Machine.shimCopy): the id, the generation of the process whose shim it
+// was sent to, the news of the first prompt of that id this machine wrote since the shim last
+// forgot it, whether every prompt of the id written since carried the same news (known), and
+// whether the shim holds that record for certain (stands): an acknowledgement of a prompt of the
+// id came while the copy was known, and the shim answered it, whether it forwarded the prompt or
+// answered from its record. The shim forwards the first prompt of an id it holds no record of and
+// answers every later one from that record (shimwire's Dedupe), so the agent read that first
+// prompt's news, whichever prompt of the id is acknowledged. The zero value knows of no record.
+type shimCopy struct {
+	id         string
+	generation uint64
+	news       []byte
+	known      bool
+	stands     bool
+}
+
+// ShimRecord is a delivery's stored form of the machine's copy of the shim's record of its id
+// (Delivery.ShimRecord, shimCopy): the generation of the process whose shim holds it, 0 for none;
+// the news it carries, where Known; and whether the shim holds it for certain (Stands).
+type ShimRecord struct {
+	Generation uint64
+	News       []byte
+	Known      bool
+	Stands     bool
+}
+
+// wrote records a prompt of id carrying news, written to the shim of the process of generation.
+// A prompt of an id the copy names no record of starts one. A later prompt of the same id that
+// carries other news leaves a record that stands as it is, since the shim answers that prompt from
+// it, and leaves any other record unknown, since the agent read one of the two and the
+// acknowledgement does not say which.
+func (c *shimCopy) wrote(id string, generation uint64, news []byte) {
+	if c.id != id || c.generation != generation {
+		*c = shimCopy{id: id, generation: generation, news: news, known: true}
+		return
+	}
+	if !c.stands && !sameNews(c.news, news) {
+		c.known = false
+	}
+}
+
+// acknowledged records an acknowledgement of a prompt of id from the shim of the process of
+// generation: where every prompt of the id since the record began carried the copy's news, the
+// shim holds a record carrying it, and answers every later prompt of the id from that record.
+func (c *shimCopy) acknowledged(id string, generation uint64) {
+	if c.id == id && c.generation == generation && c.known {
+		c.stands = true
+	}
+}
+
+// forgot is the shim's record of id gone: Oh My Pi's answer to a prompt of it left the task still
+// to do, which ends the record (shimwire's Dedupe), so the next prompt of id starts a new one.
+func (c *shimCopy) forgot(id string) {
+	if c.id == id {
+		*c = shimCopy{}
+	}
+}
+
+// forgetShimCopy is the shim's record of id gone (shimCopy.forgot). Where id is the pending
+// delivery's, its row still says what it said of the record, so the delivery is left unsaved for
+// the settle that ends this decision to write it (Delivery.ShimRecord): a daemon built from the row
+// would credit a turn with the news of a record the shim no longer holds.
+func (m *Machine) forgetShimCopy(id string) {
+	if m.shimCopy.id != id {
+		return
+	}
+	m.shimCopy.forgot(id)
+	if p := m.claim.Pending; p != nil && p.ID == id {
+		m.unsaved = true
+	}
+}
+
+// promptCopy is the news of the approved design an acknowledged prompt of the pending task p
+// carried to the agent, as a confirmation of that prompt's turn credits it: the news of the shim's
+// record of p's id where this machine knows it, none where a prompt of the id may carry other news
+// than the one the agent read, and p's own news where no prompt of p's id is recorded, as before
+// any send of it.
+func (m *Machine) promptCopy(p *Delivery) []byte {
+	c := m.shimCopy
+	if c.id != p.ID || c.generation != m.claim.Generation {
+		return p.News
+	}
+	if !c.known {
+		return nil
+	}
+	return c.news
+}
+
+// shimRecord is what a write of d records of the shim's record of d's id (Delivery.ShimRecord):
+// this machine's copy of it, where the copy names d's id in the claim's process, as it stands for
+// the next prompt of d, which carries d's News — unknown where the copy, not standing, carries
+// other news — and the zero value where the copy names none, so the next prompt starts the
+// record with d's own News.
+func (m *Machine) shimRecord(d Delivery) ShimRecord {
+	c := m.shimCopy
+	if c.id != d.ID || c.generation == 0 || c.generation != m.claim.Generation {
+		return ShimRecord{}
+	}
+	if c.stands || (c.known && sameNews(c.news, d.News)) {
+		return ShimRecord{Generation: c.generation, News: c.news, Known: true, Stands: c.stands}
+	}
+	return ShimRecord{Generation: c.generation}
+}
+
+// sameNews is whether two encodings of news of the approved design say the same thing: the store's
+// jsonb column gives back what a render wrote with its keys reordered and its spaces dropped, so a
+// delivery read back from the store carries the same news in other bytes.
+func sameNews(a, b []byte) bool {
+	if bytes.Equal(a, b) {
+		return true
+	}
+	if len(a) == 0 || len(b) == 0 {
+		return false
+	}
+	var x, y any
+	if json.Unmarshal(a, &x) != nil || json.Unmarshal(b, &y) != nil {
+		return false
+	}
+	return reflect.DeepEqual(x, y)
+}
+
+// restoredShimCopy is the copy of the shim's record of the pending delivery's id a machine built
+// from the claim c holds: the one its row recorded for the claim's process (Delivery.ShimRecord),
+// and otherwise one carrying the delivery's own News, since a prompt no write of the row saw
+// carried that.
+func restoredShimCopy(c Claim) shimCopy {
+	p := c.Pending
+	if p == nil {
+		return shimCopy{}
+	}
+	if r := p.ShimRecord; r.Generation != 0 && r.Generation == c.Generation {
+		return shimCopy{id: p.ID, generation: r.Generation, news: r.News, known: r.Known, stands: r.Stands}
+	}
+	return shimCopy{id: p.ID, generation: c.Generation, news: p.News, known: true}
 }
 
 // keepHeldPrompt keeps the prompt of a send the compaction held, whose frame the daemon wrote and
@@ -3419,7 +3498,7 @@ func (m *Machine) awaitResult(id string, news []byte) {
 func (m *Machine) keepHeldPrompt(r PromptRefused) {
 	p := m.claim.Pending
 	if !m.outstandingPrompt(p.ID) {
-		m.outstanding = append(m.outstanding, awaitedPrompt{id: p.ID, news: p.News, held: true})
+		m.outstanding = &awaitedPrompt{id: p.ID, news: m.promptCopy(p), held: true}
 	}
 	m.log.Info("supervise: the prompt's send ran out while the handoff held it; its turn is still the task's",
 		"delivery", p.ID, "error", r.Err)
@@ -3432,174 +3511,138 @@ func (m *Machine) keepHeldPrompt(r PromptRefused) {
 // heldPrompt is the delivery id of the outstanding prompt a send the compaction held left with no
 // acknowledgement (keepHeldPrompt), and whether there is one.
 func (m *Machine) heldPrompt() (string, bool) {
-	at := slices.IndexFunc(m.outstanding, func(o awaitedPrompt) bool { return o.held })
-	if at < 0 {
-		return "", false
+	if o := m.outstanding; o != nil && o.held {
+		return o.id, true
 	}
-	return m.outstanding[at].id, true
+	return "", false
 }
 
-// forgetOutstanding ends the wait for every prompt of the pending task at once
-// (Machine.outstanding): a turn's result, the sweep's answer that the agent is in no prompt, a
-// let-go, a take-back of a task whose turn its process can no longer finish, and a retirement
-// each end the wait for all of them.
+// acknowledgedPrompt is whether the outstanding prompt is one Oh My Pi acknowledged rather than
+// one a compaction held (awaitedPrompt).
+func (m *Machine) acknowledgedPrompt() bool {
+	return m.outstanding != nil && !m.outstanding.held
+}
+
+// forgetOutstanding ends the wait for the prompt of the pending task (Machine.outstanding): a
+// turn's result, the sweep's answer that the agent is in no prompt, a let-go, a take-back of a task
+// whose turn its process can no longer finish, and a retirement each end it.
 func (m *Machine) forgetOutstanding() {
 	m.outstanding = nil
 }
 
-// answered drops id from the prompts the pending task waits on a result for: Oh My Pi answered
-// it, a result or a refusal, and answers no prompt twice.
+// answered ends the wait for the prompt id: Oh My Pi answered it, a result or a refusal, and
+// answers no prompt twice.
 func (m *Machine) answered(id string) {
-	m.outstanding = slices.DeleteFunc(m.outstanding, func(o awaitedPrompt) bool { return o.id == id })
+	if m.outstandingPrompt(id) {
+		m.outstanding = nil
+	}
 }
 
 // promptNews is the news of the approved design the outstanding prompt id carried, and whether id
 // is outstanding at all.
 func (m *Machine) promptNews(id string) ([]byte, bool) {
-	at := slices.IndexFunc(m.outstanding, func(o awaitedPrompt) bool { return o.id == id })
-	if at < 0 {
-		return nil, false
+	if o := m.outstanding; o != nil && o.id == id {
+		return o.news, true
 	}
-	return m.outstanding[at].news, true
+	return nil, false
 }
 
-// outstandingPrompt is whether id is a prompt of the pending task still waiting on its result.
+// outstandingPrompt is whether id is the prompt of the pending task still waiting on its result.
 func (m *Machine) outstandingPrompt(id string) bool {
 	_, outstanding := m.promptNews(id)
 	return outstanding
 }
 
-// awaitsResult is whether any prompt of the pending task is still waiting on its result.
-func (m *Machine) awaitsResult() bool { return len(m.outstanding) > 0 }
+// awaitsResult is whether a prompt of the pending task is still waiting on its result.
+func (m *Machine) awaitsResult() bool { return m.outstanding != nil }
 
-// turnNews is the news of the approved design the first prompt of the pending task still
-// outstanding carried, acknowledged or held, nil where none is outstanding: that is what a
-// confirmation of the session's next turn credits. turnAnswers says why the turn is taken for that
-// prompt's, and when the confirmation is only tentative: an entry carries its prompt's news, and
-// only an acknowledged one proves Oh My Pi admitted the prompt (awaitedPrompt).
+// turnNews is the news of the approved design the prompt of the pending task still outstanding
+// carried, acknowledged or held, nil where none is outstanding: that is what a confirmation of the
+// session's next turn credits. turnAnswers says why the turn is taken for that prompt's, and when
+// the confirmation is only tentative: only an acknowledged prompt proves Oh My Pi admitted it
+// (awaitedPrompt).
 func (m *Machine) turnNews() []byte {
 	if !m.awaitsResult() {
 		return nil
 	}
-	return m.outstanding[0].news
+	return m.outstanding.news
 }
 
-// takeBackPending returns the pending delivery to waiting after a prompt came to nothing, under a
-// new id so the retry is a new prompt rather than an echo the shim answers from its record, and
-// with the wait for its turn disarmed.
+// takeBackPending returns the pending delivery to waiting after a prompt came to nothing, under
+// the id it keeps (Delivery), with the wait for its turn disarmed. A shim that still holds the id
+// answers the next send from its record without a second turn, and one whose record Oh My Pi's
+// answer ended forwards it as a real prompt (shimwire's Dedupe).
 //
 // While a prompt of the task is still outstanding once the caller has dropped the one its answer
 // named (awaitsResult), acknowledged or held, that prompt can still answer, so the task keeps its
-// confirmation and its read mark for it, and only the pending id moves. For an acknowledged
-// prompt the session's next turn, running or still to come, is that prompt's: the pinned Oh My Pi
-// runs one admitted prompt at a time and refuses the rest. A held prompt is not known to be
-// admitted, and a confirmation that rests on held prompts alone stays tentative (sendUnproven).
-// The usual case is the busy answer of a send made while the first prompt's turn is late —
-// refused because that very turn is being prepared or run — which takes back nothing of that
-// turn. With none outstanding, the wait for the task's results is over, and the task goes back
-// unconfirmed if a turn had confirmed it, and a task taken back unread loses the mark, so nothing
-// the worker reports from whatever turn follows belongs to it. A caller whose prompt's turn is
-// over or aborted therefore leaves nothing of the task outstanding before it calls, since the set
-// is what this reads to tell the two apart: a provider error's result has ended the wait already
-// (promptResulted).
+// confirmation, its read mark and what that confirmation told for it, and nothing is written. For
+// an acknowledged prompt the session's next turn, running or still to come, is that prompt's: the
+// pinned Oh My Pi runs one admitted prompt at a time and refuses the rest. A held prompt is not
+// known to be admitted, and a confirmation that rests on held prompts alone stays tentative
+// (sendUnproven). The usual case is the wait for the turn running out while Oh My Pi still
+// prepares that turn (noTurn), which takes back nothing of it. With none outstanding, the wait for
+// the task's results is over, and the task goes back unconfirmed if a turn had confirmed it, and a
+// task taken back unread loses the mark, so nothing the worker reports from whatever turn follows
+// belongs to it. A caller whose prompt's turn is over or aborted therefore leaves nothing of the
+// task outstanding before it calls, since the set is what this reads to tell the two apart: a
+// provider error's result has ended the wait already (promptResulted).
 //
 // A confirmation it clears was taken by a turn that was not the task's — another input's, or one
 // the prompt's own answer says came to nothing — so what it told goes back to untold with it, and
-// the next prompt carries that sentence again (moveTelling). One caller clears a confirmation a
+// the next prompt carries that sentence again (untellBy). One caller clears a confirmation a
 // turn of the task itself may have taken, and the untelling is right for it: a provider error
 // (providerErrored) is a model call that failed, often the turn's first, so the agent never read
 // the prompt, and where an earlier call of the turn did, the sentence is told twice rather than
 // lost. A compaction takes nothing back: it is Oh My Pi's handoff, which aborts no turn
-// (compactStart). A confirmation kept for an outstanding prompt keeps its telling too,
-// moved with it to the new id, so that a later take-back of the same confirmation under that id
-// still finds it.
-//
-// The mark of a task sent again to a process a read found running moves to the new id as well,
-// whichever way the confirmation goes (EndedWork.SentAgain): the prompt that came to nothing is
-// one the daemon reads as unread, as it reads its telling, so the next prompt of the task, a
-// provider error's retry among them, says again that the task is sent again because the daemon
-// read the process wrongly as ended. The claim goes with the delivery in one write where it
-// moved, and a write that fails leaves the mark on the id the task keeps.
-//
-// The id moves either way: the prompt whose answer this is gets a new one, so its own late
-// acknowledgement is fenced out (fenceOutcome) and adds nothing outstanding, and the shim's
-// one-delivery record (shimwire's dedupe) is never asked to answer an old id again.
+// (compactStart).
 //
 // The refusal or timeout behind it arrives once, and settle and ServingRun read the claim as memory
 // holds it, so what it established — not confirmed, not read when taken back unread, and no longer
-// told by that confirmation — holds at once, and stands while the write recording it is owed. Only
-// the new id waits for the write, and the telling moved to it with it, so the claim's id is always
-// one the store holds; a write that fails for a cause the rule owes leaves the delivery unsaved,
-// and settle writes it again under the id it kept, with the claim (saved). A write the rule
-// refuses ends the decision with the machine built again over the claim's row (settleRefusal),
-// which holds the delivery and the claim as the store holds them. Where none is outstanding, the
-// wait for the prompts' results is over before that write, which is safe here, where interrupted
-// ends the wait after its own write: this clears ConfirmedAt in memory first, so the claim a
-// failed owed write leaves is one settle reads as a task still waiting rather than as a turn that
-// is over (turnOver, resultPending). A telling that moved goes in the same write as the delivery,
-// the claim and the delivery together, so a restart never reads a record told by a confirmation
-// the delivery no longer holds.
+// told by that confirmation — holds at once, and stands while the write recording it is owed: a
+// write that fails for a cause the rule owes leaves the delivery unsaved, and settle writes it
+// again with the claim (saved). A write the rule refuses ends the decision with the machine built
+// again over the claim's row (settleRefusal), which holds the delivery and the claim as the store
+// holds them. The wait for the prompts' results is over before that write, which is safe here,
+// where interrupted ends the wait after its own write: this clears ConfirmedAt in memory first, so
+// the claim a failed owed write leaves is one settle reads as a task still waiting rather than as a
+// turn that is over (turnOver, resultPending). A telling that moved goes in the same write as the
+// delivery, the claim and the delivery together, so a restart never reads a record told by a
+// confirmation the delivery no longer holds.
 //
 // A confirmation taken back was never the worker's, so the claim's handshake gives back its own
-// too (takeBackConfirmation); a confirmation kept for an outstanding prompt keeps the handshake's
-// with it, since that prompt's turn is the task's. Where the handshake gives its own back, the
-// claim goes with the delivery in one write, as confirmCarrying wrote the two and as a telling
-// that moved goes: a write that fails leaves the delivery unsaved as before, and settle's write of
-// it (putClaimAndPending) carries the claim, so the cleared handshake reaches the store with the
-// first write the store takes and no failure is handled any other way.
-//
-// A confirmation taken back ends its doubt (takeBackConfirmation, Machine.restoredDoubt). One kept
-// for an outstanding prompt keeps the doubt a build from the store or a restart's question left on
-// it, moved to the new id once the write lands, as its telling is: what settles it is still that
-// prompt's result or the task's own, and a doubt left on the old id would read as none.
+// too (takeBackConfirmation), and the confirmation's doubt goes with it (Machine.restoredDoubt).
+// Where the handshake gives its own back, the claim goes with the delivery in one write, as
+// confirmCarrying wrote the two and as a telling that moved goes: a write that fails leaves the
+// delivery unsaved as before, and settle's write of it (putClaimAndPending) carries the claim, so
+// the cleared handshake reaches the store with the first write the store takes and no failure is
+// handled any other way.
 func (m *Machine) takeBackPending(ctx context.Context, read bool) error {
 	m.disarm(TimerTurn)
 	m.answeredBusy = ""
+	if m.awaitsResult() {
+		return nil
+	}
 	p := m.claim.Pending
-	id, kept := rotateTaskID(p.ID), m.awaitsResult()
-	var moved, cleared, handshakeMoved bool
-	again := m.claim.EndedWork.SentAgain == p.ID
-	if again {
-		m.claim.EndedWork.SentAgain = id
+	// No prompt of the task is left whose turn can start, so no copy of the news a prompt carried
+	// stands either (Delivery.Carried); a confirmation it clears ends its credit with the write.
+	cleared, handshakeMoved := m.takeBackConfirmation(p)
+	if !read {
+		m.clearReadMark(p)
 	}
-	if kept {
-		moved = m.moveTelling(p.ID, id)
-	} else {
-		// No prompt of the task is left whose turn can start, so no copy of the news a prompt
-		// carried stands either (Delivery.Carried); a confirmation it clears ends its credit with
-		// the write.
-		cleared, handshakeMoved = m.takeBackConfirmation(p)
-		if !read {
-			m.clearReadMark(p)
-		}
-		moved = m.moveTelling(p.ID, "")
-	}
-	next := *p
-	next.ID = id
+	untold := m.untellBy(p.ID)
 	method := "PutDelivery"
 	var err error
-	if moved || handshakeMoved || again {
+	if untold || handshakeMoved {
 		method = "PutClaimAndDelivery"
-		err = m.putClaimAndDelivery(ctx, m.stored(), next)
+		err = m.putClaimAndDelivery(ctx, m.stored(), *p)
 		m.recorded(ctx, err)
 	} else {
-		err = m.putDelivery(ctx, next)
+		err = m.putDelivery(ctx, *p)
 	}
 	if m.saved(m.writeFailed(method, err)) != nil {
 		m.carryTakeBack(cleared)
-		if kept && moved {
-			// The confirmation stays under the id the write could not move it from.
-			m.moveTelling(id, p.ID)
-		}
-		if again {
-			m.claim.EndedWork.SentAgain = p.ID
-		}
 		return err
 	}
-	if kept && m.restoredDoubt.delivery == p.ID {
-		m.restoredDoubt.delivery = id
-	}
-	p.ID = id
 	return nil
 }
 
@@ -3647,28 +3690,24 @@ func (m *Machine) carryTakeBack(cleared bool) {
 	}
 }
 
-// moveTelling hands what the confirmation of delivery from told (confirmCarrying) to to, the id
-// that confirmation stands under from here on, and reports whether any record had a telling to
-// hand: each of the claim's two records whose ToldBy is from names to instead. to "" is the
-// confirmation taken back, which tells nothing any more, so such a record goes back to untold and
-// the next prompt carries its sentence again. The told record of an earlier launch that a death's
-// record keeps (EndedWork.Earlier) follows the confirmation that told it too, so a read that
-// finds the process running puts it back told or untold as that telling now stands, as with no
-// false death; no prompt carries it while it is kept, so its untelling is not logged. Its callers:
+// untellBy takes back what the confirmation of delivery from told (confirmCarrying), now that the
+// confirmation is taken back and tells nothing any more, and reports whether any record had a
+// telling to take back: each of the claim's two records whose ToldBy is from goes back to untold,
+// and the next prompt carries its sentence again. The told record of an earlier launch that a
+// death's record keeps (EndedWork.Earlier) follows the confirmation that told it too, so a read
+// that finds the process running puts it back told or untold as that telling now stands, as with
+// no false death; no prompt carries it while it is kept, so its untelling is not logged. Its
+// callers:
 //
 //   - refused, a send that reached no turn with no other prompt of the task outstanding: the
 //     turn that confirmed the task was another input's. It writes the claim with the delivery
 //     (putClaimAndPending) when this reports true.
-//   - takeBackPending, a prompt that came to nothing: a late busy answer, refusal or result that
-//     ran no turn (lateRefused, refusedElsewhere, refusedUnprompted, waitedOutAnswer,
-//     promptResulted), a wait for a turn that ran out (noTurn; it and the answers that charge the
-//     prompt go through promptFailed) and a provider error (providerErrored). With no prompt of
-//     the task left outstanding it takes the telling back; with one outstanding it keeps the
-//     confirmation and moves the telling to the new id. Either way it writes the claim with the
-//     delivery (putClaimAndDelivery) when this reports true.
-//   - takeBackPending again, where that write failed in the kept case: it moves the telling back
-//     to the id the store still holds the confirmation under, and writes nothing, since the store
-//     never took the move.
+//   - takeBackPending, a prompt that came to nothing with no prompt of the task left outstanding:
+//     a late busy answer, refusal or result that ran no turn (lateRefused, refusedElsewhere,
+//     refusedUnprompted, waitedOutAnswer, promptResulted), a wait for a turn that ran out (noTurn;
+//     it and the answers that charge the prompt go through promptFailed) and a provider error
+//     (providerErrored). It writes the claim with the delivery (putClaimAndDelivery) when this
+//     reports true.
 //   - untellInFlight, the take-back of what a confirmation in doubt told (confirmationInDoubt): one
 //     a turn took while the send of its prompt was in flight or a prompt of the task still waited
 //     on its result, or one the machine was built over from the store or the question a restart
@@ -3677,22 +3716,22 @@ func (m *Machine) carryTakeBack(cleared bool) {
 //     own write carries the claim; and queue and RetireStoppedTask write nothing of their own,
 //     since the retirement that follows writes the claim with the delete in one transaction
 //     (retirePending, Store.RetireDelivery).
-func (m *Machine) moveTelling(from, to string) bool {
-	moved := false
+func (m *Machine) untellBy(from string) bool {
+	untold := false
 	if a := &m.claim.Abandoned; a.Told && a.ToldBy == from {
-		a.Told, a.ToldBy, moved = to != "", to, true
+		a.Told, a.ToldBy, untold = false, "", true
 	}
 	if e := &m.claim.EndedWork; e.Told && e.ToldBy == from {
-		e.Told, e.ToldBy, moved = to != "", to, true
+		e.Told, e.ToldBy, untold = false, "", true
 	}
-	if moved && to == "" {
+	if untold {
 		m.log.Info("supervise: the confirmation of the prompt that told the agent what became of its earlier work was taken back; the next prompt tells it again",
 			"delivery", from)
 	}
 	if e := m.claim.EndedWork.Earlier; e != nil && e.Told && e.ToldBy == from {
-		e.Told, e.ToldBy, moved = to != "", to, true
+		e.Told, e.ToldBy, untold = false, "", true
 	}
-	return moved
+	return untold
 }
 
 // confirmationInDoubt is whether the pending task's confirmation is one a let-go or a retirement
@@ -3755,7 +3794,7 @@ func (m *Machine) clearRestoredDoubt() {
 // let-go forgets the send, the prompts outstanding and that doubt (letGo, forgetSend;
 // interrupted), so that answer is fenced out (fenceOutcome, fence) and never takes anything back
 // or vouches for anything. So the let-go takes back what the confirmation told
-// (moveTelling): the record goes back to untold, the record of this let-go joins it rather than
+// (untellBy): the record goes back to untold, the record of this let-go joins it rather than
 // replacing it (recordEnd, joined), and the next prompt carries its sentence again. Where the turn
 // was the task's own, the agent is told twice, which is the accepted cost: told twice, never not
 // at all. A confirmation whose prompt's result has come stands, whether or not the outcome of that
@@ -3784,16 +3823,17 @@ func (m *Machine) clearRestoredDoubt() {
 // retirements, queue and RetireStoppedTask. Of the let-go's two, whichever a let-go runs first
 // untells. recordEnd calls it before anything else, in memory only, since the let-go's own write
 // carries the claim: a death and a displacement record the end before they take the task back
-// (died, displaced). interrupted calls it before the id moves and writes the claim with the
-// delivery when it reports true, for every path that takes the task back before the let-go records
-// the end: the held suspension's deadline (suspendAtTimeout), a paced launch whose turn has come
-// (runWake), a suspension over a dead process (suspendOverADeadProcess), and the replacement of a
-// process still running (replaceProcess, replaceNow) for a stale address (repoint), a stale plugin
-// (relaunchMarked) and the stall backstop (backstopStalledTurn). queue and RetireStoppedTask call
-// it in memory only, since the retirement's own write carries the claim (retirePending).
+// (died, displaced). interrupted calls it before it clears the confirmation, and writes the claim
+// with the delivery when it reports true, for every path that takes the task back before the
+// let-go records the end: the held suspension's deadline (suspendAtTimeout), a paced launch whose
+// turn has come (runWake), a suspension over a dead process (suspendOverADeadProcess), and the
+// replacement of a process still running (replaceProcess, replaceNow) for a stale address
+// (repoint), a stale plugin (relaunchMarked) and the stall backstop (backstopStalledTurn). queue
+// and RetireStoppedTask call it in memory only, since the retirement's own write carries the claim
+// (retirePending).
 func (m *Machine) untellInFlight() bool {
 	if !m.confirmationInDoubt() {
 		return false
 	}
-	return m.moveTelling(m.claim.Pending.ID, "")
+	return m.untellBy(m.claim.Pending.ID)
 }

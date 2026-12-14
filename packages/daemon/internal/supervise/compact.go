@@ -530,9 +530,9 @@ func compactStart(m *Machine, ctx context.Context, _ Event) error {
 // here, from the moment the turn can start, so the send below holds the task rather than
 // prompting it a second time (sendPending), and a turn that never starts is answered as the wait
 // always answers one (noTurn). The wait armed at the acknowledgement may have run out under the
-// compaction, where a working claim ignores it. A prompt of an earlier id that the wait already
-// took the task back from is no such prompt: the task under its new id is still owed, and the
-// send below sends it, as it would have with no compaction.
+// compaction, where a working claim ignores it. A prompt whose wait already took the task back is
+// no such prompt: the task is still owed, and the send below sends it, as it would have with no
+// compaction.
 //
 // A suspension held over the claim is the one end that gives the claim back to nothing, and it
 // says so to whoever asked for the compaction (ErrCompactSuspended). The hold runs here, as
