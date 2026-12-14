@@ -1,4 +1,4 @@
-import { DELIVERY_ATTEMPT_STATES } from "../../../packages/contracts/src/dispatch-api";
+import { DELIVERY_ATTEMPT_STATES } from "@legion/contracts/dispatch-api";
 
 const COMMENT_COLUMNS = [
   "comment_id",

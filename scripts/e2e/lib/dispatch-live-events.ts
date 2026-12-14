@@ -2,7 +2,7 @@ import { parseArgs } from "node:util";
 import {
   LIVE_SOCKET_MAX_AGE_CLOSE,
   LIVE_SOCKET_WEB_BUILD_PARAM,
-} from "../../../packages/contracts/src/dispatch-api";
+} from "@legion/contracts/dispatch-api";
 import { bodyForText } from "../../../packages/envoy-client/src/excerpt";
 
 const USAGE =

@@ -5,7 +5,7 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import {
   NO_LIVE_SESSION,
   RECEIPT_TIMEOUT_CAUSE,
-} from "../../../packages/contracts/src/dispatch-api.ts";
+} from "@legion/contracts/dispatch-api";
 import {
   describeCause,
   type Judged,
