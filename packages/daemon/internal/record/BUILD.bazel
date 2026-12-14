@@ -12,6 +12,7 @@ go_library(
         "children_first.go",
         "close_wait.go",
         "close_wait_document.go",
+        "declared_waits.go",
         "defects.go",
         "deferred_review.go",
         "delivery_news.go",
