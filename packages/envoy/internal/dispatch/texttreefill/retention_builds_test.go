@@ -288,3 +288,63 @@ func TestRetentionKeepsTheVersionOfAnUnknownBuildStillInTheFleetBehindANewerBuil
 		t.Errorf("with an unknown build in the fleet behind N1 the cursors left are %v, want %v", got, want)
 	}
 }
+
+// announce writes the row of server_build_announcements that a fleet serving commit alone writes
+// (internal/dispatch/startup's announcer), announced ago before now.
+func announce(t *testing.T, database *store.Store, commit string, ago time.Duration) {
+	t.Helper()
+	seed(t, database, fmt.Sprintf(`insert into server_build_announcements (commit, announced_at)
+		values ('%s', now() - make_interval(secs => %f))`, commit, ago.Seconds()))
+}
+
+// A build that records no version is the build before N2 even when none of its processes runs
+// beside N2, because its fleet announced it while it served alone. Two paths start N2 with no
+// process of the build before it in server_processes: a one-pod stack, which the component rolls
+// with Recreate, and a forward recovery through the stop path at zero replicas. On each, the build
+// rolled back to, rolled-back, reads 8, records no version and was announced after N1, its
+// processes are gone, and N2's pass keeps version 8 and its cursor. N2 is announced in its turn,
+// and the pass of N3, the next recorded build at 9, deletes version 8 and its cursor: an
+// announcement of a build that records its version keeps nothing.
+func TestRetentionKeepsTheVersionOfAnAnnouncedBuildNoProcessOfWhichRuns(t *testing.T) {
+	for _, path := range []struct {
+		name   string
+		served func(t *testing.T, database *store.Store)
+	}{
+		{"one pod rolled with Recreate", func(t *testing.T, database *store.Store) {
+			bootBuild(t, database, "N1", 3*time.Hour)
+			announce(t, database, "N1", 3*time.Hour-time.Minute)
+			announce(t, database, "rolled-back", 2*time.Hour)
+		}},
+		{"a forward recovery through the stop path", func(t *testing.T, database *store.Store) {
+			announce(t, database, "rolled-back", 48*time.Hour)
+			bootBuild(t, database, "N1", 3*time.Hour)
+			announce(t, database, "N1", 3*time.Hour-5*time.Minute)
+			announce(t, database, "rolled-back", 2*time.Hour)
+		}},
+	} {
+		t.Run(path.name, func(t *testing.T) {
+			ctx := context.Background()
+			database := versionsEightAndNine(t)
+			path.served(t, database)
+			bootBuild(t, database, "N2", time.Hour)
+
+			pass(ctx, database.Pool, unpaced(), "N2")
+			if got, want := versionCounts(t, database), (map[int]int{8: 2, 9: 2}); !reflect.DeepEqual(got, want) {
+				t.Errorf("with the announced build before N2 unknown the retention left %v, want %v", got, want)
+			}
+			if got, want := cursorVersions(t, database), []int{8, 9}; !slices.Equal(got, want) {
+				t.Errorf("with the announced build before N2 unknown the cursors left are %v, want %v", got, want)
+			}
+
+			announce(t, database, "N2", 50*time.Minute)
+			bootBuild(t, database, "N3", 0)
+			pass(ctx, database.Pool, unpaced(), "N3")
+			if got, want := versionCounts(t, database), (map[int]int{9: 2}); !reflect.DeepEqual(got, want) {
+				t.Errorf("with N2 at 9 the build before N3 the retention left %v, want %v", got, want)
+			}
+			if got, want := cursorVersions(t, database), []int{9}; !slices.Equal(got, want) {
+				t.Errorf("with N2 at 9 the build before N3 the cursors left are %v, want %v", got, want)
+			}
+		})
+	}
+}

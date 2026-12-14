@@ -308,8 +308,9 @@ func treeSourceAt(kind string) (int, error) {
 
 // RecordBuild records this build before it serves or runs a retention pass. Every start refreshes
 // its version and start time, so a rollback is the newest build when the next deploy begins. It
-// then records each build of unknown version in the fleet (recordUnknownBuilds): a deploy rolls
-// while the build before it still serves, so a release that does not record itself is seen here.
+// then records each build of unknown version that served (recordUnknownBuilds), so a release that
+// does not record itself is known as the build before this one even when none of its processes
+// runs beside this one.
 func RecordBuild(ctx context.Context, pool *store.Pool, commit string) error {
 	if _, err := pool.Exec(ctx, `insert into text_tree_builds (build_commit, version) values ($1, $2)
 		on conflict (build_commit) do update set version = excluded.version, last_started = now()`, commit, pmdoc.DisplayTreeVersionNow()); err != nil {
@@ -318,30 +319,41 @@ func RecordBuild(ctx context.Context, pool *store.Pool, commit string) error {
 	return recordUnknownBuilds(ctx, pool)
 }
 
-// recordUnknownBuildsQuery records each build a server process in the fleet runs that has no
-// recorded version, as a text_tree_builds row whose version is null: a release that predates
-// text_tree_builds, as after a rollback to one. Its last_started is when its newest process in
-// the fleet started (server_processes.started_at), and a later sighting moves it only forward;
-// a row with a recorded version is never touched. A process is in the fleet while its
-// server_processes row has heartbeated within $1 seconds of the database's now():
-// store.OwnerLockLegacyWindow, the window in which processes.EarlierLegionIntake and the owner
-// lock count a process of an earlier build. It is wider than processes.LiveWindow, so a heartbeat
-// that lapses while the database is loaded does not hide a build that still serves; the row of a
-// process that died can record its build as unknown only until its heartbeat is that old.
+// recordUnknownBuildsQuery records each build with no recorded version that served, as a
+// text_tree_builds row whose version is null: a release that predates text_tree_builds, as after
+// a rollback to one. A row with a recorded version is never touched, and a later sighting moves an
+// unknown build's last_started only forward. It takes such builds from two records:
+//   - server_build_announcements, where every server process of every release since the registry
+//     (internal/dispatch/startup's announcer, this release's and the ones before it) writes the
+//     commit the whole fleet serves, once it serves it alone and the latest row names another;
+//     rows are never deleted. Its last_started is its latest announced_at. This is what records a
+//     build whose processes all stopped before this one started: a one-pod stack's Recreate roll,
+//     or a deploy through the stop path at zero replicas.
+//   - server_processes, for a build in the fleet that no announcement names yet, such as one still
+//     rolling beside another. Its last_started is when its newest process in the fleet started. A
+//     process is in the fleet while its row has heartbeated within $1 seconds of the database's
+//     now(): store.OwnerLockLegacyWindow, the window in which processes.EarlierLegionIntake and
+//     the owner lock count a process of an earlier build. It is wider than processes.LiveWindow,
+//     so a heartbeat that lapses while the database is loaded does not hide a build that still
+//     serves; the row of a process that died counts only until its heartbeat is that old.
 const recordUnknownBuildsQuery = `
 	insert into text_tree_builds (build_commit, version, last_started)
-	select p.commit, null, max(p.started_at)
-	  from server_processes p
-	 where p.heartbeat_at > now() - make_interval(secs => $1)
-	   and not exists (select from text_tree_builds b where b.build_commit = p.commit and b.version is not null)
-	 group by p.commit
+	select served.commit, null, max(served.started)
+	  from (
+	    select a.commit, a.announced_at as started from server_build_announcements a
+	    union all
+	    select p.commit, p.started_at from server_processes p
+	     where p.heartbeat_at > now() - make_interval(secs => $1)
+	  ) served
+	 where not exists (select from text_tree_builds b where b.build_commit = served.commit and b.version is not null)
+	 group by served.commit
 	on conflict (build_commit) do update set last_started = greatest(text_tree_builds.last_started, excluded.last_started)
 	 where text_tree_builds.version is null`
 
 // recordUnknownBuilds runs recordUnknownBuildsQuery over the fleet's window.
 func recordUnknownBuilds(ctx context.Context, pool *store.Pool) error {
 	if _, err := pool.Exec(ctx, recordUnknownBuildsQuery, store.OwnerLockLegacyWindow.Seconds()); err != nil {
-		return fmt.Errorf("record the builds of unknown display tree version in the fleet: %w", err)
+		return fmt.Errorf("record the builds of unknown display tree version that served: %w", err)
 	}
 	return nil
 }
