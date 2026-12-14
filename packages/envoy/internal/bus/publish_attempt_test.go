@@ -274,6 +274,16 @@ var clientEntryPoints = map[string]entryPoint{
 			return errorOf(c.PublishIfLastSubjectSequence(ctx, bus.Stream, bus.SubjectWrite{Subject: subject, Data: []byte("first")}, "", 0))
 		}
 	},
+	"PublishIfLastSubjectAndStreamSequence": func(run string, setup *bus.Client) (string, func(context.Context, *bus.Client) error) {
+		subject := attemptAgentTopic(run)
+		return subject, func(ctx context.Context, c *bus.Client) error {
+			status, err := setup.StreamStatus(ctx, bus.Stream, "")
+			if err != nil {
+				return errors.Join(errors.New("read the stream's last sequence to write at"), err)
+			}
+			return errorOf(c.PublishIfLastSubjectAndStreamSequence(ctx, bus.Stream, bus.SubjectWrite{Subject: subject, Data: []byte("first")}, 0, status.LastSequence))
+		}
+	},
 	"WriteTakeoverRecord": func(run string, _ *bus.Client) (string, func(context.Context, *bus.Client) error) {
 		subject := attemptTakeoverSubject(run)
 		return subject, func(ctx context.Context, c *bus.Client) error {

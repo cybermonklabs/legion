@@ -42,6 +42,7 @@ type capture struct {
 	identity string
 	tail     uint64
 	at       time.Time
+	metadata map[string]string
 }
 
 // captureTail reads the service's clock, then ENVOY_MAILBOXES' state (bus.Client.StreamStatus),
@@ -58,7 +59,7 @@ func (s *Service) captureTail(ctx context.Context) (capture, error) {
 	if !native.ValidStreamID(status.ID) {
 		return capture{}, fmt.Errorf("%s names no stream identity under its metadata key %s: %q", native.MailboxStream, consumernames.StreamIdentityMetadataKey, status.ID)
 	}
-	return capture{identity: status.ID, tail: status.LastSequence, at: at}, nil
+	return capture{identity: status.ID, tail: status.LastSequence, at: at, metadata: status.Metadata}, nil
 }
 
 // position is the context's native position (native.NativePositionKey of sid and ctx) as the

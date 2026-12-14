@@ -8,7 +8,7 @@ body: |-
   (the catch-up gap, the stored-read page, the context commit answer) takes native's type, so
   `listenerwire` now imports `listenerwire/native`, which imports the standard library alone.
   Catch-up uses the native session-id bound exported by the contracts; its largest queued request
-  encodes to 10,320 bytes. Registration and the test writer compute `registration_stream` with
+  encodes to 12,139 bytes. Registration and the test writer compute `registration_stream` with
   `native.RegistrationStream`; a registration whose stream identity the builder refuses answers
   unavailable and stores no record.
 time: 2026-12-12T02:02:15Z

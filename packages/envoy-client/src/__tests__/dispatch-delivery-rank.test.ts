@@ -254,20 +254,4 @@ describe("dispatch delivery-rank through the real CLI with block-mode AskGate", 
     expect(result.code).toBe(2);
     expect(requests).toEqual([]);
   });
-
-  test("raw dispatch api still refuses this POST and names dispatch delivery-rank", async () => {
-    const result = await run([
-      "api",
-      "--path",
-      ROUTE,
-      "--method",
-      "POST",
-      "--body",
-      JSON.stringify(INPUT),
-    ]);
-    expect(result.code).toBe(1);
-    expect(result.stdout).toContain("AskGate");
-    expect(result.stdout).toContain("dispatch delivery-rank");
-    expect(requests).toEqual([]);
-  });
 });

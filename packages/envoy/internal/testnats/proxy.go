@@ -977,11 +977,9 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 	}
 	s.sub, s.notSub = s.sub[:0], false
 	if !s.skip {
-		var (
-			subject, reply [2]int
-			size           int
-			err            error
-		)
+		var subject, reply [2]int
+		var size int
+		var err error
 		if s.server {
 			subject, size, err = serverMessageLine(s.line)
 		} else {

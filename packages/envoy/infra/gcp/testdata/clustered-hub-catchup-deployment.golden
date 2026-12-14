@@ -88,6 +88,22 @@
               {
                 "name": "ENVOY_SENDER_MESSAGE_BURST",
                 "value": "20"
+              },
+              {
+                "name": "ENVOY_CATCHUP_NOTIFICATIONS_SOFT_LIMIT",
+                "value": "1073741824"
+              },
+              {
+                "name": "ENVOY_CATCHUP_READING_AGE",
+                "value": "2s"
+              },
+              {
+                "name": "ENVOY_CATCHUP_WRITER_BYTES",
+                "value": "1048576"
+              },
+              {
+                "name": "ENVOY_CATCHUP_LANDING_WAIT",
+                "value": "15s"
               }
             ],
             "image": "example.invalid/envoy@sha256:00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",

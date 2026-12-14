@@ -56,13 +56,12 @@ func TestTheProgramsHistoryBindingAnswersEveryNativeRegistrationUnavailable(t *t
 			if err != nil {
 				t.Fatalf("send the registration: %v", err)
 			}
-			answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterAnswer](msg.Data)
+			refused, err := native.DecodeContextRefusal(msg.Data)
 			if err != nil {
-				t.Fatalf("the registration's answer %q does not decode: %v", msg.Data, err)
+				t.Fatalf("the registration's answer %q does not decode as a context refusal: %v", msg.Data, err)
 			}
-			if answer.RequestID != request.RequestID || answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalUnavailable ||
-				answer.Refusal.RetryAfterMs == nil || *answer.Refusal.RetryAfterMs != listenerwire.CatchupUnavailableRetryAfterMs {
-				t.Errorf("the registration of %s's context %s was answered %q, want unavailable with retry_after_ms %d", sid, ctx, msg.Data, listenerwire.CatchupUnavailableRetryAfterMs)
+			if refused.Change != request.Change || refused.Refused != native.ContextRefusalUnavailable || refused.RetryAfterMs != listenerwire.CatchupUnavailableRetryAfterMs {
+				t.Errorf("the registration of %s's context %s was answered %q, want unavailable for change %s with retry_after_ms %d", sid, ctx, msg.Data, request.Change, listenerwire.CatchupUnavailableRetryAfterMs)
 			}
 			record, err := native.ContextSubject(sid, ctx)
 			if err != nil {

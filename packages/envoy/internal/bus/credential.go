@@ -2,6 +2,7 @@ package bus
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -145,6 +146,28 @@ func nkeyCredential(lookup func(string) (string, bool)) (nats.Option, error) {
 		return nil, fmt.Errorf("%s holds an nkey seed that is not a user's (public key %s)", source, public)
 	}
 	return nats.Nkey(public, user.Sign), nil
+}
+
+// CheckUserSeed's refusals: ErrNoSeed of text in which nkeys reads no seed, ErrNotUserSeed of a seed
+// of another type than a user's. Neither carries the text.
+var (
+	ErrNoSeed      = errors.New("bus: no nkey seed")
+	ErrNotUserSeed = errors.New("bus: an nkey seed that is not a user's")
+)
+
+// CheckUserSeed reports whether seed, a credential file's trimmed contents, is a user nkey seed, the
+// credential a connection presents, so a program can refuse a file at its start before it dials. It
+// wipes the key it decoded.
+func CheckUserSeed(seed []byte) error {
+	key, err := nkeys.FromSeed(seed)
+	if err != nil {
+		return ErrNoSeed
+	}
+	defer key.Wipe()
+	if public, err := key.PublicKey(); err != nil || !nkeys.IsValidPublicUserKey(public) {
+		return ErrNotUserSeed
+	}
+	return nil
 }
 
 // seedTextLength is an nkey seed's length as nkeys spells it: two prefix bytes, the 32-byte
