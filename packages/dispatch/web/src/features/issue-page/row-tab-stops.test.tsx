@@ -4,11 +4,14 @@ import { act, render, waitFor } from "@testing-library/react";
 import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { codeHighlightsSettled } from "../../__tests__/code-highlights";
 import { displayTree } from "../../__tests__/display-trees";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import type { RowFocus } from "../../components/scroll-box-names";
 import { SCROLLER_LABELS } from "../../components/scroller-labels";
+import { resetCodeHighlighting } from "../refs/code-highlighting";
+import type { HighlightReply, HighlightRequest } from "../refs/code-highlighting.worker";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { CutWords } from "./CutWords";
@@ -414,6 +417,86 @@ test("RowText with tabStops leaves its wide code block and table in the tab orde
     });
   } finally {
     close();
+  }
+});
+
+/** Stands in for the code highlighter's worker (`refs/code-highlighting.ts`) until `restore`:
+ *  it is ready at once, and answers its jobs, one token over each job's text, only at
+ *  `answerAll`. Every other worker is the page's own. */
+function holdHighlighter() {
+  const pageWorker = globalThis.Worker;
+  const jobs: HighlightRequest[] = [];
+  let reply: (data: HighlightReply) => void = () => {};
+  globalThis.Worker = function Worker(url: string | URL, options?: WorkerOptions) {
+    if (!String(url).includes("code-highlighting.worker")) return new pageWorker(url, options);
+    return {
+      addEventListener(type: string, listener: (event: { data: HighlightReply }) => void) {
+        if (type !== "message") return;
+        reply = (data) => listener({ data });
+        queueMicrotask(() => reply({ ready: true }));
+      },
+      postMessage: (job: HighlightRequest) => jobs.push(job),
+      terminate: () => {},
+    };
+  } as unknown as typeof Worker;
+  // The highlighter keeps the tokens of a text it has answered: a row before this one may have
+  // drawn the same text, which would then take its colours as it is drawn.
+  resetCodeHighlighting();
+  return {
+    answerAll: () => {
+      for (const job of jobs.splice(0)) {
+        reply({ id: job.id, tokens: [{ from: 0, style: "color: red", to: job.text.length }] });
+      }
+    },
+    restore: () => {
+      resetCodeHighlighting();
+      globalThis.Worker = pageWorker;
+    },
+  };
+}
+
+// A code block's colours put a coloured clone in the block's place (`drawCodeHighlights`). Read
+// before they came, the block can leave the page in the task after the read, and a `focus()` on
+// it then does nothing: IssueTree's row of the keys a kept block leaves to the browser failed so,
+// with the focus left on the row (INFRA-7719's R22). Once `codeHighlightsSettled` answers, the
+// page has put in each block's colours, so the block read then is the one the page keeps.
+test("a kept code block read once codeHighlightsSettled answers is the one the page keeps, and the focus reaches it", async () => {
+  const highlighter = holdHighlighter();
+  const sheet = wordsScrollSheet();
+  document.head.append(sheet);
+  const restoreOverflow = overflowing("[data-node-words] pre");
+  const view = draw(
+    <ReferenceNamesProvider>
+      <div data-node-words="">
+        <RowText focused markdown={WIDE_BLOCKS} tree={displayTree(WIDE_BLOCKS)} />
+      </div>
+    </ReferenceNamesProvider>
+  );
+  try {
+    const kept = (): HTMLElement => {
+      const block = view.container.querySelector<HTMLElement>(
+        `pre[data-kept-scroller][tabindex="0"][aria-label="${SCROLLER_LABELS.code}"]`
+      );
+      if (block === null) throw new Error("the focused row keeps no code block");
+      return block;
+    };
+    const drawn = await waitFor(kept);
+    // The colours come in a task of their own, as a worker's answer does.
+    setTimeout(highlighter.answerAll, 0);
+    await codeHighlightsSettled(view.container);
+    const code = kept();
+    // A wait of the testing library ends a task after it is met, as the row's did.
+    const turn = Promise.withResolvers<void>();
+    setTimeout(turn.resolve, 0);
+    await act(() => turn.promise);
+    expect(drawn.isConnected, "the colours did not take the drawn block's place").toBe(false);
+    act(() => code.focus());
+    expect(document.activeElement, "the focus did not reach the code block").toBe(code);
+  } finally {
+    view.unmount();
+    restoreOverflow();
+    sheet.remove();
+    highlighter.restore();
   }
 });
 
