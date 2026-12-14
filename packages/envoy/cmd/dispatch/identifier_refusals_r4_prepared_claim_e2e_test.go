@@ -204,13 +204,26 @@ func r4PreparedSeedClaims(t *testing.T, h *identifierRefusalsHarness, suite stri
 	r4APIHostSeedSubset(t, preStage, pool, true, false, suite, seeds, seeded)
 	assertR4APIHostSeededClaimsPreserved(t, suite+" pre-stage writes", pool, seeded)
 	preStage.stop(t)
-	warning := h.Inputs.WarningSeedAPIHost
-	label := "warning-stage API-host fixture writer only; not a compared role or serving proof"
-	writer := startR4APIHostProcessLabelled(t, "W-SEEDER", label, warning.Bin, warning.Commit, h.Rig, dbURL)
+	warning := h.Inputs.HistoricalWarningSeed
+	native := r4PreparedStart(t, h, r4PreparedRole{Name: warning.Role, Input: warning}, r4PreparedStackOptions{
+		DatabaseURL: dbURL, Listener: true, Label: "claim-provenance-seeder",
+	})
+	defer native.stop(t)
+	writer := &r4APIHostProcess{
+		role:       native.Role,
+		commit:     warning.DispatchCommit,
+		label:      fmt.Sprintf("normal cmd/dispatch warning-stage fixture writer at %s; not a compared role or serving proof", warning.DispatchCommit),
+		proc:       native.Process.Process,
+		port:       native.Process.port,
+		binarySHA:  native.BinarySHA,
+		frontDoor:  native.FrontDoor,
+		directHTTP: native.DirectHTTP,
+		rig:        h.Rig,
+	}
 	assertR4APIHostSeededClaimsPreserved(t, suite+" W upgrade", pool, seeded)
 	r4APIHostSeedSubset(t, writer, pool, false, true, suite, seeds, seeded)
 	assertR4APIHostSeededClaimsPreserved(t, suite+" W writes", pool, seeded)
-	writer.stop(t)
+	native.stop(t)
 	for _, seed := range seeded {
 		if seed.issueKey == "" {
 			t.Fatal("native claim provenance cohort is incomplete")
