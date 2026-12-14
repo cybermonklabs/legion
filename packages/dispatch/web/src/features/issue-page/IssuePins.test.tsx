@@ -153,3 +153,79 @@ test("the history commit draws a pinned answer while Development is still pendin
     }
   });
 });
+
+// A pinned event's words are drawn by the history's commit, never in a commit of their own
+// before it: its read by id can answer, and TanStack can tell the list, while the log is out.
+test("a pinned event whose read answers before the history's draws its words in the history commit", async () => {
+  await onFakeClock(async () => {
+    const event = {
+      actor: { id: "alice", kind: "user" },
+      created_at: "2026-11-05T01:00:00Z",
+      id: 1,
+      issue_key: KEY,
+      payload: {},
+      seq: 1,
+      type: "issue.created",
+    } as DispatchEvent;
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(["agents"], []);
+    const hold = new DetailsHold();
+    const frames = framesByHand();
+    const log = Promise.withResolvers<DispatchEvent[]>();
+    const pinned = Promise.withResolvers<DispatchEvent[]>();
+    const getIssueEvents = spyOn(api, "getIssueEvents").mockReturnValue(pinned.promise);
+    const stop = hold.subscribeReads(() => {
+      const opening = hold.held().opening;
+      if (opening?.drawn !== 0 || !opening.readsReady) return;
+      hold.holdRead(
+        opening,
+        "history",
+        log.promise.then((events) => {
+          client.setQueryData(historyLogKey(KEY), { pageParams: [null], pages: [events] });
+        }),
+        true
+      );
+    });
+    const view = render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <MarginSlotProvider held={{ hold, issue: KEY }}>
+            <IssuePins
+              dismissed={[pinnedItemMarker(eventItemId(event))]}
+              issueKey={KEY}
+              openingReads={new Set()}
+            />
+          </MarginSlotProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    const notifications = holdNotifications();
+    try {
+      act(() => hold.setOpen(KEY, true, "reader", true));
+      await frames.run();
+      await tick(0);
+      expect(getIssueEvents).toHaveBeenCalledWith(KEY, { ids: String(event.id) });
+      await act(async () => pinned.resolve([event]));
+      notifications.tell();
+      await tick(0);
+      expect(hold.held().opening?.history).toBe(false);
+      expect(
+        view.queryByText(/Issue created/),
+        "the pin drew its words before the history"
+      ).toBeNull();
+      await act(async () => log.resolve([]));
+      await frames.run();
+      await tick(0);
+      expect(hold.held().opening?.history).toBe(true);
+      expect(view.getByText(/Issue created/)).toBeVisible();
+    } finally {
+      act(() => hold.setOpen(KEY, false));
+      stop();
+      notifications.tell();
+      view.unmount();
+      client.clear();
+      getIssueEvents.mockRestore();
+      frames.restore();
+    }
+  });
+});

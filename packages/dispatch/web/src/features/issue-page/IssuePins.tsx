@@ -301,7 +301,9 @@ export function IssuePins({
             })}
             {drawnEventPins.map((eventId) => {
               const id = eventItemId({ id: Number(eventId) });
-              const event = events.find((one) => String(one.id) === eventId);
+              // A press draws the words in the history's commit, not in one of their own before
+              // it, whichever of the reads that hold them answers first.
+              const event = active ? events.find((one) => String(one.id) === eventId) : undefined;
               return (
                 <li className="flex min-w-0 items-center gap-2 text-sm" data-pin={id} key={id}>
                   {event === undefined ? null : (
