@@ -47,26 +47,30 @@
 # attempts 2, 3 and 4, although every browser row passed. Read again from a pod on 2026-11-28,
 # page 1 at 100 to a page answered HTTP 502 after 11 to 15 s and answered once, after 16.2 s; at
 # 50 to a page, each page answered, in 2.6 to 9.0 s, near that limit; at 30 to a page, each page
-# answered in 0.9 to 5.5 s, and the five pages together took 19 s, under the `timeout 30` that
-# bounds each attempt below. The size of a page changes the time of each request, not the time
-# of the whole list: a run with many more jobs takes more than 30 s at any size, and the refusal
-# line then says that the attempt stopped at its 30 s bound.
+# answered in 0.9 to 5.5 s, and the five pages together took 19 s, under the 30 s that bound
+# each attempt below. The size of a page changes the time of each request, not the time of
+# the whole list: a list that takes more than 30 s at any size ends an attempt at its bound, and
+# the next attempt goes on from the first page that one did not read.
 #
 # Why no grouping is left. Over `filter=all` the filter ended
 # `group_by(.name) | map(max_by(.run_attempt) | …)`, which took the newest attempt of each name
 # because the list held several of them. One attempt's snapshot holds one job per name, so there
 # is nothing left to group and the pages map straight to the four fields.
 #
-# Why `--paginate --slurp` and a second `jq` remain. `gh api --paginate --jq` runs the filter
-# once per page, and gh refuses `--slurp` beside `--jq` (`the --slurp option is not supported
-# with --jq or --template`, gh 2.98.0), so the pages are slurped into one array and the filter
-# runs as its own `jq` over that array - which is why the filter opens `.[].jobs[]`. At thirty to
-# a page, an attempt of more than 30 jobs is more than one page, and `--paginate` is what follows
-# each of them, so the array holds every job of the attempt and not the first page alone.
+# Why one request to a page, with no `--paginate`. `gh api --paginate` stops at the first page
+# it is refused on, and gh-read.sh passes on no stdout of a command that failed. A read of the
+# whole list in one call would lose every page it had read to one refused page, and each attempt
+# of the ladder would meet every page again. So each page is one `gh api <route>&page=<n>`,
+# kept once it is answered: an attempt starts at the first page not kept, and the read ends at
+# the page whose number times thirty reaches the `total_count` that page answers. The filter
+# runs as its own `jq` over the kept pages, slurped into one array - which is why it opens
+# `.[].jobs[]` - so that array holds every job of the attempt and not the first page alone.
 #
 # The read goes through gh-read.sh's ladder, which the inline read had none of, and each attempt
-# is bounded by `timeout 30`, which the ladder does not bound: a host that accepts the
-# connection and then sends nothing would otherwise hang the step for as long as the job has.
+# is bounded by 30 s, which the ladder does not bound: each request runs under `timeout` with
+# what is left of its attempt's 30 s, so a host that accepts the connection and then sends
+# nothing cannot hang the step for as long as the job has, and a list of many pages cannot
+# stretch an attempt past the step's budget.
 # A read refused after the ladder names the endpoint, which attempt decided the failure - the
 # last one the ladder made - and what that attempt did, what each earlier attempt did where it
 # did something else, how many attempts that was and the run attempt, and says in those words
@@ -188,10 +192,10 @@ case "$mode" in
     need GH_TOKEN GITHUB_REPOSITORY GITHUB_RUN_ID GITHUB_RUN_ATTEMPT
 
     # This run's own attempt, which is the attempt this job is reporting on.
+    per_page=30
     route="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-    route="$route/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=30"
+    route="$route/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=$per_page"
 
-    pages=$(mktemp)
     # One stderr file and one exit status per attempt, and a count of the attempts the ladder
     # made. gh_read runs its attempts itself and sends every attempt's stderr straight
     # to this script's, with nothing between them, so one capture file cannot be taken apart
@@ -199,23 +203,50 @@ case "$mode" in
     # gives gh that attempt's own stderr file, writes that attempt's exit status beside it and
     # then puts the stderr file back on stderr, so the job log still holds every attempt's
     # words in order, as the inline read's did, and each attempt is still bounded by
-    # `timeout 30`, which the ladder itself does not bound. The status is kept because the
+    # 30 s, which the ladder itself does not bound. The status is kept because the
     # bound firing leaves no word of its own in gh's stderr - the attempt exits 124 - and the
     # refusal line below has no other way to tell that case from a refusal gh printed no
     # status for.
+    #
+    # An answered page is kept as `page.<n>`, moved there whole once its `total_count` is read,
+    # because gh_read passes on no stdout of an attempt that failed. A wrapper that died in the
+    # middle of a page kept none of it, so the next attempt asks for that page again. An attempt
+    # with no time left for its next page exits 124, as one whose `timeout` fired does.
     work=$(mktemp -d)
-    trap 'rm -rf "$pages" "$work"' EXIT
+    trap 'rm -rf "$work"' EXIT
     printf '0' > "$work/attempts"
     set +e
     gh_read bash -c '
       attempt=$(( $(cat "$1/attempts") + 1 ))
       printf "%s" "$attempt" > "$1/attempts"
-      timeout 30 gh api --paginate --slurp "$2" 2> "$1/stderr.$attempt"
-      status=$?
+      : > "$1/stderr.$attempt"
+      page=1
+      while [ -e "$1/page.$page" ]; do
+        page=$((page + 1))
+      done
+      left=30000000
+      deadline=$(( ${EPOCHREALTIME//[!0-9]/} + left ))
+      while :; do
+        if [ "$left" -le 0 ]; then
+          status=124
+          break
+        fi
+        printf -v bound "%d.%06d" "$((left / 1000000))" "$((left % 1000000))"
+        timeout "$bound" gh api "$2&page=$page" > "$1/answer" 2>> "$1/stderr.$attempt"
+        status=$?
+        [ "$status" -eq 0 ] || break
+        total=$(jq -er .total_count "$1/answer" 2>> "$1/stderr.$attempt")
+        status=$?
+        [ "$status" -eq 0 ] || break
+        mv "$1/answer" "$1/page.$page"
+        [ "$((page * $3))" -lt "$total" ] || break
+        page=$((page + 1))
+        left=$(( deadline - ${EPOCHREALTIME//[!0-9]/} ))
+      done
       printf "%s" "$status" > "$1/status.$attempt"
       cat "$1/stderr.$attempt" >&2
       exit "$status"
-    ' bash "$work" "$route" > "$pages"
+    ' bash "$work" "$route" "$per_page"
     read_status=$?
     set -e
     attempts=$(cat "$work/attempts")
@@ -248,14 +279,14 @@ case "$mode" in
       # hang out of the third branch: the 124 check is, wherever it sits.
       #
       # With the command this script runs, an attempt that printed a status and then hung is
-      # not a shape the lane has seen: `gh api --paginate` stops at the first page it is
-      # refused on, so a page that printed a status ends the call rather than being followed
-      # by a page that can hang, and the refusals measured 2026-11-08 on run 42468236584 -
-      # HTTP 502 on pages 2 and 3 of the three-page `filter=all` read - were answered by
-      # GitHub rather than left hanging. Not seen is not impossible, and nothing here rules it
-      # out: such an attempt is reported as the bound and its status is not reported at all.
-      # No test fixes this order either - measured 2026-11-08, a copy reading the stderr first
-      # and the 124 second fails no check - so what holds it is this paragraph.
+      # not a shape the lane has seen: the first page gh is refused on ends its attempt, so a
+      # page that printed a status is not followed by a page that can hang, and the refusals
+      # measured 2026-11-08 on run 42468236584 - HTTP 502 on pages 2 and 3 of the three-page
+      # `filter=all` read - were answered by GitHub rather than left hanging. Not seen is not
+      # impossible, and nothing here rules it out: such an attempt is reported as the bound and
+      # its status is not reported at all. No test fixes this order either - measured
+      # 2026-11-08, a copy reading the stderr first and the 124 second fails no check - so what
+      # holds it is this paragraph.
       deciding=$(describe_attempt "$work" "$attempts")
       earlier=""
       for ((n = 1; n < attempts; n++)); do
@@ -276,6 +307,12 @@ case "$mode" in
         "row. Re-running this job reads the list again."
       exit 1
     fi
+
+    pages=()
+    for ((n = 1; ; n++)); do
+      [ -e "$work/page.$n" ] || break
+      pages+=("$work/page.$n")
+    done
 
     # Each job's leg name is derived here, once, beside the fields it travels with, so the two
     # readings take it rather than each parsing the job name again.
@@ -313,7 +350,7 @@ case "$mode" in
     # line, so a project named with a space, a digit or a capital is one leg here rather than
     # two or none. The rest is joined again at ` / ` after the split, so a project holding one is
     # one leg too.
-    jq --arg caller "$caller" '
+    jq -s --arg caller "$caller" '
       def after_caller: split(" / ") as $segments | (0, 1) as $at
         | select($segments[$at] == $caller) | $segments[$at + 1:] | join(" / ");
       [.[].jobs[]
@@ -324,7 +361,7 @@ case "$mode" in
             leg: (($job | capture("^shard-share \\((?<n>[0-9]+)\\)$") | "shard-\(.n)")
               // ($job | capture("^alone-share \\((?<p>[^)]*)\\)$") | "alone-\(.p)")
               // ($job | capture("^(?<leg>visual|embedder|multiprocess)$") | .leg)
-              // null)}]' "$pages" > "$out_file"
+              // null)}]' "${pages[@]}" > "$out_file"
     ;;
   blobs-refused)
     [ "$#" -eq 1 ] || usage "$@"

@@ -3,12 +3,12 @@
 # makes of its own run: the jobs of this attempt, which the merge job's readings name legs from,
 # and the line that says a blob download could not be completed.
 #
-# Each case writes the one slurped page a stand-in `gh` answers with - the array of page objects
-# `gh api --paginate --slurp` prints - or the whole job list of an attempt, which the stand-in
-# pages as GitHub does, and how many calls that stand-in refuses first, then runs
-# the real script with the stand-in first on PATH and reads the file it wrote, the arguments the
-# stand-in recorded and the lines the script printed. The ladder's waits are the case's own,
-# `retry_seconds` seconds for the first and twice that for the second, which `fixture` resets to
+# Each case writes the jobs a stand-in `gh` serves one page per request, and which requests it
+# refuses, then runs the real script with the stand-in first on PATH and reads the file it wrote,
+# the arguments the stand-in recorded and the lines the script printed.
+# The stand-in also follows `--paginate`, so the reverted whole-list read can be driven by the
+# same cases. The ladder's waits are the case's own, `retry_seconds` seconds for the first and
+# twice that for the second, which `fixture` resets to
 # 0. A stand-in `sleep` records each wait the ladder asks for through the `sleep` on PATH, and
 # the cases read those records, not how long the drive took: two cases set the knob to 1 and read
 # the waits 1 s and 2 s, or 1 s. The control runs the drive of a gh answering at once under
@@ -63,7 +63,7 @@ cat > "$work/bin/gh" <<GH
 # A case that writes \`kill-wrapper.<n>\` asks the timeout stand-in to kill its direct parent,
 # the browser bash wrapper, only after joining the real timeout/helper subtree. This stages a
 # missing wrapper status after gh has finished, not an arbitrary mid-gh death. Ordinary timeout
-# calls exec. The kill counter is timeout calls, from 0, exactly the attempts it wraps.
+# calls exec. The kill counter counts timeout calls from 0, one per page request.
 # The script's stderr/status files count attempts from 1. Gh stderr fixtures still count gh
 # calls from 0, so a timeout answered without gh moves only that numbering.
 # A failed kill emits the explicit staging diagnostic and exits 70.
@@ -73,12 +73,13 @@ cat > "$work/bin/gh" <<GH
 # is recorded under \`rate-calls\`, not \`calls\`, so it neither counts as an attempt nor moves the
 # per-call files above.
 #
-# A case that writes \`run-jobs.json\`, the whole job list of an attempt, is answered as GitHub
-# answers this endpoint, a page at a time: \`per_page\` jobs to a page (30 where the route names
-# none), every page under \`--paginate\` and the first alone without it, and the pages in one array
-# under \`--slurp\`. A page that would hold more than 50 of those jobs is refused with
-# \`gh: Server Error (HTTP 502)\` on every call, as GitHub refused each page of 100 of the 122 jobs
-# of run 46179591750 in the merge jobs of its attempts 2, 3 and 4.
+# A case that writes run-jobs.json supplies the full attempt; otherwise page.json supplies
+# one page. Each request is recorded by page number. refuse-every refuses every nth request,
+# and refuse-page refuses that page until refuse-page-times refusals have been made.
+# Without the latter file that page is always refused. A page that would hold more than 50 of
+# run-jobs.json's jobs is refused with \`gh: Server Error (HTTP 502)\` on every call, as GitHub
+# refused each page of 100 of the 122 jobs of run 46179591750 in the merge jobs of its attempts
+# 2, 3 and 4. --paginate follows pages internally, stopping at the first refusal, as gh does.
 set -euo pipefail
 if [ "\${1:-}" = api ] && [ "\${2:-}" = rate_limit ]; then
   n=\$(find "$work/rate-calls" -maxdepth 1 -type f | wc -l)
@@ -96,26 +97,52 @@ if [ "\$((calls + 1))" -le "\$(cat "$work/refuse")" ]; then
   fi
   exit 1
 fi
-if [ -f "$work/run-jobs.json" ]; then
-  per_page=\$(sed -n 's/.*[?&]per_page=\([0-9][0-9]*\).*/\1/p' <<<"\${@: -1}")
-  per_page=\${per_page:-30}
-  if [ "\$per_page" -gt 50 ] && [ "\$(jq length "$work/run-jobs.json")" -gt 50 ]; then
+paginate=false
+slurp=false
+for arg in "\$@"; do
+  case \$arg in --paginate) paginate=true ;; --slurp) slurp=true ;; esac
+done
+route=\${@: -1}
+per_page=\${route##*per_page=}
+per_page=\${per_page%%&*}
+page=1
+[[ \$route != *'&page='* ]] || page=\${route##*&page=}
+answered=""
+while :; do
+  request=\$(find "$work/requests" -maxdepth 1 -type f | wc -l)
+  printf '%s\n' "\$page" > "$work/requests/request.\$request"
+  refused=false
+  if [ -f "$work/refuse-every" ] && [ \$(((request + 1) % \$(cat "$work/refuse-every"))) -eq 0 ]; then
+    refused=true
+  fi
+  if [ -f "$work/refuse-page" ] && [ "\$page" -eq "\$(cat "$work/refuse-page")" ]; then
+    seen=\$(cat "$work/page-refusals")
+    if [ ! -f "$work/refuse-page-times" ] || [ "\$seen" -lt "\$(cat "$work/refuse-page-times")" ]; then
+      printf '%s\n' "\$((seen + 1))" > "$work/page-refusals"
+      refused=true
+    fi
+  fi
+  if [ "\$refused" = true ]; then
     echo "gh: Server Error (HTTP 502)" >&2
     exit 1
   fi
-  paginate=false
-  slurp=false
-  for arg in "\$@"; do
-    case \$arg in --paginate) paginate=true ;; --slurp) slurp=true ;; esac
-  done
-  jq -c --argjson per "\$per_page" --argjson all "\$paginate" --argjson slurp "\$slurp" '
-    length as \$total
-    | [range(0; [\$total, 1] | max; \$per) as \$at | {total_count: \$total, jobs: .[\$at:\$at + \$per]}]
-    | if \$all then . else .[:1] end
-    | if \$slurp then . else .[] end' "$work/run-jobs.json"
-  exit 0
-fi
-cat "$work/page.json"
+  if [ -f "$work/run-jobs.json" ]; then
+    if [ "\$per_page" -gt 50 ] && [ "\$(jq length "$work/run-jobs.json")" -gt 50 ]; then
+      echo "gh: Server Error (HTTP 502)" >&2
+      exit 1
+    fi
+    answer=\$(jq -c --argjson per "\$per_page" --argjson page "\$page" '
+      {total_count: length, jobs: .[(\$page - 1) * \$per:\$page * \$per]}' "$work/run-jobs.json")
+  else
+    answer=\$(cat "$work/page.json")
+  fi
+  answered+="\$answer"$'\n'
+  if [ "\$paginate" = false ] || [ \$((page * per_page)) -ge "\$(jq .total_count <<<"\$answer")" ]; then
+    break
+  fi
+  page=\$((page + 1))
+done
+if [ "\$slurp" = true ]; then jq -s . <<<"\$answered"; else printf '%s' "\$answered"; fi
 GH
 chmod +x "$work/bin/gh"
 
@@ -263,8 +290,8 @@ timed_waits() {
 # the arguments it records.
 #
 # A case asks for call `<n>` to be stood in for by writing `$work/stub-timeout.<n>`, counting
-# from 0, so `stub-timeout.<n>` names attempt n + 1 of the ladder: this stand-in is called
-# once for every attempt, whether it stands in for that call, joins a kill branch, or execs.
+# from 0. The stand-in is called once per page request; in the single-page cases below that
+# is once per attempt, whether it stands in, joins a kill branch, or execs.
 # An empty file is the bound firing, which is 124, and a file holding a status is answered with
 # that status instead, which is how the case about an attempt exiting 127 is staged.
 #
@@ -274,9 +301,9 @@ timed_waits() {
 # numberings drift apart. `fixture` removes those files again, and a call no file was written
 # for runs the real timeout this execs, so that attempt's gh is bounded as the script asked.
 #
-# gh-read.sh's own read of the rate_limit route, `timeout 30 gh api rate_limit ...`, is no
-# attempt: the helper makes it after an attempt that exited 1, since a paginated read leaves it
-# no answer to read. It goes to the real timeout unrecorded, and the stand-in gh answers it apart.
+# gh-read.sh's own rate_limit read is not a jobs request. An unread refusal can trigger that
+# probe; this stand-in supplies no SDK headers. It goes to the real timeout unrecorded, and
+# the stand-in gh answers it apart.
 cat > "$work/bin/timeout" <<TIMEOUT
 #!/usr/bin/env bash
 set -euo pipefail
@@ -326,15 +353,15 @@ chmod +x "$work/bin/sleep"
 # under the name Runner.Worker (drive_limited runs the script under it).
 ln -s "$(type -P bash)" "$work/bin/Runner.Worker"
 
-# page <id>|<name>|<conclusion>...: the page the stand-in answers with. `--slurp` collects the
-# pages into one array, so the answer is an array of page objects and each holds a `jobs` array.
-# `run_attempt` is in each job because the jobs API puts it there; nothing in the script reads
-# it any more, which is what the entries this writes are held against.
+# page <id>|<name>|<conclusion>...: the one page the stand-in answers each page request with,
+# its `total_count` the number of jobs given. `run_attempt` is in each job because the jobs API
+# puts it there; nothing in the script reads it any more, which is what the entries this writes
+# are held against.
 page() {
-  jq -n '[{total_count: ($ARGS.positional | length),
+  jq -n '{total_count: ($ARGS.positional | length),
     jobs: [$ARGS.positional[] | split("|")
       | {id: (.[0] | tonumber), name: .[1],
-         conclusion: (if .[2] == "null" then null else .[2] end), run_attempt: 2}]}]' \
+         conclusion: (if .[2] == "null" then null else .[2] end), run_attempt: 2}]}' \
     --args "$@" > "$work/page.json"
 }
 
@@ -392,12 +419,14 @@ outer_page() {
 # and the three that do set `retry_seconds` themselves after calling it. Any per-call `stderr.<n>`
 # an earlier case wrote goes with it, so one case's faults never answer another's call, and so
 # do the stand-in `timeout`'s per-call `stub-timeout.<n>` and `kill-wrapper.<n>` files and its own
-# call log, and the stand-in `sleep`'s call log, and the job list a case wrote for the stand-in
-# to page, so a later case is answered from its own page.
+# call log, and the stand-in `sleep`'s call log, and the job list, the request log and the page
+# refusals a case wrote for the stand-in, so a later case is answered from its own pages.
 fixture() {
-  rm -rf "$work/calls" "$work/out.json" "$work/timeout-calls" "$work/sleep-calls" "$work/rate-calls"
-  rm -f "$work"/stderr.* "$work"/stub-timeout.* "$work"/kill-wrapper.* "$work/run-jobs.json"
-  mkdir -p "$work/calls" "$work/timeout-calls" "$work/sleep-calls" "$work/rate-calls"
+  rm -rf "$work/calls" "$work/out.json" "$work/timeout-calls" "$work/sleep-calls" "$work/rate-calls" "$work/requests"
+  rm -f "$work"/stderr.* "$work"/stub-timeout.* "$work"/kill-wrapper.* "$work/run-jobs.json" \
+    "$work/refuse-every" "$work/refuse-page" "$work/refuse-page-times"
+  mkdir -p "$work/calls" "$work/timeout-calls" "$work/sleep-calls" "$work/rate-calls" "$work/requests"
+  printf '0\n' > "$work/page-refusals"
   printf '%s\n' "${1:-0}" > "$work/refuse"
   printf '%s\n' "${2:-HTTP 502}" > "$work/stderr"
   printf '0\n' > "$work/reset"
@@ -439,8 +468,24 @@ utc() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
 
 calls() { find "$work/calls" -maxdepth 1 -type f | wc -l | tr -d ' '; }
 args() { cat "$work/calls/call.0"; }
+requested_pages() {
+  local n=0 pages=""
+  while [ -f "$work/requests/request.$n" ]; do
+    pages+="${pages:+ }$(cat "$work/requests/request.$n")"
+    n=$((n + 1))
+  done
+  echo "$pages"
+}
 timeout_calls() { find "$work/timeout-calls" -maxdepth 1 -type f | wc -l | tr -d ' '; }
 timeout_args() { cat "$work/timeout-calls/call.0"; }
+timeout_bounds() {
+  local n=0 bound
+  while [ -f "$work/timeout-calls/call.$n" ]; do
+    read -r bound _ < "$work/timeout-calls/call.$n"
+    printf '%s\n' "$bound"
+    n=$((n + 1))
+  done
+}
 entries() { jq -r 'length' "$work/out.json"; }
 job_records() { jq -cS 'sort_by(.id)' "$work/out.json"; }
 field() { jq -r --argjson id "$1" ".[] | select(.id == \$id) | $2" "$work/out.json"; }
@@ -500,8 +545,8 @@ check "names this run's attempt" "$(contains "$(args)" "/attempts/$run_attempt/j
 check "under this repository and run" "$(contains "$(args)" 'repos/o/r/actions/runs/41/')"
 check "thirty to a page" "$(contains "$(args)" 'jobs?per_page=30')"
 check "and holds no filter=all" "$(is "$(contains "$(args)" 'filter=all')" false)"
-check "slurps the pages, since gh refuses --slurp beside --jq" \
-  "$(contains "$(args)" '--paginate --slurp')"
+check "reads page one without gh following or slurping later pages" \
+  "$(is "$(args)" 'api repos/o/r/actions/runs/41/attempts/4/jobs?per_page=30&page=1')"
 
 echo "case: every job of the full lane that runs rows gets a leg"
 fixture 0
@@ -546,7 +591,9 @@ jq -n '[range(1; 123) as $n | {id: $n, name: "ci job \($n)", conclusion: "succes
   | .[121] += {name: "dispatch-browser / merge", conclusion: null}' > "$work/run-jobs.json"
 drive jobs "$work/out.json" "$caller"
 check "exits 0" "$(is "$status" 0)"
-check "reads the list in one attempt" "$(is "$(calls)" 1)"
+check "reads all five pages, each once" "$(is "$(requested_pages)" '1 2 3 4 5')"
+check "each page request gets only what remains of the attempt's thirty seconds" \
+  "$(timeout_bounds | jq -s '. as $bounds | length == 5 and .[0] == 30 and all(range(1; length); . as $n | $bounds[$n] > 0 and $bounds[$n] < $bounds[$n - 1])')"
 check "at thirty to a page" "$(contains "$(args)" 'jobs?per_page=30')"
 check "writes the lane's five jobs, from the first page to the fifth, and no other" \
   "$(is "$(jq -r '[.[].id] | join(" ")' "$work/out.json")" '1 45 75 105 122')"
@@ -555,6 +602,41 @@ check "the shard leg on page 3 keeps its leg and its conclusion" \
 check "the alone leg on page 4 keeps its leg" "$(is "$(field 105 .leg)" alone-webkit-alone)"
 check "and the merge job on page 5 is in it" "$(is "$(field 122 .name)" 'dispatch-browser / merge')"
 check "prints no ::error:: line" "$(is "$(errors)" 0)"
+
+echo "case: every third page request is refused, but answered pages survive the ladder"
+fixture 0
+jq -n '[range(1; 123) | {id: ., name: "dispatch-browser / binaries", conclusion: "success"}]' > "$work/run-jobs.json"
+printf '3\n' > "$work/refuse-every"
+drive jobs "$work/out.json" "$caller"
+check "every-third-request control: the complete list succeeds" "$(is "$status" 0)"
+check "every-third-request control: no successful page is fetched again" \
+  "$(is "$(requested_pages)" '1 2 3 3 4 5 5')"
+check "every-third-request control: every job arrives exactly once" \
+  "$(is "$(jq -c 'map(.id)' "$work/out.json" 2>/dev/null || true)" "$(jq -c 'map(.id)' "$work/run-jobs.json")")"
+check "every-third-request control: no refused-read error" "$(is "$(errors)" 0)"
+
+echo "case: page three is refused on every try"
+fixture 0
+jq -n '[range(1; 123) | {id: ., name: "dispatch-browser / binaries", conclusion: "success"}]' > "$work/run-jobs.json"
+printf '3\n' > "$work/refuse-page"
+drive jobs "$work/out.json" "$caller"
+check "a persistently refused page fails closed without an output file" \
+  "$(is "$status:$(wrote_out_file)" '1:no')"
+check "only the unread page is retried" "$(is "$(requested_pages)" '1 2 3 3 3')"
+check "the refusal line still names attempt three and the same endpoint" \
+  "$(is "$(error_line)" "::error::this run's jobs could not be read, so the legs this lane owed are unknown: of GET repos/o/r/actions/runs/41/attempts/4/jobs?per_page=30, attempt 3, which decided the failure, answered HTTP 502; the ladder made 3 attempts, all on run attempt 4. This error is a failed read of the jobs API, not a failed browser row. Re-running this job reads the list again.")"
+
+echo "case: pages before a once-refused page are requested once"
+fixture 0
+jq -n '[range(1; 91) | {id: ., name: "dispatch-browser / binaries", conclusion: "success"}]' > "$work/run-jobs.json"
+printf '3\n' > "$work/refuse-page"
+printf '1\n' > "$work/refuse-page-times"
+drive jobs "$work/out.json" "$caller"
+check "the next attempt completes the list" "$(is "$status" 0)"
+check "pages one and two are kept, page three retried, and no empty fourth page read" \
+  "$(is "$(requested_pages)" '1 2 3 3')"
+check "all ninety jobs arrive exactly once" \
+  "$(is "$(jq -c 'map(.id)' "$work/out.json" 2>/dev/null || true)" "$(jq -c 'map(.id)' "$work/run-jobs.json")")"
 
 echo "case: the other caller's merge job reads its own jobs alone"
 # This fixture holds both caller names together. The pull-request caller's merge job must
@@ -732,10 +814,11 @@ drive jobs "$work/out.json" "$caller"
 check "fails the step" "$(is "$status" 1)"
 check "writes no out-file" "$(is "$(wrote_out_file)" no)"
 check "bounds each of the ladder's three attempts" "$(is "$(timeout_calls)" 3)"
-check "with 30 seconds" "$(is "$(cut -d' ' -f1 <<<"$(timeout_args)")" 30)"
+check "with thirty seconds for the first request" \
+  "$(jq -n --arg bound "$(cut -d' ' -f1 <<<"$(timeout_args)")" '$bound | tonumber | . == 30')"
 check "and gh as the command it wraps" "$(is "$(cut -d' ' -f2 <<<"$(timeout_args)")" gh)"
 check "which is this run's attempt read itself" \
-  "$(contains "$(timeout_args)" '^30 gh api --paginate --slurp repos/o/r/actions/runs/41/')"
+  "$(contains "$(timeout_args)" '^[0-9.]* gh api repos/o/r/actions/runs/41/attempts/4/jobs?per_page=30&page=1$')"
 check "so no gh call is made outside the bound" "$(is "$(calls)" 0)"
 check "and the ladder's two waits are this case's 0 s" "$(is "$(sleeps)" "0|0")"
 check "prints exactly one ::error:: line" "$(is "$(errors)" 1)"
@@ -1030,10 +1113,10 @@ TRACE
 # RATE_LIMITED: the jobs read refused for the repository's spent API budget, as run 44995550797's
 # merge job was at 07:10:31Z on 2026-11-22 (`gh: API rate limit exceeded for installation (HTTP
 # 403)`), where main's ladder made its three attempts in seconds and decided the read failed. The
-# read goes through gh_read and so through gh-read.sh's gh_wait_reset. A paginated read leaves it
-# no answer of its own to read, so it reads the spent budget and its reset from `gh api
-# rate_limit`, not from gh's words, and waits for the reset when it falls at least 30 s before the
-# job's limit. The stand-in `sleep` records the wait and returns at once, so no case waits it out.
+# read goes through gh_read and so through gh-read.sh's gh_wait_reset. The stand-in prints no
+# SDK headers, so the helper reads the spent budget and its reset from `gh api rate_limit`,
+# not from gh's words, and waits when the reset falls at least 30 s before the job's limit.
+# The stand-in `sleep` records the wait and returns at once, so no case waits it out.
 rate_limited="gh: API rate limit exceeded for installation (HTTP 403)"
 
 echo "case: RATE_LIMITED, the reset before the job's limit: the read waits for it and answers"

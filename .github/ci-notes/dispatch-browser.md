@@ -2099,12 +2099,13 @@ own bound (`packages/dispatch/e2e/__tests__/bounded-subprocess.ts#listing`).
 
 "Reading one, the rows" carries a budget of its own too. It calls
 .github/scripts/dispatch-browser-run-reads.sh and so waits on gh-read.sh's ladder. The
-ladder bounds transient failures rather than measuring them: up to three attempts, each bounded
-by `timeout 30`, with waits of 10 s and 20 s between them. A bound takes no 15 per cent.
-The paginated read supplies no selected response for a rate-limit decision. An unclassified
-attempt that exits 1 still reads GitHub's rate_limit route, bounded by its own `timeout 30`.
-Separately, the failed trace's validated final response supplies permanent-answer evidence.
-A known permanent refusal stops before a budget probe, ladder pause or restart.
+ladder bounds transient failures rather than measuring them: up to three attempts with waits
+of 10 s and 20 s between them. Each attempt reads pages of thirty jobs, keeping answered pages
+and resuming at the first unread one. Each request's `timeout` gets only the time left in that
+attempt's 30 s, so more pages do not increase the bound. A bound takes no 15 per cent.
+The final page request supplies the response used for rate-limit and permanent-answer decisions.
+An unclassified attempt that exits 1 can still read GitHub's rate_limit route, bounded by its
+own `timeout 30`. A known permanent refusal stops before a budget probe, ladder pause or restart.
 The helper returns 77, which this reader converts to its existing status 1 and one contextual
 error, without an output file. A headerless secondary limit still retains the transient ladder.
 Thus 30 + 30 s per attempt and 3 x 60 + 10 + 20 = 210 s remain transient upper bounds.
@@ -2119,9 +2120,10 @@ read spends at 0, gh-read.sh's gh_wait_reset waits for its reset only when that 
 and the step's as STEP_TIMEOUT_MINUTES, and otherwise fails the step at once, naming the wait
 and the limit. So the wait never outlives either budget, and the budgets need no room for it: a
 step that would have to wait past them fails by name instead, and a re-run after the reset
-reads the jobs again. A secondary rate limit is not waited for on this read: GitHub names its
-wait in the answer's retry-after, which a paginated read leaves unread, so it is one of the
-ladder's failed attempts.
+reads the jobs again. A secondary rate limit with a readable retry-after header follows the same
+rule: gh-read.sh waits only when that wait ends at least 30 s before both limits, and otherwise
+fails the step by name. An unread or headerless secondary limit stays one of the ladder's failed
+attempts.
 
 So by the rule in this file's head the job's budget is the sum of its step budgets, reading
 one's 240 s and the merge step's 120 s, plus the measured maximum of every step without one,
