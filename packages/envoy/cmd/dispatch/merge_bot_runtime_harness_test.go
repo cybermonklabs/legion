@@ -1034,18 +1034,6 @@ func (h *mergeBotRuntime) graphQL(body []byte) (int, []byte) {
 		return map[string]any{"id": fmt.Sprintf("PR_%d", p.Number), "number": p.Number, "state": "OPEN", "merged": false, "updatedAt": h.day, "headRefOid": p.Head, "headRefName": fmt.Sprintf("feature-%d", p.Number), "baseRefName": p.BaseRef, "isCrossRepository": false, "isDraft": false, "isInMergeQueue": queued, "mergeable": "MERGEABLE", "stack": stack, "latestOpinionatedReviews": map[string]any{"pageInfo": page, "nodes": []any{review}}, "reviews": map[string]any{"pageInfo": page, "nodes": []any{review}}, "labels": map[string]any{"nodes": []any{}}}
 	}
 	switch {
-	case strings.Contains(request.Query, "enqueuePullRequest") && h.scenario.Repo != "":
-		node, _ := request.Variables["id"].(string)
-		head, _ := request.Variables["head"].(string)
-		intent, _ := request.Variables["intent"].(string)
-		number, _ := strconv.Atoi(strings.TrimPrefix(node, "PR_"))
-		for _, p := range h.pulls {
-			if p.Number == number && p.Head == head && intent != "" {
-				h.queue = append(h.queue, runtimeQueueEntry{Number: number, Head: head})
-				data = map[string]any{"enqueuePullRequest": map[string]any{"clientMutationId": intent, "mergeQueueEntry": map[string]any{"position": len(h.queue), "pullRequest": map[string]any{"id": node, "number": number, "headRefOid": head}}}}
-				break
-			}
-		}
 	case strings.Contains(request.Query, "enqueuePullRequest") || strings.Contains(request.Query, "dequeuePullRequest"):
 		node, _ := request.Variables["id"].(string)
 		intent, _ := request.Variables["intent"].(string)
@@ -1207,5 +1195,35 @@ func TestMergeBotRuntimeGitHubPullCommitPagesAndUnknownSubpaths(t *testing.T) {
 		if status != http.StatusNotFound || !strings.Contains(string(body), r.URL.RequestURI()) {
 			t.Fatalf("unknown pull subpath masqueraded as a pull: status=%d body=%s", status, body)
 		}
+	}
+}
+
+// The stand-in models one GitHub enqueue whichever repository a scenario names: it takes a valid
+// entry, answering the pull request's node id, and refuses a member already in the queue and a
+// member based on another branch than main.
+func TestMergeBotRuntimeStandInEnqueuesAlikeForEveryRepository(t *testing.T) {
+	t.Parallel()
+	for _, repo := range []string{"", personOrderRepo} {
+		t.Run("repository "+repo, func(t *testing.T) {
+			h := &mergeBotRuntime{t: t, scenario: runtimeScenario{Repo: repo}, visible: 2,
+				pulls: []runtimePull{{Number: 1, Head: "head-1", BaseRef: "main"}, {Number: 2, Head: "head-2", BaseRef: "lower"}}}
+			enqueue := func(number int, head string) string {
+				body, err := json.Marshal(map[string]any{"query": "mutation{enqueuePullRequest}", "variables": map[string]any{"id": fmt.Sprintf("PR_%d", number), "head": head, "intent": "7"}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, answer := h.graphQL(body)
+				return string(answer)
+			}
+			if answer := enqueue(1, "head-1"); !strings.Contains(answer, `"mergeQueueEntry"`) || !strings.Contains(answer, `"id":"PR_1"`) {
+				t.Fatalf("a valid enqueue answered %s, want its queue entry with the pull request's id", answer)
+			}
+			if answer := enqueue(1, "head-1"); !strings.Contains(answer, `"errors"`) {
+				t.Fatalf("a second enqueue of a queued member answered %s, want a refusal", answer)
+			}
+			if answer := enqueue(2, "head-2"); !strings.Contains(answer, `"errors"`) {
+				t.Fatalf("the enqueue of a member based on another branch answered %s, want a refusal", answer)
+			}
+		})
 	}
 }
