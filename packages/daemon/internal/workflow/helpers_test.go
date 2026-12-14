@@ -177,26 +177,49 @@ func completion(pool store.TxPool, engine *Engine, id string) intake.Handler {
 	return routedCompletion{workflowcore.Completion(workflowcore.Runner(pool, workflowcore.New(engine.store, engine)).WithClock(engineClock{engine}), id)}
 }
 
-// routedCompletion is runner, the runner's handler, given each completion routed.
+// routedCompletion is runner, the runner's handler, given each completion as the route sends it.
 type routedCompletion struct{ runner intake.Handler }
 
 func (c routedCompletion) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	if done, ok := fact.(intake.HandoffComplete); ok {
-		fact = routed(done)
+		records := record.NewStore()
+		issue, err := records.Issue(ctx, tx, done.Issue)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		var stored *record.StoredPlan
+		if issue != nil {
+			if stored, err = records.Plan(ctx, tx, issue.Key, issue.Generation); err != nil {
+				return intake.Result{}, err
+			}
+		}
+		fact = routed(done, issue, stored)
 	}
 	return c.runner.Apply(ctx, tx, fact)
 }
 
-// routed is fact as the route sends it: a test's completion names the generation of the run its
-// claim serves (Generation) and leaves Serving unset, where the route sets both to it; and a
+// routed is fact as the route sends it of issue and its plan stored (each nil where the store
+// holds none). A test's completion names the generation of the run its claim serves (Generation)
+// and leaves Serving unset, where the route sets both to it. It leaves OwnClaim unset, which the
+// route reads off the claim (api's ownClaim). Of a plan of one task it names no task, where the
+// route names the task it stands on whatever the plan's count of tasks (api's handoffPosition). A
 // completion naming the handoff record the route wrote carries the report it wrote the record
 // from, which a test that names a record leaves empty.
-func routed(fact intake.HandoffComplete) intake.HandoffComplete {
+func routed(fact intake.HandoffComplete, issue *record.Issue, stored *record.StoredPlan) intake.HandoffComplete {
 	if fact.Serving == 0 {
 		fact.Serving = fact.Generation
 	}
 	if fact.Report == "" && fact.HandoffRecord != "" {
 		fact.Report = `{"head":` + strconv.Quote(fact.Commit) + `}`
+	}
+	if issue != nil {
+		if project, err := claim.ProjectToken(issue.Project); err == nil {
+			own, err := claim.NewToken(project, issue.Key, fact.Role)
+			fact.OwnClaim = fact.OwnClaim || (err == nil && own == fact.Claim)
+		}
+	}
+	if fact.Task == "" && stored != nil && len(stored.Tasks) == 1 {
+		fact.Task = stored.Tasks[0].Task
 	}
 	return fact
 }
