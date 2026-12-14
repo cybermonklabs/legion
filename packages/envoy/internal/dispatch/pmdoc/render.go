@@ -915,7 +915,7 @@ func (r *renderer) itemBlocks(blocks []*Node, spread bool, prefix, indent string
 			// reads with the table as one paragraph (continuesTable).
 			textBeforeTable := index > 1 && blocks[index-2].Type == "paragraph" && len(blocks[index-2].Children) > 0
 			if spread || afterParagraph && child.Type == "paragraph" || previous.Type == "table" && continuesTable(child, textBeforeTable) ||
-				!opensAfterBlock(previous, child) && blockEndsInParagraph(previous) || mergesIntoQuote(previous, child) {
+				!opensAfterBlock(previous, child) && blockEndsInParagraph(previous) && (previous.Type != "footnote_definition" || separatesDefinition(item)) || mergesIntoQuote(previous, child) {
 				blanks = 1
 			}
 			if isList(previous) {

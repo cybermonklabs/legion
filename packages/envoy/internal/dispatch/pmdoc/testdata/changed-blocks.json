@@ -1,0 +1,632 @@
+[
+  {
+    "fixture": "empty-first-paragraph-in-a-quote",
+    "block": 1,
+    "writers": [
+      "go",
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "empty-first-paragraph-item",
+    "block": 1,
+    "writers": [
+      "go",
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "empty-first-paragraph-ordered",
+    "block": 1,
+    "writers": [
+      "go",
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "empty-footnote-definitions-in-quoted-items",
+    "block": 2,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "empty-footnote-definitions-in-quoted-items",
+    "block": 4,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "empty-footnote-definitions-in-quoted-items",
+    "block": 8,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "empty-footnote-definitions-in-quoted-items",
+    "block": 10,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "empty-footnote-definitions-in-quoted-items",
+    "block": 12,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "empty-footnote-definitions-in-quoted-items",
+    "block": 14,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "empty-footnote-definitions-in-quoted-items",
+    "block": 16,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "empty-footnote-definitions-in-quoted-items",
+    "block": 24,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "empty-items-before-a-block-outside-their-item",
+    "block": 8,
+    "writers": [
+      "go"
+    ]
+  },
+  {
+    "fixture": "empty-items-holding-the-next-line",
+    "block": 2,
+    "writers": [
+      "go"
+    ]
+  },
+  {
+    "fixture": "empty-items-holding-the-next-line",
+    "block": 10,
+    "writers": [
+      "go"
+    ]
+  },
+  {
+    "fixture": "empty-items-holding-the-next-line",
+    "block": 12,
+    "writers": [
+      "go"
+    ]
+  },
+  {
+    "fixture": "empty-items-holding-the-next-line",
+    "block": 14,
+    "writers": [
+      "go"
+    ]
+  },
+  {
+    "fixture": "empty-items-holding-the-next-line",
+    "block": 16,
+    "writers": [
+      "go"
+    ]
+  },
+  {
+    "fixture": "empty-items-holding-the-next-line",
+    "block": 20,
+    "writers": [
+      "go"
+    ]
+  },
+  {
+    "fixture": "empty-items-holding-the-next-line",
+    "block": 22,
+    "writers": [
+      "go"
+    ]
+  },
+  {
+    "fixture": "empty-items-with-a-bare-marker-line-over-a-sublist",
+    "block": 1,
+    "writers": [
+      "go"
+    ]
+  },
+  {
+    "fixture": "empty-items-with-a-bare-marker-line-over-a-sublist",
+    "block": 3,
+    "writers": [
+      "go"
+    ]
+  },
+  {
+    "fixture": "empty-items-with-a-bare-marker-line-over-a-sublist",
+    "block": 5,
+    "writers": [
+      "go"
+    ]
+  },
+  {
+    "fixture": "empty-items-with-a-bare-marker-line-over-a-sublist",
+    "block": 7,
+    "writers": [
+      "go"
+    ]
+  },
+  {
+    "fixture": "empty-items-with-a-bare-marker-line-over-a-sublist",
+    "block": 9,
+    "writers": [
+      "go"
+    ]
+  },
+  {
+    "fixture": "empty-items-with-a-bare-marker-line-over-a-sublist",
+    "block": 11,
+    "writers": [
+      "go"
+    ]
+  },
+  {
+    "fixture": "empty-items-with-a-bare-marker-line-over-a-sublist",
+    "block": 13,
+    "writers": [
+      "go"
+    ]
+  },
+  {
+    "fixture": "empty-items-with-a-bare-marker-line-over-a-sublist",
+    "block": 15,
+    "writers": [
+      "go"
+    ]
+  },
+  {
+    "fixture": "fence-indented-over-shorter-whitespace-lines",
+    "block": 4,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "fenced-code-whitespace-lines-short-of-the-fence-indent",
+    "block": 19,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "footnote-block-indents",
+    "block": 15,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "footnote-placement",
+    "block": 10,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "footnote-placement",
+    "block": 22,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "footnote-spread-inside-a-quoted-item",
+    "block": 1,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "footnote-spread-inside-a-quoted-item",
+    "block": 3,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "footnote-spread-inside-a-quoted-item",
+    "block": 5,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "footnote-spread-inside-a-quoted-item",
+    "block": 7,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "generated-indented-code-g21-g10436-round6",
+    "block": 1,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "generated-indented-code-g21-g10436-round6",
+    "block": 6,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "generated-indented-code-g21-g1560-round6",
+    "block": 6,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "generated-indented-code-g21-g6243-round6",
+    "block": 1,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "generated-indented-code-g21-g6243-round6",
+    "block": 2,
+    "writers": [],
+    "exempt": [
+      {
+        "writer": "live",
+        "path": "2.3.0",
+        "decision": "dispatch://LINUX-2406/comment/9a937774-a9e7-4ffb-b691-c209adde6d27"
+      }
+    ]
+  },
+  {
+    "fixture": "generated-indented-code-g21-g754-round6",
+    "block": 0,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "generated-indented-code-g21-g7991-round6",
+    "block": 1,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "generated-indented-code-g21-g9089-round6",
+    "block": 1,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "generated-indented-code-g21-g9089-round6",
+    "block": 6,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "generated-indented-code-g21-g9305-round6",
+    "block": 3,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "generated-indented-code-g21-g9745-round6",
+    "block": 0,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "generated-indented-code-g22-g4026-round6",
+    "block": 1,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "generated-indented-code-g22-g6776-round6",
+    "block": 0,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "generated-indented-code-g22-g7832-round6",
+    "block": 2,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "generated-indented-code-g22-g9654-round6",
+    "block": 4,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "generated-indented-code-g22-g9908-round6",
+    "block": 2,
+    "writers": [
+      "go"
+    ]
+  },
+  {
+    "fixture": "generated-indented-code-g22-g9908-round6",
+    "block": 4,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "indented-code-trailing-whitespace-lines",
+    "block": 24,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "item-definition-callout-opening-with-a-blank-line",
+    "block": 1,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "item-opening-with-an-empty-definition-line",
+    "block": 2,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "item-opening-with-an-empty-definition-line",
+    "block": 6,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "list-item-code-blank-lines",
+    "block": 17,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "list-item-code-blank-lines",
+    "block": 19,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "list-spacing-in-containers",
+    "block": 32,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "list-spacing-in-containers",
+    "block": 56,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "list-spacing-in-containers",
+    "block": 58,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "list-spacing-in-containers",
+    "block": 60,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "nested-empty-items",
+    "block": 9,
+    "writers": [
+      "go"
+    ]
+  },
+  {
+    "fixture": "nested-empty-items",
+    "block": 11,
+    "writers": [
+      "go"
+    ]
+  },
+  {
+    "fixture": "nested-empty-items",
+    "block": 13,
+    "writers": [
+      "go"
+    ]
+  },
+  {
+    "fixture": "quoted-definition-first-items",
+    "block": 1,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "quoted-definition-first-items",
+    "block": 3,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "quoted-definition-first-items",
+    "block": 5,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "quoted-definition-first-items",
+    "block": 7,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "quoted-definition-first-items",
+    "block": 13,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "requirements-tasks-and-checks",
+    "block": 2,
+    "writers": [
+      "go"
+    ]
+  },
+  {
+    "fixture": "requirements-tasks-and-checks",
+    "block": 3,
+    "writers": [
+      "go"
+    ]
+  },
+  {
+    "fixture": "tables-then-empty-items",
+    "block": 3,
+    "writers": [
+      "go"
+    ]
+  },
+  {
+    "fixture": "tables-then-empty-items",
+    "block": 5,
+    "writers": [
+      "go"
+    ]
+  },
+  {
+    "fixture": "tables-then-empty-items",
+    "block": 7,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "tables-then-empty-items",
+    "block": 9,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "tables-then-empty-items",
+    "block": 11,
+    "writers": [
+      "go"
+    ]
+  },
+  {
+    "fixture": "typed-block-items-before-a-container",
+    "block": 10,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "typed-block-items-before-a-container",
+    "block": 12,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  },
+  {
+    "fixture": "typed-block-opening-a-list-item-then-blank-lines",
+    "block": 7,
+    "writers": [
+      "headless",
+      "live"
+    ]
+  }
+]

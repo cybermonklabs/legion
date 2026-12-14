@@ -4,6 +4,19 @@
 //
 //   bun run gen/compare-writers.ts --base <checkout> --head <checkout> [--fixtures <file>]
 //
+//   bun run gen/compare-writers.ts --read-back --before <497e31d8 checkout> \
+//     --base <8d26bf9c checkout> --head <checkout> [--fixtures <file>] [--read-back-out <file>]
+//
+// Read-back selects a fixture block when any writer changed it from --before at --base or --head,
+// then reads every writer's head writing with Go's Parse and ParseForWrite and the head's engine.
+// It compares the authored tree, with only the exact expectations and exempt paths recorded in
+// testdata/changed-blocks.json, and fails on a misread or a block listing that differs from the
+// selection. Listed but unselected blocks are read too, so a historical control diagnoses their
+// misreads as well as its expected listing mismatch. --skip-list-check is only for the historical
+// negative control whose selection predates the fixes. Refusals still fail there.
+// --read-back-out retains the selection and raw reader trees. Without --fixtures, read-back takes
+// fixtures.json alone, not span-escape.json, unparsed trees or runtime editor states.
+//
 // Run it from pmdoc. Each checkout is the root of a checkout of this repository with its
 // dependencies installed (`bun install`); Go must be on PATH. The base is the commit the head
 // changes, checked out on its own.
@@ -77,7 +90,8 @@
 //                            paragraph (as Go's endsInEmptyItem), followed by another block;
 //   block-after-a-container  a list item that holds a table, or a quote or a list that ends in a
 //                            paragraph holding something (directly, or in a quote or a list it
-//                            ends in, as Go's blockEndsInParagraph), followed by another block;
+//                            ends in, including a definition ending a list item, as Go's
+//                            blockEndsInParagraph), followed by another block;
 //   code-in-definition       a block that holds a code block in a footnote definition, with no
 //                            quote between them, whose text holds a line of only spaces or tabs.
 //                            It is the one shape a writer's cell decides: the two browser writers'
@@ -190,13 +204,27 @@ import {
 } from "./editor-states.ts";
 
 const usage =
-  "usage: bun run gen/compare-writers.ts --base <checkout> --head <checkout> [--fixtures <file>]";
+  "usage: bun run gen/compare-writers.ts --base <checkout> --head <checkout> [--fixtures <file>] [--read-back --before <checkout> [--skip-list-check] [--read-back-out <file>]]";
 const { values } = parseScriptArgs(usage, {
-  options: { base: { type: "string" }, head: { type: "string" }, fixtures: { type: "string" } },
+  options: {
+    base: { type: "string" },
+    head: { type: "string" },
+    fixtures: { type: "string" },
+    "read-back": { type: "boolean" },
+    before: { type: "string" },
+    "skip-list-check": { type: "boolean" },
+    "read-back-out": { type: "string" },
+  },
   allowPositionals: false,
 });
 if (values.base === undefined || values.head === undefined) {
   console.error(usage);
+  process.exit(2);
+}
+if (values["read-back"] && values.before === undefined) {
+  console.error(
+    `--read-back needs --before naming the checkout before the writer changes\n${usage}`
+  );
   process.exit(2);
 }
 const checkouts = { base: resolve(values.base), head: resolve(values.head) };
@@ -246,16 +274,16 @@ async function renderEach(
   return renderings;
 }
 
-// The Go writer: TestRenderBlocks in pmdoc's render_blocks_test.go, this script's companion, run
-// the way differential.sh runs differential_test.go. A checkout older than the script does not
-// have it: that checkout runs this script's copy, put in its pmdoc so that it compiles against
-// that checkout's own pmdoc, and removed again however the run ends.
-const renderTest = "render_blocks_test.go";
-const ownRenderTest = join(import.meta.dir, "..", renderTest);
-
-async function renderWithGo(checkout: string, documents: DocumentJSON[]): Promise<Rendering[]> {
+// Old checkouts need the companion compiled against their own pmdoc, not this checkout's.
+async function runGoCompanion<T>(
+  checkout: string,
+  filename: string,
+  testName: string,
+  environment: string,
+  documents: DocumentJSON[] | string[]
+): Promise<T[]> {
   const pmdoc = pmdocPath(checkout);
-  const test = join(pmdoc, renderTest);
+  const test = join(pmdoc, filename);
   const scratch = mkdtempSync(join(tmpdir(), "compare-writers-"));
   let copied = false;
   const cleanUp = () => {
@@ -274,39 +302,48 @@ async function renderWithGo(checkout: string, documents: DocumentJSON[]): Promis
   process.once("SIGINT", interrupted).once("SIGTERM", interrupted);
   try {
     if (!existsSync(test)) {
-      copyFileSync(ownRenderTest, test);
+      const ownTest = join(import.meta.dir, "..", filename);
+      copyFileSync(ownTest, test);
       copied = true;
-      console.error(`copied ${ownRenderTest} to ${test} for this run`);
+      console.error(`copied ${ownTest} to ${test} for this run`);
     }
     const input = join(scratch, "documents.json");
     const output = join(scratch, "renderings.json");
     writeFileSync(input, JSON.stringify(documents));
     // -count=1: a cached pass would run no test and write no renderings.
-    const run = Bun.spawn(["go", "test", "-count=1", "-run", "^TestRenderBlocks$", "."], {
+    const run = Bun.spawn(["go", "test", "-count=1", "-run", `^${testName}$`, "."], {
       cwd: pmdoc,
       env: {
         ...process.env,
         GOFLAGS: "-p=2",
         GOMAXPROCS: "2",
-        PMDOC_RENDER_BLOCKS_IN: input,
-        PMDOC_RENDER_BLOCKS_OUT: output,
+        [`${environment}_IN`]: input,
+        [`${environment}_OUT`]: output,
       },
       stdout: "pipe",
       stderr: "inherit",
     });
     const [log, status] = await Promise.all([new Response(run.stdout).text(), run.exited]);
     if (status !== 0)
-      throw new Error(`go test -run '^TestRenderBlocks$' in ${pmdoc} exited ${status}:\n${log}`);
-    const results: { markdown: string; error?: string }[] = JSON.parse(
-      readFileSync(output, "utf8")
-    );
-    return results.map((result) =>
-      result.error === undefined ? { markdown: result.markdown } : { error: result.error }
-    );
+      throw new Error(`go test -run '^${testName}$' in ${pmdoc} exited ${status}:\n${log}`);
+    return JSON.parse(readFileSync(output, "utf8")) as T[];
   } finally {
     process.off("SIGINT", interrupted).off("SIGTERM", interrupted);
     cleanUp();
   }
+}
+
+async function renderWithGo(checkout: string, documents: DocumentJSON[]): Promise<Rendering[]> {
+  const results = await runGoCompanion<{ markdown: string; error?: string }>(
+    checkout,
+    "render_blocks_test.go",
+    "TestRenderBlocks",
+    "PMDOC_RENDER_BLOCKS",
+    documents
+  );
+  return results.map((result) =>
+    result.error === undefined ? { markdown: result.markdown } : { error: result.error }
+  );
 }
 
 /**
@@ -377,6 +414,7 @@ async function proofWriters(checkout: string, window: Window) {
   }
 
   return {
+    tree: (doc: DocumentJSON) => documentFromJSON(engine.schema, doc),
     read: (markdown: string) => engine.parseMarkdown(markdown).toJSON() as DocumentJSON,
     headless: (documents: DocumentJSON[]) =>
       renderEach(documents, (doc) =>
@@ -971,7 +1009,11 @@ function rewriteTree(
  *  render_list_spacing.go. */
 function endsInParagraph(block: DocumentJSON | undefined): boolean {
   if (isList(block)) return endsInParagraph(block?.content?.at(-1)?.content?.at(-1));
-  if (block?.type === "blockquote") return endsInParagraph(block.content?.at(-1));
+  if (block?.type === "blockquote") {
+    const last = block.content?.at(-1);
+    return last?.type !== "footnote_definition" && endsInParagraph(last);
+  }
+  if (block?.type === "footnote_definition") return endsInParagraph(block.content?.at(-1));
   return block?.type === "paragraph" && Boolean(block.content?.length);
 }
 
@@ -1075,8 +1117,7 @@ function withoutCodeInDefinitionLines(
     return withContent(node, text === "" ? [] : [{ ...node.content?.[0], type: "text", text }]);
   }
   if (!node.content) return node;
-  const inner =
-    node.type === "footnote_definition" || (inDefinition && node.type !== "blockquote");
+  const inner = node.type === "footnote_definition" || (inDefinition && node.type !== "blockquote");
   return {
     ...node,
     content: node.content.map((child) => withoutCodeInDefinitionLines(child, found, inner)),
@@ -1367,8 +1408,316 @@ const fixtures = values.fixtures
   ? readFixtures(resolve(values.fixtures))
   : [
       ...readFixtures(pmdocPath(checkouts.head, "testdata", "fixtures.json")),
-      ...readFixtures(pmdocPath(checkouts.head, "testdata", "span-escape.json")),
+      ...(values["read-back"]
+        ? []
+        : readFixtures(pmdocPath(checkouts.head, "testdata", "span-escape.json"))),
     ];
+
+// The read-back (--read-back): every fixture block whose writing by any writer, at the head or at
+// --base, differs from that writer's writing at --before, read back from each writer's writing at
+// the head by Go's Parse and ParseForWrite (read_back_blocks_test.go's TestReadBackBlocks, at the
+// head alone) and by the head's engine, and held to the block's authored tree, or to the tree or
+// the unasserted path testdata/changed-blocks.json gives it. The file lists every selected block
+// by fixture and block index, with the writers whose writing changed.
+type Reader = "parse" | "parseForWrite" | "engine";
+type Reading = { tree: DocumentJSON } | { error: string };
+/** One entry of testdata/changed-blocks.json. `expected` holds a cell to a tree built from the
+ *  block's authored tree with the allowance of a record input of the same shape applied; an
+ *  `unasserted` path and an `exempt` path leave that subtree out of the comparison, of the reading
+ *  and of the expected tree alike, the first under a record input's allowance and the second under
+ *  a decision that placed the path outside this issue, whose result is reported but fails nothing.
+ *  A path counts children from 0 from the fixture's own document. */
+type ChangedBlock = {
+  fixture: string;
+  block: number;
+  writers: Writer[];
+  expected?: { writer: Writer; reader: Reader; record: string; tree: DocumentJSON }[];
+  unasserted?: { writer: Writer; reader: Reader; record: string; path: string }[];
+  exempt?: { writer: Writer; path: string; decision: string }[];
+};
+
+/** A tree as the read-back compares it: each node's type and text, in order; each text's mark
+ *  types, a link's href and title among their attributes, with adjacent texts whose marks are then
+ *  alike joined, as both readers read a strong or an emphasis whatever its stored marker; a list
+ *  item's checked state; an ordered list's start; a code block's language; a heading's level; an
+ *  image's source, alt and title; a table cell's alignment; a footnote's label; and an inline
+ *  HTML node's value. */
+type ComparedNode = {
+  type: string;
+  text?: string;
+  attrs: Record<string, unknown>;
+  marks: string[];
+  content: ComparedNode[];
+};
+const comparedAttrs: Record<string, readonly string[]> = {
+  list_item: ["checked"],
+  ordered_list: ["order"],
+  code_block: ["language"],
+  heading: ["level"],
+  image: ["src", "alt", "title"],
+  table_cell: ["alignment"],
+  table_header: ["alignment"],
+  footnote_definition: ["label"],
+  footnote_reference: ["label"],
+  html: ["value"],
+};
+function compared(node: Live.ProseMirrorNode): ComparedNode {
+  const attrs = Object.fromEntries(
+    (comparedAttrs[node.type.name] ?? []).map((name) => [name, node.attrs[name]])
+  );
+  const content: ComparedNode[] = [];
+  node.forEach((child) => {
+    const next = compared(child);
+    const last = content.at(-1);
+    if (
+      next.text !== undefined &&
+      last?.text !== undefined &&
+      JSON.stringify(next.marks) === JSON.stringify(last.marks)
+    )
+      last.text += next.text;
+    else content.push(next);
+  });
+  return {
+    type: node.type.name,
+    ...(node.text === undefined ? {} : { text: node.text }),
+    attrs,
+    marks: node.marks.map((mark) =>
+      mark.type.name === "link"
+        ? `link ${JSON.stringify([mark.attrs.href, mark.attrs.title])}`
+        : mark.type.name
+    ),
+    content,
+  };
+}
+
+/** `tree` with the subtree at `path`, counted from the block's own document, replaced by a mark
+ *  that takes part in no comparison; `undefined` where `tree` holds no node there. */
+function withoutSubtree(tree: ComparedNode, path: number[]): ComparedNode | undefined {
+  if (path.length === 0) return { type: "unasserted", attrs: {}, marks: [], content: [] };
+  const [index, ...rest] = path;
+  const child = tree.content[index];
+  const cut = child === undefined ? undefined : withoutSubtree(child, rest);
+  if (cut === undefined) return undefined;
+  return { ...tree, content: tree.content.map((each, at) => (at === index ? cut : each)) };
+}
+const subtreeAt = (tree: ComparedNode, path: number[]): ComparedNode | undefined =>
+  path.reduce<ComparedNode | undefined>((node, index) => node?.content[index], tree);
+
+async function readBack(): Promise<number> {
+  const before = resolve(values.before as string);
+  const sides = { before: await proofWriters(before, window), base: proof.base, head: proof.head };
+  const blocks = fixtures.flatMap(({ name, pm_json }) =>
+    (pm_json.content ?? []).map((block, index) => ({
+      fixture: name,
+      block: index,
+      doc: { type: "doc", content: [block] } as DocumentJSON,
+    }))
+  );
+  const docs = blocks.map(({ doc }) => doc);
+  const written = {} as Record<Writer, Record<keyof typeof sides, Rendering[]>>;
+  for (const writer of writers) {
+    written[writer] = {} as Record<keyof typeof sides, Rendering[]>;
+    for (const [side, checkout] of [
+      ["before", before],
+      ["base", checkouts.base],
+      ["head", checkouts.head],
+    ] as const) {
+      const started = performance.now();
+      written[writer][side] =
+        writer === "go" ? await renderWithGo(checkout, docs) : await sides[side][writer](docs);
+      console.error(
+        `read-back ${writer} ${side}: ${docs.length} blocks in ${((performance.now() - started) / 1000).toFixed(1)} s`
+      );
+    }
+  }
+  const changers = blocks.map((_, index) =>
+    writers.filter((writer) => {
+      const { before: old, base, head } = written[writer];
+      return show(old[index]) !== show(base[index]) || show(old[index]) !== show(head[index]);
+    })
+  );
+  const listedFile = join(import.meta.dir, "..", "testdata", "changed-blocks.json");
+  const listed: ChangedBlock[] = JSON.parse(readFileSync(listedFile, "utf8"));
+  const listing = new Map(listed.map((entry) => [`${entry.fixture} block ${entry.block}`, entry]));
+  const failures: string[] = [];
+  const read = blocks.flatMap((block, index) => {
+    const name = `${block.fixture} block ${block.block}`;
+    const entry = listing.get(name);
+    if (changers[index].length === 0 && entry === undefined) return [];
+    if (!values["skip-list-check"] && `${changers[index]}` !== `${entry?.writers ?? []}`)
+      failures.push(
+        `misread: ${name}: the rule selects it for writers [${changers[index]}], ${listedFile} lists [${entry?.writers ?? []}]`
+      );
+    return writers.map((writer) => ({ ...block, name, writer, entry }));
+  });
+  const inScope = new Set(fixtures.map(({ name }) => name));
+  for (const entry of listed) {
+    if (
+      (values.fixtures === undefined || inScope.has(entry.fixture)) &&
+      !blocks.some((block) => block.fixture === entry.fixture && block.block === entry.block) &&
+      !values["skip-list-check"]
+    )
+      failures.push(`misread: listed block does not exist: ${entry.fixture} block ${entry.block}`);
+  }
+  if (listing.size !== listed.length) failures.push("misread: duplicate changed-blocks.json entry");
+  // References can depend on definitions in other blocks. Selection uses standalone writings,
+  // but a reading needs the authored document's context.
+  const wantedFixtures = new Set(read.map((cell) => cell.fixture));
+  const wholeFixtures = fixtures.filter(({ name }) => wantedFixtures.has(name));
+  const whole: { fixture: string; writer: Writer; rendering: Rendering }[] = [];
+  for (const writer of writers) {
+    const docs = wholeFixtures.map(({ pm_json }) => pm_json);
+    const renderings =
+      writer === "go" ? await renderWithGo(checkouts.head, docs) : await proof.head[writer](docs);
+    whole.push(
+      ...wholeFixtures.map(({ name }, index) => ({
+        fixture: name,
+        writer,
+        rendering: renderings[index],
+      }))
+    );
+  }
+  const readable = whole.filter(
+    (cell): cell is typeof cell & { rendering: { markdown: string } } =>
+      "markdown" in cell.rendering
+  );
+  const markdowns = readable.map(({ rendering }) => rendering.markdown);
+  const go = await runGoCompanion<Record<"parse" | "parseForWrite", Reading>>(
+    checkouts.head,
+    "read_back_blocks_test.go",
+    "TestReadBackBlocks",
+    "PMDOC_READ_BACK_BLOCKS",
+    markdowns
+  );
+  const fixtureReadings = new Map<
+    string,
+    {
+      markdown: string;
+      readings: Record<Reader, Reading>;
+    }
+  >();
+  for (const cell of whole) {
+    if ("error" in cell.rendering)
+      failures.push(
+        `misread: ${cell.fixture} ${cell.writer} refuses the whole fixture: ${cell.rendering.error}`
+      );
+  }
+  for (const [index, cell] of readable.entries()) {
+    const { markdown } = cell.rendering;
+    let engine: Reading;
+    try {
+      engine = { tree: proof.head.read(markdown) };
+    } catch (error) {
+      engine = { error: String(error) };
+    }
+    fixtureReadings.set(`${cell.fixture}\0${cell.writer}`, {
+      markdown,
+      readings: { ...go[index], engine },
+    });
+  }
+  const results: {
+    fixture: string;
+    block: number;
+    writer: Writer;
+    reader: Reader;
+    markdown: string;
+    reading: Reading;
+  }[] = [];
+  let passed = 0;
+  for (const cell of read) {
+    const fixture = fixtureReadings.get(`${cell.fixture}\0${cell.writer}`);
+    if (fixture === undefined) continue;
+    const { markdown, readings } = fixture;
+    for (const reader of ["parse", "parseForWrite", "engine"] as const) {
+      const where = `${cell.name} ${cell.writer} ${reader}`;
+      const reading = readings[reader];
+      results.push({
+        fixture: cell.fixture,
+        block: cell.block,
+        writer: cell.writer,
+        reader,
+        markdown,
+        reading,
+      });
+      if ("error" in reading) {
+        failures.push(`misread: ${where} refuses ${JSON.stringify(markdown)}: ${reading.error}`);
+        continue;
+      }
+      const allowance = cell.entry?.expected?.find(
+        (each) => each.writer === cell.writer && each.reader === reader
+      );
+      let expected: ComparedNode | undefined = compared(
+        proof.head.tree(allowance?.tree ?? cell.doc)
+      ).content[0];
+      let actual: ComparedNode | undefined = compared(proof.head.tree(reading.tree)).content[
+        cell.block
+      ];
+      const cuts = [
+        ...(cell.entry?.unasserted ?? []).filter(
+          (each) => each.writer === cell.writer && each.reader === reader
+        ),
+        ...(cell.entry?.exempt ?? []).filter((each) => each.writer === cell.writer),
+      ];
+      for (const cut of cuts) {
+        const [block, ...path] = cut.path.split(".").map(Number);
+        if (block !== cell.block)
+          throw new Error(`${listedFile}: ${cell.name} names path ${cut.path} of another block`);
+        const at = path;
+        if ("decision" in cut) {
+          const authored =
+            expected !== undefined &&
+            actual !== undefined &&
+            JSON.stringify(subtreeAt(expected, at)) === JSON.stringify(subtreeAt(actual, at));
+          console.log(
+            `exempt: ${where} at ${cut.path} (${cut.decision}) ${authored ? "reads as authored" : `reads as ${JSON.stringify(actual && subtreeAt(actual, at))}, authored ${JSON.stringify(expected && subtreeAt(expected, at))}`}`
+          );
+        }
+        expected = expected && withoutSubtree(expected, at);
+        actual = actual && withoutSubtree(actual, at);
+      }
+      if (expected !== undefined && JSON.stringify(actual) === JSON.stringify(expected)) {
+        passed++;
+        continue;
+      }
+      failures.push(
+        `misread: ${where} reads ${JSON.stringify(markdown)} as ${JSON.stringify(actual)}, want ${JSON.stringify(expected)}${allowance ? ` (${allowance.record})` : ""}`
+      );
+    }
+  }
+  const selected = changers.filter((each) => each.length > 0).length;
+  if (values["read-back-out"]) {
+    writeFileSync(
+      resolve(values["read-back-out"]),
+      JSON.stringify(
+        {
+          selected: blocks.flatMap(({ fixture, block }, index) =>
+            changers[index].length === 0 ? [] : [{ fixture, block, writers: changers[index] }]
+          ),
+          results,
+          failures,
+        },
+        null,
+        2
+      ) + "\n"
+    );
+  }
+  console.log(
+    `\nread-back: ${selected} of ${blocks.length} blocks selected, ${read.length / writers.length} read, ${passed} readings as expected`
+  );
+  for (const failure of failures) console.log(`  ${failure}`);
+  console.log(
+    failures.length === 0
+      ? "OK: every selected block reads back as expected"
+      : `FAIL: ${failures.length}`
+  );
+  return failures.length === 0 ? 0 : 1;
+}
+
+if (values["read-back"]) {
+  const status = await readBack();
+  await window.happyDOM.close();
+  process.exit(status);
+}
 
 // The editor's Enter and Tab make tight lists.
 const tight = (node: DocumentJSON): DocumentJSON => ({

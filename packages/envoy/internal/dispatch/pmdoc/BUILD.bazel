@@ -210,6 +210,7 @@ go_test(
         "question_blocks_test.go",
         "quoted_blank_depth_test.go",
         "quoted_blank_tab_fill_test.go",
+        "read_back_blocks_test.go",
         "read_in_view_test.go",
         "read_test.go",
         "read_unshared_test.go",

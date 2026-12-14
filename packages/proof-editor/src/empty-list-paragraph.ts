@@ -393,22 +393,41 @@ function isEmptyMdastParagraph(
 
 /**
  * Whether `block`, a list, a list item or a quote, ends in a paragraph that holds text, directly
- * or in a list or a quote it ends in: a line of text right after it would be a lazy line of that
- * paragraph. It copies `blockEndsInParagraph` in the Go renderer (render_list_spacing.go).
+ * or in a list or a quote it ends in, or, for a list item and a footnote definition `separatesDefinition`
+ * takes, in a definition it ends in: a line of text right after it would be a lazy line of that
+ * paragraph, since a definition's indentation does not close it in either reader.
+ * It copies `blockEndsInParagraph` in the Go renderer (render_list_spacing.go).
  */
 function endsInParagraph(block: FlowNode): boolean {
-  switch (block.type) {
+  switch (block.type as string) {
     case "list":
     case "listItem":
-    case "blockquote": {
-      const last = block.children.at(-1);
-      return last !== undefined && endsInParagraph(last);
+    case "blockquote":
+    case "footnoteDefinition": {
+      const last = (block as FlowNode & { children: FlowNode[] }).children.at(-1);
+      if (last === undefined) return false;
+      if (block.type === "blockquote" && (last.type as string) === "footnoteDefinition")
+        return false;
+      return endsInParagraph(last);
     }
     case "paragraph":
       return !isEmptyMdastParagraph(block);
     default:
       return false;
   }
+}
+
+// Whether `parent` is a list item whose first paragraph is written as nothing or as an empty link:
+// only there does a footnote definition ending in a paragraph take a blank line before the item's
+// next block, as Go's `separatesDefinition` gives. After an item's words a definition keeps main's
+// writing.
+function separatesDefinition(parent: Parameters<Join>[2]): boolean {
+  if (parent.type !== "listItem") return false;
+  const first = parent.children[0];
+  if (isEmptyMdastParagraph(first)) return true;
+  if (first?.type !== "paragraph" || first.children?.length !== 1) return false;
+  const link = first.children[0];
+  return link.type === "link" && link.url === "" && link.children.length === 0;
 }
 
 /**
@@ -544,9 +563,9 @@ function continuesTable(block: FlowNode): boolean {
  * It copies that case of `blanksAfterList` in the Go renderer (render_list_spacing.go):
  * `frame.items > 0 && endsInEmptyItem(list)`, where `opensOnNextLine` holds for every block,
  * since the list ends in no paragraph (`endsInParagraph`).
- * The two cases Go takes before it have no copy here: a list whose last item ends in a footnote
- * definition ends in no empty item, and this writer, unlike Go's `spacingAfterList`, writes no
- * blank lines after any list to spread it in a quote or a footnote definition.
+ * A list ending in a footnote definition ending in a paragraph takes the paragraph rule above.
+ * Unlike Go's `spacingAfterList`, this writer needs no extra blank lines to preserve spread in a
+ * quote or a footnote definition.
  *
  * Between a paragraph that holds text and the list right after it, it writes one blank line when
  * that list cannot interrupt a paragraph.
@@ -592,7 +611,9 @@ export const nonInterruptingSublistJoin: Join = (left, right, parent) => {
   if (left.type === "table" && continuesTable(right)) return 1;
   if (left.type === "blockquote" && right.type === "blockquote") return 1;
   if (
-    (left.type === "blockquote" || left.type === "list") &&
+    (left.type === "blockquote" ||
+      left.type === "list" ||
+      ((left.type as string) === "footnoteDefinition" && separatesDefinition(parent))) &&
     endsInParagraph(left) &&
     !opensAfterContainer(right)
   )

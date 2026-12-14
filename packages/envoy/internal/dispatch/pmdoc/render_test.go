@@ -1500,3 +1500,29 @@ func TestRenderWritesAByteOrderMarkPastTheRenderingsStartAsItIs(t *testing.T) {
 		})
 	}
 }
+
+func TestRenderKeepsAParagraphAfterAnItemsDefinition(t *testing.T) {
+	t.Parallel()
+	for _, row := range writerTreeRows(t) {
+		if !strings.HasPrefix(row.name, "C ") && !strings.HasPrefix(row.name, "D ") {
+			continue
+		}
+		t.Run(row.name, func(t *testing.T) {
+			markdown, err := Render(row.doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if row.bytesOnly {
+				if markdown != row.goWrites {
+					t.Fatalf("Render = %q, want unchanged control %q", markdown, row.goWrites)
+				}
+				return
+			}
+			back, err := Parse(markdown)
+			if err != nil {
+				t.Fatalf("Parse(%q): %v", markdown, err)
+			}
+			treeWriting{writer: "Go", markdown: markdown}.check(t, "Go", back, asMarkdownHoldsIt(row.doc))
+		})
+	}
+}

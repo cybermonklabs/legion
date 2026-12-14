@@ -219,8 +219,17 @@ func (r *renderer) quoteEndsAtFence() bool {
 	return false
 }
 
+// separatesDefinition reports whether item opens with a paragraph written as nothing or as an
+// empty link: only there does a footnote definition ending in a paragraph take a blank line before
+// the item's next block, which a line of text would otherwise continue. After an item's words a
+// definition keeps main's writing.
+func separatesDefinition(item *Node) bool {
+	return item != nil && item.Type == "list_item" && opensWithEmptyParagraph(item)
+}
+
 // endsInParagraph reports whether list's last item ends in a paragraph holding text, directly or in
-// a list or quote it ends in, which a line of text after the list would continue.
+// a list, quote or footnote definition it ends in, which a line of text after the list would
+// continue.
 func endsInParagraph(list *Node) bool {
 	last := list.Children[len(list.Children)-1]
 	return blockEndsInParagraph(last.Children[len(last.Children)-1])
@@ -231,6 +240,9 @@ func blockEndsInParagraph(block *Node) bool {
 	case isList(block):
 		return endsInParagraph(block)
 	case block.Type == "blockquote":
+		last := block.Children[len(block.Children)-1]
+		return last.Type != "footnote_definition" && blockEndsInParagraph(last)
+	case block.Type == "footnote_definition":
 		return blockEndsInParagraph(block.Children[len(block.Children)-1])
 	default:
 		return block.Type == "paragraph" && len(block.Children) > 0

@@ -1028,6 +1028,71 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 		rows = append(rows, row)
 	}
 
+	for _, marker := range []string{"-", "*", "1."} {
+		for _, quote := range []bool{false, true} {
+			for _, family := range []struct {
+				name, outer, inner string
+				nested             bool
+			}{
+				{"C empty", "X", "", false},
+				{"D empty", "X", "Y", true},
+				{"D words first", "P", "Y", true},
+				{"D words both", "P", "Q", true},
+				{"C words control", "P", "", false},
+			} {
+				indent := strings.Repeat(" ", len(marker)+1)
+				seed := marker + " " + family.outer + "\n\n"
+				if family.nested {
+					seed += indent + "- " + family.inner + "\n\n" + indent + "  [^note]: a\n\n"
+				} else {
+					seed += indent + "[^note]: a\n\n"
+				}
+				seed += indent + "tail\n"
+				if marker == "*" {
+					seed = "- A\n\n" + seed
+				}
+				where := "top level"
+				if quote {
+					seed, where = quoted(seed), "in a quote"
+				}
+				row := writerTreeRow{name: family.name + ", under " + marker + ", " + where}
+				var edits []treeEdit
+				if family.outer == "X" {
+					edits = append(edits, deleting("X"))
+				}
+				if family.inner == "Y" {
+					edits = append(edits, deleting("Y"))
+				}
+				edits = append(edits, tightening)
+				if family.name == "C words control" {
+					row.bytesOnly = true
+					row.goWrites = marker + " P\n" + indent + "[^note]: a\n"
+					if quote {
+						row.goWrites += "\n"
+					}
+					row.goWrites += indent + "tail\n"
+					proofMarker := "*"
+					if marker == "*" {
+						proofMarker = "-"
+					} else if marker == "1." {
+						proofMarker = marker
+					}
+					row.proofWrites = proofMarker + " P\n" + indent + "[^note]: a\n" + indent + "tail\n"
+					if marker == "*" {
+						row.goWrites = "- A\n\n" + row.goWrites
+						row.proofWrites = "* A\n\n" + row.proofWrites
+						if quote {
+							row.goWrites = strings.Replace(row.goWrites, "- A\n\n", "- A\n", 1)
+						}
+					}
+					if quote {
+						row.goWrites, row.proofWrites = quoted(row.goWrites), quoted(row.proofWrites)
+					}
+				}
+				add(row, seed, edits...)
+			}
+		}
+	}
 	// Enter at the start of Bravo leaves an empty item right before it, at its level: the seed's X,
 	// deleted.
 	for _, bravo := range []struct{ name, seed string }{

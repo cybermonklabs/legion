@@ -926,6 +926,30 @@ for (const [beforeName, first] of before)
             );
           }
 
+for (const marker of ["-", "*", "1."]) {
+  for (const inQuote of [false, true]) {
+    for (const [family, outer, inner] of [
+      ["C empty", "X", null],
+      ["D empty", "X", "Y"],
+      ["D words first", "P", "Y"],
+      ["D words both", "P", "Q"],
+      ["C words control", "P", null],
+    ] as const) {
+      const indent = " ".repeat(marker.length + 1);
+      const middle =
+        inner === null
+          ? `${indent}[^note]: a\n\n`
+          : `${indent}- ${inner}\n\n${indent}  [^note]: a\n\n`;
+      const seed = `${marker === "*" ? "- A\n\n" : ""}${marker} ${outer}\n\n${middle}${indent}tail\n`;
+      add(
+        `${family}, under ${marker}, ${inQuote ? "in a quote" : "top level"}`,
+        inQuote ? quote(seed) : seed,
+        deleted([...(outer === "X" ? ["X"] : []), ...(inner === "Y" ? ["Y"] : [])], true)
+      );
+    }
+  }
+}
+
 /** Every editor state, in the order above: the named ones, then the grid. */
 export const editorStates: readonly EditorState[] = states;
 
