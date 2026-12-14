@@ -171,6 +171,19 @@ func (r *admissionProject) bootProof() {
 	r.board.d, r.board.rt = r.d, r.rt
 }
 
+// booted waits until the daemon has applied the fact of its newest boot (intake.DaemonBooted,
+// workflowRuntime.runBooted). That fact runs an admission pass of its own beside the serving API,
+// after the readiness a boot waits for, so a check made next reads what that pass left.
+func (r *admissionProject) booted() {
+	r.t.Helper()
+	var boot int64
+	if err := r.board.pool.QueryRow(r.t.Context(), "select max(id) from daemon_boot where project = $1", r.cfg.Project).Scan(&boot); err != nil {
+		r.t.Fatalf("read the newest boot of %s: %v", r.cfg.Project, err)
+	}
+	id := fmt.Sprintf("boot:%s:%d", r.cfg.Project, boot)
+	admissionWait(r.t, "the daemon to apply its boot's fact "+id, func() bool { return r.board.processed("daemon", id) })
+}
+
 // hearPasses sets the boot hooks that hand the rig the daemon's owed-pass timer, kept as the
 // board's (overrides.owedPasses), and the daemon's own pool, whose fact turn each of its facts
 // takes (overrides.supervising). Each boot runs them again, so a restarted daemon's replace the
@@ -283,9 +296,8 @@ func (r *admissionProject) gate(issue scratchIssue, c *stepClaimant, wait bool) 
 // facts applied before it is paid and a current delivery-rank decision covers the line
 // (passesSettled). It never waits for the holders it checks: each caller first observes what its
 // step produced, the phase the step moved to, the Dispatch fact it applied, or after a boot the
-// readiness the rig waits for, which run reaches only once the boot's own admission pass
-// (workflowRuntime.reconcile) has committed. So a row that the next owed pass gives back, or a
-// start that pass makes, fails this count, not a wait's deadline.
+// boot's own applied fact (booted). So a row that the next owed pass gives back, or a start that
+// pass makes, fails this count, not a wait's deadline.
 func (r *admissionProject) snapshot(label string, active ...string) api.State {
 	r.t.Helper()
 	state := r.passesSettled()

@@ -142,6 +142,7 @@ At a full ceiling, an ordinary P0 edit starts another run under its old bypass.
 The new project refuses the same extra start.
 That check, and each later check that the new project's P0 issue has not started, reads only once the daemon has paid every admission pass owed for the facts it applied before the check and a current delivery-rank decision covers the line.
 The current daemon then boots on the old database and performs its own migration and first admission pass.
+Before the count that follows this boot, and before the permit check and the count that follow the later restart, the test waits until the daemon has applied that boot's own fact (`intake.DaemonBooted`), whose admission pass runs after the boot's readiness.
 Both old holders and the released waiter receive permits and actual next planner tasks; the waiter returns above the ceiling when its real prerequisite finishes.
 The test executes that documented rollback, the commented way back of each migration the release lacks, `20261208082032_run_permit.up.sql`'s among them.
 It compares every table and column the old schema could read before and after the rollback, including identities, payloads, retries and leases.

@@ -169,6 +169,7 @@ func TestAnOldAndANewDaemonOverOneDispatch(t *testing.T) {
 	for _, key := range []string{waiter.Key, holder.Key, urgent.Key} {
 		upgraded.permit(key)
 	}
+	upgraded.booted()
 	upgraded.snapshot("first pass backfills holders and released waiter", holder.Key, urgent.Key)
 	for _, key := range []string{holder.Key, urgent.Key} {
 		upgraded.on(key)
@@ -252,6 +253,7 @@ func TestAnOldAndANewDaemonOverOneDispatch(t *testing.T) {
 	current.keepsPermit(newHolder.Key, newPermit)
 	current.snapshot("idle release and actual wake keep permission and count", newHolder.Key)
 	current.restart()
+	current.booted()
 	current.keepsPermit(newHolder.Key, newPermit)
 	current.snapshot("daemon restart keeps permission and count", newHolder.Key)
 	current.forbidden(newUrgent.Key)
