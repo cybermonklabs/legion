@@ -541,3 +541,87 @@ func TestAHandOffFollowsADisconnectAReadFoundAfterTheHooksRewatchBegan(t *testin
 	r.put(t, "later", "live")
 	r.holds(t, "later", "live")
 }
+
+// A watcher whose re-read found its connection closed records a terminal error, which a Rewatch
+// repairs (Err). A stale re-read that leaves afterwards hands nothing off: the copy needs a
+// Rewatch, not a re-read through the closed handle.
+func TestAWatcherWithATerminalErrorHandsNoRepairToAReread(t *testing.T) {
+	r := newResumeRig(t, []string{"a"}, nil)
+	t.Cleanup(func() {
+		r.w.Stop()
+		r.w.End(testwait.Context(t))
+	})
+	stale := kvwatch.Generation(r.w)
+	if err := kvwatch.WatchOn(r.w, r.handle); err != nil {
+		t.Fatalf("the Rewatch: %v", err)
+	}
+	eventually(t, "the Rewatch's read to complete", r.w.Following)
+	closed := newFamilyHandle(r.handle)
+	closed.closed = true
+	kvwatch.SetProbeHandle(r.w, closed.handle())
+	mark := r.timers.count()
+	if !r.w.ReadAgain(r.w.ReadPoint(), "the test's re-read") {
+		t.Fatal("ReadAgain armed no re-read")
+	}
+	armed := r.timers.since(mark)
+	armed[len(armed)-1].fire()
+	if r.w.Err() == nil || r.w.Following() {
+		t.Fatalf("Err %v, following %v: want the re-read through the closed handle to record a terminal error", r.w.Err(), r.w.Following())
+	}
+	mark = r.timers.count()
+	if err := kvwatch.RereadOn(r.w, r.handle, stale); err != nil {
+		t.Fatalf("the stale re-read: %v", err)
+	}
+	for _, wait := range r.timers.since(mark) {
+		if wait.delay == rereadNow || wait.delay == kvwatch.RereadDelay {
+			t.Fatalf("the stale re-read armed a re-read of %v; want the terminal error left to a Rewatch", wait.delay)
+		}
+	}
+	if kvwatch.RereadTimer(r.w) != nil || r.w.Err() == nil {
+		t.Fatalf("re-read armed %v, Err %v: want no re-read and the terminal error kept", kvwatch.RereadTimer(r.w) != nil, r.w.Err())
+	}
+	if err := kvwatch.WatchOn(r.w, r.handle); err != nil {
+		t.Fatalf("the repairing Rewatch: %v", err)
+	}
+	eventually(t, "the Rewatch to repair the copy", r.w.Following)
+}
+
+// A re-read of the current generation that fails arms itself again after RereadDelay, and that
+// re-arm is its repair's owner: the re-read hands no second re-read off as it leaves.
+func TestAFailedRereadOfTheCurrentGenerationOwnsItsOwnRetry(t *testing.T) {
+	r := newResumeRig(t, []string{"a"}, nil)
+	t.Cleanup(func() {
+		r.w.Stop()
+		r.w.End(testwait.Context(t))
+	})
+	failing := newFamilyHandle(r.handle)
+	failing.failReads = map[int]bool{1: true}
+	kvwatch.SetProbeHandle(r.w, failing.handle())
+	state, err := r.handle.ReadStreamState(testwait.Context(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.LastSeq--
+	mark := r.timers.count()
+	if !r.w.ObserveRollback(r.w.ReadPoint(), state) {
+		t.Fatal("ObserveRollback took no rollback")
+	}
+	armed := r.timers.since(mark)
+	if len(armed) != 1 || armed[0].delay != rereadNow {
+		t.Fatalf("the rollback armed %d waits, want its one re-read", len(armed))
+	}
+	retry := r.timers.count()
+	armed[0].fire()
+	if _, failed := failing.firedFaults(); failed != 1 {
+		t.Fatalf("the re-read's planted failure fired %d times, want once", failed)
+	}
+	var delays []time.Duration
+	for _, wait := range r.timers.since(retry) {
+		if wait.delay == rereadNow || wait.delay == kvwatch.RereadDelay {
+			delays = append(delays, wait.delay)
+		}
+	}
+	if len(delays) != 1 || delays[0] != kvwatch.RereadDelay {
+		t.Fatalf("the failed re-read armed re-reads after %v, want its one retry after %v", delays, kvwatch.RereadDelay)
+	}
+}
