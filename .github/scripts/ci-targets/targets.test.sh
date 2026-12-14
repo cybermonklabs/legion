@@ -4,8 +4,8 @@
 # bazel-diff over a real git repository), so no Bazel runs here.
 #
 # select: each route's population (a merge group or the train selects every required test, whatever
-# the change reaches; a change to a file a run of ci.yaml executes selects every test on
-# pull_request, and no other file widens what the graph reaches; every route leaves out
+# the change reaches; a change to a file a run of ci.yaml executes, or to an option line of
+# .bazelrc, selects every test on pull_request, and no other file widens what the graph reaches; every route leaves out
 # native-envoy-go and graph-audit; the scheduled full run places every other test but the inners in
 # exactly one class population; pull_request leaves out
 # slow and merge-group-placement, which every other route keeps; merge-group, train and manual
@@ -194,6 +194,7 @@ CI_TREE = {
     ".github/workflows/other.yaml": "jobs:\n  other:\n    steps:\n      - run: .github/scripts/other.sh\n",
     ".github/scripts/other.sh": "#!/usr/bin/env bash\n",
     "a/a_test.go": "package a\n",
+    ".bazelrc": "# the options of every Bazel command\ncommon --enable_bzlmod\n",
 }
 CI_TREE.update({path: "{}\n" for path in EXECUTION_DATA})
 
@@ -227,10 +228,10 @@ class Graph:
         self.output = root / "github-output"
         self.out = root / "out"
 
-    def change(self, path):
+    def change(self, path, text="# changed\n"):
         """Commits a change to path as HEAD, the change's base staying the first commit."""
         with open(self.root / path, "a") as handle:
-            handle.write("# changed\n")
+            handle.write(text)
         git("commit", "-q", "-am", f"change {path}", cwd=self.root)
 
     def env(self, event="pull_request", ref="refs/pull/1/merge"):
@@ -419,6 +420,29 @@ class Routes(unittest.TestCase):
         self.assertEqual(missing.run(["select", "--route", "pull_request", "--impacted", str(missing.tmp / "x"),
                                       "--out", str(missing.out)]).returncode, 1)
         self.assertIn("pass --impacted and --base", missing.stderr)
+
+    def test_a_change_to_an_option_line_of_bazelrc_selects_every_test(self):
+        # .bazelrc sets the options of every Bazel command and no test's data holds it, so the graph
+        # reaches no test from it: a change that adds, removes or edits a line setting an option
+        # selects every test on a pull request, and one to a comment or a blank line alone does not.
+        for text in ("test --test_env=EXAMPLE=1\n", "  build --jobs=8  # a trailing comment\n"):
+            graph = Graph()
+            graph.change(".bazelrc", text)
+            self.assertEqual(graph.select("pull_request", impacted=["//a:arm_test"]).returncode, 0, graph.stderr)
+            self.assertIn("tests(//...)", graph.queries()[0], text)
+            self.assertIn("an option line of .bazelrc", graph.stderr, text)
+            self.assertSelected(graph, ARM, X86_PR, BROWSER)
+        removed = Graph()
+        (removed.root / ".bazelrc").write_text("# the options of every Bazel command\n")
+        git("commit", "-q", "-am", "remove the option", cwd=removed.root)
+        self.assertEqual(removed.select("pull_request", impacted=["//a:arm_test"]).returncode, 0, removed.stderr)
+        self.assertSelected(removed, ARM, X86_PR, BROWSER)
+        for text in ("# another comment\n", "\n", "   \n"):
+            graph = Graph()
+            graph.change(".bazelrc", text)
+            self.assertEqual(graph.select("pull_request", impacted=["//a:arm_test"]).returncode, 0, graph.stderr)
+            self.assertSelected(graph, ["//a:arm_test"], [], [])
+            self.assertNotIn("every test is selected", graph.stderr, repr(text))
 
     def test_named_takes_the_whole_class_of_its_job(self):
         graph = Graph()

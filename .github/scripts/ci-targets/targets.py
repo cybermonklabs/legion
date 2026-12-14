@@ -15,13 +15,15 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      where it wrote that pattern), and //... on every other route: group (a merge group or the
      train) requests every required test, and Bazel's test cache answers the ones the change did
      not touch (root R6), so bazel-diff serves pull requests alone.
-     The one widening rule: on the pull_request route, a change between --base and HEAD to a file a run
-     of ci.yaml executes selects //..., every test the run can select, and Bazel's test cache then
-     decides what executes. Those files are no input of any test, so the graph cannot reach the
+     The widening rules, on the pull_request route: a change between --base and HEAD to a file a
+     run of ci.yaml executes selects //..., every test the run can select, and Bazel's test cache
+     then decides what executes. Those files are no input of any test, so the graph cannot reach the
      tests from them. --execution is the JSON that `bazel run //tools/bazelci/cmd/ci-executed`
      prints from repositoryinputs.ExecutedByCI: its Files and Data, plus the source and BUILD
      files of the Bazel tools it runs (`deps(set(<Tools>))`). Another workflow, action or script
-     reaches only the targets that declare it.
+     reaches only the targets that declare it. So does a change that adds, removes or edits a line
+     of .bazelrc that sets an option, which can change what any test runs while no test's data
+     holds the file; a change to a comment or a blank line alone widens nothing.
   2. The classes, from the tags: `browser`; `x86_64` without browser; arm64, the rest. Each class
      is one test job: test-browser, test-x86_64 and test-arm64.
   3. What the route leaves out or keeps: every route leaves out the tests tagged native-envoy-go,
@@ -231,6 +233,24 @@ def changed_files(base):
     return set(result.stdout.split())
 
 
+def bazelrc_options_changed(base):
+    """Whether a line of .bazelrc that sets an option differs between base and HEAD: one added,
+    removed or edited. Such a line can change what any test runs, and no test's data holds the
+    file, so the graph reaches no test from it. A comment or a blank line sets nothing."""
+    result = subprocess.run(["git", "diff", "--no-ext-diff", "--no-color", "--unified=0", base, "HEAD", "--", ".bazelrc"],
+                            capture_output=True, text=True)
+    if result.returncode != 0:
+        raise Refusal(f"git diff {base} HEAD -- .bazelrc failed, so whether the change sets another option is "
+                      f"unknown: {one_line(result.stderr)}")
+    in_hunk = False
+    for line in result.stdout.splitlines():
+        if line.startswith("@@"):
+            in_hunk = True
+        elif in_hunk and line[:1] in ("+", "-") and line[1:].strip() and not line[1:].lstrip().startswith("#"):
+            return True
+    return False
+
+
 def class_of(tags):
     if "browser" in tags:
         return "browser"
@@ -343,6 +363,10 @@ def select(args):
             print(f"select: the change touches what a run of ci.yaml executes ({', '.join(widening[:10])}"
                   f"{f' and {len(widening) - 10} more' if len(widening) > 10 else ''}), so every test is selected",
                   file=sys.stderr)
+            universe = None
+        if universe is not None and bazelrc_options_changed(args.base):
+            print("select: the change adds, removes or edits an option line of .bazelrc, which can change what "
+                  "any test runs, so every test is selected", file=sys.stderr)
             universe = None
     elif args.route == "named" and args.job in NATIVE_JOBS:
         universe = []
