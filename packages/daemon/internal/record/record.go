@@ -517,7 +517,7 @@ type Issue struct {
 	// or not, as the one function of it computes it from the issue's step-run rows when the issue
 	// is read (stepRoleSQL: the role of the open run of a step of the issue's run, else of the
 	// run a stopped task's stop ended), empty at every other phase. It is read only: the state
-	// route serves it (ObservationOf), and PutIssue writes issues.observed_step_role from the same
+	// route serves it (ObservationOf), and PutStanding writes issues.observed_step_role from the same
 	// function and nothing of this field, the copy a state event compares before and after a write
 	// (scanObservedIssue), since a move writes the rows before the issue: so the route and the
 	// events answer with one value.
@@ -889,7 +889,7 @@ type RepoNote struct {
 
 // PhaseCopy is where an issue stands as the workflow's one function computed it (workflow's
 // derivedStanding, over the issue's plan rows and its own states): its phase and its hold, nil
-// where it is not held. It is what PutIssue writes into issues.phase, held_from and hold_reason,
+// where it is not held. It is what PutStanding writes into issues.phase, held_from and hold_reason,
 // the copy for Dispatch's status and Dispatch's API, and only the workflow's one writer hands it
 // (workflow's putStanding). A hold's Since is no part of it: issue_holds keeps it
 // (MarkHoldBegan).

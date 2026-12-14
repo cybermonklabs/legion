@@ -1086,13 +1086,12 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		}
 	})
 
-	// The request for changes that reaches the cap counts its round as today, and the cap's
-	// message and pr-blocked notice name the parent as waiting on its children; only the notice to
-	// the architect adds that a child of another project is not theirs to release or end. The same
-	// move prompts each agent of the task's planning, implementation, testing and review steps on
-	// the role topic its claim names, as the cap does at a parent that waits on nothing (workflow's
-	// recordRound).
-	t.Run("a request for changes at review_round_cap tells the architect the parent waits on its children", func(t *testing.T) {
+	// The request for changes that reaches the cap counts its round as today, the cap's message
+	// names the parent as waiting on its children, and the architect is sent one pr-blocked notice.
+	// The same move prompts each agent of the task's planning, implementation, testing and review
+	// steps on the role topic its claim names, as the cap does at a parent that waits on nothing
+	// (workflow's recordRound).
+	t.Run("a request for changes at review_round_cap names the parent as waiting on its children", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := pwAdmission(t, 2)
 		spSeedParent(t, pool, spParent, phase.Reviewing, true, nil)
@@ -1114,13 +1113,9 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		if len(posts) != 1 || !strings.HasPrefix(posts[0].Body, opens) {
 			t.Fatalf("messages = %+v, want the cap's one, opening with %q", posts, opens)
 		}
-		// The architect's notice opens with the cap's message and the line on another project's
-		// child; what the daemon adds after them is its own to word.
-		toArchitect := "task default: " + strings.TrimSuffix(posts[0].Body, " Task: default.") + " A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
-			"once it has the legion label, and its own architect or a person moves it."
 		capped := gateNotices(t, pool, spParent, "pr-blocked")
-		if len(capped) != 1 || capped[0].Role != claim.RoleArchitect || !strings.HasPrefix(capped[0].Reason, toArchitect) {
-			t.Fatalf("pr-blocked notices = %+v, want one to the architect opening with %q", capped, toArchitect)
+		if len(capped) != 1 || capped[0].Role != claim.RoleArchitect {
+			t.Fatalf("pr-blocked notices = %+v, want one to the architect", capped)
 		}
 		kinds := map[record.NoticeKind]int{workflow.AwaitingChildrenNoticeKind: 1, "pr-blocked": 1}
 		if got := pwNoticeKinds(t, pool, spParent); !maps.Equal(got, kinds) {

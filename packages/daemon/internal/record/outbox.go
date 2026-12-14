@@ -140,8 +140,10 @@ const (
 	// task of the issue holds, before the close of the last open pull request of the issue's set
 	// that held its close is decided (PullRequestBranchRead).
 	OutboxKindPullRequestBranchRead OutboxKind = "pull_request_branch_read"
-	// OutboxKindCapPrompt is the review round cap's prompt to one agent of a task (CapPrompt),
-	// which the outbox publishes with keep, as it publishes a hook prompt.
+	// OutboxKindCapPrompt is a kept prompt to one agent of a task (CapPrompt): the review round
+	// cap's prompt, or an attestation message to a task's agent (workflow's tellInputHead,
+	// clarifyAttestationFailure and deliverLateAttestationReport), which the outbox publishes with
+	// keep, as it publishes a hook prompt.
 	OutboxKindCapPrompt OutboxKind = "cap_prompt"
 )
 
@@ -4550,15 +4552,15 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 	case CapPrompt:
 		if !claim.IsRole(value.Role) || value.Role == claim.RoleArchitect {
-			return fmt.Errorf("the review round cap's prompt goes to an agent of a task's step, never to an architect, whose word is the pr-blocked notice; %q is neither", value.Role)
+			return fmt.Errorf("a kept prompt to a task's agent goes to an agent of a task's step, never to an architect, whom the daemon tells by notice; %q is neither", value.Role)
 		}
 		// The claim is one of the row's own issue (claim.Token.Cut), whose role topic the prompt
 		// is published to.
 		if of, _, ok := value.Claim.Cut(); !ok || !strings.HasSuffix(of, "-"+strings.ToLower(issue)) {
-			return fmt.Errorf("the review round cap's prompt to the %s names the claim of an agent of %s; it names %q", value.Role, issue, value.Claim)
+			return fmt.Errorf("a kept prompt to the %s names the claim of an agent of %s; it names %q", value.Role, issue, value.Claim)
 		}
 		if value.Body == "" {
-			return fmt.Errorf("the review round cap's prompt carries the words its agent is told")
+			return fmt.Errorf("a kept prompt to a task's agent carries the words its agent is told")
 		}
 	case UpdateAsk:
 		if !claim.IsRole(value.Role) {

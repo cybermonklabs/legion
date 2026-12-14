@@ -192,7 +192,7 @@ var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.is
 // observedStepRoleColumn is the step role of the issue of the outer row of issues, as its read
 // computes it from the issue's step-run rows (stepRoleSQL, the one function of it), where the
 // issue stands at step, held from step or not (StandsAt), and the empty role at every other phase:
-// Issue.ObservedStepRole, which the state route serves. PutIssue writes issues.observed_step_role
+// Issue.ObservedStepRole, which the state route serves. PutStanding writes issues.observed_step_role
 // from the same function, the copy a state event compares, so the route and the events answer
 // with one value.
 var observedStepRoleColumn = builtSQL(`case when issues.phase = '` + string(phase.Step) + `' or issues.phase = '` + string(phase.Held) +

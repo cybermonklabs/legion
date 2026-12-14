@@ -22,10 +22,10 @@ import (
 
 // twoRunningTasks writes key's plan at generation of three tasks, each with the steps `implementer
 // reviewer tester` of agents of its own: a running at the implementer's step 1, b running at the
-// reviewer's step 2, and c stopped at the tester's step 3. A plan of two tasks cannot be registered
-// in this release, so the rows are written through the record directly, and then the copy of where
-// they put key (standAsRows). It answers the issue as the store reads it, whose running steps are
-// the implementer's and the reviewer's: a stopped task's step is no running step.
+// reviewer's step 2, and c stopped at the tester's step 3. The rows are written through the record
+// directly, so each task stands where the case puts it without driving its moves, and then the
+// copy of where they put key (standAsRows). It answers the issue as the store reads it, whose
+// running steps are the implementer's and the reviewer's: a stopped task's step is no running step.
 func twoRunningTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) record.Issue {
 	t.Helper()
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,

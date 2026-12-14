@@ -4043,9 +4043,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	// and the wake of a tree root's architect for a finding that retro publishes (RetroWake) on the
 	// tree's open retros (retroWakeHolds).
 	var check *record.ProductionCheck
-	// roleRun is the run whose start raised the role's highest entry, read once for the entry
-	// fence below; the design gate's fence of a first phase reads its move from the same run
-	// (firstPhaseStart). A start the fence does not read it for keeps the zero run.
+	// roleRun is the run the start's claim runs, or last ran, at the issue's generation (startEntry,
+	// record.Store.RunOfClaim), read once for the entry fence below; the design gate's fence of a
+	// first phase reads its move from the same run (firstPhaseStart). A start the fence does not
+	// read it for, and an architect's start, keep the zero run.
 	var roleRun record.Run
 	// A claim no start has run against, of an issue that no longer stands in the workflow, is
 	// retired here, before the fences below finish that start's retry and every later start of the
@@ -4129,13 +4130,15 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				return nil
 			}
 		}
-		// A start carries the phase entry its task is of (record.SuperviseRequest.Entry), and the
-		// role stands on the entry its latest raise wrote on the run it started (record.Run.Entry,
-		// record.RoleEntryRun): the numbering is one count for each issue and role. A row below
-		// that number carries work a later entry of the role has superseded, and that entry's own
-		// start carries that entry's task, so running this one would hand the worker work the record
-		// has moved past. Finishing it here is what lets a start row be a message with no state of
-		// its own: a row that outlives its entry is harmless rather than something to rewrite.
+		// A start carries the phase entry its task is of (record.SuperviseRequest.Entry), and its
+		// claim stands on the entry the start of its run raised (record.Run.Entry), the run the claim
+		// runs or last ran at the issue's generation (startEntry), and an architect on its phases
+		// row's entry (record.ArchitectRow): the numbering is one count for each issue and role. A
+		// row below that number carries work a later entry of the role has superseded, and that
+		// entry's own start carries that entry's task, so running this one would hand the worker
+		// work the record has moved past. Finishing it here is what lets a start row be a message
+		// with no state of its own: a row that outlives its entry is harmless rather than something
+		// to rewrite.
 		//
 		// Only a row that carries an entry and names a phase is held to it: a production check's
 		// look carries neither and is fenced on its check above, every start of no entry
@@ -6734,7 +6737,7 @@ func (r *outbox) startNewsOf(ctx context.Context, row record.OutboxRow, issue re
 // nil for every other start, and for one the gate lets act. Those starts are a merger's start,
 // which waits while its tree's gate is closed or its news unrecorded and then on Dispatch's
 // approval (mergerWaitsForTheDesignGate), and each member's first phase (firstPhaseStart, over
-// roleRun, the run of the role's highest entry the executor read), which the waiting line gives only while the
+// roleRun, the run of the start's claim the executor read), which the waiting line gives only while the
 // gate is open (record.Waiting), and which waits here while the record reads it closed
 // (readGateSnapshot) and then on Dispatch's approval (designGateStandsInDispatch). A merger's
 // start queued for news alone (record.SuperviseRequest.News) is a merger already at work, which
@@ -6762,10 +6765,11 @@ func (r *outbox) designGateHoldsStart(ctx context.Context, issue record.Issue, p
 }
 
 // firstPhaseStart says whether payload, a start of a role, is the start of its issue's first
-// phase, by a rule over run, the run whose start raised the role's highest entry, rather than a
-// field of the start (R4 of dispatch://INFRA-6065): a start that names a phase and the entry its
-// task is of, that hands the role no entry it already stood on (record.SuperviseRequest.ResendEntry,
-// the held phase's retry), and whose role stands on that entry, raised by the move out of admitted
+// phase, by a rule over run, the run the start's claim runs or last ran at the issue's generation
+// (startEntry), rather than a field of the start (R4 of dispatch://INFRA-6065): a start that names
+// a phase and the entry its task is of, that hands the role no entry it already stood on
+// (record.SuperviseRequest.ResendEntry, the held phase's retry), and whose claim's run stands on
+// that entry, raised by the move out of admitted
 // (record.RunEntry.From), which StartFirstPhase's transition (workflow's TriggerGateOpened) alone
 // makes. A later phase's start was raised from the phase before it, the return out of
 // awaiting_children from that wait, a re-admitted mid-phase member's start from no phase, and a
@@ -6927,7 +6931,7 @@ func (r *outbox) designGateStandsInDispatch(ctx context.Context, issue record.Is
 // working in it: the slot or role added is drift of the kind runtime.DriftRoles, which drains.
 //
 // A plan role takes no deployment overlays keyed by its name, so a start judges only its
-// effective slot. New starts use its own or numbered own-role claim (record.PlanStep.RunsAsAgent);
+// effective slot. New starts use its own or numbered own-role claim (record.PlaceAgents);
 // legacy/injected aliases also judge the slot they actually name. The plan is read
 // (planRoleReader.of) only where slot and role differ. runtime.JudgedRole is shared with the
 // pod-update walk (podPlanRoles.judged, startPodLack) and Sandbox launches into kept pods. A read

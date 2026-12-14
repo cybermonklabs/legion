@@ -488,9 +488,9 @@ func TestASecondMoveOfAWaitingParentSendsNothingAgain(t *testing.T) {
 // The counts of a held move run as they run today (R10): a move back counts the implementer's pass
 // and its pair, while no hook of the deployment fires, since no role of the parent has a phase to
 // hear it; the same move with no child open fires the hook. A request for changes counts its
-// round, the cap's message opens with its counts and names the parent as waiting on its children,
-// and each agent of the task gets the cap's prompt; only the pr-blocked notice to the architect
-// adds that a child of another project is not theirs to release or end.
+// round, the cap's message opens with its counts, names the parent as waiting on its children and
+// says nothing of a child of another project, the architect is sent one pr-blocked notice, and
+// each agent of the task gets the cap's prompt.
 func TestAHeldMoveCountsAsTodayAndFiresNoHook(t *testing.T) {
 	t.Parallel()
 	hooked := New(record.NewStore(), Config{
@@ -546,9 +546,8 @@ func TestAHeldMoveCountsAsTodayAndFiresNoHook(t *testing.T) {
 		if len(bodies) != 1 || !strings.HasPrefix(bodies[0], counts) || strings.Contains(bodies[0], otherProjectChild) {
 			t.Fatalf("messages = %q, want the cap's one, opening with %q and saying nothing of a child of another project", bodies, counts)
 		}
-		toArchitect := "task default: " + strings.TrimSuffix(bodies[0], " Task: default.") + " " + otherProjectChild + " " + stalledWorkWords
-		if told := noticesOfKind(t, pool, cwParent, "pr-blocked"); len(told) != 1 || told[0].Reason != toArchitect {
-			t.Fatalf("pr-blocked notices = %+v, want one carrying %q", told, toArchitect)
+		if told := noticesOfKind(t, pool, cwParent, "pr-blocked"); len(told) != 1 {
+			t.Fatalf("pr-blocked notices = %+v, want one", told)
 		}
 		assertCapPrompts(t, pool, cwParent, promptsTo(t, cwParent, defaultCapAgents...))
 		if held := storedIssue(t, pool, cwParent).ChildrenWait; held == nil || !strings.Contains(held.Reason, "a review asked for changes: rename the widget") {

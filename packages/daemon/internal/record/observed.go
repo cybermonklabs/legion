@@ -76,7 +76,7 @@ type IssueObservation struct {
 // (stepRoleSQL), which the issue's read computes as it reads the issue, empty where the issue
 // stands at no step (observedStepRoleColumn), and which PutStanding writes into
 // issues.observed_step_role in the same write as the copy of the phase (putIssueSQL). A state
-// event's values are not read from it: PutIssue compares the observation it scans from the issues
+// event's values are not read from it: putIssue compares the observation it scans from the issues
 // row before and after the write (scanObservedIssue), which reads the phase, the tree and the wait
 // as this does and the step role from that column, since the role lives in the step-run rows the
 // workflow moves before it writes the issue. So the route and the events name one step role, also

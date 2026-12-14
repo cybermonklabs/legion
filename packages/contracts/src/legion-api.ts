@@ -1178,18 +1178,19 @@ const legionIssue = z.object({
   generation: z.number().int().nonnegative().optional(),
   phase: z.enum(LEGION_PHASES),
   /** The phase a completion by the claim named in `GET /legion/v1/issues/{key}/record?claim=<token>`
-   * is of (entry 20261207105549 (completion-phase)): the phase of the stored run that claim runs,
-   * or last ran, at the issue's generation, else for an architect claim the phase its task stands
-   * in, which the daemon's completion route reads that claim's completion against. It describes
-   * the completion and grants no right to complete it. Present only on a record whose query names
-   * a stored claim of that issue in the daemon's project for which the daemon selects a phase:
-   * none is guessed for another claim with no stored run or a claim of no task of the plan, which
-   * still reads `completionRetroReport`. Absent from every issue of the state and from a record
-   * whose query names no such claim. A caller below
-   * that entry is served the record without the key. `handoff_complete` reads it to find the
-   * handoff record it reports (`packages/pi-shared/src/handoff-record.ts`). The fourteen words are
-   * the phases the daemon stores, frozen at that entry, which is why they are listed here rather
-   * than taken from `LEGION_PHASES`. */
+   * is of (entry 20261207105549 (completion-phase), read as entry 20261214065839
+   * (completion-run-phase) says): the phase of the stored run that claim runs, or last ran, at the
+   * issue's generation, else for an architect claim the phase its task stands in, which the
+   * daemon's completion route reads that claim's completion against. It describes the completion
+   * and grants no right to complete it. Present only on a record whose query names a stored claim
+   * of that issue in the daemon's project for which the daemon selects a phase: none is guessed for
+   * another claim with no stored run or a claim of no task of the plan, which still reads
+   * `completionRetroReport`. Absent from every issue of the state and from a record whose query
+   * names no such claim. A caller below the completion-phase entry is served the record without
+   * the key. `handoff_complete` reads it to find the handoff record it reports
+   * (`packages/pi-shared/src/handoff-record.ts`). The fourteen words are the phases the daemon
+   * stores, frozen at the completion-phase entry, which is why they are listed here rather than
+   * taken from `LEGION_PHASES`. */
   completionPhase: z
     .enum([
       "admitted",

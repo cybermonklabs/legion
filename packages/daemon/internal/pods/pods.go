@@ -126,10 +126,11 @@ type IdleClaim struct {
 	// delivered serves that task's run and entry. Each is 0 for a claim that serves none.
 	ServingGeneration uint64
 	ServingEntry      int64
-	// RowEntry and RowCompleted are the phases row of the step the claim runs, else its role's row
-	// now (record.FillIdleClaims): the entry it stands on and whether it records the role's
-	// completion (record.PhaseRow.Entry, record.PhaseRow.Completed), 0 and false where the role has
-	// no row.
+	// RowEntry and RowCompleted are read from the claim's run (record.FillIdleClaims): the run it
+	// runs at the issue's generation, else its run whose start came last. They are the entry that
+	// run's start raised (record.Run.Entry) and whether the phases row of that run's step records
+	// the completion (record.PhaseRow.Completed); an architect's are its phases row's
+	// (record.ArchitectRow). They are 0 and false where the claim ran no run.
 	RowEntry     int64
 	RowCompleted bool
 	// WaitStanding is read from this claim's stored run, never written on the claim.
@@ -185,11 +186,11 @@ type IdleClaim struct {
 }
 
 // ReadServing sets c's ServingGeneration and ServingEntry to what of, the claim c is read from,
-// serves for c.Role while its issue stands at run generation in phase at (supervise.Claim.ServingAt).
-// That is the role whose phases row supplies RowEntry, just as the owed and completion routes
-// compare the served entry with the row of the role whose step the claim works. The store's idle
-// view reads them so (store's readIdleView), for the reminder hold (workflow's IdleRelease), and so
-// does the backstop of a released or pause-stopped worker (internal/daemon's getsBackstop).
+// serves for a role while its issue stands at run generation in phase at (supervise.Claim.ServingAt):
+// the role of the run the claim works (WorkRole) where it works one, else its own role.
+// The store's idle view reads them so (store's readIdleView), for the reminder hold (workflow's
+// IdleRelease), and so does the backstop of a released or pause-stopped worker (internal/daemon's
+// getsBackstop).
 func (c *IdleClaim) ReadServing(of supervise.Claim, generation uint64, at phase.Phase) {
 	role := c.Role
 	if c.WorkTask != "" {

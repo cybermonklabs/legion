@@ -400,7 +400,7 @@ func pauseOwesLaunchWhere(project, issue string) string {
 //
 // A claim is one of a hold's claims (PausePodHold.ClaimsOnly) where it may run (claimMayRun) or
 // where a launch a pause still owes names it (pod_resumes.claim). Two claims of one issue can hold
-// one role (record.WorkerClaim), and a launch owed to one of them is not the other's: another claim
+// one role (record.Run.Claim), and a launch owed to one of them is not the other's: another claim
 // of the role is left out only where it may not run and no launch is owed to it. A launch owed to a
 // claim the store holds no row of leaves the hold with no claims (pausePodNeededOnlyByClaims).
 //

@@ -361,8 +361,9 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 // runs or is held, read as a running task as compareVersion reads it: next keeps that task and
 // makes another task need it, so it would merge no more (intake.MergeMovedFromRunningTask). That
 // task started as the task that merges: its line ends at its retro and its merge (plan.Line,
-// Walk.Merges), and it took the issue's own branch at its first start, whose pull request is the
-// issue's merge (record.StoredPlan.TaskOfBranch); the version would end its line at its last step
+// Walk.Merges), and its pull request is the issue's merge (record.Store.MergePullRequest), on the
+// issue's own branch where it needs no task and on its own task branch where it needs others
+// (record.Store.AssignTaskBranch); the version would end its line at its last step
 // and give the merge to a task that started on none of that. A task that waits, and a stopped
 // task that starts again, start on whatever the plan in force gives them then (startReady,
 // startAtFirstStep), so a version that moves the merge away from one of those is taken. None where
