@@ -71,7 +71,9 @@ instance : Wire Op where
     Wire.put x.back <|
     Wire.put x.«then» <|
     Wire.put x.cause <|
-    Wire.put x.manifest <| rest
+    Wire.put x.manifest <|
+    Wire.put x.saveTold <|
+    Wire.put x.unsavedTold <| rest
   get bs := do
     let (f0, bs) ← Wire.get bs
     let (f1, bs) ← Wire.get bs
@@ -88,6 +90,8 @@ instance : Wire Op where
     let (f12, bs) ← Wire.get bs
     let (f13, bs) ← Wire.get bs
     let (f14, bs) ← Wire.get bs
+    let (f15, bs) ← Wire.get bs
+    let (f16, bs) ← Wire.get bs
     pure ({
       kind := f0,
       phase := f1,
@@ -103,7 +107,9 @@ instance : Wire Op where
       back := f11,
       «then» := f12,
       cause := f13,
-      manifest := f14 }, bs)
+      manifest := f14,
+      saveTold := f15,
+      unsavedTold := f16 }, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark Op where
@@ -122,7 +128,9 @@ instance : Mark Op where
     back := Mark.mark (p + 12) x.back,
     «then» := Mark.mark (p + 13) x.«then»,
     cause := Mark.mark (p + 14) x.cause,
-    manifest := Mark.mark (p + 15) x.manifest }
+    manifest := Mark.mark (p + 15) x.manifest,
+    saveTold := Mark.mark (p + 16) x.saveTold,
+    unsavedTold := Mark.mark (p + 17) x.unsavedTold }
 
 instance : Wire Issue where
   put x rest :=
@@ -1474,6 +1482,23 @@ instance : Mark WorkPoint where
     subject := Mark.mark (p + 2) x.subject,
     episode := Mark.mark (p + 3) x.episode }
 
+instance : Wire ReleaseKept where
+  put x rest :=
+    Wire.put x.issue <|
+    Wire.put x.«by» <| rest
+  get bs := do
+    let (f0, bs) ← Wire.get bs
+    let (f1, bs) ← Wire.get bs
+    pure ({
+      issue := f0,
+      «by» := f1 }, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark ReleaseKept where
+  mark p x := {
+    issue := Mark.mark (p + 1) x.issue,
+    «by» := Mark.mark (p + 2) x.«by» }
+
 instance : Wire Event where
   put x rest :=
     Wire.put x.kind <|
@@ -1510,7 +1535,8 @@ instance : Wire Event where
     Wire.put x.replace <|
     Wire.put x.fail <|
     Wire.put x.work <|
-    Wire.put x.workPoint <| rest
+    Wire.put x.workPoint <|
+    Wire.put x.releaseKept <| rest
   get bs := do
     let (f0, bs) ← Wire.get bs
     let (f1, bs) ← Wire.get bs
@@ -1547,6 +1573,7 @@ instance : Wire Event where
     let (f32, bs) ← Wire.get bs
     let (f33, bs) ← Wire.get bs
     let (f34, bs) ← Wire.get bs
+    let (f35, bs) ← Wire.get bs
     pure ({
       kind := f0,
       «at» := f1,
@@ -1582,7 +1609,8 @@ instance : Wire Event where
       replace := f31,
       fail := f32,
       work := f33,
-      workPoint := f34 }, bs)
+      workPoint := f34,
+      releaseKept := f35 }, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark Event where
@@ -1621,7 +1649,8 @@ instance : Mark Event where
     replace := Mark.mark (p + 32) x.replace,
     fail := Mark.mark (p + 33) x.fail,
     work := Mark.mark (p + 34) x.work,
-    workPoint := Mark.mark (p + 35) x.workPoint }
+    workPoint := Mark.mark (p + 35) x.workPoint,
+    releaseKept := Mark.mark (p + 36) x.releaseKept }
 
 instance : Wire StartSession where
   put x rest :=

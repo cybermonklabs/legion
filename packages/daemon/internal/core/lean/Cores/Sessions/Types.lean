@@ -100,6 +100,7 @@ abbrev EventWork : EventKind := "work"
 abbrev EventTick : EventKind := "tick"
 abbrev EventWorkPoint : EventKind := "work_point"
 abbrev EventRestart : EventKind := "restart"
+abbrev EventReleaseKept : EventKind := "release_kept"
 abbrev WaitEndedTask : String := "task"
 abbrev WaitEndedNews : String := "news"
 abbrev WaitEndedFresh : String := "fresh"
@@ -178,6 +179,8 @@ structure Op where
   «then» : OpKind := ""
   cause : String := ""
   manifest : List SavedCopy := []
+  saveTold : Bool := false
+  unsavedTold : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 structure Issue where
@@ -565,6 +568,13 @@ structure WorkPoint where
   episode : Int64 := 0
   deriving DecidableEq, Repr, Inhabited
 
+/-- ReleaseKept is a person's or the controller's word, By, to release the volume issue's operation
+  keeps for work no good save covers. -/
+structure ReleaseKept where
+  issue : String := ""
+  «by» : String := ""
+  deriving DecidableEq, Repr, Inhabited
+
 structure Event where
   kind : EventKind := ""
   «at» : Core.Time := 0
@@ -601,6 +611,7 @@ structure Event where
   fail : Fail := {}
   work : Work := {}
   workPoint : WorkPoint := {}
+  releaseKept : ReleaseKept := {}
   deriving DecidableEq, Repr, Inhabited
 
 structure StartSession where

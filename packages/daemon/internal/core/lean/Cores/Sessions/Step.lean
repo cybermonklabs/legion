@@ -112,7 +112,7 @@ def State.recipient (s : State) (a : Agent) : Bool :=
 
 def State.eligible (s : State) (w : Want) (a : Agent) : Bool :=
   let i := s.issueOf a
-  if w.reason == ReasonController then true
+  if w.reason == ReasonController then a.issue == ""
   else if w.reason == ReasonStep || w.reason == ReasonMerger || w.reason == ReasonArchitect then
     i.status == Workflow && i.admission != 0 && !s.paused
   else if w.reason == ReasonRetro || w.reason == ReasonCheck then i.status != Backlog && !s.paused
@@ -214,7 +214,8 @@ def Ctx.tellFailed (c : Ctx) (k cause : String) : Ctx :=
 def Ctx.backoff (c : Ctx) (n : Int64) : Core.Time :=
   min (shl c.l.launchBackoff (shift (n - 1) c.l.launchBackoffDoublings)) c.l.launchBackoffMax
 
-/-- `stop`: the stop of the agent's launch, and the delivery core told its session is cut. -/
+/-- `stop`: the stop of the agent's launch, and the delivery core told its session is cut; a busy
+agent's down carries why. -/
 def Ctx.stop (c : Ctx) (k why : String) : Ctx :=
   match c.s.agent? k with
   | none => c
@@ -224,7 +225,8 @@ def Ctx.stop (c : Ctx) (k why : String) : Ctx :=
     let c := c.modAgent k fun p => { p with
       proc := ProcStopping, effect := id, deadline := c.s.now + c.l.stopBound, stopWhy := why, replace := {} }
     let c := c.removeHold a.key a.launch
-    c.emit_ { kind := EffectDown, down := { agent := a.key, launch := a.launch, cut := true } }
+    c.emit_ { kind := EffectDown, down := {
+      agent := a.key, launch := a.launch, cause := if a.work.busy then why else "", cut := true } }
 
 def Ctx.settleDown (c : Ctx) (k : String) : Ctx :=
   match c.s.agent? k with
@@ -509,29 +511,41 @@ def Ctx.issueOrNew (c : Ctx) (k : String) : Ctx :=
 def beforeStopping (p : OpPhase) : Bool :=
   p == PhaseDraining || p == PhaseFreezing || p == PhaseSaving || p == PhaseThawing
 
+def State.agentsOf (s : State) (k : String) (p : Agent → Bool) : Bool := s.agents.any fun a => a.issue == k && p a
+
+/-- `parkable`: a park of the issue would have something to do: an allocation to give back, a pod
+to save and release, or an agent whose work to save. -/
+def State.parkable (s : State) (is : Issue) : Bool :=
+  is.admission != 0 || is.pod != "" || s.agentsOf is.key fun a => live a.proc || a.proc == ProcStopping
+
 def Ctx.issueFactsSet (c : Ctx) (ev : IssueFacts) : Ctx :=
   let c := c.issueOrNew ev.issue
-  let now := c.s.now
-  let drain := c.l.drainBound
-  c.modIssue ev.issue fun is =>
-    let is := { is with rank := ev.rank, owners := ev.owners, pod := ev.pod }
-    let is :=
-      if is.status == Workflow && ev.status == Backlog then
-        let is := { is with epoch := is.epoch + 1 }
-        let op := is.op
-        let is :=
-          if op.kind == OpNone then
-            { is with op := {
-              kind := OpPark, phase := PhaseDraining, epoch := is.epoch, admission := is.admission,
-              drainBy := now + drain } }
-          else if op.kind == OpReplace && (beforeStopping op.phase || op.phase == PhaseStopping || op.phase == PhaseReleasing) then
-            { is with op := { op with kind := OpPark, admission := is.admission } }
-          else if op.kind == OpReplace then { is with op := { op with «then» := OpPark, admission := is.admission } }
-          else is
-        { is with admission := 0 }
-      else if is.status == Backlog && ev.status == Workflow then { is with epoch := is.epoch + 1 }
-      else is
-    { is with status := ev.status }
+  let c := c.modIssue ev.issue fun is => { is with rank := ev.rank, owners := ev.owners, pod := ev.pod }
+  match c.s.issue? ev.issue with
+  | none => c
+  | some is =>
+    let now := c.s.now
+    let drain := c.l.drainBound
+    let op := is.op
+    let c :=
+      if is.status != Backlog && ev.status == Backlog then
+        let epoch := is.epoch + 1
+        let c :=
+          if op.kind == OpNone && c.s.parkable is then
+            c.modIssue ev.issue fun i => { i with op := {
+              kind := OpPark, phase := PhaseDraining, epoch, admission := is.admission, drainBy := now + drain } }
+          else if op.phase == PhaseRestoring || op.phase == PhaseDropping then
+            c.modOp ev.issue fun o => { o with «then» := OpPark, admission := is.admission }
+          else if op.kind == OpReplace then c.modOp ev.issue fun o => { o with kind := OpPark, admission := is.admission }
+          else if op.back then
+            let c := if op.admission != 0 && op.admission != is.admission then
+              c.emit_ { kind := EffectReturnSlot, returnSlot := { issue := is.key, admission := op.admission } } else c
+            c.modOp ev.issue fun o => { o with admission := is.admission, back := false }
+          else c
+        c.modIssue ev.issue fun i => { i with epoch, admission := 0 }
+      else if is.status == Backlog && ev.status == Workflow then c.modIssue ev.issue fun i => { i with epoch := i.epoch + 1 }
+      else c
+    c.modIssue ev.issue fun i => { i with status := ev.status }
 
 /-- `emitPhase`: the effect of the operation's phase, recorded as the one in flight. -/
 def Ctx.emitPhase (c : Ctx) (k : String) : Ctx :=
@@ -568,22 +582,27 @@ def Ctx.endParkEarly (c : Ctx) (k : String) : Ctx :=
         c.emit_ { kind := EffectReturnSlot, returnSlot := { issue := is.key, admission := is.op.admission } } else c
       c.modOp k fun _ => {}
 
+/-- `admitted`: an admission of an issue outside the workflow, or of one with no facts, came late
+and is given back. -/
 def Ctx.admitted (c : Ctx) (ev : Admitted) : Ctx :=
   match c.s.issue? ev.issue with
-  | none => c
+  | none => c.emit_ { kind := EffectReturnSlot, returnSlot := ev }
   | some is =>
-    let k := is.key
-    let c := c.modIssue k fun is => { is with admission := ev.admission }
-    let op := is.op
-    if op.kind != OpPark then c
-    else if op.phase == PhaseReleased then (c.modOp k fun o => { o with phase := PhaseRestoring }).emitPhase k
-    else if op.phase == PhaseDraining then c.endParkEarly k
-    else if op.phase == PhaseFreezing || op.phase == PhaseSaving || op.phase == PhaseThawing || op.phase == PhaseReleasing then
-      let (c, settled) := if op.effect == 0 then (c, true) else c.cancel op.effect
-      if settled then (c.modOp k fun o => { o with effect := 0 }).endParkEarly k
-      else c.modOp k fun o => { o with back := true }
-    else if op.phase == PhaseStopping then c.modOp k fun o => { o with back := true }
-    else c
+    if is.status != Workflow then c.emit_ { kind := EffectReturnSlot, returnSlot := ev }
+    else
+      let k := is.key
+      let c := c.modIssue k fun is => { is with admission := ev.admission }
+      let op := is.op
+      if op.kind != OpPark then c
+      else if op.phase == PhaseReleased then (c.modOp k fun o => { o with phase := PhaseRestoring }).emitPhase k
+      else if op.phase == PhaseDraining then c.endParkEarly k
+      else if op.phase == PhaseFreezing || op.phase == PhaseSaving || op.phase == PhaseThawing ||
+          op.phase == PhaseReleasing then
+        let (c, settled) := if op.effect == 0 then (c, true) else c.cancel op.effect
+        if settled then (c.modOp k fun o => { o with effect := 0 }).endParkEarly k
+        else c.modOp k fun o => { o with back := true }
+      else if op.phase == PhaseStopping then c.modOp k fun o => { o with back := true }
+      else c
 
 def Ctx.replacePod (c : Ctx) (ev : ReplacePod) : Ctx :=
   c.modIssue ev.issue fun is => { is with replaceAsked := ev.reason }
@@ -605,8 +624,6 @@ def Ctx.setPod (c : Ctx) (k pod uid volume : String) : Ctx :=
     else c.setS { c.s with agents := c.s.agents.map fun a => if a.issue == k then { a with lookupUnavailable := false } else a }
 
 def Ctx.podSeen (c : Ctx) (ev : PodSeen) : Ctx := (c.issueOrNew ev.issue).setPod ev.issue ev.pod ev.podUID ev.volume
-
-def State.agentsOf (s : State) (k : String) (p : Agent → Bool) : Bool := s.agents.any fun a => a.issue == k && p a
 
 def State.wantReplace (l : Limits) (s : State) (is : Issue) : Bool :=
   if is.status != Workflow || is.pod == "" then false
@@ -652,9 +669,10 @@ def Ctx.openReplacements (c : Ctx) : Ctx :=
                 kind := OpReplace, phase := PhaseDraining, epoch, drainBy := now + drain,
                 cause := if is.replaceAsked == "" then "drift" else is.replaceAsked } }) c
 
-/-- `quiet`: no agent of the issue can write to its pod now. -/
+/-- `quiet`: no agent of the issue can write to its pod now: each that is live or stopping has quiet
+work. -/
 def State.quiet (s : State) (k : String) : Bool :=
-  !s.agentsOf k fun a => a.proc != ProcDown && a.proc != ProcWaiting && a.proc != ProcFailed && !a.work.quiet
+  !s.agentsOf k fun a => (live a.proc || a.proc == ProcStopping) && !a.work.quiet
 
 def Ctx.opStep (c : Ctx) (k : String) : Ctx :=
   match c.s.issue? k with
@@ -683,6 +701,10 @@ def Ctx.opStep (c : Ctx) (k : String) : Ctx :=
         if !c.s.agentsOf k fun a => live a.proc || a.proc == ProcStopping then
           (c.modOp k fun o => { o with phase := PhaseReleasing }).emitPhase k
         else c
+    else if op.phase == PhaseReleased then
+      if is.status == Closed && c.s.agentsOf k c.s.wanted then
+        (c.modOp k fun o => { o with phase := PhaseRestoring }).emitPhase k
+      else c
     else c
 
 /-- `opOf`: the issue whose operation awaits `effect` in `phase`. -/
@@ -696,13 +718,74 @@ def Ctx.failedTry (c : Ctx) (k : String) : Ctx :=
   let now := c.s.now
   c.modOp k fun o => let n := o.attempts + 1; { o with attempts := n, retryAt := now + c.opBackoff n }
 
+/-- `tellSave`: the issue's owner told, once in its operation, that a save of its work failed. -/
+def Ctx.tellSave (c : Ctx) (k cause : String) : Ctx :=
+  match c.s.issue? k with
+  | none => c
+  | some is =>
+    if is.op.saveTold then c
+    else
+      let c := c.modOp k fun o => { o with saveTold := true }
+      c.emit_ { kind := EffectTell, tell := {
+        notice := "save:" ++ k ++ ":" ++ toString is.op.epoch, to := c.s.ownerOfIssue k,
+        issue := k, cause := "save failed: " ++ cause } }
+
+/-- `tellUnsaved`: the issue's owner told, once in its operation, that work of it is lost unsaved. -/
+def Ctx.tellUnsaved (c : Ctx) (k cause : String) : Ctx :=
+  match c.s.issue? k with
+  | none => c
+  | some is =>
+    if is.op.unsavedTold then c
+    else
+      let c := c.modOp k fun o => { o with unsavedTold := true }
+      c.emit_ { kind := EffectTell, tell := {
+        notice := "unsaved:" ++ k ++ ":" ++ toString is.op.epoch, to := c.s.ownerOfIssue k, issue := k, cause } }
+
+/-- `movedTo`: `t` recorded as the issue's pod; the writers a freeze held went with the target, and
+no effect of the operation is in flight. -/
+def Ctx.movedTo (c : Ctx) (k : String) (t : Target) : Ctx :=
+  (c.setPod k t.pod t.podUID t.volume).modOp k fun o => { o with frozen := false, effect := 0 }
+
+/-- `recapture`: the operation moved on from a fenced result that found `t` in place of its target.
+A volume kept with no pod before a good save may hold work nothing else has, so it is not released:
+the owner is told and the operation drains again. -/
+def Ctx.recapture (c : Ctx) (k : String) (t : Target) : Ctx :=
+  let unsaved := ((c.s.issue? k).map fun is => beforeStopping is.op.phase).getD false
+  let c := c.movedTo k t
+  if t.pod != "" then c.modOp k fun o => { o with phase := PhaseDraining }
+  else if t.volume != "" && unsaved then
+    ((c.failedTry k).tellSave k "no live pod holds its volume").modOp k fun o => { o with phase := PhaseDraining }
+  else
+    let c := (c.modOp k fun o => { o with target := t, phase := PhaseReleasing }).emitPhase k
+    if unsaved then c.tellUnsaved k "its pod and volume went before a save" else c
+
+/-- `keepsVolume`: the issue's operation keeps a volume no live pod holds, before a good save of its
+work. A pod's UID says it is live: `issue_facts` names a pod without one. -/
+def keepsVolume (is : Issue) : Bool :=
+  is.op.kind != OpNone && is.podUID == "" && is.volume != "" && beforeStopping is.op.phase
+
+/-- `releaseKept`: the kept volume released on `By`'s word once no effect of the operation is in
+flight; work no good save covered is lost with it. -/
+def Ctx.releaseKept (c : Ctx) (ev : ReleaseKept) : Ctx :=
+  match c.s.issue? ev.issue with
+  | none => c
+  | some is =>
+    if !keepsVolume is || is.op.effect != 0 then c
+    else
+      let k := is.key
+      let c := (c.modOp k fun o => { o with target := { volume := is.volume }, phase := PhaseReleasing }).emitPhase k
+      if is.op.manifest.isEmpty then c.tellUnsaved k ("work on the kept volume released unsaved by " ++ ev.«by») else c
+
 def Ctx.frozen (c : Ctx) (ev : Frozen) : Ctx :=
   match c.s.opOf ev.effect PhaseFreezing with
   | none => c
   | some is =>
     let k := is.key
     let c := c.modOp k fun o => { o with effect := 0 }
-    if is.op.back then (c.modOp k fun o => { o with frozen := o.frozen || ev.ok }).endParkEarly k
+    if is.op.back then
+      let c := if ev.moved then c.movedTo k ev.live else c.modOp k fun o => { o with frozen := o.frozen || ev.ok }
+      c.endParkEarly k
+    else if ev.moved then c.recapture k ev.live
     else if ev.ok then (c.modOp k fun o => { o with frozen := true, phase := PhaseSaving }).emitPhase k
     else (c.modOp k fun o => { o with cause := ev.cause }).failedTry k
 
@@ -712,7 +795,9 @@ def Ctx.thawed (c : Ctx) (ev : Thawed) : Ctx :=
   | some is =>
     let k := is.key
     let c := c.modOp k fun o => { o with frozen := false, effect := 0 }
-    if is.op.back || (is.op.kind == OpPark && is.status == Workflow && is.admission != 0) then c.endParkEarly k
+    if is.op.back || (is.op.kind == OpPark && is.status == Workflow && is.admission != 0) then
+      (if ev.moved then c.movedTo k ev.live else c).endParkEarly k
+    else if ev.moved then c.recapture k ev.live
     else c.modOp k fun o => { o with phase := PhaseDraining }
 
 def copyLt (x y : SavedCopy) : Bool := decide (x.copy < y.copy)
@@ -723,7 +808,8 @@ def Ctx.saved (c : Ctx) (ev : Saved) : Ctx :=
   | some is =>
     let k := is.key
     let c := c.modOp k fun o => { o with effect := 0 }
-    if is.op.back then c.endParkEarly k
+    if is.op.back then (if ev.moved then c.movedTo k ev.live else c).endParkEarly k
+    else if ev.moved then c.recapture k ev.live
     else if ev.ok then
       let c := c.modOp k fun o => { o with
         manifest := sortBy copyLt ev.manifest, attempts := 0, cause := "",
@@ -731,16 +817,9 @@ def Ctx.saved (c : Ctx) (ev : Saved) : Ctx :=
       if is.op.final then c.emitPhase k else c
     else
       let c := (c.modOp k fun o => { o with cause := ev.cause }).failedTry k
+      let c := c.tellSave k ev.cause
       let op := ((c.s.issue? k).getD is).op
-      let epoch := toString op.epoch
-      let c := if op.attempts == 1 then
-        c.emit_ { kind := EffectTell, tell := {
-          notice := "save:" ++ k ++ ":" ++ epoch, to := c.s.ownerOfIssue k,
-          issue := k, cause := "save failed: " ++ ev.cause } } else c
-      let c := if op.final then
-        c.emit_ { kind := EffectTell, tell := {
-          notice := "unsaved:" ++ k ++ ":" ++ epoch, to := c.s.ownerOfIssue k,
-          issue := k, cause := "work written after the freeze is unsaved" } } else c
+      let c := if op.final then c.tellUnsaved k "work written after the freeze is unsaved" else c
       if op.frozen then (c.modOp k fun o => { o with phase := PhaseThawing }).emitPhase k else c
 
 def Ctx.released (c : Ctx) (ev : Released) : Ctx :=
@@ -751,7 +830,8 @@ def Ctx.released (c : Ctx) (ev : Released) : Ctx :=
     let op := is.op
     let c := c.modOp k fun o => { o with effect := 0 }
     if ev.outcome == ReleaseReleased then
-      let c := c.modIssue k fun is => { is with pod := "", podUID := "", volume := "", op := { is.op with frozen := false } }
+      let c := c.modIssue k fun is => { is with
+        pod := "", podUID := "", volume := "", drift := [], op := { is.op with frozen := false } }
       if op.kind == OpReplace then (c.modOp k fun o => { o with phase := PhaseRestoring }).emitPhase k
       else
         let c := if !(op.back && is.admission == op.admission) && op.admission != 0 then
@@ -759,7 +839,8 @@ def Ctx.released (c : Ctx) (ev : Released) : Ctx :=
         let restore := op.back && is.admission != 0
         let c := c.modOp k fun o => { o with back := false, phase := if restore then PhaseRestoring else PhaseReleased }
         if restore then c.emitPhase k else c
-    else if op.back then c.endParkEarly k
+    else if op.back then (if ev.outcome == ReleaseMoved then c.movedTo k ev.live else c).endParkEarly k
+    else if ev.outcome == ReleaseMoved then c.recapture k ev.live
     else if ev.outcome == ReleaseUnsaved then (c.modOp k fun o => { o with phase := PhaseSaving, final := true }).emitPhase k
     else c.failedTry k
 
@@ -770,7 +851,9 @@ def Ctx.restored (c : Ctx) (ev : Restored) : Ctx :=
     let k := is.key
     let c := c.modOp k fun o => { o with effect := 0 }
     if !ev.ok then c.failedTry k
-    else ((c.setPod k ev.pod ev.podUID ev.volume).modOp k fun o => { o with phase := PhaseDropping }).emitPhase k
+    else
+      let c := (c.setPod k ev.pod ev.podUID ev.volume).modIssue k fun is => { is with drift := [] }
+      (c.modOp k fun o => { o with phase := PhaseDropping }).emitPhase k
 
 def Ctx.dropped (c : Ctx) (effect : Core.EffectID) : Ctx :=
   match c.s.opOf effect PhaseDropping with
@@ -778,20 +861,24 @@ def Ctx.dropped (c : Ctx) (effect : Core.EffectID) : Ctx :=
   | some is =>
     let now := c.s.now
     let drain := c.l.drainBound
-    c.modIssue is.key fun is =>
-      if is.op.then == OpPark && is.status == Backlog then
-        { is with op := {
-          kind := OpPark, phase := PhaseDraining, epoch := is.epoch, admission := is.op.admission,
-          drainBy := now + drain } }
-      else { is with op := {} }
+    let adm := is.op.admission
+    if is.op.then == OpPark && is.status == Backlog then
+      c.modIssue is.key fun is => { is with op := {
+        kind := OpPark, phase := PhaseDraining, epoch := is.epoch, admission := adm, drainBy := now + drain } }
+    else
+      let c := c.modIssue is.key fun is => { is with op := {} }
+      if is.op.then == OpPark && adm != 0 && adm != is.admission then
+        c.emit_ { kind := EffectReturnSlot, returnSlot := { issue := is.key, admission := adm } }
+      else c
 
 /-! ## Declared waits (`waits.go`) -/
 
 def waitNewWait : String := "new_wait"
 def waitWoken : String := "woken"
-def waitRunEnd : String := "run end"
-def waitBacklog : String := "backlog"
-def waitProjectPause : String := "project pause"
+
+/-- `waitSubject`: the subject of the wait's obligation and the key of its wake task, since two
+agents may declare one wait id. -/
+def waitSubject (w : Wait) : String := w.agent ++ "/" ++ w.id
 
 def Ctx.removeWait (c : Ctx) (w : Wait) : Ctx :=
   c.setS { c.s with waits := c.s.waits.filter fun x => !(x.agent == w.agent && x.id == w.id) }
@@ -808,22 +895,24 @@ def Ctx.openWait (c : Ctx) (w : Wait) : Ctx × Int64 :=
   let episode := c.s.lastEpisode + 1
   let c := c.setS { c.s with lastEpisode := episode }
   (c.emit_ { kind := EffectOpen, «open» := {
-    kind := KindWait, subject := w.id, episode, owner, workLimit := "", «until» := w.until } }, episode)
+    kind := KindWait, subject := waitSubject w, episode, owner, workLimit := "", «until» := w.until } }, episode)
 
 /-- `endWait`: the wait removed, and its obligation, where one is open, closed with `outcome`. -/
 def Ctx.endWait (c : Ctx) (w : Wait) (outcome : String) : Ctx :=
   let c := c.removeWait w
   if w.episode != 0 then
-    c.emit_ { kind := EffectClose, close := { kind := KindWait, subject := w.id, episode := w.episode, outcome } }
+    c.emit_ { kind := EffectClose, close := { kind := KindWait, subject := waitSubject w, episode := w.episode, outcome } }
   else c
 
-def Ctx.moot (c : Ctx) (w : Wait) (by_ : String) : Ctx :=
+def Ctx.moot (c : Ctx) (w : Wait) (by_ : Core.Withdrawal) : Ctx :=
   if w.episode != 0 then
-    c.emit_ { kind := EffectMoot, moot := { kind := KindWait, subject := w.id, episode := w.episode, by_ } }
+    c.emit_ { kind := EffectMoot, moot := { kind := KindWait, subject := waitSubject w, episode := w.episode, by_ } }
   else c
 
+/-- `waitDeclared`: a wait id holds no `/`, so the last `/` of a subject splits agent key from id.
+The test reads the id's characters, which `decide` evaluates. -/
 def Ctx.waitDeclared (c : Ctx) (ev : WaitDeclared) : Ctx :=
-  if ev.for <= 0 then c
+  if ev.for <= 0 || ev.wait.toList.contains '/' then c
   else if (c.s.agent? ev.agent).isNone then c
   else
     let c := match c.s.waits.find? (·.agent == ev.agent) with
@@ -842,19 +931,20 @@ def Ctx.waitEnded (c : Ctx) (ev : WaitEnded) : Ctx :=
     if ev.cause == WaitEndedFresh then
       let now := c.s.now
       c.modWait w fun x => { x with due := x.due || x.until <= now }
-    else if ev.cause == WaitEndedRunEnd then (c.removeWait w).moot w waitRunEnd
+    else if ev.cause == WaitEndedRunEnd then (c.removeWait w).moot w Core.RunEnd
     else c.endWait w ev.cause
 
 /-- `wake`: the wait ended with a wake task when its agent is wanted; whether it was. -/
 def Ctx.wake (c : Ctx) (w : Wait) : Ctx × Bool :=
   if (c.s.agent? w.agent).any c.s.wanted then
-    let c := c.emit_ { kind := EffectWake, wake := { task := "wait:" ++ w.id, agent := w.agent, run := w.run, wait := w.id } }
+    let c := c.emit_ { kind := EffectWake, wake := {
+      task := "wait:" ++ waitSubject w, agent := w.agent, run := w.run, wait := w.id } }
     (c.endWait w waitWoken, true)
   else (c, false)
 
 def Ctx.workPoint (c : Ctx) (ev : WorkPoint) : Ctx :=
   if ev.kind != KindWait || ev.episode == 0 then c
-  else match c.s.waits.find? fun w => w.id == ev.subject && w.episode == ev.episode with
+  else match c.s.waits.find? fun w => waitSubject w == ev.subject && w.episode == ev.episode with
   | none => c
   | some w =>
     let (c, woke) := c.wake w
@@ -866,7 +956,7 @@ def Ctx.wakeDue (c : Ctx) : Ctx :=
 
 /-- `mootWaits`: the open waits of the agents `inA` names withdrawn by `by_` and kept to open again;
 one whose time has passed is due. -/
-def Ctx.mootWaits (c : Ctx) (inA : Agent → Bool) (by_ : String) : Ctx :=
+def Ctx.mootWaits (c : Ctx) (inA : Agent → Bool) (by_ : Core.Withdrawal) : Ctx :=
   c.s.waits.foldl (fun c w =>
     match c.s.agent? w.agent with
     | some a =>
@@ -894,7 +984,7 @@ def Ctx.reopenWaits (c : Ctx) (inA : Agent → Bool) : Ctx :=
 def Ctx.pauseSet (c : Ctx) (paused : Bool) : Ctx :=
   let was := c.s.paused
   let c := c.setS { c.s with paused }
-  if paused && !was then c.mootWaits (fun _ => true) waitProjectPause
+  if paused && !was then c.mootWaits (fun _ => true) Core.ProjectPause
   else if !paused && was then c.reopenWaits (fun _ => true)
   else c
 
@@ -904,7 +994,7 @@ def Ctx.issueFacts (c : Ctx) (ev : IssueFacts) : Ctx :=
   let prev := ((c.s.issue? ev.issue).map (·.status)).getD ""
   let c := c.issueFactsSet ev
   let ofIssue (a : Agent) : Bool := a.issue == ev.issue
-  if prev != Backlog && ev.status == Backlog then c.mootWaits ofIssue waitBacklog
+  if prev != Backlog && ev.status == Backlog then c.mootWaits ofIssue Core.Backlog
   else if prev == Backlog && ev.status == Workflow then c.reopenWaits ofIssue
   else c
 
@@ -1128,6 +1218,7 @@ def Ctx.apply (c : Ctx) (e : Event) : Ctx :=
   else if k == EventFail then c.fail e.fail
   else if k == EventProgress then c.progress e.agent
   else if k == EventWork then c.work e.agent e.work
+  else if k == EventReleaseKept then c.releaseKept e.releaseKept
   else c
 
 def Ctx.tellFacts (c : Ctx) : Ctx :=
@@ -1142,7 +1233,7 @@ def Ctx.tellFacts (c : Ctx) : Ctx :=
 def Ctx.updateAlarm (c : Ctx) : Ctx :=
   let s := c.s
   let l := c.l
-  let waiting := s.agents.any (·.proc == ProcWaiting)
+  let rated := s.agents.any fun a => a.proc == ProcWaiting && !s.exempt l a
   let times : List Core.Time :=
     s.agents.flatMap (fun a =>
       [a.deadline] ++ (if a.proc == ProcDown || a.proc == ProcFailed then [a.retryAt] else []) ++
@@ -1151,7 +1242,7 @@ def Ctx.updateAlarm (c : Ctx) : Ctx :=
     s.issues.flatMap (fun i =>
       (if i.op.phase == PhaseDraining then [i.op.drainBy] else []) ++
         (if i.op.phase != PhaseNone && i.op.effect == 0 then [i.op.retryAt] else [])) ++
-    (if l.ratePerMinute > 0 && waiting then [s.rateTAT - (l.rateBurst - 1) * (60000 / l.ratePerMinute)] else []) ++
+    (if l.ratePerMinute > 0 && rated then [s.rateTAT - (l.rateBurst - 1) * (60000 / l.ratePerMinute)] else []) ++
     (if l.replacePerMinute > 0 && s.replacementWaits l then
       [s.replaceTAT - (l.replacePerMinute - 1) * (60000 / l.replacePerMinute)] else [])
   let next := times.foldl (fun n t => if t > s.now && (n == 0 || t < n) then t else n) 0
