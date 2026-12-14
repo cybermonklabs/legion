@@ -66,7 +66,8 @@ var r4PreparedDeliveryKeys = []string{"install", "graphql", "deploy_runs", "pr_r
 
 // r4PreparedReconcileOverride is an answer the delivery stand-in gives in place of an endpoint's
 // ordinary one. Block holds the request until its sender gives it up, so a case can stop a process
-// while one of its reads is in flight.
+// while one of its reads is in flight, or until the case releases it, when it answers Status and
+// Body; a Status of 0 answers nothing.
 type r4PreparedReconcileOverride struct {
 	Status      int
 	Body        []byte
@@ -89,7 +90,13 @@ type r4PreparedReconcileGitHub struct {
 	// released ends every blocked request once the case is done: a stopped process's connection
 	// can outlive it, and the server's close waits for every handler to return.
 	released chan struct{}
-	unknowns []string
+	// unblocked closes when the case releases the requests held so far (release).
+	unblocked chan struct{}
+	unknowns  []string
+	// requests is every request received, by key, read on the harness clock as its handler began,
+	// and marks each harness reading just before a process that reads the stand-in was launched.
+	requests []identifierStandInRequest
+	marks    []identifierClockReading
 }
 
 func r4PreparedNewReconcileGitHub(t *testing.T) *r4PreparedReconcileGitHub {
@@ -102,6 +109,7 @@ func r4PreparedNewReconcileGitHub(t *testing.T) *r4PreparedReconcileGitHub {
 		targets:   map[string]string{},
 		blocked:   make(chan struct{}, 1),
 		released:  make(chan struct{}),
+		unblocked: make(chan struct{}),
 	}
 	g.server = githubtest.Serve(t, githubtest.Spec{Handle: g.serve})
 	t.Cleanup(func() { close(g.released) })
@@ -156,8 +164,10 @@ func r4PreparedReconcileOrdinary(key string) (int, any) {
 }
 
 func (g *r4PreparedReconcileGitHub) serve(w http.ResponseWriter, r *http.Request) {
+	receipt := identifierReadHarnessClock()
 	key := r4PreparedReconcileKey(r)
 	g.mu.Lock()
+	g.requests = append(g.requests, identifierStandInRequest{Key: key, Receipt: receipt})
 	g.asked[key]++
 	g.targets[key] = "http://" + r.Host + r.URL.RequestURI()
 	answer := g.overrides[key]
@@ -167,6 +177,7 @@ func (g *r4PreparedReconcileGitHub) serve(w http.ResponseWriter, r *http.Request
 	if key == "" && len(g.unknowns) < 20 {
 		g.unknowns = append(g.unknowns, r.Method+" "+r.URL.EscapedPath())
 	}
+	unblocked := g.unblocked
 	g.mu.Unlock()
 	if answer == nil {
 		status, payload := r4PreparedReconcileOrdinary(key)
@@ -180,9 +191,14 @@ func (g *r4PreparedReconcileGitHub) serve(w http.ResponseWriter, r *http.Request
 		}
 		select {
 		case <-r.Context().Done():
+			return
 		case <-g.released:
+			return
+		case <-unblocked:
 		}
-		return
+		if answer.Status == 0 {
+			return
+		}
 	}
 	contentType := answer.ContentType
 	if contentType == "" {
@@ -240,6 +256,48 @@ func (g *r4PreparedReconcileGitHub) targetOf(key string) string {
 	return g.targets[key]
 }
 
+// release lets every request held so far answer its override's Status and Body, and stops
+// holding key's requests.
+func (g *r4PreparedReconcileGitHub) release(key string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if held := g.overrides[key]; held != nil {
+		answer := *held
+		answer.Block = false
+		g.overrides[key] = &answer
+	}
+	close(g.unblocked)
+	g.unblocked = make(chan struct{})
+}
+
+// mark records the harness reading just before a process that reads the stand-in is launched.
+func (g *r4PreparedReconcileGitHub) mark(at identifierClockReading) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.marks = append(g.marks, at)
+}
+
+// passRequests is every reconcile request the stand-in received from the launch marked at started
+// until the next launch it marked: the requests of the process launched at started, since the
+// processes that read one stand-in run one after another.
+func (g *r4PreparedReconcileGitHub) passRequests(started identifierClockReading) []identifierStandInRequest {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var until *identifierClockReading
+	for index := range g.marks {
+		if mark := &g.marks[index]; mark.Mono > started.Mono && (until == nil || mark.Mono < until.Mono) {
+			until = mark
+		}
+	}
+	var requests []identifierStandInRequest
+	for _, request := range g.requests {
+		if identifierReconcileStandInKeys[request.Key] && request.Receipt.Mono >= started.Mono && (until == nil || request.Receipt.Mono < until.Mono) {
+			requests = append(requests, request)
+		}
+	}
+	return requests
+}
+
 // observeServed adds the answers the stand-in gave each delivery endpoint since the counts were
 // reset to obs's counters under prefix.
 func (g *r4PreparedReconcileGitHub) observeServed(obs *r4Observation, prefix string) {
@@ -267,6 +325,7 @@ func r4PreparedGraphQLErrorBody(message string) []byte {
 // outlasts, and restarts the process for each pass.
 func r4PreparedStartDeliveryStack(t *testing.T, h *identifierRefusalsHarness, role r4PreparedRole, gh *r4PreparedReconcileGitHub, label, interval string) *r4PreparedStack {
 	t.Helper()
+	gh.mark(identifierReadHarnessClock())
 	stack := r4PreparedStart(t, h, role, r4PreparedStackOptions{
 		GitHubURL: gh.server.URL,
 		Env: map[string]string{
@@ -303,14 +362,24 @@ func r4PreparedReadDeliveryFreshness(t *testing.T, s *r4PreparedStack) (lastReco
 }
 
 // r4PreparedRestartReconcile restarts the process so its delivery reconcile runs its at-start pass
-// again. That pass records its lease period served, and a restarted process's at-start pass skips
-// a served period without reading GitHub, so the served period is forgotten first.
-func r4PreparedRestartReconcile(t *testing.T, s *r4PreparedStack) {
+// again, and answers that pass's record. That pass records its lease period served, and a restarted
+// process's at-start pass skips a served period without reading GitHub, so the served period is
+// forgotten first.
+func r4PreparedRestartReconcile(t *testing.T, s *r4PreparedStack, gh *r4PreparedReconcileGitHub) *identifierPassRecord {
 	t.Helper()
+	select {
+	case <-s.Process.Exited:
+	default:
+		s.Process.Terminate(t)
+		s.Process.WaitExit(t, "restart "+s.Role)
+	}
 	if _, err := s.Pool.Exec(context.Background(), `delete from duty_passes where lease like 'delivery-reconcile%'`); err != nil {
 		t.Fatalf("%s forget the served delivery-reconcile period: %v", s.Role, err)
 	}
-	s.restart(t, nil)
+	pass := identifierReconcilePassStart(t, s, gh)
+	s.launch(t)
+	pass.launched(s)
+	return pass
 }
 
 func r4PreparedReadDeliveryCause(t *testing.T, s *r4PreparedStack) (at *time.Time, succeeded bool, cause string, found bool) {
@@ -466,10 +535,14 @@ func r4PreparedAssertFreshnessCopies(t *testing.T, s *r4PreparedStack, wantLastE
 		"/api/v2/delivery/measures",
 		"/api/v2/delivery/pipeline",
 	} {
-		ans := s.call(t, credPersonalPerson, http.MethodGet, r4PreparedDeliveryReadPath(t, path), "", nil)
+		target := r4PreparedDeliveryReadPath(t, path)
+		bracket := s.beginClockBracket(t, http.MethodGet, target)
+		ans := s.call(t, credPersonalPerson, http.MethodGet, target, "", nil)
+		clocks := bracket.end(t)
 		if ans.status != http.StatusOK {
 			t.Fatalf("%s GET %s status=%d", s.Role, path, ans.status)
 		}
+		identifierRequireWitnessed(t, s.Role+" GET "+path, ans.body, clocks)
 		got := extract(path, ans.body)
 		if got != wantLastError {
 			t.Errorf("%s GET %s last_error differs from delivery_settings.last_error (got %s; want %s)",
@@ -568,7 +641,7 @@ func r4PreparedRunContributorCase(t *testing.T, h *identifierRefusalsHarness, la
 		gh.clearOverrides()
 		stack := r4PreparedStartDeliveryStack(t, h, role, gh, label, "1h")
 		defer stack.stop(t)
-		r4PreparedRestartReconcile(t, stack)
+		r4PreparedRestartReconcile(t, stack, gh)
 		r4PreparedAwaitDeliverySuccess(t, stack, gh)
 		passes := map[string]r4PreparedContributorPass{}
 		for index, v := range variants {
@@ -576,9 +649,10 @@ func r4PreparedRunContributorCase(t *testing.T, h *identifierRefusalsHarness, la
 			body := makeBody(marker + ":" + v.token)
 			gh.setOverride(overrideKey, &r4PreparedReconcileOverride{Status: status, Body: body})
 			gh.resetCounts()
-			r4PreparedRestartReconcile(t, stack)
+			pass := r4PreparedRestartReconcile(t, stack, gh)
 			lastError, cause := r4PreparedAwaitFailedPass(t, stack, marker)
 			prefix := v.name + "|"
+			identifierObservePass(t, obs, prefix, pass)
 			r4PreparedObserveDelivery(t, obs, prefix, stack)
 			gh.observeServed(obs, prefix)
 			if r4PreparedObserveLog(obs, prefix+"error-log", stack.Process.logLines("level=ERROR", "dispatch delivery: ", marker)) == 0 {
@@ -663,7 +737,7 @@ func r4PreparedRunContributorCase(t *testing.T, h *identifierRefusalsHarness, la
 	if wObs != nil && bObs != nil {
 		wBase = bObs
 	}
-	r4PreparedCompare(t, "last-error/"+label, wObs, wBase, bObs, hObs, wToB, bToH)
+	r4PreparedCompareWitnessed(t, "last-error/"+label, wObs, wBase, bObs, hObs, wToB, bToH)
 }
 
 func r4PreparedLastErrorPermission(t *testing.T, h *identifierRefusalsHarness) {
@@ -689,9 +763,9 @@ func r4PreparedLastErrorGraphQL(t *testing.T, h *identifierRefusalsHarness) {
 }
 
 // r4PreparedCalibrateGraphQL measures where a GraphQL error message lands inside the joined
-// last_error on this stack: the bytes before it and after it. The window bounds in that text are
-// RFC 3339 seconds, so both lengths hold across passes and a cut-boundary case places its byte at
-// 4,000 from them.
+// last_error on this stack, from the pass a restart runs: the bytes before it and after it. The
+// window bounds in that text are RFC 3339 seconds, so both lengths hold across passes and a
+// cut-boundary case places its byte at 4,000 from them.
 func r4PreparedCalibrateGraphQL(t *testing.T, s *r4PreparedStack, gh *r4PreparedReconcileGitHub) (prefixLen, tailLen int) {
 	t.Helper()
 	const probe = "R4P10CALIBPROBE"
@@ -699,6 +773,7 @@ func r4PreparedCalibrateGraphQL(t *testing.T, s *r4PreparedStack, gh *r4Prepared
 		Status: http.StatusOK,
 		Body:   r4PreparedGraphQLErrorBody(probe),
 	})
+	r4PreparedRestartReconcile(t, s, gh)
 	lastErr := r4PreparedAwaitLastErrorContaining(t, s, probe)
 	idx := strings.Index(lastErr, probe)
 	if idx < 0 || strings.Count(lastErr, probe) != 1 {
@@ -889,19 +964,21 @@ func r4PreparedLastErrorSubs(label string) []r4PreparedLastErrorSub {
 // and waits for its attempt, which the pass records after its every other write (githubreads.Finish
 // is deferred in the pass, delivery/reconcile.go). whileUp reads what the process serves; the
 // process is then stopped, so its output holds every line the pass logged, and it is answered with
-// the attempt's time.
-func r4PreparedReconcilePass(t *testing.T, s *r4PreparedStack, after time.Time, whileUp func()) (time.Time, *dispatchProcess) {
+// the attempt's time and the pass's record.
+func r4PreparedReconcilePass(t *testing.T, s *r4PreparedStack, gh *r4PreparedReconcileGitHub, after time.Time, whileUp func()) (time.Time, *dispatchProcess, *identifierPassRecord) {
 	t.Helper()
-	if _, err := s.Pool.Exec(context.Background(), `delete from duty_passes where lease like 'delivery-reconcile%'`); err != nil {
-		t.Fatalf("%s forget the served delivery-reconcile period: %v", s.Role, err)
-	}
 	select {
 	case <-s.Process.Exited:
 	default:
 		s.Process.Terminate(t)
 		s.Process.WaitExit(t, "stop "+s.Role+" before its next pass")
 	}
+	if _, err := s.Pool.Exec(context.Background(), `delete from duty_passes where lease like 'delivery-reconcile%'`); err != nil {
+		t.Fatalf("%s forget the served delivery-reconcile period: %v", s.Role, err)
+	}
+	pass := identifierReconcilePassStart(t, s, gh)
 	s.launch(t)
+	pass.launched(s)
 	var at time.Time
 	r4PreparedPoll(t, s.Role+" the next delivery reconcile attempt", r4PreparedWait, func() (string, bool) {
 		recorded, _, _, found := r4PreparedReadDeliveryCause(t, s)
@@ -917,7 +994,7 @@ func r4PreparedReconcilePass(t *testing.T, s *r4PreparedStack, after time.Time, 
 	process := s.Process
 	process.Terminate(t)
 	process.WaitExit(t, "stop "+s.Role+" after its pass")
-	return at, process
+	return at, process, pass
 }
 
 func r4PreparedLastErrorD19(label string) func(t *testing.T, h *identifierRefusalsHarness) {
@@ -937,7 +1014,7 @@ func r4PreparedRunLastErrorSubs(t *testing.T, h *identifierRefusalsHarness, labe
 		gh.clearOverrides()
 		stack := r4PreparedStartDeliveryStack(t, h, role, gh, label, "1h")
 		defer stack.stop(t)
-		r4PreparedRestartReconcile(t, stack)
+		r4PreparedRestartReconcile(t, stack, gh)
 		r4PreparedAwaitDeliverySuccess(t, stack, gh)
 		cleanAt, _, _, _ := r4PreparedReadDeliveryCause(t, stack)
 		previous := *cleanAt
@@ -949,7 +1026,7 @@ func r4PreparedRunLastErrorSubs(t *testing.T, h *identifierRefusalsHarness, labe
 				probes[index] = fmt.Sprintf("R4P10CAL%d%s", index, strings.ToUpper(strings.ReplaceAll(label, "-", "")))
 				gh.setOverride(part.key, &r4PreparedReconcileOverride{Status: part.status, Body: part.body(probes[index])})
 			}
-			previous, _ = r4PreparedReconcilePass(t, stack, previous, nil)
+			previous, _, _ = r4PreparedReconcilePass(t, stack, gh, previous, nil)
 			_, calibrated := r4PreparedReadDeliveryFreshness(t, stack)
 			if calibrated == nil {
 				t.Fatalf("%s %s/%s: the calibration pass recorded no last_error", role.Name, label, sub.name)
@@ -986,7 +1063,7 @@ func r4PreparedRunLastErrorSubs(t *testing.T, h *identifierRefusalsHarness, labe
 			watch := r4PreparedWatchFreshnessOnly(t, stack)
 			var stored, cause, health string
 			var reconciledAt *time.Time
-			at, process := r4PreparedReconcilePass(t, stack, previous, func() {
+			at, process, pass := r4PreparedReconcilePass(t, stack, gh, previous, func() {
 				r4PreparedPoll(t, role.Name+" /healthz serving the pass's cause", r4PreparedWait, func() (string, bool) {
 					_, succeeded, recorded, _ := r4PreparedReadDeliveryCause(t, stack)
 					entry, ok := stack.Process.readHealthz(t, context.Background()).reads[string(githubreads.DeliveryReconcile)]
@@ -1005,6 +1082,7 @@ func r4PreparedRunLastErrorSubs(t *testing.T, h *identifierRefusalsHarness, labe
 				r4PreparedObserveFreshnessAnswers(t, obs, prefix+"copy|", stack)
 			})
 			previous = at
+			identifierObservePass(t, obs, prefix, pass)
 			watch.require(t, role.Name+" "+label+"/"+sub.name)
 			rejected := len(process.logLines("dispatch delivery: record reconcile error"))
 			var stepErrors []string
@@ -1090,7 +1168,7 @@ func r4PreparedRunLastErrorSubs(t *testing.T, h *identifierRefusalsHarness, labe
 		}
 	}
 	var wToB r4ComparisonConfig
-	r4PreparedCompare(t, "last-error/"+label, wObs, nil, bObs, hObs, wToB, bToH)
+	r4PreparedCompareWitnessed(t, "last-error/"+label, wObs, nil, bObs, hObs, wToB, bToH)
 }
 
 func r4PreparedLastErrorSQLFailure(t *testing.T, h *identifierRefusalsHarness) {
@@ -1099,12 +1177,16 @@ func r4PreparedLastErrorSQLFailure(t *testing.T, h *identifierRefusalsHarness) {
 	runRole := func(role r4PreparedRole) *r4Observation {
 		obs := r4PreparedNewObservation(role.Name)
 		gh.clearOverrides()
-		stack := r4PreparedStartDeliveryStack(t, h, role, gh, "sql-fail", "1s")
+		// Each pass runs alone in a restarted process, so the pass that wrote the prior last_error
+		// is known (identifierPassRecord).
+		stack := r4PreparedStartDeliveryStack(t, h, role, gh, "sql-fail", "1h")
 		defer stack.stop(t)
+		r4PreparedRestartReconcile(t, stack, gh)
 		r4PreparedAwaitDeliverySuccess(t, stack, gh)
 
 		const priorMarker = "R4P10PRIOR"
 		gh.setOverride("graphql", &r4PreparedReconcileOverride{Status: http.StatusOK, Body: r4PreparedGraphQLErrorBody(priorMarker)})
+		identifierObservePass(t, obs, "", r4PreparedRestartReconcile(t, stack, gh))
 		prior := r4PreparedAwaitLastErrorContaining(t, stack, priorMarker)
 
 		if _, err := stack.Pool.Exec(context.Background(), `
@@ -1123,9 +1205,9 @@ func r4PreparedLastErrorSQLFailure(t *testing.T, h *identifierRefusalsHarness) {
 		}
 
 		watch := r4PreparedWatchFreshnessOnly(t, stack)
-		prevRejects := r4PreparedLogCount(stack, "record reconcile error")
 		gh.setOverride("graphql", &r4PreparedReconcileOverride{Status: http.StatusOK, Body: r4PreparedGraphQLErrorBody("R4P10SQLFAIL:A\rB")})
-		_, rejected := r4PreparedAwaitLastErrorOrReject(t, stack, "R4P10SQLFAIL", prevRejects)
+		r4PreparedRestartReconcile(t, stack, gh)
+		_, rejected := r4PreparedAwaitLastErrorOrReject(t, stack, "R4P10SQLFAIL", 0)
 		if !rejected {
 			t.Errorf("%s sql-failure: ordinary SQL failure was not logged by RecordReconcileError caller", role.Name)
 		}
@@ -1151,7 +1233,7 @@ func r4PreparedLastErrorSQLFailure(t *testing.T, h *identifierRefusalsHarness) {
 		bObs = runRole(*roles.Base)
 	}
 	hObs := runRole(roles.Head)
-	r4PreparedCompare(t, "last-error/sql-failure", wObs, nil, bObs, hObs, r4ComparisonConfig{}, r4ComparisonConfig{})
+	r4PreparedCompareWitnessed(t, "last-error/sql-failure", wObs, nil, bObs, hObs, r4ComparisonConfig{}, r4ComparisonConfig{})
 }
 
 // r4PreparedNextVerdictFrame reads the live socket's freshness frames up to the first whose
@@ -1284,9 +1366,14 @@ func r4PreparedObserveFreshnessAnswers(t *testing.T, obs *r4Observation, prefix 
 	r4PreparedObserveSources(t, obs, stack)
 }
 
+// r4PreparedPermitSafetyCopies holds each store-safety copy of prefix's pass to each side's own
+// reconstruction. Each copy prints the pass's window, so B's arrives with H's window bounds in
+// place of its own (identifierFragmentBinding), and is held to its reconstruction with the same.
 func r4PreparedPermitSafetyCopies(cfg *r4ComparisonConfig, base *r4Observation, prefix, expectedBase, expectedHead string) {
 	check := func(left, right any) error {
-		if left != expectedBase || right != expectedHead {
+		head, _ := right.(string)
+		want, err := identifierFragmentBoundsReplaced(expectedBase, head)
+		if err != nil || left != want || right != expectedHead {
 			return fmt.Errorf("store-safety copy differs from its independently reconstructed source value")
 		}
 		return nil

@@ -300,21 +300,35 @@ func r4NativeGitHubLiveError(t *testing.T, s *identifierRoleStack) string {
 		t.Fatalf("%s open delivery live socket: status=%d error=%v", s.Role, status, err)
 	}
 	defer conn.Close()
-	if err := conn.WriteJSON(map[string]any{"type": "subscribe", "sub": "r4-delivery", "view": map[string]any{
+	const subscription = "r4-delivery"
+	identifierLiveSubscribe(t, s, conn, subscription, map[string]any{
 		"kind": "timeline", "window": map[string]int{"preset": 7}, "query": "",
-	}}); err != nil {
-		t.Fatalf("%s subscribe delivery live socket: %v", s.Role, err)
-	}
+	})
 	_ = conn.SetReadDeadline(time.Now().Add(15 * time.Second))
 	for {
+		_, raw, err := conn.ReadMessage()
+		if err != nil {
+			t.Fatalf("%s read delivery live freshness: %v", s.Role, err)
+		}
 		var frame struct {
 			Type      string `json:"type"`
+			Sub       string `json:"sub"`
 			Freshness struct {
 				LastError *string `json:"last_error"`
 			} `json:"freshness"`
 		}
-		if err := conn.ReadJSON(&frame); err != nil {
-			t.Fatalf("%s read delivery live freshness: %v", s.Role, err)
+		if err := json.Unmarshal(raw, &frame); err != nil {
+			t.Fatalf("%s decode a delivery live frame: %v", s.Role, err)
+		}
+		// No comparison holds the snapshot, so its clock values and revisions are checked here.
+		if frame.Type == "snapshot" && frame.Sub == subscription {
+			live := identifierLiveSnapshotOf(t, s, conn, subscription, raw)
+			clocks, err := live.clocks()
+			if err != nil {
+				t.Errorf("%s live timeline snapshot: %v", s.Role, err)
+			}
+			identifierRequireWitnessed(t, s.Role+" live timeline snapshot", raw, clocks)
+			identifierRequireLiveRevisions(t, s.Role+" live timeline snapshot", live)
 		}
 		if frame.Type == "freshness" && frame.Freshness.LastError != nil && *frame.Freshness.LastError != "" {
 			return *frame.Freshness.LastError
@@ -694,7 +708,7 @@ func r4NativeCaseGitHubWorkflowAllFailures(t *testing.T, h *identifierRefusalsHa
 		}
 
 		now := time.Now().UTC()
-		tlAns, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
+		tlAns, _, _, _, tlClocks := eph.Stack.sendBuiltWitnessed(t, identifierBuiltRequest{
 			Method:     http.MethodGet,
 			Path:       fmt.Sprintf("/api/v1/delivery/timeline?from=%s&to=%s", now.Add(-24*time.Hour).Format(time.RFC3339), now.Add(time.Hour).Format(time.RFC3339)),
 			Credential: credPersonalPerson,
@@ -708,6 +722,7 @@ func r4NativeCaseGitHubWorkflowAllFailures(t *testing.T, h *identifierRefusalsHa
 		if tlAns.status != http.StatusOK || json.Unmarshal(tlAns.body, &tlResp) != nil || tlResp.Freshness.LastError == nil || *tlResp.Freshness.LastError == "" {
 			t.Fatalf("%s %s GET /api/v1/delivery/timeline missing freshness.last_error (status=%d)", role, mode.name, tlAns.status)
 		}
+		identifierRequireWitnessed(t, role+" "+mode.name+" GET /api/v1/delivery/timeline", tlAns.body, tlClocks)
 		liveErr := r4NativeGitHubLiveError(t, eph.Stack)
 
 		hzAns := doHTTPRequest(t, eph.Stack.DirectHTTP, http.MethodGet, eph.Stack.Process.url("/healthz"), "", http.Header{}, "")
@@ -2341,7 +2356,7 @@ func r4NativeCaseGitHubPRUnfetchableUnchanged(t *testing.T, h *identifierRefusal
 		})
 
 		now := time.Now().UTC()
-		tlAns, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
+		tlAns, _, _, _, tlClocks := eph.Stack.sendBuiltWitnessed(t, identifierBuiltRequest{
 			Method:     http.MethodGet,
 			Path:       fmt.Sprintf("/api/v1/delivery/timeline?from=%s&to=%s", now.Add(-24*time.Hour).Format(time.RFC3339), now.Add(time.Hour).Format(time.RFC3339)),
 			Credential: credPersonalPerson,
@@ -2350,6 +2365,7 @@ func r4NativeCaseGitHubPRUnfetchableUnchanged(t *testing.T, h *identifierRefusal
 		if tlAns.status != http.StatusOK {
 			t.Fatalf("%s GET /api/v1/delivery/timeline status=%d", role, tlAns.status)
 		}
+		identifierRequireWitnessed(t, role+" GET /api/v1/delivery/timeline", tlAns.body, tlClocks)
 		var tlResp struct {
 			PRs []struct {
 				Repo              string  `json:"repo"`

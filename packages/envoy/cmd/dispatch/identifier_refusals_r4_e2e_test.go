@@ -316,8 +316,10 @@ func r4NativeListenerCallObserved(t *testing.T, client *http.Client, method, tar
 
 func r4NativeSendObserved(t *testing.T, s *identifierRoleStack, req identifierBuiltRequest) (httpAnswer, identifierObservedAnswer, []string) {
 	t.Helper()
-	ans, te, win, logs := s.sendBuiltWithTE(t, req)
-	return ans, r4NativeObservedFromAnswer(req.Method, ans, te, win, s.Health.Commit), logs
+	ans, te, win, logs, clocks := s.sendBuiltWitnessed(t, req)
+	observed := r4NativeObservedFromAnswer(req.Method, ans, te, win, s.Health.Commit)
+	observed.Clocks = clocks
+	return ans, observed, logs
 }
 
 func r4NativeAssertCompareTriple(t *testing.T, caseID string, w *r4Observation, b, h r4Observation, wToBCfg, bToHCfg r4ComparisonConfig) {

@@ -524,7 +524,7 @@ func r4PreparedRunCauseRetry(t *testing.T, h *identifierRefusalsHarness, kind st
 		gh.clearOverrides()
 		stack := r4PreparedStartDeliveryStack(t, h, role, gh, "cause-"+kind, "1h")
 		defer stack.stop(t)
-		r4PreparedRestartReconcile(t, stack)
+		r4PreparedRestartReconcile(t, stack, gh)
 		r4PreparedAwaitDeliverySuccess(t, stack, gh)
 		cleanAt, _, _, found := r4PreparedReadDeliveryCause(t, stack)
 		if !found {
@@ -546,7 +546,7 @@ func r4PreparedRunCauseRetry(t *testing.T, h *identifierRefusalsHarness, kind st
 		case "shutdown":
 			gh.setOverride("graphql", &r4PreparedReconcileOverride{Block: true})
 		}
-		r4PreparedRestartReconcile(t, stack)
+		identifierObservePass(t, obs, "", r4PreparedRestartReconcile(t, stack, gh))
 		var got outcome
 		if kind == "shutdown" {
 			select {
@@ -633,7 +633,7 @@ func r4PreparedRunCauseRetry(t *testing.T, h *identifierRefusalsHarness, kind st
 		}
 	}
 	var wToB r4ComparisonConfig
-	r4PreparedCompare(t, "cause/delivery_reconcile/"+kind, wObs, nil, bObs, hObs, wToB, bToH)
+	r4PreparedCompareWitnessed(t, "cause/delivery_reconcile/"+kind, wObs, nil, bObs, hObs, wToB, bToH)
 }
 
 // r4PreparedCauseReadPaths is the path of the first GitHub read each loop's pass sends.
