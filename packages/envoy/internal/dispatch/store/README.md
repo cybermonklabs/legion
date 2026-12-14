@@ -393,8 +393,10 @@ them; a generic plan would lock every partition. With 31 named partitions, a tex
 relation lock on `meaning_vectors` or its partitions, and a vector write takes 10, all on the
 table and its own partition (`TestMeaningVectorWritesLockOnlyTheirOwnPartition`).
 
-Vector copies and the search arm's owner check require PostgreSQL `READ COMMITTED` isolation; do
-not run them in `REPEATABLE READ` or `SERIALIZABLE`.
+Vector synchronization, the fill and the search arm's owner check require PostgreSQL
+`READ COMMITTED` isolation. The sync refuses writes that fire it at `REPEATABLE READ` or
+`SERIALIZABLE` even when the source vector is null or the source is being deleted: a fixed
+snapshot could miss a copy committed by the fill while the writer waited for its owner key.
 
 To run the first fill:
 

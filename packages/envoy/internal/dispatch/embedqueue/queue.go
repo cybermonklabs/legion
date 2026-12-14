@@ -815,20 +815,17 @@ func commitEmbeddings(ctx context.Context, deps Deps, rows []pendingRow, vectors
 	return succeeded, permanent, nil
 }
 
-// commitEmbeddingsStatement writes the vectors of one chunk ($1 to $4, one element a row) and the
-// model ($5), and returns a row for each row it wrote.
-const commitEmbeddingsStatement = `
-	update embeddings e
-	set embedding = v.embedding::vector, embedded_hash = e.content_hash, model = $5,
-	    embedded_at = now(), attempt_count = 0, confirmed_failures = 0, next_attempt_at = now()
-	from unnest($1::text[], $2::text[], $3::text[], $4::text[]) as v(kind, id, content_hash, embedding)
-	where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
-	returning e.kind`
-
 // commitEmbeddingChunk writes one chunk of commitEmbeddings' rows in one implicit transaction and
 // answers how many the database recorded.
 func commitEmbeddingChunk(ctx context.Context, deps Deps, kinds, ids, hashes, literals []string) (int, error) {
-	queryRows, err := deps.Store.Pool.Query(ctx, commitEmbeddingsStatement, kinds, ids, hashes, literals, deps.Embedder.Identity())
+	queryRows, err := deps.Store.Pool.Query(ctx, `
+		update embeddings e
+		set embedding = v.embedding::vector, embedded_hash = e.content_hash, model = $5,
+		    embedded_at = now(), attempt_count = 0, confirmed_failures = 0, next_attempt_at = now()
+		from unnest($1::text[], $2::text[], $3::text[], $4::text[]) as v(kind, id, content_hash, embedding)
+		where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
+		returning e.kind
+	`, kinds, ids, hashes, literals, deps.Embedder.Identity())
 	if err != nil {
 		return 0, fmt.Errorf("commit embeddings: %w", err)
 	}

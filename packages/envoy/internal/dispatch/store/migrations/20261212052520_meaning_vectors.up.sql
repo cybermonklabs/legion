@@ -92,12 +92,7 @@ begin
   -- A transaction rewriting a document holds one key, not one per window.
   perform pg_advisory_xact_lock_shared(hashtextextended('meaning_vectors:' || p_kind || '/' || split_part(p_id, '#', 1), 0));
   if current_setting('transaction_isolation') <> 'read committed' then
-    if exists (
-      select 1 from public.embeddings e where e.kind = p_kind and e.id = p_id
-        and e.embedding is not null and e.model is not null
-    ) then
-      raise exception 'meaning vector copies require read committed isolation' using errcode = '25001';
-    end if;
+    raise exception 'meaning vector copies require read committed isolation' using errcode = '25001';
   end if;
   select o.project_key into v_project
     from public.embeddings e cross join lateral public.meaning_vectors_owner(e.kind, e.id) o

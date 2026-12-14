@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -43,5 +44,134 @@ func TestMeaningVectorCopiesRequireReadCommitted(t *testing.T) {
 	}
 	if _, err := db.FillMeaningVectorsBatch(ctx); err != nil {
 		t.Fatalf("read-committed fill: %v", err)
+	}
+}
+
+// A fixed-snapshot writer must not remove or clear a source after a fill copied it: its snapshot
+// cannot see that newly committed copy. The old guard checks the writer's own source row, which
+// has already gone or been cleared, and so permits the operation and leaves an orphan.
+func TestMeaningVectorFixedSnapshotRemovalDuringFillIsRefused(t *testing.T) {
+	t.Parallel()
+	const newGuard = `if current_setting('transaction_isolation') <> 'read committed' then
+    raise exception 'meaning vector copies require read committed isolation' using errcode = '25001';
+  end if;`
+	const oldGuard = `if current_setting('transaction_isolation') <> 'read committed' then
+    if exists (
+      select 1 from public.embeddings e where e.kind = p_kind and e.id = p_id
+        and e.embedding is not null and e.model is not null
+    ) then
+      raise exception 'meaning vector copies require read committed isolation' using errcode = '25001';
+    end if;
+  end if;`
+	for _, operation := range []struct{ name, sql string }{
+		{"delete", `delete from embeddings where kind='issue' and id='LABL-1'`},
+		{"clear", `update embeddings set embedding=null where kind='issue' and id='LABL-1'`},
+	} {
+		for _, mode := range []struct {
+			name   string
+			iso    pgx.TxIsoLevel
+			legacy bool
+		}{
+			{"fixed snapshot", pgx.RepeatableRead, false},
+			{"legacy guard control", pgx.RepeatableRead, true},
+			{"read committed control", pgx.ReadCommitted, false},
+		} {
+			t.Run(operation.name+"/"+mode.name, func(t *testing.T) {
+				t.Parallel()
+				db := openLabelTestStore(t)
+				ctx := testwait.Context(t)
+				if mode.legacy {
+					var def string
+					if err := db.Pool.QueryRow(ctx, `select pg_get_functiondef('public.meaning_vectors_sync(text,text,text)'::regprocedure)`).Scan(&def); err != nil {
+						t.Fatal(err)
+					}
+					if !strings.Contains(def, newGuard) {
+						t.Fatal("unconditional isolation guard missing from sync")
+					}
+					if _, err := db.Pool.Exec(ctx, strings.Replace(def, newGuard, oldGuard, 1)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for _, sql := range []string{
+					`insert into embeddings (kind,id,text_snapshot,content_hash,embedded_hash,embedding,model,embedded_at)
+					 values ('issue','LABL-1','test','v1','v1',('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::vector,'first',now())`,
+					`truncate meaning_vectors`,
+					`update meaning_vectors_fill set kind='issue',id='',done=false,paused=false,requires_backup=false`,
+				} {
+					if _, err := db.Pool.Exec(ctx, sql); err != nil {
+						t.Fatal(err)
+					}
+				}
+				writer, err := db.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: mode.iso})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer writer.Rollback(context.Background())
+				var writerPID int
+				if err := writer.QueryRow(ctx, `select pg_backend_pid() from embeddings where kind='issue' and id='LABL-1'`).Scan(&writerPID); err != nil {
+					t.Fatal(err)
+				}
+				fill, err := db.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer fill.Rollback(context.Background())
+				var fillPID int
+				if err := fill.QueryRow(ctx, `select pg_backend_pid()`).Scan(&fillPID); err != nil {
+					t.Fatal(err)
+				}
+				var written int
+				if err := fill.QueryRow(ctx, `select written from meaning_vectors_fill_batch(200)`).Scan(&written); err != nil || written != 1 {
+					t.Fatalf("fill wrote %d (%v), want 1", written, err)
+				}
+				done := make(chan error, 1)
+				go func() { _, err := writer.Exec(ctx, operation.sql); done <- err }()
+				testwait.Eventually(t, "writer to wait for the fill's owner key", func() bool {
+					var blocked bool
+					err := db.Pool.QueryRow(ctx, `select $1::int = any(pg_blocking_pids($2))`, fillPID, writerPID).Scan(&blocked)
+					return err == nil && blocked
+				})
+				if err := fill.Commit(ctx); err != nil {
+					t.Fatal(err)
+				}
+				writeErr := testwait.Receive(t, "writer after the fill commits", done)
+				var pgErr *pgconn.PgError
+				if mode.iso == pgx.RepeatableRead && !mode.legacy {
+					if !errors.As(writeErr, &pgErr) || pgErr.Code != "25001" {
+						t.Fatalf("fixed-snapshot %s returned %v, want 25001", operation.name, writeErr)
+					}
+					if err := writer.Rollback(ctx); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					if writeErr != nil {
+						t.Fatal(writeErr)
+					}
+					if err := writer.Commit(ctx); err != nil {
+						t.Fatal(err)
+					}
+				}
+				var sources, embedded, copies int
+				if err := db.Pool.QueryRow(ctx, `select count(*), count(embedding),
+					(select count(*) from meaning_vectors where kind='issue' and id='LABL-1')
+					from embeddings where kind='issue' and id='LABL-1'`).Scan(&sources, &embedded, &copies); err != nil {
+					t.Fatal(err)
+				}
+				wantSources, wantEmbedded, wantCopies := 1, 1, 1
+				if mode.legacy || mode.iso == pgx.ReadCommitted {
+					wantEmbedded = 0
+					if operation.name == "delete" {
+						wantSources = 0
+					}
+					if !mode.legacy {
+						wantCopies = 0
+					}
+				}
+				if sources != wantSources || embedded != wantEmbedded || copies != wantCopies {
+					t.Fatalf("sources=%d embedded=%d copies=%d, want %d %d %d", sources, embedded, copies, wantSources, wantEmbedded, wantCopies)
+				}
+				t.Logf("sources=%d embedded=%d copies=%d, writer=%v", sources, embedded, copies, writeErr)
+			})
+		}
 	}
 }
