@@ -7,6 +7,9 @@ go_test(
         "measure_test.go",
         "withheld_test.go",
     ],
+    # Its withheld rows time real request bounds on the wall clock, so envoy-go's alone unit runs
+    # it with no other test target beside it.
+    tags = ["exclusive"],  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",

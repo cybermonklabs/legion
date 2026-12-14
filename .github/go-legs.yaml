@@ -222,7 +222,6 @@ packages/envoy:
       - internal/pgmigrate                      # 84 s
       - internal/dispatch/legionfacts           # 50 s (run 47345337242)
       - loadtest                                # 41 s
-      - internal/measurebounds                  # 28 s (its withheld rows' own bounds, in the pod)
       - internal/cistore                        # 25 s
       - internal/dispatch/mergewindow/conflicts # 21 s (run 46279011553)
       - internal/dispatch/mergewindow           # 18 s (run 46279011553)
@@ -451,6 +450,7 @@ packages/envoy:
   elsewhere:
     internal/integration: envoy-go-natslive
     internal/topology/realhub: envoy-go-alone
+    internal/measurebounds: envoy-go-alone
     internal/textcheck: text-checks
     internal/dispatch/architecture/notes: envoy-go-build
     internal/runnerlog: envoy-go-build

@@ -1002,7 +1002,7 @@
         "workflow": ".github/workflows/ci-job-envoy-go.yaml",
         "job": "envoy-go-alone",
         "matrix": [{}],
-        "deadline_minutes": 195,
+        "deadline_minutes": 205,
         "runner": "ubuntu-24.04-arm"
       },
       "pattern_sets": [
@@ -1026,7 +1026,8 @@
             "//packages/envoy/internal/cipher/natscallout:natscallout_alone_test",
             "//packages/envoy/internal/dispatch/api:api_alone_test",
             "//packages/envoy/internal/dispatch/docs:docs_alone_test",
-            "//packages/envoy/internal/topology/realhub:realhub_test"
+            "//packages/envoy/internal/topology/realhub:realhub_test",
+            "//packages/envoy/internal/measurebounds:measurebounds_test"
           ]
         }
       ]

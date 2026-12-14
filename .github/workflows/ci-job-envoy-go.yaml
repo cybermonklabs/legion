@@ -215,9 +215,9 @@ jobs:
     # Each go test's -timeout must fire before the runner cancels the job, so a hung test prints
     # the dump that names it. The lines run one after another, each under its own 10-minute
     # -timeout: twelve of the rows whose bound is on time, five of the race-impossible rows,
-    # and the real-hub topology test. That is 180 minutes at most after about 2 of setup,
-    # then the CPU record's 3 and the round-trip probe's 7 (5+2), so 195.
-    timeout-minutes: 195
+    # the real-hub topology test and the withheld-reply rows. That is 190 minutes at most after
+    # about 2 of setup, then the CPU record's 3 and the round-trip probe's 7 (5+2), so 205.
+    timeout-minutes: 205
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
@@ -236,7 +236,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 195 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 205 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       CONFIGURED_GROUP: envoy-go/alone
@@ -302,7 +302,7 @@ jobs:
         timeout-minutes: 5
         env: { ROUND_TRIPS_MODE: "${{ inputs.round-trips }}" }
         run: .github/scripts/postgres-roundtrips.sh start --alone "postgres=${{ job.services.postgres.id }}:5432"
-      # Runs the 18 timing-sensitive and xid-window alone targets sequentially (each tagged
+      # Runs the 19 timing-sensitive and xid-window alone targets sequentially (each tagged
       # exclusive or run on this dedicated runner).
       - name: Test the timing-sensitive and xid-window rows, alone
         uses: ./.github/actions/bazel-test
