@@ -185,14 +185,22 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 		g.spec.HandlerLimit)
 	defer cancel()
 	// The replayed message keeps its stream position, so a kept fact keeps its place in stream
-	// order and an opened records its pull request at its own place. A message stored before the
-	// stream the consumers opened was made is of an earlier stream, before all of this one.
-	created := g.created
-	if given.StoredAt.Before(created) {
-		created = time.Time{}
+	// order and an opened records its pull request at its own place: the creation time of the
+	// stream that stored it, as its record holds it (record.IntakeMessage.StreamCreated), so a
+	// message of an earlier stream orders against that stream's kept facts by its sequence. A
+	// record that holds none (one written before the column) is ordered as before: a message
+	// stored before the stream the consumers opened was made is of an earlier stream, before all of
+	// this one, and any other is on this one. A fact it keeps holds the record's message, so a kept
+	// review GitHub later reports gone is given up whole again.
+	created := given.StreamCreated
+	if created.IsZero() {
+		created = g.created
+		if given.StoredAt.Before(created) {
+			created = time.Time{}
+		}
 	}
 	work = withStreamMessage(work, streamMessage{project: g.spec.Project, point: StreamPoint{Created: created, Seq: given.StreamSeq},
-		renames: g.spec.Renames, at: g.spec.Now()})
+		renames: g.spec.Renames, at: g.spec.Now(), message: func() record.IntakeMessage { return given.IntakeMessage }})
 	outcome := handleMessage(work, log, nil, g.spec, g.pool, decoded, g.handlers, g.dropped)
 	switch outcome.kind {
 	case outcomeNak:

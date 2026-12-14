@@ -201,21 +201,22 @@ type consumerRun struct {
 }
 
 // streamMessage is what the keep and the recording read of a delivery (kept.go): its stream
-// position on the stream the consumer opened, and the consumer's clock as it handles it. Metadata
-// that did not parse carries none.
-func (r consumerRun) streamMessage(ctx context.Context, metadata *jetstream.MsgMetadata) context.Context {
+// position on the stream the consumer opened, the consumer's clock as it handles it, and the
+// message as a give-up record holds it, built only where a fact is kept. Metadata that did not
+// parse carries none.
+func (r consumerRun) streamMessage(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata) context.Context {
 	if metadata == nil {
 		return ctx
 	}
 	return withStreamMessage(ctx, streamMessage{project: r.spec.Project, point: StreamPoint{Created: r.created, Seq: metadata.Sequence.Stream},
-		renames: r.spec.Renames, at: r.spec.Now()})
+		renames: r.spec.Renames, at: r.spec.Now(), message: func() record.IntakeMessage { return r.intakeMessage(message, metadata, "", "") }})
 }
 
 // intakeMessage is the message of a delivery whose metadata parsed as the record keeps it, with
-// the fact's source and event id where it decoded.
+// the fact's source and event id where it decoded, on the stream the consumer opened.
 func (r consumerRun) intakeMessage(message jetstream.Msg, metadata *jetstream.MsgMetadata, source, eventID string) record.IntakeMessage {
 	return record.IntakeMessage{Project: r.spec.Project, Consumer: metadata.Consumer, Subject: message.Subject(),
-		StreamSeq: metadata.Sequence.Stream, StoredAt: metadata.Timestamp, Headers: record.IntakeHeaders(message.Headers()),
+		StreamSeq: metadata.Sequence.Stream, StreamCreated: r.created, StoredAt: metadata.Timestamp, Headers: record.IntakeHeaders(message.Headers()),
 		Payload: message.Data(), EventSource: source, EventID: eventID}
 }
 

@@ -13,7 +13,10 @@ import (
 // that the daemon did not record when the fact applied, kept for the path that records it (intake's
 // kept.go). Kind names the fact's type, Fact is the fact as JSON, and StreamCreated and StreamSeq
 // are its message's stream position. KeptAt is the consumer's clock when it was kept, which its
-// bound is counted from (intake.KeptFactBound).
+// bound is counted from (intake.KeptFactBound). Message is the message that delivered the fact as a
+// give-up record holds it, of which the keep writes the consumer, the subject, the stored time,
+// the header block and the payload, so a kept review GitHub reports gone is given up whole and
+// replayable (GiveUpGoneKeptReview); no read answers it.
 type KeptPullRequestFact struct {
 	ID            int64
 	Project       string
@@ -26,15 +29,24 @@ type KeptPullRequestFact struct {
 	StreamSeq     uint64
 	Fact          []byte
 	KeptAt        time.Time
+	Message       IntakeMessage
 }
 
 // KeepPullRequestFact writes f. A fact kept already under its project, source and event id writes
 // nothing: its mark (processed_events) makes a redelivery a duplicate before it gets here, so the
-// unique key is a guard and not a path.
+// unique key is a guard and not a path. The message's stored time is truncated to the microseconds
+// PostgreSQL keeps, and an empty payload is written as no bytes, as a give-up record writes them
+// (messageArgs).
 func KeepPullRequestFact(ctx context.Context, tx pgx.Tx, f KeptPullRequestFact) error {
-	if _, err := tx.Exec(ctx, `insert into kept_pull_request_facts (project, repo, number, kind, source, event_id, stream_created, stream_seq, fact, kept_at)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) on conflict (project, source, event_id) do nothing`,
-		f.Project, f.Repo, f.Number, f.Kind, f.Source, f.EventID, f.StreamCreated, int64(f.StreamSeq), f.Fact, f.KeptAt); err != nil {
+	payload := f.Message.Payload
+	if payload == nil {
+		payload = []byte{}
+	}
+	if _, err := tx.Exec(ctx, `insert into kept_pull_request_facts (project, repo, number, kind, source, event_id, stream_created, stream_seq, fact, kept_at,
+		consumer, subject, stored_at, headers, payload)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) on conflict (project, source, event_id) do nothing`,
+		f.Project, f.Repo, f.Number, f.Kind, f.Source, f.EventID, f.StreamCreated, int64(f.StreamSeq), f.Fact, f.KeptAt,
+		f.Message.Consumer, []byte(f.Message.Subject), f.Message.StoredAt.Truncate(time.Microsecond), f.Message.Headers, payload); err != nil {
 		return fmt.Errorf("keep the %s fact %s/%s of %s#%d: %w", f.Kind, f.Source, f.EventID, f.Repo, f.Number, err)
 	}
 	return nil
@@ -118,13 +130,14 @@ func DeleteExpiredKeptFacts(ctx context.Context, tx pgx.Tx, project string, befo
 	return tag.RowsAffected(), nil
 }
 
-// KeptReviews is every review kept for pull request number under any of names, whichever project
-// kept it, read before the transaction that records the pull request so its reads of GitHub are
-// made outside that transaction (intake's resolveKeptReviews).
-func KeptReviews(ctx context.Context, tx pgx.Tx, names []string, number int) ([]KeptPullRequestFact, error) {
+// KeptReviews is every review project kept for pull request number under any of names, read before
+// the transaction that records the pull request so its reads of GitHub are made outside that
+// transaction (intake's resolveKeptReviews). Another project's kept review of the same pull request
+// is none of them: no recording of project takes it (TakeKeptPullRequestFacts).
+func KeptReviews(ctx context.Context, tx pgx.Tx, project string, names []string, number int) ([]KeptPullRequestFact, error) {
 	rows, err := tx.Query(ctx, `select id, project, repo, number, kind, source, event_id, stream_created, stream_seq, fact, kept_at
-		from kept_pull_request_facts where kind = 'review' and number = $2 and lower(repo) = any(select lower(n) from unnest($1::text[]) n)
-		order by id`, names, number)
+		from kept_pull_request_facts where project = $3 and kind = 'review' and number = $2 and lower(repo) = any(select lower(n) from unnest($1::text[]) n)
+		order by id`, names, number, project)
 	if err != nil {
 		return nil, fmt.Errorf("read the kept reviews of #%d of %v: %w", number, names, err)
 	}

@@ -29,8 +29,9 @@ import (
 // does not apply is named by one INFO line once the fact commits, since a pull request whose head
 // got no CI message otherwise leaves nothing to say whether the daemon dropped its settlement or
 // never heard it (dispatch://INFRA-4135 R6): one that no recorded pull request matches
-// (intake.NoRecordedPullRequestLine, which the consumer writes for nearly every such settlement
-// before any transaction, so here it names a record gone by the time the fact applies); one that
+// (intake.NoRecordedPullRequestLine: a settlement applied with no stream position, since one a
+// durable consumer delivers for a pull request the daemon does not record is kept, not dropped,
+// and applies once a path records it, intake's kept.go); one that
 // stands for no head the record holds (classify.SettlementFor), with the record's head, the head
 // its checks stand at and whether a head run is open; and one of the head that the fence takes as
 // stale or conflicting (classify.ClassifySettlement), with the generation and snapshot the record

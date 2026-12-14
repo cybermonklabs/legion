@@ -996,8 +996,9 @@ type replayPull struct {
 	// published is the pull request as the messages published so far describe it; told is it as
 	// the facts the daemon applied describe it, which the recorder's read sets from published.
 	published, told replayPullState
-	// bodyFails fails each read of a review's body; bodyReads and permissionReads count the reads.
-	bodyFails                  bool
+	// bodyStatus is the status each read of a review's body is answered with, 0 for the body;
+	// bodyReads and permissionReads count the reads.
+	bodyStatus                 int
 	bodyReads, permissionReads int
 	asked                      time.Time
 	// armed is whether the next read of the pull request by its number is a recorder's (the read
@@ -1052,11 +1053,12 @@ func (p *replayPull) arm() {
 	p.armed = true
 }
 
-// failBodies sets whether each read of a review's body fails.
-func (p *replayPull) failBodies(fail bool) {
+// failBodies sets the status each read of a review's body is answered with: a 500 for a read that
+// fails, a 404 for a review GitHub reports gone, 0 for the body.
+func (p *replayPull) failBodies(status int) {
 	p.gh.mu.Lock()
 	defer p.gh.mu.Unlock()
-	p.bodyFails = fail
+	p.bodyStatus = status
 }
 
 // reads is the count of reads of a review's body and of its author's permission.
@@ -1270,8 +1272,8 @@ func (g *replayGitHub) serve(w http.ResponseWriter, req *http.Request) {
 			write(reviews)
 		case len(tail) == 4 && tail[2] == "reviews":
 			p.bodyReads++
-			if p.bodyFails {
-				http.Error(w, `{"message":"GitHub is unwell"}`, http.StatusBadGateway)
+			if p.bodyStatus != 0 {
+				http.Error(w, fmt.Sprintf(`{"message":%q}`, http.StatusText(p.bodyStatus)), p.bodyStatus)
 				return
 			}
 			id, _ := strconv.ParseInt(tail[3], 10, 64)

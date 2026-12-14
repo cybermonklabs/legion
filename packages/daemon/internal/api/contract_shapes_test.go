@@ -407,7 +407,7 @@ func stateCarryingTheRestOfTheShape(t *testing.T) State {
 // carries every word of that field, which arrived with the block at repositoriesLiveContract
 // (answers.go's liveCacheStates). The intake's open give-ups list one record of each reason, so
 // `intakeGiveUps.newest.*.reason` carries every word, where populatedState's three records carry
-// three of the five.
+// three of the six.
 //
 // Its settings are the maximal kubernetes file with a sandbox block that sets every member but
 // `type` (sandboxSettingsBlock), which no other body carries: populatedState's and pausedState's
@@ -455,7 +455,7 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 		record.ArchitectSlowBeforeGate}
 	cacheWords := []string{"cloning", "failing", "ready", "refused", "starting"}
 	reasonWords := []record.IntakeGiveUpReason{record.GiveUpBound, record.GiveUpDidNotEnd, record.GiveUpRetention,
-		record.GiveUpUndecodable, record.GiveUpConsumerMovedPast}
+		record.GiveUpUndecodable, record.GiveUpConsumerMovedPast, record.GiveUpGone}
 
 	// claimView is a claim that failed with cause, whose pending cause is the next word of the
 	// list and whose held task was queued for taskPhase: every key of a failure and of a held

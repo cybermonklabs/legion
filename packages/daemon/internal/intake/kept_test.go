@@ -2,7 +2,9 @@ package intake
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"reflect"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -260,4 +262,78 @@ type applyFuncHandler func(ctx context.Context, tx pgx.Tx, fact Fact) (Result, e
 
 func (h applyFuncHandler) Apply(ctx context.Context, tx pgx.Tx, fact Fact) (Result, error) {
 	return h(ctx, tx, fact)
+}
+
+// Each kept kind's fact comes back whole from its kept row (plan v6 §8): a fact with every exported
+// field set is encoded as the keep encodes it (keepOrJudge) and decoded as the recording decodes it
+// (decodeKept), under the kind keptKindOf names, and the two are equal. A field the encoding drops
+// (an unexported one, `json:"-"`, a type that does not round-trip) comes back zero and fails here.
+//
+// Control: decode a kind as another type, or drop a kind from decodeKept, and that kind fails.
+func TestEachKeptKindsFactRoundTripsThroughItsKeptRow(t *testing.T) {
+	t.Parallel()
+	for _, fact := range []Fact{PullRequestSynchronized{}, PullRequestClosed{}, PullRequestMerged{}, PullRequestDequeued{},
+		PullRequestReview{}, PullRequestChecks{}} {
+		filled := reflect.New(reflect.TypeOf(fact)).Elem()
+		fillEveryField(t, filled, reflect.TypeOf(fact).Name())
+		fact = filled.Interface().(Fact)
+		kind, _, _, ok := keptKindOf(fact)
+		if !ok {
+			t.Fatalf("%T is no kept kind", fact)
+		}
+		t.Run(kind, func(t *testing.T) {
+			raw, err := json.Marshal(fact)
+			if err != nil {
+				t.Fatalf("encode the %s fact: %v", kind, err)
+			}
+			decoded, err := decodeKept(kind, raw)
+			if err != nil {
+				t.Fatalf("decode the kept %s fact: %v", kind, err)
+			}
+			if !reflect.DeepEqual(decoded, fact) {
+				t.Fatalf("the kept %s fact came back as %+v, want %+v", kind, decoded, fact)
+			}
+		})
+	}
+}
+
+// fillEveryField sets every exported field of v, recursively, to a value that is not its zero:
+// a string named by its path, a number, true, a time in UTC at the second, and a slice or a map of
+// one element. A field of a kind it cannot fill fails the test, so a new field's kind is added here.
+func fillEveryField(t *testing.T, v reflect.Value, path string) {
+	t.Helper()
+	if v.Type() == reflect.TypeFor[time.Time]() {
+		v.Set(reflect.ValueOf(time.Date(2026, 12, 14, 2, 0, 0, 0, time.UTC)))
+		return
+	}
+	switch v.Kind() {
+	case reflect.String:
+		v.SetString(path)
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		v.SetInt(7)
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		v.SetUint(7)
+	case reflect.Bool:
+		v.SetBool(true)
+	case reflect.Struct:
+		for i := range v.NumField() {
+			if field := v.Type().Field(i); field.IsExported() {
+				fillEveryField(t, v.Field(i), path+"."+field.Name)
+			}
+		}
+	case reflect.Pointer:
+		v.Set(reflect.New(v.Type().Elem()))
+		fillEveryField(t, v.Elem(), path)
+	case reflect.Slice:
+		v.Set(reflect.MakeSlice(v.Type(), 1, 1))
+		fillEveryField(t, v.Index(0), path+"[0]")
+	case reflect.Map:
+		key, value := reflect.New(v.Type().Key()).Elem(), reflect.New(v.Type().Elem()).Elem()
+		fillEveryField(t, key, path+".key")
+		fillEveryField(t, value, path+".value")
+		v.Set(reflect.MakeMap(v.Type()))
+		v.SetMapIndex(key, value)
+	default:
+		t.Fatalf("%s is a %s, which fillEveryField cannot fill", path, v.Kind())
+	}
 }

@@ -3,7 +3,9 @@ package daemon
 import (
 	"context"
 	"errors"
+	"net/http"
 
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -20,9 +22,17 @@ func (w *workflowRuntime) keptFactsConfig(cfg *workflow.Config) {
 // (reviewBody) and its author's write access read (reviewerCanWrite), as the consumer reads a
 // recorded pull request's review (intake.ConsumerSpec.ReviewBody, ReviewPermission). The pull
 // request is not recorded yet when these reads run, which both readers otherwise take as nothing to
-// read; intake marks the context (intake.ResolvingKeptReview), and reviewedRepository reads it.
+// read; intake marks the context (intake.ResolvingKeptReview), and reviewedRepository reads it. A
+// read GitHub answered 404 or 410 says the review is gone (intake.ReviewGone), which the recording
+// gives up; reviewerCanWrite answers a 404 for the permission as no write access, so only its 410
+// reaches here.
 func (w *workflowRuntime) resolveKeptReview(ctx context.Context, review intake.PullRequestReview) (intake.PullRequestReview, error) {
-	return intake.ResolveReview(ctx, review, w.reviewBody, w.reviewerCanWrite)
+	resolved, err := intake.ResolveReview(ctx, review, w.reviewBody, w.reviewerCanWrite)
+	var answer *githubrest.Answer
+	if errors.As(err, &answer) && (answer.Status == http.StatusNotFound || answer.Status == http.StatusGone) {
+		return resolved, &intake.ReviewGone{Status: answer.Status, Err: err}
+	}
+	return resolved, err
 }
 
 // errNoStreamPoint is the failure of a read of GitHub that can record a pull request in a runtime

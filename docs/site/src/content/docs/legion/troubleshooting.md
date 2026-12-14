@@ -2688,7 +2688,7 @@ that handling's own line from the eleven above.
 From the first failure the daemon keeps the whole message in its database, with the error of the
 last failure.
 
-The daemon gives the message up, and stops taking it, for one of five reasons, which the record
+The daemon gives the message up, and stops taking it, for one of six reasons, which the record
 keeps:
 
 - **`bound`**: JetStream has delivered the message 21 times, and its first failure is at least an
@@ -2704,6 +2704,13 @@ keeps:
   message within a few minutes. Its record keeps the error `the consumer moved past it without
   delivering it again`, so the error of its handling is in the earlier failure warnings (those
   that carry `retry_in` and `delivered`) with the same `stream_seq`.
+- **`gone`**: a review of a pull request the daemon did not record yet was kept, and when a path
+  recorded the pull request, GitHub answered the read of the review's body or of its author's
+  permission with 404 or 410. The recording gives the review up and records the pull request. The
+  record holds the review's message as the stream stored it, and its error names GitHub's answer;
+  the give-up line carries `answer` (the status) and `pull_request`. A replay reads GitHub again:
+  it applies the review once GitHub answers the read, and fails, leaving the record open, while
+  GitHub still answers 404 or 410. Discard the record if the review stays gone.
 
 A message given up is terminated: JetStream does not deliver it again, and its consumer counts it
 as handled and moves past it. The daemon writes one error line, `intake: a message was given up`,

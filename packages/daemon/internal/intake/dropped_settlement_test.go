@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -130,7 +131,8 @@ func readFromPayload(payload map[string]any) settlementRead {
 
 // deliveredMessage is one JetStream delivery of data on subject, its first, to a handling its row
 // expects to acknowledge it: it counts its acknowledgements in acks, takes every progress report
-// and answers its metadata, and every other call fails the row by the call's name
+// and answers its metadata and its headers (one Nats-Msg-Id, which a fact kept for an unrecorded
+// pull request keeps with its message), and every other call fails the row by the call's name
 // (unexpectedMessage), so a handling that naks or terminates it fails the test saying which.
 type deliveredMessage struct {
 	unexpectedMessage
@@ -152,6 +154,9 @@ func (m deliveredMessage) Subject() string { return m.subject }
 func (m deliveredMessage) Data() []byte    { return m.data }
 func (m deliveredMessage) Ack() error      { m.acks.Add(1); return nil }
 func (deliveredMessage) InProgress() error { return nil }
+func (deliveredMessage) Headers() nats.Header {
+	return nats.Header{"Nats-Msg-Id": {"delivered"}}
+}
 
 func (deliveredMessage) Metadata() (*jetstream.MsgMetadata, error) {
 	return &jetstream.MsgMetadata{Sequence: jetstream.SequencePair{Stream: 7, Consumer: 7}, NumDelivered: 1}, nil
@@ -287,6 +292,17 @@ func TestAConsumedSettlementOfAnUnrecordedPullRequestIsKeptOnce(t *testing.T) {
 	}
 	if kept := keptSettlements(t, pool); kept != 1 {
 		t.Fatalf("%d kept settlements after the settlement was delivered three times, want 1:\n%s", kept, logs)
+	}
+	// The kept row holds the message that delivered it, as a give-up record holds a message, so a
+	// kept review GitHub later reports gone is given up whole (record.GiveUpGoneKeptReview).
+	var subject, headers, payload []byte
+	if err := pool.QueryRow(context.Background(), `select subject, headers, payload from kept_pull_request_facts where event_id = 'checks-unrecorded'`).
+		Scan(&subject, &headers, &payload); err != nil {
+		t.Fatalf("read the kept settlement's message: %v", err)
+	}
+	if string(subject) != statusesSubject || string(payload) != string(message.data) || !strings.Contains(string(headers), "Nats-Msg-Id: delivered") {
+		t.Fatalf("the kept settlement holds the message %q, headers %q, payload %d bytes, want %q, its Nats-Msg-Id and the %d bytes delivered",
+			subject, headers, len(payload), statusesSubject, len(message.data))
 	}
 	next := settlementDelivery(t, "checks-unrecorded-next", settlement(4), &acks)
 	if !consumeDropped(ctx, next, spec, pool, names, dropped) {

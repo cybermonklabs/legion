@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"net/http"
 	"slices"
 	"testing"
 	"time"
@@ -59,7 +60,7 @@ func TestABootLeavesOutAPullRequestWhoseKeptReviewCannotBeRead(t *testing.T) {
 		r.pull.arm()
 		b.showLinks(r)
 	}
-	failing.pull.failBodies(true)
+	failing.pull.failBodies(http.StatusInternalServerError)
 
 	b.boot(nil)
 	other.awaitRecorded("#" + other.key + " recorded by the boot's read of links")
@@ -81,7 +82,7 @@ func TestABootLeavesOutAPullRequestWhoseKeptReviewCannotBeRead(t *testing.T) {
 		t.Fatalf("kept facts of #%d after the boot = %v, want the review still kept", failing.number, got)
 	}
 
-	failing.pull.failBodies(false)
+	failing.pull.failBodies(0)
 	failing.awaitRecorded("#" + failing.key + " recorded by the link read the boot queued")
 	failing.settle()
 	if got := failing.kept(); len(got) != 0 {

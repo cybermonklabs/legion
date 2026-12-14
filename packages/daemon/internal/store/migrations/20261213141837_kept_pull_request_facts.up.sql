@@ -8,6 +8,15 @@
 -- recorded_stream_seq), and replays the kept facts newer than it in stream order; a fact at or
 -- before it does nothing (intake's kept.go). A row recorded before this migration keeps no point.
 --
+-- A kept row also holds the message that delivered its fact as intake_failures holds a message,
+-- and nothing more: the consumer, the subject, the time JetStream stored it, its header block and
+-- its payload, each byte as it came (bytea), beside the project, the stream sequence and the event
+-- source and id the row holds already. A fact kept by a give-up replay holds that give-up's
+-- message. So a kept review GitHub reports gone (404 or 410) at its recording is given up whole
+-- and replayable: the recorder writes those columns into an intake_failures row given up as
+-- 'gone' and deletes the kept row (record's GiveUpGoneKeptReview,
+-- 20261214012351_intake_failures_gone.up.sql). No other read answers them.
+--
 -- legion_take_pull_request_keys takes the transaction-scoped advisory lock of each pull request
 -- number it is given, in ascending order, in the two-key space under namespace 1208005, so a fact
 -- that keeps and a path that records one pull request run in series. The repository is not in the
@@ -15,7 +24,7 @@
 -- repositories with one number only wait for each other.
 --
 -- Run the way back with every daemon sharing the database stopped. The facts kept then are lost,
--- as a release before this one drops them.
+-- as a release before this one drops them; the drop of the table takes its message columns with it.
 --
 -- begin;
 -- drop function if exists legion_take_pull_request_keys(int[]);
@@ -35,6 +44,13 @@ create table kept_pull_request_facts (
   stream_seq bigint not null,
   fact jsonb not null,
   kept_at timestamptz not null,
+  consumer text not null,
+  subject bytea not null,
+  -- The time JetStream stored the message, truncated to the microseconds PostgreSQL keeps, as
+  -- intake_failures.stored_at is.
+  stored_at timestamptz not null,
+  headers bytea,
+  payload bytea not null,
   unique (project, source, event_id)
 );
 

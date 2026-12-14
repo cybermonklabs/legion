@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -132,6 +133,21 @@ func (e *Engine) PullRequestNames(repo string) []string {
 		names = append(names, partner.String())
 	}
 	return names
+}
+
+// Logger is intake's ReviewResolver's: the engine's log, where a recording writes the give-up of a
+// kept review GitHub reports gone.
+func (e *Engine) Logger() *slog.Logger { return e.log }
+
+// Project is intake's ReviewResolver's: the project this engine records pull requests for, whose
+// kept reviews alone a recording reads before it applies them.
+func (e *Engine) Project() string { return e.cfg.Project }
+
+// GiveUpGoneReview is intake's ReviewResolver's: it gives up the kept review id GitHub reports gone
+// through the engine's records (record.Store.GiveUpGoneKeptReview), in the recording's transaction
+// tx, at the engine's clock, so the daemon's records wake the notice that counts it on commit.
+func (e *Engine) GiveUpGoneReview(ctx context.Context, tx pgx.Tx, id int64, lastError string) (record.IntakeFailure, bool, error) {
+	return e.store.GiveUpGoneKeptReview(ctx, tx, id, lastError, e.now())
 }
 
 // ResolveKeptReview is intake's ReviewResolver: a review kept while its pull request was not

@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,15 +14,17 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// replayNamedSubtests are the seven subtests of TestAnUnrecordedPullRequestsFactsApplyInStreamOrder
-// beside its matrix (Verification v41), each a subtest of that test by its own name, run in one
+// replayNamedSubtests are the eight subtests of TestAnUnrecordedPullRequestsFactsApplyInStreamOrder
+// beside its matrix (Verification v42), each a subtest of that test by its own name, run in one
 // booted daemon, one row each, the link read their recorder unless they say otherwise. The last two
 // boot the daemon again: no-sequence for the start's read of each open pull request, which is the
 // daemon's own read that follows a head, and epoch to make the stream again while it is stopped.
@@ -31,6 +35,7 @@ func replayNamedSubtests(t *testing.T) {
 	rows := map[string]*replayRow{
 		"order":             b.row(replayRowSpec{name: "order", at: phase.Reviewing, reviewer: true, unserialized: true}),
 		"review-read-fails": b.row(replayRowSpec{name: "review-read-fails", at: phase.Reviewing, reviewer: true}),
+		"review-gone":       b.row(replayRowSpec{name: "review-gone", at: phase.Reviewing, reviewer: true}),
 		"unlink":            b.row(replayRowSpec{name: "unlink", at: phase.Merging, branch: "contrib/u1-unlink"}),
 		"rename":            b.row(replayRowSpec{name: "rename", at: phase.Merging, recordAs: from, spellAs: to}),
 		"reopened":          b.row(replayRowSpec{name: "reopened", at: phase.Reviewing, reviewer: true}),
@@ -131,7 +136,7 @@ func replayNamedSubtests(t *testing.T) {
 		if got := r.kept(); !slices.Equal(got, []string{"review"}) {
 			t.Fatalf("kept facts of #%d = %v, want the review", r.number, got)
 		}
-		r.pull.failBodies(true)
+		r.pull.failBodies(http.StatusInternalServerError)
 		end := r.triggerRead("link read")
 		testwait.WithinPolling(t, bootedReplayWait, 10*time.Millisecond, "the recorder's read of the kept review's body", func() bool {
 			body, _ := r.pull.reads()
@@ -152,7 +157,7 @@ func replayNamedSubtests(t *testing.T) {
 			t.Fatalf("facts applied while the kept review's read fails = %q, want none", got)
 		}
 		r.pull.arm()
-		r.pull.failBodies(false)
+		r.pull.failBodies(0)
 		end()
 		r.settle()
 		if got := r.record(); len(got.Kept) != 0 || got.Head != "moved" {
@@ -162,6 +167,90 @@ func replayNamedSubtests(t *testing.T) {
 		review := slices.Index(applied, "review")
 		if review < 0 || slices.ContainsFunc(applied[:review], func(name string) bool { return strings.HasPrefix(name, "synchronize") }) {
 			t.Fatalf("the facts applied in order %q, want the review applied and no synchronize before it", applied)
+		}
+	})
+
+	// review-gone: the review App's review, whose body the listener truncated, is kept, and the
+	// recorder is the opened fact from the stream. While the stand-in for GitHub answers the kept
+	// review's body read with a 500, the opened records nothing at each delivery: the pull request's
+	// row stays absent and the review stays kept. Once the stand-in answers the read 404, the review
+	// is gone: the opened's next delivery gives it up into the intake's give-up records, whole (the
+	// subject and the payload the stream stored) and replayable (its fact's mark forgotten, as on
+	// main a review given up was never marked), with the give-up line naming its event id and the
+	// answer, and records the pull request. The replay of that give-up reads GitHub again: a second
+	// 404 fails the replay and records nothing new, and once GitHub answers the read, a replay
+	// applies the review.
+	//
+	// Control: treat a 404 as any other failed read, and no recording commits: the opened is naked
+	// until it is given up and the pull request stays unrecorded. Keep the review's mark at the
+	// give-up, and the last replay answers the review already applied and applies nothing.
+	t.Run("review-gone", func(t *testing.T) {
+		r := rows["review-gone"]
+		r.runs(t)
+		review := r.publishKind("review-truncated", "")
+		r.awaitMark("github", review)
+		if got := r.kept(); !slices.Equal(got, []string{"review"}) {
+			t.Fatalf("kept facts of #%d = %v, want the review", r.number, got)
+		}
+		r.pull.failBodies(http.StatusInternalServerError)
+		opened := r.publishKind("opened", "")
+		testwait.WithinPolling(t, bootedReplayWait, 10*time.Millisecond, "two failed reads of the kept review's body, or a recording", func() bool {
+			body, _ := r.pull.reads()
+			return body > 1 || r.recorded()
+		})
+		if r.recorded() {
+			t.Fatalf("#%d is recorded while its kept review's read answers 500, want no row", r.number)
+		}
+		if got := r.kept(); !slices.Equal(got, []string{"review"}) {
+			t.Fatalf("kept facts of #%d while the review's read answers 500 = %v, want the review", r.number, got)
+		}
+
+		r.pull.failBodies(http.StatusNotFound)
+		r.awaitRecorded("#" + r.key + " recorded by its opened once GitHub reports the kept review gone")
+		r.awaitMark("github", opened)
+		if got := r.kept(); len(got) != 0 {
+			t.Fatalf("kept facts of #%d after its recording = %v, want none: the gone review is given up", r.number, got)
+		}
+		given := r.giveUpOf(review)
+		if given.reason != string(record.GiveUpGone) || !given.open || !strings.Contains(given.lastError, "404") {
+			t.Fatalf("the give-up of %s = %+v, want it open, given up as gone with GitHub's 404 as its error", review, given)
+		}
+		stored := r.storedMessage(review)
+		if given.subject != stored.Subject || string(given.payload) != string(stored.Data) || given.seq != stored.Sequence {
+			t.Fatalf("the give-up of %s holds %s at %d (%d bytes), want the message the stream stored: %s at %d (%d bytes)",
+				review, given.subject, given.seq, len(given.payload), stored.Subject, stored.Sequence, len(stored.Data))
+		}
+		if r.b.marked(t, "github", review) {
+			t.Fatalf("the mark of %s stands after its give-up, want it forgotten so its replay applies it", review)
+		}
+		if lines := r.b.giveUpLines(review); len(lines) != 1 || lines[0]["reason"] != string(record.GiveUpGone) || lines[0]["answer"] != float64(http.StatusNotFound) {
+			t.Fatalf("the give-up lines of %s = %v, want one naming it gone with GitHub's answer 404", review, lines)
+		}
+		if slices.Contains(r.applies(), "review") {
+			t.Fatalf("the facts applied %q, want no review: GitHub reports it gone", r.applies())
+		}
+
+		before, _ := r.pull.reads()
+		if replayed := r.b.replayGiveUp(t, given.id); replayed.Outcome != intake.ReplayFailed || !strings.Contains(replayed.Error, "404") {
+			t.Fatalf("the replay of the gone review's give-up = %+v, want it failed on GitHub's 404", replayed)
+		}
+		if after, _ := r.pull.reads(); after != before+1 {
+			t.Fatalf("the replay read the review's body %d times, want once: it reads GitHub again", after-before)
+		}
+		if again := r.giveUpOf(review); !again.open || r.b.marked(t, "github", review) || len(r.kept()) != 0 || slices.Contains(r.applies(), "review") {
+			t.Fatalf("after the failed replay: the give-up %+v, the review marked %v, kept %v, applied %q; want it open, unmarked, nothing kept and no review applied",
+				again, r.b.marked(t, "github", review), r.kept(), r.applies())
+		}
+
+		r.pull.failBodies(0)
+		if replayed := r.b.replayGiveUp(t, given.id); replayed.Outcome != intake.ReplayApplied {
+			t.Fatalf("the replay of the gone review's give-up once GitHub answers = %+v, want it applied", replayed)
+		}
+		if reviews := slices.DeleteFunc(r.applies(), func(name string) bool { return name != "review" }); len(reviews) != 1 {
+			t.Fatalf("the facts applied %q, want the review applied once, by the replay", r.applies())
+		}
+		if closed := r.giveUpOf(review); closed.open {
+			t.Fatalf("the give-up of %s = %+v after the replay that applied it, want it closed", review, closed)
 		}
 	})
 
@@ -374,4 +463,83 @@ func (r *replayRow) holdFactLock(t *testing.T, eventID string) <-chan error {
 		done <- err
 	}()
 	return done
+}
+
+// replayGivenUp is the give-up record of one of a row's messages as the test reads it: its id, its
+// reason and last error, whether it is open (given up and not closed), and the message it holds.
+type replayGivenUp struct {
+	id        int64
+	reason    string
+	lastError string
+	open      bool
+	subject   string
+	payload   []byte
+	seq       uint64
+}
+
+// giveUpOf is the give-up record of the row's message eventID, failing the run where there is none.
+func (r *replayRow) giveUpOf(eventID string) replayGivenUp {
+	t := r.t()
+	t.Helper()
+	var g replayGivenUp
+	var subject []byte
+	var seq int64
+	if err := r.b.pool.QueryRow(context.Background(), `select id, coalesce(give_up_reason, ''), last_error,
+		given_up_at is not null and closed_at is null, subject, payload, stream_seq from intake_failures where event_id = $1`, eventID).
+		Scan(&g.id, &g.reason, &g.lastError, &g.open, &subject, &g.payload, &seq); err != nil {
+		t.Fatalf("read the give-up of %s: %v", eventID, err)
+	}
+	g.subject, g.seq = string(subject), uint64(seq)
+	return g
+}
+
+// storedMessage is the message the notification stream stored for the row's envelope eventID.
+func (r *replayRow) storedMessage(eventID string) *jetstream.RawStreamMsg {
+	t := r.t()
+	t.Helper()
+	r.mu.Lock()
+	i := slices.IndexFunc(r.published, func(p replayPublished) bool { return p.eventID == eventID })
+	var seq uint64
+	if i >= 0 {
+		seq = r.published[i].seq
+	}
+	r.mu.Unlock()
+	if i < 0 {
+		t.Fatalf("the row published no %s", eventID)
+	}
+	stream, err := r.b.js.Stream(context.Background(), "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		t.Fatalf("read the notification stream: %v", err)
+	}
+	stored, err := stream.GetMsg(context.Background(), seq)
+	if err != nil {
+		t.Fatalf("read %s from the stream: %v", eventID, err)
+	}
+	return stored
+}
+
+// giveUpLines is each give-up line the daemon logged of eventID, as JSON.
+func (b *replayBoot) giveUpLines(eventID string) []map[string]any {
+	var lines []map[string]any
+	for _, line := range strings.Split(b.logs.String(), "\n") {
+		var fields map[string]any
+		if json.Unmarshal([]byte(line), &fields) != nil || fields["msg"] != "intake: a message was given up" || fields["event_id"] != eventID {
+			continue
+		}
+		lines = append(lines, fields)
+	}
+	return lines
+}
+
+// replayGiveUp replays give-up id through the operator's route, the one replay path, and answers
+// how its replay ended.
+func (b *replayBoot) replayGiveUp(t *testing.T, id int64) api.ReplayedGiveUpView {
+	t.Helper()
+	status, body := b.d.request(http.MethodPost, "/legion/v1/operator/intake/replay",
+		api.OperatorIntakeReplayRequest{IntakeSelection: api.IntakeSelection{GiveUp: id}}, true)
+	var replay api.IntakeReplayResponse
+	if status != http.StatusOK || json.Unmarshal(body, &replay) != nil || len(replay.Replayed) != 1 || replay.Replayed[0].ID != id {
+		t.Fatalf("the replay of give-up %d = %d %s, want 200 answering it", id, status, body)
+	}
+	return replay.Replayed[0]
 }

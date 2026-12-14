@@ -3,17 +3,20 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -329,5 +332,52 @@ func TestKeptFactsOfAPullRequestNoPathRecordsAreDeletedAndCounted(t *testing.T) 
 			}
 			t.Logf("the %s boot: %s", tc.name, b.bootTook.Round(time.Millisecond))
 		})
+	}
+}
+
+// A recording reads only the kept reviews its own project kept (the final review of #9402, finding
+// 4): the reviews another project's daemon kept for the same pull request in the shared database
+// are the ones the recording never takes (record.TakeKeptPullRequestFacts takes the recording
+// issue's project's), so their reads are not made, and one whose read fails holds nothing back.
+// Another project's kept review of the row's pull request, the review App's with its body
+// truncated, stands in the table, and GitHub's stand-in answers every read of the pull request's
+// review bodies 500. The row's opened records the pull request with no body read, and the other
+// project's review stays kept.
+//
+// Control: read every project's kept reviews before the recording, and the other project's
+// review's failed read holds the recording back: the opened never records the pull request.
+func TestARecordingReadsOnlyItsOwnProjectsKeptReviews(t *testing.T) {
+	t.Parallel()
+	b := newReplayBoot(t)
+	r := b.row(replayRowSpec{name: "another project's kept review", at: phase.Reviewing, reviewer: true})
+	b.boot(nil)
+	r.runs(t)
+	const other = "OTHERPROJECT"
+	review, err := json.Marshal(intake.PullRequestReview{Repo: r.spelled, Number: r.number, ID: replayReviewID + 7, State: "approved",
+		CommitID: r.head, HeadSHA: r.head, Author: replayReviewApp, BodyTruncated: true, Body: "approved"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := store.Transact(ctx, b.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return record.KeepPullRequestFact(ctx, tx, record.KeptPullRequestFact{Project: other, Repo: r.spelled, Number: r.number, Kind: "review",
+			Source: "github", EventID: other + "/review", StreamCreated: b.streamPoint().Created, StreamSeq: 1, Fact: review, KeptAt: time.Now(),
+			Message: record.IntakeMessage{Project: other, Consumer: "legion-go-" + other + "-github", Subject: r.subjectOf(r.number, ".review"),
+				StreamSeq: 1, StoredAt: time.Now(), Payload: []byte(`{}`)}})
+	}); err != nil {
+		t.Fatalf("keep %s's review of #%d: %v", other, r.number, err)
+	}
+	r.pull.failBodies(http.StatusInternalServerError)
+	r.publishKind("opened", "")
+	r.awaitRecorded("#" + r.key + " recorded by its opened beside " + other + "'s kept review")
+	if body, _ := r.pull.reads(); body != 0 {
+		t.Fatalf("the recording read a kept review's body %d times, want none: %s's review is no review its recording takes", body, other)
+	}
+	var kept int
+	if err := b.pool.QueryRow(ctx, `select count(*) from kept_pull_request_facts where project = $1 and number = $2`, other, r.number).Scan(&kept); err != nil {
+		t.Fatal(err)
+	}
+	if kept != 1 {
+		t.Fatalf("%s's kept reviews of #%d after the recording = %d, want its one, which no recording of this project takes", other, r.number, kept)
 	}
 }

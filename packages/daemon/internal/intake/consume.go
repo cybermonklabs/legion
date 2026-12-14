@@ -1316,7 +1316,7 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 		return acknowledged(ctx, message, metadata, run, mayHaveFailed, true)
 	}
 	started := time.Now()
-	outcome := handleMessage(run.streamMessage(work, metadata), log, position, spec, run.pool, decoded, handlers, run.dropped)
+	outcome := handleMessage(run.streamMessage(work, message, metadata), log, position, spec, run.pool, decoded, handlers, run.dropped)
 	took := time.Since(started)
 	stop()
 
