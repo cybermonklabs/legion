@@ -160,10 +160,17 @@ func (g *stagingBuilder) DeleteStagingRefs(_ context.Context, req conflicts.Dele
 	return nil
 }
 
-type stagingTokens struct{ err error }
+type stagingTokens struct {
+	err, actionsErr error
+	actionsMints    int
+}
 
 func (g *stagingTokens) ContentsWriteToken(context.Context, string) (string, error) {
 	return "test-token", g.err
+}
+func (g *stagingTokens) ActionsWriteToken(context.Context, string) (string, error) {
+	g.actionsMints++
+	return "test-actions-token", g.actionsErr
 }
 
 type stagingTeller struct{ pool *store.Pool }

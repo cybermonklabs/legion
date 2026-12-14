@@ -149,6 +149,12 @@ attempt 1 even after a human reruns the run. The judge requires completed jobs a
 `ci-ok (staging)` and `private-names (staging)` to succeed. In dispatch CI mode, the bot
 dispatches `ci.yaml` with the staging base and `merge-bot-staging` input and judges the
 returned run's `ci-ok (dispatch)` result. A dispatch with no confirmed run ID cannot pass.
+In dispatch CI mode the bot mints the repository's Actions: write token, as it mints
+Contents: write, before it records a staging, so a missing grant starts no staging. GitHub's
+definite refusal of the dispatch (a 4xx answer, a rate limit included) started no run: the bot
+releases the push's dispatch claim, records the refusal on the push and sends again at its next
+step, without counting an outside cancel. At the **3rd** refusal the staging ends `stalled`, with
+GitHub's answer as its cause. Any other start error keeps the claim, since a run may exist.
 Before a verdict, the bot records the selected run's completion using database time and
 requires fresh readiness for the exact built heads.
 

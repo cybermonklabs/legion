@@ -252,6 +252,22 @@ func (s *Store) ClaimStagingDispatch(ctx context.Context, repo string, id uuid.U
 	})
 	return claimed, started, err
 }
+
+// RefuseStagingDispatch releases push n's dispatch claim after GitHub definitely refused the
+// dispatch, so no run exists, and counts the refusal with its text. It answers the refusals the
+// push now has, or 0 when the claim was no longer held.
+func (s *Store) RefuseStagingDispatch(ctx context.Context, repo string, id uuid.UUID, n int, refusal string) (int, error) {
+	var refusals int
+	_, err := s.transition(ctx, repo, id, n, 0, func(tx pgx.Tx) (bool, error) {
+		err := tx.QueryRow(ctx, `update merge_bot_staging_pushes set dispatch_started_at=null,dispatch_refusals=dispatch_refusals+1,dispatch_refusal=$4
+ where repo=$1 and staging=$2 and n=$3 and dispatch_started_at is not null and run is null returning dispatch_refusals`, repo, id, n, refusal).Scan(&refusals)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		return err == nil, err
+	})
+	return refusals, err
+}
 func (s *Store) RecordStagingRun(ctx context.Context, repo string, id uuid.UUID, n int, run int64) (bool, error) {
 	if run <= 0 {
 		return false, errors.New("staging run has no identity")

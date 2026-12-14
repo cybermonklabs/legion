@@ -3,9 +3,12 @@ package mergebot_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
@@ -22,6 +25,7 @@ type stagingDispatchFake struct {
 	ambiguous  bool
 	hide       bool
 	foreign    bool
+	refuse     error // answered to every Start, which starts no run
 }
 
 func (d *stagingDispatchFake) Start(_ context.Context, repo, ref, base string) (int64, error) {
@@ -31,6 +35,9 @@ func (d *stagingDispatchFake) Start(_ context.Context, repo, ref, base string) (
 		return 0, errors.New("dispatch before staging push")
 	}
 	d.calls = append(d.calls, stagingDispatchCall{repo, ref, base})
+	if d.refuse != nil {
+		return 0, d.refuse
+	}
 	id := int64(len(d.calls) * 100)
 	d.runs = append(d.runs, mergebot.StagingRun{GroupRun: mergebot.GroupRun{ID: id, Attempt: 1}, Branch: ref})
 	if d.ambiguous {
@@ -271,4 +278,81 @@ func TestDispatchStagingCancelledRunWithTimedOutJobSplits(t *testing.T) {
 	}
 	r.step(t)
 	requireDispatchUnknownSplit(t, r)
+}
+
+// In dispatch CI mode a staging needs Actions: write to start its CI, so the bot mints that token
+// before it records a staging, as it mints Contents: write; staging CI mode needs no such token.
+func TestDispatchStagingMintsActionsWriteBeforeItStarts(t *testing.T) {
+	t.Parallel()
+	r, d := dispatchStagingRig(t)
+	r.tokens.actionsErr = githubapp.ErrNoActionsWrite
+	r.step(t)
+	if all := r.all(t); len(all) != 0 || len(d.calls) != 0 || len(r.builder.sent) != 0 || r.tokens.actionsMints == 0 {
+		t.Fatalf("staging started without Actions: write: stagings=%+v calls=%+v pushes=%+v mints=%d", all, d.calls, r.builder.sent, r.tokens.actionsMints)
+	}
+	if !strings.Contains(r.logs.String(), "staging needs Actions: write") {
+		t.Fatalf("refusal not logged: %s", r.logs.String())
+	}
+	r.tokens.actionsErr = nil
+	r.step(t)
+	if s := r.first(t); len(s.Pushes) != 1 || s.Pushes[0].Run != 100 || len(d.calls) != 1 {
+		t.Fatalf("staging did not start once the token was granted: calls=%+v staging=%+v", d.calls, s)
+	}
+
+	staging := newStagingRig(t)
+	staging.tokens.actionsErr = githubapp.ErrNoActionsWrite
+	staging.step(t)
+	if all := staging.all(t); len(all) != 1 || staging.tokens.actionsMints != 0 {
+		t.Fatalf("staging CI mode read Actions: write: stagings=%d mints=%d", len(all), staging.tokens.actionsMints)
+	}
+}
+
+// A definite refusal of the dispatch (a 4xx from GitHub) started no run: the bot releases the
+// claim and records the refusal, never counts it as an outside cancel, sends at most
+// mergebot.CISendLimit times, then ends the staging stalled with GitHub's answer as the cause.
+func TestDispatchStagingRefusedStartReleasesTheClaimWithoutACancel(t *testing.T) {
+	t.Parallel()
+	r, d := dispatchStagingRig(t)
+	d.refuse = fmt.Errorf("POST /repos/acme/widgets/actions/workflows/ci.yaml/dispatches: %w",
+		&githubapp.StatusError{Status: 422, Body: `{"message":"Unexpected inputs provided: [\"merge-bot-intent\"]"}`})
+	refusals := func() (int, string) {
+		t.Helper()
+		var n int
+		var refusal *string
+		if err := r.p.QueryRow(t.Context(), `select dispatch_refusals,dispatch_refusal from merge_bot_staging_pushes where repo=$1 and n=1`, stagingRepo).Scan(&n, &refusal); err != nil {
+			t.Fatal(err)
+		}
+		if refusal == nil {
+			return n, ""
+		}
+		return n, *refusal
+	}
+	for i := 1; i < mergebot.CISendLimit; i++ {
+		r.step(t)
+		s := r.first(t)
+		if n, refusal := refusals(); n != i || !strings.Contains(refusal, "Unexpected inputs provided") {
+			t.Fatalf("after send %d: refusals=%d %q", i, n, refusal)
+		}
+		if len(d.calls) != i || len(s.Pushes) != 1 || s.Pushes[0].Run != 0 || len(s.Cancels) != 0 || s.Verdict != "" {
+			t.Fatalf("after send %d: calls=%+v staging=%+v; %s", i, d.calls, s, r.logs.String())
+		}
+		// The released claim is not a start whose run is missing, however old the push is.
+		if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set sent_at=now()-interval '11 minutes' where repo=$1 and n=1`, stagingRepo); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.step(t)
+	s := r.first(t)
+	if n, _ := refusals(); n != mergebot.CISendLimit || s.Verdict != mergebot.StagingStalled || len(s.Pushes) != 1 || len(s.Cancels) != 0 || len(d.calls) != mergebot.CISendLimit {
+		t.Fatalf("refused dispatch did not end stalled without a cancel: refusals=%d calls=%+v staging=%+v; %s", n, d.calls, s, r.logs.String())
+	}
+	var reason string
+	if err := r.p.QueryRow(t.Context(), `select unknown_reason from merge_bot_stagings where repo=$1 and id=$2`, stagingRepo, s.ID).Scan(&reason); err != nil || !strings.Contains(reason, "GitHub refused the staging CI dispatch 3 times") || !strings.Contains(reason, "Unexpected inputs provided") {
+		t.Fatalf("stalled reason = %q, %v", reason, err)
+	}
+	for _, left := range recoveryLeft(t, r) {
+		if left.Reason == mergebot.LeftCancelledThrice {
+			t.Fatalf("a refused dispatch told members it was cancelled: %v", recoveryLeft(t, r))
+		}
+	}
 }

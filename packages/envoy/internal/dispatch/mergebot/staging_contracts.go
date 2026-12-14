@@ -35,6 +35,9 @@ type StagingStore interface {
 	IntendPush(ctx context.Context, repo string, id uuid.UUID, after int, expectRun int64, push StagingPush) (bool, error)
 	MarkPushSent(ctx context.Context, repo string, id uuid.UUID, n int) (bool, error)
 	ClaimStagingDispatch(ctx context.Context, repo string, id uuid.UUID, n int) (claimed bool, startedAt time.Time, err error)
+	// RefuseStagingDispatch releases push n's dispatch claim after GitHub definitely refused it,
+	// counting the refusal; it answers the push's refusals, or 0 when the claim was not held.
+	RefuseStagingDispatch(ctx context.Context, repo string, id uuid.UUID, n int, refusal string) (refusals int, err error)
 	RecordStagingRun(ctx context.Context, repo string, id uuid.UUID, n int, run int64) (bool, error)
 	RecordStagingCompletion(ctx context.Context, repo string, id uuid.UUID, n int, run int64) (bool, error)
 	ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string) (counts map[string]int, ok bool, err error)
