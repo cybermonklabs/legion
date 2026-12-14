@@ -63,11 +63,6 @@ In the harness pool of 11 green pull-request runs of `lint` on 2026-12-10, each 
 
 These stay in `lint`, each for a reason of its own: the daemon API contract check and ShellCheck, which compare with a base commit (41 s at the median, 310 s at most); the Gazelle diff and the inventory cases, which load Bazel's graph and run go after the `go-notices` restore (107 s and 181 s for the inventory cases); Biome over the whole tree (41 s, 104 s); the release notices and the release-path check, which read Go's module cache (the notices 261 s, 918 s); and the boundary step (179 s).
 
-## Why the boundary step ends before the quality report starts
-
-The quality report no longer runs in this job.
-The boundary step still runs after the pooled commands are queued and before the pool's wait.
-
 ## Why every buildx step skips the builder's teardown
 
 `.github/scripts/check-action-pins.sh` holds every `docker/setup-buildx-action` step of the repository to `cleanup: false` under `with:`.
