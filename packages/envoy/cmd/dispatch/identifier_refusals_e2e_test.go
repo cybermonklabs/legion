@@ -2213,6 +2213,13 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 
 func (s *identifierRoleStack) sendPairedGET(t *testing.T, label string, headReq identifierBuiltRequest, headAns httpAnswer, headWindow identifierTimeWindow) *identifierObservedAnswer {
 	t.Helper()
+	return s.sendPairedGETWitnessed(t, label, headReq, headAns, headWindow, nil)
+}
+
+// sendPairedGETWitnessed is sendPairedGET for a HEAD whose own generated clock values headClocks
+// witnesses (sendBuiltWitnessed), which its Content-Length check binds against.
+func (s *identifierRoleStack) sendPairedGETWitnessed(t *testing.T, label string, headReq identifierBuiltRequest, headAns httpAnswer, headWindow identifierTimeWindow, headClocks map[string]identifierClockValue) *identifierObservedAnswer {
+	t.Helper()
 	if !strings.EqualFold(headReq.Method, http.MethodHead) {
 		return nil
 	}
@@ -2251,6 +2258,7 @@ func (s *identifierRoleStack) sendPairedGET(t *testing.T, label string, headReq 
 		Body:                   headAns.body,
 		Window:                 headWindow,
 		HeadVolatileTimestamps: headReq.HeadVolatileTimestamps,
+		Clocks:                 headClocks,
 	}
 	diffs, bindings := checkHEADContentLengthAgainstPairedGET(label, headObs, *getObs, identifierComparisonConfig{TimestampPaths: headReq.TimestampPaths})
 	for _, d := range diffs {
@@ -2804,7 +2812,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 						wObs := identifierObservedAnswer{Method: req.Method, Status: ans.status, Header: ans.header, Body: ans.body, Window: win, BuildCommit: target.Health.Commit, HeadVolatileTimestamps: req.HeadVolatileTimestamps, Clocks: wClocks}
 						wObs.RequestEffects = req.inventoryEffects
 						if strings.EqualFold(req.Method, http.MethodHead) && (!applicable || spec.Class != formClassCompat) {
-							wObs.PairedGET = target.sendPairedGET(t, "W "+id+"/"+form, req, ans, win)
+							wObs.PairedGET = target.sendPairedGETWitnessed(t, "W "+id+"/"+form, req, ans, win, wClocks)
 						}
 						h.recordWarningAnswer(id, form, wObs)
 						h.recordWarningSource(id, form, target)
@@ -2864,7 +2872,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 							after := captureEffectSnapshot(t, context.Background(), target.Pool, target.Probes, req.ExtraTables)
 							assertCompatEffectSnapshot(t, "W "+id+"/"+form, before, after, *spec.Compat, req.IdempotencyKey)
 							if strings.EqualFold(req.Method, http.MethodHead) {
-								wObs.PairedGET = target.sendPairedGET(t, "W "+id+"/"+form, req, ans, win)
+								wObs.PairedGET = target.sendPairedGETWitnessed(t, "W "+id+"/"+form, req, ans, win, wClocks)
 								h.recordWarningAnswer(id, form, wObs)
 							}
 						case formClassOrdinary:
@@ -3025,7 +3033,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									ansBase, _, baseWindow, baseLogsRaw, baseClocks := targetBase.sendBuiltWitnessed(t, baseReq)
 									var basePairedGET *identifierObservedAnswer
 									if strings.EqualFold(baseReq.Method, http.MethodHead) {
-										basePairedGET = targetBase.sendPairedGET(t, "B "+id+"/"+form, baseReq, ansBase, baseWindow)
+										basePairedGET = targetBase.sendPairedGETWitnessed(t, "B "+id+"/"+form, baseReq, ansBase, baseWindow, baseClocks)
 									}
 									if ansBase.status != spec.WarningStatus {
 										t.Errorf("B %s %s (%s, class=%s): status=%d, want warning baseline %d", baseReq.Method, baseReq.Path, form, spec.Class, ansBase.status, spec.WarningStatus)
@@ -3077,7 +3085,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									}
 								}
 								assertCompatEffectSnapshot(t, targetHead.Role+" "+id+"/"+form, before, after, *spec.Compat, req.IdempotencyKey)
-								headPairedGET := targetHead.sendPairedGET(t, targetHead.Role+" "+id+"/"+form, req, ansHead, winHead)
+								headPairedGET := targetHead.sendPairedGETWitnessed(t, targetHead.Role+" "+id+"/"+form, req, ansHead, winHead, headClocks)
 								if findings := scanIdentifierLeaks(ansHead.body, ansHead.header, logLines, identifierLeakScanConfig{
 									CaseID:               id + "/" + form,
 									Tokens:               req.SideTokens,
@@ -3094,7 +3102,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									}
 									baseReq.UserAgent = h.nextUserAgent("b-" + id + "-" + form)
 									ansBase, _, winBase, _, baseClocks := targetBase.sendBuiltWitnessed(t, baseReq)
-									basePairedGET := targetBase.sendPairedGET(t, "B "+id+"/"+form, baseReq, ansBase, winBase)
+									basePairedGET := targetBase.sendPairedGETWitnessed(t, "B "+id+"/"+form, baseReq, ansBase, winBase, baseClocks)
 									if ansBase.status != spec.Compat.Status {
 										t.Errorf("B %s (%s, compat): status=%d, want %d", id, form, ansBase.status, spec.Compat.Status)
 									}
@@ -3140,7 +3148,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									t.Errorf("%s (%s) on %s: %s form emitted %d identifier warnings, want 0", id, form, targetHead.Role, form, len(headLogs.Warnings))
 								}
 
-								headPairedGET := targetHead.sendPairedGET(t, targetHead.Role+" "+id+"/"+form, req, ansHead, winHead)
+								headPairedGET := targetHead.sendPairedGETWitnessed(t, targetHead.Role+" "+id+"/"+form, req, ansHead, winHead, headClocks)
 								headObs := identifierObservedAnswer{Method: req.Method, Status: ansHead.status, Header: ansHead.header, Body: ansHead.body, Window: winHead, BuildCommit: targetHead.Health.Commit, PairedGET: headPairedGET, HeadVolatileTimestamps: req.HeadVolatileTimestamps, Clocks: headClocks}
 								if inputs.Mode == idRefModeComplete && targetBase != nil {
 									baseEnv := &identifierCaseEnv{Stack: targetBase, Project: idRefProjectKey, Form: form, Seq: env.Seq}
@@ -3150,7 +3158,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									}
 									baseReq.UserAgent = h.nextUserAgent("b-" + id + "-" + form)
 									ansBase, _, winBase, _, baseClocks := targetBase.sendBuiltWitnessed(t, baseReq)
-									basePairedGET := targetBase.sendPairedGET(t, "B "+id+"/"+form, baseReq, ansBase, winBase)
+									basePairedGET := targetBase.sendPairedGETWitnessed(t, "B "+id+"/"+form, baseReq, ansBase, winBase, baseClocks)
 									if spec.Class == formClassOrdinary && ansBase.status != spec.WarningStatus {
 										t.Errorf("B %s (%s): status=%d, want %d", id, form, ansBase.status, spec.WarningStatus)
 									}
