@@ -6,6 +6,7 @@ paths:
   - packages/envoy/internal/dispatch/itemblocks
   - packages/envoy/internal/dispatch/rank
   - packages/envoy/internal/dispatch/bytelru
+  - packages/envoy/internal/dispatch/checkrunjob
   - packages/envoy/internal/dispatch/retry
   - packages/envoy/internal/dispatch/modelpace
   - packages/envoy/internal/dispatch/prompttags

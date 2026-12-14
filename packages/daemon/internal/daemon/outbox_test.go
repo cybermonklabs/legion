@@ -344,11 +344,12 @@ func (d *outboxDispatch) PutDesignGates(context.Context, string, []dispatch.Desi
 // the outbox reads one, and a read of an ask by its id Dispatch's 404, since it keeps no ask
 // either. The results read answers an issue with no Verification document, so no check, and the
 // read of an issue's children no child. It also takes every role-holder publication and every
-// write of a step record's commits and keeps none, and lists no parked labelled issue, so a
-// person's approval prepared over it queues nothing. Every fake of the client that no test drives
-// through a message's document, close-wait.md, the results read, the children's read, an ask's
-// read, a role-holder publication, a person's handover by approval or a record's commits embeds
-// it.
+// write of a step record's commits and keeps none, lists no parked labelled issue, so a person's
+// approval prepared over it queues nothing, and reads each page of an event log as holding no
+// event, so the boot's catch-up of check states over it applies nothing. Every fake of the client
+// that no test drives through a message's document, close-wait.md, the results read, the
+// children's read, an ask's read, a role-holder publication, a person's handover by approval, a
+// record's commits or the catch-up of check states embeds it.
 type noArtifacts struct{}
 
 func (noArtifacts) DeliveryRank(_ context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
@@ -397,6 +398,9 @@ func (noArtifacts) Ask(context.Context, string) (dispatch.Ask, error) {
 func (noArtifacts) PutRoleHolders(context.Context, string, []dispatch.RoleHolder) error { return nil }
 func (noArtifacts) ParkedLabelled(context.Context, string) ([]dispatch.IssueSummary, error) {
 	return nil, nil
+}
+func (noArtifacts) EventsPage(_ context.Context, _ string, after int64) (dispatch.EventPage, error) {
+	return dispatch.EventPage{Last: after}, nil
 }
 func (noArtifacts) PutStepCommits(context.Context, string, string, dispatch.StepWrite, dispatch.StepCommits) error {
 	return nil
@@ -1341,20 +1345,20 @@ func TestAStatusWriteWhoseAnswerWasLostStillTellsTheArchitectItsRefusedReason(t 
 // own key, as the Notice it is.
 func TestOutboxControllerNoticeGoesToTheControllersRoleTopicAlone(t *testing.T) {
 	t.Parallel()
-	row := mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, time.Now())
-	row.ID = 57
 	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, time.Now()))
 	registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
 	publisher := &outboxPublisher{}
 	publisher.holds(legionController, "ses_controller")
 
-	if err := (&outbox{project: "legion", dispatchProject: "LEGION", pool: pool, records: record.NewStore(), notices: publisher, now: time.Now}).execute(context.Background(), row); err != nil {
+	if err := (&outbox{project: "legion", dispatchProject: "LEGION", pool: pool, records: records, notices: publisher, now: time.Now}).execute(context.Background(), row); err != nil {
 		t.Fatalf("execute controller notice: %v", err)
 	}
 	if got := publisher.topics(); fmt.Sprint(got) != "["+controllerRoleTopic+"]" {
 		t.Fatalf("controller notice topics = %v, want the controller's role topic alone", got)
 	}
-	if got := publisher.keys(); fmt.Sprint(got) != "[legion-outbox:57]" {
+	if got, want := fmt.Sprint(publisher.keys()), "["+record.OutboxKey(row.ID)+"]"; got != want {
 		t.Fatalf("controller notice keys = %v, want the row's own key", got)
 	}
 	if got, want := publisher.payloads()[0], (record.Notice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}); !reflect.DeepEqual(got, want) {
@@ -1383,8 +1387,9 @@ func TestOutboxNoticeReturnsPublisherFailure(t *testing.T) {
 // that body is read.
 func TestOutboxRoleMessageKeptForAnUnresponsiveHolder(t *testing.T) {
 	t.Parallel()
-	row := mustOutboxRow(t, "LEGION-2", record.RoleMessage{Role: "implementer", Body: "CI settled at head"}, time.Now())
-	row.ID = 61
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-2", record.RoleMessage{Role: "implementer", Body: "CI settled at head"}, time.Now()))
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusNotFound)
@@ -1393,7 +1398,7 @@ func TestOutboxRoleMessageKeptForAnUnresponsiveHolder(t *testing.T) {
 	}))
 	defer server.Close()
 	client := &outboxDispatch{}
-	runner := &outbox{notices: notify.New(server.URL, ""), dispatch: client, now: func() time.Time { return time.Date(2026, 9, 25, 3, 4, 5, 0, time.UTC) }}
+	runner := &outbox{pool: pool, records: records, notices: notify.New(server.URL, ""), dispatch: client, now: func() time.Time { return time.Date(2026, 9, 25, 3, 4, 5, 0, time.UTC) }}
 
 	if err := runner.execute(context.Background(), row); !errors.Is(err, notify.ErrHolderUnresponsive) {
 		t.Fatalf("execute = %v, want the message kept for an unresponsive holder", err)
@@ -1410,12 +1415,13 @@ func TestOutboxRoleMessageKeptForAnUnresponsiveHolder(t *testing.T) {
 // that did not confirm the message in time (504 receipt_timeout or delivery_failed) is retried.
 func TestOutboxRoleMessageAnswersOfTheConfirmedPublishRoute(t *testing.T) {
 	t.Parallel()
-	row := mustOutboxRow(t, "LEGION-2", record.RoleMessage{Role: "implementer", Body: "CI settled at head"}, time.Now())
-	row.ID = 59
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-2", record.RoleMessage{Role: "implementer", Body: "CI settled at head"}, time.Now()))
 	publisher := &outboxPublisher{err: fmt.Errorf(`publish notice to notifications.role.implementer: listener returned 403 Forbidden: {"reason":"capability","holder":"ses_impl"}: %w`,
 		notify.ErrRefusedByHolder{Holder: "ses_impl"})}
 	client := &outboxDispatch{}
-	runner := &outbox{log: quietLogger(), notices: publisher, dispatch: client}
+	runner := &outbox{log: quietLogger(), pool: pool, records: records, notices: publisher, dispatch: client}
 
 	if err := runner.execute(context.Background(), row); err != nil {
 		t.Fatalf("execute a role message its holder refused: %v", err)
@@ -1448,14 +1454,15 @@ func TestOutboxRoleMessageAnswersOfTheConfirmedPublishRoute(t *testing.T) {
 // 503 the bus did not answer is still retried.
 func TestOutboxRoleMessageTheListenerRefusesForItsSizeEnds(t *testing.T) {
 	t.Parallel()
-	row := mustOutboxRow(t, "LEGION-2", record.RoleMessage{Role: "implementer", Body: "CI settled at head"}, time.Now())
-	row.ID = 62
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	queued := mustOutboxRow(t, "LEGION-2", record.RoleMessage{Role: "implementer", Body: "CI settled at head"}, time.Now())
 	// fate is what settle does with a run's answer: finish the row, finish it refused, or retry it.
 	fate := func(err error) string {
 		switch {
 		case err == nil:
 			return "finished"
-		case permanentRefusal(row, err):
+		case permanentRefusal(queued, err):
 			return "finished refused"
 		default:
 			return "retried"
@@ -1473,8 +1480,8 @@ func TestOutboxRoleMessageTheListenerRefusesForItsSizeEnds(t *testing.T) {
 		{"control: the 503 of a bus that did not answer", http.StatusServiceUnavailable, listenerBusDown, "retried"},
 	} {
 		listener := newListenerStandIn(t, tc.status, tc.body)
-		runner := &outbox{log: quietLogger(), notices: listener.publisher, dispatch: &outboxDispatch{}}
-		err := runner.execute(context.Background(), row)
+		runner := &outbox{log: quietLogger(), pool: pool, records: records, notices: listener.publisher, dispatch: &outboxDispatch{}}
+		err := runner.execute(context.Background(), leasedOutboxRow(t, pool, records, queued))
 		if got := fate(err); got != tc.want {
 			t.Errorf("a role message answered %s: %s (%v), want %s", tc.name, got, err, tc.want)
 		}
@@ -2276,6 +2283,7 @@ func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
 		record.OutboxKindStateChange:    false,
 		record.OutboxKindStateAdmission: false,
 		record.OutboxKindStateBoot:      false,
+		record.OutboxKindWorkerEvent:    false,
 	}
 	run := map[record.OutboxKind]bool{}
 	for _, lane := range record.OutboxLanes() {

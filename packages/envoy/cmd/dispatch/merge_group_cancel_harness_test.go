@@ -397,6 +397,21 @@ func groupCancelCalls(t *testing.T, database *store.Store) map[int64]string {
 // skip of A's runs, whose force-cancels were recorded accepted; and no token in any line.
 func (h *groupCancelHarness) checkLogs(t *testing.T, stoppedName, survivorName string, stoppedAt time.Time) {
 	t.Helper()
+	// The decision commits before its outcome is logged, and the process pipe can lag both.
+	// A missing line must reach the assertions below rather than fail inside the wait.
+	testwait.Holds(testwait.Bounded(t, time.Minute, testwait.Margin), testwait.Poll, func() bool {
+		logged := map[string]bool{}
+		for _, name := range groupCancelProcesses {
+			for _, line := range groupCancelLines(h.processes[name].Output.String(), "dispatch: merge group cancel outcome") {
+				logged[line["delivery_guid"]] = true
+			}
+		}
+		every := true
+		for _, event := range []groupCancelEvent{eventB, eventD, eventC, eventF, eventB2} {
+			every = every && logged[event.delivery]
+		}
+		return every
+	})
 	outputs := map[string]string{}
 	for _, name := range groupCancelProcesses {
 		outputs[name] = h.processes[name].Output.String()

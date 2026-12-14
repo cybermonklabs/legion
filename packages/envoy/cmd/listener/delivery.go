@@ -627,10 +627,12 @@ type deliveryOutcome struct {
 // applyDeliveryOutcome performs the bookkeeping every delivery attempt
 // shares — metrics, duration, logging, exception publication, and
 // attempt/dedupe cache updates — and reports whether the attempt should be
-// retried (NAKed).
+// retried (NAKed). The caches hold the message under the key the stream names
+// a stored copy by (bus.MsgIDKey), as every reader of them asks.
 func applyDeliveryOutcome(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, outcome deliveryOutcome) bool {
+	key := bus.MsgIDKey(item)
 	if outcome.recordAttempt {
-		cfg.attemptCache.Record(item.DedupeKey, outcome.sessionID)
+		cfg.attemptCache.Record(key, outcome.sessionID)
 	}
 	if outcome.metricStatus != "" {
 		cfg.messagesDelivered.Inc([2]string{"delivery_status", outcome.metricStatus})
@@ -647,15 +649,15 @@ func applyDeliveryOutcome(cfg listenerDeliveryHandlerConfig, item contracts.Enve
 		} else if err := publishDeliveryException(cfg.client, item, outcome.exceptionReason, outcome.sessionID); err != nil {
 			cfg.logger.Error(exceptionPublishFailedLine, slog.String("error", err.Error()), slog.String("topic", item.Topic))
 			if outcome.exceptionFailureClearsAttempt {
-				cfg.attemptCache.Clear(item.DedupeKey, outcome.sessionID)
+				cfg.attemptCache.Clear(key, outcome.sessionID)
 			}
 		}
 	}
 	if outcome.clearAttempt {
-		cfg.attemptCache.Clear(item.DedupeKey, outcome.sessionID)
+		cfg.attemptCache.Clear(key, outcome.sessionID)
 	}
 	if outcome.recordDedupe {
-		cfg.dedupeCache.Record(item.DedupeKey, outcome.sessionID)
+		cfg.dedupeCache.Record(key, outcome.sessionID)
 	}
 	return outcome.retry
 }
@@ -909,7 +911,7 @@ func resolveRoleForward(cfg listenerDeliveryHandlerConfig, item contracts.Envelo
 		applyDeliveryOutcome(cfg, item, refusedRoleForwardOutcome(verdict, item, sessionID, roleLaneRefusalLines, slog.LevelWarn))
 		return roleForward{}, false
 	}
-	cfg.attemptCache.Record(item.DedupeKey, sessionID)
+	cfg.attemptCache.Record(bus.MsgIDKey(item), sessionID)
 	return roleForward{item: item, sessionID: sessionID, resolvedAt: resolvedAt}, true
 }
 
@@ -1048,7 +1050,8 @@ func deliverySessionReadBound() time.Duration {
 // last delivery decides it as one with no record (unreadAgentDelivery).
 func agentSubjectDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope) {
 	sessionID := agentSubjectSession(item.Topic)
-	if cfg.dedupeCache.Seen(item.DedupeKey, sessionID) {
+	key := bus.MsgIDKey(item)
+	if cfg.dedupeCache.Seen(key, sessionID) {
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
 			sessionID:    sessionID,
 			metricStatus: "dedupe",
@@ -1059,7 +1062,7 @@ func agentSubjectDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMes
 		message.finalize(false)
 		return
 	}
-	if cfg.attemptCache.Seen(item.DedupeKey, sessionID) {
+	if cfg.attemptCache.Seen(key, sessionID) {
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
 			sessionID:    sessionID,
 			metricStatus: "dedupe",
@@ -1097,7 +1100,7 @@ func agentSubjectDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMes
 			slog.Duration("bound", readBound),
 			slog.String("error", readErr.Error()))
 	}
-	cfg.attemptCache.Record(item.DedupeKey, sessionID)
+	cfg.attemptCache.Record(key, sessionID)
 	deliveryTimer := metrics.NewTimer()
 	switch session.HandleAgentMessage(cfg.machineID, interestPtr, readErr) {
 	case session.AgentOwnedElsewhere:
@@ -1193,8 +1196,9 @@ func judgeFollowedTopic(rules followedTopicRules, sessionID string, item contrac
 	}
 	verdict := takeFollowedTopic
 	var err error
+	key := bus.MsgIDKey(item)
 	switch {
-	case rules.dedupeCache.Seen(item.DedupeKey, sessionID):
+	case rules.dedupeCache.Seen(key, sessionID):
 		verdict = followedTopicDeduped
 	case item.SourceSession != "" && item.SourceSession == sessionID:
 		verdict = followedTopicEcho
@@ -1206,7 +1210,7 @@ func judgeFollowedTopic(rules followedTopicRules, sessionID string, item contrac
 	case target != nil && mode != "" && !hasCapability(target.Capabilities, mode):
 		verdict, err = followedTopicModeNotAdvertised, errors.New("the session does not advertise delivery mode "+mode)
 	}
-	if verdict != followedTopicDeduped && rules.attemptCache.Seen(item.DedupeKey, sessionID) {
+	if verdict != followedTopicDeduped && rules.attemptCache.Seen(key, sessionID) {
 		return followedTopicAttempted, target, nil
 	}
 	return verdict, target, err

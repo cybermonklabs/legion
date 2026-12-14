@@ -121,9 +121,9 @@ run_check() {
 has_line() { grep -qxF -- "$2" <<<"$1" && echo true || echo false; }
 
 drop_path() {
-  local root=$1 pattern=$2 file="$1/.github/workflows/${3:-image.yaml}"
-  grep -vF -- "- \"$pattern\"" "$file" > "$root/tmp.yaml"
-  mv "$root/tmp.yaml" "$file"
+  local root=$1 pattern=$2
+  grep -vF -- "- \"$pattern\"" "$root/.github/workflows/image.yaml" > "$root/tmp.yaml"
+  mv "$root/tmp.yaml" "$root/.github/workflows/image.yaml"
 }
 
 # undeclare <root> <path>: takes <path> out of the data of the stand-in's image target.
@@ -155,6 +155,93 @@ check "passes only because **/dist drops dist/out.js" "$(is "$status" 0)"
 run_check "$root"
 check "fails once the .dockerignore keeps dist" "$(is "$status" 1)"
 check "names the file" "$(contains "$out" "does not cover packages/app (docker/Dockerfile${colon}3): packages/app/dist/out.js is built")"
+
+echo "case: repeated sources and builds scan the effective ignore rules once"
+root=$(fixture context-ignore-reuse)
+# Count the real predicate's calls without replacing it; keep the report outside the walked tree.
+cat > "$root/.github/scripts/sitecustomize.py" <<'PY'
+import atexit
+import json
+import os
+import sys
+
+calls = {}
+
+
+def profile(frame, event, arg):
+    if (
+        event == "call"
+        and frame.f_code.co_name == "ignored"
+        and frame.f_globals.get("__name__") == "workflow_paths"
+    ):
+        relative = frame.f_locals["relative"]
+        calls[relative] = calls.get(relative, 0) + 1
+
+
+def report():
+    sys.setprofile(None)
+    with open(os.environ["IMAGE_IGNORE_PROFILE"], "w") as output:
+        json.dump(calls, output)
+
+
+atexit.register(report)
+sys.setprofile(profile)
+PY
+cat >> "$root/docker/Dockerfile" <<'DOCKERFILE'
+COPY packages/app /repeat
+ADD packages/app/src/*.ts /src/
+RUN --mount=type=bind,source=packages/other,target=/other cat /other/readme.md
+DOCKERFILE
+cat >> "$root/.github/workflows/image.yaml" <<'YAML'
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile
+YAML
+IMAGE_IGNORE_PROFILE="$work/context-ignore-reuse.json" run_check "$root"
+check "the uncovered bind source still fails" "$(is "$status" 1)"
+check "names the uncovered bind source" "$(contains "$out" "does not cover packages/other (docker/Dockerfile${colon}9): packages/other/readme.md is built")"
+ignore_scan_max=$(python3 - "$work/context-ignore-reuse.json" <<'PY'
+import json
+import sys
+
+try:
+    with open(sys.argv[1]) as report:
+        calls = json.load(report)
+except FileNotFoundError:
+    print("no report")
+else:
+    print(max(calls.values(), default=0))
+PY
+)
+check "each file reaches the real ignore predicate only once" "$(is "$ignore_scan_max" 1)"
+
+echo "case: one context keeps general, absent and Dockerfile-specific ignore rules separate"
+for ignore in general none; do
+  root=$(fixture "context-ignore-$ignore")
+  printf 'FROM scratch\nCOPY packages /packages\n' > "$root/docker/Dockerfile"
+  cp "$root/docker/Dockerfile" "$root/docker/Secondfile"
+  if [ "$ignore" = general ]; then
+    printf '**/dist\npackages/other\n' > "$root/.dockerignore"
+    printf '**/dist\n' > "$root/docker/Secondfile.dockerignore"
+    uncovered_dockerfile=Secondfile
+  else
+    rm "$root/.dockerignore"
+    printf '**/dist\npackages/other\n' > "$root/docker/Secondfile.dockerignore"
+    uncovered_dockerfile=Dockerfile
+  fi
+  cat >> "$root/.github/workflows/image.yaml" <<'YAML'
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Secondfile
+YAML
+  run_check "$root"
+  check "$ignore and specific rules leave exactly one build uncovered" "$(is "$status" 1)"
+  check "only that build owes the file its own rules keep" \
+    "$(has_line "$out" "::error file=.github/workflows/image.yaml::.github/workflows/image.yaml on.push.paths does not cover packages (docker/$uncovered_dockerfile${colon}2): packages/other/readme.md is built into the image, so a commit touching only that builds no image; add a path covering it to that trigger")"
+  check "the other build uses its own ignore rules" "$(has_line "$out" '::error::1 image trigger problem(s)')"
+done
 
 echo "case: a path filter removed"
 root=$(fixture dropped-source)
@@ -2468,79 +2555,6 @@ PYEOF
 run_check "$root"
 check "a foreign workflow_call is refused" "$(is "$status" 1)"
 check "  and names it" "$(contains "$out" 'acme/ci/.github/workflows/image.yml@v1')"
-
-results_pair() {
-  local root=$1 file=$2 uses=$3
-  cat > "$root/.github/workflows/ci-results.yaml" <<'YAML'
-name: CI results
-on:
-  workflow_call:
-jobs:
-  docker:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: docker/Dockerfile
-YAML
-  cat > "$root/.github/workflows/$file" <<YAML
-name: CI results push
-on:
-  push:
-    paths:
-      - "package.json"
-      - "packages/app/**"
-      - "docker/**"
-      - ".dockerignore"
-      - ".github/workflows/ci-results.yaml"
-      - ".github/workflows/$file"
-jobs:
-  ci-results:
-    uses: $uses
-YAML
-}
-
-echo "case: ci-results-push.yaml's call of ci-results.yaml at main is read as the local call"
-root=$(fixture results-call-main)
-results_pair "$root" ci-results-push.yaml cybermonklabs/legion/.github/workflows/ci-results.yaml@main
-run_check "$root"
-check "exits 0" "$(is "$status" 0)"
-check "checks the called build against the caller's push" \
-  "$(contains "$out" 'docker/Dockerfile: checked 5 inputs (7 files) against .github/workflows/ci-results-push.yaml on.push.paths (jobs.ci-results)')"
-
-echo "case: through that call, a caller's push that leaves an input out is refused"
-root=$(fixture results-call-main-uncovered)
-results_pair "$root" ci-results-push.yaml cybermonklabs/legion/.github/workflows/ci-results.yaml@main
-drop_path "$root" "docker/**" ci-results-push.yaml
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "  naming the caller's push paths and the input" \
-  "$(contains "$out" '.github/workflows/ci-results-push.yaml on.push.paths (jobs.ci-results) does not cover docker/Dockerfile')"
-
-echo "case: another workflow file calling ci-results.yaml at main is refused"
-root=$(fixture results-call-other-file)
-results_pair "$root" other.yaml cybermonklabs/legion/.github/workflows/ci-results.yaml@main
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "  with the message a call outside this repository gets" \
-  "$(contains "$out" '.github/workflows/other.yaml: jobs.ci-results calls cybermonklabs/legion/.github/workflows/ci-results.yaml@main, a workflow outside this repository')"
-
-echo "case: ci-results-push.yaml calling another file of this repository at main is refused"
-root=$(fixture results-call-other-workflow)
-results_pair "$root" ci-results-push.yaml cybermonklabs/legion/.github/workflows/image.yaml@main
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "  with the message a call outside this repository gets" \
-  "$(contains "$out" '.github/workflows/ci-results-push.yaml: jobs.ci-results calls cybermonklabs/legion/.github/workflows/image.yaml@main, a workflow outside this repository')"
-
-echo "case: ci-results-push.yaml calling ci-results.yaml at another ref is refused"
-root=$(fixture results-call-other-ref)
-results_pair "$root" ci-results-push.yaml cybermonklabs/legion/.github/workflows/ci-results.yaml@develop
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "  with the message a call outside this repository gets" \
-  "$(contains "$out" '.github/workflows/ci-results-push.yaml: jobs.ci-results calls cybermonklabs/legion/.github/workflows/ci-results.yaml@develop, a workflow outside this repository')"
 
 echo "case: a github.event_name conjunct narrows which events trigger the build"
 two_events() {

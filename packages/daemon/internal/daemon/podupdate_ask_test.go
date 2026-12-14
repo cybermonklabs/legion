@@ -49,12 +49,12 @@ func askRunner(t *testing.T, publisher outboxNotices, rounds map[claim.Role]stri
 	return &outbox{project: "legion", pool: isolatedOutboxPool(t), records: record.NewStore(), notices: publisher, supervisor: sup, log: jsonLogger(logs)}, logs
 }
 
-// askRow is the ask of askedRound to role, as row id.
-func askRow(t *testing.T, id int64, role claim.Role) record.OutboxRow {
+// askRow is the ask of askedRound to role, queued in runner's outbox and leased as a lane leases
+// the row it runs.
+func askRow(t *testing.T, runner *outbox, role claim.Role) record.OutboxRow {
 	t.Helper()
-	row := mustOutboxRow(t, "LEGION-208", record.UpdateAsk{Role: role, Round: askedRound, Pod: askedPod, Text: askedText}, time.Now())
-	row.ID = id
-	return row
+	return leasedOutboxRow(t, runner.pool, runner.records,
+		mustOutboxRow(t, "LEGION-208", record.UpdateAsk{Role: role, Round: askedRound, Pod: askedPod, Text: askedText}, time.Now()))
 }
 
 // The ask reaches the role it names on that role's own topic, a worker and the architect alike,
@@ -64,11 +64,11 @@ func askRow(t *testing.T, id int64, role claim.Role) record.OutboxRow {
 // the pod, the claim, the role and the topic.
 func TestPodUpdateAskReachesEachRoleOnItsOwnTopic(t *testing.T) {
 	t.Parallel()
-	for i, role := range []claim.Role{claim.RoleTester, claim.RoleArchitect} {
+	for _, role := range []claim.Role{claim.RoleTester, claim.RoleArchitect} {
 		t.Run(string(role), func(t *testing.T) {
 			publisher := &outboxPublisher{}
 			runner, logs := askRunner(t, publisher, map[claim.Role]string{role: askedRound})
-			row := askRow(t, int64(71+i), role)
+			row := askRow(t, runner, role)
 			if err := runner.execute(context.Background(), row); err != nil {
 				t.Fatalf("run the ask to the %s: %v", role, err)
 			}
@@ -107,7 +107,7 @@ func TestPodUpdateAskNobodyHoldsFinishesTheRow(t *testing.T) {
 	t.Parallel()
 	publisher := &outboxPublisher{err: fmt.Errorf("publish to the tester's topic: %w", notify.ErrNoHolder)}
 	runner, logs := askRunner(t, publisher, map[claim.Role]string{claim.RoleTester: askedRound})
-	row := askRow(t, 73, claim.RoleTester)
+	row := askRow(t, runner, claim.RoleTester)
 	if err := runner.execute(context.Background(), row); err != nil {
 		t.Fatalf("the ask no session holds = %v, want the row finished", err)
 	}
@@ -126,7 +126,7 @@ func TestPodUpdateAskNobodyHoldsFinishesTheRow(t *testing.T) {
 // a role is never asked about a round that is not its own.
 func TestPodUpdateAskForARoundTheClaimLeftPublishesNothing(t *testing.T) {
 	t.Parallel()
-	for i, tc := range []struct {
+	for _, tc := range []struct {
 		name    string
 		rounds  map[claim.Role]string
 		current string
@@ -138,7 +138,7 @@ func TestPodUpdateAskForARoundTheClaimLeftPublishesNothing(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			publisher := &outboxPublisher{}
 			runner, logs := askRunner(t, publisher, tc.rounds)
-			row := askRow(t, int64(74+i), claim.RoleTester)
+			row := askRow(t, runner, claim.RoleTester)
 			if err := runner.execute(context.Background(), row); err != nil {
 				t.Fatalf("the ask of a round the claim left = %v, want the row finished", err)
 			}
@@ -163,7 +163,7 @@ func TestPodUpdateAskKeepsItsRetryOnEveryOtherFailure(t *testing.T) {
 	t.Parallel()
 	publisher := &outboxPublisher{}
 	runner, logs := askRunner(t, publisher, map[claim.Role]string{claim.RoleImplementer: askedRound})
-	row := askRow(t, 77, claim.RoleImplementer)
+	row := askRow(t, runner, claim.RoleImplementer)
 	for _, cause := range []error{
 		notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses_i"},
 		notify.ErrRefusedByHolder{Holder: "ses_i"},
@@ -233,8 +233,8 @@ func TestPodUpdateAskWakesNoReleasedPod(t *testing.T) {
 	rig.runner.log = jsonLogger(logs)
 	resumes := len(rig.rt.CallsOf("Resume"))
 
-	row := mustOutboxRow(t, rig.issue.Key, record.UpdateAsk{Role: claim.RoleImplementer, Round: askedRound, Pod: askedPod, Text: askedText}, time.Now())
-	row.ID = 81
+	row := leasedOutboxRow(t, rig.runner.pool, rig.runner.records,
+		mustOutboxRow(t, rig.issue.Key, record.UpdateAsk{Role: claim.RoleImplementer, Round: askedRound, Pod: askedPod, Text: askedText}, time.Now()))
 	if err := rig.runner.execute(ctx, row); err != nil {
 		t.Fatalf("the ask to a released role = %v, want the row finished", err)
 	}
