@@ -598,12 +598,6 @@ func (s *KnownSessions) retryRepair() (repairResult, error) {
 	return result, err
 }
 
-// repairAttemptTimeout bounds one attempt of the background retry (retryRepair): the attempt
-// holds repairMu, and its requests end with its ctx, so a request the attempt cannot get answered
-// keeps the lock from the reconnect hook's move and from the arms for at most this long. An
-// attempt that runs out is an attempt that failed, and the retry waits and tries again.
-const repairAttemptTimeout = 30 * time.Second
-
 // repairOnce is one attempt a caller of its own makes, the reconnect hook's move (Rewatch), which
 // waits on nothing past ctx, the hook's run. It leaves the retry as it found it: a caller that
 // fails arms one (armRepair), and one that succeeds leaves the running retry to find at its next
