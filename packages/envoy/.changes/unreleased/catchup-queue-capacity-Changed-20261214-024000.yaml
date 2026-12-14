@@ -1,0 +1,7 @@
+kind: Changed
+body: |
+  The catch-up queue's storage row sizes a queued request at 12,139 bytes, the encoded maximum
+  once a queued request can carry an inherited read beside a catch-up request.
+time: 2026-12-14T02:40:00Z
+custom:
+  Issue: INFRA-8632

@@ -316,7 +316,7 @@ func TestTheCatchupRowsSizeEachRecordAsTheFileStoreKeepsIt(t *testing.T) {
 		"ENVOY_CATCHUP_REQUESTS: queued requests": {
 			"envoy.catchup-queue.v1.session." + sid + "." + ctx,
 			"NATS/1.0\r\nNats-Msg-Id: " + sid + "." + ctx + "." + request + "\r\nNats-Expected-Stream: ENVOY_CATCHUP_REQUESTS\r\n\r\n",
-			10_320,
+			12_139,
 		},
 		"KV_envoy_sender_budget: sender budget records": budget,
 		"KV_envoy_sender_budget: budget writes":         budget,
@@ -339,7 +339,7 @@ func TestTheCatchupRowsSizeEachRecordAsTheFileStoreKeepsIt(t *testing.T) {
 	}
 
 	changed := topology.RowsINFRA8632()
-	changed[0].Sizing.Terms[0].Size.Value = "10320"
+	changed[0].Sizing.Terms[0].Size.Value = "12139"
 	if got := catchupRecordFaults(changed, records); len(got) != 1 || !strings.HasPrefix(got[0], "ENVOY_CATCHUP_REQUESTS: queued requests: ") {
 		t.Errorf("control: with the queued request's size its value alone the check names %q, want the queued requests alone", got)
 	}

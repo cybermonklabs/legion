@@ -49,7 +49,7 @@ const (
 	// The encoded maxima the wire contracts state and their tests measure: a queued request
 	// (listenerwire.CatchupQueuedRequestMaxBytes), a budget record
 	// (listenerwire.CatchupBudgetRecordMaxBytes) and a native position (native.PositionMaxBytes).
-	catchupQueuedRequestMaxBytes = 10_320
+	catchupQueuedRequestMaxBytes = 12_139
 	catchupBudgetRecordMaxBytes  = 966_050
 	catchupPositionMaxBytes      = 2_559
 	catchupProgressMaxBytes      = 161
@@ -148,7 +148,7 @@ func rowsINFRA8632() []Store {
 					What: "queued requests",
 					Size: Number{
 						Value:  strconv.Itoa(catchupQueueRecordBytes),
-						Source: "the largest queued request, listenerwire.CatchupQueuedRequestMaxBytes = 10,320 B (packages/contracts/src/envoy-catchup.ts CATCHUP_QUEUED_REQUEST_MAX_BYTES, measured by catchup_live_test.go TestTheLargestCatchupRequestEncodesWithinItsStatedBytes), on envoy.catchup-queue.v1.session.<sid>.<ctx> of a session id of 1,905 bytes (native.NativeSessionIDMaxBytes) and a context id of 64 hexadecimal characters, under the endpoint's Nats-Msg-Id <sid>.<ctx>.<request id> of a 32-character request id and Nats-Expected-Stream: ENVOY_CATCHUP_REQUESTS (internal/catchup serveCatchup and storeRequest, bus.Client.StoreMessage), " + catchupRecordSource,
+						Source: "the largest queued request, listenerwire.CatchupQueuedRequestMaxBytes = 12,139 B (packages/contracts/src/envoy-catchup.ts CATCHUP_QUEUED_REQUEST_MAX_BYTES, measured by catchup_live_test.go TestTheLargestCatchupRequestEncodesWithinItsStatedBytes), on envoy.catchup-queue.v1.session.<sid>.<ctx> of a session id of 1,905 bytes (native.NativeSessionIDMaxBytes) and a context id of 64 hexadecimal characters, under the endpoint's Nats-Msg-Id <sid>.<ctx>.<request id> of a 32-character request id and Nats-Expected-Stream: ENVOY_CATCHUP_REQUESTS (internal/catchup serveCatchup and storeRequest, bus.Client.StoreMessage), " + catchupRecordSource,
 					},
 					Count: &Number{Owed: catchupContextCap + ". The count is then " + catchupLiveSessions + " × that cap: one outstanding request for each context, since each context's subject keeps one message and refuses a new one (MaxMsgsPerSubject 1, DiscardNewPerSubject)"},
 				}},
