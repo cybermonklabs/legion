@@ -360,15 +360,17 @@ func heldFor(ctx context.Context, tx pgx.Tx) (*Held, error) {
 
 // Take takes scope's locks as the first statement of the write: the barrier, exclusive or shared,
 // and for KindTrees each resolved root's key in ascending hashtext order. Under Serial every scope
-// is Exclusive. A transaction takes once; a later take sends nothing for an exclusive hold or a
-// shared hold whose keys cover the scope, and answers ErrNeedsExclusive for any other, never
-// asking PostgreSQL for an upgrade. It refuses what heldFor refuses, and an invalid scope.
+// is Exclusive of the projects it names, so that an exclusive attempt Next sends again holding the
+// project of a tree the fence refused (LGT04) holds that project's barrier. A transaction takes
+// once; a later take sends nothing for an exclusive hold or a shared hold whose keys cover the
+// scope, and answers ErrNeedsExclusive for any other, never asking PostgreSQL for an upgrade. It
+// refuses what heldFor refuses, and an invalid scope.
 func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
 	if scope.Kind != KindExclusive && scope.Kind != KindTrees && scope.Kind != KindNone {
 		return errors.New("tree lock: invalid scope")
 	}
 	if Serial() {
-		scope = Exclusive()
+		scope = ExclusiveOf(scope.Projects...)
 	}
 	h, err := heldFor(ctx, tx)
 	if err != nil {
