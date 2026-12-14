@@ -18,6 +18,13 @@ On the owner's laptop the token is the agent-tier key `R2_API_KEY_LEGION`, and i
 
 Every job of this repository reads and writes with the one CI key; a run from a fork gets no secret.
 
+## Expiry rules
+
+The bucket's expiry rules are set by hand in the dashboard (**R2 object storage**, the bucket, **Settings**, **Object Lifecycle Rules**), not by this stack, since the CI key cannot change them.
+Each deletes objects by age, counted from upload, by prefix: `ac/` after 30 days, `cas/` and `cas.v2/` after 31, `scratch/` after 7.
+Cloudflare's default rule ends an unfinished multipart upload after 7 days.
+An object uploaded with the CI key under one of these prefixes shows its expiry date in its `x-amz-expiration` header, which is how a change to the rules can be checked without the dashboard.
+
 ## Running it
 
 It runs from the owner's machine, with the AWS CLI profile `personal` for the stack's state and its KMS key (as `deploy/aws/ci-cache` does), and a GitHub token that can write cybermonklabs/legion's Actions secrets:
