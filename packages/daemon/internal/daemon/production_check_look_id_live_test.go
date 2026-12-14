@@ -2483,7 +2483,7 @@ func (r *lookIDLive) rootParked() {
 func (r *lookIDLive) parked(f *lookIDFixture, who, twin string) {
 	r.t.Helper()
 	// The status the issue's new run writes over the person's todo is queued in a fact's
-	// transaction (admission's re-admission of a root, or its promotion of a child), and the
+	// transaction (admission's re-admission of a root, or its start of a re-entered child), and the
 	// board lane writes it to Dispatch after that transaction, on a goroutine of its own. So the
 	// count the move is held to is read once the outbox holds no status write of the issue.
 	if !testwait.Holds(lookIDWait, 100*time.Millisecond, func() bool {

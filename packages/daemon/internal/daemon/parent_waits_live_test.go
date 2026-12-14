@@ -26,7 +26,7 @@
 // message among them. Facts enter only as production's do: Dispatch's issue envelopes on the
 // ENVOY_NOTIFICATIONS stream for the child's moves, and GitHub's pull-request envelopes on the
 // same stream for the opening and the merge of the child's pull request; the daemon's own HTTP
-// routes for each role's registration, readiness, grants, the architect's release_children and the
+// routes for each role's registration, readiness, grants, the architect's set_child_todo and the
 // implementer's completion; and the daemon's worker stream for the implementer's turns.
 // The second run also applies controller observations through the supervising hook, with the
 // daemon's own mirror, workflow and admission handlers.

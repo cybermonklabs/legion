@@ -2,20 +2,21 @@
 
 // The live proof's driver for INFRA-3915: every child that starts runs under an architect of its
 // own. A child's first phase start starts that architect beside the child's planner, whichever
-// door brought the child in: its architect's release_children, a person's todo under a live tree,
+// door brought the child in: its architect's set_child_todo, a person's todo under a live tree,
 // or the close of the issue it waited on (workflow's Engine.StartFirstPhase). At each launch's
 // ready the child's architect is told its own issue and every issue under it, in a catch-up
 // published to its own topic alone, and the daemon writes one `outbox notice published` line for
 // each notice it publishes. The child's architect files its own children under its issue and
-// releases them with its own grant, and a grandchild's notices reach it rather than the root's
-// architect. It may rerun and release only issues under its own issue, and is answered 403
-// ISSUE_NOT_OWNED for any other. Its own status write in Dispatch on an issue under its own issue
-// stands, and the daemon sets back its write on its sibling and on the root. When its claim fails
-// because its launches ran out, the architect above it is told, and the child's notices go there too.
+// sets them todo with its own grant, and a grandchild's notices reach it rather than the root's
+// architect. It may rerun and set todo only issues under its own issue, and is answered 403
+// ISSUE_NOT_OWNED for any other. The daemon sets back its own status write in Dispatch on its
+// sibling, on the root and on an issue under its own issue alike, and a person's move takes that
+// issue out of the workflow. When its claim fails because its launches ran out, the architect
+// above it is told, and the child's notices go there too.
 // The child's next phase start retries the claim in the same session with fresh budgets after the
 // driver advances the daemon's clock by one hour.
-// A child's architect is suspended with the child when the root's architect writes backlog on it,
-// and the child's rerun resumes that session.
+// A child's architect is suspended with the child when a person moves the child to backlog, and
+// the root architect's rerun of the child resumes that session.
 // scripts/e2e/sub-architect.sh builds this driver with `-tags e2e` and owns the nats-server and
 // the PostgreSQL it runs against, through the run lib/live-daemon-proof.sh makes around every
 // whole-daemon live proof.
@@ -222,9 +223,9 @@ func (r *subArchitectLive) releaseStep() {
 	r.board.place(s, "triage", r.tree, false)
 	r.note("the Dispatch stand-in shows %s and %s in triage under %s; the daemon records neither", c, s, r.tree)
 	if status, failure := r.release(r.root, c, s); status != http.StatusOK {
-		t.Fatalf("release_children of %s and %s by %s's architect = %d %s %s, want 200", c, s, r.tree, status, failure.Code, failure.Error)
+		t.Fatalf("set_child_todo of %s and %s by %s's architect = %d %s %s, want 200", c, s, r.tree, status, failure.Code, failure.Error)
 	}
-	r.note("drove POST /legion/v1/waves/release {%s, %s} with a grant of %s's architect: 200", c, s, r.tree)
+	r.note("drove POST /legion/v1/children/todo of %s, then of %s, with a grant of %s's architect: 200", c, s, r.tree)
 	for _, key := range []string{c, s} {
 		if !r.board.wrote(key, "todo") {
 			t.Fatalf("the release wrote no todo of %s to the Dispatch stand-in; writes %+v", key, r.board.writes())
@@ -263,9 +264,9 @@ func (r *subArchitectLive) grandchildStep() {
 	r.board.place(g, "triage", c, false)
 	r.note("C's architect files %s: the Dispatch stand-in shows it in triage under %s", g, c)
 	if status, failure := r.release(r.childArchitect, g); status != http.StatusOK {
-		t.Fatalf("release_children of %s by %s's architect = %d %s %s, want 200", g, c, status, failure.Code, failure.Error)
+		t.Fatalf("set_child_todo of %s by %s's architect = %d %s %s, want 200", g, c, status, failure.Code, failure.Error)
 	}
-	r.note("drove POST /legion/v1/waves/release {%s} with a grant of %s's architect: 200", g, c)
+	r.note("drove POST /legion/v1/children/todo of %s with a grant of %s's architect: 200", g, c)
 	if !r.board.wrote(g, "todo") {
 		t.Fatalf("the release wrote no todo of %s to the Dispatch stand-in; writes %+v", g, r.board.writes())
 	}
@@ -290,10 +291,11 @@ func (r *subArchitectLive) grandchildStep() {
 
 // ownership: C's architect's rerun_child of S, its sibling, and of T, the root, is each answered
 // 403 ISSUE_NOT_OWNED, in a message naming the issue and C, with nothing written to Dispatch. C's
-// architect then writes backlog on S and on T in Dispatch itself. The daemon sets each write back:
-// it writes the issue's own status to Dispatch again, and the issue stays in its phase. C's
-// architect's backlog on G, under its own issue, stands: the daemon takes it as it takes a
-// person's move, and G leaves the workflow with its slot freed.
+// architect then writes backlog in Dispatch itself on S, on T and on G, the child under its own
+// issue. The daemon sets each write back: it writes the issue's own status to Dispatch again, and
+// the issue stays in its phase. A person then moves G to backlog, and G leaves the workflow with
+// its slot freed: C waits in awaiting_children while G is open, and the failure step needs C's
+// planner at work.
 func (r *subArchitectLive) ownershipStep() {
 	t := r.t
 	for _, key := range []string{r.sibling, r.tree} {
@@ -311,7 +313,7 @@ func (r *subArchitectLive) ownershipStep() {
 		r.note("drove POST /legion/v1/children/rerun of %s with a grant of %s's architect: %d %s — %s; the stand-in took no write",
 			key, r.child, status, failure.Code, failure.Error)
 	}
-	for _, key := range []string{r.sibling, r.tree} {
+	for _, key := range []string{r.sibling, r.tree, r.grandchild} {
 		before := r.issue(key)
 		writes := len(r.board.writes())
 		r.sessionWrite(r.childArchitect, key, "backlog")
@@ -327,12 +329,12 @@ func (r *subArchitectLive) ownershipStep() {
 		r.note("read back: the stand-in took the daemon's PATCH of %s back to %s, and %s is still %s", key, before.Status, key, before.Phase)
 	}
 	g := r.grandchild
-	r.sessionWrite(r.childArchitect, g, "backlog")
-	r.note("drove %s's architect's own write of %s to backlog: an issue.updated envelope, actor %s", r.child, g, r.childArchitect.session)
+	r.publishIssue(g, "backlog", r.child, nil, false)
+	r.note("drove a person's move of %s to backlog under %s: an issue.updated envelope, actor operator", g, r.child)
 	got := r.waitFor(g+" out of the workflow in backlog", g, func(got api.Issue) bool {
 		return got.Phase == phase.Done && got.Status == "backlog" && got.Slot == nil
 	})
-	r.note("read back: after that write's event %s is %s, status %s, with no slot", g, got.Phase, got.Status)
+	r.note("read back: after that move's event %s is %s, status %s, with no slot", g, got.Phase, got.Status)
 }
 
 // todo: a person moves D, under T, to todo from the Dispatch dashboard. D starts planning with an
@@ -493,10 +495,9 @@ func (r *subArchitectLive) failureStep() {
 	r.catchUpOnItsOwnTopicAlone(c)
 }
 
-// rerun: T's architect writes backlog on D in Dispatch, and D's architect is suspended by the
-// daemon with its session kept; T's architect then reruns D, whose next run resumes that
-// architect's session rather than spawning a fresh one, and its ready is told D at its new
-// generation.
+// rerun: a person moves D to backlog, and D's architect is suspended by the daemon with its session
+// kept; T's architect then reruns D, whose next run resumes that architect's session rather than
+// spawning a fresh one, and its ready is told D at its new generation.
 func (r *subArchitectLive) rerunStep() {
 	t := r.t
 	d := r.todoChild
@@ -504,8 +505,8 @@ func (r *subArchitectLive) rerunStep() {
 	before := r.d.claim(architect)
 	started := r.issue(d)
 	mark := len(r.rt.Calls())
-	r.sessionWrite(r.root, d, "backlog")
-	r.note("drove %s's architect's own write of %s to backlog: an issue.updated envelope, actor %s", r.tree, d, r.root.session)
+	r.publishIssue(d, "backlog", r.tree, nil, false)
+	r.note("drove a person's move of %s to backlog under %s: an issue.updated envelope, actor operator", d, r.tree)
 	r.waitFor(d+" out of the workflow in backlog", d, func(got api.Issue) bool {
 		return got.Phase == phase.Done && got.Status == "backlog" && got.Slot == nil
 	})
