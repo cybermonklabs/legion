@@ -4892,13 +4892,15 @@ named bucket first, and changes no bucket that is there, so it can run again:
 
 - a bucket there at those copies with that configuration is present: the run prints
   `<bucket> present at <n> copies with its own configuration: left as it is` and exits 0;
-- a bucket there at other copies, or with another history, age, storage, size limit, compression,
-  discard policy, direct get or subjects, or a mirror, a source or a republish, refuses the run
-  with exit 1, naming each difference (`differs: KV_<bucket>: replicas 1, want 3`), and nothing is
-  created, the absent buckets included. It is compared with the stream nats.go's create makes of
-  the bucket's configuration (`bus.CopiedBucketStreamConfig`). The session bucket's age is the
-  exception: the listeners set it from `ENVOY_SESSION_MAX_AGE` on the running bucket, so its age is
-  not compared;
+- a bucket there at other copies, or with any other field of its stream than its create makes
+  (another history, age, storage, size limit or discard policy, rollups refused, deletes allowed,
+  a cap on its messages or consumers, a sealed stream, a mirror, a source or a republish, among
+  others), refuses the run with exit 1, naming each difference
+  (`differs: KV_<bucket>: replicas 1, want 3`), and nothing is created, the absent buckets
+  included. It is compared with the stream nats.go's create makes of the bucket's configuration
+  (`bus.CopiedBucketStreamConfig`), field by field. Two values are not compared: the session
+  bucket's age, which the listeners set from `ENVOY_SESSION_MAX_AGE` on the running bucket, and
+  the metadata nats-server writes on every stream itself (its `_nats.` keys);
 - a read the server does not answer fails the run with exit 1, and nothing is created;
 - a connection that reports no server version, as one that is not connected does, refuses the run
   with exit 1 before any read (`refused: the connection reports no server version`), and nothing

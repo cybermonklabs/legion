@@ -107,8 +107,8 @@ func TestBreakGlassCreatesAMissingBucketAsAListenersUser(t *testing.T) {
 // holding a key, a create at one copy says it is present and exits 0; a create at three copies,
 // with a missing bucket named beside it, is refused naming the copies and creates neither. Each
 // sends the buckets' streams one read each and nothing else, and leaves the stream as it was: the
-// same stream, configuration, messages and key. recreate, --break-glass or not, refuses before it
-// connects (recreateRefusal), and sends the stream nothing.
+// same stream, configuration, messages and key. --break-glass before recreate is a usage error and
+// sends the stream nothing.
 func TestBreakGlassLeavesABucketThatIsThereAsItIs(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
 	uri, seed := listenerUserServer(t)
@@ -140,8 +140,6 @@ func TestBreakGlassLeavesABucketThatIsThereAsItIs(t *testing.T) {
 			0, bus.SessionBucket + " present at 1 copies with its own configuration", []string{"INFO." + stream}},
 		{"create at other copies, a missing bucket beside it", []string{"create", "--break-glass", "--operator", "op", "--replicas", "3", "--bucket", bus.RoleClaimBucket, "--bucket", bus.SessionBucket},
 			1, "differs: " + stream + ": replicas 1, want 3", []string{"INFO." + missing, "INFO." + stream}},
-		{"recreate", []string{"recreate", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket},
-			1, "outside the writer hold, envoy-infra hold", nil},
 		{"--break-glass before recreate", []string{"--break-glass", "recreate", "--operator", "op", "--bucket", bus.SessionBucket},
 			2, "usage: envoy-infra buckets", nil},
 	} {

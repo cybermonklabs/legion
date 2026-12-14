@@ -264,10 +264,13 @@ func TestACreateOfABucketThereAtOtherCopiesNamesThem(t *testing.T) {
 // A bucket there at the copies asked for with another configuration than its own refuses the run,
 // exit 1, naming each difference: another history and maximum age at once, each named; another
 // storage; the discard policy and direct get of a bucket nats.go made before nats-server 2.7.2
-// and 2.9; a subject beside the bucket's own; a stream it sources; a republish of its subjects;
-// and a mirror of another stream in place of its subjects. The bucket is left as it is. The session
-// bucket's maximum age is the one exception: the listeners set it from ENVOY_SESSION_MAX_AGE on the
-// running bucket, so another age there is its own and the bucket is present. No proof runs.
+// and 2.9; a subject beside the bucket's own; a stream it sources; a republish of its subjects; a
+// mirror of another stream in place of its subjects; and a field the create sets that no row above
+// names, each named by its JSON name: rollups refused and deletes allowed, a cap on its messages, a
+// cap on its consumers with another duplicate window, and a sealed stream, which takes no write.
+// The bucket is left as it is. The session bucket's maximum age is the one exception: the
+// listeners set it from ENVOY_SESSION_MAX_AGE on the running bucket, so another age there is its
+// own and the bucket is present. No proof runs.
 func TestACreateOfABucketThereWithAnotherConfigurationNamesIt(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
 	for _, c := range []struct {
@@ -306,6 +309,32 @@ func TestACreateOfABucketThereWithAnotherConfigurationNamesIt(t *testing.T) {
 				_, err := js.AddStream(&stream)
 				return err
 			}},
+		{"rollups refused and deletes allowed", bus.KnownSessionBucket, nil, nil,
+			1, []string{"allow_rollup_hdrs false, want true", "deny_delete false, want true"},
+			func(js natsgo.JetStreamContext, bucket string) error {
+				stream, _ := bus.CopiedBucketStreamConfig(bucket, 1, "2.15.1")
+				stream.AllowRollup, stream.DenyDelete = false, false
+				_, err := js.AddStream(&stream)
+				return err
+			}},
+		{"a cap on its messages", bus.RoleClaimBucket, nil, nil,
+			1, []string{"max_msgs 1000, want -1"},
+			func(js natsgo.JetStreamContext, bucket string) error {
+				stream, _ := bus.CopiedBucketStreamConfig(bucket, 1, "2.15.1")
+				stream.MaxMsgs = 1000
+				_, err := js.AddStream(&stream)
+				return err
+			}},
+		{"a cap on its consumers and another duplicate window", bus.CIStateBucket, nil, nil,
+			1, []string{"max_consumers 5, want -1", "duplicate_window 1s, want 2m0s"},
+			func(js natsgo.JetStreamContext, bucket string) error {
+				stream, _ := bus.CopiedBucketStreamConfig(bucket, 1, "2.15.1")
+				stream.MaxConsumers, stream.Duplicates = 5, time.Second
+				_, err := js.AddStream(&stream)
+				return err
+			}},
+		{"a sealed stream", bus.InterestBucket, nil, func(config *natsgo.StreamConfig) { config.Sealed = true },
+			1, []string{"sealed true, want false"}, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			uri, js := server(t)
@@ -466,6 +495,25 @@ func TestACreateRefusedPastItsWaitFails(t *testing.T) {
 func TestARefusedRequestIsSentAgainForUpTo180Seconds(t *testing.T) {
 	if refusalWait != 180*time.Second || refusalRetry != 5*time.Second {
 		t.Fatalf("refusalWait %s and refusalRetry %s, want 3m0s and 5s", refusalWait, refusalRetry)
+	}
+}
+
+// A refused request is sent again only while the next send fits before the run's bound. With a
+// 1 s bound and 400 ms between sends, a third send is at least 800 ms in and a fourth would not
+// fit, so a send the server refuses throughout is made two or three times; a send after the bound
+// would make it four or five.
+func TestARefusedSendStopsWhenTheNextWouldNotFitTheWait(t *testing.T) {
+	shortenRefusalWait(t, time.Second, 400*time.Millisecond)
+	sends := 0
+	_, err := untilGranted(context.Background(), &syncBuffer{}, time.Now().Add(refusalWait), "read KV_"+bus.KnownSessionBucket, func() (struct{}, error) {
+		sends++
+		return struct{}{}, bus.ErrPublishDenied
+	})
+	if !errors.Is(err, bus.ErrPublishDenied) {
+		t.Fatalf("a send refused throughout ended with %v, want the refusal", err)
+	}
+	if sends < 2 || sends > 3 {
+		t.Fatalf("a send refused throughout was made %d times in a 1 s wait, 400 ms apart, want 2 or 3", sends)
 	}
 }
 

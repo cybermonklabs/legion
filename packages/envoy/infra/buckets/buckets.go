@@ -732,41 +732,115 @@ func judgeMadeBucket(ctx context.Context, stderr io.Writer, deadline time.Time, 
 }
 
 // bucketDifferences names each way have, the stream of bucket the server holds, differs from want,
-// the stream its create makes (bus.CopiedBucketStreamConfig, a copy of nats.go@v1.55.0 kv.go:437-523,
-// CreateKeyValue): its copies, its history (a key's values kept), its maximum age, storage, byte and
-// value-size limits and compression, its discard policy and direct get, the subjects it takes, and
-// the streams it mirrors or sources and the subjects it republishes to, each of which a copied
-// bucket's own stream has none of. The session bucket's maximum age is left out: the listeners
-// set it on the running bucket from ENVOY_SESSION_MAX_AGE (bus.SetKeyValueMaxAge,
-// internal/session), so a deployment that sets that variable holds the bucket at another age than
-// the one it was made with, which is its own.
+// the stream its create makes (bus.CopiedBucketStreamConfig, a copy of nats.go@v1.55.0
+// kv.go:437-523, CreateKeyValue). It compares every field of the configuration, so a field that no
+// one listed still refuses a bucket: a sealed stream takes no write, another retention deletes a
+// value once it is consumed, and a cap on its messages refuses writes once full. Two values are
+// left out, each because it is not the bucket's own configuration: the session bucket's maximum
+// age, which the listeners set on the running bucket from ENVOY_SESSION_MAX_AGE
+// (bus.SetKeyValueMaxAge, internal/session), so a deployment that sets that variable holds the
+// bucket at another age than the one it was made with; and the metadata nats-server writes on
+// every stream itself (serverMetadataPrefix). A field differenceNames lists is named in its words,
+// first and in that order; any other is named by its JSON name.
 func bucketDifferences(bucket string, have, want nats.StreamConfig) []string {
-	fields := []struct {
-		name       string
-		same       bool
-		have, want any
-	}{
-		{"replicas", have.Replicas == want.Replicas, have.Replicas, want.Replicas},
-		{"history", have.MaxMsgsPerSubject == want.MaxMsgsPerSubject, have.MaxMsgsPerSubject, want.MaxMsgsPerSubject},
-		{"max age", have.MaxAge == want.MaxAge || bucket == bus.SessionBucket, have.MaxAge, want.MaxAge},
-		{"storage", have.Storage == want.Storage, have.Storage, want.Storage},
-		{"max bytes", have.MaxBytes == want.MaxBytes, have.MaxBytes, want.MaxBytes},
-		{"max value size", have.MaxMsgSize == want.MaxMsgSize, have.MaxMsgSize, want.MaxMsgSize},
-		{"compression", have.Compression == want.Compression, have.Compression, want.Compression},
-		{"discard policy", have.Discard == want.Discard, have.Discard, want.Discard},
-		{"direct get", have.AllowDirect == want.AllowDirect, have.AllowDirect, want.AllowDirect},
-		{"subjects", slices.Equal(have.Subjects, want.Subjects), listed(have.Subjects), listed(want.Subjects)},
-		{"mirror", reflect.DeepEqual(have.Mirror, want.Mirror), sourcesNamed(have.Mirror), sourcesNamed(want.Mirror)},
-		{"sources", len(have.Sources)+len(want.Sources) == 0 || reflect.DeepEqual(have.Sources, want.Sources), sourcesNamed(have.Sources...), sourcesNamed(want.Sources...)},
-		{"republish", reflect.DeepEqual(have.RePublish, want.RePublish), republished(have.RePublish), republished(want.RePublish)},
+	if bucket == bus.SessionBucket {
+		have.MaxAge = want.MaxAge
+	}
+	have.Metadata, want.Metadata = withoutServerMetadata(have.Metadata), withoutServerMetadata(want.Metadata)
+	haveFields, wantFields := reflect.ValueOf(have), reflect.ValueOf(want)
+	config := haveFields.Type()
+	names := make(map[string]string, len(differenceNames))
+	var fields []reflect.StructField
+	for _, named := range differenceNames {
+		field, _ := config.FieldByName(named.field)
+		names[named.field] = named.name
+		fields = append(fields, field)
+	}
+	for i := range config.NumField() {
+		if field := config.Field(i); names[field.Name] == "" {
+			fields = append(fields, field)
+		}
 	}
 	var differences []string
 	for _, field := range fields {
-		if !field.same {
-			differences = append(differences, fmt.Sprintf("%s %v, want %v", field.name, field.have, field.want))
+		haveField, wantField := haveFields.FieldByIndex(field.Index), wantFields.FieldByIndex(field.Index)
+		if sameField(haveField, wantField) {
+			continue
 		}
+		name := names[field.Name]
+		if name == "" {
+			name, _, _ = strings.Cut(field.Tag.Get("json"), ",")
+		}
+		differences = append(differences, fmt.Sprintf("%s %s, want %s", name, shownField(haveField), shownField(wantField)))
 	}
 	return differences
+}
+
+// differenceNames are the words a difference names the fields an operator meets most by, in the
+// order bucketDifferences names them.
+var differenceNames = []struct{ field, name string }{
+	{"Replicas", "replicas"},
+	{"MaxMsgsPerSubject", "history"},
+	{"MaxAge", "max age"},
+	{"Storage", "storage"},
+	{"MaxBytes", "max bytes"},
+	{"MaxMsgSize", "max value size"},
+	{"Compression", "compression"},
+	{"Discard", "discard policy"},
+	{"AllowDirect", "direct get"},
+	{"Subjects", "subjects"},
+	{"Mirror", "mirror"},
+	{"Sources", "sources"},
+	{"RePublish", "republish"},
+}
+
+// serverMetadataPrefix begins each metadata key nats-server writes on a stream itself, such as the
+// API level a stream needs (_nats.req.level); no create of a bucket writes one.
+const serverMetadataPrefix = "_nats."
+
+// withoutServerMetadata is metadata without the keys nats-server writes itself.
+func withoutServerMetadata(metadata map[string]string) map[string]string {
+	kept := map[string]string{}
+	for key, value := range metadata {
+		if !strings.HasPrefix(key, serverMetadataPrefix) {
+			kept[key] = value
+		}
+	}
+	return kept
+}
+
+// sameField reports whether have and want, one field of two stream configurations, are the same:
+// equal, or both an empty list or map, since a configuration the server answers and one built
+// here spell no subjects or no sources either way.
+func sameField(have, want reflect.Value) bool {
+	switch have.Kind() {
+	case reflect.Slice, reflect.Map:
+		if have.Len() == 0 && want.Len() == 0 {
+			return true
+		}
+	}
+	return reflect.DeepEqual(have.Interface(), want.Interface())
+}
+
+// shownField is one field of a stream configuration as a difference names it.
+func shownField(field reflect.Value) string {
+	switch value := field.Interface().(type) {
+	case []string:
+		return listed(value)
+	case *nats.StreamSource:
+		return sourcesNamed(value)
+	case []*nats.StreamSource:
+		return sourcesNamed(value...)
+	case *nats.RePublish:
+		return republished(value)
+	}
+	if field.Kind() == reflect.Pointer {
+		if field.IsNil() {
+			return "none"
+		}
+		field = field.Elem()
+	}
+	return fmt.Sprintf("%+v", field.Interface())
 }
 
 // listed is subjects as a difference names them: joined by commas, or "none".
