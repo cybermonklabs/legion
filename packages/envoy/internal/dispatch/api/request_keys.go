@@ -228,8 +228,9 @@ func (s *server) keyedReplays() map[string]keyedRoute {
 		http.MethodPost + " /api/v1/issues/{key}/comments":         {replay: replayRecovered(s, s.replayComment)},
 		http.MethodPost + " /api/v1/artifacts/{id}/comments":       {replay: replayRecovered(s, s.replayComment)},
 		http.MethodPost + " /api/v1/agents/{session_id}/artifacts": {replay: upload},
-		issueUploadRoute: {replay: upload},
-		http.MethodPost + " /api/v1/projects/{key}/artifacts": {replay: upload},
+		http.MethodPost + " /api/v1/issues":                        {replay: replayKeptOrRecovered(s, s.replayCreatedIssue)},
+		issueUploadRoute:                                           {replay: upload},
+		http.MethodPost + " /api/v1/projects/{key}/artifacts":      {replay: upload},
 		statusChangeRoute: s.statusChangeKeyedRoute(),
 	}
 }
@@ -1866,7 +1867,7 @@ func outlivingTheClient(r *http.Request) context.Context {
 // the point finished in the transaction that ends it, with the comment on the named issue where it
 // owes one (statusChangeRun.finish, markStatusChangeFinished).
 type recoveryPoint interface {
-	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery | definitionRecovery
+	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery | definitionRecovery | issueCreateRecovery
 }
 
 // recoveryPointRead is a request_keys row's recovery point as every reader of it reads it: the

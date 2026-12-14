@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+    An issue create with an idempotency key records the created issue with the key in the same
+    transaction, so a retry can recover the issue when the first answer was lost after commit.
+time: 2026-12-14T22:45:17Z
+custom:
+    Issue: INFRA-3570
