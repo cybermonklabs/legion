@@ -87,7 +87,7 @@ Neither the boundary step nor the quality report passes `--allow-parallel-runner
 The boundary step is a plain step after every pooled command is queued and before the worktree and report steps, as the report's build is: it runs while the pool works and ends before the report starts, running `prove` and then the lint.
 The pool holds no entry behind another (`.github/scripts/harness-pool.sh`), so a pooled step cannot enforce this order.
 
-Where the report runs, it starts later by the boundary step's duration.
+No lint run starts the report: its build step needs a pull request, and the lint job skips pull requests.
 The step took 63 to 86 seconds in main's merge-group runs 47610493585, 47610495976 and 47607816069.
 Those timings measure the boundary step only, not the quality report.
 A merge group runs no report, so there the boundary step only overlaps the pool.
