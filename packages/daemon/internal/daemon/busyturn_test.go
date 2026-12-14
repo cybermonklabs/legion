@@ -2,18 +2,15 @@ package daemon
 
 import (
 	"context"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -21,115 +18,6 @@ import (
 // posts it.
 func aliveObservation(m *supervise.Machine) supervise.RuntimeObservation {
 	return supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *m.Claim().Locator, Kind: runtime.Alive, At: time.Now()}}
-}
-
-// A claim recorded working for a turn of its agent's own that the daemon never saw start — by a
-// busy answer, or, for a phase task, by the agent's answer to the question asked before the
-// adoption (supervise's recordAgentTurn), which makes the same record — holds the issue's working
-// copy for its turn as any working claim does (claimInTurn), so the tester's phase task waits
-// behind it. That turn's end is posted to the issue's other claims whichever way it comes: the
-// agent's own agent_end, or the sweep's ask finding the agent in no prompt (supervise's
-// askTurnOver), which reaches the machine on an observation rather than a turn end and is told by
-// the count of turns the machine has ended (supervise.Machine.TurnsEnded, wakeIssue). The tester's
-// task is sent then, and not a sweep later.
-func TestAnAgentReportedTurnEndReleasesTheIssuesHeldTask(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name      string
-		busyReply bool
-		// end is what ends the implementer's turn once its agent stops streaming, posted through
-		// the supervisor's own feed, which is where the worker stream and the runtime's sweep post
-		// their events.
-		end func(implementer claim.Token, writing *supervise.Machine) supervise.Event
-	}{
-		{name: "by the agent's own end of it", end: func(implementer claim.Token, _ *supervise.Machine) supervise.Event {
-			return supervise.StreamTurnEnd{Claim: implementer}
-		}},
-		{name: "by the sweep's ask", end: func(_ claim.Token, writing *supervise.Machine) supervise.Event {
-			return aliveObservation(writing)
-		}},
-		{name: "busy prompt response, then the agent's end", busyReply: true, end: func(implementer claim.Token, _ *supervise.Machine) supervise.Event {
-			return supervise.StreamTurnEnd{Claim: implementer}
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			rig := newIssueRig(t)
-			// The issue is in the implementing phase until the implementer's own turn finishes it.
-			var implementing atomic.Bool
-			implementing.Store(true)
-			rig.sup.deps.StepStands = func(_ context.Context, _ supervise.Claim, d supervise.Delivery) (bool, error) {
-				return d.Phase != phase.Implementing || implementing.Load(), nil
-			}
-			implementerConn := fake.NewConn()
-			implementer, writing := rig.ready(claim.RoleImplementer, implementerConn)
-			testerConn := fake.NewConn()
-			tester, waiting := rig.ready(claim.RoleTester, testerConn)
-
-			// Either the state probe sees a running turn, or a turn starts before the prompt
-			// reaches the agent and that prompt receives a busy response.
-			if tc.busyReply {
-				implementerConn.FailPrompt(keptBusy)
-			} else {
-				implementerConn.SetStreaming(true)
-			}
-			if err := writing.Handle(rig.ctx, supervise.RequestDeliver{Claim: implementer, Task: "implement the plan", ID: "outbox:1",
-				Phase: phase.Implementing, Generation: 1}); err != nil {
-				t.Fatalf("deliver the implementer's task: %v", err)
-			}
-			writing.Wait()
-			if view := writing.View(); view.State != supervise.StateWorking {
-				t.Fatalf("the implementer is %s after the agent reported a turn, want it working", view.State)
-			}
-			implementerConn.SetStreaming(true)
-			// In that turn the implementer finishes its phase, and the issue moves on to testing.
-			implementing.Store(false)
-
-			if err := waiting.Handle(rig.ctx, supervise.RequestDeliver{Claim: tester, Task: "test the branch", ID: "outbox:2",
-				Phase: phase.Testing, Generation: 1}); err != nil {
-				t.Fatalf("deliver the tester's task: %v", err)
-			}
-			waiting.Wait()
-			if prompts := testerConn.Prompts(); len(prompts) != 0 {
-				t.Fatalf("the tester was prompted %+v while the implementer's busy turn ran; want its task held", prompts)
-			}
-			// A sweep that finds the implementer's agent still streaming ends nothing.
-			if err := writing.Handle(rig.ctx, aliveObservation(writing)); err != nil {
-				t.Fatalf("the sweep over the streaming implementer: %v", err)
-			}
-			if view := writing.View(); view.State != supervise.StateWorking {
-				t.Fatalf("the implementer is %s after a sweep of its streaming agent, want it working", view.State)
-			}
-			if prompts := testerConn.Prompts(); len(prompts) != 0 {
-				t.Fatalf("the tester was prompted %+v while the implementer's agent was still streaming; want its task held", prompts)
-			}
-
-			implementerConn.SetStreaming(false)
-			rig.sup.post(implementer, tc.end(implementer, writing))
-
-			testwait.Eventually(t, "the tester's task to be sent once the implementer's turn ended", func() bool {
-				return len(testerConn.Prompts()) == 1
-			})
-			if sent := testerConn.Prompts()[0]; sent.Message != "test the branch" {
-				t.Fatalf("the tester was sent %+v, want its own task", sent)
-			}
-			if view := writing.View(); view.State != supervise.StateIdle {
-				t.Fatalf("the implementer is %s after its turn ended, want it idle", view.State)
-			}
-			// A send the turn's end made would run on the machine's send goroutine: wait for it.
-			writing.Wait()
-			wantAttempt := 0
-			if tc.busyReply {
-				wantAttempt = 1
-			}
-			if sent := implementerConn.Prompts(); len(sent) != wantAttempt {
-				t.Fatalf("the implementer was sent %+v, want %d attempts and no resend for the finished phase", sent, wantAttempt)
-			}
-			made := rig.rt.CallsOf("AdoptWorkingCopy")
-			if len(made) != 1+wantAttempt || made[wantAttempt].Identity.Name != "legion-tester[bot]" {
-				t.Fatalf("adoptions = %+v, want %d before the tester's adoption", made, wantAttempt)
-			}
-		})
-	}
 }
 
 // The stall backstop takes every working claim whose last step is past its role's bound

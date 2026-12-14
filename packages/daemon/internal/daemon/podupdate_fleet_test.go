@@ -131,32 +131,13 @@ type fleetRig struct {
 // dependency set after the rig is built reaches none of its machines.
 type fleetWiring func(sup *supervisor)
 
-// adoptingWithNoBackgroundRead wires two of the three dependencies the daemon gives its supervisor
-// for the working copy an issue's roles share (daemon.go): an App identity per role, under which a
-// phase task's send adopts that working copy first (supervise's adopts), and the daemon's own
-// answer to which claim of an issue is in a turn (claimInTurn), which holds such a send while
-// another role works there. The identity stands in for the one adoptIdentity mints, named for the
-// role's App, as newIssueRig's is.
-//
-// It leaves out the third, the background read (claimBackgroundWork), for a rig whose agents send
-// no activity report (adoption_builders_test.go's adoptionRig): there a claim whose turn has just
-// ended reads as owed its report, which holds the next phase task for the grace a turn's end gets
-// (turnEndReportGrace), and nothing in that rig decides the task again after the grace.
-func adoptingWithNoBackgroundRead(sup *supervisor) {
+// adoptingAsTheDaemonDoes wires the App identity per role the daemon gives its supervisor
+// (daemon.go), under which a phase task's send adopts the working copy an issue's roles share
+// (supervise's adopts). It stands in for the one adoptIdentity mints, named for the role's App.
+func adoptingAsTheDaemonDoes(sup *supervisor) {
 	sup.deps.Identity = func(_ context.Context, role claim.Role, _ string) (runtime.GitIdentity, error) {
 		return runtime.GitIdentity{Name: "legion-" + string(role) + "[bot]", Email: string(role) + "@example.invalid"}, nil
 	}
-	sup.deps.IssueInTurn = sup.claimInTurn
-}
-
-// adoptingAsTheDaemonDoes wires all three as daemon.go does: adoptingWithNoBackgroundRead's two,
-// and the background read (claimBackgroundWork) over each launch's report in the store the
-// supervisor was built over (Deps.ClaimActivity, store.Store.ClaimActivity). A restart's wiring
-// reads the store of the supervisor that restart builds.
-func adoptingAsTheDaemonDoes(sup *supervisor) {
-	adoptingWithNoBackgroundRead(sup)
-	sup.deps.ClaimActivity = sup.store.ClaimActivity
-	sup.deps.IssueBackgroundWork = sup.claimBackgroundWork
 }
 
 func newFleetRig(t *testing.T, issues ...fleetIssue) *fleetRig {
@@ -875,27 +856,22 @@ func TestPodUpdateRoundServesAWorkerOnItsPreviousContract(t *testing.T) {
 	rig.assertNoRootLeftTheWorkflow(fleetIssueB)
 }
 
-// An update round's asks adopt nothing, so none of them waits on another role's turn or moves the
-// working copy under one. Every role of an issue works one jj workspace, and a task that adopts it
-// snapshots that workspace and then runs `jj metaedit --update-author` or `jj new` on its `@`
-// under whoever is working there, so the daemon adopts only for a task that names a phase and
-// holds such a task while another claim of the issue is in a turn (supervise's adopts
-// and sendPending). A round's ask is no task at all: the sweep publishes it to each role's own
-// Envoy topic (askRound, record.UpdateAsk), so it queues nothing on a claim, prompts no process
-// and adopts nothing, whoever is in a turn. So with the implementer in the turn of its own phase
-// task, the architect and the planner record the round and are sent nothing, and the end of the
+// An update round's asks adopt nothing, so none of them moves the working copy under another
+// role's turn. Every role of an issue works one jj workspace, and a task that adopts it snapshots
+// that workspace and then runs `jj metaedit --update-author` or `jj new` on its `@` under whoever
+// is working there, so the daemon adopts only for a task that names a phase (supervise's adopts).
+// A round's ask is no task at all: the sweep publishes it to each role's own Envoy topic
+// (askRound, record.UpdateAsk), so it queues nothing on a claim, prompts no process and adopts
+// nothing, whoever is in a turn. So with the implementer in the turn of its own phase task, the
+// architect and the planner record the round and are sent nothing, and the end of the
 // implementer's turn queues nothing for the round either, with no adoption beyond the one its
 // phase task made.
 //
 // The releases those projects' daemons ran, from before cybermonklabs/legion#2539, adopted before
-// every send and held none, which is the shape OSSV-343, OSSV-388, OSSV-400, BET-846 and
-// LINUX-1498 each recorded: a round opened while the implementer was mid-turn, and the other
-// roles' asks adopted the working copy under that turn (dispatch://INFRA-2695). The rig is wired
-// as the daemon wires its supervisor (adoptingAsTheDaemonDoes), so who is in a turn is the
-// daemon's own answer (claimInTurn), read from the machines the round posts to, and so is which
-// claim's background work holds a phase task (claimBackgroundWork), read from the rig's store. No
-// role has reported background work or taken a turn when the implementer's task goes, so that read
-// holds nothing, and no task follows the implementer's turn for the grace its end gets to hold.
+// every send, which is the shape OSSV-343, OSSV-388, OSSV-400, BET-846 and LINUX-1498 each
+// recorded: a round opened while the implementer was mid-turn, and the other roles' asks adopted
+// the working copy under that turn (dispatch://INFRA-2695). The rig is wired as the daemon wires
+// its supervisor (adoptingAsTheDaemonDoes).
 func TestPodUpdateTheRoundsAsksAdoptNothingWhileTheImplementerIsInATurn(t *testing.T) {
 	t.Parallel()
 	rig := newWiredFleetRig(t, adoptingAsTheDaemonDoes,
@@ -906,8 +882,7 @@ func TestPodUpdateTheRoundsAsksAdoptNothingWhileTheImplementerIsInATurn(t *testi
 	others := []claim.Role{claim.RoleArchitect, claim.RolePlanner}
 
 	// The implementer is in the turn of its own phase task, as it is while it writes the plan's
-	// work. That task adopts the working copy under the implementer's App, and it is the one task
-	// here that may: no other claim of the issue was in a turn when it went. It is handed to the
+	// work. That task adopts the working copy under the implementer's App. It is handed to the
 	// machine directly as setup, since the rig runs no outbox; what the test checks, the round's
 	// asks, the real sweep builds.
 	const phaseTask = "outbox:1"
@@ -953,9 +928,8 @@ func TestPodUpdateTheRoundsAsksAdoptNothingWhileTheImplementerIsInATurn(t *testi
 	}
 
 	// The turn ends as Oh My Pi reports it, through the inbox the worker's stream feeds: the
-	// agent_end, which the daemon tells the issue's other claims of (wakeIssue), and behind it the
-	// result of the prompt whose turn it was, which retires the phase task. Nothing of the round
-	// takes the slot that frees.
+	// agent_end, and behind it the result of the prompt whose turn it was, which retires the phase
+	// task. Nothing of the round takes the slot that frees.
 	rig.sup.post(implementer, supervise.StreamTurnEnd{Claim: implementer})
 	rig.sup.post(implementer, supervise.StreamPromptResult{Claim: implementer, DeliveryID: phaseTask, AgentInvoked: true})
 	testwait.Eventually(t, "the implementer's phase task to retire with its turn", func() bool {

@@ -306,8 +306,8 @@ func aGrantedStartCutBeforeItRan(t *testing.T) {
 		{name: "another park", state: StateLaunching, ended: "failed launch", cut: func(h *harness, r *podRole) error {
 			return h.insideDecision(r.m, func() error {
 				pacer := NewPacer(wakepace.New(1, 1), h.clock)
-				pacer.Join(wakepace.Second)
-				place := pacer.Join(wakepace.Second)
+				pacer.Join(wakepace.Second, wakepace.Rank{})
+				place := pacer.Join(wakepace.Second, wakepace.Rank{})
 				if _, out := r.m.bindWake(place); out {
 					return errors.New("the place behind the bucket's one token was let out at its join")
 				}

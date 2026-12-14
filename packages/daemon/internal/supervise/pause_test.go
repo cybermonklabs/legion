@@ -746,7 +746,7 @@ func TestNoTaskIsSentWhilePausedButTheControllersAndTheResumeSendsIt(t *testing.
 		if p := h.pending(); !p.ConfirmedAt.IsZero() || p.Task != "implement the plan" {
 			t.Fatalf("the claim holds %+v, want the task pending and unsent", p)
 		}
-		h.must(IssueTurnEnded{Claim: h.token})
+		h.observe(runtime.Alive)
 		h.wantPrompts(0)
 
 		flag.set(0)
@@ -1279,7 +1279,7 @@ func TestAWriteThatSettlesNoMarkLeavesAPauseStopOwed(t *testing.T) {
 		}
 
 		stops.failNext(0, nil)
-		h.must(IssueTurnEnded{Claim: h.token})
+		h.observe(runtime.Alive)
 
 		calls := stops.made()
 		last := calls[len(calls)-1]
@@ -1317,7 +1317,7 @@ func TestAWriteThatSettlesNoMarkLeavesAPauseStopOwed(t *testing.T) {
 		}
 
 		stops.failNext(0, nil)
-		h.must(IssueTurnEnded{Claim: h.token})
+		h.observe(runtime.Alive)
 
 		calls := stops.made()
 		last := calls[len(calls)-1]
