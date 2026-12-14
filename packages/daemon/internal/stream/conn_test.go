@@ -553,6 +553,30 @@ func TestATurnThatEndedInAProviderErrorStillReportsItsResult(t *testing.T) {
 	}
 }
 
+// The Claude Code bridge names its turn report's sequence on the prompt_result it writes, and the
+// supervisor orders the result against the claim's other reports by it, so the event carries it
+// as written; a result that names none, as every Oh My Pi result does, carries 0 (the tests
+// above).
+func TestAPromptResultCarriesTheTurnSequenceTheBridgeNames(t *testing.T) {
+	h := startListener(t, harnessOptions{})
+	p := h.connect(testToken)
+	first, result := h.prompt(p, "delivery-1", "implement the plan")
+	p.send(shimwire.Response{ID: first.ID, Command: shimwire.TypePrompt, Success: true})
+	if err := awaitResult(t, result); err != nil {
+		t.Fatalf("Prompt: %v", err)
+	}
+	p.send(shimwire.AgentEnd{})
+	p.writeRaw(`{"type":"prompt_result","id":"` + first.ID + `","agentInvoked":true,"status":"completed","turnSequence":7}` + "\n")
+	for _, want := range []Event{
+		TurnEnd{Claim: testClaim},
+		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", AgentInvoked: true, Status: "completed", TurnSequence: 7},
+	} {
+		if got := h.next(); got != want {
+			t.Fatalf("event = %#v, want %#v", got, want)
+		}
+	}
+}
+
 // Oh My Pi's class of a failure reaches the supervisor with the rest of the error object: a
 // gateway relays OpenAI's cyber-policy refusal as a 503, which on its status alone is "not now",
 // and only the code says that sending the same content again is refused again (supervise's
