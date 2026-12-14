@@ -5460,41 +5460,61 @@ runs it before the fixture is copied, and `lock-waits` again before the phase.
 refusing, runs the small cases (below), then drives every site of the plan, or each named site,
 alone, one after another, and timed, so `site-times.json` holds this recipe's own time for each
 and the phase's overhead. Its result is `diagnostic-summary.json` and its verdict, which passes
-only when the analysis exists, the observation was whole (no sampler gap a node pause does not
-explain, no hold contention sampler without its records, no unresolved R3 coverage record, each
-kind kept by its lines), every small case passed and every moved wait was driven whole. The
-summary also holds the storage gates, the budget, each of window-write, version-insert,
-embedding-commit and search-coverage's long transactions with their waits, and
-`site-times.json`. The drive exits 0 only on that verdict's pass. The launcher takes
-`--lock-wait-limit-s` up to 86400 for a diagnostic.
+only when the analysis exists and none of its failures counts, its cold phase holds no unknown
+observation (`cold_phase.unknown`), every small case ran and passed, and every site the phase
+scheduled was driven whole by the analysis's own report, with no attempt left in flight. Every
+failure line counts (an R1 recurrence, a sampler that failed, a missing R3 reading among them)
+except one a named rule exempts; the one rule, `witness-subset`, exempts a moved wait outside the
+sites a `--witness-sites` run scheduled. The summary also keeps the counted and exempted lines,
+the observation's failures by kind (unexplained sampler gaps, hold contention samplers without
+their records, unresolved R3 coverage records), the storage gates, the budget, each of
+window-write, version-insert, embedding-commit and search-coverage's long transactions with their
+waits, and `site-times.json`. The drive exits 0 only on that verdict's pass. The launcher takes
+`--lock-wait-limit-s` up to 86400 for a diagnostic, and needs `--compared-json`, `--base` and
+`--workspace` given outright: the drive compares the diagnostic with that base run (`--match-run`:
+its inputs but the lock-wait phase's, its resources with the CPU model, and its PostgreSQL
+settings), and its cold phase and load span are the counted head's.
 
 The small cases (`short-transactions.ts small-cases`, `small-cases.json`) are each a drive of its
 own on the measured server under the recipe's load, after the load span: an explicit invocation,
-the fixture state it starts from, a reach witness and a verdict. `version-insert` edits one large
-editable document as the load edits it, and passes where the edit answered 2xx and its version
-insert's transaction ran within 5 s. `claim-commit` reads every claim (`with head as ...`) and
-embedding commit in the cases' window, the edit's windows among them: each execution's own
-`auto_explain` plan record (duration, rows, blocks read and read time) joined to its transaction
-by pid, backend start and virtual transaction; a cancelled execution from its error and STATEMENT
-lines, its I/O unknown; its end committed only on a logged COMMIT of that transaction, rolled back
-on a ROLLBACK or an error, else unknown, since an implicit transaction logs neither and `idle in
-transaction` proves no commit. It passes where both statements ran, none waited on another
-transaction's lock (its own `log_lock_waits` lines and a 50 ms `pg_stat_activity` sampler) and no
-one-row execution ran past 5 s, which goes to the owner as the one-row case. `search-coverage`
-records the coverage read for the census under its 10 s bound, and `search-exclusion` passes a
-search by meaning of 2.5 s or more only with its evidence line naming its initiating search. Those
-four run inside one statement log (`log_statement=all`, the witness prefix with `%v` and `%c`, and
-`auto_explain.log_min_duration=0`) for their span only, put back after it; the analysis still
-reads only plans past 5 s. `window-row` holds one of an ordinary editable document's window rows
-`FOR UPDATE`, owes the document's windows at the head of the block-index queue and passes only on
-Verification v25's whole no-wait predicate: during the hold no ungranted lock request waits on the
-holder and the window rows and block-index state keep their row versions while a block-index pass
-that began after the debt runs (its `leased pass ran` line, its own evidence); after the release a
-later pass clears the debt; a further pass changes no row version; and the hold's 50 ms sampling
-holds no gap past 100 ms. A case that failed on its block reads alone (its time past its bound no
-more than its plans' read time) is unproven, never a failure, where the analysis finds the storage
-slower per block read than production's. The small cases' sessions are in `small-cases.json`, and
-the analysis leaves them out of the server's transactions.
+the fixture state it starts from, a reach witness and a verdict. A case's witness is its
+invocation's own transaction: of the transactions of its path begun within the invocation's span,
+the one whose statements or bind parameters hold a value the invocation sent (the edit's new
+revision token), else the only one; where two could be it, the case is unproven. A transaction's
+end is proven by the completion of its COMMIT or ROLLBACK (the statement's duration line, with no
+error of the transaction after it), else bounded by the next line its backend logged, else
+unknown; a logged COMMIT the transaction then errored on is no commit, and `idle in transaction`
+proves none. A case passes only where its end or bound is within its bound; one whose lines already
+pass the bound fails, and an unknown end, or bounds either side of the bound, is unproven.
+`version-insert` edits one large editable document as the load edits it, and passes where the
+edit answered 2xx and its version insert's transaction stayed within 5 s. `claim-commit` reads
+every claim (`with head as ...`) and embedding commit in the cases' window, the edit's windows
+among them, each from its own `auto_explain` plan record (duration, the rows it returned apart
+from the rows it wrote, blocks read and read time) joined to its transaction by pid, backend
+start and virtual transaction, and each cancelled one from its error and STATEMENT lines. It
+fails where either statement never ran, one waited on another transaction's lock (its own
+`log_lock_waits` lines and a 50 ms `pg_stat_activity` sampler), its transaction ran past 5 s, or a
+statement that wrote one row ran past 5 s (the owner's one-row case); it is unproven where an
+execution was cancelled, its cost unknown, or an end is unknown. `search-coverage` records the
+coverage read for the census under its 10 s bound. `search-exclusion` sends the fixture's first
+search: a search by meaning of 2.5 s or more passes only with its evidence line naming its
+initiating search, and a shorter one leaves the case unproven, since it exercised no evidence
+line. Those four run inside one statement log (`log_statement=all`, `log_duration=on`, the
+witness prefix with `%v` and `%c`, and `auto_explain.log_min_duration=0`) for their span only,
+put back after it; the analysis still reads only plans past 5 s. `window-row` holds one of an
+ordinary editable document's window rows `FOR UPDATE` for more than 5 s, owes the document's
+windows at the head of the block-index queue, and passes only on Verification v25's whole no-wait
+predicate, judged from the state after its own staging write: in the hold, the protected pass
+(the window arm's transaction whose try of the window rows names the document, from the statement
+log) began and ended, its backend made no ungranted lock request, and the window rows and
+block-index state kept their row versions with the debt still owed; after the release a later
+pass of the document committed and cleared the debt; a further pass changed no row version; and
+the 50 ms sampling of `pg_locks` ran from the hold through the later pass with no gap past 100 ms.
+A case whose one failure is its timing is I/O-only only where complete samples of its backend
+(from 500 ms after its start to its last line, no gap past 100 ms) each show an I/O wait; such a
+case is unproven, never a failure, where the analysis finds the storage slower per block read than
+production's. The small cases' sessions are in `small-cases.json`, and the analysis leaves them
+out of the server's transactions.
 
 The storage gate stops a drive in its first minutes: the embedding commit's time per block read,
 taken from `pg_stat_statements` alone as the analysis takes it, must be no faster than

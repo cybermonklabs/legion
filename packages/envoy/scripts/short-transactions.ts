@@ -19352,45 +19352,83 @@ export function observationHealth(failures: string[]): Record<keyof typeof OBSER
   return { ...kinds, whole: Object.values(kinds).every((lines) => lines.length === 0) };
 }
 
+/** The small cases every diagnostic runs (runSmallCases), each of which its record must hold. */
+const SMALL_CASE_IDS = ["version-insert", "claim-commit", "search-coverage", "search-exclusion", "window-row"];
+
+/**
+ * diagnosticExemption names the rule, if any, that exempts one of the analysis's failure lines from
+ * a diagnostic's verdict. There is one: a moved wait outside the sites the run scheduled (its
+ * --witness-sites) is not driven by design (witness-subset). Every other failure counts.
+ */
+function diagnosticExemption(line: string, scheduled: Set<string>): string | null {
+  const notDriven = /^moved wait (\S+) was not driven/.exec(line);
+  return notDriven !== null && !scheduled.has(notDriven[1] ?? "") ? "witness-subset" : null;
+}
+
 /**
  * runDiagnosticSummary writes a diagnostic drive's one summary, which counts for no check, and its
- * verdict: the preflight checks it ran (the storage gates, the lock-wait budget), the observation's
- * health (observationHealth), each small case's own drive (small-cases.json, a case that failed on
- * I/O alone made unproven on storage slower per block read than production's), the moved waits it
- * did not drive whole, each of DIAGNOSTIC_PATHS's long transactions as the analysis reported them,
- * and the per-site times a schedule's --site-times reads. Its verdict passes only with all of them
- * whole; it exits 0 on a pass, 1 on a fail.
+ * verdict. The verdict passes only where the analysis exists and every one of its failures counts
+ * against it but those a named rule exempts (diagnosticExemption); its cold phase holds no unknown
+ * observation; every small case is recorded (SMALL_CASE_IDS) and passed (a lone timing failure that
+ * waited on I/O alone is unproven on storage slower per block read than production's); and every
+ * site the lock-wait phase scheduled ran and finished, driven whole by the analysis's own report of
+ * it, with no attempt left in flight. The summary also keeps the storage gates, the lock-wait
+ * budget, the observation's failures by kind (observationHealth), each of DIAGNOSTIC_PATHS's long
+ * transactions and the per-site times a schedule's --site-times reads. It exits 0 on a pass, 1 on a
+ * fail.
  */
 async function runDiagnosticSummary(flags: Flags): Promise<number> {
   refuseUnknown(flags, ["--run", "--out"]);
   const dir = required(flags, "--run");
   const read = (name: string) => parseJSON(readIfPresent(`${dir}/${name}`) ?? "null") ?? null;
   const analysis = read("analysis.json");
+  const lockWaits = read("lock-waits.json");
   const paths = (member(analysis, "paths") as { id: string }[] | undefined) ?? [];
   const census = (member(member(analysis, "census"), "paths") as { path: string }[] | undefined) ?? [];
-  const observation = observationHealth((member(analysis, "failures") as string[] | undefined) ?? []);
+  const failures = (member(analysis, "failures") as string[] | undefined) ?? [];
+  const scheduled = new Set(
+    ((member(member(lockWaits, "schedule"), "waves") as { sites: { id: string }[] }[] | undefined) ?? [])
+      .flatMap((wave) => wave.sites.map((site) => site.id))
+  );
+  const counted = failures.filter((line) => diagnosticExemption(line, scheduled) === null);
+  const exempted = failures
+    .map((line) => ({ rule: diagnosticExemption(line, scheduled), line }))
+    .filter((entry) => entry.rule !== null);
   const storage = member(member(member(analysis, "pressure"), "time_per_block_read"), "storage");
   const cases = ((member(read("small-cases.json"), "cases") as SmallCase[] | undefined) ?? null)?.map((one) =>
     one.verdict === "fail" && one.io_only === true && storage === "slower"
       ? {
           ...one,
           verdict: "unproven" as const,
-          reasons: [...one.reasons, "it failed on I/O alone on storage slower per block read than production's, which proves nothing until it fails again on storage no slower (Verification v25)"],
+          reasons: [...one.reasons, "its one failure is its timing, spent waiting on I/O alone on storage slower per block read than production's, which proves nothing until it fails again on storage no slower (Verification v25)"],
         }
       : one
   ) ?? null;
-  const notDriven = (member(analysis, "lock_waits_not_driven") as unknown[] | undefined) ?? [];
+  const reports = (member(analysis, "lock_waits") as { id: string; driven: boolean }[] | undefined) ?? [];
+  const undriven = [...scheduled].filter((id) => reports.find((report) => report.id === id)?.driven !== true);
+  const inFlight = member(lockWaits, "in_flight") ?? null;
+  const coldUnknown = (member(member(analysis, "cold_phase"), "unknown") as unknown[] | undefined) ?? [];
   const reasons = [
     ...(analysis === null ? ["the run holds no analysis.json"] : []),
-    ...(observation.whole ? [] : ["the observation was not whole (observation)"]),
-    ...(cases === null ? ["the run holds no small-cases.json"] : cases.filter((one) => one.verdict !== "pass").map((one) => `small case ${one.id}: ${one.verdict}`)),
-    ...(notDriven.length === 0 ? [] : [`${notDriven.length} moved waits not driven whole (lock_waits_not_driven)`]),
+    ...(counted.length === 0 ? [] : [`${counted.length} analysis failures count (analysis_failures)`]),
+    ...(coldUnknown.length === 0 ? [] : [`the cold phase holds ${coldUnknown.length} unknown observations (cold_phase.unknown)`]),
+    ...(cases === null
+      ? ["the run holds no small-cases.json"]
+      : [
+          ...SMALL_CASE_IDS.filter((id) => !cases.some((one) => one.id === id)).map((id) => `small case ${id} did not run`),
+          ...cases.filter((one) => one.verdict !== "pass").map((one) => `small case ${one.id}: ${one.verdict}`),
+        ]),
+    ...(lockWaits === null || scheduled.size === 0 ? ["the lock-wait phase scheduled no site (lock-waits.json)"] : []),
+    ...(member(lockWaits, "ended_us") === 0 || inFlight !== null ? ["the lock-wait phase did not finish"] : []),
+    ...(undriven.length === 0 ? [] : [`${undriven.length} scheduled sites not driven whole: ${undriven.join(", ")}`]),
   ];
   const summary = {
     run: dir,
     counts_for: "no check",
     verdict: reasons.length === 0 ? "pass" : "fail",
     reasons,
+    analysis_failures: counted,
+    exempted,
     preflight: {
       storage_gates: {
         cold: read("storage-gate.json"),
@@ -19399,9 +19437,9 @@ async function runDiagnosticSummary(flags: Flags): Promise<number> {
       },
       lock_wait_budget: read("lock-wait-budget.json"),
     },
-    observation,
+    observation: observationHealth(failures),
     small_cases: cases,
-    lock_waits_not_driven: notDriven,
+    sites: { scheduled: [...scheduled], undriven, in_flight: inFlight },
     paths: Object.fromEntries(
       DIAGNOSTIC_PATHS.map((id) => [
         id,
@@ -19418,9 +19456,10 @@ async function runDiagnosticSummary(flags: Flags): Promise<number> {
 
 /**
  * SmallCase is one small case's own drive in a diagnostic run (small-cases): the fixture state it
- * starts from, its explicit invocation, its reach witness and its verdict. io_only marks a failure
- * whose time past its bound was its statements' block reads, which the diagnostic summary reports
- * unproven on storage slower per block read than production's.
+ * starts from, its explicit invocation, its reach witness and its verdict. io_only marks a case
+ * whose one failure is its timing, with complete samples showing that its time over the bound was
+ * spent waiting on I/O alone; the diagnostic summary reports that one unproven on storage slower
+ * per block read than production's.
  */
 export interface SmallCase {
   id: string;
@@ -19432,20 +19471,206 @@ export interface SmallCase {
   reasons: string[];
 }
 
+/**
+ * A transaction of a statement log written under WITNESS_LOG_PREFIX with log_duration on, by its
+ * backend's pid and start and its virtual transaction (loggedKey).
+ */
+export interface LoggedTransaction {
+  key: string;
+  pid: number;
+  first_ms: number;
+  /** Its last line in the log: a lower bound on its end. */
+  last_ms: number;
+  /**
+   * Its end: the completion of its COMMIT or ROLLBACK (the statement's duration line, no error of
+   * the transaction after it), proven; else a conservative upper bound, the next line its backend
+   * logged, which no statement of a still-open transaction of that backend can precede; else null.
+   */
+  end_ms: number | null;
+  end_proven: boolean;
+  outcome: "committed" | "rolled back" | "unknown";
+  /** Each statement's text, with its bind parameters (its DETAIL line) after it. */
+  statements: string[];
+  read_ms: number;
+}
+
+/** The key of a logged line's transaction: its backend's pid and start, and its virtual transaction. */
+function loggedKey(entry: StatementLogEntry): string | null {
+  return entry.vxid === undefined || entry.vxid === "" || entry.session_start_s === undefined
+    ? null
+    : `${entry.pid}@${entry.session_start_s}#${entry.vxid}`;
+}
+
+/** A plan record's statement, duration and figures (auto_explain, analyze and buffers on). */
+function planRecord(text: string): {
+  query: string;
+  duration_ms: number;
+  returned_rows: number | null;
+  modified_rows: number | null;
+  blocks_read: number;
+  read_ms: number;
+} | null {
+  const plan = /^duration: ([\d.]+) ms plan: Query Text: (.*)$/.exec(text);
+  if (plan === null) return null;
+  const body = plan[2] ?? "";
+  const buffers = /Buffers: shared((?: \w+=\d+)+)/.exec(body)?.[1] ?? "";
+  const returned = /actual rows=([\d.]+)/.exec(body)?.[1];
+  // Each ModifyTable node's child names the rows it wrote: each a new row version with its index
+  // inserts, an HNSW insert where the row holds a vector, apart from the rows the statement returns.
+  const modified = [...body.matchAll(/(?:Update|Insert|Delete) on \w+.*?\(actual rows=[\d.]+.*?actual rows=([\d.]+)/g)]
+    .map((match) => Number(match[1]));
+  return {
+    query: body,
+    duration_ms: Number(plan[1]),
+    returned_rows: returned === undefined ? null : Number(returned),
+    modified_rows: modified.length === 0 ? null : modified.reduce((sum, rows) => sum + rows, 0),
+    blocks_read: Number(/read=(\d+)/.exec(buffers)?.[1] ?? 0),
+    read_ms: Number(/I\/O Timings: shared(?: hit=[\d.]+)? read=([\d.]+)/.exec(body)?.[1] ?? 0),
+  };
+}
+
+const END_STATEMENT = /^(commit|end|rollback|abort)\b/i;
+
+/** loggedTransactions groups a statement log's lines by transaction (loggedKey), with each one's end. */
+export function loggedTransactions(log: string): LoggedTransaction[] {
+  const entries = statementLogEntries(log);
+  const byKey = new Map<string, number[]>();
+  entries.forEach((entry, index) => {
+    const key = loggedKey(entry);
+    if (key !== null) byKey.set(key, [...(byKey.get(key) ?? []), index]);
+  });
+  return [...byKey.entries()].map(([key, indices]) => {
+    const own = indices.map((index) => entries[index] as StatementLogEntry);
+    const pid = own[0]?.pid ?? 0;
+    const statements: string[] = [];
+    let readMs = 0;
+    for (const index of indices) {
+      const entry = entries[index] as StatementLogEntry;
+      const plan = entry.level === "LOG" ? planRecord(entry.text) : null;
+      readMs += plan?.read_ms ?? 0;
+      const statement = loggedStatement(entry);
+      if (statement === null) continue;
+      const next = entries.slice(index + 1).find((other) => other.pid === pid);
+      statements.push(next?.level === "DETAIL" ? `${statement} ${next.text}` : statement);
+    }
+    const end = [...own].reverse().find((entry) => END_STATEMENT.test(loggedStatement(entry) ?? ""));
+    const completed = end !== undefined && end.ended_ms !== undefined &&
+      !own.some((entry) => entry.level === "ERROR" && entry.at_ms >= end.at_ms);
+    const lastIndex = indices[indices.length - 1] ?? 0;
+    const next = entries.slice(lastIndex + 1).find((other) => other.pid === pid && loggedKey(other) !== key);
+    return {
+      key,
+      pid,
+      first_ms: Math.min(...own.map((entry) => entry.at_ms)),
+      last_ms: Math.max(...own.map((entry) => entry.ended_ms ?? entry.at_ms)),
+      end_ms: completed ? (end?.ended_ms ?? null) : (next?.at_ms ?? null),
+      end_proven: completed,
+      outcome: completed
+        ? /^(commit|end)\b/i.test(loggedStatement(end as StatementLogEntry) ?? "") ? "committed" : "rolled back"
+        : own.some((entry) => entry.level === "ERROR") ? "rolled back" : "unknown",
+      statements,
+      read_ms: readMs,
+    };
+  });
+}
+
+/**
+ * invocationWitness is the transaction an invocation itself ran: of the transactions begun within
+ * its span (a second either side) with a statement of the path pathId names (classify), the one
+ * whose statements or bind parameters hold needle, where the invocation sent a value of its own;
+ * else the only one, and none where two or more could be it.
+ */
+export function invocationWitness(
+  transactions: LoggedTransaction[],
+  pathId: string,
+  fromUs: number,
+  toUs: number,
+  needle?: string
+): { witness: LoggedTransaction | null; candidates: number } {
+  const candidates = transactions
+    .filter((tx) => tx.first_ms >= fromUs / 1000 - 1000 && tx.first_ms <= toUs / 1000 + 1000)
+    .filter((tx) => tx.statements.some((statement) => pathID(classify(statement)) === pathId));
+  const own = needle === undefined ? candidates : candidates.filter((tx) => tx.statements.some((text) => text.includes(needle)));
+  return { witness: own.length === 1 ? (own[0] as LoggedTransaction) : null, candidates: own.length };
+}
+
+/** One 50 ms sample of a backend in a transaction open past 500 ms: its wait, as pg_stat_activity names it. */
+export interface WaitSample {
+  at_us: number;
+  pid: number;
+  session_start_s: number;
+  wait_event_type: string | null;
+}
+
+/**
+ * ioWaitAlone is whether the samples of a transaction's backend cover it from 500 ms after its
+ * start to its last line with no gap past MAX_GAP_US, each waiting on I/O: complete evidence that
+ * its time was spent on I/O alone, with no lock, client or other wait.
+ */
+export function ioWaitAlone(tx: { pid: number; key: string; first_ms: number; last_ms: number }, samples: WaitSample[]): boolean {
+  const start = Number(/@(\d+)#/.exec(tx.key)?.[1]);
+  const own = samples
+    .filter((sample) => sample.pid === tx.pid && sample.session_start_s === start &&
+      sample.at_us >= tx.first_ms * 1000 && sample.at_us <= tx.last_ms * 1000)
+    .sort((a, b) => a.at_us - b.at_us);
+  if (own.length === 0 || !own.every((sample) => sample.wait_event_type === "IO")) return false;
+  const points = [tx.first_ms * 1000 + 500_000, ...own.map((sample) => sample.at_us), tx.last_ms * 1000];
+  return points.every((at, index) => index === 0 || at - (points[index - 1] as number) <= MAX_GAP_US);
+}
+
+/**
+ * boundedCase is a small case whose own transaction must stay within boundMs. It passes where its
+ * invocation answered 2xx and that transaction's proven end or conservative upper bound is within
+ * the bound; it fails where the invocation did not answer 2xx, no transaction of its own ran, or
+ * the transaction's last line already passed the bound; any other is unproven (an unknown end, or
+ * bounds either side of the bound, or two transactions that could each be its own). io_only marks
+ * a lone timing failure that waited on I/O alone.
+ */
+export function boundedCase(
+  base: Omit<SmallCase, "witness" | "verdict" | "reasons">,
+  found: { witness: LoggedTransaction | null; candidates: number },
+  boundMs: number,
+  samples: WaitSample[]
+): SmallCase {
+  const failures: string[] = [];
+  const unproven: string[] = [];
+  const status = base.invocation.status ?? 0;
+  if (status < 200 || status >= 300) failures.push(`its invocation answered ${status}, not 2xx`);
+  const tx = found.witness;
+  let timing = false;
+  if (tx === null) {
+    if (found.candidates > 1) unproven.push(`${found.candidates} transactions could be its own, so none is its witness`);
+    else failures.push("no transaction of its own ran within its invocation (no reach witness)");
+  } else if (tx.last_ms - tx.first_ms > boundMs) {
+    failures.push(`its transaction ran at least ${tx.last_ms - tx.first_ms} ms, over ${boundMs} ms`);
+    timing = true;
+  } else if (tx.end_ms === null) unproven.push("its transaction's end is unknown");
+  else if (tx.end_ms - tx.first_ms > boundMs)
+    unproven.push(`its transaction ran at least ${tx.last_ms - tx.first_ms} ms and at most ${tx.end_ms - tx.first_ms} ms, either side of ${boundMs} ms`);
+  const ioOnly = timing && failures.length === 1 && tx !== null && ioWaitAlone(tx, samples);
+  return {
+    ...base,
+    witness: tx === null ? { candidates: found.candidates } : tx,
+    verdict: failures.length > 0 ? "fail" : unproven.length > 0 ? "unproven" : "pass",
+    ...(ioOnly ? { io_only: true } : {}),
+    reasons: [...failures, ...unproven],
+  };
+}
+
 /** One execution of the claim or the embedding commit, from its own plan record or its cancel. */
 export interface StatementExecution {
   statement: "claim" | "commit";
+  key: string;
   pid: number;
-  session_start_s: number;
-  vxid: string;
   at_ms: number;
   duration_ms: number | null;
-  rows: number | null;
+  /** Rows the statement returned (its top node), apart from the rows its ModifyTable nodes wrote. */
+  returned_rows: number | null;
+  modified_rows: number | null;
   /** Shared blocks read and their read time by the plan's top node; null for a cancelled run. */
   blocks_read: number | null;
   read_ms: number | null;
   cancelled: boolean;
-  outcome: "committed" | "rolled back" | "unknown";
   /** Each wait for another transaction's lock its backend logged in the same transaction. */
   lock_waits: string[];
 }
@@ -19458,40 +19683,13 @@ function executionStatement(text: string): "claim" | "commit" | null {
   return EMBEDDING_COMMIT_STATEMENT?.test(text) === true ? "commit" : null;
 }
 
-/** A plan record's statement, duration and top node figures (auto_explain, analyze and buffers on). */
-function planRecord(text: string): { query: string; duration_ms: number; rows: number | null; blocks_read: number; read_ms: number } | null {
-  const plan = /^duration: ([\d.]+) ms plan: Query Text: (.*)$/.exec(text);
-  if (plan === null) return null;
-  const body = plan[2] ?? "";
-  const buffers = /Buffers: shared((?: \w+=\d+)+)/.exec(body)?.[1] ?? "";
-  return {
-    query: body,
-    duration_ms: Number(plan[1]),
-    rows: (() => {
-      const rows = /actual rows=([\d.]+)/.exec(body)?.[1];
-      return rows === undefined ? null : Number(rows);
-    })(),
-    blocks_read: Number(/read=(\d+)/.exec(buffers)?.[1] ?? 0),
-    read_ms: Number(/I\/O Timings: shared(?: hit=[\d.]+)? read=([\d.]+)/.exec(body)?.[1] ?? 0),
-  };
-}
-
-/** The key of a logged line's transaction: its backend's pid and start, and its virtual transaction. */
-function loggedKey(entry: StatementLogEntry): string | null {
-  return entry.vxid === undefined || entry.vxid === "" || entry.session_start_s === undefined
-    ? null
-    : `${entry.pid}@${entry.session_start_s}#${entry.vxid}`;
-}
-
 /**
  * statementExecutions reads a statement log written under WITNESS_LOG_PREFIX with auto_explain at
- * 0 ms: each claim and embedding commit execution from its own plan record (its duration, its top
- * node's rows, its shared blocks read and their read time), and each cancelled one from its error
- * and STATEMENT lines, its I/O unknown. Each joins by pid, backend start and virtual transaction to
- * its transaction's end: committed where that transaction's backend logged COMMIT after it, rolled
- * back where it logged ROLLBACK or an error, else unknown (an implicit transaction logs neither,
- * and a backend idle in its transaction proves no commit). A lock wait its backend logged in the
- * same transaction (log_lock_waits) stays beside it.
+ * 0 ms: each claim and embedding commit execution from its own plan record (its duration, the rows
+ * it returned and the rows it wrote, its shared blocks read and their read time), and each
+ * cancelled one from its error and STATEMENT lines, its cost unknown. A lock wait its backend
+ * logged in the same transaction (log_lock_waits) stays beside it; its transaction's end is
+ * loggedTransactions'.
  */
 export function statementExecutions(log: string): StatementExecution[] {
   const entries = statementLogEntries(log);
@@ -19507,26 +19705,17 @@ export function statementExecutions(log: string): StatementExecution[] {
       : plan?.query ?? "";
     const statement = plan === null && !cancelled ? null : executionStatement(statementText);
     if (statement === null) return;
-    const after = entries.slice(index + 1).filter((next) => loggedKey(next) === key);
-    const end = after.find((next) => next.level === "ERROR" || /^(commit|end|rollback|abort)\b/i.test(loggedStatement(next) ?? ""));
     executions.push({
       statement,
+      key,
       pid: entry.pid,
-      session_start_s: entry.session_start_s ?? 0,
-      vxid: entry.vxid ?? "",
       at_ms: entry.at_ms,
       duration_ms: plan?.duration_ms ?? null,
-      rows: plan?.rows ?? null,
+      returned_rows: plan?.returned_rows ?? null,
+      modified_rows: plan?.modified_rows ?? null,
       blocks_read: plan?.blocks_read ?? null,
       read_ms: plan?.read_ms ?? null,
       cancelled,
-      outcome: cancelled
-        ? "rolled back"
-        : end === undefined
-          ? "unknown"
-          : /^(commit|end)\b/i.test(loggedStatement(end) ?? "")
-            ? "committed"
-            : "rolled back",
       lock_waits: entries
         .filter((other) => loggedKey(other) === key && /still waiting for \w+ on transaction/.test(other.text))
         .map((other) => other.text.slice(0, 300)),
@@ -19535,93 +19724,55 @@ export function statementExecutions(log: string): StatementExecution[] {
   return executions;
 }
 
-/** A transaction of a statement log: its first and last line, its statements and its plans' read time. */
-interface LoggedTransaction {
-  key: string;
-  first_ms: number;
-  last_ms: number;
-  statements: string[];
-  read_ms: number;
-}
-
-/** loggedTransactions groups a statement log's lines by transaction (loggedKey). */
-export function loggedTransactions(log: string): LoggedTransaction[] {
-  const byKey = new Map<string, LoggedTransaction>();
-  for (const entry of statementLogEntries(log)) {
-    const key = loggedKey(entry);
-    if (key === null) continue;
-    const tx = byKey.get(key) ?? { key, first_ms: entry.at_ms, last_ms: entry.at_ms, statements: [], read_ms: 0 };
-    tx.first_ms = Math.min(tx.first_ms, entry.at_ms);
-    tx.last_ms = Math.max(tx.last_ms, entry.at_ms);
-    const plan = entry.level === "LOG" ? planRecord(entry.text) : null;
-    const statement = plan?.query ?? loggedStatement(entry);
-    if (statement !== null && statement !== undefined) tx.statements.push(statement);
-    tx.read_ms += plan?.read_ms ?? 0;
-    byKey.set(key, tx);
-  }
-  return [...byKey.values()];
-}
-
 /**
- * pathWitness is the longest transaction of a statement log, begun within an invocation's span
- * (a second either side), with a statement of the path pathId names (classify).
- */
-export function pathWitness(transactions: LoggedTransaction[], pathId: string, fromUs: number, toUs: number): (LoggedTransaction & { length_ms: number }) | null {
-  const found = transactions
-    .filter((tx) => tx.first_ms >= fromUs / 1000 - 1000 && tx.first_ms <= toUs / 1000 + 1000)
-    .filter((tx) => tx.statements.some((statement) => pathID(classify(statement)) === pathId))
-    .map((tx) => ({ ...tx, length_ms: tx.last_ms - tx.first_ms }))
-    .sort((a, b) => b.length_ms - a.length_ms);
-  return found[0] ?? null;
-}
-
-/**
- * boundedCase is a small case whose witness transaction must stay within boundMs: it passes where
- * its invocation answered 2xx and the witness ran within its bound, and fails otherwise, as an
- * I/O-only failure where without its block reads it would have stayed within the bound.
- */
-export function boundedCase(
-  base: Omit<SmallCase, "witness" | "verdict" | "reasons">,
-  witness: (LoggedTransaction & { length_ms: number }) | null,
-  boundMs: number
-): SmallCase {
-  const reasons: string[] = [];
-  const status = base.invocation.status ?? 0;
-  if (status < 200 || status >= 300) reasons.push(`its invocation answered ${status}, not 2xx`);
-  if (witness === null) reasons.push("no transaction of its path ran within its invocation (no reach witness)");
-  else if (witness.length_ms > boundMs) reasons.push(`its transaction ran ${witness.length_ms} ms, over ${boundMs} ms`);
-  const ioOnly = witness !== null && witness.length_ms > boundMs && witness.length_ms - witness.read_ms <= boundMs;
-  return { ...base, witness, verdict: reasons.length === 0 ? "pass" : "fail", ...(ioOnly ? { io_only: true } : {}), reasons };
-}
-
-/**
- * claimCommitCase judges the claim and the embedding commit from their executions in the case's
- * statement log: it passes where both ran (its reach witness), none waited on another
- * transaction's lock (their rows are taken with skip locked) by its own log lines or the 50 ms
- * sampler, and no one-row execution ran past 5 s, which goes to the owner as the one-row case.
+ * claimCommitCase judges every claim and embedding commit in the case's window by its transaction's
+ * lifetime (loggedTransactions). It fails where one ran past 5 s by its own lines, where one waited
+ * on another transaction's lock (its log_lock_waits lines or the 50 ms sampler: their rows are
+ * taken with skip locked), where a statement that wrote one row ran past 5 s (the owner's one-row
+ * case), or where either statement never ran (no reach witness). It is unproven where an
+ * execution's end is unknown or lies either side of 5 s, or where an execution was cancelled, its
+ * cost unknown; only a window of executions each proven within 5 s passes.
  */
 export function claimCommitCase(
   base: Omit<SmallCase, "witness" | "verdict" | "reasons">,
   executions: StatementExecution[],
-  sampledWaits: string[]
+  transactions: LoggedTransaction[],
+  sampledWaits: string[],
+  samples: WaitSample[]
 ): SmallCase {
-  const reasons: string[] = [];
+  const failures: string[] = [];
+  const unproven: string[] = [];
+  const bound = LONG_US / 1000;
   for (const statement of ["claim", "commit"] as const)
     if (!executions.some((execution) => execution.statement === statement))
-      reasons.push(`no ${statement} execution ran in the case's window (no reach witness)`);
+      failures.push(`no ${statement} execution ran in the case's window (no reach witness)`);
   const waited = executions.filter((execution) => execution.lock_waits.length > 0);
   if (waited.length > 0 || sampledWaits.length > 0)
-    reasons.push(`${waited.length + sampledWaits.length} claim or commit waits on another transaction's lock`);
-  const oneRow = executions.filter((execution) => execution.rows === 1 && (execution.duration_ms ?? 0) > LONG_US / 1000);
-  if (oneRow.length > 0) reasons.push(`${oneRow.length} one-row executions over 5 s: the owner's one-row case`);
-  const ioOnly = oneRow.length > 0 && waited.length === 0 && sampledWaits.length === 0 &&
-    oneRow.every((execution) => (execution.duration_ms ?? 0) - (execution.read_ms ?? 0) <= LONG_US / 1000);
+    failures.push(`${waited.length + sampledWaits.length} claim or commit waits on another transaction's lock`);
+  const byKey = new Map(transactions.map((tx) => [tx.key, tx]));
+  const long: LoggedTransaction[] = [];
+  let unknown = 0;
+  let either = 0;
+  for (const execution of executions) {
+    const tx = byKey.get(execution.key);
+    if (tx !== undefined && tx.last_ms - tx.first_ms > bound) long.push(tx);
+    else if (tx === undefined || tx.end_ms === null) unknown++;
+    else if (tx.end_ms - tx.first_ms > bound) either++;
+  }
+  if (long.length > 0) failures.push(`${long.length} claim or commit transactions ran past 5 s`);
+  const oneRow = executions.filter((execution) => execution.modified_rows === 1 && (execution.duration_ms ?? 0) > bound);
+  if (oneRow.length > 0) failures.push(`${oneRow.length} statements that wrote one row ran past 5 s: the owner's one-row case`);
+  const cancelled = executions.filter((execution) => execution.cancelled).length;
+  if (cancelled > 0) unproven.push(`${cancelled} executions were cancelled, their cost unknown`);
+  if (unknown > 0) unproven.push(`${unknown} executions' transaction ends are unknown`);
+  if (either > 0) unproven.push(`${either} executions' transactions lie either side of 5 s`);
+  const ioOnly = failures.length === 1 && long.length > 0 && long.every((tx) => ioWaitAlone(tx, samples));
   return {
     ...base,
     witness: { executions, sampled_waits: sampledWaits },
-    verdict: reasons.length === 0 ? "pass" : "fail",
+    verdict: failures.length > 0 ? "fail" : unproven.length > 0 ? "unproven" : "pass",
     ...(ioOnly ? { io_only: true } : {}),
-    reasons,
+    reasons: [...failures, ...unproven],
   };
 }
 
@@ -19651,42 +19802,115 @@ interface WindowState {
   state_xmin: string | null;
 }
 
+/** A transaction of a statement log that tried one owner's window rows (TryLockOwnerWindows). */
+export interface LoggedInvocation {
+  key: string;
+  pid: number;
+  first_ms: number;
+  /** Its last line's time, or its last statement's completion where log_duration logged one. */
+  last_ms: number;
+  /** "commit" or "rollback" where that statement completed (its duration line), else null. */
+  ended: "commit" | "rollback" | null;
+  statements: string[];
+}
+
+/** The window arm's try of an owner's window rows (refs.TryLockOwnerWindows at 7f847e19). */
+const TRY_OWNER_WINDOWS = /^with taken as materialized \( select 1 from embeddings where kind = \$1 .*for update skip locked/i;
+
+/**
+ * windowInvocations finds, in a statement log written under WITNESS_LOG_PREFIX with log_duration
+ * on, each transaction whose try of the window rows names ownerKey among its bind parameters (the
+ * statement's DETAIL line), with its span and its completed end.
+ */
+export function windowInvocations(log: string, ownerKey: string): LoggedInvocation[] {
+  const entries = statementLogEntries(log);
+  const keys = new Set<string>();
+  entries.forEach((entry, index) => {
+    const key = loggedKey(entry);
+    if (key === null || !TRY_OWNER_WINDOWS.test(loggedStatement(entry) ?? "")) return;
+    const next = entries.slice(index + 1).find((other) => other.pid === entry.pid);
+    if (next?.level === "DETAIL" && next.text.includes(`'${ownerKey}'`)) keys.add(key);
+  });
+  return [...keys]
+    .map((key): LoggedInvocation => {
+      const own = entries.filter((entry) => loggedKey(entry) === key);
+      const end = own.find(
+        (entry) => /^(commit|end|rollback|abort)\b/i.test(loggedStatement(entry) ?? "") && entry.ended_ms !== undefined
+      );
+      return {
+        key,
+        pid: own[0]?.pid ?? 0,
+        first_ms: Math.min(...own.map((entry) => entry.at_ms)),
+        last_ms: Math.max(...own.map((entry) => entry.ended_ms ?? entry.at_ms)),
+        ended: end === undefined ? null : /^(commit|end)\b/i.test(loggedStatement(end) ?? "") ? "commit" : "rollback",
+        statements: own.flatMap((entry) => loggedStatement(entry) ?? []).map((text) => text.slice(0, 200)),
+      };
+    })
+    .sort((a, b) => a.first_ms - b.first_ms);
+}
+
+/** An ungranted lock request one 50 ms sample of pg_locks saw. */
+export interface UngrantedRequest {
+  at_us: number;
+  pid: number;
+  locktype: string;
+  mode: string;
+}
+
 /**
  * windowRowCase judges the embedding window row's no-wait drive by Verification v25's whole
- * no-wait predicate: during the hold, no ungranted lock request waited on the holder and the
- * protected rows (the document's window rows and its block-index state) were not written, while a
- * block-index pass that began after the debt was staged ran (its own evidence); after the release a
- * later pass wrote the windows (the debt cleared); a further pass wrote nothing again and kept the
- * recorded times (the same row versions); and the hold's sampling held no gap past MAX_GAP_US.
+ * no-wait predicate. The holder held one of the document's window rows for more than 5 s, and in
+ * that hold the protected pass, the window arm's own transaction that tried this document's rows
+ * (its backend and virtual transaction from the statement log, not a lease line; a try names the
+ * document only once its debt is staged), began after the hold was taken and ended; that pass's
+ * backend made no ungranted lock request in its span; and the protected rows (the window rows and
+ * the block-index state) kept the row versions they had after the staging write, the debt still
+ * owed. After the release a later pass of this document committed and cleared the debt; a further
+ * pass changed no row version (the recorded times kept); and the 50 ms sampling ran from the hold
+ * through that later pass with no gap past MAX_GAP_US.
  */
 export function windowRowCase(
   base: Omit<SmallCase, "witness" | "verdict" | "reasons">,
   evidence: {
     held_row: string | null;
-    before: WindowState | null;
+    before_staging: WindowState | null;
+    staged: WindowState | null;
     during: WindowState | null;
     after_release: WindowState | null;
     after_further: WindowState | null;
-    passes: { held: PassLine | null; later: PassLine | null; further: PassLine | null };
-    ungranted: string[];
+    held_us: number;
+    released_us: number;
+    protected_pass: LoggedInvocation | null;
+    later_pass: LoggedInvocation | null;
+    further_pass: PassLine | null;
+    ungranted: UngrantedRequest[];
     sample_gaps_us: number[];
     samples: number;
+    sampled_until_us: number;
   }
 ): SmallCase {
   const reasons: string[] = [];
   const same = (a: WindowState | null, b: WindowState | null) =>
     a !== null && b !== null && a.state_xmin === b.state_xmin && canonical(a.rows) === canonical(b.rows);
+  const pass = evidence.protected_pass;
   if (evidence.held_row === null) reasons.push("the holder held no window row of the document");
-  if (evidence.passes.held === null) reasons.push("no block-index pass that began after the debt ran during the hold");
-  if (evidence.ungranted.length > 0) reasons.push(`${evidence.ungranted.length} ungranted lock requests waited on the holder`);
-  if (!(same(evidence.before, evidence.during) && evidence.during?.owed === true))
+  if (evidence.released_us - evidence.held_us <= LONG_US) reasons.push("the hold did not last more than 5 s");
+  if (pass === null || pass.ended === null || pass.first_ms * 1000 < evidence.held_us || pass.last_ms * 1000 > evidence.released_us)
+    reasons.push("no protected pass of this document began and ended during the hold");
+  const passUngranted = pass === null
+    ? []
+    : evidence.ungranted.filter((request) => request.pid === pass.pid && request.at_us >= pass.first_ms * 1000 && request.at_us <= pass.last_ms * 1000 + MAX_GAP_US);
+  if (passUngranted.length > 0) reasons.push(`the protected pass made ${passUngranted.length} ungranted lock requests`);
+  if (!(same(evidence.staged, evidence.during) && evidence.during?.owed === true))
     reasons.push("the protected rows were written, or the debt cleared, during the hold");
-  if (evidence.passes.later === null || evidence.after_release?.owed !== false)
-    reasons.push("no pass after the release wrote the windows");
-  if (evidence.passes.further === null || !same(evidence.after_release, evidence.after_further) || evidence.after_further?.owed !== false)
+  const later = evidence.later_pass;
+  if (later === null || later.ended !== "commit" || later.first_ms * 1000 < evidence.released_us || evidence.after_release?.owed !== false)
+    reasons.push("no pass of this document after the release committed and cleared the debt");
+  if (evidence.further_pass === null || !same(evidence.after_release, evidence.after_further) || evidence.after_further?.owed !== false)
     reasons.push("the further pass wrote again or did not run");
-  if (evidence.samples === 0 || evidence.sample_gaps_us.some((gap) => gap > MAX_GAP_US))
-    reasons.push("the hold's sampling was not complete");
+  if (evidence.samples === 0 || evidence.sample_gaps_us.some((gap) => gap > MAX_GAP_US) ||
+      later === null || evidence.sampled_until_us < later.last_ms * 1000)
+    reasons.push("the sampling did not run whole from the hold through the later pass");
   return { ...base, witness: evidence, verdict: reasons.length === 0 ? "pass" : "fail", reasons };
 }
 
@@ -19724,29 +19948,38 @@ async function runSmallCases(flags: Flags): Promise<number> {
       const answer = await run();
       return { what, started_us: answer.startUs, ended_us: answer.endUs, status: answer.status, detail: answer.error ?? answer.text.slice(0, 300) };
     };
-    const statementLog = await openWitnessLog(stage, cleanups, { ...WITNESS_SETTINGS, "auto_explain.log_min_duration": "0" });
+    const statementLog = await openWitnessLog(stage, cleanups, { ...SMALL_CASE_LOG, "auto_explain.log_min_duration": "0" });
     const windowStartMs = Date.now();
     let sampling = true;
+    const samples: WaitSample[] = [];
     const sampledWaits: string[] = [];
     const sampler = (async () => {
-      const claim = CLAIM_STATEMENT.source;
-      const commit = EMBEDDING_COMMIT_STATEMENT?.source ?? "$^";
       while (sampling) {
-        const rows: { pid: number; query: string }[] = await watch`
-          select pid, left(query, 200) as query from pg_stat_activity
-          where wait_event_type = 'Lock' and wait_event = 'transactionid'
-            and (query ~* ${claim} or query ~* ${commit})`;
-        for (const row of rows) sampledWaits.push(`${isoOf(nowMicros())} pid ${row.pid}: ${row.query}`);
+        const rows: (WaitSample & { wait_event: string | null; query: string })[] = await watch`
+          select (extract(epoch from clock_timestamp()) * 1000000)::float8 as at_us, pid,
+                 floor(extract(epoch from backend_start))::float8 as session_start_s,
+                 wait_event_type, wait_event, left(query, 200) as query
+          from pg_stat_activity
+          where datname = current_database() and pid <> pg_backend_pid()
+            and xact_start < clock_timestamp() - interval '500 milliseconds'`;
+        for (const row of rows) {
+          samples.push({ at_us: row.at_us, pid: row.pid, session_start_s: row.session_start_s, wait_event_type: row.wait_event_type });
+          if (row.wait_event_type === "Lock" && row.wait_event === "transactionid" && executionStatement(row.query) !== null)
+            sampledWaits.push(`${isoOf(row.at_us)} pid ${row.pid}: ${row.query}`);
+        }
         await Bun.sleep(50);
       }
     })();
     const doc = fixture.docs.find((one) => one.band === "large") ?? fixture.docs[0];
     if (doc === undefined) throw new InputError("the fixture holds no editable document");
     let edit = await timed("no edit", async () => ({ status: 0, text: "", startUs: nowMicros(), endUs: nowMicros() }));
+    let editToken = "";
     for (let attempt = 0; attempt < 3; attempt++) {
       const text = await call(url, "GET", `/api/v1/artifacts/${doc.artifact_id}/text`, bearer);
       const revision = Number(REVISION_PATTERN.exec(stringMember(parseJSON(text.text), "markdown") ?? "")?.[1] ?? -1);
       const request = editRequest(doc.artifact_id, revision, "small case version-insert", LOCK_WAIT_SESSION);
+      // The new revision token is the edit's own value, which its version insert's parameters hold.
+      editToken = revisionToken(revision + 1);
       edit = await timed(`POST ${request.path} r${revision} to r${revision + 1}`, () =>
         call(url, request.method, request.path, bearer, request.body));
       if (edit.status >= 200 && edit.status < 300) break;
@@ -19765,6 +19998,9 @@ async function runSmallCases(flags: Flags): Promise<number> {
           performance.now() >= by) break;
       await Bun.sleep(5000);
     }
+    // A last read after a pause, so each transaction begun in the window has its end in the log.
+    await Bun.sleep(2000);
+    text = await statementLog.read();
     sampling = false;
     await sampler;
     await statementLog.close();
@@ -19774,27 +20010,28 @@ async function runSmallCases(flags: Flags): Promise<number> {
       id: "version-insert",
       fixture_state: `${loadState}; the large editable document ${doc.key} (${doc.bytes} bytes), edited as the load edits it`,
       invocation: edit,
-    }, pathWitness(transactions, "version-insert", edit.started_us, edit.ended_us), LONG_US / 1000));
+    }, invocationWitness(transactions, "version-insert", edit.started_us, edit.ended_us, editToken), LONG_US / 1000, samples));
     cases.push(claimCommitCase({
       id: "claim-commit",
       fixture_state: `${loadState}; the version-insert edit's windows owed embedding, beside the load's`,
       invocation: { what: "the queue's claims and commits from the edit to the case window's end", started_us: edit.started_us, ended_us: nowMicros(), status: null, detail: `statement log from ${new Date(windowStartMs).toISOString()}` },
-    }, statementExecutions(text).filter((execution) => execution.at_ms >= windowStartMs), sampledWaits));
+    }, statementExecutions(text).filter((execution) => execution.at_ms >= windowStartMs), transactions, sampledWaits, samples));
     cases.push(boundedCase({
       id: "search-coverage",
       fixture_state: `${loadState}; recorded for the census, under the route's own 10 s bound`,
       invocation: coverage,
-    }, pathWitness(transactions, "search-coverage", coverage.started_us, coverage.ended_us), 10_000));
-    const meaning = pathWitness(transactions, "meaning-search", search.started_us, search.ended_us);
+    }, invocationWitness(transactions, "search-coverage", coverage.started_us, coverage.ended_us), 10_000, samples));
+    const meaning = invocationWitness(transactions, "meaning-search", search.started_us, search.ended_us, query);
     const searchCase = boundedCase({
       id: "search-exclusion",
       fixture_state: `${loadState}; the fixture's first search query`,
       invocation: search,
-    }, meaning, Number.POSITIVE_INFINITY);
-    if (meaning !== null && meaning.length_ms >= 2500) {
+    }, meaning, Number.POSITIVE_INFINITY, samples);
+    const opened = meaning.witness === null ? null : meaning.witness.last_ms - meaning.witness.first_ms;
+    if (opened !== null && opened >= 2500) {
       // A search by meaning of 2.5 s or more must carry its evidence line, tied by its backend and
       // virtual transaction, naming its initiating search (Verification v25).
-      const [pid, rest] = meaning.key.split("@");
+      const [pid, rest] = (meaning.witness?.key ?? "").split("@");
       const [start, vxid] = (rest ?? "").split("#");
       const tied = [...evidencePathsOf(readIfPresent(serverLog) ?? "")].some(([tx, initiating]) => {
         const match = /^(\d+)@(\d+)#(.+)$/.exec(tx);
@@ -19803,11 +20040,14 @@ async function runSmallCases(flags: Flags): Promise<number> {
       });
       if (!tied) {
         searchCase.verdict = "fail";
-        searchCase.reasons.push(`its ${meaning.length_ms} ms search by meaning carries no evidence line naming its initiating search`);
+        searchCase.reasons.push(`its ${opened} ms search by meaning carries no evidence line naming its initiating search`);
       }
+    } else if (searchCase.verdict === "pass") {
+      searchCase.verdict = "unproven";
+      searchCase.reasons.push("its search by meaning stayed open under 2.5 s, so no evidence line was exercised");
     }
     cases.push(searchCase);
-    cases.push(await windowRowDrive(stage, holder, watch, fixture, doc.artifact_id, serverLog, plan));
+    cases.push(await windowRowDrive(stage, holder, watch, fixture, doc.artifact_id, serverLog, plan, cleanups));
     writeFileSync(out, canonical({ cases, sessions }));
     for (const one of cases) console.log(`small case ${one.id}: ${one.verdict}${one.reasons.length === 0 ? "" : `: ${one.reasons.join("; ")}`}`);
     return 0;
@@ -19817,90 +20057,114 @@ async function runSmallCases(flags: Flags): Promise<number> {
   }
 }
 
+/** The statement log of a small case: every statement under WITNESS_LOG_PREFIX, each completion timed. */
+const SMALL_CASE_LOG: Record<string, string> = { ...WITNESS_SETTINGS, log_duration: "on" };
+
 /**
- * windowRowDrive is the embedding window row's no-wait drive (windowRowCase): holder takes one of
- * an ordinary editable document's window rows FOR UPDATE, stage owes its windows at the head of the
- * block-index queue, watch samples every 50 ms for a lock request the holder blocks, and the
- * server's log names each block-index pass; it releases once a pass that began after the debt has
- * ended, then waits for a later pass and a further one, each within a census reach.
+ * windowRowDrive is the embedding window row's no-wait drive (windowRowCase). Holder takes one of an
+ * ordinary editable document's window rows FOR UPDATE; stage owes the document's windows at the head
+ * of the block-index queue and reads the baseline after that write; watch samples every 50 ms for
+ * every ungranted lock request, from the hold through the later pass; and a statement log (log_duration
+ * on) names each transaction that tried this document's window rows. The hold lasts until the
+ * protected pass has ended and for more than 5 s; then a later pass must commit and a further one
+ * pass, each within a census reach.
  */
-async function windowRowDrive(stage: SQL, holder: SQL, watch: SQL, fixture: Fixture, editedDoc: string, serverLog: string, plan: LockPlan): Promise<SmallCase> {
+async function windowRowDrive(stage: SQL, holder: SQL, watch: SQL, fixture: Fixture, editedDoc: string, serverLog: string, plan: LockPlan, cleanups: SiteResources["cleanups"]): Promise<SmallCase> {
   const owner = fixture.docs.find((one) => one.band === "ordinary" && one.artifact_id !== editedDoc) ?? fixture.docs[0];
+  const ownerKey = owner?.artifact_id ?? "";
   const startedUs = nowMicros();
   const stateOf = async (): Promise<WindowState> => {
     const rows: { id: string; xmin: string }[] = await stage`
       select id, xmin::text as xmin from embeddings
-      where kind = 'document_block' and split_part(id, '#', 1) = ${owner?.artifact_id ?? ""} order by id`;
+      where kind = 'document_block' and split_part(id, '#', 1) = ${ownerKey} order by id`;
     const state: { owed: boolean; xmin: string }[] = await stage`
       select windows_owed_at is not null as owed, xmin::text as xmin from document_block_versions
-      where artifact_id = ${owner?.artifact_id ?? ""}::uuid`;
+      where artifact_id = ${ownerKey}::uuid`;
     return { rows, owed: state[0]?.owed === true, state_xmin: state[0]?.xmin ?? null };
   };
-  const passAfter = async (fromUs: number, untilUs: number | null): Promise<PassLine | null> => {
-    const by = performance.now() + plan.census_reach_limit_s * 1000;
-    for (;;) {
-      const found = blockIndexPasses(readIfPresent(serverLog) ?? "").find(
-        (pass) => pass.due_us >= fromUs && (untilUs === null || pass.at_us < untilUs)
-      );
-      if (found !== undefined || performance.now() >= by) return found ?? null;
-      await Bun.sleep(plan.poll_ms);
-    }
-  };
-  const before = await stateOf();
-  await holder.unsafe("begin");
-  const held: { id: string; pid: number }[] = await holder`
-    select id, pg_backend_pid() as pid from embeddings
-    where kind = 'document_block' and split_part(id, '#', 1) = ${owner?.artifact_id ?? ""}
-    order by id limit 1 for update`;
-  const holderPid = held[0]?.pid ?? 0;
-  const staged: { owed_us: number }[] = await stage`
-    update document_block_versions set windows_owed_at = least(clock_timestamp(),
-      (select min(windows_owed_at) from document_block_versions) - interval '1 microsecond')
-    where artifact_id = ${owner?.artifact_id ?? ""}::uuid
-    returning (extract(epoch from clock_timestamp()) * 1000000)::float8 as owed_us`;
-  const stagedUs = staged[0]?.owed_us ?? nowMicros();
-  const ungranted: string[] = [];
+  const statementLog = await openWitnessLog(stage, cleanups, SMALL_CASE_LOG);
+  const ungranted: UngrantedRequest[] = [];
   const gaps: number[] = [];
   let samples = 0;
-  let sampling = held.length > 0;
+  let sampling = true;
+  let sampledUntil = nowMicros();
   const sampler = (async () => {
     let last = nowMicros();
     while (sampling) {
       const rows: { pid: number; locktype: string; mode: string }[] = await watch`
-        select pid, locktype, mode from pg_locks
-        where not granted and ${holderPid}::int = any(pg_blocking_pids(pid))`;
-      for (const row of rows) ungranted.push(`${isoOf(nowMicros())} pid ${row.pid} ${row.locktype} ${row.mode}`);
+        select pid, locktype, mode from pg_locks where not granted`;
       const now = nowMicros();
+      for (const row of rows) ungranted.push({ at_us: now, ...row });
       gaps.push(now - last);
       last = now;
+      sampledUntil = now;
       samples++;
       await Bun.sleep(50);
     }
   })();
-  const heldPass = held.length > 0 ? await passAfter(stagedUs, null) : null;
-  sampling = false;
-  await sampler;
+  const invocationAfter = async (fromUs: number, done: (pass: LoggedInvocation) => Promise<boolean>): Promise<LoggedInvocation | null> => {
+    const by = performance.now() + plan.census_reach_limit_s * 1000;
+    for (;;) {
+      const found = windowInvocations(await statementLog.read(), ownerKey).find((pass) => pass.first_ms * 1000 >= fromUs);
+      if (found !== undefined && (await done(found))) return found;
+      if (performance.now() >= by) return found ?? null;
+      await Bun.sleep(plan.poll_ms * 10);
+    }
+  };
+  const beforeStaging = await stateOf();
+  await holder.unsafe("begin");
+  const held: { id: string }[] = await holder`
+    select id from embeddings
+    where kind = 'document_block' and split_part(id, '#', 1) = ${ownerKey}
+    order by id limit 1 for update`;
+  const heldUs = nowMicros();
+  await stage`
+    update document_block_versions set windows_owed_at = least(clock_timestamp(),
+      (select min(windows_owed_at) from document_block_versions) - interval '1 microsecond')
+    where artifact_id = ${ownerKey}::uuid`;
+  // The no-write baseline is the state after the staging write, which itself gives the state row a
+  // new version.
+  const staged = await stateOf();
+  const protectedPass = held.length === 0
+    ? null
+    : await invocationAfter(heldUs, async (pass) => pass.ended !== null && nowMicros() - heldUs > LONG_US + 1_000_000);
   const during = await stateOf();
   await holder.unsafe("rollback");
   const releasedUs = nowMicros();
-  const laterPass = heldPass === null ? null : await passAfter(releasedUs, null);
+  const laterPass = protectedPass === null
+    ? null
+    : await invocationAfter(releasedUs, async (pass) => pass.ended === "commit" && !(await stateOf()).owed);
   const afterRelease = await stateOf();
-  const furtherPass = laterPass === null ? null : await passAfter(laterPass.at_us, null);
+  sampling = false;
+  await sampler;
+  await statementLog.close();
+  const by = performance.now() + plan.census_reach_limit_s * 1000;
+  let furtherPass: PassLine | null = null;
+  while (laterPass !== null && furtherPass === null && performance.now() < by) {
+    furtherPass = blockIndexPasses(readIfPresent(serverLog) ?? "").find((pass) => pass.due_us >= laterPass.last_ms * 1000) ?? null;
+    if (furtherPass === null) await Bun.sleep(plan.poll_ms * 10);
+  }
   const afterFurther = await stateOf();
   return windowRowCase({
     id: "window-row",
     fixture_state: `the fixture's state under the recipe's load; ordinary editable document ${owner?.key ?? "none"}'s windows, one row held FOR UPDATE and its windows owed at the head of the queue`,
-    invocation: { what: "the running block-index tick's window arm, three passes", started_us: startedUs, ended_us: nowMicros(), status: null, detail: `released at ${isoOf(releasedUs)}` },
+    invocation: { what: "the running block-index tick's window arm, three passes", started_us: startedUs, ended_us: nowMicros(), status: null, detail: `held ${isoOf(heldUs)} to ${isoOf(releasedUs)}` },
   }, {
     held_row: held[0]?.id ?? null,
-    before,
+    before_staging: beforeStaging,
+    staged,
     during,
     after_release: afterRelease,
     after_further: afterFurther,
-    passes: { held: heldPass, later: laterPass, further: furtherPass },
+    held_us: heldUs,
+    released_us: releasedUs,
+    protected_pass: protectedPass,
+    later_pass: laterPass,
+    further_pass: furtherPass,
     ungranted,
     sample_gaps_us: gaps,
     samples,
+    sampled_until_us: sampledUntil,
   });
 }
 
