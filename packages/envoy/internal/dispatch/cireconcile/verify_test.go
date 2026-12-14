@@ -1503,12 +1503,14 @@ func (h *harness) requireNoVerifyRequest(head contracts.CIHead, why string) {
 // head already replaced is deleted unread, and a verify request marks the issue that holds the
 // pull request first, so the check states settler publishes what the record holds there. A push
 // while GitHub answers writes nothing, the final check being made under the lock of the pull
-// request's head, and a push that comes while that lock is held waits until the record and the
-// answer are written. A permanent refusal at a current head marks the issue before the request is
-// deleted, and a verification that is answered marks nothing, its settlement being the listener's.
-// The controls are a verify loop that reads every request's head, under which the first row reads
-// H1; one that writes with no final check, under which the second and third rows write H1's
-// record; and one that marks on every answer, under which the last row is marked.
+// request's head, also where the rows could not be read before GitHub was asked, and a push that
+// comes while that lock is held waits until the record and the answer are written. A permanent
+// refusal at a current head marks the issue before the request is deleted, and a verification that
+// is answered marks nothing, its settlement being the listener's. The controls are a verify loop
+// that reads every request's head, under which the first row reads H1; one that writes with no
+// final check, under which the second and third rows write H1's record; one that writes with no
+// lock where the first read of the rows failed, under which the fourth row writes it; and one that
+// marks on every answer, under which the last row is marked.
 func TestVerifySkipsFormerHeadReadAndMarksHoldingIssues(t *testing.T) {
 	t.Parallel()
 	pull, pushed := head(51), head(5151)
@@ -1598,6 +1600,44 @@ func TestVerifySkipsFormerHeadReadAndMarksHoldingIssues(t *testing.T) {
 
 		h.verifyPass()
 
+		h.requireFormerHead(gitHubRepository, pull.number, pull.sha)
+		state := h.stateAt(gitHubRepository, pull.number, pull.sha)
+		if state == nil {
+			t.Fatal("the former head's record is gone")
+		}
+		if _, written := state.Checks["test"]; written || state.VerifiedRev != 0 {
+			t.Fatalf("the former head's record is %+v, want neither the missed test nor an answer written", state)
+		}
+		h.requireMarks(moved.Load(), map[string]int{issue: 1}, "the verify request whose head became a former head")
+		h.requireNoVerifyRequest(asked, "after the verify pass")
+	})
+
+	t.Run("a push while GitHub answers a verify request whose rows were unreadable before writes nothing", func(t *testing.T) {
+		t.Parallel()
+		h, issue := arrange(t)
+		h.post("check_run", webhookFor("check_run", lint, pull.number), "d1")
+		h.requestVerify(asked)
+		h.hideProofRows()
+		var moved atomic.Int64
+		h.github.onRequest(runsOf(pull), func() {
+			if _, err := h.pool.Exec(h.ctx, `alter table unavailable_pull_request_heads rename to pull_request_heads`); err != nil {
+				t.Errorf("make the rows readable again while GitHub answers: %v", err)
+			}
+			if err := h.pushTo(gitHubRepository, pull.number, pull.sha, pushed.sha); err != nil {
+				t.Errorf("push #%d on while GitHub answers: %v", pull.number, err)
+			}
+			var newest int64
+			if err := h.pool.QueryRow(h.ctx, `select coalesce(max(id), 0) from check_states_owed`).Scan(&newest); err != nil {
+				t.Errorf("read the newest mark: %v", err)
+			}
+			moved.Store(newest)
+		})
+
+		h.verifyPass()
+
+		if requests := h.github.sincePath(0, runsOf(pull)); len(requests) != 1 {
+			t.Fatalf("the verify loop read the head %d times, want once: its first read of the rows failed", len(requests))
+		}
 		h.requireFormerHead(gitHubRepository, pull.number, pull.sha)
 		state := h.stateAt(gitHubRepository, pull.number, pull.sha)
 		if state == nil {

@@ -183,14 +183,22 @@ var errWriteNotLanded = errors.New("the CI store did not take a write of what Gi
 // Neither request of a former head of an open pull request, a head a `synchronize` push replaced
 // (pull_request_former_heads), is read from GitHub: a read request is deleted unread, and a verify
 // request is deleted unanswered once the issues that hold the pull request are marked, so the
-// check states settler publishes what the record holds at that head. A verify request of a head
-// whose pull request Dispatch's row says closed or merged is deleted unanswered too, with no read
-// and no mark, since the final check below would write nothing of it. Dispatch's rows are read
-// under every case spelling of the request's repository, and the row that wins across them decides
-// (authoritativeHead), so a request written in another case is judged by the pull request's row. A
-// head that becomes a former head, or whose pull request closes, while GitHub answers is written
-// nothing: the final check is made under the lock of the pull request's head, which is held across
-// the write of what GitHub answered and of the answer (writeUnderHeadLock).
+// check states settler publishes what the record holds at that head (verifyFormer). Every other
+// verify request is read and answered, a head whose row says its pull request closed, merged or
+// moved on included: the row can lag GitHub, the listener holds the head's claim until Dispatch
+// answers, and only a fresh read of the request's own pull request may stop such an episode
+// (retireObsolete). Dispatch's rows are read under every case spelling of the request's
+// repository, and the row that wins across them decides (authoritativeHead).
+//
+// The rows decide only whether what GitHub answered, and the answer, are written. Both writes are
+// made under the lock of the pull request's head (writeUnderHeadLock), and only where the head's
+// classification by the rows read again under that lock is the one read before the GitHub read.
+// The classification is headStanding's two booleans, current and former, not the row, so a close
+// and a reopen at the same head between the two reads change nothing. A head that became a former
+// head meanwhile is handled as one; any other change writes nothing and leaves the request for the
+// next pass. Where the rows could not be read before the GitHub read, the writes are refused only
+// where the rows under the lock say former; where they cannot be read under the lock either, the
+// writes are still made under it, as a process with no rows makes them.
 //
 // The GitHub calls of a read request count under the CI reconcile's caller kind, ci_reconcile,
 // as the pass's own do, in the rate reading (githubrate). Each answer logs them on its own INFO
@@ -472,16 +480,9 @@ func verifyHeadKey(head contracts.CIHead) string {
 // give up on (verifyFailure). stopped says a rate limit or the pass's own end stopped the read,
 // which is no failure of the head's, and goOn then whether the pass goes on to the next request: a
 // limit on one installation's budget costs that installation's heads alone, and a limit on the
-// App's ends the pass.
-//
-// changed says the head's standing by Dispatch's rows moved while GitHub answered -- its pull
-// request closed, merged, reopened or moved on, or the head became a former head of it (openHead)
-// -- so nothing was written: an answer of a head the read no longer describes would be a false
-// one. A standing that was already so before the read is no change, and its answer is written, as
-// a listener holding such a head waits on it; standing is what the rows said under the lock, which
-// a caller reads where the change itself decides what it does. pull is the head as a complete read
-// reached it, with the token and scope of its installation, for a named-pull read of its pull
-// request (retireObsolete).
+// App's ends the pass. changed says the gate refused the writes (Verify), and standing is what the
+// rows said under the lock. pull is the head as a complete read reached it, with the token and
+// scope of its installation, for a named-pull read of its pull request (retireObsolete).
 type requestedRead struct {
 	what     string
 	err      error
@@ -493,14 +494,10 @@ type requestedRead struct {
 }
 
 // readRequested reads the head a request names from GitHub whole (readWhole) and records what it
-// read (record); then, for a verify request, answered writes the answer. The writes are made only
-// while the head's standing by the row that wins across the case spellings of its repository is
-// the one the caller read before the request's own read began (before), under the lock of the pull
-// request's head held across them and that final check (writeUnderHeadLock), where created is when
-// the request was stored (zero for a verify request, which carries no time): a head whose pull
-// request moved, closed or reopened while GitHub answered is written nothing (changed). A caller
-// that read no standing hands none (before nil), and a Reconciler with no Pool, a test's, has
-// none to read: the writes are then made with no check, as they were before the lock.
+// read (record); then, for a verify request, answered writes the answer, both behind the gate
+// Verify describes. before is the head's classification the caller read before the GitHub read,
+// nil where that read failed. created is when the request was stored, zero for a verify request,
+// which carries no time. A Reconciler with no Pool, a test's, writes with no lock.
 func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head contracts.CIHead, created time.Time, before *headStanding, c *counts, answered func(headAnswer)) requestedRead {
 	token, statuses, err := r.GitHub.RepositoryTokenWithStatuses(ctx, head.Owner, head.Repo)
 	if at := r.stopAt(err, githubapp.AppScope); at != nil {
@@ -542,14 +539,20 @@ func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head cont
 		}
 	}
 	number, err := strconv.Atoi(head.Number)
-	if r.Pool == nil || before == nil || err != nil {
+	if r.Pool == nil || err != nil {
 		write()
 	} else {
 		var standing headStanding
 		wrote, err := r.writeUnderHeadLock(ctx, head.Owner+"/"+head.Repo, number, head.SHA, func(tx pgx.Tx) (bool, error) {
-			var err error
-			standing, err = r.openHead(ctx, tx, head, created)
-			return standing == *before, err
+			read, err := r.openHead(ctx, tx, head, created)
+			if err != nil {
+				return ctx.Err() == nil, ctx.Err()
+			}
+			standing = read
+			if before == nil {
+				return !standing.former, nil
+			}
+			return standing == *before, nil
 		}, write)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -588,13 +591,6 @@ func failure(failures *map[string]verifyFailure, key string, failed verifyFailur
 // head from GitHub for it (readRequested), which a request of an episode given up, of a head that
 // waits out its backoff, or of a former head of an open pull request (openHead), is answered
 // without.
-//
-// A head whose pull request Dispatch's rows say closed, merged or moved on is read and answered
-// like any other: those rows can lag GitHub, the listener holds the head's claim until Dispatch
-// answers, and only a fresh read of the request's own pull request may stop such an episode
-// instead (retireObsolete). What the rows say decides only whether the answer is written: a head
-// whose standing changed while GitHub answered is written nothing, and the next pass reads it
-// again (readRequested).
 func (r *Reconciler) verify(ctx context.Context, writer Writer, request contracts.CIVerifyRequest) (goOn, read bool) {
 	if r.verifyCurrentness[currentnessKey(request)].retired {
 		// The stop committed before an earlier delete failed. Re-check the stream and episode
@@ -632,20 +628,15 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 		// request is written again.
 		return true, false
 	}
-	// The standing the answer's write is held to (readRequested): what the rows say of the head
-	// before GitHub is asked. A read that fails leaves the write unheld, as a process with no
-	// rows writes it, since the listener waits on the answer either way.
 	var standing *headStanding
 	if read, err := r.openHead(ctx, r.Pool, head, time.Time{}); err == nil {
 		if read.former {
-			// A former head of an open pull request: no read of GitHub reaches it (R8), and its
-			// record keeps what it held when the pull request moved on.
 			r.verifyFormer(ctx, writer, request, fields)
 			return true, false
 		}
 		standing = &read
 	} else {
-		r.Logger.Warn("ci verify did not read what a held head stands at; it answers the request with no check of the rows", append(fields, "error", err)...)
+		r.Logger.Warn("ci verify did not read what a held head stands at; it answers the request with no check of the rows before its read", append(fields, "error", err)...)
 	}
 	fail := func(what string, err error) {
 		failed, retry := failure(&r.verifyFailed, key, failed, request.Episode, request.Revision, now, err)
@@ -686,15 +677,10 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 		return true, true
 	}
 	if requested.changed {
-		// The pull request moved on, closed or reopened while GitHub answered: nothing was
-		// written, so no false answer is.
 		if requested.standing.former {
-			// The push that overtook the read left this head a former head of the open pull
-			// request, which no later read reaches: the issues are marked and the request goes.
 			r.verifyFormer(ctx, writer, request, fields)
 			return true, true
 		}
-		// The request stays, and the next pass reads the head again against what the rows say then.
 		r.Logger.Info("ci verify wrote nothing of a head it read: its pull request moved on while GitHub answered", fields...)
 		return true, true
 	}
