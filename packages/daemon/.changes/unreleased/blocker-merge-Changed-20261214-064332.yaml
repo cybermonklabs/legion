@@ -5,14 +5,19 @@ body: |-
   pull requests is open and at least one merged into the default branch of the repository it
   targets, after the blocker was last reopened from `done`. Its pull requests are Dispatch's pull
   request of the issue, the pull-request links on the issue, and the pull requests the daemon
-  records for the issue's task branches. The controller tick reads each blocker's pull requests
-  from Dispatch and GitHub, so the wait ends within one `controller_wake_interval_seconds` of the
-  merge. A pull request the daemon cannot read, a Dispatch that names no pull request of the
-  issue, and an event log the daemon cannot read hold the wait until the blocker is `done`. Until
-  the waiting issue starts, a new pull request or a reopen of the blocker holds it again; once it
-  has started, neither takes its slot. The store migration `20261214041717_blocker_merges` adds
-  the tables `blocker_merges` and `blocker_acceptances`. The tick now reads each open blocker of
-  this project singly as well, since the project listing names no pull request.
+  records for the issue's task branches. For a blocker the daemon runs, it judges the merge from
+  its own pull request records, Dispatch's issue and attribution events, and one read of the
+  blocker's issue and event log while either is unknown. For any other blocker, the controller
+  tick reads its pull requests from Dispatch and GitHub, so the wait ends within one
+  `controller_wake_interval_seconds` of the merge. A pull request the daemon has not read, a
+  Dispatch that names no pull request of the issue, and a reopen history the daemon does not know
+  hold the wait until the blocker is `done`. Until the waiting issue starts, a new pull request or
+  a reopen of the blocker holds it again; the admission pass that starts or resumes an issue past
+  a merged blocker records that, and then neither takes its slot. The store migration
+  `20261214041717_blocker_merges` adds the tables `blocker_merges`, `blocker_tracks`,
+  `blocker_acceptances` and `repository_default_branches`. The tick reads each open blocker of
+  this project that the daemon does not run singly as well, since the project listing names no
+  pull request.
 time: 2026-12-14T06:43:32Z
 custom:
     Issue: INFRA-3570
