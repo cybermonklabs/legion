@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -19,6 +20,9 @@ import (
 
 const recipientPreference = `return=representation; include="dispatch-recipients"`
 const canonicalWriteValueHeader = "Dispatch-Canonical-Write-Value"
+
+// The space-bearing prefix is stripped by deployed readers before they copy stored headers.
+const storedWriteRecipients = storedSuccessorValue + "write recipients"
 
 const writeRecipientAnswerDescription = "The optional write_recipients member names receiving people, sessions and addressed roles. " +
 	"It is a write-time routing snapshot, not a delivery receipt. A known empty audience means nobody. " +
@@ -188,12 +192,13 @@ func (w *writeRecipientWriter) writeJSON(status int, body any) {
 	}
 	object := len(encoded) > 0 && encoded[0] == '{'
 	// An attempt's answer (writeAttempts) is a keyedAnswer on every write; only one the keyed
-	// layer keeps (followsClient false) answers the canonical form deliverWriteAnswer negotiates.
+	// layer keeps (followsClient false) holds the canonical answer and its recipients, which
+	// deliverWriteAnswer negotiates.
 	answer, keyed := w.ResponseWriter.(*keyedAnswer)
 	keyed = keyed && !answer.followsClient
 	preferred := wantsWriteRecipients(w.request)
 	if !object && !keyed && !preferred {
-		w.Header().Add("Vary", "Prefer")
+		mergeWriteVary(w.Header(), []string{"Prefer"})
 		if status == http.StatusNoContent {
 			w.ResponseWriter.WriteHeader(status)
 		} else {
@@ -222,9 +227,19 @@ func (w *writeRecipientWriter) answerNamed() {
 		WriteJSON(w.ResponseWriter, answer.status, recipientJSON{body: answer.encoded, recipients: recipients})
 		return
 	}
-	w.Header().Add("Vary", "Prefer")
+	mergeWriteVary(w.Header(), []string{"Prefer"})
 	if answer.keyed {
-		w.Header().Set(canonicalWriteValueHeader, http.StatusText(answer.status))
+		w.ResponseWriter.(*keyedAnswer).recipients = recipients
+		if answer.status == http.StatusNoContent {
+			w.ResponseWriter.WriteHeader(answer.status)
+		} else {
+			w.Header().Set("Content-Type", "application/json")
+			w.ResponseWriter.WriteHeader(answer.status)
+			if _, err := w.ResponseWriter.Write(append(answer.encoded, '\n')); err != nil {
+				slog.Warn("dispatch: write json failed", "error", err)
+			}
+		}
+		return
 	}
 	if answer.preferred {
 		w.Header().Set("Preference-Applied", recipientPreference)
@@ -448,59 +463,95 @@ func (s *server) addRecordedWriteRecipients(ctx context.Context, event model.Eve
 	return nil
 }
 
+func takeStoredWriteRecipients(headers http.Header) *model.WriteRecipients {
+	values := headers[storedWriteRecipients]
+	delete(headers, storedWriteRecipients)
+	var recipients *model.WriteRecipients
+	if len(values) == 1 {
+		_ = json.Unmarshal([]byte(values[0]), &recipients)
+	}
+	return recipients
+}
+
+// mergeWriteVary adds each member of lines to header's Vary unless a member of the same name,
+// in any case, is there already. Each member stands on a line of its own, so the members the
+// layers outside the answer named (compressAnswers, varyOnDisplayTrees) stay as they are.
+func mergeWriteVary(header http.Header, lines []string) {
+	var members []string
+	for _, group := range [2][]string{header.Values("Vary"), lines} {
+		for _, line := range group {
+			for member := range strings.SplitSeq(line, ",") {
+				member = strings.TrimSpace(member)
+				if member != "" && !slices.ContainsFunc(members, func(existing string) bool {
+					return strings.EqualFold(existing, member)
+				}) {
+					members = append(members, member)
+				}
+			}
+		}
+	}
+	if len(members) > 0 {
+		header["Vary"] = members
+	}
+}
+
 // deliverWriteAnswer applies representation negotiation after the keyed layer stored its
-// canonical answer. Prefer is not part of a write's identity or recovery point. The answer's
-// headers go on the client's as copyAnswerHeaders puts them, so the Vary values the layers outside
-// the answer named stay.
-func deliverWriteAnswer(w http.ResponseWriter, r *http.Request, status int, headers http.Header, body []byte) error {
-	canonical := headers.Get(canonicalWriteValueHeader)
-	copyAnswerHeaders(w.Header(), headers)
+// canonical answer and its recipients. Prefer is not part of a write's identity or recovery
+// point. The answer's headers go on the client's, its Vary merged into the client's
+// (mergeWriteVary), and the layer's own markers stay off the client's answer.
+func deliverWriteAnswer(w http.ResponseWriter, r *http.Request, status int, headers http.Header, body []byte, recipients *model.WriteRecipients) error {
+	for key, values := range headers {
+		switch {
+		case strings.EqualFold(key, canonicalWriteValueHeader), key == storedWriteRecipients:
+		case strings.EqualFold(key, "Vary"):
+			mergeWriteVary(w.Header(), values)
+		default:
+			w.Header()[key] = values
+		}
+	}
 	w.Header().Del(canonicalWriteValueHeader)
-	if canonical != "" {
-		addVary(w.Header(), "Prefer")
+	nonObject := status >= 200 && status < 300 &&
+		(status == http.StatusNoContent || recipients != nil || bytes.HasPrefix(bytes.TrimSpace(body), []byte("[")))
+	if nonObject {
+		mergeWriteVary(w.Header(), []string{"Prefer"})
+		w.Header().Del("Preference-Applied")
 		if wantsWriteRecipients(r) {
-			w.Header().Set("Preference-Applied", recipientPreference)
-		} else {
-			w.Header().Del("Preference-Applied")
-			if canonical == http.StatusText(http.StatusNoContent) {
-				w.Header().Del("Content-Type")
-				w.WriteHeader(http.StatusNoContent)
-				return nil
+			if recipients == nil {
+				recipients = &model.WriteRecipients{Items: []model.WriteRecipient{}, EventIDs: []int64{}}
 			}
-			var envelope struct {
-				Value json.RawMessage `json:"value"`
+			value := json.RawMessage(body)
+			if status == http.StatusNoContent {
+				status, value = http.StatusOK, json.RawMessage("null")
 			}
-			if err := json.Unmarshal(body, &envelope); err != nil {
+			encoded, err := json.Marshal(writeValueResponse{Value: value, writeRecipientFields: writeRecipientFields{Recipients: recipients}})
+			if err != nil {
 				return err
 			}
-			body = envelope.Value
+			body = append(encoded, '\n')
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Del("Content-Length")
+			w.Header().Set("Preference-Applied", recipientPreference)
 		}
 	}
 	w.WriteHeader(status)
+	if status == http.StatusNoContent {
+		return nil
+	}
 	_, err := w.Write(body)
 	return err
 }
 
 // copyAnswerHeaders puts an answer's headers on the client's. Each header but Vary replaces the
 // client's. Vary is not replaced: the layers outside the answer (compressAnswers, varyOnDisplayTrees)
-// named on the client's header what every answer's body depends on, so each Vary value of the
-// answer that the client's header lacks is added, and none of theirs is replaced.
+// named on the client's header what every answer's body depends on, so the answer's Vary members
+// join the client's (mergeWriteVary), and none of theirs is replaced.
 func copyAnswerHeaders(client, answer http.Header) {
 	for key, values := range answer {
-		if key != "Vary" {
-			client[key] = values
+		if strings.EqualFold(key, "Vary") {
+			mergeWriteVary(client, values)
 			continue
 		}
-		for _, value := range values {
-			addVary(client, value)
-		}
-	}
-}
-
-// addVary adds value to header's Vary unless one of header's Vary lines is exactly value.
-func addVary(header http.Header, value string) {
-	if !slices.Contains(header.Values("Vary"), value) {
-		header.Add("Vary", value)
+		client[key] = values
 	}
 }
 

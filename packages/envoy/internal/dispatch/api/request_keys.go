@@ -993,6 +993,7 @@ type heldRequestKey struct {
 	headers          http.Header
 	linkValues       map[string][]string
 	filePickerUpload filePickerUpload
+	recipients       *model.WriteRecipients
 	response         []byte
 	kept             bool
 	recovery         json.RawMessage
@@ -1439,7 +1440,11 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 	if held.kept && !ended {
 		recordStoredSuccessorValues(r, held.linkValues)
 		body := s.refreshWriteRecipients(r.Context(), held.response)
-		if err := deliverWriteAnswer(w, r, *held.status, held.headers, body); err == nil && held.filePickerUpload.artifactID != "" {
+		recipients := held.recipients
+		if recipients != nil && wantsWriteRecipients(r) {
+			recipients = s.replayedWriteRecipients(r.Context(), recipients)
+		}
+		if err := deliverWriteAnswer(w, r, *held.status, held.headers, body, recipients); err == nil && held.filePickerUpload.artifactID != "" {
 			accesslog.NoteFilePickerUpload(r.Context(), held.filePickerUpload.artifactID, held.filePickerUpload.version)
 		}
 		return
@@ -1651,6 +1656,15 @@ func (s *server) settleRequestKey(
 	defer cancel()
 	headers := withSuccessorValues(r, answer.Header())
 	if response != nil {
+		if answer.recipients != nil {
+			encoded, err := json.Marshal(answer.recipients)
+			if err != nil {
+				slog.Error("dispatch: store a keyed request's recipients", "error", err)
+				return
+			}
+			headers = maps.Clone(headers)
+			headers[storedWriteRecipients] = []string{string(encoded)}
+		}
 		if artifactID, version := accesslog.FilePickerUpload(r.Context()); artifactID != "" && version > 0 {
 			headers = maps.Clone(headers)
 			headers[storedFilePickerUpload] = []string{artifactID, strconv.Itoa(version)}
@@ -1726,8 +1740,8 @@ func outlivingTheClient(r *http.Request) context.Context {
 
 // keyedAnswer holds a write attempt's answer until the runner chooses it, and a keyed request's
 // chosen answer until the key has stored it. An answer past writeAttemptAnswerHeld passes through
-// as it comes, except a canonical write value (canonicalWriteValueHeader): deliverWriteAnswer
-// first negotiates it from the bytes held and the write that passed the bound. The writer's
+// as it comes, except a canonical write value (one with recipients): deliverWriteAnswer first
+// negotiates it from the bytes held and the write that passed the bound. The writer's
 // headers are its own until delivery, so a discarded attempt leaves no headers and a replay
 // carries the headers the chosen answer kept. Delivery puts them on the client's header as
 // copyAnswerHeaders does, adding to the client's Vary rather than replacing it.
@@ -1743,11 +1757,12 @@ type keyedAnswer struct {
 	passed        bool
 	beforeHeader  func()
 	followsClient bool
+	recipients    *model.WriteRecipients
 }
 
 func (a *keyedAnswer) Header() http.Header {
 	if a.header == nil {
-		a.header = http.Header{}
+		a.header = a.w.Header().Clone()
 	}
 	return a.header
 }
@@ -1777,7 +1792,7 @@ func (a *keyedAnswer) Write(p []byte) (int, error) {
 
 func (a *keyedAnswer) pass(p []byte) (int, error) {
 	a.passed = true
-	if a.Header().Get(canonicalWriteValueHeader) != "" {
+	if a.recipients != nil {
 		body := append(a.body.Bytes(), p...)
 		err := a.deliverBody(body)
 		a.body = bytes.Buffer{}
@@ -1805,12 +1820,12 @@ func (a *keyedAnswer) writeHeader() {
 
 // deliverBody puts the handler's headers, status and body on the client's answer after the
 // writer's hook, as writeHeader does, through deliverWriteAnswer, which answers a canonical value
-// (canonicalWriteValueHeader) in the representation the client asked for.
+// and its recipients in the representation the client asked for.
 func (a *keyedAnswer) deliverBody(body []byte) error {
 	if a.beforeHeader != nil {
 		a.beforeHeader()
 	}
-	return deliverWriteAnswer(a.w, a.request, a.finalStatus(), a.Header(), body)
+	return deliverWriteAnswer(a.w, a.request, a.finalStatus(), a.Header(), body, a.recipients)
 }
 
 // finalStatus is the status the handler answered, 200 for one that wrote nothing.
@@ -1835,11 +1850,12 @@ func (a *keyedAnswer) deliver() {
 
 func (a *keyedAnswer) transferTo(outer *keyedAnswer) {
 	// The attempt chooses the answer; the keyed layer settles it. Move the buffer
-	// rather than copying the bytes into a second holder.
+	// rather than copying the bytes into a second holder. The recipients move with it, nil
+	// included, so the key and the client get only the chosen attempt's.
 	if a.beforeHeader != nil {
 		a.beforeHeader()
 	}
-	outer.header, outer.status, outer.body = a.header, a.status, a.body
+	outer.header, outer.status, outer.body, outer.recipients = a.header, a.status, a.body, a.recipients
 	a.body = bytes.Buffer{}
 	a.passed = true
 	a.w = outer.w
