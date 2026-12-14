@@ -1,0 +1,756 @@
+//go:build e2e
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func init() {
+	for _, spec := range []struct {
+		id      string
+		method  string
+		pattern string
+	}{
+		{"r11-post-api-v1-delivery-session-groups-name", http.MethodPost, "/api/v1/delivery/session-groups"},
+		{"r11-patch-api-v1-delivery-session-groups-id-name", http.MethodPatch, "/api/v1/delivery/session-groups/{id}"},
+		{"r11-post-api-v2-session-groups-name", http.MethodPost, "/api/v2/session-groups"},
+		{"r11-patch-api-v2-session-groups-id-name", http.MethodPatch, "/api/v2/session-groups/{id}"},
+	} {
+		registerIdentifierEntryBuilder(
+			spec.id,
+			identifierEntryKey{Method: spec.method, Pattern: spec.pattern, Field: "name", Branch: "default"},
+			fieldRowStandardForms,
+			fieldRowBuildSessionGroup,
+		)
+	}
+
+	for _, spec := range []struct {
+		id      string
+		method  string
+		pattern string
+		field   string
+	}{
+		{"r12-post-api-v1-delivery-session-groups-sessions", http.MethodPost, "/api/v1/delivery/session-groups", "sessions[]"},
+		{"r12-patch-api-v1-delivery-session-groups-id-add", http.MethodPatch, "/api/v1/delivery/session-groups/{id}", "add[]"},
+		{"r12-patch-api-v1-delivery-session-groups-id-remove", http.MethodPatch, "/api/v1/delivery/session-groups/{id}", "remove[]"},
+		{"r12-post-api-v2-session-groups-sessions", http.MethodPost, "/api/v2/session-groups", "sessions[]"},
+		{"r12-patch-api-v2-session-groups-id-add", http.MethodPatch, "/api/v2/session-groups/{id}", "add[]"},
+		{"r12-patch-api-v2-session-groups-id-remove", http.MethodPatch, "/api/v2/session-groups/{id}", "remove[]"},
+	} {
+		registerIdentifierEntryBuilder(
+			spec.id,
+			identifierEntryKey{Method: spec.method, Pattern: spec.pattern, Field: spec.field, Branch: "default"},
+			fieldRowStandardForms,
+			fieldRowBuildSessionGroup,
+		)
+	}
+
+	for _, spec := range []struct {
+		id      string
+		pattern string
+		field   string
+	}{
+		{"r13-post-api-v1-deploys-url", "/api/v1/deploys", "url"},
+		{"r13-post-api-v1-deploys-config-fingerprint", "/api/v1/deploys", "config_fingerprint"},
+		{"r13-post-api-v2-deploys-url", "/api/v2/deploys", "url"},
+		{"r13-post-api-v2-deploys-config-fingerprint", "/api/v2/deploys", "config_fingerprint"},
+	} {
+		registerIdentifierEntryBuilder(
+			spec.id,
+			identifierEntryKey{Method: http.MethodPost, Pattern: spec.pattern, Field: spec.field, Branch: "default"},
+			fieldRowStandardForms,
+			fieldRowBuildDeploy,
+		)
+		registerIdentifierGitHubEntries(spec.id)
+	}
+
+	for _, ver := range []struct {
+		prefix  string
+		pattern string
+	}{
+		{"v1", "/api/v1/settings/delivery"},
+		{"v2", "/api/v2/settings/delivery"},
+	} {
+		for _, field := range []struct {
+			slug  string
+			field string
+		}{
+			{"deploy-workflow-path", "deploy_workflow_path"},
+			{"pr-checks-workflow-path", "pr_checks_workflow_path"},
+			{"production-apply-step-name", "production_apply_step_name"},
+			{"staging-e2e-job-name", "staging_e2e_job_name"},
+			{"staging-apply-job-name", "staging_apply_job_name"},
+			{"pr-checks-rollup-job-name", "pr_checks_rollup_job_name"},
+			{"production-job-names", "production_job_names[]"},
+			{"population-authors", "population_authors[]"},
+			{"excluded-repos", "excluded_repos[]"},
+		} {
+			id := fmt.Sprintf("r14-put-api-%s-settings-delivery-%s", ver.prefix, field.slug)
+			registerIdentifierEntryBuilder(
+				id,
+				identifierEntryKey{Method: http.MethodPut, Pattern: ver.pattern, Field: field.field, Branch: "default"},
+				fieldRowStandardForms,
+				fieldRowBuildDeliverySettings,
+			)
+			registerIdentifierGitHubEntries(id)
+		}
+	}
+
+	for _, spec := range []struct {
+		id      string
+		pattern string
+	}{
+		{"r15-post-api-v1-broadcasts-session-ids", "/api/v1/broadcasts"},
+		{"r15-post-api-v2-broadcasts-session-ids", "/api/v2/broadcasts"},
+	} {
+		registerIdentifierEntryBuilder(
+			spec.id,
+			identifierEntryKey{Method: http.MethodPost, Pattern: spec.pattern, Field: "session_ids[]", Branch: "default"},
+			fieldRowStandardForms,
+			fieldRowBuildBroadcast,
+		)
+	}
+
+	registerIdentifierEntryBuilder(
+		"r16-put-api-v1-me-issues-key-state-dismissed",
+		identifierEntryKey{Method: http.MethodPut, Pattern: "/api/v1/me/issues/{key}/state", Field: "dismissed[]", Branch: "default"},
+		fieldRowStandardForms,
+		fieldRowBuildDismissed,
+	)
+
+	registerIdentifierEntryBuilder(
+		"r17-patch-api-v2-me-marks-kind-id-pinned-items-kind-issue",
+		identifierEntryKey{Method: http.MethodPatch, Pattern: "/api/v2/me/marks/{kind}/{id}", Field: "pinned_items[]", Branch: "kind:issue"},
+		fieldRowStandardForms,
+		fieldRowBuildPinnedItems,
+	)
+	registerIdentifierEntryBuilder(
+		"r17-patch-api-v2-me-marks-items-pinned-items-items-issue",
+		identifierEntryKey{Method: http.MethodPatch, Pattern: "/api/v2/me/marks", Field: "items[].pinned_items[]", Branch: "items:issue"},
+		fieldRowStandardForms,
+		fieldRowBuildPinnedItems,
+	)
+
+	for _, spec := range []struct {
+		id      string
+		pattern string
+	}{
+		{"r18-post-api-v1-agents-session-id-interrupts-turn-id", "/api/v1/agents/{session_id}/interrupts"},
+		{"r18-post-api-v2-agents-session-id-interrupts-turn-id", "/api/v2/agents/{session_id}/interrupts"},
+	} {
+		registerIdentifierEntryBuilder(
+			spec.id,
+			identifierEntryKey{Method: http.MethodPost, Pattern: spec.pattern, Field: "turn_id", Branch: "default"},
+			fieldRowStandardForms,
+			fieldRowBuildInterrupt,
+		)
+	}
+
+	registerIdentifierEntryBuilder(
+		"r19-put-api-v1-issues-key-design-gates-gates-artifact-id",
+		identifierEntryKey{Method: http.MethodPut, Pattern: "/api/v1/issues/{key}/design-gates", Field: "gates[].artifact_id", Branch: "default"},
+		fieldRowStandardForms,
+		fieldRowBuildDesignGates,
+	)
+	registerIdentifierEntryBuilder(
+		"r19-patch-api-v2-issues-key-design-gates-artifact-id-plain",
+		identifierEntryKey{Method: http.MethodPatch, Pattern: "/api/v2/issues/{key}", Field: "design_gates[].artifact_id", Branch: "plain"},
+		fieldRowStandardForms,
+		fieldRowBuildDesignGates,
+	)
+
+	for _, spec := range []struct {
+		id      string
+		pattern string
+		branch  string
+	}{
+		{"r20-put-api-v1-projects-key-controller-session-daemon", "/api/v1/projects/{key}/controller", "daemon"},
+		{"r20-put-api-v1-projects-key-controller-session-non-daemon", "/api/v1/projects/{key}/controller", "non-daemon"},
+		{"r20-put-api-v2-projects-key-controller-session-daemon", "/api/v2/projects/{key}/controller", "daemon"},
+		{"r20-put-api-v2-projects-key-controller-session-non-daemon", "/api/v2/projects/{key}/controller", "non-daemon"},
+	} {
+		registerIdentifierEntryBuilder(
+			spec.id,
+			identifierEntryKey{Method: http.MethodPut, Pattern: spec.pattern, Field: "session", Branch: spec.branch},
+			fieldRowStandardForms,
+			fieldRowBuildProjectController,
+		)
+	}
+
+	for _, spec := range []struct {
+		id      string
+		pattern string
+		branch  string
+		forms   []string
+	}{
+		{"r21-post-api-v1-issues-key-results-screenshots-recording", "/api/v1/issues/{key}/results", "recording", fieldRowScreenshotForms},
+		{"r21-post-api-v2-issues-key-results-screenshots-recording", "/api/v2/issues/{key}/results", "recording", fieldRowScreenshotForms},
+		{"r21-post-api-v1-issues-key-results-dry-run-screenshots-dry-run", "/api/v1/issues/{key}/results/dry-run", "dry-run", fieldRowStandardForms},
+		{"r21-post-api-v2-issues-key-results-dry-run-screenshots-dry-run", "/api/v2/issues/{key}/results/dry-run", "dry-run", fieldRowStandardForms},
+	} {
+		registerIdentifierEntryBuilder(
+			spec.id,
+			identifierEntryKey{Method: http.MethodPost, Pattern: spec.pattern, Field: "screenshots[]", Branch: spec.branch},
+			spec.forms,
+			fieldRowBuildResultScreenshots,
+		)
+	}
+}
+
+func fieldRowBuildSessionGroup(t *testing.T, env *identifierCaseEnv, entry identifierInventoryEntry, form string) identifierBuiltRequest {
+	t.Helper()
+	left, right := fieldRowTokens(entry.ID + "-" + form)
+	sent := fieldRowFormValue(form, left, right)
+	trimmed := strings.TrimSpace(sent)
+	basePath := "/api/v1/delivery/session-groups"
+	if entry.Version == 2 {
+		basePath = "/api/v2/session-groups"
+	}
+
+	warnField := strings.TrimSuffix(entry.Field, "[]")
+	tag := fieldRowHashString(entry.ID + "|" + form)[:10]
+	var path string
+	var bodyMap map[string]any
+	var groupID string
+
+	if entry.Method == http.MethodPost {
+		path = basePath
+		name := "grp-" + tag
+		sessions := []string{"ses-base-" + tag}
+		if entry.Field == "name" {
+			name = sent
+		} else {
+			sessions = []string{sent}
+		}
+		bodyMap = map[string]any{
+			"name":     name,
+			"sessions": sessions,
+			"actor":    map[string]string{"kind": "session", "id": idRefSharedAgentSess},
+		}
+	} else {
+		kept := "ses-kept-" + tag
+		seedSessions := []string{kept}
+		if entry.Field == "remove[]" && trimmed != "" {
+			seedSessions = append(seedSessions, trimmed)
+		}
+		groupID = fieldRowCreateSessionGroup(t, env.Stack, "grp-edit-"+tag, seedSessions)
+		path = basePath + "/" + groupID
+		bodyMap = map[string]any{
+			"actor": map[string]string{"kind": "session", "id": idRefSharedAgentSess},
+		}
+		switch entry.Field {
+		case "name":
+			bodyMap["name"] = sent
+		case "add[]":
+			bodyMap["add"] = []string{sent}
+		case "remove[]":
+			bodyMap["remove"] = []string{sent}
+		}
+	}
+
+	payload, err := json.Marshal(bodyMap)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req := identifierBuiltRequest{
+		Method:               entry.Method,
+		Path:                 path,
+		Body:                 string(payload),
+		Credential:           credPersonalPerson,
+		IdempotencyKey:       fieldRowIdemKey(entry, form, env.Seq),
+		SideTokens:           fieldRowSideTokens(entry.Field, form, left, right),
+		ExtraTables:          []string{"delivery_session_groups", "delivery_session_group_members"},
+		ExpectWarning:        fieldRowIsLoneCRForm(form),
+		ExpectedWarningRoute: entry.Method + " " + entry.Pattern,
+		ExpectedWarningField: warnField,
+		AfterComparison:      fieldRowBindDynamicResponse,
+	}
+
+	if form != "only" && fieldRowIsLoneCRForm(form) {
+		req.AfterWarningWrite = func(t *testing.T, stack *identifierRoleStack, ans httpAnswer) {
+			t.Helper()
+			id := groupID
+			if id == "" {
+				var out struct {
+					ID string `json:"id"`
+				}
+				if err := json.Unmarshal(ans.body, &out); err != nil || out.ID == "" {
+					t.Fatalf("W decode session group: err=%v body=%s", err, string(ans.body))
+				}
+				id = out.ID
+			}
+			switch entry.Field {
+			case "name":
+				fieldRowAssertWarningRowExists(t, stack,
+					`SELECT COUNT(*) FROM delivery_session_groups WHERE id = $1::uuid AND name = $2`,
+					id, trimmed)
+			case "sessions[]", "add[]":
+				fieldRowAssertWarningRowExists(t, stack,
+					`SELECT COUNT(*) FROM delivery_session_group_members WHERE group_id = $1::uuid AND session_id = $2`,
+					id, trimmed)
+			case "remove[]":
+				var n int
+				if err := stack.Pool.QueryRow(context.Background(),
+					`SELECT COUNT(*) FROM delivery_session_group_members WHERE group_id = $1::uuid AND session_id = $2`,
+					id, trimmed).Scan(&n); err != nil || n != 0 {
+					t.Fatalf("W group remove did not delete member: count=%d err=%v", n, err)
+				}
+			}
+		}
+	}
+	return req
+}
+
+func fieldRowBuildDeploy(t *testing.T, env *identifierCaseEnv, entry identifierInventoryEntry, form string) identifierBuiltRequest {
+	t.Helper()
+	left, right := fieldRowTokens(entry.ID + "-" + form)
+	sent := fieldRowFormValue(form, left, right)
+	prog := "dep-" + fieldRowHashString(entry.ID + "|" + form)[:16]
+	body := map[string]any{
+		"repo":               fieldRowGitHubRepo,
+		"program":            prog,
+		"commit":             fieldRowGitHubCommit,
+		"url":                "https://deploys.example.test/runs/" + prog,
+		"config_fingerprint": "fp-" + prog,
+	}
+	body[entry.Field] = sent
+	payload, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := identifierBuiltRequest{
+		Method:               http.MethodPost,
+		Path:                 entry.Pattern,
+		Body:                 string(payload),
+		Credential:           credPersonCookie,
+		IdempotencyKey:       fieldRowIdemKey(entry, form, env.Seq),
+		SideTokens:           fieldRowSideTokens(entry.Field, form, left, right),
+		ExtraTables:          []string{"deploys"},
+		ExpectWarning:        fieldRowIsLoneCRForm(form),
+		ExpectedWarningRoute: "POST " + entry.Pattern,
+		ExpectedWarningField: entry.Field,
+		AfterComparison:      fieldRowBindDynamicResponse,
+	}
+	if fieldRowIsLoneCRForm(form) {
+		req.AfterWarningWrite = func(t *testing.T, stack *identifierRoleStack, ans httpAnswer) {
+			t.Helper()
+			fieldRowAssertWarningRowExists(t, stack,
+				`SELECT COUNT(*) FROM deploys WHERE repo = $1 AND program = $2 AND `+entry.Field+` = $3`,
+				fieldRowGitHubRepo, prog, sent)
+		}
+	}
+	return req
+}
+
+func fieldRowBuildDeliverySettings(t *testing.T, env *identifierCaseEnv, entry identifierInventoryEntry, form string) identifierBuiltRequest {
+	t.Helper()
+	left, right := fieldRowTokens(entry.ID + "-" + form)
+	sent := fieldRowFormValue(form, left, right)
+	body := fieldRowDeliverySettingsPayload(entry.Field, sent)
+	payload, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	warnField := strings.TrimSuffix(entry.Field, "[]")
+	req := identifierBuiltRequest{
+		Method:               http.MethodPut,
+		Path:                 entry.Pattern,
+		Body:                 string(payload),
+		Credential:           credPersonCookie,
+		SideTokens:           fieldRowSideTokens(entry.Field, form, left, right),
+		ExtraTables:          []string{"delivery_settings"},
+		ExpectWarning:        fieldRowIsLoneCRForm(form),
+		ExpectedWarningRoute: "PUT " + entry.Pattern,
+		ExpectedWarningField: warnField,
+		AfterComparison:      fieldRowBindDynamicResponse,
+	}
+	compatOnly := form == "only" && (entry.Field == "deploy_workflow_path" || entry.Field == "pr_checks_workflow_path" || entry.Field == "production_job_names[]")
+	if fieldRowIsLoneCRForm(form) && !compatOnly {
+		req.AfterWarningWrite = func(t *testing.T, stack *identifierRoleStack, ans httpAnswer) {
+			t.Helper()
+			col := warnField
+			if form == "only" && strings.HasSuffix(col, "_name") {
+				var isNull bool
+				if err := stack.Pool.QueryRow(context.Background(), `SELECT `+col+` IS NULL FROM delivery_settings`).Scan(&isNull); err != nil || !isNull {
+					t.Fatalf("W optional %s only-CR should store NULL: isNull=%v err=%v", col, isNull, err)
+				}
+				return
+			}
+			want := sent
+			if col == "production_job_names" || strings.HasSuffix(col, "_name") {
+				want = strings.TrimSpace(sent)
+			}
+			var got string
+			if err := stack.Pool.QueryRow(context.Background(), `SELECT array_to_string(array[`+col+`]::text[], '|') FROM delivery_settings`).Scan(&got); err != nil {
+				t.Fatalf("W read delivery_settings.%s: %v", col, err)
+			}
+			if got != want {
+				t.Fatalf("W delivery_settings.%s sha=%s, want sha=%s", col, fieldRowHashString(got)[:12], fieldRowHashString(want)[:12])
+			}
+		}
+	}
+	return req
+}
+
+func fieldRowBuildBroadcast(t *testing.T, env *identifierCaseEnv, entry identifierInventoryEntry, form string) identifierBuiltRequest {
+	t.Helper()
+	left, right := fieldRowTokens(entry.ID + "-" + form)
+	sent := fieldRowFormValue(form, left, right)
+	const liveSession = "idref-field-bcast-live"
+	fieldRowRegisterLiveSession(t, env.Stack, liveSession, "Row15 Broadcast Target")
+
+	payload, err := json.Marshal(map[string]any{
+		"body":        fmt.Sprintf("Row15 broadcast %s %s", entry.ID, form),
+		"delivery":    "btw",
+		"session_ids": []string{liveSession, sent},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := identifierBuiltRequest{
+		Method:               http.MethodPost,
+		Path:                 entry.Pattern,
+		Body:                 string(payload),
+		Credential:           credPersonCookie,
+		IdempotencyKey:       fieldRowIdemKey(entry, form, env.Seq),
+		SideTokens:           fieldRowSideTokens("session_ids[]", form, left, right),
+		ExtraTables:          []string{"broadcasts", "messages", "message_deliveries"},
+		ExpectWarning:        fieldRowIsLoneCRForm(form),
+		ExpectedWarningRoute: "POST " + entry.Pattern,
+		ExpectedWarningField: "session_ids",
+		AfterComparison: func(t *testing.T, built *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder) {
+			t.Helper()
+			var l, r struct {
+				ID string `json:"id"`
+			}
+			if json.Unmarshal(leftAns.body, &l) == nil && l.ID != "" {
+				fieldRowAwaitBroadcastDeliveries(t, leftStack, l.ID)
+			}
+			if json.Unmarshal(rightAns.body, &r) == nil && r.ID != "" {
+				fieldRowAwaitBroadcastDeliveries(t, rightStack, r.ID)
+			}
+			fieldRowBindDynamicResponse(t, built, leftStack, rightStack, leftAns, rightAns, binder)
+		},
+	}
+	if fieldRowIsLoneCRForm(form) {
+		req.AfterWarningWrite = func(t *testing.T, stack *identifierRoleStack, ans httpAnswer) {
+			t.Helper()
+			var out struct {
+				ID string `json:"id"`
+			}
+			if err := json.Unmarshal(ans.body, &out); err != nil || out.ID == "" {
+				t.Fatalf("W decode broadcast: err=%v body=%s", err, string(ans.body))
+			}
+			fieldRowAwaitBroadcastDeliveries(t, stack, out.ID)
+			fieldRowAssertWarningRowExists(t, stack, `SELECT COUNT(*) FROM broadcasts WHERE id = $1::uuid`, out.ID)
+		}
+	}
+	return req
+}
+
+func fieldRowBuildDismissed(t *testing.T, env *identifierCaseEnv, entry identifierInventoryEntry, form string) identifierBuiltRequest {
+	t.Helper()
+	left, right := fieldRowTokens(entry.ID + "-" + form)
+	sent := fieldRowFormValue(form, left, right)
+	project := fieldRowIsolatedProject(t, env.Stack, entry.ID, form)
+	issueKey, _ := fieldRowCreateIssue(t, env.Stack, project, fmt.Sprintf("Row16 dismissed %s", form))
+	payload, err := json.Marshal(map[string]any{
+		"dismissed": []string{sent},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := identifierBuiltRequest{
+		Method:               http.MethodPut,
+		Path:                 "/api/v1/me/issues/" + issueKey + "/state",
+		Body:                 string(payload),
+		Credential:           credPersonalPerson,
+		SideTokens:           fieldRowSideTokens("dismissed[]", form, left, right),
+		ExtraTables:          []string{"user_issue_state"},
+		ExpectWarning:        fieldRowIsLoneCRForm(form),
+		ExpectedWarningRoute: "PUT /api/v1/me/issues/{key}/state",
+		ExpectedWarningField: "dismissed",
+		AfterComparison:      fieldRowBindDynamicResponse,
+	}
+	if fieldRowIsLoneCRForm(form) {
+		req.AfterWarningWrite = func(t *testing.T, stack *identifierRoleStack, ans httpAnswer) {
+			t.Helper()
+			fieldRowAssertWarningRowExists(t, stack,
+				`SELECT COUNT(*) FROM user_issue_state WHERE issue_key = $1 AND dismissed->>0 = $2`,
+				issueKey, sent)
+		}
+	}
+	return req
+}
+
+func fieldRowBuildPinnedItems(t *testing.T, env *identifierCaseEnv, entry identifierInventoryEntry, form string) identifierBuiltRequest {
+	t.Helper()
+	left, right := fieldRowTokens(entry.ID + "-" + form)
+	sent := fieldRowFormValue(form, left, right)
+	project := fieldRowIsolatedProject(t, env.Stack, entry.ID, form)
+	issueKey, _ := fieldRowCreateIssue(t, env.Stack, project, fmt.Sprintf("Row17 pinned %s %s", entry.Branch, form))
+
+	var path string
+	var bodyMap map[string]any
+	if entry.Branch == "items:issue" {
+		path = "/api/v2/me/marks"
+		bodyMap = map[string]any{
+			"items": []map[string]any{
+				{"kind": "issue", "id": issueKey, "pinned_items": []string{sent}},
+			},
+		}
+	} else {
+		path = "/api/v2/me/marks/issue/" + issueKey
+		bodyMap = map[string]any{
+			"pinned_items": []string{sent},
+		}
+	}
+	payload, err := json.Marshal(bodyMap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := identifierBuiltRequest{
+		Method:               http.MethodPatch,
+		Path:                 path,
+		Body:                 string(payload),
+		Credential:           credPersonalPerson,
+		IdempotencyKey:       fieldRowIdemKey(entry, form, env.Seq),
+		SideTokens:           fieldRowSideTokens(entry.Field, form, left, right),
+		ExtraTables:          []string{"user_issue_state"},
+		ExpectWarning:        fieldRowIsLoneCRForm(form),
+		ExpectedWarningRoute: "PATCH " + entry.Pattern,
+		ExpectedWarningField: "pinned_items",
+		AfterComparison:      fieldRowBindDynamicResponse,
+	}
+	if fieldRowIsLoneCRForm(form) {
+		req.AfterWarningWrite = func(t *testing.T, stack *identifierRoleStack, ans httpAnswer) {
+			t.Helper()
+			fieldRowAssertWarningRowExists(t, stack,
+				`SELECT COUNT(*) FROM user_issue_state WHERE issue_key = $1 AND dismissed->>0 = $2`,
+				issueKey, sent)
+		}
+	}
+	return req
+}
+
+func fieldRowBuildInterrupt(t *testing.T, env *identifierCaseEnv, entry identifierInventoryEntry, form string) identifierBuiltRequest {
+	t.Helper()
+	left, right := fieldRowTokens(entry.ID + "-" + form)
+	sent := fieldRowFormValue(form, left, right)
+	sessionID := fieldRowDeterministicUUID("row18-interrupt|" + entry.ID)
+	fieldRowEnsureInterruptResponder(t, env.Stack, sessionID)
+
+	beforeLen := len(env.Stack.Process.Output.String())
+	path := fmt.Sprintf("/api/v%d/agents/%s/interrupts", entry.Version, sessionID)
+	payload, err := json.Marshal(map[string]any{
+		"turn_id": sent,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := identifierBuiltRequest{
+		Method:               http.MethodPost,
+		Path:                 path,
+		Body:                 string(payload),
+		Credential:           credPersonalPerson,
+		IdempotencyKey:       fieldRowIdemKey(entry, form, env.Seq),
+		SideTokens:           fieldRowSideTokens("turn_id", form, left, right),
+		ExtraTables:          []string{"messages", "message_deliveries"},
+		ExpectWarning:        fieldRowIsLoneCRForm(form),
+		ExpectedWarningRoute: "POST " + entry.Pattern,
+		ExpectedWarningField: "turn_id",
+		AfterComparison: func(t *testing.T, built *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder) {
+			t.Helper()
+			fieldRowAwaitStopLog(t, rightStack, beforeLen)
+			fieldRowBindDynamicResponse(t, built, leftStack, rightStack, leftAns, rightAns, binder)
+		},
+	}
+	if fieldRowIsLoneCRForm(form) {
+		req.AfterWarningWrite = func(t *testing.T, stack *identifierRoleStack, ans httpAnswer) {
+			t.Helper()
+			fieldRowAwaitStopLog(t, stack, beforeLen)
+			var resp struct {
+				TurnID  string `json:"turn_id"`
+				Outcome string `json:"outcome"`
+			}
+			if err := json.Unmarshal(ans.body, &resp); err != nil || resp.TurnID != sent || resp.Outcome != "stopped" {
+				t.Fatalf("W interrupt answer mismatch: err=%v outcome=%q", err, resp.Outcome)
+			}
+		}
+	}
+	return req
+}
+
+func fieldRowBuildDesignGates(t *testing.T, env *identifierCaseEnv, entry identifierInventoryEntry, form string) identifierBuiltRequest {
+	t.Helper()
+	left, right := fieldRowTokens(entry.ID + "-" + form)
+	sent := fieldRowFormValue(form, left, right)
+	project := fieldRowIsolatedProject(t, env.Stack, entry.ID, form)
+	issueKey, _ := fieldRowCreateIssue(t, env.Stack, project, fmt.Sprintf("Row19 gates %s", form))
+
+	gates := []map[string]any{{"step": "spec", "artifact_id": sent}}
+	var path string
+	var bodyMap map[string]any
+	if entry.Version == 1 {
+		path = "/api/v1/issues/" + issueKey + "/design-gates"
+		bodyMap = map[string]any{
+			"gates": gates,
+			"actor": map[string]string{"kind": "session", "id": idRefSharedAgentSess},
+		}
+	} else {
+		path = "/api/v2/issues/" + issueKey
+		bodyMap = map[string]any{
+			"design_gates": gates,
+			"actor":        map[string]string{"kind": "session", "id": idRefSharedAgentSess},
+		}
+	}
+	payload, err := json.Marshal(bodyMap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := identifierBuiltRequest{
+		Method:               entry.Method,
+		Path:                 path,
+		Body:                 string(payload),
+		Credential:           credPersonalPerson,
+		IdempotencyKey:       fieldRowIdemKey(entry, form, env.Seq),
+		SideTokens:           fieldRowSideTokens(entry.Field, form, left, right),
+		ExtraTables:          []string{"design_gates"},
+		ExpectWarning:        fieldRowIsLoneCRForm(form),
+		ExpectedWarningRoute: entry.Method + " " + entry.Pattern,
+		ExpectedWarningField: "artifact_id",
+		AfterComparison:      fieldRowBindIssueAfterComparison,
+	}
+	if fieldRowIsLoneCRForm(form) {
+		req.AfterWarningWrite = func(t *testing.T, stack *identifierRoleStack, ans httpAnswer) {
+			t.Helper()
+			fieldRowAssertWarningRowExists(t, stack,
+				`SELECT COUNT(*) FROM design_gates WHERE issue = $1 AND step = 'spec' AND artifact_id = $2`,
+				issueKey, sent)
+		}
+	}
+	return req
+}
+
+func fieldRowBuildProjectController(t *testing.T, env *identifierCaseEnv, entry identifierInventoryEntry, form string) identifierBuiltRequest {
+	t.Helper()
+	left, right := fieldRowTokens(entry.ID + "-" + form)
+	sent := fieldRowFormValue(form, left, right)
+	project := fieldRowIsolatedProject(t, env.Stack, entry.ID, form)
+	path := fmt.Sprintf("/api/v%d/projects/%s/controller", entry.Version, project)
+	rev := fieldRowNextControllerRev(env.Stack, project)
+	payload, err := json.Marshal(map[string]any{
+		"session":  sent,
+		"revision": rev,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cred := credPersonCookie
+	var headers http.Header
+	if entry.Branch == "daemon" {
+		cred = credUnauthenticated
+		headers = fieldRowDaemonHeaders(t, env.Stack, project, http.MethodPut, path)
+	}
+
+	req := identifierBuiltRequest{
+		Method:               http.MethodPut,
+		Path:                 path,
+		Body:                 string(payload),
+		Headers:              headers,
+		Credential:           cred,
+		IdempotencyKey:       fieldRowIdemKey(entry, form, env.Seq),
+		SideTokens:           fieldRowSideTokens("session", form, left, right),
+		ExtraTables:          []string{"project_controllers"},
+		ExpectWarning:        fieldRowIsLoneCRForm(form),
+		ExpectedWarningRoute: "PUT " + entry.Pattern,
+		ExpectedWarningField: "session",
+		AfterComparison:      fieldRowBindDynamicResponse,
+	}
+	if entry.Branch == "daemon" && form == "interior" {
+		req.AfterWarningWrite = func(t *testing.T, stack *identifierRoleStack, ans httpAnswer) {
+			t.Helper()
+			fieldRowAssertWarningRowExists(t, stack,
+				`SELECT COUNT(*) FROM project_controllers WHERE project_key = $1 AND session = $2 AND published_session = $2`,
+				project, sent)
+		}
+	}
+	return req
+}
+
+func fieldRowBuildResultScreenshots(t *testing.T, env *identifierCaseEnv, entry identifierInventoryEntry, form string) identifierBuiltRequest {
+	t.Helper()
+	left, right := fieldRowTokens(entry.ID + "-" + form)
+	project := fieldRowIsolatedProject(t, env.Stack, entry.ID, form)
+	issueKey, _ := fieldRowCreateIssue(t, env.Stack, project, fmt.Sprintf("Row21 results %s %s", entry.Branch, form))
+	fieldRowUploadDocument(t, env.Stack, issueKey, "verification.md", fieldRowTwoChecks)
+
+	var sent string
+	if entry.Branch == "recording" {
+		_, slug := fieldRowUploadImage(t, env.Stack, issueKey, "shot.png")
+		shotRef := "dispatch://" + issueKey + "/artifact/" + slug
+		sent = fieldRowShotFormValue(form, shotRef, left, right)
+	} else {
+		sent = fieldRowFormValue(form, left, right)
+	}
+
+	path := fmt.Sprintf("/api/v%d/issues/%s/results", entry.Version, issueKey)
+	if entry.Branch == "dry-run" {
+		path += "/dry-run"
+	}
+	payload, err := json.Marshal(map[string]any{
+		"check":            "k1",
+		"verdict":          "pass",
+		"commit":           fieldRowGitHubCommit,
+		"negative_control": "Removed the guard and watched the check fail.",
+		"screenshots":      []string{sent},
+		"actor":            map[string]string{"kind": "session", "id": idRefSharedAgentSess},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := identifierBuiltRequest{
+		Method:               http.MethodPost,
+		Path:                 path,
+		Body:                 string(payload),
+		Credential:           credPersonalPerson,
+		IdempotencyKey:       fieldRowIdemKey(entry, form, env.Seq),
+		SideTokens:           fieldRowSideTokens("screenshots[]", form, left, right),
+		ExtraTables:          []string{"check_results"},
+		ExpectWarning:        fieldRowIsLoneCRForm(form),
+		ExpectedWarningRoute: "POST " + entry.Pattern,
+		ExpectedWarningField: "screenshots",
+		AfterComparison:      fieldRowBindDynamicResponse,
+	}
+	if entry.Branch == "recording" && (form == "after-ref" || form == "after-ref-tail") {
+		req.AfterWarningWrite = func(t *testing.T, stack *identifierRoleStack, ans httpAnswer) {
+			t.Helper()
+			var out struct {
+				Result struct {
+					ID          string   `json:"id"`
+					Screenshots []string `json:"screenshots"`
+				} `json:"result"`
+			}
+			if err := json.Unmarshal(ans.body, &out); err != nil || out.Result.ID == "" {
+				t.Fatalf("W decode result: err=%v body=%s", err, string(ans.body))
+			}
+			var stored []string
+			if err := stack.Pool.QueryRow(context.Background(), `SELECT screenshots FROM check_results WHERE id = $1::uuid`, out.Result.ID).Scan(&stored); err != nil {
+				t.Fatalf("W query check_results screenshots: %v", err)
+			}
+			if !slices.Equal(stored, []string{sent}) {
+				t.Fatalf("W check_results did not store exact screenshot")
+			}
+		}
+	}
+	return req
+}
