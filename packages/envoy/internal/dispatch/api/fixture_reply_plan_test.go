@@ -417,6 +417,28 @@ func TestFixtureReplyPlanListsAndClassifiesEveryBlockLink(t *testing.T) {
 	}
 }
 
+func TestFixtureReplyPlanReportsEachDocumentSlug(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		raw, document string
+	}{
+		{"dispatch://COPY-1/spec", "spec"},
+		{"dispatch://COPY-1/artifact/notes#b-b1", "notes"},
+		{planSourceOrigin + "/issues/COPY-1/artifacts/notes?v=3", "notes"},
+		{"/issues/COPY-1/artifacts/notes", "notes"},
+	} {
+		t.Run(row.raw, func(t *testing.T) {
+			report := newReplyPlan("Parent words.").text("scope scan", "[read]("+row.raw+")").check(t)
+			if len(report.Links) != 1 {
+				t.Fatalf("links = %+v, want one document reference", report.Links)
+			}
+			if link := report.Links[0]; link.Document != row.document || link.IssueKey != "COPY-1" {
+				t.Fatalf("document target = %+v, want COPY-1/%s", link, row.document)
+			}
+		})
+	}
+}
+
 // An input the command cannot read is an error, never a report.
 func TestFixtureReplyPlanRefusesAnInputItCannotRead(t *testing.T) {
 	t.Parallel()

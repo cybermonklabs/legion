@@ -80,7 +80,8 @@ body: |-
   refused before any write. An offline envoy-dispatch fixture-reply-check subcommand runs the same
   check over a planned copy, matches source block lists by position, classifies every block link
   and document reference of the selected text, and compares the copy's own block ids with the
-  prediction, reading nothing and keeping nothing.
+  prediction, reading nothing and keeping nothing. Document targets and document-block targets
+  report the document slug in both id and document without changing owner or version fields.
 time: 2026-12-12T04:13:43Z
 custom:
     Issue: pr9130

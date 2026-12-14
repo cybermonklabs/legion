@@ -627,6 +627,9 @@ func (scanner fixtureLinkScanner) read(label, raw, resolved, form string, offset
 	if parsed {
 		link.Kind, link.Item, link.IssueKey, link.Project = ref.Kind, ref.Item, ref.IssueKey, ref.Project
 		link.Session, link.Document, link.ID = ref.Session, ref.Document, ref.ID
+		if ref.Kind == "artifact" || ref.Kind == "block" && ref.Item == "" {
+			link.Document = ref.ID
+		}
 	}
 	hasBlock := strings.Contains(resolved, "#b-")
 	if parsed && ref.Kind == "block" {
