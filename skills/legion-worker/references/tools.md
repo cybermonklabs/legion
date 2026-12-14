@@ -26,7 +26,7 @@ Read it before you run a build or tests in your pod, reach for a tool the image 
 
 ## What the image carries
 
-- `command -v psql redis-cli sqlite3 nc dig unzip yq legion-testpg` shows which your digest has. `yq` is mikefarah's v4, not Debian's Python `yq`.
+- `command -v psql redis-cli sqlite3 nc dig unzip xz bzip2 pigz zstd yq legion-testpg` shows which your digest has. `yq` is mikefarah's v4, not Debian's Python `yq`.
 - `command -v gcloud bq az mise tmux busybox` shows the cloud CLIs and rig tools. `gsutil` is not on `PATH`; `az` is a wrapper that defaults `REQUESTS_CA_BUNDLE` to Debian's roots; run `busybox <applet>`, and download nothing with `busybox wget`, which checks no certificate.
 
 ## A tool the image lacks

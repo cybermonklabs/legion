@@ -31,13 +31,11 @@ import { flexRender } from "./DataTable";
  *
  * Its control and page-address scans carry no allow-list of files, deliberately: a mark they
  * find is a mark to take out, and a control a page genuinely lacks is a control to add here,
- * where every page gets it. They name one exception, one element: the chip mark leaves the
- * contents panel's Focus branch switch alone (`features/issue-page/IssueContents.tsx`), a switch
- * with a knob and not a chip, by the exact text that singles that element out
- * (`CHIP_EXCEPTIONS`). The query check names the exact API request URLs it leaves alone
- * (`API_QUERY_EXCEPTIONS`). Comments are stripped first (`__tests__/strip-comments.ts`, which
- * leaves a `/*` or a `//` inside a string, a template or a regular expression where it is) so this
- * file and the pages it scans can both describe the marks in prose without being refused for it.
+ * where every page gets it. They leave no element alone either. The query check names the exact
+ * API request URLs it leaves alone (`API_QUERY_EXCEPTIONS`). Comments are stripped first
+ * (`__tests__/strip-comments.ts`, which leaves a `/*` or a `//` inside a string, a template or a
+ * regular expression where it is) so this file and the pages it scans can both describe the
+ * marks in prose without being refused for it.
  * Each mark is then matched against the whole file rather than a line at a time, because the
  * formatter breaks a long construct across lines: a long `<table` sits alone at the end of its
  * line, and a `navigate({` has its `search:` on a line below.
@@ -73,23 +71,16 @@ const NON_TEXT_TYPE = String.raw`\s+type\s*=\s*(?:\{\s*)?["'\x60](?:button|check
 // `TAG_ATTRIBUTES` reads them as.
 const PILL_CLASS = String.raw`(?:"[^"]*?(?<![\w-])rounded-full(?![\w-])[^"]*"|'[^']*?(?<![\w-])rounded-full(?![\w-])[^']*'|\x60[^\x60]*?(?<![\w-])rounded-full(?![\w-])[^\x60]*\x60|(?<![\w-])rounded-full(?![\w-]))`;
 
-/** The elements the chip mark leaves alone, and why each is no chip. */
-const CHIP_EXCEPTIONS = [
-  {
-    file: "features/issue-page/IssueContents.tsx",
-    text: "aria-pressed={focusBranch}",
-    reason: "The contents panel's Focus branch switch is a switch with a knob, not a chip.",
-  },
-] as const;
-
 /** A chip a page builds for itself: a `<button>` whose opening tag, read as the list filter's
- *  `<input>`'s is (`TAG_ATTRIBUTES`), holds `rounded-full` and `aria-pressed`. */
+ *  `<input>`'s is (`TAG_ATTRIBUTES`), holds `rounded-full` and `aria-pressed`. A switch with a
+ *  knob, as the contents panel's Focus branch, takes a shared pill's shape (`pillShapeClassName`
+ *  from `components/Pill.tsx`) and writes no `rounded-full` of its own, so the mark has no
+ *  exception. */
 const HAND_BUILT_CHIP: Mark = {
   what: "writes a chip of its own (a `<button>` with `rounded-full` and `aria-pressed`) — draw `components/Chip.tsx`",
   pattern: new RegExp(
     String.raw`<button(?=\s|/?>)(?=${TAG_ATTRIBUTES}\saria-pressed(?![\w-]))(?=${TAG_ATTRIBUTES}${PILL_CLASS})`
   ),
-  exceptions: CHIP_EXCEPTIONS,
 };
 
 /** A menu of radio or check items, or a radio group, a page builds for itself: the name of one of
@@ -589,25 +580,39 @@ describe("no page builds a control or an address of its own", () => {
     expect(refusals("features/issue-page/Probe.tsx", source)).toEqual([]);
   });
 
-  test("the chip mark excepts the Focus branch switch alone, and refuses the exception once stale", () => {
-    const [focusBranch] = CHIP_EXCEPTIONS;
-    const stale = `${focusBranch.file} no longer needs the exception for ${focusBranch.text}. ${focusBranch.reason}`;
-    // The switch gone, or drawn as no pill, leaves the exception nothing to except.
-    expect(refusals(focusBranch.file, "export const Contents = () => null;")).toEqual([stale]);
+  // The contents panel's Focus branch switch draws the shared one-line pill
+  // (`pillShapeClassName`), so its file is excepted from nothing: a pill toggle written by hand
+  // there is refused.
+  test("the chip mark refuses a pill toggle written by hand in IssueContents.tsx", () => {
+    const file = "features/issue-page/IssueContents.tsx";
     expect(
-      refusals(
-        focusBranch.file,
-        `<button ${focusBranch.text} className="rounded-md" type="button" />`
-      )
-    ).toEqual([stale]);
-    // The exception is the switch's element, not its file: a second pill toggle there is refused.
+      refusals(file, '<button aria-pressed={on} className="rounded-full" type="button" />')
+    ).toEqual([`${file}:1 ${HAND_BUILT_CHIP.what}`]);
+  });
+
+  // An exception names one element by its exact text. With that text gone, or with its element
+  // drawn as no pill, it excepts nothing, and the scan refuses it with its reason. While it still
+  // excepts its element, it excepts that element alone and not its file.
+  test("an exception of the chip mark that excepts nothing is refused", () => {
+    const exception = {
+      file: "features/issue-page/Probe.tsx",
+      text: "aria-pressed={knob}",
+      reason: "The probe's switch is a switch with a knob, not a chip.",
+    };
+    const probe: Mark = { ...HAND_BUILT_CHIP, exceptions: [exception] };
+    const scan = (source: string) =>
+      markScan(exception.file, stripComments(source, exception.file), probe);
+    const stale = `${exception.file} no longer needs the exception for ${exception.text}. ${exception.reason}`;
+    expect(scan("export const Probe = () => null;")).toEqual({ lines: [], stale: [stale] });
+    expect(scan(`<button ${exception.text} className="rounded-md" type="button" />`)).toEqual({
+      lines: [],
+      stale: [stale],
+    });
     const second = [
-      `<button ${focusBranch.text} className="rounded-full" type="button" />`,
+      `<button ${exception.text} className="rounded-full" type="button" />`,
       '<button aria-pressed={on} className="rounded-full" type="button" />',
     ].join("\n");
-    expect(refusals(focusBranch.file, second)).toEqual([
-      `${focusBranch.file}:2 ${HAND_BUILT_CHIP.what}`,
-    ]);
+    expect(scan(second)).toEqual({ lines: [2], stale: [] });
   });
 
   // A menu of radio or check items, or a radio group, a page builds for itself, named wherever

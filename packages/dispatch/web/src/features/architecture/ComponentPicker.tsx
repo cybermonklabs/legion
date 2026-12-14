@@ -1,15 +1,16 @@
 import { type ReactNode, useMemo, useState } from "react";
 
 import type { ArchitectureTreeComponent } from "../../api/types";
+import { secondaryButtonCompactShape } from "../../components/control-names";
 import { MultiSelect } from "../../components/MultiSelect";
 import { usePageWords } from "../../components/tooltips";
 import { pagePaperBg } from "../../theme/classes";
 import { pageLineBorder, pageMutedText, secondaryButtonCompact } from "../../theme/shell-classes";
 
-/** The trigger inside `NoTooltips`: `secondaryButtonCompact`'s shape in the new issue page's
+/** The trigger inside `NoTooltips`: `secondaryButtonCompactShape` in the new issue page's
  *  colours, as its other compact secondary controls draw it: the header control's rule and
  *  muted words on the paper, quiet words while busy. */
-const PAGE_TRIGGER = `min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 ${pageLineBorder} ${pagePaperBg} ${pageMutedText} refused:text-page-quiet`;
+const PAGE_TRIGGER = `${secondaryButtonCompactShape} ${pageLineBorder} ${pagePaperBg} ${pageMutedText} refused:text-page-quiet`;
 
 export interface ComponentPickerProps {
   /** The trigger's text; defaults to `Components`. */

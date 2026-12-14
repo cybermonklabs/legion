@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import type { LegionIssueResponse } from "../../api/types";
+import { pillShapeClassName } from "../../components/Pill";
 import { pageHairBorder, pageInkBorder, pageRowHoverBg, pageStateText } from "../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { authorText, pageChrome } from "../issue-page/page-structure";
@@ -10,10 +11,11 @@ import { buildIssuePath } from "../refs/page-routes";
 import { phaseTrack, TRACK_STEPS, type TrackStep } from "./phase-track";
 import { type RoundHandoff, roundCounts, type StepRounds } from "./round-counts";
 
-/** A step's pill: its shape, and its palette, the ink where the state marks it. A step that is a
- *  link wears it on the link and every other step on its `<li>`, so the two draw one pill. */
+/** A step's pill: the one-line pill's shape (`pillShapeClassName`, INFRA-7677) with a border, and
+ *  its palette, the ink where the state marks it. A step that is a link wears it on the link and
+ *  every other step on its `<li>`, so the two draw one pill. */
 function pillClasses(marked: boolean): string {
-  return `inline-flex items-center gap-1.5 rounded-full border px-2.5 text-xs leading-6 ${
+  return `${pillShapeClassName} gap-1.5 border ${
     marked ? `${pageInkBorder} font-semibold ${pageInkText}` : `${pageHairBorder} ${pageMutedText}`
   }`;
 }

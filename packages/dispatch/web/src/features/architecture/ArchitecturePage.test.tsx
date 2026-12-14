@@ -14,6 +14,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { classTokens } from "../../__tests__/pill-shape-utilities";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import type {
@@ -22,6 +23,9 @@ import type {
   ArchitectureTreeIssue,
   ArchitectureTreeSource,
 } from "../../api/types";
+import { CONTROL } from "../../components/control-names";
+import { askBlockPill } from "../../theme/classes";
+import { surfaceMutedBg, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -932,6 +936,38 @@ test("the retired toggle turns the list of issues pointing at retired components
     expect(toggle).toHaveAttribute("aria-pressed", "false");
     expect(screen.getByTestId("location").textContent).toBe("");
     expect(screen.queryByTestId("retired-list")).not.toBeInTheDocument();
+  } finally {
+    pane.restore();
+  }
+});
+
+// #3729 draws the scope line's retired toggle with `Chip` (INFRA-7677's census row 8): it stays a
+// toggle button with its name, Tab reaches it from the scope link before it, it rests in the
+// neutral colours and turns amber while pressed, and its compact size keeps the 44 px touch
+// target below `md`.
+test("the retired-components toggle keeps its name, Tab, pressed state and Chip shape", async () => {
+  const user = userEvent.setup();
+  const pane = renderPane(
+    fixture({
+      retired_links: [{ ids: ["legacy-ui"], key: "CORE-2", status: "in_progress", title: "Two" }],
+      totals: { ...fixture().totals, retired_links: 1 },
+    })
+  );
+  try {
+    await screen.findByRole("list", { name: "Components" });
+    const toggle = screen.getByRole("button", { name: "1 issue points at retired components" });
+    expect(toggle.tagName).toBe("BUTTON");
+    act(() => screen.getByRole("button", { name: "2 not architectural" }).focus());
+    await user.tab();
+    expect(document.activeElement).toBe(toggle);
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    expect(toggle).toHaveClass(...classTokens(`${surfaceMutedBg} ${textMutedOnSurfaceMuted}`));
+
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    expect(toggle).toHaveClass(...classTokens(`${askBlockPill.high.bg} ${askBlockPill.high.text}`));
+    expect(toggle).toHaveAttribute("data-control", CONTROL.chip);
+    expect(toggle).toHaveClass("min-h-11");
   } finally {
     pane.restore();
   }

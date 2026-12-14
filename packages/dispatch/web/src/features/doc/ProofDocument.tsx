@@ -22,6 +22,7 @@ import {
 import { artifactBlocksQuery, issueAsksQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { Artifact, AskWithTrees, AuthenticatedUser, Version } from "../../api/types";
+import { pillShapeClassName } from "../../components/Pill";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
 import { copyText } from "../../lib/clipboard";
@@ -1308,9 +1309,7 @@ export function ProofDocument({
           aria-label="Open decisions"
           className={`flex min-h-11 items-center gap-2 ${tooltips ? "md:h-7 md:min-h-0" : "md:min-h-7"}`}
         >
-          <span
-            className={`inline-flex h-6 shrink-0 items-center rounded-full px-2 text-xs font-semibold ${countChip}`}
-          >
+          <span className={`${pillShapeClassName} ${countChip}`}>
             {openBlockAsks.length === 1
               ? "1 open decision"
               : `${openBlockAsks.length} open decisions`}

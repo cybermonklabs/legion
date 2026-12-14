@@ -9,12 +9,12 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { pillClassName } from "../../components/Pill";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
   bgTransparent,
   borderStrongHover,
   focusBorder,
-  surfaceMutedStrongBg,
   textPrimaryOnSurface,
   textSecondaryHoverToPrimary,
 } from "../../theme/classes";
@@ -25,7 +25,6 @@ import {
   calloutWarningText,
   focusVisibleRing,
   inputClasses,
-  textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import {
   answered,
@@ -141,10 +140,10 @@ const TITLE_TYPE = "text-[22px] leading-7 font-semibold tracking-tight";
  *  the heading do and stay put as it opens. */
 export const HEADING_BOX = `-mx-2 min-w-0 break-words rounded-lg border px-2 py-1 md:py-0 ${TITLE_TYPE} ${borderTransparent} ${textPrimaryOnSurface}`;
 
-/** A label chip's shape and tone (`IssueLabels.tsx`), which a field drawn as a chip
- *  (`closed="chip"`) and the chip a reader who may not write it reads both take. Its words wrap
- *  inside it rather than run past the row it stands in. */
-export const FIELD_CHIP = `inline-flex min-h-11 max-w-full items-center gap-1 rounded-full px-3 py-1 text-left text-xs font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface}`;
+/** A label chip's pill (`IssueLabels.tsx`), the selected label's in the shape that wraps, which a
+ *  field drawn as a chip (`closed="chip"`) and the chip a reader who may not write it reads both
+ *  take. Its words wrap inside it rather than run past the row it stands in. */
+export const FIELD_CHIP = `${pillClassName("selected-label", false, true)} min-h-11 gap-1 text-left sm:min-h-7`;
 
 /**
  * A one-line field edited where it is read: no edit mode, no Save button. What the reader types

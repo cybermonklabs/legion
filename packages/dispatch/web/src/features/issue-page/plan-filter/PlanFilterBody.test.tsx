@@ -7,6 +7,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { displayTree } from "../../../__tests__/display-trees";
 import { nextFrame } from "../../../__tests__/frames";
+import { sizingUtilities } from "../../../__tests__/pill-shape-utilities";
 import { api } from "../../../api/client";
 import {
   artifactBlocksQuery,
@@ -16,6 +17,8 @@ import {
   whoAmIQuery,
 } from "../../../api/queries";
 import type { Artifact, ArtifactBlock, IssueDetails } from "../../../api/types";
+import { pagePillShapeClassName } from "../../../components/Chip";
+import { CONTROL } from "../../../components/control-names";
 import { pageFocusedRow } from "../../../theme/classes";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { MarginProvider } from "../../margin/margin-context";
@@ -1101,6 +1104,51 @@ test("the body drawn again over the same tasks keeps Steps pressed and the focus
     expect(focusedRow()).toBe(D("t2"));
     expect(card()).toContain(pageFocusedRow);
   } finally {
+    view.unmount();
+    blocks.mockRestore();
+    names.mockRestore();
+  }
+});
+
+// #3729 draws the Plan view's two choices with `Chip` in the page's pill (INFRA-7677's census row
+// 33): each stays a toggle button named by its word, Tab reaches Chart from the control before
+// the view and Steps after it, a press of Steps moves the pressed state to it, and each draws the
+// page's pill's padding, font size and line height and nothing of its own over them.
+test("each view choice keeps its name, Tab, pressed state and Chip shape", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const blocks = spyOn(api, "getArtifactBlocks").mockReturnValue(
+    Promise.withResolvers<never>().promise as never
+  );
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const view = renderSlot(slotClient(), issueRead());
+  // The page draws its header before the view, and Tab from the page itself enters the tree
+  // (`treeEnterKey`), so a button before the slot stands for the header's last control.
+  const header = document.createElement("button");
+  header.textContent = "Before the view";
+  view.container.before(header);
+  try {
+    const chart = view.getByRole("button", { name: PLAN_WORDS.chart });
+    const steps = view.getByRole("button", { name: PLAN_WORDS.steps });
+    act(() => header.focus());
+    for (const [choice, pressed] of [
+      [chart, "true"],
+      [steps, "false"],
+    ] as const) {
+      expect(choice.tagName).toBe("BUTTON");
+      await user.tab();
+      expect(document.activeElement).toBe(choice);
+      expect(choice).toHaveAttribute("aria-pressed", pressed);
+      expect(choice).toHaveAttribute("data-control", CONTROL.chip);
+      expect(sizingUtilities(choice.className)).toEqual(sizingUtilities(pagePillShapeClassName));
+    }
+    await user.keyboard(" ");
+    expect([chart.getAttribute("aria-pressed"), steps.getAttribute("aria-pressed")]).toEqual([
+      "false",
+      "true",
+    ]);
+  } finally {
+    header.remove();
     view.unmount();
     blocks.mockRestore();
     names.mockRestore();

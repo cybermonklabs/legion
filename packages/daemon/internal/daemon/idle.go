@@ -50,8 +50,9 @@ var _ issuePods = (*sandbox.Runtime)(nil)
 var _ runtime.IssuePodRoles = (*sandbox.Runtime)(nil)
 
 // podLacksAllRoles is whether rt reads one live pod of issue as built without every role in roles
-// (runtime.IssuePodRoles.PodLacksRole). It answers false for no roles, for a runtime that does
-// not read a pod's roles, or where two calls name different pods.
+// (runtime.IssuePodRoles.PodLacks, asked of each role in its own slot and read as its role lack).
+// It answers false for no roles, for a runtime that does not read a pod's roles, or where two
+// calls name different pods.
 func podLacksAllRoles(rt any, issue string, roles []claim.Role) bool {
 	podRoles, ok := rt.(runtime.IssuePodRoles)
 	if !ok || len(roles) == 0 {
@@ -59,8 +60,8 @@ func podLacksAllRoles(rt any, issue string, roles []claim.Role) bool {
 	}
 	var first string
 	for i, role := range roles {
-		pod, lacks := podRoles.PodLacksRole(issue, role)
-		if !lacks {
+		pod, lack := podRoles.PodLacks(issue, claim.Agent(role), role)
+		if !lack.Role {
 			return false
 		}
 		if i == 0 {

@@ -9,7 +9,7 @@ import type {
   ArchitectureTreeIssue,
 } from "../../api/types";
 import { ChevronIcon, DisclosureToggle } from "../../components/DisclosureToggle";
-import { StatusPill } from "../../components/Pill";
+import { pillShapeClassName, StatusPill } from "../../components/Pill";
 import { TruncatedText } from "../../components/TruncatedText";
 import { badgeLow, textPrimaryOnSurface } from "../../theme/classes";
 import {
@@ -99,11 +99,7 @@ export function ComponentDetails({
         </h2>
         <code className={`text-xs ${textMutedOnSurface}`}>{component.id}</code>
         {component.external ? (
-          <span
-            className={`rounded-full px-2 py-0.5 text-xs font-medium ${badgeLow.bg} ${badgeLow.text}`}
-          >
-            external
-          </span>
+          <span className={`${pillShapeClassName} ${badgeLow.bg} ${badgeLow.text}`}>external</span>
         ) : null}
         {component.external ? null : (
           <span className={`text-sm ${textSecondaryOnSurface}`}>

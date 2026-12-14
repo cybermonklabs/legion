@@ -34,6 +34,7 @@ import type {
   OpenAskOwner,
 } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { pillCompactShapeClassName } from "../../components/Pill";
 import { useSending } from "../../hooks/useSending";
 import { compareTimestamps } from "../../lib/timestamps";
 import {
@@ -146,7 +147,7 @@ function ThreadTurnView({
         </span>
         {unread ? (
           <span
-            className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold uppercase ${badgePrimary.bg} ${badgePrimary.text}`}
+            className={`${pillCompactShapeClassName} uppercase ${badgePrimary.bg} ${badgePrimary.text}`}
           >
             New
           </span>

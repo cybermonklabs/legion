@@ -8,6 +8,7 @@
 import type { ReactNode } from "react";
 
 import type { AskUrgency } from "../../api/types";
+import { pillShapeClassName } from "../../components/Pill";
 import { badgeHigh, badgeLow, badgeMed, priorityBadge } from "../../theme/classes";
 import { badgeBlocking } from "../../theme/shell-classes";
 import { inheritedPriorityWords, type PriorityView } from "../issue/issue-priority";
@@ -75,10 +76,7 @@ export function RowUrgencyMark({ urgency }: { urgency: AskUrgency | null }): Rea
   if (urgency === null) return null;
   const tone = URGENCY_BADGES[urgency];
   return (
-    <span
-      className={`inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap ${tone.bg} ${tone.text}`}
-      data-inbox-urgency={urgency}
-    >
+    <span className={`${pillShapeClassName} ${tone.bg} ${tone.text}`} data-inbox-urgency={urgency}>
       {URGENCY_LABELS[urgency]}
     </span>
   );

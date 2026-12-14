@@ -98,8 +98,8 @@ var (
 
 // brokerAccountRefusal is a refusal the broker answers Dispatch's own call with before the route
 // runs (brokerAccountRefusals): the status the broker answers it at, and the refusal /api/v2
-// answers it as, under the broker's code at a status of its own (apicode.AccountLacksPower and
-// apicode.RateLimited say why).
+// answers it as, under the broker's code at the status apicode gives that code
+// (apicode.AccountLacksPower, apicode.RateLimited and apicode.IssuerUnavailable say why).
 type brokerAccountRefusal struct {
 	BrokerStatus int
 	Refusal      apicode.Refusal
@@ -108,8 +108,11 @@ type brokerAccountRefusal struct {
 // brokerAccountRefusals are the refusals the broker answers Dispatch's own call with before the
 // route runs, on every broker route a credential handler calls,
 // so every call declares them: RATE_LIMITED, which spends the bucket
-// of the address Dispatch calls from before any token is verified, and the refusals of Dispatch's
-// own ServiceAccount token.
+// of the address Dispatch calls from before any token is verified, the refusals of Dispatch's
+// own ServiceAccount token, and ISSUER_UNAVAILABLE, no refusal of that token but the broker's 503
+// when it could not check it because the key set of its issuer could not be read, which /api/v2
+// answers 503 with the broker's Retry-After (relayBrokerRefusalV2) so that its caller waits as
+// long as the broker asked (dispatch://INFRA-6421/spec R2).
 var brokerAccountRefusals = []brokerAccountRefusal{
 	{http.StatusForbidden, apicode.Refusal{Condition: apicode.BrokerAccountLacksPower, Code: apicode.AccountLacksPower}},
 	{http.StatusForbidden, apicode.Refusal{Condition: apicode.BrokerAccountNotListed, Code: apicode.AccountNotListed}},
@@ -117,6 +120,7 @@ var brokerAccountRefusals = []brokerAccountRefusal{
 	{http.StatusUnauthorized, apicode.Refusal{Condition: apicode.BrokerAccountTokenInvalid, Code: apicode.AccountTokenInvalid}},
 	{http.StatusUnauthorized, apicode.Refusal{Condition: apicode.BrokerAccountTokenTooLongLived, Code: apicode.AccountTokenTooLongLived}},
 	{http.StatusUnauthorized, apicode.Refusal{Condition: apicode.BrokerAccountTokensOff, Code: apicode.AccountTokensOff}},
+	{http.StatusServiceUnavailable, apicode.Refusal{Condition: apicode.BrokerIssuerUnavailable, Code: apicode.IssuerUnavailable}},
 	{http.StatusTooManyRequests, apicode.Refusal{Condition: apicode.BrokerRateLimited, Code: apicode.RateLimited}},
 }
 
@@ -307,7 +311,9 @@ const brokerRelayText = "404 FEATURE_OFF without a configured secrets broker, 50
 	"with its message and, for a 4xx refusal of the broker's, its answer_id: at the broker's status, but its " +
 	"refusals of Dispatch's own ServiceAccount token " +
 	"at 502 and its RATE_LIMITED at 503 " +
-	"with the broker's Retry-After, since the broker refused Dispatch rather than the caller; a refusal under a " +
+	"with the broker's Retry-After, since the broker refused Dispatch rather than the caller; its 503 " +
+	"ISSUER_UNAVAILABLE, while it cannot read the key set of the issuer of Dispatch's own ServiceAccount token, " +
+	"carries the broker's Retry-After too; a refusal under a " +
 	"code or at a status that is not listed is 502 AGENT_SECRETS_REFUSAL_UNDECLARED, naming the broker's status, " +
 	"code and message"
 
@@ -369,8 +375,9 @@ type brokerRefusalV2 struct {
 // object's code, and every other under the broker's own code. A refusal call does not declare is
 // 502 AGENT_SECRETS_REFUSAL_UNDECLARED, its message naming the broker's status, code and message.
 // A refusal answered at 503 carries the broker's Retry-After where the broker sent one, as its
-// RATE_LIMITED does. A call the broker never answered is answered as /api/v1 answers it
-// (writeBrokerUnanswered); /api/v1 relays a refusal's bytes (relayBrokerResponse).
+// RATE_LIMITED and its ISSUER_UNAVAILABLE do. A call the broker never answered is answered as
+// /api/v1 answers it (writeBrokerUnanswered); /api/v1 relays a refusal's bytes
+// (relayBrokerResponse).
 func relayBrokerRefusalV2(w http.ResponseWriter, r *http.Request, err error, call brokerCall) {
 	var brokerErr *cipher.Error
 	if !errors.As(err, &brokerErr) {

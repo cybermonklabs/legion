@@ -1,18 +1,17 @@
 import { type ReactNode, useState } from "react";
 
 import type { Subscriber } from "../../api/types";
+import { pillClassName } from "../../components/Pill";
 import { usePageWords, useTooltips } from "../../components/tooltips";
-import { pageLabelChip } from "../../theme/classes";
 import { pageMutedText, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { sessionChipClassName, sessionRemoveButtonClassName } from "../refs/SessionChip";
 import { Timestamp } from "../refs/Timestamp";
 import { UnsubscribeDialog } from "./UnsubscribeDialog";
 
-/** A session's chip and its remove control inside `NoTooltips`, in the new issue page's colours,
- *  on `SessionChip`'s shapes: the page's label chip, and muted words that turn the failed red
- *  under the pointer, as `main`'s turn the danger red. */
-const PAGE_SESSION_CHIP = `flex items-center gap-2 rounded-full px-3 py-1 text-sm ${pageLabelChip}`;
+/** A session's remove control inside `NoTooltips`, in the new issue page's colours, on
+ *  `SessionChip`'s shape: muted words that turn the failed red under the pointer, as `main`'s
+ *  turn the danger red. */
 const PAGE_SESSION_REMOVE = `font-medium ${pageMutedText} hover:text-page-failed disabled:cursor-not-allowed disabled:opacity-50`;
 
 export interface SubscribedAgentsProps {
@@ -65,7 +64,9 @@ export function SubscribedAgents({
       <ul className="mt-2 flex flex-wrap gap-2">
         {subscribers.map((subscriber) => (
           <li
-            className={page === null ? sessionChipClassName : PAGE_SESSION_CHIP}
+            className={
+              page === null ? sessionChipClassName : `${pillClassName("label", true, true)} gap-2`
+            }
             key={subscriber.session_id}
           >
             <span title={tooltips ? subscriber.session_id : undefined}>

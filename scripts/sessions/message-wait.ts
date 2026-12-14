@@ -1,6 +1,15 @@
 import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { SQL, type TransactionSQL } from "bun";
+import {
+  ARCHIVE_ENV,
+  ARCHIVE_TIMEOUT_ENV,
+  type Archive,
+  ArchiveError,
+  archiveTimeoutMs,
+  openArchive,
+  reaches,
+} from "./archive";
 
 /**
  * Measures how long every Envoy message waited, in the role session it
@@ -14,6 +23,12 @@ import { SQL, type TransactionSQL } from "bun";
  * scoped by `path`, the primary key of both tables, since a scan of the parts table takes
  * minutes.
  *
+ * The store keeps 14 days of sessions: an older session group is copied to the session archive
+ * and its rows are then deleted. Where the environment's SESSION_ARCHIVE names that archive, a
+ * window that reaches back that far reads it as well, so a measurement over such a window still
+ * sees a session whose rows the store no longer holds (scripts/sessions/archive.ts). With that
+ * name unset, every read is of the store alone.
+ *
  * Every read runs in one transaction begun read-only, which this script confirms from the server
  * before it reads and which ends with that transaction. A store behind a pool in transaction mode
  * keeps a read-only setting made for a whole session or a whole connection on the backend the
@@ -21,7 +36,8 @@ import { SQL, type TransactionSQL } from "bun";
  *
  * Nothing it prints carries the connection URL, a credential or an exception's text: its lines
  * hold a role name, a session id, a tool name, an instant and a count, and a failure is a fixed
- * category with at most the driver's own error code.
+ * category with at most the driver's own error code, or, for the archive, the reader's own words
+ * with an object's name and an HTTP status.
  */
 
 /** An arrival: the record Oh My Pi writes when an Envoy message reaches the session. */
@@ -80,7 +96,7 @@ Options:
   --include-subagents     Measure the sessions a role's own task subagents keep as well. By
                           default only the role sessions themselves are measured: the session
                           file the daemon launches, named for its launch.
-  --path-contains <text>  Measure only the sessions whose path holds this text, e.g. infra-338.
+  --path-contains <text>  Measure only the sessions whose path holds this text, e.g. acme-338.
   --dsn-file <path>       Required. The file that holds the session store's connection URL.
   --help                  Print this.
 
@@ -98,6 +114,17 @@ A wait runs from the message's own arrival, which its record's timestamp gives, 
 assistant message written after that record. Oh My Pi writes the record when the session folds
 the message in, which is after the call that held the turn returned, so the calls open at the
 arrival are the ones whose own span holds that instant, not the ones open where the record sits.
+
+Environment:
+  SESSION_ARCHIVE         Where the session archive is: gs://BUCKET or dir:PATH. The store keeps
+                          14 days of sessions, and an older session group is copied there and
+                          then deleted from the store. A window that reaches further back than
+                          that reads the archive as well and merges what it holds with the
+                          store's rows, by path: a path the store holds is the store's. Unset,
+                          every read is of the store alone.
+  SESSION_ARCHIVE_TIMEOUT_MS
+                          The most one request to the archive may take, whole, in milliseconds.
+                          Default 120000.
 
 Exit status: 0 when the measurement ran, whatever it found; 2 when it could not run.`;
 
@@ -392,6 +419,9 @@ function measureSession(path: string, text: string): SessionMeasurement {
 
 /** The store, read one session at a time: every statement is scoped by `path`. */
 interface SessionStore {
+  /** Every session path the measurement can read, sorted by UTF-16 code unit: the store's own
+   *  rows, and the archived sessions of the window the store holds no row of, where the run reads
+   *  an archive. */
   paths(): Promise<readonly string[]>;
   text(path: string): Promise<string>;
 }
@@ -526,30 +556,80 @@ async function readOnly<T>(sql: SQL, read: (tx: TransactionSQL) => Promise<T>): 
   });
 }
 
+/** The archive a run reads, where it reads one: what SESSION_ARCHIVE names, where the run's
+ *  window opens, and the most one request to it may take. */
+interface ArchiveRead {
+  readonly spec: string;
+  readonly sinceMs: number;
+  readonly timeoutMs: number;
+}
+
 /**
  * The live store. Each read is one read-only transaction, which drops that state when it commits;
  * both statements are scoped by `path`, and neither scans the parts table.
+ *
+ * `archived` is the archive the run reads, and null where it reads none: no archive is named, or
+ * the window does not reach back to what an archive can hold (`reaches`). With none, the store is
+ * read alone, with the two statements it was sent before the archive and nothing else, also where
+ * a path's row is gone by the time its text is read. With one, `paths` also lists the archived
+ * sessions of the window that the store holds no row of, and `text` reads a path the store
+ * answers no row for out of the archive's copy of the same bytes. A path the store holds is the
+ * store's.
  */
-function liveStore(dsn: string): LiveStore {
+function liveStore(dsn: string, archived: ArchiveRead | null): LiveStore {
   const sql = new SQL(dsn);
+  let archive: Archive | null = null;
+  /**
+   * The archive of the database this connection leads to, opened at the first read that needs
+   * it: the archive is one database's, and the URL need not name the database, so the server is
+   * asked which one it is.
+   */
+  const opened = async (read: ArchiveRead): Promise<Archive> => {
+    if (archive === null) {
+      const database = await readOnly(sql, async (tx) => {
+        const rows: { name: string }[] = await tx`select current_database() as name`;
+        return rows[0]?.name ?? "";
+      });
+      if (database === "") {
+        throw new ArchiveError("the session store named no database, so its archive is unknown");
+      }
+      archive = openArchive(read.spec, database, read.timeoutMs);
+    }
+    return archive;
+  };
   return {
     async paths() {
-      return await readOnly(sql, async (tx) => {
+      // Sorted here, by UTF-16 code unit, whatever the database's collation: `report` breaks ties
+      // in this order, so a run with an archive's sessions added and one without them print tied
+      // sessions alike, on a store of any collation. The statement keeps its own `order by`.
+      const held = await readOnly(sql, async (tx) => {
         const rows: { path: string }[] =
           await tx`select path from public.omp_session_files order by path`;
-        return rows.map((row) => row.path);
+        return rows.map((row) => row.path).sort();
       });
+      if (archived === null) return held;
+      const there = new Set(held);
+      const rows = await (await opened(archived)).rows(archived.sinceMs);
+      const added = rows.map((row) => row.key).filter((key) => !there.has(key));
+      return [...held, ...added].sort();
     },
     async text(path) {
-      return await readOnly(sql, async (tx) => {
-        const rows: { text: string | null }[] = await tx`
+      const rows = await readOnly(sql, async (tx) => {
+        const found: { text: string | null }[] = await tx`
           select f.content || coalesce(
             (select string_agg(p.content, '' order by p.start_offset)
                from public.omp_session_files_parts p where p.path = f.path), '') as text
           from public.omp_session_files f where f.path = ${path}
         `;
-        return rows[0]?.text ?? "";
+        return found;
       });
+      const held = rows[0]?.text;
+      if (held !== undefined || archived === null) return held ?? "";
+      // The store holds no row of this path, so the archive's copy of its bytes is read: the
+      // listing above named it, or the copy deleted it while this run was reading.
+      const copies = await opened(archived);
+      const row = await copies.row(path);
+      return row === null ? "" : await copies.text(row);
     },
     async close() {
       await sql.close().catch(() => undefined);
@@ -599,9 +679,20 @@ async function main(argv: readonly string[]): Promise<number> {
     console.error("unavailable: that file is empty");
     return 2;
   }
-  const store = liveStore(dsn);
+  const timeoutMs = archiveTimeoutMs((process.env[ARCHIVE_TIMEOUT_ENV] ?? "").trim());
+  if (timeoutMs === null) {
+    console.error(`unavailable: ${ARCHIVE_TIMEOUT_ENV} is no whole number of milliseconds`);
+    return 2;
+  }
+  // The run's one decision about the archive, which both of the store's reads keep: it reads one
+  // only where one is named and the window reaches back to what it can hold.
+  const now = Date.now();
+  const spec = (process.env[ARCHIVE_ENV] ?? "").trim();
+  const sinceMs = now - options.sinceMs;
+  const reads = spec !== "" && reaches(sinceMs, now);
+  const store = liveStore(dsn, reads ? { spec, sinceMs, timeoutMs } : null);
   try {
-    for (const line of report(await measure(store, options, Date.now()), options)) {
+    for (const line of report(await measure(store, options, now), options)) {
       console.log(line);
     }
     return 0;
@@ -610,6 +701,12 @@ async function main(argv: readonly string[]): Promise<number> {
       console.error(
         "unavailable: that transaction is not read-only, so the run stopped and reported nothing"
       );
+      return 2;
+    }
+    // An archive failure is the reader's own words (ArchiveError), so it is printed as it
+    // stands; nothing else is, and no exception's own text ever is.
+    if (error instanceof ArchiveError) {
+      console.error(`unavailable: ${error.message}`);
       return 2;
     }
     console.error(`unavailable: the session store could not be read${errorCode(error)}`);

@@ -10,6 +10,8 @@
  * reads the module that holds its names.
  */
 
+import { secondaryButtonCompactShape } from "../components/control-names";
+
 export const surfaceBg = "bg-white dark:bg-slate-900";
 export const surfaceMutedBg = "bg-slate-100 dark:bg-slate-800";
 /** An `animate-pulse` skeleton placeholder: `SURFACE_MUTED`'s shades reused directly (both
@@ -92,8 +94,9 @@ export function inputClasses(recessed: boolean): string {
     : "border-slate-300 bg-white focus:border-sky-600 dark:border-slate-700 dark:bg-slate-900 dark:focus:border-sky-400";
 }
 /** The compact secondary button the Architecture lists, the component picker and the broadcast
- *  Sends strip share: a 44 px tap target through phone widths, 28 px from `sm`. */
-export const secondaryButtonCompact = `min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`;
+ *  Sends strip share: `secondaryButtonCompactShape`, a 44 px tap target through phone widths and
+ *  28 px from `sm`, in the secondary button's colours. */
+export const secondaryButtonCompact = `${secondaryButtonCompactShape} ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`;
 
 /** The full-size secondary button: the outline twin of `primaryButton`, which a dialog's Cancel
  *  and a header's second action wear, with the same padding and text size as the filled button

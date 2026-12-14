@@ -9,8 +9,9 @@ import {
   referenceTargetsQuery,
 } from "../../api/queries";
 import type { Artifact, IssueDetails, UserState } from "../../api/types";
+import { pageStatusPillClassName } from "../../components/Pill";
 import { StatusGlyph } from "../../components/StatusGlyph";
-import { statusGlyph, statusTone } from "../../components/status-glyph";
+import { statusGlyph } from "../../components/status-glyph";
 import {
   pageAvatar,
   pageFailedText,
@@ -553,10 +554,7 @@ export function IssueMarginPanel({
         sections={sections}
       >
         <Row glyph={<StatusGlyph glyph={STATUS_ROW_SHAPE} />} label={PROPERTY_LABELS.status}>
-          <span
-            className={`inline-flex items-center gap-1 rounded-full border border-current px-2 text-xs leading-[18px] font-semibold ${statusTone(status)}`}
-            {...pageChrome}
-          >
+          <span className={`${pageStatusPillClassName(status)} items-center`} {...pageChrome}>
             <StatusGlyph glyph={statusGlyph(status)} />
             {issueStatusWord(status)}
           </span>

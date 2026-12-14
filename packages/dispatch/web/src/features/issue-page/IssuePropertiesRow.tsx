@@ -4,9 +4,13 @@ import { flushSync } from "react-dom";
 
 import { projectsQuery } from "../../api/queries";
 import type { Artifact, IssueChild, IssueDetails } from "../../api/types";
-import { approvalPillClassName } from "../../components/Pill";
+import {
+  approvalPillClassName,
+  pageStatusPillClassName,
+  pillShapeClassName,
+} from "../../components/Pill";
 import { StatusGlyph } from "../../components/StatusGlyph";
-import { statusGlyph, statusTone } from "../../components/status-glyph";
+import { statusGlyph } from "../../components/status-glyph";
 import {
   bgTransparent,
   pageLabelChip,
@@ -124,9 +128,7 @@ export function IssuePropertiesRow({
           every width, the least a target may be (WCAG 2.5.8). The shape is an svg and not text,
           since the page's typeface lacks ◐; it hides itself from assistive technology and holds
           no words, so its span only centres it on the pill while the select stretches. */}
-      <label
-        className={`inline-flex min-h-6 shrink-0 items-stretch gap-1 rounded-full px-2 text-xs leading-[18px] font-semibold shadow-[inset_0_0_0_1px_currentColor] ${statusTone(status)}`}
-      >
+      <label className={`${pageStatusPillClassName(status)} min-h-6 shrink-0 items-stretch`}>
         <span className="self-center">
           <StatusGlyph glyph={statusGlyph(status)} />
         </span>
@@ -166,7 +168,7 @@ export function IssuePropertiesRow({
       {waiting.length > 0 ? (
         // The prototype's `.waitchip`: a control, because the reader acts on what it counts.
         <button
-          className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs leading-[22px] font-semibold ${pageWaitingChip} ${focusVisibleRing}`}
+          className={`${pillShapeClassName} gap-1.5 border ${pageWaitingChip} ${focusVisibleRing}`}
           data-testid="issue-whose-turn"
           onClick={pressCount}
           type="button"

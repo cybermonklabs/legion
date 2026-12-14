@@ -5,7 +5,13 @@ description: "Use when text you write will reach a person outside the company (a
 
 # A message to someone outside the company
 
-The operator approves every message that leaves the company. Do the four steps below, then ask.
+Check the pull request's base repository before you ask.
+For authorized work in a repository the operator owns, open or update the pull request without asking again, whether the repository is public or private.
+Keep the repository's review requirements and public leak checks.
+A pull request to someone else's repository is outside contact, even when its branch is on the operator's fork.
+A reply to an outside person is also outside contact, even in a repository the operator owns.
+
+For outside contact, do the four steps below and ask unless an exclusion applies.
 
 Not covered: text written in a person's own name, which that person signs off; a message to the operator, to another agent, or inside the company's own organization; a release the pipeline publishes from approved template text, unless its text changes.
 
@@ -40,6 +46,6 @@ The ask carries, in this order:
 
 Link the research, not the message. An ask with no removal line has not had step 4.
 
-## Upstream reports, patches and public posts
+## Upstream reports, patches and posts that need approval
 
 These go into the review batch your stream's brief names, never into a per-message ask. Write the entry into the batch (what it is and how serious; who receives it and what they do; the exact text or patch; its evidence; an approval from a reviewer who did not write it; what the operator decides; its owner), add it under the batch's Waiting list, and tell the batch owner. Where the brief names no batch, ask the operator for one or hold the entry.

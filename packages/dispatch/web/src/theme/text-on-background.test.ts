@@ -53,11 +53,17 @@ const WEB_SRC_ROOT = join(THEME_DIR, "..");
 // classes (`classes.ts`, and `shell-classes.ts`, the strings of the shell) as background and/or
 // text roles. Read their source, not the evaluated modules: Tailwind needs to see the tokens
 // literally, so each interpolation must refer to a class string already written there.
-// `shell-classes.ts` is read first, since templates of `classes.ts` interpolate its strings.
+// `components/control-names.ts` is read first, since `shell-classes.ts` interpolates its shape
+// (`secondaryButtonCompactShape`), then `shell-classes.ts`, since templates of `classes.ts`
+// interpolate its strings.
 // ------------------------------------------------------------------------------------------
 
-const classesSource = ["shell-classes.ts", "classes.ts"]
-  .map((name) => readFileSync(join(THEME_DIR, name), "utf8"))
+const classesSource = [
+  join(WEB_SRC_ROOT, "components", "control-names.ts"),
+  join(THEME_DIR, "shell-classes.ts"),
+  join(THEME_DIR, "classes.ts"),
+]
+  .map((path) => readFileSync(path, "utf8"))
   .join("\n");
 const classesFile = ts.createSourceFile("classes.ts", classesSource, ts.ScriptTarget.Latest);
 

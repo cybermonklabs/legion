@@ -8,10 +8,10 @@ import { prioritiesQuery } from "../../api/queries";
 import type { Issue, PriorityRow } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
 import { MultiSelect } from "../../components/MultiSelect";
+import { pillClassName } from "../../components/Pill";
 import { type PageWords, usePageWords, withoutEllipsis } from "../../components/tooltips";
 import {
   pageFailedText,
-  pagePaneBg,
   secondaryButtonGroupDisabledText,
   secondaryButtonGroupHoverBorder,
 } from "../../theme/classes";
@@ -303,9 +303,9 @@ export function IssuePriorityLine({
       triggerAriaLabel={triggerName}
       // Outside `NoTooltips` it draws a small bordered square, as tall as the chips beside it,
       // inside a hit area that draws nothing: 44 px on a phone, and 32 px from `md`, as the P0-P3
-      // tag's is (`badge-select.ts`). Inside `NoTooltips` it is 28 px tall from `md`, as the
-      // controls beside it in Details are (the repository's box, `main`'s input in
-      // `RepoControl.tsx`, with its `md:min-h-7`; the labels' and the components' triggers'
+      // tag's is (`badge-select.ts`). Inside `NoTooltips` it is the page label's pill, 28 px tall
+      // from `md`, as the controls beside it in Details are (the repository's box, `main`'s input
+      // in `RepoControl.tsx`, with its `md:min-h-7`; the labels' and the components' triggers'
       // `sm:min-h-7`). Below 1280 px, where a pointer of the device is coarse, `styles.css` gives
       // each a 44 px floor. On a phone, after the chips' group (`CappedGroup`,
       // `data-layout-group="advances"`) when its last entry is a chip, the square stands 8 px
@@ -319,7 +319,7 @@ export function IssuePriorityLine({
       triggerClassName={
         page === null
           ? `group inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg outline-none focus-visible:ring-2 max-md:relative ${PRIORITY_TRIGGER_AFTER_CHIP} md:min-h-8 md:min-w-8 ${focusVisibleRing}`
-          : `inline-flex min-h-11 shrink-0 items-center rounded-full px-2 py-2 text-sm whitespace-nowrap outline-none ${pagePaneBg} ${pageMutedText} hover:text-page-ink md:min-h-7 md:py-1`
+          : `${pillClassName("label", true, false)} min-h-11 outline-none hover:text-page-ink md:min-h-7`
       }
     >
       {page === null ? (

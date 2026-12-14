@@ -16,6 +16,7 @@ import type {
   UserState,
 } from "../../api/types";
 import { heldPress } from "../../components/held-press";
+import { floatingPillClassName, pillCompactShapeClassName } from "../../components/Pill";
 import { PinButton } from "../../components/PinButton";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
@@ -155,15 +156,14 @@ function recipientOf(deliveries: readonly MessageDelivery[], target: string | nu
 
 /** The mark an unread conversation carries: its newest activity is at or after the reader's
  *  watermark (`user_issue_state.last_read_seq`). It is exactly as tall as the `text-sm` line it
- *  sits in (`h-5`, that line's 20 px box) and centred in it rather than aligned on its own
- *  baseline, which in an `items-baseline` byline would push the pill down and grow the row by a
- *  pixel. So a byline holding the mark is already the height it will be once the read mark
- *  clears it a second later, and no card moves under a reader's finger. */
+ *  sits in (the compact pill's `h-5`, `pillCompactShapeClassName`: that line's 20 px box) and
+ *  centred in it rather than aligned on its own baseline, which in an `items-baseline` byline
+ *  would push the pill down and grow the row by a pixel. So a byline holding the mark is already
+ *  the height it will be once the read mark clears it a second later, and no card moves under a
+ *  reader's finger. */
 function UnreadMark(): ReactNode {
   return (
-    <span
-      className={`inline-flex h-5 shrink-0 items-center self-center rounded-full px-2 text-xs leading-none font-semibold ${surfaceMutedBg} ${linkText}`}
-    >
+    <span className={`${pillCompactShapeClassName} self-center ${surfaceMutedBg} ${linkText}`}>
       New
     </span>
   );
@@ -1502,7 +1502,7 @@ export function ConversationTab({
           foot, so the pill waits for Back. */}
       {jumpShown ? (
         <button
-          className={`fixed right-6 bottom-[max(var(--foot-floor),calc(var(--foot-status-inset,0px)_+_1rem))] z-20 min-h-11 rounded-full px-4 text-sm font-semibold whitespace-nowrap shadow-lg [--foot-floor:5rem] sm:[--foot-floor:9rem] xl:[--foot-floor:6rem] ${primaryButtonBg} ${primaryButtonHoverBg}`}
+          className={`${floatingPillClassName} fixed right-6 bottom-[max(var(--foot-floor),calc(var(--foot-status-inset,0px)_+_1rem))] z-20 min-h-11 font-semibold whitespace-nowrap [--foot-floor:5rem] sm:[--foot-floor:9rem] xl:[--foot-floor:6rem] ${primaryButtonBg} ${primaryButtonHoverBg}`}
           data-testid="jump-to-latest"
           onClick={follow.jumpToLatest}
           ref={jumpRef}
