@@ -626,11 +626,12 @@ func pwMoves(t *testing.T) []pwMove {
 			fact:  complete(claim.RoleTester, "every check passed", "pass", "test-1"),
 			start: phase.Reviewing, cause: "the tester completed testing", summary: "every check passed", verdict: "pass"},
 		// The deployment's hook stands on every move back with `every: 1`: the fail counts its
-		// pair, and the hook writes no prompt and posts no firing message while the parent waits.
-		{name: "the tester's fail counts its pair and fires no hook", from: phase.Testing, source: "api",
+		// pair and one round, and the hook writes no prompt and posts no firing message while the
+		// parent waits.
+		{name: "the tester's fail counts its pair and a round and fires no hook", from: phase.Testing, source: "api",
 			fact:  complete(claim.RoleTester, "a check failed", "fail", "test-1"),
 			start: phase.Implementing, cause: "the tester completed testing", summary: "a check failed", verdict: "fail",
-			pass: 1, pairs: map[string]int{"testing-implementing": 1}},
+			pass: 1, rounds: 1, pairs: map[string]int{"testing-implementing": 1}},
 		{name: "the reviewer's approval", from: phase.Reviewing, seed: func(t *testing.T, pool *pgxpool.Pool) { pwReviewed(t, pool) },
 			source: "github", fact: pwReview("APPROVED", "the change is right"),
 			start: phase.Accepting, cause: "a review approved the head", summary: pwReviewSummary},
@@ -919,11 +920,12 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		t.Run(move.name, func(t *testing.T) { pwHoldsMove(t, move) })
 	}
 
-	// A move with an open merge-forward request counts the implementer's pass, but no
-	// phase pair or hook (workflow's recordPass). A child holding the next phase does not
-	// change the count. Seed a request a released daemon could have written during testing,
-	// then fail the tester with a hook configured for every backward move.
-	t.Run("the tester's fail at a head conflicting with its base, its merge forward open, counts the pass, no pair and no hook", func(t *testing.T) {
+	// A move with an open merge-forward request counts the implementer's pass and, for a tester's
+	// fail, its round, but no phase pair or hook (workflow's recordPass, recordRound). A child
+	// holding the next phase does not change the count. Seed a request a released daemon could
+	// have written during testing, then fail the tester with a hook configured for every backward
+	// move.
+	t.Run("the tester's fail at a head conflicting with its base, its merge forward open, counts the pass and a round, no pair and no hook", func(t *testing.T) {
 		conflictAsked := func(t *testing.T, pool *pgxpool.Pool) {
 			pwConflicting(t, pool)
 			pwSeedForward(t, pool, pwAsked(phase.Testing, false))
@@ -931,7 +933,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		pwHoldsMove(t, pwMove{name: "the tester's fail at a head conflicting with its base", from: phase.Testing, seed: conflictAsked,
 			source: "api", fact: intake.HandoffComplete{Generation: 1, Issue: spParent, Role: claim.RoleTester, Claim: pwRoleToken(t, spParent, claim.RoleTester),
 				Summary: "a check failed", Verdict: "fail", Commit: "head-42", HandoffRecord: "test-1", HandoffVersion: 1},
-			start: phase.Implementing, cause: "the tester completed testing", summary: "a check failed", verdict: "fail", pass: 1})
+			start: phase.Implementing, cause: "the tester completed testing", summary: "a check failed", verdict: "fail", pass: 1, rounds: 1})
 	})
 
 	// R10's "every move into awaiting_children" over a merge forward of the parent's pull request:
@@ -1108,7 +1110,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		if rounds := pwCounts(t, pool, spParent).Rounds; rounds != pwRoundCap {
 			t.Fatalf("rounds = %d, want %d: the request for changes counts its round", rounds, pwRoundCap)
 		}
-		opens := fmt.Sprintf("Issue reached review_round_cap=%d: %d rounds counted, 0 conflict rounds not counted. %s waits on its open Dispatch children in awaiting_children, so no implementing round started: %s (todo).",
+		opens := fmt.Sprintf("Issue reached review_round_cap=%d: %d rounds counted. %s waits on its open Dispatch children in awaiting_children, so no implementing round started: %s (todo).",
 			pwRoundCap, pwRoundCap, spParent, spChild)
 		posts := pwPayloads[record.MessagePost](t, pool, spParent)
 		if len(posts) != 1 || !strings.HasPrefix(posts[0].Body, opens) {
