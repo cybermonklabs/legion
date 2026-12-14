@@ -182,6 +182,13 @@ func TestAnUploadPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
 	if !holdsMark(after, MarkComment, commentID) {
 		t.Fatal("the rebuilt document holds no mark of the open comment")
 	}
+	// The upload's version records its accepted target: the rebuilt tree without the comment's
+	// mark, which the write marked again over the target in the room and never in the target.
+	source := readStoredSource(t, service.store.Pool, artifactID, written.Version.Number)
+	if decoded, err := pmdoc.DecodeSource(source.SourceBytes); err != nil || holdsMark(decoded, MarkComment, commentID) {
+		t.Fatalf("the upload's source decodes with error %v or holds the comment's mark, which its accepted target never held", err)
+	}
+	requireWrittenSource(t, source, pmdoc.StripAnchorMarks(after), written.Markdown)
 	record, ok := loaded.Doc.GetMap(marksMapName).Get(commentID)
 	if fields, isMap := record.(map[string]any); !ok || !isMap || fields["text"] != "Anchored comment" {
 		t.Fatalf("the rebuilt margin holds %#v for the comment, want its record", record)

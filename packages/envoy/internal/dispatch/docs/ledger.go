@@ -97,6 +97,12 @@ type Ledger struct {
 	// of the same request that reads that markdown again shares the parse (ReadBackOf). Discard
 	// drops them when the request ends: each is a whole parsed tree of its document.
 	readBacks map[string]pmdoc.WrittenReadBack
+	// versionSources holds, per document this transaction wrote whole (SeedText, ReplaceText),
+	// the input that write selected for the version its caller queues next (QueueVersion), which
+	// takes it out. A whole-text write drops the document's entry before it starts, and Discard
+	// drops them all, so a write that failed, rolled back or was discarded leaves none for a
+	// later version.
+	versionSources map[string]VersionSourceInput
 	// owedSettlements are the documents whose settlement this transaction marked owed, which
 	// Commit arms once it has committed: each document showing a copy of an ask this transaction
 	// answered or resolved (SettleCopiesOf, SettleCopiesOfWithdrawn), and a deleted document it
@@ -605,6 +611,10 @@ func (l *Ledger) queuedAskAuthors(artifactID string, authors map[string]model.Ac
 // transaction's own write of the document left where that tree is what markdown came from, so a
 // text read of a document still standing there serves the stored markdown rather than rendering
 // the document again.
+//
+// Its source is the input the transaction's whole-text write of the document selected for it
+// (SeedText, ReplaceText), apart from that stamp: the version takes it out of the ledger, and
+// one whose write selected none for markdown is refused, never given a tree read later.
 func (l *Ledger) QueueVersion(ctx context.Context, artifactID, markdown string, authors []model.Actor, summary *string) (model.Version, error) {
 	if l.writer == nil {
 		return model.Version{}, errUnjoined
@@ -612,7 +622,8 @@ func (l *Ledger) QueueVersion(ctx context.Context, artifactID, markdown string, 
 	if l.sealed {
 		return model.Version{}, ErrQueueSealed
 	}
-	return queueVersionInsert(withLedger(ctx, l), l.writer, artifactID, markdown, authors, summary != nil, summary, nil, l.RenderStampOf(artifactID, markdown))
+	source := l.takeVersionSource(artifactID)
+	return queueVersionInsert(withLedger(ctx, l), l.writer, artifactID, markdown, authors, summary != nil, summary, nil, l.RenderStampOf(artifactID, markdown), source, l.service.recordingBuild())
 }
 
 // pendingRoom is a document's stored history (doc_updates) as the writes this transaction has
@@ -1613,6 +1624,7 @@ func (l *Ledger) Discard() {
 	// wrote whole stayed resident beside the document's room
 	// (TestAnUploadsReadBackTreeGoesWhenItsRequestEnds).
 	l.readBacks = nil
+	l.versionSources = nil
 	// The versions this transaction queued (queuedVersion) and the indexes it planned
 	// (blockIndexes, referenced, askParts, etc.) are read only until its write phase seals the
 	// ledger, when the tables hold them; each holds per-block text or whole markdown that the
