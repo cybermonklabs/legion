@@ -2758,7 +2758,8 @@ type Machine struct {
 // decided first is this prompt's result or its refusal after the acknowledgement (promptResulted,
 // lateRefused), or a result that reports a turn of an earlier prompt of the same task
 // (promptResulted). In each case the send's outcome ends the send and decides nothing about the
-// task it was sent for (fenceOutcome).
+// task it was sent for (fenceOutcome), and a send whose prompt is still to be written writes none
+// (startSend).
 type sending struct {
 	id         string
 	generation uint64

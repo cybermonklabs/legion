@@ -2026,6 +2026,13 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   `supervise: claim failed`, `supervise: the agent reported its exit`, `supervise: the process
   speaks another plugin contract; relaunching it onto the current plugin`, or `supervise: the
   update round is over for this claim`, each of which says what became of the turn instead.
+  An end names no `delivery=` though its start named one when an answer took the task back during
+  the turn (a busy answer, a refusal, or a prompt that ran no turn): the turn was another input's,
+  and the task is sent again at its end.
+- **`supervise: an answer of the task reached its send before the prompt was written; the prompt
+  is not sent`** at Info, with the `delivery`, is a send of a task that an earlier prompt's result
+  confirmed while the send was still adopting the working copy. That prompt's turn ran the task,
+  so the daemon writes no second prompt. Nothing to do.
 - **`supervise: the agent's busy answer records the claim working; its task waits for the end of
   the turn the agent is in`** at Info, with the `delivery` and the prompts still `outstanding`, is
   Oh My Pi answering a prompt with `Agent is already processing`: at the send, after its
