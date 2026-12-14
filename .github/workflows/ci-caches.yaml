@@ -11,8 +11,9 @@ on:
     inputs:
       only:
         description: >-
-          all runs every job (Dispatch builds on main only). dispatch-builds runs the two Dispatch
-          builds. bazel fills the Bazel repository cache without saving other families on the branch.
+          all runs every job (Dispatch builds and prepush strace on main only). dispatch-builds runs the
+          two Dispatch builds and the prepush strace fill. bazel fills the Bazel repository cache without
+          saving other families on the branch.
         type: choice
         options: [all, dispatch-builds, bazel]
         default: all
@@ -23,7 +24,7 @@ concurrency:
   group: ci-caches-${{ github.ref }}-${{ inputs.only || 'all' }}
   cancel-in-progress: false
 
-# Read-only, but for the four *-superseded jobs, which take `actions: write` to delete entries.
+# Read-only, but for the *-superseded jobs, which take `actions: write` to delete entries.
 # why: .github/ci-notes/ci-caches.md#why-the-superseded-jobs-alone-may-delete-entries
 permissions:
   contents: read
@@ -980,6 +981,60 @@ jobs:
           SHA: ${{ github.sha }}
         run: .github/scripts/cache-superseded.sh build
 
+  # why: .github/ci-notes/ci-caches.md#the-prepush-strace-recorder
+  prepush-strace:
+    if: github.ref == 'refs/heads/main' && inputs.only != 'bazel'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      key: ${{ steps.strace-cache.outputs.cache-primary-key }}
+      filled: ${{ steps.strace-cache.outputs.cache-hit != 'true' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+      - name: Read the recorder's build identity
+        id: strace-identity
+        run: bash .github/actions/install-strace/install.sh --identity >> "$GITHUB_OUTPUT"
+      - id: strace-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/prepush-strace
+          key: prepush-strace-${{ runner.os }}-${{ runner.arch }}-${{ steps.strace-identity.outputs.platform }}-${{ steps.strace-identity.outputs.inputs }}
+          lookup-only: true
+      - name: Build the recorder
+        if: steps.strace-cache.outputs.cache-hit != 'true'
+        run: bash .github/actions/install-strace/install.sh "$RUNNER_TEMP/prepush-strace"
+      - if: steps.strace-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/prepush-strace
+          key: ${{ steps.strace-cache.outputs.cache-primary-key }}
+
+  # why: .github/ci-notes/ci-caches.md#the-prepush-strace-recorder
+  prepush-strace-superseded:
+    needs: prepush-strace
+    if: needs.prepush-strace.outputs.filled == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    env:
+      JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+    permissions:
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+      - name: Delete recorder entries replaced on this platform
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          KEEP: ${{ needs.prepush-strace.outputs.key }}
+          REF: ${{ github.ref }}
+        run: .github/scripts/cache-superseded.sh hash prepush-strace
+
   # The elan home ci-job-formal-models.yaml's Lean legs and ci-results.yaml's job formal-models
   # restore, keyed on the airlock model's Lean toolchain pin.
   # why: .github/ci-notes/ci-caches.md#the-elan-home
@@ -1040,8 +1095,8 @@ jobs:
           echo "platforms=$(bazel/cache-fill.sh platforms)" >> "$GITHUB_OUTPUT"
 
   # One shared repository cache per OS and architecture, analysed with --nobuild over //... and
-  # every configuration a job on that platform runs, then kept to what this fill used and saved
-  # under this commit (bazel/cache-fill.sh says how).
+  # every configuration a job on that platform runs, and the module graph bazel-diff reads, then
+  # kept to what this fill used and saved under this commit (bazel/cache-fill.sh says how).
   # why: .github/ci-notes/ci-caches.md#the-bazel-caches
   bazel-repository:
     needs: bazel-units

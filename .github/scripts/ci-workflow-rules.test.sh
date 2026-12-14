@@ -314,6 +314,68 @@ check "fails" "$(is "$status" 1)"
 check "names the job and what its last step must be" \
   "$(contains "$out" "job cancel's last step is not \`uses: ./.github/actions/ci-ok-report\` with \`if: always()\`")"
 
+# calls_image_build <root> <with lines>: a `img` job of ci.yaml that calls
+# .github/workflows/ci-image-build.yaml with the given `with:` lines, whose one job builds the
+# image and reports nothing to ci-ok, with the output and the verdict job's need that go with it.
+calls_image_build() {
+  local root=$1 with=$2
+  replace "$root/.github/workflows/ci.yaml" "      image: \${{ steps.select.outputs.image }}" \
+    $'      image: ${{ steps.select.outputs.image }}\n      img: ${{ steps.select.outputs.img }}'
+  replace "$root/.github/workflows/ci.yaml" "    needs: [changes, app, image, lint]" \
+    "    needs: [changes, app, image, lint, img]"
+  cat >> "$root/.github/workflows/ci.yaml" <<YAML
+  img:
+    needs: changes
+    if: needs.changes.outputs.img == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/ci-image-build.yaml
+    with:
+$with
+YAML
+  cat > "$root/.github/workflows/ci-image-build.yaml" <<'YAML'
+name: Build CI Image
+on:
+  workflow_call:
+    inputs:
+      dockerfile:
+        type: string
+        required: true
+      ci-ok-changes:
+        type: string
+        default: ""
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Build the image
+        run: docker buildx build --file "${{ inputs.dockerfile }}" .
+YAML
+}
+
+echo "case: a call of ci-image-build.yaml needs no ci-ok report"
+root=$(fixture ci-ok-image-build)
+calls_image_build "$root" "      dockerfile: Dockerfile"
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+check "says what it checked" "$(contains "$out" '^.github/workflows/ci.yaml and the workflows it calls gate no job or step on a push')"
+
+echo "case: a call of ci-image-build.yaml that hands it ci-ok-changes is refused"
+root=$(fixture ci-ok-image-build-changes)
+calls_image_build "$root" $'      dockerfile: Dockerfile\n      ci-ok-changes: ${{ toJSON(needs.changes) }}'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the job and the input it must not pass" \
+  "$(contains "$out" "job img calls ./.github/workflows/ci-image-build.yaml, which reports nothing to ci-ok, yet it passes \`ci-ok-changes\`")"
+
+echo "case: a call of another workflow with no ci-ok report is still refused"
+root=$(fixture ci-ok-image-build-other)
+calls_image_build "$root" $'      dockerfile: Dockerfile\n      ci-ok-changes: ${{ toJSON(needs.changes) }}'
+mv "$root/.github/workflows/ci-image-build.yaml" "$root/.github/workflows/other-build.yaml"
+replace "$root/.github/workflows/ci.yaml" "uses: ./.github/workflows/ci-image-build.yaml" "uses: ./.github/workflows/other-build.yaml"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the called file and the report it lacks" \
+  "$(contains "$out" "./.github/workflows/other-build.yaml, which job img calls, has no job whose last step is \`uses: ./.github/actions/ci-ok-report\`")"
+
 echo "case: a job with no term holding it back on a re-run attempt of a merge-group run"
 root=$(fixture rerun-guard)
 replace "$root/.github/workflows/ci.yaml" \

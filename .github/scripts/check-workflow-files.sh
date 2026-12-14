@@ -139,10 +139,11 @@
 #  15. a workflow other than ci.yaml that runs on merge_group;
 #  16. the job shapes ci-ok's accounting reads: no job ci-ok-classes.jq leaves unclassified, no
 #      old class list in the env, the report step last in every job but `changes` and the
-#      CI_OK_EXEMPT ones, the required checks' names and `if:`s, the reconcile step's `if:`,
-#      `ref_is_main` and its ref step, ci-ok's `needs:`, and an `always()` call in the job-level
-#      `if:` of a job that can carry ci-ok, which is true on a cancelled run too (step conditions
-#      are not read);
+#      CI_OK_EXEMPT ones, and no report step and no `ci-ok-changes` in a call of a file
+#      UNREPORTED_CALLS names (ci-image-build.yaml), the required checks' names and `if:`s, the
+#      reconcile step's `if:`, `ref_is_main` and its ref step, ci-ok's `needs:`, and an
+#      `always()` call in the job-level `if:` of a job that can carry ci-ok, which is true on a
+#      cancelled run too (step conditions are not read);
 #  17. retired: Bazel builds the Go binaries the browser suite runs
 #      (//packages/envoy:dispatch_e2e_binaries), so no fill job repeats a workflow job's build;
 #  18. a job that runs ./.github/actions/dispatch-results running go test other than as a line of
