@@ -576,10 +576,10 @@ type ErrInsertDoesNotFit struct {
 	pmdoc.OuterBlock
 	// AheadRefused is why the identical batch with this operation anchored before RuleBreak's
 	// reading is refused, and OutsideRefused why it is refused with the anchor outsideAnchor names:
-	// its own trial's refusal (tryPlacementRetries); or, for a trial that passed, an anchor id the
-	// edit's stamp made up or more than one block carries (withheldAnchor), or the guard's, the
-	// store's or the decode cap's refusal of what that trial leaves (qualifyPlacementRetries). The
-	// refusal names an anchor only where its cause is nil.
+	// its own trial's refusal (tryPlacementRetries); for a trial that passed, the guard's, the
+	// store's or the decode cap's refusal of what that trial leaves; or, for both, a block id the
+	// document does not keep (ErrUnkeptBlockIDs, qualifyPlacementRetries). The refusal names an
+	// anchor only where its cause is nil.
 	AheadRefused, OutsideRefused error
 	// aheadRetry and outsideRetry are the trials that passed the batch's own checks, kept for the
 	// guard and the store checks; tried is whether the anchors were tried at all, since a refusal
@@ -2016,10 +2016,9 @@ func applyBatch(start *batchTree, ops []model.EditOp, validate operationValidato
 }
 
 // placementRetry is the trial of one anchor a placement refusal names that passed the batch's own
-// checks (tryPlacementRetries): the block id it anchors on, the batch with the refused operation
-// anchored there, what that batch wrote, and the written tree validated, as the route stores it.
+// checks (tryPlacementRetries): the batch with the refused operation anchored there, what that
+// batch wrote, and the written tree validated, as the route stores it.
 type placementRetry struct {
-	id    string
 	ops   []model.EditOp
 	batch editBatch
 	valid pmdoc.ValidDocument
@@ -2050,7 +2049,7 @@ func (e *ErrInsertDoesNotFit) tryPlacementRetries(start *batchTree, ops []model.
 		if err != nil {
 			return nil, err
 		}
-		return &placementRetry{id: id, ops: retry, batch: batch, valid: valid}, nil
+		return &placementRetry{ops: retry, batch: batch, valid: valid}, nil
 	}
 	if e.ReadingID != "" {
 		e.aheadRetry, e.AheadRefused = try("before", e.ReadingID)
@@ -2273,28 +2272,17 @@ func tableAnchorCheck(tree *batchTree, op model.EditOp) (tableAnchorSnapshot, []
 }
 
 // prevalidateOperations runs ops over tree, the document as a conditional edit's table check reads
-// it, keeping a snapshot of each table operation's anchor marks. The live write stamps the ids its
-// tree lacks before it runs the batch (stampAskBlockIDs), so a placement refusal tries its anchors
-// on a copy of tree stamped so, the tree each anchor's retry runs on.
+// it, keeping a snapshot of each table operation's anchor marks.
 func (s *Service) prevalidateOperations(ctx context.Context, artifactID string, tree *pmdoc.Node, ops []model.EditOp) ([]tableAnchorSnapshot, error) {
 	snapshots := make([]tableAnchorSnapshot, 0)
-	_, err := runBatch(newBatchTree(tree), ops, func(current *batchTree, op model.EditOp) error {
+	_, err := applyBatch(newBatchTree(tree), ops, func(current *batchTree, op model.EditOp) error {
 		snapshot, table, err := s.prevalidateTableEditAnchor(ctx, artifactID, current, op)
 		if err != nil || !table {
 			return err
 		}
 		snapshots = append(snapshots, snapshot)
 		return nil
-	}, "", blockReadBacks{})
-	var refusal *ErrInsertDoesNotFit
-	if errors.As(err, &refusal) && refusal.operation != nil {
-		stamped := tree
-		if pmdoc.BlockIDRepairCount(tree) > 0 {
-			stamped = pmdoc.Clone(tree)
-			stampAskBlockIDs(stamped)
-		}
-		refusal.tryPlacementRetries(newBatchTree(stamped), ops, *refusal.operation, "")
-	}
+	}, "")
 	if err != nil {
 		return nil, err
 	}
@@ -2373,9 +2361,13 @@ func (s *Service) rejectUnindexedTableMarks(ctx context.Context, artifactID, axi
 	return &ErrInvalidOp{Field: "index", Reason: fmt.Sprintf("%s index %d has unindexed anchor marks: %s", axis, index, strings.Join(missing, ", "))}
 }
 
+// verifyTableAnchorSnapshots re-derives each table operation's anchor marks on tree, the live
+// write's read, and refuses the batch where they differ from the prevalidation's snapshots. It
+// makes no placement trials (runBatch, not applyBatch): a placement refusal here means the document
+// changed between the two reads, so no anchor can be promised under unchanged state.
 func verifyTableAnchorSnapshots(tree *pmdoc.Node, ops []model.EditOp, snapshots []tableAnchorSnapshot, before string) error {
 	index := 0
-	_, err := applyBatch(newBatchTree(tree), ops, func(current *batchTree, op model.EditOp) error {
+	_, err := runBatch(newBatchTree(tree), ops, func(current *batchTree, op model.EditOp) error {
 		snapshot, _, table, err := tableAnchorCheck(current, op)
 		if err != nil || !table {
 			return err
@@ -2385,7 +2377,7 @@ func verifyTableAnchorSnapshots(tree *pmdoc.Node, ops []model.EditOp, snapshots 
 		}
 		index++
 		return nil
-	}, before)
+	}, before, blockReadBacks{})
 	if err != nil {
 		return err
 	}

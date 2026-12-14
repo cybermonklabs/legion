@@ -696,9 +696,9 @@ func TestPlacementAdviceDoesNotRecordDroppedAnsweredAsks(t *testing.T) {
 
 // A document only the renderer refuses - a callout with no block id
 // (AppendRenderOnlySchemaViolationForTest) - is repaired by any edit that writes over it, and that
-// write is judged against no prior tree (applyLiveOperation). An insert refused there keeps
-// INSERT_DOES_NOT_FIT and its operation index on each edit path, and each anchor it offers is
-// taken by the identical batch, which repairs the document.
+// edit stamps the callout's id before its batch runs. An insert refused there keeps
+// INSERT_DOES_NOT_FIT and its operation index on each edit path, and names no anchor while the
+// document holds a block without an id, giving that as each anchor's cause.
 func TestPlacementAdviceOnADocumentOnlyTheRendererRefuses(t *testing.T) {
 	t.Parallel()
 	for _, path := range []struct {
@@ -709,89 +709,74 @@ func TestPlacementAdviceOnADocumentOnlyTheRendererRefuses(t *testing.T) {
 		{name: "guarded", guarded: true},
 		{name: "guarded_table_prevalidation", guarded: true, table: true},
 	} {
-		for _, anchor := range []struct{ field, id string }{{field: "before", id: "r1"}, {field: "after", id: "d1"}} {
-			t.Run(path.name+"/"+anchor.field, func(t *testing.T) {
-				ctx := context.Background()
-				database := storetest.Open(t)
-				document := createDocument(t, database, "")
-				markdown := "::::decision{#d1}\nWe ship.\n\n:::reading{#r1}\nThe agent reads it as Friday.\n:::\n::::"
-				if path.table {
-					markdown = "| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n\n" + markdown
+		t.Run(path.name, func(t *testing.T) {
+			ctx := context.Background()
+			database := storetest.Open(t)
+			document := createDocument(t, database, "")
+			markdown := "::::decision{#d1}\nWe ship.\n\n:::reading{#r1}\nThe agent reads it as Friday.\n:::\n::::"
+			if path.table {
+				markdown = "| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n\n" + markdown
+			}
+			// The hook appends its tree while no room holds the document, so the seeding
+			// service stops first.
+			seeder := New(testServiceDeps(database))
+			seeder.SetFormGate(formKept)
+			seedServiceText(t, seeder, document, markdown)
+			if err := seeder.Shutdown(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := AppendRenderOnlySchemaViolationForTest(ctx, database, document); err != nil {
+				t.Fatal(err)
+			}
+			service := newTestServiceOnTo(t, database, nil)
+			// A settlement stamps the callout's id, which repairs the document.
+			service.settle = time.Hour
+			if _, err := service.Text(ctx, document); !errors.Is(err, ErrDocOutsideSchema) {
+				t.Fatalf("a read of the fixture = %v, want the renderer's refusal", err)
+			}
+			prior := liveTree(t, service, document)
+			actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+			var ops []model.EditOp
+			if path.table {
+				table := slices.IndexFunc(prior.Children, func(block *pmdoc.Node) bool { return block.Type == "table" })
+				if table < 0 {
+					t.Fatal("the table prevalidation fixture holds no table")
 				}
-				// The hook appends its tree while no room holds the document, so the seeding
-				// service stops first.
-				seeder := New(testServiceDeps(database))
-				seeder.SetFormGate(formKept)
-				seedServiceText(t, seeder, document, markdown)
-				if err := seeder.Shutdown(ctx); err != nil {
-					t.Fatal(err)
+				ops = append(ops, model.EditOp{Op: "delete_row", Block: prior.Children[table].ID(), Index: []byte("1")})
+			}
+			index := len(ops)
+			ops = append(ops, model.EditOp{Op: "insert", After: "block:r1", Markdown: "More context."})
+			var precondition *model.EditPrecondition
+			if path.guarded {
+				// No read answers this document's token; a stale guard's refusal names it.
+				_, err := joinedApplyOps(service, document, nil, actor, &model.EditPrecondition{Document: "sha256:" + strings.Repeat("0", 64)})
+				var stale *ErrPreconditionFailed
+				if !errors.As(err, &stale) || stale.CurrentDocument == "" {
+					t.Fatalf("a stale guard = %T %v, want the current token", err, err)
 				}
-				if err := AppendRenderOnlySchemaViolationForTest(ctx, database, document); err != nil {
-					t.Fatal(err)
-				}
-				service := newTestServiceOnTo(t, database, nil)
-				// A settlement stamps the callout's id, which repairs the document.
-				service.settle = time.Hour
-				if _, err := service.Text(ctx, document); !errors.Is(err, ErrDocOutsideSchema) {
-					t.Fatalf("a read of the fixture = %v, want the renderer's refusal", err)
-				}
-				prior := liveTree(t, service, document)
-				actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
-				var ops []model.EditOp
-				if path.table {
-					table := slices.IndexFunc(prior.Children, func(block *pmdoc.Node) bool { return block.Type == "table" })
-					if table < 0 {
-						t.Fatal("the table prevalidation fixture holds no table")
-					}
-					ops = append(ops, model.EditOp{Op: "delete_row", Block: prior.Children[table].ID(), Index: []byte("1")})
-				}
-				index := len(ops)
-				ops = append(ops, model.EditOp{Op: "insert", After: "block:r1", Markdown: "More context."})
-				var precondition *model.EditPrecondition
-				if path.guarded {
-					// No read answers this document's token; a stale guard's refusal names it.
-					_, err := joinedApplyOps(service, document, nil, actor, &model.EditPrecondition{Document: "sha256:" + strings.Repeat("0", 64)})
-					var stale *ErrPreconditionFailed
-					if !errors.As(err, &stale) || stale.CurrentDocument == "" {
-						t.Fatalf("a stale guard = %T %v, want the current token", err, err)
-					}
-					precondition = &model.EditPrecondition{Document: stale.CurrentDocument}
-				}
-				_, err := joinedApplyOps(service, document, ops, actor, precondition)
-				var placement *ErrInsertDoesNotFit
-				if !errors.As(err, &placement) || !strings.Contains(err.Error(), fmt.Sprintf("operation %d:", index)) {
-					t.Fatalf("the refused insert = %T %v, want INSERT_DOES_NOT_FIT at operation %d", err, err, index)
-				}
-				offered := namedAnchor.FindAllStringSubmatch(err.Error(), -1)
-				if len(offered) != 2 || !slices.ContainsFunc(offered, func(named []string) bool { return named[1] == anchor.field && named[2] == anchor.id }) {
-					t.Fatalf("the refusal offers %v, want before r1 and after d1: %v", offered, err)
-				}
-				if !liveTree(t, service, document).Equal(prior) {
-					t.Fatal("a refused edit changed the document")
-				}
-				retry := slices.Clone(ops)
-				retry[index].After = ""
-				if anchor.field == "before" {
-					retry[index].Before = "block:" + anchor.id
-				} else {
-					retry[index].After = "block:" + anchor.id
-				}
-				if _, err := joinedApplyOps(service, document, retry, actor, precondition); err != nil {
-					t.Fatalf("the identical batch at the offered anchor %s %s was refused: %v", anchor.field, anchor.id, err)
-				}
-				text, err := service.Text(ctx, document)
-				if err != nil || !strings.Contains(text, "More context.") || path.table && strings.Contains(text, "| delete ") {
-					t.Fatalf("the retry did not repair the document and store its batch: %q, %v", text, err)
-				}
-			})
-		}
+				precondition = &model.EditPrecondition{Document: stale.CurrentDocument}
+			}
+			_, err := joinedApplyOps(service, document, ops, actor, precondition)
+			var placement *ErrInsertDoesNotFit
+			if !errors.As(err, &placement) || !strings.Contains(err.Error(), fmt.Sprintf("operation %d:", index)) {
+				t.Fatalf("the refused insert = %T %v, want INSERT_DOES_NOT_FIT at operation %d", err, err, index)
+			}
+			var ahead, outside *ErrUnkeptBlockIDs
+			if offered := namedAnchor.FindAllStringSubmatch(err.Error(), -1); len(offered) != 0 ||
+				!errors.As(placement.AheadRefused, &ahead) || !errors.As(placement.OutsideRefused, &outside) {
+				t.Fatalf("the refusal offers %v with the causes %v and %v, want no anchor and the unkept ids as each anchor's cause: %v", offered, placement.AheadRefused, placement.OutsideRefused, err)
+			}
+			if !liveTree(t, service, document).Equal(prior) {
+				t.Fatal("a refused edit changed the document")
+			}
+		})
 	}
 }
 
-// The write that repairs a document only the renderer refuses judges every pointer of the tree it
-// leaves against no prior tree (applyLiveOperation), so a check whose serves names a missing block
-// refuses that write at any anchor. The advice judges each anchor's trial the same way: it names no
-// anchor, and the identical batch at each is refused for the pointer, the cause it states.
+// A document only the renderer refuses holds a callout with no block id, so a refusal there names
+// no anchor and gives that as each anchor's cause, ahead of anything a trial would find: here a
+// check whose serves names a missing block, which the repair write judges against no prior tree
+// (applyLiveOperation), so the identical batch at each anchor is refused for the pointer too.
 func TestPlacementAdviceOnADocumentOnlyTheRendererRefusesJudgesPointersAgainstNothing(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -830,9 +815,10 @@ func TestPlacementAdviceOnADocumentOnlyTheRendererRefusesJudgesPointersAgainstNo
 	if !errors.As(err, &placement) || !strings.Contains(err.Error(), "operation 0:") {
 		t.Fatalf("the refused insert = %T %v, want INSERT_DOES_NOT_FIT at operation 0", err, err)
 	}
+	var ahead, outside *ErrUnkeptBlockIDs
 	if offered := namedAnchor.FindAllStringSubmatch(err.Error(), -1); len(offered) != 0 ||
-		!errors.Is(placement.AheadRefused, pmdoc.ErrBlockPointer) || !errors.Is(placement.OutsideRefused, pmdoc.ErrBlockPointer) {
-		t.Fatalf("the refusal offers %v, want no anchor and the pointer refusal as each anchor's cause: %v", offered, err)
+		!errors.As(placement.AheadRefused, &ahead) || !errors.As(placement.OutsideRefused, &outside) {
+		t.Fatalf("the refusal offers %v, want no anchor and the unkept ids as each anchor's cause: %v", offered, err)
 	}
 	if !liveTree(t, service, document).Equal(prior) {
 		t.Fatal("a refused edit changed the document")
@@ -854,10 +840,10 @@ func TestPlacementAdviceOnADocumentOnlyTheRendererRefusesJudgesPointersAgainstNo
 	}
 }
 
-// A block a browser wrote that the closer has not stamped carries no id, and an edit gives it a
-// fresh one before its batch runs (stampAskBlockIDs), which a refused edit never stores; of two
-// blocks sharing an id, the edit gives the later one a fresh id the same way. A refusal names an
-// anchor on its block's own id, held once, and withholds the others with a cause of their kind.
+// A block a browser wrote that the closer has not stamped carries no id, and of two blocks sharing
+// an id the later one is the closer's to stamp too; an edit stamps both before its batch runs
+// (stampAskBlockIDs). A refusal names an anchor on a block's own id while every block keeps its own,
+// and names none, giving the unkept ids as the cause, while the document needs that repair.
 func TestPlacementAdviceNamesNoIdTheRefusedEditMinted(t *testing.T) {
 	t.Parallel()
 	for _, fixture := range []string{"held", "missing", "shared"} {
@@ -903,15 +889,12 @@ func TestPlacementAdviceNamesNoIdTheRefusedEditMinted(t *testing.T) {
 					t.Fatalf("the identical batch at the named anchor %s was refused: %v", anchor[0], err)
 				}
 			}
-			var minted *ErrMintedAnchorID
-			var shared *ErrSharedAnchorID
+			var unkept *ErrUnkeptBlockIDs
 			switch {
 			case fixture == "held" && (len(offered) != 1 || offered[0][2] != "r5"):
 				t.Fatalf("the refusal offers %v, want the requirement's own id r5: %v", offered, err)
-			case fixture == "missing" && (len(offered) != 0 || !errors.As(placement.OutsideRefused, &minted)):
-				t.Fatalf("the refusal offers %v with the cause %T %v, want the minted id withheld as ErrMintedAnchorID: %v", offered, placement.OutsideRefused, placement.OutsideRefused, err)
-			case fixture == "shared" && (len(offered) != 0 || !errors.As(placement.OutsideRefused, &shared) || shared.ID != "r5"):
-				t.Fatalf("the refusal offers %v with the cause %T %v, want r5 withheld as ErrSharedAnchorID: %v", offered, placement.OutsideRefused, placement.OutsideRefused, err)
+			case fixture != "held" && (len(offered) != 0 || !errors.As(placement.OutsideRefused, &unkept)):
+				t.Fatalf("the refusal offers %v with the cause %T %v, want no anchor and the unkept ids as its cause: %v", offered, placement.OutsideRefused, placement.OutsideRefused, err)
 			}
 		})
 	}
@@ -973,10 +956,10 @@ func TestPlacementAdviceOnABlockAnEarlierOperationWrote(t *testing.T) {
 }
 
 // The table prevalidation reads the document ahead of the ids the live write stamps
-// (stampAskBlockIDs), where a removal's guard passes over a block with no id. The live write stamps
-// first, so the retry finds the stamped blocks of that removal outside the guard. The trial runs on
-// a copy stamped as the write stamps it, so the refusal names no anchor whose retry the guard
-// refuses.
+// (stampAskBlockIDs), where a removal's guard passes over a block with no id, and the live write
+// stamps first, so its guard finds the stamped blocks of that removal uncovered. A refusal names no
+// anchor while the document holds a block with no id, so it names none whose retry the guard
+// refuses, and gives the unkept ids as the cause.
 func TestPlacementAdviceJudgesATableBatchsGuardOnTheStampedTree(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1040,18 +1023,18 @@ func TestPlacementAdviceJudgesATableBatchsGuardOnTheStampedTree(t *testing.T) {
 			t.Fatalf("the identical batch at the named anchor %s was refused: %v", anchor[0], err)
 		}
 	}
-	var uncovered *ErrPreconditionFailed
-	if !errors.As(placement.OutsideRefused, &uncovered) || len(uncovered.Unguarded) == 0 {
-		t.Fatalf("the holder anchor's cause = %T %v, want uncovered stamped blocks", placement.OutsideRefused, placement.OutsideRefused)
+	var unkept *ErrUnkeptBlockIDs
+	if offered := namedAnchor.FindAllStringSubmatch(err.Error(), -1); len(offered) != 0 || !errors.As(placement.OutsideRefused, &unkept) {
+		t.Fatalf("the refusal offers %v with the cause %T %v, want no anchor and the unkept ids as its cause: %v", offered, placement.OutsideRefused, placement.OutsideRefused, err)
 	}
 }
 
 // Two blocks can carry one id until the closer stamps the later one, as a pasted block keeps the
-// id it was copied with. The live write checks a guard's tokens on the tree before its stamp, where
-// the id's token is its last holder's (checkEditPrecondition), and only the guard's coverage after
-// it. The table prevalidation's trial makes the only token check of such a batch, so it reads the
-// tree as the write's check does: a guard naming the id at its first holder's token is refused, and
-// the refusal names no anchor whose retry answers PRECONDITION_FAILED.
+// id it was copied with. The live write checks a guard's tokens before its stamp, where the id's
+// token is its last holder's (checkEditPrecondition), so a guard naming the id at its first
+// holder's token is refused. A refusal names no anchor while the document holds an id two blocks
+// share, so it names none whose retry answers PRECONDITION_FAILED, and gives the unkept ids as the
+// cause.
 func TestPlacementAdviceChecksATableBatchsGuardTokensBeforeTheStamp(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1106,18 +1089,17 @@ func TestPlacementAdviceChecksATableBatchsGuardTokensBeforeTheStamp(t *testing.T
 			t.Fatalf("the identical batch at the named anchor %s was refused: %v", anchor[0], err)
 		}
 	}
-	var stale *ErrPreconditionFailed
-	if !errors.As(placement.OutsideRefused, &stale) || len(stale.Mismatches) == 0 {
-		t.Fatalf("the holder anchor's cause = %T %v, want the guard's token mismatch", placement.OutsideRefused, placement.OutsideRefused)
+	var unkept *ErrUnkeptBlockIDs
+	if offered := namedAnchor.FindAllStringSubmatch(err.Error(), -1); len(offered) != 0 || !errors.As(placement.OutsideRefused, &unkept) {
+		t.Fatalf("the refusal offers %v with the cause %T %v, want no anchor and the unkept ids as its cause: %v", offered, placement.OutsideRefused, placement.OutsideRefused, err)
 	}
 }
 
 // The live write stamps the ids its tree lacks before it runs the batch (stampAskBlockIDs), where
 // the second of two ask blocks carrying one id gets a fresh id, as a copy a browser pasted keeps the
 // id of its source until the closer stamps it. A delete of that id then removes the first block,
-// whose ask is open. The table prevalidation's trial runs the batch on a copy stamped as the write
-// stamps it, so its dropped-ask check meets the ask the retry removes: the refusal names no anchor
-// whose retry that check refuses.
+// whose ask is open. A refusal names no anchor while the document holds an id two blocks share, so
+// it names none whose retry the dropped-ask check refuses, and gives the unkept ids as the cause.
 func TestPlacementAdviceRunsATableBatchsTrialOnTheStampedTree(t *testing.T) {
 	t.Parallel()
 	service, document := newTestService(t)
@@ -1127,7 +1109,7 @@ func TestPlacementAdviceRunsATableBatchsTrialOnTheStampedTree(t *testing.T) {
 	settleCurrentGeneration(t, service, document)
 	assertShipAskRow(t, service, document, "a1")
 	editLiveTree(t, service, document, func(tree *pmdoc.Node) *pmdoc.Node {
-		tree.Children = append(tree.Children, pmdoc.Clone(blockByID(tree, "a1")))
+		tree.Children = append(tree.Children, parsedBlock(t, shipAsk("a1")))
 		return tree
 	})
 	prior := liveTree(t, service, document)
@@ -1157,17 +1139,17 @@ func TestPlacementAdviceRunsATableBatchsTrialOnTheStampedTree(t *testing.T) {
 			t.Fatalf("the identical batch at the named anchor %s was refused: %v", anchor[0], err)
 		}
 	}
-	var invalidAsk *ErrInvalidAskBlock
-	if !errors.As(placement.OutsideRefused, &invalidAsk) {
-		t.Fatalf("the holder anchor's cause = %T %v, want the refusal of the removed open ask", placement.OutsideRefused, placement.OutsideRefused)
+	var unkept *ErrUnkeptBlockIDs
+	if offered := namedAnchor.FindAllStringSubmatch(err.Error(), -1); len(offered) != 0 || !errors.As(placement.OutsideRefused, &unkept) {
+		t.Fatalf("the refusal offers %v with the cause %T %v, want no anchor and the unkept ids as its cause: %v", offered, placement.OutsideRefused, placement.OutsideRefused, err)
 	}
 }
 
 // The live write checks a guard's tokens on the tree before its stamp, where an id two blocks carry
 // has its last holder's token (checkEditPrecondition), and the stamp then gives that holder a fresh
-// id. An ordinary guarded batch's trial runs on the stamped tree, so it checks the tokens on the
-// tree the request read, as the write does: a guard naming the id at its last holder's token keeps
-// the holder anchor, and the anchor's retry is taken.
+// id. A refusal names no anchor while the document holds an id two blocks share, even where the
+// guard names the id at the token a read lists and the holder anchor's retry would be taken, and
+// gives the unkept ids as the cause.
 func TestPlacementAdviceChecksAGuardsTokensOnTheTreeTheRequestRead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1217,14 +1199,96 @@ func TestPlacementAdviceChecksAGuardsTokensOnTheTreeTheRequestRead(t *testing.T)
 	if !liveTree(t, service, document).Equal(prior) {
 		t.Fatal("a refused edit changed the document")
 	}
-	offered := namedAnchor.FindAllStringSubmatch(err.Error(), -1)
-	if len(offered) != 1 || offered[0][2] != "r1" {
-		t.Fatalf("the refusal offers %v with the cause %T %v, want the holder anchor on r1: %v", offered, placement.OutsideRefused, placement.OutsideRefused, err)
+	var unkept *ErrUnkeptBlockIDs
+	if offered := namedAnchor.FindAllStringSubmatch(err.Error(), -1); len(offered) != 0 || !errors.As(placement.OutsideRefused, &unkept) {
+		t.Fatalf("the refusal offers %v with the cause %T %v, want no anchor and the unkept ids as its cause: %v", offered, placement.OutsideRefused, placement.OutsideRefused, err)
 	}
-	retry := slices.Clone(ops)
-	retry[0].After = "block:r1"
-	if _, err := joinedApplyOps(service, document, retry, actor, guard); err != nil {
-		t.Fatalf("the identical batch at the named anchor %s was refused: %v", offered[0][0], err)
+}
+
+// A refusal names no anchor while the tree the request read holds a block with no id the document
+// keeps, or an id two blocks share, even where the anchor names a block that keeps its own id: the
+// edit stamps those blocks before its batch runs (stampAskBlockIDs), so a trial and its retry would
+// each run on a tree the request did not read. Each case's holder keeps its id, and another block
+// has none, a NUL id or another's id, with no guard and on the table prevalidation path, or the
+// batch deletes a list item with no id.
+func TestPlacementAdviceNamesNoAnchorWhileTheDocumentNeedsAnIDRepair(t *testing.T) {
+	t.Parallel()
+	const table = "| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n\n"
+	const draft = ":::requirement{#r5}\nDraft.\n:::\n\nFirst.\n\nOther.\n"
+	const rule = ":::requirement{#r1}\nRule.\n:::\n\n"
+	topLevel := func(tree *pmdoc.Node, text string) *pmdoc.Node {
+		return tree.Children[slices.IndexFunc(tree.Children, func(block *pmdoc.Node) bool { return pmdoc.TextContent(block) == text })]
+	}
+	other := func(id func(*pmdoc.Node) pmdoc.Attr[string]) func(*pmdoc.Node) *pmdoc.Node {
+		return func(tree *pmdoc.Node) *pmdoc.Node {
+			topLevel(tree, "Other.").Attrs.BlockID = id(tree)
+			return tree
+		}
+	}
+	missing := other(func(*pmdoc.Node) pmdoc.Attr[string] { return pmdoc.Attr[string]{} })
+	nul := other(func(*pmdoc.Node) pmdoc.Attr[string] { return pmdoc.Some("other\x00") })
+	shared := other(func(tree *pmdoc.Node) pmdoc.Attr[string] { return pmdoc.Some(topLevel(tree, "First.").ID()) })
+	insertDraft := func(*pmdoc.Node) []model.EditOp {
+		return []model.EditOp{{Op: "insert", After: "Draft.", Markdown: "## A heading"}}
+	}
+	tableBatch := func(last ...model.EditOp) func(*pmdoc.Node) []model.EditOp {
+		return func(prior *pmdoc.Node) []model.EditOp {
+			rows := prior.Children[slices.IndexFunc(prior.Children, func(block *pmdoc.Node) bool { return block.Type == "table" })]
+			return append([]model.EditOp{{Op: "delete_row", Block: rows.ID(), Index: []byte("1")},
+				{Op: "insert", After: "Rule.", Markdown: "## H"}}, last...)
+		}
+	}
+	for _, fixture := range []struct {
+		name, seed, holder string
+		edit               func(*pmdoc.Node) *pmdoc.Node
+		ops                func(*pmdoc.Node) []model.EditOp
+		guarded            bool
+	}{
+		{name: "missing", seed: draft, holder: "r5", edit: missing, ops: insertDraft},
+		{name: "nul", seed: draft, holder: "r5", edit: nul, ops: insertDraft},
+		{name: "shared", seed: draft, holder: "r5", edit: shared, ops: insertDraft},
+		{name: "table_shared", seed: table + rule + "First.\n\nOther.\n", holder: "r1", edit: shared, ops: tableBatch(), guarded: true},
+		{name: "table_item_b", seed: table + rule + "- Item A\n- Item B\n", holder: "r1", guarded: true,
+			ops: tableBatch(model.EditOp{Op: "delete", Find: "- Item B"}),
+			edit: func(tree *pmdoc.Node) *pmdoc.Node {
+				list := tree.Children[slices.IndexFunc(tree.Children, func(block *pmdoc.Node) bool { return block.Type == "bullet_list" })]
+				pmdoc.Walk(list.Children[1], func(node *pmdoc.Node) bool {
+					node.Attrs.BlockID = pmdoc.Attr[string]{}
+					return true
+				})
+				return tree
+			}},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			service, document := newTestService(t)
+			service.settle = time.Hour
+			seedServiceText(t, service, document, fixture.seed)
+			settleCurrentGeneration(t, service, document)
+			editLiveTree(t, service, document, fixture.edit)
+			prior := liveTree(t, service, document)
+			if pmdoc.BlockIDRepairCount(prior) == 0 || blockByID(prior, fixture.holder) == nil {
+				t.Fatalf("the fixture needs no id repair, or %s lost its id", fixture.holder)
+			}
+			var guard *model.EditPrecondition
+			if fixture.guarded {
+				guard = liveDocumentToken(t, service, document)
+			}
+			actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+			ops := fixture.ops(prior)
+			refused := slices.IndexFunc(ops, func(op model.EditOp) bool { return op.Op == "insert" })
+			_, err := joinedApplyOps(service, document, ops, actor, guard)
+			var placement *ErrInsertDoesNotFit
+			if !errors.As(err, &placement) || !strings.Contains(err.Error(), fmt.Sprintf("operation %d:", refused)) {
+				t.Fatalf("the refused insert = %T %v, want INSERT_DOES_NOT_FIT at operation %d", err, err, refused)
+			}
+			if !liveTree(t, service, document).Equal(prior) {
+				t.Fatal("a refused edit changed the document")
+			}
+			var unkept *ErrUnkeptBlockIDs
+			if offered := namedAnchor.FindAllStringSubmatch(err.Error(), -1); len(offered) != 0 || !errors.As(placement.OutsideRefused, &unkept) {
+				t.Fatalf("the refusal offers %v with the cause %T %v, want no anchor and the unkept ids as its cause: %v", offered, placement.OutsideRefused, placement.OutsideRefused, err)
+			}
+		})
 	}
 }
 

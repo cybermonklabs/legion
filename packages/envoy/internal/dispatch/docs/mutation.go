@@ -542,17 +542,25 @@ func (s *Service) refuseWrittenTree(ctx context.Context, tx pgx.Tx, artifactID s
 
 // qualifyPlacementRetries admits each operation/tree trial against the same transaction and
 // original tree as the final write, so placement cannot hide an earlier or later batch refusal.
-// It returns the original error to preserve its wrappers and operation index. Each trial ran the
-// batch on the tree as the live write stamps it (stampAskBlockIDs), and every check after the batch
-// runs on that tree here too. before is the tree the request started from, ahead of that stamp,
-// against which the guard's tokens are checked, as the write checks them before it stamps, and an
-// anchor's id is judged (withheldAnchor). fork is the request's copy of the live document, which a
-// passing trial's write is weighed over for the decode cap (refuseRetryPastDecodeCap). Where
-// previous finds the document outside the schema, a write at any anchor is a repair, so each trial
-// is judged as applyLiveOperation judges one: against no previous text and no prior tree.
+// It returns the original error to preserve its wrappers and operation index. before is the tree
+// the request started from. Where it is missing, or holds a block with no id the document keeps or
+// an id two blocks share (pmdoc.BlockIDRepairCount), the edit stamps fresh ids before its batch
+// runs (stampAskBlockIDs), so a trial and its retry would each run on a tree the request did not
+// read: a tried refusal then names no anchor and gives ErrUnkeptBlockIDs as each anchor's cause,
+// before any store read. Otherwise the stamp mints nothing, and before is the tree each trial ran
+// on. fork is the request's copy of the live document, which a passing trial's write is weighed
+// over for the decode cap (refuseRetryPastDecodeCap). Where previous finds the document outside
+// the schema, a write at any anchor is a repair, so each trial is judged as applyLiveOperation
+// judges one: against no previous text and no prior tree.
 func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifactID string, before *pmdoc.Node, write *batchWrite, actor model.Actor, previous func() (string, error), fork func() (*crdt.Doc, error), err error) error {
 	var refusal *ErrInsertDoesNotFit
 	if !errors.As(err, &refusal) {
+		return err
+	}
+	if refusal.tried && (before == nil || pmdoc.BlockIDRepairCount(before) > 0) {
+		unkept := &ErrUnkeptBlockIDs{}
+		refusal.aheadRetry, refusal.outsideRetry = nil, nil
+		refusal.AheadRefused, refusal.OutsideRefused = unkept, unkept
 		return err
 	}
 	var beforeMarkdown string
@@ -569,10 +577,6 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 		retry := *candidate.retry
 		*candidate.retry = nil
 		if retry == nil {
-			continue
-		}
-		if withheld := withheldAnchor(before, retry.batch.beforeTree, retry.id); withheld != nil {
-			*candidate.cause = withheld
 			continue
 		}
 		qualify := func() error {
@@ -593,9 +597,6 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 				}
 			}
 			if precondition != nil {
-				// The live write checks the guard's tokens on the tree the request read, before it
-				// stamps the ids that tree lacks (checkEditPrecondition), and the guard's coverage on
-				// the stamped tree the batch ran on.
 				if _, checkErr := checkEditPrecondition(before, *precondition); checkErr != nil {
 					return checkErr
 				}
@@ -654,56 +655,13 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 	return err
 }
 
-// withheldAnchor is why no refusal names an anchor on the block id id, or nil, with ids read as the
-// stamp reads them (pmdoc.StorableBlockID): before, the tree the request started from, holds id on
-// more than one block (ErrSharedAnchorID); or id is no id the document keeps, or start, the tree
-// the trial ran on, holds a block of id that before does not (ErrMintedAnchorID): an edit stamps a
-// fresh id on a block with none, as one a browser wrote can be until the closer stamps it
-// (stampAskBlockIDs), and keeps it only if its write lands, so a retry naming it finds no block.
-// Any other id is the trial's to prove: an earlier operation of the batch writes an id its caller
-// chose on every run, and one the parse chose differs on each, so no trial finds it.
-func withheldAnchor(before, start *pmdoc.Node, id string) error {
-	if !pmdoc.StorableBlockID(id) {
-		return &ErrMintedAnchorID{ID: id}
-	}
-	switch blocksCarrying(before, id) {
-	case 0:
-		if blocksCarrying(start, id) > 0 {
-			return &ErrMintedAnchorID{ID: id}
-		}
-		return nil
-	case 1:
-		return nil
-	}
-	return &ErrSharedAnchorID{ID: id}
-}
+// ErrUnkeptBlockIDs is why a placement refusal names no anchor: the tree the request read holds a
+// block with no id the document keeps, or an id more than one block carries, which the edit gives
+// a fresh id before its batch runs (qualifyPlacementRetries).
+type ErrUnkeptBlockIDs struct{}
 
-// blocksCarrying is how many blocks of tree carry the block id id, counted up to 2.
-func blocksCarrying(tree *pmdoc.Node, id string) int {
-	carried := 0
-	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if node.ID() == id {
-			carried++
-		}
-		return carried < 2
-	})
-	return carried
-}
-
-// ErrMintedAnchorID is why a placement refusal names no anchor on the block id ID: the block had
-// no id the document keeps, and the id the edit's stamp gave it lasts only as long as the request.
-type ErrMintedAnchorID struct{ ID string }
-
-func (e *ErrMintedAnchorID) Error() string {
-	return fmt.Sprintf("the block anchored as %q had no id the document keeps; a read of the document once the block has one shows it", "block:"+e.ID)
-}
-
-// ErrSharedAnchorID is why a placement refusal names no anchor on the block id ID: more than one
-// block of the document carries it.
-type ErrSharedAnchorID struct{ ID string }
-
-func (e *ErrSharedAnchorID) Error() string {
-	return fmt.Sprintf("more than one block of the document carries the block id %q", e.ID)
+func (e *ErrUnkeptBlockIDs) Error() string {
+	return "the document holds a block with no id, or an id two blocks share, so no anchor can be named until the document keeps those ids; a read of the document after that shows the ids to anchor on"
 }
 
 // excusedBlocksLogged is how many lines one write logs for the blocks its stored-text check

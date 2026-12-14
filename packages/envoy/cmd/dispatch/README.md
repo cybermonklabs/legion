@@ -8124,6 +8124,7 @@ The [reference reads](../../internal/dispatch/api/references.go) check that the 
   Dispatch tries the identical batch at each possible anchor, changing only that `insert` or `move` anchor and parsing its markdown where the retry lands.
   Each trial runs the operation's write and tree checks and the same document-service validation as the final write: rendered size, stored-text/readback checks, CI-check text rules, block pointers and issue ties, recorded CI-check rules, and ask-answer rules.
   Only an anchor whose trial passes is offered, so the identical batch at that anchor is accepted under unchanged document and store state.
+  No anchor is offered while the document holds a block with no id, or an id two blocks share, as a block just written in the browser can: the refusal gives that as each anchor's cause, and a read once the document keeps those ids shows the ids to anchor on.
   If no anchor passes, the refusal keeps `INSERT_DOES_NOT_FIT` and its `operation N:` prefix, offers no anchor, and gives the cause of the first anchor's refusal.
   A check whose `serves` points to a missing block, for example, gets no anchor whose retry the pointer rule refuses.
   Database and read errors propagate as errors rather than placement advice.

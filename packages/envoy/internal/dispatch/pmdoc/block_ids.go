@@ -195,13 +195,7 @@ func ensureBlockIDs(tree *Node, mint func() string) (stamped int) {
 // that it reads back (TypedBlockIDAttribute).
 func storedBlockID(node *Node) (string, bool) {
 	id := node.ID()
-	return id, StorableBlockID(id)
-}
-
-// StorableBlockID reports whether id is one the stamp keeps (storedBlockID): any text but the empty
-// string and one holding U+0000. EnsureBlockIDs mints a fresh id over any other.
-func StorableBlockID(id string) bool {
-	return id != "" && strings.IndexByte(id, 0) < 0
+	return id, id != "" && strings.IndexByte(id, 0) < 0
 }
 
 func BlockIDForRange(tree *Node, r Range) (string, error) {

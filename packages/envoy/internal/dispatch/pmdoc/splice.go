@@ -1126,10 +1126,6 @@ func spliceInline(block *Node, r Range, blockStart int, replacement []*Node) err
 	return nil
 }
 
-// Clone is a copy of node and every node below it, which a caller can change, such as by stamping
-// its block ids (EnsureBlockIDs), and leave node as it was.
-func Clone(node *Node) *Node { return cloneNode(node) }
-
 func cloneNode(node *Node) *Node {
 	if node == nil {
 		return nil
