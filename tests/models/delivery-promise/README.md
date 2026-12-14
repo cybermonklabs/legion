@@ -14,14 +14,25 @@ This model specifies the delivery promise of Envoy's native delivery: fan-out's 
 - Client catch-up and live delivery: a client buffers live frames within a window of one, handles a frame whose predecessor is its `mailbox_seq`, repeats catch-up from its durable position on a full window or a failed predecessor check, and runs the heartbeat tail check, a read that also catches a lost tail republish.
   A frame names the current `mailbox_stream_id`, and while the client holds another, the frame only waits in the buffer and starts a read that takes the new identity, so no frame's sequence is compared with a position of another stream.
 
-- A change of scope: the library registers the wider context N, stops O's handler, and N reads its merged view (O's mailbox above O's floor, and its own) until `read_seq` reaches its registration marker, its activation point; the library then retires O.
+- A change of scope: the library registers the wider context N and writes N's position from its registration on, under the `mailbox_stream_id` current then; it stops O's handler, and N reads its merged view (O's mailbox above O's floor, and its own) until `read_seq` reaches its registration marker, its activation point; the library then retires O.
 
-- A restore, in one of two forms.
-  A restore of ENVOY_MAILBOXES under a new `mailbox_stream_id` whose next messages reuse lost sequences comes together with a restore of ENVOY_NOTIFICATIONS that loses its newest message records, and each mailbox known to the owner at activation gets a `stream_replaced` marker, whose `store_loss` gap covers only the messages whose source and every copy in the session's mailboxes are lost.
+- A restore, in one of three forms: of both streams, of ENVOY_NOTIFICATIONS alone, or of `envoy_fanout`.
+  A restore of ENVOY_MAILBOXES under a new `mailbox_stream_id` whose next messages reuse lost sequences comes together with a restore of ENVOY_NOTIFICATIONS that loses its newest message records.
+  A restore of ENVOY_NOTIFICATIONS alone keeps the mailbox identity, its messages and its fences; the stream may lose any record above the snapshot, a registration record included, and since the context-records bucket keeps every context record, its source lands each lost one again above `restored_through`.
+  After either restore of ENVOY_NOTIFICATIONS, a context is affected when its registration in force committed before the restore, whether or not fan-out had applied it; the model reads the recovery record's `context_records_through` as the bucket's revision at the restore, for which the stream's length then stands.
+  Each affected context gets one `stream_replaced` marker, before its first copy of a source above `restored_through`:
+  - at the restore, the live owner stores one in the mailbox of each context that its applied records register before the source it had reached, so also of a context registered after O's activation that it had applied;
+  - after a restore that puts back an older mailbox fence, the forced restart stores them at once only for the contexts its checkpoint registers;
+  - fan-out stores the marker of every other affected context right after the registration marker of the registration it applies after the restore, a registration whose record the source landed again included.
+
+  A registration committed after the restore gets no marker.
+  A marker's `store_loss` gap covers only the messages that its context accepts, that its session has not handled, and whose source and every copy in the session's mailboxes are lost.
+  Its first sequence is `restored_through` + 1 in every mailbox, never the sequence of the copy after it; the model leaves a marker's sequence fields out and keys it by its mailbox and kind, one in each mailbox for the run's one restore.
   A copy that another mailbox of the session kept reaches the context through its merged view, so the loss of the context's own copy is no store loss.
   The new identity's recovery record names `restored_through`, the restored stream's last sequence, and catch-up's tail answer names it with the identity, so the client knows that the restore kept each message at or below it.
+  A context whose position names an older `mailbox_stream_id`, as a context registered before the restore does, reports a `stream_replaced` gap at its first read under the new identity, and that gap gives `store_loss` to the messages a marker of its context covers.
   A restore of `envoy_fanout` returns its checkpoint and its context and follow state to an older checkpoint, stops the old writers and starts the owner's process again from that checkpoint.
-  After either, fan-out rebuilds from a source at or before the oldest source whose copies the mailbox stream may lack, never from a newer checkpoint or position, and writes new records only after the rebuild.
+  After any of them, fan-out rebuilds from a source at or before the oldest source whose copies the mailbox stream may lack, never from a newer checkpoint or position, and writes new records only after the rebuild.
   The rebuild applies again the context records it passes, and it stores once more a copy that the mailbox stream holds, a repeat that the receiver's digest record answers as already applied.
   Once the rebuild passes the restore boundary, fan-out writes a `rebuild_complete` marker in each registered mailbox.
 
@@ -33,9 +44,9 @@ This model specifies the delivery promise of Envoy's native delivery: fan-out's 
   ENVOY_MAILBOXES holds the mailbox fence history, and its kept prefix determines the newest fence at or below the restore point, or none.
   A restart installs a new mailbox fence, and the process remembers the fence its writes expect.
   If a restore puts back an older fence, the live owner's `stream_replaced` writes are refused and it stops.
-  `restartOwner` then recovers its checkpoint, installs a fence, writes the restore's markers only to the contexts known at activation, and rebuilds up to the checkpoint.
+  `restartOwner` then recovers its checkpoint, installs a fence, writes the restore's markers at once only to the contexts its checkpoint registers, and rebuilds up to the checkpoint.
   Normal copying handles every source above it again, registrations included.
-  N, registered above that checkpoint, gets no `stream_replaced` marker; its re-copied registration marker above `restored_through` activates it.
+  N, registered above that checkpoint, gets its `stream_replaced` marker right after its re-copied registration marker, above `restored_through`, which activates it.
   N's first read under the new identity reports a `stream_replaced` gap, voids its old watermark and position, and starts at the new stream's first copy.
 
 - Activation after a restore of ENVOY_MAILBOXES: under the new identity, a context's activation point is its registration marker in force when that marker is stored above `restored_through`, as for a registration that fan-out applies after the rebuild, and otherwise the first `rebuild_complete` marker above `restored_through`.
@@ -58,9 +69,10 @@ A run takes each environment event at most as many times as the profile's `budge
 | `window` | O (s1) and R (s2), both on topic A | two A messages, one lost live frame, one stalled handler |
 | `takeover` | O on A | a follow of B by O, B messages, one takeover by term 2, one optional authority pass |
 | `move` | O on A; N registers on A and B | two A or B messages, N's registration, O's retirement |
-| `restore` | O on A, after it handled two direct messages | one direct message, N's registration, one restore of both streams or of `envoy_fanout` |
-| `restartRestore` | O on A, after it handled two direct messages | one direct message, N's registration, one restart of the owner's process, then one restore of both streams |
-| `restartFanoutRestore` | O on A, after it handled two direct messages | one direct message, N's registration, one restart of the owner's process, then one restore of `envoy_fanout` |
+| `restore` | O on A, after it handled two direct messages | one direct or B message, N's registration on A and B, one restore of both streams or of `envoy_fanout` |
+| `notificationsRestore` | O on A, after it handled two direct messages | one direct or B message, N's registration on A and B, one restore of ENVOY_NOTIFICATIONS alone |
+| `restartRestore` | O on A, after it handled two direct messages | one direct or B message, N's registration on A and B, one restart of the owner's process, then one restore of both streams |
+| `restartFanoutRestore` | O on A, after it handled two direct messages | one direct or B message, N's registration on A and B, one restart of the owner's process, then one restore of `envoy_fanout` |
 | `authority` | R on the repository topic G | two G messages, one clock tick, one optional pass |
 | `absence` | O on A | two A messages, one absence, one tick, one expiry, one absence retirement |
 
@@ -90,7 +102,7 @@ Each property is a non-temporal invariant with no `stage`, so `simulate` samples
 ## Assumptions
 
 Fairness: the fan-out processes' copy, commit and acquisition steps, the owner's restart after a refused write while it holds the owner key, the rebuild after a restore, a pass while a repository source waits for one, and each client's reads, live frames, heartbeat, reconnection, recovery from a stalled handler and the library's completion of a change of scope are weakly fair.
-Publishing, frame loss, stalls, absence, takeover, optional process restart, restore, expiry, the clock, the absence retirement and passes no source waits for are not.
+Publishing, frame loss, stalls, absence, takeover, optional process restart, restore, expiry, the clock, the absence retirement, N's registration (`registerN`), O's retirement by the library (`retireO`) and passes no source waits for are not.
 A run is quiescent where no fair action is enabled, and `deliveredOrGap` and `othersUndelayed` check the promise there, so each is an invariant that stands for the promise under that fairness.
 `settled` and `quiescentFor` read the guards the fair actions use, so a fault that changes a guard changes quiescence with it.
 
@@ -110,13 +122,17 @@ The set in force maps the repository to project P, which R's scope sees.
 ## What it leaves out
 
 The model has one partition, one repository, two sessions and three contexts, and no role mailboxes.
-A restore of ENVOY_NOTIFICATIONS loses only message records, never a registration, follow or retirement record.
+The context-records bucket keeps every context record.
+A restore of both streams loses only message records of ENVOY_NOTIFICATIONS, never a registration, follow or retirement record.
+A restore of ENVOY_NOTIFICATIONS alone may lose the stream's copy of a context record, and the source lands each lost one again in the restore's own step, above every lost record; the restore profiles hold only registration records.
 A restore of `envoy_fanout` returns the checkpoint and the context and follow state, not the KV revisions: no profile with a restore takes a takeover, and a restart keeps the owner key, so the owner key of each older checkpoint is the one in force, and the restore stops every writer that holds a revision.
 Mailbox fence publications are represented at boundaries between mailbox items, without consuming the item sequence numbers used by the clients.
 An empty fence history means no fence; the profiles start with a fence at boundary 0.
 The restore and the live owner's first marker-write attempt are one transition; the stop happens only when that write is refused.
 The model keeps the checkpoint recovery and marker recipients, but leaves out restart timing, retries and the process supervisor.
-An identity-change gap is counted in the client's `streamGaps`; only lost messages need entries in `fate`.
+An identity-change gap is counted in the client's `streamGaps`, and its `store_loss` entries in `fate` name the messages it covers.
+A `stream_replaced` gap names the messages it covers, which the model computes from the lost records themselves; fan-out and the library read none of them, and the gap's interval, from `restored_through` + 1, stands for them.
+After the source lands a lost registration record again, the registration's resolved pair is the record's new position; the library's answer to a changed pair, `read_seq` again at 0 with the new pair's marker as its activation point, is left out, so the context keeps its first pair, and where fan-out never stored that pair's marker it reads its merged view, its own mailbox included, from then on.
 The rebuild stores no registration marker again; normal copying handles a registration above its boundary after `rebuild_complete`.
 Normal copying drops a write that the mailbox stream already holds also after a restore, though the stream's duplicate window does not hold across one.
 So where a restarted owner applies again a registration whose marker a restore of ENVOY_MAILBOXES kept, the model stores no marker again above `restored_through`: the context gets no `rebuild_complete` and reads its merged view, its own mailbox included, from then on.
@@ -124,7 +140,7 @@ No source expires before fan-out copies it.
 Moves only widen scope, and no context unfollows.
 It leaves out the 24-hour context rewrite, fence refresh, liveness, AckWait and outstanding pulls, the catch-up service's admission queue and context cap, dead letters, the `outcome` and `repeats` fields and the crash of a host handler between its effect and its receipt.
 The authority writer's change records and repositories that share a key are not modelled.
-Each profile takes its own environment events, so the model does not combine, for example, a takeover with a restore.
+Each profile takes its own environment events, so the model does not combine, for example, a takeover with a restore, or retention, which only the `absence` profile takes, with a change of scope or a restore.
 
 ## Planted faults
 
@@ -146,9 +162,16 @@ Each patch under [`faults/`](faults/) applies with `-p1` and gives a counterexam
 | `activation-at-kept-marker` | `deliveredOrGap` | After a restore of ENVOY_MAILBOXES, a context activates at its registration marker that the restore kept, at or below `restored_through`, and leaves its merged view before its `rebuild_complete`, so it misses a copy of a lost record that only another mailbox of its session kept. |
 | `restart-keeps-pre-restart-position` | `deliveredOrGap` | After a restart, the owner's process keeps the position it had reached before the restart with the checkpoint's context state, so it skips the sources between its checkpoint and that position, and a registration it had applied there is lost. |
 | `forced-restart-keeps-pre-stop-position` | `deliveredOrGap` | After a restore refuses the owner's fenced writes, the forced restart resumes at its pre-stop position rather than the checkpoint, so a source above the checkpoint whose copies were lost is skipped. |
+| `marks-only-applied-contexts` | `deliveredOrGap` | After a restore of ENVOY_NOTIFICATIONS, fan-out stores `stream_replaced` markers only for the contexts it had applied, so a context whose registration committed before the restore and that fan-out applies after it gets no marker. Its counterexample is the path of `notificationsOnlyPathTest`: the restore loses a B message that only N accepts, before fan-out applies N's registration, and B gets no gap (dispatch://INFRA-8631/comment/8123b73c-344f-4a31-b1f6-6d4e29b8db78). |
+| `affected-by-landing-position` | `deliveredOrGap` | Fan-out judges a registration affected by the position its record lands at rather than by its commit, so a registration whose record a restore of ENVOY_NOTIFICATIONS alone lost, and the source landed again above `restored_through`, gets no marker. |
+| `registration-not-landed-again` | `deliveredOrGap` | After a restore of ENVOY_NOTIFICATIONS alone, the source does not land a lost context record again, so fan-out never applies a registration committed before the restore and copies nothing to its context. |
 
 The `ci` simulation searches each patched model for the counterexample of its named property.
 The optional-restart and forced-restart patches change separate branches of `restartOwner`.
+
+No fault targets two rules: the receiver's `store_loss` at a change of `mailbox_stream_id`, and N's position written at its registration.
+The marker rule covers the same messages first, since every context registered before a restore gets a `stream_replaced` marker that covers them, so no planted fault can show either rule failing.
+Both stay because INFRA-7053's design states them: the library writes a context's position "from its registration on", and a context whose `mailbox_stream_id` is no longer current "reports a `stream_replaced` gap"; without the second rule the model would write N's position under the new identity, which the design forbids.
 
 ## Traces
 

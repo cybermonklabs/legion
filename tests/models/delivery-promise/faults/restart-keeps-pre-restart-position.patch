@@ -1,7 +1,7 @@
 # restart-keeps-pre-restart-position: a restarted owner keeps the position it reached before the restart with its checkpoint's context state, so it skips the sources between its checkpoint and that position, and a registration it had applied there is lost, which violates deliveredOrGap.
 --- a/tests/models/delivery-promise/delivery_promise.qnt
 +++ b/tests/models/delivery-promise/delivery_promise.qnt
-@@ -700,7 +700,7 @@
+@@ -730,7 +730,7 @@
          env' = env, clients' = out._2,
        } else all {
          allowed("restart"), proc(t).role == "active", boundary(proc(t)) > fanout.cp.seq + 1,

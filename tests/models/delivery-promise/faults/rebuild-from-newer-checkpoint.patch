@@ -1,12 +1,12 @@
 # rebuild-from-newer-checkpoint: the rebuild after a restore starts from fan-out's checkpoint, newer than the restored mailbox stream, so a lost copy whose record survived is never copied again, which violates deliveredOrGap.
 --- a/tests/models/delivery-promise/delivery_promise.qnt
 +++ b/tests/models/delivery-promise/delivery_promise.qnt
-@@ -794,7 +794,7 @@
-       if (newestFence(fences) == { term: t, at: p.fence } or markers.length() == 0) all {
+@@ -839,7 +839,7 @@
+       if (newestFence(fences) == { term: t, at: p.fence }) all {
          mailbox' = { sid: mailbox.sid + 1, restoredThrough: k, fences: fences, items: written._1 },
          clients' = written._2,
--        fanout' = { ...fanout, rebuildAt: rebuildFrom(kept), rebuildTo: boundary(p) },
-+        fanout' = { ...fanout, rebuildAt: fanout.cp.seq + 1, rebuildTo: boundary(p) },
+-        fanout' = { ...fanout, rebuildAt: rebuildFrom(kept), rebuildTo: boundary(p), contextRecordsThrough: stream.length() },
++        fanout' = { ...fanout, rebuildAt: fanout.cp.seq + 1, rebuildTo: boundary(p), contextRecordsThrough: stream.length() },
        } else all {
          mailbox' = { sid: mailbox.sid + 1, restoredThrough: k, fences: fences, items: kept },
          clients' = cleared,

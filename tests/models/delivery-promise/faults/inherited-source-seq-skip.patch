@@ -1,7 +1,7 @@
 # inherited-source-seq-skip: N inherits O's source_seq and skips copies at or below it, which loses the wider topic's mail and violates deliveredOrGap.
 --- a/tests/models/delivery-promise/delivery_promise.qnt
 +++ b/tests/models/delivery-promise/delivery_promise.qnt
-@@ -492,6 +492,9 @@
+@@ -556,6 +556,9 @@
        } else if (q == 0) all {
          clients' = clients.set(c, { ...k, rseq: items.length(), reading: false, gapFlag: false, accAt: now, live: [] }),
          fate' = f,
@@ -11,12 +11,12 @@
        } else all {
          clients' = clients.set(c, handle(k, c, q)),
          fate' = outcome(f, c, q),
-@@ -594,7 +597,7 @@
+@@ -656,7 +659,7 @@
        startNEnabled,
        clients' = clients
-         .set("O", { ...o, st: "stopped", reading: false, live: [] })
--        .set("N", { ...UP, sid: mailbox.sid, restoredThrough: mailbox.restoredThrough, reg: registrationOf("N"), reading: true, gapFlag: now > acc, accAt: acc }),
-+        .set("N", { ...UP, sid: mailbox.sid, restoredThrough: mailbox.restoredThrough, reg: registrationOf("N"), reading: true, gapFlag: now > acc, accAt: acc, srcSeq: o.srcSeq }),
+         .set("O", { ...client("O"), st: "stopped", reading: false, live: [] })
+-        .set("N", { ...n, st: "up", reading: true, gapFlag: now > n.accAt }),
++        .set("N", { ...n, st: "up", reading: true, gapFlag: now > n.accAt, srcSeq: client("O").srcSeq }),
        env' = env, stream' = stream, mailbox' = mailbox, fanout' = fanout, fate' = fate,
      }
  

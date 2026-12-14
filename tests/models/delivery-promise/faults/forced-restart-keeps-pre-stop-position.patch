@@ -1,7 +1,7 @@
 # forced-restart-keeps-pre-stop-position: after a restore puts back an older mailbox fence and refuses the owner's write, its forced restart keeps the position it reached before the stop, so it skips a source above its checkpoint whose copies the restore lost, which violates deliveredOrGap.
 --- a/tests/models/delivery-promise/delivery_promise.qnt
 +++ b/tests/models/delivery-promise/delivery_promise.qnt
-@@ -693,7 +693,7 @@
+@@ -723,7 +723,7 @@
      all {
        if (fencedOut(t)) all {
          fanout' = {

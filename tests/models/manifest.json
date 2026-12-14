@@ -357,6 +357,21 @@
           "name": "forced-restart-keeps-pre-stop-position",
           "patch": "tests/models/delivery-promise/faults/forced-restart-keeps-pre-stop-position.patch",
           "violates": "deliveredOrGap"
+        },
+        {
+          "name": "marks-only-applied-contexts",
+          "patch": "tests/models/delivery-promise/faults/marks-only-applied-contexts.patch",
+          "violates": "deliveredOrGap"
+        },
+        {
+          "name": "affected-by-landing-position",
+          "patch": "tests/models/delivery-promise/faults/affected-by-landing-position.patch",
+          "violates": "deliveredOrGap"
+        },
+        {
+          "name": "registration-not-landed-again",
+          "patch": "tests/models/delivery-promise/faults/registration-not-landed-again.patch",
+          "violates": "deliveredOrGap"
         }
       ],
       "depths": {
