@@ -1,0 +1,21 @@
+kind: Changed
+body: |-
+  Dispatch's refusal of a Markdown write that it cannot store as written, because the text, the
+  block where it lands or the document it would store would read back otherwise or would not be
+  read back, now tells the sender after its reason: "Nothing was stored. If a newer version of
+  Dispatch wrote this text, send it again once that version serves." This holds for a whole
+  document (an upload, `dispatch artifact` and both Markdown round trips, a new spec and a rebuild
+  that carries Markdown) and for a write into a document (an insert, a replace, and the text any
+  edit would store). An accepted suggestion refused this way says instead: "Nothing was stored, and
+  the suggestion stays open. If a newer version of Dispatch wrote this text, accept it again once
+  that version serves; otherwise reject the suggestion.", followed by any other step the refusal
+  named before. The error codes, the HTTP statuses and the refusal classes the log records are
+  unchanged; `pmdoc.NothingStoredSendAgain` and `pmdoc.NothingStoredAcceptAgain` hold the two
+  sentences.
+
+  The issue page's comment box shows Dispatch's text for a file Dispatch refuses as Markdown it
+  cannot store (`400 INVALID_MARKDOWN`), in place of its own sentence that the file was not
+  uploaded.
+time: 2026-12-14T13:46:56Z
+custom:
+  Issue: refusal-message

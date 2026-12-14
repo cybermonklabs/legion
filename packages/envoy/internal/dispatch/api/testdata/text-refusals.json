@@ -115,12 +115,21 @@
     "scope": "upload"
   },
   {
+    "name": "markdown whose rendering reads back otherwise",
+    "text": [{ "text": "> [^n]: - a\n> - b\n" }],
+    "sent": ["inline", "file"],
+    "status": 400,
+    "code": "INVALID_MARKDOWN",
+    "words": "reads back otherwise (a bullet list reads back with spread true, not false). Nothing was stored. If a newer version of Dispatch wrote this text, send it again once that version serves.",
+    "scope": "upload"
+  },
+  {
     "name": "markdown whose rendering no reader reads back",
     "text": [{ "text": "2. [^N]:\n       12. *\n       --\n" }],
     "sent": ["inline", "file"],
     "status": 400,
     "code": "INVALID_MARKDOWN",
-    "words": "cannot be read back",
+    "words": "cannot be read back: outside Proof schema: an empty list item followed by a blank line inside another list item, where goldmark ends the outer item and the browser editor does not. Nothing was stored. If a newer version of Dispatch wrote this text, send it again once that version serves.",
     "scope": "upload"
   },
   {
@@ -197,7 +206,11 @@
     "code": "INVALID_MARKDOWN",
     "words": "block id \"c1\" would name two blocks",
     "scope": "new-document",
-    "replaced": { "status": 400, "code": "INVALID_MARKDOWN", "words": "cannot be read back" }
+    "replaced": {
+      "status": 400,
+      "code": "INVALID_MARKDOWN",
+      "words": "cannot be read back: outside Proof schema: an empty list item followed by a blank line inside another list item, where goldmark ends the outer item and the browser editor does not. Nothing was stored. If a newer version of Dispatch wrote this text, send it again once that version serves."
+    }
   },
   {
     "name": "a check proved by CI with a run",

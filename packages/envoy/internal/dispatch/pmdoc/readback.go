@@ -279,22 +279,32 @@ var ErrRenderingRefused = errors.New("the markdown the document would be stored 
 // for this and for ErrRenderingRefused rather than for either sentence.
 var ErrMisreadRendering = fmt.Errorf("%w: the markdown the document would be stored as reads back otherwise", ErrSchema)
 
+// NothingStoredSendAgain follows the reason of every refusal of a write whose text would read
+// back otherwise or would not be read back. The text may be one a newer build writes and reads
+// back, and the sender still holds it, so the words hold for an edit and where no newer build
+// exists. They are no part of a refusal's class (RefusalClass), which the sentinel alone names.
+const NothingStoredSendAgain = "Nothing was stored. If a newer version of Dispatch wrote this text, send it again once that version serves."
+
+// NothingStoredAcceptAgain is NothingStoredSendAgain for an accepted suggestion, which stays open:
+// it is accepted again rather than sent, and rejected only where no newer version wrote its text.
+const NothingStoredAcceptAgain = "Nothing was stored, and the suggestion stays open. If a newer version of Dispatch wrote this text, accept it again once that version serves; otherwise reject the suggestion."
+
 // refuseMisread is the one place either refusal is built: refused is the rendering's own refusal
 // where no reader read it, found how it reads back otherwise, and err anything else.
-// The writer keeps the full reason, but the log names only a block and difference kind or a
-// refusal class: reasons can quote private text from the document.
+// The writer keeps the full reason, followed by NothingStoredSendAgain, but the log names only a
+// block and difference kind or a refusal class: reasons can quote private text from the document.
 func refuseMisread(found misread, refused, err error) error {
 	switch {
 	case err != nil:
 		return err
 	case refused != nil:
 		slog.Warn("pmdoc: refused a write whose markdown cannot be read back", "refusal", RefusalClass(refused))
-		return fmt.Errorf("%w: %w", ErrRenderingRefused, refused)
+		return fmt.Errorf("%w: %w. %s", ErrRenderingRefused, refused, NothingStoredSendAgain)
 	case found.reason == "":
 		return nil
 	}
 	slog.Warn("pmdoc: refused a write whose markdown reads back otherwise", "block", found.id, "difference", found.kind)
-	return fmt.Errorf("%w (%s)", ErrMisreadRendering, found.reason)
+	return fmt.Errorf("%w (%s). %s", ErrMisreadRendering, found.reason, NothingStoredSendAgain)
 }
 
 // misread separates a block's id and text-free difference kind from its full reason.

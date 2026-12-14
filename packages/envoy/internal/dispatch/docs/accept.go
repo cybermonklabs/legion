@@ -111,8 +111,9 @@ func refuseAcceptBy(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBl
 // emptied to `- [ ]`, which reads back as a plain item. A block that already read back otherwise
 // the same way before the accept, the one it changed included, is not the accept's. The checks
 // before it read one block at a time; this one reads the blocks beside each other. The refusal
-// names what reads back and advises rejecting. An error reading the document back that is no
-// refusal, a panic (pmdoc.ErrPanic) among them, is pmdoc's bug, and is its error.
+// names what reads back, says that nothing was stored, and advises accepting again once a newer
+// version that wrote the text serves, or else rejecting. An error reading the document back that
+// is no refusal, a panic (pmdoc.ErrPanic) among them, is pmdoc's bug, and is its error.
 func refuseMisreadAccept(before, after *pmdoc.Node, with string) error {
 	misread, err := pmdoc.NewMisread(before, after)
 	if err != nil {
@@ -122,17 +123,19 @@ func refuseMisreadAccept(before, after *pmdoc.Node, with string) error {
 		return nil
 	}
 	return &ErrInvalidOp{Field: "replace_with", Reason: fmt.Sprintf(
-		"replace_with %q leaves blocks the document reads back otherwise (%s); reject the suggestion", with, misread,
+		"replace_with %q leaves blocks the document reads back otherwise (%s). %s", with, misread, pmdoc.NothingStoredAcceptAgain,
 	)}
 }
 
 // acceptRefusal says what an accepted suggestion's text does where it lands, why the document
-// cannot carry it (broke), and what the person accepting can do: reject the suggestion, or ask for
-// text the block can hold. It names no edit operation, since accepting takes none. Blocks that
-// rewrite a typed block around the match in place land where that block stood, so that is the
-// block named. The text empties the paragraph it lands in only when it renders no content, and then
-// the delete it names removes only the paragraph where the rest of its block stands without it;
-// blocks written at a list item's start leave the item's own line empty ahead of them.
+// cannot carry it (broke), that nothing was stored, and what the person accepting can do: accept
+// it again once a newer version that wrote the text serves, or else reject the suggestion, ask for
+// text the block can hold, or delete what the text empties. It names no edit operation, since
+// accepting takes none. Blocks that rewrite a typed block around the match in place land where
+// that block stood, so that is the block named. The text empties the paragraph it lands in only
+// when it renders no content, and then the delete it names removes only the paragraph where the
+// rest of its block stands without it; blocks written at a list item's start leave the item's own
+// line empty ahead of them.
 func acceptRefusal(before, after *pmdoc.Node, match pmdoc.Range, at pmdoc.TextblockAt, with string, replacement *pmdoc.Node, broke error) string {
 	holder := holderName(at.Ancestors[0])
 	landed, found := pmdoc.ContainingTextblock(after, match.From)
@@ -148,26 +151,26 @@ func acceptRefusal(before, after *pmdoc.Node, match pmdoc.Range, at pmdoc.Textbl
 			where, ask = "at the start of this list item", "the block to follow text on the item's line"
 		}
 		return fmt.Sprintf(
-			"replace_with %q writes %s %s, which the document cannot read back there (%v); reject the suggestion, or reply asking for %s",
-			with, pmdoc.BlockNames(replacement.Children), where, broke, ask,
+			"replace_with %q writes %s %s, which the document cannot read back there (%v). %s Or reply asking for %s.",
+			with, pmdoc.BlockNames(replacement.Children), where, broke, pmdoc.NothingStoredAcceptAgain, ask,
 		)
 	}
 	if emptyTextblock(replacement.Children[0]) && (!found || emptied) {
-		advice := "reject the suggestion, or delete the " + holder + " in the document"
+		then := " Or delete the " + holder + " in the document."
 		if len(at.Ancestors[0].Children) > 1 {
-			advice = "reject the suggestion, since the rest of the " + holder + " cannot be written without this paragraph"
+			then = " The rest of the " + holder + " cannot be written without this paragraph."
 			if _, err := pmdoc.DeleteBlock(before, at.Node.ID()); err == nil {
-				advice = "reject the suggestion, or delete the paragraph in the document, which leaves the rest of the " + holder
+				then = " Or delete the paragraph in the document, which leaves the rest of the " + holder + "."
 			}
 		}
 		return fmt.Sprintf(
-			"replace_with %q empties the paragraph this %s holds, and the %s cannot be written with it empty; %s",
-			with, holder, holder, advice,
+			"replace_with %q empties the paragraph this %s holds, and the %s cannot be written with it empty. %s%s",
+			with, holder, holder, pmdoc.NothingStoredAcceptAgain, then,
 		)
 	}
 	return fmt.Sprintf(
-		"replace_with %q leaves text the document reads back as another block where it lands (%v); reject the suggestion, or reply asking for the text inside a line",
-		with, broke,
+		"replace_with %q leaves text the document reads back as another block where it lands (%v). %s Or reply asking for the text inside a line.",
+		with, broke, pmdoc.NothingStoredAcceptAgain,
 	)
 }
 
@@ -225,10 +228,10 @@ func acceptSpliceRefusal(err error) error {
 
 // refuseAcceptedCodeThatReshapes refuses an accept whose code changes how a block around the code
 // reads back (pmdoc.ReadBackBlock's Shape), in the words of the other accept refusals: the block,
-// why, and what the person accepting can do, since they cannot move the code as the edit route's
-// refusal (refuseCodeThatReshapesItsBlock) advises. The block named is the typed block holding
-// the code when the document-level block that reads back otherwise is the one holding the code,
-// and otherwise that block.
+// why, that nothing was stored, and what the person accepting can do, since they cannot move the
+// code as the edit route's refusal (refuseCodeThatReshapesItsBlock) advises. The block named is
+// the typed block holding the code when the document-level block that reads back otherwise is the
+// one holding the code, and otherwise that block.
 func refuseAcceptedCodeThatReshapes(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, at pmdoc.TextblockAt, with string, backs blockReadBacks) error {
 	broken, reshaped, err := replacementBroke(before.Node(), after, found, backs.shape)
 	if err != nil || reshaped == nil {
@@ -242,15 +245,15 @@ func refuseAcceptedCodeThatReshapes(before pmdoc.ValidDocument, after *pmdoc.Nod
 			if pmdoc.IsTypedBlock(ancestor.Type) {
 				holder := holderName(ancestor)
 				return &ErrInvalidOp{Field: "replace_with", Reason: fmt.Sprintf(
-					"replace_with %q changes how the %s holding this code block reads back (%v); reject the suggestion, or reply asking for code the %s can hold",
-					with, holder, reshaped, holder,
+					"replace_with %q changes how the %s holding this code block reads back (%v). %s Or reply asking for code the %s can hold.",
+					with, holder, reshaped, pmdoc.NothingStoredAcceptAgain, holder,
 				)}
 			}
 		}
 	}
 	return &ErrInvalidOp{Field: "replace_with", Reason: fmt.Sprintf(
-		"replace_with %q changes how the %s reads back (%v); reject the suggestion, or reply asking for a change that stays inside the code block",
-		with, holderName(after.Children[broken]), reshaped,
+		"replace_with %q changes how the %s reads back (%v). %s Or reply asking for a change that stays inside the code block.",
+		with, holderName(after.Children[broken]), reshaped, pmdoc.NothingStoredAcceptAgain,
 	)}
 }
 

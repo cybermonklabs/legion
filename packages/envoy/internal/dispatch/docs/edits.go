@@ -2711,7 +2711,7 @@ func applyDelete(tree *batchTree, op model.EditOp, target deleteTarget) (*pmdoc.
 	if err != nil {
 		return nil, err
 	}
-	return out, refuseCodePipeInTableCell(valid, out, found, "find", "deleting find", op.Find, "")
+	return out, refuseCodePipeInTableCell(valid, out, found, "find", "deleting find", op.Find, pmdoc.NothingStoredSendAgain)
 }
 
 // deleteHeldBlock deletes target's block, and keeps where it stood the blocks inside it the
@@ -3562,8 +3562,8 @@ func refuseReshapedReplacement(before pmdoc.ValidDocument, after *pmdoc.Node, fo
 		return err
 	}
 	return &ErrInvalidOp{Field: "with", Reason: fmt.Sprintf(
-		"with %q is text the document reads back as another block where it lands (%v); write it inside a line of text",
-		with, reshaped,
+		"with %q is text the document reads back as another block where it lands (%v); write it inside a line of text. %s",
+		with, reshaped, pmdoc.NothingStoredSendAgain,
 	)}
 }
 
@@ -3577,10 +3577,10 @@ func refuseReshapedReplacement(before pmdoc.ValidDocument, after *pmdoc.Node, fo
 // the blocks held before and hold after are compared by the code's text, counted, since a write can
 // move a cell to another row, and the refusal names the first code after that the blocks did not
 // hold before. field is the field the refusal names, opening the words it opens with and value
-// what the caller sent, which the refusal quotes after them, and advice what the caller can do
-// beside what pmdoc's refusal says, or "". An error from pmdoc, a panic (pmdoc.ErrPanic), is
-// pmdoc's bug, and is the error.
-func refuseCodePipeInTableCell(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, field, opening, value, advice string) error {
+// what the caller sent, which the refusal quotes after them, and then the sentences that follow
+// pmdoc's refusal: that nothing was stored, and what else the caller can do. An error from pmdoc,
+// a panic (pmdoc.ErrPanic), is pmdoc's bug, and is the error.
+func refuseCodePipeInTableCell(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, field, opening, value, then string) error {
 	beforeTree := before.Node()
 	first, last, lastAfter := found.first, found.last, found.lastAfter(after)
 	var held map[string]int
@@ -3606,25 +3606,22 @@ func refuseCodePipeInTableCell(before pmdoc.ValidDocument, after *pmdoc.Node, fo
 				held[cell.Code]--
 				continue
 			}
-			reason := fmt.Sprintf("%s %q leaves code the document cannot store where it lands: %v", opening, value, cell)
-			if advice != "" {
-				reason += "; " + advice
-			}
-			return &ErrInvalidOp{Field: field, Reason: reason}
+			return &ErrInvalidOp{Field: field, Reason: fmt.Sprintf("%s %q leaves code the document cannot store where it lands: %v. %s", opening, value, cell, then)}
 		}
 	}
 	return nil
 }
 
-// unreadableReason says why a replace left its block unreadable and what to do instead, by cause.
+// unreadableReason says why a replace left its block unreadable and what to do instead, by cause,
+// and that nothing was stored.
 func unreadableReason(with string, unreadable error) string {
 	if errors.Is(unreadable, pmdoc.ErrBlockHTML) {
 		return fmt.Sprintf(
-			"with %q is HTML that opens a block where it lands, and the Proof schema carries no block HTML; keep the HTML inside a line, where it opens no block",
-			with,
+			"with %q is HTML that opens a block where it lands, and the Proof schema carries no block HTML; keep the HTML inside a line, where it opens no block. %s",
+			with, pmdoc.NothingStoredSendAgain,
 		)
 	}
-	return fmt.Sprintf("with %q leaves markdown the document cannot read back where it lands (%v); write it inside a line of text, or insert the block you mean as its own block", with, unreadable)
+	return fmt.Sprintf("with %q leaves markdown the document cannot read back where it lands (%v); write it inside a line of text, or insert the block you mean as its own block. %s", with, unreadable, pmdoc.NothingStoredSendAgain)
 }
 
 // applyReplace writes a replace's `with` over the text its `find` matched, on budget, the batch's.
@@ -3780,7 +3777,7 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, b
 	if code {
 		return next, refuseCodeThatReshapesItsBlock(valid, next, found, at, "with", op.With, backs)
 	}
-	if err := refuseCodePipeInTableCell(valid, next, found, "with", "with", op.With, ""); err != nil {
+	if err := refuseCodePipeInTableCell(valid, next, found, "with", "with", op.With, pmdoc.NothingStoredSendAgain); err != nil {
 		return nil, err
 	}
 	if err := refuseUnreadableReplacement(valid, next, found, op.With, backs); err != nil {
@@ -4311,8 +4308,8 @@ func refuseCodeThatReshapesItsBlock(before pmdoc.ValidDocument, after *pmdoc.Nod
 		holder = typed.Type
 	}
 	return &ErrInvalidOp{Field: field, Reason: fmt.Sprintf(
-		"%s %q changes how the %s holding this code block reads back (%v); move the code block out of the %s",
-		field, with, holder, reshaped, holder,
+		"%s %q changes how the %s holding this code block reads back (%v); move the code block out of the %s. %s",
+		field, with, holder, reshaped, holder, pmdoc.NothingStoredSendAgain,
 	)}
 }
 

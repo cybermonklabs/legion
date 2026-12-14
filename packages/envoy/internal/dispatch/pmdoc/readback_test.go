@@ -88,6 +88,50 @@ func TestARefusedWriteIsLoggedWithNoTextOfTheDocument(t *testing.T) {
 	}
 }
 
+// Every read-back refusal tells the sender, after its reason, that nothing was stored and that a
+// newer build may take the text: a whole document that reads back otherwise or that no reader
+// reads, a write into a document whose result reads back otherwise, and an edit's stored text
+// judged as an upload of it is, both ways. The words change no refusal's class, the most
+// particular sentinel it holds, which the log records.
+func TestEveryReadBackRefusalSaysNothingWasStored(t *testing.T) {
+	t.Parallel()
+	before := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: "Before."}}}}}
+	EnsureBlockIDs(before)
+	_, misreadDocument := ParseForWrite("> [^n]: - a\n> - b\n", nil)
+	_, unreadDocument := ParseForWrite("2. [^N]:\n       12. *\n       --\n", nil)
+	misreadWrite := RefuseMisreadWrite(before, documentAdding(before, spanTable([][2]int{{1, 1}, {1, 1}}, [][2]int{{1, 1}})))
+	misreadStored, err := RefuseMisreadStored(nil, "", before, "After.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unreadStored, err := RefuseMisreadStored(nil, "", before, "<div>x</div>\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name            string
+		refusal         error
+		sentinel, class error
+	}{
+		{"a document that reads back otherwise", misreadDocument, ErrMisreadRendering, ErrMisreadRendering},
+		{"a document no reader reads", unreadDocument, ErrRenderingRefused, ErrRenderingRefused},
+		{"a write whose result reads back otherwise", misreadWrite, ErrMisreadRendering, ErrMisreadRendering},
+		{"an edit's stored text that reads back otherwise", misreadStored.Refusal, ErrMisreadRendering, ErrMisreadRendering},
+		{"an edit's stored text no reader reads", unreadStored.Refusal, ErrRenderingRefused, ErrBlockHTML},
+	} {
+		if !errors.Is(test.refusal, test.sentinel) {
+			t.Errorf("%s: refused with %v, want %v", test.name, test.refusal, test.sentinel)
+			continue
+		}
+		if said := test.refusal.Error(); !strings.HasSuffix(said, ". "+NothingStoredSendAgain) {
+			t.Errorf("%s: refused with %q, want its reason followed by %q", test.name, said, NothingStoredSendAgain)
+		}
+		if class := RefusalClass(test.refusal); class != test.class.Error() {
+			t.Errorf("%s: logged as %q, want the class %q", test.name, class, test.class.Error())
+		}
+	}
+}
+
 // A short table row is padded to the header's width, and a padded cell takes its column's
 // alignment: the rendering writes it as a cell of that column, which reads back with the column's
 // alignment, so a padded cell holding another would store a table that reads back otherwise.

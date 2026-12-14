@@ -42,7 +42,7 @@ func TestAnEditOfARunTheWriterOnceMisspelledIsStoredAsAnUploadOfItIs(t *testing.
 
 // The exact stored text is judged on both edit paths. Deleting the lead before inline HTML
 // leaves refused block HTML, and emptying a task item loses its checkbox on read-back. Neither
-// refusal changes the live document or its stored version.
+// refusal changes the live document or its stored version, and each says so after its reason.
 func TestAnEditWhoseTextWouldReadBackOtherwiseIsRefusedAsAnUploadOfItIs(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -68,8 +68,9 @@ func TestAnEditWhoseTextWouldReadBackOtherwiseIsRefusedAsAnUploadOfItIs(t *testi
 				}
 				_, err := joinedApplyOps(service, artifactID, []model.EditOp{test.op}, editingSession, precondition)
 				var invalid *ErrInvalidOp
-				if !errors.As(err, &invalid) || invalid.Field != test.field || !strings.HasPrefix(err.Error(), "operation 0: ") || !strings.Contains(err.Error(), test.reason) {
-					t.Fatalf("the edit returned %v, want operation 0's %s refused with %q", err, test.field, test.reason)
+				if !errors.As(err, &invalid) || invalid.Field != test.field || !strings.HasPrefix(err.Error(), "operation 0: ") || !strings.Contains(err.Error(), test.reason) ||
+					!strings.HasSuffix(err.Error(), ". "+pmdoc.NothingStoredSendAgain) {
+					t.Fatalf("the edit returned %v, want operation 0's %s refused with %q, ending %q", err, test.field, test.reason, pmdoc.NothingStoredSendAgain)
 				}
 				if after := documentText(t, service, artifactID); after != before {
 					t.Fatalf("the refused edit left %q, want %q", after, before)

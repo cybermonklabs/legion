@@ -99,7 +99,7 @@ func TestDocumentEditsReplaceBesideAnUnreadableBlockIsAccepted(t *testing.T) {
 				what, stored, readErr, uploadErr, response.Body.String())
 		}
 		requireRefusal(t, what, response, "INVALID_OP",
-			"the markdown the document would be stored as cannot be read back: outside Proof schema: block HTML is not accepted by Proof")
+			"the markdown the document would be stored as cannot be read back: outside Proof schema: block HTML is not accepted by Proof. "+pmdoc.NothingStoredSendAgain)
 	}
 	refusedAsBlockHTML("delete leaving block HTML", edit(map[string]any{"op": "delete", "find": "foo "}))
 	replaceTextAsABrowserDoes(t, documentService, issue.PrimaryArtifactID, "foo ", "")
@@ -185,6 +185,51 @@ func TestDocumentEditsBesideAnUnstampedBrowserBlockAreAccepted(t *testing.T) {
 	}
 }
 
+// A write into a document is refused where the document would read it back otherwise, its reason
+// followed by the words that tell the sender that nothing was stored and that a newer build may
+// take the text: an insert whose result reads back otherwise, and a replace whose text reads back
+// as another block where it lands, opens block HTML there, is markdown that cannot be read back
+// there, or leaves code in a table cell that no markdown of the cell writes. The document keeps
+// its text.
+func TestEveryWriteIntoADocumentSaysNothingWasStoredOfAReadBackRefusal(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	for index, test := range []struct {
+		name, spec, field, says string
+		op                      map[string]any
+	}{
+		{"an insert whose result reads back otherwise", "Intro.\n", "markdown",
+			"reads back otherwise (a bullet list reads back with spread true, not false)",
+			map[string]any{"op": "insert", "after": "end", "markdown": misreadDocument}},
+		{"a replace whose text reads back as another block where it lands", "# Body.\n", "with",
+			"is text the document reads back as another block where it lands (the document's end reads back as a paragraph); write it inside a line of text",
+			map[string]any{"op": "replace", "find": "Body.", "with": "a `x\ny` b"}},
+		{"a replace whose HTML opens a block where it lands", "Intro.\n\nBody.\n", "with",
+			"is HTML that opens a block where it lands",
+			map[string]any{"op": "replace", "find": "Body.", "with": "<div>x</div>"}},
+		{"a replace whose markdown cannot be read back where it lands", "Intro.\n\nBody.\n", "with",
+			"leaves markdown the document cannot read back where it lands",
+			map[string]any{"op": "replace", "find": "Body.", "with": strings.TrimSuffix(misreadRendering, "\n")}},
+		{"a replace that leaves code in a table cell no markdown of the cell writes", "| h |\n| --- |\n| Body. |\n", "with",
+			"leaves code the document cannot store where it lands",
+			map[string]any{"op": "replace", "find": "Body.", "with": "`a\\|b`"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			issue := createInteractionIssue(t, handler, "RW"+string(rune('A'+index)), test.name, test.spec)
+			before := documentMarkdown(t, handler, issue.PrimaryArtifactID)
+			response := editDocument(t, handler, issue.PrimaryArtifactID, map[string]any{"ops": []map[string]any{test.op}})
+			code, message := refusalOf(t, response)
+			if response.Code != http.StatusBadRequest || code != "INVALID_OP" || !strings.Contains(message, `field "`+test.field+`"`) ||
+				!strings.Contains(message, test.says) || !strings.HasSuffix(message, ". "+pmdoc.NothingStoredSendAgain) {
+				t.Fatalf("status=%d body=%s, want 400 INVALID_OP on %s saying %q and ending %q", response.Code, response.Body.String(), test.field, test.says, pmdoc.NothingStoredSendAgain)
+			}
+			if after := documentMarkdown(t, handler, issue.PrimaryArtifactID); after != before {
+				t.Fatalf("the refused write left %q, want %q", after, before)
+			}
+		})
+	}
+}
+
 // An old block-HTML refusal excuses that block, not a new mismatch in a separate task item.
 func TestDocumentEditsBesideOldBlockHTMLStillRefuseANewMisread(t *testing.T) {
 	t.Parallel()
@@ -203,7 +248,7 @@ func TestDocumentEditsBesideOldBlockHTMLStillRefuseANewMisread(t *testing.T) {
 			}
 			emptied := editDocument(t, handler, issue.PrimaryArtifactID, body)
 			requireRefusal(t, "emptying a task beside old block HTML", emptied, "INVALID_OP",
-				"the markdown the document would be stored as reads back otherwise (a task item reads back as a plain list item)")
+				"the markdown the document would be stored as reads back otherwise (a task item reads back as a plain list item). "+pmdoc.NothingStoredSendAgain)
 			if after := documentMarkdown(t, handler, issue.PrimaryArtifactID); after != before {
 				t.Fatalf("the refused edit left %q, want %q", after, before)
 			}
@@ -241,10 +286,10 @@ func TestDocumentEditsInsideAListHoldingOldBlockHTMLAreJudged(t *testing.T) {
 				op            map[string]any
 			}{
 				{"emptying a task in the list holding old block HTML",
-					"the markdown the document would be stored as reads back otherwise (a task item reads back as a plain list item)",
+					"the markdown the document would be stored as reads back otherwise (a task item reads back as a plain list item). " + pmdoc.NothingStoredSendAgain,
 					map[string]any{"op": "replace", "find": "Done", "with": ""}},
 				{"block HTML in another item of that list",
-					"the markdown the document would be stored as cannot be read back: outside Proof schema: block HTML is not accepted by Proof",
+					"the markdown the document would be stored as cannot be read back: outside Proof schema: block HTML is not accepted by Proof. " + pmdoc.NothingStoredSendAgain,
 					map[string]any{"op": "delete", "find": "baz "}},
 			} {
 				requireRefusal(t, refused.what, edit(refused.op), "INVALID_OP", refused.message)
@@ -304,7 +349,7 @@ func TestDocumentEditsBesideARefusedCodeLanguageStillJudgeTheTask(t *testing.T) 
 					return editDocument(t, handler, issue.PrimaryArtifactID, body)
 				}
 				requireRefusal(t, "emptying a task beside a refused code language", edit(""), "INVALID_OP",
-					"the markdown the document would be stored as reads back otherwise (a task item reads back as a plain list item)")
+					"the markdown the document would be stored as reads back otherwise (a task item reads back as a plain list item). "+pmdoc.NothingStoredSendAgain)
 				if after := documentMarkdown(t, handler, issue.PrimaryArtifactID); after != before {
 					t.Fatalf("the refused task edit left %q, want %q", after, before)
 				}
@@ -571,7 +616,7 @@ func TestDocumentEditsEmptyingAListItemsFirstParagraphKeepsTheItem(t *testing.T)
 		"ops": []map[string]any{{"op": "replace", "find": "Body.", "with": ""}},
 	})
 	requireRefusal(t, "emptying a task holding no other block", emptied, "INVALID_OP",
-		"the markdown the document would be stored as reads back otherwise (a task item reads back as a plain list item)")
+		"the markdown the document would be stored as reads back otherwise (a task item reads back as a plain list item). "+pmdoc.NothingStoredSendAgain)
 	if after := documentMarkdown(t, handler, issue.PrimaryArtifactID); after != before {
 		t.Fatalf("the refused edit left %q, want %q", after, before)
 	}
@@ -984,23 +1029,25 @@ func checkAccept(t *testing.T, handler http.Handler, documentService *docs.Servi
 // are written with different markers, so they read back as two lists wherever an accept leaves
 // them: a list written beside one, text that joins away what stood between two, or blocks an
 // accept writes where a callout it rewrites or consumes stood. A task item emptied of its text
-// reads back as a plain item, so emptying one is refused, naming that and advising rejecting. What
-// the document already reads back otherwise is not the accept's: a task item read back as plain,
-// a paragraph whose final hard break does not read back. Text elsewhere, or
-// beside it in the same block, is stored, and a second task item emptied is still refused.
+// reads back as a plain item, so emptying one is refused, naming that, saying that nothing was
+// stored, and advising to accept it again once a newer version that wrote the text serves, or
+// else to reject it; so is a refusal of text that does not read back where it lands. What the
+// document already reads back otherwise is not the accept's: a task item read back as plain, a
+// paragraph whose final hard break does not read back. Text elsewhere, or beside it in the same
+// block, is stored, and a second task item emptied is still refused.
 func TestAcceptingASuggestionIsJudgedByTheDocumentItStores(t *testing.T) {
 	t.Parallel()
 	documentService, handler, _ := browserDocumentService(t)
 	const (
 		callout = ":::callout{#c1 kind=\"note\" title=\"T\"}\nBody.\n:::"
-		task    = "leaves blocks the document reads back otherwise (a task item reads back as a plain list item); reject the suggestion"
+		task    = "leaves blocks the document reads back otherwise (a task item reads back as a plain list item). " + pmdoc.NothingStoredAcceptAgain
 	)
 	unchecked := createInteractionIssue(t, handler, "LR", "an edit emptying a task item", "- [ ] Done\n\nBody.\n")
 	emptied := editDocument(t, handler, unchecked.PrimaryArtifactID, map[string]any{
 		"ops": []map[string]any{{"op": "replace", "find": "Done", "with": ""}},
 	})
 	requireRefusal(t, "empty Done", emptied, "INVALID_OP",
-		"the markdown the document would be stored as reads back otherwise (a task item reads back as a plain list item)")
+		"the markdown the document would be stored as reads back otherwise (a task item reads back as a plain list item). "+pmdoc.NothingStoredSendAgain)
 	for index, test := range []acceptCase{
 		{name: "a list before a list", spec: "Intro.\n\nBody.\n\n- y\n", quote: "Body.", with: "- x", want: "Intro.\n\n- x\n\n* y\n"},
 		{name: "a list after a list", spec: "Intro.\n\n- y\n\nBody.\n", quote: "Body.", with: "- x", want: "Intro.\n\n- y\n\n* x\n"},
@@ -1033,6 +1080,7 @@ func TestAcceptingASuggestionIsJudgedByTheDocumentItStores(t *testing.T) {
 		{name: "text from code in a callout into a table after the callout", spec: ":::callout{#c1 kind=\"note\" title=\"T\"}\n```\nabc\n```\n:::\n\n| Next | b |\n| :--- | :--- |\n| x | y |\n", quote: "abc Next", with: "x", want: ":::callout{#c1 kind=\"note\" title=\"T\"}\n```\nx\n```\n:::\n\n|  | b |\n| :--- | :--- |\n| x | y |\n"},
 		{name: "text from code emptying the next task item ahead of its nested list", spec: "```\nabc\n```\n\n- [ ] Next\n  - child\n", quote: "abc Next", with: "x", says: task},
 		{name: "text from one table through the next table's header row", spec: "| AAA | BBB |\n| :--- | :--- |\n| CCC | DDD |\n\n| EEE | FFF |\n| :--- | :--- |\n| GGG | HHH |\n", quote: "DDD EEE FFF", with: "x", says: "leaves text the document reads back as another block where it lands"},
+		{name: "nothing from one table through the next table's header row", spec: "| AAA | BBB |\n| :--- | :--- |\n| CCC | DDD |\n\n| EEE | FFF |\n| :--- | :--- |\n| GGG | HHH |\n", quote: "DDD EEE FFF", says: "empties the paragraph this table cell holds, and the table cell cannot be written with it empty. " + pmdoc.NothingStoredAcceptAgain},
 		{name: "text from one table's cell into the next table's body", spec: "| AAA | BBB |\n| :--- | :--- |\n| CCC | DDD |\n\n| EEE | FFF |\n| :--- | :--- |\n| GGG | HHH |\n", quote: "DD EEE FFF GG", with: "x", says: "leaves text the document reads back as another block where it lands"},
 		{name: "text from one one-column table into the next", spec: "| AA |\n| :--- |\n| BB |\n\n| CC |\n| :--- |\n| DD |\n", quote: "BB CC", with: "x", says: "leaves text the document reads back as another block where it lands"},
 		{name: "a list from a whole list item into a table cell", spec: "- abc\n\n| Next | b |\n| :--- | :--- |\n| c | d |\n", quote: "abc Next", with: "- a", says: "writes a bullet list in this list item, which the document cannot read back there"},
@@ -1045,10 +1093,11 @@ func TestAcceptingASuggestionIsJudgedByTheDocumentItStores(t *testing.T) {
 		{name: "a list from part of a paragraph into a table cell", spec: "Intro abc\n\n| Next | b |\n| :--- | :--- |\n| c | d |\n", quote: "abc Next", with: "- a", says: "writes a bullet list in this document, which the document cannot read back there"},
 		{name: "a list from a callout's paragraph into a table cell", spec: ":::callout{#c1 kind=\"note\" title=\"T\"}\nabc\n:::\n\n| Next | b |\n| :--- | :--- |\n| c | d |\n", quote: "abc Next", with: "- a", says: "writes a bullet list in this callout, which the document cannot read back there"},
 		{name: "a list from two characters into a heading into a table's first cell", spec: "# PPP\n\n| AAA | BBB |\n| :--- | :--- |\n| CCC | DDD |\n", quote: "PP AAA", with: "- a", says: "writes a bullet list in this document, which the document cannot read back there"},
-		{name: "text from a body row's last cell into the next body row's first cell", spec: "| AAA | BBB |\n| :--- | :--- |\n| CCC | DDD |\n| EEE | FFF |\n", quote: "DD EE", with: "x", says: "leaves text the document reads back as another block where it lands (the table row's end reads back as a table cell)"},
+		{name: "text from a body row's last cell into the next body row's first cell", spec: "| AAA | BBB |\n| :--- | :--- |\n| CCC | DDD |\n| EEE | FFF |\n", quote: "DD EE", with: "x", says: "leaves text the document reads back as another block where it lands (the table row's end reads back as a table cell). " + pmdoc.NothingStoredAcceptAgain + " Or reply asking for the text inside a line."},
 		{name: "text from the header row's last cell into the first body row's first cell", spec: "| AAA | BBB |\n| :--- | :--- |\n| CCC | DDD |\n", quote: "BB CC", with: "x", want: "| AAA | BxC |\n| :--- | :--- |\n| DDD |  |\n"},
-		{name: "a list from a body cell into the next row's cell", spec: "| H | I |\n| :--- | :--- |\n| c | aa |\n| bb e | f |\n", quote: "aa bb", with: "- a", says: "writes a bullet list in this table cell, which the document cannot read back there (the table row's end reads back as a table cell)"},
+		{name: "a list from a body cell into the next row's cell", spec: "| H | I |\n| :--- | :--- |\n| c | aa |\n| bb e | f |\n", quote: "aa bb", with: "- a", says: "writes a bullet list in this table cell, which the document cannot read back there (the table row's end reads back as a table cell). " + pmdoc.NothingStoredAcceptAgain + " Or reply asking for text the table cell can hold."},
 		{name: "a list over a table's first header cell", spec: "| Body. | b |\n| :---: | --- |\n| x | y |\n", quote: "Body.", with: "- a", says: "writes a bullet list in this table header, which the document cannot read back there"},
+		{name: "nothing in a task item ahead of its paragraph", spec: "- [ ] Body.\n\n  more\n", quote: "Body.", says: task},
 		// Its own markdown nests 50 quotes, within the bound, but it lands in a quote 60 deep, so
 		// the document it would store nests 110: the refusal names that depth, not a line of the
 		// stored markdown, which nobody wrote.

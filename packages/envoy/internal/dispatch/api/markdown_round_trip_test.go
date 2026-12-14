@@ -304,6 +304,11 @@ const askAfterOptions = ":::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"o
 // a replacement included (pmdoc.ErrRenderingRefused).
 const misreadRendering = "2. [^N]:\n       12. *\n       --\n"
 
+// misreadDocument is markdown whose rendering reads back as another document, a list read back
+// spread, which every upload refuses, a replacement included (pmdoc.ErrMisreadRendering). It holds
+// no empty list item, so no repair of an item's empty paragraphs makes a build store it.
+const misreadDocument = "> [^n]: - a\n> - b\n"
+
 // repeatedCheckID is two check blocks naming one block id, c1, written as the store renders them
 // (renderedCheck), which only a new document's seed refuses: a replacement over a document that
 // names c1 on two blocks already takes it, keeping c1 for the first block and minting the second
@@ -444,11 +449,12 @@ func textRefusalText(parts []textRefusalPart) (string, error) {
 // TestMarkdownRoundTripRefusesWhatAnUploadRefusesForItsText, each with its scope.
 //
 // The texts are built to the sizes checked here, a row's words are the constant's where the Go
-// code names one, the CI checks' as ciCheckRefusal writes them, and a row whose text or rendering
-// is a value the other tests here use (askAfterOptions, misreadRendering, repeatedCheckID,
-// mintedCheckID and each ciCheckBreaks rule's block) is that value, so the list and those tests
-// cannot drift apart. A row's sent names "inline" and "file" alone, its command "inline" alone,
-// and its scope is uploadScope or newDocumentScope.
+// code names one, the CI checks' as ciCheckRefusal writes them, a read-back refusal's words end in
+// pmdoc.NothingStoredSendAgain, and a row whose text or rendering is a value the other tests here
+// use (askAfterOptions, misreadRendering, misreadDocument, repeatedCheckID, mintedCheckID and each
+// ciCheckBreaks rule's block) is that value, so the list and those tests cannot drift apart. A
+// row's sent names "inline" and "file" alone, its command "inline" alone, and its scope is
+// uploadScope or newDocumentScope.
 func roundTripRefusals(t *testing.T) []roundTripRefusal {
 	t.Helper()
 	raw, err := os.ReadFile(textRefusalsFile)
@@ -536,8 +542,20 @@ func roundTripRefusals(t *testing.T) []roundTripRefusal {
 			t.Fatalf("%s gives %q the words %q, want %q", textRefusalsFile, name, got, words)
 		}
 	}
+	readBacks := map[string]string{
+		"markdown whose rendering reads back otherwise": rowNamed("markdown whose rendering reads back otherwise").words,
+		"markdown whose rendering no reader reads back": rowNamed("markdown whose rendering no reader reads back").words,
+		"a block id named on two blocks in markdown whose rendering no reader reads back, replaced": rowNamed(
+			"a block id named on two blocks in markdown whose rendering no reader reads back").replaced.words,
+	}
+	for name, words := range readBacks {
+		if !strings.HasSuffix(words, ". "+pmdoc.NothingStoredSendAgain) {
+			t.Fatalf("%s gives %q the words %q, want them to end in %q", textRefusalsFile, name, words, pmdoc.NothingStoredSendAgain)
+		}
+	}
 	texts := map[string]string{
 		"an ask block that breaks its content rule":                                            askAfterOptions,
+		"markdown whose rendering reads back otherwise":                                        misreadDocument,
 		"markdown whose rendering no reader reads back":                                        misreadRendering,
 		"an ask that breaks its content rule in markdown whose rendering no reader reads back": askAfterOptions + "\n" + misreadRendering,
 		"a block id named on two blocks":                                                       repeatedCheckID,
@@ -1008,6 +1026,60 @@ func TestMarkdownRoundTripWithoutNewDocumentAnswersTheRenderingOfAnElementThisBu
 			}
 			if held := documentMarkdown(t, handler, artifactID); held != test.rendering {
 				t.Fatalf("the store holds %q after the replacement, want the round trip's answer %q", held, test.rendering)
+			}
+		})
+	}
+}
+
+// A new spec and a rebuild that carries markdown write a whole document, as an upload does
+// (roundTripRefusals), so markdown whose rendering reads back otherwise, or that no reader reads,
+// is refused there as well: 400 INVALID_MARKDOWN, its reason and then the words that tell the sender
+// that nothing was stored and that a newer build may take the text. No issue is made, and the
+// rebuild writes no version.
+func TestANewSpecAndARebuildSayNothingWasStoredOfAReadBackRefusal(t *testing.T) {
+	t.Parallel()
+	handler, database, broken := newBrokenTestServer(t)
+	issue := createArtifactIssue(t, handler)
+	count := func(t *testing.T, query string, arg any) int {
+		t.Helper()
+		var value int
+		if err := database.Pool.QueryRow(context.Background(), query, arg).Scan(&value); err != nil {
+			t.Fatalf("count rows: %v", err)
+		}
+		return value
+	}
+	requireSaid := func(t *testing.T, route string, response *httptest.ResponseRecorder, reason string) {
+		t.Helper()
+		code, message := refusalOf(t, response)
+		if response.Code != http.StatusBadRequest || code != "INVALID_MARKDOWN" || !strings.HasSuffix(message, reason+". "+pmdoc.NothingStoredSendAgain) {
+			t.Fatalf("%s: status=%d body=%s, want 400 INVALID_MARKDOWN ending %q", route, response.Code, response.Body.String(), reason+". "+pmdoc.NothingStoredSendAgain)
+		}
+	}
+	for index, test := range []struct{ name, text, reason string }{
+		{"a rendering that reads back otherwise", misreadDocument, "reads back otherwise (a bullet list reads back with spread true, not false)"},
+		{"a rendering no reader reads", misreadRendering, "where goldmark ends the outer item and the browser editor does not"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			title := fmt.Sprintf("A spec refused for its read-back %d", index)
+			requireSaid(t, "the new spec", dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
+				"project": "TEST", "title": title, "spec": test.text,
+			}, "alice"), test.reason)
+			if made := count(t, `select count(*) from issues where title = $1`, title); made != 0 {
+				t.Fatalf("the refused spec made %d issues, want none", made)
+			}
+
+			created := postUpload(t, handler, issue.Key, map[string]any{"name": fmt.Sprintf("rebuilt-%d.md", index), "content": "before\n"})
+			if created.Code != http.StatusCreated {
+				t.Fatalf("create document: status=%d body=%s", created.Code, created.Body.String())
+			}
+			artifactID := decodeBody[artifactUploadResponse](t, created).Artifact.ID
+			broken.failNextLoad(artifactID)
+			requireSaid(t, "the rebuild", dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/rebuild", map[string]any{
+				"markdown": test.text,
+			}, "alice"), test.reason)
+			if versions := count(t, `select count(*) from artifact_versions where artifact_id = $1 and markdown = 'before'||chr(10)`, artifactID); versions != 1 ||
+				count(t, `select count(*) from artifact_versions where artifact_id = $1`, artifactID) != 1 {
+				t.Fatalf("the refused rebuild left %d versions holding the document's text, want its one version and no other", versions)
 			}
 		})
 	}

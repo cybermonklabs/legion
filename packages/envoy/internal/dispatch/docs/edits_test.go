@@ -2619,8 +2619,8 @@ func TestApplyOperationReplaceRefusesAWriteTheDocumentReadsBackOtherwise(t *test
 		t.Fatalf("a list written beside a table spanning 100,899 cells = %v, want with refused as reading back otherwise", err)
 	}
 	t.Logf("the write was refused: %v", err)
-	if !strings.Contains(invalid.Reason, "limit 100000") {
-		t.Fatalf("the refusal says %q, want it to name the read-back limit", invalid.Reason)
+	if !strings.Contains(invalid.Reason, "limit 100000") || !strings.HasSuffix(invalid.Reason, ". "+pmdoc.NothingStoredSendAgain) {
+		t.Fatalf("the refusal says %q, want it to name the read-back limit and end %q", invalid.Reason, pmdoc.NothingStoredSendAgain)
 	}
 }
 

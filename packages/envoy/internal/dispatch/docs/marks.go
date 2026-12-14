@@ -485,7 +485,7 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 			}
 		}
 		next = settleAccepted(valid, next, found, with)
-		if err := refuseCodePipeInTableCell(valid, next, found, "replace_with", "replace_with", with, "reject the suggestion, or reply asking for text the cell can hold"); err != nil {
+		if err := refuseCodePipeInTableCell(valid, next, found, "replace_with", "replace_with", with, pmdoc.NothingStoredAcceptAgain+" Or reply asking for text the cell can hold."); err != nil {
 			return err
 		}
 		if !insideAsk(at) {
