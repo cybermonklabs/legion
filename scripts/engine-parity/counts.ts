@@ -14,6 +14,7 @@ import {
 } from "./autolink-ends.ts";
 import { BLOCK_CUT_CLASS, type BlockCuts, TRAILING_CODE_LINES_CLASS } from "./block-cuts.ts";
 import { CLOSING_TAG_ITEM_CLASS, type ClosingTagItem } from "./closing-tag-item.ts";
+import { CRLF_CLASS, CRLF_POSITIONS, type CrlfPosition } from "./crlf-positions.ts";
 import {
   DATA_DISPATCH_CLASS,
   DATA_PROOF_CLASS,
@@ -78,6 +79,9 @@ export interface RecordResult {
   closingTagItem?: ClosingTagItem;
   /** Positions placed by the head's native HTML parser, never a text scan's matches. */
   htmlSlash?: SlashPosition[];
+  /** The positions where pmdoc's read at the base, and where the base engine's tree, keeps a CR
+   *  the candidate reads as its LF form (crlf-positions.ts, crlfPresence). */
+  crlf?: { pmdoc: CrlfPosition[]; engine: CrlfPosition[] };
   /** Each class main refuses by its own words: [class, field, main's answer, the head's]. */
   mainRefusals?: [string, string, MainAnswer, HeadAnswer][];
   /** A text within the store's 1 MiB bound: whether each revision's rendering is over it. */
@@ -161,6 +165,8 @@ export class Counts {
   closingTagItem: Record<string, Record<ClosingTagItem | "texts", number>> = {};
   htmlSlash: Record<string, number> = {};
   htmlSlashOutcomes: Record<string, number> = {};
+  crlf: Record<string, Presence> = {};
+  crlfOutcomes: Record<string, number> = {};
   mainRefusalTexts: Record<string, number> = {};
   mainRefusalFields: Record<string, number> = {};
   rendering: Record<
@@ -218,6 +224,22 @@ export class Counts {
       for (const [field, kind] of result.outcomes) {
         const outcome = `${key}\t${field}\t${kind}`;
         this.htmlSlashOutcomes[outcome] = (this.htmlSlashOutcomes[outcome] ?? 0) + 1;
+      }
+    }
+    // Every class of texts gets a row in each position, so a position that holds none prints 0.
+    if (result.text && !result.operation) {
+      for (const position of CRLF_POSITIONS) this.crlf[`${group}\t${position}`] ??= presence();
+    }
+    for (const position of CRLF_POSITIONS) {
+      const inPmdoc = result.crlf?.pmdoc.includes(position) ?? false;
+      const inEngine = result.crlf?.engine.includes(position) ?? false;
+      if (!inPmdoc && !inEngine) continue;
+      const key = `${group}\t${position}`;
+      this.crlf[key] ??= presence();
+      countPresence(this.crlf[key], inPmdoc, inEngine);
+      for (const [field, kind] of result.outcomes) {
+        const outcome = `${key}\t${field}\t${kind}`;
+        this.crlfOutcomes[outcome] = (this.crlfOutcomes[outcome] ?? 0) + 1;
       }
     }
     if (result.blockCuts) {
@@ -528,6 +550,25 @@ export class Counts {
         "input class\tposition\tfield\tkind\ttexts"
       );
       for (const [key, texts] of byKey(this.htmlSlashOutcomes)) lines.push(`${key}\t${texts}`);
+    }
+    lines.push(
+      "",
+      `${CRLF_CLASS}: a CR line ending the base keeps and the candidate reads as its LF form, texts by position`,
+      "input class\tposition\ttexts\tin pmdoc's reading alone\tin the base engine's tree alone\tin both"
+    );
+    for (const [key, counts] of byKey(this.crlf)) {
+      lines.push(
+        `${key}\t${counts.texts}\t${counts.pmdocOnly}\t${counts.engineOnly}\t${counts.both}`
+      );
+    }
+    if (Object.keys(this.crlfOutcomes).length > 0) {
+      const sides = stage === 2 ? "base and head pmdoc" : "base pmdoc and head engine";
+      lines.push(
+        "",
+        `${CRLF_CLASS}: field outcomes, ${sides}`,
+        "input class\tposition\tfield\tkind\ttexts"
+      );
+      for (const [key, texts] of byKey(this.crlfOutcomes)) lines.push(`${key}\t${texts}`);
     }
     if (!this.browser) return lines;
     const presenceRow = (group: string, counts: Presence) =>

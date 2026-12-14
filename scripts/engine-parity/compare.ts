@@ -26,9 +26,10 @@
 // outside an edge and punctuation or whitespace right inside it (nel-boundary.ts), the inputs
 // whose inline HTML after a hard break holds a later line opening with a list or block marker
 // (html-after-break.ts) and the inputs of the two autolink paragraph-end classes
-// (autolink-ends.ts), in pmdoc's tree or in that engine's. --root names the tree whose editor
-// schema gives attribute defaults (canonical.ts) and the vocabulary. --require-kind fails the run
-// where that kind counts nothing: the negative control requires (c).
+// (autolink-ends.ts), in pmdoc's tree or in that engine's, and the line-ending census
+// (crlf-positions.ts) counts that engine's tree beside pmdoc's reads. --root names the tree
+// whose editor schema gives attribute defaults (canonical.ts) and the vocabulary. --require-kind
+// fails the run where that kind counts nothing: the negative control requires (c).
 import { parseArgs } from "node:util";
 import { autolinkEnds } from "./autolink-ends.ts";
 import { type BlockCutRecord, compareBlockCuts } from "./block-cuts.ts";
@@ -42,6 +43,13 @@ import {
 } from "./closed.ts";
 import { closingTagListItem } from "./closing-tag-item.ts";
 import { Counts, type Kind, type RecordResult } from "./counts.ts";
+import {
+  CRLF_POSITIONS,
+  type CrlfPosition,
+  crlfClass,
+  crlfPlaces,
+  crlfPresence,
+} from "./crlf-positions.ts";
 import { tagClasses } from "./data-proof.ts";
 import { createParityEngine, type JSONNode, readBlockSchema } from "./engine.ts";
 import { feffUnderscore } from "./feff-underscore.ts";
@@ -739,6 +747,10 @@ function compareReads(
   if (rule) return { kind: "b", class: rule };
   if (feffFlanking(left, right)) return { kind: "c", class: FEFF_FLANKING };
   if (referenceFence(left, right)) return { kind: "c", class: REFERENCE_FENCE };
+  if (input.md?.includes("\r")) {
+    const places = crlfPlaces(left, right);
+    if (places) return { kind: "c", class: crlfClass(places[0] as CrlfPosition) };
+  }
   return { kind: "c", class: shape };
 }
 
@@ -1115,6 +1127,33 @@ function readTree(record: DumpRecord | undefined): JSONNode | undefined {
   return record?.reads?.parse?.tree ?? record?.reads?.display_latest?.tree;
 }
 
+/** A text's line-ending positions (crlf-positions.ts): where a read of pmdoc at the base keeps a
+ *  CR that the candidate's read of the same policy reads as its LF form, and where the base
+ *  engine's tree, where given, keeps one that the candidate's tree reads so; undefined where
+ *  neither does. */
+function lineEndingPositions(
+  reference: DumpRecord,
+  candidate: DumpRecord,
+  baseEngine: DumpRecord | undefined
+): { pmdoc: CrlfPosition[]; engine: CrlfPosition[] } | undefined {
+  const pmdoc = new Set<CrlfPosition>();
+  for (const [name, read] of Object.entries(reference.reads ?? {})) {
+    const theirs = candidate.reads?.[name]?.tree;
+    if (!read.tree || !theirs) continue;
+    for (const position of crlfPresence(canonical(read.tree), canonical(theirs))) {
+      pmdoc.add(position);
+    }
+  }
+  const engineTree = readTree(baseEngine);
+  const candidateTree = readTree(candidate);
+  const engine =
+    engineTree && candidateTree
+      ? crlfPresence(canonical(engineTree), canonical(candidateTree))
+      : [];
+  if (pmdoc.size === 0 && engine.length === 0) return undefined;
+  return { pmdoc: CRLF_POSITIONS.filter((position) => pmdoc.has(position)), engine };
+}
+
 /** The stored-text classes of a text in both parsers' trees at the base, and the head's writing of
  *  it where the head wrote one. */
 function treeClasses(
@@ -1361,6 +1400,10 @@ function compareFiles(files: DumpFiles, results?: ReturnType<typeof jsonlWriter>
       if (fence) result.snippetFence = fence;
       const slash = htmlSlashPositions(input.md, candidate.facts?.html_ranges?.value);
       if (slash?.length) result.htmlSlash = slash;
+      if (input.md.includes("\r")) {
+        const crlf = lineEndingPositions(reference, candidate, browser);
+        if (crlf) result.crlf = crlf;
+      }
     }
     const outcomes = compareRecord(input, reference, candidate);
     if (input.md !== undefined && specReference) {

@@ -212,4 +212,19 @@ export const REQUIRED_TEXTS = [
     name: "reference-in-fence-info-after-an-image-hit",
     md: `Before${SHORT}\n\n[r]: /p.png\n\n![zqai][r]${SHORT}\n\n\`\`\`&amp;\nx\n\`\`\``,
   },
+  // A CR LF in each position of the line-ending classes (crlf-positions.ts): main's Go reader
+  // keeps its CR in a code span, a code block (and a stray CR after the block's last line), inline
+  // HTML, a title, and a picture's alt text through a code span or HTML in it; main's browser
+  // engine keeps a CR in a paragraph's words, of a CR LF or a lone CR. The head reads each as its
+  // LF form.
+  { name: "crlf-in-a-code-span", md: "ses `ev\r\nil` x" },
+  { name: "crlf-in-a-fenced-code-block", md: "```\r\na\r\nb\r\n```\r\n" },
+  { name: "crlf-in-an-indented-code-block", md: "    a\r\n    b\r\n" },
+  { name: "crlf-in-inline-html", md: "a <b\r\nc>d</b> e" },
+  { name: "crlf-in-a-link-title", md: '[a](u "t\r\nu")' },
+  { name: "crlf-in-a-picture-title", md: '![a](u "t\r\nu")' },
+  { name: "crlf-in-a-code-span-in-alt-text", md: "![a `b\r\nc` d](u)" },
+  { name: "crlf-in-inline-html-in-alt-text", md: "![a <b\r\nc> d](u)" },
+  { name: "crlf-in-a-paragraph", md: "a\r\nb" },
+  { name: "lone-cr-in-a-paragraph", md: "a\rb" },
 ];

@@ -20,6 +20,7 @@
 // A refusal's kind is pmdoc's exported sentinel errors (`ErrSchema`), else the Go type of the
 // error (`*pmdoc.MarkNotAllowedError`), else `panic`, else `refusal`; never its message.
 import type { Schema } from "prosemirror-model";
+import { CRLF_POSITIONS, crlfClass, crlfLabel } from "./crlf-positions.ts";
 
 export const OTHER = "other";
 
@@ -68,6 +69,9 @@ const FIXED: Record<string, string> = {
     "delimiter run beside U+FEFF a mark at the candidate, text at the base",
   "node: a fence whose info string holds a character reference, code at the candidate and text at the base":
     "fence with a character reference in its info string, code at the candidate, text at the base",
+  ...Object.fromEntries(
+    CRLF_POSITIONS.map((position) => [crlfClass(position), crlfLabel(position)])
+  ),
   "broker extract text differs": "broker extract changed",
   "cut split refusal changed": "cut split refusal changed",
   "cut block split changed": "cut block split changed",
