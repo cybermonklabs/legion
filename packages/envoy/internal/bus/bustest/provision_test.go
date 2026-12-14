@@ -17,14 +17,12 @@ import (
 func TestOpenTestBucketAndRemoveBucket(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
-	client, err := bus.Connect([]string{url}, bus.WithEnvironment(testnats.SeedOnly("")))
-	require.NoError(t, err)
-	t.Cleanup(func() { bustest.Close(t, client) })
+	client := bustest.HeldClient(t, url, bus.WithEnvironment(testnats.SeedOnly("")))
 	js := client.JS()
 
 	config := natsgo.KeyValueConfig{Bucket: "test_bucket", TTL: time.Hour, Storage: natsgo.MemoryStorage}
 	bucket := bustest.OpenTestBucket(t, client, config)
-	_, err = bucket.Put("key", []byte("before removal"))
+	_, err := bucket.Put("key", []byte("before removal"))
 	require.NoError(t, err)
 	info, err := js.StreamInfo("KV_"+config.Bucket, testnats.MaxWait(t))
 	require.NoError(t, err)

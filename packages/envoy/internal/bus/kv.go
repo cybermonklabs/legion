@@ -91,6 +91,9 @@ type KeyValue struct {
 	// noStreamWait is how long a write the server answers "no response from stream" is sent again
 	// (writtenOn): RequestTimeout when zero, as every constructor leaves it. A test sets its own.
 	noStreamWait time.Duration
+	// noStreamReadWait lets tests count sends without a slow classification read adding retries.
+	// Nothing outside the tests sets it.
+	noStreamReadWait time.Duration
 }
 
 // RequestTimeout bounds a JetStream request or call where its caller sets it: one send of a

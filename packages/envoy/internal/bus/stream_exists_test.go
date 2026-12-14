@@ -132,8 +132,9 @@ func TestAwaitConnectedAnswersFalseWhenItsContextEnds(t *testing.T) {
 			_, url := testnats.Start(t)
 			hold := testnats.StartHandshakeHold(t, url)
 			client := connectForStreamRead(t, hold.URL(), WithConnectInBackground())
-			testwait.Eventually(t, "the background client's first connection event to finish before holding the reconnect", func() bool {
-				return client.HookedConnectionEvents() > 0
+			testwait.Until(t, "the background client's first connection event to finish before holding the reconnect", func() (uint64, bool) {
+				events := client.HookedConnectionEvents()
+				return events, events > 0
 			})
 			hold.HoldReconnectUntilEnded(t, client.Connection())
 			return client, hold.Release
@@ -163,7 +164,7 @@ func TestAwaitConnectedAnswersFalseWhenItsContextEnds(t *testing.T) {
 
 func connectForStreamRead(t *testing.T, url string, options ...ConnectOption) *Client {
 	t.Helper()
-	client, err := Connect([]string{url}, options...)
+	client, err := Connect([]string{url}, answered(t, append([]ConnectOption{WithName(t.Name())}, options...)...)...)
 	if err != nil {
 		t.Fatalf("connect the stream reader: %v", err)
 	}

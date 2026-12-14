@@ -12,6 +12,16 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
+// WithConnectTimeout bounds each connection's dial and handshake by d, in place of the bus's
+// five seconds (connectTimeout): nats.go's Options.Timeout, the direct dial's net.Dialer timeout
+// and the SOCKS5 TCP/handshake timeout. It applies to the first connection, each fresh recovery or
+// replacement connection and Dial. A shorter caller deadline still wins. Zero or less keeps the
+// default. A test that holds a fresh dial gives it the time left to its give-up. No deployment
+// sets this option, and no caller outside a test may.
+func WithConnectTimeout(d time.Duration) DialOption {
+	return func(o *connectOpts) { o.connectTimeout = d }
+}
+
 type subscriptionTransport uint8
 
 const (
@@ -447,7 +457,8 @@ type Client struct {
 // It takes the DialOptions: WithConnectInBackground, which returns the connection before it has
 // connected (a core subscription made on it before then is sent once it connects),
 // WithSilentCutDetection, WithPromptReconnect, WithWriteDeadline, WithInboxPrefix, WithLogger,
-// WithReconnectErrClock, and, for a test, WithClock, WithDialClock, WithReconnectWait and WithRedialWait.
+// WithReconnectErrClock, and, for a test, WithClock, WithDialClock, WithConnectTimeout,
+// WithReconnectWait and WithRedialWait.
 //
 // For JetStream-backed publishing or a durable consumer, use Connect; to reconcile the stream
 // this codebase owns, ConnectOwningStream.
@@ -465,7 +476,7 @@ func Dial(name string, urls []string, environment func(string) (string, bool), o
 	if err != nil {
 		return nil, err
 	}
-	dialer, err := socks5Proxy(environment)
+	dialer, err := socks5Proxy(environment, opts.connectTimeout)
 	if err != nil {
 		return nil, err
 	}
@@ -553,7 +564,7 @@ func newClient(configured []string, ownsStream bool, opts connectOpts) (*Client,
 	if err != nil {
 		return nil, err
 	}
-	dialer, err := socks5Proxy(opts.environment)
+	dialer, err := socks5Proxy(opts.environment, opts.connectTimeout)
 	if err != nil {
 		return nil, err
 	}

@@ -52,9 +52,9 @@ func TestAFencedDeleteWhoseCallerGaveUpChangesNothingLater(t *testing.T) {
 	}
 	watch := &inFlightDeletes{KeyValue: counted.WatchHandle()}
 	kv := NewKeyValue(legacy, watch, counted.Streams())
-	kv.noStreamWait = noStreamRowWait
+	kv.noStreamWait = noStreamRowWait(t)
 	serve := keyUnserved(t, js, config)
-	caller, giveUp := context.WithCancel(context.Background())
+	caller, giveUp := context.WithCancel(rowWait(t))
 	defer giveUp()
 	before := legacy.conn.Stats().OutMsgs
 	type bounded struct {
@@ -141,7 +141,7 @@ type callerMark struct{}
 func TestEveryDeleteOfDeleteAtAndDeleteAtReadGoesUnderItsCallersContext(t *testing.T) {
 	t.Parallel()
 	const bucket = "kv_delete_under_caller"
-	_, kv := leaderReadBucket(t, bucket)
+	kv := withinBucket(t, testnats.URL(t), bucket, nil)
 	conn := kv.Streams().Conn()
 	source, err := kv.Put("ses_source", []byte("the source's record"))
 	if err != nil {
@@ -156,7 +156,7 @@ func TestEveryDeleteOfDeleteAtAndDeleteAtReadGoesUnderItsCallersContext(t *testi
 	if _, err := kv.Legacy().Put(unreadable, []byte("an earlier build's record")); err != nil {
 		t.Fatalf("store the %d-byte key an earlier build could: %v", len(unreadable), err)
 	}
-	if _, err := kv.ReadFromLeader(t.Context(), unreadable); !errors.Is(err, ErrRefused) {
+	if _, err := kv.ReadFromLeader(rowWait(t), unreadable); !errors.Is(err, ErrRefused) {
 		t.Fatalf("a leader read of the %d-byte key = %v, want ErrRefused: DeleteAtRead would not delete it after a refused read", len(unreadable), err)
 	}
 

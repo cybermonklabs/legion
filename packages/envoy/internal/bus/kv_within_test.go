@@ -23,12 +23,13 @@ import (
 // cfg, and removes it when the test ends.
 func withinBucket(t *testing.T, uri, bucket string, cfg func(*nats.KeyValueConfig), opts ...ConnectOption) KeyValue {
 	t.Helper()
-	client, err := Connect([]string{uri}, opts...)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	t.Cleanup(client.Close)
-	js, err := client.Conn.JetStream()
+	deadline, _ := rowWait(t).Deadline()
+	options := append([]ConnectOption{
+		WithClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))),
+		WithRequestWait(time.Until(deadline)),
+	}, opts...)
+	client := serverClient(t, uri, options...)
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -36,7 +37,7 @@ func withinBucket(t *testing.T, uri, bucket string, cfg func(*nats.KeyValueConfi
 	if cfg != nil {
 		cfg(spec)
 	}
-	kv, err := EnsureKeyValue(t.Context(), client.Conn, js, spec)
+	kv, err := EnsureKeyValue(testwait.Context(t), client.Conn, js, spec)
 	if err != nil {
 		t.Fatalf("create bucket %s: %v", bucket, err)
 	}
@@ -55,7 +56,7 @@ func TestKeyValueWithinMatchesLegacyAnswers(t *testing.T) {
 	kv := withinBucket(t, testnats.URL(t), "kv_within_answers", func(c *nats.KeyValueConfig) {
 		c.MaxValueSize = valueBound
 	})
-	ctx := testwait.Context(t)
+	ctx := rowWait(t)
 
 	if _, err := kv.GetWithin(ctx, "absent"); !errors.Is(err, nats.ErrKeyNotFound) {
 		t.Fatalf("GetWithin(absent) = %v, want nats.ErrKeyNotFound", err)
@@ -352,11 +353,7 @@ func TestKeyValueWithinWithStreamMessageReadsSendsNoDirectGet(t *testing.T) {
 	uri := testnats.URL(t)
 	kv := withinBucket(t, uri, bucket, nil, WithStreamMessageReads())
 
-	watcher, err := Connect([]string{uri})
-	if err != nil {
-		t.Fatalf("connect watcher: %v", err)
-	}
-	t.Cleanup(watcher.Close)
+	watcher := serverClient(t, uri)
 	directGets, err := watcher.Conn.SubscribeSync("$JS.API.DIRECT.GET.>")
 	if err != nil {
 		t.Fatalf("subscribe direct gets: %v", err)
@@ -365,11 +362,16 @@ func TestKeyValueWithinWithStreamMessageReadsSendsNoDirectGet(t *testing.T) {
 	if err != nil {
 		t.Fatalf("subscribe stream message gets: %v", err)
 	}
-	if err := watcher.Conn.Flush(); err != nil {
+	markerSubject := nats.NewInbox()
+	marker, err := watcher.Conn.SubscribeSync(markerSubject)
+	if err != nil {
+		t.Fatalf("subscribe to the request barrier: %v", err)
+	}
+	if err := watcher.Conn.FlushWithContext(rowWait(t)); err != nil {
 		t.Fatalf("flush: %v", err)
 	}
 
-	ctx := testwait.Context(t)
+	ctx := rowWait(t)
 	rev, err := kv.CreateWithin(ctx, key, []byte("first"))
 	if err != nil {
 		t.Fatalf("CreateWithin(%s): %v", key, err)
@@ -393,11 +395,40 @@ func TestKeyValueWithinWithStreamMessageReadsSendsNoDirectGet(t *testing.T) {
 	if _, err := kv.CreateWithin(ctx, key, []byte("third")); !errors.Is(err, nats.ErrKeyExists) || !IsCASConflict(err) {
 		t.Fatalf("CreateWithin(%s) over live value = %v, want nats.ErrKeyExists", key, err)
 	}
-	if sent := requestFor(t, directGets, stream, noRequestFor); sent != nil {
+	// The marker follows every request on the bucket's connection. Its delivery on the watcher's
+	// connection puts every earlier direct get in directGets before the queue is inspected.
+	if err := kv.Conn().Publish(markerSubject, nil); err != nil {
+		t.Fatalf("publish the request barrier: %v", err)
+	}
+	if _, err := marker.NextMsgWithContext(ctx); err != nil {
+		t.Fatalf("receive the request barrier: %v", err)
+	}
+	pending, _, err := directGets.Pending()
+	if err != nil {
+		t.Fatalf("read pending direct gets: %v", err)
+	}
+	var sent *nats.Msg
+	for range pending {
+		msg, err := directGets.NextMsgWithContext(ctx)
+		if err != nil {
+			t.Fatalf("read a pending direct get: %v", err)
+		}
+		if strings.Contains(msg.Subject, stream) {
+			sent = msg
+			break
+		}
+	}
+	if sent != nil {
 		t.Fatalf("a WithStreamMessageReads handle sent the direct get %s", sent.Subject)
 	}
-	if requestFor(t, streamMsgGets, stream, testwait.Remaining(t, 30*time.Second)) == nil {
-		t.Fatalf("a WithStreamMessageReads handle sent no stream message get of %s", stream)
+	for {
+		msg, err := streamMsgGets.NextMsgWithContext(ctx)
+		if err != nil {
+			t.Fatalf("a WithStreamMessageReads handle sent no stream message get of %s: %v", stream, err)
+		}
+		if strings.Contains(msg.Subject, stream) {
+			break
+		}
 	}
 }
 
@@ -424,7 +455,7 @@ func TestABoundWriteAnsweredAfterTheResendLimitButInsideItsCallersDeadlineIsStor
 	if err != nil {
 		t.Fatalf("open the observer's bucket: %v", err)
 	}
-	caller, cancel := context.WithTimeout(rowWait(t), RequestTimeout+20*time.Second)
+	caller, cancel := context.WithCancel(rowWait(t))
 	defer cancel()
 	proxy.FreezeServerReplies()
 	defer proxy.Restore()
@@ -437,12 +468,10 @@ func TestABoundWriteAnsweredAfterTheResendLimitButInsideItsCallersDeadlineIsStor
 		entry, err := raw.Get("delayed")
 		return err, err == nil && string(entry.Value()) == "stored"
 	})
-	hold := time.NewTimer(RequestTimeout + time.Second)
-	defer hold.Stop()
-	select {
-	case <-hold.C:
-	case <-caller.Done():
-		t.Fatalf("a bound put answered after the resend limit: caller ended while holding its reply: %v", caller.Err())
+	testwait.Quiet(t, "the delayed put's answer", done, RequestTimeout+time.Second,
+		"the resend limit runs on the wall clock with no clock hook; stored state and a later request cannot prove that an unacknowledged first send stays pending past that limit, and the proxy's real socket cannot run under synctest")
+	if err := caller.Err(); err != nil {
+		t.Fatalf("a bound put answered after the resend limit: caller ended while holding its reply: %v", err)
 	}
 	proxy.Restore()
 	if err := testwait.Receive(t, "the delayed put's acknowledgement", done); err != nil {
@@ -509,7 +538,7 @@ func TestABoundWriteNoStreamTakesStopsAtTheResendLimitUnderALongCaller(t *testin
 						t.Errorf("want the resend limit to end the no-stream loop before the caller's deadline: send %d ends at %v, want %v", sends, deadline, retryEnd)
 						cancel()
 					}
-					<-given.Done()
+					testwait.Receive(t, "the retry send to reach its resend deadline", given.Done())
 				}
 				return sends, jetstream.ErrNoStreamResponse
 			})

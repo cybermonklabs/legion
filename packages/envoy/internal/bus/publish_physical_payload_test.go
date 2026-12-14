@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -32,7 +35,10 @@ import (
 func TestEnvelopePayloadRefusalUsesThePhysicalLimitBeforeCancellation(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	client, err := ConnectOwningStream([]string{uri}, answered(t, WithReplicas(1))...)
+	client, err := ConnectOwningStream([]string{uri}, answered(t,
+		WithReplicas(1),
+		WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())),
+	)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -52,7 +58,8 @@ func TestEnvelopePayloadRefusalUsesThePhysicalLimitBeforeCancellation(t *testing
 	if err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
-	if err := observer.Flush(); err != nil {
+	observeCtx, _ := clock.WithShownDeadline(testwait.Context(t))
+	if err := observer.FlushWithContext(observeCtx); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
 	transports := []struct {
@@ -202,7 +209,8 @@ func TestEnvelopePayloadRefusalUsesThePhysicalLimitBeforeCancellation(t *testing
 							if err := conn.Publish(transport.subject, marker); err != nil {
 								t.Fatalf("publish the ordered marker: %v", err)
 							}
-							if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+							flushCtx, _ := clock.WithShownDeadline(testwait.Context(t))
+							if err := conn.FlushWithContext(flushCtx); err != nil {
 								t.Fatalf("flush the ordered marker: %v", err)
 							}
 						}
@@ -229,7 +237,7 @@ func TestEnvelopePayloadRefusalUsesThePhysicalLimitBeforeCancellation(t *testing
 			}
 		}
 	}
-	info, err := client.JS().StreamInfo(Stream, nats.Context(testwait.Context(t)))
+	info, err := client.JS().StreamInfo(Stream, nats.Context(observeCtx))
 	if err != nil {
 		t.Fatalf("read the stream after every marker: %v", err)
 	}
@@ -267,7 +275,7 @@ func sizeEnvelopeJSON(t *testing.T, item *contracts.Envelope, size int) []byte {
 // reconnect wait before the check runs. The control: once the lock is free, the same envelope
 // under the same ended ctx is refused as too large.
 func TestAnUnansweredEnvelopeLimitReadRefusesNothing(t *testing.T) {
-	// Not parallel: the held check has a wall-clock bound, heldBound and heldMargin.
+	t.Parallel()
 	hold := testnats.StartHandshakeHold(t, testnats.URL(t))
 	conn := testnats.Connect(t, hold.URL())
 	t.Cleanup(conn.Close)
@@ -276,7 +284,7 @@ func TestAnUnansweredEnvelopeLimitReadRefusesNothing(t *testing.T) {
 	past, cancel := context.WithDeadline(testwait.Context(t), time.Unix(0, 0))
 	defer cancel()
 	release := hold.HoldWriteLockUnfrozen(t, conn)
-	held := testnats.AnswersWithin(t, heldBound+heldMargin, "the payload check under a held lock", func() error {
+	held := testnats.Answers(t, "the payload check under a held lock", func() error {
 		return checkEnvelopePayload(past, conn, msg)
 	})[0]
 	testnats.RequireLockHeld(t, conn)
@@ -296,13 +304,24 @@ func TestAnUnansweredEnvelopeLimitReadRefusesNothing(t *testing.T) {
 // answers 413), not answered with the ended ctx's error (503): the size check reads the connection
 // the publish connected over. A disconnect hook holds nats.go's callbacks once the drop's report
 // has cleared the flag, so the reconnect's report waits; every step waits for an event.
+// Under the ended ctx each publish's reads of the connection's status and its max payload
+// (readWithin) are waited for only until readFloor from their start, so the row sets readFloor to
+// the time left before the shared give-up (testwait.GiveUpAt) at the row's start, or the longest
+// duration under -timeout 0: the verdict reads the case, not the machine's speed.
 //
 // The controls: nats.go reads the connection connected, with the reconnect counted, while the flag
 // reads down; a fitting envelope under the same ended ctx answers that ctx's error without a
 // refusal; and once the hook lets go, a marker is the stream's first message, so neither publish
 // was stored.
 func TestAnOversizedStoredPublishIsRefusedWhileTheConnectedFlagLags(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it changes readFloor, which every readWithin in the process reads.
+	end, bounded := testwait.GiveUpAt(t)
+	raised := time.Duration(math.MaxInt64)
+	if bounded {
+		raised = time.Until(end)
+	}
+	floor := readFloor.Swap(int64(raised))
+	t.Cleanup(func() { readFloor.Store(floor) })
 	client, hold := heldHandshakeClient(t, answered(t)...)
 	conn := client.Connection()
 	limit := conn.MaxPayload()

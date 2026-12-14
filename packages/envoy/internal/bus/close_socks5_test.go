@@ -1,6 +1,7 @@
 package bus_test
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"syscall"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testsocks5"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestAProxyDialThatFindsNoServerPreservesTheNoServersIdentity(t *testing.T) {
@@ -23,7 +25,14 @@ func TestAProxyDialThatFindsNoServerPreservesTheNoServersIdentity(t *testing.T) 
 	dialClock := clocktest.New(time.Now())
 	options := bus.Answered(t, bus.WithName(t.Name()), bus.WithEnvironment(proxied(proxy.Addr)), bus.WithDialClock(dialClock))
 	connect := func() (*bus.Client, error) {
-		return bus.Connect(urls, options...)
+		timeout := 24 * time.Hour
+		if giveUp, bounded := testwait.GiveUpAt(t); bounded {
+			timeout = time.Until(giveUp)
+			if timeout <= 0 {
+				return nil, context.DeadlineExceeded
+			}
+		}
+		return bus.Connect(urls, append(options, bus.WithConnectTimeout(timeout))...)
 	}
 
 	failed, err := bus.CallOnDialClock(t, dialClock, "connect through the closed proxy", connect)
