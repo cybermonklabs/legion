@@ -2,7 +2,6 @@ package refs
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"slices"
 	"strconv"
@@ -10,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // storeUnread is the Queryer of a read that reads nothing of the store: each statement fails t.
@@ -56,7 +57,7 @@ func heldVersions(t *testing.T, c *VersionTexts) []int {
 // read of the oldest held moves it to the newest, so the next version evicts the one after it
 // instead. A held version answers its block's text, and that it holds no other block, reading
 // nothing of the store and parsing nothing. Of a block whose id it holds more than once, it
-// answers the first text, and that it holds no one block of that id.
+// answers the first text.
 func TestAThirtyThirdVersionEvictsTheOneReadLeastRecently(t *testing.T) {
 	t.Parallel()
 	const document = "00000000-0000-4000-8000-000000000001"
@@ -96,14 +97,8 @@ func TestAThirtyThirdVersionEvictsTheOneReadLeastRecently(t *testing.T) {
 	if text, held, err := cache.BlockText(ctx, storeUnread{t}, document, 2, "c"); err != nil || held || text != "" {
 		t.Fatalf("block c of held version 2, which it does not hold, answers %q, held %t, error %v, want no text", text, held, err)
 	}
-	if text, held, err := cache.OnlyBlockText(ctx, storeUnread{t}, document, 2, "b"); err != nil || !held || text != "version 2" {
-		t.Fatalf("the one block b of held version 2 answers %q, held %t, error %v, want %q", text, held, err, "version 2")
-	}
 	if text, held, err := cache.BlockText(ctx, storeUnread{t}, document, 2, "r"); err != nil || !held || text != "first" {
 		t.Fatalf("block r of held version 2, which holds that id twice, answers %q, held %t, error %v, want the first, %q", text, held, err, "first")
-	}
-	if text, held, err := cache.OnlyBlockText(ctx, storeUnread{t}, document, 2, "r"); err != nil || held || text != "" {
-		t.Fatalf("the one block r of held version 2, which holds that id twice, answers %q, held %t, error %v, want none", text, held, err)
 	}
 	if parses := cache.Parses(); parses != 0 {
 		t.Fatalf("the cache parsed %d versions, want none: every version was put or held", parses)
@@ -167,58 +162,63 @@ func (m markdownRow) Scan(dest ...any) error {
 	return nil
 }
 
-// The unlisted versions of an owed history are read once for the whole document: the first read
-// reads each of them and answers the sum of each block every one of them holds once in the same
-// bytes, leaving out a block one of them changes and a block one of them holds twice, as a paste
-// beside itself leaves it. A later read of the same history, for another block, reads nothing of
-// the store and parses nothing, even once the versions themselves have left the cache, and a read
-// of another history, where a listing took a version off the list, walks its own versions.
-func TestAnOwedHistoryIsWalkedOnceForEveryBlockOfItsDocument(t *testing.T) {
+// Each version of an owed history is read once for every block of its document: the first read
+// of a block parses each earlier build's version once, and every later read, of any block, after a
+// write that records its own listing and after the reconciliation carries rows through one of
+// those versions, reads nothing of the store and parses nothing, even once the versions' texts
+// have left the cache. Each read still answers its own block: one a version changed, and one a
+// version holds twice beside itself, does not read unchanged.
+func TestEachVersionOfAnOwedHistoryIsReadOnceForEveryBlock(t *testing.T) {
 	t.Parallel()
 	const document = "00000000-0000-4000-8000-000000000002"
 	decision := func(id, words string) string { return ":::decision{#" + id + "}\n" + words + "\n:::\n\n" }
-	same, changed := decision("a", "Kept."), decision("b", "Changed later.")
+	same, changed, pasted := decision("a", "Kept."), decision("b", "Changed later."), decision("c", "Pasted later.")
 	reads := 0
 	stored := storedVersions{reads: &reads, markdown: map[int]string{
-		2: same + changed + decision("c", "Pasted later."),
-		3: same + changed + decision("c", "Pasted later.") + decision("c", "Pasted later."),
-		4: same + decision("b", "Changed.") + decision("c", "Pasted later."),
-		5: same + changed + decision("c", "Pasted later."),
+		2: same + changed + pasted,
+		3: same + changed + pasted + pasted,
+		4: same + decision("b", "Changed.") + pasted,
+		5: same + changed + pasted,
 	}}
+	sumOf := func(markdown, id string) string { return BlockTextSum(versionTextsOf(markdown).texts[id]) }
 	var cache VersionTexts
 	ctx := context.Background()
-	sums, err := cache.unlistedSums(ctx, stored, document, 1, 5, []int{2, 3, 4, 5})
+	read := func(q store.Queryer, id, markdown string, owed int, listed []historyVersion, want bool) {
+		t.Helper()
+		unchanged, err := unchangedSince(ctx, q, &cache, document, id, sumOf(markdown, id), 1, owed, listed)
+		if err != nil || unchanged != want {
+			t.Fatalf("block %s through version %d reads unchanged %t, error %v, want %t", id, owed, unchanged, err, want)
+		}
+	}
+	read(stored, "a", same, 5, nil, true)
+	if reads != 4 || cache.Parses() != 4 {
+		t.Fatalf("the first read read %d versions and parsed %d, want each of the 4 once", reads, cache.Parses())
+	}
+	read(stored, "b", changed, 5, nil, false)
+	read(stored, "c", pasted, 5, nil, false)
+	if reads != 4 || cache.Parses() != 4 {
+		t.Fatalf("the reads of b and c read %d versions and parsed %d in all, want the first read's 4", reads, cache.Parses())
+	}
+
+	cache.mu.Lock()
+	clear(cache.entries)
+	cache.order.Init()
+	cache.mu.Unlock()
+	written := `[[6, false, "x6", [{"id": "a", "sum": "` + sumOf(same, "a") + `"}, {"id": "b", "sum": "` + sumOf(changed, "b") + `"}]]]`
+	listed, err := cache.listedFacts(document, 1, []byte(written), cache.heldListings(document))
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string][sha256.Size]byte{"a": sha256.Sum256([]byte(versionTextsOf(same).texts["a"]))}
-	if len(sums) != 1 || sums["a"] != want["a"] {
-		t.Fatalf("the history's sums are %v, want only a's, %v: b changes in version 4 and version 3 holds c twice", sums, want)
-	}
-	if reads != 4 || cache.Parses() != 4 {
-		t.Fatalf("the first read of the history read %d versions and parsed %d, want each of the 4 once", reads, cache.Parses())
-	}
+	read(storeUnread{t}, "a", same, 6, listed, true)
+	read(storeUnread{t}, "b", changed, 6, listed, false)
 
-	forgetVersions := func() {
-		cache.mu.Lock()
-		defer cache.mu.Unlock()
-		clear(cache.entries)
-		cache.order.Init()
+	carried := `[[2, true, "x2", [{"id": "a"}]], [6, false, "x6", null]]`
+	listed, err = cache.listedFacts(document, 1, []byte(carried), cache.heldListings(document))
+	if err != nil {
+		t.Fatal(err)
 	}
-	forgetVersions()
-	again, err := cache.unlistedSums(ctx, storeUnread{t}, document, 1, 5, []int{2, 3, 4, 5})
-	if err != nil || len(again) != 1 || again["a"] != want["a"] {
-		t.Fatalf("a second read of the history answers %v, error %v, want %v", again, err, want)
-	}
+	read(storeUnread{t}, "a", same, 6, listed, true)
 	if cache.Parses() != 4 {
-		t.Fatalf("a second read of the history parsed %d versions in all, want the first read's 4", cache.Parses())
-	}
-
-	listed, err := cache.unlistedSums(ctx, stored, document, 1, 5, []int{2, 4, 5})
-	if err != nil || len(listed) != 2 || listed["c"] != sha256.Sum256([]byte(versionTextsOf(decision("c", "Pasted later.")).texts["c"])) {
-		t.Fatalf("the history with version 3 listed answers %v, error %v, want a's and c's sums", listed, err)
-	}
-	if reads != 7 {
-		t.Fatalf("the history with version 3 listed read %d versions in all, want the first read's 4 and its own 3", reads)
+		t.Fatalf("the reads after version 6's write and the carry through version 2 parsed %d versions in all, want the first read's 4", cache.Parses())
 	}
 }

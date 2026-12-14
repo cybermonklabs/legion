@@ -3,10 +3,8 @@ package refs
 import (
 	"container/list"
 	"context"
-	"crypto/sha256"
 	"fmt"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -24,30 +22,6 @@ import (
 // 848 kB document whose pmdoc.ParseRendering took 224 ms (pmdoc.QuestionBlocks) hold about 27 MB.
 // When another version would exceed the bound, the least recently read entry leaves.
 const versionTextsHeld = 32
-
-// unlistedBlocksHeld is the most block sums a VersionTexts remembers across the owed histories
-// whose unlisted versions it walked (unlistedSums), about 80 bytes each with its id: some 21 MB.
-// When another history would exceed it, the least recently read histories leave, but the newest
-// is always kept, since a document of 1 MiB holds at most a few hundred thousand blocks.
-const unlistedBlocksHeld = 1 << 18
-
-// unlistedKey names one owed history of a document: the version its block index holds, the owed
-// version, and the versions between them with no listing, which never change once the index holds
-// that version and the document owes that one: a listing the reconciliation writes for one of
-// them takes it off the list, and so names another history.
-type unlistedKey struct {
-	artifactID string
-	indexed    int
-	owed       int
-	unlisted   string
-}
-
-// unlistedEntry is one owed history a VersionTexts remembers, and the sha256 of the text of each
-// block id that every version of it with no listing holds once, in the same bytes.
-type unlistedEntry struct {
-	key  unlistedKey
-	sums map[string][sha256.Size]byte
-}
 
 // versionKey names one stored version: the artifacts row of its document and its number.
 type versionKey struct {
@@ -72,114 +46,32 @@ type versionBlocks struct {
 }
 
 // VersionTexts holds the block texts of the stored versions that the references reads of a block
-// of a document whose block index is owed read (BlockText, OnlyBlockText), by (artifact_id,
-// version): at most versionTextsHeld of them, the least recently read leaving first. Dispatch
-// writes a version's markdown once, with its artifact_versions row, and deletes that row only with
-// its whole document (artifact removal), whose uuid no later document takes, so an entry never
-// goes stale. It also remembers, for owed histories, the sums of the blocks their versions with no
-// listing hold alike (unlistedSums), at most unlistedBlocksHeld of them, so a request that reads
-// many blocks of one document walks those versions once. Its zero value holds nothing. Every method is safe to
-// call from concurrent requests.
-// A server holds one for its process, every request shares it, and each test's server holds its
-// own.
+// of a document whose block index is owed read (BlockText), by (artifact_id, version): at most
+// versionTextsHeld of them, the least recently read leaving first. Dispatch writes a version's
+// markdown once, with its artifact_versions row, and deletes that row only with its whole document
+// (artifact removal), whose uuid no later document takes, so an entry never goes stale. It also
+// holds what each version between an owed document's indexed version and its owed one holds of
+// each block (versionBlockFacts), at most versionFactsHeld facts, so the reads of a document's
+// blocks read each listing and parse each earlier build's version once in a process. Its zero
+// value holds nothing. Every method is safe to call from concurrent requests. A server holds one
+// for its process, every request shares it, and each test's server holds its own.
 type VersionTexts struct {
 	mu sync.Mutex
 	// entries finds each held version's element of order, which lists the held versions most
 	// recently read first.
 	entries map[versionKey]*list.Element
 	order   list.List
-	// parsing parses each version once however many reads miss it at the same moment, and walks
-	// each owed history once (unlistedSums).
+	// parsing parses each version once however many reads miss it at the same moment, for its
+	// texts (parse) and for its facts (storedFacts).
 	parsing singleflight.Group
 	parses  atomic.Uint64
-	// histories finds each remembered owed history's element of historyOrder, the most recently
-	// read first, and historyBlocks is how many block sums they hold together.
-	histories     map[unlistedKey]*list.Element
-	historyOrder  list.List
-	historyBlocks int
-}
-
-// unlistedSums is, for the owed history of document artifactID between indexed, the version its
-// block index holds, and owed, the sha256 of the text of each block id that every version of
-// unlisted holds once and in the same bytes: unchangedSince's answer for each block over the
-// versions with no listing, which an earlier build wrote. The first read of a history reads each
-// of those versions once (versionBlocks), and remembers the sums, so every later read of any
-// block of the document under that history reads nothing; reads that miss it at the same moment
-// share one walk.
-func (c *VersionTexts) unlistedSums(ctx context.Context, q store.Queryer, artifactID string, indexed, owed int, unlisted []int) (map[string][sha256.Size]byte, error) {
-	numbers := make([]string, len(unlisted))
-	for index, version := range unlisted {
-		numbers[index] = strconv.Itoa(version)
-	}
-	key := unlistedKey{artifactID: artifactID, indexed: indexed, owed: owed, unlisted: strings.Join(numbers, ",")}
-	if sums, found := c.history(key); found {
-		return sums, nil
-	}
-	walked, err, _ := c.parsing.Do("history "+artifactID+"@"+strconv.Itoa(indexed)+".."+strconv.Itoa(owed)+":"+key.unlisted, func() (any, error) {
-		if sums, found := c.history(key); found {
-			return sums, nil
-		}
-		var sums map[string][sha256.Size]byte
-		for _, version := range unlisted {
-			blocks, err := c.versionBlocks(ctx, q, artifactID, version)
-			if err != nil {
-				return nil, err
-			}
-			if sums == nil {
-				sums = make(map[string][sha256.Size]byte, len(blocks.texts))
-				for id, text := range blocks.texts {
-					sums[strings.Clone(id)] = sha256.Sum256([]byte(text))
-				}
-			}
-			for id, sum := range sums {
-				_, repeated := blocks.repeated[id]
-				if text, held := blocks.texts[id]; !held || repeated || sha256.Sum256([]byte(text)) != sum {
-					delete(sums, id)
-				}
-			}
-			if len(sums) == 0 {
-				break
-			}
-		}
-		c.rememberHistory(key, sums)
-		return sums, nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return walked.(map[string][sha256.Size]byte), nil
-}
-
-// history is the sums c remembers of key's history (unlistedSums), which it marks the most recently
-// read, and found false where it remembers none.
-func (c *VersionTexts) history(key unlistedKey) (map[string][sha256.Size]byte, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	element, found := c.histories[key]
-	if !found {
-		return nil, false
-	}
-	c.historyOrder.MoveToFront(element)
-	return element.Value.(*unlistedEntry).sums, true
-}
-
-// rememberHistory remembers sums as key's, the most recently read, and drops the least recently
-// read histories while c holds more than unlistedBlocksHeld block sums and another history
-// besides this one. Only unlistedSums' walk calls it, inside the history's singleflight call,
-// after history found nothing, so c does not hold key yet.
-func (c *VersionTexts) rememberHistory(key unlistedKey, sums map[string][sha256.Size]byte) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.histories == nil {
-		c.histories = make(map[unlistedKey]*list.Element)
-	}
-	c.histories[key] = c.historyOrder.PushFront(&unlistedEntry{key: key, sums: sums})
-	c.historyBlocks += len(sums)
-	for c.historyBlocks > unlistedBlocksHeld && c.historyOrder.Len() > 1 {
-		oldest := c.historyOrder.Remove(c.historyOrder.Back()).(*unlistedEntry)
-		delete(c.histories, oldest.key)
-		c.historyBlocks -= len(oldest.sums)
-	}
+	// facts finds each held version's facts' element of factsOrder, the most recently read first,
+	// factsHeld is how many facts they hold together, and listingsOf names the listing sources
+	// held of each document (heldListings).
+	facts      map[factsKey]*list.Element
+	factsOrder list.List
+	factsHeld  int
+	listingsOf map[string]map[factsSource]struct{}
 }
 
 // BlockText is the text of block blockID in version of document artifactID, as the block index's
@@ -190,17 +82,6 @@ func (c *VersionTexts) rememberHistory(key unlistedKey, sums map[string][sha256.
 // held from then on: the first read of each version in a process pays that parse.
 func (c *VersionTexts) BlockText(ctx context.Context, q store.Queryer, artifactID string, version int, blockID string) (text string, held bool, err error) {
 	blocks, err := c.versionBlocks(ctx, q, artifactID, version)
-	text, held = blocks.texts[blockID]
-	return text, held, err
-}
-
-// OnlyBlockText is BlockText, held false also where a sibling of the block reads the same as it,
-// a paste of the block beside itself, whose history no one text then stands for.
-func (c *VersionTexts) OnlyBlockText(ctx context.Context, q store.Queryer, artifactID string, version int, blockID string) (text string, held bool, err error) {
-	blocks, err := c.versionBlocks(ctx, q, artifactID, version)
-	if _, repeated := blocks.repeated[blockID]; repeated {
-		return "", false, err
-	}
 	text, held = blocks.texts[blockID]
 	return text, held, err
 }
@@ -220,8 +101,9 @@ func (c *VersionTexts) versionBlocks(ctx context.Context, q store.Queryer, artif
 	return c.parse(key, markdown), nil
 }
 
-// Parses is how many versions c has parsed (parse): one for each version a read found unheld,
-// which a test reads to tell a read that parsed from one the cache answered.
+// Parses is how many versions c has parsed, for their texts (parse) or their facts (storedFacts):
+// one for each version a read found unheld, which a test reads to tell a read that parsed from one
+// the cache answered.
 func (c *VersionTexts) Parses() uint64 {
 	return c.parses.Load()
 }
