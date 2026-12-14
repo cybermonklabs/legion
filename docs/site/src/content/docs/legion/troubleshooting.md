@@ -1045,11 +1045,13 @@ legion state --config legion.yaml --json | jq '.issues["<KEY>"] | {phase, holdRe
 `phase` is `held`, `heldFrom` names the phase the hold took the issue out of, and the failed
 claim's `state` is `failed` with its `failure` beside it. A phase worker held for its failure is
 its architect's to retry or escalate, and `holdReason: "escalated"` means it went to the
-controller. A hold whose `holdReason` is `task-stopped` (its owner stopped its task, or a step
-failed with no earlier step of the type implementation to take its work back, which stops the
-task) or `children` (a parent waits, after its last step passed, for the issues beneath it, the roots that
-rest on its approval or its open Dispatch children, and the refusal names which) is no failure,
-and a retry of it is refused with `TASK_STOPPED` or `HELD_FOR_CHILDREN`. A root's
+controller. A hold whose `holdReason` is `children` (a parent waits, after its last step passed,
+for the issues beneath it, the roots that rest on its approval or its open Dispatch children, and
+the refusal names which) is no failure, and a retry of it is refused with `HELD_FOR_CHILDREN`. A
+stopped task holds no issue and no admission slot: its owner stopped it, or a step failed with no
+earlier step of the type implementation to take its work back, and the issue's `admission.held`
+row reads `tasks_stopped` where its tasks are each stopped, done or left. A later version of the
+plan that changes the task starts it again at its place. A root's
 architect that failed (`architect.state` is `failed` on the root) leaves nobody to act on the
 notices that come to it, and the controller is woken. Unless the root's `phase` is `done`, the
 controller relaunches the architect with `retry`, which keeps its session.

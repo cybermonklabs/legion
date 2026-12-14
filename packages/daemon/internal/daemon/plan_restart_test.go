@@ -294,18 +294,25 @@ func (r *ownerStepsRig) holds(key string, reason record.HoldReason) {
 	}
 }
 
-// standsStopped fails the test unless key stands at at with no hold and the admission's held list
-// reads it tasks_stopped: a stop is a state of its task, never a hold of its issue.
+// standsStopped waits for key to stand at at with no hold and for the admission's held list to read
+// it tasks_stopped, which it reads once a pass has taken back the slot a stopped task keeps no
+// longer: a stop is a state of its task, never a hold of its issue. It fails the test where the
+// wait runs out.
 func (r *ownerStepsRig) standsStopped(key string, at phase.Phase) {
 	r.t.Helper()
-	state := r.d.state()
-	got := state.Issues[key]
-	listed := slices.ContainsFunc(state.Admission.Held, func(row api.HeldIssue) bool {
-		return row.Issue == key && row.Reason == record.HeldTasksStopped
-	})
-	if string(got.Phase) != string(at) || got.HoldReason != "" || !listed {
-		r.t.Fatalf("%s stands in %s held for %q (listed tasks_stopped %t), want %s with no hold, listed tasks_stopped", key, got.Phase, got.HoldReason, listed, at)
+	var got api.Issue
+	var listed bool
+	if testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
+		state := r.d.state()
+		got = state.Issues[key]
+		listed = slices.ContainsFunc(state.Admission.Held, func(row api.HeldIssue) bool {
+			return row.Issue == key && row.Reason == record.HeldTasksStopped
+		})
+		return string(got.Phase) == string(at) && got.HoldReason == "" && listed
+	}) {
+		return
 	}
+	r.t.Fatalf("%s stands in %s held for %q (listed tasks_stopped %t), want %s with no hold, listed tasks_stopped", key, got.Phase, got.HoldReason, listed, at)
 }
 
 // issueLaunches is every launch of a claim of key the daemon running now has made.

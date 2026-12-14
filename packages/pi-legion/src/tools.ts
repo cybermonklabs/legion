@@ -1082,13 +1082,12 @@ export function createLegionTool(deps: {
         "An issue whose experiment's group runs the project's default steps takes only a version that changes just the text of its " +
         "running task default. Legion refuses every other plan of it (PLAN_NOT_TAKEN, naming the group): it records nothing, and " +
         "the same plan given again gets the same answer. " +
-        "stop_task (issue, task) stops one task of the plan Legion runs for a recorded issue: its running step stops, and the task is " +
-        "held until a later version of the plan, given with register_plan, changes or replaces it, " +
-        "or, on a root held for the stop, a person sets the root todo; the task then starts at its first step (a task that never started waits for its " +
-        "gate and its line, as any task does before its first step), unless a step of it names a role the deployment no longer " +
-        "defines, whose stop stands; retry_or_escalate does not start it again (TASK_STOPPED). The tasks " +
-        "that need it wait for it, and each other task goes on: the issue is held, `holdReason` task-stopped, only where no other task " +
-        "of it runs. On an " +
+        "stop_task (issue, task) stops one task of the plan Legion runs for a recorded issue: its running step stops, and the " +
+        "process of its agent stops with its session kept. A stopped task holds no admission slot and stops no other task: the " +
+        "tasks that need it wait for it, and each other task goes on. It starts again at its place, the step where it stopped, when " +
+        "you give a later version of the plan with register_plan that changes or replaces it, or at the earliest step that version " +
+        "added or altered before that place (a task that never started waits for its gate and its line, as any task does before its " +
+        "first step). A stop does not pause the issue: to pause the issue, a person or the project controller moves it to backlog. On an " +
         "issue whose first step has not run, the stop first settles the plan that step would walk, then stops its task: its " +
         "current-generation plan or, without one, the project's default steps (task default) for a next change and the newest plan " +
         "you gave or the default steps for any other run. The daemon refuses a task the plan does not hold " +

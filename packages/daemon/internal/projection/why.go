@@ -373,9 +373,11 @@ func linkReason(waitsOn []string) string {
 // rule the slot is judged by, and the term beside it is what puts the record's own `held` back
 // for this one question. A hold is what stops the work: no worker of a held issue runs, so it is
 // served `unlisted` with its held word's sentence — never at_work's, which the ladder refuses a
-// held issue (record.HeldReasonOf) — and the hold is what a reader of it asks about.
+// held issue (record.HeldReasonOf) — and the hold is what a reader of it asks about. An issue
+// whose tasks are each stopped, done or left (record.Issue.TasksStopped) answers false for the same
+// reason: no worker of it runs, whatever phase its stopped task's place derives.
 func atWorkInSlotlessPhase(issue record.Issue, running map[string]struct{}, facts record.LineFacts) bool {
-	if issue.Phase == phase.Held || !facts.InSlotlessPhase(issue) {
+	if issue.Phase == phase.Held || issue.TasksStopped || !facts.InSlotlessPhase(issue) {
 		return false
 	}
 	_, runs := running[issue.Tree]

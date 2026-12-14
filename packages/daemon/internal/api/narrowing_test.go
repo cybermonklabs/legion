@@ -155,8 +155,8 @@ func droppedAt(t *testing.T, contract int) string {
 // (tookOff), the one place their conditions are written, in the order of their table. The
 // fixture carries a retired stranded entry, no wait answered by a value younger than the floor,
 // and the repository-cache-room row of the source `caches`, and narrowingState adds a member of
-// the kind `waiting_on_issue` and an issue held for `task-stopped` with its held row under
-// `task_stopped`. So a caller below 56 is expected the stranded entries' line, a caller from
+// the kind `waiting_on_issue`, an issue held for `children` and a held row under
+// `tasks_stopped`. So a caller below 56 is expected the stranded entries' line, a caller from
 // whyAndLineFieldsContract up to below waitingOnIssueContract the line of the waiting line's
 // `kind`, and no caller both: below whyAndLineFieldsContract the band of that contract takes
 // `kind` first, and the strip finds nothing left to take. Every caller a pod places is below

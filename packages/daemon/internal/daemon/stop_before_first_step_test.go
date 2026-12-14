@@ -25,8 +25,8 @@ import (
 // A stop before a re-admitted issue's first step judges the task against the plan that step
 // would take. A next change takes only its own plan or the default steps; an ordinary re-admission
 // takes its owner's last plan from its start. An obsolete task is refused without settling
-// anything. A valid task stops at no act, held from admitted, and no worker starts even once an
-// admission slot frees under an open gate. Earlier runs reach verifying through their merges,
+// anything. A valid task stops at no act, its issue at admitted with no hold, and no worker starts
+// even once an admission slot frees under an open gate. Earlier runs reach verifying through their merges,
 // and the real next-change transition or the canonical lingering-tree re-admission fixture opens
 // the stopped run. Generation 3 also keeps an earlier implementer's ready claim and session.
 // The booted daemon's own apply callback exposes the underlying error api.factTaken withholds.
@@ -292,8 +292,8 @@ func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
 			finish(t, pool, records, other)
 			passed(t, pool, "after freeing the admission slot")
 			issue := d.state().Issues[key]
-			if issue.Generation != tc.generation || issue.Phase != phase.Held || issue.HeldFrom != string(phase.Admitted) || issue.HoldReason != string(record.HoldTaskStopped) {
-				t.Fatalf("the stopped issue = %+v, want generation %d held from admitted for its stopped task", issue, tc.generation)
+			if issue.Generation != tc.generation || issue.Phase != phase.Admitted || issue.HeldFrom != "" || issue.HoldReason != "" {
+				t.Fatalf("the stopped issue = %+v, want generation %d at admitted with no hold, its task stopped", issue, tc.generation)
 			}
 			wantWorkers := 0
 			if tc.readyClaim {

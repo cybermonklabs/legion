@@ -1,7 +1,7 @@
 //go:build e2e
 
-// The live proof's driver of the owning architect's done on a merged child held with its task
-// stopped. A child held from admitted for its stopped task (holdReason task-stopped), whose own pull
+// The live proof's driver of the owning architect's done on a merged child whose task is stopped.
+// A child at admitted with no hold, its one task stopped before its first step, whose own pull
 // request merged in its current generation, stands in verifying at that merge in the move its
 // owning architect's done makes, and its checks then close it or keep it waiting; nothing else
 // changes. scripts/e2e/held-merge-close.sh builds this driver with `-tags e2e` and owns the
@@ -18,7 +18,7 @@
 // so a scenario that fails leaves the others running: the negative controls read which subtests
 // failed, and at which assertion.
 //
-//   - a: the held child's pull request merges, and the root's architect writes done on it: in the
+//   - a: the stopped child's pull request merges, and the root's architect writes done on it: in the
 //     move the done makes GET /legion/v1/state shows it in verifying at status testing and
 //     generation 1, with its stored wait (`closeWait`) waiting since the merge.
 //   - b: the same, on a child whose one check has a pass at its merge: its checks close it, and it
@@ -35,9 +35,9 @@
 //     the outbox's read of the issue and its write: after the daemon's retry and Dispatch's echo of
 //     each status write the board took, Dispatch shows the child at testing, not done, and it
 //     stands in verifying at generation 1; the board must have made the refusal.
-//   - d: the held child's pull request merges and nobody writes done: over liveSettle it stays held
-//     from admitted for its stopped task, at the status todo and generation 1, and the daemon posts
-//     no status for it.
+//   - d: the stopped child's pull request merges and nobody writes done: over liveSettle it stays at
+//     admitted with no hold, its task stopped, at the status todo and generation 1, and the daemon
+//     posts no status for it.
 //   - f: a child implementing, its task running at step 1 and holding a slot, whose own pull request
 //     opens and merges before it reached merging, and on which the root's architect writes done:
 //     the daemon writes the child's earlier status, in_progress, back over the done, and the child
@@ -127,8 +127,8 @@ const (
 type heldMergeCloseLive struct {
 	liveIssueProof
 	architect *liveSession
-	// entry, closes, waits, echoes, refused and alone are the children held with their task stopped
-	// of scenarios a, b, c, e, g and d, and running the child of scenario f, whose task runs.
+	// entry, closes, waits, echoes, refused and alone are the children whose task is stopped, of
+	// scenarios a, b, c, e, g and d, and running the child of scenario f, whose task runs.
 	entry, closes, waits, echoes, refused, alone, running *heldMergeChild
 	at                                                    string
 }
@@ -202,8 +202,8 @@ func newHeldMergeCloseLive(t *testing.T) *heldMergeCloseLive {
 // heldMergeCloseHead. Each child is recorded under the root, handed to Legion, at generation 1
 // with a plan of one task, a, whose steps are the implementer's and the reviewer's, on the child's
 // own issue branch (record.Store's AssignTaskBranch), so the child's pull request is that task's
-// own. The six held children stand held from admitted for their stopped task at the status todo,
-// holding no slot, task a stopped before its first step, as the workflow's own tests of these
+// own. The six stopped children stand at admitted with no hold at the status todo, holding no
+// slot, task a stopped before its first step, as the workflow's own tests of these
 // scenarios seed one. The running child stands implementing at the status in_progress, holding a
 // slot of its own, task a running at its implementer's step, and its implementer's claim
 // mid-launch, serving run 1, as the package's proofs seed a running issue. Each child is on the
@@ -217,15 +217,15 @@ func (r *heldMergeCloseLive) seed() {
 	r.seedGatedRoot(heldMergeCloseHead)
 	for _, c := range []*heldMergeChild{r.entry, r.closes, r.waits, r.echoes, r.refused, r.alone} {
 		r.board.place(c.key, "todo", r.key, true)
-		r.write("the held child "+c.key+" and its plan", func(tx pgx.Tx) error {
-			child := r.child(c, phase.Held, "todo")
+		r.write("the stopped child "+c.key+" and its plan", func(tx pgx.Tx) error {
+			child := r.child(c, phase.Admitted, "todo")
 			if err := recordtest.WriteIssue(ctx, tx, r.records, child); err != nil {
 				return err
 			}
 			if err := r.seedPlan(ctx, tx, c, record.TaskStopped, record.TaskPlace{}); err != nil {
 				return err
 			}
-			_, err := seedIssueAt(ctx, tx, r.records, child, phase.Held)
+			_, err := seedStoppedAt(ctx, tx, r.records, child, phase.Admitted)
 			return err
 		})
 	}
@@ -265,7 +265,7 @@ func (r *heldMergeCloseLive) seed() {
 	r.board.verify(r.refused.key, r.refused.verification(), r.afterMerge(r.refused, dispatch.PassStandsNo, dispatch.PassStandsReasonNoResult))
 	r.note("seeded: %s implementing on pull request #%d at %s, base %s, holding its slot, its design gate approved, its implementer and its architect mid-launch",
 		r.key, r.number, heldMergeCloseHead, r.base)
-	r.note("seeded: %s, %s, %s, %s, %s and %s held from admitted for their stopped task at todo under %s, and %s implementing under it with a slot, task a running at step 1",
+	r.note("seeded: %s, %s, %s, %s, %s and %s at admitted with their task stopped at todo under %s, and %s implementing under it with a slot, task a running at step 1",
 		r.entry.key, r.closes.key, r.waits.key, r.echoes.key, r.refused.key, r.alone.key, r.key, running.key)
 	r.note("seeded: the board answers the results read of %s, %s, %s and %s with one check of no result, and of %s with one check that passes",
 		r.entry.key, r.waits.key, r.echoes.key, r.refused.key, r.closes.key)
@@ -277,18 +277,14 @@ func (r *heldMergeCloseLive) children() []*heldMergeChild {
 }
 
 // child is c's record at ph with status, under the root, handed to Legion, at generation 1 and
-// sequence 1; a held child holds from admitted for its stopped task.
+// sequence 1.
 func (r *heldMergeCloseLive) child(c *heldMergeChild, ph phase.Phase, status string) record.Issue {
 	parent := r.key
-	issue := record.Issue{
+	return record.Issue{
 		Key: c.key, Repo: liveRepo, DefaultBranch: r.base, GitHubRepo: liveRepo, Tree: r.key, Parent: &parent, Project: r.cfg.Project,
 		Title: c.key, Phase: ph, Generation: 1, Status: status, DispatchStatus: status, Rank: heldMergeCloseRank, LastDispatchSeq: c.seq,
 		HandedOver: true,
 	}
-	if ph == phase.Held {
-		issue.Hold = &record.Hold{From: phase.Admitted, Reason: record.HoldTaskStopped}
-	}
-	return issue
 }
 
 // seedPlan records version 1 of c's plan at generation 1, given by the root's architect: task a,
@@ -555,8 +551,8 @@ func (r *heldMergeCloseLive) refusedWriteStillLeavesItAtTesting() {
 	r.note("read back after the retry and the echoes: %s, and Dispatch shows %s at %s", describeChild(c, r.issue(c.key)), c.key, r.board.statusOf(c.key))
 }
 
-// Scenario d. The held child's own pull request opens and merges, and nobody writes done on it: over
-// liveSettle it stays held from admitted for its stopped task, at the status todo and generation 1,
+// Scenario d. The stopped child's own pull request opens and merges, and nobody writes done on it:
+// over liveSettle it stays at admitted with no hold, at the status todo and generation 1,
 // and the board takes no status write of it.
 func (r *heldMergeCloseLive) mergeAloneLeavesItHeld() {
 	c := r.alone
@@ -778,14 +774,13 @@ func (r *heldMergeCloseLive) staysFor(assertion string, c *heldMergeChild, stand
 }
 
 // heldAsSeeded is "" where got, c as GET /legion/v1/state shows it, stands as the fixture seeded a
-// held child: held from admitted for its stopped task, at the status todo and generation 1; and
-// otherwise what it shows instead.
+// stopped child: at admitted with no hold, at the status todo and generation 1; and otherwise what
+// it shows instead.
 func heldAsSeeded(c *heldMergeChild, got api.Issue) string {
-	if got.Phase == phase.Held && got.HeldFrom == string(phase.Admitted) && got.HoldReason == string(record.HoldTaskStopped) &&
-		got.Status == "todo" && got.Generation == 1 {
+	if got.Phase == phase.Admitted && got.HeldFrom == "" && got.HoldReason == "" && got.Status == "todo" && got.Generation == 1 {
 		return ""
 	}
-	return describeChild(c, got) + ", want held from admitted for its stopped task at status todo and generation 1"
+	return describeChild(c, got) + ", want admitted with no hold, its task stopped, at status todo and generation 1"
 }
 
 // describeChild is c as GET /legion/v1/state shows it, in the fields the scenarios turn on.

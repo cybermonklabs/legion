@@ -664,9 +664,9 @@ func valueStripCases() map[string]valueStripCase {
 			undeclaredIssue: Issue{Key: "SHAPES-3", Phase: "held", HoldReason: undeclaredValue, HeldFrom: "testing"},
 		},
 		// A pod recording the contract before shapedAnswersContract is served each row of
-		// `admission.held` under `children_before_retro` or `task_stopped` as `unclassified` with
-		// no `heldBy`: the two arrived at OwnerPlanContract, after the field, and the pod's process
-		// reads `reason` with a `z.enum` of the eleven words before them, and a row of the
+		// `admission.held` under `children_before_retro` as `unclassified` with no `heldBy`: the
+		// word arrived at OwnerPlanContract, after the field, and the pod's process reads `reason`
+		// with a `z.enum` of the eleven words before it, and a row of the
 		// `awaiting_children` gateBasisContract added as `children_first`, the word that wait took
 		// over, with its `heldBy`, which names what that word names (heldReasonStandIn). Every
 		// other row stays as it stands. The pod's claim at OwnerPlanContract moves neither half,

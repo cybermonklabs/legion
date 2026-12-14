@@ -4280,7 +4280,7 @@ func TestLegionStatePrintsTheHeldIssues(t *testing.T) {
 		return `"` + key + `":{"key":"` + key + `","generation":1,"phase":"` + at + `","status":"` + status + `","tree":"` + tree +
 			`","priority":null,"workers":{},"slot":{"index":0,"admittedAt":"2026-09-23T00:00:00Z"}}`
 	}
-	// A root held from its retro, by the stop of its task or for the issues beneath it.
+	// A root held from its retro for the issues beneath it.
 	heldFromRetro := func(key string) string {
 		return `"` + key + `":{"key":"` + key + `","generation":1,"phase":"held","status":"needs_review","tree":"` + key +
 			`","priority":null,"workers":{},"heldFrom":"retro"}`
@@ -4318,23 +4318,23 @@ func TestLegionStatePrintsTheHeldIssues(t *testing.T) {
 			want:   "admission.held: 1 issue — unclassified 1\n",
 		},
 		{
-			// The two holds of an owner's plan stand after accepted_ancestor and before at_work and
+			// The two states of an owner's plan stand after accepted_ancestor and before at_work and
 			// unclassified in the ladder, so they are counted there, whatever order the rows come in.
-			// LEGION-218 stands under LEGION-215, whose stopped task holds it from retro: that counts
-			// as accepted, and LEGION-216's hold before its retro does not (record.Accepted).
+			// LEGION-218 stands under LEGION-215, whose task stopped at its retro: that counts as
+			// accepted, and LEGION-216's hold before its retro does not (record.Accepted).
 			// LEGION-217, at work beneath LEGION-216, holds a slot. LEGION-214 is a root at
 			// implementing that holds no slot row, as in the case above.
-			name:   "the two holds of a plan, in the ladder's order",
+			name:   "the two states of a plan, in the ladder's order",
 			active: `["LEGION-217"]`,
 			trees:  `["LEGION-214","LEGION-215","LEGION-216"]`,
 			held: `[{"issue":"LEGION-214","reason":"unclassified"},` +
-				`{"issue":"LEGION-215","reason":"task_stopped"},` +
+				`{"issue":"LEGION-215","reason":"tasks_stopped"},` +
 				`{"issue":"LEGION-216","reason":"children_before_retro","heldBy":["LEGION-217"]},` +
 				`{"issue":"LEGION-218","reason":"accepted_ancestor","heldBy":["LEGION-215"]}]`,
-			issues: records(issue("LEGION-214", "LEGION-214", "implementing", "in_progress"), heldFromRetro("LEGION-215"),
+			issues: records(issue("LEGION-214", "LEGION-214", "implementing", "in_progress"), issue("LEGION-215", "LEGION-215", "retro", "retro"),
 				heldFromRetro("LEGION-216"), slotted("LEGION-217", "LEGION-216", "implementing", "in_progress"),
 				issue("LEGION-218", "LEGION-215", "admitted", "todo")),
-			want: "admission.held: 4 issues — accepted_ancestor 1, children_before_retro 1, task_stopped 1, unclassified 1\n",
+			want: "admission.held: 4 issues — accepted_ancestor 1, children_before_retro 1, tasks_stopped 1, unclassified 1\n",
 		},
 		{name: "none", active: `[]`, trees: `[]`, held: `[]`, issues: `{}`, want: "admission.held: none\n"},
 	} {
