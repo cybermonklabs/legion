@@ -96,6 +96,9 @@ var proofs = leanlink.NewTheorems("../../lean", "Cores.Workflow.Proofs",
 	"Workflow.valid_report_advances_coverage_10", "Workflow.attesting_pass_waits",
 	"Workflow.valid_report_advances_coverage_11", "Workflow.valid_report_advances_coverage_12",
 	"Workflow.valid_report_advances_coverage_13", "Workflow.valid_report_advances_coverage_14",
+	"Workflow.valid_report_advances_coverage_15", "Workflow.valid_report_advances_coverage_16",
+	"Workflow.valid_report_advances_coverage_17", "Workflow.valid_report_advances_coverage_19",
+	"Workflow.valid_report_advances_coverage_21",
 )
 
 func TestLean_valid_report_advances(t *testing.T) { proofs.Check(t, "Workflow.valid_report_advances") }
@@ -163,6 +166,21 @@ func TestLean_valid_report_advances_coverage_13(t *testing.T) {
 func TestLean_valid_report_advances_coverage_14(t *testing.T) {
 	proofs.Check(t, "Workflow.valid_report_advances_coverage_14")
 }
+func TestLean_valid_report_advances_coverage_15(t *testing.T) {
+	proofs.Check(t, "Workflow.valid_report_advances_coverage_15")
+}
+func TestLean_valid_report_advances_coverage_16(t *testing.T) {
+	proofs.Check(t, "Workflow.valid_report_advances_coverage_16")
+}
+func TestLean_valid_report_advances_coverage_17(t *testing.T) {
+	proofs.Check(t, "Workflow.valid_report_advances_coverage_17")
+}
+func TestLean_valid_report_advances_coverage_19(t *testing.T) {
+	proofs.Check(t, "Workflow.valid_report_advances_coverage_19")
+}
+func TestLean_valid_report_advances_coverage_21(t *testing.T) {
+	proofs.Check(t, "Workflow.valid_report_advances_coverage_21")
+}
 
 var l15 = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.L15", "Workflow.Faults.L15.refutes",
 	"Workflow.Faults.L15.refuses_the_valid_pass")
@@ -190,6 +208,40 @@ func TestLean_Faults_AttestingPass_refutes(t *testing.T) {
 }
 func TestLean_Faults_AttestingPass_drops_a_valid_pass(t *testing.T) {
 	attestingPass.Check(t, "Workflow.Faults.AttestingPass.drops_a_valid_pass")
+}
+
+var resetAllocator = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ResetAllocator",
+	"Workflow.Faults.ResetAllocator.refutes", "Workflow.Faults.ResetAllocator.reset_allocator_reuses_an_effect_id")
+
+func TestLean_Faults_ResetAllocator_refutes(t *testing.T) {
+	resetAllocator.Check(t, "Workflow.Faults.ResetAllocator.refutes")
+}
+func TestLean_Faults_ResetAllocator_reset_allocator_reuses_an_effect_id(t *testing.T) {
+	resetAllocator.Check(t, "Workflow.Faults.ResetAllocator.reset_allocator_reuses_an_effect_id")
+}
+
+var attestingPassThrough = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.AttestingPassThrough",
+	"Workflow.Faults.AttestingPassThrough.refutes", "Workflow.Faults.AttestingPassThrough.drops_a_pass_let_through")
+
+func TestLean_Faults_AttestingPassThrough_refutes(t *testing.T) {
+	attestingPassThrough.Check(t, "Workflow.Faults.AttestingPassThrough.refutes")
+}
+func TestLean_Faults_AttestingPassThrough_drops_a_pass_let_through(t *testing.T) {
+	attestingPassThrough.Check(t, "Workflow.Faults.AttestingPassThrough.drops_a_pass_let_through")
+}
+
+var attestingSilent = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.AttestingSilent",
+	"Workflow.Faults.AttestingSilent.refutes_merger", "Workflow.Faults.AttestingSilent.refutes_held",
+	"Workflow.Faults.AttestingSilent.silences")
+
+func TestLean_Faults_AttestingSilent_refutes_merger(t *testing.T) {
+	attestingSilent.Check(t, "Workflow.Faults.AttestingSilent.refutes_merger")
+}
+func TestLean_Faults_AttestingSilent_refutes_held(t *testing.T) {
+	attestingSilent.Check(t, "Workflow.Faults.AttestingSilent.refutes_held")
+}
+func TestLean_Faults_AttestingSilent_silences(t *testing.T) {
+	attestingSilent.Check(t, "Workflow.Faults.AttestingSilent.silences")
 }
 
 var c5 = &leanlink.Theorems{Project: "../../lean", Module: "Cores.Workflow.C5", Names: []string{

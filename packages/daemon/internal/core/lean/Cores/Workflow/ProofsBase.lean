@@ -1136,4 +1136,99 @@ theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) 
       hF', hAt', hb1, hb2, hrr]
     exact Or.inr (Or.inr ⟨_, _, _, rfl⟩)
 
+/-! ## What a round's attestation writes -/
+
+/-- What a loop's pass hands on, whether it goes on or stops. -/
+def ForInStep.run {β : Type} : ForInStep β → β
+  | .yield b => b
+  | .done b => b
+
+/-- A step that writes only the state's attestations, and emits nothing. -/
+def EvidenceOnly (st p : Stepping) : Prop :=
+  p.effects = st.effects ∧ p.s = { st.s with evidence := p.s.evidence }
+
+theorem forIn_invariant {α β : Type} (l : List α) (init : β) (f : α → β → Id (ForInStep β)) (P : β → Prop)
+    (h0 : P init)
+    (hs : ∀ a b, P b → P (ForInStep.run (f a b))) :
+    P (forIn l init f) := by
+  induction l generalizing init with
+  | nil => exact h0
+  | cons a l ih =>
+    rw [List.forIn_cons]
+    have h1 := hs a init h0
+    generalize f a init = m at h1 ⊢
+    cases m with
+    | yield y =>
+      have hy : P y := h1
+      exact ih y hy
+    | done y =>
+      have hy : P y := h1
+      exact hy
+
+
+/-- A loop that either goes on with no answer or stops with the one answer `c`, and what follows it. -/
+theorem bind_forIn_opt {α γ δ : Type} {c : Bool × Stepping} {Q : δ → Prop}
+    (l : List α) (init : Option (Bool × Stepping) × γ)
+    (f : α → Option (Bool × Stepping) × γ → Id (ForInStep (Option (Bool × Stepping) × γ)))
+    (k : Option (Bool × Stepping) × γ → Id δ)
+    (h0 : init.1 = none ∨ init.1 = some c)
+    (hs : ∀ a b, b.1 = none ∨ b.1 = some c → (ForInStep.run (f a b)).1 = none ∨ (ForInStep.run (f a b)).1 = some c)
+    (hk : ∀ p : Option (Bool × Stepping) × γ, p.1 = none ∨ p.1 = some c → Q (k p)) :
+    Q (Id.run (forIn l init f >>= k)) := by
+  have key : (Id.run (forIn l init f) : Option (Bool × Stepping) × γ).1 = none ∨
+      (Id.run (forIn l init f) : Option (Bool × Stepping) × γ).1 = some c :=
+    forIn_invariant l init f (fun p => p.1 = none ∨ p.1 = some c) h0 hs
+  exact hk _ key
+
+/--
+What a round's approval writes: no effect, and nothing of the state but its attestations. The
+attestations it writes are not stated here: `putAttestation` keeps the evidence it has when that
+evidence is of a later attempt or entry, so a pass is not always recorded (see the note in
+`C5.lean`'s report to `WorkflowProofsReport`).
+-/
+theorem approveAttestation_shape (st : Stepping) (t : Task) (row : Row) :
+    EvidenceOnly st (approveAttestation st t row).2 ∧
+    ((approveAttestation st t row).1 = false → (approveAttestation st t row).2 = st) ∧
+    (attestedInputs st.s t t.«at» = [] → approveAttestation st t row = (true, st)) := by
+  unfold approveAttestation
+  simp only [Id.run_pure, Id.run_bind]
+  split
+  · exact ⟨⟨rfl, rfl⟩, fun h => absurd h (by simp), fun _ => rfl⟩
+  split
+  · refine ⟨⟨rfl, rfl⟩, fun _ => rfl, fun he => ?_⟩
+    rename_i h1 h2
+    exact absurd (by simp only [he, List.length_nil, beq_self_eq_true] : ((attestedInputs st.s t t.«at»).length == 0) = true) h1
+  · rename_i h1 h2
+    have hloop : ∀ l : List Attestation, ∀ init : Stepping, EvidenceOnly st init →
+        EvidenceOnly st (Id.run (forIn l init fun a st' => pure (ForInStep.yield
+          { st' with s.evidence := putAttestation st'.s.evidence a }))) := by
+      intro l init h0
+      refine forIn_invariant l init _ (fun st' => EvidenceOnly st st') h0 ?_
+      rintro a st' ⟨he, hs⟩
+      refine ⟨he, ?_⟩
+      show ({ st'.s with evidence := putAttestation st'.s.evidence a } : State) = _
+      rw [hs]
+      rfl
+    refine bind_forIn_opt (c := (false, st)) (init := (none, []))
+      (Q := fun d => EvidenceOnly st d.2 ∧ (d.1 = false → d.2 = st) ∧
+        (attestedInputs st.s t t.«at» = [] → d = (true, st))) _ _ _ (Or.inl rfl) ?_ ?_
+    · intro id b hb
+      repeat' split
+      all_goals simp only [ForInStep.run]
+      all_goals first
+        | exact Or.inr rfl
+        | exact Or.inl rfl
+        | exact hb
+    · rintro p (hp | hp)
+      · simp only [hp]
+        refine ⟨hloop _ st ⟨rfl, rfl⟩, fun h => absurd h (by simp), fun he => ?_⟩
+        exact absurd (by simp only [he, List.length_nil, beq_self_eq_true] :
+          ((attestedInputs st.s t t.«at»).length == 0) = true) h1
+      · simp only [hp]
+        exact ⟨⟨rfl, rfl⟩, fun _ => rfl, fun he => absurd (by simp only [he, List.length_nil, beq_self_eq_true] :
+          ((attestedInputs st.s t t.«at»).length == 0) = true) h1⟩
+
+/-- info: 'Workflow.approveAttestation_shape' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms approveAttestation_shape
+
 end Workflow
