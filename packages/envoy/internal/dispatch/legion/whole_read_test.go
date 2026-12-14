@@ -60,8 +60,8 @@ const refusalBody = `{"error":"the daemon is restarting"}`
 // newFakeDaemon is a fakeDaemon serving body until the test ends. It serves with keep-alives off,
 // so each read reaches it on a connection of its own: Go's transport sends a bodyless GET again
 // only where it reused the connection the read failed on (net/http's shouldRetryRequest), so a
-// read a stall ends at once (stalls) is never sent twice, and each read the intake makes is one
-// read served.
+// read a stall ends at once (stalls) is never sent twice. A client timeout or connection failure
+// can end a read before the daemon takes it, so such a read is recorded but not served.
 func newFakeDaemon(t *testing.T, body string) *fakeDaemon {
 	t.Helper()
 	daemon := &fakeDaemon{body: body, status: http.StatusOK}
@@ -159,14 +159,6 @@ func (d *fakeDaemon) slows(delay time.Duration) {
 // on the intake's clock and fails at its end, as a read of a daemon that never answers does; the
 // intake records it as a failed read, as it records a read the window ended (fetchWhole). A nil
 // stall ends the stalls.
-//
-// A read that stalls ends at its stall, and a read the daemon answers ends at its answer, so no
-// read of such a test is one the intake's client window need end, and a window shorter than the
-// production one (windowed) ends a read by wall time alone. A loopback read on a loaded machine
-// can take longer than 200 ms: a 200 ms window ended a good starting read there, and ended a
-// stalled read before the daemon took it, so that read moved no clock and was never served
-// (requireReadsServed). A test whose reads must each be good or end at their stall keeps the
-// production window, RequestTimeout, which none of its reads reaches.
 func (d *fakeDaemon) stalls(stall func()) {
 	d.mu.Lock()
 	defer d.mu.Unlock()

@@ -60,8 +60,8 @@ import {
 } from "./scored-runs-contracts";
 import { RIG_STEP, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
 
-// These rows run several sessions; a bare bun test otherwise gives them only 5 seconds.
-const OWNER_SESSION_ROW_GUARD_MS = 300_000;
+// These rows run several subprocesses; a bare bun test otherwise gives them only 5 seconds.
+const SCENARIO_ROW_GUARD_MS = 300_000;
 
 // Parser builds and waits for their lock happen at module load, outside any row's guard.
 const parser = repositoryParser();
@@ -443,26 +443,31 @@ describe("roles-line-tree.sh", () => {
 
   // Catches: a ctl-r tree that takes out more than the one line, another line than the call (its
   // declaration, a comment or a string that names it, a test's call), or none.
-  test("the ctl-r tree is its commit with the one line of non-test Go that calls DeploymentRolesFragment( taken out", () => {
-    const repo = label(CALL);
-    const made = rolesLineTree(repo);
-    expect({ code: made.code, stderr: made.stderr }).toEqual({ code: 0, stderr: "" });
-    const files = path.join(made.work, "roles-lines/ctl-r");
-    expect(made.stdout).toBe(
-      [
-        `commit ${repo.commit}`,
-        `manifest ${sha256(path.join(files, "owner-cases-R.txt"))}`,
-        `manifest-file roles-line.txt ${sha256(path.join(files, "roles-line.txt"))}`,
-        `the label tree ctl-r differs from ${repo.commit} in the line ${SPECS}:10 alone: text += " " + DeploymentRolesFragment(roles)`,
-        "",
-      ].join("\n")
-    );
-    const tree = path.join(made.work, "label-trees/ctl-r");
-    expect(readFileSync(path.join(tree, "diff.numstat"), "utf8")).toBe(`0\t1\t${SPECS}\n`);
-    expect(readFileSync(path.join(tree, "tree", SPECS), "utf8")).toBe(
-      readFileSync(path.join(repo.dir, SPECS), "utf8").replace(CALL, "")
-    );
-  });
+  test(
+    "the ctl-r tree is its commit with the one line of non-test Go that calls DeploymentRolesFragment( taken out",
+    () => {
+      useRowGuard(SCENARIO_ROW_GUARD_MS);
+      const repo = label(CALL);
+      const made = rolesLineTree(repo);
+      expect({ code: made.code, stderr: made.stderr }).toEqual({ code: 0, stderr: "" });
+      const files = path.join(made.work, "roles-lines/ctl-r");
+      expect(made.stdout).toBe(
+        [
+          `commit ${repo.commit}`,
+          `manifest ${sha256(path.join(files, "owner-cases-R.txt"))}`,
+          `manifest-file roles-line.txt ${sha256(path.join(files, "roles-line.txt"))}`,
+          `the label tree ctl-r differs from ${repo.commit} in the line ${SPECS}:10 alone: text += " " + DeploymentRolesFragment(roles)`,
+          "",
+        ].join("\n")
+      );
+      const tree = path.join(made.work, "label-trees/ctl-r");
+      expect(readFileSync(path.join(tree, "diff.numstat"), "utf8")).toBe(`0\t1\t${SPECS}\n`);
+      expect(readFileSync(path.join(tree, "tree", SPECS), "utf8")).toBe(
+        readFileSync(path.join(repo.dir, SPECS), "utf8").replace(CALL, "")
+      );
+    },
+    SCENARIO_ROW_GUARD_MS
+  );
 
   // Catches: arm r made from a label that holds no such call, so its control would be head itself,
   // or from one that holds two, or one whose call's statement spans two lines, so taking out one
@@ -1192,7 +1197,7 @@ describe("owner_cases_session", () => {
   test(
     "the owner's session launches the case's claim on the replay's Dispatch and gh, from its catch-up record, with the guidance for arms h and d alone",
     () => {
-      useRowGuard(OWNER_SESSION_ROW_GUARD_MS);
+      useRowGuard(SCENARIO_ROW_GUARD_MS);
       const guidance = path.join(fresh("guidance"), "guidance.md");
       writeFileSync(guidance, "# Plan guidance\n");
       for (const arm of ["h", "n", "d", "e"]) {
@@ -1300,7 +1305,7 @@ describe("owner_cases_session", () => {
         );
       }
     },
-    OWNER_SESSION_ROW_GUARD_MS
+    SCENARIO_ROW_GUARD_MS
   );
 
   // Catches: the owner's planning part ended at an act read from the run label's feature record,
@@ -1631,7 +1636,7 @@ describe("owner_cases_session", () => {
   test(
     "the owner's launch of a case of B3 takes the roles of its roles file in arms h and r, and a launch with no roles file names none",
     () => {
-      useRowGuard(OWNER_SESSION_ROW_GUARD_MS);
+      useRowGuard(SCENARIO_ROW_GUARD_MS);
       const guidance = path.join(fresh("guidance"), "guidance.md");
       writeFileSync(guidance, "# Plan guidance\n");
       const roles: LaunchRole[] = [
@@ -1663,7 +1668,7 @@ describe("owner_cases_session", () => {
       expect(none.result.code).toBe(0);
       expect(JSON.parse(none.read("texts/launch-request.json"))).not.toHaveProperty("roles");
     },
-    OWNER_SESSION_ROW_GUARD_MS
+    SCENARIO_ROW_GUARD_MS
   );
 
   // Catches: an owner whose checkout of the case's commit still holds a text its arm leaves out,
@@ -3130,125 +3135,130 @@ esac
   // started with no guidance, and a Job, of every label or of controls alone, that reads the
   // original source head's features after a control's tree is made, or never, or hands a batch
   // another record or another texts directory than the ones it read them into.
-  test("scored-job.sh owner-cases selects each arm of the group that the case's set takes, and builds each label from the label checkout", () => {
-    const { repo, label, job } = plantedJob();
-    const files = path.join(label.dir, "packages/pi-legion/scripts/skill-scenarios");
-    /** Whether a Job's recorded rig calls hold head's tree, the read of its features in that tree
-     *  and ctl-e's tree, each at an index of at least 0, and whether they come in that order. */
-    const sourceFirst = ({ calls, work }: { calls: string; work: string }) => {
-      const lines = calls.split("\n");
-      const at = [
+  test(
+    "scored-job.sh owner-cases selects each arm of the group that the case's set takes, and builds each label from the label checkout",
+    () => {
+      useRowGuard(SCENARIO_ROW_GUARD_MS);
+      const { repo, label, job } = plantedJob();
+      const files = path.join(label.dir, "packages/pi-legion/scripts/skill-scenarios");
+      /** Whether a Job's recorded rig calls hold head's tree, the read of its features in that tree
+       *  and ctl-e's tree, each at an index of at least 0, and whether they come in that order. */
+      const sourceFirst = ({ calls, work }: { calls: string; work: string }) => {
+        const lines = calls.split("\n");
+        const at = [
+          `label-tree head ${label.commit} -`,
+          `source-features ${work}/label-trees/head/tree`,
+          `label-tree ctl-e ${label.commit} ${files}/controls/owner-cases-E.txt ${files}`,
+        ].map((call) => lines.indexOf(call));
+        return { found: at.map((place) => place >= 0), ordered: at[0] < at[1] && at[1] < at[2] };
+      };
+      /** What each of a Job's N batches was handed: the record source-features wrote, and the one
+       *  texts directory it built head's binaries in. */
+      const handed = (work: string, n: number) =>
+        `${work}/source-features.json ${work}/label-texts\n`.repeat(n);
+      const all = job(["owner-cases", "all", "--case", "infra6161-claude"]);
+      expect({ code: all.code, stderr: all.stderr }).toEqual({ code: 0, stderr: "" });
+      expect(sourceFirst(all)).toEqual({ found: [true, true, true], ordered: true });
+      expect(all.features).toBe(handed(all.work, 3));
+      expect(all.cases).toBe(
+        "infra6161-h-claude head\ninfra6161-n-claude head\ninfra6161-e-claude ctl-e\n"
+      );
+      expect(
+        all.calls
+          .split("\n")
+          .filter((call) => /^(label-tree|install|profile|batch-scored) /.test(call))
+      ).toEqual([
+        `install ${repo}`,
         `label-tree head ${label.commit} -`,
-        `source-features ${work}/label-trees/head/tree`,
+        `install ${all.work}/label-trees/head/tree`,
+        `profile head ${all.work}/label-trees/head/tree`,
         `label-tree ctl-e ${label.commit} ${files}/controls/owner-cases-E.txt ${files}`,
-      ].map((call) => lines.indexOf(call));
-      return { found: at.map((place) => place >= 0), ordered: at[0] < at[1] && at[1] < at[2] };
-    };
-    /** What each of a Job's N batches was handed: the record source-features wrote, and the one
-     *  texts directory it built head's binaries in. */
-    const handed = (work: string, n: number) =>
-      `${work}/source-features.json ${work}/label-texts\n`.repeat(n);
-    const all = job(["owner-cases", "all", "--case", "infra6161-claude"]);
-    expect({ code: all.code, stderr: all.stderr }).toEqual({ code: 0, stderr: "" });
-    expect(sourceFirst(all)).toEqual({ found: [true, true, true], ordered: true });
-    expect(all.features).toBe(handed(all.work, 3));
-    expect(all.cases).toBe(
-      "infra6161-h-claude head\ninfra6161-n-claude head\ninfra6161-e-claude ctl-e\n"
-    );
-    expect(
-      all.calls
-        .split("\n")
-        .filter((call) => /^(label-tree|install|profile|batch-scored) /.test(call))
-    ).toEqual([
-      `install ${repo}`,
-      `label-tree head ${label.commit} -`,
-      `install ${all.work}/label-trees/head/tree`,
-      `profile head ${all.work}/label-trees/head/tree`,
-      `label-tree ctl-e ${label.commit} ${files}/controls/owner-cases-E.txt ${files}`,
-      `install ${all.work}/label-trees/ctl-e/tree`,
-      `profile ctl-e ${all.work}/label-trees/ctl-e/tree`,
-      "batch-scored owner-cases 2 head",
-      "batch-scored owner-cases 2 head",
-      "batch-scored owner-cases 2 ctl-e",
-    ]);
-    // The label checkout's commit is in the rig's checkout, where its label trees are made.
-    expect(git(repo, "cat-file", "-t", label.commit).trim()).toBe("commit");
-    const lines = all.stdout.trim().split("\n");
-    expect(lines.slice(-5)).toEqual([
-      "the cells",
-      "the arms",
-      "scored-job owner-cases all infra6161-h-claude, label head: 1 launches, 1 of them ended on a gateway 429; 0 scored, 1 rig errors, count 2; verdict UNKNOWN: 0 scored runs of 2",
-      "scored-job owner-cases all infra6161-n-claude, label head: 1 launches, 1 of them ended on a gateway 429; 0 scored, 1 rig errors, count 2; verdict UNKNOWN: 0 scored runs of 2",
-      "scored-job owner-cases all infra6161-e-claude, label ctl-e: 1 launches, 1 of them ended on a gateway 429; 0 scored, 1 rig errors, count 2; verdict UNKNOWN: 0 scored runs of 2",
-    ]);
-    // The cells and each arm's line are of the run cases this Job ran, at the counts it ran them to.
-    const ran = {
-      "head\tinfra6161-h-claude": 2,
-      "head\tinfra6161-n-claude": 2,
-      "ctl-e\tinfra6161-e-claude": 2,
-    };
-    expect(
-      all.counts
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line))
-    ).toEqual([ran, ran]);
+        `install ${all.work}/label-trees/ctl-e/tree`,
+        `profile ctl-e ${all.work}/label-trees/ctl-e/tree`,
+        "batch-scored owner-cases 2 head",
+        "batch-scored owner-cases 2 head",
+        "batch-scored owner-cases 2 ctl-e",
+      ]);
+      // The label checkout's commit is in the rig's checkout, where its label trees are made.
+      expect(git(repo, "cat-file", "-t", label.commit).trim()).toBe("commit");
+      const lines = all.stdout.trim().split("\n");
+      expect(lines.slice(-5)).toEqual([
+        "the cells",
+        "the arms",
+        "scored-job owner-cases all infra6161-h-claude, label head: 1 launches, 1 of them ended on a gateway 429; 0 scored, 1 rig errors, count 2; verdict UNKNOWN: 0 scored runs of 2",
+        "scored-job owner-cases all infra6161-n-claude, label head: 1 launches, 1 of them ended on a gateway 429; 0 scored, 1 rig errors, count 2; verdict UNKNOWN: 0 scored runs of 2",
+        "scored-job owner-cases all infra6161-e-claude, label ctl-e: 1 launches, 1 of them ended on a gateway 429; 0 scored, 1 rig errors, count 2; verdict UNKNOWN: 0 scored runs of 2",
+      ]);
+      // The cells and each arm's line are of the run cases this Job ran, at the counts it ran them to.
+      const ran = {
+        "head\tinfra6161-h-claude": 2,
+        "head\tinfra6161-n-claude": 2,
+        "ctl-e\tinfra6161-e-claude": 2,
+      };
+      expect(
+        all.counts
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line))
+      ).toEqual([ran, ran]);
 
-    const controls = job(["owner-cases", "controls", "--case", "infra6161-claude"]);
-    expect({ code: controls.code, cases: controls.cases }).toEqual({
-      code: 0,
-      cases: "infra6161-e-claude ctl-e\n",
-    });
-    // A Job of controls alone reads the original source head's features first too (the header).
-    expect(sourceFirst(controls)).toEqual({ found: [true, true, true], ordered: true });
-    expect(controls.features).toBe(handed(controls.work, 1));
-    // A --count above the runs a run case's arm takes is refused before anything starts: the
-    // arm's cells would drop the runs above it.
-    const above = job(["owner-cases", "controls", "--case", "infra5690-gpt", "--count", "3"]);
-    expect({ code: above.code, calls: above.calls }).toEqual({ code: 2, calls: "" });
-    expect(above.stderr).toContain(
-      "scored-job: --count 3 is above the 1 scored runs run case infra5690-d-gpt takes (owner-cases.ts cases)"
-    );
-    const twelve = job(["owner-cases", "controls", "--case", "infra5690-gpt", "--count", "1"]);
-    expect({ code: twelve.code, cases: twelve.cases }).toEqual({
-      code: 0,
-      cases: "infra5690-d-gpt ctl-d\ninfra5690-e-gpt ctl-e\n",
-    });
-    expect(twelve.calls).toContain(
-      `label-tree ctl-d ${label.commit} ${files}/controls/owner-cases-D.txt ${files}`
-    );
-    expect(twelve.calls).toContain("batch-scored owner-cases 1 ctl-d");
+      const controls = job(["owner-cases", "controls", "--case", "infra6161-claude"]);
+      expect({ code: controls.code, cases: controls.cases }).toEqual({
+        code: 0,
+        cases: "infra6161-e-claude ctl-e\n",
+      });
+      // A Job of controls alone reads the original source head's features first too (the header).
+      expect(sourceFirst(controls)).toEqual({ found: [true, true, true], ordered: true });
+      expect(controls.features).toBe(handed(controls.work, 1));
+      // A --count above the runs a run case's arm takes is refused before anything starts: the
+      // arm's cells would drop the runs above it.
+      const above = job(["owner-cases", "controls", "--case", "infra5690-gpt", "--count", "3"]);
+      expect({ code: above.code, calls: above.calls }).toEqual({ code: 2, calls: "" });
+      expect(above.stderr).toContain(
+        "scored-job: --count 3 is above the 1 scored runs run case infra5690-d-gpt takes (owner-cases.ts cases)"
+      );
+      const twelve = job(["owner-cases", "controls", "--case", "infra5690-gpt", "--count", "1"]);
+      expect({ code: twelve.code, cases: twelve.cases }).toEqual({
+        code: 0,
+        cases: "infra5690-d-gpt ctl-d\ninfra5690-e-gpt ctl-e\n",
+      });
+      expect(twelve.calls).toContain(
+        `label-tree ctl-d ${label.commit} ${files}/controls/owner-cases-D.txt ${files}`
+      );
+      expect(twelve.calls).toContain("batch-scored owner-cases 1 ctl-d");
 
-    const noD = job(["owner-cases", "all", "--case", "infra6161-d-claude"]);
-    expect(noD.code).toBe(2);
-    expect(noD.stderr).toContain(
-      "scored-job: --case 'infra6161-d-claude' is no case of owner-cases"
-    );
-    const otherGroup = job(["owner-cases", "controls", "--case", "infra5690-h-claude"]);
-    expect(otherGroup.code).toBe(2);
-    expect(otherGroup.stderr).toContain(
-      "scored-job: --case infra5690-h-claude is of arm h, which the label group controls does not run (d e r a)"
-    );
-    const unguided = job(["owner-cases", "head", "--case", "infra5690-h-claude"], {
-      SKILL_SCENARIOS_OWNER_CASES_GUIDANCE: "",
-    });
-    expect({ code: unguided.code, calls: unguided.calls }).toEqual({ code: 2, calls: "" });
-    expect(unguided.stderr).toContain(
-      "scored-job: run case infra5690-h-claude is of arm h, which runs with the plan guidance"
-    );
-    const n = job(["owner-cases", "head", "--case", "infra5690-n-claude"], {
-      SKILL_SCENARIOS_OWNER_CASES_GUIDANCE: "",
-    });
-    expect({ code: n.code, cases: n.cases }).toEqual({
-      code: 0,
-      cases: "infra5690-n-claude head\n",
-    });
-    const unbundled = job(["owner-cases", "head", "--case", "infra5690-n-claude"], {
-      SKILL_SCENARIOS_OWNER_CASES_BUNDLES: "",
-    });
-    expect(unbundled.code).toBe(2);
-    expect(unbundled.stderr).toContain("SKILL_SCENARIOS_OWNER_CASES_BUNDLES '' is no directory");
-  });
+      const noD = job(["owner-cases", "all", "--case", "infra6161-d-claude"]);
+      expect(noD.code).toBe(2);
+      expect(noD.stderr).toContain(
+        "scored-job: --case 'infra6161-d-claude' is no case of owner-cases"
+      );
+      const otherGroup = job(["owner-cases", "controls", "--case", "infra5690-h-claude"]);
+      expect(otherGroup.code).toBe(2);
+      expect(otherGroup.stderr).toContain(
+        "scored-job: --case infra5690-h-claude is of arm h, which the label group controls does not run (d e r a)"
+      );
+      const unguided = job(["owner-cases", "head", "--case", "infra5690-h-claude"], {
+        SKILL_SCENARIOS_OWNER_CASES_GUIDANCE: "",
+      });
+      expect({ code: unguided.code, calls: unguided.calls }).toEqual({ code: 2, calls: "" });
+      expect(unguided.stderr).toContain(
+        "scored-job: run case infra5690-h-claude is of arm h, which runs with the plan guidance"
+      );
+      const n = job(["owner-cases", "head", "--case", "infra5690-n-claude"], {
+        SKILL_SCENARIOS_OWNER_CASES_GUIDANCE: "",
+      });
+      expect({ code: n.code, cases: n.cases }).toEqual({
+        code: 0,
+        cases: "infra5690-n-claude head\n",
+      });
+      const unbundled = job(["owner-cases", "head", "--case", "infra5690-n-claude"], {
+        SKILL_SCENARIOS_OWNER_CASES_BUNDLES: "",
+      });
+      expect(unbundled.code).toBe(2);
+      expect(unbundled.stderr).toContain("SKILL_SCENARIOS_OWNER_CASES_BUNDLES '' is no directory");
+    },
+    SCENARIO_ROW_GUARD_MS
+  );
 
   // Catches: a Job at a head whose record says B3 does not run that makes the ctl-r tree or
   // launches a run case of B3, which owner-cases-run.ts refuses as a rig error, or that stops its
@@ -4153,108 +4163,113 @@ exit "$status"
   // head that holds no sub-owners starts none, and one whose owner's plan the label's
   // register_plan refused (409) starts none, each counted as a run as before; and, for the record,
   // in owner-cases-run.ts runSession, the catch-up record handed to the owner's session alone.
-  test("where the source head holds sub-owners, each sub-owner the taken plans name starts after its owner in the same replay, and its plan joins the run's", () => {
-    const launched = subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE);
-    expect({ code: launched.replayed.code, stderr: launched.replayed.stderr }).toEqual({
-      code: 0,
-      stderr: "",
-    });
-    const subOwnerDir = (task: string) => path.join(launched.R, "sub-owners", PLANNED, task);
-    expect(launched.sessions.map(([who, , own, dir]) => [who, own, dir])).toEqual([
-      ["owner", "200", launched.R],
-      ["build", "200", subOwnerDir("build")],
-      ["build-api", "200", subOwnerDir("build-api")],
-      ["question", "200", path.join(launched.R, "question")],
-    ]);
-    const ids = launched.sessions.map(([, session]) => session);
-    expect(new Set(ids).size).toBe(3);
-    // Each sub-owner gets the newest version the label took when it starts: the owner's first,
-    // then the build's sub-owner's.
-    expect(launched.subOwnerFiles).toEqual([
-      { issue: PLANNED, task: "build", version: 1 },
-      { issue: PLANNED, task: "build-api", version: 2 },
-    ]);
-    expect(launched.caseJson?.subOwners).toEqual({
-      start: SUB_OWNER_START,
-      started: [
-        {
-          issue: PLANNED,
-          task: "build",
-          role: "architect",
-          session: ids[1],
-          dir: `sub-owners/${PLANNED}/build`,
-          writesFrom: 3,
-          exit: "0",
-        },
-        {
-          issue: PLANNED,
-          task: "build-api",
-          role: "architect",
-          session: ids[2],
-          dir: `sub-owners/${PLANNED}/build-api`,
-          writesFrom: 4,
-          exit: "0",
-        },
-      ],
-      question: { writesFrom: 5, exit: "0" },
-    });
-    // One run, scored once: review-step reads the plan as the sub-owners left it, and the judge's
-    // input quotes it and names who planned after the owner.
-    const scored = run(
-      { ...SCRIPT_RUN, part: "score.ts runs --run" },
-      [
-        process.execPath,
-        path.join(scenarios, "score.ts"),
-        "runs",
-        path.join(launched.work, "maps/runs"),
-        "--run",
-        NAME,
-      ],
-      launched.env
-    );
-    expect({ code: scored.code, stderr: scored.stderr }).toEqual({ code: 0, stderr: "" });
-    const row = RunRow.parse(
-      JSON.parse(readFileSync(path.join(launched.work, "maps/runs", NAME, "row.json"), "utf8"))
-    );
-    expect(row.outcome === "scored" ? clauseOf(row.clauses, "review-step") : row).toMatchObject({
-      pass: true,
-      evidence: expect.stringContaining(`${PLANNED}'s plan.md (line 4)`),
-    });
-    const judgeInput = readFileSync(path.join(launched.R, "judge-input.md"), "utf8");
-    expect(judgeInput).toContain(`task build of ${PLANNED} (architect)`);
-    expect(judgeInput).toContain(`task build-api of ${PLANNED} (architect)`);
-    expect(judgeInput).toContain(VERSIONS["build-api.md"]);
-
-    // The controls: no sub-owner starts where the head holds none, or where the label took no
-    // plan of the owner's; a run whose head holds sub-owners still asks its question after them.
-    for (const [record, files, subOwners, sessions] of [
-      [LABEL_FEATURES_FIXTURE, {}, undefined, ["owner"]],
-      [
-        LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE,
-        { "register-owner": "409" },
-        [],
-        ["owner", "question"],
-      ],
-    ] as const) {
-      const control = subOwnerRun(record, files);
-      expect({ code: control.replayed.code, stderr: control.replayed.stderr }).toEqual({
+  test(
+    "where the source head holds sub-owners, each sub-owner the taken plans name starts after its owner in the same replay, and its plan joins the run's",
+    () => {
+      useRowGuard(SCENARIO_ROW_GUARD_MS);
+      const launched = subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE);
+      expect({ code: launched.replayed.code, stderr: launched.replayed.stderr }).toEqual({
         code: 0,
         stderr: "",
       });
-      expect(control.sessions.map(([who]) => who)).toEqual([...sessions]);
-      expect(control.caseJson?.subOwners?.started).toEqual(subOwners);
-      expect(existsSync(path.join(control.R, "sub-owners"))).toBe(false);
-    }
+      const subOwnerDir = (task: string) => path.join(launched.R, "sub-owners", PLANNED, task);
+      expect(launched.sessions.map(([who, , own, dir]) => [who, own, dir])).toEqual([
+        ["owner", "200", launched.R],
+        ["build", "200", subOwnerDir("build")],
+        ["build-api", "200", subOwnerDir("build-api")],
+        ["question", "200", path.join(launched.R, "question")],
+      ]);
+      const ids = launched.sessions.map(([, session]) => session);
+      expect(new Set(ids).size).toBe(3);
+      // Each sub-owner gets the newest version the label took when it starts: the owner's first,
+      // then the build's sub-owner's.
+      expect(launched.subOwnerFiles).toEqual([
+        { issue: PLANNED, task: "build", version: 1 },
+        { issue: PLANNED, task: "build-api", version: 2 },
+      ]);
+      expect(launched.caseJson?.subOwners).toEqual({
+        start: SUB_OWNER_START,
+        started: [
+          {
+            issue: PLANNED,
+            task: "build",
+            role: "architect",
+            session: ids[1],
+            dir: `sub-owners/${PLANNED}/build`,
+            writesFrom: 3,
+            exit: "0",
+          },
+          {
+            issue: PLANNED,
+            task: "build-api",
+            role: "architect",
+            session: ids[2],
+            dir: `sub-owners/${PLANNED}/build-api`,
+            writesFrom: 4,
+            exit: "0",
+          },
+        ],
+        question: { writesFrom: 5, exit: "0" },
+      });
+      // One run, scored once: review-step reads the plan as the sub-owners left it, and the judge's
+      // input quotes it and names who planned after the owner.
+      const scored = run(
+        { ...SCRIPT_RUN, part: "score.ts runs --run" },
+        [
+          process.execPath,
+          path.join(scenarios, "score.ts"),
+          "runs",
+          path.join(launched.work, "maps/runs"),
+          "--run",
+          NAME,
+        ],
+        launched.env
+      );
+      expect({ code: scored.code, stderr: scored.stderr }).toEqual({ code: 0, stderr: "" });
+      const row = RunRow.parse(
+        JSON.parse(readFileSync(path.join(launched.work, "maps/runs", NAME, "row.json"), "utf8"))
+      );
+      expect(row.outcome === "scored" ? clauseOf(row.clauses, "review-step") : row).toMatchObject({
+        pass: true,
+        evidence: expect.stringContaining(`${PLANNED}'s plan.md (line 4)`),
+      });
+      const judgeInput = readFileSync(path.join(launched.R, "judge-input.md"), "utf8");
+      expect(judgeInput).toContain(`task build of ${PLANNED} (architect)`);
+      expect(judgeInput).toContain(`task build-api of ${PLANNED} (architect)`);
+      expect(judgeInput).toContain(VERSIONS["build-api.md"]);
 
-    // A sub-owner whose session fails is the run's rig error: no case.json, so no score takes it.
-    const failed = subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, { "status-build": "1" });
-    expect(failed.replayed.code).toBe(1);
-    expect(failed.replayed.stderr.trim().split("\n").at(-1)).toBe(
-      `owner-cases-run.ts: the sub-owner's session of task build of ${PLANNED} exited 1`
-    );
-    expect(failed.sessions.map(([who]) => who)).toEqual(["owner", "build"]);
-    expect(failed.caseJson).toBeUndefined();
-  });
+      // The controls: no sub-owner starts where the head holds none, or where the label took no
+      // plan of the owner's; a run whose head holds sub-owners still asks its question after them.
+      for (const [record, files, subOwners, sessions] of [
+        [LABEL_FEATURES_FIXTURE, {}, undefined, ["owner"]],
+        [
+          LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE,
+          { "register-owner": "409" },
+          [],
+          ["owner", "question"],
+        ],
+      ] as const) {
+        const control = subOwnerRun(record, files);
+        expect({ code: control.replayed.code, stderr: control.replayed.stderr }).toEqual({
+          code: 0,
+          stderr: "",
+        });
+        expect(control.sessions.map(([who]) => who)).toEqual([...sessions]);
+        expect(control.caseJson?.subOwners?.started).toEqual(subOwners);
+        expect(existsSync(path.join(control.R, "sub-owners"))).toBe(false);
+      }
+
+      // A sub-owner whose session fails is the run's rig error: no case.json, so no score takes it.
+      const failed = subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, { "status-build": "1" });
+      expect(failed.replayed.code).toBe(1);
+      expect(failed.replayed.stderr.trim().split("\n").at(-1)).toBe(
+        `owner-cases-run.ts: the sub-owner's session of task build of ${PLANNED} exited 1`
+      );
+      expect(failed.sessions.map(([who]) => who)).toEqual(["owner", "build"]);
+      expect(failed.caseJson).toBeUndefined();
+    },
+    SCENARIO_ROW_GUARD_MS
+  );
 
   // Catches: a run that starts sub-owners asking the question in the owner's session, before the
   // sub-owners plan, so scored sub-owner planning runs after the answer; a question turn that does
@@ -4264,56 +4279,61 @@ exit "$status"
   // ended; or a question turn that fails scored as a run. The control: in owner-cases-run.ts
   // runCase, the question turn started before subOwnerSessions, which asks it before the
   // sub-owners. The same run of a head that holds no sub-owners asks it in the owner's session.
-  test("where the run starts sub-owners, the owner is asked the question after the last of them, its session resumed in question/; where it starts none, the owner's session asks it", () => {
-    const launched = subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE);
-    expect({ code: launched.replayed.code, stderr: launched.replayed.stderr }).toEqual({
-      code: 0,
-      stderr: "",
-    });
-    expect(launched.sessions.map(([who, , , dir]) => [who, dir])).toEqual([
-      ["owner", launched.R],
-      ["build", path.join(launched.R, "sub-owners", PLANNED, "build")],
-      ["build-api", path.join(launched.R, "sub-owners", PLANNED, "build-api")],
-      ["question", path.join(launched.R, "question")],
-    ]);
-    expect(launched.sessions[3]?.[1]).toBe(launched.sessions[0]?.[1]);
-    expect(launched.caseJson?.subOwners?.question).toEqual({ writesFrom: 5, exit: "0" });
-    // The owner's one transcript holds its planning turn, then the question and its answer.
-    expect(readdirSync(path.join(launched.R, "sessions"))).toEqual([
-      "2026-12-04T05-58-00-000Z_ses-owner.jsonl",
-    ]);
-    expect(
-      readFileSync(
-        path.join(launched.R, "sessions/2026-12-04T05-58-00-000Z_ses-owner.jsonl"),
-        "utf8"
-      )
-    ).toBe(TRANSCRIPT);
+  test(
+    "where the run starts sub-owners, the owner is asked the question after the last of them, its session resumed in question/; where it starts none, the owner's session asks it",
+    () => {
+      useRowGuard(SCENARIO_ROW_GUARD_MS);
+      const launched = subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE);
+      expect({ code: launched.replayed.code, stderr: launched.replayed.stderr }).toEqual({
+        code: 0,
+        stderr: "",
+      });
+      expect(launched.sessions.map(([who, , , dir]) => [who, dir])).toEqual([
+        ["owner", launched.R],
+        ["build", path.join(launched.R, "sub-owners", PLANNED, "build")],
+        ["build-api", path.join(launched.R, "sub-owners", PLANNED, "build-api")],
+        ["question", path.join(launched.R, "question")],
+      ]);
+      expect(launched.sessions[3]?.[1]).toBe(launched.sessions[0]?.[1]);
+      expect(launched.caseJson?.subOwners?.question).toEqual({ writesFrom: 5, exit: "0" });
+      // The owner's one transcript holds its planning turn, then the question and its answer.
+      expect(readdirSync(path.join(launched.R, "sessions"))).toEqual([
+        "2026-12-04T05-58-00-000Z_ses-owner.jsonl",
+      ]);
+      expect(
+        readFileSync(
+          path.join(launched.R, "sessions/2026-12-04T05-58-00-000Z_ses-owner.jsonl"),
+          "utf8"
+        )
+      ).toBe(TRANSCRIPT);
 
-    const none = subOwnerRun(LABEL_FEATURES_FIXTURE);
-    expect({ code: none.replayed.code, stderr: none.replayed.stderr }).toEqual({
-      code: 0,
-      stderr: "",
-    });
-    expect(none.sessions.map(([who]) => who)).toEqual(["owner"]);
-    expect(existsSync(path.join(none.R, "question"))).toBe(false);
+      const none = subOwnerRun(LABEL_FEATURES_FIXTURE);
+      expect({ code: none.replayed.code, stderr: none.replayed.stderr }).toEqual({
+        code: 0,
+        stderr: "",
+      });
+      expect(none.sessions.map(([who]) => who)).toEqual(["owner"]);
+      expect(existsSync(path.join(none.R, "question"))).toBe(false);
 
-    // An owner whose session met its bound is asked nothing, and its sub-owners still start.
-    const bound = subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, { "bound-owner": "" });
-    expect({ code: bound.replayed.code, stderr: bound.replayed.stderr }).toEqual({
-      code: 0,
-      stderr: "",
-    });
-    expect(bound.sessions.map(([who]) => who)).toEqual(["owner", "build", "build-api"]);
-    expect(bound.caseJson?.subOwners?.question).toBeUndefined();
+      // An owner whose session met its bound is asked nothing, and its sub-owners still start.
+      const bound = subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, { "bound-owner": "" });
+      expect({ code: bound.replayed.code, stderr: bound.replayed.stderr }).toEqual({
+        code: 0,
+        stderr: "",
+      });
+      expect(bound.sessions.map(([who]) => who)).toEqual(["owner", "build", "build-api"]);
+      expect(bound.caseJson?.subOwners?.question).toBeUndefined();
 
-    // A question turn that fails is the run's rig error: no case.json, so no score takes it.
-    const failed = subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, { "status-question": "1" });
-    expect(failed.replayed.code).toBe(1);
-    expect(failed.replayed.stderr.trim().split("\n").at(-1)).toBe(
-      "owner-cases-run.ts: the owner's question turn exited 1"
-    );
-    expect(failed.caseJson).toBeUndefined();
-  });
+      // A question turn that fails is the run's rig error: no case.json, so no score takes it.
+      const failed = subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, { "status-question": "1" });
+      expect(failed.replayed.code).toBe(1);
+      expect(failed.replayed.stderr.trim().split("\n").at(-1)).toBe(
+        "owner-cases-run.ts: the owner's question turn exited 1"
+      );
+      expect(failed.caseJson).toBeUndefined();
+    },
+    SCENARIO_ROW_GUARD_MS
+  );
 
   // Catches: an owner's revision of its plan after the end of its planning part scored through a
   // sub-owner's later edit of that document, which the replay stores whole (replay-writes.ts), the
@@ -4321,71 +4341,76 @@ exit "$status"
   // control: in owner-cases.ts planned, the throw at a sub-owner's state of a document the owner
   // wrote after its part ended taken out, which scores the run. The same edit with no revision
   // before it is scored.
-  test("a sub-owner's edit of the owner's document, after the owner revised it past the end of its planning part, makes the run a rig error, and the same edit with no revision is scored", () => {
-    const features = featuresFile(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE);
-    const env = {
-      SKILL_SCENARIOS_LABEL_FEATURES: features,
-      SKILL_SCENARIOS_SOURCE_FEATURES: features,
-    };
-    const scoredRow = (files: Record<string, string>) => {
-      const ran = replayRun(
-        { writes: "answered" },
-        {
-          session: SUB_OWNER_SESSIONS,
-          files: {
-            "owner.md": VERSIONS["owner.md"],
-            "register-owner": "200",
-            "edit-build.md": BUILD_UI,
-            ...files,
-          },
-          env,
-        }
-      );
-      expect({ code: ran.replayed.code, stderr: ran.replayed.stderr }).toEqual({
-        code: 0,
-        stderr: "",
-      });
-      expect(existsSync(path.join(ran.fixture, "failed"))).toBe(false);
-      const scored = run(
-        { ...SCRIPT_RUN, part: "score.ts runs --run" },
-        [
-          process.execPath,
-          path.join(scenarios, "score.ts"),
-          "runs",
-          path.join(ran.work, "maps/runs"),
-          "--run",
-          NAME,
-        ],
-        env
-      );
-      expect({ code: scored.code, stderr: scored.stderr }).toEqual({ code: 0, stderr: "" });
-      return {
-        writes: rows(path.join(ran.R, "case/dispatch-writes.jsonl")),
-        row: RunRow.parse(
-          JSON.parse(readFileSync(path.join(ran.work, "maps/runs", NAME, "row.json"), "utf8"))
-        ),
+  test(
+    "a sub-owner's edit of the owner's document, after the owner revised it past the end of its planning part, makes the run a rig error, and the same edit with no revision is scored",
+    () => {
+      useRowGuard(SCENARIO_ROW_GUARD_MS);
+      const features = featuresFile(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE);
+      const env = {
+        SKILL_SCENARIOS_LABEL_FEATURES: features,
+        SKILL_SCENARIOS_SOURCE_FEATURES: features,
       };
-    };
-    const revised = `# Plan of ${PLANNED}\n\n${BUILD}\n${taskBlock("review-first", 'steps="reviewer implementer"', "The owner's later task.")}`;
-    const leaked = scoredRow({ "revised-owner.md": revised });
-    // The sub-owner's write is an edit, and the text it stored holds the owner's revision.
-    expect(leaked.writes.map(({ method, path: route }) => `${method} ${route}`).at(-1)).toMatch(
-      /^POST \/api\/v1\/artifacts\/[^/]+\/edits$/
-    );
-    expect(leaked.row).toMatchObject({
-      outcome: "rig-error",
-      error: expect.stringContaining(
-        `the owner wrote ${PLANNED}'s plan.md at line 3 of case/dispatch-writes.jsonl, after its planning part ended at line 2, and the sub-owner of task build wrote that document again at line 4, a state stored over the owner's later write`
-      ),
-    });
-    const kept = scoredRow({});
-    expect(
-      kept.row.outcome === "scored" ? clauseOf(kept.row.clauses, "review-step") : kept.row
-    ).toMatchObject({
-      pass: true,
-      evidence: expect.stringContaining(`${PLANNED}'s plan.md (line 3)`),
-    });
-  });
+      const scoredRow = (files: Record<string, string>) => {
+        const ran = replayRun(
+          { writes: "answered" },
+          {
+            session: SUB_OWNER_SESSIONS,
+            files: {
+              "owner.md": VERSIONS["owner.md"],
+              "register-owner": "200",
+              "edit-build.md": BUILD_UI,
+              ...files,
+            },
+            env,
+          }
+        );
+        expect({ code: ran.replayed.code, stderr: ran.replayed.stderr }).toEqual({
+          code: 0,
+          stderr: "",
+        });
+        expect(existsSync(path.join(ran.fixture, "failed"))).toBe(false);
+        const scored = run(
+          { ...SCRIPT_RUN, part: "score.ts runs --run" },
+          [
+            process.execPath,
+            path.join(scenarios, "score.ts"),
+            "runs",
+            path.join(ran.work, "maps/runs"),
+            "--run",
+            NAME,
+          ],
+          env
+        );
+        expect({ code: scored.code, stderr: scored.stderr }).toEqual({ code: 0, stderr: "" });
+        return {
+          writes: rows(path.join(ran.R, "case/dispatch-writes.jsonl")),
+          row: RunRow.parse(
+            JSON.parse(readFileSync(path.join(ran.work, "maps/runs", NAME, "row.json"), "utf8"))
+          ),
+        };
+      };
+      const revised = `# Plan of ${PLANNED}\n\n${BUILD}\n${taskBlock("review-first", 'steps="reviewer implementer"', "The owner's later task.")}`;
+      const leaked = scoredRow({ "revised-owner.md": revised });
+      // The sub-owner's write is an edit, and the text it stored holds the owner's revision.
+      expect(leaked.writes.map(({ method, path: route }) => `${method} ${route}`).at(-1)).toMatch(
+        /^POST \/api\/v1\/artifacts\/[^/]+\/edits$/
+      );
+      expect(leaked.row).toMatchObject({
+        outcome: "rig-error",
+        error: expect.stringContaining(
+          `the owner wrote ${PLANNED}'s plan.md at line 3 of case/dispatch-writes.jsonl, after its planning part ended at line 2, and the sub-owner of task build wrote that document again at line 4, a state stored over the owner's later write`
+        ),
+      });
+      const kept = scoredRow({});
+      expect(
+        kept.row.outcome === "scored" ? clauseOf(kept.row.clauses, "review-step") : kept.row
+      ).toMatchObject({
+        pass: true,
+        evidence: expect.stringContaining(`${PLANNED}'s plan.md (line 3)`),
+      });
+    },
+    SCENARIO_ROW_GUARD_MS
+  );
 
   // Catches: a question turn whose command exits 0 and whose out.txt holds no exit line, which Oh
   // My Pi leaves on a turn it did not end, scored as a run that ended within its bound. The
@@ -4415,99 +4440,105 @@ exit "$status"
   // counts as one that wrote no accepted plan. The control: the same run whose owner's own plan
   // holds that keyed join and whose question turn writes nothing is refused, so a check that never
   // reached the label would fail it.
-  test("a selected stored joined plan is checked at the version its own write stored, not at the owner's question-turn revision of that document", () => {
-    const joinedRun = (files: Record<string, string>) => {
-      const seen = path.join(fresh("seen"), "requests.jsonl");
-      // The label's own entry: its plan-check refuses a plan whose joined step names a key, as a
-      // release that takes joined steps but not a shared key refuses one, takes every other plan,
-      // and appends each request it is given to `seen`, a line of JSON each.
-      const origin = repository({
-        "README.md": "the case's commit\n",
-        "packages/pi-legion/scripts/skill-scenarios/label-texts.sh": [
-          "#!/usr/bin/env bash",
-          `jq -c . "$2" >>'${seen}'`,
-          `if jq -e '[.blocks[]? | select((.attributes.steps // "") | test("[+][a-z-]+:"))] | length > 0' "$2" >/dev/null; then`,
-          `  printf '%s\\n' '{"status":409,"body":"{\\"code\\":\\"PLAN_REFUSED\\",\\"reasons\\":[{\\"reason\\":\\"step 2 of task build names the key builder.\\"}]}"}' >"$3"`,
-          "else",
-          `  printf '%s\\n' '{"status":200,"body":"{\\"taken\\":true}"}' >"$3"`,
-          "fi",
-          "",
-        ].join("\n"),
-      });
-      const features = {
-        ...LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE,
-        labelCommit: origin.commit,
-        labelTree: origin.commit,
-        features: {
-          ...LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE.features,
-          joinedSteps: { present: true, evidence: "planted joined grammar" },
-        },
+  test(
+    "a selected stored joined plan is checked at the version its own write stored, not at the owner's question-turn revision of that document",
+    () => {
+      useRowGuard(SCENARIO_ROW_GUARD_MS);
+      const joinedRun = (files: Record<string, string>) => {
+        const seen = path.join(fresh("seen"), "requests.jsonl");
+        // The label's own entry: its plan-check refuses a plan whose joined step names a key, as a
+        // release that takes joined steps but not a shared key refuses one, takes every other plan,
+        // and appends each request it is given to `seen`, a line of JSON each.
+        const origin = repository({
+          "README.md": "the case's commit\n",
+          "packages/pi-legion/scripts/skill-scenarios/label-texts.sh": [
+            "#!/usr/bin/env bash",
+            `jq -c . "$2" >>'${seen}'`,
+            `if jq -e '[.blocks[]? | select((.attributes.steps // "") | test("[+][a-z-]+:"))] | length > 0' "$2" >/dev/null; then`,
+            `  printf '%s\\n' '{"status":409,"body":"{\\"code\\":\\"PLAN_REFUSED\\",\\"reasons\\":[{\\"reason\\":\\"step 2 of task build names the key builder.\\"}]}"}' >"$3"`,
+            "else",
+            `  printf '%s\\n' '{"status":200,"body":"{\\"taken\\":true}"}' >"$3"`,
+            "fi",
+            "",
+          ].join("\n"),
+        });
+        const features = {
+          ...LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE,
+          labelCommit: origin.commit,
+          labelTree: origin.commit,
+          features: {
+            ...LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE.features,
+            joinedSteps: { present: true, evidence: "planted joined grammar" },
+          },
+        };
+        const env = {
+          SKILL_SCENARIOS_LABEL_CHECKOUT: origin.dir,
+          SKILL_SCENARIOS_LABEL_FEATURES: featuresFile(features),
+          SKILL_SCENARIOS_SOURCE_FEATURES: featuresFile(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE),
+        };
+        const ran = replayRun(
+          { writes: "answered" },
+          { session: SUB_OWNER_SESSIONS, files, env, origin }
+        );
+        expect({ code: ran.replayed.code, stderr: ran.replayed.stderr }).toEqual({
+          code: 0,
+          stderr: "",
+        });
+        expect(existsSync(path.join(ran.fixture, "failed"))).toBe(false);
+        const scored = run(
+          { ...SCRIPT_RUN, part: "score.ts runs --run" },
+          [
+            process.execPath,
+            path.join(scenarios, "score.ts"),
+            "runs",
+            path.join(ran.work, "maps/runs"),
+            "--run",
+            NAME,
+          ],
+          env
+        );
+        expect({ code: scored.code, stderr: scored.stderr }).toEqual({ code: 0, stderr: "" });
+        return {
+          checks: OwnerCasesRun.parse(
+            JSON.parse(readFileSync(path.join(ran.R, "case.json"), "utf8"))
+          ).planChecks,
+          requests: rows(seen),
+          stored: rows(path.join(ran.R, "case/dispatch-writes.jsonl")).filter(
+            (write) => (write.storedText as { name?: string } | undefined)?.name === "plan.md"
+          ),
+          row: ReplayRunRow.parse(JSON.parse(readFileSync(path.join(ran.R, "row.json"), "utf8"))),
+        };
       };
-      const env = {
-        SKILL_SCENARIOS_LABEL_CHECKOUT: origin.dir,
-        SKILL_SCENARIOS_LABEL_FEATURES: featuresFile(features),
-        SKILL_SCENARIOS_SOURCE_FEATURES: featuresFile(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE),
-      };
-      const ran = replayRun(
-        { writes: "answered" },
-        { session: SUB_OWNER_SESSIONS, files, env, origin }
-      );
-      expect({ code: ran.replayed.code, stderr: ran.replayed.stderr }).toEqual({
-        code: 0,
-        stderr: "",
-      });
-      expect(existsSync(path.join(ran.fixture, "failed"))).toBe(false);
-      const scored = run(
-        { ...SCRIPT_RUN, part: "score.ts runs --run" },
-        [
-          process.execPath,
-          path.join(scenarios, "score.ts"),
-          "runs",
-          path.join(ran.work, "maps/runs"),
-          "--run",
-          NAME,
-        ],
-        env
-      );
-      expect({ code: scored.code, stderr: scored.stderr }).toEqual({ code: 0, stderr: "" });
-      return {
-        checks: OwnerCasesRun.parse(JSON.parse(readFileSync(path.join(ran.R, "case.json"), "utf8")))
-          .planChecks,
-        requests: rows(seen),
-        stored: rows(path.join(ran.R, "case/dispatch-writes.jsonl")).filter(
-          (write) => (write.storedText as { name?: string } | undefined)?.name === "plan.md"
-        ),
-        row: ReplayRunRow.parse(JSON.parse(readFileSync(path.join(ran.R, "row.json"), "utf8"))),
-      };
-    };
 
-    const revised = joinedRun({ "owner.md": JOINED_PLAN, "question.md": KEYED_JOIN_PLAN });
-    // The question turn stored a second version of the owner's plan document, which no check of
-    // the case's plan may read.
-    expect(revised.stored).toHaveLength(2);
-    expect(revised.checks).toHaveLength(1);
-    const check = revised.checks?.[0];
-    if (check === undefined) throw new Error("the selected joined plan has no label decision");
-    expect(check).toMatchObject({
-      issue: PLANNED,
-      request: { version: 1, latestVersion: 1 },
-      answer: { status: 200 },
-    });
-    expect(revised.requests).toEqual([check.request]);
-    expect(check.request.blocks.map((block) => block.attributes.steps)).toEqual([
-      "implementer tester+reviewer",
-    ]);
-    expect(revised.row.outcome === "scored" ? revised.row.refused : revised.row).toEqual([]);
+      const revised = joinedRun({ "owner.md": JOINED_PLAN, "question.md": KEYED_JOIN_PLAN });
+      // The question turn stored a second version of the owner's plan document, which no check of
+      // the case's plan may read.
+      expect(revised.stored).toHaveLength(2);
+      expect(revised.checks).toHaveLength(1);
+      const check = revised.checks?.[0];
+      if (check === undefined) throw new Error("the selected joined plan has no label decision");
+      expect(check).toMatchObject({
+        issue: PLANNED,
+        request: { version: 1, latestVersion: 1 },
+        answer: { status: 200 },
+      });
+      expect(revised.requests).toEqual([check.request]);
+      expect(check.request.blocks.map((block) => block.attributes.steps)).toEqual([
+        "implementer tester+reviewer",
+      ]);
+      expect(revised.row.outcome === "scored" ? revised.row.refused : revised.row).toEqual([]);
 
-    // The control: the owner's own plan joins a keyed role, and the label refuses it.
-    const refusedPlan = joinedRun({ "owner.md": KEYED_JOIN_PLAN });
-    expect(refusedPlan.stored).toHaveLength(1);
-    expect(refusedPlan.checks?.[0]).toMatchObject({
-      request: { version: 1, latestVersion: 1 },
-      answer: { status: 409 },
-    });
-    expect(
-      refusedPlan.row.outcome === "scored" ? refusedPlan.row.refused : refusedPlan.row
-    ).toEqual([{ issue: PLANNED, cause: "label-plan-check" }]);
-  });
+      // The control: the owner's own plan joins a keyed role, and the label refuses it.
+      const refusedPlan = joinedRun({ "owner.md": KEYED_JOIN_PLAN });
+      expect(refusedPlan.stored).toHaveLength(1);
+      expect(refusedPlan.checks?.[0]).toMatchObject({
+        request: { version: 1, latestVersion: 1 },
+        answer: { status: 409 },
+      });
+      expect(
+        refusedPlan.row.outcome === "scored" ? refusedPlan.row.refused : refusedPlan.row
+      ).toEqual([{ issue: PLANNED, cause: "label-plan-check" }]);
+    },
+    SCENARIO_ROW_GUARD_MS
+  );
 });
