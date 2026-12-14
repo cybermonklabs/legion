@@ -69,8 +69,9 @@ func TestAPlanInAnyOrderRunsToDone(t *testing.T) {
 
 // implementAfterTheTestersFail is the walk's implementer taking the task the tester's failed
 // verdict returned to it: the claim that implemented the task takes it in the session it
-// registered, with no launch after its first, and its task names the tester's handoff record and
-// the verdict fail. It implements again, and the task moves on to its reviewer.
+// registered, with no launch after its first, and its task names the tester's handoff record the
+// daemon wrote for the tester's session, and the verdict fail. It implements again, and the task
+// moves on to its reviewer.
 func (r *ownerStepsRig) implementAfterTheTestersFail() {
 	t := r.t
 	t.Helper()
@@ -82,8 +83,8 @@ func (r *ownerStepsRig) implementAfterTheTestersFail() {
 	implementer := r.worker(claim.RoleImplementer)
 	told := implementer.take().Message
 	for _, want := range []string{
-		fmt.Sprintf("Handoff: test version %d (dispatch handoff-read --issue %s --phase test --version %d);", tested.HandoffVersion, r.key, tested.HandoffVersion),
-		fmt.Sprintf("the newest version of that record: dispatch handoff-read --issue %s --phase test.", r.key),
+		fmt.Sprintf("Handoff: test version %d (dispatch handoff-read --issue %s --phase test --version %d), written for the tester's session %s.",
+			tested.HandoffVersion, r.key, tested.HandoffVersion, tested.HandoffSession),
 		"Tester's verdict: fail.",
 	} {
 		if !strings.Contains(told, want) {

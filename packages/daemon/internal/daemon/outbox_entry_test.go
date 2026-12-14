@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -544,7 +545,7 @@ func TestAHeldPhasesRetryReachesAWorkerThatFinishedTheEntrysTask(t *testing.T) {
 // What the claim standing below its row then gives the worker is the rest of this case. The
 // tester's completion of entry 1 is refused 409 HANDOFF_STALE_ENTRY with nothing recorded, and
 // the refusal queues the task of entry 2, the entry the phase is on, to this claim
-// (intake.StaleEntryInstruction): one start row carrying the task the tester's run names. The
+// (coreworkflow.StaleEntryInstruction): one start row carrying the task the tester's run names. The
 // admission pass writes no second row, while that task waits for the turn on entry 1 or after the
 // turn ends. Once the turn ends and the delivery is retired, that row gives the worker entry 2's
 // task. The worker takes it, and the completion it reports in its turn is the one the daemon
@@ -703,7 +704,7 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 		"HANDOFF_STALE_ENTRY",
 		"this completion is of entry 1, which is 1 behind the entry 2 the phase is on",
 		"nothing was recorded",
-		intake.StaleEntryInstruction,
+		coreworkflow.StaleEntryInstruction,
 	} {
 		if !strings.Contains(refusal, want) {
 			t.Fatalf("the refusal = %s, want it to say %q", refusal, want)
