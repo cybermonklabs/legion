@@ -26,8 +26,8 @@ readonly temporary_dir
 trap 'rm -rf "$temporary_dir"' EXIT
 mkdir -p "${temporary_dir}/bin"
 
-readonly pinned="ghcr.io/cybermonklabs/legion/ci@sha256:f1287bb73e2ff32caddfe5377fc76e530e10a2811d9e0f8f6769ed61bde4fd83"
-readonly pinned_id="sha256:f1287bb73e2ff32caddfe5377fc76e530e10a2811d9e0f8f6769ed61bde4fd83"
+readonly pinned="ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6"
+readonly pinned_id="sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6"
 # The image an older version of dev-postgres.sh pinned: pgvector on PostgreSQL 16.
 readonly old_pin="pgvector/pgvector@sha256:7b822b0aac60967beb1ea5e576b8602c94c300a157d187f385ae3e0da199b90a"
 readonly old_pin_id="sha256:7b822b0aac60967beb1ea5e576b8602c94c300a157d187f385ae3e0da199b90a"
@@ -122,13 +122,20 @@ else
   printf 'PASS: a stopped dispatch-pg on the pinned image: started, not recreated\n'
 fi
 
-# An old stopped container on the same image may have been created before the launch flag was
-# required. It must not be started on the image's compression-on default.
+# A stopped container on the pinned image whose command lacks the compression-off flag
+# must not be started on the image's compression-on default.
 run_case FAKE_RUNNING=false FAKE_COMMAND='["postgres"]'
 if [ "$status" -eq 0 ] || grep -q '^start ' "$calls" || ! grep -q 'created without pg_textsearch.compress_segments=off' "$err"; then
   fail "a stopped dispatch-pg without the compression flag: refused without starting"
 else
   printf 'PASS: a stopped dispatch-pg without the compression flag is refused without starting\n'
+fi
+
+run_case FAKE_RUNNING=false FAKE_COMMAND='["postgres","prefix-pg_textsearch.compress_segments=off"]'
+if [ "$status" -eq 0 ] || grep -q '^start ' "$calls" || ! grep -q 'created without pg_textsearch.compress_segments=off' "$err"; then
+  fail "a stopped dispatch-pg with only a flag substring: refused without starting"
+else
+  printf 'PASS: a stopped dispatch-pg with only a flag substring is refused without starting\n'
 fi
 
 # A stopped dispatch-pg on the pinned image with both libraries and an extra one: start it,
