@@ -76,12 +76,6 @@ func convergeRows() []convergeRow {
 			why:     "a role with no claim row was given nothing, so it is behind every entry its run stands on, and the start creates the claim (workflow.StartOrOwe)",
 		},
 		{
-			name: "a released claim behind its entry", root: "LEGION-904", key: "LEGION-905", stands: phase.Testing,
-			claimed: true, state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByReleased,
-			given: seededEntry - 1, started: true,
-			why: "no wake is armed for work the released claim was never given, so sending that entry's task is what brings its pod back",
-		},
-		{
 			name: "a claim level with its entry", root: "LEGION-910", key: "LEGION-911", stands: phase.Testing,
 			flipRoot: "LEGION-912", flipKey: "LEGION-913", flip: func(r *convergeRow) { r.given, r.started = seededEntry-1, true },
 			claimed: true, state: supervise.StateWorking, given: seededEntry,
@@ -108,12 +102,6 @@ func convergeRows() []convergeRow {
 			flip:    func(r *convergeRow) { r.suspendedBy, r.started = supervise.SuspendedByDaemon, true },
 			claimed: true, state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByOperator, given: seededEntry - 1,
 			why: "this row changes suspended_by alone, from the daemon to the operator: a suspension that holds for the operator is woken by no start the daemon queues (supervise's RuleHolds), so only their own resume starts it",
-		},
-		{
-			name: "a released claim level with its entry", root: "LEGION-930", key: "LEGION-931", stands: phase.Testing,
-			flipRoot: "LEGION-932", flipKey: "LEGION-933", flip: func(r *convergeRow) { r.given, r.started = seededEntry-1, true },
-			claimed: true, state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByReleased, given: seededEntry,
-			why: "this row changes the entry the claim was given alone, to its row's own: the released pod holds that entry's work and its wake is what brings it back",
 		},
 		{
 			name: "a member of a tree that lingers", root: "LEGION-934", key: "LEGION-935", stands: phase.Testing,

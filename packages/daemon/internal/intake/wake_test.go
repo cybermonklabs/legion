@@ -121,10 +121,9 @@ func TestDecodeTheListenerWakeReport(t *testing.T) {
 			want:    ListenerWake{Kind: ListenerWakeFollowed, Session: "session-1", At: at, Report: "wake-1"},
 		},
 		{
-			name:    "the listener's liveness report",
+			name:    "the listener's liveness report, which only an earlier release reads",
 			source:  "envoy",
 			payload: `{"kind":"listener_ready","at":` + strconv.FormatInt(millis, 10) + `}`,
-			want:    ListenerWake{Kind: ListenerWakeReady, At: at, Report: "wake-1"},
 		},
 		{name: "a role message naming no role", source: "envoy", payload: `{"kind":"role_message","at":` + strconv.FormatInt(millis, 10) + `}`},
 		{name: "an agent message naming no session", source: "envoy", payload: `{"kind":"agent_message","at":` + strconv.FormatInt(millis, 10) + `}`},

@@ -1321,30 +1321,6 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		}
 	})
 
-	// The second parent: the daemon released its implementer's idle pod, so the claim is suspended
-	// by the release with its session kept. The pass moves the parent and queues the R10 message
-	// to that implementer on the role-message lane; the move touches no claim. The wake is the
-	// outbox's: its phase-ended executor (daemon's outbox.phaseEnded) calls wakeForDelivery
-	// before it publishes, which finds the claim released, takes a pods.WakeDelivery resume
-	// (store.TakePodWake, one pod_resumes row) and resumes the claim, the row waiting on its backoff
-	// for the pod. The admission package cannot run that executor; the daemon's
-	// TestAHookPromptForAReleasedPodWakesItAndWaits drives that same wakeForDelivery call for a hook
-	// prompt to a released implementer and reads its one delivery wake.
-	t.Run("an implementer whose pod the daemon released for idleness is sent the message that wakes it", func(t *testing.T) {
-		pool := migratedPool(t)
-		admission := pwAdmission(t, 2)
-		token := pwMidPhase(t, pool, spParent, phase.Implementing, supervise.StateSuspended, supervise.SuspendedByReleased)
-		seedMirrorChild(t, pool, spChild, "todo", spParent)
-
-		spPass(t, pool, admission)
-
-		wait := pwHeld(t, pool, spParent, phase.Implementing, "the admission pass stopped the implementer's implementing phase", spChild+" (todo)")
-		pwToldR10(t, pwPayloads[record.PhaseEnded](t, pool, spParent), claim.RoleImplementer, phase.Implementing, wait.Reason, nil)
-		if state, by := pwClaimState(t, pool, token); state != supervise.StateSuspended || by != supervise.SuspendedByReleased {
-			t.Fatalf("the implementer's claim = %s by %q, want it released still, for the message's delivery to wake", state, by)
-		}
-	})
-
 	// The fourth parent: its implementer is in a turn at the pass. It moves the same way: its slot
 	// is freed, it is sent the R10 message, and its completion of the ended phase is refused.
 	t.Run("an implementer in a turn at the pass", func(t *testing.T) {

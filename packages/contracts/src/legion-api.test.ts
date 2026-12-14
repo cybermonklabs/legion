@@ -76,8 +76,6 @@ import {
   LegionReadyForUpdateRequest,
   LegionReadyRequest,
   LegionRegisterResponse,
-  LegionReleaseRecordsRequest,
-  LegionReleaseRecordsResponse,
   LegionRootCloseRequest,
   LegionSessionActivity,
   LegionSignOffRequest,
@@ -260,9 +258,6 @@ const schemas: Record<string, z.ZodType> = {
   // `claim.TurnOutcomeResponse`: what a producer's report of one turn comes back as, the run of
   // refused turns the claim now ends with (`LegionTurnOutcomeResponse` says what `failed` holds).
   "turn-outcome.json": LegionTurnOutcomeResponse,
-  // What a pod reads of its deployment's idle release: every release, resume and hold of the
-  // window it named (`api.ReleaseRecordsResponse`).
-  "release-records.json": LegionReleaseRecordsResponse,
   // What a session reads at the end of its turn of what its claim owes now (`api.OwedResponse`):
   // the reminder renders the `work` phrase and names no work of its own.
   "owed.json": LegionOwedResponse,
@@ -303,14 +298,13 @@ const schemas: Record<string, z.ZodType> = {
   "task-stop.json": LegionEmptyResponse,
   // The project pause (contract 178), each written from what the route itself answers
   // (internal/api's TestPauseRouteGoldens): the pause a pause began, the pause a resume ended
-  // with how many held rows it let out, and every refusal. A blank reason is the plain refusal;
-  // the others name something beside the sentence: the setting that turns the pause off (none
-  // from a daemon that runs no workflow), the pause that stands for a second pause and for a turn
-  // refused while the project is paused, and the last pause for a resume of a project that runs.
+  // with how many held rows it let out, and every refusal. A blank reason is the plain refusal; a
+  // pause asked of a daemon that runs no workflow names nothing beside its sentence; the others
+  // name the pause that stands for a second pause and for a turn refused while the project is
+  // paused, and the last pause for a resume of a project that runs.
   "project-pause.json": LegionProjectPauseResponse,
   "project-resume.json": LegionProjectResumeResponse,
   "project-pause-reason-required.json": LegionErrorResponse,
-  "project-pause-unavailable.json": LegionPauseFailureResponse,
   "project-pause-no-workflow.json": LegionPauseFailureResponse,
   "project-pause-refused.json": LegionPauseFailureResponse,
   "project-paused.json": LegionPauseFailureResponse,
@@ -688,11 +682,10 @@ test("every message of a Go-written run parses to a value equal to its payload, 
   expect(messages).toBeGreaterThan(0);
 });
 
-// The other direction of those gates, and the hole a merge opened in them: the cases above walk
-// the goldens, so an answer schema no golden names is walked by nothing and a Go field it gains is
-// dropped in silence — which is what `LegionReleaseRecordsResponse` was between the merge that
-// brought it and the fixture above. Every answer schema the module exports must therefore be the
-// schema of some golden, and the roster is derived (`exportedSchemas`), so the next answer
+// The other direction of those gates: the cases above walk the goldens, so an answer schema no
+// golden names is walked by nothing and a Go field it gains is dropped in silence. Every answer
+// schema the module exports must therefore be the schema of some golden, and the roster is
+// derived (`exportedSchemas`), so the next answer
 // schema added with no fixture fails here by its own name. `LegionEmptyResponse` is the schema
 // of the fact-route goldens, so it is a value of the map once per fact route and passes as any
 // other does. A message schema is held the same way, by the golden whose envelopes carry its
@@ -745,7 +738,6 @@ const RECORD_SCHEMAS: Record<string, readonly z.ZodType[]> = {
   health: [LegionHealthResponse],
   "register-controller": [LegionControllerRegisterResponse],
   "controller-notice": [LegionControllerNoticeResponse],
-  "release-records": [LegionReleaseRecordsResponse],
   grant: [LegionGrantResponse],
   "handoff-complete": [LegionHandoffCompleteResponse],
   "empty-object": [LegionEmptyResponse],
@@ -1745,7 +1737,7 @@ test("the state golden carries an issue's repository correction and the change s
   expect(parses()).toBeFalse();
 });
 
-// Contract 246: the state golden carries LEGION-219, whose quiet pod the idle rule has held for
+// Contract 246: the state golden carries LEGION-219, whose quiet pod a pod rule has held for
 // background work since the evening before: the reason in the rule's own word, the first and the
 // newest pass of the streak, and the kind the session reported. An issue whose pod no hold stands
 // on carries no key at all, as does every issue of the body served a caller before 246, so the
@@ -2756,7 +2748,7 @@ test("every request the plugin sends parses and names its required fields", () =
     ["ready", LegionReadyRequest, ready],
     ["ready for update", LegionReadyForUpdateRequest, readyForUpdate],
     ["capability report", LegionCapabilityReport, report],
-    // The claim wire's activity report and the window a pod reads its release records over.
+    // The claim wire's activity report.
     ["activity", LegionActivityRequest, activityRequest],
     ["activity report", LegionSessionActivity, activity],
     [
@@ -2766,15 +2758,6 @@ test("every request the plugin sends parses and names its required fields", () =
         claimToken: "legion-legion-legion-208-tester",
         sessionId: "ses_tester_208",
         secret: CLAIM_SECRET,
-      },
-    ],
-    [
-      "release records",
-      LegionReleaseRecordsRequest,
-      {
-        claimToken: "legion-legion-legion-208-implementer",
-        secret: CLAIM_SECRET,
-        since: "2026-11-01T12:00:00Z",
       },
     ],
     // The controller's confirmation of the release of an issue pod that no path can read (the
@@ -3687,9 +3670,9 @@ test("the ready golden carries the session's capability report", () => {
   expect(LegionReadyRequest.safeParse(withoutReport).success).toBeTrue();
 });
 
-// The idle rule reads these three values of a session and nothing else, so each is held here: the
-// moment of the reading, whether work of the session's own was running and what kinds, and the
-// armed wake, which is null when no reminder is armed.
+// The daemon's pod rules read these three values of a session and nothing else, so each is held
+// here: the moment of the reading, whether work of the session's own was running and what kinds,
+// and the armed wake, which is null when no reminder is armed.
 test("a session's activity report carries its reading, its work and its wake", () => {
   const report = {
     claimToken: "legion-legion-legion-208-implementer",
@@ -3726,128 +3709,6 @@ test("a session's activity report carries its reading, its work and its wake", (
   expect(LegionActivityRequest.safeParse(badAt).success).toBeFalse();
   // No generation: the secret is the whole fence, and an added key is refused.
   expect(LegionActivityRequest.safeParse({ ...report, generation: 3 }).success).toBeFalse();
-});
-
-// What a pod reads of its deployment's idle release: a release with the roles it suspended and
-// the bundle it saved, the wake that ended it with the stamps observed so far, and a pod the rule
-// kept with the reason it read. The three lists are always present, so a window with nothing in
-// it is readable without a missing-key check.
-test("the release records carry a release, a resume and a hold", () => {
-  const records = {
-    releases: [
-      {
-        id: 1,
-        issue: "LEGION-208",
-        generation: 3,
-        roles: ["implementer", "tester"],
-        at: "2026-11-01T12:00:00Z",
-        bundleBytes: 4096,
-      },
-    ],
-    resumes: [
-      {
-        id: 1,
-        release: 1,
-        issue: "LEGION-208",
-        role: "implementer",
-        kind: "delivery",
-        at: "2026-11-01T12:30:00Z",
-        podReadyAt: "2026-11-01T12:31:00Z",
-        stuck: false,
-      },
-    ],
-    holds: [
-      {
-        id: 1,
-        issue: "LEGION-209",
-        reason: "background_work",
-        detail: "subagent",
-        firstAt: "2026-11-01T12:50:00Z",
-        at: "2026-11-01T13:00:00Z",
-        passes: 11,
-      },
-    ],
-  };
-  expect(LegionReleaseRecordsResponse.safeParse(records).success).toBeTrue();
-
-  const empty = { releases: [], resumes: [], holds: [] };
-  expect(LegionReleaseRecordsResponse.safeParse(empty).success).toBeTrue();
-
-  const nothingSaved = {
-    ...records,
-    releases: [{ ...records.releases[0], roles: [], bundleBytes: 0 }],
-    resumes: [{ ...records.resumes[0], release: 0 }],
-  };
-  expect(LegionReleaseRecordsResponse.safeParse(nothingSaved).success).toBeTrue();
-
-  // A list left out, a negative bundle and an unobserved stamp sent as null rather than left out
-  // are each refused. A key no schema names is not: this answer strips one, as every answer-side
-  // shape does, and the drift gate above is what sees a Go field with no line here.
-  const noHolds = { releases: records.releases, resumes: records.resumes };
-  expect(LegionReleaseRecordsResponse.safeParse(noHolds).success).toBeFalse();
-  const negative = { ...records, releases: [{ ...records.releases[0], bundleBytes: -1 }] };
-  expect(LegionReleaseRecordsResponse.safeParse(negative).success).toBeFalse();
-  const nulled = { ...records, resumes: [{ ...records.resumes[0], firstTurnAt: null }] };
-  expect(LegionReleaseRecordsResponse.safeParse(nulled).success).toBeFalse();
-});
-
-// A wake a project pause held (contract 178): the golden's third resume carries the pause that
-// held it and pairs with no release, so a reader of these records counts it apart from the wakes
-// of released pods. A wake no pause held carries no `pause` at all, and a `pause` that is no
-// pause's id is refused.
-test("the release records golden marks the wake a pause held", () => {
-  const records = LegionReleaseRecordsResponse.parse(fixture("release-records.json"));
-  expect(records.resumes.map((resume) => [resume.id, resume.release, resume.pause])).toEqual([
-    [201, 101, undefined],
-    [202, 0, undefined],
-    [203, 0, 7],
-  ]);
-
-  const body = fixture("release-records.json") as { resumes: Record<string, unknown>[] };
-  const held = body.resumes[2];
-  if (held === undefined) {
-    throw new Error("release-records fixture lacks its held resume");
-  }
-  for (const refused of [0, -7, 1.5, "7", null]) {
-    held.pause = refused;
-    expect(LegionReleaseRecordsResponse.safeParse(body).success, `${refused}`).toBeFalse();
-  }
-});
-
-// The request a pod sends to read them: its claim, that claim's secret and the window's start,
-// in the body. The secret is a credential, so the route is a POST — a query string reaches every
-// proxy and access log between the pod and the daemon — and the window is required, since the
-// whole table is not an answer.
-test("the release records are read with the claim credential in the body", () => {
-  const request = {
-    claimToken: "legion-legion-legion-208-implementer",
-    secret: CLAIM_SECRET,
-    since: "2026-11-01T12:00:00Z",
-  };
-  expect(LegionReleaseRecordsRequest.safeParse(request).error?.issues ?? []).toEqual([]);
-
-  for (const missing of ["claimToken", "secret", "since"]) {
-    const without: Record<string, unknown> = { ...request };
-    delete without[missing];
-    expect(LegionReleaseRecordsRequest.safeParse(without).success, missing).toBeFalse();
-  }
-  expect(
-    LegionReleaseRecordsRequest.safeParse({ ...request, since: "yesterday" }).success
-  ).toBeFalse();
-  // The session sends `since`, and the daemon decodes it with Go's `time.Parse(time.RFC3339, …)`,
-  // which refuses a time with no seconds. The field is a `LegionInstant`, which refuses every
-  // string that parse refuses and a few more besides, so the plugin never sends one the daemon
-  // would answer for after a round trip.
-  expect(
-    LegionReleaseRecordsRequest.safeParse({ ...request, since: "2026-11-01T12:00Z" }).success
-  ).toBeFalse();
-  expect(
-    LegionReleaseRecordsRequest.safeParse({ ...request, since: "2026-11-01T12:00:00.5+02:00" })
-      .success
-  ).toBeTrue();
-  expect(
-    LegionReleaseRecordsRequest.safeParse({ ...request, sessionId: "ses" }).success
-  ).toBeFalse();
 });
 
 // What a session reads of what its claim owes: a phrase when something is owed, and nothing when
@@ -4965,8 +4826,8 @@ test("the state goldens carry the pause that stands and the last pause, and both
 // end is read rather than refused. What is refused is a field of a type the contract does not
 // describe, and a controller's entry with no session: the actor view is the state's own, whose
 // session the read set names at every path that reaches it. Each refusal names what its code
-// names beside its sentence, and nothing else: the setting that turns the pause off, the pause
-// that stands, or the last pause. The daemon client reads a refusal through the plain refusal
+// names beside its sentence, and nothing else: the pause that stands, or the last pause. The
+// daemon client reads a refusal through the plain refusal
 // shape, which keeps the code and the sentence of every one of them.
 test("the pause goldens answer the pause begun and the pause ended, and each refusal names what its code names", () => {
   const pause = {
@@ -5003,7 +4864,6 @@ test("the pause goldens answer the pause begun and the pause ended, and each ref
   }
 
   const refusals: ReadonlyArray<readonly [string, string, Record<string, unknown>]> = [
-    ["project-pause-unavailable.json", "PAUSE_UNAVAILABLE", { setting: "runtime: tmux" }],
     ["project-pause-no-workflow.json", "PAUSE_UNAVAILABLE", {}],
     ["project-pause-refused.json", "PROJECT_ALREADY_PAUSED", { pause }],
     ["project-paused.json", "PROJECT_PAUSED", { pause }],

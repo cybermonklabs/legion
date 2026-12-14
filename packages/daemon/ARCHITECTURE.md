@@ -178,8 +178,8 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 - Declared waits (`.dispatch/architecture/daemon-workflow.md`): A phase worker can declare a wait on its own current stored run.
   The declaration contains a daemon-generated id, text, wake time, session and taken-work stamps.
   The bounds are one minute through 24 hours after the daemon records the declaration.
-  The wait suppresses ordinary phase reminders, silence repair and backstop wakes.
-  It survives a same-session restart, release and pod update.
+  The wait suppresses ordinary phase reminders and silence repair.
+  It survives a same-session restart and a pod update.
   New work, session news, the wake time, a fresh session or the run's end ends the declaration.
   Each delayed end compares the declaration id, so it cannot end a replacement.
   The lifecycle outbox delivers the time wake under both Kubernetes and tmux.
@@ -203,7 +203,7 @@ The packages, by what they do, with paths under `internal/` unless a path says o
   A child architect that fails `holdsRole` leaves those notices to the architect above it.
   Child status and close notices start at the parent (`record.NoticeStartsAtParent`).
   Catch-ups and owner-step notices stay with the issue's own architect (`noticeArchitect`).
-  Notices waiting for that architect across relaunch or idle release stay in order (`earlierNoticeFor`, `internal/daemon/notice_routing.go`).
+  Notices waiting for that architect across a relaunch stay in order (`earlierNoticeFor`, `internal/daemon/notice_routing.go`).
 
 - Every role of an issue, the reviewer included, shares the working copy of the branch its task names (`internal/workspace`, `internal/launcher`).
   The reviewer reads the commits recorded at its launch, `LEGION_REVIEW_HEAD` against `LEGION_REVIEW_BASE`, which the tmux daemon or the pod's role-init fetches into the shared clone's object store where it lacks them (`ensureReviewObjects`, `workspace.PreparePodReviewObjects`).
@@ -243,9 +243,10 @@ The packages, by what they do, with paths under `internal/` unless a path says o
   The volume trimmer's `ms-playwright` exception keeps that install; `chromium --version` and the browser capability probe download nothing and do not prove the browser's libraries load.
   A final runtime-stage filesystem assertion rejects Chrome ELF payloads, archives, resources and downloaded caches after all setup and probes, before publication.
 
-- Idle release checks that no unpushed work remains, then ends every role process while keeping its session, phase and pending task (`internal/daemon/idle.go`).
-  It deletes the pod, disk and Sandbox unless the microVM configuration keeps the volume; durable work therefore belongs in pushed commits or Dispatch, not on an unkept pod's disk.
-  The next wake for a released role resumes its claim and brings its pod back (`internal/supervise`, `Claim.Released`).
+- An admitted issue keeps its pod until a person or the controller changes the issue's status: no pod is released for idle time.
+  The daemon releases a pod no claim owns, and closes the pod of a child that left the workflow while its tree runs on, each after a fixed 10-minute quiet period and only once a read of the workspace finds no unpushed work (`internal/workflow/idle.go`, `internal/daemon/idle.go`).
+  The close ends each live role process while keeping its session.
+  Both delete the pod, disk and Sandbox unless the microVM configuration keeps the volume; durable work therefore belongs in pushed commits or Dispatch, not on an unkept pod's disk.
 
 - Before an update round suspends a pod, each member durably records the replacement operation, old incarnation and pod UID on its claim (`Claim.PodReplacement`, `internal/store/claim_pod_replacement_hold.go`).
   Shutdown can report a turn's end before the runtime observes displacement; the preparation prevents that end from retiring the task the resumed session still needs.
@@ -272,8 +273,6 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 - Commit attribution is written by the pane's jj overlay and the `legion git` wrapper, not by roles: `Omp-Session:` and `Legion-Role:` (`packages/pi-shared/src/jj-attribution.ts`, `cmd/legion/git_commit.go`).
   The jj overlay also writes `Dispatch:` in the repositories the deployment names.
 
-- `read_release_records` uses the plugin's in-process claim token and secret; the role handles no credential and writes none to disk (`internal/api/claims.go`).
-
 - The controller is the project's one persistent, wake-driven session, run by the daemon in a Kubernetes pod or in its tmux window, or started by the operator (`internal/daemon/controller.go`).
   Its `legion` tool holds the controller grant; it does not invoke the daemon from bash.
   Among agents, only the controller's grant may stop, retry, suspend, resume, compact or request a fresh session (`internal/api/agentdoor.go`).
@@ -290,7 +289,7 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 - A parked tree has no architect to hear a person's decision, so the daemon sends each one to the controller as `parked-decision` (`internal/daemon/parked_decision.go`).
 
 - Role-lane delivery failures are liveness information for the daemon, not a worker's recovery task.
-  Its outbox keeps and retries a notice when the listener reports `no_holder`, `holder_lapsed` or `delivery_failed`; the supervisor resumes a released claim on its next wake (`internal/daemon/notice_exceptions.go`, `internal/supervise`).
+  Its outbox keeps and retries a notice when the listener reports `no_holder`, `holder_lapsed` or `delivery_failed` (`internal/daemon/notice_exceptions.go`).
 
 ## Component notes
 

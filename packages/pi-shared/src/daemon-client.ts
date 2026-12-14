@@ -54,8 +54,6 @@ import {
   type LegionReadyRequest,
   LegionRegisterResponse,
   type LegionRegistration,
-  LegionReleaseRecordsRequest,
-  LegionReleaseRecordsResponse,
   LegionRootCloseRequest,
   LegionSignOffRequest,
   LegionStallStoppedRequest,
@@ -123,7 +121,8 @@ export interface ExitInput {
 }
 
 /** `claim.ActivityRequest`: what a live role's session is doing, which the daemon writes onto its
- * claim and the idle rule reads (`src/session-activity.ts` builds it). */
+ * claim and reads before it replaces or closes the pod the session runs in
+ * (`src/session-activity.ts` builds it). */
 export type ActivityInput = z.input<typeof LegionActivityRequest>;
 
 /** `api.OwedRequest`: the claim, the session it records and the registration's secret, asking what
@@ -192,13 +191,6 @@ export interface LegionDaemonClient {
     input: OwedInput,
     options?: { readonly signal?: AbortSignal }
   ) => Promise<LegionOwed>;
-  /** The deployment's idle-release records of one window: every release, resume and hold the
-   * daemon recorded at or after `since`, oldest first. It is authenticated by the claim, as
-   * `activity` is, and the claim's secret rides in the body rather than a query string, which
-   * would carry it into every proxy and access log between the pod and the daemon. */
-  readonly releaseRecords: (
-    input: z.input<typeof LegionReleaseRecordsRequest>
-  ) => Promise<z.output<typeof LegionReleaseRecordsResponse>>;
   readonly grant: (
     input: z.input<typeof LegionGrantRequest>
   ) => Promise<z.output<typeof LegionGrantResponse>>;
@@ -294,8 +286,8 @@ export interface LegionDaemonClient {
    * that waits more than the daemon's bound (30 s) for a sweep's walk over the project's issues
    * opens nothing (`POD_UPDATE_BUSY`, 503), and its sentence names when to ask again; this client
    * reads no response header. While the project is paused it is refused (`PROJECT_PAUSED`, with
-   * the pause that stands); `LegionPodUpdateRequest` says which pod a pause's hold refuses
-   * (`POD_HELD_BY_PAUSE` or `NO_POD`), and which it does not. */
+   * the pause that stands), and so is a request the project was paused after the daemon read it
+   * as running (`POD_HELD_BY_PAUSE`): no update round opens while the project is paused. */
   readonly issuePodUpdate: (
     input: z.input<typeof LegionPodUpdateRequest>
   ) => Promise<z.output<typeof LegionPodUpdateResponse>>;
@@ -492,7 +484,7 @@ function retiredClaimRefusal(error: unknown): boolean {
  * its end, when the role is relaunched. An idle role moves with its next task (`refreshPlugin`
  * and `sendPending` in the daemon's `internal/supervise/`). A Claude Code role in a pod installs
  * no plugin (`NoPluginInstall`): its plugin is its image's own claude-envoy, so a pod update
- * round or the pod after its idle release replaces it. A process below the daemon waits for that
+ * round or the next pod its issue is given replaces it. A process below the daemon waits for that
  * replacement. A process above it is told that the daemon is older and nothing of a cure: an
  * Oh My Pi process is relaunched onto the daemon's plugin even where it is older than this build. */
 function contractStanding(mine: number, daemon: number | undefined): string {
@@ -1063,13 +1055,6 @@ export function createLegionDaemonClient(
         LegionWaitNewsResponse,
         input,
         options?.signal
-      ),
-    releaseRecords: (input) =>
-      post(
-        "/legion/v1/claims/release-records",
-        LegionReleaseRecordsRequest,
-        LegionReleaseRecordsResponse,
-        input
       ),
     grant: (input) => post("/legion/v1/grants", LegionGrantRequest, LegionGrantResponse, input),
     controllerGrant: (input) =>

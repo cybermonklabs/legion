@@ -119,7 +119,6 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "close_root",
     "rerun_child",
     "read_record",
-    "read_release_records",
     "handoff_complete",
     "ready_for_update",
     "declare_wait",
@@ -128,7 +127,6 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
   "phase-worker": [
     "request_backward_move",
     "read_record",
-    "read_release_records",
     "handoff_complete",
     "ready_for_update",
     "declare_wait",
@@ -611,7 +609,6 @@ function toolSchema(pi: PiApi): unknown {
     // every value once, so the two rosters are joined through a set.
     op: z.enum([...new Set([...OPERATIONS.architect, ...OPERATIONS.controller])]),
     issue: phaseOp.issue,
-    since: phaseOp.since,
     artifactId: z
       .string()
       .describe(
@@ -992,11 +989,10 @@ export function createLegionTool(deps: {
     name: "legion",
     label: "legion",
     // The shared sentence on read_record, since its name does not say that it reads the caller's
-    // own issue when the call names none; the shared sentence on read_release_records before
-    // handoff_complete's contract, since the records it answers are not read from its name;
-    // after that contract the shared sentences on request_backward_move (an architect's names
-    // the issue it returns from accepting) and report_defect, the architect's withdraw_defect, the
-    // shared sentence on read_build, then the architect's register_gate
+    // own issue when the call names none; after handoff_complete's contract the shared sentences
+    // on request_backward_move (an architect's names the issue it returns from accepting) and
+    // report_defect, the architect's withdraw_defect, the shared sentence on read_build, then the
+    // architect's register_gate
     // basis, its retry_or_escalate, its register_plan and stop_task, its sign_off and the
     // controller's operations. tools.test.ts holds two things of this text and no other word of
     // it: every phase worker is given this one description, which names the `verdict` field and
@@ -1008,7 +1004,7 @@ export function createLegionTool(deps: {
     // description to that file, so the copies change together.
     description: legionToolDescription({
       envoyPublish: "envoy_publish",
-      before: PHASE_OP_SENTENCES.readRecord + PHASE_OP_SENTENCES.readReleaseRecords,
+      before: PHASE_OP_SENTENCES.readRecord,
       after:
         PHASE_OP_SENTENCES.requestBackwardMove +
         PHASE_OP_SENTENCES.reportDefect +
@@ -1222,19 +1218,9 @@ export function createLegionTool(deps: {
         "that no claim records in time (POD_UPDATE_NOT_RECORDED), and answers 500 POD_UPDATE_FAILED where it cannot " +
         "read the claims back after the post: either round can still open, so read updateRound on the issue's claims " +
         "before you ask again. It refuses replace_pod while the project is paused (PROJECT_PAUSED, naming the pause that " +
-        "stands), and for a pod a pause holds that a claim of the issue still records, by its process in the pod or a " +
-        "launch that waits on the pod (POD_HELD_BY_PAUSE): a pause began after the daemon read the project as running, " +
-        "or, after the resume, more than a launch that waits for this pod's round still needs the pod, such as a role " +
-        "with a process in it; ask again at a later wake, and the hold ends once a role of the pod is ready. Where no " +
-        "claim records a pod, a pod the pause still holds and still needs is refused NO_POD. A held pod that nothing " +
-        "needs after the resume, or only launches that wait for its round, is not refused, and its round wakes no role: " +
-        "it replaces the pod only after the launcher reads every visible jj commit and every Git ref outside jj's own on " +
-        "its disk and finds nothing that origin lacks, and otherwise keeps the pod and ends; where a launch waits for " +
-        "that round, you get an update-stalled notice of the kept pod. A failed read can be retried after an hour. " +
-        "Where no reader can read the pod, you get a workspace-no-reader notice. Its own text gives your steps for that pod. " +
-        "The end of a later pause can also permit another round. " +
-        "The daemon also releases an unused held pod by itself after its idle period, and for a pod-owned disk only " +
-        "through the same read of it. " +
+        "stands), and where the project was paused after the daemon read it as running (POD_HELD_BY_PAUSE): no update " +
+        "round opens while the project is paused, so ask again after the resume. Where no reader can read the pod's " +
+        "workspace, you get a workspace-no-reader notice. Its own text gives your steps for that pod. " +
         "confirm_pod_release (issue, pod_uid, reason, confirmed_by, source) records a person's confirmation that the " +
         "workspace of the issue's exact pod may go. That confirmation lets the daemon delete a disk that no reader could read. " +
         "Run it only on a person's Done in Dispatch, on an ask that names that exact pod uid. " +
@@ -1350,10 +1336,10 @@ export function createLegionTool(deps: {
         "other role stops with its conversation kept, an idle one at once and one in a turn when that turn ends, and the " +
         "pause deletes no pod. Each task, notice and wake for a stopped role waits for the resume. The answer is the " +
         "pause: its id, since, by and reason. The daemon refuses a second pause (PROJECT_ALREADY_PAUSED, naming the " +
-        "pause that stands) and a pause its configuration cannot hold (PAUSE_UNAVAILABLE, naming the setting). " +
-        "resume ends the pause whoever made it, the operator's included. Each role the pause held something for then " +
-        "starts once, through the daemon's wake pacing where a rate is set, and at once where none is, and every " +
-        "other role it stopped stays stopped until its next wake. " +
+        "pause that stands). " +
+        "resume ends the pause whoever made it, the operator's included. It starts each role the pause stopped whose " +
+        "issue is still in the workflow and not in backlog, through the daemon's wake pacing where a rate is set, and at " +
+        "once where none is; a role of an issue in backlog stays stopped. " +
         "The answer is the pause with endedAt and endedBy, and released, how many held rows the resume let out. The " +
         "daemon refuses a resume of a project that is not paused (PROJECT_NOT_PAUSED, naming its last pause when it has one). While " +
         "the project is paused it refuses fresh_session, compact, retry, resume_agent and replace_pod (PROJECT_PAUSED, " +

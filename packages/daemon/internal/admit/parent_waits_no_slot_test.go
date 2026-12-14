@@ -117,48 +117,13 @@ func pnLingering() *workflow.Engine {
 		slog.New(slog.NewTextHandler(io.Discard, nil)))
 }
 
-// pnArmBackstop arms the backstop an earlier release of key's pod armed for role, due at due.
-func pnArmBackstop(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, due time.Time) {
-	t.Helper()
-	project, err := claim.ProjectToken(testProject)
-	if err != nil {
-		t.Fatalf("project token of %s: %v", testProject, err)
-	}
-	if _, err := pool.Exec(context.Background(), `insert into pod_wake_backstops (project, issue, role, release_id, due_at)
-		values ($1, $2, $3, 0, $4)`, project, key, string(role), due); err != nil {
-		t.Fatalf("arm the %s backstop of %s: %v", role, key, err)
-	}
-}
-
-// pnOpenBackstops is how many backstops of key's pod are armed and not fired.
-func pnOpenBackstops(t *testing.T, pool *pgxpool.Pool, key string) int {
-	t.Helper()
-	var open int
-	if err := pool.QueryRow(context.Background(), `select count(*) from pod_wake_backstops where issue = $1 and not fired`,
-		key).Scan(&open); err != nil {
-		t.Fatalf("count the open backstops of %s: %v", key, err)
-	}
-	return open
-}
-
-// pnReleasePod suspends every claim of key with the source `released`, as the idle release of
-// its pod leaves them: the claims a wake resumes.
-func pnReleasePod(t *testing.T, pool *pgxpool.Pool, key string) {
+// pnSuspendPod suspends every claim of key by the daemon, as a park of the issue leaves them.
+func pnSuspendPod(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	if _, err := pool.Exec(context.Background(), `update claims set state = $2, suspended_by = $3 where issue = $1`,
-		key, string(supervise.StateSuspended), string(supervise.SuspendedByReleased)); err != nil {
-		t.Fatalf("release the pod of %s: %v", key, err)
+		key, string(supervise.StateSuspended), string(supervise.SuspendedByDaemon)); err != nil {
+		t.Fatalf("suspend the claims of %s: %v", key, err)
 	}
-}
-
-// pnResumes is how many pod wakes were taken for any role of key (a pod_resumes row each).
-func pnResumes(t *testing.T, pool *pgxpool.Pool, key string) int {
-	t.Helper()
-	var resumes int
-	if err := pool.QueryRow(context.Background(), `select count(*) from pod_resumes where issue = $1`, key).Scan(&resumes); err != nil {
-		t.Fatalf("count the pod wakes of %s: %v", key, err)
-	}
-	return resumes
 }
 
 // pnSession is the session token's claim records.
@@ -664,8 +629,6 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		pwSeedCounts(t, pool, spParent, record.ReturnCounts{Pass: 1, Rounds: 1, BackwardMoves: map[string]int{"reviewing-implementing": 1}})
 		seedEntryRun(t, pool, spParent, claim.RoleImplementer, record.RunEntry{Entry: 3, Task: pwTask(spParent, phase.Implementing), MovedBack: true},
 			fixedNow.Add(-time.Hour))
-		// The backstop an earlier release of the parent's pod armed for its implementer.
-		pnArmBackstop(t, pool, spParent, claim.RoleImplementer, fixedNow.Add(time.Hour))
 		seedMirrorChild(t, pool, spChild, "todo", spParent)
 		// A second parent, waiting on its own open child, that a blocked_by link holds as well.
 		spWaiting(t, pool, second, phase.Implementing, "Continue LEGION-310. Issue: LEGION-310. Phase: implementing.",
@@ -673,9 +636,6 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		seedMirror(t, pool, second, "in_progress", blocker)
 		seedMirror(t, pool, blocker, "todo")
 		seedMirrorChild(t, pool, secondChild, "todo", second)
-		if open := pnOpenBackstops(t, pool, spParent); open != 1 {
-			t.Fatalf("open backstops of %s before the move = %d, want the earlier release's one", spParent, open)
-		}
 
 		pwApplied(t, pool, admission, "api", "implemented", intake.HandoffComplete{Generation: 1, Issue: spParent,
 			Role: claim.RoleImplementer, Claim: implementer, Summary: "implemented", Commit: "head-42", HandoffRecord: "implement-2", HandoffVersion: 2})
@@ -712,13 +672,9 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		}
 		pwStatuses(t, pool, spParent, nil)
 
-		// No worker is woken for its work: the backstop armed before the move is gone, and a CI
-		// settlement on its head, with every claim of its pod released, queues no role message
-		// and takes no pod wake, though the settlement is recorded.
-		if open := pnOpenBackstops(t, pool, spParent); open != 0 {
-			t.Fatalf("open backstops of %s after the move = %d, want none", spParent, open)
-		}
-		pnReleasePod(t, pool, spParent)
+		// No worker is woken for its work: a CI settlement on its head, with every claim of its pod
+		// suspended, queues no role message, though the settlement is recorded.
+		pnSuspendPod(t, pool, spParent)
 		pwApplied(t, pool, admission, "github", "settled", intake.PullRequestChecks{Repo: "acme/widgets", Number: 42, HeadSHA: "head-42",
 			Generation: 1, Snapshot: "settled-head-42", CheckRuns: []record.AttemptRun{{Name: "unit", ID: 70}}, Failing: []string{"unit"},
 			Cancelled: []string{}})
@@ -731,12 +687,9 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		if messages := pwPayloads[record.RoleMessage](t, pool, spParent); len(messages) != 0 {
 			t.Fatalf("role messages of %s = %+v, want none: no role works a waiting parent", spParent, messages)
 		}
-		if resumes := pnResumes(t, pool, spParent); resumes != 0 {
-			t.Fatalf("pod wakes of %s = %d, want none", spParent, resumes)
-		}
 		for _, token := range []claim.Token{implementer, tester} {
-			if state, by := pwClaimState(t, pool, token); state != supervise.StateSuspended || by != supervise.SuspendedByReleased {
-				t.Fatalf("the claim %s = %s by %q, want it released still", token, state, by)
+			if state, by := pwClaimState(t, pool, token); state != supervise.StateSuspended || by != supervise.SuspendedByDaemon {
+				t.Fatalf("the claim %s = %s by %q, want it suspended still", token, state, by)
 			}
 		}
 		// A pass and the entry sweep, which bring back the roles a slot or an entry is owed,

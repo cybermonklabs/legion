@@ -386,82 +386,6 @@ test("owed posts the claim's question and reads the daemon's answer through its 
   expect(requests).toHaveLength(1);
 });
 
-test("the release records are read by a POST carrying the claim's token and secret, and a list the daemon left out is refused", async () => {
-  const records = {
-    releases: [
-      {
-        id: 1,
-        issue: "LEGION-208",
-        generation: 2,
-        roles: ["implementer", "tester"],
-        at: "2026-11-01T12:10:00Z",
-        bundleBytes: 2048,
-      },
-    ],
-    resumes: [
-      {
-        id: 1,
-        release: 1,
-        issue: "LEGION-208",
-        role: "implementer",
-        kind: "task",
-        at: "2026-11-01T12:40:00Z",
-        podReadyAt: "2026-11-01T12:41:00Z",
-        firstTurnAt: "2026-11-01T12:42:00Z",
-        stuck: false,
-      },
-    ],
-    holds: [
-      {
-        id: 1,
-        issue: "LEGION-209",
-        reason: "background_work",
-        detail: "async-job",
-        firstAt: "2026-11-01T12:50:00Z",
-        at: "2026-11-01T13:00:00Z",
-        passes: 11,
-      },
-    ],
-  };
-  const { fetch, requests } = daemon(() => Response.json(records));
-  const client = createLegionDaemonClient("http://daemon.test", {
-    pluginContract: CONTRACT,
-    fetch,
-  });
-  // The pod holds its claim and no operator token, so the claim's own token and secret
-  // authenticate the read, and the secret rides in the body rather than a query string.
-  const window = {
-    claimToken: "legion-legion-legion-208-implementer",
-    secret: CLAIM_SECRET,
-    since: "2026-11-01T12:00:00Z",
-  };
-
-  await expect(client.releaseRecords(window)).resolves.toEqual(records as never);
-  expect(requests).toEqual([
-    {
-      method: "POST",
-      url: "http://daemon.test/legion/v1/claims/release-records",
-      body: window,
-    },
-  ]);
-
-  // A window with nothing in it is three empty lists; a list the daemon left out is no answer.
-  const empty = createLegionDaemonClient("http://daemon.test", {
-    pluginContract: CONTRACT,
-    fetch: daemon(() => Response.json({ releases: [], resumes: [], holds: [] })).fetch,
-  });
-  await expect(empty.releaseRecords(window)).resolves.toEqual({
-    releases: [],
-    resumes: [],
-    holds: [],
-  });
-  const partial = createLegionDaemonClient("http://daemon.test", {
-    pluginContract: CONTRACT,
-    fetch: daemon(() => Response.json({ releases: [], resumes: [] })).fetch,
-  });
-  await expect(partial.releaseRecords(window)).rejects.toBeInstanceOf(LegionDaemonContractError);
-});
-
 test("a ready carrying the capability report is the daemon's golden ReadyRequest, field for field", async () => {
   // ready.json is what the daemon's golden test wrote of a `claim.ReadyRequest` with a report, so
   // sending it as the client's input and recording the body it posts pins both sides to it.
@@ -992,7 +916,7 @@ test("a completion naming returnTo without the verdict fail is refused before it
 test("a refused pause and a refused resume surface the daemon's code and sentence from its goldens", async () => {
   const refusals = [
     ["projectPause", "project-pause-refused.json", "PROJECT_ALREADY_PAUSED"],
-    ["projectPause", "project-pause-unavailable.json", "PAUSE_UNAVAILABLE"],
+    ["projectPause", "project-pause-no-workflow.json", "PAUSE_UNAVAILABLE"],
     ["projectResume", "project-resume-refused.json", "PROJECT_NOT_PAUSED"],
   ] as const;
   for (const [operation, fixture, code] of refusals) {
@@ -1426,13 +1350,13 @@ test.each([
 
 // The daemon's refusal shape is its own answer, whatever its status and with no code: a claim
 // route answers a failure of its own with a sentence alone (`refuse` in the daemon's
-// `internal/api/credentials.go`, as `claims.go` does for release records it keeps none of).
+// `internal/api/credentials.go`).
 // Asking again would hold the agent for the restart budget and then call a daemon that answered
 // unreachable, so the retry hands the refusal back at once.
 test.each([408, 429, 500, 502, 503, 504])(
   "the daemon's own refusal answering %i with no code is its answer, handed back at once",
   async (status) => {
-    const sentence = "the daemon keeps no release records";
+    const sentence = "the daemon could not read the claim";
     let attempts = 0;
     const client = createLegionDaemonClient("http://daemon.test", {
       pluginContract: CONTRACT,
@@ -2501,13 +2425,13 @@ function readFrom(node: ts.Expression, locals: ReadonlyMap<string, string>): str
 
 /**
  * The local names one file binds to a field of a value it read, each to that field's own name.
- * The sources read a record's check, an issue's architect and every row of the release records
- * through such a name, so without this the pair of a read would be lost at the binding.
+ * The sources read a record's check and an issue's architect through such a name, so without
+ * this the pair of a read would be lost at the binding.
  *
  * Three bindings take a field: a `const` of it (`const check = record.check`), a loop over a
- * list (`for (const resume of records.resumes)`) and a callback's element, which is the argument
- * before the callback (`countedBy(records.holds, (hold) => …)`) or what the method was called on
- * (`records.resumes.flatMap((resume) => …)`). A name is read one binding deep: the field a
+ * list (`for (const issue of answer.issues)`) and a callback's element, which is the argument
+ * before the callback (`count(answer.issues, (issue) => …)`) or what the method was called on
+ * (`answer.issues.flatMap((issue) => …)`). A name is read one binding deep: the field a
  * binding takes is read from the source itself, never through another local name. A name the
  * file binds twice to different fields stands for neither, so a second binding of one name
  * widens no read.

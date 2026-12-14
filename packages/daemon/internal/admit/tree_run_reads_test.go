@@ -77,7 +77,7 @@ func strandedNow(t *testing.T, pool *pgxpool.Pool) []supervise.Claim {
 	var named []supervise.Claim
 	inTx(t, pool, func(tx pgx.Tx) {
 		var err error
-		if named, err = workflow.Stranded(context.Background(), tx, record.NewStore(), testProject, nil, claims, nil, fixedNow); err != nil {
+		if named, err = workflow.Stranded(context.Background(), tx, record.NewStore(), testProject, nil, claims); err != nil {
 			t.Fatalf("read the stranded claims: %v", err)
 		}
 	})

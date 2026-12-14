@@ -87,10 +87,9 @@ func wakePluginRig(t *testing.T, name string) *rig {
 		Namespace: "legion", Image: idleRigImage, StorageClass: "standard", IssueVolume: "1Gi",
 		Kubeconfig: writeKubeconfig(t, "https://127.0.0.1:1", "test"), Resources: config.DefaultResources(),
 		RepositoryCache: config.DefaultRepositoryCache(),
-		IdleRelease:     config.IdleReleaseConfig{IdleMinutes: 1440, BackstopMinutes: 1440},
 	}}
 	r.rt.environment = append(r.rt.environment, "LEGION_STALL_WAITING_MS=3600000")
-	r.note("boundary: Kubernetes configuration enables daemon pause; the external localRuntime runs real process groups, shims and OMP, but performs no Kubernetes operation and never executes SpawnSpec.Plugins")
+	r.note("boundary: Kubernetes configuration; the external localRuntime runs real process groups, shims and OMP, but performs no Kubernetes operation and never executes SpawnSpec.Plugins")
 	return r
 }
 

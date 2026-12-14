@@ -844,7 +844,7 @@ func TestTheUnreachableClaimArchitectWakeIsRaisedOnlyWhereNoQueuedStartRelaunche
 			var named []supervise.Claim
 			inTx(t, pool, func(tx pgx.Tx) {
 				var err error
-				named, err = workflow.Stranded(ctx, tx, record.NewStore(), testProject, nil, claims, nil, fixedNow)
+				named, err = workflow.Stranded(ctx, tx, record.NewStore(), testProject, nil, claims)
 				if err != nil {
 					t.Fatalf("read the stranded claims: %v", err)
 				}

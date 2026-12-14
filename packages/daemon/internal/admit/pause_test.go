@@ -172,7 +172,7 @@ func TestTheArchitectStalledArmsCountNoTimeAPauseHeldTheProject(t *testing.T) {
 	fixture.admittedAt, fixture.raisedAt, fixture.queuedAt = before, before, before
 	seedArchitectWakeRoot(t, pool, fixture)
 	if _, err := pool.Exec(ctx, `update claims set suspended_by = $2 where token = $1`,
-		string(architectToken(t, unsent)), string(supervise.SuspendedByReleased)); err != nil {
+		string(architectToken(t, unsent)), string(supervise.SuspendedByDaemon)); err != nil {
 		t.Fatalf("record the architect of %s as stopped by the pause: %v", unsent, err)
 	}
 
