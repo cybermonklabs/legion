@@ -2210,6 +2210,8 @@ test.skip("r on a statement writes a comment on its text, and its target line na
 // c-statement-reply, its Spec view half (R11): `r` on a focused statement of the Spec view aims
 // the box at it as on the outline, through the writer the view passes to the outline's keymap,
 // and what is sent is a comment on the statement's text, read as the outline's half reads it.
+// SLOW(>=2s): the spec's statements are seeded, the Spec view loads, and the comment is read back
+// from the server.
 test("r on a statement in the Spec view writes a comment on its text", async ({ browser }) => {
   await phase(browser, seedStatements, async (page, seeded) => {
     await gotoIssue(page, `/issues/${seeded.key}/spec`);
