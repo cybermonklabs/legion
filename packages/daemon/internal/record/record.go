@@ -3635,6 +3635,11 @@ type DispatchIssueRow struct {
 	Parent    string
 	Labels    []string
 	Rank      string
+	// Merge is the issue's merge read as a blocker (Store.PutBlockerMerge), nil where none is
+	// stored, and Accepted is the generation of the issue at which it accepted each blocker's merge
+	// (Store.AcceptBlockers). Only DispatchIssuesOf reads them.
+	Merge    *BlockerMerge
+	Accepted map[string]uint64
 }
 
 // Carried is one value a reading of Dispatch carries; its zero value is a value the reading does
@@ -3856,8 +3861,17 @@ type Store interface {
 	// (blockers.Load), whatever the number of rows the project's mirror holds. No keys read
 	// nothing. It names no project: a key is read whatever project it is in, since an issue may
 	// wait on an issue of another project and a blocker whose row the judgement cannot read
-	// counts as unfinished for ever.
+	// counts as unfinished for ever. Each row carries the issue's stored merge read
+	// (DispatchIssueRow.Merge) and the blockers a start of the issue accepted
+	// (DispatchIssueRow.Accepted), which the same judgement reads.
 	DispatchIssuesOf(ctx context.Context, tx pgx.Tx, keys []string) ([]DispatchIssueRow, error)
+	// PutBlockerMerge writes merge as its issue's merge read, in place of the one stored, where it
+	// was read after the stored one and says something else; an older read changes nothing.
+	PutBlockerMerge(ctx context.Context, tx pgx.Tx, merge BlockerMerge) error
+	// AcceptBlockers records that dependent, at generation, has started while each of blockers had
+	// merged its work, so a later pull request or reopen of those blockers takes no slot from that
+	// generation of it (DispatchIssueRow.Accepted). No blockers writes nothing.
+	AcceptBlockers(ctx context.Context, tx pgx.Tx, dependent string, generation uint64, blockers []string) error
 	// DispatchChildren is every mirrored issue, of any Dispatch project, whose parent is one of
 	// parents, grouped by parent and in key order within each group; a parent with no children has
 	// no entry, and no parents reads nothing. A later step reads it to decide whether a parent's

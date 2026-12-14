@@ -1164,6 +1164,10 @@ type ControllerTick struct {
 	// ordinary wake that writes nothing, which is almost every turn, and also what a failed read
 	// leaves.
 	Observed []IssueStatus
+	// Merges is what the turn read of whether each issue a blocked_by link waits on has merged its
+	// work (record.BlockerMerge), read before the fact as Observed is. The mirror handler writes
+	// them after Observed, and none is written where the turn read none.
+	Merges []record.BlockerMerge
 }
 
 func (ControllerTick) namedIssue() (string, bool) { return "", false }

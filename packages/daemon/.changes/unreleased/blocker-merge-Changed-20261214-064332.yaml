@@ -1,0 +1,18 @@
+kind: Changed
+body: |-
+  An issue that Dispatch lists as blocked by another issue can now start once that blocker's work
+  has merged, not only once the blocker is `done`. The blocker's work has merged when none of its
+  pull requests is open and at least one merged into the default branch of the repository it
+  targets, after the blocker was last reopened from `done`. Its pull requests are Dispatch's pull
+  request of the issue, the pull-request links on the issue, and the pull requests the daemon
+  records for the issue's task branches. The controller tick reads each blocker's pull requests
+  from Dispatch and GitHub, so the wait ends within one `controller_wake_interval_seconds` of the
+  merge. A pull request the daemon cannot read, a Dispatch that names no pull request of the
+  issue, and an event log the daemon cannot read hold the wait until the blocker is `done`. Until
+  the waiting issue starts, a new pull request or a reopen of the blocker holds it again; once it
+  has started, neither takes its slot. The store migration `20261214041717_blocker_merges` adds
+  the tables `blocker_merges` and `blocker_acceptances`. The tick now reads each open blocker of
+  this project singly as well, since the project listing names no pull request.
+time: 2026-12-14T06:43:32Z
+custom:
+    Issue: INFRA-3570

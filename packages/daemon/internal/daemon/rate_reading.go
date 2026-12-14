@@ -61,6 +61,9 @@ const (
 	callerWatchedRun = "watched_run"
 	// callerRateReading is the rate reading's own calls (rateReader.pass).
 	callerRateReading = "rate_reading"
+	// callerBlockerMergeReads is the controller tick's read of each blocker's pull requests
+	// (readMerges).
+	callerBlockerMergeReads = "blocker_merge_reads"
 )
 
 // rateReadBound bounds one App's installation list, and on its own each installation's mint and

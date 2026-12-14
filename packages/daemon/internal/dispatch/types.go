@@ -427,6 +427,21 @@ type Issue struct {
 	// (intake.DetailLinks).
 	Links      []IssueLink
 	LinksKnown bool
+	// PullRequest is the pull request Dispatch attributes to the issue as its row read names it
+	// (`pull_request`): an open one before any merged one, nil for none. PullRequestKnown says the
+	// read named it at all: a Dispatch release that serves no `pull_request`, and an Issue made from
+	// a listing, say nothing of it, which is never no pull request.
+	PullRequest      *IssuePullRequest
+	PullRequestKnown bool
+}
+
+// IssuePullRequest is the pull request Dispatch attributes to an issue, as its issue reads name
+// it: its repository, number, state (open, merged or closed) and address.
+type IssuePullRequest struct {
+	Repo   string `json:"repo"`
+	Number int    `json:"number"`
+	State  string `json:"state"`
+	URL    string `json:"url"`
 }
 
 // IssueChild is one direct child of an issue as Dispatch's read of its children lists it (its

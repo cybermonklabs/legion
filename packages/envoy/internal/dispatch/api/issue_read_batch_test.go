@@ -592,6 +592,7 @@ func issueReadStatementNames(statements []string) []string {
 		issueChildrenStatement:      "issueChildrenStatement",
 		artifactVersionsStatement:   "artifactVersionsStatement",
 		issueCommentCountStatement:  "issueCommentCountStatement",
+		issuePullRequestStatement:   "issuePullRequestStatement",
 	}
 	names := make([]string, len(statements))
 	for index, statement := range statements {
@@ -608,12 +609,13 @@ func issueReadStatementNames(statements []string) []string {
 }
 
 // The read of an issue's row alone answers the issue's own fields, each as the row PATCH answers
-// is read (loadIssue) and as the detail answers it, and nothing of the issue's documents, asks,
-// comments or children. Read with no Dispatch-Trees header, as here, it costs one round trip, one
-// batch of the row's statement and its external links', whatever the issue holds: an issue with
-// two documents of two versions each, a file, three asks and a child with a grandchild runs no
-// statement on any of them. Each reader the detail takes reads it alike - a person, an agent's
-// bearer, and a broker-issued token, the Legion daemon's - and a key no issue carries answers 404
+// is read (loadIssue) and as the detail answers it, and its pull request, null for an issue with
+// none, and nothing of the issue's documents, asks, comments or children. Read with no
+// Dispatch-Trees header, as here, it costs one round trip, one batch of the row's statement, its
+// external links' and its pull request's, whatever the issue holds: an issue with two documents of
+// two versions each, a file, three asks and a child with a grandchild runs no statement on any of
+// them. Each reader the detail takes reads it alike - a person, an agent's bearer, and a
+// broker-issued token, the Legion daemon's - and a key no issue carries answers 404
 // ISSUE_NOT_FOUND.
 func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 	t.Parallel()
@@ -631,12 +633,17 @@ func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 	if slices.Contains(batched, issueArtifactsStatement) {
 		t.Errorf("read %s ran the issue's artifact statement: %v", target, issueReadStatementNames(batched))
 	}
-	if want := []string{issueRowStatement, issueExternalLinksStatement}; len(trips) != 1 || !slices.Equal(batched, want) {
+	if want := []string{issueRowStatement, issueExternalLinksStatement, issuePullRequestStatement}; len(trips) != 1 || !slices.Equal(batched, want) {
 		t.Errorf("read %s made the round trips %v, its batches holding %v; want one batch of %v",
 			target, trips, issueReadStatementNames(batched), issueReadStatementNames(want))
 	}
 
 	row := decodeBody[map[string]json.RawMessage](t, response)
+	if pullRequest, held := row["pull_request"]; !held || string(pullRequest) != "null" {
+		t.Errorf("the row read of %s, which no pull request is attributed to, carries pull_request %s (held %t), want null",
+			fixture.key, pullRequest, held)
+	}
+	delete(row, "pull_request")
 	issue, err := directServer(rig.deps).loadIssue(context.Background(), rig.deps.Store.Pool, fixture.key)
 	if err != nil {
 		t.Fatalf("load %s as PATCH's answer reads it: %v", fixture.key, err)
@@ -656,7 +663,7 @@ func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 	}
 	for _, member := range []string{
 		"artifacts", "open_asks", "children", "comment_count", "blocks", "progress", "design_gates",
-		"referenced_by_count", "reach", "legion", "pull_request", "approval_gate",
+		"referenced_by_count", "reach", "legion", "approval_gate",
 	} {
 		if value, held := row[member]; held {
 			t.Errorf("the row read carries %s, a member of the issue's detail: %s", member, value)

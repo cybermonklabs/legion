@@ -1,0 +1,125 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+)
+
+// mergeGitHub is GitHub as the turn's read of a blocker's merge reaches it: other/repo, whose
+// default branch is trunk, with the pull requests pulls holds by number, each answered as GET
+// /pulls/{number} answers it.
+func mergeGitHub(t *testing.T, pulls map[int]string) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/repos/other/repo" {
+			_, _ = fmt.Fprint(w, `{"full_name":"other/repo","default_branch":"trunk"}`)
+			return
+		}
+		for number, body := range pulls {
+			if r.URL.Path == fmt.Sprintf("/repos/other/repo/pulls/%d", number) {
+				_, _ = fmt.Fprint(w, body)
+				return
+			}
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+// blockerMergedPull is a pull request GitHub shows merged into base of other/repo at noon.
+func blockerMergedPull(number int, base string) string {
+	return fmt.Sprintf(`{"number":%d,"state":"closed","merged":true,"merged_at":"2026-12-13T12:00:00Z","base":{"ref":%q,"repo":{"full_name":"other/repo"}},"head":{"ref":"work","repo":{"full_name":"other/repo"}}}`,
+		number, base)
+}
+
+// blockerOpenPull is a pull request GitHub shows open onto trunk of other/repo.
+func blockerOpenPull(number int) string {
+	return fmt.Sprintf(`{"number":%d,"state":"open","base":{"ref":"trunk","repo":{"full_name":"other/repo"}},"head":{"ref":"more","repo":{"full_name":"other/repo"}}}`, number)
+}
+
+// A root blocked by an issue of another project starts once that issue's work has merged into the
+// default branch of its repository, though Dispatch still shows the issue in verifying: the turn
+// reads the blocker's pull request from Dispatch and its merge from GitHub, the mirror writes the
+// read, and the judgement of the same pass sees the root wait for a slot alone. A pull request of
+// the blocker still open beside the merged one, and a merge into another branch, hold the root.
+func TestTheTurnStartsAnIssueWhoseBlockerMergedItsWork(t *testing.T) {
+	t.Parallel()
+	log := []json.RawMessage{
+		json.RawMessage(`{"seq":1,"type":"issue.created","created_at":"2026-12-13T09:00:00Z","payload":{"status":"todo"}}`),
+		json.RawMessage(`{"seq":5,"type":"issue.updated","created_at":"2026-12-13T12:30:00Z","payload":{"status":"verifying","changed":["status"]}}`),
+	}
+	for _, tc := range []struct {
+		name    string
+		pulls   map[int]string
+		links   []dispatch.IssueLink
+		started bool
+	}{
+		{name: "merged into the default branch", pulls: map[int]string{4: blockerMergedPull(4, "trunk")}, started: true},
+		{name: "an open pull request linked beside the merged one", pulls: map[int]string{4: blockerMergedPull(4, "trunk"), 5: blockerOpenPull(5)},
+			links: []dispatch.IssueLink{{URL: "https://github.com/other/repo/pull/5"}}},
+		{name: "merged into another issue's branch", pulls: map[int]string{4: blockerMergedPull(4, "legion/OTHER-3")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := isolatedOutboxPool(t)
+			github := mergeGitHub(t, tc.pulls)
+			client := &tickDispatch{
+				issues: map[string]dispatch.Issue{foreignBlocker: {Key: foreignBlocker, Project: foreignProject, Status: "verifying", LastSeq: 5,
+					PullRequest: &dispatch.IssuePullRequest{Repo: "other/repo", Number: 4, State: "merged", URL: "https://github.com/other/repo/pull/4"},
+					PullRequestKnown: true, Links: tc.links, LinksKnown: true}},
+				logs: map[string][]json.RawMessage{foreignBlocker: log},
+			}
+			w := tickRuntime(t, pool, client)
+			w.tokens, w.githubAPI = roleTokens{}, github.URL
+			w.defaultBranches = newDefaultBranches(roleTokens{}, nil, github.URL, defaultBranchTTL, time.Now)
+			seedWaitingRoot(t, pool, "CAPTURE-50", "A")
+			seedTickMirror(t, pool, "CAPTURE-50", "todo", 1, foreignBlocker)
+			seedForeignMirror(t, pool, foreignBlocker, "in_progress", 4)
+			seedFixtureRank(t, pool, "CAPTURE", nil, []string{"CAPTURE-50"}, nil)
+
+			w.applyControllerTick(context.Background(), time.Now())
+			drainFixtureRank(t, pool, w.admission, client, w.handlers...)
+
+			if row := foreignMirrored(t, pool)[foreignBlocker]; row.Status != "verifying" {
+				t.Fatalf("the mirror holds %s at %q, want verifying: the blocker is not done", foreignBlocker, row.Status)
+			}
+			slotted := tickSlotted(t, pool)
+			if started := slices.Equal(slotted, []string{"CAPTURE-50"}); started != tc.started {
+				t.Fatalf("slots = %v, want CAPTURE-50 started %t", slotted, tc.started)
+			}
+			if read := storedMerge(t, pool, foreignBlocker); read == nil || !read.Known || len(read.PullRequests) != len(tc.pulls) {
+				t.Fatalf("the stored merge of %s = %+v, want Dispatch's read of its %d pull requests", foreignBlocker, read, len(tc.pulls))
+			}
+		})
+	}
+}
+
+// storedMerge is the merge read the store holds of key, nil for none.
+func storedMerge(t *testing.T, pool *store.Pool, key string) *record.BlockerMerge {
+	t.Helper()
+	rows, err := store.ReadOnly(t.Context(), pool, "read the stored merge", func(ctx context.Context, tx pgx.Tx) ([]record.DispatchIssueRow, error) {
+		return record.NewStore().DispatchIssuesOf(ctx, tx, []string{key})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		if row.Key == key {
+			return row.Merge
+		}
+	}
+	return nil
+}

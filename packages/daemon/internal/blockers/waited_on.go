@@ -54,15 +54,24 @@ const ReadFanout = 25
 // whose own first phase the children-first rule can hold (record.ChildrenFirstCandidates), whose
 // children that rule reads too, and comes out sorted.
 //
+// merges is each issue whose merge the tick reads (record.BlockerMerge), with the read the store
+// holds of it, or only its key where it holds none: every blocker that Dispatch does not show done
+// of an issue whose links a decider judges, a root on the line the rule does not exempt, a child a
+// blocker can hold where it stands, and a started issue that stands in the line for its wait
+// (record.LineWaitingOnIssue). A blocker whose work has merged holds no issue, so Blocked leaves it
+// out, but it stays among keys and merges until every issue it held has started: until then each
+// judgement applies the rule afresh, and a blocker that opens a new pull request or is reopened
+// from done holds the issue again, which only a read of the blocker can show.
+//
 // It is the one selection of what a tick re-reads, which the daemon's tick (internal/daemon's
 // waitedOn) calls. The judgement drops the held rows, so now decides nothing here; it is the
 // caller's own clock.
 func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string, steps []record.DesignStep,
 	now time.Time,
-) (keys, parents []string, err error) {
+) (keys, parents []string, merges []record.BlockerMerge, err error) {
 	issues, rows, facts, line, err := waitedOnJudgement(ctx, tx, store, project, steps, now)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	seen := make(map[string]struct{})
 	add := func(key string) {
@@ -75,6 +84,22 @@ func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string
 	for _, blocked := range Blocked(rows, issues, line, facts) {
 		for _, blocker := range blocked.BlockedBy {
 			add(blocker)
+		}
+	}
+	merged := make(map[string]struct{})
+	for _, dependent := range linksJudged(issues, line) {
+		for _, blocker := range rows[dependent].Blockers {
+			row, mirrored := rows[blocker]
+			if _, repeated := merged[blocker]; repeated || mirrored && row.Status == doneStatus {
+				continue
+			}
+			merged[blocker] = struct{}{}
+			add(blocker)
+			read := record.BlockerMerge{Issue: blocker}
+			if row.Merge != nil {
+				read = *row.Merge
+			}
+			merges = append(merges, read)
 		}
 	}
 	parents = slices.AppendSeq(record.StartedParents(issues, facts.Owed), maps.Keys(facts.RetroHolds))
@@ -91,7 +116,21 @@ func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string
 	parents = append(parents, record.ChildrenFirstCandidates(issues, facts.Gates)...)
 	slices.Sort(parents)
 	parents = slices.Compact(parents)
-	return keys, parents, nil
+	return keys, parents, merges, nil
+}
+
+// linksJudged is the keys of the issues whose blocked_by links a decider judges over line: each
+// root of the line the rule does not exempt and each issue a blocker can hold where it stands
+// (Judged), and each started issue standing in the line for its wait (record.LineWaitingOnIssue,
+// whose wait waitsOf judged).
+func linksJudged(issues []record.Issue, line []record.LineEntry) []string {
+	keys := Judged(issues, record.WaitingIssues(line))
+	for _, entry := range line {
+		if entry.Kind == record.LineWaitingOnIssue {
+			keys = append(keys, entry.Issue.Key)
+		}
+	}
+	return keys
 }
 
 // waitedOnJudgement is the judgement WaitedOn reads its keys from: project's live records, read in

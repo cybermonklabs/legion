@@ -249,6 +249,9 @@ type tickDispatch struct {
 	keys      []string
 	lists     int
 	err       error
+	// logs is each issue's whole Dispatch event log, which EventsAfter serves from its sequence
+	// on; an issue it holds none of has an empty log.
+	logs map[string][]json.RawMessage
 	// t is the test IssueEvent fails, since the fake serves no stored Dispatch event
 	// (dispatchtest.NoStoredEvents); a rig that hands the fake to a consumer sets it.
 	t testing.TB
@@ -343,8 +346,22 @@ func (d *tickDispatch) ReleaseClaim(context.Context, string) error { return nil 
 func (d *tickDispatch) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
 	return nil, nil
 }
-func (d *tickDispatch) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
-	return nil, nil
+func (d *tickDispatch) EventsAfter(_ context.Context, key string, after int64) ([]json.RawMessage, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var events []json.RawMessage
+	for _, event := range d.logs[key] {
+		var seq struct {
+			Seq int64 `json:"seq"`
+		}
+		if err := json.Unmarshal(event, &seq); err != nil {
+			return nil, err
+		}
+		if seq.Seq > after {
+			events = append(events, event)
+		}
+	}
+	return events, nil
 }
 func (d *tickDispatch) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
 	return dispatchtest.NoStoredEvents(d.t, "tickDispatch", key, id)

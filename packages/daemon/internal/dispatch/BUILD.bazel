@@ -36,6 +36,7 @@ go_test(
         "forward_merges_test.go",
         "hash_gate_test.go",
         "issue_event_test.go",
+        "issue_pull_request_test.go",
         "keyed_test.go",
         "links_test.go",
         "marked_status_write_test.go",

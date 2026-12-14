@@ -68,8 +68,24 @@ func readIssueAnswer(t *testing.T, handler http.Handler, key string) map[string]
 	return decodeBody[map[string]any](t, response)
 }
 
-// wantPullRequest fails t unless the read of key names exactly this pull request: its
-// repository, number, state and address, and no other field.
+// pullRequestReadsV2 are the queries of the /api/v2 reads of an issue that name its pull request:
+// the whole read, and the issue's row alone (exclude=artifacts), the Legion daemon's read of one
+// issue.
+var pullRequestReadsV2 = []string{"", "?exclude=artifacts"}
+
+// readIssueV2Answer reads GET /api/v2/issues/{key} with query as alice and answers its body decoded
+// whole.
+func readIssueV2Answer(t *testing.T, handler http.Handler, key, query string) map[string]any {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key+query, nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("read /api/v2/issues/%s%s: status=%d body=%s", key, query, response.Code, response.Body.String())
+	}
+	return decodeBody[map[string]any](t, response)
+}
+
+// wantPullRequest fails t unless the /api/v1 read of key and each /api/v2 read of it name exactly
+// this pull request: its repository, number, state and address, and no other field.
 func wantPullRequest(t *testing.T, handler http.Handler, key, repo string, number int, state, url string) {
 	t.Helper()
 	want := map[string]any{"repo": repo, "number": float64(number), "state": state, "url": url}
@@ -80,22 +96,36 @@ func wantPullRequest(t *testing.T, handler http.Handler, key, repo string, numbe
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("the read of %s names the pull request %v, want %v", key, got, want)
 	}
+	for _, query := range pullRequestReadsV2 {
+		got, held := readIssueV2Answer(t, handler, key, query)["pull_request"]
+		if !held || !reflect.DeepEqual(got, want) {
+			t.Fatalf("the /api/v2 read of %s%s names the pull request %v (held %t), want %v", key, query, got, held, want)
+		}
+	}
 }
 
-// wantNoPullRequest fails t where the read of key carries a pull_request field, null included.
+// wantNoPullRequest fails t where the /api/v1 read of key carries a pull_request field, null
+// included, or where a /api/v2 read of it carries anything but pull_request null: a /api/v2 answer
+// with no such field is one a server that does not read the pull request wrote.
 func wantNoPullRequest(t *testing.T, handler http.Handler, key string) {
 	t.Helper()
 	if got, held := readIssueAnswer(t, handler, key)["pull_request"]; held {
 		t.Fatalf("the read of %s carries pull_request %v, want no field", key, got)
 	}
+	for _, query := range pullRequestReadsV2 {
+		if got, held := readIssueV2Answer(t, handler, key, query)["pull_request"]; !held || got != nil {
+			t.Fatalf("the /api/v2 read of %s%s carries pull_request %v (held %t), want null", key, query, got, held)
+		}
+	}
 }
 
-// An issue's read names its pull request (R22 of dispatch://INFRA-6229): of the rows
-// pull_request_heads attributes to the issue, the open one with the highest number first, else
-// the one that merged last (missing merge times last), else the closed one with the highest number.
-// It reads the row's repository, number, state and address, which is the stored url, or the one
-// built from the repository and the number where the row stores none. An issue with none carries
-// no field, and the answer's other fields are what they were before the read named one.
+// An issue's read names its pull request (R22 of dispatch://INFRA-6229), on /api/v1 and on each
+// /api/v2 read: of the rows pull_request_heads attributes to the issue, the open one with the
+// highest number first, else the one that merged last (missing merge times last), else the closed
+// one with the highest number. It reads the row's repository, number, state and address, which is
+// the stored url, or the one built from the repository and the number where the row stores none.
+// An issue with none carries no field on /api/v1 and pull_request null on /api/v2, and the
+// answer's other fields are what they were before the read named one.
 func TestIssueDetailsPullRequest(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -109,7 +139,7 @@ func TestIssueDetailsPullRequest(t *testing.T) {
 		return fmt.Sprintf("https://github.com/%s/pull/%d", repo, number)
 	}
 
-	t.Run("an issue with no pull request has no pull_request field", func(t *testing.T) {
+	t.Run("an issue with no pull request has no pull_request field on /api/v1 and null on /api/v2", func(t *testing.T) {
 		key := createOutcomeIssue(t, handler, "PULL", "Work with no pull request yet")
 		wantNoPullRequest(t, handler, key)
 	})

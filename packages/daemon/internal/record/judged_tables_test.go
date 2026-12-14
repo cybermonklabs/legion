@@ -118,6 +118,13 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 				return err
 			}
 		}
+		if err := records.PutBlockerMerge(ctx, tx, record.BlockerMerge{Issue: blocker, ReadAt: now, Known: true, HistoryKnown: true,
+			PullRequests: []record.BlockerPullRequest{{Repo: "acme/widgets", Number: 9, State: record.PullRequestOpen}}}); err != nil {
+			return err
+		}
+		if err := records.AcceptBlockers(ctx, tx, child, 1, []string{blocker}); err != nil {
+			return err
+		}
 		owed, err := record.NewOutboxRow(member, record.SuperviseRequest{Op: "start", Tree: root, Role: claim.RoleImplementer,
 			Generation: 1, Phase: phase.Implementing, Task: "Implement the change.", NeedsSlot: true}, now)
 		if err != nil {
@@ -174,6 +181,8 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 		"the done root":                   len(facts.Roots) > 0,
 		"the child's open Dispatch child": len(facts.ChildWaits) > 0,
 		"the child's Dispatch row":        len(judged.Rows[child].Blockers) > 0,
+		"the blocker's merge read":        judged.Rows[blocker].Merge != nil,
+		"the child's accepted merges":     len(judged.Rows[child].Accepted) > 0,
 	} {
 		if !found {
 			unread = append(unread, read)

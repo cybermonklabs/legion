@@ -1,0 +1,44 @@
+package intake
+
+import (
+	"encoding/json"
+	"fmt"
+	"time"
+)
+
+// BlockerReopenedAt is when events, an issue's Dispatch event log as dispatch.Client.EventsAfter
+// serves it from sequence 0, oldest first, last moved the issue from done to another status at or
+// below seq, the sequence of a read of the issue that showed it in status; zero where it never did.
+// A merge of a blocker's work made before that moment counts for nothing (record.BlockerMerge). A
+// log that ends before seq, one whose issue events leave the issue in another status than status
+// at seq, and one walkIssueEvents cannot read are refused: none of them can say no reopen came
+// before the read.
+func BlockerReopenedAt(events []json.RawMessage, seq int64, status string) (time.Time, error) {
+	var last struct {
+		Seq int64 `json:"seq"`
+	}
+	if len(events) > 0 {
+		_ = json.Unmarshal(events[len(events)-1], &last)
+	}
+	if last.Seq < seq {
+		return time.Time{}, fmt.Errorf("the event log ends at sequence %d, before the read at %d", last.Seq, seq)
+	}
+	var reopened time.Time
+	at, known := "", false
+	for event, err := range walkIssueEvents(events) {
+		if err != nil {
+			return time.Time{}, err
+		}
+		if event.Seq > seq {
+			break
+		}
+		if known && at == "done" && event.Status != "done" {
+			reopened = event.CreatedAt
+		}
+		at, known = event.Status, true
+	}
+	if !known || at != status {
+		return time.Time{}, fmt.Errorf("the event log leaves the issue at %q at sequence %d, where the read showed %q", at, seq, status)
+	}
+	return reopened, nil
+}

@@ -9,8 +9,9 @@ import (
 )
 
 // Unfinished is the whole judgement the mirror exists for, and it is read inside a transaction
-// that can ask Dispatch nothing: what it does not know, it treats as still blocking.
-func TestUnfinishedHoldsOnEveryBlockerThatIsNotDone(t *testing.T) {
+// that can ask Dispatch nothing: what it does not know, it treats as still blocking. A blocker
+// holds until Dispatch shows it done or the turn's read shows its work merged.
+func TestUnfinishedHoldsOnEveryBlockerNeitherDoneNorMerged(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		rows map[string]Row
@@ -18,13 +19,14 @@ func TestUnfinishedHoldsOnEveryBlockerThatIsNotDone(t *testing.T) {
 		want []string
 	}{
 		{
-			name: "done is the Dispatch status done, exactly",
+			name: "done is the Dispatch status done, exactly, for a blocker whose work has not merged",
 			rows: map[string]Row{
-				"LEGION-900": {Status: "todo", Blockers: []string{"LEGION-901", "LEGION-902", "LEGION-903", "LEGION-904"}},
+				"LEGION-900": {Status: "todo", Blockers: []string{"LEGION-901", "LEGION-902", "LEGION-903", "LEGION-904", "LEGION-905"}},
 				"LEGION-901": {Status: "done"},
 				"LEGION-902": {Status: "backlog"},
 				"LEGION-903": {Status: "icebox"},
 				"LEGION-904": {Status: "in_progress"},
+				"LEGION-905": {Status: "verifying", Merge: readMerge(mergedPull(1))},
 			},
 			key:  "LEGION-900",
 			want: []string{"LEGION-902", "LEGION-903", "LEGION-904"},

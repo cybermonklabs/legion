@@ -8,6 +8,7 @@ go_library(
         "admission_rank.go",
         "agents.go",
         "attestations.go",
+        "blocker_merges.go",
         "branch_refusals.go",
         "children_first.go",
         "close_wait.go",

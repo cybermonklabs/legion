@@ -1,0 +1,103 @@
+package record
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// BlockerPullRequest is one pull request recorded on an issue another issue waits on, as the
+// controller tick last read it from GitHub (BlockerMerge). A value the read did not get is left
+// empty: State "" is a pull request whose state GitHub did not answer, DefaultBranch "" a
+// repository whose default branch the daemon could not read, and a zero MergedAt a merge whose time
+// GitHub did not name.
+type BlockerPullRequest struct {
+	Repo   string           `json:"repo"`
+	Number int              `json:"number"`
+	State  PullRequestState `json:"state,omitempty"`
+	// Base is the branch the pull request merges into, and DefaultBranch the default branch of the
+	// repository it merges into.
+	Base          string    `json:"base,omitempty"`
+	DefaultBranch string    `json:"defaultBranch,omitempty"`
+	MergedAt      time.Time `json:"mergedAt,omitzero"`
+}
+
+// BlockerMerge is what the controller tick last read of whether Issue, an issue another issue
+// waits on, has merged its work: each pull request recorded on it, Dispatch's pull request of the
+// issue, the pull-request links on it and those the daemon records for its task branches, and the
+// last time it was reopened from done.
+type BlockerMerge struct {
+	Issue  string
+	ReadAt time.Time
+	// Known says Dispatch's read of the issue named its pull request and its links: a Dispatch
+	// release that serves neither names no pull request of the issue, which is not one with none.
+	Known        bool
+	PullRequests []BlockerPullRequest
+	// HistoryKnown says the issue's Dispatch event log was read through the sequence of the read
+	// of the issue, and ReopenedAt is when that log last moved the issue from done to another
+	// status, zero where it never did.
+	HistoryKnown bool
+	ReopenedAt   time.Time
+}
+
+func (s *Postgres) PutBlockerMerge(ctx context.Context, tx pgx.Tx, merge BlockerMerge) error {
+	pulls := merge.PullRequests
+	if pulls == nil {
+		pulls = []BlockerPullRequest{}
+	}
+	encoded, err := json.Marshal(pulls)
+	if err != nil {
+		return fmt.Errorf("encode the pull requests of %s's merge read: %w", merge.Issue, err)
+	}
+	var reopened *time.Time
+	if !merge.ReopenedAt.IsZero() {
+		reopened = &merge.ReopenedAt
+	}
+	tag, err := tx.Exec(ctx, `insert into blocker_merges as held (issue, read_at, known, pull_requests, history_known, reopened_at)
+		values ($1, $2, $3, $4, $5, $6)
+		on conflict (issue) do update set read_at = excluded.read_at, known = excluded.known,
+			pull_requests = excluded.pull_requests, history_known = excluded.history_known, reopened_at = excluded.reopened_at
+		where held.read_at < excluded.read_at
+			and (held.known, held.pull_requests, held.history_known, held.reopened_at)
+				is distinct from (excluded.known, excluded.pull_requests, excluded.history_known, excluded.reopened_at)`,
+		merge.Issue, merge.ReadAt, merge.Known, encoded, merge.HistoryKnown, reopened)
+	if err != nil {
+		return fmt.Errorf("put the merge read of %s: %w", merge.Issue, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return nil
+}
+
+func (s *Postgres) AcceptBlockers(ctx context.Context, tx pgx.Tx, dependent string, generation uint64, blockers []string) error {
+	if len(blockers) == 0 {
+		return nil
+	}
+	tag, err := tx.Exec(ctx, `insert into blocker_acceptances as held (dependent, blocker, generation)
+		select $1, blocker, $3 from unnest($2::text[]) as blocker
+		on conflict (dependent, blocker) do update set generation = excluded.generation
+		where held.generation < excluded.generation`, dependent, blockers, int64(generation))
+	if err != nil {
+		return fmt.Errorf("accept the merges of %v for %s at generation %d: %w", blockers, dependent, generation, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return nil
+}
+
+// scanBlockerMerge is the stored merge read of key from DispatchIssuesOf's columns, nil where the
+// row has none (readAt null).
+func scanBlockerMerge(key string, readAt *time.Time, known *bool, pulls []byte, historyKnown *bool, reopened *time.Time) (*BlockerMerge, error) {
+	if readAt == nil {
+		return nil, nil
+	}
+	merge := &BlockerMerge{Issue: key, ReadAt: readAt.UTC(), Known: *known, HistoryKnown: *historyKnown}
+	if reopened != nil {
+		merge.ReopenedAt = reopened.UTC()
+	}
+	if err := json.Unmarshal(pulls, &merge.PullRequests); err != nil {
+		return nil, fmt.Errorf("decode the pull requests of %s's merge read: %w", key, err)
+	}
+	return merge, nil
+}

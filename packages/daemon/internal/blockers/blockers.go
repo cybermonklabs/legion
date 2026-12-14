@@ -1,5 +1,6 @@
 // Package blockers mirrors what Dispatch says every issue of the daemon's project waits on, and
-// judges from that mirror which of an issue's blockers are still unfinished.
+// judges from that mirror which of an issue's blockers are still unfinished: neither done nor
+// merged (finished).
 //
 // Admission decides whether to admit a root, and the workflow whether to start a child's first
 // phase, inside a transaction that performs no I/O: neither can ask Dispatch what an issue is
@@ -26,14 +27,18 @@ import (
 )
 
 // doneStatus is the one Dispatch status that finishes an issue. Nothing else does: an issue moved
-// to backlog or icebox has stopped, not finished, and an issue waiting on it still waits.
+// to backlog or icebox has stopped, not finished, and an issue waiting on it still waits unless its
+// work has merged (workMerged).
 const doneStatus = "done"
 
 // Row is the mirror as the judgement reads it: one issue's Dispatch status and the keys it waits
-// on, in the order Dispatch lists them.
+// on, in the order Dispatch lists them, its merge read as a blocker (nil where none is stored),
+// and, for each issue it waits on whose merge a start of it accepted, that start's generation.
 type Row struct {
 	Status   string
 	Blockers []string
+	Merge    *record.BlockerMerge
+	Accepted map[string]uint64
 }
 
 // Rows indexes mirrored rows by issue key, as Unfinished takes them: every caller reads the rows
@@ -41,7 +46,7 @@ type Row struct {
 func Rows(mirrored []record.DispatchIssueRow) map[string]Row {
 	rows := make(map[string]Row, len(mirrored))
 	for _, row := range mirrored {
-		rows[row.Key] = Row{Status: row.Status, Blockers: row.Blockers}
+		rows[row.Key] = Row{Status: row.Status, Blockers: row.Blockers, Merge: row.Merge, Accepted: row.Accepted}
 	}
 	return rows
 }
@@ -87,8 +92,8 @@ func Judged(issues, waiting []record.Issue) []string {
 	return keys
 }
 
-// Unfinished is the keys key waits on that are not done, in the order its row lists them, and is
-// empty when key may proceed.
+// Unfinished is the keys key waits on that are unfinished (finished), in the order its row lists
+// them, and is empty when key may proceed.
 //
 // A blocker with no row of its own counts as unfinished: a child can name a blocker whose
 // issue.created the daemon has not consumed yet, and holding is the safe reading — the row
@@ -98,18 +103,70 @@ func Unfinished(rows map[string]Row, key string) []string {
 	return UnfinishedOf(rows, rows[key].Blockers)
 }
 
-// UnfinishedOf is the keys of blockedBy that are not done, in its order, judged as Unfinished
+// UnfinishedOf is the keys of blockedBy that are unfinished, in its order, judged as Unfinished
 // judges a mirrored issue's own list. It takes the list from the caller for an issue whose own
 // row may not exist yet: release_children answers for a child it has only just written todo,
 // whose row arrives with that write's event, from the blockers Dispatch just showed it.
 func UnfinishedOf(rows map[string]Row, blockedBy []string) []string {
 	unfinished := []string{}
 	for _, blocker := range blockedBy {
-		if row, ok := rows[blocker]; !ok || row.Status != doneStatus {
+		if !finished(rows, blocker) {
 			unfinished = append(unfinished, blocker)
 		}
 	}
 	return unfinished
+}
+
+// unfinishedStarted is what issue, which the daemon has started, waits on among the issues its
+// row lists: each that is unfinished and whose merge no start of issue's own generation accepted
+// (Row.Accepted). Once a started issue has accepted a blocker's merge, a later pull request or
+// reopen from done of that blocker takes no slot from it; a generation the issue starts again
+// judges the blocker afresh.
+func unfinishedStarted(rows map[string]Row, issue record.Issue) []string {
+	row := rows[issue.Key]
+	unfinished := []string{}
+	for _, blocker := range row.Blockers {
+		if generation, accepted := row.Accepted[blocker]; (!accepted || generation != issue.Generation) && !finished(rows, blocker) {
+			unfinished = append(unfinished, blocker)
+		}
+	}
+	return unfinished
+}
+
+// finished says whether blocker holds nothing back: Dispatch shows it done, or its work has merged
+// (workMerged). A blocker with no row of its own is unfinished.
+func finished(rows map[string]Row, blocker string) bool {
+	row, ok := rows[blocker]
+	return ok && (row.Status == doneStatus || workMerged(row.Merge))
+}
+
+// workMerged says whether the tick's read of a blocker shows its work merged: no pull request
+// recorded on it is open, and at least one of them merged into the default branch of the
+// repository it targets, at or after the blocker was last reopened from done. A merge before that
+// reopen, a merge into another branch and a close with no merge end no wait and hold none. Every
+// fact the read did not get holds the wait: no read at all, a Dispatch that named no pull request
+// of the issue, an event log not read, and a pull request whose state, base, default branch or
+// merge time is unread.
+func workMerged(merge *record.BlockerMerge) bool {
+	if merge == nil || !merge.Known || !merge.HistoryKnown {
+		return false
+	}
+	merged := false
+	for _, pull := range merge.PullRequests {
+		switch pull.State {
+		case record.PullRequestClosed:
+		case record.PullRequestMerged:
+			if pull.Base == "" || pull.DefaultBranch == "" || pull.MergedAt.IsZero() {
+				return false
+			}
+			if pull.Base == pull.DefaultBranch && !pull.MergedAt.Before(merge.ReopenedAt) {
+				merged = true
+			}
+		default:
+			return false
+		}
+	}
+	return merged
 }
 
 // LineWaitsOn is what one candidate of the waiting line still waits on among the Dispatch
@@ -117,7 +174,7 @@ func UnfinishedOf(rows map[string]Row, blockedBy []string) []string {
 // open yet is judged by WaitsOn, which exempts a tree Legion takes back. An issue whose first
 // phase would start is judged by Holds, which exempts nothing and answers nothing at all for a
 // root: a root at admitted inside a running tree is not held by its links here. Its links are
-// read by the rule for a started issue instead (waitsOf), on every pass, and a blocker not done
+// read by the rule for a started issue instead (waitsOf), on every pass, and an unfinished blocker
 // gives the root's slot back. That holds its first phase too: the root's entry is then
 // record.LineWaitingOnIssue, and this answers its Waits. An issue the daemon started that waits
 // on another issue carries that judgement with it (record.LineEntry.Waits, startedWaits), which
@@ -250,7 +307,7 @@ func ChildRows(issues []record.Issue, facts record.LineFacts) []record.BlockedIs
 func Exempt(issue record.Issue) bool { return issue.CarriesRun() || issue.TakenBack }
 
 // WaitsOn is what issue still waits on, from rows: the issues Dispatch says it is blocked by
-// that are not done (Unfinished, which counts a blocker the daemon has no row of as not done),
+// that are unfinished (Unfinished, which counts a blocker the daemon has no row of as unfinished),
 // and nothing at all for an issue the rule exempts, which starts whatever its links say — the
 // one definition the promotion skip and the root half of the state's `blocked` both read, the
 // exemption included (Exempt). The workflow's hold of a child reads Holds instead, which exempts
@@ -270,7 +327,7 @@ func Holdable(issue record.Issue) bool {
 	return !claim.IsTreeRoot(issue.Key, issue.Tree) && issue.Phase == phase.Admitted
 }
 
-// Holds is what holds issue where it stands: the issues it waits on that are not done
+// Holds is what holds issue where it stands: the issues it waits on that are unfinished
 // (Unfinished) when a blocker can hold it there (Holdable), and nothing otherwise. It exempts
 // nothing: a child held at phase.Admitted is held whatever its mark (Exempt). It is the one
 // statement of the child hold rule — what a held child waits on — which the waiting line's own
@@ -331,8 +388,9 @@ func startedIssues(issues []record.Issue, slots []record.Slot, facts record.Line
 // and owing no start has not begun, and what it waits on is the line's own question, judged by
 // the rule of its kind (LineWaitsOn).
 //
-// Two waits count. The Dispatch issues it is blocked by that are not done (Unfinished, which
-// counts a blocker the daemon has no row of as not done), and the open children its own first
+// Two waits count. The Dispatch issues it is blocked by that are unfinished and whose merge no
+// start of its generation accepted (unfinishedStarted, which counts a blocker the daemon has no
+// row of as unfinished), and the open children its own first
 // phase waits for (record.LineFacts.ChildWaits, in that judgement's order), each named once. The
 // second is the same judgement the line holds an unstarted parent by: a started parent waits for
 // its children exactly as one that never started does, and only the slot it holds differs.
@@ -380,7 +438,7 @@ func waitsOf(rows map[string]Row, issue record.Issue, facts record.LineFacts) []
 	}
 	var waits []string
 	if rule.LinkWaitGivesBack {
-		waits = Unfinished(rows, issue.Key)
+		waits = unfinishedStarted(rows, issue)
 	}
 	for _, child := range facts.ChildWaits[issue.Key].Open {
 		if !slices.Contains(waits, child.Key) {

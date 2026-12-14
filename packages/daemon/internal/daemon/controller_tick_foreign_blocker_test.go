@@ -58,8 +58,15 @@ func TestTheTurnReadsABlockerOutsideTheProject(t *testing.T) {
 
 		w.applyControllerTick(context.Background(), time.Now())
 
-		if asked, want := client.asked(), []string{foreignBlocker}; !slices.Equal(asked, want) {
-			t.Fatalf("the turn read %v one at a time, want exactly %v: the listing names no issue of another project", asked, want)
+		// The foreign key is read once, singly, and that read serves the turn's read of its merge
+		// too; each blocker of this project the listing shows open is read once more, singly, for
+		// its merge, since the listing names no pull request (readMerges).
+		want := []string{foreignBlocker}
+		for i := 1; i <= blockers.ReadFanout; i++ {
+			want = append(want, ownBlocker(i))
+		}
+		if asked := client.asked(); !slices.Equal(slices.Sorted(slices.Values(asked)), slices.Sorted(slices.Values(want))) {
+			t.Fatalf("the turn read %v one at a time, want %v: the listing names no issue of another project and no pull request", asked, want)
 		}
 		if listings := client.listings(); listings != 1 {
 			t.Fatalf("the turn listed the project %d times, want one: its own waiting set is above the bound", listings)

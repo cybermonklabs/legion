@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "ackprogress.go",
         "attestation.go",
+        "blocker_reopen.go",
         "consume.go",
         "copies.go",
         "decode.go",
@@ -62,6 +63,7 @@ go_test(
         "attestation_test.go",
         "auth_service_grant_test.go",
         "backlog_test.go",
+        "blocker_reopen_test.go",
         "checks_concluded_test.go",
         "checks_skipped_test.go",
         "checks_statuses_test.go",
