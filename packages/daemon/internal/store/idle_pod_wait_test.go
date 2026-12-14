@@ -108,7 +108,7 @@ func TestAReleaseIsNotOvertakenByAStartThatWaitsForItsPod(t *testing.T) {
 			st := migratedStore(t)
 			ctx := context.Background()
 			openRunningTree(t, st)
-			suspendedImplementer(t, st, supervise.SuspendedByReleased)
+			suspendedImplementer(t, st, supervise.SuspendedByDaemon)
 			queueTriedStart(t, st, first-2, "checker", waitText("checker"), true)
 			if tc.other != "" {
 				queueTriedStart(t, st, first-1, claim.RoleTester, tc.other, false)

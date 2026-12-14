@@ -113,7 +113,7 @@ func TestTheUnusedPodReadsAClaimThatMayRunAsClaimMayRunDoes(t *testing.T) {
 			c := supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
 				Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: state, Locator: at}
 			if state == supervise.StateSuspended {
-				c.SuspendedBy = supervise.SuspendedByReleased
+				c.SuspendedBy = supervise.SuspendedByDaemon
 			}
 			if err := st.PutClaim(ctx, c); err != nil {
 				t.Fatalf("put the %s claim with locator %t: %v", state, at != nil, err)
@@ -158,7 +158,7 @@ func TestAHeldPodThatOnlyClaimsNeedIsReadWithThoseClaims(t *testing.T) {
 		c := supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
 			Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: state}
 		if state == supervise.StateSuspended {
-			c.SuspendedBy = supervise.SuspendedByReleased
+			c.SuspendedBy = supervise.SuspendedByDaemon
 		}
 		if err := st.PutClaim(ctx, c); err != nil {
 			t.Fatalf("put the %s implementer: %v", state, err)

@@ -205,7 +205,7 @@ func TestThePausePodHoldsReadGrowsOnlyByItsProbes(t *testing.T) {
 		c := tmuxClaim(token)
 		c.Tree, c.Issue, c.Role, c.State = "LEGION-300", "LEGION-300", sample.role, sample.state
 		if sample.state == supervise.StateSuspended {
-			c.SuspendedBy = supervise.SuspendedByReleased
+			c.SuspendedBy = supervise.SuspendedByDaemon
 		}
 		if err := st.PutClaim(ctx, c); err != nil {
 			t.Fatal(err)

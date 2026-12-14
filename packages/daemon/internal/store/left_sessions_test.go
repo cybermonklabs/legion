@@ -100,7 +100,7 @@ func forgotten(c supervise.Claim) supervise.Claim {
 // releasedByPause is c suspended as released, as a pause's stop and the idle release suspend a
 // claim: its session kept for the launch that resumes it.
 func releasedByPause(c supervise.Claim) supervise.Claim {
-	c.SuspendedBy = supervise.SuspendedByReleased
+	c.SuspendedBy = supervise.SuspendedByDaemon
 	return c
 }
 

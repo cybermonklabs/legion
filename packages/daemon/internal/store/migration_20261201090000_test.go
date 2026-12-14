@@ -394,7 +394,7 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 			return err
 		}
 		released := implementer("LEGION-215", 0)
-		released.State, released.SuspendedBy = supervise.StateSuspended, supervise.SuspendedByReleased
+		released.State, released.SuspendedBy = supervise.StateSuspended, supervise.SuspendedByDaemon
 		if err := store.PutClaimAndDeliveryTx(ctx, tx, released, supervise.Delivery{ID: "delivery-1", Task: "The retro beside the merge of LEGION-215.",
 			Generation: 1, RetroRun: 1, QueuedAt: given.Add(time.Hour)}); err != nil {
 			return err

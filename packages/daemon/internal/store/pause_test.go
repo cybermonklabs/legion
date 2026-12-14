@@ -33,7 +33,7 @@ func seedPauseClaims(t *testing.T, st *Store) {
 		{Token: "legion-legion-legion-209-tester", Project: "legion", Tree: "LEGION-208", Issue: "LEGION-209",
 			Role: claim.RoleTester, Generation: 2, State: supervise.StateWorking},
 		{Token: "legion-legion-legion-208-architect", Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
-			Role: claim.RoleArchitect, Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased},
+			Role: claim.RoleArchitect, Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon},
 		{Token: "legion-legion-legion-210-reviewer", Project: "legion", Tree: "LEGION-208", Issue: "LEGION-210",
 			Role: claim.RoleReviewer, Generation: 1, State: supervise.StateFailed},
 		{Token: "legion-legion-legion-210-merger", Project: "legion", Tree: "LEGION-208", Issue: "LEGION-210",
@@ -694,7 +694,7 @@ func TestTheResumeNamesTheOperatorsSpawnsItsPauseStoppedOwingALaunch(t *testing.
 		}
 		return PauseStopClaim{Claim: token, Tree: issue, Issue: issue, Role: claim.RoleArchitect, Generation: 1}
 	}
-	suspended, released := supervise.StateSuspended, supervise.SuspendedByReleased
+	suspended, released := supervise.StateSuspended, supervise.SuspendedByDaemon
 	stopped := func(pause Pause, stop PauseStopClaim, at time.Time, owed bool) {
 		t.Helper()
 		if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {

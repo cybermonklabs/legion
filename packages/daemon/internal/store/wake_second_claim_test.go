@@ -66,7 +66,7 @@ func TestADeliveryWakeOfANumberedAgentReadsTheRoleFromItsCaller(t *testing.T) {
 	}
 	if err := st.PutClaim(ctx, supervise.Claim{Token: numbered, Project: "legion", Tree: rootIssue, Issue: rootIssue,
 		Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateSuspended,
-		SuspendedBy: supervise.SuspendedByReleased}); err != nil {
+		SuspendedBy: supervise.SuspendedByDaemon}); err != nil {
 		t.Fatalf("seed the released numbered agent: %v", err)
 	}
 	wake, err := st.TakeDeliveryWake(ctx, "legion", rootIssue, numbered, claim.RoleImplementer, 1, time.Now().UTC(), 0)
@@ -135,7 +135,7 @@ func TestAWakeOfTheRolesOwnClaimLeavesTheStepWorkersBackstop(t *testing.T) {
 	for _, token := range []claim.Token{own, numbered} {
 		if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
 			Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateSuspended,
-			SuspendedBy: supervise.SuspendedByReleased}); err != nil {
+			SuspendedBy: supervise.SuspendedByDaemon}); err != nil {
 			t.Fatalf("seed the released claim %s: %v", token, err)
 		}
 	}
@@ -196,7 +196,7 @@ func TestAGonePodsCloseOfOneClaimsResumeLeavesTheOthers(t *testing.T) {
 	for _, token := range []claim.Token{own, numbered} {
 		if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
 			Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateSuspended,
-			SuspendedBy: supervise.SuspendedByReleased}); err != nil {
+			SuspendedBy: supervise.SuspendedByDaemon}); err != nil {
 			t.Fatalf("seed the released claim %s: %v", token, err)
 		}
 		if taken, err := st.TakePodWake(ctx, "legion", rootIssue, token, claim.RoleImplementer, pods.WakeBackstop, time.Now().UTC(), 0); err != nil || !taken {

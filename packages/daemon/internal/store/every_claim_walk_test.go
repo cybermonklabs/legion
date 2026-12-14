@@ -88,7 +88,7 @@ func releasedClaimOf(t *testing.T, st *Store, token claim.Token, role claim.Role
 	t.Helper()
 	if err := st.PutClaim(context.Background(), supervise.Claim{
 		Token: token, Project: "legion", Tree: rootIssue, Issue: rootIssue, Role: role, TreeEpoch: 1, Generation: 1,
-		State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased}); err != nil {
+		State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon}); err != nil {
 		t.Fatalf("seed the released claim %s: %v", token, err)
 	}
 }

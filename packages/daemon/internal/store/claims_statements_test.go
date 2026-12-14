@@ -39,10 +39,10 @@ insert into issues (key, tree, project, title, phase, generation, status, rank, 
 	('LEGION-47', 'LEGION-9', 'legion', 'a second child whose claims stopped', 'implementing', 1, 'in_progress', '000047', 0);
 insert into claims (token, project, tree, issue, role, generation, session, session_file, state, suspended_by,
 	launch_failures, prompt_failures, prompt_retires, uncertain_streak) values
-	('legion-legion-legion-44-implementer', 'legion', 'LEGION-5', 'LEGION-44', 'implementer', 1, 'ses-44a', '', 'suspended', 'operator', 0, 0, 0, 0),
+	('legion-legion-legion-44-implementer', 'legion', 'LEGION-5', 'LEGION-44', 'implementer', 1, 'ses-44a', '', 'suspended', 'daemon', 0, 0, 0, 0),
 	('legion-legion-legion-44-tester', 'legion', 'LEGION-5', 'LEGION-44', 'tester', 1, 'ses-44b', '', 'retired', '', 0, 0, 0, 0),
-	('legion-legion-legion-45-implementer', 'legion', 'LEGION-5', 'LEGION-45', 'implementer', 1, 'ses-45a', '', 'suspended', 'released', 0, 0, 0, 0),
-	('legion-legion-legion-45-reviewer', 'legion', 'LEGION-5', 'LEGION-45', 'reviewer', 1, 'ses-45b', '', 'suspended', 'released', 0, 0, 0, 0),
+	('legion-legion-legion-45-implementer', 'legion', 'LEGION-5', 'LEGION-45', 'implementer', 1, 'ses-45a', '', 'suspended', 'daemon', 0, 0, 0, 0),
+	('legion-legion-legion-45-reviewer', 'legion', 'LEGION-5', 'LEGION-45', 'reviewer', 1, 'ses-45b', '', 'suspended', 'daemon', 0, 0, 0, 0),
 	('legion-legion-legion-46-implementer', 'legion', 'LEGION-9', 'LEGION-46', 'implementer', 1, 'ses-46a', '', 'retired', '', 0, 0, 0, 0),
 	('legion-legion-legion-47-implementer', 'legion', 'LEGION-9', 'LEGION-47', 'implementer', 1, 'ses-47a', '', 'failed', '', 0, 0, 0, 0);
 insert into issue_releases (project, issue, generation, boundary_row, started_row, role, first_row, last_row, kind) values

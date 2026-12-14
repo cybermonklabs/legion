@@ -202,7 +202,7 @@ func TestIssueReleaseAuthorizesAnIssueInTheWorkflowAndWaitsForAllStoredRoles(t *
 			}
 			c := supervise.Claim{Token: claim.Token("legion-legion-legion-208-architect"), Project: "legion", Tree: rootIssue,
 				Issue: rootIssue, Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1, State: tc.state,
-				LastStartRow: tc.lastStart, SuspendedBy: supervise.SuspendedByReleased}
+				LastStartRow: tc.lastStart, SuspendedBy: supervise.SuspendedByDaemon}
 			if err := st.PutClaim(ctx, c); err != nil {
 				t.Fatal(err)
 			}
@@ -245,7 +245,7 @@ func TestTheTeardownIsCancelledByAPhaseStartQueuedAfterTheReleaseAndNotByAStartO
 	markRelease(t, st, 5, 6, 10, 0)
 	if err := st.PutClaim(ctx, supervise.Claim{Token: claim.Token("legion-legion-legion-208-architect"), Project: "legion", Tree: rootIssue,
 		Issue: rootIssue, Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1, State: supervise.StateSuspended,
-		SuspendedBy: supervise.SuspendedByReleased}); err != nil {
+		SuspendedBy: supervise.SuspendedByDaemon}); err != nil {
 		t.Fatal(err)
 	}
 	queue := func(id int64, payload string) {
@@ -295,7 +295,7 @@ func TestTheTeardownIsNotCancelledByAStartThatWaitsForItsPod(t *testing.T) {
 			ctx := context.Background()
 			openRunningTree(t, st)
 			markRelease(t, st, 5, 6, 10, 0)
-			suspendedImplementer(t, st, supervise.SuspendedByReleased)
+			suspendedImplementer(t, st, supervise.SuspendedByDaemon)
 			queueTriedStart(t, st, 30, "checker", tc.lastError, tc.awaitsPod)
 			release := IssueReleased{Issue: rootIssue, Tree: rootIssue, IssueGeneration: 1, TreeGeneration: 1, Row: 10}
 			if decision, err := st.IssueRelease(ctx, "legion", release, record.OutOfWorkflow); err != nil || decision.Act != tc.want {
@@ -718,7 +718,7 @@ func releasedClaim(t *testing.T, st *Store, role claim.Role) {
 	if err := st.PutClaim(context.Background(), supervise.Claim{
 		Token: claim.Token("legion-legion-legion-208-" + string(role)), Project: "legion", Tree: rootIssue,
 		Issue: rootIssue, Role: role, TreeEpoch: 1, Generation: 1, State: supervise.StateSuspended,
-		SuspendedBy: supervise.SuspendedByReleased}); err != nil {
+		SuspendedBy: supervise.SuspendedByDaemon}); err != nil {
 		t.Fatalf("seed the released %s: %v", role, err)
 	}
 }
@@ -1129,7 +1129,7 @@ func TestAClaimTheReleaseSuspendedThatSomethingResumedOvertakesIt(t *testing.T) 
 		want  ReleaseAct
 		cause ReleaseCause
 	}{
-		{name: "still released", state: supervise.StateSuspended, by: supervise.SuspendedByReleased, want: ReleaseActs},
+		{name: "still released", state: supervise.StateSuspended, by: supervise.SuspendedByDaemon, want: ReleaseActs},
 		{name: "resumed by rule, ready again", state: supervise.StateReady, want: ReleaseCancel, cause: ReleaseCauseOvertaken},
 		{name: "resumed by rule, idle again", state: supervise.StateIdle, want: ReleaseCancel, cause: ReleaseCauseOvertaken},
 		// A close, a linger or an operator that took the claim over re-stamps the source: that
