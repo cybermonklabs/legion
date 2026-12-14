@@ -141,9 +141,10 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 // whose move puts the issue where it stands, "" for none: its place and state, a stop with its
 // reason, a hold for its children before its retro with the marks of the holds told for the
 // retro's latest run, its counts of returns, its passed and joined heads, and what its step waits
-// for, a join at the attempt the core raised. A move into a running step at another place is the
-// owe_task carrier's, which enters it through the engine's own move (deferMove), else written as
-// any move where no carrier enters it. A move into the wait on open children is the
+// for, a join at the attempt the core raised. A move into a running step at another place whose
+// step waits for nothing, or into verifying at the merge by a merge already made, is its carrier's
+// (owe_task, take_merge), which enters the place through the engine's own move (deferMove), else
+// written as any move where no carrier enters it. A move into the wait on open children is the
 // await_children carrier's to stand the issue in, so it puts the issue nowhere here. The task of a
 // run with no plan rows has no row, and the step moves it nowhere.
 func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, was []workflow.Task, next workflow.State) (string, error) {
@@ -163,7 +164,8 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 		if task.At != before.At || task.State != before.State {
 			var err error
 			switch {
-			case task.State == workflow.TaskRunning && task.At != before.At && deferMove(ctx, issue.Key, l, task.At):
+			case (task.State == workflow.TaskRunning || task.State == workflow.TaskVerifying) && task.At != before.At && task.Wait == "" &&
+				deferMove(ctx, issue.Key, l, task.At, task.State):
 			case task.State == workflow.TaskStopped:
 				err = c.store.StopTask(ctx, tx, l.task.ID, task.StoppedReason)
 			case task.State == workflow.TaskHeldForChildren:
@@ -179,7 +181,7 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 			switch {
 			case task.State == workflow.TaskAwaitingChildren:
 				awaiting = true
-			case standing == "" && !(task.State == workflow.TaskRunning && task.At != before.At && deferredMove(ctx, task.ID)):
+			case standing == "" && !deferredMove(ctx, task.ID):
 				standing = task.ID
 			}
 		}

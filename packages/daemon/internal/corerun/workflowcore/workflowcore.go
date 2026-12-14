@@ -33,6 +33,9 @@ type Engine interface {
 	// the end of the run the task left stays the one the core named.
 	EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, place record.TaskPlace, to phase.Phase, handoff record.PhaseRow,
 		movedBack bool, reason string, owed int64) error
+	// CloseHeld says whether a merge GitHub already made waits in merging rather than closing at the
+	// move into merging: a link of the issue's set holds its close, or the boot has not taken the links.
+	CloseHeld(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error)
 	// SendOwedEntryOfStep sends the claim of run, which is behind its entry, the task of that entry.
 	SendOwedEntryOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep, run record.Run) error
 	// WriteIssue is the engine's one writer of an issue, which derives where it stands from its tasks.
@@ -162,7 +165,8 @@ func (Core) Effect(f workflow.Effect) corerun.Effect {
 		view.Carry, view.Keep = true, true
 	case workflow.EffectStop, workflow.EffectNotice, workflow.EffectEndStep, workflow.EffectReportStep, workflow.EffectRateRetro,
 		workflow.EffectJudgeClose, workflow.EffectReadMergeState, workflow.EffectAwaitChildren, workflow.EffectPost,
-		workflow.EffectRoleMessage, workflow.EffectTell, workflow.EffectLateReview, workflow.EffectReadInputs, workflow.EffectJoin:
+		workflow.EffectRoleMessage, workflow.EffectTell, workflow.EffectLateReview, workflow.EffectReadInputs, workflow.EffectJoin,
+		workflow.EffectTakeMerge:
 		view.Carry = true
 	case workflow.EffectOpen:
 		view.Keep = true
