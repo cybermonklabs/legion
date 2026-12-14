@@ -70,23 +70,6 @@ type ToldAgent struct {
 // JSON object by step, over the rows a statement selects: the versions a baseline starts from.
 const rootApprovals = `coalesce(jsonb_object_agg(step, approved_version) filter (where approved_version is not null), '{}'::jsonb)`
 
-// BaselineTold writes the record the architect's entry starts from: the approved version of each
-// design document root holds an approval of, written where issue holds no architect's row yet, and
-// a row already there is left as it stands: the baseline is the version the work started from, and
-// a later baseline would hide the news of every version approved since. A document with no
-// approval is left out, which is a version the record does not know (DesignTold.Took). The
-// versions are read in the statement that writes them, from the rows the caller's transaction
-// holds.
-func (s *Postgres) BaselineTold(ctx context.Context, tx pgx.Tx, issue, root string, at time.Time) error {
-	if _, err := tx.Exec(ctx, `insert into design_news_told (issue, audience, versions, told_at)
-		select $1::text, 'architect', `+rootApprovals+`, $3::timestamptz
-		from design_approvals where issue = $2::text
-		on conflict (issue, audience, agent) do nothing`, issue, root, at); err != nil {
-		return fmt.Errorf("write the baseline %s's architect takes from %s's approvals: %w", issue, root, err)
-	}
-	return nil
-}
-
 // BaselineAgentTold writes the record a holder agent's entry starts from, by the fresh agent's
 // rule, at the entry of a step of agent (workflow's Engine.enter and the start of an accepting
 // step). An agent whose record was written for its session, or before its session was known, keeps
@@ -96,9 +79,9 @@ func (s *Postgres) BaselineTold(ctx context.Context, tx pgx.Tx, issue, root stri
 // was lost), and its record is then written, replaced where it stands, from the record of the agent
 // of its task's step that ran last before it (agent.BeforeOf); where its task ran none, or that
 // agent has no record, from the issue's own record (agent "", DesignTold.Agent); and where there is
-// none either, from the approved versions of root's design documents now, as the architect's is
-// (BaselineTold). So a name a new session takes never inherits what the old session took, and a
-// fresh agent starts from what the agent before it on its task took.
+// none either, from the approved versions of root's design documents now. So a name a new session
+// takes never inherits what the old session took, and a fresh agent starts from what the agent
+// before it on its task took.
 //
 // A caller names no session for a claim whose session is another agent's than the entering step's
 // (workflow's baselineTold, supervise.Claim.SessionOfAnotherAgent): two agents can run in one claim

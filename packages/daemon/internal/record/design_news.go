@@ -33,9 +33,9 @@ const (
 // Its first value is written at the agent's entry by the fresh agent's rule
 // (Postgres.BaselineAgentTold): the record of the agent of its task's step that ran last before it,
 // or, where there is none, the issue's own record (Agent ""), or the approved versions of its
-// tree's design documents then. A tree root's architect row is written at the architect's entry
-// from those versions (Postgres.BaselineTold). The rows go with the issue's generation
-// (Postgres.ClearGeneration), so the next generation takes its own records.
+// tree's design documents then. A tree root's architect row is filled by the first approval of
+// each document (workflow's architectTookFirst, Postgres.FillTold). The rows go with the issue's
+// generation (Postgres.ClearGeneration), so the next generation takes its own records.
 type DesignTold struct {
 	Issue    string
 	Audience DesignAudience

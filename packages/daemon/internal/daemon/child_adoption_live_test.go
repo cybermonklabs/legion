@@ -188,13 +188,13 @@ func childAdoptionGitHub(t *testing.T) string {
 }
 
 // seedTrees records the three trees admission's cap holds as the daemon would hold them mid-run: T
-// in planning with its slot, which it gives back once step 1's child joins it, its approved design
-// gate, the version of that design its planner and its architect took (the baselines its planning
-// start and its gate's opening write, so T's return in step 4 owes neither of them news and asks
-// nothing of Dispatch's review history, which the stand-in does not serve), its lifecycle open
-// under the workflow and its architect claim as a launch a previous daemon began and never
-// recorded, which the boot relaunches; and X and Y, two more roots in planning holding the other
-// slots.
+// in planning with its slot, which it gives back once step 1's child joins it, its spec's approval
+// in the record's cache, the version of that spec its planner and its architect took (the record
+// its planning start writes and the one the spec's first approval fills, so T's return in step 4
+// owes neither of them news and asks nothing of Dispatch's review history, which the stand-in does
+// not serve), its lifecycle open under the workflow and its architect claim as a launch a previous
+// daemon began and never recorded, which the boot relaunches; and X and Y, two more roots in
+// planning holding the other slots.
 func (r *childAdoptionLive) seedTrees() {
 	t := r.t
 	t.Helper()
@@ -223,7 +223,7 @@ func (r *childAdoptionLive) seedTrees() {
 		if err := r.records.BaselineAgentTold(ctx, tx, r.tree, record.ToldAgent{}, r.tree, time.Now()); err != nil {
 			return err
 		}
-		if err := r.records.BaselineTold(ctx, tx, r.tree, r.tree, time.Now()); err != nil {
+		if err := r.records.FillTold(ctx, tx, r.tree, record.AudienceArchitect, "", map[record.DesignStep]int{record.DesignStepSpec: approved}, time.Now()); err != nil {
 			return err
 		}
 		return nil

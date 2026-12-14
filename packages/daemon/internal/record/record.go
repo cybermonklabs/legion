@@ -4533,10 +4533,6 @@ type Store interface {
 	// as each audience took it, the credit of every confirmed delivery not yet final counted on the
 	// record of the agent it names (Postgres.TreeTold).
 	TreeTold(ctx context.Context, tx pgx.Tx, tree string) ([]DesignTold, error)
-	// BaselineTold writes the record the architect's entry starts from: the architect's row at the
-	// approved versions root's design documents hold in this transaction, when issue holds no such
-	// row (Postgres.BaselineTold).
-	BaselineTold(ctx context.Context, tx pgx.Tx, issue, root string, at time.Time) error
 	// BaselineAgentTold writes the record a holder agent's entry starts from, by the fresh agent's
 	// rule, from the agent before it on its task, where the agent has no record or its record was
 	// written for another session (Postgres.BaselineAgentTold).
