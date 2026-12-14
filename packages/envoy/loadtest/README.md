@@ -990,7 +990,8 @@ Each sample uploads the generated document anew at exactly its requested size, w
 The upload writes an even revision and the agent edit the following odd revision, which has the same number of digits, so the edit keeps the document's size too.
 The settlement probe speaks the editor's real Hocuspocus/Yjs protocol (`dialEditor`, `editorConn.sendUpdate`), types a marker over as many ASCII characters of prose in one Yjs transaction, and polls stored versions until one holds it.
 The browser update is a real change of text but keeps its Markdown's byte length, even at the document limit.
-Its time includes the service's settlement delay and the probe's 50 ms polling interval.
+Its time runs from the update's send until a stored version holds it: the service's settlement delay, the settlement itself and the probe's 5 ms polling interval.
+Its record keeps the update's send time by the wall clock (`started_at`) and the number of the version that holds it (`version`), so a settlement's server log lines can be matched to it.
 The connection remains open through that measurement.
 The room-open time runs from its dial to its sync step 2.
 The two display reads send `Dispatch-Trees: 1`; the first is of a new snapshot and the second repeats it.
@@ -1065,6 +1066,21 @@ A request a route is to have answered and was not (any answer but a 2xx, the liv
 The priority description, the new issues' spec and the handoff note are cut texts, not the route document, so their rows (`GET /api/v1/priorities`, `POST /api/v1/issues`, and both handoff reads) give the cut text's bytes, and `route_texts` records each with its bytes and its request body's.
 `-writes=false` skips the document requests above, for a run of the routes alone.
 `ENGINE-LIMITS.md` adds the table "CPU per request by route", with the cut texts below it, and `engine-limits.json` adds `routes` and `route_texts`.
+
+`-message-samples N` (default 0: none) times a person's message to an agent's session, the session's receipt of it, and the agent's first output in the live view a person's page holds open.
+The agent is the drive's own, under a fresh session id, on the stack's NATS.
+It subscribes its relay subject and its live view's control subject, and registers with the stack's listener as the pi plugin does: self-subscribed, following no topic, advertising the delivery modes `aside`, `btw` and `steer`, and asking for consumer delivery.
+It registers again at each heartbeat, so the listener holds it live through the drive, and Dispatch, which asks the listener about the session before each send, finds it live.
+It answers each relay frame `received`, publishes one output frame naming the message on its agent stream at once, and then answers `done`.
+It answers the live view's replay request with an empty history.
+The drive opens the live socket as `person-0` and subscribes it to the session's agent view, as the page does, and waits for the view's responder verdict and replay.
+Then it sends `N` messages, one at a time, each as `person-0`'s Aside from the live view (`POST /api/v1/agents/{session_id}/messages`, with the live view's `Dispatch-Message-Source` and an `Idempotency-Key` of its own).
+Each message carries a marker, and gives three rows under the document `live session`, each timed from the send: `agent message`, to the request's answer; `agent message, delivered to the session`, to the relay frame's arrival at the agent; and `agent message, first output in the live view`, to the arrival on the live socket of the output frame naming it.
+The request row's CPU runs across the request and both waits, and its CPU to quiet counts what Dispatch did after them.
+A wait that passes 30 s from the send counts a failure in its row.
+`-message-control-samples M` (default 3) then sends `M` messages the same way to the same agent under another session id that registers with nobody, the control, under the document `unheld session`.
+Dispatch reads a session the listener holds no record of as a listener being replaced, and tries the send again for its 12 s take-over window before it queues the message itself (`listenerTakeoverWindow`, `internal/dispatch/api/envoy_resolve.go`), so each of these requests answers after that window and no message reaches the agent or the live view.
+The command exits nonzero when a live session's row counts a failure, or when a message of the control arrived.
 
 ## The stack (`stack.sh`)
 

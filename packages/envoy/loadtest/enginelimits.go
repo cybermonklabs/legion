@@ -40,9 +40,13 @@ const (
 	elPoll       = 100 * time.Millisecond
 )
 
+// elSettleMax bounds a room's waits; elSettlePoll is how often the settlement probe reads the
+// stored versions, short beside the service's settle delay so the probe adds little to the time
+// it reads, and elRoomPoll how often a room wait reads the browser's copy.
 const (
 	elSettleMax  = 2 * time.Minute
-	elSettlePoll = 50 * time.Millisecond
+	elSettlePoll = 5 * time.Millisecond
+	elRoomPoll   = 50 * time.Millisecond
 )
 
 // elControl is the small document written before the inputs past the limits and after each:
@@ -80,19 +84,23 @@ func (in elInput) text(limit int) string {
 // its start to the end of its answer, Dispatch's CPU over that time, and Dispatch's CPU from its
 // start until Dispatch was quiet again (null where /proc gave no reading). A write records the
 // Markdown bytes it sent, for an upload, and those of the version it stored, where it names one.
+// A settlement and an agent message record when they were sent, by the wall clock, which a
+// server's log lines are matched to, and a settlement the number of the version that holds it.
 type elRecord struct {
-	Op           string   `json:"op"`
-	Doc          string   `json:"doc"`
-	Bytes        int      `json:"bytes"`
-	Sample       int      `json:"sample"`
-	Status       int      `json:"status"`
-	Code         string   `json:"code,omitempty"`
-	ElapsedMs    float64  `json:"elapsed_ms"`
-	CPUMs        *float64 `json:"cpu_ms"`
-	CPUToQuietMs *float64 `json:"cpu_to_quiet_ms"`
-	Note         string   `json:"note,omitempty"`
-	SentBytes    *int     `json:"sent_bytes,omitempty"`
-	StoredBytes  *int     `json:"stored_bytes,omitempty"`
+	Op           string     `json:"op"`
+	Doc          string     `json:"doc"`
+	Bytes        int        `json:"bytes"`
+	Sample       int        `json:"sample"`
+	Status       int        `json:"status"`
+	Code         string     `json:"code,omitempty"`
+	ElapsedMs    float64    `json:"elapsed_ms"`
+	CPUMs        *float64   `json:"cpu_ms"`
+	CPUToQuietMs *float64   `json:"cpu_to_quiet_ms"`
+	Note         string     `json:"note,omitempty"`
+	SentBytes    *int       `json:"sent_bytes,omitempty"`
+	StoredBytes  *int       `json:"stored_bytes,omitempty"`
+	StartedAt    *time.Time `json:"started_at,omitempty"`
+	Version      *int       `json:"version,omitempty"`
 }
 
 // elSummary is one op on one document over its samples: the failed requests, the writes that
@@ -178,9 +186,17 @@ type elRun struct {
 	// waits for no quiet, which the tracer's own work can keep Dispatch from reaching.
 	traceSeconds int
 	tracing      bool
+	// nats, listener and listenerToken are the stack's NATS and listener, which the agent-message
+	// drive makes its agent on; messageSamples and messageControlSamples are its messages to the
+	// live and to the unheld session, and messageWait bounds each message's arrivals (0:
+	// elMessageWait).
+	nats, listener, listenerToken         string
+	messageSamples, messageControlSamples int
+	messageWait                           time.Duration
 }
 
-// elAnswer is one request's answer, with the entity tag it carried.
+// elAnswer is one request's answer, with the entity tag it carried, and, where the request records
+// them, when it was sent and the version it stored.
 type elAnswer struct {
 	status                 int
 	code                   string
@@ -189,6 +205,8 @@ type elAnswer struct {
 	elapsed                time.Duration
 	err                    error
 	sentBytes, storedBytes *int
+	started                time.Time
+	version                *int
 }
 
 func runEngineLimits(args []string) error {
@@ -205,6 +223,8 @@ func runEngineLimits(args []string) error {
 	routeSizes := fs.String("route-sizes", "25600,"+strconv.Itoa(elDocumentLimit), "the specs' sizes in bytes of the issues the routes read, comma-separated")
 	project := fs.String("project", "ELM", "the project key the drive creates and writes in")
 	traceSeconds := fs.Int("trace-seconds", 60, "the execution trace of Dispatch each document's traced round runs under, in seconds (0: no traced round)")
+	messageSamples := fs.Int("message-samples", 0, "the messages a person sends to an agent session the stack's listener holds live, each timed to the session and to the agent's first output in the live view (0: none)")
+	messageControlSamples := fs.Int("message-control-samples", 3, "the same messages, after them, to the same agent registered with no listener: the control of -message-samples")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
@@ -228,6 +248,9 @@ func runEngineLimits(args []string) error {
 	}
 	if *traceSeconds < 0 {
 		return fmt.Errorf("-trace-seconds %d: at least 0", *traceSeconds)
+	}
+	if *messageSamples < 0 || *messageControlSamples < 0 {
+		return fmt.Errorf("-message-samples %d, -message-control-samples %d: each at least 0", *messageSamples, *messageControlSamples)
 	}
 	docSizes, err := elSizes(*sizes)
 	if err != nil {
@@ -267,6 +290,8 @@ func runEngineLimits(args []string) error {
 		out:          *out,
 		pprof:        fmt.Sprintf("http://127.0.0.1:%d", st.Ports.Pprof),
 		traceSeconds: *traceSeconds,
+		nats:         fmt.Sprintf("nats://127.0.0.1:%d", st.Ports.NATS), listener: fmt.Sprintf("http://127.0.0.1:%d", st.Ports.Listener),
+		listenerToken: st.ListenerToken, messageSamples: *messageSamples, messageControlSamples: *messageControlSamples,
 	}
 	r.file.Samples = *samples
 	r.file.Started = time.Now().UTC()
@@ -301,6 +326,9 @@ func runEngineLimits(args []string) error {
 	}
 	if amiss := elRoutesAmiss(r.file.Routes); len(amiss) > 0 && err == nil {
 		err = fmt.Errorf("route requests were not answered as asked, so their rows measure no answer: %s", strings.Join(amiss, "; "))
+	}
+	if amiss := elMessageRowsAmiss(r.file.Summaries); len(amiss) > 0 && err == nil {
+		err = fmt.Errorf("agent messages did not measure what their rows are for: %s", strings.Join(amiss, "; "))
 	}
 	return err
 }
@@ -356,6 +384,16 @@ func (r *elRun) drive(ctx context.Context, sizes []int, samples int, writes bool
 	if writes {
 		for i, name := range elDocumentNames(sizes) {
 			if err := r.document(ctx, name, sizes[i], samples); err != nil {
+				return err
+			}
+		}
+	}
+	if r.messageSamples > 0 {
+		if err := r.agentMessages(ctx, elMessageLive, r.messageSamples); err != nil {
+			return err
+		}
+		if r.messageControlSamples > 0 {
+			if err := r.agentMessages(ctx, elMessageUnheld, r.messageControlSamples); err != nil {
 				return err
 			}
 		}
@@ -704,10 +742,10 @@ func (r *elRun) openRoom(ctx context.Context, doc elDocument, sample int, prefix
 }
 
 // settle types a marker over as many characters of the document in conn's room (elTypeMarker)
-// and times, under prefix+"browser update settlement", until a stored version holds it, with that
-// version's bytes. Reading the latest stored version avoids forcing a render of live text: GET
-// /text can show an un-settled edit already and would measure its own rendering work rather than
-// settlement.
+// and times, under prefix+"browser update settlement", from the update's send until a stored
+// version holds it, with that version's number and bytes. Reading the latest stored version avoids
+// forcing a render of live text: GET /text can show an un-settled edit already and would measure
+// its own rendering work rather than settlement.
 func (r *elRun) settle(ctx context.Context, conn *editorConn, doc elDocument, sample int, prefix string) {
 	r.marker++
 	marker := fmt.Sprintf(" lgx%012dx", r.marker)
@@ -723,18 +761,18 @@ func (r *elRun) settle(ctx context.Context, conn *editorConn, doc elDocument, sa
 		}
 		for time.Since(sent) < elSettleMax {
 			time.Sleep(elSettlePoll)
-			var stored int
-			err := r.pg.QueryRow(ctx, `select octet_length(markdown) from artifact_versions where artifact_id = $1 and number > $2 and position($3 in markdown) > 0
-				order by number limit 1`, doc.ID, floor, marker).Scan(&stored)
+			var number, stored int
+			err := r.pg.QueryRow(ctx, `select number, octet_length(markdown) from artifact_versions where artifact_id = $1 and number > $2 and position($3 in markdown) > 0
+				order by number limit 1`, doc.ID, floor, marker).Scan(&number, &stored)
 			if errors.Is(err, pgx.ErrNoRows) {
 				continue
 			}
 			if err != nil {
-				return elAnswer{err: fmt.Errorf("read the versions after the update: %w", err), elapsed: time.Since(sent)}
+				return elAnswer{err: fmt.Errorf("read the versions after the update: %w", err), elapsed: time.Since(sent), started: sent}
 			}
-			return elAnswer{status: http.StatusOK, elapsed: time.Since(sent), storedBytes: &stored}
+			return elAnswer{status: http.StatusOK, elapsed: time.Since(sent), storedBytes: &stored, started: sent, version: &number}
 		}
-		return elAnswer{err: fmt.Errorf("no version held the marker %s after its send", elSettleMax), elapsed: time.Since(sent)}
+		return elAnswer{err: fmt.Errorf("no version held the marker %s after its send", elSettleMax), elapsed: time.Since(sent), started: sent}
 	})
 }
 
@@ -828,7 +866,11 @@ func (r *elRun) measure(ctx context.Context, op string, doc elDocument, sample i
 		quietAt, okQuiet = r.quiet()
 	}
 	rec := elRecord{Op: op, Doc: doc.Name, Bytes: doc.Bytes, Sample: sample, Status: answer.status, Code: answer.code,
-		ElapsedMs: float64(answer.elapsed) / 1e6, SentBytes: answer.sentBytes, StoredBytes: answer.storedBytes}
+		ElapsedMs: float64(answer.elapsed) / 1e6, SentBytes: answer.sentBytes, StoredBytes: answer.storedBytes, Version: answer.version}
+	if !answer.started.IsZero() {
+		at := answer.started.UTC()
+		rec.StartedAt = &at
+	}
 	if answer.err != nil {
 		rec.Note = answer.err.Error()
 	}

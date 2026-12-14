@@ -11,7 +11,7 @@ import (
 // whose text is text: the room sends its browsers a write once the write is published.
 func elRoomHolds(doc *crdt.Doc, text string) bool {
 	fragment := doc.GetXmlFragment(proofFragment)
-	for deadline := time.Now().Add(elSettleMax); ; time.Sleep(elSettlePoll) {
+	for deadline := time.Now().Add(elSettleMax); ; time.Sleep(elRoomPoll) {
 		held := false
 		doc.View(func(view *crdt.ApplyView) {
 			for _, child := range view.XMLChildren(fragment) {
