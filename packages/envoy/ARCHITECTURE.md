@@ -37,7 +37,6 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 - `internal/cistore`: each pull-request head's CI record, whose settlement publishes the pull request's `checks` event.
   Dispatch's `internal/dispatch/cireconcile` records commit statuses from GitHub; the listener drops GitHub's `status` event, which names no pull request.
   A commit status is a separate entry from a check run with the same name, so a check run cannot retire that status (`internal/cistore/cistore.go`).
-  Dispatch's `GET /api/v1/ci-verification` reads one head's record and answers only its stored verification revision and stream identity, to a caller who can see an issue of that head's repository.
 
 - `cmd/natstail` prints the envelopes on a NATS subject;
   `cmd/mcp` is the MCP bridge; `cmd/spec-check` and `cmd/architecture-check` judge a checkout's `.dispatch/` as Dispatch's importer does;
