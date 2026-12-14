@@ -1926,7 +1926,7 @@ func r4NativeCaseDeliveryModeTitle(t *testing.T, h *identifierRefusalsHarness) {
 					mOut.ID).Scan(&rPtr)
 				return err == nil && rPtr != nil && *rPtr != ""
 			})
-			attempts := r4NativeCaptureAttemptSet(t, eph.Stack, "", mOut.ID, start, sendsBefore)
+			attempts = r4NativeCaptureAttemptSet(t, eph.Stack, "", mOut.ID, start, sendsBefore)
 			r4ObserveWindow(&attempts.obs, "message", window.end(t))
 			return *mPtr, *rPtr, attempts, mark.collect(t, nil, r4NativeListenerLog(r4NativeLogSend, "target_session", sid))
 		}
@@ -2310,7 +2310,7 @@ func r4NativeSlotDPublishForm(t *testing.T, h *identifierRefusalsHarness, form r
 				return eph.Stack.Pool.QueryRow(context.Background(),
 					`SELECT payload->>'error' FROM events WHERE type = 'message.delivery' AND payload->>'message_id' = $1 ORDER BY id ASC LIMIT 1`, m2Out.ID).Scan(&recPtr) == nil && recPtr != nil && *recPtr != ""
 			})
-			attempts := r4NativeCaptureAttemptSet(t, eph.Stack, "", m2Out.ID, start, sendsBefore)
+			attempts = r4NativeCaptureAttemptSet(t, eph.Stack, "", m2Out.ID, start, sendsBefore)
 			r4ObserveWindow(&attempts.obs, "queued", queuedEffects)
 			r4ObserveWindow(&attempts.obs, "refused", refusedWindow.end(t))
 			return keptState, *errPtr, *recPtr, int(publishCalls.Load()), attempts, mark.collect(t, nil, r4NativeLogRoleLines(dispRole)...)
