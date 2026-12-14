@@ -280,7 +280,7 @@ func migrateInOrder(t *testing.T, dsn string, steps ...laneStep) {
 		kind := step.step
 		if supported := hasLaneMigrate(t, step.binary.path); supported && kind == "migrate" {
 			page := lanePage(t)
-			p := startLaneMigrate(t, step.binary.path, dsn, page)
+			p := startLaneMigrate(t, step.binary, dsn, page)
 			commit = requireLaneMigrate(t, db, page, p)
 		} else {
 			kind = "boot"
@@ -330,9 +330,19 @@ func hasLaneMigrate(t *testing.T, binary string) bool {
 	}
 }
 
-func startLaneMigrate(t *testing.T, binary, dsn, webDist string) *cmdtest.Process {
+// laneMigrate is a migrate step started over a lane's database. It runs asynchronously, because
+// some rows hold a lock while migrate runs, and finishLaneMigrate measures it once it has exited.
+type laneMigrate struct {
+	*cmdtest.Process
+	binary twoBuildExecutable
+	// file is binary measured before exec; nil for a harness self-test's stand-in, which names no
+	// build input and runs unrecorded, as its boot does in migrateInOrder.
+	file *twoBuildFile
+}
+
+func startLaneMigrate(t *testing.T, binary twoBuildExecutable, dsn, webDist string) *laneMigrate {
 	t.Helper()
-	cmd := exec.CommandContext(testwait.Context(t), binary, "migrate")
+	cmd := exec.CommandContext(testwait.Context(t), binary.path, "migrate")
 	cmd.Dir = t.TempDir()
 	cmd.Env = []string{
 		"HOME=" + cmd.Dir, "XDG_CONFIG_HOME=" + cmd.Dir, "XDG_DATA_HOME=" + cmd.Dir,
@@ -340,14 +350,31 @@ func startLaneMigrate(t *testing.T, binary, dsn, webDist string) *cmdtest.Proces
 		"DISPATCH_AGENT_TOKEN=" + dispatchTestAgentToken, "DISPATCH_IDENTITY=header:X-Dispatch-User",
 		"DISPATCH_IDENTITY_HEADER_TRUSTED=1", "DISPATCH_NATS_DISABLED=1",
 	}
-	return cmdtest.Start(t, "Dispatch migrate", cmd)
+	step := &laneMigrate{binary: binary}
+	if binary.input != (twoBuildInput{}) {
+		step.file = openTwoBuildCommand(t, binary, cmd)
+	}
+	step.Process = cmdtest.Start(t, "Dispatch migrate", cmd)
+	return step
+}
+
+// finishLaneMigrate records step once it has exited, as runTwoBuildCommand records a subcommand
+// whatever its exit (the executable still at its path, and a command consumption with its exit
+// code), and then requires it to have exited with want.
+func finishLaneMigrate(t *testing.T, step *laneMigrate, want int) {
+	t.Helper()
+	step.WaitExit(t, "its migrate step")
+	if step.file != nil {
+		recordTwoBuildCommand(t, step.binary, step.file, step.Cmd)
+	}
+	releaseProcessExit(t, step.Process, want)
 }
 
 // requireLaneMigrate checks that migrate exited successfully and the lane holds its dashboard
 // build and asset links. The completion line identifies the stamped commit or executable hash.
-func requireLaneMigrate(t *testing.T, db *store.Store, page string, p *cmdtest.Process) string {
+func requireLaneMigrate(t *testing.T, db *store.Store, page string, p *laneMigrate) string {
 	t.Helper()
-	releaseProcessExit(t, p, 0)
+	finishLaneMigrate(t, p, 0)
 	const completed = "migrate: completed release build "
 	var commit string
 	for line := range strings.SplitSeq(p.Output.String(), "\n") {
@@ -477,7 +504,7 @@ func waitTwoBuildReady(t *testing.T, process *dispatchProcess) {
 
 // migrateLane runs binary's migrate step over the pair's database with a lane page and requires it
 // to exit 0 and publish that page.
-func (b *twoBuilds) migrateLane(t *testing.T, binary string) {
+func (b *twoBuilds) migrateLane(t *testing.T, binary twoBuildExecutable) {
 	t.Helper()
 	page := lanePage(t)
 	requireLaneMigrate(t, b.database, page, startLaneMigrate(t, binary, b.databaseURL(t), page))

@@ -51,8 +51,8 @@ func TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe(t *testing.
 		// migrate is still running, regardless of how fast the rest of the step is.
 		unlock := holdReleaseAssetLock(t, b.database)
 		page := lanePage(t)
-		step := startLaneMigrate(t, b.executable.path, b.databaseURL(t), page)
-		waitForReleaseLock(t, b.database, "advisory", "%pg_advisory_xact_lock_shared%", 1, step)
+		step := startLaneMigrate(t, b.executable, b.databaseURL(t), page)
+		waitForReleaseLock(t, b.database, "advisory", "%pg_advisory_xact_lock_shared%", 1, step.Process)
 		getJSON(t, old, laneReadProjects, nil)
 		old.createProject(t, "ROLL", "Written during migrate")
 		unlock()
@@ -78,7 +78,7 @@ func TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated(t *testi
 		b := unmigratedPair(t, earlier)
 		old := b.startPrevious(t, nil)
 		stop(t, old)
-		b.migrateLane(t, b.executable.path)
+		b.migrateLane(t, b.executable)
 		current := b.startCurrent(t, nil)
 		current.createProject(t, "BACK", "Written by the candidate")
 		before := laneRegistry(t, b.database)
@@ -190,9 +190,10 @@ func TestTheLaneRecordsThePreviousBuildThenTheCandidatesStep(t *testing.T) {
 	}
 }
 
-// candidateWithLaneMigration adds one embedded migration without editing the checkout. Both
-// controls use a version after the release under test so the earlier build cannot have run it.
-func candidateWithLaneMigration(t *testing.T, name, sql string) string {
+// candidateWithLaneMigration adds one embedded migration without editing the checkout, a control
+// built from it whose migrate runs are recorded under that name. Both controls use a version after
+// the release under test so the earlier build cannot have run it.
+func candidateWithLaneMigration(t *testing.T, name, sql string) twoBuildExecutable {
 	t.Helper()
 	file := "20991231235959_twobuild_" + name + ".up.sql"
 	// The overlay key must name the checkout path that cmdtest's go build reads, not Bazel's runfiles cwd.
@@ -213,5 +214,9 @@ func candidateWithLaneMigration(t *testing.T, name, sql string) string {
 	if err := os.WriteFile(overlay, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch", Flags: []string{"-overlay", overlay}})
+	return twoBuildExecutable{
+		path: cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch", Flags: []string{"-overlay", overlay}}),
+		input: twoBuildInput{Directory: testcheckout.Dir(t), CheckoutCommit: defectsCheckoutCommit(t),
+			Control: "migration-overlay " + file},
+	}
 }

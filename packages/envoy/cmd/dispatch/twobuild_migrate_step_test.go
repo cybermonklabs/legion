@@ -82,7 +82,7 @@ func TestAFailedMigrateStepLeavesTheEarlierBuildServingEveryRequest(t *testing.T
 			and mode = 'AccessExclusiveLock' and not granted
 		)`)
 	})
-	releaseProcessExit(t, step, 1)
+	finishLaneMigrate(t, step, 1)
 	output := step.Output.String()
 	if !strings.Contains(output, "twobuild_blocked.up.sql") ||
 		(!strings.Contains(output, "lock timeout") && !strings.Contains(output, "lock_timeout")) {
@@ -192,7 +192,7 @@ func mixedDecisionPair(t *testing.T) (*twoBuilds, *dispatchProcess, string) {
 	t.Helper()
 	b := unmigratedPair(t, openFirstRolloutBuild(t))
 	old := b.startPrevious(t, nil)
-	b.migrateLane(t, b.executable.path)
+	b.migrateLane(t, b.executable)
 	old.createProject(t, "TICK", "The earlier build writes asks")
 	issue, _ := old.createIssueIn(t, "TICK", "The decisions step", "# Decisions\n")
 	// These rows commit with the writes they witness. The node insert and each ask fact have

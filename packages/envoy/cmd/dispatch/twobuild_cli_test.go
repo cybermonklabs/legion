@@ -599,7 +599,7 @@ func TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback(t *testing.T) {
 	}
 	// The candidate's migrate step runs while the rollback build serves, after its writes, as a
 	// rollout's step does; the candidate then serves once its readiness opens.
-	builds.migrateLane(t, builds.executable.path)
+	builds.migrateLane(t, builds.executable)
 	current := builds.startCurrent(t, env)
 	for _, in := range intents {
 		if in.legacy != "" {
