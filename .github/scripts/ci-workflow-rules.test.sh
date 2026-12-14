@@ -316,6 +316,68 @@ check "fails" "$(is "$status" 1)"
 check "names the job and what its last step must be" \
   "$(contains "$out" "job cancel's last step is not \`uses: ./.github/actions/ci-ok-report\` with \`if: always()\`")"
 
+# calls_image_build <root> <with lines>: a `img` job of ci.yaml that calls
+# .github/workflows/ci-image-build.yaml with the given `with:` lines, whose one job builds the
+# image and reports nothing to ci-ok, with the output and the verdict job's need that go with it.
+calls_image_build() {
+  local root=$1 with=$2
+  replace "$root/.github/workflows/ci.yaml" "      image: \${{ steps.select.outputs.image }}" \
+    $'      image: ${{ steps.select.outputs.image }}\n      img: ${{ steps.select.outputs.img }}'
+  replace "$root/.github/workflows/ci.yaml" "    needs: [changes, app, image, lint]" \
+    "    needs: [changes, app, image, lint, img]"
+  cat >> "$root/.github/workflows/ci.yaml" <<YAML
+  img:
+    needs: changes
+    if: needs.changes.outputs.img == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/ci-image-build.yaml
+    with:
+$with
+YAML
+  cat > "$root/.github/workflows/ci-image-build.yaml" <<'YAML'
+name: Build CI Image
+on:
+  workflow_call:
+    inputs:
+      dockerfile:
+        type: string
+        required: true
+      ci-ok-changes:
+        type: string
+        default: ""
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Build the image
+        run: docker buildx build --file "${{ inputs.dockerfile }}" .
+YAML
+}
+
+echo "case: a call of ci-image-build.yaml needs no ci-ok report"
+root=$(fixture ci-ok-image-build)
+calls_image_build "$root" "      dockerfile: Dockerfile"
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+check "says what it checked" "$(contains "$out" '^.github/workflows/ci.yaml and the workflows it calls gate no job or step on a push')"
+
+echo "case: a call of ci-image-build.yaml that hands it ci-ok-changes is refused"
+root=$(fixture ci-ok-image-build-changes)
+calls_image_build "$root" $'      dockerfile: Dockerfile\n      ci-ok-changes: ${{ toJSON(needs.changes) }}'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the job and the input it must not pass" \
+  "$(contains "$out" "job img calls ./.github/workflows/ci-image-build.yaml, which reports nothing to ci-ok, yet it passes \`ci-ok-changes\`")"
+
+echo "case: a call of another workflow with no ci-ok report is still refused"
+root=$(fixture ci-ok-image-build-other)
+calls_image_build "$root" $'      dockerfile: Dockerfile\n      ci-ok-changes: ${{ toJSON(needs.changes) }}'
+mv "$root/.github/workflows/ci-image-build.yaml" "$root/.github/workflows/other-build.yaml"
+replace "$root/.github/workflows/ci.yaml" "uses: ./.github/workflows/ci-image-build.yaml" "uses: ./.github/workflows/other-build.yaml"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the called file and the report it lacks" \
+  "$(contains "$out" "./.github/workflows/other-build.yaml, which job img calls, has no job whose last step is \`uses: ./.github/actions/ci-ok-report\`")"
+
 echo "case: a job with no term holding it back on a re-run attempt of a merge-group run"
 root=$(fixture rerun-guard)
 replace "$root/.github/workflows/ci.yaml" \
@@ -1082,6 +1144,87 @@ run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 check "and the save does name the lookup's output" \
   "$(contains "$(<"$root/.github/workflows/ci-caches.yaml")" 'key: \${{ steps.go-app.outputs.cache-primary-key }}')"
+
+cache_template_pairs() {
+  cache_workflow "$1"
+  save_key "$1" '${{ steps.go-app.outputs.cache-primary-key }}'
+  replace "$1/.github/workflows/ci.yaml" 'key: go-app-${{ runner.os }}' \
+    'key: go-app-${{ runner.os }}-${{ env.SOURCE_COMMIT }}'
+  replace "$1/.github/workflows/ci-caches.yaml" 'key: go-app-${{ runner.os }}' \
+    'key: go-app-${{ runner.os }}-${{ env.SOURCE_COMMIT }}'
+  replace "$1/.github/workflows/ci.yaml" "      - name: Test the app" \
+    $'      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n        with:\n          path: /cache/pinned\n          key: go-app-${{ runner.os }}-${{ env.PINNED_COMMIT }}\n      - name: Test the app'
+  cat >> "$1/.github/workflows/ci-caches.yaml" <<'YAML'
+      - id: go-pinned
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /cache/pinned
+          key: go-app-${{ runner.os }}-${{ env.PINNED_COMMIT }}
+          lookup-only: true
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /cache/pinned
+          key: ${{ steps.go-pinned.outputs.cache-primary-key }}
+YAML
+}
+
+echo "case: each of two cache key templates in one family has its own matching paths and reader"
+root=$(fixture cache-template-pairs)
+cache_template_pairs "$root"
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+
+echo "case: a second cache template's unmatched reader cannot borrow the first template's fill"
+root=$(fixture cache-template-reader-drift)
+cache_template_pairs "$root"
+replace "$root/.github/workflows/ci.yaml" 'env.PINNED_COMMIT' 'env.MISSING_COMMIT'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the unmatched reader and its key" \
+  "$(contains "$out" 'job app of .github/workflows/ci.yaml restores it under .*MISSING_COMMIT')"
+
+echo "case: a third cache template with no CI reader cannot borrow either matched pair"
+root=$(fixture cache-template-unread-save)
+cache_template_pairs "$root"
+cat >> "$root/.github/workflows/ci-caches.yaml" <<'YAML'
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /cache/orphan
+          key: go-app-${{ runner.os }}-${{ env.ORPHAN_COMMIT }}
+YAML
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the unread save's key" \
+  "$(contains "$out" 'job fill saves family go-app under key .*ORPHAN_COMMIT.*, but job app')"
+
+echo "case: a cache template's path drift is refused beside another complete pair"
+root=$(fixture cache-template-path-drift)
+cache_template_pairs "$root"
+replace "$root/.github/workflows/ci.yaml" 'path: /cache/pinned' 'path: /cache/missing'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the paths of the matching key template" \
+  "$(contains "$out" 'job fill saves family go-app from /cache/pinned, but job app of .github/workflows/ci.yaml restores it into /cache/missing')"
+
+echo "case: an unread template's own fill lookup is no substitute for a CI reader"
+root=$(fixture cache-template-self-read)
+cache_template_pairs "$root"
+replace "$root/.github/workflows/ci.yaml" \
+  $'      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n        with:\n          path: /cache/pinned\n          key: go-app-${{ runner.os }}-${{ env.PINNED_COMMIT }}\n' ''
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the save that only its own lookup reads" \
+  "$(contains "$out" 'job fill saves family go-app under key .*PINNED_COMMIT.*, but job app')"
+
+echo "case: a third restore template cannot borrow either complete cache pair"
+root=$(fixture cache-template-unsaved-reader)
+cache_template_pairs "$root"
+replace "$root/.github/workflows/ci.yaml" "      - name: Test the app" \
+  $'      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n        with:\n          path: /cache/missing\n          key: go-app-${{ runner.os }}-${{ env.MISSING_COMMIT }}\n      - name: Test the app'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the reader no fill serves beside the two served readers" \
+  "$(contains "$out" 'job app of .github/workflows/ci.yaml restores it under .*MISSING_COMMIT')"
 
 echo "case: a save of ci-caches.yaml under the computed key of a step that is no restore of its job"
 root=$(fixture cache-computed-key-unknown)
