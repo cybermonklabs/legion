@@ -178,22 +178,31 @@ func spacedAfter(list *Node, quoted bool) *Node {
 	}
 }
 
-// blanksEndingQuotedList writes the two blank lines that, at the end of a quote or of a typed block
-// inside one, spread the list its blocks end in, where nothing else does - three at a typed block's
-// fence (atFence) that stands in a quote, where the list's last item ends in a quote, which takes
-// one of them.
+// blanksEndingQuotedList writes the blank lines that end a quote or a typed block inside one
+// (quotedListEndBlanks).
 func (r *renderer) blanksEndingQuotedList(blocks []*Node, prefix string, atFence bool) {
-	last := blocks[len(blocks)-1]
-	if !isList(last) || r.inFootnote() || r.scope().quotes == 0 {
-		return
-	}
-	if spaced := spacedAfter(last, true); listSpread(spaced).Value() && !spreadByItsOwnLines(spaced, true, r.scope().items > 0) {
-		blanks := 2
-		if item := spaced.Children[len(spaced.Children)-1]; atFence && r.inQuotedTypedBlock() && item.Children[len(item.Children)-1].Type == "blockquote" {
-			blanks = 3
-		}
+	if blanks := r.quotedListEndBlanks(blocks, atFence); blanks > 0 {
 		r.writeSyntax(strings.Repeat("\n"+strings.TrimRight(prefix, " "), blanks))
 	}
+}
+
+// quotedListEndBlanks is how many blank lines, at the end of a quote or of a typed block inside
+// one, spread the list its blocks end in, where nothing else does: two, or three at a typed
+// block's fence (atFence) that stands in a quote, where the list's last item ends in a quote,
+// which takes one of them; none elsewhere.
+func (r *renderer) quotedListEndBlanks(blocks []*Node, atFence bool) int {
+	last := blocks[len(blocks)-1]
+	if !isList(last) || r.inFootnote() || r.scope().quotes == 0 {
+		return 0
+	}
+	spaced := spacedAfter(last, true)
+	if !listSpread(spaced).Value() || spreadByItsOwnLines(spaced, true, r.scope().items > 0) {
+		return 0
+	}
+	if item := spaced.Children[len(spaced.Children)-1]; atFence && r.inQuotedTypedBlock() && item.Children[len(item.Children)-1].Type == "blockquote" {
+		return 3
+	}
+	return 2
 }
 
 // quoteEndsAtFence reports whether the quote whose blocks are being written ends at the fence of

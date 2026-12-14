@@ -73,19 +73,25 @@ type spreadEvent struct {
 	token spreadToken
 	enter bool
 	// node is the list a tokenList event opens or closes, and the list item a tokenItemPrefix
-	// event opens.
-	node ast.Node
+	// event opens: the goldmark node where the stream is read off markdown (newLineMachine), and
+	// the Proof node where it is read off a native tree's layout (contentSpreads).
+	node any
 	// settled marks a container exit resolveContentExits settled where it stands
 	// (directive-container.ts, placeExits), which subtokenize does not move back.
 	settled bool
 }
 
 // spreads is the spread of every list and list item in a document, as the browser editor's parser
-// reads it.
-type spreads map[ast.Node]bool
+// reads it, keyed by the node its events name (spreadEvent.node).
+type spreads map[any]bool
 
 func readSpreads(root ast.Node, lines sourceLines) spreads {
-	events := newLineMachine(root, lines).run()
+	return newLineMachine(root, lines).spreads()
+}
+
+// spreads runs the machine over its lines and reads the spreads off the events it writes.
+func (m *lineMachine) spreads() spreads {
+	events := m.run()
 	moveContainerExits(events)
 	return prepareLists(events)
 }
@@ -115,7 +121,7 @@ func (k containerKind) token() spreadToken {
 
 type openContainer struct {
 	kind containerKind
-	node ast.Node
+	node any
 	// size is how many columns a list's continuation strips from every line it continues
 	// (list.js, containerState.size).
 	size int
@@ -129,12 +135,15 @@ type openContainer struct {
 
 type opening struct {
 	kind containerKind
-	node ast.Node
+	node any
 	// item is the list item a kindList opening opens, and newList whether its list opens with it.
-	item    *ast.ListItem
+	item    any
 	newList bool
 	// depth is how many containers stand around the one that opens.
 	depth int
+	// indent is how many columns past its container's lines a kindDirective opening's text starts
+	// (typedDirective.indent).
+	indent int
 }
 
 // lineMachine reads a document's lines the way micromark's document tokenizer reads them: per
@@ -153,7 +162,7 @@ type lineMachine struct {
 	// indented code keeps past where goldmark ends it (codeHeldAttr).
 	flowHeld map[int]bool
 	// fenceClosing is, by line, the typed block whose closing fence stands there.
-	fenceClosing map[int]*typedDirective
+	fenceClosing map[int]any
 	// openFence is, by the line after a fenced code block no fence closed, how many containers
 	// stood around it: it takes every line after it for as long as they go on.
 	openFence map[int]int
@@ -186,26 +195,7 @@ type lineMachine struct {
 }
 
 func newLineMachine(root ast.Node, lines sourceLines) *lineMachine {
-	machine := &lineMachine{
-		lines:        lines,
-		source:       lines.source,
-		openings:     map[int][]opening{},
-		lazy:         map[int]bool{},
-		flowHeld:     map[int]bool{},
-		fenceClosing: map[int]*typedDirective{},
-		openFence:    map[int]int{},
-	}
-	machine.endsInLineEnding = len(lines.source) > 0 && lines.source[len(lines.source)-1] == '\n'
-	machine.lineFirst = make([]int, len(lines.starts))
-	machine.lineLast = make([]int, len(lines.starts))
-	machine.bare = make([]bool, len(lines.starts))
-	machine.typedLeft = make([]bool, len(lines.starts))
-	machine.fenced = make([]bool, len(lines.starts))
-	machine.lastStrip = make([]int, len(lines.starts))
-	for line := range machine.lastStrip {
-		machine.lastStrip[line] = -1
-	}
-
+	machine := newMachine(lines)
 	for line := range lines.held {
 		machine.flowHeld[line] = true
 	}
@@ -221,7 +211,7 @@ func newLineMachine(root ast.Node, lines sourceLines) *lineMachine {
 			}
 		case *typedDirective:
 			if entering {
-				machine.openAt(lines.lineOf(startOf(node)), opening{kind: kindDirective, node: node, depth: depth})
+				machine.openAt(lines.lineOf(startOf(node)), opening{kind: kindDirective, node: node, depth: depth, indent: node.indent})
 				if node.Closed {
 					machine.fenceClosing[lines.lineOf(node.closer)] = node
 				}
@@ -276,6 +266,32 @@ func newLineMachine(root ast.Node, lines sourceLines) *lineMachine {
 		}
 		return ast.WalkContinue, nil
 	})
+	return machine
+}
+
+// newMachine is a line machine over lines with no container opening on any of them: its caller
+// records where each opens (openAt), which lines a flow construct holds (flowHeld) and where each
+// typed block's closing fence stands (fenceClosing).
+func newMachine(lines sourceLines) *lineMachine {
+	machine := &lineMachine{
+		lines:        lines,
+		source:       lines.source,
+		openings:     map[int][]opening{},
+		lazy:         map[int]bool{},
+		flowHeld:     map[int]bool{},
+		fenceClosing: map[int]any{},
+		openFence:    map[int]int{},
+	}
+	machine.endsInLineEnding = len(lines.source) > 0 && lines.source[len(lines.source)-1] == '\n'
+	machine.lineFirst = make([]int, len(lines.starts))
+	machine.lineLast = make([]int, len(lines.starts))
+	machine.bare = make([]bool, len(lines.starts))
+	machine.typedLeft = make([]bool, len(lines.starts))
+	machine.fenced = make([]bool, len(lines.starts))
+	machine.lastStrip = make([]int, len(lines.starts))
+	for line := range machine.lastStrip {
+		machine.lastStrip[line] = -1
+	}
 	return machine
 }
 
@@ -366,7 +382,7 @@ func (m *lineMachine) readLine(line, fenceDepth int) int {
 	cursor := m.cursorAt(line)
 	m.lineFirst[line] = len(m.events)
 	opens := m.openings[line]
-	var newItem ast.Node
+	var newItem any
 	if len(opens) > 0 && opens[0].kind == kindList && !opens[0].newList {
 		newItem = opens[0].node
 	}
@@ -613,7 +629,7 @@ const (
 	contFail
 )
 
-func (m *lineMachine) continueContainer(entry *openContainer, cursor *lineCursor, line int, newItem ast.Node) (contState, []spreadEvent) {
+func (m *lineMachine) continueContainer(entry *openContainer, cursor *lineCursor, line int, newItem any) (contState, []spreadEvent) {
 	switch entry.kind {
 	case kindQuote:
 		// block-quote.js, tokenizeBlockQuoteContinuation: at most three columns of indentation,
@@ -732,16 +748,13 @@ func (m *lineMachine) openContainer(entry opening, cursor *lineCursor, line int)
 		held.size, held.initialBlank, held.further = size, initialBlank, false
 		m.events = append(m.events, spreadEvent{token: tokenItemPrefix, enter: true, node: entry.item})
 	case kindDirective:
-		// Every kindDirective opening is read off a *typedDirective (newLineMachine).
-		directive := entry.node.(*typedDirective)
-		indent := directive.indent
 		m.events = append(m.events,
 			spreadEvent{token: tokenContainer, enter: true, node: entry.node},
 			spreadEvent{token: tokenContent, enter: true},
 		)
 		m.fenced[line] = true
 		cursor.toEnd()
-		m.stack = append(m.stack, &openContainer{kind: kindDirective, node: entry.node, indent: indent})
+		m.stack = append(m.stack, &openContainer{kind: kindDirective, node: entry.node, indent: entry.indent})
 	default:
 		m.events = append(m.events,
 			spreadEvent{token: tokenContainer, enter: true, node: entry.node},
@@ -844,7 +857,7 @@ func prepareLists(events []spreadEvent) spreads {
 func prepareList(events []spreadEvent, start, length int, found spreads) {
 	containerBalance := -1
 	listSpread := false
-	var listItem ast.Node
+	var listItem any
 	lineIndex, firstBlankLineIndex := 0, 0
 	atMarker := false
 
