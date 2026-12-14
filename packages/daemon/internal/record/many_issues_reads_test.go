@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	. "github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // PhasesOf and PlansOf read the phases rows and the plans of many issues, each in one statement
@@ -49,7 +50,7 @@ func TestPhasesOfAndPlansOfAnswerEachIssueAsItsOwnReadInOneStatement(t *testing.
 	}
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, issue := range issues {
-			must(t, records.PutIssue(ctx, tx, issue))
+			must(t, recordtest.WriteIssue(ctx, tx, records, issue))
 		}
 		for _, issue := range issues[:2] {
 			v, tasks, steps := ownersPlan(issue.Key, issue.Generation, 1, planOwner, planGivenAt)

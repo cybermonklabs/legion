@@ -120,7 +120,7 @@ func TestAFailureOrARetryNamingAClaimIsOfThatClaimsTask(t *testing.T) {
 //
 // The faults it catches are a reader of the worker that takes the role's run now across the issue
 // before the step's run starts (its control: the start's or PhaseHolder's fallback to the claim of
-// the role's last run, record.RoleLastRun, under which the third step's start or news holder names
+// the role's last run of any task, under which the third step's start or news holder names
 // the implementer's own claim off the first step's run), a fence that reads the role's own token at
 // the retro (its control: placeClaim reading only the plan step at a step's place, under which the
 // retro's fence and news holder name the implementer's own claim), and an earlier generation's run

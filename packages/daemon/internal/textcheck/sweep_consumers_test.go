@@ -22,6 +22,7 @@ import (
 var sweepConsumers = []string{
 	"1 backstopStalledTurns",
 	"1 knownClaims",
+	"1 reconcilePodReplacementHolds",
 	"1 reconcilePodUpdates",
 	"1 refreshStalePlugins",
 	"1 tellSilentPhaseWorkers",

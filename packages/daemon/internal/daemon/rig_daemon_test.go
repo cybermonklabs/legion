@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -467,7 +468,7 @@ func (r *rigDaemon) seedAt(rank string, seq int64, spec string) {
 			if i > 0 {
 				row.Parent = &r.world.ancestors[i-1].Key
 			}
-			if err := r.records.PutIssue(ctx, tx, row); err != nil {
+			if err := recordtest.WriteIssue(ctx, tx, r.records, row); err != nil {
 				return err
 			}
 			if ancestor.PrimaryArtifactID != "" {
@@ -490,7 +491,7 @@ func (r *rigDaemon) seedAt(rank string, seq int64, spec string) {
 				return err
 			}
 		}
-		if err := r.records.PutIssue(ctx, tx, issue); err != nil {
+		if err := recordtest.WriteIssue(ctx, tx, r.records, issue); err != nil {
 			return err
 		}
 		// Rebuilt cases keep their recorded retro-before-merge line rather than starting a new

@@ -61,7 +61,7 @@ func TestAMissingPullRequestOfTheDefaultTaskIgnoresOtherImplementerRows(t *testi
 // b's implementer completed at handoff-b with no pull request recorded on b's branch
 // legion/CAPTURE-1.b, where GitHub lists none either, and a's implementer started since, raising
 // its entry on the run of a's step, so a's row, which holds no commit, is the implementer's row now
-// (record.RoleRowNow). The read of b's pull request after b's completion lists b's branch alone;
+// (record.RoleRowNowRun). The read of b's pull request after b's completion lists b's branch alone;
 // the daemon's start read lists it too, after a's, since the start reads the branch of each task
 // that has begun with no pull request recorded on it (taskBranchesUnrecorded,
 // dispatch://INFRA-5910 D3), where a's read tells nothing, a's row holding no commit. Each read

@@ -100,7 +100,7 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 		return err
 	}
 	// The merge the change's branch starts from is read here, on the run the change leaves, before
-	// the clear below deletes that run's rows. PutIssue leaves the start merge of a recorded issue
+	// the clear below deletes that run's rows. PutStanding leaves the start merge of a recorded issue
 	// as it stands, so it is written by a writer of its own once the record is.
 	start, err := e.branchStartOf(ctx, tx, issue)
 	if err != nil {
@@ -180,7 +180,7 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 // the clear by the task's own pull request (record.CompareMergeTimes). The start's first write
 // leaves the two fields as the record held them, so the record is written a second time only
 // where they name another merge than the kept snapshot, and it is written as read here, the two
-// fields alone set: PutIssue names none of the issue's columns the clear writes (the snapshot's
+// fields alone set: PutStanding names none of the issue's columns the clear writes (the snapshot's
 // and the never-merged confirmation), and every column it names, the stored wait among them,
 // carries what the start's first write and the end of its open retro left.
 func (e *Engine) followKeptMerge(ctx context.Context, tx pgx.Tx, key string) error {

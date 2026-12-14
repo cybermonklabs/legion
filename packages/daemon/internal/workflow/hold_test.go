@@ -829,7 +829,7 @@ func slotCount(t *testing.T, pool *pgxpool.Pool, issue string) int {
 
 // R2: an architect's claim failing holds nothing and writes no held notice, at admitted as at
 // accepting. Both phases are the architect's own (its admission, and the owner's acceptance on
-// today's line, record.TodaysRole), and claimFailed answers an architect before it asks which
+// today's line, recordtest.LineRole), and claimFailed answers an architect before it asks which
 // role works the phase: a tree's own architect is told in a
 // worker-died, and a child's own architect's failure, at accepting as anywhere, is told only in a
 // worker-died of the architect on the child, which reaches the architect above it, with no

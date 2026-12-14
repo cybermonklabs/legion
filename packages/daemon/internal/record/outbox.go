@@ -140,8 +140,10 @@ const (
 	// task of the issue holds, before the close of the last open pull request of the issue's set
 	// that held its close is decided (PullRequestBranchRead).
 	OutboxKindPullRequestBranchRead OutboxKind = "pull_request_branch_read"
-	// OutboxKindCapPrompt is the review round cap's prompt to one agent of a task (CapPrompt),
-	// which the outbox publishes with keep, as it publishes a hook prompt.
+	// OutboxKindCapPrompt is a kept prompt to one agent of a task (CapPrompt): the review round
+	// cap's prompt, or an attestation message to a task's agent (workflow's tellInputHead,
+	// clarifyAttestationFailure and deliverLateAttestationReport), which the outbox publishes with
+	// keep, as it publishes a hook prompt.
 	OutboxKindCapPrompt OutboxKind = "cap_prompt"
 )
 
@@ -392,7 +394,7 @@ type OwedStart struct {
 
 	// Claim is the actual claim named by the queued payload, resolving an empty claim to the
 	// role's own token. Stands is the shared task/run fence read from that same payload and the
-	// stored open runs (pods.QueuedStartStandsSQL), not the issue's aggregate phase.
+	// stored open runs (queuedStartStandsSQL), not the issue's aggregate phase.
 	Claim  claim.Token
 	Stands bool
 }
@@ -1351,8 +1353,8 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // any defect. No earlier release decodes the kind, so block A of the done-by-checks migration
 // deletes its unsent rows.
 //
-// A claim-write-refused notice names a claim whose write the store refused for good (supervise's
-// SortClaimWriteFailure): the store, the server or the driver judged the row the daemon's memory
+// A claim-write-refused notice names a claim whose write the store refused for good under
+// fault.ClaimWrite: the store, the server or the driver judged the row the daemon's memory
 // held, so the daemon put the claim back to the row the store holds and asks the agent for its
 // state. Its Role is the claim's role, and its Reason names the claim, the store call, the stored
 // and the refused state, the SQLSTATE and the constraint, and says what the architect and the
@@ -1488,8 +1490,8 @@ func NoticePerClaim(kind NoticeKind) bool {
 // claim; "suspend" stops its process and keeps its session; "release" stops its process and keeps
 // its session too, as one role stop of an idle pod's release, and is its own op rather than a
 // second "suspend" because the open-issue invariant reads the op to say which act it is reading —
-// a suspend stops a role of an issue the workflow is taking out, a release stops a role of an
-// issue that stays in the workflow and comes back at the next wake; "step_stop" stops the process
+// a suspend stops a role of an issue the workflow is taking out, a release stops a role whose
+// claim and session wait for its next wake; "step_stop" stops the process
 // of the step a stopped task ran and keeps its session, as a suspend does and from the same source
 // (the daemon), and is its own op for the same reason a release is: the stopped task's issue stays
 // in the workflow, held, until a later version of its plan starts the task again (workflow's
@@ -1667,7 +1669,7 @@ type SuperviseRequest struct {
 	// stands, the daemon's store reads the same rule (its slotWaitingStart, held to this one by
 	// TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot): the idle release does not keep
 	// the issue's pod for the start (idleWaitingRow). Whether such a start silences a backstop uses
-	// the same task/run fence as admission (store.PodRecords.WaitsForItsSlot).
+	// the same task/run fence as admission (Postgres.WaitsForItsSlot).
 	NeedsSlot bool `json:"needsSlot,omitempty"`
 	// Relaunch is written by nothing. It marked the task-less half of the two rows a phase
 	// worker's start used to be, before a start became one row that carries its task
@@ -1756,9 +1758,10 @@ type SuperviseRequest struct {
 	// open at that look with the look open) instead of on the generation and the lingering tree.
 	CheckLook int `json:"checkLook,omitempty"`
 	// CheckOpenedAt identifies the check the look belongs to (ProductionCheck.OpenedAt).
-	// Each merge's check counts its looks from one. The outbox only starts the look of the
-	// check this row identifies. A zero opening is from a release before the field and
-	// can identify only the newest check at generation zero.
+	// A wake or cancelled release's resume with CheckLook zero also names the open check whose
+	// inter-look wait it resumes, without a look task or report. That row is fenced on this check
+	// and its worker claim, not the issue's phase. Each merge's check counts its looks from one.
+	// A look with a zero opening is an older row and can identify only the newest generation-zero check.
 	CheckOpenedAt time.Time `json:"checkOpenedAt,omitzero"`
 	// LookID is the secret look id of the look a start of a look starts (CheckLook): the id the
 	// check recorded for that look (ProductionCheck.LookID), which the start's Task gives the
@@ -2206,11 +2209,13 @@ func (IssueWorkspaceCheck) OutboxKind() OutboxKind { return OutboxKindIssueBundl
 // generations and this row's ID fence a start or a re-admission that came after, as an
 // IssueSuspend's do.
 //
-// Unlike a close, the issue stays in the workflow: the claims keep their phase and their pending
-// task, and the next wake for one of the roles brings a new pod, whose workspace provisioning makes
-// again from what was pushed to the issue's branch. The check took the pod only because the
-// workspace held nothing that was not pushed. A new pod of a kept Sandbox mounts the volume the
-// last pod used.
+// Unlike a close, the release ends no claim: the claims keep their phase and their pending task,
+// and the next wake of a claim the pod serves brings a new pod, whose workspace provisioning makes
+// again from what was pushed to the issue's branch. For an issue in the workflow that is a wake of
+// any of its roles; for a pod an open production check or a retro after a close keeps, only the
+// check's worker between looks (workflow.CheckWakeOf) or a claim the retro uses
+// (workflow.RetroWakeOf). The check took the pod only because the workspace held nothing that was
+// not pushed. A new pod of a kept Sandbox mounts the volume the last pod used.
 //
 // PodUID, on the teardown of a release whose check reads the workspace first, through a live role
 // or the pod's launcher, is the pod that check was queued over (IssueWorkspaceCheck.PodUID): the
@@ -2797,8 +2802,8 @@ type MergeReadAnswer struct {
 // transaction that moves the check's wake: workflow's checkWakeDue, for an issue back in the
 // workflow, which finishes the row it came from, and a failure of the checking role's claim
 // between looks, which names the next look later (workflow's failedBetweenLooks) and leaves the
-// row before it standing. Nothing else wakes a check: no boot, no build and no deploy event reads
-// production any more.
+// row before it standing. Nothing else starts a look: no boot, no build and no deploy event reads
+// production any more. A message can resume the checking session without starting a look.
 //
 // Look is the look the check stood at when the wake was named, so a row left over from an earlier
 // look starts nothing. OpenedAt identifies the check, since each merge's check counts
@@ -3295,17 +3300,16 @@ func MergeForwardReaches(step MergeForwardStep, role claim.Role) bool {
 }
 
 // MergeForwardWorker is the worker of issue at the phase at, the role that works the step of task
-// there, task being the task of the pull request the merge forward is of (PullRequest.Task): the
-// role of the first running step of that task at at whose run is open among runs, the issue's open
-// runs, else of the first running step of that task the plan names there (Issue.RunWorkerAt),
-// which at step is the role the plan names, and the role that works at on today's line where no
-// step of that task runs there. It answers whether step of a merge forward, a hold or a landed,
-// goes to that worker (MergeForwardReaches). The workflow addresses the hold and the
-// landed by (workflow's mergeForward, heldWorker, which the start's hold and the completion fence
-// read, and mergeForwardLanded): each goes to the worker of the phase it names, and to no other
-// role. A row of either is validated against the phase it names alone (validateOutboxPayload),
-// which holds no issue and no run: the role of its phase on today's line (TodaysRole) outside
-// step, and a role the deployment defines at step.
+// there: the role of the first running step of that task at at whose run is open among runs, the
+// issue's open runs, else of the first running step of that task the plan names there
+// (Issue.RunWorkerAt), which at step is the role the plan names, and none where no step of that
+// task runs there. It answers whether step of a merge forward, a hold or a landed, goes to that
+// worker (MergeForwardReaches). The workflow addresses the hold and the landed by (workflow's
+// mergeForward, heldWorker, which the start's hold and the completion fence read, and
+// mergeForwardLanded): each goes to the worker of the phase it names, and to no other role. A row
+// of either is validated against the phase it names alone (validateOutboxPayload), which holds no
+// issue and no run: outside step its role must be one whose step runs as that phase (roleRunsAs),
+// and at step a role the deployment defines.
 func MergeForwardWorker(step MergeForwardStep, issue Issue, runs []Run, task string, at phase.Phase) (claim.Role, bool) {
 	worker := issue.RunWorkerAt(runs, task, at)
 	return worker, MergeForwardReaches(step, worker)
@@ -3632,18 +3636,31 @@ func (p MergeForwardMessage) Message(issue string, pr PullRequest) string {
 }
 
 // tells is the worker of the phase a review names that the reviewer tells what it decided beside
-// the architect (Message): the role that works that phase on today's line (TodaysRole), since the
-// row names a phase and no run, the planner, the tester, the implementer in retro or the merger,
-// and "" where that is the architect, in accepting, the reviewer itself, or no role of the line. It
-// is "" for every other step, which tells nobody.
+// the architect (Message): the row names a phase and no run, so it is the one of Legion's own roles
+// but the architect whose step runs as that phase (roleRunsAs), the planner, the implementer, the
+// tester, the implementer in retro or the merger, and "" where that is the reviewer itself or no
+// such role, as in accepting. It is "" for every other step, which tells nobody.
 func (p MergeForwardMessage) tells() claim.Role {
 	if p.Step != MergeForwardReview {
 		return ""
 	}
-	if worker := TodaysRole(p.Phase); worker != claim.RoleArchitect && worker != p.Role {
-		return worker
+	for _, worker := range claim.Roles {
+		if worker != claim.RoleArchitect && worker != p.Role && roleRunsAs(worker, p.Phase) {
+			return worker
+		}
 	}
 	return ""
+}
+
+// roleRunsAs says whether a step role works runs as p, read from the role as a run's phase is read
+// from the role the run stores (pods.RunPhase): p for a step whose role runs as p (plan.RunsAs, the
+// architect at the owner's acceptance), the retro for the role of a retro (PlaceRole) and merging for
+// the merger.
+func roleRunsAs(role claim.Role, p phase.Phase) bool {
+	if at, ok := pods.RunPhase(PlaceStep, role); ok && at == p {
+		return true
+	}
+	return p == phase.Retro && role == PlaceRole(PlaceRetro, PlanStep{}) || p == phase.Merging && role == PlaceRole(PlaceMerge, PlanStep{})
 }
 
 // readMerge is how the landed and the review tell their role to read what a landed merge forward
@@ -3724,20 +3741,6 @@ type PullRequestBranchRead struct {
 }
 
 func (PullRequestBranchRead) OutboxKind() OutboxKind { return OutboxKindPullRequestBranchRead }
-
-// retryBackoffDoublings is how many times a row's backoff doubles before it stops at
-// RetryBackoffMost.
-const retryBackoffDoublings = 6
-
-// RetryBackoffMost is the longest a row waits to run again after a failed run: the backoff's cap.
-const RetryBackoffMost = time.Second << retryBackoffDoublings
-
-// RetryBackoff is how long a row waits to run again after a failed run, given its attempts before
-// that run (the count RetryOutbox raises): one second, doubled at each attempt, at most
-// RetryBackoffMost. The daemon's outbox sets a retried row's next run by it.
-func RetryBackoff(attempts int) time.Duration {
-	return time.Second << min(max(attempts, 0), retryBackoffDoublings)
-}
 
 // NewOutboxRow encodes one validated payload for durable delivery at nextAt.
 func NewOutboxRow(issue string, payload OutboxPayload, nextAt time.Time) (OutboxRow, error) {
@@ -4148,8 +4151,8 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("a close of a task's pull requests requires each pull request it closes and the comment it writes on them")
 		}
 	case TaskCopyRemove:
-		if value.Generation == 0 || value.Task == "" {
-			return fmt.Errorf("a task copy's removal names the task the plan removed and the generation of that plan")
+		if value.Task == "" {
+			return fmt.Errorf("a task copy's removal names the task the plan removed")
 		}
 		if of, part, ok := claim.BranchTask(value.Branch); !ok || of != issue || part == "" {
 			return fmt.Errorf("a task copy's removal names the branch of a task of its issue other than the issue's own; %q is not one of %s", value.Branch, issue)
@@ -4561,15 +4564,15 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 	case CapPrompt:
 		if !claim.IsRole(value.Role) || value.Role == claim.RoleArchitect {
-			return fmt.Errorf("the review round cap's prompt goes to an agent of a task's step, never to an architect, whose word is the pr-blocked notice; %q is neither", value.Role)
+			return fmt.Errorf("a kept prompt to a task's agent goes to an agent of a task's step, never to an architect, whom the daemon tells by notice; %q is neither", value.Role)
 		}
 		// The claim is one of the row's own issue (claim.Token.Cut), whose role topic the prompt
 		// is published to.
 		if of, _, ok := value.Claim.Cut(); !ok || !strings.HasSuffix(of, "-"+strings.ToLower(issue)) {
-			return fmt.Errorf("the review round cap's prompt to the %s names the claim of an agent of %s; it names %q", value.Role, issue, value.Claim)
+			return fmt.Errorf("a kept prompt to the %s names the claim of an agent of %s; it names %q", value.Role, issue, value.Claim)
 		}
 		if value.Body == "" {
-			return fmt.Errorf("the review round cap's prompt carries the words its agent is told")
+			return fmt.Errorf("a kept prompt to a task's agent carries the words its agent is told")
 		}
 	case UpdateAsk:
 		if !claim.IsRole(value.Role) {
@@ -4625,11 +4628,11 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 				if !claim.IsDeploymentRole(value.Role) {
 					return fmt.Errorf("a merge-forward hold or landed naming %q goes to the role of the running step, a role the deployment or the issue's plan defines; a %s goes to %q", value.Phase, value.Step, value.Role)
 				}
-			} else if worker := TodaysRole(value.Phase); worker != value.Role {
-				// Outside step the worker of a phase is the role of Legion's own step there, whichever
-				// run works it (MergeForwardWorker): the row holds no run and no plan, so its phase
-				// alone, on today's line (TodaysRole), says whom it goes to.
-				return fmt.Errorf("a merge-forward hold or landed goes to the worker of the phase it names; a %s naming %q goes to %q, not %q", value.Step, value.Phase, worker, value.Role)
+			} else if !roleRunsAs(value.Role, value.Phase) {
+				// Outside step the worker of a phase is a role whose step runs as that phase,
+				// whichever run works it (MergeForwardWorker): the row holds no run and no plan, so the
+				// role it names must run as the phase it names.
+				return fmt.Errorf("a merge-forward hold or landed goes to the worker of the phase it names; a %s naming %q goes to a role whose step runs as %s, and %q runs as another", value.Step, value.Phase, value.Phase, value.Role)
 			}
 		}
 		// The merger is asked only in merging. Another role's ask stays valid in merging: the ask of
@@ -4858,7 +4861,7 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // providerErrorRunReached says which architect, and for which run none (NoticeStartsAtParent).
 //
 // `claim-write-refused` is a claim write the store refused for good (supervise's refusedWrite and
-// SortClaimWriteFailure): the store, the server or the driver judged the row the daemon's memory
+// fault.ClaimWrite): the store, the server or the driver judged the row the daemon's memory
 // held, so the daemon put the claim back to the row the store holds and asks the agent for its
 // state. Workflow's claimWriteRefused writes it, in the fact that internal/daemon's
 // claimWriteRefused applies once for each claim, generation, SQLSTATE and constraint, so a second

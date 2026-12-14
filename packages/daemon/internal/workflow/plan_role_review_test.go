@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
@@ -407,7 +408,7 @@ func TestReviewHistoryKeepsRoleEntryCountersSeparate(t *testing.T) {
 				walk := Walk{Stored: true, Task: "a", Steps: steps, Roles: stored.Roles, Place: record.TaskPlace{Kind: record.PlaceStep, Position: tc.place}}
 				engine := returnEngine()
 				s := TaskScope{issue: issue, walk: walk, plan: stored}
-				row, err := engine.stepRunRow(t.Context(), nil, s, rows, nil, record.RoleRowNow(rows, nil, issue.Key, tc.role), tc.role, token)
+				row, err := engine.stepRunRow(t.Context(), nil, s, rows, nil, recordtest.RowNow(rows, nil, issue.Key, tc.role), tc.role, token)
 				if err != nil {
 					t.Fatal(err)
 				}

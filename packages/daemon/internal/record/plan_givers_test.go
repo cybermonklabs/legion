@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	. "github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // readVersion is the version in force of the plan of issue at generation.
@@ -116,7 +117,7 @@ func TestAVersionIsItsOwnersWhileOneOfItsGiversOwnsTheIssue(t *testing.T) {
 	})
 	// LEGION-300 then stands in a tree of its own: its architect owns nothing of LEGION-208.
 	member.Tree = member.Key
-	inTx(t, st, func(tx pgx.Tx) { must(t, NewStore().PutIssue(ctx, tx, member)) })
+	inTx(t, st, func(tx pgx.Tx) { must(t, recordtest.WriteIssue(ctx, tx, NewStore(), member)) })
 
 	inTx(t, st, func(tx pgx.Tx) {
 		earlier, err := PlansOfEarlierOwners(ctx, NewStore(), tx, issue)

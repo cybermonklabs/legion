@@ -19,7 +19,7 @@ import (
 // came after the words the rules below quote: dispatch://INFRA-3320 added it, "a parent that held
 // a phase start because a Dispatch child of it is still open", which stood "outside RoleFor,
 // since no role works it" in the daemon of that time. The current daemon also names no role there:
-// record.Issue.RunWorkerAt finds no running step, and record.TodaysRole names none
+// record.Issue.RunWorkerAt finds no running step there, and reads no role from a phase alone
 // (packages/daemon/internal/record). Each rule that names it says what of that source it follows.
 const (
 	phaseAdmitted         = "admitted"
