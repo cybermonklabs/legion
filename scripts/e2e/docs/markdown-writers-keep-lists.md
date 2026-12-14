@@ -19,10 +19,6 @@ The editor's `getMarkdown` writes the same form after `*`, such as `* [ ] []()\n
 The description reload reads that Markdown, and the spec reload loads the room's tree.
 Both must show the task with its seeded checked state, its empty first paragraph and `After`.
 
-The box control `6723d4fc90f2b30537a125fee53339c3fe3d553c` runs these deletion rows before the writers keep the box, and each must fail on the lost box.
-At the earlier deletion control `8d26bf9c73068d797d594ec9899c0e6901d83fb9`, the writers lose the empty first paragraph, so the unchanged deletion row failed at the description reload.
-The earlier control `497e31d84cba23496552152d7d30d45b53b01400` still runs every old row, including both task-typing rows in each of Chromium, Firefox and WebKit.
-
 ## Commands
 
 Run from the checkout that contains the driver:
