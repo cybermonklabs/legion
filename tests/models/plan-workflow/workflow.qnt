@@ -2256,7 +2256,7 @@ module workflow {
     {
       val w = state
       val proposal = w.versions[1]
-      val refused = versionRefusals(w) != Set()
+      nondet refused = Set(versionRefusals(w) != Set()).oneOf()
       val accepted = if (refused) w.versions[0] else proposal
       val delivered = w.with("versions", [accepted].concat(w.versions.tail().tail()))
         .with("left", w.left.with("versions", w.left.versions - 1))
