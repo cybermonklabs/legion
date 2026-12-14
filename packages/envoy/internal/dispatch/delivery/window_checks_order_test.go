@@ -373,7 +373,17 @@ func waitForWindowChecksBackend(t *testing.T, pool *store.Pool, pid, blocker uin
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			t.Fatal(err)
 		}
-		return state, state.Waiting && slices.Contains(state.Blockers, int32(blocker))
+		if !state.Waiting || !slices.Contains(state.Blockers, int32(blocker)) {
+			return state, false
+		}
+		// A select copies pg_stat_activity's query from the backends' status when it first reads
+		// it, and reads pg_locks later, so one select can see the wait beside the statement before
+		// the one that waits. The backend stays blocked until its blocker ends, so a second select
+		// names the waiting statement.
+		if err := pool.QueryRow(context.Background(), `select query from pg_stat_activity where pid = $1`, pid).Scan(&state.Statement); err != nil {
+			t.Fatal(err)
+		}
+		return state, true
 	})
 }
 
