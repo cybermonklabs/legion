@@ -609,6 +609,24 @@
       ]
     }
   },
+  "hover-preview-target-spec-excerpt": {
+    "reading": "DisplayLatest",
+    "markdown": "The target's spec explains what hovering should reveal about it.",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "The target's spec explains what hovering should reveal about it."
+            }
+          ]
+        }
+      ]
+    }
+  },
   "inbox-drawer-option-no": {
     "reading": "DisplayLatest",
     "markdown": "No",

@@ -6,9 +6,9 @@
  *  answer in place of the issue state it holds and reads only the events after the new mark. The
  *  first row claims nothing of that mark, so it leaves it unanswered: the fixture aborts it and
  *  fails nothing (`unanswered`). The board row reads the project's board and the target's card,
- *  and ends on the target's page. The shell's reads, the one project and the target's empty asks
- *  and comments are the smoke, layout, theme, polish and strikethrough families', which name no
- *  id of a state. */
+ *  and ends on the target's page, whose Spec tab may read its spec's parts once the reader's read
+ *  of it answers. The shell's reads, the one project and the target's empty asks and comments are
+ *  the smoke, layout, theme, polish and strikethrough families', which name no id of a state. */
 import type { RowSpec } from "../types";
 
 const FILE = "hover-preview.stub.e2e.ts";
@@ -81,6 +81,7 @@ export const hoverPreviewRows: readonly RowSpec[] = [
       ...CARD,
       "hover-preview-target-artifact",
       "hover-preview-target-artifact-blocks",
+      "hover-preview-target-spec-parts",
       "hover-preview-target-document-read",
       "hover-preview-target-coverage",
       "theme-issue-subscribers",

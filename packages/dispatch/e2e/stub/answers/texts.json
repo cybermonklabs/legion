@@ -300,6 +300,11 @@
     "reading": "DisplayLatest"
   },
   {
+    "name": "hover-preview-target-spec-excerpt",
+    "markdown": "The target's spec explains what hovering should reveal about it.",
+    "reading": "DisplayLatest"
+  },
+  {
     "name": "hover-preview-comment-body",
     "markdown": "See dispatch://{{target}} for context.",
     "reading": "DisplayBody",

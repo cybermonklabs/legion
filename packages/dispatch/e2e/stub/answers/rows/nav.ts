@@ -3,7 +3,8 @@
  *  The first row sends one write, the spec's read mark, so its list takes its other entries from
  *  `nav` and from entries that name no id of any state (the smoke, theme, polish and
  *  strikethrough ones). The page does not read the mark again: after the write it stays in the
- *  app, then reloads on the Children tab, which shows no spec. The row also opens the
+ *  app, then reloads on the Children tab, which shows no spec. The Children tab may also read the
+ *  issue's map, as soon as the map's chunk loads, so the row is served it. The row also opens the
  *  Conversation tab, whose dwell may send the issue's read mark; the row claims nothing of that
  *  mark, so it leaves it unanswered: the fixture aborts it and fails nothing (`unanswered`). */
 import type { RowSpec } from "../types";
@@ -42,6 +43,7 @@ export const navRows: readonly RowSpec[] = [
       "nav-issue-asks",
       "nav-issue-ask-threads",
       "nav-issue-coverage",
+      "nav-issue-map",
       "nav-issue-events-first",
       "nav-issue-events-head",
       "nav-issue-events-activity",

@@ -20,6 +20,7 @@ import {
   issueCoverage,
   issueDetail,
   issueEvents,
+  issueMap,
   issueNotFound,
   issueSummary,
   issuesList,
@@ -234,6 +235,42 @@ export const navIssueCoverage = defineGetEntry(navState, {
     { kind: "value", pointer: "/gaps" },
   ],
   path: (ids) => `/api/v1/issues/${ids.issueKey}/coverage`,
+});
+
+/** The tree the Children tab draws above its list (`issueMapQuery`): the one child, in the
+ *  first lane, which has no head. Neither issue has a priority, and the child waits on nothing,
+ *  so it sits in column 0 and the map holds no arrow and no outside issue. The tab fetches the
+ *  map's own chunk before this read, so whether the row sends it depends on how soon that chunk
+ *  loads before the row leaves the tab. */
+export const navIssueMap = defineGetEntry(navState, {
+  id: "nav-issue-map",
+  answer: (ids) =>
+    issueMap({
+      lanes: [
+        {
+          head: null,
+          cards: [
+            {
+              key: ids.childKey,
+              title: "Child task",
+              status: "triage",
+              priority: null,
+              resolved_priority: null,
+              priority_from: null,
+              subtree_done: 0,
+              subtree_total: 1,
+              active_at: CHILD_CREATED,
+              column: 0,
+            },
+          ],
+        },
+      ],
+      arrows: [],
+      outside: [],
+    }),
+  compare: [{ kind: "value", pointer: "" }],
+  minted: ["/lanes/0/cards/0/active_at"],
+  path: (ids) => `/api/v1/issues/${ids.issueKey}/map`,
 });
 
 /** The issue's whole event feed, which is the one `issue.created`, whichever window the page
@@ -489,6 +526,7 @@ export const navInventory: readonly InventoryEntry[] = [
   navIssueAsks,
   navIssueAskThreads,
   navIssueCoverage,
+  navIssueMap,
   navIssueEventsFirst,
   navIssueEventsHead,
   navIssueEventsActivity,

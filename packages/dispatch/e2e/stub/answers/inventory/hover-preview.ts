@@ -22,6 +22,7 @@ import {
   issuesList,
   putMeIssueState,
 } from "../builders/issues";
+import { references } from "../builders/references";
 import { defineGetEntry, deriveCommentThreadPage, deriveGetEntry, READS_ASKS } from "../get-entry";
 import { hoverPreviewState } from "../states/hover-preview";
 import { displayTree, textWithTree } from "../trees";
@@ -270,6 +271,74 @@ const hoverPreviewTargetDocumentRead = defineGetEntry(hoverPreviewState, {
   ],
   minted: ["/read_at"],
   path: (ids) => `/api/v1/me/documents/${ids.targetSpecId}/read`,
+});
+
+/** The parts of the target's spec, its one paragraph, which the Spec tab reads to mark what
+ *  changed since the reader's last read once that read answers a version (`useSpecMarks`). The
+ *  board row ends as the tab opens, so whether it sends this read depends on how soon that answer
+ *  lands. */
+const hoverPreviewTargetSpecParts = defineGetEntry(hoverPreviewState, {
+  id: "hover-preview-target-spec-parts",
+  answer: (ids) =>
+    references({
+      node: {
+        kind: "artifact",
+        id: ids.targetSpecId,
+        issue_key: ids.target,
+        project: "CORE",
+        ref: `dispatch://${ids.target}/spec`,
+        made_by: [alice],
+        made_at: TARGET_CREATED,
+        changed_by: [alice],
+        changed_at: TARGET_CREATED,
+        parent: { kind: "issue", id: ids.target, ref: `dispatch://${ids.target}` },
+        parent_version: null,
+      },
+      edges: [
+        {
+          kind: "part_of",
+          direction: "in",
+          node: {
+            kind: "block",
+            id: `${ids.target}/spec#${ids.targetSpecBlockId}`,
+            block_id: ids.targetSpecBlockId,
+            issue_key: ids.target,
+            project: "CORE",
+            ref: `dispatch://${ids.target}/spec#b-${ids.targetSpecBlockId}`,
+            document: `dispatch://${ids.target}/spec`,
+            changed_version: 1,
+            made_by: [alice],
+            made_at: TARGET_CREATED,
+            changed_by: [alice],
+            changed_at: TARGET_CREATED,
+            parent: {
+              kind: "artifact",
+              id: ids.targetSpecId,
+              ref: `dispatch://${ids.target}/spec`,
+            },
+            parent_version: 1,
+          },
+          excerpt: {
+            block_id: ids.targetSpecBlockId,
+            ...textWithTree("text", "hover-preview-target-spec-excerpt"),
+          },
+          created_at: TARGET_CREATED,
+          source_seq: null,
+        },
+      ],
+    }),
+  compare: [
+    { kind: "value", pointer: "/node/id" },
+    { kind: "length", pointer: "/edges" },
+    { kind: "value", pointer: "/edges/0/kind" },
+    { kind: "value", pointer: "/edges/0/node/block_id" },
+    { kind: "value", pointer: "/edges/0/node/changed_version" },
+    { kind: "value", pointer: "/edges/0/excerpt/text" },
+    { kind: "value", pointer: "/edges/0/excerpt/text_tree" },
+  ],
+  minted: ["/node/made_at", "/edges/0/created_at"],
+  path: "/api/v1/references",
+  query: (ids) => ({ kind: "part_of", to: `dispatch://${ids.target}/spec` }),
 });
 
 const hoverPreviewTargetCoverage = defineGetEntry(hoverPreviewState, {
@@ -523,6 +592,7 @@ export const hoverPreviewInventory: readonly InventoryEntry[] = [
   hoverPreviewTargetArtifact,
   hoverPreviewTargetArtifactBlocks,
   hoverPreviewTargetDocumentRead,
+  hoverPreviewTargetSpecParts,
   hoverPreviewTargetCoverage,
   hoverPreviewSource,
   hoverPreviewSourceAsks,
