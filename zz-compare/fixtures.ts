@@ -3725,9 +3725,12 @@ for (const [name, text, caret, plain, refusal] of [
   ["V-no-later", "-  a", 4, "-  a\n- ", undefined],
   ["V-bullet-after-child", "-  a\n   - inner\n  - kid", 4, "-  a\n- \n  - inner\n  - kid", "outside-block-changed"],
   ["V-inside-child-moves", "-  a\n   - inner", 4, "-  a\n- \n  - inner", undefined],
-  ["link-close", "-  [a\n  ](https://x.y)\n  - kid", 5, "-  [a\n- \n  ](https://x.y)\n  - kid", "outside-block-changed"],
-  ["link-close-backslash", "-  [a\\\n  ](https://x.y)\n  - kid", 6, "-  [a\\\n- \n  ](https://x.y)\n  - kid", "outside-block-changed"],
-  ["link-close-spaces", "-  [a  \n  ](https://x.y)\n  - kid", 7, "-  [a  \n- \n  ](https://x.y)\n  - kid", "outside-block-changed"],
+  // Table v35 line 74 (O2): a split inside a link keeps the line break in its brackets.
+  ["link-close", "-  [a\n  ](https://x.y)\n  - kid", 5, "-  [a](https://x.y)\n- [ ](https://x.y)\n  - kid", "outside-block-changed"],
+  // Table v35 line 74: a caret after a hard break takes the break's later edge, and the link
+  // closes after the break; nothing but its closing syntax follows, so the new item comes after.
+  ["link-close-backslash", "-  [a\\\n  ](https://x.y)\n  - kid", 6, "-  [a\\\n  ](https://x.y)\n- \n  - kid", "outside-block-changed"],
+  ["link-close-spaces", "-  [a  \n  ](https://x.y)\n  - kid", 7, "-  [a  \n  ](https://x.y)\n- \n  - kid", "outside-block-changed"],
   ["W-lazy-sibling", "-  a\n  b\n  - kid", 4, "-  a\n- \n  b\n  - kid", "outside-block-changed"],
   ["W-lazy-sibling-3", "-  a\n   b\n  - kid", 4, "-  a\n- \n  b\n  - kid", "outside-block-changed"],
   ["W-lazy-code", "-    a\n    b\n\n    code", 6, "-    a\n- \n  b\n\n    code", "outside-block-changed"],
@@ -3958,6 +3961,20 @@ want("P v137 a soft break that ends a link's words reads right after the link, s
     linkEdgeWords(`[a${HARD_BREAK}](https://x.y)`),
   ].map((other) => JSON.stringify(softLinkClose) === JSON.stringify(joinLinksSplitAtBreaks(other))),
 ], [true, true, false, false, false, false, false, false]);
+// Table v35 line 74 keeps a run of hard breaks inside the link that ends with them, where the
+// editor holds every break of the run unmarked after the link: the joined-link reading moves the
+// whole run out, and a break that other words of the link follow stays inside it.
+want("P v35 the joined-link reading moves the whole run of hard breaks that ends a link's words, and only that run", joinLinksSplitAtBreaks([
+  [`[Zed${HARD_BREAK}${HARD_BREAK}](/u)`, null, 1, null],
+  [`[Zed${HARD_BREAK}](/u)`, null, 1, null],
+  [`[Zed${HARD_BREAK}More](/u)`, null, 1, null],
+  [`[Zed${HARD_BREAK}More${HARD_BREAK}](/u)`, null, 1, null],
+]).map(([words]) => words), [
+  `[Zed](/u)${HARD_BREAK}${HARD_BREAK}`,
+  `[Zed](/u)${HARD_BREAK}`,
+  `[Zed${HARD_BREAK}More](/u)`,
+  `[Zed${HARD_BREAK}More](/u)${HARD_BREAK}`,
+]);
 // The joined-link reading changes only a break's link mark; the items keep their own equality, so
 // prose blanks elsewhere read alike while a hard break and code and HTML bytes stay exact. Beside
 // the joined link, `Alpha  Beta`, `Alpha<TAB>Beta` and `Alpha` / `  Beta` read as the document's
@@ -4481,6 +4498,8 @@ want(
   0
 );
 console.log(`plan v133 wordless-new-line refusals outside the dimension group: ${wordlessRefusals.length} (${[...new Set(wordlessRefusals.map((each) => each.text))].join(", ")})`);
+// The three lazy-marker-column-0 texts hold a lone `+ ` item between two lists, whose O7 would
+// join them into one list: table v35 X1 (the sweep's H-2 decision) changes nothing there.
 want("11 the texts of the set whose plain move changes an outside block", refusedTexts("outside-block-changed"), [
   "bullet/blank-child-para",
   "bullet/code-after-bare",
@@ -4495,6 +4514,7 @@ want("11 the texts of the set whose plain move changes an outside block", refuse
   "bullet/indented-sibling-2",
   "bullet/indented-sibling-3",
   "bullet/indented-sibling-quoted",
+  "bullet/lazy-marker-column-0",
   "bullet/lift-fence-outdented-close",
   "bullet/lift-fence-outdented-content",
   "bullet/lift-fence-outdented-quoted",
@@ -4506,9 +4526,11 @@ want("11 the texts of the set whose plain move changes an outside block", refuse
   "bullet/readback-v78-padded-empty-para",
   "numbered/empty-line-blank-dot",
   "numbered/empty-line-blank-paren",
+  "numbered/lazy-marker-column-0",
   "numbered/lift-fence-outdented-content",
   "numbered/readback-v78-padded-empty-para",
   "task/blank-child-para",
+  "task/lazy-marker-column-0",
 ]);
 want("11 the texts whose correctly moved adopted block is not preserved", refusedTexts("moved-item-not-preserved"), [
   "mixed/readback-adopted-break-setext",
@@ -5209,7 +5231,8 @@ await editor.open(quotedPipe, ({ view }) => {
   ], [true, "same", "differs"]);
 });
 const hardBreakContentTree = (node: PmNode): unknown => {
-  if (node.isLeaf || node.isText) return node.toJSON();
+  // ProseMirror gives a node's attrs a null prototype; the expected trees are plain objects.
+  if (node.isLeaf || node.isText) return JSON.parse(JSON.stringify(node.toJSON()));
   const children: unknown[] = [];
   node.forEach((child) => children.push(hardBreakContentTree(child)));
   return [node.type.name, ...children];
@@ -5354,8 +5377,9 @@ for (const row of [
     name: "link",
     before: "- [Zed\\\n  \\\n  More](/u)\n",
     caret: 14,
-    after: "- [Zed](/u)\\\n  \\\n  []()\n- [More](/u)\n",
-    afterCaret: 27,
+    // Table v35 line 74 (O2): a break inside a link stays inside it, and the link closes after it.
+    after: "- [Zed\\\n  \\\n  ](/u)\n- [More](/u)\n",
+    afterCaret: 23,
     left: "[Zed](/u)\\\n\\\n",
     right: "[More](/u)",
     mark: "link:/u",
@@ -5372,13 +5396,18 @@ for (const row of [
     ],
     [{ kind: "text", value: "More", marks: [row.mark] }],
   ];
+  // Table v35 line 74: the box keeps a link's breaks inside it, so GFM marks them as the link's,
+  // where the editor holds them unmarked after it; Dispatch reads both as one tree, the joined-link
+  // reading's.
+  const linked = row.mark.startsWith("link:");
+  const boxLeaves = expectedLeaves.map((paragraph) => paragraph.map((leaf) => (linked && leaf.kind === "atom" ? { ...leaf, marks: [row.mark] } : leaf)));
   want(`completed marked breaks ${row.name}: O2 retains the native mark scopes and both atoms in form 1`, [
     newlineIntentAt(row.before, parse, plan.items, spec),
     plainNewlineAt(row.before, parse, plan.items, spec),
     readBackRefusalAt(row.before, parse, plan.items, spec),
-    read(row.after),
+    joinLinksSplitAtBreaks(read(row.after)),
     leaves(row.after).map((paragraph) => paragraph.map(({ kind, value, marks }) => ({ kind, value, marks }))),
-  ], [{ form: 1, operation: "O2" }, { caret: row.afterCaret, text: row.after }, undefined, expectedItems, expectedLeaves]);
+  ], [{ form: 1, operation: "O2" }, { caret: row.afterCaret, text: row.after }, undefined, expectedItems, boxLeaves]);
   await editor.open(row.before, ({ view, handle }) => {
     const at = editorPlaceOf(row.before, plan.items, editorItems(view.state.doc), spec.from, "Enter", spec.scope, true);
     editor.select(view, at, at);
@@ -5405,9 +5434,9 @@ for (const row of [
     const stored = handle.getMarkdown();
     want(`completed marked breaks ${row.name}: actual native Enter has marked words and two unmarked breaks`, [
       nativeLeaves, breakAttrs, docItems, docBlocks,
-      classOf({ beforeKey: row.before, box: row.after, docItems, docBlocks, editor: stored }),
-      classOf({ beforeKey: row.before, box: row.after.replace("\\\n  ", ""), docItems, docBlocks, editor: stored }),
-      classOf({ beforeKey: row.before, box: row.after.replace(row.right, "More"), docItems, docBlocks, editor: stored }),
+      classOf({ beforeKey: row.before, box: row.after, docItems, docBlocks, editor: stored, linkSplit: linked }),
+      classOf({ beforeKey: row.before, box: row.after.replace("\\\n  ", ""), docItems, docBlocks, editor: stored, linkSplit: linked }),
+      classOf({ beforeKey: row.before, box: row.after.replace(row.right, "More"), docItems, docBlocks, editor: stored, linkSplit: linked }),
     ], [expectedLeaves, [false, false], expectedItems, [], "editor-defect", "differs", "differs"]);
   });
 }
@@ -5655,14 +5684,15 @@ want("v88 empty-item paths: the lift and the removal move; a parent's later code
   [plainMoveAt("- a\n- \n- b", parse, adHoc("- a\n- \n- b").items, enterAt("- a\n- \n- b", 6)), readBackRefusalAt("- a\n- \n- b", parse, adHoc("- a\n- \n- b").items, enterAt("- a\n- \n- b", 6))],
   readBackRefusalAt("- a\n  - \n\n        code", parse, adHoc("- a\n  - \n\n        code").items, enterAt("- a\n  - \n\n        code", 8))?.reason,
 ], [["- a\n- \n- b", undefined], ["- a\n\n\n\n- b", undefined], "outside-block-changed"]);
-// The newline key at a place before an item's words moves the whole line to the new item, and the
-// box leaves its caret after the link's `[` there: the padding is only the blank run before the
-// caret's words, so the split item's two spaces are kept; a tab or one space fails.
+// The newline key at a place before an item's words writes the new empty item above and the split
+// item keeps its line (table v35 Words, v33's kept line), the box's caret after the link's `[`:
+// the padding is only the blank run before the caret's words, so the split item's two spaces are
+// kept; a tab or one space fails.
 const linkCloseText = "-  [a\\\n  ](https://x.y)\n  - kid";
 want("split column with the box caret after a link's `[`: spaces kept, a tab or a dropped space fails", [
-  splitColumnKept(linkCloseText, 0, "-  \n-  [a\\\n  ](https://x.y)\n  - kid", 8, parse),
-  splitColumnKept(linkCloseText, 0, "-  \n-\t[a\\\n  ](https://x.y)\n  - kid", 7, parse),
-  splitColumnKept(linkCloseText, 0, "-  \n- [a\\\n  ](https://x.y)\n  - kid", 7, parse),
+  splitColumnKept(linkCloseText, 0, "- \n-  [a\\\n  ](https://x.y)\n  - kid", 7, parse),
+  splitColumnKept(linkCloseText, 0, "- \n-\t[a\\\n  ](https://x.y)\n  - kid", 6, parse),
+  splitColumnKept(linkCloseText, 0, "- \n- [a\\\n  ](https://x.y)\n  - kid", 6, parse),
 ], [true, false, false]);
 // Plan v143 decision A, difference (9): a pasted line break is soft in the textarea and may be hard
 // in the editor only inside the pasted words. Prose blanks elsewhere read alike; other words, marks
@@ -5774,7 +5804,8 @@ for (const [id, key, caret, plain] of [
   ["mixed/dimensions/spec-v92/j-begin-control", "Enter", 23, "- a\n\n      code\n  1) b \n  2) c"],
   ["numbered/dimensions/spec-v92/after-list-code", "Enter", 16, "1.\n\n    code\n2. \n3. b"],
   ["bullet/dimensions/spec-v92/after-heading-quote-code", "Enter", 17, "> # x\n    code\n- \n- b"],
-  ["mixed/dimensions/spec-v92/task-after-code", "Enter", 24, "- a\n\n      code\n  - [x] \n  - [ ] b"],
+  // Table v35 O3 (T-task-start): the new empty task is unchecked and the split item keeps its box.
+  ["mixed/dimensions/spec-v92/task-after-code", "Enter", 24, "- a\n\n      code\n  - [ ] \n  - [x] b"],
   ["bullet/dimensions/spec-v92/k-tab-fence", "Tab", 26, "- a\n\n  ```\n  code\n  ```\n  - "],
 ] as const) {
   const { plan, spec } = v92Case(id, key, caret);
@@ -5856,7 +5887,8 @@ for (const [id, plain] of [
   ["bullet/block-quote", "- Alpha\n-  \\> Bravo\n- Charlie"],
   ["bullet/block-fence", "- Alpha\n-  \\```js\n- Charlie"],
   ["bullet/block-tilde-fence", "- Alpha\n-  \\~~~ Bravo\n- Charlie"],
-  ["bullet/block-html", "- Alpha\n-  \\<div> Bravo\n- Charlie"],
+  // Decision dcc345f9 (the sweep's F-1): an empty link `[]()` before the tag keeps it inline HTML.
+  ["bullet/block-html", "- Alpha\n-  []()<div> Bravo\n- Charlie"],
   ["bullet/block-dash", "- Alpha\n-  \\- Bravo\n- Charlie"],
   ["bullet/block-ordered", "- Alpha\n-  1\\. Bravo\n- Charlie"],
 ] as const) {
@@ -5874,7 +5906,9 @@ for (const [id, plain] of [
 // is escaped, not that rest's underline.
 for (const [text, caret, moved] of [
   ["- **a # b**\n- Charlie", 5, { caret: 10, text: "- **a**\n-  **# b**\n- Charlie" }],
-  ["- [a # b](https://x.y)\n- Charlie", 4, { caret: 21, text: "- [a](https://x.y)\n-  [# b](https://x.y)\n- Charlie" }],
+  // Table v35 line 74 (D4): a blank at a split inside a link stays in its brackets; the caret
+  // stands past the new link's `[`.
+  ["- [a # b](https://x.y)\n- Charlie", 4, { caret: 22, text: "- [a](https://x.y)\n- [ # b](https://x.y)\n- Charlie" }],
   ["- `a # b`\n- Charlie", 4, { caret: 8, text: "- `a`\n- ` # b`\n- Charlie" }],
   ["- *a > b*\n- Charlie", 4, { caret: 8, text: "- *a*\n-  *> b*\n- Charlie" }],
   ["- a ===\n- Charlie", 3, { caret: 6, text: "- a\n-  ===\n- Charlie" }],
@@ -6002,7 +6036,9 @@ for (const [id, caret, moved] of [
   ["task/dimensions/empty-last/fenced-code", 30, { caret: 37, text: "- [ ] Alpha\n- [x] Bravo\n- [ ] \n- [ ] \n\n  ```\n  literal\n  ```" }],
   ["task/empty-box-no-space", 5, { caret: 13, text: "- [ ] \n- [x] \n\n  more" }],
   ["task/empty-line-sublist-box", 30, { caret: 42, text: "- [ ] Zero\n  - [ ] Alpha\n  - [ ] \n  - [x] \n    - [ ] kid\n- [x] Bravo" }],
-  ["mixed/dimensions/pieces/newline-widens-bullet-space-empty-indented-code", 4, { caret: 9, text: "9. a\n10. - \n          code" }],
+  // Table v35 check 1 (line 26): the blank line that stood before the sublist is a source line no
+  // form writes, so it stays above the new item that takes the sublist on its marker line.
+  ["mixed/dimensions/pieces/newline-widens-bullet-space-empty-indented-code", 4, { caret: 10, text: "9. a\n\n10. - \n          code" }],
   ["bullet/readback-v78-padded-empty-para", 7, { caret: 10, text: "- Alpha\n- \n  -    \n\n    Para" }],
   ["bullet/tester-three-markers", 14, { caret: 21, text: "- Alpha\n- - * \n    * Bravo\n- Charlie" }],
 ] as const) {

@@ -1142,10 +1142,11 @@ export function splitColumnKept(
   const made = listItemsOf(after, parse(after)).filter((item) => item.markerAt >= lineStart && item.markerAt <= caret).at(-1);
   const beforeTree = parse(before);
   const definitions = definitionsOf(beforeTree);
+  // A place before the item's words, at its marker or past it, is the start of its first paragraph.
   const split = listItemsOf(before, beforeTree).filter((item) =>
-    (item.node.children ?? []).some((words) => words.type === "paragraph" &&
-      (words.position?.start.offset ?? Infinity) <= offset && offset <= (words.position?.end?.offset ?? -1) &&
-      wordsAfter(before, words, definitions, offset))
+    (item.node.children ?? []).some((words, index) => words.type === "paragraph" &&
+      Math.min(words.position?.start.offset ?? Infinity, index === 0 ? item.markerAt : Infinity) <= offset &&
+      offset <= (words.position?.end?.offset ?? -1) && wordsAfter(before, words, definitions, offset))
   ).at(-1);
   if (made === undefined || split === undefined || caret < made.markerAt + made.token.length) return undefined;
   // The padding is the blank run that opens the line after the marker, up to the caret: the box

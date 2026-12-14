@@ -95,16 +95,17 @@ export function joinLinksSplitAtBreaks(items: readonly GfmItem[]): GfmItem[] {
       joined = `${joined.slice(0, match.index)}${match[2]}${match[3]}](${match[1]})${joined.slice(match.index + match[0].length)}`;
     }
     return joined
-      .replace(new RegExp(LINK_EDGE_BREAK.source, "g"), (_, inner: string, address: string) => `[${inner}](${address})${HARD_BREAK}`)
+      .replace(new RegExp(LINK_EDGE_BREAK.source, "g"), (_, inner: string, breaks: string, address: string) => `[${inner}](${address})${breaks}`)
       .replace(new RegExp(LINK_EDGE_SOFT_BREAK.source, "g"), (_, inner: string, address: string) => `[${inner}](${address})\n`);
   };
   return items.map(([words, parent, depth, checked]) => [join(words), parent === null ? null : join(parent), depth, checked]);
 }
 
-/** A link whose words end in a hard break, as `serializeLeaves` writes it: the link's words are
- *  characters other than brackets and backslashes, escapes and hard breaks, then its last hard
- *  break. */
-const LINK_EDGE_BREAK = /\[((?:[^[\]\\]|\\[^\n]|\\\n)*?)\\\n\]\(([^()\s]+)\)/;
+/** A link whose words end in a run of hard breaks, as `serializeLeaves` writes it: the link's
+ *  words are characters other than brackets and backslashes, escapes and hard breaks, then that
+ *  run, every break of which the editor holds unmarked after the link (table v35 line 74 keeps
+ *  them all inside the link). */
+const LINK_EDGE_BREAK = /\[((?:[^[\]\\]|\\[^\n]|\\\n)*?)((?:\\\n)+)\]\(([^()\s]+)\)/;
 /** The same with a soft line break that ends the link's words. */
 const LINK_EDGE_SOFT_BREAK = /\[((?:[^[\]\\]|\\[^\n]|\\\n)*?)\n\]\(([^()\s]+)\)/;
 
