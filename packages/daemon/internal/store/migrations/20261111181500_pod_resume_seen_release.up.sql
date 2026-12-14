@@ -22,6 +22,8 @@
 -- release that took that pod is one the wake could not have seen.
 --
 -- There is no down file: migrations here are forward-only.
+--
+-- It carries no way back.
 alter table pod_resumes add column seen_release bigint not null default 0;
 
 -- Every resume still open is given the release the writer would have given it: the issue's newest

@@ -243,9 +243,21 @@ while [ $# -gt 0 ]; do
   shift
 done
 `)
-		files := proofFiles()
-		files[golangciPinFile] = "package tools\n\nconst GolangciVersion = \"v2.15.0\"\n"
-		root := proofRepo(t, proofModules(), files)
+		// Three modules populate both runs without loading stdlib or external package graphs.
+		modules := map[string]*moduleSpec{
+			"deploys":  {nil, []string{tables.EnvoyTree + "/internal/cistore/reader.go"}},
+			"app":      {[]string{"dispatch-deploys"}, []string{claimPath("app"), tables.EnvoyTree + "/cmd/dispatch"}},
+			"loadtest": {nil, []string{tables.EnvoyTree + "/loadtest"}},
+		}
+		files := map[string]string{
+			claimPath("app/app.go"):                           "package app\n",
+			tables.EnvoyTree + "/cmd/dispatch/main.go":        "package main\n",
+			tables.EnvoyTree + "/loadtest/loadtest.go":        "package loadtest\n",
+			tables.EnvoyTree + "/internal/cistore/reader.go":  "package cistore\n",
+			tables.EnvoyTree + "/internal/cistore/cistore.go": "package cistore\n",
+			golangciPinFile: "package tools\n\nconst GolangciVersion = \"v2.15.0\"\n",
+		}
+		root := proofRepo(t, modules, files)
 		status, stdout, stderr := runCommandOutput(t, root, "prove", "--golangci-lint", stub)
 		if status != 1 {
 			t.Fatalf("prove with a stub that reports no finding exits %d, want 1: %s", status, stderr)

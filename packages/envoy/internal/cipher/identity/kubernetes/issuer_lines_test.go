@@ -6,7 +6,6 @@
 package kubernetes
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -26,15 +25,15 @@ import (
 const linesAudience = "example-broker-pod"
 
 // captureLog sends slog's default logger to a buffer, as text, until t ends.
-func captureLog(t *testing.T) *bytes.Buffer {
+func captureLog(t *testing.T) *logtest.Buffer {
 	t.Helper()
-	var logged bytes.Buffer
+	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 	return &logged
 }
 
 // logLines is the lines of logged, a buffer captureLog fills, that carry message.
-func logLines(logged *bytes.Buffer, message string) []string {
+func logLines(logged *logtest.Buffer, message string) []string {
 	var found []string
 	for line := range strings.Lines(logged.String()) {
 		if strings.Contains(line, `msg="`+message+`"`) {

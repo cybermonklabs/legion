@@ -20,17 +20,17 @@ const workspaceNoReaderVersion = 20261207034849
 const workspaceNoReaderRelease = "the release that keeps a pod no path can read until a person confirms"
 
 // The way back of the release that keeps a pod no path can read until a person confirms, run as
-// the migration's header and its rollback file, docs/rollbacks/20261207034849_workspace_no_reader.md,
-// carry it: one transaction, on a connection of its own. The store holds a decline of a pod no path
-// can read and a decline for unpushed work beside it, a notice and a controller notice of kind
-// workspace-no-reader, a notice and a controller notice of other kinds, an observation with a later
-// read of its pod, and a confirmation. The way back deletes the two workspace-no-reader notices,
+// the migration's header carries it: one transaction, on a connection of its own. The store holds
+// a decline of a pod no path can read and a decline for unpushed work beside it, a notice and a
+// controller notice of kind workspace-no-reader, a notice and a controller notice of other kinds,
+// an observation with a later read of its pod, and a confirmation.
+// The way back deletes the two workspace-no-reader notices,
 // which the release before does not decode, and keeps every other row of the outbox; it writes the
 // no-reader decline as workspace_unread, which the release before reads again after an hour, and
 // leaves the other decline as it was; and the store is then the one the release before migrated,
 // the reason check, the two tables and the version row among it, whose check refuses the new reason
-// again. It runs a second time and leaves the store as the first run left it, as the rollback file
-// says each statement runs again with no error. The roll forward then applies this migration alone:
+// again. It runs a second time and leaves the store as the first run left it, as the header says each
+// statement runs again with no error. The roll forward then applies this migration alone:
 // the schema is the one this release migrated, both tables come back empty, and an observation's
 // last read is its moment and its evidence together or neither.
 //

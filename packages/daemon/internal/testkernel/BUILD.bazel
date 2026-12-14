@@ -11,4 +11,5 @@ go_test(
     name = "testkernel_test",
     srcs = ["testkernel_test.go"],
     embed = [":testkernel"],
+    tags = ["x86_64"],
 )

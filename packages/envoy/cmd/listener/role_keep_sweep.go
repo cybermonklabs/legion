@@ -178,14 +178,17 @@ func newKeptRoleSweep() *keptRoleSweep {
 // goroutine. Each of those gives its guard and its slot back at once.
 //
 // The lanes of one role with copies left are handed over in a goroutine of their own, under the
-// guard and the slot the sweep took. Each lane's handover reads its head again rather than taking
-// this one, as each of its passes opens by reading it (keptLaneHandover.pass). The role's handover
-// runs within roleKeepHandoverWindow on the listener's clock (cfg.clk(), handOverSweptRole). The
-// goroutine gives the role's guard back once its handover has ended, and only then reads each
-// waiting lane for the role's wake report, which it raises again when a handover found no live
-// holder (raiseKeptRoleWake): each read, of up to roleKeepDrainWindow, and the report's publish
-// hold no guard, so a handover of the role that the claim route, a keep or a registration started
-// waits for the sweep's handover alone.
+// guard and the slot the sweep took. A listener whose stop has closed handover admission
+// (roleKeepGuards.end) refuses that start: the pass gives the guard and the slot back and ends
+// without advancing where its next walk starts, since no later role of this pass could start a
+// handover either. Each lane's handover reads its head again rather than taking this one, as each
+// of its passes opens by reading it (keptLaneHandover.pass). The role's handover runs within
+// roleKeepHandoverWindow on the listener's clock (cfg.clk(), handOverSweptRole). The goroutine
+// gives the role's guard back once its handover has ended, and only then reads each waiting lane
+// for the role's wake report, which it raises again when a handover found no live holder
+// (raiseKeptRoleWake): each read, of up to roleKeepDrainWindow, and the report's publish hold no
+// guard, so a handover of the role that the claim route, a keep or a registration started waits
+// for the sweep's handover alone.
 // The goroutine gives its slot back last, after the wake read and the report: the pool bounds the
 // sweep's own work, the wake read included, and a pass that has every slot of its pool back knows
 // that every handover it started, and every wake report behind one, has ended. Where the next walk
@@ -243,14 +246,21 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 			<-sweep.slots
 			continue
 		}
-		go func() {
+		// The handover runs under the sweep's context, which the listener's stop ends with the
+		// sweep's loop (listenerLoops.stop); run counts it for the stop's join too.
+		admitted := cfg.roleKeepDrains.run(func(context.Context) {
 			waiting := handOverSweptRole(ctx, cfg, role, records, left)
 			release()
 			if len(waiting) != 0 {
 				raiseKeptRoleWake(ctx, cfg, role, waiting)
 			}
 			<-sweep.slots
-		}()
+		})
+		if !admitted {
+			release()
+			<-sweep.slots
+			return
+		}
 	}
 	if !walked || ctx.Err() != nil {
 		return
@@ -610,8 +620,10 @@ func handOverSweptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 	defer cancel()
 	if runTakeoverPasses(handoverCtx, cfg, records) {
 		discovered, err := keptRoleLanes(handoverCtx, cfg, role)
-		if !handoverShutDown(handoverCtx) {
-			reportKeptRoleDrain(cfg, role, err)
+		if err != nil && !handoverShutDown(handoverCtx) {
+			failure := endedKeptRoleDrain(handoverCtx)
+			failure.discovery = err
+			reportKeptRoleDrain(cfg, role, failure)
 		}
 		if err == nil || len(lanes) == 0 {
 			lanes = discovered
@@ -657,8 +669,10 @@ func takenRoles(ctx context.Context, cfg listenerDeliveryHandlerConfig) map[stri
 // copy still inside its keep window where that lane's handover with no holder stopped, holds a
 // copy the listener kept with at least twenty minutes of its keep window left (keptLaneWakesItsRole).
 // The report is published once, under the message id of the interval the listener's clock falls in
-// (publishSweptRoleWake), so every listener that sweeps the role in that interval names the same
-// report and the stream stores one. A lane whose copies read nothing that answers is passed over
+// (publishSweptRoleWake), on the shared wake subject and on the wake subject of the project the
+// role's token names, so every listener that sweeps the role in that interval names the same
+// report and the stream stores one on each subject; a role of no project is counted
+// (wakesWithoutProjectMetric). A lane whose copies read nothing that answers is passed over
 // under a debug line, and the next sweep reads it again. It runs after the
 // sweep's handover of the role has given back the role's guard, so neither this read, which can
 // take up to roleKeepDrainWindow, nor the report's publish holds up a handover of the role that
@@ -687,7 +701,7 @@ func raiseKeptRoleWake(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 		wakes = wakes || laneWakes
 	}
 	if wakes {
-		publishSweptRoleWake(ctx, cfg.clk(), cfg.client, cfg.logger, role, now)
+		publishSweptRoleWake(ctx, cfg.clk(), cfg.client, cfg.logger, cfg.wakesWithoutProject, role, now)
 	}
 }
 

@@ -16,8 +16,8 @@ import (
 // how many times the node ran, how many rows it answered on each of those runs, what it reads,
 // and where it hangs. `loops` and `actual rows` are only in an ANALYZE plan, which is why these
 // tests run the statements rather than only plan them. The rows each filter threw away and the
-// shared buffers the node and the nodes below it accessed are what the speed test counts
-// (speedWork); the buffer counts are only in a plan run with BUFFERS. The direction an index scan
+// shared buffers the node and its descendants accessed are what the speed test counts (speedWork).
+// Shared and temp block counts are available with BUFFERS. The direction an index scan
 // reads its index in (an issue's entries newest first only where it is Backward), the conditions
 // it reads its index by and tests each row by, and the name of the subplan a node begins are what
 // the backlog move's check and the newest event's walk read (requireBacklogMoveThroughItsIndex,
@@ -45,6 +45,8 @@ type analyzedNode struct {
 	RemovedByRecheck float64        `json:"Rows Removed by Index Recheck,omitempty"`
 	SharedHitBlocks  float64        `json:"Shared Hit Blocks,omitempty"`
 	SharedReadBlocks float64        `json:"Shared Read Blocks,omitempty"`
+	TempReadBlocks   float64        `json:"Temp Read Blocks,omitempty"`
+	TempWriteBlocks  float64        `json:"Temp Written Blocks,omitempty"`
 	Plans            []analyzedNode `json:"Plans,omitempty"`
 }
 

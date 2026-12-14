@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -44,7 +45,7 @@ func TestRedTeamUnlistedGoogleIdentityAsJWSJSON(t *testing.T) {
 		{"beside a listed projected-token verifier and the shared token", listenerAPIAuth{token: "expected-token", verifier: cluster.verifier, accounts: []string{listenerListedSubject}, google: google.identities}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var logged bytes.Buffer
+			var logged logtest.Buffer
 			met := metrics.New()
 			auth := tc.auth
 			auth.logger = logging.NewWithWriter("test-machine", &logged)

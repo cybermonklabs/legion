@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -131,9 +132,9 @@ func newStartsRig(t *testing.T, steps []record.DesignStep, gate *record.DesignGa
 	r.runner = &outbox{log: jsonLogger(r.logs), dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, dispatch: r.client,
 		trees: r.trees, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), gatedSteps: steps, notices: &holderPublisher{},
 		now: func() time.Time { return r.clock },
-		provision: func(_ context.Context, request workspace.Request) (workspace.Workspace, error) {
+		acts: outboxActs{provision: func(_ context.Context, request workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + request.Issue}, nil
-		},
+		}},
 	}
 	parent := startsRoot
 	for _, issue := range []record.Issue{
@@ -374,17 +375,15 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 		t.Run(tc.name+" holds a merger's start on its backoff", func(t *testing.T) {
 			t.Parallel()
 			r := newStartsRig(t, steps, startsGate())
-			handler := tc.handler
-			if handler == nil {
-				handler = func(http.ResponseWriter, *http.Request) {}
-			}
-			server := httptest.NewServer(handler)
+			var baseURL string
 			if tc.closed {
-				server.Close()
+				baseURL = "http://" + testport.Refused(t)
 			} else {
+				server := httptest.NewServer(tc.handler)
 				t.Cleanup(server.Close)
+				baseURL = server.URL
 			}
-			client := dispatch.New(server.URL, dispatch.BearerTransport("dispatch-token", nil))
+			client := dispatch.New(baseURL, dispatch.BearerTransport("dispatch-token", nil))
 			r.client.answer = func(ctx context.Context, artifactID string) (dispatch.Approval, error) {
 				if tc.bound > 0 {
 					bounded, cancel := context.WithTimeout(ctx, tc.bound)

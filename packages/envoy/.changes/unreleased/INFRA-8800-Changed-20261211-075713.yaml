@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  Carry a merge-window review approval across two-parent merges of its base branch, including
+  merges that resolve conflicts, once every required check passes at the new head. Ordinary
+  edits, edited clean merges and merges with three or more parents still require a new approval.
+  Remove independent-resolution review requirements and their approval-history and account reads.
+  The conflict worker adds base_merges_only without changing forward_merge_only or conflict_merges;
+  an older worker still proves clean approval carry during a rolling release.
+time: 2026-12-11T07:57:13Z
+custom:
+  Issue: INFRA-8800

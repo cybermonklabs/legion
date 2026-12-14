@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,9 +27,6 @@ func TestARootTaskNarrowedOfEveryDecisionStillNamesTheRootsRestingOnIt(t *testin
 		"The daemon refuses the sign-off and the close of LEGION-310, and holds its retro where its task has no acceptance step, while any of them is in the workflow (SIGNOFF_RESTING_ROOT_IN_WORKFLOW). " +
 		"Each root's own architect, or a person, moves it."
 	approval := record.KeptApproval{Step: record.DesignStepSpec, Approved: 2, Latest: 4}
-	approvalTask := "A person approved version 2 of the primary document, and the primary document is now at version 4. " +
-		"Request approval of version 4, as skill://legion-architect/references/design-gate.md (\"The armed gate\") says. " +
-		"The other way is to write LEGION-310 as a view on an approved ancestor and register the step on that ancestor's approval, as the same page says."
 	root := record.Issue{Key: heldTaskRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: heldTaskProject, Tree: heldTaskRoot, Title: "Root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "A"}
 	// The deployment gates spec, so a person approves the step the approval kept is of: a kept
@@ -48,12 +46,12 @@ func TestARootTaskNarrowedOfEveryDecisionStillNamesTheRootsRestingOnIt(t *testin
 	}{
 		{name: "a resting root in the workflow", at: phase.Implementing, status: "in_progress", want: restingTask},
 		{name: "a resting root in the workflow beside the approval kept", at: phase.Implementing, status: "in_progress", approval: approval,
-			want: approvalTask + "\n\n" + restingTask, kept: true},
+			want: restingTask, kept: true},
 		{name: "a resting root that is done", at: phase.Done, status: "done", want: ""},
 		{name: "a resting root in the workflow, the task of an entry", at: phase.Implementing, status: "in_progress", entry: 2,
 			want: restingTask + "\n\n" + firstAct},
 		{name: "a resting root in the workflow beside the approval kept, the task of an entry", at: phase.Implementing, status: "in_progress",
-			approval: approval, entry: 2, want: approvalTask + "\n\n" + restingTask + "\n\n" + firstAct, kept: true},
+			approval: approval, entry: 2, want: restingTask + "\n\n" + firstAct, kept: true},
 		{name: "a resting root that is done, the task of an entry", at: phase.Done, status: "done", entry: 2, want: firstAct},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -78,6 +76,17 @@ func TestARootTaskNarrowedOfEveryDecisionStillNamesTheRootsRestingOnIt(t *testin
 				supervise.Delivery{ID: "outbox-71", Task: "a person decided on the tree", Kept: named, Entry: tc.entry})
 			if err != nil {
 				t.Fatalf("narrow the held task: %v", err)
+			}
+			if tc.kept {
+				var got record.KeptDecisions
+				if err := json.Unmarshal(kept, &got); err != nil || got.KeptApproval != tc.approval {
+					t.Fatalf("kept approval = %s (%v), want %+v", kept, err, tc.approval)
+				}
+				notice, remaining, found := strings.Cut(task, "\n\n")
+				if !found || !strings.Contains(notice, "version 2") || !strings.Contains(notice, "version 4") {
+					t.Fatalf("task does not start with the approval versions: %q", task)
+				}
+				task = remaining
 			}
 			if task != tc.want || (kept != nil) != tc.kept {
 				t.Fatalf("the narrowed task = %q naming %s, want %q naming something = %t", task, kept, tc.want, tc.kept)

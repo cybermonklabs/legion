@@ -440,6 +440,28 @@ type Config struct {
 	// production start, one whose store (BROKER_SECRETS_STORE) is no development store, is
 	// refused naming it.
 	AirlockTestIAMCredentialsURL string
+	// BROKER_AIRLOCK_TEST_KUBERNETES_ADDRESS: the <host>:<port> of the cluster API an azure-login
+	// secret's TokenRequest mint is made at, in place of the address in KUBERNETES_SERVICE_HOST
+	// and KUBERNETES_SERVICE_PORT, so a release of such a secret mints at a stand-in cluster
+	// while the broker's own KUBERNETES_SERVICE_HOST stays empty, as a broker outside a cluster
+	// has it. Empty is that address. A value with no host or no port refuses the start. For the
+	// broker's local stack alone: a production start, one whose store (BROKER_SECRETS_STORE) is
+	// no development store, is refused naming it.
+	AirlockTestKubernetesAddress string
+	// BROKER_AIRLOCK_TEST_KUBERNETES_TOKEN_FILE: the file of the token an azure-login secret's
+	// TokenRequest mint presents to the cluster's API, in place of the pod's mounted
+	// ServiceAccount token (/var/run/secrets/kubernetes.io/serviceaccount/token), so a release of
+	// such a secret mints at a stand-in cluster as a pod. Read again at each such mint; empty is
+	// the mounted file. For the broker's local stack alone: a production start, one whose store
+	// (BROKER_SECRETS_STORE) is no development store, is refused naming it.
+	AirlockTestKubernetesTokenFile string
+	// BROKER_AIRLOCK_TEST_KUBERNETES_CA_FILE: a PEM file of the CA an azure-login secret's
+	// TokenRequest mint trusts the cluster's API by, in place of the CA mounted beside the pod's
+	// token (/var/run/secrets/kubernetes.io/serviceaccount/ca.crt), so the mint trusts a stand-in
+	// cluster's certificate. Read again at each such mint; empty is the mounted file. For the
+	// broker's local stack alone: a production start, one whose store (BROKER_SECRETS_STORE) is
+	// no development store, is refused naming it.
+	AirlockTestKubernetesCAFile string
 	// BROKER_AIRLOCK_TEST_DIAL_ALLOW: whitespace-separated <host>:<port> addresses the airlock
 	// proxy may dial although the address they resolve to is one it never dials - a loopback,
 	// cluster, link-local or private address. It is a list rather than a switch for loopback
@@ -607,23 +629,37 @@ type Config struct {
 	// BROKER_PROJECT_ACCESS_URL, which builds the hold: true without it, the start is refused, since
 	// that broker would hold nobody. Anything strconv.ParseBool does not read is refused.
 	HoldRequiresDeadline bool
-	// BROKER_AZURE_TOKEN_FILE: the path of the broker pod's projected ServiceAccount token for
-	// azure-login releases, default /var/run/secrets/azure/tokens/azure-identity-token. Read only
-	// on release, not at boot, and read anew each time so the rotated token is used. The token's
-	// exp claim supplies the released expires_at; an unreadable, malformed or expired token
-	// refuses that release. Mount the projection read-only in the broker container alone, with
-	// audience api://AzureADTokenExchange and a one-hour lifetime. Only one Entra identity may
-	// trust this ServiceAccount subject: a released token can sign in to any identity that does.
+	// BROKER_AZURE_TOKEN_FILE: the path of the broker pod's projected ServiceAccount token, which
+	// the one secret BROKER_AZURE_LOGIN_SECRET names releases, and no other azure-login secret,
+	// default /var/run/secrets/azure/tokens/azure-identity-token. Read only on release, not at
+	// boot, and read anew each time so the rotated token is used. The token's exp claim supplies
+	// the released expires_at; an unreadable, malformed or expired token refuses that release.
+	// Mount the projection read-only in the broker container alone, with audience
+	// api://AzureADTokenExchange and a one-hour lifetime. Only one Entra identity may trust this
+	// ServiceAccount subject: a released token can sign in to any identity that does.
 	AzureTokenFile string
 	// BROKER_AZURE_LOGIN_SECRET: the one agent-secret name allowed to release the broker's Azure
-	// projected token, for example AZURE_LOGIN. Empty (the default) disables azure-login
-	// releases. Must be an agent-secret name, uppercase or dotted, not its store id or slug. It
+	// projected token, for example AZURE_LOGIN. Empty (the default) releases that token to no
+	// secret. Must be an agent-secret name, uppercase or dotted, not its store id or slug. It
 	// names the stored secret, never a profile: a profile of that secret releases the token under
-	// its own name too. That secret or profile must be human tier in the policy snapshot checked
-	// for each release, with a person's approval recorded for that name in its grant. Another
-	// secret with type=azure-login, a profile of one, the named secret retagged to agent tier, or
-	// an automatic grant releases no token.
+	// its own name too, and the cluster's API gets no call for either. That secret or profile must
+	// be human tier in the policy snapshot checked for each release, with a person's approval
+	// recorded for that name in its grant; retagged to agent tier, or under an automatic grant, it
+	// releases no token. Another secret with type=azure-login, or a profile of one, never gets the
+	// projected token: it mints its own ServiceAccount's token while BROKER_AZURE_ISSUER is set,
+	// and is refused while it is not.
 	AzureLoginSecret string
+	// BROKER_AZURE_ISSUER: the issuer of the cluster's ServiceAccount tokens, for example
+	// https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/cipher.
+	// An azure-login secret other than the one BROKER_AZURE_LOGIN_SECRET names, or a profile of
+	// one, mints a token of its own ServiceAccount, named as the stored secret, in the namespace
+	// cipher-azure, through the cluster's TokenRequest API; that token's iss claim is compared
+	// exactly with this value, and a token of any other issuer is refused and nothing is released.
+	// Empty (the default) refuses every such mint, and the cluster's API gets no call. A set value
+	// that is not an absolute https URL, or that holds a user name, a password, a query or a
+	// fragment, refuses the start, and the refusal does not quote it. It does not change the
+	// secret BROKER_AZURE_LOGIN_SECRET names.
+	AzureIssuer string
 	// BROKER_SERVICE_ACCOUNT_SECRETS: the one Google service account each google-service-account
 	// agent secret mints an access token for, and each anthropic-federation agent secret mints
 	// the identity token of for Anthropic's token exchange, whitespace-separated
@@ -920,8 +956,9 @@ type Config struct {
 	// Identity is each identity provider's own settings, loaded by its package
 	// (internal/cipher/identity/boot's Load): BROKER_K8S_OIDC_ISSUER, BROKER_K8S_OIDC_AUDIENCE,
 	// BROKER_EXCHANGE_K8S_AUDIENCE, BROKER_EXCHANGE_K8S_ISSUER, BROKER_EXCHANGE_ACCOUNTS,
-	// BROKER_EXCHANGE_READ_ACCOUNTS, BROKER_EXCHANGE_JOB_ACCOUNTS and
-	// BROKER_POD_REGISTRATION_AUDIENCE (the kubernetes provider);
+	// BROKER_EXCHANGE_READ_ACCOUNTS, BROKER_EXCHANGE_JOB_ACCOUNTS,
+	// BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS and BROKER_POD_REGISTRATION_AUDIENCE (the kubernetes
+	// provider);
 	// BROKER_GOOGLE_OIDC_ISSUER, BROKER_GOOGLE_OIDC_AUDIENCE, BROKER_VM_SERVICES,
 	// BROKER_VM_PROJECTS, BROKER_VM_INSTANCES, BROKER_VM_EXCHANGE_ACCOUNTS,
 	// BROKER_VM_EXCHANGE_JOB_ACCOUNTS and BROKER_SIGNIN_DEVICE_AUDIENCE (the google provider);
@@ -965,14 +1002,18 @@ type Config struct {
 	// seed the hub seals each request to. Each file is read at start and refused unless it holds
 	// a seed of its kind (a user, an account, a curve key), naming the variable and never the
 	// value. BROKER_NATS_SERVICES lists the services admitted by platform identity, as
-	// whitespace-separated <kind>/<machine id or ->/<* or ->=<account> entries (dispatch,
-	// listener, webhook-listener, edge-listener, daemon, measure, jsread, stepdown, ossv-find or
-	// ossv-find-consumers; webhook-listener is the listener that receives GitHub's webhook, the
-	// one listener whose grant publishes GitHub's lane; jsread is the JetStream reader, whose grant
-	// reads every stream's and consumer's names and infos and no message (natsgrant.JSRead): its
-	// entry takes no machine id and refuses -, and a deployment lists one for each account its
-	// Legion pods run under; stepdown is the leader step-down service, whose grant only publishes
-	// the leader step-downs of ENVOY_NOTIFICATIONS and its consumers and subscribes its own inbox
+	// whitespace-separated <kind>/<machine id or ->/<scope>=<account> entries (dispatch,
+	// listener, webhook-listener, edge-listener, daemon, measure, jsread, proof-frontier, stepdown,
+	// ossv-find or ossv-find-consumers; webhook-listener is the listener that receives GitHub's
+	// webhook, the one listener whose grant publishes GitHub's lane; jsread is the JetStream
+	// reader, whose grant reads every stream's and consumer's names and infos and no message
+	// (natsgrant.JSRead): its entry takes no machine id and refuses -, and a deployment lists one
+	// for each account its Legion pods run under; proof-frontier reads only the Dispatch consumers
+	// for its listed projects (natsgrant.ProofFrontier). List at most one
+	// proof-frontier/-/<KEY>[,<KEY>…] entry for a Kubernetes ServiceAccount. Its scope cannot be *,
+	// -, or empty;
+	// stepdown is the leader step-down service, whose grant only publishes the leader
+	// step-downs of ENVOY_NOTIFICATIONS and its consumers and subscribes its own inbox
 	// (natsgrant.StepDown): its entry takes no machine id and refuses -, a deployment may list
 	// more than one, each its own account, and a client asks for one with the CONNECT user
 	// stepdown (natscred.StepDownUser) where every other kind's is asked for with the user service,
@@ -985,6 +1026,12 @@ type Config struct {
 	// a filter subject it names admits, and deliver each to a subject of its choosing,
 	// so the deployment runs that account only in the Job of its apply; each of the two takes no
 	// machine id and refuses -;
+	// topology, the provisioning Job that applies topology's public table, whose grant creates
+	// and updates only the declared streams and their declared consumers (natsgrant.Topology): a
+	// stream create or update carries a configuration whose source or republish can read any
+	// stream of the account, so the deployment runs that account only in that Job, under an
+	// account that holds no other entry for the CONNECT user service; its entry takes no machine
+	// id and refuses -;
 	// operator, the deployment's one operator identity, whose grant is the writer hold's phase's
 	// and whose token alone writes the hold through /v1/nats-hold; or probe, the hold's one probe;
 	// * for the kind's whole grant, - for the projects the account's exchange entry lists, which
@@ -1941,6 +1988,22 @@ func mappedAccountRefusal(cfg *Config) error {
 	return nil
 }
 
+// parseAirlockTestKubernetesAddress reads BROKER_AIRLOCK_TEST_KUBERNETES_ADDRESS, the stand-in
+// cluster API's <host>:<port>, trimmed; empty is unset. It refuses a value net.SplitHostPort does
+// not read, and one whose host or port is empty, since the minter's base URL would then name no
+// cluster. The refusal does not quote the value, so a URL with a password pasted there would not
+// print.
+func parseAirlockTestKubernetesAddress(value string) (string, error) {
+	address := strings.TrimSpace(value)
+	if address == "" {
+		return "", nil
+	}
+	if host, port, err := net.SplitHostPort(address); err != nil || host == "" || port == "" {
+		return "", errors.New("BROKER_AIRLOCK_TEST_KUBERNETES_ADDRESS must be <host>:<port>, with neither empty")
+	}
+	return address, nil
+}
+
 // parseAirlockTestDialAllow reads BROKER_AIRLOCK_TEST_DIAL_ALLOW's whitespace-separated
 // <host>:<port> addresses, in order. It refuses, naming the entry: one that is no host and
 // port, and one whose port is not a number, since an address the proxy compares a CONNECT
@@ -2758,6 +2821,7 @@ func Load(getenv func(string) string) (Config, error) {
 		ProjectAccessTokenFile:    strings.TrimSpace(getenv("BROKER_PROJECT_ACCESS_TOKEN_FILE")),
 		AzureTokenFile:            orDefault(getenv("BROKER_AZURE_TOKEN_FILE"), secrets.DefaultAzureTokenFile),
 		AzureLoginSecret:          getenv("BROKER_AZURE_LOGIN_SECRET"),
+		AzureIssuer:               strings.TrimSpace(getenv("BROKER_AZURE_ISSUER")),
 		EnvoyURL:                  getenv("BROKER_ENVOY_URL"),
 		TrustedProxyHeader:        getenv("BROKER_TRUSTED_PROXY_HEADER"),
 		SignInOff:                 signInOff,
@@ -2774,7 +2838,15 @@ func Load(getenv func(string) string) (Config, error) {
 	// minter bases above are: a URL no exchange can be made at fails that release, at the minter.
 	cfg.AirlockTestAnthropicTokenURL = strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL"))
 	cfg.AirlockTestIAMCredentialsURL = strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_IAM_CREDENTIALS_URL"))
+	// The azure-login minter's stand-in cluster: its address must name a host and a port, which
+	// the minter joins into its base URL, and its two files are read as given, as the minter
+	// stand-ins above are: a file the mint cannot read fails that release, at the minter.
 	var testSwitchErr error
+	if cfg.AirlockTestKubernetesAddress, testSwitchErr = parseAirlockTestKubernetesAddress(getenv("BROKER_AIRLOCK_TEST_KUBERNETES_ADDRESS")); testSwitchErr != nil {
+		return Config{}, testSwitchErr
+	}
+	cfg.AirlockTestKubernetesTokenFile = strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_KUBERNETES_TOKEN_FILE"))
+	cfg.AirlockTestKubernetesCAFile = strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_KUBERNETES_CA_FILE"))
 	if cfg.AirlockTestDialAllow, testSwitchErr = parseAirlockTestDialAllow(getenv("BROKER_AIRLOCK_TEST_DIAL_ALLOW")); testSwitchErr != nil {
 		return Config{}, testSwitchErr
 	}
@@ -2799,6 +2871,20 @@ func Load(getenv func(string) string) (Config, error) {
 	if cfg.AzureLoginSecret != "" {
 		if _, err := policy.NameToSlug(cfg.AzureLoginSecret); err != nil {
 			return Config{}, fmt.Errorf("BROKER_AZURE_LOGIN_SECRET: %w", err)
+		}
+	}
+	// The issuer is compared exactly with each TokenRequest token's iss claim, and Entra trusts
+	// that token by its issuer's OpenID Connect discovery, whose issuer is an https URL with no
+	// query or fragment (OpenID Connect Discovery 1.0, §3), so a value of any other form could only
+	// refuse every such mint. A value holding a credential is refused as every issuer setting's is
+	// (oidc.IssuerRefusal). Neither refusal quotes the value: a token or a URL with a password
+	// pasted here would print.
+	if cfg.AzureIssuer != "" {
+		if err := oidc.IssuerRefusal("BROKER_AZURE_ISSUER", cfg.AzureIssuer); err != nil {
+			return Config{}, err
+		}
+		if parsed, err := url.Parse(cfg.AzureIssuer); err != nil || parsed.Scheme != "https" || parsed.Host == "" {
+			return Config{}, errors.New("BROKER_AZURE_ISSUER must be an absolute https URL")
 		}
 	}
 	// The store comes from the registry; each store parses its own variables (ParseConfig, below)

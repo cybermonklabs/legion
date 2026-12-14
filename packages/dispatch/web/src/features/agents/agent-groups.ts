@@ -42,10 +42,10 @@ export const AGENT_GROUP_LABELS: Record<AgentGroup, string> = {
  * where a session Dispatch has never heard from sits, since its `last_activity` is null); and a
  * session unseen for ten minutes (`quiet`).
  *
- * `asksForYou` is this session's count from the viewer's inbox tally and `unreadReplies` its
- * unread replies to them; `now` is an argument rather than `Date.now()` so a caller's clock
- * decides and a test is deterministic. A pin lifts no row out of its group here: a pinned
- * session is in the group its own row earns.
+ * `asksForYou` is this session's asks waiting on the viewer, from the by-session count read, and
+ * `unreadReplies` its unread replies to them; `now` is an argument rather than `Date.now()` so a
+ * caller's clock decides and a test is deterministic. A pin lifts no row out of its group here: a
+ * pinned session is in the group its own row earns.
  */
 export function agentGroup(
   agent: Agent,

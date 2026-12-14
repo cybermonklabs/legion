@@ -494,7 +494,7 @@ func runInstalled(t *testing.T, dir, evilRan string) int {
 
 // swapPairOnRead is another role of the pod, swapping the pair at the install between the guard's
 // read of it and the check's run. It watches pycache (watchInstall, in place before it answers)
-// and, the first time a reader closes sumsName there (readClosed) — readHeldBytecode reads the
+// and, the first time a reader closes sumsName there (readInotifyNames) — readHeldBytecode reads the
 // bytecode and then the hash file, so the guard's read of the pair has just ended — renames pyc
 // and sums over the pair, each written beside the install first, makes the file goFile names,
 // which the stand-in waits for before it runs, counts the swap and stops watching. It answers the
@@ -511,7 +511,7 @@ func swapPairOnRead(t *testing.T, install, pycName, sumsName string, pyc, sums [
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		readClosed(t, ctx, fd, func(name string) bool {
+		readInotifyNames(t, ctx, fd, func(name string) bool {
 			if name != sumsName {
 				return true
 			}

@@ -79,8 +79,6 @@ const (
 	// H, for a result of a check that reads the program's deploy: the plan's list predates the
 	// deploys (api/results_deploys.go), and this is a read now as a GitHub read is.
 	reasonCurrentDeploy = "This field compares the result with the program's current deploy now. A past-time answer reads no current deploy."
-	// S
-	reasonBroadened = "Broadening reads search_term_stats, which counts only the present text. A past-time search does not broaden."
 )
 
 // AbsentFields is, by route ("<method> <pattern>" as in api/routes_table.go), each member that a
@@ -362,7 +360,6 @@ func blockFields(prefix string) []AbsentField {
 // snippet tree, and not the snippet.
 func searchFields() []AbsentField {
 	return []AbsentField{
-		{"/query/broadened", reasonBroadened},
 		{"/results/*/href", reasonGraph},
 		{"/results/*/snippet", reasonAskWording},
 		{"/results/*/snippet_tree", reasonAskWording},
