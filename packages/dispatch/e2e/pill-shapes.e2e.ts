@@ -152,6 +152,7 @@ const PILL_SHAPES: readonly Shape[] = [
     line: 16,
   },
   { name: "pillCompactShapeClassName", padding: [0, 4, 0, 4], font: 12, line: 16 },
+  { name: "glyphBadgeShapeClassName", padding: [0, 4, 0, 4], font: 10, line: 16 },
   CONTROL_SHAPES.pageStatus,
   CONTROL_SHAPES.floating,
 ];

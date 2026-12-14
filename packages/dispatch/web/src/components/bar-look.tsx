@@ -14,6 +14,7 @@ import {
   textSecondaryOnCanvas,
 } from "../theme/shell-classes";
 import { type ControlSize, controlPadding, toolbarHeight } from "./control-names";
+import { glyphBadgeShapeClassName } from "./Pill";
 
 /**
  * How the control bar (`ControlRow`) asks a shared control to draw itself in the bar: with no
@@ -70,7 +71,7 @@ export function barButton(
 }
 
 /** A count drawn as a badge on a glyph: **Filter**'s, below 640 px of the bar's width. */
-const BADGE = `absolute -top-1.5 -right-2 min-w-4 rounded-full px-1 text-center text-[10px] leading-4 font-semibold tabular-nums ${primaryButtonBg}`;
+const BADGE = `absolute -top-1.5 -right-2 ${glyphBadgeShapeClassName} ${primaryButtonBg}`;
 
 /** `icon` with `count` as a badge on it while the count is above zero. The badge is hidden from a
  *  screen reader, which reads the count in the button's name. */

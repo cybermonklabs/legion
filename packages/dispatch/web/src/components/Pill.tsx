@@ -82,6 +82,12 @@ export function pageStatusPillClassName(status: string): string {
  *  host paints it and places it. */
 export const floatingPillClassName = "rounded-full px-4 py-2 text-sm shadow-lg";
 
+/** The shape of a count drawn as a badge on a glyph, such as **Filter**'s in a narrow control
+ *  bar: 10 px type on a 16 px line, at least as wide as it is tall. It has no colour and no place
+ *  of its own: the host paints it and places it on its glyph. */
+export const glyphBadgeShapeClassName =
+  "min-w-4 rounded-full px-1 text-center text-[10px] leading-4 font-semibold tabular-nums";
+
 /** The pill's full class string, for a host that must stay one interactive element (a parent
  *  link with a border) while looking identical - a border on a wrapper around a `Pill` would
  *  outline a bigger shape than the fill. `onPage` is a host's inside `NoTooltips`, which draws

@@ -2,6 +2,7 @@ import { Children, isValidElement, type ReactNode, useId, useMemo, useState } fr
 
 import { surfaceMutedStrongBg, textSecondaryHoverToPrimary } from "../theme/classes";
 import { focusVisibleRing } from "../theme/shell-classes";
+import { pillShapeClassName } from "./Pill";
 
 /** The most entries a group whose length comes from data shows before its "+N" control, the
  *  layout rule's cap (`packages/dispatch/web/src/AGENTS.md`, Layout; INFRA-1196's R13). */
@@ -113,9 +114,7 @@ export function CappedGroup({
         onClick={() => setOpen(!open)}
         type="button"
       >
-        <span
-          className={`rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap ${surfaceMutedStrongBg}`}
-        >
+        <span className={`${pillShapeClassName} ${surfaceMutedStrongBg}`}>
           {open ? "Show fewer" : `+${hidden}`}
         </span>
       </button>
