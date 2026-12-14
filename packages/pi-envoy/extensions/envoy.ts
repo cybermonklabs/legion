@@ -3030,6 +3030,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     };
   };
 
+  // A Legion controller is told every frame Envoy delivers to it, so the renderer skips none for
+  // it (`skipNothing`): a quiet Dispatch event, its own, a follower change naming another session
+  // and a frame that is no envelope are each a card. Every other session renders as before.
+  const renderFrame = (raw: string, session: string, subject: string, wholeBody?: string) =>
+    renderInbound(raw, session, subject, wholeBody, {
+      skipNothing: publishedInterface?.roleClaim.controllerProcess === true,
+    });
+
   // Validate, deduplicate and authorize in consumer order, under the fixed relayed recipient.
   // The ordered host work stays in the promise returned to the consumer, so a throw still goes
   // through the consumer's failure handling rather than acknowledging an unwritten frame.
@@ -3037,7 +3045,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const session = owner.sessionID;
     const subject = relayed.subject;
     const raw = relayed.data;
-    let rendered = renderInbound(raw, session, subject);
+    let rendered = renderFrame(raw, session, subject);
     const dedupeIdentity = ClaimIdentitySchema.safeParse(rendered.envelope);
     const identity = dedupeIdentity.success ? dedupeIdentity.data : undefined;
     const btw = !rendered.skip && rendered.delivery?.mode === "btw" ? rendered.delivery : undefined;
@@ -3112,7 +3120,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           rendered.delivery
         );
         if (checked === undefined) return;
-        rendered = renderInbound(raw, session, subject, checked.body);
+        rendered = renderFrame(raw, session, subject, checked.body);
       }
       let accepted: AcceptedUserTurnDelivery | undefined;
       let input: PendingDispatchInput | undefined;
@@ -3524,7 +3532,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         const body =
           dispatch === undefined ? undefined : await wholeCarriedBody(dispatch, cut, session);
         if (body !== undefined) {
-          rendered = renderInbound(relayed.data, session, relayed.subject, body);
+          rendered = renderFrame(relayed.data, session, relayed.subject, body);
         }
       }
       if (returnBtw?.() === true) return;
@@ -3537,7 +3545,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         );
         const rejected = rendered.rejectedDelivery;
         offWorker(() => refuse(rejected, "Invalid Dispatch targeted delivery frame"));
-      } else if (rendered.malformedDelivery === true) {
+      } else if (
+        rendered.malformedDelivery === true &&
+        publishedInterface?.roleClaim.controllerProcess !== true
+      ) {
         logger.warn("envoy: dropping malformed Dispatch targeted delivery without a reply address");
         claim.settle();
       } else if (rendered.delivery?.mode === "btw" && relayed.late === true) {
@@ -3612,6 +3623,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       ) {
         goBack();
       } else {
+        // A Legion controller is shown a malformed targeted delivery with no reply address as a
+        // card of what its frame holds, where every other session drops it.
+        if (rendered.malformedDelivery === true) {
+          logger.warn(
+            "envoy: showing a Legion controller a malformed Dispatch targeted delivery without a reply address"
+          );
+        }
         // The pictures the delivered text embeds reach the model beside it, read with the
         // addressed session's own Dispatch bearer, each picture once in this session. They count
         // as shown only once the host took the send: one that throws releases the claim, and the

@@ -11212,6 +11212,166 @@ console.log(JSON.stringify(args));
     );
   }
 
+  // Every frame the shared renderer skips for an ordinary session is a card for a controller
+  // process (`renderInbound`'s `skipNothing`): on an issue topic the session follows, an agent's
+  // comment with `notify: false` and no `quiet` (the form a Dispatch from before `quiet`
+  // publishes), an event Dispatch marks quiet, the session's own event, a thread follower change
+  // and a subscription removal that name another session, a targeted delivery whose event cannot
+  // be read and that names no reply address, whose card shows its summary and payload text, and a
+  // frame that is no JSON, whose card shows its text. A person's comment pushed last is the
+  // sentinel. The control is a process that is no controller, which is shown the unreadable frame
+  // and the sentinel alone.
+  for (const controller of [true, false]) {
+    test(
+      controller
+        ? "a controller process is shown a card for each frame the renderer skips or the host drops for other sessions"
+        : "control: a process that is no controller still skips or drops those frames",
+      async () => {
+        const topic = "notifications.dispatch.issue.ACME-7.>";
+        globalThis.fetch = standInFetch(async (input, init) =>
+          responseWithRegistration(input, init, {})
+        );
+        const { default: envoyExtension }: EnvoyModule = await import(
+          `./envoy.ts?controller-skips-nothing-${controller}`
+        );
+        const fixture = createPi();
+        await envoyExtension(fixture.pi);
+        envoyPluginInterface().roleClaim.controllerProcess = controller;
+        const context = sessionContext("ses_controller");
+        await fixture.handlers.get("session_start")?.({}, context);
+        const subscribe = fixture.tools.find((tool) => tool.name === "envoy_subscribe");
+        if (subscribe === undefined) throw new Error("envoy_subscribe was not registered");
+        await subscribe.execute("", { topics: [topic] });
+        const relayed = natsState.controls.get(topic);
+        if (relayed === undefined) throw new Error("the issue topic is in no registration");
+        const architect = { kind: "session", id: "ses_architect" };
+        const person = { kind: "user", id: "alice" };
+        const event = (
+          id: string,
+          type: string,
+          payload: Record<string, unknown>,
+          actor: Record<string, unknown>,
+          flags: { readonly notify: boolean; readonly quiet?: boolean }
+        ) =>
+          JSON.stringify({
+            event_id: id,
+            source: "dispatch",
+            source_event_id: id,
+            topic: "notifications.dispatch.issue.ACME-7.comment.created",
+            dedupe_key: `dispatch.${id}`,
+            issued_at: 1,
+            payload_summary: "Dispatch update",
+            payload: JSON.stringify({
+              id: 1,
+              issue_key: "ACME-7",
+              seq: 7,
+              type,
+              actor,
+              ...flags,
+              created_at: "2026-12-14T00:00:00Z",
+              payload,
+            }),
+            trace_id: `trace-${id}`,
+          });
+        const thread = "5a660655-04ad-4ce0-8a9b-93dd03c412b7";
+        relayed.push(
+          event(
+            "evt-notify-false",
+            "comment.created",
+            { id: "c-1", body: "Slice 3 is pushed." },
+            architect,
+            { notify: false }
+          )
+        );
+        relayed.push(
+          event("evt-quiet", "comment.delivery", { id: "c-1", state: "delivered" }, architect, {
+            notify: false,
+            quiet: true,
+          })
+        );
+        relayed.push(
+          event(
+            "evt-own",
+            "comment.created",
+            { id: "c-2", body: "The controller's own comment." },
+            { kind: "session", id: "ses_controller" },
+            { notify: false, quiet: false }
+          )
+        );
+        relayed.push(
+          event(
+            "evt-follower",
+            "thread.follower_added",
+            { comment_id: thread, session_id: "ses_other", by: person },
+            person,
+            { notify: true, quiet: false }
+          )
+        );
+        relayed.push(
+          event(
+            "evt-removed",
+            "subscription.removed",
+            { session_id: "ses_other", by: person, topics: [topic] },
+            person,
+            { notify: true, quiet: false }
+          )
+        );
+        relayed.push(
+          JSON.stringify({
+            event_id: "evt-malformed",
+            source: "dispatch",
+            source_event_id: "evt-malformed",
+            topic: "notifications.dispatch.issue.ACME-7.message.created",
+            dedupe_key: "dispatch.evt-malformed",
+            issued_at: 1,
+            payload_summary: "MALFORMED delivery",
+            payload: JSON.stringify({
+              event: "MALFORMED-EVENT",
+              delivery: { attempt: 1, mode: "aside" },
+            }),
+            trace_id: "trace-evt-malformed",
+          })
+        );
+        relayed.push("UNREADABLE-FRAME not json");
+        relayed.push(
+          event(
+            "evt-sentinel",
+            "comment.created",
+            { id: "c-3", body: "Raise ACME-7 to P1." },
+            person,
+            { notify: true, quiet: false }
+          )
+        );
+        const shown = (): string[] =>
+          fixture.messages.map((message) => {
+            const card = decode(message) as { envoy?: { id?: string; unrecognised?: string } };
+            return card.envoy?.id ?? (card.envoy?.unrecognised === undefined ? "" : "unreadable");
+          });
+        await until("the sentinel's card", () => shown().includes("evt-sentinel"));
+        expect(shown()).toEqual(
+          controller
+            ? [
+                "evt-notify-false",
+                "evt-quiet",
+                "evt-own",
+                "evt-follower",
+                "evt-removed",
+                "evt-malformed",
+                "unreadable",
+                "evt-sentinel",
+              ]
+            : ["unreadable", "evt-sentinel"]
+        );
+        if (controller) {
+          expect(fixture.messages[0]).toContain("Slice 3 is pushed.");
+          expect(fixture.messages[5]).toContain("MALFORMED delivery");
+          expect(fixture.messages[5]).toContain("MALFORMED-EVENT");
+          expect(fixture.messages[6]).toContain("UNREADABLE-FRAME not json");
+        }
+      }
+    );
+  }
+
   test("a session that holds no controller role registers no controller notice lane", async () => {
     const lane = "notifications.legion.acme.controller";
     const registrations: string[][] = [];
