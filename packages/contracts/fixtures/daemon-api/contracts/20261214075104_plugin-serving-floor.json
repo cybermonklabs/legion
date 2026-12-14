@@ -1,22 +1,5 @@
 {
-  "answers": [
-    {
-      "answer": "issue-record",
-      "removeKeyPaths": [
-        "architect.wake",
-        "architect.wake.dueAt",
-        "architect.wake.kind"
-      ]
-    },
-    {
-      "answer": "state",
-      "removeKeyPaths": [
-        "issues.*.architect.wake",
-        "issues.*.architect.wake.dueAt",
-        "issues.*.architect.wake.kind"
-      ]
-    }
-  ],
+  "answers": [],
   "routes": [],
   "answerRows": [],
   "enumeratedRows": []
