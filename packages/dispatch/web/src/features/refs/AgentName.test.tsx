@@ -4,7 +4,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { Fragment, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
-import { seedChunk, statesOf } from "../../__tests__/registry-states";
+import { answerRegistry, seedChunk, statesOf } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
 import { queryRetry } from "../../api/query-client";
 import type { Actor, Agent, AgentStateRow } from "../../api/types";
@@ -730,7 +730,7 @@ test("the registry is read again once its injected staleness passes, not before"
   const staleMs = 67;
   setPeriodForTests("agentNamesStale", staleMs);
   jest.useFakeTimers();
-  const agents = spyOn(api, "listAgents").mockResolvedValue([listed(LISTED_ID, "Planner")]);
+  const { listAgents: agents, listAgentStates } = answerRegistry([listed(LISTED_ID, "Planner")]);
   const client = newClient();
   const cached = [listed(LISTED_ID, "Planner")];
   client.setQueryData(agentsQuery().queryKey, cached);
@@ -745,6 +745,7 @@ test("the registry is read again once its injected staleness passes, not before"
     client.clear();
     realClock();
     agents.mockRestore();
+    listAgentStates.mockRestore();
   }
 });
 

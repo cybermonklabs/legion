@@ -8,6 +8,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { http } from "msw";
 import type { ReactNode } from "react";
 
 import { api } from "../api/client";
@@ -30,6 +31,7 @@ import {
   installFakeLiveSockets,
   RESTART_RECONNECT_MS,
 } from "./live-socket-harness";
+import { answerRequests } from "./network";
 
 let sockets: FakeLiveSockets;
 const clients: QueryClient[] = [];
@@ -577,28 +579,34 @@ test("a credential list from a configured broker is polled at the injected inter
   await inABrowser(() =>
     onFakeClock(async () => {
       const arrived = secretRequest();
-      const read = spyOn(api, "getCredentialPending")
-        .mockResolvedValueOnce({ pending: [] })
-        .mockResolvedValue({ pending: [arrived] });
+      let reads = 0;
+      answerRequests(
+        http.get("/api/v1/credential-requests", () => {
+          reads += 1;
+          return Response.json({ pending: reads === 1 ? [] : [arrived] });
+        })
+      );
       const observer = new QueryObserver(newClient(), credentialPendingQuery());
       const unsubscribe = observer.subscribe(() => {});
       try {
         await onRealTurns(() => observer.getCurrentResult().isSuccess, "the credential list");
         await jump(pollMs - 2);
+        // A poll still out has not reached `reads` yet.
+        expect(observer.getCurrentResult().isFetching).toBe(false);
         expect(credentialRequestsOf(observer.getCurrentResult())).toEqual({
           requests: [],
           status: "listed",
         });
-        expect(read).toHaveBeenCalledTimes(1);
+        expect(reads).toBe(1);
         await jump(0);
+        await onRealTurns(() => !observer.getCurrentResult().isFetching, "the poll's answer");
         expect(credentialRequestsOf(observer.getCurrentResult())).toEqual({
           requests: [arrived],
           status: "listed",
         });
-        expect(read).toHaveBeenCalledTimes(2);
+        expect(reads).toBe(2);
       } finally {
         unsubscribe();
-        read.mockRestore();
       }
     })
   );

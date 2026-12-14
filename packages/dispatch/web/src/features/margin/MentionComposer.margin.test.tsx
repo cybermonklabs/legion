@@ -8,6 +8,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { jump, onFakeClock } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { answerIssueComments } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
 import { setPeriodForTests } from "../../lib/periods";
@@ -748,7 +749,7 @@ test("a re-anchored send retries at the pending-edit deadline when the document 
     });
     const refusal = Promise.withResolvers<never>();
     const accepted = Promise.withResolvers<never>();
-    const createComment = spyOn(api, "createComment")
+    const createComment = answerIssueComments()
       .mockReturnValueOnce(refusal.promise)
       .mockReturnValueOnce(accepted.promise);
     const view = renderMarginCompose(bridge);

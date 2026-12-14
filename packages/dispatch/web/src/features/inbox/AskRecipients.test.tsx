@@ -1,11 +1,14 @@
 import { expect, spyOn, test } from "bun:test";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
 
-import { jump, onFakeClock, settle, tick } from "../../__tests__/fake-clock";
+import { jump, onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled } from "../../__tests__/held-press";
+import { answerRequests } from "../../__tests__/network";
+import { answerRegistry } from "../../__tests__/registry-states";
 import { AGENT_LIST_REFILLING, ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Agent, AskFollower, Subscriber } from "../../api/types";
@@ -34,10 +37,15 @@ test("the recipients are read again once their injected staleness passes, not be
   const staleMs = 73;
   setPeriodForTests("askRecipientsStale", staleMs);
   await onFakeClock(async () => {
-    const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
-    const getIssueSubscribers = spyOn(api, "getIssueSubscribers")
-      .mockResolvedValueOnce([])
-      .mockResolvedValue([subscriber("b0b0b0b0b0b0b0b0", "Platform PO")]);
+    const registry = answerRegistry([]);
+    const platform = subscriber("b0b0b0b0b0b0b0b0", "Platform PO");
+    const owners: string[] = [];
+    answerRequests(
+      http.get("/api/v1/issues/:key/subscribers", ({ params }) => {
+        owners.push(String(params.key));
+        return Response.json(owners.length === 1 ? [] : [platform]);
+      })
+    );
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     client.setQueryData(["whoami"], { kind: "user", login: "alice" });
     const tree = (key: number) => (
@@ -56,26 +64,30 @@ test("the recipients are read again once their injected staleness passes, not be
         </QueryClientProvider>
       </MemoryRouter>
     );
+    const reaches = () => screen.getByRole("heading", { name: /^Reaches/ }).textContent;
+    const subscribersOut = () => client.isFetching({ queryKey: ["subscribers"] });
     const view = render(tree(0));
     try {
-      await act(settle);
-      expect(getIssueSubscribers).toHaveBeenCalledWith("CORE-1");
+      await onRealTurns(() => subscribersOut() === 0, "the first subscriber read");
+      expect(owners).toEqual(["CORE-1"]);
       await jump(staleMs - 2);
       view.rerender(tree(1));
-      expect(screen.getByRole("heading", { name: /^Reaches/ }).textContent).toBe("Reaches 2");
-      expect(getIssueSubscribers).toHaveBeenCalledTimes(1);
+      expect(reaches()).toBe("Reaches 2");
+      // A read still out has not reached `owners` yet.
+      expect(subscribersOut()).toBe(0);
+      expect(owners).toHaveLength(1);
       await jump(0);
       view.rerender(tree(2));
-      await act(settle);
-      expect(screen.getByRole("heading", { name: /^Reaches/ }).textContent).toBe("Reaches 3");
+      await onRealTurns(() => subscribersOut() === 0, "the subscriber read past the staleness");
+      expect(reaches()).toBe("Reaches 3");
       const viaIssue = screen.getByRole("list", { name: "Via issue subscription" });
       expect(within(viaIssue).getByText("Platform PO")).toBeTruthy();
-      expect(getIssueSubscribers).toHaveBeenCalledTimes(2);
+      expect(owners).toEqual(["CORE-1", "CORE-1"]);
     } finally {
       view.unmount();
       client.clear();
-      getIssueSubscribers.mockRestore();
-      listAgentStates.mockRestore();
+      registry.listAgents.mockRestore();
+      registry.listAgentStates.mockRestore();
     }
   });
 });

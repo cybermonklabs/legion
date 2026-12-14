@@ -7811,7 +7811,9 @@ test("a snooze whose write never answers keeps its row where it was, and the sto
     signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
     return promise;
   });
-  const snoozeAsk = spyOn(api, "send").mockImplementation(silent.send.bind(silent));
+  const snoozeAsk = answerAskSnoozes().mockImplementation((id, { snoozed_until }, bounds) =>
+    silent.send(askSnoozeRequest(id, snoozed_until), bounds)
+  );
   const getAsk = mockAskReads(rows);
   const { queryClient, unmount } = renderInbox("/?group=waiting-on", { pane: false });
   try {

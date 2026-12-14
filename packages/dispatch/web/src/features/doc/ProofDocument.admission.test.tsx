@@ -18,6 +18,7 @@ import {
   flushLoadFailure,
   renderProofDocument,
 } from "../../__tests__/proof-document";
+import { answerRegistry } from "../../__tests__/registry-states";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
@@ -276,7 +277,7 @@ test("a document's deleted page in a tab that has read no count of its deletes d
     await stored.record(Uint8Array.of(0)).written;
     stored.close();
   }
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const registry = answerRegistry([]);
   const queryClient = createQueryClient();
   try {
     const view = render(
@@ -297,7 +298,8 @@ test("a document's deleted page in a tab that has read no count of its deletes d
     await waitFor(async () => expect(await pendingEditCount(document.id)).toBe(0));
     view.unmount();
   } finally {
-    listAgents.mockRestore();
+    registry.listAgents.mockRestore();
+    registry.listAgentStates.mockRestore();
     // The process keeps one IndexedDB, where a rerun of this file would count these rows again.
     await deletePendingEdits(document.id);
   }
@@ -581,7 +583,10 @@ test("ProofDocument reads the document again when its socket is closed as opened
     expect(callbacks[0]?.deleteCount).toBe(0);
     expect(await pendingEditCount(artifact.id)).toBe(2);
 
+    jest.useFakeTimers();
     act(() => callbacks[0]?.onDeletedSinceOpened());
+    await jump(0);
+    expect(getArtifactText).toHaveBeenCalledTimes(2);
 
     await waitFor(() => expect(connections).toHaveLength(2));
     expect(await pendingEditCount(artifact.id)).toBe(2);
@@ -627,7 +632,10 @@ test("ProofDocument shows the deleted document's page and drops the saved edits 
     await waitFor(() => expect(editors).toHaveLength(1));
     expect(await pendingEditCount(artifact.id)).toBe(2);
 
+    jest.useFakeTimers();
     act(() => callbacks[0]?.onDeletedSinceOpened());
+    await jump(0);
+    expect(getArtifactText).toHaveBeenCalledTimes(2);
 
     await screen.findByText(
       "This document could not load: artifact spec.md was deleted by user bob"
@@ -706,6 +714,7 @@ test("ProofDocument counts a delete close in the run of refusals it backs off by
   const { callbacks, connections, refuse, sync, view } = renderProofDocument();
   try {
     await sync();
+    jest.useFakeTimers();
     const deleted = refuseHoldingTimers(() => callbacks.at(-1)?.onDeletedSinceOpened());
     expect(deleted.delays).toEqual([0]);
     act(() => deleted.release());

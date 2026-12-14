@@ -192,22 +192,31 @@ function renderPane(
   const patchIssue = answerIssuePatches();
   const getIssue = spyOn(api, "getIssue");
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const page = <ArchitecturePage project="CORE" />;
-  const view = render(
-    <MemoryRouter initialEntries={[SENTINEL, `${ARCHITECTURE}${search}`]} initialIndex={1}>
-      <QueryClientProvider client={queryClient}>
-        <KeymapProvider>
-          {inMain ? <main>{page}</main> : page}
-          <LocationProbe />
-        </KeymapProvider>
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
+  const drawn = (mount: number) => {
+    const page = <ArchitecturePage key={mount} project="CORE" />;
+    return (
+      <MemoryRouter initialEntries={[SENTINEL, `${ARCHITECTURE}${search}`]} initialIndex={1}>
+        <QueryClientProvider client={queryClient}>
+          <KeymapProvider>
+            {inMain ? <main>{page}</main> : page}
+            <LocationProbe />
+          </KeymapProvider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+  };
+  let mounts = 0;
+  const view = render(drawn(mounts));
   return {
     getArchitecture,
     getIssue,
     patchIssue,
     queryClient,
+    /** Mounts the page anew over the same router and query client, as a return to it does. */
+    remount: () => {
+      mounts += 1;
+      view.rerender(drawn(mounts));
+    },
     restore: () => {
       view.unmount();
       getArchitecture.mockRestore();
@@ -227,32 +236,20 @@ test("the page reads the architecture again once its injected staleness passes, 
   const staleMs = 73;
   setPeriodForTests("architectureStale", staleMs);
   await onFakeClock(async () => {
-    const client = new QueryClient();
-    const getArchitecture = spyOn(api, "getArchitecture").mockResolvedValue(fixture());
-    const tree = (key: number) => (
-      <MemoryRouter initialEntries={["/projects/CORE/architecture"]}>
-        <QueryClientProvider client={client}>
-          <KeymapProvider>
-            <ArchitecturePage key={key} project="CORE" />
-          </KeymapProvider>
-        </QueryClientProvider>
-      </MemoryRouter>
-    );
-    const view = render(tree(0));
+    const pane = renderPane(fixture());
     try {
       await act(settle);
       expect(screen.getByTestId("architecture-scope")).toBeInTheDocument();
       await jump(staleMs - 2);
-      view.rerender(tree(1));
-      expect(getArchitecture).toHaveBeenCalledTimes(1);
+      pane.remount();
+      expect(pane.getArchitecture).toHaveBeenCalledTimes(1);
       await jump(0);
-      view.rerender(tree(2));
-      expect(getArchitecture).toHaveBeenCalledTimes(2);
+      pane.remount();
+      expect(pane.getArchitecture).toHaveBeenCalledTimes(2);
       await act(settle);
     } finally {
-      view.unmount();
-      client.clear();
-      getArchitecture.mockRestore();
+      pane.restore();
+      pane.queryClient.clear();
     }
   });
 });

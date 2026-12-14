@@ -502,7 +502,7 @@ const composerTargetsMs = 41;
 test("the parties a draft names are read once the injected pause passes, not before", async () => {
   setPeriodForTests("composerTargetsDebounce", composerTargetsMs);
   jest.useFakeTimers();
-  const states = spyOn(api, "listAgentStates").mockImplementation(statesOf([planner]));
+  const { listAgents, listAgentStates: states } = answerRegistry([planner]);
   const { view } = renderComposer();
   try {
     const field = screen.getByLabelText("Comment");
@@ -524,6 +524,7 @@ test("the parties a draft names are read once the injected pause passes, not bef
     view.unmount();
     realClock();
     states.mockRestore();
+    listAgents.mockRestore();
   }
 });
 

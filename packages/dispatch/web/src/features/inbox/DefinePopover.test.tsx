@@ -1,10 +1,14 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { environmentManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { http } from "msw";
 import { StrictMode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { onFakeClock, settle, tick } from "../../__tests__/fake-clock";
+import { onFakeClock, onRealTurns, settle, tick } from "../../__tests__/fake-clock";
+import { answerRequests } from "../../__tests__/network";
+import { answerRegistry } from "../../__tests__/registry-states";
+import { answerRoute } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import type { Definition } from "../../api/types";
 import { setPeriodForTests } from "../../lib/periods";
@@ -260,23 +264,29 @@ test("the asking agent's answer is read after the injected poll, and not before"
           state: "answered",
         },
       };
-      const read = spyOn(api, "getDefinition")
-        .mockResolvedValueOnce(waiting)
-        .mockResolvedValue(answered);
-      restores.push(
-        spyOn(api, "defineWords").mockResolvedValue(waiting),
-        spyOn(api, "listAgentStates").mockResolvedValue([]),
-        read
+      let reads = 0;
+      answerRequests(
+        http.get("/api/v1/definitions/:id", () => {
+          reads += 1;
+          return Response.json(reads === 1 ? waiting : answered);
+        })
       );
-      const view = renderPopover();
+      answerRoute<typeof api.defineWords>("POST", "/api/v1/definitions").mockResolvedValue(waiting);
+      const registry = answerRegistry([]);
+      restores.push(registry.listAgents, registry.listAgentStates);
+      const client = newClient();
+      const readOut = () => client.isFetching({ queryKey: ["definition"] });
+      const view = renderPopover({ client });
       try {
-        await act(settle);
-        expect(read).toHaveBeenCalledTimes(1);
+        await onRealTurns(() => reads === 1 && readOut() === 0, "the first read of the definition");
         expect(screen.getByRole("status", { name: "Asking the agent" })).toBeTruthy();
         await tick(pollMs - 2);
-        expect(read).toHaveBeenCalledTimes(1);
+        // A read still out has not reached `reads` yet.
+        expect(readOut()).toBe(0);
+        expect(reads).toBe(1);
         await tick(1);
-        expect(read).toHaveBeenCalledTimes(2);
+        await onRealTurns(() => readOut() === 0, "the poll's read of the definition");
+        expect(reads).toBe(2);
         expect(
           screen.getByText("The claim the worker renews while it owns the shard.")
         ).toBeTruthy();

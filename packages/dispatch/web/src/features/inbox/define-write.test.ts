@@ -4,6 +4,7 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import { createElement } from "react";
 
 import { onFakeClock, settle, tick } from "../../__tests__/fake-clock";
+import { answerRoute } from "../../__tests__/send-answers";
 import { ApiError, api, NetworkError, RequestTimeoutError } from "../../api/client";
 import type { Definition } from "../../api/types";
 import { setPeriodForTests } from "../../lib/periods";
@@ -197,7 +198,9 @@ test("a Define ends at its injected bound from its press, and not before", async
   setPeriodForTests("defineBound", boundMs);
   await onFakeClock(async () => {
     const held = Promise.withResolvers<Definition>();
-    restores.push(spyOn(api, "defineWords").mockReturnValue(held.promise));
+    answerRoute<typeof api.defineWords>("POST", "/api/v1/definitions").mockReturnValue(
+      held.promise
+    );
     const client = signedIn();
     let ended: unknown;
     void runningDefine(client, { ask_id: "ask-1" }, "lease").definition.catch((error: unknown) => {

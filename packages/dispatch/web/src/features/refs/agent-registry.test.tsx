@@ -6,7 +6,7 @@ import { Route, Routes, useLocation } from "react-router-dom";
 import { jump, onFakeClock, tick } from "../../__tests__/fake-clock";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
 import { NOW, page, session } from "../../__tests__/registry-page";
-import { seedChunk, statesOf } from "../../__tests__/registry-states";
+import { answerRegistry, seedChunk, statesOf } from "../../__tests__/registry-states";
 import { ApiError, api, createApiClient, NetworkError } from "../../api/client";
 import type { Agent, AgentStateRow } from "../../api/types";
 import { setPeriodForTests } from "../../lib/periods";
@@ -72,7 +72,7 @@ test("a states chunk is read again once its injected staleness passes, not befor
   const staleMs = 67;
   setPeriodForTests("agentStatesStale", staleMs);
   await onFakeClock(async () => {
-    const states = spyOn(api, "listAgentStates").mockImplementation(statesOf([session("s-1")]));
+    const { listAgents, listAgentStates: states } = answerRegistry([session("s-1")]);
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const query = agentStatesQuery(["session:s-1"]);
     try {
@@ -86,6 +86,7 @@ test("a states chunk is read again once its injected staleness passes, not befor
     } finally {
       client.clear();
       states.mockRestore();
+      listAgents.mockRestore();
     }
   });
 });
