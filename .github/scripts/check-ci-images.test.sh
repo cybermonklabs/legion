@@ -1175,7 +1175,7 @@ printf 'COPY --from=%s@%s /source /dest\n' "$REGISTRY" "$UNKNOWN" \
 run_check tree "$root"
 check "a COPY from a digest outside the rows fails" "$(is "$status" 1)"
 check "names the COPY and its line" \
-  "$(contains "$out" "packages/envoy/docker/Dockerfile${colon}4: this COPY --from names a digest no row")"
+  "$(contains "$out" "packages/envoy/docker/Dockerfile:4: this COPY --from names a digest no row")"
 
 root=$(fixture copy-from-other-registry)
 printf 'COPY --from=docker.io/library/debian@%s /source /dest\n' "$NATS" \
@@ -1219,7 +1219,7 @@ YAML
 run_check tree "$root"
 check "a step env image on a digest outside the rows fails" "$(is "$status" 1)"
 check "names the variable, its scope and its line" \
-  "$(contains "$out" "ci.yaml${colon}14: the DISPATCH_E2E_PG_IMAGE variable of this step's env names a digest no row")"
+  "$(contains "$out" "ci.yaml:14: the DISPATCH_E2E_PG_IMAGE variable of this step's env names a digest no row")"
 
 root=$(fixture env-image-job-registry)
 sed -i "/runs-on: ubuntu-24.04/a\\    env:\\n      PG_IMAGE: docker.io/library/postgres@$NATS" \
