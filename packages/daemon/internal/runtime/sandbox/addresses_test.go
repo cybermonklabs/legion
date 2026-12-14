@@ -13,12 +13,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 const (
 	testDispatchURL = "https://dispatch.internal.example"
 	testBrokerURL   = "https://secrets.internal.example"
 )
+
+// recordFor builds a current launch record, whose controller catalog is rebuilt.
+func (r *Runtime) recordFor(role claim.Role, generation uint64, enrolled, dispatchToken bool) (string, error) {
+	return r.launchRecord(role, generation, enrolled, dispatchToken, runtime.RebuiltRoleProfile)
+}
 
 // addressRuntime is a runtime with testOptions, Dispatch and the secrets broker configured, then
 // edited by edit (nil for none).
@@ -193,8 +199,8 @@ func TestAMovedAddressIsDescribedAsItHoldsThenWhatItIsHandedNow(t *testing.T) {
 
 // The Apps a pod holds a bundle of are the Apps its roles act as, each named once, a role of the
 // deployment's acting as the App its setting names (appauth.AppRoleFor). A role that neither
-// Legion nor the deployment defines is an error, never a pod read as holding fewer Apps than its
-// roles act as.
+// Legion, the deployment nor the issue's plan defines is an error, never a pod read as holding
+// fewer Apps than its roles act as.
 func TestAPodsAppsAreItsRolesAppsAndARoleNobodyDefinesIsAnError(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

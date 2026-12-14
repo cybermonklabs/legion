@@ -73,12 +73,12 @@ function waitingAfterFirst(): RequestCredential {
   };
 }
 
-// Every POST or PATCH the `dispatch` command makes, but `dispatch api`'s, carries one
-// `Idempotency-Key` for that call, and asks Dispatch again under it while an attempt gets no
-// definitive answer, so a dropped answer never makes the session's write land twice and a short
-// outage never fails it. A read, a PUT, a DELETE and `dispatch api`'s request go through `#send`
-// with no key.
-// Every Dispatch that carries `b1c42d1d7d` runs the keyed layer on every write route, and that
+// Every POST or PATCH the `dispatch` command makes, but `dispatch api`'s and the read-only
+// `dispatch delivery-rank`, carries one `Idempotency-Key` for that call. It asks Dispatch again
+// under that key while an attempt gets no definitive answer, so a dropped answer never makes
+// the session's write apply twice and a short outage never fails it. A read, including delivery
+// rank's POST, a PUT, a DELETE and `dispatch api`'s request go through `#send` with no key.
+// Every Dispatch that carries `b1c42d1d7d` runs the keyed layer on keyed routes, and that
 // layer answers a repeat under the key from the key rather than running it again, so the write
 // asks again whatever failed, and asks nothing else first. `dispatch-keyed-resend.test.ts` uses a
 // Bun stand-in; `dispatch-keyed-resend-live.test.ts` is the real-server coverage.
@@ -215,6 +215,115 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
+describe("DispatchClient's unkeyed read-only POST", () => {
+  const input = { returned: ["DSP-1"], starting: [] };
+
+  async function rankFailure(answer: Answer, signal?: AbortSignal): Promise<Error> {
+    const { fetchImpl, sent } = scripted([answer]);
+    const { retry, pauses } = pacing();
+    const error = await failure(client(fetchImpl, retry, signal).deliveryRank("DSP", input));
+
+    expect(sent.map((request) => `${request.method} ${request.url}`)).toEqual([
+      "POST http://dispatch.test/api/v1/projects/DSP/delivery-rank",
+    ]);
+    expect(sent.map((request) => request.body)).toEqual([JSON.stringify(input)]);
+    expect(sent[0]?.headers).not.toHaveProperty("Idempotency-Key");
+    expect(pauses).toEqual([]);
+    expect(error).not.toBeInstanceOf(DispatchWriteUnsettledError);
+    expect(error.message).not.toMatch(/write|committed|check whether|taken effect/i);
+    return error;
+  }
+
+  test.each([
+    [500, "INTERNAL"],
+    [503, "DATABASE_BUSY"],
+    [503, "REQUEST_TIMEOUT"],
+    [408, "REQUEST_TIMEOUT"],
+  ] as const)("Dispatch's %d %s is a read refusal with no retry", async (status, code) => {
+    const error = await rankFailure(
+      refusal(status, code, "The database did not answer.", { "Retry-After": "1" })
+    );
+    expect(error).toBeInstanceOf(DispatchServiceError);
+    expect(error).toMatchObject({
+      fromDispatch: true,
+      code,
+      status,
+      message: "The database did not answer.",
+      retryAfterMs: 1_000,
+    });
+  });
+
+  test("a transport reset stays the read's unreachable error", async () => {
+    const error = await rankFailure(reset());
+    expect(error).toBeInstanceOf(DispatchUnreachableError);
+  });
+
+  test("the deadline in transport stays the read's timeout", async () => {
+    const controller = new AbortController();
+    const reason = new DOMException("The operation timed out.", "TimeoutError");
+    const error = await rankFailure((signal) => {
+      const answer = hang(signal);
+      controller.abort(reason);
+      return answer;
+    }, controller.signal);
+    expect(error).toBe(reason);
+  });
+
+  test("the deadline during a body stays the read's timeout", async () => {
+    const controller = new AbortController();
+    const reason = new DOMException("The operation timed out.", "TimeoutError");
+    const error = await rankFailure(
+      (signal) =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(stream) {
+              signal?.addEventListener("abort", () => stream.error(signal.reason), { once: true });
+              stream.enqueue(new TextEncoder().encode('{"project":"DSP",'));
+            },
+            pull() {
+              controller.abort(reason);
+            },
+          }),
+          { headers: { "Content-Type": "application/json" } }
+        ),
+      controller.signal
+    );
+    expect(error).toBe(reason);
+  });
+
+  test.each([200, 408, 503])("an interrupted %d body stays a read failure", async (status) => {
+    const reason = reset();
+    const body = new ReadableStream<Uint8Array>({
+      start(stream) {
+        stream.enqueue(new TextEncoder().encode('{"project":"DSP",'));
+      },
+      pull(stream) {
+        stream.error(reason);
+      },
+    });
+    const error = await rankFailure(
+      new Response(body, { status, headers: { "Content-Type": "application/json" } })
+    );
+    expect(error).toBe(reason);
+  });
+
+  test.each([200, 302, 403, 408, 429, 502, 503])(
+    "a gateway's %d has read advice and keeps the POST method",
+    async (status) => {
+      const error = await rankFailure(page(status, "Gateway answer"));
+      expect(error).toBeInstanceOf(DispatchGatewayError);
+      expect(error).toMatchObject({
+        fromDispatch: false,
+        code: `HTTP_${status}`,
+        status,
+      });
+      expect(error.message).toStartWith(
+        "POST http://dispatch.test/api/v1/projects/DSP/delivery-rank answered"
+      );
+    }
+  );
+});
+
 describe("DispatchClient's writes", () => {
   test("send one Idempotency-Key per write call and none on a read, PUT or DELETE", async () => {
     const { fetchImpl, sent } = scripted([
@@ -324,7 +433,7 @@ describe("DispatchClient's writes", () => {
     expect(pauses).toEqual([1_000, 2_000, 4_000, 3_000]);
   });
 
-  // Dispatch's keyed layer runs on every POST and PATCH route of every Dispatch that carries
+  // Dispatch's keyed layer runs on every keyed route of every Dispatch that carries
   // `b1c42d1d7d`, and answers a repeat under the key from the key rather than running it again, so
   // a write asks again under its key after any failure that is no definitive answer: one that names
   // the key back, a gateway's page, a transport failure, and Dispatch's own refusal from outside

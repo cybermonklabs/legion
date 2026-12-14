@@ -1,6 +1,7 @@
 package github
 
 import (
+	"context"
 	"fmt"
 	"path"
 	"slices"
@@ -252,9 +253,9 @@ func ResultSession(repository, workflow string) string {
 }
 
 // Open builds the GitHub provider from this configuration: the issuer
-// BROKER_EXCHANGE_GITHUB_ISSUER names, read only where it is set, its audience, and the exchange's
-// workflow entries.
-func (c Config) Open(keys identity.Keys) (identity.Opened, error) {
+// BROKER_EXCHANGE_GITHUB_ISSUER names, read through keys only where it is set, which refuses the
+// boot where it cannot be read, its audience, and the exchange's workflow entries.
+func (c Config) Open(_ context.Context, keys identity.Keys) (identity.Opened, error) {
 	if c.Issuer != "" {
 		var err error
 		if c.Keys, err = keys(c.Issuer); err != nil {

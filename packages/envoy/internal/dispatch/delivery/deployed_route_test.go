@@ -24,7 +24,7 @@ func TestIssueDeployedNamesOnlyADeployWithARun(t *testing.T) {
 	settings := seedDeliverySettings(t, ctx, pool)
 	seedDeployedIssues(t, ctx, pool)
 	fake := newFakeGitHub(t)
-	rig := &attributionRig{ctx: ctx, pool: pool, compares: newCompareAnswers(t, fake), r: NewReconcile(pool, fake.newTestClient(), events.NewBroker(), unrenamed())}
+	rig := &attributionRig{ctx: ctx, pool: pool, compares: newCompareAnswers(t, fake), r: NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())}
 
 	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
 	seedMergedPullRequest(t, ctx, pool, "acme/widgets", 501, merged, deployedIssue)

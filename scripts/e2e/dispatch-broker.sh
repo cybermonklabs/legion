@@ -20,10 +20,10 @@
 #     kind a role makes, through the dispatch command and through the plugin's client, three
 #     writes of the command on another project's issue, and with the daemon's token every method
 #     of the daemon's client, each answered 2xx; with a token of another project every write on
-#     the first project's objects is accepted too, but the daemon script's step record, its rating
-#     and its plan are refused 403 STEP_WRITER and its role holders 403 ROLE_HOLDER_FORBIDDEN,
-#     since that token's session is no daemon's, and an upload into another session's
-#     conversation 403 SESSION_SCOPE.
+#     the first project's objects is accepted too, but the daemon script's step record, its rating,
+#     its experiment, its commits and its plan are refused 403 STEP_WRITER and its role holders 403
+#     ROLE_HOLDER_FORBIDDEN, since that token's session is no daemon's, and an upload into another
+#     session's conversation 403 SESSION_SCOPE.
 #   - K3, TestEveryClientRenewsAndStopsOnARefusal, with LEGION_E2E_TOKEN_RENEWAL=1 and in place of
 #     the two above: the three long-lived clients write over three lifetimes of a 420 s token,
 #     renewing it with no restart, and stop with the broker's refusal once their pod's token is
@@ -57,8 +57,9 @@
 # ::1 with exit 2, before anything builds or starts. The DSN is read by name and exported with
 # scoped xtrace suppression: `bash -x` prints no credentials, and no child argv holds the DSN.
 # Ordinary tracing resumes after the export. This script starts no database. It runs
-# `bun install` at the checkout's root when node_modules is missing, and builds with GOCACHE when
-# it is set, else a cache under TMPDIR. Nothing reaches a deployed broker, Dispatch or GitHub.
+# `bun install --ignore-scripts` at the checkout's root when node_modules is missing, and builds
+# with GOCACHE when it is set, else a cache under TMPDIR. Nothing reaches a deployed broker,
+# Dispatch or GitHub.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -87,7 +88,7 @@ require_loopback_env db_host LEGION_TEST_PG_DSN "this run creates and drops data
 echo "PostgreSQL at $db_host (LEGION_TEST_PG_DSN, not printed); BROKER_TEST_DATABASE_URL is set to it"
 if [ ! -d "$root/node_modules" ]; then
   echo "$root/node_modules is missing; running bun install at the checkout's root"
-  (cd "$root" && bun install) || fail "bun install at $root failed"
+  (cd "$root" && bun install --ignore-scripts) || fail "bun install at $root failed"
 fi
 
 export_broker_database_url() {

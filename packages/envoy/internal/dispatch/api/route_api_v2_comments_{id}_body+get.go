@@ -10,7 +10,8 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/comments/{id}/body", Auth: authAny, Versions: onlyV2,
 		Read: readNoHistory,
-		Description: "Read a comment's body as its editor edits it: id, the comment's id; body, the text it stores; " +
+		Description: "Read a comment's body, the singleton under the comment that the dashboard editor reads and saves: " +
+			"id, the comment's id; body, the text it stores; " +
 			"indexed, whether its blocks are indexed from that body (false, with no blocks, while the comment is owed a " +
 			"block index); and blocks, its current blocks in body order, each its id, from and to, UTF-16 code units " +
 			"into body, and text, the body's from to to. All are read in one statement, and the answer holds no " +
@@ -23,7 +24,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"that settles it gives the blocks back. A deleted comment's body " +
 			"is empty. The read writes nothing. An id written short - 8 characters or more of the hex digits and " +
 			"hyphens an id starts with - names the one comment that carries it (409 ID_AMBIGUOUS where two or more " +
-			"do). 404 COMMENT_NOT_FOUND for an id no comment has.",
+			"do). 404 COMMENT_NOT_FOUND for an id no comment has. A process of a build that has no body route " +
+			"answers this method 404 NO_ROUTE.",
 		Handler:  s.getCommentBodyV2,
 		Resource: "body", Kind: kindSingleton,
 		Shape:    routeShape{Status: http.StatusOK, Response: commentBodyV2{}},

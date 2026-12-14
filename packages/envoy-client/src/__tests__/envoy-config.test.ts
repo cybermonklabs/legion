@@ -17,6 +17,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -1424,6 +1425,7 @@ describe("a ! command in envoy.json", () => {
   }
 
   test("that exits 0 is its value at once, and a process it left running is killed", async () => {
+    useRowGuard(20_000);
     const home = tempDir();
     const env = commandEnvironment(home);
     const pidFile = path.join(home, "child.pid");
@@ -1447,12 +1449,14 @@ describe("a ! command in envoy.json", () => {
     });
     const child = Number(readFileSync(pidFile, "utf-8").trim());
     expect(child).toBeGreaterThan(0);
-    // Killed as the command exits, so its end is the event: the per-test timeout is the only bound.
+    // Killed as the command exits, so its end is the event: the wait for it ends before the row's
+    // guard, the one `useRowGuard` declares above.
     await processEnded(child);
     expect(left).toEqual([]);
   }, 20_000);
 
   test("still running after 10 s is an error naming the field and the file, and every process it started is killed", async () => {
+    useRowGuard(60_000);
     const home = tempDir();
     const env = commandEnvironment(home);
     const pidFile = path.join(home, "child.pid");
@@ -1478,7 +1482,7 @@ describe("a ! command in envoy.json", () => {
       jest.useFakeTimers();
       try {
         const reading = dispatchSettings(env, config);
-        await turnsUntil(() => childPid() > 0, "the command to start its child");
+        await turnsUntil("the command to start its child", () => childPid() > 0);
         jest.advanceTimersByTime(commandTimeoutMs(env));
         dispatch = await reading;
       } finally {
@@ -1490,8 +1494,8 @@ describe("a ! command in envoy.json", () => {
       notice: null,
       error: `${file}: dispatch.token's command did not finish within 10 s, and does not run again in this process`,
     });
-    // Killed with the command's group at the limit: its end is the event, and the per-test timeout
-    // is the only bound.
+    // Killed with the command's group at the limit: its end is the event, and the wait for it ends
+    // before the row's guard, the one `useRowGuard` declares above.
     await processEnded(childPid());
     expect(left).toEqual([]);
   }, 60_000);
@@ -1603,6 +1607,7 @@ describe("a ! command in envoy.json", () => {
   ] as const;
   for (const { how, end, exit, code } of endings) {
     test(`a process ended by ${how} while its command runs takes the command's group with it, and its output is in no file`, async () => {
+      useRowGuard(60_000);
       const home = tempDir();
       const scratch = tempDir();
       const pidFile = path.join(home, "child.pid");
@@ -1649,7 +1654,7 @@ ${end === "release" ? exit : ""}
         else expect(child.exitCode).toBe(code);
         // The watch ends the group once the kernel has closed the pipe the process held; it is a
         // process of its own, so that takes as long as the machine takes to schedule it, and the
-        // per-test timeout is the only bound.
+        // wait for it ends before the row's guard, the one `useRowGuard` declares above.
         await processEnded(pid);
         expect(readdirSync(scratch)).toEqual([]);
       } finally {

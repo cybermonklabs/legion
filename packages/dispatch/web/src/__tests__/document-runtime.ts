@@ -42,6 +42,12 @@ export interface FakeEditor {
   focused: string[];
   markdown: string | undefined;
   focusedBlocks: string[];
+  /** Each focus the host asked for (`focusMark` and `focusBlock`), in order: the mark's or the
+   *  block's id, and whether that focus opens the folds that hide it (`reveal`, which the real
+   *  editor reads as true unless the host passes false). Each answers, as the real one does,
+   *  whether the editor draws its target: here, whether the root holds an element carrying the
+   *  mark's `data-id` or the block's `data-block-id`, which a test draws itself. */
+  focuses: { id: string; reveal: boolean }[];
   insertHost: EditorInsertHost | null | undefined;
   insertedPictures: [RetryPlace, PendingPicture][];
   insertPictureResult: boolean;
@@ -169,6 +175,7 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       documentJSON: undefined,
       focused: [],
       focusedBlocks: [],
+      focuses: [],
       insertHost: undefined,
       insertedPictures: [],
       insertPictureResult: false,
@@ -204,11 +211,19 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
         editor.destroyed = true;
         root.style.removeProperty("display");
       },
-      focusBlock(blockId: string) {
+      focusBlock(blockId: string, options?: { reveal?: boolean }) {
         editor.focusedBlocks.push(blockId);
+        editor.focuses.push({ id: blockId, reveal: options?.reveal ?? true });
+        return [...root.querySelectorAll<HTMLElement>("[data-block-id]")].some(
+          (element) => element.dataset.blockId === blockId
+        );
       },
-      focusMark(markId: string) {
+      focusMark(markId: string, options?: { reveal?: boolean }) {
         editor.focused.push(markId);
+        editor.focuses.push({ id: markId, reveal: options?.reveal ?? true });
+        return [...root.querySelectorAll<HTMLElement>("[data-id]")].some(
+          (element) => element.dataset.id === markId
+        );
       },
       getMarkdown: () => editor.markdown ?? root.textContent ?? "",
       markOffsets() {

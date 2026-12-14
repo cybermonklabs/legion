@@ -12,8 +12,9 @@ import { harnessPorts } from "./harness-ports";
 // way: from the rules a row scripts, the first rule that matches a request answering it, and an
 // error where none does. A row scripts it through `e2e/fake-model-helpers.ts`:
 // `PUT /__fixture/rules` replaces the rules, `GET /__fixture/requests` answers every request since
-// the last reset, `PUT /__fixture/requests` forgets them, and `PUT /__fixture/reset` clears both,
-// which `e2e/seed.ts` does before every row.
+// the last reset, `PUT /__fixture/requests` forgets them, `PUT /__fixture/release` answers every
+// call a held reply keeps open, and `PUT /__fixture/reset` clears the rules and the requests and
+// answers the held calls, which `e2e/seed.ts` does before every row.
 
 /** The protocol a request came in: Anthropic Messages, or OpenAI Chat Completions. */
 export type FakeModelProtocol = "anthropic" | "chat";
@@ -27,6 +28,10 @@ export interface FakeModelReply {
   readonly status?: number;
   /** How long the stand-in waits before it answers. */
   readonly delayMs?: number;
+  /** Set, the stand-in keeps the call open after any delay and answers it only once a row
+   *  releases it (`PUT /__fixture/release`, `releaseModelCalls`), so a row decides when the model
+   *  answers by an event rather than by a delay sized to the page's clock. */
+  readonly held?: boolean;
 }
 
 /** A rule answers the requests it matches with its reply. A request is matched by the first rule,
@@ -56,6 +61,16 @@ export interface FakeModelRequest {
   readonly stream: boolean;
   /** The request's JSON body. */
   readonly body: unknown;
+  /** Wall-clock milliseconds when the call arrived, before any scripted delay. */
+  readonly receivedAt: number;
+  /** Set only for a held reply, when a row released it. */
+  releasedAt?: number;
+  /** Set only when the listener returns its response, after the delay; absent while pending. */
+  answeredAt?: number;
+  /** The actual response's HTTP status, absent while pending. */
+  status?: number;
+  /** The actual response body, including protocol framing for a streamed reply. */
+  answer?: string;
 }
 
 /** What `GET /__fixture/requests` answers: every request since the last reset, oldest first. */
@@ -79,10 +94,19 @@ const unscripted = "the stand-in model has no reply scripted for this request";
 interface FakeModelState {
   rules: FakeModelRule[];
   requests: FakeModelRequest[];
+  /** What answers each call a held reply keeps open, in the order the calls came. */
+  held: (() => void)[];
 }
 
 function emptyState(): FakeModelState {
-  return { requests: [], rules: [] };
+  return { held: [], requests: [], rules: [] };
+}
+
+/** Answers every call a held reply keeps open, and says how many there were. */
+function releaseHeld(): number {
+  const held = state.held.splice(0);
+  for (const release of held) release();
+  return held.length;
 }
 
 let state = emptyState();
@@ -247,6 +271,7 @@ async function serveModel(
     path: url.pathname,
     protocol,
     query: url.search.replace(/^\?/, ""),
+    receivedAt: Date.now(),
     stream: wire.stream === true,
     text: [
       ...textsOf(wire.system),
@@ -256,13 +281,26 @@ async function serveModel(
   state.requests.push(request);
   const reply = answer(request);
   if (reply?.delayMs) await Bun.sleep(reply.delayMs);
-  if (reply === undefined) return errorResponse(protocol, 500, unscripted);
-  if (reply.status !== undefined && reply.status !== 200) {
-    return errorResponse(protocol, reply.status, reply.text ?? "");
+  if (reply?.held) {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    state.held.push(resolve);
+    await promise;
+    request.releasedAt = Date.now();
   }
-  return protocol === "anthropic"
-    ? anthropicResponse(request, reply.text ?? "")
-    : chatResponse(request, reply.text ?? "", wire.stream_options?.include_usage === true);
+  let response: Response;
+  if (reply === undefined) {
+    response = errorResponse(protocol, 500, unscripted);
+  } else if (reply.status !== undefined && reply.status !== 200) {
+    response = errorResponse(protocol, reply.status, reply.text ?? "");
+  } else if (protocol === "anthropic") {
+    response = anthropicResponse(request, reply.text ?? "");
+  } else {
+    response = chatResponse(request, reply.text ?? "", wire.stream_options?.include_usage === true);
+  }
+  request.answer = await response.clone().text();
+  request.answeredAt = Date.now();
+  request.status = response.status;
+  return response;
 }
 
 // FAKE_MODEL_PORT, or with it unset port 0, so the OS chooses; the line at the end reports the
@@ -299,7 +337,12 @@ const server = Bun.serve({
       state = { ...state, requests: [] };
       return Response.json({ ok: true });
     }
+    if (request.method === "PUT" && url.pathname === "/__fixture/release") {
+      return Response.json({ released: releaseHeld() });
+    }
     if (request.method === "PUT" && url.pathname === "/__fixture/reset") {
+      // A call a row left held is answered rather than left open behind the next row.
+      releaseHeld();
       state = emptyState();
       return Response.json({ ok: true });
     }

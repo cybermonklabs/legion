@@ -15,30 +15,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// planNeedsWayBackExtract is the committed copy of the way back
-// docs/rollbacks/sections/rolling-back-the-release-that-records-each-tasks-needs.md gives under
-// "Rolling back the release that records each task's needs". internal/textcheck's
-// TestThePlanNeedsWayBackExtractIsTheGuidesWayBackBlock holds it to that page's block, so this
-// file reads the copy and not the page.
-const planNeedsWayBackExtract = "plan_needs_way_back_extract.txt"
+// planNeedsWayBackSQL is the procedure's executable artifact, shared with operators.
+const planNeedsWayBackSQL = "plan_needs_way_back.sql"
 
-// wayBackExtractFor reads the SQL below file's `#` header and fills in the project key,
-// as an operator who rolls that project back would do.
-func wayBackExtractFor(t *testing.T, file, project string) string {
+// procedureSQL reads the executable procedure and substitutes the project key as an operator does.
+func procedureSQL(t *testing.T, file, project string) string {
 	t.Helper()
 	text, err := os.ReadFile(file)
 	if err != nil {
 		t.Fatalf("read %s: %v", file, err)
 	}
-	body := string(text)
-	for strings.HasPrefix(body, "#") {
-		_, body, _ = strings.Cut(body, "\n")
-	}
-	body = strings.Trim(body, "\n")
-	if !strings.Contains(body, rollingBackProject) {
-		t.Fatalf("%s holds no %s to name the project by: %q", file, rollingBackProject, body)
-	}
-	return strings.ReplaceAll(body, rollingBackProject, project)
+	return strings.ReplaceAll(string(text), rollingBackProject, project)
 }
 
 // planRecordBeforeTheNeeds is record.PlanRecord as the release before this one declares it: every
@@ -151,7 +138,7 @@ func TestThePlanNeedsWayBackLetsTheReleaseBeforeDecodeItsProjectsPlanRecords(t *
 	}
 
 	for run := 1; run <= 2; run++ {
-		if _, err := store.Pool().Exec(ctx, wayBackExtractFor(t, planNeedsWayBackExtract, "LEGION"), pgx.QueryExecModeSimpleProtocol); err != nil {
+		if _, err := store.Pool().Exec(ctx, procedureSQL(t, planNeedsWayBackSQL, "LEGION"), pgx.QueryExecModeSimpleProtocol); err != nil {
 			t.Fatalf("run %d of the way back: %v", run, err)
 		}
 		after := payloads()

@@ -1,18 +1,22 @@
 package main
 
 import (
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
 	"fmt"
 	"maps"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -54,6 +58,42 @@ const (
 	// one that took it still works it.
 	groupCancelLookupLatency = time.Second
 )
+
+// groupCancelKeys are the two Apps' signing keys, each with its PEM text, the value of a process's
+// DISPATCH_APP_PEM_B64 or DISPATCH_CANCEL_APP_PEM_B64. They are two distinct 2048-bit keys, so the
+// fake tells the Apps apart by the key that signed for each as well as by the client ID it names.
+type groupCancelKeys struct {
+	primary, cancel       *rsa.PrivateKey
+	primaryPEM, cancelPEM string
+}
+
+// groupCancelKeyPair caches the two Apps' immutable key and PEM data, including any generation
+// error. startDispatchEarlyBuilds starts it before the selected tests. Each test creates its own
+// fake GitHub, clients and mutable state.
+var groupCancelKeyPair = sync.OnceValues(func() (groupCancelKeys, error) {
+	encode := func(key *rsa.PrivateKey) string {
+		return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	}
+	primary, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return groupCancelKeys{}, fmt.Errorf("generate the primary App's key: %w", err)
+	}
+	cancel, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return groupCancelKeys{}, fmt.Errorf("generate the cancel App's key: %w", err)
+	}
+	return groupCancelKeys{primary: primary, cancel: cancel, primaryPEM: encode(primary), cancelPEM: encode(cancel)}, nil
+})
+
+// groupCancelAppKeys waits for the shared keys and fails the calling test on a generation error.
+func groupCancelAppKeys(t *testing.T) groupCancelKeys {
+	t.Helper()
+	keys, err := groupCancelKeyPair()
+	if err != nil {
+		t.Fatalf("make the merge-group cancel's App keys: %v", err)
+	}
+	return keys
+}
 
 // The base branches' commits: every group of the tests is queued onto main but F, onto release, so
 // the two removals' base reads are told apart by their path.
@@ -170,26 +210,28 @@ type groupCancelHarness struct {
 // each.
 func startGroupCancelRun(t *testing.T, enabled bool, names ...string) *groupCancelHarness {
 	t.Helper()
+	var binary string
+	if enabled {
+		binary = cmdtest.BuildStamped(t, "envoy-dispatch-merge-group-cancel", groupCancelCommit)
+	}
 	dispatchSlots.reserve(t, len(names))
 	database := storetest.Open(t)
 	_, natsURL := testnats.Start(t)
-	primaryKey, primaryPEM := githubapptest.Key(t)
-	cancelKey, cancelPEM := githubapptest.Key(t)
-	github := startGroupCancelGitHub(t, &primaryKey.PublicKey, &cancelKey.PublicKey)
-	binary := cmdtest.BuildStamped(t, "envoy-dispatch-merge-group-cancel", groupCancelCommit)
+	keys := groupCancelAppKeys(t)
+	github := startGroupCancelGitHub(t, &keys.primary.PublicKey, &keys.cancel.PublicKey)
 	run := &groupCancelHarness{github: github, database: database, names: names, processes: map[string]*dispatchProcess{}}
 	for _, name := range names {
 		env := map[string]string{
 			"DISPATCH_APP_CLIENT_ID":   groupCancelPrimaryClientID,
 			"DISPATCH_APP_ID":          strconv.Itoa(groupCancelPrimaryAppID),
-			"DISPATCH_APP_PEM_B64":     primaryPEM,
+			"DISPATCH_APP_PEM_B64":     keys.primaryPEM,
 			"DISPATCH_GITHUB_API_BASE": github.server.URL + "/" + name,
 		}
 		if enabled {
 			env["DISPATCH_MERGE_GROUP_CANCELS"] = groupCancelRepo + "/" + groupCancelWorkflow
 			env["DISPATCH_CANCEL_APP_CLIENT_ID"] = groupCancelAppClientID
 			env["DISPATCH_CANCEL_APP_ID"] = strconv.Itoa(groupCancelAppID)
-			env["DISPATCH_CANCEL_APP_PEM_B64"] = cancelPEM
+			env["DISPATCH_CANCEL_APP_PEM_B64"] = keys.cancelPEM
 		}
 		run.processes[name] = startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 			NATSURL: natsURL, SigningKey: groupCancelSigningKey, Binary: binary, Env: env,

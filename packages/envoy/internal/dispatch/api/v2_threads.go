@@ -23,22 +23,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-)
-
-// The authorities of the thread rows (authorities_v2.go): the comment states a
-// person decides need the person scope, and a resolve, which any caller may make, none.
-var (
-	commentOpenAuthority = authorityRule{
-		Where: authorityWhere{In: partBody, Name: "state"}, Value: "open", Scopes: routeScopeSet{model.ScopePerson},
-	}
-	commentAcceptedAuthority = authorityRule{
-		Where: authorityWhere{In: partBody, Name: "state"}, Value: "accepted", Scopes: routeScopeSet{model.ScopePerson},
-	}
-	commentRejectedAuthority = authorityRule{
-		Where: authorityWhere{In: partBody, Name: "state"}, Value: "rejected", Scopes: routeScopeSet{model.ScopePerson},
-	}
 )
 
 // The refusals of a missing object a thread route's path names (dispatch://INFRA-4071/spec R7).
@@ -160,9 +147,12 @@ type commentReadV2 struct {
 }
 
 // commentStateInput is the open, the accepted and the rejected arm of PUT
-// /api/v2/comments/{id}/state: the state alone, which a person moves the comment to.
+// /api/v2/comments/{id}/state: the state the comment moves to, and, for a bearer that names its
+// own session, who moves it (correctionActor). A person's own credential names them and carries
+// no actor at all.
 type commentStateInput struct {
-	State string `json:"state"`
+	State string       `json:"state"`
+	Actor *model.Actor `json:"actor,omitempty"`
 }
 
 // resolveCommentStateInput is the resolved arm of PUT /api/v2/comments/{id}/state, which any
@@ -301,11 +291,11 @@ type issueHandoffsV2Query struct {
 // caller that sent `Dispatch-Trees: 1`, as the read of one handoff gives them (handoffRead).
 type handoffV2 struct {
 	model.HandoffSummary
-	// Body is the handoff's body, the exact text written, with include=body.
+	// Body is the handoff's body, the text as stored, with include=body.
 	Body *string `json:"body,omitempty"`
 	// FieldTrees is handoffRead's FieldTrees of Body: the tree of each string the card draws from
 	// it, keyed by that string's JSON Pointer into it, only with include=body and the header.
-	FieldTrees map[string]model.DisplayTree `json:"field_trees,omitempty"`
+	FieldTrees map[string]displaymodel.DisplayTree `json:"field_trees,omitempty"`
 }
 
 // createHandoffV2Input is POST /api/v2/issues/{key}/handoffs's body: createHandoffInput's
@@ -585,9 +575,11 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 		}
 	case commentStateInput:
 		state = body.State
-		actor, ok = s.actingPerson(w, r)
+		actor, ok = s.correctionActor(w, r, body.Actor)
 		unchanged = func(current string, setter putSetter) bool {
-			return putChangesNothing(body, commentStateInput{State: current}, setter, actorIdentity(actor))
+			present := body
+			present.State = current
+			return putChangesNothing(body, present, setter, actorIdentity(actor))
 		}
 	default:
 		s.writeHandlerError(w, r, fmt.Errorf("PUT %s: the state body was decoded as %T, which no state of a comment is", r.URL.Path, body))

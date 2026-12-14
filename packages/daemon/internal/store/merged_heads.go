@@ -21,15 +21,19 @@ import (
 //   - the head a start was written with in each queued start of the issue (the `supervise` outbox
 //     rows' startAt.mergedHead, record.SuperviseRequest.StartAt), read by outbox_issue (issue, id);
 //   - the same head as a claim's pending task delivery keeps it (pending_task_deliveries.start_at's
-//     mergedHead, supervise.Delivery.StartAt), of each claim of the issue: the claims of the issue's
-//     tree read by claims_tree (tree), held to the issue and to the project's token
-//     (claims.project), and each one's delivery by that table's key (claim_token);
+//     mergedHead, supervise.Delivery.StartAt), of each claim of the issue: the claims of the issue
+//     the call names ($2) under the project's token (claims.project), read once by claims_issue
+//     (issue, project) in a materialized common table (held), and each one's delivery by that
+//     table's key (claim_token). The arm holds those claims to the issue's tree (claims.tree)
+//     outside the common table, so the issue row's tree never keys the read of claims;
 //   - the final head (head_sha) of each of the issue's pull requests that merged, of any task, read
 //     by pull_requests_issue (issue).
 //
 // Only a value of a commit id's shape is a head, so a null, an empty value and anything else a row
 // holds there answer none. Each head is answered once, in byte order.
-const mergedHeadsSQL = `select heads.head from issues i
+const mergedHeadsSQL = `with held as materialized (
+		select c.token, c.tree from claims c where c.issue = $2 and c.project = $1)
+	select heads.head from issues i
 	cross join lateral (
 		select i.merge_head
 		union all
@@ -37,8 +41,8 @@ const mergedHeadsSQL = `select heads.head from issues i
 		union all
 		select o.payload->'startAt'->>'mergedHead' from outbox o where o.issue = i.key and o.kind = 'supervise'
 		union all
-		select d.start_at->>'mergedHead' from claims c join pending_task_deliveries d on d.claim_token = c.token
-			where c.tree = i.tree and c.issue = i.key and c.project = $1
+		select d.start_at->>'mergedHead' from held h join pending_task_deliveries d on d.claim_token = h.token
+			where h.tree = i.tree
 		union all
 		select p.head_sha from pull_requests p where p.issue = i.key and p.state = 'merged'
 	) heads (head)

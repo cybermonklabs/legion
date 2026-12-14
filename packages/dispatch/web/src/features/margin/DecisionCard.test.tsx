@@ -1,4 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render as renderPlain, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -27,6 +28,7 @@ import type {
   ReferenceTarget,
   ReferenceTargets,
 } from "../../api/types";
+import { selectedCardBg } from "../../theme/classes";
 import type { StatementWords } from "../decision-card/adapters";
 import { editorAttributes } from "../doc/editor-attributes";
 import { issueDecisionsQuery } from "../doc/spec-marks";
@@ -34,6 +36,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import { DecisionCard, DecisionList } from "./DecisionCard";
+import { MarginProvider, useMargin } from "./margin-context";
 import type { DecisionMarginItem, MarkPlacement } from "./useMarginItems";
 
 beforeAll(async () => {
@@ -218,6 +221,56 @@ test("a converted decision is named by its first paragraph, which its body does 
   }
 });
 
+// The list's read of the statements' names hands each card a new lookup each time its answer
+// changes - a statement of another decision named, a set of statements that grew - though the
+// words it gives this card are the same (`useStatementExcerpts`). The passage is drawn from the
+// decision's own words and their reading, so such a lookup keeps the nodes the passage was
+// painted into, and new words of the decision draw it anew.
+test("a new answer of the statements' names in the same words keeps the passage's nodes, and new decision words draw it anew", async () => {
+  const onSelect = (): void => {};
+  // Each draw hands the card a lookup of its own, as each answer of the names read does, and each
+  // gives the same words: none, for a decision that shaped no statement.
+  const draw = (marginItem: DecisionMarginItem) => (
+    <MemoryRouter>
+      <DecisionCard
+        isClosed={false}
+        issueKey="CORE-1"
+        item={marginItem}
+        onSelect={onSelect}
+        selected={false}
+        statementExcerpt={(): StatementWords => ({})}
+      />
+    </MemoryRouter>
+  );
+  const decided = item({});
+  const view = render(draw(decided));
+  try {
+    const card = screen.getByRole("article", { name: "Decision: Store notices in a table." });
+    const held = await within(card).findByText("A table keeps them through a restart.");
+
+    // The names read answers again: the same decision, and a new lookup in the same words.
+    view.rerender(draw(decided));
+    expect(
+      within(card).getByText("A table keeps them through a restart."),
+      "the passage's nodes were replaced when only the statements' lookup changed"
+    ).toBe(held);
+    expect(
+      held.isConnected,
+      "the passage's nodes left the page when only the statements' lookup changed"
+    ).toBe(true);
+
+    // New words of the decision draw the passage anew.
+    const rewritten = item({
+      text: ":::decision{#d-1}\nStore notices in a table.\n\nA queue keeps them through a restart.\n:::\n",
+    });
+    view.rerender(draw(rewritten));
+    expect(await within(card).findByText("A queue keeps them through a restart.")).toBeDefined();
+    expect(within(card).queryByText("A table keeps them through a restart.")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
 // A decision whose words still hold their `Unsure:` paragraph draws that paragraph in the body,
 // and the doubt its node holds is not drawn a second time.
 test("an unconverted decision holds its Unsure: paragraph once", async () => {
@@ -308,6 +361,240 @@ test("a `#id` in the passage names the question of the decision's document", asy
     view.unmount();
     getAsk.mockRestore();
     getReferenceQuestions.mockRestore();
+  }
+});
+
+// An ask's answer is a whole stored text, which the server reads past the one byte order mark it
+// starts with, so the key right after the mark starts the text and is cited, as the Decisions tab
+// links it. An agent's decision is its block's own content, cut from inside its document, where a
+// U+FEFF it starts with is its first character and the key against it cites nothing
+// (`blockTextIsAPiece`). Both are drawn from one reading, whose text is the key and its words, so
+// what links is what each text cites.
+test("a passage of an ask's answer that opens with a byte order mark links the key after it, and an agent's decision that does links nothing", async () => {
+  const reading = displayTree("CORE-1 confirmed");
+  const askId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const answered = item({
+    answer: "\ufeffCORE-1 confirmed",
+    answer_state: "answered",
+    answer_tree: reading,
+    answered_at: "2026-10-02T00:00:00Z",
+    answered_by: "bob",
+    kind: "person",
+    node: { id: askId, kind: "ask" },
+    question: "Name them notices",
+    ref: `dispatch://CORE-1/ask/${askId}`,
+    selected: [],
+    text: "Name them notices",
+  });
+  const decided = item({ text: "\ufeffCORE-1 confirmed" });
+  // The cache says CORE-1 exists, so a bare `CORE-1` a text cites links. The row names what a
+  // text links, never what a title says, so the summary's own read stays out and reaches no
+  // network when the cached answer goes stale.
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["issue-summary", "CORE-1"], {
+    documents: [],
+    key: "CORE-1",
+    project: "CORE",
+    status: "in_progress",
+    title: "Cut the release",
+  });
+  const summary = spyOn(api, "getIssueSummary").mockImplementation(
+    () => Promise.withResolvers<never>().promise
+  );
+  const view = renderPlain(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        {[answered, { ...decided, decision: { ...decided.decision, text_tree: reading } }].map(
+          (shown) => (
+            <DecisionCard
+              isClosed={false}
+              issueKey="CORE-1"
+              item={shown}
+              key={shown.id}
+              onSelect={() => {}}
+              selected={false}
+              statementExcerpt={NO_EXCERPT}
+            />
+          )
+        )}
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  try {
+    const [ask, agent] = screen.getAllByRole("article");
+    if (ask === undefined || agent === undefined) throw new Error("the two cards were not drawn");
+    await waitFor(() =>
+      expect(
+        [...ask.querySelectorAll("[data-decision-text] [data-dispatch-ref]")].map((reference) =>
+          reference.getAttribute("data-dispatch-ref")
+        )
+      ).toEqual(["dispatch://CORE-1"])
+    );
+    await waitFor(() =>
+      expect(agent.querySelector("[data-decision-text]")?.textContent).toContain("confirmed")
+    );
+    expect(agent.querySelector("[data-decision-text] [data-dispatch-ref]")).toBeNull();
+  } finally {
+    view.unmount();
+    summary.mockRestore();
+  }
+});
+
+/** Draws the margin's card of `shown` with CORE-1 known to the cache, so a bare `CORE-1` a text
+ *  cites links, and answers the references the card links once the block that opens with
+ *  `CORE-1 ships Friday.` has linked its key: the card's text is read in one body, so by then it
+ *  has linked all it cites. The row names what a text links, never what a title says, so the
+ *  summary's own read stays out and reaches no network when the cached answer goes stale. */
+async function linksOnceFridayLinks(shown: DecisionMarginItem): Promise<string[]> {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["issue-summary", "CORE-1"], {
+    documents: [],
+    key: "CORE-1",
+    project: "CORE",
+    status: "in_progress",
+    title: "Cut the release",
+  });
+  const summary = spyOn(api, "getIssueSummary").mockImplementation(
+    () => Promise.withResolvers<never>().promise
+  );
+  const view = renderPlain(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <DecisionCard
+          isClosed={false}
+          issueKey="CORE-1"
+          item={shown}
+          onSelect={() => {}}
+          selected={false}
+          statementExcerpt={NO_EXCERPT}
+        />
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  try {
+    const card = screen.getByRole("article");
+    await waitFor(() =>
+      expect(
+        within(card)
+          .getByText(/ships Friday/)
+          .querySelector("[data-dispatch-ref]")
+          ?.getAttribute("data-dispatch-ref")
+      ).toBe("dispatch://CORE-1")
+    );
+    return [...card.querySelectorAll("[data-dispatch-ref]")].map(
+      (reference) => reference.getAttribute("data-dispatch-ref") ?? ""
+    );
+  } finally {
+    view.unmount();
+    summary.mockRestore();
+  }
+}
+
+// An agent's decision is its block's own content, cut from inside its document, where a U+FEFF it
+// starts with is its first character and the key against it cites nothing (`blockTextIsAPiece`).
+// With no reading the card's text is the decision's blocks, trimmed as Go trims them, so the mark
+// stays and the key after it links nothing there either, as the Decisions tab links it. The block
+// after it starts with the key, which it cites, so the passage links that one key.
+test("a passage of an agent's decision with no reading whose content opens with a U+FEFF links no key against it", async () => {
+  const { decision, ...rest } = item({ text: "\ufeffCORE-1 confirmed\n\nCORE-1 ships Friday." });
+  expect(
+    await linksOnceFridayLinks({ ...rest, decision: { ...decision, text_tree: undefined } })
+  ).toEqual(["dispatch://CORE-1"]);
+});
+
+/** The fields of an ask bob answered with `answer`, an answer that carried no reading of its
+ *  words: a pod of the build before this one serves none during a rolling deploy. */
+function answeredWithNoReading(answer: string): Partial<DecisionEntry> {
+  const askId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  return {
+    answer,
+    answer_state: "answered",
+    answered_at: "2026-10-02T00:00:00Z",
+    answered_by: "bob",
+    kind: "person",
+    node: { id: askId, kind: "ask" },
+    question: "Name them notices",
+    ref: `dispatch://CORE-1/ask/${askId}`,
+    selected: [],
+    text: "Name them notices",
+  };
+}
+
+// An ask's answer is a whole stored text, which the server reads past the one byte order mark it
+// starts with: a second mark is a character of the text, and the key against it cites nothing.
+// With no reading the card drops the answer's one mark before it splits it into blocks, so its
+// text is pieces of the answer, the first of which opens with the second mark, read as a piece
+// and spelled as one for the parse that draws it (`pieceMarkdown`), so it links no key after the
+// mark, as the Decisions tab links it. The block after it starts with the key, which it cites,
+// so the passage links that one.
+test("a passage of an ask's answer with no reading that opens with two byte order marks links no key after them", async () => {
+  expect(
+    await linksOnceFridayLinks(
+      item(answeredWithNoReading("\ufeff\ufeffCORE-1 confirmed\n\nCORE-1 ships Friday."))
+    )
+  ).toEqual(["dispatch://CORE-1"]);
+});
+
+// The server reads an ask's answer past the one byte order mark it starts with, so the `#` right
+// after the mark opens a heading, which the passage leaves out, as it leaves out a heading of a
+// reading and as the Decisions tab leaves this one out. With no reading the card drops that mark
+// before it splits the answer, so its first block is that heading.
+test("a passage of an ask's answer with no reading that opens with a byte order mark and a heading leaves the heading out", async () => {
+  const view = renderCard(answeredWithNoReading("\ufeff# Why\n\nBody"));
+  try {
+    expect(await screen.findByText("Body")).toBeDefined();
+    expect(view.container.querySelector("[data-decision-text]")?.textContent).toBe("Body");
+  } finally {
+    view.unmount();
+  }
+});
+
+// The U+FEFF that opens the block after an answer's heading is a character of the text, at its
+// byte 8, and no byte order mark, so the key right after it cites nothing. With no reading the
+// passage is the answer's blocks below its heading, each a piece of it, so it is read as a piece
+// and spelled as one for the parse that draws it (`pieceMarkdown`), which keeps the character, and
+// links no key there, as the Decisions tab links it. The block after it starts with the key,
+// which it cites, so the passage links that one.
+test("a passage of an ask's answer with no reading whose body opens with a U+FEFF after its heading links no key against it", async () => {
+  expect(
+    await linksOnceFridayLinks(
+      item(answeredWithNoReading("## Why\n\n\ufeffCORE-1 ships\n\nCORE-1 ships Friday."))
+    )
+  ).toEqual(["dispatch://CORE-1"]);
+});
+
+// A block of a decision's own content that opens with a U+FEFF is a piece of its document, where
+// the character is content, so the server reads `\ufeff# Why` as a paragraph and no heading. With
+// no reading the card parses the passage to draw it, and the parse reads a whole text and would
+// drop the character as a byte order mark and draw a heading, so the passage is spelled as the
+// piece it is (`pieceMarkdown`) and drawn as the server reads it, as the Decisions tab draws it.
+test("a passage with no reading whose block opens with a U+FEFF before a `#` draws that block as a paragraph", async () => {
+  const { decision, ...rest } = item({
+    text: ":::decision{#d-1}\nStore notices in a table.\n\n\ufeff# Why\n:::\n",
+  });
+  const view = render(
+    <MemoryRouter>
+      <DecisionCard
+        isClosed={false}
+        issueKey="CORE-1"
+        item={{ ...rest, decision: { ...decision, text_tree: undefined } }}
+        onSelect={() => {}}
+        selected={false}
+        statementExcerpt={NO_EXCERPT}
+      />
+    </MemoryRouter>
+  );
+  try {
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-decision-text]")?.textContent).toContain("Why")
+    );
+    const passage = view.container.querySelector("[data-decision-text]");
+    expect(passage?.querySelector("h1, h2, h3, h4, h5, h6")).toBeNull();
+    expect(
+      [...(passage?.querySelectorAll("p") ?? [])].map((paragraph) => paragraph.textContent)
+    ).toEqual(["\ufeff# Why"]);
+  } finally {
+    view.unmount();
   }
 });
 
@@ -477,6 +764,166 @@ test("the decisions' region follows its card's height when the card resizes, wit
   } finally {
     view.unmount();
     resize.restore();
+  }
+});
+
+/** What a row reads of the margin `ReportedDecisions` draws in: the publish the editor makes at
+ *  each placement report, and how many times `ReportedDecisions` has drawn, which it does each
+ *  time the margin's value changes, as `ProofDocument`, which reads that value too, does. */
+interface ReportingMargin {
+  publish: ((placements: ReadonlyMap<string, MarkPlacement>) => void) | undefined;
+  renders: number;
+}
+
+/** The decisions as `CommentsTab` draws them, at the block placements the margin holds, and the
+ *  block they stand beside, as the editor draws it on the same page. */
+function ReportedDecisions({
+  decisions,
+  margin,
+}: {
+  decisions: readonly DecisionMarginItem[];
+  margin: ReportingMargin;
+}): ReactNode {
+  const { blockPlacements, setBlockPlacements } = useMargin();
+  margin.publish = setBlockPlacements;
+  margin.renders += 1;
+  return (
+    <>
+      <p data-block-id="p-plan">The plan.</p>
+      <DecisionList
+        blockPlacements={blockPlacements}
+        decisions={decisions}
+        hoveredItemId={undefined}
+        isClosed={false}
+        issueKey="CORE-1"
+        onSelect={() => {}}
+        selectedItemId={undefined}
+      />
+    </>
+  );
+}
+
+// A decision card stands where the page draws its block now, against where the Decisions region
+// starts, so it follows the block when either moves while the block's placement stays the same:
+// a region opened above the Decisions moves the region down, and content above the editor moves
+// the block. The editor reports after each change, a remote character among them, and a report
+// that repeats the placements the margin holds leaves the margin's value as it was, so the
+// document that reads it draws nothing again; the card is placed again all the same.
+test("each placement report places a decision card again where its block and its region stand, and an equal report leaves the margin's value as it was", () => {
+  let blockTop = 500;
+  let origin = 100;
+  // Stubbed on Element, the prototype that owns the method (`Margin.landing.test.tsx` says why).
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ): DOMRect {
+    const top =
+      this.getAttribute("data-block-id") === "p-plan"
+        ? blockTop
+        : this.getAttribute("aria-label") === "Decisions"
+          ? origin
+          : 0;
+    return { bottom: top, height: 0, left: 0, right: 0, top, width: 0, x: 0, y: top } as DOMRect;
+  });
+  const margin: ReportingMargin = { publish: undefined, renders: 0 };
+  const decisions = [item({})];
+  // Each report is a new map, as the editor reads one at each report, holding the same placement.
+  const report = (): void => {
+    const { publish } = margin;
+    if (publish === undefined) throw new Error("the margin drew no list");
+    act(() => publish(new Map([["p-plan", { pos: 5, top: 120 }]])));
+  };
+  const view = render(
+    <MemoryRouter>
+      <MarginProvider>
+        <ReportedDecisions decisions={decisions} margin={margin} />
+      </MarginProvider>
+    </MemoryRouter>
+  );
+  try {
+    report();
+    const wrapper = screen.getByRole("article", {
+      name: "Decision: Store notices in a table.",
+    }).parentElement;
+    expect(wrapper?.style.top).toBe(`${500 - 100}px`);
+    const renders = margin.renders;
+
+    // A region opened above the Decisions moves the region down, the block where it was.
+    origin = 150;
+    report();
+    expect(wrapper?.style.top).toBe(`${500 - 150}px`);
+
+    // Content above the editor moves the block down, the region where it was.
+    blockTop = 560;
+    report();
+    expect(wrapper?.style.top).toBe(`${560 - 150}px`);
+
+    // The reports after the first each repeated the placement the margin held.
+    expect(margin.renders).toBe(renders);
+  } finally {
+    view.unmount();
+    rect.mockRestore();
+  }
+});
+
+// A reader's selection in a decision's passage stays on its words while the margin draws the card
+// again for what is not its text: the block it stands beside moved by the document's layout, the
+// pointer over it, the card selected. A decision whose words change still draws them.
+test("a selection in a decision's passage outlasts the card's move, hover and selection, and new words still draw", async () => {
+  const shown = item({});
+  // `useMarginItems` makes a new item for each placement it reads, holding the same entry.
+  const list = (top: number, hovered?: string, selected?: string, entry = shown) => (
+    <MemoryRouter>
+      <DecisionList
+        blockPlacements={new Map([["p-plan", { pos: 5, top }]])}
+        decisions={[{ ...entry }]}
+        hoveredItemId={hovered}
+        isClosed={false}
+        issueKey="CORE-1"
+        onSelect={() => {}}
+        selectedItemId={selected}
+      />
+    </MemoryRouter>
+  );
+  const passage = "A table keeps them through a restart.";
+  const picked = "keeps them";
+  const selection = document.getSelection() as Selection;
+  const view = render(list(120));
+  try {
+    const card = screen.getByRole("article", { name: "Decision: Store notices in a table." });
+    const said = (await within(card).findByText(passage)).firstChild;
+    if (!(said instanceof Text)) throw new Error("the passage holds no words");
+    const start = said.data.indexOf(picked);
+    act(() => {
+      selection.setBaseAndExtent(said, start, said, start + picked.length);
+    });
+    expect(selection.toString()).toBe(picked);
+    // Both ends of the selection stand in the passage the page draws now, round the same words.
+    const kept = (): void => {
+      const drawn = within(card).getByText(passage);
+      expect(drawn.contains(selection.anchorNode)).toBe(true);
+      expect(drawn.contains(selection.focusNode)).toBe(true);
+      expect(selection.toString()).toBe(picked);
+    };
+
+    view.rerender(list(300));
+    expect(card.parentElement?.style.top).toBe("300px");
+    kept();
+    view.rerender(list(300, shown.id));
+    expect(card.className).toContain(selectedCardBg);
+    kept();
+    view.rerender(list(300, shown.id, shown.id));
+    expect(card).toHaveAttribute("aria-current", "true");
+    kept();
+
+    const changed = words.replace("through a restart.", "through a restart and a deploy.");
+    view.rerender(list(300, shown.id, shown.id, item({ text: changed })));
+    expect(
+      await within(card).findByText("A table keeps them through a restart and a deploy.")
+    ).toBeDefined();
+    expect(within(card).queryByText(passage)).toBeNull();
+  } finally {
+    view.unmount();
+    selection.removeAllRanges();
   }
 });
 
@@ -664,6 +1111,115 @@ test("a decision card follows its block's first element when the element is repl
     oldEditor.remove();
     newEditor.remove();
     outside.remove();
+  }
+});
+
+test("a decision whose block a fold hides stands at the hidden block without reading its own box", () => {
+  const hidden = document.createElement("div");
+  hidden.setAttribute(OUTLINE_HIDDEN_ATTR, "");
+  hidden.setAttribute("hidden", "until-found");
+  const block = hidden.appendChild(document.createElement("p"));
+  block.setAttribute("data-block-id", "p-plan");
+  document.body.append(hidden);
+  const hiddenBox = spyOn(hidden, "getBoundingClientRect").mockReturnValue({ top: 260 } as DOMRect);
+  const blockBox = spyOn(block, "getBoundingClientRect").mockReturnValue({ top: 710 } as DOMRect);
+  const view = render(
+    <MemoryRouter>
+      <DecisionList
+        blockPlacements={new Map([["p-plan", { pos: 5, top: 120 }]])}
+        decisions={[item({})]}
+        hoveredItemId={undefined}
+        isClosed={false}
+        issueKey="CORE-1"
+        onSelect={() => {}}
+        selectedItemId={undefined}
+      />
+    </MemoryRouter>
+  );
+  try {
+    const wrapper = screen.getByRole("region", { name: "Decisions" }).firstElementChild;
+    if (!(wrapper instanceof HTMLElement)) throw new Error("the card has no wrapper");
+    expect(wrapper.style.top).toBe("260px");
+    expect(hiddenBox).toHaveBeenCalled();
+    expect(blockBox).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    blockBox.mockRestore();
+    hiddenBox.mockRestore();
+    hidden.remove();
+  }
+});
+
+// A fold that closes over a decision's block inside a document editor places the card at the
+// fold's hidden ancestor of the block, and one that opens places it at the block again, under an
+// equal report in the same editor. The stack keeps an anchor's offset inside its editor until the
+// element that places the card changes, so the fold must change that element for the card's new
+// place to be read; and while the fold is closed the block's own box is not read, since a read
+// inside a fold lays out what the fold hides.
+test("a decision whose block a fold inside its editor hides stands at the hidden ancestor without reading the block's box, and at the block again once the fold opens", () => {
+  const editor = document.createElement("div");
+  for (const [name, value] of Object.entries(editorAttributes)) {
+    editor.setAttribute(name, value);
+  }
+  const container = editor.appendChild(document.createElement("div"));
+  const block = container.appendChild(document.createElement("p"));
+  block.setAttribute("data-block-id", "p-plan");
+  document.body.append(editor);
+  // Each element's viewport top; the region's is 50, so a card wants its anchor's viewport top
+  // less 50: 180 beside the block, 110 beside the container a closed fold hides.
+  const tops = new Map<Element, number>([
+    [editor, 90],
+    [container, 160],
+    [block, 230],
+  ]);
+  // Each element whose box was read since the row last emptied the set.
+  const read = new Set<Element>();
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ): DOMRect {
+    read.add(this);
+    const top = this.getAttribute("aria-label") === "Decisions" ? 50 : (tops.get(this) ?? 0);
+    return new DOMRect(0, top, 200, 0);
+  });
+  const decision = item({});
+  const draw = () => (
+    <MemoryRouter>
+      <DecisionList
+        blockPlacements={new Map([["p-plan", { pos: 5, top: 120 }]])}
+        decisions={[decision]}
+        hoveredItemId={undefined}
+        isClosed={false}
+        issueKey="CORE-1"
+        onSelect={() => {}}
+        selectedItemId={undefined}
+      />
+    </MemoryRouter>
+  );
+  const view = render(draw());
+  try {
+    const card = screen.getByRole("article", { name: "Decision: Store notices in a table." });
+    expect(card.parentElement?.style.top).toBe("180px");
+
+    // The fold closes over the container; the next commit's pass places the card by it.
+    container.setAttribute(OUTLINE_HIDDEN_ATTR, "");
+    container.setAttribute("hidden", "until-found");
+    read.clear();
+    view.rerender(draw());
+    expect(card.parentElement?.style.top).toBe("110px");
+    expect({ block: read.has(block), container: read.has(container) }).toEqual({
+      block: false,
+      container: true,
+    });
+
+    // The fold opens; the next commit's pass places the card by the block again.
+    container.removeAttribute(OUTLINE_HIDDEN_ATTR);
+    container.removeAttribute("hidden");
+    view.rerender(draw());
+    expect(card.parentElement?.style.top).toBe("180px");
+  } finally {
+    view.unmount();
+    rect.mockRestore();
+    editor.remove();
   }
 });
 

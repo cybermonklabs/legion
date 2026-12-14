@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -324,7 +325,7 @@ func TestAConvertedDecisionWaitsForReviewWhereAPersonWroteItsSectionLast(t *test
 	if err != nil {
 		t.Fatalf("read the spec's decisions: %v", err)
 	}
-	byNode := map[string]model.Decision{}
+	byNode := map[string]displaymodel.Decision{}
 	for _, decision := range read {
 		byNode[decision.NodeID] = decision
 	}

@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -17,6 +19,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -101,8 +105,14 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if !claim.IsBuiltin(req.Role) {
+	if !claim.IsRole(req.Role) {
 		s.refuse(w, r, http.StatusBadRequest, fmt.Sprintf("role %q is not one of %s", req.Role, roleList()))
+		return
+	}
+	role := string(req.Role)
+	if !claim.IsBuiltin(req.Role) && !s.spawnableDeploymentRole(role) {
+		s.refuse(w, r, http.StatusBadRequest, fmt.Sprintf("role %q is not a spawnable role; deployment-defined roles: %s",
+			req.Role, s.deploymentRoleNames()))
 		return
 	}
 	token, err := s.workerToken(r.Context(), req.Issue, req.Role)
@@ -183,6 +193,28 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 func waitsForPodRound(m *supervise.Machine, err error) bool {
 	pod, _ := m.AwaitsPod()
 	return pod != nil && errors.Is(err, runtime.ErrAwaitingPodRound)
+}
+
+// spawnableDeploymentRole says whether role is a role of the deployment the operator may start: one
+// the deployment's settings define that runs as the phase step and is none of Legion's six. The
+// plan's built-in steps, including owner acceptance, are not deployment roles.
+func (s *server) spawnableDeploymentRole(role string) bool {
+	return plan.RunsAs(role) == phase.Step && !claim.IsBuiltin(claim.Role(role)) && s.deployment.Defines(role)
+}
+
+// deploymentRoleNames lists the spawnable roles configured in addition to Legion's six.
+func (s *server) deploymentRoleNames() string {
+	var names []string
+	for role := range s.deployment.Roles {
+		if s.spawnableDeploymentRole(role) {
+			names = append(names, role)
+		}
+	}
+	if len(names) == 0 {
+		return "none"
+	}
+	sort.Strings(names)
+	return strings.Join(names, ", ")
 }
 
 // drawExperiments draws the tree-unit experiments the project declares for tree, for the open
@@ -564,8 +596,9 @@ func (s *server) closeTree(w http.ResponseWriter, r *http.Request) {
 	// The tree's other claims are this route's decisions from before the root's close, which waits
 	// out the root's exit: a daemon's stop that begins meanwhile keeps their worker stream
 	// connections open, and each one's stop below sends its shutdown frame over its own
-	// (RouteDecisions). A claim the store gains later is recorded with the read the stops use.
-	claims, err := s.supervisor.Claims(ctx)
+	// (RouteDecisions). A claim the store gains later is recorded with the read the stops use. Each
+	// read is of the tree's live claims alone (Supervisor.TreeLiveClaims).
+	claims, err := s.supervisor.TreeLiveClaims(ctx, c.Tree)
 	if err != nil {
 		s.logFailure("api: read the claims of a tree the operator closes", "tree", c.Tree, "error", err)
 		s.refuse(w, r, http.StatusInternalServerError, fmt.Sprintf("closed nothing: the daemon could not read the claims of tree %s", c.Tree))
@@ -585,7 +618,7 @@ func (s *server) closeTree(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, http.StatusConflict, fmt.Sprintf("closed %s's root claim, but its durable tree cleanup could not be reserved: %v. Retry legion claims close once that is resolved", c.Tree, err))
 		return
 	}
-	claims, err = s.supervisor.Claims(ctx)
+	claims, err = s.supervisor.TreeLiveClaims(ctx, c.Tree)
 	if err != nil {
 		s.logFailure("api: read the claims of a tree the operator closed", "tree", c.Tree, "error", err)
 		s.refuse(w, r, http.StatusInternalServerError, fmt.Sprintf("closed %s's root claim %s, but the daemon could not read the tree's other claims to stop them", c.Tree, token))
@@ -652,11 +685,20 @@ func treeOthers(claims []supervise.Claim, tree string, root claim.Token) []claim
 	return others
 }
 
-// list answers every claim the daemon supervises, in token order: as its machine last published it
+// list answers the claims the daemon supervises, in token order: as its machine last published it
 // (supervise.Machine.View), or, for a claim no machine supervises, as the store holds it. The
 // machine's is what knows whether a suspension is held. It never waits on a decision in flight: a
 // relaunch holds its machine for as long as the runtime waits out its pods, and with many claims
 // one is nearly always relaunching.
+//
+// A request names what it asks for, and the route reads only that:
+// `token=<token>`, that claim of the daemon's project or none; `issue=<KEY>`, that issue's claims
+// in any state; or a keyset page, `limit` (1 to store.ClaimsPageLimit) claims whose token sorts
+// after `after` in byte order, whose answer names in `next` the token to ask after for the next
+// page while more follow. A request that names none of them, as the command-line tools already
+// deployed send, is answered every claim of the project, read in one statement. A token or an
+// issue beside another parameter, or a limit that is not a number from 1 to the page bound, is
+// refused with 400.
 //
 // The step record is the store's either way (supervise.Claim.Step), as it is in every other
 // operator answer (operatorAnswer). It is no part of a machine's state: the daemon writes it
@@ -674,7 +716,32 @@ func treeOthers(claims []supervise.Claim, tree string, root claim.Token) []claim
 // answer this route writes carries the record, so an answer without it is an older daemon's and
 // nothing else (OperatorClaims.PodUpdateRounds).
 func (s *server) list(w http.ResponseWriter, r *http.Request) {
-	claims, err := s.supervisor.Claims(r.Context())
+	asked, refusal := operatorClaimsAsked(r.URL.Query())
+	if refusal != "" {
+		s.refuse(w, r, http.StatusBadRequest, refusal)
+		return
+	}
+	ctx := r.Context()
+	var claims []supervise.Claim
+	var next string
+	var err error
+	switch {
+	case asked.token != "":
+		var c supervise.Claim
+		var found bool
+		if c, found, err = s.supervisor.ClaimOfProject(ctx, asked.token); found {
+			claims = []supervise.Claim{c}
+		}
+	case asked.issue != "":
+		claims, err = s.supervisor.IssueClaims(ctx, asked.issue)
+	case asked.page:
+		var more bool
+		if claims, more, err = s.supervisor.ClaimsPage(ctx, asked.after, asked.limit); more && len(claims) > 0 {
+			next = string(claims[len(claims)-1].Token)
+		}
+	default:
+		claims, err = s.supervisor.EveryClaimOfProject(ctx)
+	}
 	if err != nil {
 		s.logRequestFailure(r, err, "api: read the claims")
 		s.refuse(w, r, http.StatusInternalServerError, "the daemon could not read its claims")
@@ -693,7 +760,52 @@ func (s *server) list(w http.ResponseWriter, r *http.Request) {
 	if s.podUpdateRounds != nil {
 		rounds = s.podUpdateRounds()
 	}
-	s.writeUnparsedAnswer(w, r, http.StatusOK, OperatorClaims{Claims: views, PodUpdateRounds: &rounds})
+	s.writeUnparsedAnswer(w, r, http.StatusOK, OperatorClaims{Claims: views, PodUpdateRounds: &rounds, Next: next})
+}
+
+// operatorClaimsRequest is what a request of the operator's list asks for: one token, one issue,
+// a keyset page, or, with none of them, every claim of the project.
+type operatorClaimsRequest struct {
+	token claim.Token
+	issue string
+	page  bool
+	after claim.Token
+	limit int
+}
+
+// operatorClaimsAsked reads the list's parameters, and the reason a request is refused where it
+// names a token or an issue beside another parameter, or a limit outside 1 to
+// store.ClaimsPageLimit. A page that names no limit holds store.ClaimsPageLimit claims.
+func operatorClaimsAsked(query url.Values) (operatorClaimsRequest, string) {
+	var asked operatorClaimsRequest
+	named := 0
+	for _, key := range []string{"token", "issue", "after", "limit"} {
+		if query.Has(key) {
+			named++
+		}
+	}
+	switch {
+	case query.Has("token"):
+		asked.token = claim.Token(query.Get("token"))
+		if named > 1 || asked.token == "" {
+			return operatorClaimsRequest{}, "token names one claim, and takes no other parameter"
+		}
+	case query.Has("issue"):
+		asked.issue = query.Get("issue")
+		if named > 1 || asked.issue == "" {
+			return operatorClaimsRequest{}, "issue names one issue's claims, and takes no other parameter"
+		}
+	case named > 0:
+		asked.page, asked.after, asked.limit = true, claim.Token(query.Get("after")), store.ClaimsPageLimit
+		if query.Has("limit") {
+			limit, err := strconv.Atoi(query.Get("limit"))
+			if err != nil || limit < 1 || limit > store.ClaimsPageLimit {
+				return operatorClaimsRequest{}, fmt.Sprintf("limit is a number of claims from 1 to %d", store.ClaimsPageLimit)
+			}
+			asked.limit = limit
+		}
+	}
+	return asked, ""
 }
 
 // operationFailure answers an agent action its machine did not take, the operator's or the

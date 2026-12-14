@@ -222,14 +222,14 @@ func Counting(write Uncaused, appended *int64) Uncaused {
 }
 
 // UncausedTuple is one fact an Uncaused write holds for its cause. LegacyFromCause marks a fact
-// whose projection row takes the cause's own id as its source_seq: a block_refs row the block
-// index inserts outside a first indexing is written with none, and refs.QueueStamp or docs'
-// stampVersionEvent fills it with that event in the same transaction, so the tuple's
-// legacy_source_seq is that event's id, which the writer cannot read back once the tuple is
-// appended. A fact no row dates that way keeps the legacy_source_seq its writer gave it.
+// whose projection row takes the cause's own id as its source_seq in the same transaction.
+// A late index instead supplies its publication event as LegacySourceSeq, separately from the
+// version's cause. KeepsCause preserves Tuple.SourceEvent when reasserting an unpublished
+// tuple at its original cause.
 type UncausedTuple struct {
 	Tuple
 	LegacyFromCause bool
+	KeepsCause      bool
 }
 
 // PlanUncaused is a write whose nodes are written before the event that causes it exists, held
@@ -325,9 +325,10 @@ func Caused(ctx context.Context, tx pgx.Tx, write Uncaused, event int64) error {
 // a second node write per node for one column, and the upsert's own guard would refuse it, since
 // nothing else about the node moved.
 //
-// Each tuple is stated under event as the append binds it, read from write where it stands when
-// the write phase sends the statements, rather than copied here: a version's block index holds a
-// tuple a block. The writer does not change write after this call, and a tuple that cannot be
+// Each tuple is stated under event as the append binds it, unless KeepsCause preserves its own
+// SourceEvent. It is read from write where it stands when the write phase sends the statements,
+// rather than copied here: a version's block index holds a tuple a block.
+// The writer does not change write after this call, and a tuple that cannot be
 // encoded fails Send rather than this call, which answers nothing (QueueWrite).
 //
 // A held tuple that states a node's state or visibility at a value that attribute does not take
@@ -358,7 +359,9 @@ func QueueCaused(b *store.WriteBatch, write Uncaused, event int64) {
 	stated := func(index int) Tuple {
 		held := write.Tuples[index]
 		tuple := held.Tuple
-		tuple.SourceEvent = event
+		if !held.KeepsCause {
+			tuple.SourceEvent = event
+		}
 		if held.LegacyFromCause && tuple.LegacySourceSeq == nil && event != NoEvent {
 			tuple.LegacySourceSeq = &legacy
 		}

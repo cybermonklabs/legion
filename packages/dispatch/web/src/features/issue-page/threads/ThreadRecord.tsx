@@ -1,5 +1,5 @@
 import { type MutationKey, useQuery } from "@tanstack/react-query";
-import { type ReactNode, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { whoAmIQuery } from "../../../api/queries";
@@ -124,26 +124,30 @@ type OpenBox = { readonly kind: "reply" | "edit"; readonly id: string };
  * opens.
  */
 export function OpenedRecord({
+  addressActs,
   focus,
   issue,
   record,
   thread,
 }: {
+  readonly addressActs?: RefObject<AbortController | undefined>;
   readonly focus?: string;
   readonly issue: IssueDetails;
   readonly record: ThreadRecord;
   readonly thread: readonly ThreadRecord[];
 }): ReactNode {
-  const names = useRowNames(issue.project);
+  const names = useRowNames(issue.project, [record]);
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
   const [open, setOpen] = useState<OpenBox>();
   const article = useRef<HTMLElement>(null);
   const focused = useRef<HTMLLIElement>(null);
-  // Once, as the record opens: the view keys a record by its id, so another record mounts anew.
-  useLayoutEffect(() => {
+  // The record reads the following's acts after its layout watch has started, before focusing
+  // or scrolling on mount; see the module doc of `components/focus-place.ts`.
+  useEffect(() => {
+    if (addressActs?.current?.signal.aborted === true) return;
     if (article.current !== null) placeInView(article.current, { block: "nearest" });
     focused.current?.focus();
-  }, []);
+  }, [addressActs]);
   const closed = issue.closed_at !== null;
   // The record's newest write, which the read mark reads through (R9): an entry, or an ask's
   // answer or resolution, which the ask's own entry draws.

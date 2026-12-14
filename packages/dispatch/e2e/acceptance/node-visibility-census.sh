@@ -105,8 +105,6 @@
 #   P   For alice and for bob, the set of nodes of this child's kinds the predicate admits, read
 #       through GET /api/v1/references at each node's address, against the set computed from the
 #       store's columns alone.
-#   M   Each .census.sql of the migrations this head applied over the base, the select the
-#       repository runs before a deploy, reading 0.
 #
 # The identity table is written into this driver by a person, and no code the server runs produces
 # it: each row is a form a record can hold of a person's identity, the node its run's authored_by
@@ -173,7 +171,7 @@ require_server_bin
 readonly token=e2e-token
 # shellcheck disable=SC2034 # read by lib-baseline.sh's baseline_start
 DISPATCH_TOKEN="$token"
-# The tree this driver is part of, whose sources G greps and whose migrations M reads.
+# The tree this driver is part of, whose sources G greps.
 tree="$(cd -- "$e2e_dir/../../.." && pwd)"
 readonly tree
 # The base, read before anything is built. BASELINE_SHA names it, the release this child lands
