@@ -161,17 +161,16 @@ func parkChild(t *testing.T, rig *idleRig) {
 	rig.issue = parked
 }
 
-// resumeAsOperator is the resume of the rig's stopped planner that the operator's or the
-// controller's fresh session posts after its own suspension (the api's freshSession), then the
-// launch's registration on the daemon's plugin contract and its ready. The fresh session reads no
-// standing of the claim's issue, so the planner of a child the workflow has taken out comes back,
-// idle, in a pod built again for it.
+// resumeAsOperator sends RequestResume for the rig's stopped planner, then registers its saved
+// session on the daemon's plugin contract and readies it. The request reads no standing of the
+// claim's issue, so the planner of a child the workflow has taken out comes back, idle, in a pod
+// built again for it.
 func resumeAsOperator(t *testing.T, rig *idleRig) {
 	t.Helper()
 	ctx := context.Background()
 	rig.sup.deps.Conns.(*fake.Conns).Register(rig.token, fake.NewConn())
 	if err := rig.machine.Handle(ctx, supervise.RequestResume{Claim: rig.token, By: supervise.AskedByOperator}); err != nil {
-		t.Fatalf("the fresh session's resume of %s: %v", rig.token, err)
+		t.Fatalf("RequestResume of %s: %v", rig.token, err)
 	}
 	rig.machine.Wait()
 	generation := rig.machine.Claim().Generation
@@ -187,7 +186,7 @@ func resumeAsOperator(t *testing.T, rig *idleRig) {
 	}
 	rig.machine.Wait()
 	if got := rig.machine.Claim(); got.State != supervise.StateReady && got.State != supervise.StateIdle {
-		t.Fatalf("the planner after the fresh session's resume = %s, want it ready in a pod of its own", got.State)
+		t.Fatalf("the planner after RequestResume = %s, want it ready in a pod of its own", got.State)
 	}
 	// The resume's launch built the issue's pod again, so the runtime holds a Sandbox for it.
 	rig.rt.mu.Lock()
@@ -226,8 +225,8 @@ func holdsOf(t *testing.T, rig *idleRig, reason workflow.IdleHold) []store.PodHo
 
 // queuedLeftPodCheck brings the rig's child to the close of a left pod with a live role, as
 // TestALeftPodWithALiveRoleIsReadBeforeItsClose does: the child parked and its stop run, its pod
-// built again and its planner brought back by the fresh session's resume, and the idle passes
-// queue the close's workspace check alone. It answers that check as the outbox lists it.
+// built again and its planner brought back by RequestResume, and the idle passes queue the close's
+// workspace check alone. It answers that check as the outbox lists it.
 func queuedLeftPodCheck(t *testing.T, rig *idleRig) (record.OutboxRow, record.IssueWorkspaceCheck) {
 	t.Helper()
 	parkChild(t, rig)
@@ -266,8 +265,8 @@ func queuedLeftPodCheck(t *testing.T, rig *idleRig) (record.OutboxRow, record.Is
 // to stop, with no close left to stop it.
 //
 // The test parks a finished child whose planner is idle in its running pod, runs the park's stop,
-// and reads what it did: the planner suspended and the Sandbox deleted. The fresh session's
-// resume then brings the planner back, idle, into a pod built again, which is the state that
+// and reads what it did: the planner suspended and the Sandbox deleted. RequestResume then brings
+// the planner back, idle, into a pod built again, which is the state that
 // deployment's child stood in. The idle passes then run the park's stop again themselves
 // (workflow.LeftPodClose): the planner reads suspended, by the daemon and with its session kept,
 // the Sandbox goes a second time, and no tree_not_live hold is recorded, after that stop or
@@ -430,8 +429,8 @@ func TestAPodClosedBetweenThePassReadsIsNotClosedAgain(t *testing.T) {
 
 // The close of a left pod with a live role deletes a disk that role worked on, so it reads that
 // disk first, as the idle release does (workflow.LeftPodClose). The test stands the parked child
-// whose planner the fresh session's resume brought back, live and idle, in a pod built again, with
-// one commit origin does not hold in its workspace. The passes queue the close's workspace check
+// whose planner RequestResume brought back, live and idle, in a pod built again, with one commit
+// origin does not hold in its workspace. The passes queue the close's workspace check
 // alone, which reads the workspace through the planner, finds the commit and declines: the
 // planner stays live in its pod, no stop and no Sandbox suspension is queued or run, the pod is
 // held as unpushed_work, and the planner is told once which commit keeps it. The passes after the
@@ -710,8 +709,8 @@ func rowTurnStart(t *testing.T, rig *idleRig, kind, op string) (time.Time, bool)
 	return at, true
 }
 
-// checkedLeftPodClose stands the parked child whose planner the fresh session's resume brought
-// back, live and idle in a pod built again, its last turn started before the pod went quiet
+// checkedLeftPodClose stands the parked child whose planner RequestResume brought back, live and
+// idle in a pod built again, its last turn started before the pod went quiet
 // (turnedBeforeQuiet), and runs one idle pass and the workspace check of the close that pass
 // queues. The check carries that turn's moment, the pass's newest turn start, and reads a
 // workspace that holds nothing origin does not hold; reading, where not nil, runs as the read

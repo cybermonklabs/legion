@@ -585,8 +585,7 @@ type IdleView struct {
 	RetroHolds bool
 	// CheckOpen keeps an issue's pod eligible for ordinary release while a production check
 	// remains open. It does not reopen the issue, and it makes no claim of the issue wakeable
-	// (Standing.CheckOpen). Where it alone keeps the pod eligible, a suspension the operator or the
-	// controller holds over any claim of the pod still keeps the pod (workflow.IdleRelease).
+	// (Standing.CheckOpen).
 	CheckOpen bool
 }
 

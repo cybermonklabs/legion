@@ -3827,8 +3827,8 @@ func (m *Machine) resumeRefusal(ctx context.Context, request string, start Start
 		m.claim.Token, m.claim.Session, err, m.claim.Token, m.claim.Session, request)}
 }
 
-// resumeByRule is the daemon's own resume of a suspended claim (RequestRuleResume): the same
-// session relaunched, as the fresh session's resume relaunches it. A launch that fails is charged
+// resumeByRule is the daemon's own resume of a suspended claim (RequestRuleResume): it relaunches
+// the same session. A launch that fails is charged
 // to the claim's launch budget like any other, so a claim the rule resumes that keeps failing
 // fails once the budget is spent, and a failed claim is never resumed by rule. A claim recording
 // a session it does not hold is not resumed by rule either (resumeRefusal): it stays suspended,

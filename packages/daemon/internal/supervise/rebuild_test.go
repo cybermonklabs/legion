@@ -661,7 +661,7 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 			decide: func(h *harness) error { return h.handle(RequestSuspend{Claim: h.token, By: SuspendedByDaemon}) },
 		},
 		{
-			name: "suspended: a fresh session's resume", claim: queuedClaim(),
+			name: "suspended: a RequestResume asked by the operator", claim: queuedClaim(),
 			before: func(h *harness) *orderedConn { h.reach(StateSuspended); return nil },
 			refuse: refuseMethod("AdmitClaim"),
 			decide: func(h *harness) error { return h.handle(RequestResume{Claim: h.token, By: AskedByOperator}) },

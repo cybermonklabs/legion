@@ -1222,16 +1222,14 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 //
 // A pod-wait-held notice names an issue whose pod was built before the deployment defined a role
 // that waits for it — a start (the outbox's roleWaitsForItsPod) or a claim whose launch the runtime
-// refused for the pod's update round — where something holds back what would end that wait: the
-// idle rule keeps the pod because a suspension the operator or the controller holds keeps a claim
-// of it (the daemon's releaseUnownedPod, told once per streak of that hold); no claim records the
-// pod, no update round is open over it and no pause's hold keeps it, so no round can open, and the
-// deployment's idle release is off or a decline of the pod stands (told once per wait by the
-// start's fence); the hold of a pause that has ended keeps the pod; or a claim records the pod and
-// a decline of it or a limit of the project on its update rounds holds that round back (the last
-// two told by the daemon's walk, once per holder). Its Role is the first waiting role, and its
-// Reason what the controller is told, in words built from structured fields alone. It tells nobody
-// to delete the pod: the pod's disk can hold work a role did not push.
+// refused for the pod's update round — where something holds back what would end that wait: no
+// claim records the pod, no update round is open over it and no pause's hold keeps it, so no round
+// can open, and the deployment's idle release is off or a decline of the pod stands (told once per
+// wait by the start's fence); the hold of a pause that has ended keeps the pod; or a claim records
+// the pod and a decline of it or a limit of the project on its update rounds holds that round
+// back (the last two told by the daemon's walk, once per holder). Its Role is the first waiting
+// role, and its Reason what the controller is told, in words built from structured fields alone.
+// It tells nobody to delete the pod: the pod's disk can hold work a role did not push.
 //
 // A memory-guard-kill notice names one of the controller's own programs that the memory guard of
 // the controller's pod ended with SIGKILL because the pod was near its memory limit. Its issue is
