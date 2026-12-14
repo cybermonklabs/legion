@@ -1959,10 +1959,11 @@ func TestAStopWaitsPastAFailedReadAndWithdrawsTheSendTheNextReadDoesNotFind(t *t
 // written, whatever Claude Code did with the step's delivery. The Stop's one answer waits for the
 // step's delivery, and names the captured Send. Where the next read succeeds, it finds the step's
 // delivery, which is taken, and the Stop answers stopped. Where the reads keep failing until the
-// Stop's three-second bound passes, the Stop answers stopped all the same, naming the captured
-// Send, and the step's delivery waits in unechoed, where the read it starts finds its row and
-// takes it. Where Claude Code exits first, no read will decide the step's delivery, which is
-// answered errClaudeExited, and the Stop answers stopped, naming the captured Send.
+// Stop's three-second bound passes, the read under way at that bound among them, the Stop answers
+// stopped all the same, naming the captured Send, and the step's delivery waits in unechoed, where
+// the next read finds its row and takes it. Where Claude Code exits first, no read will decide the
+// step's delivery, which is answered errClaudeExited, and the Stop answers stopped, naming the
+// captured Send.
 func TestAStopWithdrawsTheSendItCapturedAtOnceWhereTheReadAfterItsStepFails(t *testing.T) {
 	for _, row := range []struct{ name, then string }{
 		{name: "the next read succeeds", then: "read"},
@@ -2002,8 +2003,12 @@ func TestAStopWithdrawsTheSendItCapturedAtOnceWhereTheReadAfterItsStepFails(t *t
 				clock.raise(rereadDelay)
 				r.readFails(held, 2)
 				c.noAnswer()
-				clock.raise(rereadDelay + turnStopTimeout)
+				clock.raise(2 * rereadDelay)
+				reading := r.transcriptRead(held)
+				clock.raise(turnStopTimeout)
 				c.stopAnswer("stop", "stopped", "dispatch-queued")
+				r.failRead(held, reading, 3)
+				clock.raise(turnStopTimeout + rereadDelay)
 				r.readSucceeds(held, "", 2)
 				inbox.deliveryAnswer("pasted", "", "")
 			case "exit":

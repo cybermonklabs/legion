@@ -261,8 +261,10 @@ func TestTheTranscriptsRowsDecideBetweenAnExactLineAndAnOlderClientsLine(t *test
 //
 // Where the reads fail until the exact line's bound, that line, a person's Send, is given up: it
 // is refused transcript_unread, unwritten, and the bridge never writes the older client's line of
-// the same Send queued behind it either. The read that succeeds before that line's own bound finds
-// no row of it, so it is refused transcript_unread too, and Claude Code is written neither line.
+// the same Send queued behind it either. That line came rereadDelay later, so its own bound ends
+// rereadDelay after the exact line's; the read under way at the exact line's bound succeeds before
+// it, finds no row of it, and so it is refused transcript_unread too, and Claude Code is written
+// neither line.
 func TestBeforeTheFirstReadNoOrderWritesAnExactLineBesideAnOlderClientsLine(t *testing.T) {
 	t.Run("the older client's line first", func(t *testing.T) {
 		r := newRig(t, "-p", "--resume", sessionID)
@@ -350,19 +352,20 @@ func TestBeforeTheFirstReadNoOrderWritesAnExactLineBesideAnOlderClientsLine(t *t
 		exact.attemptLine("exact", exactUUID, dispatchUUID, "say the message")
 		reading := r.transcriptRead(held)
 		r.logged("Envoy delivery exact waits")
+		r.failRead(held, reading, 1)
+		clock.raise(rereadDelay)
 		old := r.dialInbox()
 		old.attemptLine("old", dispatchUUID, "", "say the message")
 		r.waitsForTheSnapshot("old")
-		r.failRead(held, reading, 1)
-		clock.raise(rereadDelay)
 		r.readFails(held, 2)
 		exact.noAnswer()
 		old.noAnswer()
-		clock.raise(rereadDelay + initializeTimeout + unreadBound)
+		clock.raise(2 * rereadDelay)
+		reading = r.transcriptRead(held)
+		clock.raise(unreadBound)
 		exact.neverWritten("exact")
 		old.noAnswer()
-		clock.raise(2*rereadDelay + initializeTimeout + unreadBound)
-		r.readSucceeds(held, "", 1)
+		finishTranscript(t, reading, "")
 		old.neverWritten("old")
 		// That refusal starts a read too, which frees nothing the line is refused for.
 		r.readSucceeds(held, "", 2)
