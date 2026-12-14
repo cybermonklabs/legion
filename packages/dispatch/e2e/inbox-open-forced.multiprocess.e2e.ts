@@ -81,6 +81,15 @@ interface SeenMark {
   readonly item: string | null;
 }
 
+interface ReaderPreservation {
+  selectionKept: boolean;
+  selectedTextKept: boolean;
+  focusKept: boolean;
+  scrollKept: boolean;
+  collapsed: boolean | null;
+  selectedText: string;
+}
+
 /** What the page's first script keeps (`instrument`). */
 interface ForcedState {
   armed: boolean;
@@ -95,6 +104,8 @@ interface ForcedState {
   /** The reopened thread's tagged targets already on the page when the reopen was armed. */
   staleTags: WeakSet<Element>;
   lastRequest: number;
+  preservation: (() => ReaderPreservation) | null;
+  preservedAtMark: ReaderPreservation | null;
   readonly entries: SeenEntry[];
   readonly inputs: { at: number; type: string; key: string | null }[];
   readonly marks: SeenMark[];
@@ -120,6 +131,8 @@ function instrument(sequence: Sequence): void {
     inputs: [],
     lastRequest: performance.now(),
     marks: [],
+    preservation: null,
+    preservedAtMark: null,
     marker: "",
     prefix: "",
     seen: false,
@@ -132,6 +145,32 @@ function instrument(sequence: Sequence): void {
   };
   const delivered = (identifier: string | null) =>
     state.entries.some((entry) => entry.identifier === identifier);
+  const rememberReader = () => {
+    const selection = getSelection();
+    const anchor = selection?.anchorNode;
+    const anchorOffset = selection?.anchorOffset;
+    const focus = selection?.focusNode;
+    const focusOffset = selection?.focusOffset;
+    const active = document.activeElement;
+    const text = selection?.toString() ?? "";
+    const scroller = document.querySelector("[data-inbox-pane-scroller]");
+    const scrollTop = scroller?.scrollTop;
+    state.preservation = () => {
+      const now = getSelection();
+      return {
+        collapsed: now?.isCollapsed ?? null,
+        focusKept: document.activeElement === active,
+        scrollKept: scroller?.scrollTop === scrollTop,
+        selectedText: text,
+        selectedTextKept: (now?.toString() ?? "") === text,
+        selectionKept:
+          now?.anchorNode === anchor &&
+          now?.anchorOffset === anchorOffset &&
+          now?.focusNode === focus &&
+          now?.focusOffset === focusOffset,
+      };
+    };
+  };
 
   for (const type of ["pointerdown", "keydown"]) {
     addEventListener(
@@ -184,6 +223,7 @@ function instrument(sequence: Sequence): void {
       value.addAction = (name, context) => {
         if (name === "dispatch.inbox.open") {
           const copied: Record<string, unknown> = JSON.parse(JSON.stringify(context ?? {}));
+          if (state.armed) state.preservedAtMark = state.preservation?.() ?? null;
           state.marks.push({
             at: performance.now(),
             context: copied,
@@ -243,11 +283,15 @@ function instrument(sequence: Sequence): void {
     if (sequence === "selection-over-result") {
       getSelection()?.selectAllChildren(document.body);
       note("selected", { collapsed: getSelection()?.isCollapsed ?? null });
+      rememberReader();
     } else if (sequence === "focus-in-body") {
       const block = body.querySelector<HTMLElement>(textBlocks);
       if (block === null) return;
       block.tabIndex = -1;
       block.focus({ preventScroll: true });
+      const text = document.createTreeWalker(block, NodeFilter.SHOW_TEXT).nextNode();
+      if (text !== null) getSelection()?.collapse(text, Math.min(2, text.textContent?.length ?? 0));
+      rememberReader();
       note("focused", { focused: document.activeElement === block, tag: block.tagName });
     } else if (sequence === "detached-at-renewal") {
       const place = document.createComment("forced detach");
@@ -529,6 +573,7 @@ for (const sequence of SEQUENCES) {
               item: new URL(location.href).searchParams.get("item"),
               marks: state.marks.slice(from.marks),
               now: performance.now(),
+              preservation: state.preservedAtMark,
             };
           }, start);
           records.push({
@@ -550,6 +595,17 @@ for (const sequence of SEQUENCES) {
           if (seen.item !== rowA) problems.push(`iteration ${iteration} landed on ${seen.item}`);
           if (seen.inputs.at(-1)?.key !== "j") {
             problems.push(`iteration ${iteration}'s last input was not j`);
+          }
+          if (
+            seen.preservation !== null &&
+            (!seen.preservation.selectionKept ||
+              !seen.preservation.selectedTextKept ||
+              !seen.preservation.focusKept ||
+              !seen.preservation.scrollKept)
+          ) {
+            problems.push(
+              `iteration ${iteration} changed the reader's selection, focus, caret or scroll`
+            );
           }
           if (sequence !== "none" && !seen.fired) {
             problems.push(`iteration ${iteration} did not apply ${sequence}`);

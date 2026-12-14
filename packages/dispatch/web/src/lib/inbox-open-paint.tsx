@@ -9,7 +9,7 @@ import {
 } from "react";
 
 import { visible } from "./browser-timing-draws";
-import { inboxOpenElementTiming, PRESS_LIMIT_MS } from "./timing-contract";
+import { INBOX_OPEN_BODY_ATTRIBUTE, inboxOpenElementTiming } from "./timing-contract";
 
 export const InboxOpenInlinePaintContext = createContext<((bodyId: string) => void) | undefined>(
   undefined
@@ -102,11 +102,8 @@ interface QueuedRenewal {
 
 let batch: QueuedRenewal[] | undefined;
 
-/** Each root's latest renewal, kept after its batch ran: a root that was off the page then, or
- *  whose target the page has since clipped, is renewed when an open's watch finds its body shown
- *  with no paint it can take (`renewInboxOpenBodies`). A root off the page past the press bound is
- *  in no open, and is forgotten. */
-const latest = new Map<HTMLElement, { readonly renewal: InboxOpenRenewal; readonly at: number }>();
+/** A root's renewal follows the root through detachment, without keeping an unmounted body alive. */
+const latest = new WeakMap<Element, InboxOpenRenewal>();
 
 function queueRenewal(queued: QueuedRenewal): void {
   if (batch !== undefined) {
@@ -123,7 +120,7 @@ function queueRenewal(queued: QueuedRenewal): void {
  *  batch reads every body's target first, against one layout, and only then moves any node. The
  *  microtask still runs before the frame that paints the bodies. */
 export function renewInboxOpenContent(renewal: InboxOpenRenewal): void {
-  latest.set(renewal.root, { at: performance.now(), renewal });
+  latest.set(renewal.root, renewal);
   queueRenewal({ again: false, renewal });
 }
 
@@ -131,9 +128,12 @@ export function renewInboxOpenContent(renewal: InboxOpenRenewal): void {
  *  whose latest renewal is still current and whose root is on the page takes a fresh target, so
  *  Chromium times a paint of it while it is shown. A body with nothing to time keeps its target. */
 export function renewInboxOpenBodies(bodies: readonly Element[]): void {
-  for (const [root, { renewal }] of latest) {
-    if (root.isConnected && renewal.current() && bodies.some((body) => body.contains(root))) {
-      queueRenewal({ again: true, renewal });
+  for (const body of bodies) {
+    for (const root of [body, ...body.querySelectorAll(`[${INBOX_OPEN_BODY_ATTRIBUTE}]`)]) {
+      const renewal = latest.get(root);
+      if (renewal !== undefined && root.isConnected && renewal.current()) {
+        queueRenewal({ again: true, renewal });
+      }
     }
   }
 }
@@ -141,10 +141,6 @@ export function renewInboxOpenBodies(bodies: readonly Element[]): void {
 function renewBatch(): void {
   const queued = batch ?? [];
   batch = undefined;
-  const now = performance.now();
-  for (const [root, { at, renewal }] of latest) {
-    if (!renewal.current() || (!root.isConnected && now - at > PRESS_LIMIT_MS)) latest.delete(root);
-  }
   const renewals = new Map<InboxOpenRenewal, boolean>();
   for (const { again, renewal } of queued) {
     if (renewal.root.isConnected && renewal.current() && !renewals.has(renewal)) {
