@@ -45,6 +45,8 @@ interface KeptView {
       readonly head: number;
       readonly to: number;
     };
+    /** A new transaction of the state, with no step. */
+    readonly tr: KeptTransaction;
   };
   dispatch: (transaction: KeptTransaction) => void;
   /** What ProseMirror keeps of the input it handles: the press it follows, or null. */

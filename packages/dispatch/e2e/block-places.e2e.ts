@@ -17,13 +17,14 @@
 //   character was reported, and that no report of it read every block.
 // - `placements equal a full read`: with a comment, a suggestion and an ask anchored below the
 //   edit, the other reader types a character, then text that wraps its paragraph onto more
-//   lines, then a new block above the marks. The init script reads every block and mark afresh
-//   inside each report, in the page and the layout the report was read in (`fullRead`, the
-//   editor's `readPlacementsAfresh`, with no place kept), and each report must equal it: every
-//   block and mark id in order, each with its position and top. After each change the margin's
-//   last report must equal a full read made then, and hold the change: the character moves each
-//   mark by one position, and the wrapped text and the new block move each mark down. The first
-//   report of each change that moves the marks must not have read every block.
+//   lines, and an agent's edit then inserts a new block above the marks. The init script reads
+//   every block and mark afresh inside each report, in the page and the layout the report was
+//   read in (`fullRead`, the editor's `readPlacementsAfresh`, with no place kept), and each
+//   report must equal it: every block and mark id in order, each with its position and top.
+//   After each change the margin's last report must equal a full read made then, and hold the
+//   change: the character moves each mark by one position, and the wrapped text and the new
+//   block move each mark down. The first report of each change that moves the marks must not
+//   have read every block.
 // - `placements equal a full read after each seeded step`: at 1440×900 and at 390×844, one
 //   reader's page meets a seeded order of events that move places: an edit of its own, a fold
 //   closed and opened, a picture that loads, a block with a picture that an agent's edit inserts
@@ -55,6 +56,7 @@ import { frameAndTask } from "./focus";
 import { settledValue } from "./settled";
 import { median } from "./shard-split";
 import { expect, type Locator, type Page, test } from "./test";
+import { keepDocumentView, readCarets } from "./unread-caret";
 import { asUser } from "./users";
 
 /** The paragraph the other reader edits in the comparison row, above every mark. */
@@ -879,29 +881,12 @@ for (const { label, viewport } of WIDTHS) {
               // stays at the heading's start, on the page and in the editor.
               await placeCaret(page, "before", "Heading-to-be words");
               await page.keyboard.type(" ");
-              await expect(editor.locator("h2", { hasText: "Heading-to-be words" })).toHaveCount(1);
-              const caret = await editor.evaluate((element) => {
-                const head =
-                  window.__dispatchEditorHandles?.get(element)?.view.state.selection.$head;
-                const page = element.ownerDocument.getSelection();
-                const block = page?.focusNode?.parentElement?.closest("h2");
-                const before = element.ownerDocument.createRange();
-                if (page?.focusNode && block) {
-                  before.setStart(block, 0);
-                  before.setEnd(page.focusNode, page.focusOffset);
-                }
-                return {
-                  editor: head && {
-                    block: head.parent.textContent,
-                    offset: head.parentOffset,
-                    type: head.parent.type.name,
-                  },
-                  page: block ? { block: block.textContent, before: before.toString() } : null,
-                };
-              });
-              expect(caret, "the caret is not at the heading's start").toEqual({
-                editor: { block: "Heading-to-be words", offset: 0, type: "heading" },
-                page: { block: "Heading-to-be words", before: "" },
+              const heading = editor.locator("h2", { hasText: "Heading-to-be words" });
+              await expect(heading).toHaveCount(1);
+              await keepDocumentView(page, editor);
+              expect(await readCarets(heading), "the caret is not at the heading's start").toEqual({
+                browser: 0,
+                proseMirror: 0,
               });
             },
             "a picture loads": async () => {
@@ -929,9 +914,6 @@ for (const { label, viewport } of WIDTHS) {
               await loaded("p2");
             },
             "the caret moves into the first decision": async () => {
-              if (asks === undefined) throw new Error("the document holds no decision");
-              await asks.drawn(decisions);
-              await reportsSettled(page);
               await enterDecision("first", "First question?");
             },
             "the caret moves into the second decision": async () => {

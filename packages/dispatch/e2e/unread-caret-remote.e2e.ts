@@ -131,3 +131,59 @@ for (const run of cases) {
     }
   });
 }
+
+// A click's caret, unread, and the other reader's caret arriving at it. The awareness change
+// redraws the other reader's caret at the very place the page's caret stands, and that redraw
+// writes the editor's selection to the page. While the editor has the focus it draws no other
+// reader's caret at its own (`collab-cursor-plugin.ts`), so the row waits for the other reader's
+// caret to leave paragraph 1 instead of for its label. The pointer stands where the click lands
+// before the hold, so the click itself moves nothing the editor redraws.
+// SLOW(>=2s): two signed-in readers are two browser contexts with an editor each, and the row
+// waits for the stored text.
+test("the other reader's caret arriving at the person's clicked caret, before the editor read the click, keeps the person's caret", async ({
+  browser,
+}) => {
+  const { artifactId, key } = await freshDocument();
+  const [alice, bob] = await Promise.all([
+    openAs(browser, "alice", key),
+    openAs(browser, "bob", key),
+  ]);
+  try {
+    await placeCaret(bob.page, "after", "a", paragraph(bob.page, 1));
+    await expect.poll(() => labelAt(alice.page, 1, "bob")).toBe(1);
+    await placeCaret(alice.page, "after", "abcdef", paragraph(alice.page, 3));
+    await keepDocumentView(alice.page);
+    const clickedIn = paragraph(alice.page, 2);
+    const beforeF = await clickedIn.evaluate((element) => {
+      const text = document.createTreeWalker(element, NodeFilter.SHOW_TEXT).nextNode();
+      if (text === null) throw new Error("paragraph 2 holds no text");
+      const range = document.createRange();
+      range.setStart(text, 5);
+      range.setEnd(text, 5);
+      const box = range.getBoundingClientRect();
+      return { x: box.left, y: box.top + box.height / 2 };
+    });
+    await alice.page.mouse.move(beforeF.x, beforeF.y);
+    await holdSelectionReads(alice.page);
+    await alice.page.mouse.click(beforeF.x, beforeF.y);
+    const clicked = await readCarets(clickedIn);
+    expect(clicked.browser, "the click's caret in paragraph 2, before f").toBe(5);
+    expect(clicked.proseMirror, "ProseMirror has not read the click").not.toBe(5);
+    await placeCaret(bob.page, "before", "f", paragraph(bob.page, 2));
+    await expect
+      .poll(() => labelAt(alice.page, 1, "bob"), {
+        message: "the other reader's caret left paragraph 1 on the person's page",
+      })
+      .toBeNull();
+    expect(
+      await readCarets(clickedIn),
+      "the redraw of the other reader's caret took the clicked caret"
+    ).toEqual({ browser: 5, proseMirror: 5 });
+    await endSelectionHold(alice.page);
+    await alice.page.keyboard.type("X");
+    await expectStored(alice.page, artifactId, ["abcdef", "abcdeXf", "abcdef"]);
+  } finally {
+    await bob.context.close();
+    await alice.context.close();
+  }
+});

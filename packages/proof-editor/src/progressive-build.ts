@@ -66,7 +66,12 @@
  * in the task it arrives in, for the block it touched, with the reader's cursor kept, so their
  * next keystroke neither writes over it nor writes at a stale index.
  */
-import type { Fragment, Node as ProseMirrorNode, Schema } from "@milkdown/kit/prose/model";
+import type {
+  Fragment,
+  Node as ProseMirrorNode,
+  ResolvedPos,
+  Schema,
+} from "@milkdown/kit/prose/model";
 import { Selection, TextSelection, type Transaction } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { initProseMirrorDoc, updateYFragment, ySyncPluginKey } from "y-prosemirror";
@@ -263,7 +268,7 @@ export function domObserverOf(view: EditorView): DOMObserver {
 }
 
 /** The members of `prosemirror-view`'s `InputState`, its record of the reader's acts on the
- *  editable, that `pageSelectionProseMirrorWouldTake` and `aPressIsDown` read. */
+ *  editable, that `pageSelectionProseMirrorWouldTake` reads. */
 interface InputState {
   /** When the editable last took the focus (`handlers.focus`), by `Date.now()`. */
   readonly lastFocus: number;
@@ -273,9 +278,6 @@ interface InputState {
   /** The reader's last press of a mouse button on the editable (`handlers.mousedown`), by
    *  `Date.now()`. */
   readonly lastClick: { readonly time: number };
-  /** The press of a mouse button on the editable while the button is down: `handlers.mousedown`
-   *  makes it, and its `mouseup`, or a drag's start, ends it. Null otherwise. */
-  readonly mouseDown: object | null;
 }
 
 /** `view`'s `InputState`. `EditorView` keeps it in an `input` field its declarations leave out,
@@ -302,8 +304,10 @@ interface ViewDesc {
 interface DocView {
   /** The desc that drew `dom`, or else the one that drew its nearest ancestor that has one. */
   nearestDesc(dom: Node): ViewDesc | undefined;
-  /** 0 (`NOT_DIRTY`) except from the moment `DOMObserver.flush` marks the range a DOM change
-   *  touched (`markDirty`) until the redraw that follows draws that range again. */
+  /** 0 (`NOT_DIRTY`) while the document view draws the editor's document. Two acts raise it,
+   *  and the redraw that follows lowers it: `DOMObserver.flush` marking the range a DOM change
+   *  touched (`markDirty`), and the end of a composition marking the nodes around it
+   *  (`clearComposition`, `markParentsDirty`). */
   readonly dirty: number;
 }
 
@@ -362,7 +366,9 @@ export function readThePage(view: EditorView): void {
  *  where ProseMirror leaves it for a timer of its own (`readThePage` says when), or being applied,
  *  from the moment `flush` takes it off the queue and marks the range it touched in the document
  *  view (`markDirty`) until the redraw that follows. Meanwhile the page holds text the editor's
- *  document does not, so neither the page nor a position on it is read. */
+ *  document does not, so neither the page nor a position on it is read. The end of a composition
+ *  marks the document view too (`clearComposition`), so this also answers true from then until
+ *  that redraw. */
 function aDOMChangeIsInFlight(view: EditorView): boolean {
   if (domObserverOf(view).queue.length > 0) return true;
   return !view.isDestroyed && docViewOf(view).dirty !== 0;
@@ -385,18 +391,12 @@ export function canReadTheCaret(view: EditorView): boolean {
   return !view.isDestroyed && view.hasFocus() && !view.composing && !aDOMChangeIsInFlight(view);
 }
 
-/** Whether the reader holds a mouse button down on `view`'s editable. ProseMirror's own press
- *  handling (`MouseDown`) then decides the selection: a click's caret on `mouseup`, and a drag's
- *  range, a table's cell range among them, through the `createSelectionBetween` props. */
-export function aPressIsDown(view: EditorView): boolean {
-  return inputStateOf(view).mouseDown !== null;
-}
-
 /**
  * The page's selection where a plugin may read it now (`canReadTheCaret`) and ProseMirror would
  * take it (`pageSelectionProseMirrorWouldTake`), for the plugins that act on a caret ProseMirror
- * has not read: `./caret-on-focus.ts`, `./caret-through-their-changes.ts` and
- * `./caret-through-redraws.ts`. Undefined where there is none to take; null where the read
+ * has not read: `./caret-before-enter.ts`, `./caret-on-focus.ts`,
+ * `./caret-through-their-changes.ts` and `./caret-through-redraws.ts`. Undefined where the page
+ * shows no such selection; null where a plugin may not read the caret now, or where the read
  * threw. `pageSelectionProseMirrorWouldTake` calls the `createSelectionBetween` props, which run
  * other plugins' code; prosemirror-gapcursor's throws on a node whose content its type's rule
  * refuses (`contentMatchAt`), which the editor keeps (`relaxTableContentCheck` in
@@ -407,13 +407,28 @@ export function readTheUnreadCaret(
   view: EditorView,
   plugin: string
 ): { anchor: number; head: number } | undefined | null {
-  if (!canReadTheCaret(view)) return undefined;
+  if (!canReadTheCaret(view)) return null;
   try {
     return pageSelectionProseMirrorWouldTake(view);
   } catch (error) {
     console.warn(`${plugin}: could not read the page's selection`, error);
     return null;
   }
+}
+
+/** The selection that prosemirror-view's own `selectionBetween`, which it does not export, makes
+ *  of two positions read off the page: the one the `createSelectionBetween` props answer, else a
+ *  text selection. The props run other plugins' code, which may throw. */
+export function selectionBetween(
+  view: EditorView,
+  $anchor: ResolvedPos,
+  $head: ResolvedPos,
+  bias?: number
+): Selection {
+  return (
+    view.someProp("createSelectionBetween", (create) => create(view, $anchor, $head)) ??
+    TextSelection.between($anchor, $head, bias)
+  );
 }
 
 /** How long after the editable takes the focus ProseMirror reads a caret at the document's start
@@ -431,7 +446,8 @@ const POINTER_CARET_MS = 300;
  * to decide, and writes nothing, so a plugin that acts on the page's selection before ProseMirror
  * has read it (`./caret-through-their-changes.ts`, `./caret-before-enter.ts`,
  * `./caret-on-focus.ts`, `./caret-through-redraws.ts`) leaves alone each selection ProseMirror
- * leaves alone. Each of those plugins asks `canReadTheCaret` first.
+ * leaves alone. Each of those plugins reads it through `readTheUnreadCaret`, which asks
+ * `canReadTheCaret` first.
  *
  * The read. Undefined where the view is destroyed, or the page holds no selection with both ends
  * in the editable: ProseMirror then reads none, and a selection elsewhere on the page names no
@@ -515,9 +531,7 @@ export function pageSelectionProseMirrorWouldTake(
     const $head = doc.resolve(head);
     const inWidget = docView.nearestDesc(focusNode)?.size === 0;
     const bias = selection.head < head && !inWidget ? 1 : -1;
-    const read =
-      view.someProp("createSelectionBetween", (create) => create(view, $head, $head)) ??
-      TextSelection.between($head, $head, bias);
+    const read = selectionBetween(view, $head, $head, bias);
     if (read.eq(Selection.near(doc.resolve(0), 1))) return undefined;
   }
   return { anchor, head };

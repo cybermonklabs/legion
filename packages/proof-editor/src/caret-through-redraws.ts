@@ -1,13 +1,7 @@
-import {
-  type EditorState,
-  Plugin,
-  type Selection,
-  TextSelection,
-  type Transaction,
-} from "@milkdown/kit/prose/state";
+import { type EditorState, Plugin, type Selection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
-import { aPressIsDown, canReadTheCaret, readTheUnreadCaret } from "./progressive-build";
+import { readTheUnreadCaret, selectionBetween } from "./progressive-build";
 
 /** A caret's two ends, as positions of `state`'s document. */
 interface Caret {
@@ -19,7 +13,7 @@ interface Caret {
 const PLUGIN = "caretThroughRedrawsPlugin";
 
 /**
- * Puts back the caret the browser shows where an update of the editor wrote ProseMirror's older
+ * Puts back the caret the browser shows where a redraw of the editor wrote ProseMirror's older
  * selection over it, after the reader moved the caret and before ProseMirror read the move.
  *
  * What ProseMirror writes over. A click puts the browser's caret where the reader pressed, and the
@@ -27,18 +21,24 @@ const PLUGIN = "caretThroughRedrawsPlugin";
  * (`readThePage` in `./progressive-build.ts` says when). An update in between that redraws any
  * part of the document, such as one whose decorations changed, makes prosemirror-view write
  * `view.state.selection`, the caret from before the click, over the page's (`updateStateInner`
- * calls `selectionToDOM` once the mouse button is up). The report then finds the editor's own
- * caret, and the click is lost. `./caret-through-their-changes.ts` keeps the caret through
- * another person's change, and the build reads the page before each write of its own; this
- * keeps it through every other transaction.
+ * calls `selectionToDOM`, also while the click's button is still down: it holds back only for a
+ * press it leaves to the browser, `delaySelUpdate`). The report then finds the editor's own caret,
+ * and the click is lost.
  *
- * What this does. Before a transaction that sets no selection is drawn, it reads the page's
- * selection where that is one ProseMirror has not read and would take, and carries it through the
- * transaction's changes. Once the view has drawn the transaction, where the page no longer shows
- * that caret, ProseMirror wrote over it, and this sets it as the editor's selection, as
- * ProseMirror's own read of the page makes one (`selectionBetween`): through the
+ * Which transactions. Only those that change neither the document nor the selection: redraws of
+ * decorations, such as a mark's glow ending, the outline controls following the pointer, or
+ * another reader's caret moving (an awareness update). A transaction that changes the document -
+ * the reader's own typing, an input rule, another person's edit - leaves the caret to
+ * ProseMirror's own read of the page, and another person's edit to
+ * `./caret-through-their-changes.ts`; one that sets the selection keeps its own. A batch of
+ * transactions with either kind among them also drops any caret this holds.
+ *
+ * What this does. Before such a transaction is drawn, it reads the page's selection where that is
+ * one ProseMirror has not read and would take. Once the view has drawn the transaction, where the
+ * page no longer shows that caret, ProseMirror wrote over it, and this sets it as the editor's
+ * selection, as ProseMirror's own read of the page makes one (`selectionBetween`): through the
  * `createSelectionBetween` props, which a gap cursor and a table's cell range come from, else as
- * a text selection. A transaction that sets the selection keeps its own.
+ * a text selection.
  *
  * Why after the update, and only where it wrote. Only the update knows whether it writes a
  * selection, and an update that redraws nothing writes none: the page's caret then stays unread
@@ -50,60 +50,54 @@ const PLUGIN = "caretThroughRedrawsPlugin";
  * Why a microtask. Setting the caret dispatches, and a dispatch inside a plugin view's update would
  * give the plugin views after this one the update it starts before the one they are in. The
  * microtask runs when the script that dispatched ends, before the browser's report of the caret,
- * which comes in a task of its own. A transaction drawn before it is carried into the caret's
- * positions, and one that sets the selection decides it.
+ * which comes in a task of its own. A transaction drawn before it that changes the document or
+ * sets the selection decides the caret.
  *
  * Why the caret is read against the view's state. `pageSelectionProseMirrorWouldTake` reads
  * positions of the view's drawn document, which is `oldState`'s only in the first round of
  * `appendTransaction`, as `view.state.apply` calls it; a later round, after another plugin
- * appended a transaction, starts from a state the view has not drawn, and carries the caret the
+ * appended a transaction, starts from a state the view has not drawn, and keeps the caret the
  * first round read.
  *
  * Where it reads nothing: wherever ProseMirror's own read of the page does not decide the caret.
- * - While a DOM change is in flight, waiting in ProseMirror's DOM observer or being applied, as an
- *   input rule's transaction is, which ProseMirror dispatches inside its read of the change: the
+ * - While a DOM change is in flight, waiting in ProseMirror's DOM observer or being applied: the
  *   page then holds text the document does not, and a position read off it names another place
- *   (`canReadTheCaret`).
+ *   (`canReadTheCaret`). The transactions ProseMirror dispatches inside its read of such a change,
+ *   an input rule's among them, change the document, so this reads nothing for them in any case;
+ *   the guard is a second defence.
  * - While the reader composes (`canReadTheCaret`), and while the editor has no focus.
- * - While a mouse button is down on the editable (`aPressIsDown`): ProseMirror's press handling
- *   decides the caret on `mouseup`, and a drag's range as it goes.
  * - While the editable takes the focus. Until the script the focus came in ends, the page's
  *   selection is the one from before the focus: `EditorView.focus()` writes the selection its
  *   caller asked for only after the focus event, and a click's caret comes after it too
  *   (`./caret-on-focus.ts` waits a microtask for the same reason). A transaction a focus handler
  *   dispatches, as the reference plugins do, would otherwise take that older caret. The guard
- *   goes up in the capture phase at the editor's root, before any focus handler of the editable
- *   runs, whatever the order of the plugins whose handlers ProseMirror calls.
+ *   goes up in this plugin's own focus handler, which ProseMirror calls with the other plugins'
+ *   in the editor's order of plugins, where this one comes before the reference plugins
+ *   (`./lib.ts`). It goes down in a microtask, after ProseMirror's focus listener returns. For a
+ *   focus the browser dispatches, the browser runs microtasks after each listener, so a guard
+ *   raised from an earlier listener, such as one of the capture phase, would be down again
+ *   before ProseMirror's listener ran.
  * - Where `pageSelectionProseMirrorWouldTake` answers no selection, for the reasons it gives.
  *
  * Why the catches. `pageSelectionProseMirrorWouldTake` and the put-back call the
- * `createSelectionBetween` props, which run other plugins' code: on a throw this warns and leaves
- * the caret to ProseMirror (`readTheUnreadCaret` says which prop throws).
+ * `createSelectionBetween` props (`selectionBetween`), which run other plugins' code: on a throw
+ * this warns and leaves the caret to ProseMirror (`readTheUnreadCaret` says which prop throws).
  */
 export const caretThroughRedrawsPlugin = $prose(() => {
   let drawn: EditorView | undefined;
   let focusing = false;
-  // The page's caret, unread, carried into the state the view draws next.
+  // The page's caret, unread, held for the state the view draws next.
   let unread: Caret | undefined;
-  // The caret that state's update wrote over, carried until the microtask puts it back.
+  // The caret that state's update wrote over, held until the microtask puts it back.
   let lost: Caret | undefined;
-  const carry = (caret: Caret, transactions: readonly Transaction[], state: EditorState): Caret => {
-    const map = (pos: number) =>
-      transactions.reduce((at, transaction) => transaction.mapping.map(at), pos);
-    return { state, anchor: map(caret.anchor), head: map(caret.head) };
-  };
   const putBack = (view: EditorView) => {
     const caret = lost;
     lost = undefined;
     if (caret === undefined || view.isDestroyed || view.state !== caret.state) return;
     const { doc, tr } = caret.state;
-    const $anchor = doc.resolve(caret.anchor);
-    const $head = doc.resolve(caret.head);
     let selection: Selection;
     try {
-      selection =
-        view.someProp("createSelectionBetween", (create) => create(view, $anchor, $head)) ??
-        TextSelection.between($anchor, $head);
+      selection = selectionBetween(view, doc.resolve(caret.anchor), doc.resolve(caret.head));
     } catch (error) {
       console.warn(`${PLUGIN}: could not make the page's selection`, error);
       return;
@@ -113,22 +107,13 @@ export const caretThroughRedrawsPlugin = $prose(() => {
   return new Plugin({
     view: (view) => {
       drawn = view;
-      const root = view.root;
-      const takesTheFocus = (event: Event): void => {
-        if (event.target !== view.dom) return;
-        focusing = true;
-        queueMicrotask(() => {
-          focusing = false;
-        });
-      };
-      root.addEventListener("focus", takesTheFocus, true);
       return {
         update: (view) => {
           const caret = unread;
           unread = undefined;
-          if (caret === undefined || view.state !== caret.state || !canReadTheCaret(view)) return;
-          // The page still shows a caret ProseMirror has not read, or its read threw (null):
-          // ProseMirror reads the caret itself.
+          if (caret === undefined || view.state !== caret.state) return;
+          // A plugin may not read the caret now, or the read threw (null), or the page still
+          // shows a caret ProseMirror has not read: ProseMirror reads the caret itself.
           if (readTheUnreadCaret(view, PLUGIN) !== undefined) return;
           const { selection } = view.state;
           if (selection.anchor === caret.anchor && selection.head === caret.head) return;
@@ -136,35 +121,44 @@ export const caretThroughRedrawsPlugin = $prose(() => {
           queueMicrotask(() => putBack(view));
         },
         destroy: () => {
-          root.removeEventListener("focus", takesTheFocus, true);
           drawn = undefined;
           unread = undefined;
           lost = undefined;
         },
       };
     },
+    props: {
+      handleDOMEvents: {
+        focus: () => {
+          focusing = true;
+          queueMicrotask(() => {
+            focusing = false;
+          });
+          return false;
+        },
+      },
+    },
     appendTransaction: (transactions, oldState, newState) => {
-      const setsSelection = transactions.some((transaction) => transaction.selectionSet);
+      if (transactions.some((transaction) => transaction.docChanged || transaction.selectionSet)) {
+        unread = undefined;
+        lost = undefined;
+        return null;
+      }
+      // No transaction of the batch moved a position, so a caret held keeps its positions.
       if (lost !== undefined) {
-        lost =
-          !setsSelection && lost.state === oldState
-            ? carry(lost, transactions, newState)
-            : undefined;
+        lost = lost.state === oldState ? { ...lost, state: newState } : undefined;
       }
       const caret = unread;
       unread = undefined;
-      if (setsSelection) return null;
       if (caret !== undefined && caret.state === oldState) {
-        unread = carry(caret, transactions, newState);
+        unread = { ...caret, state: newState };
         return null;
       }
       const view = drawn;
-      if (view === undefined || focusing || view.state !== oldState || aPressIsDown(view)) {
-        return null;
-      }
+      if (view === undefined || focusing || view.state !== oldState) return null;
       const page = readTheUnreadCaret(view, PLUGIN);
       if (page === undefined || page === null) return null;
-      unread = carry({ state: oldState, ...page }, transactions, newState);
+      unread = { state: newState, ...page };
       return null;
     },
   });
