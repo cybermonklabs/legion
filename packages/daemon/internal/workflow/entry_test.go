@@ -55,7 +55,7 @@ func TestEveryPhaseStartRaisesTheRolesEntryAndWritesItsTask(t *testing.T) {
 	implementer, tester := wakeTokenOf(t, entryIssue, claim.RoleImplementer), wakeTokenOf(t, entryIssue, claim.RoleTester)
 	seedPhase(t, pool, record.PhaseRow{Issue: entryIssue, Role: claim.RoleImplementer, Claim: implementer})
 	seedPhase(t, pool, record.PhaseRow{Issue: entryIssue, Role: claim.RoleTester, Claim: tester})
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(config.DesignGateOff, nil)
 	apply := func(eventID string, fact intake.Fact) {
 		t.Helper()
 		result, err := intake.ApplyFact(ctx, pool, "fact", eventID, fact, engine, admissionStub{})
@@ -284,7 +284,7 @@ func TestTheEntryCarriesWhetherTheMoveThatRaisedItMovedBack(t *testing.T) {
 	// The tester's run as a move back left it: an entry standing at the reading this change
 	// writes, which the forward move below must not carry onto the entry it raises.
 	seedEntryRow(t, pool, claim.RoleTester, tester)
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(config.DesignGateOff, nil)
 
 	// The tester's failed verdict sends testing back to implementing, which is a move back, and
 	// the implementer's first entry is raised by it.

@@ -289,10 +289,13 @@ func TestTheGroupDefaultRunsTheDefaultSteps(t *testing.T) {
 	})
 }
 
-// An issue whose group runs the project's default steps takes no plan from its owner before its
-// first step: register_plan is answered 409 PLAN_NOT_TAKEN with the group's clause, the
-// registration stays unspent, and nothing is recorded. The control is the same issue drawn into the
-// arm whose owner gives the plan: the plan is taken.
+// An issue whose group runs the project's default steps takes no plan from its owner. The
+// generation's first version, given before the issue's first step, completes the root's design with
+// the project's default steps stored in its place: it is taken, at the owner's version and with the
+// source default, and its task runs today's steps, not the owner's. A later version that changes
+// the steps is answered 409 PLAN_NOT_TAKEN with the group's clause, the registration stays unspent,
+// and nothing is recorded. The control is the same issue drawn into the arm whose owner gives the
+// plan: the plan is taken as the owner's.
 func TestTheGroupDefaultTakesNoPlan(t *testing.T) {
 	t.Parallel()
 	t.Run("the group default takes no plan", func(t *testing.T) {
@@ -300,13 +303,23 @@ func TestTheGroupDefaultTakesNoPlan(t *testing.T) {
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Admitted)
 		drawnInto(t, pool, root.Key, "planning", "b", "default")
+		apply := applyFacts(t, pool, engine)
+		mustTake(t, "version 1", apply(planID(root.Key, root.Generation, 1),
+			ownersPlan(t, root.Key, root.Generation, 1, givenTask(t, "Build the widget.", "implementer", "reviewer"))))
 		before := planStandingOf(t, pool, engine, root.Key, root.Generation)
-		id := planID(root.Key, root.Generation, 1)
-		given := ownersPlan(t, root.Key, root.Generation, 1, givenTask(t, "Build the widget.", "implementer", "reviewer"))
+		if !reflect.DeepEqual(before.versions, []string{"1 default"}) {
+			t.Fatalf("the versions of %s = %v, want version 1 stored as the project's default steps", root.Key, before.versions)
+		}
+		if got := stepsOfTask(before.plan, before.task(t).Task); !reflect.DeepEqual(got, todaysStoredSteps) {
+			t.Fatalf("the steps of %s's task = %v, want today's default steps %v, not the owner's", root.Key, got, todaysStoredSteps)
+		}
+		rows := planRowsOf(t, pool, root.Key)
+		id := planID(root.Key, root.Generation, 2)
+		given := ownersPlan(t, root.Key, root.Generation, 2, givenTask(t, "Build the widget.", "implementer", "tester"))
 
-		assertPlanRefusal(t, pool, engine, root.Key, root.Generation, id, applyFacts(t, pool, engine)(id, given), planNotTakenOfB(root.Key), before)
-		if got := planRowsOf(t, pool, root.Key); got != [3]int{} {
-			t.Fatalf("the plan rows of %s = %v, want none: Legion records nothing when it takes no plan", root.Key, got)
+		assertPlanRefusal(t, pool, engine, root.Key, root.Generation, id, apply(id, given), planNotTakenOfB(root.Key), before)
+		if got := planRowsOf(t, pool, root.Key); got != rows {
+			t.Fatalf("the plan rows of %s = %v, want %v as they stood: Legion records nothing when it takes no plan", root.Key, got, rows)
 		}
 	})
 

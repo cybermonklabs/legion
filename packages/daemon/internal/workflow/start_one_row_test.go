@@ -85,7 +85,7 @@ func TestAStartIsOneRowThatCarriesItsTask(t *testing.T) {
 	seedTreeLifecycle(t, pool, oneStartIssue)
 	planner := wakeTokenOf(t, oneStartIssue, claim.RolePlanner)
 	seedPhase(t, pool, record.PhaseRow{Issue: oneStartIssue, Role: claim.RolePlanner, Claim: planner})
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(config.DesignGateOff, nil)
 	now := engine.now()
 
 	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: oneStartIssue, Role: claim.RolePlanner,

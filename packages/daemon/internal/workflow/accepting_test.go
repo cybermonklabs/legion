@@ -170,7 +170,7 @@ func TestTheArchitectsBackwardMoveFromAcceptingStartsThePhaseAndCountsAPass(t *t
 		t.Run(string(tc.to), func(t *testing.T) {
 			pool := migratedPool(t)
 			seedAccepting(t, pool)
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(config.DesignGateOff, nil)
 			applyRefusingNothing(t, pool, engine, rootsMoveBack(t, pool, engine, "LEGION-208", tc.to, "the evidence does not cover the migration"))
 			assertPhase(t, pool, tc.to)
 			var status string

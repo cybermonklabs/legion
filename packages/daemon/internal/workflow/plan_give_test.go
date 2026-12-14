@@ -124,7 +124,7 @@ func TestAGiveIsJudgedOnTheRecordItsSecondDeliveryReads(t *testing.T) {
 
 // A give of a plan delivered again writes nothing a second time and tells nobody a second time,
 // whatever its first delivery came to, and answers the same: a give refused for good (an issue that
-// started its work before Legion took plans), one an issue's group takes no plan for
+// started its work before Legion took plans), a later version an issue's group takes no plan for
 // (PLAN_NOT_TAKEN), one in a lingering tree, one whose first apply failed and rolled back, which
 // its second delivery takes and its third writes nothing of, one taken, and one taken before its
 // tree began to linger, which is refused TREE_LINGERING after that. Every table's rows, read before
@@ -158,11 +158,14 @@ func TestARedeliveredPlanGiveWritesNothingASecondTime(t *testing.T) {
 			},
 			[]delivery{{false, intake.PlanRefused([]plan.Refusal{intake.StartedBeforePlans("LEGION-208")})},
 				{false, intake.PlanRefused([]plan.Refusal{intake.StartedBeforePlans("LEGION-208")})}}},
-		{"PLAN_NOT_TAKEN: the issue's group takes no plan from its owner",
+		{"PLAN_NOT_TAKEN: the issue's group takes no later version from its owner",
 			func(t *testing.T, pool *pgxpool.Pool, engine *Engine) (string, intake.PlanGiven) {
 				root := stepRoot(t, pool, phase.Admitted)
 				drawnInto(t, pool, root.Key, "planning", "b", "default")
-				return planID(root.Key, root.Generation, 1), ownersPlan(t, root.Key, root.Generation, 1, widget(t))
+				mustTake(t, "version 1", applyFacts(t, pool, engine)(planID(root.Key, root.Generation, 1),
+					ownersPlan(t, root.Key, root.Generation, 1, widget(t))))
+				return planID(root.Key, root.Generation, 2), ownersPlan(t, root.Key, root.Generation, 2,
+					givenTask(t, "Build the widget.", "implementer", "tester"))
 			},
 			[]delivery{{false, planNotTakenOfB("LEGION-208")}, {false, planNotTakenOfB("LEGION-208")}}},
 		{"a plan given in a lingering tree",

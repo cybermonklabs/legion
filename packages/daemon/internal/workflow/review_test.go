@@ -51,7 +51,7 @@ func TestTheReviewEventDecidesAndTheCompletionRecordsItsFindings(t *testing.T) {
 			ctx := context.Background()
 			seedReview(t, pool, "green")
 			anEarlierReviewRead(t, pool)
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(config.DesignGateOff, nil)
 			review := func() {
 				t.Helper()
 				if _, err := intake.ApplyFact(ctx, pool, "github", "review", intake.PullRequestReview{
@@ -853,7 +853,7 @@ func TestAnApprovalStandsOnlyForTheHeadItNames(t *testing.T) {
 				verdict = ""
 			}
 			seedReview(t, pool, verdict)
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(config.DesignGateOff, nil)
 			// A head's push replaces the head before it, and a step's word for a head is the
 			// 40 hexadecimal characters the fixture seeds it as (stepHeads).
 			before := map[string]string{headTwo: headOne, headThree: headTwo}
@@ -971,7 +971,7 @@ func TestACommentLeavesTheRoundsRequestForChanges(t *testing.T) {
 	pool := migratedPool(t)
 	ctx := context.Background()
 	seedReview(t, pool, "")
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(config.DesignGateOff, nil)
 	for i, fact := range []intake.Fact{
 		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "changes_requested", CommitID: headOne, Author: testReviewApp, Body: reviewBody("rename the widget", headOne)},
 		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "commented", CommitID: headOne, Body: "one more thought"},
@@ -1002,7 +1002,7 @@ func TestAReviewFromAnEarlierRoundDeliveredAgainRecordsNothing(t *testing.T) {
 	pool := migratedPool(t)
 	ctx := context.Background()
 	seedReview(t, pool, "green")
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(config.DesignGateOff, nil)
 	requestChanges := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 10, State: "changes_requested", CommitID: headOne, Author: testReviewApp, Body: reviewBody("round 1", headOne)}
 	for i, fact := range []intake.Fact{
 		requestChanges,
@@ -1080,7 +1080,7 @@ func TestAReviewWhileHeldFromReviewingDecidesTheRound(t *testing.T) {
 			ctx := context.Background()
 			seedReview(t, pool, "green")
 			anEarlierReviewRead(t, pool)
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(config.DesignGateOff, nil)
 			for i, fact := range []intake.Fact{
 				intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleReviewer},
 				intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, State: tc.state, CommitID: headOne, Author: testReviewApp, Body: roundReviewBody(t, pool, "ses-reviewer", "the review", headOne),
@@ -2258,7 +2258,7 @@ func TestANewRoundInheritsNoRefusal(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedReviewOf(t, pool, headOne, "green")
-	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+	apply := applyFacts(t, pool, testEngine(config.DesignGateOff, nil))
 	apply("stale-approval", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "approved", CommitID: headOne,
 		Author: testReviewApp, Body: reviewBody("ship it", headEarlier), SubmittedAt: time.Date(2026, 9, 22, 23, 59, 0, 0, time.UTC)})
 	apply("request-changes", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 2, State: "changes_requested", CommitID: headOne,

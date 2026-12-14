@@ -4786,8 +4786,9 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // refuseLink).
 //
 // `approval-unread` is an approval seed whose read of Dispatch still failed at its deadline
-// (ApprovalSeed.Deadline), told to the root's architect: the tasks of its tree that wait for
-// approval keep waiting, and the reason names the read's error and what queues the read again.
+// (ApprovalSeed.Deadline), told to the root's architect (workflow's approvalUnread): the tasks of
+// its tree that wait for approval keep waiting, and the reason names the read's error and what
+// queues the read again.
 var validNoticeKinds = []NoticeKind{
 	"phase-finished", "worker-died", "worker-stalled", "worker-silent", WorkerBackgroundStalledNotice, "held",
 	"pr-blocked", "pr-merged", PRMergedIntoBaseNotice, "pr-closed-unmerged", "pull-request-missing", "message-refused",
