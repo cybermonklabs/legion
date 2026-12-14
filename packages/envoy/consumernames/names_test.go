@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -320,6 +321,9 @@ func TestAnOpenCreateYoungerThanTheSettleAgeIsWaitedFor(t *testing.T) {
 		}
 		answer := make(chan answered, 1)
 		go func() {
+			for range 100_000 {
+				runtime.Gosched()
+			}
 			sel, err := names.Select(ctx, "ses-1", h.server.create("ses-1"))
 			answer <- answered{sel, err}
 		}()
