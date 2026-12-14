@@ -1228,19 +1228,21 @@ func TestRenderPrefixesACodeSpanLineHoldingOneHTMLTag(t *testing.T) {
 // behind them keeps, and one before a tilde the run is written again for, whose every spelling
 // writes the reference. The rendering reads back as the paragraph, and a write of the markdown
 // stores that rendering rather than refusing it as a misread. A U+FEFF after the first character
-// is written as it is.
+// is written as it is. A tilde is written escaped, where main's writer wrote `&#126;` (was): both
+// spellings read back as the same literal text.
 func TestRenderWritesALeadingByteOrderMarkOfTheTextAsAReference(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name, markdown string
-		// text is the paragraph's text the markdown reads as, and want its rendering.
-		text, want string
+		// text is the paragraph's text the markdown reads as, want its rendering, and was main's
+		// rendering where it spelled the text otherwise.
+		text, want, was string
 	}{
-		{"a decimal reference", "&#65279;x", "\ufeffx", "&#xFEFF;x\n"},
-		{"a hexadecimal reference", "&#xFEFF;x", "\ufeffx", "&#xFEFF;x\n"},
-		{"two marks", "&#65279;&#65279;x", "\ufeff\ufeffx", "&#xFEFF;\ufeffx\n"},
-		{"a heading's line behind two marks", "\ufeff\ufeff# h\n", "\ufeff# h", "&#xFEFF;# h\n"},
-		{"a run written again", "&#65279;a &#126;b&#126;&#126; c", "\ufeffa ~b~~ c", "&#xFEFF;a &#126;b&#126;&#126; c\n"},
+		{"a decimal reference", "&#65279;x", "\ufeffx", "&#xFEFF;x\n", ""},
+		{"a hexadecimal reference", "&#xFEFF;x", "\ufeffx", "&#xFEFF;x\n", ""},
+		{"two marks", "&#65279;&#65279;x", "\ufeff\ufeffx", "&#xFEFF;\ufeffx\n", ""},
+		{"a heading's line behind two marks", "\ufeff\ufeff# h\n", "\ufeff# h", "&#xFEFF;# h\n", ""},
+		{"a run written again", "&#65279;a &#126;b&#126;&#126; c", "\ufeffa ~b~~ c", "&#xFEFF;a \\~b\\~\\~ c\n", "&#xFEFF;a &#126;b&#126;&#126; c\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			doc, err := Parse(test.markdown)
@@ -1263,6 +1265,12 @@ func TestRenderWritesALeadingByteOrderMarkOfTheTextAsAReference(t *testing.T) {
 				t.Fatalf("ParseRendering(%q) reads %d blocks, the first a %s holding %q, want one paragraph holding %q",
 					rendering, len(back.Children), back.Children[0].Type, TextContent(back.Children[0]), test.text)
 			}
+			if test.was != "" {
+				if before, err := ParseRendering(test.was); err != nil || !before.Equal(back) {
+					t.Fatalf("ParseRendering(%q) of main's spelling reads %s (%v), want the reading of %q, %s",
+						test.was, readingSummary(before), err, rendering, readingSummary(back))
+				}
+			}
 			_, read, err := ParseWritten(test.markdown, nil)
 			if err != nil {
 				t.Fatalf("ParseWritten(%q): %v, want the write accepted", test.markdown, err)
@@ -1279,14 +1287,16 @@ func TestRenderWritesALeadingByteOrderMarkOfTheTextAsAReference(t *testing.T) {
 // one inside a paragraph's text, at the start of a second paragraph's text, whose run is read back
 // for its tilde, and at the start of the text of a document's first block where that block opens
 // with front matter, a heading's marker or a list's marker. A write of each stores that rendering.
+// The tilde is written escaped, where main's writer wrote it as it is (was): both spellings read
+// back as the same literal text.
 func TestRenderWritesAByteOrderMarkPastTheRenderingsStartAsItIs(t *testing.T) {
 	t.Parallel()
-	for _, test := range []struct{ name, markdown, want string }{
-		{"inside a paragraph", "a&#65279;b", "a\ufeffb\n"},
-		{"a second paragraph", "first\n\n&#65279;x~", "first\n\n\ufeffx~\n"},
-		{"a heading", "# &#65279;h", "# \ufeffh\n"},
-		{"a list item", "- &#65279;x", "- \ufeffx\n"},
-		{"after front matter", "---\ntitle: t\n---\n\n&#65279;x", "---\ntitle: t\n---\n\n\ufeffx\n"},
+	for _, test := range []struct{ name, markdown, want, was string }{
+		{"inside a paragraph", "a&#65279;b", "a\ufeffb\n", ""},
+		{"a second paragraph", "first\n\n&#65279;x~", "first\n\n\ufeffx\\~\n", "first\n\n\ufeffx~\n"},
+		{"a heading", "# &#65279;h", "# \ufeffh\n", ""},
+		{"a list item", "- &#65279;x", "- \ufeffx\n", ""},
+		{"after front matter", "---\ntitle: t\n---\n\n&#65279;x", "---\ntitle: t\n---\n\n\ufeffx\n", ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			doc, err := Parse(test.markdown)
@@ -1295,6 +1305,12 @@ func TestRenderWritesAByteOrderMarkPastTheRenderingsStartAsItIs(t *testing.T) {
 			}
 			if rendering := mustRender(t, doc); rendering != test.want || strings.Contains(rendering, "&#xFEFF;") {
 				t.Fatalf("Render() of %q = %q, want %q, the U+FEFF written as it is", test.markdown, rendering, test.want)
+			}
+			if test.was != "" {
+				if before, err := Parse(test.was); err != nil || !before.Equal(doc) {
+					t.Fatalf("Parse(%q) of main's spelling reads %s (%v), want %s",
+						test.was, readingSummary(before), err, readingSummary(doc))
+				}
 			}
 			_, read, err := ParseWritten(test.markdown, nil)
 			if err != nil {

@@ -112,15 +112,18 @@ interface DirectiveBlock {
 }
 
 /**
- * Per parse, what this module follows across the lines of one document. Only this module reads or
- * writes it: the depths the lines of a parse stand inside, which the two modules count
- * differently over the same lines, are ./block-nesting.ts's record, written once per line through
- * `recordDirectivesAround` and `recordContinued` and read through `directivesAround` and
- * `blocksAround` (sjawhar/legion#2519).
+ * Per parse, what this module follows across the lines of one document. Only this module writes
+ * it, and others read `unopened` through `unopenedOpenings`: the depths the lines of a parse stand
+ * inside, which the two modules count differently over the same lines, are ./block-nesting.ts's
+ * record, written once per line through `recordDirectivesAround` and `recordContinued` and read
+ * through `directivesAround` and `blocksAround` (sjawhar/legion#2519).
  */
 interface DirectiveParse {
   openDirectives: number;
   reachedClosedDirective: number;
+  /** Where each opening starts that its label, its attributes or the text after them kept from
+   *  opening. */
+  unopened?: Set<number>;
 }
 
 const parses = new WeakMap<ParseContext, DirectiveParse>();
@@ -132,6 +135,15 @@ function directiveParse(context: TokenizeContext): DirectiveParse {
     parses.set(context.parser, parse);
   }
   return parse;
+}
+
+const NO_OPENINGS: ReadonlySet<number> = new Set();
+
+/** The offsets where `parser`'s parse tried a typed block's opening, `:::` and a name, that what
+ *  followed the name on its line kept from opening: a label or attributes that do not read, or
+ *  text after them. The document service refuses such a line as a malformed directive. */
+export function unopenedOpenings(parser: ParseContext | undefined): ReadonlySet<number> {
+  return (parser === undefined ? undefined : parses.get(parser)?.unopened) ?? NO_OPENINGS;
 }
 
 /**
@@ -617,7 +629,12 @@ function tokenizeDirectiveContainerStart(
   }
 
   function openAfter(code: Code): State | undefined {
-    if (code !== null && !markdownLineEnding(code)) return nok(code);
+    if (code !== null && !markdownLineEnding(code)) {
+      const parse = directiveParse(self);
+      parse.unopened ??= new Set();
+      parse.unopened.add(opener.start.offset);
+      return nok(code);
+    }
     if (blocks > maxBlockNesting) {
       // A bare `:::name` with no `{…}` is a malformed directive to the document service rather than
       // a typed block opener: still refuse to open a container past the bound, without claiming the

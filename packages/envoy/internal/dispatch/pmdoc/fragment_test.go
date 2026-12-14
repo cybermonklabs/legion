@@ -499,12 +499,13 @@ func TestASearchSnippetsTreeMarksEachMatchItsHitsTreeMarks(t *testing.T) {
 	}
 }
 
-// A match the whole hit's tree marks none of asks nothing of the answer. Below, the whole hit
-// reads `![zqai][r]` with its definition, as an image whose alt text is zqai, which no tree marks,
+// A display reads a text holding a link reference definition one top-level span at a time, so the
+// definition `[r]: /p.png` is drawn as its literal text and `![zqai][r]`, read apart from it, as
+// text holding the match, which the tree marks. Below, the whole hit holds that image reference
 // beside a fenced block whose language holds a character reference, `&amp;`, which the editor's
-// parser decodes. The cut, from the definition `[r]: /p.png` on, reads the same image, so its tree
-// marks as many matches as the whole hit's, none, and the snippet is the cut.
-func TestASearchSnippetsMatchInAnImagesAltTextAsksNothingOfTheAnswer(t *testing.T) {
+// parser decodes and reads as a code block. The cut, from the definition on, reads the same way,
+// so its tree marks the match as the whole hit's does, and the snippet is the cut.
+func TestASearchSnippetMarksAMatchInAnImageReferenceReadApartFromItsDefinition(t *testing.T) {
 	t.Parallel()
 	marked := snippetStart + "zqai" + snippetStop
 	source := "Before" + short + "\n\n[r]: /p.png\n\n![zqai][r]" + short + "\n\n```&amp;\nx\n```"
@@ -514,12 +515,12 @@ func TestASearchSnippetsMatchInAnImagesAltTextAsksNothingOfTheAnswer(t *testing.
 		t.Errorf("SearchSnippet(%q, %q) = %q, want %q", headline, source, got, want)
 	}
 	whole := DisplaySnippetJSON(strings.Replace(source, "![zqai]", "!["+marked+"]", 1), snippetStart, snippetStop, DisplayLatest)
-	if _, highlighted := readHTMLSnippet(t, whole); len(highlighted) != 0 {
-		t.Errorf("the whole hit's tree %s marks %q, want none", whole, highlighted)
+	if _, highlighted := readHTMLSnippet(t, whole); !slices.Equal(highlighted, []string{"zqai"}) {
+		t.Errorf("the whole hit's tree %s marks %q, want zqai", whole, highlighted)
 	}
 	tree := DisplaySnippetJSON(got, snippetStart, snippetStop, DisplayLatest)
-	if text, highlighted := readHTMLSnippet(t, tree); len(highlighted) != 0 || strings.Contains(text, "zqai") {
-		t.Errorf("SearchSnippet(%q, %q) = %q, whose tree %s reads %q marking %q, want the image and no mark", headline, source, got, tree, text, highlighted)
+	if _, highlighted := readHTMLSnippet(t, tree); !slices.Equal(highlighted, []string{"zqai"}) {
+		t.Errorf("SearchSnippet(%q, %q) = %q, whose tree %s marks %q, want zqai", headline, source, got, tree, highlighted)
 	}
 }
 

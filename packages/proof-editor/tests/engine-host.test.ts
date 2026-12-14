@@ -590,6 +590,33 @@ test("a strict read the reader refuses answers the refusal", async () => {
   );
 });
 
+test("a strict read refuses a typed block's opening its attributes keep from opening", async () => {
+  const host = createEngineHost(serverBlockSchema);
+  await host.ready;
+  const malformed =
+    "typed block directives use :::name{...}; Pandoc fenced divs and malformed directives are not supported";
+  for (const [markdown, line] of [
+    ...["#", '#a"b', "#a'b", "#a<b", "#a=b", "#a`b", 'id="a', 'id="a"b'].map(
+      (attributes) => [`:::callout{${attributes}}\nBody.\n:::\n`, 1] as const
+    ),
+    [':::callout{kind="note"} x}\nBody.\n:::\n', 1],
+    ["   :::callout{#}\n", 1],
+    ["- :::callout{#}\n  Body.\n", 1],
+    ['> :::callout{id="a}\n', 1],
+    ["x[^f]\n\n[^f]: :::callout{#}\n", 3],
+  ] as const) {
+    expect(
+      answered(host.call({ op: "read", markdown, policy: strict }), "refusal").refusal,
+      markdown
+    ).toEqual({ message: `line ${line}: ${malformed}`, line });
+  }
+  // A valid opening opens, and no opening is tried after an unclosed front matter opener, where
+  // the opening's line is the paragraph's text the reader takes.
+  for (const markdown of [':::callout{id="a"}\nBody.\n:::\n', "---\n- a\n\n:::callout{#a}\n"]) {
+    answered(host.call({ op: "read", markdown, policy: strict }), "doc");
+  }
+});
+
 test("a live read draws what the read-only read draws and keeps the server's attributes", async () => {
   const host = createEngineHost(serverBlockSchema);
   await host.ready;
