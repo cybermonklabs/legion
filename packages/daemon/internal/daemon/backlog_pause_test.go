@@ -331,6 +331,10 @@ func TestBacklogAgainBeforeHeldTodoPromotionStillClosesPod(t *testing.T) {
 	rig.dispatch.issue = childAt("backlog", 5)
 	rig.apply("backlog-again-before-promotion", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated",
 		Status: "backlog", Title: doorChild, Parent: doorRoot, Rank: "V"})
+	var closes []int64
+	if err := rig.pool.QueryRow(rig.ctx, `select coalesce(array_agg(id), '{}') from outbox where issue = $1 and kind = $2`, doorChild, string(record.OutboxKindIssueSuspend)).Scan(&closes); err != nil || !slices.Equal(closes, []int64{closeID}) {
+		t.Errorf("closes after the second backlog = %v, %v; want only the original close %d", closes, err, closeID)
+	}
 	if _, err := rig.pool.Exec(rig.ctx, `update outbox set next_at = now() where issue = $1`, doorChild); err != nil {
 		t.Fatal(err)
 	}
