@@ -375,7 +375,11 @@ func landingFrames(t *testing.T, base []byte) (late, early []byte) {
 // landedItemRepaired is whether doc's first item starts with an empty paragraph that carries a
 // block ID and then the bullet list the landing put at its start.
 func landedItemRepaired(doc *crdt.Doc) bool {
-	list, ok := doc.GetXmlFragment(fragmentName).Children()[1].(*crdt.YXmlElement)
+	children := doc.GetXmlFragment(fragmentName).Children()
+	if len(children) < 2 {
+		return false
+	}
+	list, ok := children[1].(*crdt.YXmlElement)
 	if !ok || len(list.Children()) == 0 {
 		return false
 	}
