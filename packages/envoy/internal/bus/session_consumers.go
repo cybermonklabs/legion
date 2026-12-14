@@ -487,8 +487,9 @@ type SessionConsumerStart struct {
 	// stream's last sequence + 1 as the create read it: a start past that is created at the
 	// stream's first sequence instead, and that clamped start is the one reported here (create).
 	StartSeq uint64
-	// Gap is set when StartSeq is below the stream's first sequence: messages the consumer would
-	// have delivered from StartSeq have aged out of the stream or been discarded.
+	// Gap is set when messages the consumer would have delivered from its start have aged out of
+	// the stream or been discarded: StartSeq is below the stream's first sequence, or, for a
+	// consumer a restart kept that has delivered nothing, the start it was created at is (keptGap).
 	Gap bool
 	// StreamID is the stream's identity (StreamIDMetadataKey) as the call read it, when it created
 	// the consumer; "" when the stream carries none.
@@ -548,37 +549,73 @@ func (s *SessionConsumers) ensure(ctx context.Context, sessionID string, subject
 	if s.fresh != nil {
 		return s.freshEnsure(ctx, sessionID, subjects, startSeq, wasStopped)
 	}
+	for attempt := 0; ; attempt++ {
+		found, create, err := s.ensureFixed(ctx, sessionID, subjects, consumerStart{seq: startSeq, caller: true, afterStop: wasStopped})
+		if create == nil || err != nil {
+			return found, err
+		}
+		created, err := s.sendCreate(ctx, create)
+		// A consumer that appeared since the info, created by another call, is updated instead.
+		if errors.Is(err, jetstream.ErrConsumerExists) && attempt == 0 {
+			continue
+		}
+		return created, err
+	}
+}
+
+// EnsurePlanned is Ensure, and with wasStopped EnsureAfterStop, that sends no create: where the
+// stream holds no consumer of sessionID it answers the create it fixed (SessionConsumerCreate),
+// whose start and gap are read as Ensure reads them, for the caller to send (Create). A consumer
+// the stream holds is updated as Ensure updates it, and create is nil then. kept, when above 0, is
+// the start an earlier create of this session was planned at and did not land: the create is
+// planned there, as a pending start a restart left is (RestartAtFloor), with no resume record
+// read to lower it, since a session that was answered that start is owed every message from it;
+// a pending start comes first, being the floor of a consumer that stood since. In the fresh mode
+// it is Ensure, and create is always nil.
+func (s *SessionConsumers) EnsurePlanned(ctx context.Context, sessionID string, subjects []string, startSeq uint64, wasStopped bool, kept uint64) (found SessionConsumerStart, create *SessionConsumerCreate, err error) {
+	if s.fresh != nil {
+		found, err = s.freshEnsure(ctx, sessionID, subjects, startSeq, wasStopped)
+		return found, nil, err
+	}
+	start := consumerStart{seq: startSeq, caller: true, afterStop: wasStopped}
+	if kept > 0 {
+		start = consumerStart{seq: kept}
+	}
+	return s.ensureFixed(ctx, sessionID, subjects, start)
+}
+
+// ensureFixed is Ensure's work in the fixed mode short of the create: it updates the consumer
+// the stream holds, or plans the create of one it does not hold at start (planCreate), or at the
+// start a restart left pending.
+func (s *SessionConsumers) ensureFixed(ctx context.Context, sessionID string, subjects []string, start consumerStart) (SessionConsumerStart, *SessionConsumerCreate, error) {
 	name, filters, err := sessionConsumerTarget(sessionID, subjects)
 	if err != nil {
-		return SessionConsumerStart{}, err
+		return SessionConsumerStart{}, nil, err
 	}
-	for attempt := 0; ; attempt++ {
-		info, err := s.info(ctx, name)
-		if errors.Is(err, ErrSessionConsumerNotFound) {
-			start := consumerStart{seq: startSeq, caller: true, afterStop: wasStopped}
-			if pending, ok := s.pendingStart(name); ok {
-				start.seq, start.caller = pending, false
-			}
-			created, err := s.create(ctx, sessionID, name, filters, start)
-			// A consumer that appeared since the info, created by another call, is updated instead.
-			if errors.Is(err, jetstream.ErrConsumerExists) && attempt == 0 {
-				continue
-			}
-			if err == nil {
-				s.setPendingStart(name, 0)
-			}
-			return created, err
+	info, err := s.info(ctx, name)
+	if errors.Is(err, ErrSessionConsumerNotFound) {
+		if pending, ok := s.pendingStart(name); ok {
+			start = consumerStart{seq: pending}
 		}
-		if err != nil {
-			return SessionConsumerStart{}, err
-		}
-		// The consumer exists, so it holds its own position: the delete of a restart's call that
-		// failed never reached the server, or its create did. Its start is the sequence it was
-		// created at, which the caller records for the durable path (SessionConsumerStart).
-		s.setPendingStart(name, 0)
-		changed, err := s.update(ctx, sessionID, name, info, filters)
-		return SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: info.Config.OptStartSeq, AckFloor: ackFloor(info), Updated: changed}, err
+		create, err := s.planCreate(ctx, sessionID, name, filters, start)
+		return SessionConsumerStart{}, create, err
 	}
+	if err != nil {
+		return SessionConsumerStart{}, nil, err
+	}
+	// The consumer exists, so it holds its own position: the delete of a restart's call that
+	// failed never reached the server, or its create did. Its start is the sequence it was
+	// created at, which the caller records for the durable path (SessionConsumerStart).
+	s.setPendingStart(name, 0)
+	changed, err := s.update(ctx, sessionID, name, info, filters)
+	return SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: info.Config.OptStartSeq, AckFloor: ackFloor(info), Updated: changed}, nil, err
+}
+
+// Create sends create, the create EnsurePlanned fixed, and answers its start once the server has
+// confirmed it, as Ensure answers a create. A consumer another call created since the plan's read
+// is jetstream.ErrConsumerExists.
+func (s *SessionConsumers) Create(ctx context.Context, create *SessionConsumerCreate) (SessionConsumerStart, error) {
+	return s.sendCreate(ctx, create)
 }
 
 // UpdateFilter makes the existing consumer of sessionID filter on what subjects reduce to, keeping
@@ -825,7 +862,18 @@ func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name stri
 		return SessionConsumerStart{}, false, err
 	}
 	s.setPendingStart(name, 0)
-	return SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1}, true, nil
+	return SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: startSeq, Gap: keptGap(info, startSeq, state), StreamID: state.id, AckFloor: startSeq - 1}, true, nil
+}
+
+// keptGap reports whether a consumer kept at startSeq (keepAtFloor, KeepListed) has a gap on the
+// stream read state: startSeq is below the stream's first sequence, or the consumer has delivered
+// nothing and was created at a start below it. nats-server moves the start of a consumer created
+// below the stream's first sequence up to that sequence and sets its ack floor to the sequence
+// before it (server/consumer.go v2.15.1, selectStartingSeqNo), so the floor alone hides that the
+// messages from the start the consumer was created at had aged out before it was: a create sent
+// after its start was fixed (EnsurePlanned) can land so.
+func keptGap(info *jetstream.ConsumerInfo, startSeq uint64, state sessionStreamState) bool {
+	return startSeq < state.firstSeq || (info.Delivered.Consumer == 0 && info.Config.OptStartSeq < state.firstSeq)
 }
 
 // pastStreamEnd reports whether stream sequence seq is past the sequence after the stream's last,
@@ -1320,7 +1368,7 @@ func (s *SessionConsumers) KeepListed(ctx context.Context, sessionID string, sub
 	if startSeq > state.lastSeq+1 {
 		return SessionConsumerStart{}, false, nil
 	}
-	return SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1}, true, nil
+	return SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: startSeq, Gap: keptGap(info, startSeq, state), StreamID: state.id, AckFloor: startSeq - 1}, true, nil
 }
 
 // StreamID returns the stream's identity, its StreamIDMetadataKey metadata, which a relay frame
@@ -1696,16 +1744,46 @@ type consumerStart struct {
 // deleted and whose resume record still matches the stream starts at that floor plus one and is
 // handed nothing it had acked.
 func (s *SessionConsumers) create(ctx context.Context, sessionID, name string, filters []string, start consumerStart) (SessionConsumerStart, error) {
-	state, err := s.streamState(ctx)
+	create, err := s.planCreate(ctx, sessionID, name, filters, start)
 	if err != nil {
 		return SessionConsumerStart{}, err
+	}
+	return s.sendCreate(ctx, create)
+}
+
+// SessionConsumerCreate is a create of a session's consumer whose start create's reads fixed and
+// that is not sent yet (EnsurePlanned): Start is what the create answers once the server confirms
+// it (Create), but for its CreatedAt, which only that answer carries.
+type SessionConsumerCreate struct {
+	Start     SessionConsumerStart
+	sessionID string
+	config    jetstream.ConsumerConfig
+	// lowered, asked, floor and recordStream say that a caller's start asked was lowered to the
+	// floor plus one of the resume record of stream recordStream; clamped, unclamped and bound that
+	// a start past the end was clamped to bound's first sequence. The create writes each line once
+	// the server confirms it (sendCreate).
+	lowered      bool
+	asked        uint64
+	floor        uint64
+	recordStream string
+	clamped      bool
+	unclamped    uint64
+	bound        sessionStreamState
+}
+
+// planCreate is create's reads: it fixes the start and the gap of consumer name's create and sends
+// nothing that creates it.
+func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name string, filters []string, start consumerStart) (*SessionConsumerCreate, error) {
+	state, err := s.streamState(ctx)
+	if err != nil {
+		return nil, err
 	}
 	var floor uint64
 	var recorded bool
 	startSeq := start.seq
 	if startSeq == 0 || start.caller {
 		if floor, recorded, err = s.resumeFloor(ctx, sessionID, state.id); err != nil {
-			return SessionConsumerStart{}, err
+			return nil, err
 		}
 	}
 	asked, lowered := startSeq, false
@@ -1721,7 +1799,7 @@ func (s *SessionConsumers) create(ctx context.Context, sessionID, name string, f
 		startSeq = state.firstStart()
 	default:
 		if startSeq, err = s.firstOwnMessage(ctx, sessionID, state.lastSeq+1); err != nil {
-			return SessionConsumerStart{}, err
+			return nil, err
 		}
 	}
 	// bound is the stream read the start is held to (pastStreamEnd): state, or a read that began
@@ -1729,7 +1807,7 @@ func (s *SessionConsumers) create(ctx context.Context, sessionID, name string, f
 	unclamped := startSeq
 	bound, clamped, err := s.pastStreamEnd(ctx, state, startSeq)
 	if err != nil {
-		return SessionConsumerStart{}, err
+		return nil, err
 	}
 	if clamped {
 		startSeq = bound.firstStart()
@@ -1740,6 +1818,18 @@ func (s *SessionConsumers) create(ctx context.Context, sessionID, name string, f
 		OptStartSeq:   startSeq,
 	}
 	s.applySettings(&config, filters)
+	return &SessionConsumerCreate{
+		Start:     SessionConsumerStart{Name: name, Created: true, StartSeq: startSeq, Gap: startSeq < bound.firstSeq, StreamID: bound.id, AckFloor: startSeq - 1},
+		sessionID: sessionID, config: config,
+		lowered: lowered, asked: asked, floor: floor, recordStream: state.id,
+		clamped: clamped, unclamped: unclamped, bound: bound,
+	}, nil
+}
+
+// sendCreate sends the create planCreate fixed, and once the server has confirmed it logs what
+// was done to its start and clears any start a restart left pending for the consumer.
+func (s *SessionConsumers) sendCreate(ctx context.Context, create *SessionConsumerCreate) (SessionConsumerStart, error) {
+	name, sessionID, start := create.config.Durable, create.sessionID, create.Start
 	s.pendingMu.Lock()
 	fault := s.createFault
 	s.pendingMu.Unlock()
@@ -1748,26 +1838,28 @@ func (s *SessionConsumers) create(ctx context.Context, sessionID, name string, f
 			return SessionConsumerStart{}, err
 		}
 	}
-	info, err := s.upsert(ctx, name, config, "create")
+	info, err := s.upsert(ctx, name, create.config, "create")
 	if err != nil {
 		return SessionConsumerStart{}, err
 	}
-	if lowered {
+	s.setPendingStart(name, 0)
+	if create.lowered {
 		s.logger.Info("session consumer created at its resume record's floor, below the start the caller asked",
 			slog.String("session_id", sessionID),
-			slog.Uint64("asked_start", asked),
-			slog.Uint64("record_floor", floor),
-			slog.String("stream_id", state.id))
+			slog.Uint64("asked_start", create.asked),
+			slog.Uint64("record_floor", create.floor),
+			slog.String("stream_id", create.recordStream))
 	}
-	if clamped {
+	if create.clamped {
 		s.logger.Warn("session consumer start past the stream's end, created at the stream's first sequence",
 			slog.String("session_id", sessionID),
-			slog.Uint64("asked_start", unclamped),
-			slog.Uint64("stream_last_seq", bound.lastSeq),
-			slog.String("stream_id", bound.id),
-			slog.Uint64("consumer_start", startSeq))
+			slog.Uint64("asked_start", create.unclamped),
+			slog.Uint64("stream_last_seq", create.bound.lastSeq),
+			slog.String("stream_id", create.bound.id),
+			slog.Uint64("consumer_start", start.StartSeq))
 	}
-	return SessionConsumerStart{Name: name, CreatedAt: info.Created, Created: true, StartSeq: startSeq, Gap: startSeq < bound.firstSeq, StreamID: bound.id, AckFloor: startSeq - 1}, nil
+	start.CreatedAt = info.Created
+	return start, nil
 }
 
 // firstOwnMessage is the first sequence the stream holds on sessionID's own agent subject, in

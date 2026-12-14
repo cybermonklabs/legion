@@ -114,15 +114,33 @@ func (s *KnownSessions) Read(ctx context.Context, sessionID string) (KnownSessio
 // writes nothing and answers ErrKnownSessionsUnavailable. A nil store, the listener's that could
 // build no JetStream context at all and a test's, answers nil, as every one of its writes does.
 func (s *KnownSessions) RecordRegistrationWithin(ctx context.Context, admission Admission, record KnownSession) error {
+	return s.recordRegistration(ctx, ctx, admission, record, false)
+}
+
+// RecordRegistrationAgainWithin is RecordRegistrationWithin for the retry of a registration's
+// write that no answer settled (cmd/listener's recordRegistration): that write may have landed,
+// and moved the record past the admission's revision, so a compare-and-swap this retry loses is
+// read against the record the bucket's leader holds, as any other failure is, rather than
+// answered ErrPrincipalUnrecorded and ErrRecordWrittenSince. A leader naming this registration's
+// principal, recorded, is ErrRecordStands wrapping that lost compare-and-swap. The write stays a
+// compare-and-swap at the admission's revision, so a record another registration wrote since is
+// still left as it is. The write is made within write and the leader read within read, so a write
+// that runs out leaves that read the time read has past it.
+func (s *KnownSessions) RecordRegistrationAgainWithin(write, read context.Context, admission Admission, record KnownSession) error {
+	return s.recordRegistration(write, read, admission, record, true)
+}
+
+func (s *KnownSessions) recordRegistration(write, read context.Context, admission Admission, record KnownSession, again bool) error {
 	if admission.notOpen {
 		return ErrKnownSessionsUnavailable
 	}
 	record.PrincipalRecorded = true
-	err := s.writeWithin(ctx, record, true, &admission)
-	if err == nil || errors.Is(err, ErrPrincipalUnrecorded) || errors.Is(err, ErrKnownSessionsUnavailable) {
+	err := s.writeWithin(write, record, true, &admission)
+	lostSwap := again && errors.Is(err, ErrRecordWrittenSince)
+	if err == nil || (errors.Is(err, ErrPrincipalUnrecorded) && !lostSwap) || errors.Is(err, ErrKnownSessionsUnavailable) {
 		return err
 	}
-	held, readErr := s.leaderRecordOf(ctx, record.SessionID, record.Principal)
+	held, readErr := s.leaderRecordOf(read, record.SessionID, record.Principal)
 	switch {
 	case readErr != nil:
 		return fmt.Errorf("%w: the leader read after the failed write: %w (the write: %v)", ErrPrincipalUnrecorded, readErr, err)

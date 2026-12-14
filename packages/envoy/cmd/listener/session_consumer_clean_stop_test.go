@@ -65,11 +65,19 @@ func stopSession(t *testing.T, mux *http.ServeMux, sessionID, query string) *htt
 // returns, since the count is kept under a mutex and its end closes a channel (inflight.wait), so
 // a write the test makes after it cannot race the delete. It never calls
 // sessionDelivery.awaitDeletes, which also stops later deletes from starting. A nil delivery, or
-// one with no session consumers, starts no delete, so the wait returns at once.
+// one with no session consumers, starts no delete, so the wait returns at once. It waits the same
+// way for the consumer creates registrations left running (sessionDelivery.sendCreate), whose
+// landing steps read the same handle, hooks and connection (landCreate).
 func awaitConsumerDeletes(t testing.TB, delivery *sessionDelivery, before string) {
 	t.Helper()
-	if delivery != nil && !delivery.deletes.wait(testwait.Context(t)) {
+	if delivery == nil {
+		return
+	}
+	if !delivery.deletes.wait(testwait.Context(t)) {
 		t.Fatalf("a consumer delete of the listener was still running at the shared give-up, before %s", before)
+	}
+	if !delivery.creates.work.wait(testwait.Context(t)) {
+		t.Fatalf("a consumer create of the listener was still running at the shared give-up, before %s", before)
 	}
 }
 

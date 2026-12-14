@@ -98,7 +98,7 @@ func TestARegistrationReadsItsConsumerAgainAfterALeaderlessAnswer(t *testing.T) 
 		if err := json.Unmarshal([]byte(consumerRegistration(sessionID, "epoch-1")), &registration); err != nil {
 			t.Fatalf("decode the registration: %v", err)
 		}
-		outcome, refusal, unlock := rig.deps.consumers.consumerFor(ctx, registration, []string{contracts.LegacyAgentSubject(sessionID)}, false)
+		outcome, refusal, unlock := rig.deps.consumers.consumerFor(ctx, rig.deps, registration, []string{contracts.LegacyAgentSubject(sessionID)}, false)
 		unlock()
 		if refusal == nil || outcome.answer != nil {
 			t.Fatalf("the registration whose every read was answered 10008 = %+v, refusal %+v; want a refusal", outcome, refusal)
@@ -127,19 +127,20 @@ var leaderlessCreateAnswer = []byte(`{"type":"io.nats.jetstream.api.v1.consumer_
 // filter may be on the consumer (deliveryRefusal.filtered), so the registration settles it against
 // the bucket's row, whatever that later call's own answer was. The relay in front of the session
 // consumers' connection drops the first create, so the server never sees it, and the row answers it
-// 10008 on its reply subject, as such a member would. In the second row the read after it is
-// answered 10008 too (SetInfoFault), and the registration's context ends there.
+// 10008 on its reply subject, as such a member would. In the second row the server refuses the
+// create sent again (SetCreateFault), and the read of the consumer that create's unknown first
+// answer calls for (sessionDelivery.createConsumer) is answered 10008 too (SetInfoFault).
 func TestARegistrationWhoseCreateIsAnsweredLeaderlessCountsItAsMaybeWritten(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		sessionID string
-		// laterReadFails answers the read after the 10008 create 10008 too, and ends the
-		// registration's context there.
+		// laterReadFails refuses the create sent after the 10008 answer, and answers the read
+		// after it 10008 too.
 		laterReadFails bool
 	}{
 		{name: "a later create is answered", sessionID: "ses_leaderless_create_then_answered"},
-		{name: "a later read is answered 10008 as the budget ends", sessionID: "ses_leaderless_create_then_refused", laterReadFails: true},
+		{name: "a later create is refused and the read after it answered 10008", sessionID: "ses_leaderless_create_then_refused", laterReadFails: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -203,25 +204,33 @@ func TestARegistrationWhoseCreateIsAnsweredLeaderlessCountsItAsMaybeWritten(t *t
 				return
 			}
 
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
 			consumers := rig.deps.consumers.consumers
-			var reads atomic.Int32
+			var reads, creates atomic.Int32
 			consumers.SetInfoFault(func(name string) error {
 				if name != consumer || reads.Add(1) < 2 {
 					return nil
 				}
-				cancel()
 				return leaderlessRead(name)
 			})
-			t.Cleanup(func() { consumers.SetInfoFault(nil) })
+			consumers.SetCreateFault(func(name string) error {
+				if name != consumer || creates.Add(1) < 2 {
+					return nil
+				}
+				return fmt.Errorf("bus: create session consumer %s: %w", name, &jetstream.APIError{
+					Code: http.StatusBadRequest, ErrorCode: 10013, Description: "consumer name already in use",
+				})
+			})
+			t.Cleanup(func() {
+				consumers.SetInfoFault(nil)
+				consumers.SetCreateFault(nil)
+			})
 			var registration listenerwire.SubscribeRequest
 			if err := json.Unmarshal([]byte(body), &registration); err != nil {
 				t.Fatalf("decode the registration: %v", err)
 			}
 			refused := make(chan *deliveryRefusal, 1)
 			go func() {
-				outcome, refusal, unlock := rig.deps.consumers.consumerFor(ctx, registration, []string{contracts.LegacyAgentSubject(tc.sessionID)}, false)
+				outcome, refusal, unlock := rig.deps.consumers.consumerFor(t.Context(), rig.deps, registration, []string{contracts.LegacyAgentSubject(tc.sessionID)}, false)
 				unlock()
 				if outcome.answer != nil {
 					refusal = nil

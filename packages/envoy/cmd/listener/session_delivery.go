@@ -148,6 +148,13 @@ type sessionDeliveryOutcome struct {
 	// heard is the registration's mark (sessionDelivery.mark), taken once its topics were stored
 	// and its consumer created or updated, when the session is relayed.
 	heard uint64
+	// creating is set when the session's consumer is still being created (sendCreate): the
+	// answer's start and gap are the create's, and the create's own landing steps make the repair
+	// and start the relay (landCreate), so the registration makes neither.
+	creating bool
+	// warning is the answer's warning that an earlier create of the session's consumer did not
+	// land, when this registration creates it again (failedCreateWarning).
+	warning string
 }
 
 // relayed reports whether the session's entry records consumer delivery (session.DeliveryConsumer):
@@ -305,6 +312,9 @@ type sessionDelivery struct {
 	deleteMu   sync.Mutex
 	deletes    inflight
 	deletesOff bool
+	// creates is the consumer creates registrations sent that have not run their landing steps,
+	// and the start of each that did not land (session_create.go).
+	creates sessionCreates
 	// failed is the name of each session consumer whose delete failed, on every listener, and, on
 	// a listener that runs the sweep's passes and has held the session consumers' grant, of each
 	// session whose record's delete its session copy observed and it did not make, kept outside a
@@ -750,11 +760,11 @@ func (m *sessionDelivery) drain(ctx context.Context) {
 // filter and its row. The lock (sessionLocks) is no re-entrant one, so the pass takes it once
 // and the caller releases it once, on every path out of the pass. A registration refused before
 // the lock was taken returns noUnlock, so the caller releases what it was given either way.
-func (m *sessionDelivery) register(ctx context.Context, body listenerwire.SubscribeRequest, topics []string, wasStopped bool) (sessionDeliveryOutcome, *deliveryRefusal, func()) {
+func (m *sessionDelivery) register(ctx context.Context, d *listenerDeps, body listenerwire.SubscribeRequest, topics []string, wasStopped bool) (sessionDeliveryOutcome, *deliveryRefusal, func()) {
 	if m != nil && m.beforeRegister != nil {
 		m.beforeRegister()
 	}
-	outcome, refusal, unlock := m.consumerFor(ctx, body, topics, wasStopped)
+	outcome, refusal, unlock := m.consumerFor(ctx, d, body, topics, wasStopped)
 	if refusal == nil && m != nil && m.afterRegisterFilter != nil {
 		m.afterRegisterFilter()
 	}
@@ -901,7 +911,7 @@ func versionPart(version string, i int) (int, bool) {
 //
 // ctx bounds its calls: the route bounds every consumer call of one registration, and its store
 // work, from when it takes the request, by sendRequestBudget (subscribeHandler).
-func (m *sessionDelivery) consumerFor(ctx context.Context, body listenerwire.SubscribeRequest, topics []string, wasStopped bool) (sessionDeliveryOutcome, *deliveryRefusal, func()) {
+func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body listenerwire.SubscribeRequest, topics []string, wasStopped bool) (sessionDeliveryOutcome, *deliveryRefusal, func()) {
 	var delivery listenerwire.SubscribeDelivery
 	if body.Delivery != nil {
 		delivery = *body.Delivery
@@ -955,20 +965,33 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, body listenerwire.Sub
 		startSeq = *resume.Seq + 1
 	}
 	unlock := m.locks.lock(body.SessionID)
-	ensure := m.consumers.Ensure
-	if wasStopped {
-		ensure = m.consumers.EnsureAfterStop
+	if running := m.creates.runningCreate(body.SessionID); running != nil {
+		return m.consumerOutcome(body.SessionID, streamID, epoch, running.planned, true), nil, unlock
 	}
+	failed, refailing := m.creates.failedStart(body.SessionID)
 	filter := sessionConsumerFilter(body.SessionID, topics)
 	var start bus.SessionConsumerStart
+	var create *bus.SessionConsumerCreate
 	// mayHaveWritten records a create or update the hub answered 10008 on any attempt: the meta
 	// leader may have made it, so no later answer, a read's or another 10008, takes it back.
 	mayHaveWritten := false
-	if err := m.retryLeaderless(ctx, body.SessionID, func() (err error) {
-		start, err = ensure(ctx, body.SessionID, filter, startSeq)
+	err := m.retryLeaderless(ctx, body.SessionID, func() (err error) {
+		start, create, err = m.consumers.EnsurePlanned(ctx, body.SessionID, filter, startSeq, wasStopped, failed.start)
 		mayHaveWritten = mayHaveWritten || errors.Is(err, bus.ErrConsumerWriteUnconfirmed)
 		return err
-	}); err != nil {
+	})
+	creating := false
+	if err == nil && create != nil {
+		var c *sessionCreate
+		var landed bool
+		if c, landed = m.sendCreate(ctx, d, body.SessionID, create); landed {
+			start, err = c.start, c.err
+			mayHaveWritten = mayHaveWritten || c.mayHaveWritten
+		} else {
+			start, creating = c.planned, true
+		}
+	}
+	if err != nil {
 		// A call the server answered - the grant it may not make, the stream's consumer cap, a
 		// consumer it refused - set no filter, and the registration settles nothing for it: a
 		// hub without the grant would otherwise call the server once per refused registration,
@@ -980,15 +1003,29 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, body listenerwire.Sub
 		refusal.filtered = mayHaveWritten || !consumerCallAnswered(err)
 		return sessionDeliveryOutcome{}, refusal, unlock
 	}
-	m.granted()
-	gap := start.Gap
+	if !creating {
+		m.granted()
+		m.creates.forget(body.SessionID)
+	}
+	outcome := m.consumerOutcome(body.SessionID, streamID, epoch, start, creating)
+	if refailing && create != nil {
+		outcome.warning = failedCreateWarning(failed)
+	}
 	// The lock the caller is handed is released once, on every path out of its pass
 	// (registerPass): a session lock held by nobody would stop every later call for that
 	// session, this listener's relay restarts among them.
+	return outcome, nil, unlock
+}
+
+// consumerOutcome is the outcome of a registration of sessionID given its consumer at start, on
+// the stream of identity streamID, with the plugin's epoch; creating says the consumer is still
+// being created (sendCreate).
+func (m *sessionDelivery) consumerOutcome(sessionID, streamID, epoch string, start bus.SessionConsumerStart, creating bool) sessionDeliveryOutcome {
+	gap := start.Gap
 	return sessionDeliveryOutcome{
 		answer: &listenerwire.DeliveryAnswer{
 			Mode:          deliveryModeConsumer,
-			Subject:       bus.DeliverSubject(body.SessionID),
+			Subject:       bus.DeliverSubject(sessionID),
 			StreamID:      streamID,
 			Gap:           &gap,
 			ConsumerStart: start.StartSeq,
@@ -997,7 +1034,8 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, body listenerwire.Sub
 		consumerStart: start.StartSeq,
 		ackFloor:      start.AckFloor,
 		heard:         m.mark(),
-	}, nil, unlock
+		creating:      creating,
+	}
 }
 
 // jsClusterNotAvailable is nats-server's err_code for JSClusterNotAvailErr, the 503 "JetStream

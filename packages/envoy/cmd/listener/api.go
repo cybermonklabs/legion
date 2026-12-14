@@ -3995,7 +3995,7 @@ func (d *listenerDeps) registerPass(
 	machineID string,
 	body listenerwire.SubscribeRequest, plan store.InterestPlan, projects []string,
 ) (registeredSession, bool, *deliveryRefusal, error) {
-	outcome, refusal, unlock := d.consumers.register(ctx, body, plan.Topics, plan.WasStopped)
+	outcome, refusal, unlock := d.consumers.register(ctx, d, body, plan.Topics, plan.WasStopped)
 	defer unlock()
 	if refusal != nil {
 		return registeredSession{}, false, refusal, nil
@@ -4046,12 +4046,14 @@ func (d *listenerDeps) registerPass(
 		// returns it rather than planning again.
 		return registeredSession{}, false, nil, &sessionEntryWriteError{cause: err}
 	}
-	if outcome.relayed() {
+	if outcome.relayed() && !outcome.creating {
 		// The write stands whatever the client does with the answer, so the consumer this
 		// entry promises is confirmed on a context the client's own cannot cancel, as the
 		// consumer delete of a deregistration is (sessionDelivery.deleteAfterAnswer). The
 		// context keeps the registration's deadline (sendRequestBudget), because the answer
-		// waits for the confirm, and an answer after the client's attempt reaches nobody.
+		// waits for the confirm, and an answer after the client's attempt reaches nobody. A
+		// consumer still being created is confirmed by its create's landing steps instead
+		// (landCreate): a confirm here would send a second create.
 		confirmCtx, cancel := withoutCancel(ctx, d.clk(), budgetEnds)
 		d.consumers.confirmRegistered(confirmCtx, d, body.SessionID, outcome.ackFloor)
 		cancel()
@@ -4385,6 +4387,9 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			}
 		}
 		warnings = append(warnings, d.registry.LegacyTopicWarnings(body.SessionID, stored)...)
+		if delivery.warning != "" {
+			warnings = append(warnings, delivery.warning)
+		}
 		if delivery.relayed() {
 			// The mark tells it which of its runs restarted after this registration: those
 			// need no restart for its epoch (sessionRelays.apply); and which pause the
@@ -4485,7 +4490,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			Capabilities: body.Capabilities,
 			Topics:       item.Topics,
 			Principal:    principal,
-		}, listenerwire.SubscribeResponse{Interest: item.Wire(), Warnings: warnings, Delivery: delivery.answer}, &body, logger)
+		}, listenerwire.SubscribeResponse{Interest: item.Wire(), Warnings: warnings, Delivery: delivery.answer}, &body, budgetEnds, logger)
 	}
 }
 
@@ -4510,6 +4515,69 @@ func knownRecordWriteBound() time.Duration {
 	return max(knownRecordWriteTimeout, sendRequestBound(knownRecordWriteTimeout))
 }
 
+// knownRecordLeaderRead is the part of the time left after a registration's budget
+// (knownRecordWriteBound) that only the leader read after its last write may take
+// (recordRegistration): a write that spent the time to the end would leave that read none, and a
+// record its earlier attempt landed would then be answered as one nothing confirmed.
+func knownRecordLeaderRead() time.Duration { return knownRecordWriteBound() / 4 }
+
+// knownRecordAttempts bounds the writes of one registration's record (recordRegistration), and
+// knownRecordRetryFirst is the pause before the second; each later pause doubles the one before.
+// The pauses are on the real clock, so the count is what ends a loop whose clock does not move.
+const (
+	knownRecordAttempts   = 4
+	knownRecordRetryFirst = 100 * time.Millisecond
+)
+
+// recordRegistration writes record, a registration's known-session record (answerRegistration),
+// and returns the context of its last write, whether that write was a retry, and the error the
+// store answered it with. The first write has knownRecordWriteBound of its own, armed as it
+// starts, whatever the budget before it spent. A failure that no answer settles (recordUnsettled)
+// may have landed or may not, so the write is made again (session.KnownSessions
+// RecordRegistrationAgainWithin) while the time to budgetEnds plus that bound allows, after a
+// pause that doubles from knownRecordRetryFirst. Each retry's write ends knownRecordLeaderRead
+// before that end, and the leader read after it has the time to the end, so the answer stays
+// inside the 4.5 s knownRecordWriteTimeout's comment promises.
+func (d *listenerDeps) recordRegistration(r *http.Request, admission session.Admission, record session.KnownSession, budgetEnds time.Time) (context.Context, context.CancelFunc, bool, error) {
+	clk := d.clk()
+	ctx, cancel := clock.WithShownTimeout(clk, r.Context(), knownRecordWriteBound())
+	err := d.known.RecordRegistrationWithin(ctx, admission, record)
+	end := budgetEnds.Add(knownRecordWriteBound())
+	writesEnd := end.Add(-knownRecordLeaderRead())
+	pause, retried := knownRecordRetryFirst, false
+	for attempt := 1; attempt < knownRecordAttempts && recordUnsettled(err, retried); attempt++ {
+		if !clk.Now().Add(pause).Before(writesEnd) || clock.Real().Sleep(r.Context(), pause) != nil {
+			break
+		}
+		pause *= 2
+		cancel()
+		write, cancelWrite := clk.WithDeadline(r.Context(), writesEnd)
+		read, cancelRead := clk.WithDeadline(r.Context(), end)
+		shownWrite, _ := clock.WithShownDeadline(write)
+		ctx, _ = clock.WithShownDeadline(read)
+		cancel = func() {
+			cancelWrite()
+			cancelRead()
+		}
+		err, retried = d.known.RecordRegistrationAgainWithin(shownWrite, ctx, admission, record), true
+	}
+	return ctx, cancel, retried, err
+}
+
+// recordUnsettled reports whether err, from a registration's known-session write, leaves unknown
+// whether the record names the registration (recordRegistration): no answer of the store's
+// settles it - not a refusal the store answered (storeAnswer), not a compare-and-swap a record
+// written since beat, not a store that is not open - and, after a retry, no leader read found the
+// record naming the registration's principal (session.ErrRecordStands).
+func recordUnsettled(err error, retried bool) bool {
+	switch {
+	case err == nil, storeAnswer(err), errors.Is(err, session.ErrRecordWrittenSince),
+		errors.Is(err, session.ErrKnownSessionsUnavailable):
+		return false
+	}
+	return !retried || !errors.Is(err, session.ErrRecordStands)
+}
+
 // answerRegistration is the one place subscribeHandler answers a registration it accepted: it
 // writes record, the session's known-session record with the topics the registration stored and
 // the principal it presented, logs the registration's "listener subscribe" line from body, the
@@ -4524,7 +4592,8 @@ func knownRecordWriteBound() time.Duration {
 // stored for at all. Under 32 busy loops the store work before this write can spend the whole
 // budget, and a write that shared it would then never be sent (bus.BoundedOn starts no call on a
 // context that has ended) while the registration is answered 200 (dispatch://INFRA-3149), so the
-// write is bounded on its own (knownRecordWriteTimeout).
+// first write is bounded on its own (knownRecordWriteTimeout), and one whose landing no answer
+// settles is made again within what is left of budgetEnds plus that bound (recordRegistration).
 //
 // The record names the principal of the credential this registration presented
 // (requestPrincipal), none included, which a claim naming this session as the one it replaces is
@@ -4539,7 +4608,7 @@ func knownRecordWriteBound() time.Duration {
 // registration can never put back a principal another registration's admission cleared.
 //
 // A write that did not land is answered by what the bucket's leader holds after it, as
-// RecordRegistrationWithin reads it:
+// RecordRegistrationWithin reads it, or for a retry RecordRegistrationAgainWithin:
 //
 //   - session.ErrPrincipalUnrecorded that the bucket answered - the compare-and-swap a record
 //     written since the admission beat (session.ErrRecordWrittenSince), or a write the bucket
@@ -4551,15 +4620,19 @@ func knownRecordWriteBound() time.Duration {
 //     session's record naming this registration's principal, recorded, is the first exception:
 //     the write's WARN beside the 200. The session is recorded as the principal it registers as,
 //     the failure cost the record only its topics and last_seen, and a retry would meet the same
-//     refusal.
-//   - Every other failure is answered as the store error it is (writeStoreError). A write that
-//     nothing answered, and a leader read after a failed write that nothing answered, are the
-//     bus-unavailable 503 with Retry-After: 1, whatever the leader holds: ErrRecordStands and
-//     ErrPrincipalUnrecorded among them, the read's failure being the one an
-//     ErrPrincipalUnrecorded wraps then. A write the bucket refused while its leader holds no
-//     record of the session, or one naming no recorded principal, is the store's own refusal
-//     (413 for a record past the bucket's message size, 400 for any other), which the client does
-//     not retry: the session would otherwise be told it is registered with no record of it.
+//     refusal. So is ErrRecordStands after a retry, whatever its write's own failure was: the
+//     write before it, whose answer never came, can be what moved the record, and a compare-and-swap
+//     that the record moved under is read against the leader too
+//     (session.KnownSessions.RecordRegistrationAgainWithin).
+//   - A write that nothing answered, and a leader read after a failed write that nothing
+//     answered, are written again while the time allows (recordRegistration); after the last of
+//     them it is the bus-unavailable 503 with Retry-After: 1, ErrPrincipalUnrecorded among them,
+//     the read's failure being the one an ErrPrincipalUnrecorded wraps then.
+//   - Every other failure is answered as the store error it is (writeStoreError). A write the
+//     bucket refused while its leader holds no record of the session, or one naming no recorded
+//     principal, is the store's own refusal (413 for a record past the bucket's message size, 400
+//     for any other), which the client does not retry: the session would otherwise be told it is
+//     registered with no record of it.
 //
 // envoy-client's transport makes a second attempt of any status at or past 500, and each plugin's
 // heartbeat then buys one extra call and asks again at every heartbeat after it (pi-envoy's
@@ -4590,16 +4663,15 @@ func knownRecordWriteBound() time.Duration {
 // and the line before its 200 as every other does; and a refusal - the delivery refusals, the 503s
 // above, and any refusal added later - must not, so a refused registration writes no record of a
 // session it did not register and no line of a registration the listener did not take.
-func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps, admission session.Admission, record session.KnownSession, answer listenerwire.SubscribeResponse, body *listenerwire.SubscribeRequest, logger *logging.Logger) {
-	ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), knownRecordWriteBound())
+func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps, admission session.Admission, record session.KnownSession, answer listenerwire.SubscribeResponse, body *listenerwire.SubscribeRequest, budgetEnds time.Time, logger *logging.Logger) {
+	ctx, cancel, retried, err := d.recordRegistration(r, admission, record, budgetEnds)
 	defer cancel()
-	err := d.known.RecordRegistrationWithin(ctx, admission, record)
 	switch {
 	case err == nil:
 	case errors.Is(err, session.ErrKnownSessionsUnavailable):
 		answer.Warnings = append(answer.Warnings, knownBucketNotOpenWarning)
 		warnKnownBucketNotOpen(logger, d.clk().Now(), record.SessionID)
-	case errors.Is(err, session.ErrRecordStands) && storeAnswer(err):
+	case errors.Is(err, session.ErrRecordStands) && (storeAnswer(err) || retried):
 		logger.Warn("listener known-session record not written; the record that stands names this registration's principal",
 			slog.String("session_id", record.SessionID), slog.String("error", err.Error()))
 	case errors.Is(err, session.ErrPrincipalUnrecorded) && (errors.Is(err, session.ErrRecordWrittenSince) || storeAnswer(err)):

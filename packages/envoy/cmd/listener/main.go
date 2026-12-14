@@ -2807,6 +2807,9 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	// consumer for the sweep, and one started after the drain below would reach a closed
 	// connection.
 	parts.delivery.awaitDeletes(shutdownCtx)
+	// A registration can answer before its session's consumer create lands and leave that create
+	// running behind it (sessionDelivery.sendCreate), on the same connection.
+	parts.delivery.awaitCreates(shutdownCtx)
 	// The session-consumer connection carries the consumer calls registrations make, which the HTTP
 	// server has stopped serving, and the relays' acks, which its drain lets reach the server,
 	// within what is left of the HTTP stop's budget.

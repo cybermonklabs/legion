@@ -325,8 +325,14 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 	defer unlock()
 	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, sessionConsumerCallTimeout)
 	defer cancel()
+	// A create a registration sent may still run (sendCreate): the delete waits for its call,
+	// within that create's own bound and this budget, so a consumer it lands is the one this
+	// delete reads and removes rather than one left behind it. Its landing steps wait for this
+	// lock and then find the session gone.
+	m.creates.wait(ctx, sessionID)
 	switch _, err := d.sessions.RefreshFromLeader(ctx, sessionID); {
 	case errors.Is(err, nats.ErrKeyNotFound):
+		m.creates.forget(sessionID)
 	case err != nil:
 		m.logger.Warn("session consumer kept: the session's record could not be read",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
