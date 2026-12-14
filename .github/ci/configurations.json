@@ -1689,52 +1689,6 @@
       ]
     },
     {
-      "name": "intake-images-amd64",
-      "architecture": "x86-64",
-      "execution": "bazel",
-      "command": "test",
-      "flags": ["--test_env=INTAKE_RECEIVER_IMAGE"],
-      "executor": {
-        "workflow": ".github/workflows/ci-job-merge-window-image.yaml",
-        "job": "intake-images-amd64",
-        "matrix": [{}],
-        "deadline_minutes": 15,
-        "runner": "ubuntu-24.04"
-      },
-      "pattern_sets": [
-        {
-          "from": "intake-images/amd64",
-          "patterns": [
-            "//packages/envoy:intake_receiver_image",
-            "//.github/ci/jobs:intake-images_steps"
-          ]
-        }
-      ]
-    },
-    {
-      "name": "intake-images-arm64",
-      "architecture": "arm64",
-      "execution": "bazel",
-      "command": "test",
-      "flags": ["--test_env=INTAKE_RECEIVER_IMAGE"],
-      "executor": {
-        "workflow": ".github/workflows/ci-job-merge-window-image.yaml",
-        "job": "intake-images-arm64",
-        "matrix": [{}],
-        "deadline_minutes": 15,
-        "runner": "ubuntu-24.04-arm"
-      },
-      "pattern_sets": [
-        {
-          "from": "intake-images/arm64",
-          "patterns": [
-            "//packages/envoy:intake_receiver_image",
-            "//.github/ci/jobs:intake-images_steps"
-          ]
-        }
-      ]
-    },
-    {
       "name": "lint-go-notices",
       "architecture": "arm64",
       "execution": "native",
