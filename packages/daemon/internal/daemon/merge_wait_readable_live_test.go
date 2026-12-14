@@ -660,11 +660,11 @@ func (r *mergeWaitReadableLive) submitReview(key, event, head string) {
 }
 
 // reviewerGrant is a grant of key's reviewer claim, as its `legion` tool mints one per operation.
-// The claim the seed released is resumed by the operator while it stands suspended, and not once
-// the daemon is launching it itself; each launch of it the fake runtime records is registered
-// under the session the claim kept: a head that moves starts the reviewer again (supervise's
-// ReviewHeadMoved), and the registration of the launch before it holds no capability of the new
-// one.
+// The claim the seed released is resumed by the operator while it stands suspended; a resume the
+// daemon's own launch has overtaken is refused "not suspended", which is that launch and no
+// failure. Each launch the fake runtime records is registered under the session the claim kept: a
+// head that moves starts the reviewer again (supervise's ReviewHeadMoved), and the registration of
+// the launch before it holds no capability of the new one.
 func (r *mergeWaitReadableLive) reviewerGrant(key string) string {
 	t := r.t
 	t.Helper()
@@ -675,10 +675,16 @@ func (r *mergeWaitReadableLive) reviewerGrant(key string) string {
 			return true
 		}
 		if !resumed && slices.ContainsFunc(r.d.claims(), func(c api.OperatorClaim) bool { return c.Token == token && c.State == "suspended" }) {
-			if status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/resume", nil, true); status/100 != 2 {
+			status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/resume", nil, true)
+			switch {
+			case status/100 == 2:
+				resumed = true
+			case status == http.StatusConflict && strings.Contains(string(body), "not suspended"):
+				// The daemon began the launch between the read of the claim and this resume.
+				resumed = true
+			default:
 				t.Fatalf("the operator's resume of %s = %d %s", token, status, body)
 			}
-			resumed = true
 		}
 		return false
 	})
