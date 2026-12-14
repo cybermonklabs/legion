@@ -974,6 +974,36 @@ func TestTheReferencesReadListsTheIssueOfARetiredDocumentOnce(t *testing.T) {
 	if len(references.Members) != 0 {
 		t.Errorf("the members of CORE-1 = %#v; want none, since a retired document's address names its issue", references.Members)
 	}
+
+	// A deletion takes precedence over a retirement's redirect until the document is restored.
+	archive, archiveKey := retired("archive")
+	if _, err := tx.Exec(ctx, `
+		insert into artifact_deletions (artifact_id, deleted_at, deleted_by) values ($1::uuid, now(), '{"kind":"user","id":"alice"}')
+		on conflict (artifact_id) do update set deleted_at = excluded.deleted_at, deleted_by = excluded.deleted_by
+	`, archive); err != nil {
+		t.Fatalf("delete the retired document: %v", err)
+	}
+	deleted, found, err := Node(ctx, tx, model.Actor{}, "artifact", archiveKey, true)
+	if err != nil {
+		t.Fatalf("read the deleted retired document's address: %v", err)
+	}
+	if !found || deleted.Kind != "artifact" || deleted.ID != archive ||
+		deleted.Ref != "dispatch://CORE-2/artifact/archive" || deleted.DeletedAt == nil ||
+		deleted.DeletedBy == nil || deleted.DeletedBy.Kind != "user" || deleted.DeletedBy.ID != "alice" {
+		t.Fatalf("the deleted retired document's address = %+v, found %v; want its artifact and alice's deleted mark", deleted, found)
+	}
+	if _, err := tx.Exec(ctx, `
+		update artifact_deletions set deleted_at = null, deleted_by = null where artifact_id = $1::uuid
+	`, archive); err != nil {
+		t.Fatalf("restore the retired document: %v", err)
+	}
+	restored, found, err := Node(ctx, tx, model.Actor{}, "artifact", archiveKey, true)
+	if err != nil {
+		t.Fatalf("read the restored retired document's address: %v", err)
+	}
+	if !found || restored.Kind != "issue" || restored.ID != "CORE-2" || restored.Ref != "dispatch://CORE-2" {
+		t.Errorf("the restored retired document's address = %+v, found %v; want CORE-2's issue again", restored, found)
+	}
 }
 
 // randomGraph is one graph loadRandomGraphs writes: its issue, and the document its comment cites
