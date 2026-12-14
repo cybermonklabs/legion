@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -28,34 +29,88 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// pausedChild is the rig's child released, its architect booted on ses-child-architect, then moved
-// to backlog by a person, with the outbox run once the move applied.
+// pausedChild is the rig's child started (startedChild), then moved to backlog by a person
+// (childToBacklog).
 func pausedChild(t *testing.T, rig *childArchitectRig) (before record.Issue, architect supervise.Claim) {
+	t.Helper()
+	before, architect = startedChild(t, rig)
+	childToBacklog(rig)
+	return before, architect
+}
+
+// startedChild is the rig's child released and its architect booted on ses-child-architect.
+func startedChild(t *testing.T, rig *childArchitectRig) (before record.Issue, architect supervise.Claim) {
 	t.Helper()
 	rig.written("release", childAt("todo", 2))
 	rig.drain()
 	machine := rig.boot(doorChild, claim.RoleArchitect, "ses-child-architect")
 	rig.drain()
-	before, architect = *readIssue(t, rig.pool, doorChild), machine.Claim()
+	return *readIssue(t, rig.pool, doorChild), machine.Claim()
+}
+
+// childToBacklog is a person's move of the rig's child to backlog, with the outbox run once the
+// move applied.
+func childToBacklog(rig *childArchitectRig) {
+	rig.t.Helper()
 	rig.dispatch.issue = childAt("backlog", 3)
 	rig.apply("person-backlog", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
 		Status: "backlog", Title: doorChild, Parent: doorRoot, Rank: "V"})
 	rig.drain()
-	return before, architect
 }
 
 func calls(rig *childArchitectRig, method string) int {
 	return len(slices.DeleteFunc(rig.rt.Calls(), func(c fake.Call) bool { return c.Method != method }))
 }
 
+// podEndingRuntime is the rig's runtime with a Kubernetes runtime's issue close: it asks the
+// store under its pod lock and records each issue whose pod the store let it end.
+type podEndingRuntime struct {
+	*fake.Runtime
+	mu    sync.Mutex
+	ended []string
+}
+
+func (r *podEndingRuntime) SuspendIssue(ctx context.Context, issue, _ string, authorize func(context.Context) (bool, error)) error {
+	act, err := authorize(ctx)
+	if err == nil && act {
+		r.mu.Lock()
+		r.ended = append(r.ended, issue)
+		r.mu.Unlock()
+	}
+	return err
+}
+
+func (r *podEndingRuntime) endedPods() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.ended)
+}
+
 // (a) A child in its run moved to backlog by a person is paused, not taken out: its generation,
-// phase and claims stay, its work is saved through a live role's shim, its architect's process
-// stops with its session kept, and its slot is given back.
+// phase and claims stay, its work is saved through a live role's shim, its agents stop with their
+// sessions kept, its pod goes and its slot is given back.
 func TestABacklogMoveSavesTheChildsWorkStopsItsAgentsAndGivesBackItsSlot(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)
+	pods := &podEndingRuntime{Runtime: rig.rt}
+	rig.sup.deps.Runtime = pods
 	rig.rt.ScriptSavedWork(doorChild, []shimwire.SavedRef{{Ref: "refs/heads/legion-saved/LEGION-2/legion-2", Commit: strings.Repeat("a", 40)}})
-	before, architect := pausedChild(t, rig)
+	before, architect := startedChild(t, rig)
+	planner := rig.boot(doorChild, claim.RolePlanner, "ses-child-planner")
+	rig.drain()
+	working := planner.Claim()
+	handleAll(t, planner, supervise.StreamTurnStart{Claim: working.Token})
+	childToBacklog(rig)
+	if ended := pods.endedPods(); len(ended) != 0 {
+		t.Fatalf("the pods %v ended while the planner was in its turn, want the pod kept until its stop", ended)
+	}
+	// The planner is in its turn, so its stop waits for the turn to end, and the pod's close for
+	// that stop: the turn ends, and the rows that waited are made due again.
+	handleAll(t, planner, supervise.StreamTurnEnd{Claim: planner.Claim().Token})
+	if _, err := rig.pool.Exec(rig.ctx, `update outbox set next_at = now() where issue = $1`, doorChild); err != nil {
+		t.Fatal(err)
+	}
+	rig.drain()
 
 	got := readIssue(t, rig.pool, doorChild)
 	if got.Phase != before.Phase || got.Generation != before.Generation || got.Status != record.BacklogStatus {
@@ -67,9 +122,14 @@ func TestABacklogMoveSavesTheChildsWorkStopsItsAgentsAndGivesBackItsSlot(t *test
 	if calls(rig, "SaveWorkspaceWork") == 0 {
 		t.Fatal("the backlog saved nothing through a role's shim")
 	}
-	stopped := rig.machine(doorChild, claim.RoleArchitect).Claim()
-	if stopped.State != supervise.StateSuspended || stopped.SuspendedBy != supervise.SuspendedByDaemon || stopped.Session != architect.Session {
-		t.Fatalf("the child's architect after the backlog = %+v, want it stopped by the daemon with its session %s kept", stopped, architect.Session)
+	for _, agent := range []supervise.Claim{architect, working} {
+		stopped := rig.machine(doorChild, agent.Role).Claim()
+		if stopped.State != supervise.StateSuspended || stopped.SuspendedBy != supervise.SuspendedByDaemon || stopped.Session != agent.Session {
+			t.Fatalf("the child's %s after the backlog = %+v, want it stopped by the daemon with its session %s kept", agent.Role, stopped, agent.Session)
+		}
+	}
+	if ended := pods.endedPods(); !slices.Equal(ended, []string{doorChild}) {
+		t.Fatalf("the pods ended = %v, want the paused child's alone", ended)
 	}
 	if slotHeld(t, rig.pool, doorChild) {
 		t.Fatal("the paused child still holds its admission slot after its save")
