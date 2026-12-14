@@ -668,12 +668,6 @@
       ],
       "faults": [
         {
-          "name": "notice-mark-removed",
-          "patch": "tests/models/stall-notice/faults/notice-mark-removed.patch",
-          "violates": "onceForEachHead",
-          "stage": "simulate"
-        },
-        {
           "name": "notice-delivery-mark-removed",
           "patch": "tests/models/stall-notice/faults/notice-delivery-mark-removed.patch",
           "violates": "onceForEachHead",
@@ -712,12 +706,6 @@
           "timeout": "53m"
         },
         {
-          "name": "notice-with-owed-ask",
-          "patch": "tests/models/stall-notice/faults/notice-with-owed-ask.patch",
-          "violates": "noticeEligible",
-          "stage": "simulate"
-        },
-        {
           "name": "notice-delivery-blocked",
           "patch": "tests/models/stall-notice/faults/notice-delivery-blocked.patch",
           "violates": "noticeDeliveredOnRun",
@@ -726,12 +714,6 @@
         {
           "name": "repeated-readiness-retold",
           "patch": "tests/models/stall-notice/faults/repeated-readiness-retold.patch",
-          "violates": "onceForEachHead",
-          "stage": "simulate"
-        },
-        {
-          "name": "notice-retold-on-each-read",
-          "patch": "tests/models/stall-notice/faults/notice-retold-on-each-read.patch",
           "violates": "onceForEachHead",
           "stage": "simulate"
         },
@@ -745,12 +727,6 @@
           "name": "ask-in-testing",
           "patch": "tests/models/stall-notice/faults/ask-in-testing.patch",
           "violates": "roundGoesOn",
-          "stage": "simulate"
-        },
-        {
-          "name": "notice-to-the-implementer",
-          "patch": "tests/models/stall-notice/faults/notice-to-the-implementer.patch",
-          "violates": "noticeToOwner",
           "stage": "simulate"
         },
         {

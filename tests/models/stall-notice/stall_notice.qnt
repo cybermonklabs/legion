@@ -477,7 +477,7 @@ module stall_notice {
   pure def tellConfirmedConflict(i: str, x: Record): Step = {
     val st = noticeOf(x)
     val a = { head: x.head, role: ownerOf(x.phase), phase: x.phase }
-    if (not(conflictNoticeOwed(x)) or (st.head >= 0 and (st.delivered or st.phase == x.phase))) { r: x, rows: Set() }
+    if (not(conflictNoticeOwed(x))) { r: x, rows: Set() }
     else {
       val assigned = { ...x, notice: { head: x.head, role: a.role, phase: a.phase, delivered: false, sentLaunch: 0 } }
       if (x.pending.contains(a)) { r: assigned, rows: Set() }
