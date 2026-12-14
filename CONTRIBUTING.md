@@ -14,7 +14,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - Start no `ci.yaml` run by hand on a branch to get the jobs a pull request holds back, or to test a head again (`gh workflow run`, `gh run rerun` of a run that passed, an empty commit): the merge group runs those jobs on the tree that lands, and the pull request's own run tests its head.
   To check a held-back job's targets before then, run that job's own commands for what the change reaches, within the pod's limits: for a Bazel job, `bazel test` with the flags of its row in `.github/ci/configurations.json`; for `lint / lint`, the commands under `README.md` "Development" and the `.github/scripts/check-*.sh` steps the change reaches.
-  The quality-class census and changed-file ShellCheck have no standalone local command: their inline commands and base selection are in the `lint / lint` job of `.github/workflows/ci-job-lint.yaml`.
+  The quality-class census and changed-file ShellCheck have no standalone local command: their inline commands and base selection are in `.github/workflows/ci-job-lint.yaml` (`lint / lint-fast` and `lint / lint`, respectively).
   Re-run only the failed jobs of a run that failed outside the repository, such as a lost runner or a failed download.
 
 - A measurement that no pull-request run gives runs only the jobs it measures: a lane's own workflow (`gh workflow run dispatch-browser-nightly.yaml --ref <branch>`), a scratch branch whose `ci.yaml` runs only those jobs, deleted after, or a re-run of those jobs alone (`gh run rerun <run-id> --job <job-id>`).
