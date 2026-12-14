@@ -91,22 +91,29 @@ export async function phase<T>(
  *  in its first frame, while it still says "Loading issue…", so this waits on until the read has
  *  answered: for the loaded issue's column, or the refused address's heading. A check of absence
  *  made next reads the page, not its loading state. */
-export async function gotoIssue(page: Page, path: string): Promise<void> {
+export async function gotoIssue(page: Page, path: string, wait: PageWait = {}): Promise<void> {
   await page.goto(path);
-  await expect(issuePage(page), `${path} drew no [data-issue-page]`).toHaveCount(1);
-  await issueRead(page, path);
+  await expect(issuePage(page), `${path} drew no [data-issue-page]`).toHaveCount(1, wait);
+  await issueRead(page, path, wait);
+}
+
+/** How long a wait of `gotoIssue` or `issueRead` lasts: the project's `expect` timeout where it
+ *  names none. A row whose page boots slower than that, on a renderer it slowed itself, names its
+ *  own. */
+export interface PageWait {
+  readonly timeout?: number;
 }
 
 /** Waits until the page's read of its issue has answered, as `gotoIssue` does after `goto`: for
  *  a reload or a move back, which reach the page without it. */
-export async function issueRead(page: Page, path = page.url()): Promise<void> {
+export async function issueRead(page: Page, path = page.url(), wait: PageWait = {}): Promise<void> {
   await expect(
     page
       .getByTestId("issue-column")
       .or(issuePage(page).getByRole("heading", { level: 1 }))
       .first(),
     `${path} is still loading its issue`
-  ).toBeVisible();
+  ).toBeVisible(wait);
 }
 
 export function issuePage(page: Page): Locator {
