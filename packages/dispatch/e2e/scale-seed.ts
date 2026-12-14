@@ -688,24 +688,11 @@ async function seedCopies(shapes: readonly CopyShape[], drained: string): Promis
   const written: WrittenCopy[] = [];
   for (const shape of shapes) {
     const copy = await writeCopy(shape);
-    // The copy is bulk-written (45,738 blocks, 113 comments and their events by SQL) into tables
-    // whose statistics, where autovacuum has taken any, describe them as they were before the
-    // write, and every read below is planned on those. The issue's first read, its ask backlink
-    // count, ran 115 to 137 s in 4 of 8 pods' first rows at 6fe28d84 (builds Jobs e2e-rows-bcb2p,
-    // -gb225, -gsdfs, -kmjvq) and ended the row at its 200 s bound. That count now keeps to its
-    // keys under such statistics (#6542); with its two guards taken out, the read ran 139 s again
-    // at b5d250267c31 (Job legion-rt-bd75g). A deployment's tables are analysed; so analyse these
-    // before the first read, rather than rest on each statement's own guard against statistics it
-    // should not have.
-    await sql("analyze");
     await expectCommentsWritten(copy);
     written.push(copy);
   }
   const took = await awaitBlockIndexDrained(written.map((copy) => copy.key));
   console.log(`SCALE drain: the block index took in ${drained} in ${took / 1000} s`);
-  // The block index has filled its tables since: analyse again, so the reads that follow are
-  // planned for what the copies hold now.
-  await sql("analyze");
   const copies: ScaleCopy[] = [];
   for (const copy of written) copies.push(await expectCopyWritten(copy));
   return { copies, reader: SCALE_READER };
