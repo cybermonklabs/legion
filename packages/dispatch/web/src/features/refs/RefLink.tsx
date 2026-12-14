@@ -43,8 +43,9 @@ const NO_STRETCHES: readonly WordStretch[] = [];
 
 /** Whether a link to an issue whose words its author wrote draws the issue's status mark before
  *  those words: true in a rendered body, the default, and false where a surface keeps such a
- *  link exactly as its author wrote it - the new issue page's rows, which draw the mark only on
- *  the references they name themselves (`row-references.ts`), as the document editor does. */
+ *  link exactly as its author wrote it, as the document editor does - the new issue page's rows,
+ *  which draw the mark only on the references they name themselves (`row-references.ts`), and the
+ *  rows a document editor's table shows while a sort or a filter is on, which sit in its place. */
 export const WordedLinksMarked = createContext(true);
 
 export interface ReferenceAnchor {

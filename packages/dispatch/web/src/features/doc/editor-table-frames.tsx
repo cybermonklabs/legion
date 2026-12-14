@@ -28,6 +28,7 @@ import {
   collectReferenceAnchors,
   linkifyDispatchRefs,
   type ReferenceAnchor,
+  WordedLinksMarked,
 } from "../refs/RefLink";
 import { anchorPortals, registerFramedTables } from "../refs/useRenderedMarkdown";
 import { BLOCK_ID_ATTRIBUTE } from "./block-id";
@@ -311,9 +312,13 @@ function EditorFrames({
   return (
     <>
       <MarkdownTableFrames hosts={hosts} />
-      {[...projections].flatMap(([tableKey, { pictures, references }]) =>
-        anchorPortals(references, pictures, "block", { keyPrefix: `${tableKey}:` })
-      )}
+      {/* The editor's own rows draw a worded link to an issue as its words alone, so the rows a
+          sort or a filter shows draw it so too: a column such a link sets keeps its width. */}
+      <WordedLinksMarked.Provider value={false}>
+        {[...projections].flatMap(([tableKey, { pictures, references }]) =>
+          anchorPortals(references, pictures, "block", { keyPrefix: `${tableKey}:` })
+        )}
+      </WordedLinksMarked.Provider>
     </>
   );
 }

@@ -15,6 +15,7 @@ import { setLiveSessions } from "./agents";
 import {
   createIssue,
   createPriority,
+  createProject,
   editArtifact,
   editComment,
   getArtifact,
@@ -73,7 +74,7 @@ import {
 import { isPhone, READING_PANE_WIDTH } from "./reading-pane";
 import { expectIssueReference, referenceSession, SESSION_ID } from "./reference-surfaces";
 import { settledValue } from "./settled";
-import { expect, type Locator, type Page, type TestInfo, test } from "./test";
+import { expect, type Locator, type Page, type Route, type TestInfo, test } from "./test";
 import { touchDrag } from "./touch";
 import { asUser } from "./users";
 
@@ -770,10 +771,41 @@ async function expectPeerUntouched(
   ).toHaveCount(0);
 }
 
+/** The reads a page makes for the references to `keys`, held from the moment it asks for them
+ *  until `release`: no reference to one of those issues can draw its title before then. */
+interface HeldTitleReads {
+  /** Which of `keys` a read was held for, in the order of `keys`. */
+  readonly held: () => string[];
+  /** Lets every held read through, and each later one at once. */
+  readonly release: () => void;
+}
+
+/** Holds each API read of `page` that names one of `keys`, so a row can read a sort by
+ *  references before any of their titles draws, and again once they have. */
+async function holdTitleReads(page: Page, keys: readonly string[]): Promise<HeldTitleReads> {
+  // A key and no digit after it, so the hold on CORE-1 takes no read of CORE-10.
+  const names = keys.map((key) => new RegExp(`${key}(?![0-9])`, "u"));
+  const namedIn = (url: string) => keys.filter((_, at) => names[at]?.test(url));
+  const held = new Set<string>();
+  const { promise: released, resolve } = Promise.withResolvers<void>();
+  // The route stays for the life of the page: an unroute while a read it let through is still
+  // being continued answers that continue "Route is already handled".
+  await page.route(
+    (url) => url.pathname.startsWith("/api/") && namedIn(decodeURIComponent(url.href)).length > 0,
+    async (route: Route) => {
+      for (const key of namedIn(decodeURIComponent(route.request().url()))) held.add(key);
+      await released;
+      await route.continue();
+    }
+  );
+  return { held: () => keys.filter((key) => held.has(key)), release: resolve };
+}
+
 /** Runs every sort check on one table (spec or comment): mixed natural order + empty
- *  last + tie stability, reference sort stability across 5 s after title resolution, single-column
- *  replacement, header first, `aria-sort` + `columnheader` role, and sort chip clearing; after
- *  each press, the second person's `peerTable` keeps the order of the document. */
+ *  last + tie stability, a reference sort read before the references' titles draw and again 5 s
+ *  after they have, single-column replacement, header first, `aria-sort` + `columnheader` role,
+ *  and sort chip clearing; after each press, the second person's `peerTable` keeps the order of
+ *  the document. `titles` holds the references' title reads from before the table opened. */
 async function expectTableSort(
   page: Page,
   table: Locator,
@@ -783,6 +815,7 @@ async function expectTableSort(
     { readonly key: string; readonly status: "triage"; readonly title: string },
   ],
   place: string,
+  titles: HeldTitleReads,
   peerTable?: Locator
 ): Promise<void> {
   await expect(table, `${place}: table is visible`).toBeVisible();
@@ -866,8 +899,8 @@ async function expectTableSort(
   await expect(control(frame, CONTROL.chip), `${place}: sort chip gone`).toHaveCount(0);
   await expectPeerUntouched(peerTable, place, "Mixed cleared");
 
-  // Sort by Reference column: orders by issue keys (including the worded Dispatch link), and stays
-  // identical 5 s later once reference names have drawn.
+  // Sort by Reference column: orders by issue keys (including the worded Dispatch link), read
+  // while no reference has its title, and identical 5 s after the titles have drawn.
   const refKeys: readonly [string, string, string] = [refs[0].key, refs[1].key, refs[2].key];
   const expectedRefAsc = [
     ...Array(10).fill(refs[0].key),
@@ -881,18 +914,22 @@ async function expectTableSort(
     "ascending"
   );
   await expectHeaderFirst(table, SEEDED_HEADERS.length, `${place} (Reference asc)`);
-  const orderBeforeWait = await visibleReferenceKeys(table, 7);
-  expect(orderBeforeWait, `${place}: Reference sorted by canonical issue keys`).toEqual(
+  const orderBeforeTitles = await visibleReferenceKeys(table, 7);
+  expect(orderBeforeTitles, `${place}: Reference sorted by canonical issue keys`).toEqual(
     expectedRefAsc
   );
+  expect(titles.held(), `${place}: each reference's title read was held at the first read`).toEqual(
+    refKeys
+  );
+  titles.release();
   await expectTableReferences(table, refs);
-  // The sorted order is read again 5 s later, once the reference names have
-  // drawn, proving late title resolution never re-sorts the rows by drawn titles.
+  // A sort by drawn titles would order the rows again as the titles arrive; the order is read
+  // again 5 s after they have drawn.
   await page.waitForTimeout(5_000);
   expect(
     await visibleReferenceKeys(table, 7),
-    `${place}: Reference order unchanged 5 s later`
-  ).toEqual(orderBeforeWait);
+    `${place}: Reference order unchanged 5 s after the titles drew`
+  ).toEqual(orderBeforeTitles);
   await expectPeerUntouched(peerTable, place, "Reference asc");
 
   // Press a second column's sort control -> removes Reference's sort and sorts by Team.
@@ -933,14 +970,15 @@ async function expectTableSort(
   await expectPeerUntouched(peerTable, place, "Team chip");
 }
 
-// SLOW(>=2s): tests full sort cycles, 5 s reference stability, and chip clearing in spec and
-// comment, with a second person reading each after each press.
+// SLOW(>=2s): tests full sort cycles, a reference sort read before and 5 s after the titles draw,
+// and chip clearing in spec and comment, with a second person reading each after each press.
 // @webkit @firefox: WebKit and Firefox must expose `columnheader` with matching `aria-sort` states
 // and keep natural collator ordering on projected editor and post tables.
 test("sort cycles, stays stable and clears @phone @webkit @firefox", async ({ browser, page }) => {
   test.setTimeout(120_000);
   if (!isPhone(page)) await page.setViewportSize(DESKTOP);
   const { comment, issue, refs } = await seedTableSpecAndComment();
+  const refKeys = refs.map((ref) => ref.key);
   const before = await snapshotDocument(issue.primary_artifact_id, issue.key, false);
 
   const bob = await asUser(browser, "bob", { viewport: DESKTOP });
@@ -949,16 +987,18 @@ test("sort cycles, stays stable and clears @phone @webkit @firefox", async ({ br
     const bobSpec = await framedPeerTable((await openSpecTables(bobPage, issue.key)).first());
     await expect(connectedDot(bobPage)).toHaveText("connected");
     await expectPeerUntouched(bobSpec, "spec", "before the first press");
+    const specTitles = await holdTitleReads(page, refKeys);
     const specTable = (await openSpecTables(page, issue.key)).first();
     await expect(connectedDot(page)).toHaveText("connected");
-    await expectTableSort(page, specTable, refs, "spec", bobSpec);
+    await expectTableSort(page, specTable, refs, "spec", specTitles, bobSpec);
 
     const bobComment = await framedPeerTable(
       await openCommentTable(bobPage, issue.key, comment.id)
     );
     await expectPeerUntouched(bobComment, "comment", "before the first press");
+    const commentTitles = await holdTitleReads(page, refKeys);
     const commentTable = await openCommentTable(page, issue.key, comment.id);
-    await expectTableSort(page, commentTable, refs, "comment", bobComment);
+    await expectTableSort(page, commentTable, refs, "comment", commentTitles, bobComment);
   } finally {
     await bob.close();
   }
@@ -966,6 +1006,60 @@ test("sort cycles, stays stable and clears @phone @webkit @firefox", async ({ br
   const after = await snapshotDocument(issue.primary_artifact_id, issue.key, false);
   expect(after.markdown, "stored Markdown unchanged after sorts").toBe(before.markdown);
   expect(after.versions, "artifact versions unchanged after sorts").toEqual(before.versions);
+});
+
+// SLOW(>=2s): seeds a spec whose first column a worded link to an issue sets, and sorts it. A sort
+// shows the rows as copies; they draw that link as the editor's own rows do, so its column keeps
+// its width.
+test("a sort moves no column that a worded link to an issue sets", async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.setViewportSize(DESKTOP);
+  await createProject({ key: "CORE", name: "Core" });
+  const target = await createIssue({ project: "CORE", title: "Zebra target" });
+  const worded = `[Zebra rollout link words](dispatch://${target.key})`;
+  const spec = [
+    "Words before the table.",
+    "",
+    "| Link | Code |",
+    "| --- | --- |",
+    `| ${worded} | b-2 |`,
+    `| dispatch://${target.key} | a-1 |`,
+    `| [x](dispatch://${target.key}) | c-3 |`,
+    "",
+  ].join("\n");
+  const issue = await createIssue({ project: "CORE", spec, title: "A worded link sets a column" });
+  const table = (await openSpecTables(page, issue.key, 1)).first();
+  const frame = frameOf(table);
+  const linkWidths = (body: string) =>
+    table.evaluate((element, selector) => {
+      const range = document.createRange();
+      return [...element.querySelectorAll(`${selector} > tr`)].flatMap((row) => {
+        const link = row.querySelector("td a");
+        if (link === null) return [];
+        range.selectNodeContents(link);
+        return [
+          { text: link.textContent?.trim() ?? "", width: range.getBoundingClientRect().width },
+        ];
+      });
+    }, body);
+  // The bare address draws its status mark once its issue is read: a worded link reads the same
+  // issue, so from then on the shown rows could draw a mark beside its words.
+  const content = "tbody[data-markdown-table-content]";
+  await expect(table.locator(`${content} a svg[data-status-glyph]`).first()).toBeVisible();
+  const atRest = await linkWidths(content);
+  const widest = atRest.reduce((one, other) => (other.width > one.width ? other : one));
+  expect(widest.text, "the worded link is the widest text of its column").toBe(
+    "Zebra rollout link words"
+  );
+  const rest = await settledValue("the widths at rest", () => headerWidths(table));
+
+  await frame.getByRole("button", { name: "Sort by Code" }).click();
+  await expect(frame).toHaveAttribute("data-markdown-table-active", "true");
+  const shown = "tbody[data-markdown-table-projected]";
+  await expect(table.locator(`${shown} a svg[data-status-glyph]`).first()).toBeVisible();
+  expect(await visibleColumnValues(table, 1), "sorted by Code").toEqual(["a-1", "b-2", "c-3"]);
+  const sorted = await settledValue("the widths sorted", () => headerWidths(table));
+  expectPixels(sorted[0] ?? 0, rest[0] ?? 0, "the Link column sorted, against its width at rest");
 });
 
 /** Runs every search and filter check on one table (spec or comment): initial closed
@@ -2582,7 +2676,8 @@ test("copy visible rows in their drawn order", async ({ context, page }) => {
 
   // A spec holds the seeded table, sorted by Mixed and filtered to the same 7 rows: its copy, and
   // its paste into a spec, hold them in the same order. Without the frame's copy handler the
-  // editor copies its own table, all 30 rows in the order of the document.
+  // browser copies each selection itself: `copyTable`'s still holds the 7 rows that show, and the
+  // mouse drag below loses its last row.
   const specTable = (await openSpecTables(page, issue.key)).first();
   const specFrame = frameOf(specTable);
   await specFrame.getByRole("button", { name: "Sort by Mixed" }).click();
@@ -2976,7 +3071,7 @@ async function expectTabWalk(
   const scrollBox = frame.locator("[data-markdown-table-scroll]");
   const focused = page.locator(":focus");
   if (scrollStop) {
-    await expect(scrollBox, `${place}: the box that scrolls is no tab stop`).toHaveAttribute(
+    await expect(scrollBox, `${place}: the box that scrolls is a tab stop`).toHaveAttribute(
       "tabindex",
       "0"
     );
@@ -3345,8 +3440,8 @@ function isMarked(locator: Locator): Promise<boolean> {
 }
 
 // SLOW(>=2s): a spec and a comment each widened, sorted, filtered and searched, both shown again
-// after a tab switch, the editor built again after the issue is left and come back to, the comment
-// painted again after its author's edit, and a reload.
+// after a tab switch, the editor and the comment's table built again after the issue is left and
+// come back to, the comment painted again after its author's edit, and a reload.
 test("keeps its state through repaint and reload", async ({ page }) => {
   test.setTimeout(120_000);
   await page.setViewportSize(DESKTOP);
@@ -3381,9 +3476,10 @@ test("keeps its state through repaint and reload", async ({ page }) => {
     .toEqual(spec.state);
   await expectWidths(specTable, spec.widths, "the spec's widths in the new editor");
 
-  // In a comment: the same, and its author's edit paints it again, under the same view, while the
-  // reader is typing in its search box: the box keeps the focus and the caret, and the reader
-  // types on.
+  // In a comment: the same. Left for the Inbox and come back to, in the same page, the
+  // Conversation draws the comment's table anew under the same view. Its author's edit then paints
+  // it again, under the same view, while the reader is typing in its search box: the box keeps
+  // the focus and the caret, and the reader types on.
   await conversationTab.click();
   let commentTable = await expandCommentTable(page, comment.id);
   const made = await makeTableState(page, commentTable, "comment");
@@ -3395,6 +3491,19 @@ test("keeps its state through repaint and reload", async ({ page }) => {
     .poll(() => tableState(commentTable), { message: "the comment's view after the tab switch" })
     .toEqual(made.state);
   await expectWidths(commentTable, made.widths, "the comment's widths after the tab switch");
+  await markElement(commentTable);
+  await openFromSidebar(page, "Inbox");
+  await expect(commentTable, "the Inbox draws the comment's table").toHaveCount(0);
+  await page.goBack();
+  commentTable = await expandCommentTable(page, comment.id);
+  await expect(commentTable).toBeVisible();
+  expect(await isMarked(commentTable), "the Conversation drew no new table").toBe(false);
+  await expect
+    .poll(() => tableState(commentTable), {
+      message: "the comment's view after the Inbox and Back",
+    })
+    .toEqual(made.state);
+  await expectWidths(commentTable, made.widths, "the comment's widths after the Inbox and Back");
   const commentSearch = frameOf(commentTable).getByRole("searchbox", {
     name: "Search this table",
   });
