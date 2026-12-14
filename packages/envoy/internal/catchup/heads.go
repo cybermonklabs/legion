@@ -231,17 +231,27 @@ func (s *Service) nextRecord(ctx context.Context, subject string, from uint64) (
 // firstRecordOf is the first record of the change change on subject at or after from: the record at
 // which that change took effect, since every later record that names it repeats it.
 func (s *Service) firstRecordOf(ctx context.Context, subject, change string, from uint64) (headRecord, bool, error) {
+	for attempt := 0; ; attempt++ {
+		r, found, stale, err := s.indexedRecordOf(ctx, subject, change, from)
+		if !stale || attempt > 0 {
+			return r, found, err
+		}
+	}
+}
+
+// indexedRecordOf is firstRecordOf through the replica's index. stale reports a hit the stream no
+// longer holds as the index named it: the index of subject is dropped, and the caller searches again.
+func (s *Service) indexedRecordOf(ctx context.Context, subject, change string, from uint64) (headRecord, bool, bool, error) {
 	status, err := s.store.StreamStatus(ctx, bus.Stream, "")
 	if err != nil {
-		return headRecord{}, false, fmt.Errorf("read the state of %s: %w", bus.Stream, err)
+		return headRecord{}, false, false, fmt.Errorf("read the state of %s: %w", bus.Stream, err)
 	}
 	records := s.recordIndex.subject(status.ID, subject)
 	records.mu.Lock()
 	defer records.mu.Unlock()
-	records.prune(status.FirstSequence)
-	if err := s.indexRecords(ctx, subject, records); err != nil {
-		return headRecord{}, false, err
-	}
+	records.prepare(status.FirstSequence, status.LastSequence)
+	indexErr := s.indexRecords(ctx, subject, records)
+	s.recordIndex.resize(subject, records, records.count())
 	for _, seq := range records.changes[change] {
 		if seq < from {
 			continue
@@ -251,19 +261,19 @@ func (s *Service) firstRecordOf(ctx context.Context, subject, change string, fro
 			continue
 		}
 		if err != nil {
-			return headRecord{}, false, fmt.Errorf("read the record %d of %s: %w", seq, subject, err)
+			return headRecord{}, false, false, fmt.Errorf("read the record %d of %s: %w", seq, subject, err)
 		}
 		r, ok, err := headRecordOf(msg)
 		if err != nil {
-			return headRecord{}, false, err
+			return headRecord{}, false, false, err
 		}
 		if !ok || msg.Subject != subject || r.change() != change {
-			s.recordIndex.drop(subject)
-			return headRecord{}, false, fmt.Errorf("the record %d of %s no longer holds the change %s its index named", seq, subject, change)
+			s.recordIndex.drop(subject, records)
+			return headRecord{}, false, true, fmt.Errorf("the record %d of %s no longer holds the change %s its index named", seq, subject, change)
 		}
-		return r, true, nil
+		return r, true, false, nil
 	}
-	return headRecord{}, false, nil
+	return headRecord{}, false, false, indexErr
 }
 
 // recordSearchStart is where a search of h's head subject for a change begins: the registration in
