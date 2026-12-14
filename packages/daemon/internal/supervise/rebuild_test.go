@@ -36,6 +36,9 @@ type refusingStore struct {
 	reads  int
 	refuse func(method string, c Claim) bool
 	now    func() time.Time
+	// readsFail makes every read of the claim fail with err, so the read a refused write owes stays
+	// owed (Machine.rereadOwed).
+	readsFail bool
 	// askedAt and readAt are the clock's times of each claim write asked for and each read, in
 	// order, where now is set.
 	askedAt, readAt []time.Time
@@ -164,7 +167,11 @@ func (s *refusingStore) ReadClaim(ctx context.Context, token claim.Token) (Claim
 	if s.now != nil {
 		s.readAt = append(s.readAt, s.now())
 	}
+	failing := s.readsFail
 	s.mu.Unlock()
+	if failing {
+		return Claim{}, false, s.err
+	}
 	return s.memStore.ReadClaim(ctx, token)
 }
 
@@ -403,6 +410,7 @@ var rebuildFields = map[string]string{
 	"outstanding":            built,
 	"answeredBusy":           built,
 	"resulted":               built,
+	"sends":                  "kept: the worker lane recorded these sends, and a refusal after the rebuild still reads what each was answered (recordPromptRefused)",
 	"ranTask":                built,
 	"completedTask":          built + ": a rebuild has no proven result of an outstanding prompt",
 	"workAdvance":            built + ": reread reapplies any later invalidation after rebuilding",
@@ -526,9 +534,9 @@ func (c *orderedConn) GetState(ctx context.Context) (runtime.ConnState, error) {
 	return c.Conn.GetState(ctx)
 }
 
-func (c *orderedConn) Prompt(ctx context.Context, deliveryID, message string) error {
-	c.note("prompt " + deliveryID)
-	return c.Conn.Prompt(ctx, deliveryID, message)
+func (c *orderedConn) Prompt(ctx context.Context, send runtime.Send, message string) error {
+	c.note("prompt " + send.Delivery)
+	return c.Conn.Prompt(ctx, send, message)
 }
 
 func (c *orderedConn) note(what string) {
@@ -1484,7 +1492,7 @@ func TestARefusedMarkOfADeliveredAskPublishesItNoMore(t *testing.T) {
 		h, _ := inRound(t)
 		h.store.fail("PutClaim", brokenConnection())
 		reached := &askPublisher{delivered: true}
-		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, reached.publish); outcome != UpdateAskDelivered || SortClaimWriteFailure(err) != WriteOwed {
+		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, reached.publish); outcome != UpdateAskDelivered || writeFailureOf(err) != WriteOwed {
 			t.Fatalf("the delivered ask whose mark is owed = %v, %v; want it delivered, with the owed write's error", outcome, err)
 		}
 		h.store.fail("PutClaim", nil)

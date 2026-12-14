@@ -143,8 +143,9 @@ func (p PhaseCompletion) Matches(session string, generation uint64, current phas
 // architect's — is never dropped for the phase its issue reaches, and a suspension does not take
 // it either: it waits the suspension out and goes on the resume (settle).
 type Delivery struct {
-	ID   string
-	Task string
+	ID     string
+	Task   string
+	Reason string
 	// Branch names the task's working copy. Empty means the issue's own working copy.
 	Branch string
 	// Generation is the issue generation this task belongs to, from the start row that queued it.
@@ -980,7 +981,7 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 	if id == "" {
 		id = rand.Text()
 	}
-	d := Delivery{ID: id, Task: request.Task, Phase: request.Phase, Generation: request.Generation, Kept: request.Kept,
+	d := Delivery{ID: id, Task: request.Task, Reason: request.Reason, Phase: request.Phase, Generation: request.Generation, Kept: request.Kept,
 		Resume: request.Resume, News: request.News, NewsOnly: request.NewsOnly, Entry: request.Entry,
 		PhaseAssignment: request.PhaseAssignment, PhaseAssignmentEntry: request.PhaseAssignmentEntry,
 		CheckLook: request.CheckLook, LookID: request.LookID, RetroRun: request.RetroRun, PlanTask: request.PlanTask,
@@ -2483,6 +2484,13 @@ func (m *Machine) streaming(ctx context.Context, conn runtime.Conn) (streaming, 
 // delivery's, the pending delivery's News is what it carries. Its acknowledgement records that
 // news with the prompt (acked), and a turn taken for the task's while the send is in flight
 // credits the same (turnAnswers).
+//
+// With worker events on (Deps.WorkerEvent), the send records the prompt on the worker lane after
+// the adoption and before the prompt, and its result once the send returns (recordPromptResult),
+// each by the delivery's id and under the bound of a decision's store call. A prompt the lane could
+// not record is not sent: the outcome is that failure, marked as the store's
+// (runtime.ErrWorkerEventUnavailable) so that it is logged by that name rather than as the
+// transport's silence, and no prompt reaches a worker that the lane does not hold.
 func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	if err := m.currentWorkingCopy(ctx); err != nil {
 		return err
@@ -2497,6 +2505,12 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 		holder = m.current()
 	}
 	prompt, carried := d.message(m.claim)
+	recordsPrompt := m.deps.WorkerEvent != nil && m.claim.Issue != "" && m.claim.Session != ""
+	prompted := runtime.NewSend(d.ID)
+	var workerEvent WorkerEvent
+	if recordsPrompt {
+		workerEvent = m.promptEvent(d, prompted)
+	}
 	m.carried.abandoned = m.carried.abandoned || carried.abandoned
 	m.carried.ended = m.carried.ended || carried.ended
 	if p := m.claim.Pending; p != nil && p.ID == d.ID {
@@ -2531,10 +2545,21 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 		if err == nil && adopting {
 			err = m.adopt(working, role, loc, &d)
 		}
+		if err == nil && recordsPrompt {
+			if err = m.writeWorkerEvent(working, workerEvent); err != nil {
+				err = fmt.Errorf("%w: record the prompt of send %s: %w", runtime.ErrWorkerEventUnavailable, prompted.ID, err)
+			}
+		}
 		if err == nil {
 			sending, cancel := context.WithTimeout(working, m.deps.Timeouts.RPC)
-			err = conn.Prompt(sending, d.ID, prompt)
+			err = conn.Prompt(sending, prompted, prompt)
 			cancel()
+			if recordsPrompt {
+				m.mu.Lock()
+				m.sendAnswered(prompted.ID, err == nil, promptUnansweredWritten(err))
+				m.mu.Unlock()
+				m.recordPromptResult(working, workerEvent, err)
+			}
 		}
 		var ev Event = PromptAcked{Claim: token, Generation: generation, DeliveryID: d.ID, Started: started}
 		if err != nil {

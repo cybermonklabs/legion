@@ -1,0 +1,261 @@
+import { expect, test } from "bun:test";
+import * as api from "./legion-api";
+import * as subjects from "./subject";
+
+test("worker events use their own subject and carry each lifecycle kind", () => {
+  expect(subjects.legionWorkerSubject("legion")).toBe("notifications.legion.legion.worker");
+  const message: api.LegionWorkerMessage = {
+    project: "LEGION",
+    run: "c5f4af24-19b3-48d0-8000-66c3401349ff",
+    at: "2026-01-01T00:00:00Z",
+    events: [
+      {
+        kind: "launch",
+        issue: "LEGION-1",
+        role: "implementer",
+        session: "s1",
+        model: "vendor/model",
+        release: "v1",
+        image: "worker:v1",
+        start: "fresh",
+      },
+      {
+        kind: "prompt",
+        issue: "LEGION-1",
+        role: "implementer",
+        session: "s1",
+        delivery: "d1",
+        send: "d1.a",
+        reason: "start",
+      },
+      {
+        kind: "prompt_result",
+        issue: "LEGION-1",
+        role: "implementer",
+        session: "s1",
+        delivery: "d1",
+        send: "d1.a",
+        outcome: "sent",
+      },
+      {
+        kind: "prompt_refused",
+        issue: "LEGION-1",
+        role: "implementer",
+        session: "s1",
+        delivery: "d1",
+        send: "d1.a",
+        reason: "agent_busy",
+      },
+      { kind: "release", issue: "LEGION-1", role: "implementer", session: "s1", pod: "pod1" },
+      { kind: "end", issue: "LEGION-1", role: "implementer", session: "s1" },
+      {
+        kind: "launch",
+        issue: "LEGION-1",
+        role: "implementer",
+        session: "s1",
+        model: "vendor/model",
+        release: "v2",
+        image: "worker:v2",
+        start: "resume",
+        resumes: "s1",
+      },
+    ],
+  };
+  expect(api.legionWorkerMessage.parse(message)).toEqual(message);
+});
+
+test("a tmux launch carries no image", () => {
+  const message: api.LegionWorkerMessage = {
+    project: "LEGION",
+    run: "c5f4af24-19b3-48d0-8000-66c3401349ff",
+    at: "2026-01-01T00:00:00Z",
+    events: [
+      {
+        kind: "launch",
+        issue: "LEGION-1",
+        role: "implementer",
+        session: "s1",
+        model: "vendor/model",
+        release: "v1",
+        start: "fresh",
+      },
+    ],
+  };
+  expect(api.legionWorkerMessage.parse(message)).toEqual(message);
+});
+
+test("a resumed launch names its session and a fresh launch resumes none", () => {
+  const launch = {
+    kind: "launch",
+    issue: "LEGION-1",
+    role: "implementer",
+    session: "s1",
+    model: "@default",
+    release: "v1",
+  };
+  const message = {
+    project: "LEGION",
+    run: "c5f4af24-19b3-48d0-8000-66c3401349ff",
+    at: "2026-01-01T00:00:00Z",
+  };
+  expect(
+    api.legionWorkerMessage.safeParse({ ...message, events: [{ ...launch, start: "resume" }] })
+      .success
+  ).toBe(false);
+  expect(
+    api.legionWorkerMessage.safeParse({
+      ...message,
+      events: [{ ...launch, start: "fresh", resumes: "s1" }],
+    }).success
+  ).toBe(false);
+  expect(
+    api.legionWorkerMessage.safeParse({
+      ...message,
+      events: [{ ...launch, start: "resume", resumes: "s1" }],
+    }).success
+  ).toBe(true);
+});
+
+test("a launch without its daemon release is rejected", () => {
+  const message = {
+    project: "LEGION",
+    run: "c5f4af24-19b3-48d0-8000-66c3401349ff",
+    at: "2026-01-01T00:00:00Z",
+    events: [
+      {
+        kind: "launch",
+        issue: "LEGION-1",
+        role: "implementer",
+        session: "s1",
+        model: "",
+        release: "",
+        start: "fresh",
+      },
+    ],
+  };
+  expect(api.legionWorkerMessage.safeParse(message).success).toBe(false);
+});
+
+test("prompt results require their delivery, their send and an outcome", () => {
+  const message = {
+    project: "LEGION",
+    run: "c5f4af24-19b3-48d0-8000-66c3401349ff",
+    at: "2026-01-01T00:00:00Z",
+    events: [
+      {
+        kind: "prompt_result",
+        issue: "LEGION-1",
+        role: "implementer",
+        session: "s1",
+        delivery: "d1",
+        send: "d1.a",
+        outcome: "",
+      },
+    ],
+  };
+  expect(api.legionWorkerMessage.safeParse(message).success).toBe(false);
+  for (const outcome of ["sent", "refused", "transport lost"]) {
+    expect(
+      api.legionWorkerMessage.safeParse({
+        ...message,
+        events: [{ ...message.events[0], outcome }],
+      }).success
+    ).toBe(true);
+  }
+  for (const missing of ["delivery", "send"]) {
+    expect(
+      api.legionWorkerMessage.safeParse({
+        ...message,
+        events: [{ ...message.events[0], outcome: "sent", [missing]: undefined }],
+      }).success
+    ).toBe(false);
+  }
+});
+
+test("each fact of a send names its delivery and its send, and a late refusal names why", () => {
+  const refused = {
+    kind: "prompt_refused",
+    issue: "LEGION-1",
+    role: "implementer",
+    session: "s1",
+    delivery: "d1",
+    send: "d1.a",
+    reason: "agent_busy",
+  };
+  const message = {
+    project: "LEGION",
+    run: "c5f4af24-19b3-48d0-8000-66c3401349ff",
+    at: "2026-01-01T00:00:00Z",
+    events: [refused],
+  };
+  expect(api.legionWorkerMessage.safeParse(message).success).toBe(true);
+  expect(
+    api.legionWorkerMessage.safeParse({ ...message, events: [{ ...refused, reason: "" }] }).success
+  ).toBe(false);
+  for (const kind of ["prompt", "prompt_refused"]) {
+    for (const missing of ["delivery", "send"]) {
+      expect(
+        api.legionWorkerMessage.safeParse({
+          ...message,
+          events: [{ ...refused, kind, [missing]: "" }],
+        }).success
+      ).toBe(false);
+    }
+  }
+});
+
+test("a confirmation of a send whose wait ran out names its delivery and its send", () => {
+  const confirmed = {
+    kind: "prompt_confirmed",
+    issue: "LEGION-1",
+    role: "implementer",
+    session: "s1",
+    delivery: "d1",
+    send: "d1.a",
+  };
+  const message = {
+    project: "LEGION",
+    run: "c5f4af24-19b3-48d0-8000-66c3401349ff",
+    at: "2026-01-01T00:00:00Z",
+    events: [confirmed],
+  };
+  expect(api.legionWorkerMessage.safeParse(message).success).toBe(true);
+  for (const missing of ["delivery", "send"]) {
+    expect(
+      api.legionWorkerMessage.safeParse({ ...message, events: [{ ...confirmed, [missing]: "" }] })
+        .success
+    ).toBe(false);
+  }
+});
+
+test("a worker event names a role a plan defines, and no name outside the step grammar", () => {
+  const message = {
+    project: "LEGION",
+    run: "c5f4af24-19b3-48d0-8000-66c3401349ff",
+    at: "2026-01-01T00:00:00Z",
+    events: [
+      {
+        kind: "launch",
+        issue: "LEGION-1",
+        role: "code-checker",
+        session: "s1",
+        model: "claude-opus-4-5",
+        release: "v1",
+        start: "fresh",
+      },
+    ],
+  };
+  expect(api.legionWorkerMessage.safeParse(message).success).toBe(true);
+  for (const role of ["implementer", "merger", "acceptance"]) {
+    expect(
+      api.legionWorkerMessage.safeParse({ ...message, events: [{ ...message.events[0], role }] })
+        .success
+    ).toBe(true);
+  }
+  for (const role of ["controller", "Checker", "", "session-writer"]) {
+    expect(
+      api.legionWorkerMessage.safeParse({ ...message, events: [{ ...message.events[0], role }] })
+        .success
+    ).toBe(false);
+  }
+});

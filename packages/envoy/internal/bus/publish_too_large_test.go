@@ -201,6 +201,39 @@ func TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt(t *testing.
 		}
 	})
 
+	// An envelope under a Legion daemon outbox key is stored under a Nats-Msg-Id too, one that
+	// carries a 64-digit digest of its content, and the check counts that header: the envelope at
+	// the bound with its header is published, and the one a byte past it is refused, by the check
+	// and by the publish in the same words.
+	t.Run("an envelope stored under a daemon outbox key's Nats-Msg-Id", func(t *testing.T) {
+		outbox := func(payload string) contracts.Envelope {
+			item := envelope(payload)
+			item.DedupeKey = "legion-outbox:1"
+			return item
+		}
+		if contracts.DedupeKeyNamesTheUpstreamEvent(outbox("p")) {
+			t.Fatalf("UNKNOWN: the outbox key %q names its event, so this row would weigh the header a minted key earns", outbox("p").DedupeKey)
+		}
+		msgID := outbox("p").DedupeKey + "#" + strings.Repeat("0", 64) + ":" + outbox("p").Topic
+		header := envelopeSize(&nats.Msg{Header: nats.Header{nats.MsgIdHdr: []string{msgID}}})
+		fill := maxPayload - header - (encodedSize(outbox("p")) - 1)
+		atBound, pastBound := outbox(strings.Repeat("p", fill)), outbox(strings.Repeat("p", fill+1))
+		checked := client.TooLargeToPublish(ctx, pastBound)
+		says := fmt.Sprintf("an envelope of %d bytes against the server's max payload of %d bytes", maxPayload+1, maxPayload)
+		if !errors.Is(checked, ErrTooLarge) || !strings.Contains(fmt.Sprint(checked), says) {
+			t.Fatalf("an envelope past the max payload only with its Nats-Msg-Id header: %v, want an ErrTooLarge saying %q", checked, says)
+		}
+		if published := client.Publish(pastBound); published == nil || published.Error() != checked.Error() {
+			t.Fatalf("the publish of the envelope past the bound with its header answered %v, want the check's own refusal %q", published, checked)
+		}
+		if err := client.TooLargeToPublish(ctx, atBound); err != nil {
+			t.Fatalf("an envelope of exactly the max payload with its Nats-Msg-Id header was refused: %v", err)
+		}
+		if err := client.Publish(atBound); err != nil {
+			t.Fatalf("the publish of the envelope at the bound with its header: %v", err)
+		}
+	})
+
 	t.Run("a client that has not connected", func(t *testing.T) {
 		unconnected, err := Connect([]string{"nats://127.0.0.1:1"}, WithEnvironment(testnats.SeedOnly("")), WithConnectInBackground())
 		if err != nil {

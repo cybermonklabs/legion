@@ -2147,6 +2147,12 @@ type PullRequest struct {
 	// redelivery and changes nothing (classify.LateLifecycle). A close stores its updated_at here,
 	// not its closed_at.
 	HeadUpdatedAt time.Time
+	// Draft is GitHub's draft flag as the newest applied observation found it, written only by
+	// Store.SetPullRequestDraft; false also covers a row no observation has reached.
+	Draft bool
+	// DraftAt is GitHub's updated_at of that observation, written by Store.SetPullRequestDraft;
+	// zero means no applied observation carried a clock.
+	DraftAt time.Time
 	// CheckedHead is the head whose CI settlement Failing, Cancelled, CheckRuns, Generation,
 	// Snapshot and Statuses record, empty while none is recorded: the current head, or an earlier
 	// head whose settlement no longer counts, since a settlement stands only for the head it names.
@@ -3597,6 +3603,21 @@ type OutboxRow struct {
 	StateSeq int64
 	StateAt  time.Time
 	StateTx  int64
+	// FirstPublish is the message the row's first publish attempt to Envoy sent, and nil for a row
+	// no publish has been attempted for (Store.KeepFirstPublish).
+	FirstPublish *FirstPublish
+}
+
+// FirstPublish is the message an outbox row's first publish attempt sent to Envoy: its
+// payload_summary, its payload as the listener's envelope carries it, a JSON document in a string,
+// and its dedupe key. The listener names a daemon's stored message by the key and a digest of the
+// summary and the payload, so every later attempt of the row sends these again, whatever the row
+// would compose from the record now, and a retry of a publish the listener may have stored is the
+// same message rather than a second one.
+type FirstPublish struct {
+	Message   string `json:"message"`
+	Payload   string `json:"payload"`
+	DedupeKey string `json:"dedupe_key"`
 }
 
 // StatePublication is a project's counter of its state events (state_publication, migration
@@ -3953,6 +3974,17 @@ type Store interface {
 	PhasesOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]PhaseRow, error)
 	// PutPhase writes phase as the row of its issue, its role and its step (StepTask, StepPlace).
 	PutPhase(ctx context.Context, tx pgx.Tx, phase PhaseRow) error
+	// PutCheckState keeps state as the newest state of its check at its head of its issue, over a
+	// state of a lower Dispatch sequence only, and answers whether it changed the row: a state
+	// event delivered late, behind a newer one of the same check at the same head, changes nothing.
+	PutCheckState(ctx context.Context, tx pgx.Tx, state HeldCheckState) (bool, error)
+	// PutCheckSet keeps checks as the set of checks of issue at head of repo, behind the same
+	// guard as PutCheckState, and answers whether it changed the row. A nil set is a head with no
+	// check.
+	PutCheckSet(ctx context.Context, tx pgx.Tx, issue, repo, head string, checks []string, seq int64) (bool, error)
+	// HeadStates is what the store holds of issue's checks at head of repo: the head's set, nil
+	// where none is held, and the newest state of each check it holds a state of.
+	HeadStates(ctx context.Context, tx pgx.Tx, issue, repo, head string) (HeadStates, error)
 	// MovePhaseToStep writes the step task and place on role's row of no step on issue (StepTask
 	// ""), the row a new generation cleared or the release before wrote, so the step's entry raises
 	// that row rather than a second row beside it. A row of that step standing beside the row of no
@@ -4053,9 +4085,14 @@ type Store interface {
 	// PutPullRequest writes pr whole, what it remembers of its settled heads with it, as the row of
 	// its repository and number, in place of the row the record holds for them in any spelling of
 	// the repository, whose issue it keeps; pr.Task and pr.Linked are read and never written
-	// (PullRequest.Task, PullRequest.Linked). It refuses a record that a list read or a row read
-	// made, which loads none of that memory (PullRequest.SettledHeads says why).
+	// (PullRequest.Task, PullRequest.Linked). Draft and DraftAt belong to SetPullRequestDraft,
+	// so a stale copy cannot undo a newer GitHub observation. It refuses a record that a list
+	// read or a row read made, which loads none of that memory (PullRequest.SettledHeads).
 	PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest) error
+	// SetPullRequestDraft fences GitHub's draft observation by its updated_at, accepting an equal
+	// time or none and retaining the recorded clock where at is zero. It reports a changed flag;
+	// an older observation or an absent row writes nothing.
+	SetPullRequestDraft(ctx context.Context, tx pgx.Tx, repo string, number int, draft bool, at time.Time) (changed bool, err error)
 	// SetPullRequestBaseMoved writes the BaseMoved of the pull request number of repo, after, and no
 	// other field: the one write a list read's record calls for (workflow's basePush), which
 	// PutPullRequest refuses.
@@ -4865,6 +4902,13 @@ type Store interface {
 	// RestartCaughtUp sets issue's catch-up cursor back to 0, so its next catch-up reads from its
 	// last handout: a re-admission's new generation, whose old generation's events are not its own.
 	RestartCaughtUp(ctx context.Context, tx pgx.Tx, issue string) error
+	// CheckStatesSeqs is the cursor of the boot's catch-up of check states of each of issues the
+	// store records, by key: the sequence of the issue's Dispatch event log through which that
+	// catch-up has read its state events, 0 for an issue it has never read.
+	CheckStatesSeqs(ctx context.Context, tx pgx.Tx, issues []string) (map[string]int64, error)
+	// SetCheckStatesSeq raises issue's cursor of the catch-up of check states to seq; it is never
+	// lowered.
+	SetCheckStatesSeq(ctx context.Context, tx pgx.Tx, issue string, seq int64) error
 	// PutAssignments records rows, the answers drawn for issue, and reports how many rows it
 	// wrote. Each is written once: an experiment issue already holds a row for keeps that row
 	// whatever is passed for it now, so a later pass under another mode leaves a unit on the arm
@@ -5116,6 +5160,11 @@ type Store interface {
 	// finish: a stale lease is ErrOutboxLeaseLost, so the caller rolls that effect back rather than
 	// committing it beside the replacement worker's own.
 	FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) error
+	// KeepFirstPublish keeps first as the first publish of row id, under the lease leaseToken
+	// holds, where the row keeps none yet, and answers the first publish the row keeps: first, or
+	// the one an earlier attempt kept. A lease that no longer holds the row is ErrOutboxLeaseLost,
+	// so nothing is published for a row another run holds or that is gone.
+	KeepFirstPublish(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, first FirstPublish) (FirstPublish, error)
 	// StateRowsAfter is every state row still in the outbox that committed in head's transaction
 	// (OutboxRow.StateTx) with a higher sequence, in sequence order: the rows the state lane
 	// publishes after head, in head's message or, past the message bound, in the next ones

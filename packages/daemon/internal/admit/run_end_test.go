@@ -89,13 +89,14 @@ func appliedFactKinds(t *testing.T) []string {
 			CheckWakeDue ClaimFailed ClaimLaunched ClaimReady ClaimWriteRefused CloseChecksRead CloseRoot
 			ConflictConfirmDone ControllerMemoryGuardKill ControllerTick CutoverMergerRepair DaemonBooted
 			DefectReport DefectWithdrawal DispatchApprovalMoved DispatchArtifact DispatchAskClosed
-			DispatchAskOpened DispatchAskReply DispatchAskRestored DispatchIssue DispatchResultChanged
+			DispatchAskOpened DispatchAskReply DispatchAskRestored DispatchCheckState DispatchIssue
+			DispatchResultChanged
 			EntrySweep ForwardMergeComputed GateAboveDispatch GateRegistered GateRequestFound HandoffComplete
 			LingerExpired ListenerWake MemoryGuardKill MergeQueueReadDone MergeSnapshotRead
 			OwnersAcceptanceRepair PendingBasisRead PlanGiven PodBackstopDue PullRequestBranchReadDone
 			PullRequestChecks PullRequestClosed PullRequestDequeued PullRequestLinkReadDone
 			PullRequestMergeStateUnread PullRequestMergeability PullRequestMerged PullRequestMissing
-			PullRequestOpened PullRequestReview PullRequestReviewRequests PullRequestSynchronized Push
+			PullRequestOpened PullRequestReview PullRequestReviewRequests PullRequestDraft PullRequestSynchronized Push
 			ReparentRead RestartPhase RetroBoundEnded RetroReport RetryOrEscalate SessionLost
 			SessionStoreFault SignOff TaskStopped VolumeNearFull WorkerBackgroundStalled WorkerSilent`,
 		"admit.go": `
@@ -430,6 +431,11 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 					t.Fatalf("%s's pull request holds first read %+v and merge forward %+v, want the first read released and nothing asked", awaiting, pr.ConflictRead, pr.MergeForward)
 				}
 			}}},
+		// A check's state at a head is held in the record and moves nothing (workflow's
+		// checkState), so the child that stands in testing keeps its step and its run.
+		"DispatchCheckState": {{name: "a check's state of a child that stands in testing keeps its step", arrange: none,
+			source: "dispatch", fact: intake.DispatchCheckState{Key: heldTesting, Mark: record.EventMark{Seq: 4, At: fixedNow}, Repo: "acme/widgets",
+				Head: "3333333333333333333333333333333333333333", Checks: []string{"k1"}, Check: "k1", State: "no", Reason: "fail"}, keeps: heldTesting}},
 		"ControllerTick": {
 			{name: "applied to the running tree", arrange: none, fact: intake.ControllerTick{}},
 			// A Dispatch child opened under a member in the middle of its phase holds it: the pass
@@ -524,7 +530,7 @@ func zeroFact(t *testing.T, kind string) intake.Fact {
 		intake.DispatchApprovalMoved{}, intake.DispatchAskRestored{}, intake.HandoffComplete{}, intake.PullRequestOpened{},
 		intake.PullRequestSynchronized{}, intake.Push{}, intake.BasePush{}, intake.PullRequestChecks{},
 		intake.PullRequestMergeability{}, intake.PullRequestReview{}, intake.PullRequestClosed{}, intake.PullRequestDequeued{},
-		intake.PullRequestReviewRequests{}, intake.PullRequestMergeStateUnread{},
+		intake.PullRequestReviewRequests{}, intake.PullRequestDraft{}, intake.PullRequestMergeStateUnread{},
 		intake.MergeQueueReadDone{}, intake.PullRequestLinkReadDone{}, intake.PullRequestBranchReadDone{}, intake.PullRequestMissing{}, intake.ClaimLaunched{}, intake.ClaimReady{}, intake.ClaimFailed{},
 		intake.SessionLost{}, intake.SessionStoreFault{}, intake.ClaimWriteRefused{}, intake.MemoryGuardKill{}, intake.VolumeNearFull{}, intake.RetryOrEscalate{},
 		intake.RestartPhase{}, intake.SignOff{}, intake.DaemonBooted{}, intake.CutoverMergerRepair{}, intake.OwnersAcceptanceRepair{},

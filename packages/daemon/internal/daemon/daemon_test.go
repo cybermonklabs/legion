@@ -513,11 +513,19 @@ func TestRunRefusesAnUnreachablePostgresByHostAndNotByPassword(t *testing.T) {
 		if want := fmt.Sprintf("within its retry budget (%d attempts): connect to Postgres at 127.0.0.1:1: ", storeOpenRetry.Attempts); !strings.Contains(err.Error(), want) {
 			t.Errorf("the refusal = %v, want it to hold %q", err, want)
 		}
+		if want := "[postgres/store_open: transient (network)]"; !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal = %v, want it to hold %q", err, want)
+		}
 		if strings.Contains(err.Error(), "hunter2") {
 			t.Errorf("the refusal leaks the DSN password: %v", err)
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("run did not refuse an unreachable Postgres within 10s")
+	}
+	for _, field := range []string{`"msg":"daemon: could not open the store"`, `"boundary":"postgres"`, `"class":"transient"`, `"code":"network"`} {
+		if !strings.Contains(logs.String(), field) {
+			t.Errorf("the log does not hold %s:\n%s", field, logs.String())
+		}
 	}
 	waits := storeOpenWaits(t, logs.String())
 	if len(waits) != storeOpenRetry.Attempts-1 {
@@ -620,7 +628,7 @@ func TestRunOpensItsStoreOnTheThirdAttemptAfterTwoResets(t *testing.T) {
 	if len(bound) != 1 {
 		t.Fatalf("the start logged %d lines naming the bound of its attempts, want 1; the log holds:\n%s", len(bound), logs.String())
 	}
-	for key, want := range map[string]any{"attempts": float64(10), "attemptLimit": "10s", "firstWait": "1s", "longestWait": "16s", "longestTotal": "3m15s"} {
+	for key, want := range map[string]any{"attempts": float64(10), "attemptLimit": "10s", "firstWait": "1s", "longestWait": "1m4s", "longestTotal": "5m55s"} {
 		if bound[0][key] != want {
 			t.Errorf("the bound's %s = %v, want %v", key, bound[0][key], want)
 		}
@@ -650,6 +658,9 @@ func TestRunExitsAtOnceWhenPostgresRefusesThePassword(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), address) || !strings.Contains(err.Error(), "SQLSTATE 28P01") {
 			t.Errorf("the refusal = %v, want it to name %s and the server's 28P01", err, address)
+		}
+		if want := "[postgres/store_open: permanent (28P01)]"; !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal = %v, want it to hold %q", err, want)
 		}
 		if strings.Contains(err.Error(), "hunter2") {
 			t.Errorf("the refusal leaks the DSN password: %v", err)
@@ -2708,17 +2719,21 @@ func (r *workflowTokenRecorder) InstalledOwners(context.Context, appauth.AppRole
 // every issue with a recent claim (daemon.queueRoleHoldersPublish) and each boot ready and each
 // change of a claim's role holder queues again (roleHoldersChanged, the store's putClaim); the
 // read of a gate's own document, which the boot's catch-up makes for every root it reads
-// (bindGateRequest through dispatch.Client.Approval); and the list of projects, which a launch of
+// (bindGateRequest through dispatch.Client.Approval); the read of an issue's event log after
+// its cursor, which the boot's catch-up of check states makes for every issue the record holds
+// that is not done and does not linger (catchUpCheckStates through dispatch.Client.EventsPage),
+// answered as a log holding nothing past any cursor; and the list of projects, which a launch of
 // the controller reads for its project's default repository (repositoryRoles.projectRepository),
 // answered with the project alone and no `default_repo`, so the controller reads no role file or
-// skill of GitHub. It reports whether it answered r. A board
-// that leaves one of these to its own default arm fails the test with an unexpected request,
-// which is what this helper exists to stop: none of them belongs to a test here. A gate's
-// document is read too before each start the design gate holds and by the boot's gate seed of each
-// closed step (the outbox's designGateStandsInDispatch and seedGate), where a document nobody was
-// asked to approve holds the start, and a version below the gate's resets it: a board whose test
-// seeds a gate row it runs a member or a merger on shows that document's approval ahead of this
-// helper (shownApprovals).
+// skill of GitHub. The board that keeps an issue's event log (liveDispatch's logEvents) answers
+// that read itself before it asks this helper. It reports
+// whether it answered r. A board that leaves one of these to its own default arm fails the test
+// with an unexpected request, which is what this helper exists to stop: none of them belongs to a
+// test here. A gate's document is read too before each start the design gate holds and by the
+// boot's gate seed of each closed step (the outbox's designGateStandsInDispatch and seedGate),
+// where a document nobody was asked to approve holds the start, and a version below the gate's
+// resets it: a board whose test seeds a gate row it runs a member or a merger on shows that
+// document's approval ahead of this helper (shownApprovals).
 // role_holder_publish_test.go and TestRoleHoldersLandInScratchDispatch are the tests of the
 // role-holder publication.
 func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, project string) bool {
@@ -2758,6 +2773,11 @@ func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, projec
 		// slug or the role — register_gate's document check — meets the zero value and fails,
 		// which is the board telling it to model the document rather than guess at one.
 		body = map[string]any{"approval": map[string]any{"state": "draft", "latest_version": 1}}
+	case strings.HasPrefix(r.URL.Path, "/api/v1/issues/") && strings.HasSuffix(r.URL.Path, "/events") && r.URL.Query().Has("after"):
+		// Only the read from a cursor, which every boot makes; the outbox's newest-first read of a
+		// log names no cursor and stays the caller's own default arm's. A board that asks this
+		// helper keeps no state event, so the log holds nothing after any cursor.
+		body = []any{}
 	case r.URL.Path == "/api/v1/projects":
 		body = []map[string]string{{"key": project}}
 	default:

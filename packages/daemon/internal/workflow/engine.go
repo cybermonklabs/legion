@@ -404,6 +404,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.dispatchAskRestored(ctx, tx, fact)
 	case intake.HandoffComplete:
 		return e.handoff(ctx, tx, fact)
+	case intake.DispatchCheckState:
+		return e.checkState(ctx, tx, fact)
 	case intake.DefectReport:
 		return e.defectReport(ctx, tx, fact)
 	case intake.DefectWithdrawal:
@@ -444,6 +446,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	case intake.PullRequestReviewRequests:
 		// It records nothing: the read it asks for (askMergeState) counts the requests.
 		return intake.Result{}, nil
+	case intake.PullRequestDraft:
+		return e.pullRequestDraft(ctx, tx, fact)
 	case intake.PullRequestMergeStateUnread:
 		return e.mergeStateUnread(ctx, tx, fact)
 	case intake.MergeQueueReadDone:
@@ -1785,7 +1789,7 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	// adds nothing to it; a round the completion itself leaves stuck - one it completed with no
 	// decision, or with an approval of other code - was not stuck before it, and is told. The round
 	// judges its task's own pull request and, for the task that works the issue's links, each open
-	// linked pull request (roundPullsOn).
+	// linked pull request that is not a draft on GitHub (reviewRound).
 	pulls, err := e.roundPullsOn(ctx, tx, s, pr)
 	if err != nil {
 		return intake.Result{}, err
@@ -2149,7 +2153,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	// when the phase stopped and why: the cause the failed claim names, or
 	// unrecorded for a fact that names none (noticeFailure), which a phase changed line does not
 	// carry.
-	e.logOnCommit(ctx, phaseHeldLine, "issue", issue.Key, "tree", issue.Tree, "from", from,
+	e.logOnCommitAt(ctx, phaseHeldLine, "issue", issue.Key, "tree", issue.Tree, "from", from,
 		"role", fact.Role, "reason", cmp.Or(string(fact.Cause), string(supervise.CauseUnrecorded)))
 	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "held", Role: fact.Role, Phase: from,
 		Failure: failure, Summary: heldSummary(s)}); err != nil {
@@ -3164,7 +3168,7 @@ func (e *Engine) escalateHold(ctx context.Context, tx pgx.Tx, s TaskScope, why s
 	if err != nil {
 		return err
 	}
-	e.logOnCommit(ctx, phaseHeldLine, "issue", s.issue.Key, "tree", s.issue.Tree, "from", held.Phase,
+	e.logOnCommitAt(ctx, phaseHeldLine, "issue", s.issue.Key, "tree", s.issue.Tree, "from", held.Phase,
 		"role", held.Role, "reason", held.Reason)
 	// The architect's own words where it named any, beside the cause the hold already names: the
 	// controller must act on this hold, and why the architect escalated it is what it acts on.
@@ -4672,9 +4676,9 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 	// the plan holds a choice of tasks (textNamesTask): a plan of one task, and a run with no plan
 	// rows, name neither.
 	if !textNamesTask(*s) {
-		e.logOnCommit(ctx, "workflow: phase changed", "issue", issue.Key, "tree", issue.Tree, "from", from, "to", to, "trigger", trigger, "status", written.Status)
+		e.logOnCommitAt(ctx, "workflow: phase changed", "issue", issue.Key, "tree", issue.Tree, "from", from, "to", to, "trigger", trigger, "status", written.Status)
 	} else {
-		e.logOnCommit(ctx, "workflow: phase changed", "issue", issue.Key, "tree", issue.Tree, "task", w.Task, "from", from, "to", to, "trigger", trigger,
+		e.logOnCommitAt(ctx, "workflow: phase changed", "issue", issue.Key, "tree", issue.Tree, "task", w.Task, "from", from, "to", to, "trigger", trigger,
 			"status", written.Status, "issuePhase", written.Phase)
 	}
 	return from, written, nil
@@ -4767,7 +4771,7 @@ func (e *Engine) holdBeforeRetro(ctx context.Context, tx pgx.Tx, s TaskScope, tr
 		return err
 	}
 	issue, w := s.issue, s.walk
-	e.logOnCommit(ctx, "workflow: a parent is held before its retro", "issue", issue.Key, "tree", issue.Tree,
+	e.logOnCommitAt(ctx, "workflow: a parent is held before its retro", "issue", issue.Key, "tree", issue.Tree,
 		"task", w.Task, "hold", held.code, "holding", held.names)
 	if err := e.notice(ctx, tx, issue.Key, noticeFor(trigger, issue, from, to, handoff, reason, ended)); err != nil {
 		return err

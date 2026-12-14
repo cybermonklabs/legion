@@ -160,6 +160,7 @@ packages/envoy:
       - internal/dispatch/specform/ste
       - internal/dispatch/specreport
       - internal/dispatch/specresults
+      - internal/dispatch/checkrunjob
     # Dispatch's heavier packages.
     4:
       - internal/dispatch/outbox                # 320 s
@@ -278,6 +279,7 @@ packages/envoy:
       - internal/topology
       - envoybus
       - awsbody
+      - cicase
       - internal/oauthrefusal
       - internal/pgmigrate/pgmigratetest
       - internal/ratelimit
@@ -289,7 +291,7 @@ packages/envoy:
       - internal/weborigin
       - loadtest/listenerclient
       - internal/envconf
-      - internal/tlsalert
+      - tlsalert
       - listenfd
       - internal/explaintest
       - internal/ghrename
@@ -333,7 +335,7 @@ packages/envoy:
       - internal/testpg/roundtrips
       - internal/tests3
       - internal/testsocks5
-      - internal/tlsalert/tlsalerttest
+      - tlsalert/tlsalerttest
       - sessiontiming
       - subjectforms
       - testnatsimages

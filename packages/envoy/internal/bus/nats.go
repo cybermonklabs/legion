@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -3674,8 +3676,8 @@ func (c *Client) TooLargeToPublish(ctx context.Context, item contracts.Envelope)
 	}
 	// Encode appends a newline, which json.Marshal, and so the publish, leaves out.
 	size := int(encoded) - 1
-	if contracts.DedupeKeyNamesTheUpstreamEvent(item) && !c.UsesCoreTransport(item.Topic) {
-		size += envelopeSize(&nats.Msg{Header: nats.Header{nats.MsgIdHdr: []string{ForwardMsgID(item.DedupeKey, item.Topic)}}})
+	if msgID := publishMsgID(item); msgID != "" && !c.UsesCoreTransport(item.Topic) {
+		size += envelopeSize(&nats.Msg{Header: nats.Header{nats.MsgIdHdr: []string{msgID}}})
 	}
 	if int64(size) <= cached {
 		return nil
@@ -3744,9 +3746,10 @@ func (c *Client) PublishWithin(ctx context.Context, item contracts.Envelope) err
 
 // PublishReportingDuplicate publishes as Publish does and reports whether
 // JetStream recognised the message as one the stream already holds. That is only
-// ever possible for an envelope whose dedupe key names the upstream event
-// (contracts.DedupeKeyNamesTheUpstreamEvent), the only one published under a
-// MsgId, and only within the stream's duplicate window; a core-transport topic
+// ever possible for an envelope published under a MsgId (publishMsgID): one whose
+// dedupe key names the upstream event (contracts.DedupeKeyNamesTheUpstreamEvent),
+// and one under a Legion daemon outbox key whose content is the same too, and only
+// within the stream's duplicate window; a core-transport topic
 // has no acknowledgement at all and always reports false.
 //
 // True means "the stream already held this MsgId", not "this call published
@@ -3905,7 +3908,8 @@ func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contr
 // the deployed stream does not capture (undeployedOnFreshRead), so this reads no verdict again: it
 // checks the topic (checkSubject) and publishes through publishStoredEnvelope, the body
 // PublishStoredAck runs after its own refusal. The MsgId,
-// where the envelope earns one, is the dedupe key and the topic together, because one upstream
+// where the envelope earns one, is its key (MsgIDKey) and the topic together (publishMsgID),
+// because one upstream
 // event can be published on several topics under one key - a GitHub comment that mentions the
 // trigger is published on its mention topic beside its comment topic - and each of those must be
 // retained. The bound publishStoredEnvelope sets is the earlier of the caller's own deadline and
@@ -3939,10 +3943,7 @@ func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contr
 // ambiguity, which the MsgId's duplicate window absorbs for an envelope that earns one, and which
 // the failure names (ErrUnacknowledged, sendStored).
 func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope, header nats.Header) (StoredAck, error) {
-	msgID := ""
-	if contracts.DedupeKeyNamesTheUpstreamEvent(item) {
-		msgID = ForwardMsgID(item.DedupeKey, item.Topic)
-	}
+	msgID := publishMsgID(item)
 	if err := checkSubject(item.Topic); err != nil {
 		return StoredAck{}, err
 	}
@@ -4325,8 +4326,8 @@ func (c *Client) PublishCoreContext(ctx context.Context, subject string, item co
 
 // ForwardMsgID is the Nats-Msg-Id of an envelope whose dedupe key is dedupeKey
 // sent to subject: the key, a colon, the subject. A publish and a window's
-// JetStream send stamp an envelope that earns a MsgId with it
-// (publishJetStream, window.sendJetStream), so each topic one upstream event
+// JetStream send stamp an envelope that earns a MsgId with it, of the key
+// MsgIDKey gives (publishMsgID), so each topic one upstream event
 // is published on keeps its own copy, and a forward passes it to
 // StartRequestStoredWithin as the forward's Nats-Msg-Id. A stream that captures
 // subject stores a forward sent again to the same subject once, within its
@@ -4334,6 +4335,40 @@ func (c *Client) PublishCoreContext(ctx context.Context, subject string, item co
 // own there.
 func ForwardMsgID(dedupeKey, subject string) string {
 	return dedupeKey + ":" + subject
+}
+
+// MsgIDKey is the key a Nats-Msg-Id of item is made from (ForwardMsgID, KeptMsgID), and the key
+// the listener's records of what a session took hold item under: item's dedupe key, and for a
+// Legion daemon outbox key (contracts.IsLegionOutboxKey) that key, '#' and the hex SHA-256 of the
+// content its sender chose, its payload_summary and payload.
+//
+// An outbox key alone does not name one message: a new daemon store numbers its rows from 1 again,
+// and any caller of the publish route may choose such a key, so the key alone would have the
+// stream drop a new store's row, or the daemon's next notice behind a caller's own message under
+// its key, as a repeat. The daemon's republish of a row carries the row's bytes, so it meets the
+// id its first publish took. The summary's length goes first, so no other split of the same bytes
+// between the two fields gives the same digest.
+func MsgIDKey(item contracts.Envelope) string {
+	if !contracts.IsLegionOutboxKey(item.DedupeKey) {
+		return item.DedupeKey
+	}
+	content := strconv.AppendInt(make([]byte, 0, 21+len(item.PayloadSummary)+len(item.Payload)), int64(len(item.PayloadSummary)), 10)
+	content = append(content, ':')
+	content = append(content, item.PayloadSummary...)
+	content = append(content, item.Payload...)
+	sum := sha256.Sum256(content)
+	return item.DedupeKey + "#" + hex.EncodeToString(sum[:])
+}
+
+// publishMsgID is the Nats-Msg-Id a stored publish of item on its own topic carries: ForwardMsgID
+// of MsgIDKey and the topic, for an envelope whose dedupe key names its event
+// (contracts.DedupeKeyNamesTheUpstreamEvent) or is a Legion daemon outbox key, and none for any
+// other, whose key is its sender's choice that two distinct messages can share.
+func publishMsgID(item contracts.Envelope) string {
+	if !contracts.DedupeKeyNamesTheUpstreamEvent(item) && !contracts.IsLegionOutboxKey(item.DedupeKey) {
+		return ""
+	}
+	return ForwardMsgID(MsgIDKey(item), item.Topic)
 }
 
 // KeptMsgID is the Nats-Msg-Id of the kept copy of a role message whose dedupe key is dedupeKey:
