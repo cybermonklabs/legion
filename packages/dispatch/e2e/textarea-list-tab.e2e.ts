@@ -727,6 +727,8 @@ test("S9: Ask back stores a question back that opens with indented code as writt
 }) => {
   const world = await seedWritingBoxes();
   const { field, scope } = await openBox(page, world, "ask answer");
+  // Tester probe: the menu offers Ask back only where the action reads Answer, so pick an option.
+  await scope.getByRole("radio", { exact: true, name: "Ship" }).check();
   await pasteOver(field, CODE);
   const posted = answerTo(page, "POST", `/api/v1/issues/${world.host}/comments`);
   await pressMenuItem(scope, "ask-back");
@@ -1084,6 +1086,7 @@ test("W9: Ask back sends no question back of whitespace alone, and sends a word 
   const path = `/api/v1/issues/${world.host}/comments`;
   const sent = watchWrites(page, "POST", path);
   const { field, scope } = await openBox(page, world, "ask answer");
+  await scope.getByRole("radio", { exact: true, name: "Ship" }).check();
   await pasteOver(field, BLANK);
   // Tester probe: the card menu's Ask back item, which the check names.
   await scope.locator("[data-ask-menu-button]").click();
