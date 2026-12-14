@@ -18,6 +18,14 @@ export interface InboxPaint {
   readonly identifier: string;
 }
 
+/** Entries collected from an Inbox press, before its result watch can arm. A clipped paint is
+ *  never replayed as a visible one: its body needs a fresh target and a new native paint. */
+export interface InboxPaintHold {
+  readonly entries: ElementPaint[];
+  readonly clipped: WeakSet<Element>;
+  watchers: number;
+}
+
 export function latestInboxPaint(
   visibleTargets: ReadonlyMap<Element, string>,
   paints: ReadonlyMap<Element, InboxPaint>
@@ -143,6 +151,18 @@ export class BrowserDraws {
   #observer: PerformanceObserver | undefined;
   /** Each watcher's per-entry callback, and what it runs once a batch of entries has passed. */
   readonly #drawings = new Map<(entry: ElementPaint) => void, (() => void) | undefined>();
+  readonly #inboxHolds = new Set<InboxPaintHold>();
+
+  holdInboxPaints(): InboxPaintHold {
+    const hold: InboxPaintHold = { clipped: new WeakSet(), entries: [], watchers: 0 };
+    this.#inboxHolds.add(hold);
+    return hold;
+  }
+
+  releaseInboxPaints(hold: InboxPaintHold): void {
+    this.#inboxHolds.delete(hold);
+    hold.entries.length = 0;
+  }
 
   observe(): void {
     this.#observer = new PerformanceObserver((list) => this.#accept(list.getEntries()));
@@ -152,6 +172,14 @@ export class BrowserDraws {
   #accept(entries: PerformanceEntry[]): void {
     if (entries.length === 0) return;
     for (const entry of entries as ElementPaint[]) {
+      for (const hold of this.#inboxHolds) {
+        // Once the result watch is armed it makes this same check, and saves its rejections in
+        // the hold's set. Before then the collector must not keep a clipped paint as visible.
+        if (hold.watchers === 0 && entry.element !== null && !visible(entry.element)) {
+          hold.clipped.add(entry.element);
+        }
+        hold.entries.push(entry);
+      }
       for (const draw of this.#drawings.keys()) draw(entry);
     }
     for (const settled of this.#drawings.values()) settled?.();
@@ -240,6 +268,8 @@ export class BrowserDraws {
         readonly support: ElementTimingSupport;
         readonly identifierPrefix: string;
         readonly estimated: () => void;
+        readonly held?: InboxPaintHold;
+        readonly renew: (bodies: readonly Element[]) => void;
       };
     }
   ): () => void {
@@ -247,9 +277,28 @@ export class BrowserDraws {
     let painted = false;
     const paints = inboxOpen === undefined ? undefined : new Map<Element, InboxPaint>();
     const visibleTargets = inboxOpen === undefined ? undefined : new Map<Element, string>();
+    const clipped =
+      inboxOpen === undefined ? undefined : (inboxOpen.held?.clipped ?? new WeakSet<Element>());
+    const renewalRequests =
+      inboxOpen === undefined ? undefined : new WeakMap<Element, Element | null>();
+    if (inboxOpen?.held !== undefined) inboxOpen.held.watchers++;
+    const renewBodies = (bodies: readonly Element[]) => {
+      if (inboxOpen === undefined || renewalRequests === undefined) return;
+      const changed = bodies.filter((body) => {
+        const target =
+          [...body.querySelectorAll("[elementtiming]")].find((element) =>
+            element.getAttribute("elementtiming")?.startsWith(inboxOpen.identifierPrefix)
+          ) ?? null;
+        if (renewalRequests.has(body) && renewalRequests.get(body) === target) return false;
+        renewalRequests.set(body, target);
+        return true;
+      });
+      if (changed.length > 0) inboxOpen.renew(changed);
+    };
     const finish = (): boolean => {
       if (!watch.stop()) return false;
       clearTimeout(timeout);
+      if (inboxOpen?.held !== undefined) inboxOpen.held.watchers--;
       stopped();
       return true;
     };
@@ -290,6 +339,7 @@ export class BrowserDraws {
       }
       // A visible body can precede the final text that Chromium is allowed to time.
       let bodies = 0;
+      const unwitnessed: Element[] = [];
       for (const body of root.querySelectorAll(INBOX_OPEN_BODIES)) {
         if (!bodyShown(body)) continue;
         bodies++;
@@ -304,23 +354,36 @@ export class BrowserDraws {
             break;
           }
         }
-        if (!witnessed) return false;
+        if (!witnessed) unwitnessed.push(body);
+      }
+      if (unwitnessed.length > 0) {
+        renewBodies(unwitnessed);
+        return false;
       }
       if (bodies === 0) return false;
       for (const later of root.querySelectorAll(`[${INBOX_OPEN_LATER_ATTRIBUTE}]`)) {
         if (later.closest(selector) !== null && visible(later, true)) return false;
       }
       const at = latestInboxPaint(visibleTargets, paints);
-      if (at === undefined) return false;
+      if (at === undefined) {
+        const rejected: Element[] = [];
+        for (const element of visibleTargets.keys()) {
+          if (!clipped?.has(element)) continue;
+          const body = element.closest(INBOX_OPEN_BODIES);
+          if (body !== null) rejected.push(body);
+        }
+        if (rejected.length > 0) renewBodies(rejected);
+        return false;
+      }
       output({ at, context: { render_source: RENDER_SOURCE.element } });
       return true;
     };
-    const drawn = (entry: ElementPaint) => {
+    const drawn = (entry: ElementPaint, lower = since) => {
       const { element, renderTime } = entry;
       if (
         isCurrent() &&
         Number.isFinite(renderTime) &&
-        renderTime > since &&
+        renderTime > lower &&
         element?.isConnected &&
         root.contains(element) &&
         (inboxOpen === undefined
@@ -330,9 +393,12 @@ export class BrowserDraws {
             entry.identifier.length > inboxOpen.identifierPrefix.length &&
             entry.identifier === element.getAttribute("elementtiming") &&
             renderTime <= performance.now() &&
-            renderTime - started < PRESS_LIMIT_MS) &&
-        visible(element)
+            renderTime - started < PRESS_LIMIT_MS)
       ) {
+        if (!visible(element)) {
+          clipped?.add(element);
+          return;
+        }
         if (paints === undefined) {
           output(elementDraw(entry));
         } else {
@@ -386,6 +452,12 @@ export class BrowserDraws {
       }
     );
     let timeout = setTimeout(finish, untilBound(started));
+    // No completion runs synchronously from replay: the first sample judges completeness, once
+    // the caller has the watch's cancel handle. All entry checks still apply, from the press.
+    for (const entry of inboxOpen?.held?.entries ?? []) {
+      if (entry.element !== null && clipped?.has(entry.element)) continue;
+      drawn(entry, started);
+    }
     return finish;
   }
 

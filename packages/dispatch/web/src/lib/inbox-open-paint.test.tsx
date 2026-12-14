@@ -1,6 +1,10 @@
 import { expect, spyOn, test } from "bun:test";
 
-import { renewInboxOpenContent } from "./inbox-open-paint";
+import {
+  type InboxOpenRenewal,
+  renewInboxOpenBodies,
+  renewInboxOpenContent,
+} from "./inbox-open-paint";
 
 /** The element the batch renews `root`'s text in, once the task that queued it has ended. */
 function renewed(
@@ -135,5 +139,150 @@ test("the bodies completed in one task are all read before any of them is renewe
     reads.mockRestore();
     moves.mockRestore();
     for (const root of roots) root.remove();
+  }
+});
+
+/** A page laid out by each element's `data-top`: 40 px tall at that top, and not laid out without
+ *  one. A renewal's fresh element copies its target's attributes, so it keeps its place. */
+function layOut(): () => void {
+  const reads = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const top = this.getAttribute("data-top");
+    return top === null ? new DOMRect(0, 0, 0, 0) : new DOMRect(0, Number(top), 200, 40);
+  });
+  return () => reads.mockRestore();
+}
+
+/** A renewal of `root` that records each element it was handed, as the Markdown body keeps the
+ *  last one (`useRenderedMarkdown`): the element before it loses its identifier. */
+function trackedRenewal(root: HTMLElement, current = () => true) {
+  const handed: (HTMLElement | undefined)[] = [];
+  const renewal: InboxOpenRenewal = {
+    current,
+    done: (fresh) => {
+      handed.at(-1)?.removeAttribute("elementtiming");
+      handed.push(fresh);
+    },
+    identifier: "inbox-open:thread:body",
+    portalHosts: [],
+    renewed: () => {},
+    root,
+  };
+  return { handed, renewal };
+}
+
+/** The end of the task: every batch queued in it has run. */
+async function batchesRun(): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  queueMicrotask(resolve);
+  await promise;
+  await Promise.resolve();
+}
+
+// The fresh element and every node moved into it stay inside a selection whose ends are outside
+// the block, so a reader's select-all neither keeps the body from its witness nor changes.
+test("completion renews a block a select-all covers and leaves the selection where it stood", async () => {
+  const root = document.createElement("div");
+  root.innerHTML = "<p>First words</p><p>Second words</p>";
+  document.body.append(root);
+  const selection = document.getSelection();
+  selection?.selectAllChildren(document.body);
+  const ends = [
+    selection?.anchorNode,
+    selection?.anchorOffset,
+    selection?.focusNode,
+    selection?.focusOffset,
+  ];
+  try {
+    const target = await renewed(root);
+    expect(target?.textContent).toBe("First words");
+    expect(target?.getAttribute("elementtiming")).toBe("inbox-open:thread:body");
+    expect([
+      selection?.anchorNode,
+      selection?.anchorOffset,
+      selection?.focusNode,
+      selection?.focusOffset,
+    ]).toEqual(ends);
+    expect(selection?.containsNode(target as HTMLElement)).toBe(true);
+  } finally {
+    selection?.removeAllRanges();
+    root.remove();
+  }
+});
+
+// Replacing a block that a selection ends just after moves that end in front of the fresh block.
+test("completion skips the block a selection ends just after and renews the next one", async () => {
+  const root = document.createElement("div");
+  root.innerHTML = "<p>Selected block</p><p>Next block</p>";
+  document.body.append(root);
+  const [selected] = Array.from(root.children);
+  const selection = document.getSelection();
+  selection?.setBaseAndExtent(root, 0, root, 1);
+  try {
+    const target = await renewed(root);
+    expect(target?.textContent).toBe("Next block");
+    expect(root.firstElementChild).toBe(selected);
+    expect([
+      selection?.anchorNode,
+      selection?.anchorOffset,
+      selection?.focusNode,
+      selection?.focusOffset,
+    ]).toEqual([root, 0, root, 1]);
+  } finally {
+    selection?.removeAllRanges();
+    root.remove();
+  }
+});
+
+test("a renewal whose body was detached when its batch ran renews the body once a watch finds it shown", async () => {
+  const root = document.createElement("div");
+  root.innerHTML = "<p>Words of a body moved while it completed</p>";
+  const { handed, renewal } = trackedRenewal(root);
+  renewInboxOpenContent(renewal);
+  await batchesRun();
+  expect(handed).toEqual([]);
+  document.body.append(root);
+  try {
+    renewInboxOpenBodies([root]);
+    await batchesRun();
+    expect(handed).toHaveLength(1);
+    expect(handed[0]?.isConnected).toBe(true);
+    expect(handed[0]?.textContent).toBe("Words of a body moved while it completed");
+    expect(handed[0]?.getAttribute("elementtiming")).toBe("inbox-open:thread:body");
+  } finally {
+    root.remove();
+  }
+});
+
+test("a body renewed again takes its first visible block, unless its renewal was superseded", async () => {
+  const restore = layOut();
+  const root = document.createElement("div");
+  root.setAttribute("data-top", "0");
+  root.innerHTML = '<p data-top="0">Opening line</p><p data-top="60">Long paragraph</p>';
+  document.body.append(root);
+  let current = true;
+  const { handed, renewal } = trackedRenewal(root, () => current);
+  try {
+    renewInboxOpenContent(renewal);
+    await batchesRun();
+    const first = handed[0];
+    expect(first?.textContent).toBe("Opening line");
+    // The pane scrolls the opening line out above its top.
+    first?.setAttribute("data-top", "-100");
+    renewInboxOpenBodies([root]);
+    await batchesRun();
+    expect(handed).toHaveLength(2);
+    expect(handed[1]?.textContent).toBe("Long paragraph");
+    expect(handed[1]?.getAttribute("elementtiming")).toBe("inbox-open:thread:body");
+    expect(first?.hasAttribute("elementtiming")).toBe(false);
+    current = false;
+    handed[1]?.setAttribute("data-top", "-100");
+    renewInboxOpenBodies([root]);
+    await batchesRun();
+    expect(handed).toHaveLength(2);
+  } finally {
+    restore();
+    root.remove();
   }
 });

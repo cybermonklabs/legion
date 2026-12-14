@@ -14,6 +14,7 @@ import {
   type ElementPaint,
   elementDraw,
   elementTimingSupport,
+  type InboxPaintHold,
   untilBound,
   visible,
 } from "./browser-timing-draws";
@@ -24,6 +25,7 @@ import {
   type SendTiming,
 } from "./browser-timing-live";
 import { DISPATCH_TURN_PREFIX, dispatchId } from "./dispatch-turn-id";
+import { renewInboxOpenBodies } from "./inbox-open-paint";
 import { rumMark, rumTracking, setRumUser, startRumView } from "./rum";
 import {
   type AnsweredRequest,
@@ -184,6 +186,20 @@ interface NamedDraw {
   readonly leaveView: () => void;
 }
 const namedDraws = new Set<NamedDraw>();
+/** Collection starts at the press, not at the commit that arms (or re-arms) its result watch. */
+const inboxPaintHolds = new Map<
+  NamedInboxPress,
+  { readonly held: InboxPaintHold; readonly timeout: ReturnType<typeof setTimeout> }
+>();
+
+function releaseInboxPaints(press: NamedPress): void {
+  if (press.name !== TIMING_MARK.inboxOpen) return;
+  const holding = inboxPaintHolds.get(press);
+  if (holding === undefined) return;
+  inboxPaintHolds.delete(press);
+  clearTimeout(holding.timeout);
+  draws.releaseInboxPaints(holding.held);
+}
 
 /** Makes room for one more result watcher: past `PRESS_LIMIT` live ones the oldest stops, and its
  *  press gives no mark, since its result could still draw in time with nothing watching it. */
@@ -204,6 +220,7 @@ function clearNamedPresses(reason: "identity" | "view"): void {
   }
   // An over-bound mark needs its press's own visit shown at the bound.
   for (const cancel of pressBounds) cancel();
+  for (const press of inboxPaintHolds.keys()) releaseInboxPaints(press);
   namedWrites.clear();
   recentPresses.length = 0;
 }
@@ -457,7 +474,17 @@ export function armInboxOpenBound(
   isCurrent: () => boolean,
   readOut: () => InboxPressRoute | undefined
 ): () => void {
-  return armBound(press, () => {
+  if (!inboxPaintHolds.has(press)) {
+    const oldest =
+      inboxPaintHolds.size === PRESS_LIMIT ? inboxPaintHolds.keys().next().value : undefined;
+    if (oldest !== undefined) releaseInboxPaints(oldest);
+    inboxPaintHolds.set(press, {
+      held: draws.holdInboxPaints(),
+      timeout: setTimeout(() => releaseInboxPaints(press), untilBound(press.started)),
+    });
+  }
+  const cancelBound = armBound(press, () => {
+    releaseInboxPaints(press);
     if (press.marked || !isCurrent() || !stillHere(press.visit)) return;
     press.marked = true;
     const { request } = press;
@@ -475,6 +502,10 @@ export function armInboxOpenBound(
           : { request_pending: true as const, request_route: out }),
     });
   });
+  return () => {
+    releaseInboxPaints(press);
+    cancelBound();
+  };
 }
 
 /** At a write press's bound, which ends its result watch, a press that sent no mark and whose visit
@@ -508,6 +539,7 @@ export function dropNamedPress(press: NamedPress): void {
 /** Ends `press`'s run: it sends no mark after this, and no attempt is timed for it. */
 function endRun(press: NamedPress): void {
   press.marked = true;
+  releaseInboxPaints(press);
   if (press.name !== TIMING_MARK.inboxOpen) forgetNamedWrite(press);
 }
 
@@ -630,6 +662,7 @@ export function drawInboxOpenResult(
       if (current()) {
         press.marked = true;
         press.cancelBound?.();
+        releaseInboxPaints(press);
         delete press.request;
         const context = {
           ...namedResultContext(press, draw),
@@ -647,6 +680,8 @@ export function drawInboxOpenResult(
     {
       inboxOpen: {
         identifierPrefix: inboxOpenElementTiming(selectionId, ""),
+        held: inboxPaintHolds.get(press)?.held,
+        renew: renewInboxOpenBodies,
         estimated: () => {
           // Waiting for a saved estimate's native entry must not turn it into a late-content run.
           estimated = true;
