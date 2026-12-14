@@ -1849,7 +1849,7 @@ type plan struct {
 	// without a workflow, where no role is the phase worker.
 	phaseRole func(ctx context.Context, issue string) (claim.Role, error)
 	// owesWork and issueRank are the workflow's answers to whether a claim owes work and to the rank
-	// admission reads of an issue (supervise.Deps.OwesWork, Deps.IssueRank); nil without a workflow,
+	// of an issue (supervise.Deps.OwesWork, Deps.IssueRank); nil without a workflow,
 	// where every claim owes work and no launch is ranked.
 	owesWork  func(ctx context.Context, c supervise.Claim) (bool, error)
 	issueRank func(ctx context.Context, issue string) (wakepace.Rank, error)
@@ -3731,7 +3731,7 @@ func (s *supervision) start(boot context.Context, settle func() error) error {
 	deaths := recordedDeaths(s.claims)
 	s.bootStalePlugins(slices.DeleteFunc(slices.Clone(s.claims), func(c supervise.Claim) bool { return slices.Contains(deaths, c.Token) }), stalePluginBootBound())
 	if len(deaths) > 0 {
-		s.log.Info("supervise: the previous daemon found these claims' processes dead and their relaunches waiting; this boot raises each relaunch again",
+		s.log.Info("supervise: the previous daemon found these claims' processes dead and their relaunches waiting; this boot raises each relaunch again, except that a claim an end from outside the pod left owing no work is let go with its session kept",
 			"claims", len(deaths))
 	}
 	if len(unfinished) > 0 || len(deaths) > 0 {

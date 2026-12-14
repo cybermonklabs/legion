@@ -1628,9 +1628,10 @@ func fillTable(t *builder) {
 	t.ignore(onStaleTask, noProcess, gone...)
 
 	// A restored claim whose stored record says its process's end is decided, at boot
-	// (RecordedDeath): the relaunch that end raised is raised again now, through the pacing.
-	t.row(onRecordedDeath, "the record says the process's end is decided: raise again the relaunch the end raised", relaunchRecordedDeath,
-		[]ClaimState{StateLaunching, StateFailed}, live...)
+	// (RecordedDeath): the relaunch that end raised is raised again now, through the pacing. An end
+	// from outside the pod of a claim that owes no work suspends it instead (letGoOwingNothing).
+	t.row(onRecordedDeath, "the record says the process's end is decided: raise again the relaunch the end raised, or let go a claim an end from outside the pod left owing no work", relaunchRecordedDeath,
+		[]ClaimState{StateLaunching, StateFailed, StateSuspended}, live...)
 	t.ignore(onRecordedDeath, "no process is recorded, so no death of one is", processless...)
 
 	// The daemon's stall backstop over a claim whose agent stopped stepping mid-turn. It is a
