@@ -106,11 +106,11 @@ func newLiveProofOn(t *testing.T, natsURL string) liveProof {
 }
 
 // newLiveProofWith is newLiveProofOn that creates the stream the daemon's intake consumes only
-// where createStream is set, and migrates the store only where migrate is set:
-// startScratchDispatchOn provisions the stream through testnatsstream.Provision before Dispatch
-// publishes its events on natsURL, so creating it here with another configuration is refused;
-// a run that upgrades a store an earlier release migrated builds that store itself, which the
-// daemon's boot then migrates.
+// where createStream is set, and migrates the store only where migrate is set: a run that starts a
+// scratch Dispatch on natsURL gets the stream from startScratchDispatchOn, which provisions it
+// through testnatsstream.Provision, and a create here with another configuration after that start
+// is refused; a run that upgrades a store an earlier release migrated builds that store itself,
+// which the daemon's boot then migrates.
 func newLiveProofWith(t *testing.T, natsURL string, createStream, migrate bool) liveProof {
 	t.Helper()
 	cfg := workflowConfig(t, natsURL)

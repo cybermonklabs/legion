@@ -575,9 +575,9 @@ func TestEnsureStreamWithConfigReplacesTheLegacyRoleLaneCatchAll(t *testing.T) {
 	}
 }
 
-// Several deployments ensure one stream: the listener and Dispatch run from one image but deploy
-// separately, and a rollback or a restart during a rollout starts a binary compiled with a
-// different subject list. Whichever starts must leave every subject the other still needs.
+// Several shared listeners ensure one stream. A rollback or a restart during a rollout starts a
+// binary compiled with a different subject list. Whichever starts must leave every subject the
+// other still needs.
 func TestConnectOwningStreamKeepsTheSubjectsAnotherDeploymentOfTheStreamNeeds(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
