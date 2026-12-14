@@ -7,9 +7,10 @@
 // unchanged, and CORRECTED names only readings the head changes on purpose.
 //
 // gen.ts derives the current live-policy tree through the head's documentFromJSON(schema, json)
-// and withNullAlignmentsAsNone. The derivation may add only absent plan_task size/skills/docs as
-// null (block schema version 16, #8725, c45f34c8), and change only table_cell/table_header alignment
-// null to "none" (#8501, 48cd1b3b8). assertLiveDerivation refuses every other difference.
+// and withNullAlignmentsAsNone. The derivation may add only absent plan_task size/skills/docs
+// (block schema version 16, #8725, c45f34c8) and issue (version 17, #8196, d32f68c9) as null,
+// and change only table_cell/table_header alignment null to "none" (#8501, 48cd1b3b8).
+// assertLiveDerivation refuses every other difference.
 // The derived capture ties to the head's pm_json with those same policies applied.
 //
 // A fixture whose reading the head corrects takes the head's live tree, which must tie to the
@@ -38,12 +39,28 @@ export const LIVE_ALIGNMENT_POLICY = {
 
 /** The schema-default rule applied to live and paste expectations, never to the raw capture. */
 export const LIVE_SCHEMA_DEFAULT_POLICY = {
-  rule: "plan_task size/skills/docs absent -> null; preserve every other attribute, text, mark and node",
+  rule: "plan_task size/skills/docs/issue absent -> null; preserve every other attribute, text, mark and node",
   implementation: "packages/proof-editor/src/document-json.ts#documentFromJSON",
-  pull_request: "https://github.com/cybermonklabs/legion/pull/8725",
-  commit: "c45f34c8894d6a032bc1ceb82ce8cdf506eeb754",
+  sources: [
+    {
+      attributes: ["size", "skills", "docs"],
+      block_schema_version: 16,
+      pull_request: "https://github.com/cybermonklabs/legion/pull/8725",
+      commit: "c45f34c8894d6a032bc1ceb82ce8cdf506eeb754",
+    },
+    {
+      attributes: ["issue"],
+      block_schema_version: 17,
+      pull_request: "https://github.com/cybermonklabs/legion/pull/8196",
+      commit: "d32f68c975525d044be20acb3deb455818487cab",
+    },
+  ],
   raw_capture: "task-form-live-main.json: pinned-main captures without live-policy derivation",
 } as const;
+
+const LIVE_PLAN_TASK_NULL_DEFAULTS: ReadonlySet<string> = new Set(
+  LIVE_SCHEMA_DEFAULT_POLICY.sources.flatMap(({ attributes }) => attributes)
+);
 
 /**
  * The fixtures whose reading the head corrects on purpose: a box that opens the paragraph right
@@ -197,7 +214,7 @@ function tiesToPmJson(live: DocumentJSON, pm: DocumentJSON): boolean {
 function assertLiveDerivation(name: string, raw: DocumentJSON, derived: DocumentJSON): void {
   const refuse = (path: string, before: unknown, after: unknown): never => {
     throw new Error(
-      `${name}: live-policy derivation changes ${path}: ${JSON.stringify(before) ?? "absent"} -> ${JSON.stringify(after) ?? "absent"}; only absent plan_task size/skills/docs -> null and table_cell/table_header alignment null -> "none" are permitted`
+      `${name}: live-policy derivation changes ${path}: ${JSON.stringify(before) ?? "absent"} -> ${JSON.stringify(after) ?? "absent"}; only absent plan_task ${[...LIVE_PLAN_TASK_NULL_DEFAULTS].join("/")} -> null and table_cell/table_header alignment null -> "none" are permitted`
     );
   };
   const compare = (before: unknown, after: unknown, path: string): void => {
@@ -246,7 +263,7 @@ function assertLiveDerivation(name: string, raw: DocumentJSON, derived: Document
         const now = afterAttrs?.[attribute];
         if (
           left.type === "plan_task" &&
-          ["size", "skills", "docs"].includes(attribute) &&
+          LIVE_PLAN_TASK_NULL_DEFAULTS.has(attribute) &&
           !wasPresent &&
           isPresent &&
           now === null

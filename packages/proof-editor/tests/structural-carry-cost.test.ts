@@ -370,7 +370,9 @@ test("1,000 remote typed updates elsewhere in a 2,000-block document, beside a p
     pageDeletes(page, textblockId(page.state.doc, "first"), 0);
     expect(carry.log.size).toBe(2);
   });
-});
+  // The row counts work, not time: its updates through a 2,000-block page can pass bun's 5 s
+  // default on a shared runner, and a timed-out row runs on beside the next one.
+}, 60_000);
 
 describe("the alignment count", () => {
   /** Hands the page the peer's frames and answers the work its carry did on them. */
