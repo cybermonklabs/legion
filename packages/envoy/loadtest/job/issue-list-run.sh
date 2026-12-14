@@ -1925,11 +1925,12 @@ v2_visibility_reading() {
 # window or a reading failed, its reasons in its log (visibility/reader.log), and run_v2_tenfold
 # then fails.
 v2_visibility_reader() {
-  local file=$out/visibility/readings.jsonl start end
+  # load_step sets step only once this reader runs beside it, so the reader names its directory.
+  local file=$out/visibility/readings.jsonl dir=$LOADTEST_ROOT/runs/issue-lists start end
   # shellcheck source=packages/envoy/loadtest/common.sh
   source "$lt/common.sh"
-  start=$(wait_for_window "$step" "$$")
-  end=$(jq -er .window_end "$step/meta.json")
+  start=$(wait_for_window "$dir" "$$")
+  end=$(jq -er .window_end "$dir/meta.json")
   sleep_until_time "$start"
   v2_visibility_reading "$file" "window start"
   sleep_until_time "$end"
