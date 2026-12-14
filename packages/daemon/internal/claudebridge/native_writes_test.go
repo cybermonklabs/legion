@@ -192,6 +192,101 @@ func TestDispatchSendWrittenNativeUUIDSuppressesAReplayCardAfterRestart(t *testi
 	}
 }
 
+// The test above is a card line that carries its Send's UUID. claude-envoy 7.3.0's card line
+// carries neither the UUID nor the message: after a restart its redelivery of a Send whose attempt
+// it recorded as handled is the card alone, which names the Send only in its envelope's header. A
+// card of a Send whose attempt the restart holds is answered from that attempt, by the card's own
+// id, and never handed to Claude Code: pending while the attempt is undecided, taken once it is
+// decided taken, and nothing recorded under the card's own identity.
+func TestAReleasedCardOfARecoveredSendIsAnsweredFromItsAttempt(t *testing.T) {
+	line, err := userLine(releasedCardBody, nil, releasedCardMessage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handover := JournalRecord{Kind: JournalHandover, ID: releasedCardMessage, UUID: releasedCardMessage,
+		Message: releasedCardMessage, Line: line}
+	undecided := JournalRecord{Kind: JournalUndecided, ID: releasedCardMessage, UUID: releasedCardMessage}
+	card := releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedCardMessage, releasedCardBody))
+	restored := func(config string) {
+		writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"), nativeRow(releasedCardMessage))
+	}
+	t.Run("undecided, then taken at the next restart", func(t *testing.T) {
+		r := journalRig(t, &journalFiles{}, nil, readAhead, []JournalRecord{handover}, "-p", "--resume", sessionID)
+		r.logged("the restart leaves attempt " + releasedCardMessage + " undecided")
+		inbox := r.dialInbox()
+		inbox.writeLine(card)
+		r.cardNotHandedOver(releasedCardEvent, releasedCardMessage)
+		inbox.noAnswer()
+		r.quiet()
+		r.journalNamesNoCard(releasedCardEvent)
+		seed := r.journal()
+		r.end()
+
+		next := restartRig(t, &journalFiles{}, nil, readAhead, seed, restored, "-p", "--resume", sessionID)
+		again := next.dialInbox()
+		again.writeLine(card)
+		next.cardNotHandedOver(releasedCardEvent, releasedCardMessage)
+		if got := again.answer(); got != (InboxAnswer{ID: releasedCardEvent, OK: true}) {
+			t.Fatalf("the card of the Send the restart took got %+v, want taken by its own id", got)
+		}
+		next.quiet()
+		if n := userWritesIn(next.recorded()); n != 0 {
+			t.Fatalf("Claude Code read %d user messages, want none:\n%s", n, next.recorded())
+		}
+		next.journalNamesNoCard(releasedCardEvent)
+	})
+	t.Run("taken once the decision is durable", func(t *testing.T) {
+		files := &journalFiles{}
+		files.holdSyncs(t)
+		r := restartRig(t, files, nil, readAhead, []JournalRecord{handover, undecided}, restored, "-p", "--resume", sessionID)
+		journalStarts(t, files)
+		decision := heldSync(t, files, "the restart's take decision")
+		inbox := r.dialInbox()
+		inbox.writeLine(card)
+		// Every frame waits behind the held decision; what follows its release shows whether the
+		// card is handed over.
+		r.logged("Envoy delivery " + releasedCardEvent)
+		inbox.noAnswer()
+		files.mu.Lock()
+		files.hold = false
+		files.mu.Unlock()
+		decision.free()
+		if got := inbox.answer(); got != (InboxAnswer{ID: releasedCardEvent, OK: true}) {
+			t.Fatalf("the card got %+v once the Send's decision was durable, want taken by its own id", got)
+		}
+		if n := userWritesIn(r.recorded()); n != 0 {
+			t.Fatalf("Claude Code read %d user messages, want none:\n%s", n, r.recorded())
+		}
+		r.quiet()
+		r.journalNamesNoCard(releasedCardEvent)
+	})
+}
+
+// cardNotHandedOver waits for the bridge to answer the card of Envoy event event from the attempt
+// of Dispatch message message, or to hand some user message to Claude Code, and fails on the
+// latter.
+func (r *rig) cardNotHandedOver(event, message string) {
+	r.t.Helper()
+	r.waitFor("the card to be answered from its Send's attempt or handed over", func() bool {
+		return strings.Contains(r.log.String(), "Envoy delivery "+event+" is a card of Dispatch message "+message) ||
+			userWritesIn(r.recorded()) > 0
+	})
+	if n := userWritesIn(r.recorded()); n != 0 {
+		r.t.Fatalf("Claude Code read %d user messages, want none: the card of a Send the bridge holds was handed over:\n%s", n, r.recorded())
+	}
+}
+
+// journalNamesNoCard holds that the journal records nothing under the identity a card of Envoy
+// event event would have of its own: its id, or the UUID the bridge derives from it.
+func (r *rig) journalNamesNoCard(event string) {
+	r.t.Helper()
+	for _, record := range r.journal() {
+		if record.ID == event || record.UUID == heldTag(event) {
+			r.t.Fatalf("the journal records the card under its own identity: %+v", record)
+		}
+	}
+}
+
 func TestDispatchSendWithoutItsNativeUUIDStillArrivesAndOnlyItsExactEchoAcknowledgesIt(t *testing.T) {
 	cfg := nativeFixture(t, `{"type":"user","uuid":"another-native-turn","message":{"role":"user","content":"same words"}}`+"\n")
 	bridge := &bridge{cfg: cfg, turn: "turn", log: log.New(io.Discard, "", 0)}
@@ -668,6 +763,17 @@ func writesIn(recorded, uuid string) int {
 	n := 0
 	for _, line := range strings.Split(recorded, "\n") {
 		if strings.HasPrefix(line, "in ") && strings.Contains(line, `"type":"user"`) && strings.Contains(line, `"uuid":"`+uuid+`"`) {
+			n++
+		}
+	}
+	return n
+}
+
+// userWritesIn is how many user messages of any UUID recorded shows the bridge wrote.
+func userWritesIn(recorded string) int {
+	n := 0
+	for _, line := range strings.Split(recorded, "\n") {
+		if strings.HasPrefix(line, "in ") && strings.Contains(line, `"type":"user"`) {
 			n++
 		}
 	}

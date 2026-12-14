@@ -177,6 +177,11 @@ type bridge struct {
 	// outlives the bridge; after a restart the transcript's rows of a message's other attempts
 	// supersede such a line instead (nativeFamilies).
 	offered, claimed map[string]struct{}
+	// withdrawnSends is the reason a stop gave for each person's Send it withdrew, by Dispatch
+	// message: from the withdrawal on, and after a restart from the journal's withdrawn records
+	// (indexJournal). A line or a claude-envoy 7.3.0 card of such a Send is answered withdrawn again
+	// and never handed over (answeredWithdrawn, answeredAsCard).
+	withdrawnSends map[string]string
 	// handed is the evidence of each frame with a native UUID the bridge wrote, until it is
 	// decided (evidence.go); lifecycleSeen is this Claude Code having reported a lifecycle state of
 	// one. pending is the deliveries whose step ended and whose read found no row, which wait for
@@ -440,6 +445,13 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	claudeOut.lines.onHold = func() {
 		b.log.Printf("Claude Code's output waits: unconfirmed native bytes reached its cap of %d, including reader look-ahead and the partial line", recordingBacklogLimit)
 	}
+	claudeOut.lines.onPastCap = func(full bool) {
+		if full {
+			b.log.Printf("Claude Code's output waits: the spool holds the %d bytes past its cap that a stop may read", stopSpoolLimit)
+		} else {
+			b.log.Printf("Claude Code's output goes on past its cap of %d bytes, into the spool, while a stop waits for its answer: by up to %d bytes", recordingBacklogLimit, stopSpoolLimit)
+		}
+	}
 	defer claudeOut.lines.close()
 	cmd.Stdout = childStdout
 	if err := cmd.Start(); err != nil {
@@ -499,6 +511,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		done                           = ctx.Done()
 		drainBound, flushBound         <-chan time.Time
 	)
+	pastCap := false
 	for {
 		if l := b.nextOutput(); l != nil {
 			b.expireStopIfReady()
@@ -547,10 +560,19 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		if b.backlogBytes < recordingBacklogLimit {
 			b.outputCapped = false
 		}
+		// Claude Code writes the lines that answer a stop behind the output a full pipe holds back,
+		// so while a stop waits for them its output is read on past the cap, into the spool.
+		stopReads := b.pendingStop != nil && !b.pendingStop.held
+		if stopReads != pastCap {
+			pastCap = stopReads
+			if past := claudeOut.lines.readPastCap(pastCap); !pastCap && past > 0 {
+				b.log.Printf("Claude Code's output waits at its cap again, no stop waiting for it: %d bytes read past the cap wait in the spool for their records", past)
+			}
+		}
 		switch {
 		case claudeDone:
 			claudeIn = nil
-		case b.backlogBytes >= recordingBacklogLimit:
+		case b.backlogBytes >= recordingBacklogLimit && !stopReads:
 			claudeIn = nil
 			if !b.outputCapped {
 				b.outputCapped = true
@@ -650,7 +672,9 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 			case ev.delivery != nil:
 				b.deliver(*ev.delivery)
 			case ev.stop != nil:
-				b.requestStop(*ev.stop, claudeIn == nil)
+				// An interrupt written ahead of a frame still being recorded would reach Claude
+				// Code before the step it is meant to end.
+				b.requestStop(*ev.stop, claudeIn == nil || b.recording)
 			case ev.watch != nil:
 				b.addWatch(ev.watch)
 			case ev.unwatch != nil:
@@ -820,7 +844,8 @@ func (b *bridge) prompt(p shimwire.Prompt) {
 // sendQueued sends it and starts its turn.
 // Otherwise result, releaseStartup and stop paths determine later steps, turns or withdrawal.
 // The bridge acknowledges a delivery only when Claude Code takes it (echoed, or answerUnechoed
-// where its step ended without its echo).
+// where its step ended without its echo). A line of a person's Send a stop withdrew, before a
+// restart or after one, is answered withdrawn and never queued (answeredWithdrawn).
 //
 // Once a snapshot of the transcript is loaded, a delivery with a native UUID is reconciled first:
 // one the session's transcript records, or one of a UUID already waiting, is answered and never
@@ -852,7 +877,7 @@ func (b *bridge) prompt(p shimwire.Prompt) {
 // UUID stays refused with it, so the line is taken where a row of its own is and is otherwise
 // refused as that Send was, never written (expireQueue).
 func (b *bridge) deliver(d delivery) {
-	if b.recovered && b.answeredFromJournal(&d) {
+	if b.answeredWithdrawn(d) || b.recovered && b.answeredFromJournal(&d) {
 		return
 	}
 	if d.derived {
@@ -864,7 +889,7 @@ func (b *bridge) deliver(d delivery) {
 	}
 	if d.uuid != "" {
 		if b.native != nil {
-			answered := b.answeredNatively(d, b.queue)
+			answered := b.answeredNatively(d, b.queue, false)
 			if d.legacy != "" {
 				b.supersedeQueued()
 			}
@@ -931,8 +956,22 @@ func (b *bridge) sendQueued() {
 // be written the frame is not handed over (holdUnrecorded), and orElse, or where none is given
 // the end of the turn begun for it, ends the turn the frame would have been a step of. A native
 // UUID it writes stays offered for the bridge's life, whatever later answers the delivery. The
-// delivery's wait for the first read, if it had one, is over (readBound).
+// delivery's wait for the first read, if it had one, is over (readBound). A line of a Send a stop
+// withdrew is answered withdrawn instead (answeredWithdrawn), and a card of a Send whose attempt
+// the bridge now holds is answered from that attempt (answeredAsCard): one queued before the first
+// recovery, or while the Send's frame was being recorded, is never handed over. Where nothing
+// sendable is left after such lines, orElse ends the turn running, if one is.
 func (b *bridge) sendNext(orElse func()) {
+	for len(b.queue) > 0 && (b.answeredWithdrawn(b.queue[0]) || b.answeredAsCard(b.queue[0])) {
+		b.queue[0] = delivery{}
+		b.queue = b.queue[1:]
+	}
+	if !b.sendable() {
+		if orElse != nil {
+			orElse()
+		}
+		return
+	}
 	d := b.queue[0]
 	b.queue[0] = delivery{}
 	b.queue = b.queue[1:]
@@ -947,6 +986,7 @@ func (b *bridge) sendNext(orElse func()) {
 	if err != nil {
 		b.log.Printf("could not write Envoy delivery %s to Claude Code: %v", d.id, err)
 		d.respond(err)
+		b.settleWaiting(d.uuid, func(w delivery) { w.respond(err) })
 		b.endTurnWithout(orElse)
 		return
 	}
@@ -1010,7 +1050,9 @@ func (b *bridge) holdUnrecorded(d *delivery, err error) bool {
 	switch {
 	case d.receipts && d.message != "":
 		b.log.Printf("Envoy delivery %s is refused unwritten: %s", d.id, why)
-		d.respond(errors.New(why + "; it was not handed over"))
+		refusal := errors.New(why + "; it was not handed over")
+		d.respond(refusal)
+		b.settleWaiting(d.uuid, func(w delivery) { w.respond(refusal) })
 		return false
 	case d.receipts:
 		b.log.Printf("Envoy delivery %s is held unwritten: %s", d.id, why)
@@ -1401,7 +1443,8 @@ func answerAll(deliveries []delivery, err error) {
 // snapshot records it once a read of the transcript that starts after this result has ended, and
 // only otherwise the stop's to withdraw or answer not taken, once such a read has succeeded, so
 // the stop waits for such a read (readFrom), which starts here unless one is under way, and, where
-// reads fail, for one that succeeds or for its bound.
+// reads fail, for one that succeeds or for its bound. A stop settled from this result while it was
+// held (settleHeld) only ends the turn here: its answer, and its withdrawals, came then.
 //
 // The turn's end also carries a prompt_result when a prompt of the daemon's started it, and that
 // frame says whether the provider failed the turn (providerFailed). A result that ends a step
@@ -1446,12 +1489,16 @@ func (b *bridge) result(res resultLine) {
 		}
 	}
 	p := b.pendingStop
+	b.pendingStop = nil
 	aborted := p != nil && res.interrupted()
-	if p != nil {
-		b.pendingStop = nil
-		p.aborted, p.stepped, p.ended, p.taking = aborted, stepped, b.arrivals, legacy
-		if slices.ContainsFunc(p.taking, func(d delivery) bool { return d.uuid != "" }) {
-			p.readFrom = b.reads + 1
+	settle := p
+	if p != nil && p.held {
+		settle = nil
+	}
+	if settle != nil {
+		settle.aborted, settle.stepped, settle.ended, settle.taking = aborted, stepped, b.arrivals, legacy
+		if slices.ContainsFunc(settle.taking, func(d delivery) bool { return d.uuid != "" }) {
+			settle.readFrom = b.reads + 1
 		}
 	} else {
 		for _, d := range legacy {
@@ -1481,7 +1528,7 @@ func (b *bridge) result(res resultLine) {
 		b.sendNext(func() { b.endTurn(res, nil, failure) })
 		return
 	}
-	b.endTurn(res, p, failure)
+	b.endTurn(res, settle, failure)
 }
 
 // endTurn ends the turn res ended, settling p, the stop of its step, where one is pending. failure

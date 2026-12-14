@@ -122,6 +122,10 @@ const (
 	// names that capture. It is the positive witness that responses since such a handover were
 	// recorded: without it, no response record after a handover proves nothing.
 	JournalCaptureStart JournalKind = "capture_start"
+	// JournalWithdrawn is a person's Send a stop withdrew: ID, UUID where it has one, Message and
+	// Reason, the words of the stop's refusal. Every later line or card of that message is refused
+	// with them and never handed over. No record settles it, so every rewrite keeps it.
+	JournalWithdrawn JournalKind = "withdrawn"
 )
 
 const (
@@ -181,6 +185,7 @@ type JournalRecord struct {
 	Final           bool             `json:"final,omitempty"`
 	Data            []byte           `json:"data,omitempty"`
 	CaptureID       string           `json:"capture_id,omitempty"`
+	Reason          string           `json:"reason,omitempty"`
 }
 
 // attempts are the deliveries the record belongs to.
@@ -216,6 +221,11 @@ func checkJournalRecord(r JournalRecord) error {
 			if a.ID == "" || a.UUID == "" {
 				return fmt.Errorf("a %s record names a hand-over without its delivery id and attempt uuid", r.Kind)
 			}
+		}
+		return nil
+	case JournalWithdrawn:
+		if r.ID == "" || r.Message == "" {
+			return errors.New("a withdrawn record needs its delivery id and Dispatch message")
 		}
 		return nil
 	case JournalHandover, JournalTake, JournalDecided, JournalOwed, JournalUndecided, JournalRefused, JournalAck:

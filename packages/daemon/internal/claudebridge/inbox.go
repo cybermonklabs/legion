@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -346,6 +347,9 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 				return
 			}
 		}
+		// A line is answered by its own id, which a card answered as its Send's attempt does not
+		// carry (answeredAsCard).
+		answer.ID = o.id
 		if err := encoder.Encode(answer); err != nil {
 			logger.Printf("could not answer inbox line %s: %v", o.id, err)
 			return
@@ -398,4 +402,129 @@ func (in *inbox) close() {
 	_ = in.listener.Close()
 	in.wg.Wait()
 	_ = os.RemoveAll(in.dir)
+}
+
+// cardField is one field of an object in the envelope of a claude-envoy 7.3.0 card: required, or
+// left out where its value is empty; and an object, whose own fields follow on the lines after it,
+// indented deeper, or else a value on its own line.
+type cardField struct {
+	key      string
+	required bool
+	object   bool
+}
+
+var (
+	// legacyEnvelope is the envelope's header and legacyEvent its Dispatch event's, in the order
+	// that client's renderer (renderInbound) writes them, through the object that holds the
+	// message.
+	legacyEnvelope = []cardField{{key: "to"}, {key: "from", required: true}, {key: "at", required: true},
+		{key: "id", required: true}, {key: "kept_at"}, {key: "by"}, {key: "urgency"}, {key: "expects_reply"},
+		{key: "re"}, {key: "supersedes"}, {key: "reply_with", object: true}, {key: "reply_role", object: true},
+		{key: "dispatch", required: true, object: true}}
+	legacyEvent = []cardField{{key: "owner"}, {key: "type", required: true}, {key: "actor", required: true, object: true},
+		{key: "relation"}, {key: "named"}, {key: "payload", required: true, object: true}}
+)
+
+// legacyCardMessage is the Dispatch message that a line of claude-envoy 7.3.0's card path, of wire
+// id id and content content, names, and whether it names one. That client writes a person's
+// message as a card once it has recorded the message's attempt as handled, on a line with no
+// message and no UUID whose id is the Envoy event's: the card's envelope is the one place it names
+// the message. Its renderer lays the envelope out in TOON, two spaces an indent, and quotes and
+// escapes every string that holds a line break, so each field is one line and the header is fixed:
+//
+//	envoy:
+//	  to, from, at, id, kept_at, by, urgency, expects_reply, re, supersedes, reply_with, reply_role
+//	  dispatch:
+//	    owner, type: message.created, actor, relation, named
+//	    payload:
+//	      id: <message>
+//
+// The envelope's id is the line's own, quoted where it reads as a number, and the message's id is
+// the payload's first field, as Dispatch's message leads with it. Nothing after that line is read:
+// the body that follows is a person's own text.
+func legacyCardMessage(id, content string) (string, bool) {
+	rest, ok := strings.CutPrefix(content, "envoy:\n")
+	if !ok {
+		return "", false
+	}
+	card := cardLines{rest: rest}
+	envelope, ok := card.fields("  ", legacyEnvelope, "id")
+	if !ok || envelope != id && envelope != `"`+id+`"` {
+		return "", false
+	}
+	if event, ok := card.fields("    ", legacyEvent, "type"); !ok || event != "message.created" {
+		return "", false
+	}
+	line, _ := card.next()
+	if message, ok := strings.CutPrefix(line, "      id: "); ok && message != "" {
+		return message, true
+	}
+	return "", false
+}
+
+// cardLines is what is left to read of a card's content, a line at a time.
+type cardLines struct{ rest string }
+
+func (c *cardLines) next() (string, bool) {
+	if c.rest == "" {
+		return "", false
+	}
+	line, rest, _ := strings.Cut(c.rest, "\n")
+	c.rest = rest
+	return line, true
+}
+
+// fields reads one object's fields, each on a line indented by indent and in the order of fields,
+// through the last of them, and answers the value of the field key and whether they had that form.
+// A field that is not required may be left out, and the lines after an object field that are
+// indented deeper are its own fields.
+func (c *cardLines) fields(indent string, fields []cardField, key string) (string, bool) {
+	deeper := indent + "  "
+	var value string
+	next, object := 0, false
+	for {
+		line, ok := c.next()
+		if !ok {
+			return "", false
+		}
+		if strings.HasPrefix(line, deeper) {
+			if !object {
+				return "", false
+			}
+			continue
+		}
+		field, ok := strings.CutPrefix(line, indent)
+		if !ok {
+			return "", false
+		}
+		name, v, ok := strings.Cut(field, ":")
+		if !ok {
+			return "", false
+		}
+		for next < len(fields) && fields[next].key != name {
+			if fields[next].required {
+				return "", false
+			}
+			next++
+		}
+		if next == len(fields) {
+			return "", false
+		}
+		f := fields[next]
+		next++
+		if object = v == ""; object != f.object {
+			return "", false
+		}
+		if !object {
+			if v, ok = strings.CutPrefix(v, " "); !ok || v == "" {
+				return "", false
+			}
+		}
+		if name == key {
+			value = v
+		}
+		if next == len(fields) {
+			return value, true
+		}
+	}
 }

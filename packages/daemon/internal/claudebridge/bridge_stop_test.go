@@ -944,3 +944,28 @@ func TestAResumedSessionHoldsItsFirstLineUntilClaudeCodeAnswersInitialize(t *tes
 		inbox.deliveryAnswer("first", "withdrawn by a stop of turn "+turn, "withdrawn")
 	})
 }
+
+// A stop that comes while the turn's first frame is being recorded, before it is written, sends
+// its interrupt only once Claude Code has the frame: an interrupt read first would end no step, and
+// the step it was meant for would run on. Once written, the frame's step takes the interrupt, and
+// its init the second one, as for any stop before the step's prompt check.
+func TestAStopWhileTheFirstFrameIsRecordedInterruptsOnceItIsWritten(t *testing.T) {
+	files := &journalFiles{}
+	files.holdSyncs(t)
+	r := journalRig(t, files, &stopClock{}, readAhead, nil, "--resume", sessionID)
+	journalStarts(t, files)
+	w, inbox := r.idleWatch(), r.dialInbox()
+	inbox.person("first", "dispatch-first", "stoppable resume-initialize.jsonl")
+	handover := heldSync(t, files, "the frame's handover sync")
+	turn := w.turnState("watch", true)
+	c := r.requestStop("first-stop", turn)
+	r.waitFor("the stop to be taken", func() bool {
+		return strings.Contains(r.log.String(), "stop first-stop waits") || r.interruptCount() > 0
+	})
+	r.expectInterrupts(0)
+	handover.free()
+	r.waitInterrupts(2)
+	r.release("stop-result")
+	c.stopAnswer("first-stop", "stopped", "dispatch-first")
+	inbox.deliveryAnswer("first", "withdrawn by a stop of turn "+turn, "withdrawn")
+}

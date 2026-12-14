@@ -33,6 +33,10 @@ type stopRequest struct {
 // native UUID, and 0 where none does (reconciled). withdrawn is the Dispatch message ids of the
 // deliveries it has withdrawn, which its one answer names: those it captured, withdrawn at once
 // where a read that failed reached it (withdrawCaptured), and those it withdraws as it settles.
+//
+// held is a stop settled from its result while that result is read and held, not acted on
+// (settleHeld). It stays the pending stop until the loop acts on that result, which only ends the
+// turn (result). answer is the answer it gave, which a later request of its turn gets too.
 type turnStop struct {
 	requests        []stopRequest
 	before          uint64
@@ -46,6 +50,9 @@ type turnStop struct {
 	taking           []delivery
 	readFrom         uint64
 	withdrawn        []string
+
+	held   bool
+	answer *InboxAnswer
 }
 
 func (b *bridge) holdingStartup() bool { return b.seeding || b.initializeBound != nil }
@@ -89,6 +96,11 @@ func (b *bridge) requestStop(req stopRequest, deferred bool) {
 	case b.turn == "" || req.turn != b.turn:
 		req.answer <- InboxAnswer{ID: req.id, OK: true, Outcome: "nothing"}
 		b.log.Printf("stop %s of turn %s: nothing in 0 ms, withdrew []", req.id, req.turn)
+	case b.pendingStop != nil && b.pendingStop.answer != nil:
+		answer := *b.pendingStop.answer
+		answer.ID = req.id
+		req.answer <- answer
+		b.log.Printf("stop %s of turn %s: %s, as stop %s was", req.id, req.turn, answer.Outcome, b.pendingStop.requests[0].id)
 	case b.pendingStop != nil:
 		b.pendingStop.requests = append(b.pendingStop.requests, req)
 		b.log.Printf("stop %s joins stop %s", req.id, b.pendingStop.requests[0].id)
@@ -125,8 +137,8 @@ func (b *bridge) interrupt() {
 }
 
 func (b *bridge) stopBound() <-chan time.Time {
-	if b.pendingStop != nil && !b.claudeExited {
-		return b.pendingStop.bound
+	if p := b.pendingStop; p != nil && !p.held && !b.claudeExited {
+		return p.bound
 	}
 	return nil
 }
@@ -139,12 +151,36 @@ func (b *bridge) expireStopIfReady() {
 	}
 }
 
-// dropStop answers the pending stop, if one is, with outcome or err, withdrawing nothing.
+// dropStop answers the pending stop, if one is, with outcome or err, withdrawing nothing. A stop
+// settled from its held result has its answer already, or waits for it in settling.
 func (b *bridge) dropStop(outcome string, err error) {
 	if p := b.pendingStop; p != nil {
 		b.pendingStop = nil
-		b.answerStop(p, outcome, nil, err)
+		if !p.held {
+			b.answerStop(p, outcome, nil, err)
+		}
 	}
+}
+
+// settleHeld settles p from the result that ends its step with its interrupt, which is read and
+// held, not acted on yet (heldEnd), as settleStop settles it at that result: p stopped the turn,
+// and withdraws the person's deliveries it captured, none of which was handed over, whatever keeps
+// the loop from acting on the result, such as a journal that cannot record the output before it.
+// Where what it withdraws waits for the transcript's first read (awaitsTranscript), it waits in
+// settling, as at its result. Its step's taking deliveries are none (heldEnd), and no step can
+// start before the loop acts on the result, which then ends the turn (result).
+func (b *bridge) settleHeld(p *turnStop) {
+	p.held, p.retry = true, false
+	p.aborted, p.stepped, p.ended = true, b.stepping, b.arrivals
+	if b.awaitsTranscript(p) {
+		b.log.Printf("stop %s waits for the native transcript to settle what it withdraws", p.requests[0].id)
+		b.settling = append(b.settling, p)
+		if b.reading == nil {
+			b.readNative()
+		}
+		return
+	}
+	b.settleStop(p)
 }
 
 // settleStop answers p as its result decides. A result that aborted the step stopped the turn. One
@@ -161,11 +197,15 @@ func (b *bridge) settleStop(p *turnStop) {
 		outcome = "stopped"
 		b.withdrawForStop(p, false)
 	}
-	for _, d := range p.taking {
+	answer := func(d delivery) {
 		b.retireHeld(d)
 		b.notTaken(d)
+		d.respond(errNotTaken)
 	}
-	answerAll(p.taking, errNotTaken)
+	for _, d := range p.taking {
+		answer(d)
+		b.settleWaiting(d.uuid, answer)
+	}
 	b.forget(p.taking)
 	b.answerStop(p, outcome, p.withdrawn, nil)
 }
@@ -198,6 +238,7 @@ func (b *bridge) takeWritten(p *turnStop) {
 		}
 		b.log.Printf("Envoy delivery %s is in the native transcript, so Claude Code took it before stop %s", d.id, p.requests[0].id)
 		d.respond(nil)
+		b.settleWaiting(d.uuid, func(w delivery) { w.respond(nil) })
 		return true
 	})
 }
@@ -290,6 +331,8 @@ func (b *bridge) answerStop(p *turnStop, outcome string, withdrawn []string, err
 		}
 		answer.Withdrawn = &withdrawn
 	}
+	given := answer
+	p.answer = &given
 	elapsed := time.Since(p.started).Milliseconds()
 	for _, req := range p.requests {
 		answer.ID = req.id
@@ -338,10 +381,15 @@ func (b *bridge) withdrawForStop(p *turnStop, capturedAlone bool) {
 			// Every request of p names its turn (requestStop), which may have ended since.
 			reason = "withdrawn by a stop of turn " + p.requests[0].turn
 		}
-		d.answer <- InboxAnswer{ID: d.id, Error: reason, Code: "withdrawn"}
-		b.retireHeld(d)
-		b.notTaken(d)
+		withdrawn := func(w delivery) {
+			w.refuse("withdrawn", reason)
+			b.retireHeld(w)
+			b.notTaken(w)
+		}
+		withdrawn(d)
+		b.settleWaiting(d.uuid, withdrawn)
 		delete(b.handed, d.uuid)
+		b.recordWithdrawal(d, reason)
 		// A redelivery that joined its delivery's wait (answeredNatively) names the same message.
 		if !slices.Contains(p.withdrawn, d.message) {
 			p.withdrawn = append(p.withdrawn, d.message)
@@ -353,6 +401,19 @@ func (b *bridge) withdrawForStop(p *turnStop, capturedAlone bool) {
 	}
 	kept := len(slices.DeleteFunc(captured, withdraw))
 	b.queue = slices.Delete(b.queue, kept, len(captured))
+}
+
+// recordWithdrawal keeps that a stop withdrew d, a person's Send, for reason: at once for the
+// bridge's life, and in the journal once it records, from which a later bridge restores it
+// (indexJournal), so that no line or card of that Send is handed over after a restart either. The
+// record waits behind a journal that cannot record, as every record does; nothing waits for it.
+func (b *bridge) recordWithdrawal(d delivery, reason string) {
+	if b.withdrawnSends == nil {
+		b.withdrawnSends = make(map[string]string)
+	}
+	b.withdrawnSends[d.message] = reason
+	b.record(&journalOp{records: []JournalRecord{{Kind: JournalWithdrawn, ID: d.id, UUID: d.uuid, Message: d.message, Reason: reason}},
+		durable: func() {}, unwritable: keepTrying})
 }
 
 func (b *bridge) addWatch(w *turnWatch) {

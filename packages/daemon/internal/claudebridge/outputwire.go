@@ -19,7 +19,8 @@ import (
 // that lists no inputs at all, and by Claude Code's drained exit; a result that names neither, a
 // background turn's or one Claude Code wrote while the frame still waited in its queue, seals
 // nothing. While the journal cannot record, the held output is read on up to
-// recordingBacklogLimit and Claude Code's stdout is then left unread; a failed append during a
+// recordingBacklogLimit and Claude Code's stdout is then left unread, but for a stop waiting for
+// its answer, which reads on into the spool up to stopSpoolLimit more; a failed append during a
 // turn that holds a hand-over queues a failed_write marker naming its frames, written with the held
 // records once the journal records again.
 
@@ -34,18 +35,29 @@ type unsealedFrame struct {
 }
 
 // heldOutput is a line of Claude Code's stdout read and not yet acted on: its place among the
-// lines read, whether its record is decided (planned) and whether it is a result, and the output
-// record it waits for (op) until that record is durable.
+// lines read, whether its record is decided (planned) and whether it is a result, the output
+// record it waits for (op) until that record is durable, and what a pending stop read of it
+// (head).
 type heldOutput struct {
 	line            *nativeLine
 	seq             uint64
 	planned, result bool
 	op              *journalOp
 	durable         bool
+	head            *lineHead
+}
+
+// lineHead is what a pending stop reads of a held line (heldEnd): its type, and a result's
+// terminal reason.
+type lineHead struct {
+	Type           string `json:"type"`
+	TerminalReason string `json:"terminal_reason"`
 }
 
 // readClaude takes a line read from Claude Code's stdout: acted on at once where no line is held
 // before it, no handover record is being made durable and it needs no record, and otherwise held.
+// A held line that shows the pending stop's interrupt ended the turn settles that stop at once
+// (heldEnd).
 func (b *bridge) readClaude(line *nativeLine) {
 	if line.partial {
 		b.recordNativePart(line)
@@ -65,6 +77,57 @@ func (b *bridge) readClaude(line *nativeLine) {
 	b.backlog = append(b.backlog, l)
 	b.backlogBytes += line.size
 	b.planBacklog()
+	if b.heldEnd(l) {
+		b.settleHeld(b.pendingStop)
+	}
+}
+
+// heldEnd is whether l, just held, is the result that ends the pending stop's step with its
+// interrupt (resultLine.interrupted), so that the stop is settled from it before the loop acts on
+// it (settleHeld): the interrupt is sent, the turn is the stop's, no frame is being recorded or
+// taken, and no held line before l is a result, a command's lifecycle or a line it cannot read,
+// any of which could make l another step's result or a command's.
+func (b *bridge) heldEnd(l *heldOutput) bool {
+	p := b.pendingStop
+	if p == nil || p.deferred || p.held || b.turn == "" || b.recording || len(b.taking) > 0 || b.seeding || b.commandResult {
+		return false
+	}
+	if l.line.file != nil && l.line.size > nativeReadBuffer {
+		return false
+	}
+	if head := l.readHead(); head.Type != "result" || !(resultLine{terminalReason: head.TerminalReason}).interrupted() {
+		return false
+	}
+	for _, earlier := range b.backlog[:len(b.backlog)-1] {
+		if kind := earlier.readHead().Type; kind == "" || kind == "result" || kind == "command_lifecycle" {
+			return false
+		}
+	}
+	return true
+}
+
+// readHead reads l's lineHead once, its Type empty where l is no JSON object it can read. A line
+// spooled for its length is read by projectNative, which keeps no terminal reason.
+func (l *heldOutput) readHead() lineHead {
+	if l.head != nil {
+		return *l.head
+	}
+	var data []byte
+	var err error
+	switch {
+	case l.line.file == nil:
+		data = l.line.data
+	case l.line.size <= nativeReadBuffer:
+		data, err = io.ReadAll(l.line.reader())
+	default:
+		data, err = projectNative(l.line.reader())
+	}
+	var head lineHead
+	if err != nil || json.Unmarshal(data, &head) != nil {
+		head = lineHead{}
+	}
+	l.head = &head
+	return head
 }
 
 // planBacklog decides the record of each held line in order, through the first result line: the
@@ -230,23 +293,19 @@ func (b *bridge) outputAttempts(seq uint64) ([]JournalAttempt, bool) {
 	return naming, fresh
 }
 
-// recordNativePart journals partial lines in bounded chunks. The reader's byte budget is released
-// by durability, not by writing the spool, so a blocked store pauses even an incomplete line.
+// recordNativePart journals partial lines in bounded chunks, each read from the spool as its
+// record is appended (journalOp.part). The reader's byte budget is released by durability, not by
+// writing the spool, so a blocked store pauses even an incomplete line.
 func (b *bridge) recordNativePart(line *nativeLine) {
 	naming, _ := b.outputAttempts(b.readSeq)
 	if len(naming) == 0 {
 		line.close()
 		return
 	}
-	data := make([]byte, line.size)
-	n, err := line.file.ReadAt(data, line.offset)
-	if err != nil && err != io.EOF || n != len(data) {
-		b.failOutput(fmt.Errorf("read native output spool: %w", err))
-		line.close()
-		return
-	}
+	line.retain()
 	op := &journalOp{
-		records: []JournalRecord{{Kind: JournalOutput, Handovers: naming, Bytes: n, Data: data}},
+		records: []JournalRecord{{Kind: JournalOutput, Handovers: naming, Bytes: int(line.size)}},
+		part:    line,
 		durable: line.close,
 		unwritable: func(err error) bool {
 			b.logHeldOutput(err)

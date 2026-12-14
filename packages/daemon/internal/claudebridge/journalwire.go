@@ -31,9 +31,12 @@ import (
 // journalOp is records the loop appends, and what it does once they are durable (durable) or at
 // the first failure to make them so (unwritable, which answers whether the op is tried again).
 // written, for a handover under a capture's pause (recordHandover), is closed once its frame is
-// written to Claude Code or will not be, which ends the pause.
+// written to Claude Code or will not be, which ends the pause. part, a part of a line Claude Code
+// wrote, is read from the spool into the op's one record each time the record is appended, so
+// the op holds none of its bytes while it waits.
 type journalOp struct {
 	records    []JournalRecord
+	part       *nativeLine
 	durable    func()
 	unwritable func(err error) bool
 	failed     bool
@@ -220,6 +223,18 @@ func (b *bridge) pumpJournal() {
 		b.journalFlight, b.journalOps = b.journalOps[:n:n], b.journalOps[n:]
 		for _, op := range b.journalFlight {
 			records = append(records, op.records...)
+			if op.part == nil {
+				continue
+			}
+			data, err := op.part.load()
+			if err != nil {
+				// A record without the part's bytes would claim them: the part goes unrecorded,
+				// and Claude Code's output fails.
+				b.failOutput(fmt.Errorf("read native output spool: %w", err))
+				records = records[:len(records)-1]
+				continue
+			}
+			records[len(records)-1].Data = data
 		}
 	}
 	gate := b.captureGate

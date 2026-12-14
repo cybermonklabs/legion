@@ -410,8 +410,11 @@ func (s *heldOutputStore) Append(ctx context.Context, data []byte) error {
 }
 
 // A whole tool-result line larger than the memory cap stays byte-exact in private scratch while
-// the store is blocked. Stop still reaches Claude Code and answers at its existing bound; once
-// the store returns, every chunk and the completion record precede normal handling.
+// the store is blocked. While the Stop waits, the reader reads on past the cap into the spool, so
+// Claude Code finishes the line and answers the interrupt; its result, a prompt check's, shows no
+// interrupt ending the turn, so the Stop answers at its existing bound. Once the store returns,
+// every chunk and each completion record precede normal handling, and the journal holds the bytes
+// of every spooled line exactly as Claude Code wrote them.
 func TestOversizedNativeOutputIsBoundedWhileStoreAndStopWait(t *testing.T) {
 	const size = 12 << 20
 	sink := &heldOutputStore{entered: make(chan struct{}), release: make(chan struct{})}
@@ -445,6 +448,13 @@ func TestOversizedNativeOutputIsBoundedWhileStoreAndStopWait(t *testing.T) {
 		return slices.ContainsFunc(clock.waiting, func(timer stopTimer) bool { return timer.length == turnStopTimeout })
 	})
 	r.waitInterrupts(1)
+	// One spool file for the long line and one for each of the three lines Claude Code writes
+	// after it, each read past the cap: all four lines are read before the Stop's bound.
+	r.waitFor("the lines after the long one to be spooled", func() bool {
+		storage.mu.Lock()
+		defer storage.mu.Unlock()
+		return len(storage.files) == 4
+	})
 	clock.mu.Lock()
 	for _, timer := range clock.waiting {
 		if timer.length == turnStopTimeout {
@@ -466,28 +476,37 @@ func TestOversizedNativeOutputIsBoundedWhileStoreAndStopWait(t *testing.T) {
 	inbox.deliveryAnswer("send", errNotTaken.Error(), "")
 	runtime.ReadMemStats(&after)
 	t.Logf("post-release TotalAlloc delta: %d bytes (journal work and normal handling, not RSS)", after.TotalAlloc-before.TotalAlloc)
-	expected := sha256.New()
-	_, _ = io.WriteString(expected, `{"type":"user","message":{"content":[{"type":"tool_result","content":"`)
-	part := strings.Repeat("x", 32<<10)
-	for n := size; n > 0; n -= len(part) {
-		_, _ = io.WriteString(expected, part)
+	line := func(v any) string {
+		data, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data) + "\n"
 	}
-	_, _ = io.WriteString(expected, "\"}]}}\n")
-	actual, count := sha256.New(), 0
-	for _, record := range sink.stored(t) {
-		if record.Kind == JournalOutput && len(record.Data) > 0 {
-			if record.Bytes != len(record.Data) || len(record.Data) > nativeReadBuffer {
-				t.Fatalf("output chunk has Bytes=%d and %d data bytes", record.Bytes, len(record.Data))
+	want := []string{
+		`{"type":"user","message":{"content":[{"type":"tool_result","content":"` + strings.Repeat("x", size) + "\"}]}}\n",
+		line(map[string]any{"type": "control_response", "response": map[string]any{"request_id": interruptPrefix + "1", "subtype": "success"}}),
+		line(map[string]any{"type": "result", "subtype": "error_during_execution", "is_error": true, "num_turns": 0,
+			"user_message_uuids": []string{dispatchUUID}, "errors": []string{"prompt_check: the turn was stopped before its prompt was checked"}}),
+		line(map[string]any{"type": "command_lifecycle", "command_uuid": dispatchUUID, "state": "cancelled"}),
+	}
+	for _, source := range []struct {
+		name    string
+		records []JournalRecord
+	}{{"the store", sink.stored(t)}, {"the journal file", r.journal()}} {
+		got := spooledLines(t, source.records)
+		if len(got) != len(want) {
+			t.Fatalf("%s holds the bytes of %d lines, want the long line and the 3 after it", source.name, len(got))
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Fatalf("%s holds line %d as %d bytes, sha256 %x, want the %d bytes Claude Code wrote, sha256 %x",
+					source.name, i, len(got[i]), sha256.Sum256([]byte(got[i])), len(want[i]), sha256.Sum256([]byte(want[i])))
 			}
-			_, _ = actual.Write(record.Data)
-			count += len(record.Data)
 		}
 	}
-	if !bytes.Equal(actual.Sum(nil), expected.Sum(nil)) || count <= size {
-		t.Fatalf("released native bytes = %d, sha256 %x, want full line sha256 %x", count, actual.Sum(nil), expected.Sum(nil))
-	}
 	_, peak := storage.memory()
-	t.Logf("native bytes=%d sha256=%x peak unconfirmed budget including reader=%d", count, actual.Sum(nil), peak)
+	t.Logf("long line sha256=%x peak unconfirmed budget including reader=%d", sha256.Sum256([]byte(want[0])), peak)
 	r.end()
 	storage.mu.Lock()
 	dir := storage.dir
@@ -721,6 +740,312 @@ func TestNativeMetadataSkipsUnretainedValidShapes(t *testing.T) {
 			return block.ID == "kept"
 		}) {
 			t.Fatal("metadata projection lost the tool-use identity")
+		}
+	}
+}
+
+// stoppedSend is the fixture interruptedSend's lines are played from, as the turn of the Send
+// "stoppable stopped-send.jsonl unechoed" (playStopFixture).
+const stoppedSend = "stopped-send.jsonl"
+
+// interruptedSend is the lines Claude Code 2.1.310 wrote for a tool call a Stop's interrupt ended
+// (testdata/interrupt-tool.jsonl), in a turn the person's Send of dispatchUUID started: its echo
+// names that UUID, its tool call has an id, and results, the tool call's output, come before
+// Claude Code's answer to the interrupt.
+func interruptedSend(t *testing.T, results []string) []string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(packageTestdata, "interrupt-tool.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorded := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	lines := []string{recorded[0],
+		`{"type":"user","isReplay":true,"uuid":"` + dispatchUUID + `","message":{"role":"user","content":[{"type":"text","text":"stoppable ` + stoppedSend + ` unechoed"}]}}`,
+		`{"type":"assistant","message":{"id":"msg_stopped","content":[{"type":"tool_use","id":"toolu_stopped","name":"Bash"}]}}`}
+	lines = append(lines, results...)
+	return append(lines, recorded[3:]...)
+}
+
+// stoppedSendRig runs a bridge whose journal syncs through files, each sync held until the test
+// frees it, and appends to sink, over a fake that plays lines as the turn of stoppedSend and reads
+// the package's other fixtures as they are. storage, where set, holds Claude Code's unconfirmed
+// output (Config.outputLines).
+func stoppedSendRig(t *testing.T, files *journalFiles, sink *journalStore, clock *stopClock, storage *nativeLines, lines []string) *rig {
+	t.Helper()
+	testdata := t.TempDir()
+	entries, err := os.ReadDir(packageTestdata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if err := os.Symlink(filepath.Join(packageTestdata, entry.Name()), filepath.Join(testdata, entry.Name())); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(testdata, stoppedSend), []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	files.holdSyncs(t)
+	r := startRigWith(t, append([]string{fakeClaudeTestdataEnv + "=" + testdata}, readAhead...), clock, func(cfg *Config) {
+		cfg.journalFile, cfg.JournalSink = files.open, sink
+		if storage != nil {
+			cfg.outputLines = storage
+		}
+	}, "-p", "--resume", sessionID)
+	// A row that fails while the store refuses leaves held output the bridge cannot drain: the
+	// store takes appends again, and every bound runs out, so the rig's cleanup can end it.
+	t.Cleanup(func() {
+		storeRecordsAgain(files, sink, clock)
+		clock.raise(time.Hour)
+	})
+	return r
+}
+
+// refuse has the store refuse every append with err from now on, or take appends again where err
+// is nil.
+func (s *journalStore) refuse(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.failure = err
+}
+
+// storeRecordsAgain has the store take appends again, syncs no longer held, and lets the bridge's
+// journal try again on its clock.
+func storeRecordsAgain(files *journalFiles, sink *journalStore, clock *stopClock) {
+	freeHeldSyncs(files)
+	sink.refuse(nil)
+	clock.raise(rereadDelay)
+}
+
+// stopAnsweredOrBound gives the stop id until its bound to be answered, and fires that bound on
+// clock where nothing answered it, so that a stop only its bound answers is answered not_taken.
+func (r *rig) stopAnsweredOrBound(clock *stopClock, id string) {
+	r.t.Helper()
+	if testwait.Holds(turnStopTimeout, 5*time.Millisecond, func() bool { return strings.Contains(r.log.String(), "stop "+id+" of turn ") }) {
+		return
+	}
+	clock.mu.Lock()
+	defer clock.mu.Unlock()
+	for _, timer := range clock.waiting {
+		if timer.length == turnStopTimeout {
+			timer.fires <- time.Unix(0, 0)
+			return
+		}
+	}
+	r.t.Fatalf("stop %s has no bound armed", id)
+}
+
+// stopTook is how long the bridge logged the stop id took to be answered.
+func (r *rig) stopTook(id string) time.Duration {
+	r.t.Helper()
+	for _, line := range strings.Split(r.log.String(), "\n") {
+		_, answer, found := strings.Cut(line, "stop "+id+" of turn ")
+		if !found {
+			continue
+		}
+		var ms int64
+		if _, took, found := strings.Cut(answer, " in "); found {
+			if _, err := fmt.Sscanf(took, "%d ms", &ms); err == nil {
+				return time.Duration(ms) * time.Millisecond
+			}
+		}
+	}
+	r.t.Fatalf("the bridge logged no answer of stop %s:\n%s", id, r.log)
+	return 0
+}
+
+// abortedTurnEnds reads the frames of the held lines of stoppedSend's turn, acted on in order: its
+// tool call, then the aborted step's end and the turn's.
+func (r *rig) abortedTurnEnds() {
+	r.t.Helper()
+	if name := r.tool(); name != "Bash" {
+		r.t.Fatalf("the bridge forwarded tool %q, want Bash", name)
+	}
+	if message, _ := r.expect("message_end", nil)["message"].(map[string]any); message["stopReason"] != "aborted" {
+		r.t.Fatalf("the step ended %v, want aborted", message)
+	}
+	r.expect("agent_end", nil)
+}
+
+// spooledLines is the lines records hold the bytes of: the data of their output records, in
+// order, cut after each newline.
+func spooledLines(t *testing.T, records []JournalRecord) []string {
+	t.Helper()
+	var data []byte
+	for _, record := range records {
+		if record.Kind != JournalOutput || len(record.Data) == 0 {
+			continue
+		}
+		if record.Bytes != len(record.Data) || len(record.Data) > nativeReadBuffer {
+			t.Fatalf("output part has Bytes=%d and %d data bytes", record.Bytes, len(record.Data))
+		}
+		data = append(data, record.Data...)
+	}
+	lines := strings.SplitAfter(string(data), "\n")
+	return lines[:len(lines)-1]
+}
+
+// A Stop while the store refuses the turn's output: Claude Code's result, which says the interrupt
+// ended the turn, waits behind the tool call whose output record the store refuses. The Stop is
+// answered stopped from that held result within its bound, and withdraws the person's Sends queued
+// behind the turn, which were never handed over, naming each: one a current client's line, one
+// claude-envoy 7.3.0's own line. Claude Code is handed neither once the store records again and the
+// held lines are acted on in order. Once the journal holds the withdrawals, a restarted bridge
+// answers each Send's line, and 7.3.0's card of its Send, withdrawn again, and hands none over.
+func TestAStopIsAnsweredFromAHeldResultAndWithdrawsTheQueuedSends(t *testing.T) {
+	const second = "77777777-7777-4777-8777-777777777772"
+	files, sink, clock := &journalFiles{}, &journalStore{}, &stopClock{}
+	r := stoppedSendRig(t, files, sink, clock, nil, interruptedSend(t, nil))
+	journalStarts(t, files)
+	w := r.idleWatch()
+	inbox := r.dialInbox()
+	inbox.writeLine(marked("send", dispatchUUID, "stoppable "+stoppedSend+" unechoed"))
+	heldSync(t, files, "the handover's sync").free()
+	turn := w.turnState("watch", true)
+	r.expect("agent_start", nil)
+	take := heldSync(t, files, "the take's sync")
+	sends := []map[string]any{releasedSendLine(releasedCardMessage, "say must not run"), marked("second", second, "say must not run either")}
+	person := r.dialInbox()
+	for _, send := range sends {
+		person.writeLine(send)
+	}
+	r.logged("Envoy delivery second waits")
+	sink.refuse(errors.New("the store stopped"))
+	take.free()
+	r.logged("the journal cannot record")
+	stop := r.requestStop("stop", turn)
+	r.waitInterrupts(1)
+	r.release("stop-result")
+	r.stopAnsweredOrBound(clock, "stop")
+	stop.stopAnswer("stop", "stopped", releasedCardMessage, "dispatch-second")
+	if took := r.stopTook("stop"); took >= turnStopTimeout {
+		t.Fatalf("the stop was answered in %v, past its bound of %v", took, turnStopTimeout)
+	}
+	withdrawn := "withdrawn by a stop of turn " + turn
+	person.deliveryAnswer(releasedCardMessage, withdrawn, "withdrawn")
+	person.deliveryAnswer("second", withdrawn, "withdrawn")
+	r.quiet()
+	storeRecordsAgain(files, sink, clock)
+	r.abortedTurnEnds()
+	w.turnState("watch", false)
+	if got := inbox.answer(); got.ID != "send" || got.Code != codeTakeUnrecorded {
+		t.Fatalf("the Send was answered %+v, want its take, which the store refused, %s", got, codeTakeUnrecorded)
+	}
+	r.waitFor("the journal to hold both withdrawals", func() bool { return len(r.journalOf(JournalWithdrawn)) == 2 })
+	r.quiet()
+	if strings.Contains(r.recorded(), "must not run") || r.journalHolds(JournalHandover, second) != nil {
+		t.Fatalf("Claude Code read a withdrawn Send, or the journal holds its handover:\n%s", r.recorded())
+	}
+	again := r.restarted()
+	sent := again.dialInbox()
+	for _, send := range sends {
+		sent.writeLine(send)
+	}
+	sent.deliveryAnswer(releasedCardMessage, withdrawn, "withdrawn")
+	sent.deliveryAnswer("second", withdrawn, "withdrawn")
+	cards := again.dialInbox()
+	cards.writeLine(releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedCardMessage, releasedCardBody)))
+	cards.deliveryAnswer(releasedCardEvent, withdrawn, "withdrawn")
+	again.quiet()
+	if strings.Contains(again.recorded(), "must not run") || again.writes(heldTag(releasedCardEvent)) != 0 || userWritesIn(again.recorded()) != 0 {
+		t.Fatalf("after the restart Claude Code read a withdrawn Send or its card:\n%s", again.recorded())
+	}
+}
+
+// restarted ends r and runs a bridge of the same session from the journal r left, with its
+// syncs free and no store.
+func (r *rig) restarted() *rig {
+	r.t.Helper()
+	r.end()
+	data, err := os.ReadFile(JournalPath(filepath.Dir(r.record), sessionID))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return restartRig(r.t, &journalFiles{}, nil, readAhead, nil, func(config string) {
+		path := JournalPath(config, sessionID)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			r.t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			r.t.Fatal(err)
+		}
+	}, "-p", "--resume", sessionID)
+}
+
+// The Stop at the 8 MiB bound: with the store refusing, Claude Code's tool results fill the
+// bridge's cap of unconfirmed output, and Claude Code waits on its stdout with its answer to the
+// interrupt and its result behind them. While the Stop waits, the bridge reads on past the cap into
+// its spool, and logs how far, so the Stop is answered stopped from the held result within its
+// bound. Once the store records again every line is acted on in order, and the journal holds the
+// bytes of each line the bridge spooled exactly as Claude Code wrote it.
+func TestAStopAtTheReadCapReadsOnIntoTheSpool(t *testing.T) {
+	results := make([]string, 72)
+	for i := range results {
+		results[i] = `{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_stopped","content":"` +
+			fmt.Sprintf("%02d ", i) + strings.Repeat("x", 150<<10) + `"}]}}`
+	}
+	lines := interruptedSend(t, results)
+	files, sink, clock, storage := &journalFiles{}, &journalStore{}, &stopClock{}, &nativeLines{}
+	r := stoppedSendRig(t, files, sink, clock, storage, lines)
+	journalStarts(t, files)
+	w := r.idleWatch()
+	inbox := r.dialInbox()
+	inbox.writeLine(marked("send", dispatchUUID, "stoppable "+stoppedSend+" unechoed"))
+	heldSync(t, files, "the handover's sync").free()
+	turn := w.turnState("watch", true)
+	r.expect("agent_start", nil)
+	take := heldSync(t, files, "the take's sync")
+	sink.refuse(errors.New("the store stopped"))
+	take.free()
+	r.logged("unconfirmed native bytes reached its cap")
+	if _, peak := storage.memory(); peak > recordingBacklogLimit {
+		t.Fatalf("unconfirmed native output reached %d bytes before the stop, cap %d", peak, recordingBacklogLimit)
+	}
+	stop := r.requestStop("stop", turn)
+	r.waitInterrupts(1)
+	// The fake takes the release only as it reaches its result, behind every line before it.
+	if err := os.WriteFile(filepath.Join(filepath.Dir(r.record), "stop-result"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.stopAnsweredOrBound(clock, "stop")
+	stop.stopAnswer("stop", "stopped")
+	if took := r.stopTook("stop"); took >= turnStopTimeout {
+		t.Fatalf("the stop was answered in %v, past its bound of %v", took, turnStopTimeout)
+	}
+	r.logged(fmt.Sprintf("past its cap of %d bytes, into the spool", recordingBacklogLimit))
+	r.logged("bytes read past the cap wait in the spool")
+	r.quiet()
+	if _, peak := storage.memory(); peak > recordingBacklogLimit+stopSpoolLimit {
+		t.Fatalf("unconfirmed native output reached %d bytes, past the cap and the spool's bound of %d", peak, recordingBacklogLimit+stopSpoolLimit)
+	}
+	storeRecordsAgain(files, sink, clock)
+	r.abortedTurnEnds()
+	w.turnState("watch", false)
+	if got := inbox.answer(); got.ID != "send" || got.Code != codeTakeUnrecorded {
+		t.Fatalf("the Send was answered %+v, want its take, which the store refused, %s", got, codeTakeUnrecorded)
+	}
+	// Each tool result is spooled for its length, and each line after them for being read past
+	// the cap: the journal holds their bytes, and those of no line kept in memory. The fake writes
+	// its answer to the interrupt with the interrupt's request id (fakeClaudeReply).
+	want := make([]string, 0, len(lines)-3)
+	for _, line := range lines[3:] {
+		if strings.Contains(line, `"type":"control_response"`) {
+			fakeClaudeReply(func(reply []byte) { line = string(reply) }, []byte(line), interruptPrefix+"1")
+		}
+		want = append(want, line+"\n")
+	}
+	for _, source := range []struct {
+		name    string
+		records []JournalRecord
+	}{{"the store", sink.stored(t)}, {"the journal file", r.journal()}} {
+		got := spooledLines(t, source.records)
+		if len(got) != len(want) {
+			t.Fatalf("%s holds the bytes of %d lines, want Claude Code's %d from its first tool result on", source.name, len(got), len(want))
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Fatalf("%s holds line %d as %d bytes unlike the %d Claude Code wrote", source.name, i+3, len(got[i]), len(want[i]))
+			}
 		}
 	}
 }

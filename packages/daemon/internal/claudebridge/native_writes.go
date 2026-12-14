@@ -152,9 +152,10 @@ func (b *bridge) reconciled(snapshot nativeSnapshot) {
 			if _, unread := b.unread[d.uuid]; unread {
 				b.log.Printf("Envoy delivery %s is refused: a delivery of its UUID was, since no read of the native transcript decided it, and none has since", d.id)
 				b.refuseUnread(d)
+				b.settleWaiting(d.uuid, b.refuseUnread)
 				continue
 			}
-		case b.answeredNatively(d, kept):
+		case b.answeredNatively(d, kept, true):
 			continue
 		}
 		kept = append(kept, d)
@@ -226,6 +227,7 @@ func (b *bridge) answerUnechoed(failed error) {
 		case written:
 			b.log.Printf("Envoy delivery %s is in the native transcript, so Claude Code took it", d.id)
 			d.respond(nil)
+			b.settleWaiting(d.uuid, func(w delivery) { w.respond(nil) })
 			delete(b.handed, d.uuid)
 			continue
 		case b.stepEnded(d):
@@ -243,6 +245,7 @@ func (b *bridge) answerUnechoed(failed error) {
 		default:
 			b.log.Printf("Envoy delivery %s is not in the native transcript: %v", d.id, errNotTaken)
 			d.respond(errNotTaken)
+			b.settleWaiting(d.uuid, func(w delivery) { w.respond(errNotTaken) })
 			delete(b.handed, d.uuid)
 			continue
 		}
@@ -252,6 +255,29 @@ func (b *bridge) answerUnechoed(failed error) {
 	b.unechoed = left
 	b.covered = 0
 	b.oldestBoundKnown = false
+}
+
+// settleWaiting answers each line that waits in pending or undecided on the frame of uuid, which a
+// route other than the evidence rule has just answered for good, as answer answers that frame's
+// own line: a resubmission that joined the frame (joinHeld) and a card answered from its attempt
+// (answeredAsCard) wait on it, and nothing would decide them once it is answered.
+func (b *bridge) settleWaiting(uuid string, answer func(delivery)) {
+	if uuid == "" {
+		return
+	}
+	var waiting []delivery
+	match := func(d delivery) bool {
+		if d.uuid != uuid {
+			return false
+		}
+		waiting = append(waiting, d)
+		return true
+	}
+	b.pending = slices.DeleteFunc(b.pending, match)
+	b.undecided = slices.DeleteFunc(b.undecided, match)
+	for _, d := range waiting {
+		answer(d)
+	}
 }
 
 // readAgain starts the read that a failed one put off by rereadDelay (reconciled), where a
@@ -386,6 +412,7 @@ func (b *bridge) expireUnechoed() {
 		if i < b.covered {
 			covered--
 		}
+		b.settleWaiting(d.uuid, b.refuseUnread)
 	}
 	clear(b.unechoed[len(left):])
 	b.unechoed, b.covered, b.oldestBoundKnown = left, covered, false
@@ -440,6 +467,7 @@ func (b *bridge) expireQueue() {
 		if _, unread := b.unread[d.uuid]; unread {
 			b.log.Printf("Envoy delivery %s is refused: a delivery of its UUID was, since no read of the native transcript decided it, and none has since", d.id)
 			b.refuseUnread(d)
+			b.settleWaiting(d.uuid, b.refuseUnread)
 			return true
 		}
 		b.log.Printf("Envoy delivery %s is refused: no read of the native transcript has succeeded within %v of its arrival", d.id, unreadBound)
@@ -453,6 +481,7 @@ func (b *bridge) expireQueue() {
 			if d.legacy != "" {
 				b.unread[d.legacy] = math.MaxUint64
 			}
+			b.settleWaiting(d.uuid, b.refuseUnread)
 			return true
 		}
 		b.log.Printf("Envoy delivery %s waits on, owed no answer, for a read of the native transcript that succeeds, which has it written where Claude Code did not write it", d.id)
@@ -551,17 +580,16 @@ func (b *bridge) awaitUnechoed(d delivery) {
 // records a row of the same message (familyOf, superseded). Each answer is by the line's own UUID:
 // neither family's write answers the other's line taken, and a match of a message's UUIDs proves
 // no write.
-func (b *bridge) answeredNatively(d delivery, earlier []delivery) bool {
+//
+// queued is d's being a line of the queue that a read just reconciled (reconciled). Lines that wait
+// in pending on its UUID then wait on d itself, unless a frame of that UUID is handed over, being
+// recorded, unechoed, in a stop's taking or queued ahead of d: they leave d in the queue, and an
+// answer that decides d for good decides them too (settleWaiting).
+func (b *bridge) answeredNatively(d delivery, earlier []delivery, queued bool) bool {
 	same := func(other delivery) bool { return other.uuid == d.uuid }
 	for _, held := range b.undecided {
 		if held.uuid == d.uuid {
 			b.holdUndecided(d)
-			return true
-		}
-	}
-	for _, held := range b.pending {
-		if held.uuid == d.uuid {
-			b.pending = append(b.pending, d)
 			return true
 		}
 	}
@@ -577,6 +605,13 @@ func (b *bridge) answeredNatively(d delivery, earlier []delivery) bool {
 			break
 		}
 	}
+	elsewhere := b.handed[d.uuid] != nil || waiting || awaiting || unechoed || stop != nil
+	for _, held := range b.pending {
+		if held.uuid == d.uuid && (!queued || elsewhere) {
+			b.pending = append(b.pending, d)
+			return true
+		}
+	}
 	held := written || waiting || awaiting || unechoed || stop != nil || unread
 	switch {
 	case d.legacy != "" && held:
@@ -584,7 +619,9 @@ func (b *bridge) answeredNatively(d delivery, earlier []delivery) bool {
 	case d.legacy != "":
 		if why := b.legacyWrite(d.legacy, earlier); why != "" {
 			b.log.Printf("Envoy delivery %s is not written: %s, so which attempt was written is unknown", d.id, why)
-			d.refuse(codeLegacyUnknown, why+"; this line was not written, and its answer proves no write")
+			reason := why + "; this line was not written, and its answer proves no write"
+			d.refuse(codeLegacyUnknown, reason)
+			b.settleWaiting(d.uuid, func(w delivery) { w.refuse(codeLegacyUnknown, reason) })
 			return true
 		}
 		b.claimLegacy(d)
@@ -598,9 +635,11 @@ func (b *bridge) answeredNatively(d delivery, earlier []delivery) bool {
 	switch {
 	case written:
 		b.answerTaken(d, JournalEvidenceRow)
+		b.settleWaiting(d.uuid, func(w delivery) { b.answerTaken(w, JournalEvidenceRow) })
 	case unread:
 		b.log.Printf("Envoy delivery %s is refused: a delivery of its UUID was, since no read of the native transcript decided it, and none has since", d.id)
 		b.refuseUnread(d)
+		b.settleWaiting(d.uuid, b.refuseUnread)
 		if b.reading == nil {
 			b.readNative()
 		}
@@ -723,10 +762,12 @@ func (b *bridge) supersedeQueued() {
 }
 
 // supersede answers d, a line another attempt of its message supersedes for why, which the bridge
-// never writes.
+// never writes, and so each line that waits on it (settleWaiting).
 func (b *bridge) supersede(d delivery, why string) {
 	b.log.Printf("Envoy delivery %s is superseded: %s", d.id, why)
-	d.refuse(codeSuperseded, why+"; this line was not written")
+	reason := why + "; this line was not written"
+	d.refuse(codeSuperseded, reason)
+	b.settleWaiting(d.uuid, func(w delivery) { w.refuse(codeSuperseded, reason) })
 }
 
 // uuidFamily is a native UUID with its low 31 bits cleared. claude-envoy gives each attempt of a
