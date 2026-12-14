@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-func landClient(t *testing.T, handle http.HandlerFunc) *githubapp.Client {
+func landClient(t *testing.T, handle http.HandlerFunc, options ...githubapp.Option) *githubapp.Client {
 	t.Helper()
 	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -67,7 +67,7 @@ func landClient(t *testing.T, handle http.HandlerFunc) *githubapp.Client {
 		}
 	}})
 	_, pem := githubapptest.Key(t)
-	c, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.land", PEM: pem}, base)
+	c, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.land", PEM: pem}, base, options...)
 	if err != nil {
 		t.Fatal(err)
 	}
