@@ -254,8 +254,9 @@ func TestAReceivingAgentsTurnHoldsAPhaseTaskOfAnotherCopy(t *testing.T) {
 }
 
 // When the agent says it is streaming while an earlier prompt of this same phase task is still
-// outstanding (noTurn rotated the pending id because the first prompt's turn had not started), that
-// turn is the earlier prompt's own rather than a foreign turn whose end sends the task again.
+// outstanding (noTurn took the task back, under its id, because the first prompt's turn had not
+// started), that turn is the earlier prompt's own rather than a foreign turn whose end sends the
+// task again.
 // The check before the adoption (sendPending) records the claim working with the earlier-prompt
 // line, adopts and prompts nothing more, and the late agent_start confirms the task under the
 // agent-reported turn line.
@@ -270,8 +271,8 @@ func TestAPhaseTaskWithAnOutstandingPromptLogsItsOwnTurnWhenStreaming(t *testing
 	first := h.wantPrompts(1)[0].DeliveryID
 	h.wantCalls("AdoptWorkingCopy", 1)
 
-	// The wait for the first prompt's turn runs out, keeping first outstanding while rotating the
-	// pending id. At the next sweep the agent is streaming in first's pre-turn work.
+	// The wait for the first prompt's turn runs out, keeping first outstanding. At the next sweep
+	// the agent is streaming in first's pre-turn work.
 	h.advance(testRPC)
 	h.conn.SetStreaming(true)
 	h.observe(runtime.Alive)

@@ -2094,7 +2094,7 @@ func reprobe(m *Machine, ctx context.Context, _ Event) error {
 // Oh My Pi while the shim holds it, so a prompt Oh My Pi took and dropped walks the budget to the
 // relaunch, whose shim holds no record.
 func acked(m *Machine, ctx context.Context, ev Event) error {
-	again := m.waitedOutOf(m.claim.Pending.ID) && slices.ContainsFunc(m.outstanding, func(o awaitedPrompt) bool { return !o.held })
+	again := m.waitedOutOf(m.claim.Pending.ID) && m.acknowledgedPrompt()
 	p := m.takeAck(ev)
 	if !p.ConfirmedAt.IsZero() {
 		// The task's turn started and ended before this acknowledgement reached the machine, which
@@ -3477,7 +3477,7 @@ func restoredResultDue(m *Machine, ctx context.Context, _ Event) error {
 	if !m.restoredResultWaits() {
 		return nil
 	}
-	if slices.ContainsFunc(m.outstanding, func(o awaitedPrompt) bool { return !o.held }) {
+	if m.acknowledgedPrompt() {
 		conn, _ := m.deps.Conns.Conn(m.claim.Token)
 		if streaming, _ := m.streaming(ctx, conn); streaming {
 			return m.recordAgentTurn(ctx, restoredDoubtTurnLog)

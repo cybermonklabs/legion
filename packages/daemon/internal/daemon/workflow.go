@@ -1890,9 +1890,9 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 // way a delivery ends: a suspension retires an unconfirmed one that names a phase, the phase it
 // is ending (supervise's settle).
 //
-// Nothing else on the delivery would answer this: the id is rotated by a prompt retry, and the
-// task text is the workflow's prose. The phase is typed data, persisted with the delivery, and no
-// path rewrites it.
+// Nothing else on the delivery would answer this: the id names the task entry and nothing of the
+// step, and the task text is the workflow's prose. The phase is typed data, persisted with the
+// delivery, and no path rewrites it.
 //
 // A claim on an issue the daemon does not record holds too. The workflow never deletes an issue,
 // so there is no record only for a claim the workflow never made — the operator's own spawn, whose
@@ -4095,9 +4095,8 @@ func (w *workflowRuntime) startAtRefused(ctx context.Context, c supervise.Claim,
 const startAtRefusedSource = "start-at-refused"
 
 // startAtRefusedKey names d, a task of claim c whose start the shim refused, for startAtRefusedSource:
-// the claim's token, the task's generation and phase entry, and the branch it starts at. Its
-// delivery id is not part of it: the id can change while the task stays the same (supervise's
-// rotateTaskID), and every rewrite of the task keeps these four (rewritePending).
+// the claim's token, the task's generation and phase entry, and the branch it starts at, which
+// every rewrite of the task keeps (supervise's rewritePending).
 func startAtRefusedKey(c supervise.Claim, d supervise.Delivery) string {
 	return fmt.Sprintf("%s:%d:%d:%s", c.Token, d.Generation, d.Entry, d.StartAt.Bookmark)
 }

@@ -571,7 +571,7 @@ type sentences struct{ abandoned, ended bool }
 //     carries no provider-error note and no retry for that prompt. The sentence of a task sent
 //     again is that task's alone, and only while the process it went to again lives: a task of
 //     another id never carries it, a prompt of the task that comes to nothing, or a send that
-//     rewrites it for its news, moves the mark to the id the task takes (takeBackPending,
+//     rewrites it for its news, leaves the mark on the id the task keeps (takeBackPending,
 //     rewritePending), a turn that runs the task's prompt to its result and the task's retirement
 //     end the mark (promptResulted, retirePending), and so does the let-go of the process
 //     (letGo), so the next process's prompt carries none.
@@ -3050,7 +3050,7 @@ func (m *Machine) settle(ctx context.Context) error {
 // sendUnproven is whether the pending task's confirmation is in doubt (confirmationInDoubt, which
 // reads the pending task, its confirmation and the successful result) and rests on nothing Oh My
 // Pi admitted: no acknowledged prompt of the task is outstanding, and either the task's own send is
-// still in flight, only held prompts are outstanding (awaitedPrompt's two states), or the
+// still in flight, a held prompt is outstanding (awaitedPrompt's two states), or the
 // confirmation is one no send or prompt of this machine's own can settle (restoredDoubtStands): a
 // build from the store found it with no result recorded, or the question a restart leaves made it
 // on the agent's word. A turn took the task for its own on the strength of a send whose answer has
@@ -3059,7 +3059,7 @@ func (m *Machine) settle(ctx context.Context) error {
 // the one reading of that rule there. A confirmation in doubt with no send of the task in flight
 // has no send to read, so the send is read only where there is one.
 func (m *Machine) sendUnproven() bool {
-	if !m.confirmationInDoubt() || slices.ContainsFunc(m.outstanding, func(o awaitedPrompt) bool { return !o.held }) {
+	if !m.confirmationInDoubt() || m.acknowledgedPrompt() {
 		return false
 	}
 	return m.awaitsResult() || (m.send != nil && m.send.id == m.claim.Pending.ID) || m.restoredDoubtStands()
@@ -3114,8 +3114,8 @@ const sentAgainTask = "This task is sent to you again because the daemon wrongly
 // sent again to that process, which a read found running (EndedWork.SentAgain): the record names
 // d's id. A task of another id is not, and neither is the task once a turn has run its prompt to
 // its result or once the process is let go, each of which ends the mark (promptResulted, letGo);
-// a prompt of the task that came to nothing, or a send that rewrote it for its news, moves the
-// mark to the id the task takes (takeBackPending, rewritePending). The record can be an earlier
+// a prompt of the task that came to nothing, or a send that rewrote it for its news, leaves the
+// mark on the id the task keeps (takeBackPending, rewritePending). The record can be an earlier
 // launch's end that the read put back (EndedWork.Earlier), so its launch says nothing here.
 func (c Claim) sentAgain(d Delivery) bool {
 	return c.EndedWork.SentAgain != "" && d.ID == c.EndedWork.SentAgain
@@ -3478,17 +3478,17 @@ func (d *Delivery) credit(news []byte) {
 	d.Carried, d.Ran = news, false
 }
 
-// awaitResult records id as a prompt of the pending task Oh My Pi acknowledged, whose result is
+// awaitResult records id as the prompt of the pending task Oh My Pi acknowledged, whose result is
 // still to come (Machine.outstanding), with news, the news of the approved design that prompt
-// carried (promptCopy). An id already held is held once, with the news its first acknowledgement
-// reported: the shim answers a prompt it has a record of without a second turn (shimwire's
-// dedupe), so its acknowledgement can come twice for one prompt, and the agent read what the send
-// the shim forwarded carried.
+// carried (promptCopy). An id already recorded keeps the news its first acknowledgement reported:
+// the shim answers a prompt it has a record of without a second turn (shimwire's dedupe), so its
+// acknowledgement can come twice for one prompt, and the agent read what the send the shim
+// forwarded carried.
 func (m *Machine) awaitResult(id string, news []byte) {
 	if m.outstandingPrompt(id) {
 		return
 	}
-	m.outstanding = append(m.outstanding, awaitedPrompt{id: id, news: news})
+	m.outstanding = &awaitedPrompt{id: id, news: news}
 }
 
 // shimCopy is what this machine knows of the news of the approved design that the shim's record
@@ -3560,7 +3560,7 @@ func (m *Machine) promptCopy(p *Delivery) []byte {
 func (m *Machine) keepHeldPrompt(r PromptRefused) {
 	p := m.claim.Pending
 	if !m.outstandingPrompt(p.ID) {
-		m.outstanding = append(m.outstanding, awaitedPrompt{id: p.ID, news: m.promptCopy(p), held: true})
+		m.outstanding = &awaitedPrompt{id: p.ID, news: m.promptCopy(p), held: true}
 	}
 	m.log.Info("supervise: the prompt's send ran out while the handoff held it; its turn is still the task's",
 		"delivery", p.ID, "error", r.Err)
@@ -3573,56 +3573,61 @@ func (m *Machine) keepHeldPrompt(r PromptRefused) {
 // heldPrompt is the delivery id of the outstanding prompt a send the compaction held left with no
 // acknowledgement (keepHeldPrompt), and whether there is one.
 func (m *Machine) heldPrompt() (string, bool) {
-	at := slices.IndexFunc(m.outstanding, func(o awaitedPrompt) bool { return o.held })
-	if at < 0 {
-		return "", false
+	if o := m.outstanding; o != nil && o.held {
+		return o.id, true
 	}
-	return m.outstanding[at].id, true
+	return "", false
 }
 
-// forgetOutstanding ends the wait for every prompt of the pending task at once
-// (Machine.outstanding): a turn's result, the sweep's answer that the agent is in no prompt, a
-// let-go, a take-back of a task whose turn its process can no longer finish, and a retirement
-// each end the wait for all of them.
+// acknowledgedPrompt is whether the outstanding prompt is one Oh My Pi acknowledged rather than
+// one a compaction held (awaitedPrompt).
+func (m *Machine) acknowledgedPrompt() bool {
+	return m.outstanding != nil && !m.outstanding.held
+}
+
+// forgetOutstanding ends the wait for the prompt of the pending task (Machine.outstanding): a
+// turn's result, the sweep's answer that the agent is in no prompt, a let-go, a take-back of a task
+// whose turn its process can no longer finish, and a retirement each end it.
 func (m *Machine) forgetOutstanding() {
 	m.outstanding = nil
 }
 
-// answered drops id from the prompts the pending task waits on a result for: Oh My Pi answered
-// it, a result or a refusal, and answers no prompt twice.
+// answered ends the wait for the prompt id: Oh My Pi answered it, a result or a refusal, and
+// answers no prompt twice.
 func (m *Machine) answered(id string) {
-	m.outstanding = slices.DeleteFunc(m.outstanding, func(o awaitedPrompt) bool { return o.id == id })
+	if m.outstandingPrompt(id) {
+		m.outstanding = nil
+	}
 }
 
 // promptNews is the news of the approved design the outstanding prompt id carried, and whether id
 // is outstanding at all.
 func (m *Machine) promptNews(id string) ([]byte, bool) {
-	at := slices.IndexFunc(m.outstanding, func(o awaitedPrompt) bool { return o.id == id })
-	if at < 0 {
-		return nil, false
+	if o := m.outstanding; o != nil && o.id == id {
+		return o.news, true
 	}
-	return m.outstanding[at].news, true
+	return nil, false
 }
 
-// outstandingPrompt is whether id is a prompt of the pending task still waiting on its result.
+// outstandingPrompt is whether id is the prompt of the pending task still waiting on its result.
 func (m *Machine) outstandingPrompt(id string) bool {
 	_, outstanding := m.promptNews(id)
 	return outstanding
 }
 
-// awaitsResult is whether any prompt of the pending task is still waiting on its result.
-func (m *Machine) awaitsResult() bool { return len(m.outstanding) > 0 }
+// awaitsResult is whether a prompt of the pending task is still waiting on its result.
+func (m *Machine) awaitsResult() bool { return m.outstanding != nil }
 
-// turnNews is the news of the approved design the first prompt of the pending task still
-// outstanding carried, acknowledged or held, nil where none is outstanding: that is what a
-// confirmation of the session's next turn credits. turnAnswers says why the turn is taken for that
-// prompt's, and when the confirmation is only tentative: an entry carries its prompt's news, and
-// only an acknowledged one proves Oh My Pi admitted the prompt (awaitedPrompt).
+// turnNews is the news of the approved design the prompt of the pending task still outstanding
+// carried, acknowledged or held, nil where none is outstanding: that is what a confirmation of the
+// session's next turn credits. turnAnswers says why the turn is taken for that prompt's, and when
+// the confirmation is only tentative: only an acknowledged prompt proves Oh My Pi admitted it
+// (awaitedPrompt).
 func (m *Machine) turnNews() []byte {
 	if !m.awaitsResult() {
 		return nil
 	}
-	return m.outstanding[0].news
+	return m.outstanding.news
 }
 
 // takeBackPending returns the pending delivery to waiting after a prompt came to nothing, under

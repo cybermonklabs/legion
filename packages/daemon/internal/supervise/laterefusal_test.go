@@ -328,7 +328,7 @@ func TestAReplayedRefusalWhileTheSendIsInFlightLeavesTheConfirmedTask(t *testing
 			}
 			return gated, first
 		}},
-		{name: "a re-send under a new id, the first prompt's mark kept", start: func(t *testing.T, h *harness) (*gatedConn, string) {
+		{name: "the sweep's re-send after the wait for the turn ran out, the first prompt's mark kept", start: func(t *testing.T, h *harness) (*gatedConn, string) {
 			h.must(RequestDeliver{Claim: testToken, Task: "the task", Generation: 7})
 			first := h.wantPrompts(1)[0].DeliveryID
 			h.advance(2 * testRPC)

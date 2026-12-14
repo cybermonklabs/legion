@@ -880,7 +880,7 @@ func TestARunningReadAfterARefusedTakeBackKeepsTheMarksOfAnEndTheStoreLost(t *te
 // not invoked, after the read or before it.
 //
 // Where the store refuses the death's take-back, the result takes the task back with its marks,
-// and takes back what the task's confirmation told (takeBackPending, moveTelling), G-1's record
+// and takes back what the task's confirmation told (takeBackPending, untellBy), G-1's record
 // among them where the death keeps it, so G-1's record tells again; the turn's end sends the task
 // again, behind that record's sentence, once the retry's wait has passed. Every prompt the two
 // claims were sent after the restart is compared whole: the one retry, behind G-1's interruption
@@ -906,7 +906,7 @@ func TestARunningReadAfterARefusedTakeBackKeepsTheMarksOfAnEndTheStoreLost(t *te
 // the end that interrupted the task (interruptedTask); where it comes before, the read takes the
 // result's take-back for the death's, and the retry goes behind the sentence of a task sent again
 // with no word of G-1's end; and where the take-back landed, the read takes G-1's marks off the
-// task, which fails the row at its check of the task after the read. moveTelling leaving the
+// task, which fails the row at its check of the task after the read. untellBy leaving the
 // telling of the record a death keeps as it stood fails the refused rows whose result comes
 // before the read: the read puts G-1's record back told, and the retry names no subagent and says
 // the daemon has no report of that turn. The take-back leaving G-1's record told by the

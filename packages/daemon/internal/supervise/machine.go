@@ -2286,45 +2286,45 @@ type Machine struct {
 	// refusal and the end after it, in one daemon run, and a restart in that window costs the
 	// claim the one launch failure that end is then charged.
 	refusedEarlierRelease uint64
-	// outstanding is every prompt of the pending task whose result Oh My Pi has not yet reported
-	// (shimwire.PromptResult), by delivery id: one it acknowledged, or one held, whose frame the
-	// daemon wrote and whose reply did not come, which proves the frame was written and not that Oh
-	// My Pi received it (awaitedPrompt). The pinned Oh My Pi answers each prompt with exactly one
-	// prompt_result, owned by the first run after the prompt's admission (rpc-prompt-results.ts),
-	// and refuses a prompt that arrives while another is admitted, with the busy answer whose code
-	// the stream mints OutcomeAgentBusy for, rather than queue it; the Claude Code bridge takes one
-	// prompt at a time too (internal/claudebridge's busyWords and promptRun). So the session's next
-	// turn after an acknowledgement is that prompt's, however long its pre-turn work runs past the
-	// wait for it (noTurn): a turn that starts while an id is recorded here is taken for the task's
-	// (turnStarted), tentatively where only held entries are recorded (awaitedPrompt), and a
-	// result naming it is the task's (fence, promptResulted). Every prompt of the task carries the
-	// task's one id (Delivery), so an entry names the pending delivery. While one is recorded, a
-	// turn that ends is not known to be the task's — with background work on, a role's own
-	// background result wakes it and starts turns the daemon never prompted — so the delivery's
-	// life ends at its result rather than at any agent_end (turnEnded, resultPending).
+	// outstanding is the prompt of the pending task whose result Oh My Pi has not yet reported
+	// (shimwire.PromptResult), nil while there is none: one it acknowledged, or one held, whose
+	// frame the daemon wrote and whose reply did not come, which proves the frame was written and
+	// not that Oh My Pi received it (awaitedPrompt). Every prompt of the task carries the task's one
+	// id (Delivery), and the shim lets one of them reach Oh My Pi until Oh My Pi answers it
+	// (shimwire's Dedupe), so there is at most one. The pinned Oh My Pi answers each prompt with
+	// exactly one prompt_result, owned by the first run after the prompt's admission
+	// (rpc-prompt-results.ts), and refuses a prompt that arrives while another is admitted, with the
+	// busy answer whose code the stream mints OutcomeAgentBusy for, rather than queue it; the Claude
+	// Code bridge takes one prompt at a time too (internal/claudebridge's busyWords and promptRun).
+	// So the session's next turn after an acknowledgement is that prompt's, however long its
+	// pre-turn work runs past the wait for it (noTurn): a turn that starts while one is recorded
+	// here is taken for the task's (turnStarted), tentatively where it is held (awaitedPrompt), and
+	// a result naming it is the task's (fence, promptResulted). While one is recorded, a turn that
+	// ends is not known to be the task's — with background work on, a role's own background result
+	// wakes it and starts turns the daemon never prompted — so the delivery's life ends at its
+	// result rather than at any agent_end (turnEnded, resultPending).
 	//
-	// Each entry is in one of two states, and the two prove different things (awaitedPrompt):
-	// acknowledged, which acked and ackedInTurn add (takeAck), and held, which keepHeldPrompt adds
-	// for a send the compaction held whose prompt frame was written and whose answer did not come
-	// (runtime.ErrPromptUnanswered). An entry is added with the news of the approved design its
+	// It is in one of two states, and the two prove different things (awaitedPrompt):
+	// acknowledged, which acked and ackedInTurn record (takeAck), and held, which keepHeldPrompt
+	// records for a send the compaction held whose prompt frame was written and whose answer did not
+	// come (runtime.ErrPromptUnanswered). It is recorded with the news of the approved design its
 	// prompt carried, which a confirmation of that prompt's turn credits (turnAnswers, turnNews). A
-	// result or a refusal naming one removes it, and the result of a prompt that ran a turn ends the
-	// wait for them all (promptResulted). noTurn decides which prompts stay after a timeout.
-	// askTurnOver clears the entries when the agent is not in a prompt. Compaction does not
-	// clear them, since Oh My Pi's handoff aborts no turn (compactStart). letGo, retirePending
-	// — and with it queue, when a newer task takes the
-	// pending one's place — and interrupted empty it too, since what it waits on goes with the
-	// process or the task. Each of those empties it through forgetOutstanding.
+	// result or a refusal naming it ends it, and so does the result of a prompt that ran a turn
+	// (promptResulted). noTurn decides whether a held one stays after a timeout. askTurnOver clears
+	// it when the agent is not in a prompt. Compaction does not clear it, since Oh My Pi's handoff
+	// aborts no turn (compactStart). letGo, retirePending — and with it queue, when a newer task
+	// takes the pending one's place — and interrupted clear it too, since what it waits on goes with
+	// the process or the task. Each of those clears it through forgetOutstanding.
 	//
 	// It is memory only: a daemon restarted inside a late turn's wait restores the claim with no
 	// prompt outstanding and asks the agent where it is instead (askFirst), so that window keeps
-	// the behaviour it had before the set: a turn that starts is taken for the task by askFirst,
-	// and credits the delivery's own copy (Delivery.Carried). What a restart, or the read after a
+	// the behaviour it had before: a turn that starts is taken for the task by askFirst, and
+	// credits the delivery's own copy (Delivery.Carried). What a restart, or the read after a
 	// refused claim write, reads instead of an entry here is the stored row: a confirmation it holds
 	// with no result recorded (Delivery.Ran), and one that question makes on the agent's word,
 	// waits for the task's own result with no entry here (Machine.restoredDoubt), and a turn's end
 	// retires neither before that result or the bound.
-	outstanding awaitedPrompts
+	outstanding *awaitedPrompt
 	// answeredBusy is the id of the pending delivery whose acknowledged prompt the agent said,
 	// while the wait for its turn was armed, it could not take because it is in a turn of its
 	// own: a refusal the one rule of the refusal paths read as OutcomeAgentBusy
@@ -2777,23 +2777,23 @@ type sending struct {
 	resulted   bool
 }
 
-// awaitedPrompt is one prompt of the pending task whose frame the daemon wrote and whose result Oh
+// awaitedPrompt is the prompt of the pending task whose frame the daemon wrote and whose result Oh
 // My Pi has not yet reported (Machine.outstanding): its delivery id, the news of the approved
-// design it carried as the entry's first writer recorded it (awaitResult, keepHeldPrompt), and
-// which of the two states it is in.
+// design it carried as its first writer recorded it (awaitResult, keepHeldPrompt), and which of
+// the two states it is in.
 //
-// An acknowledged entry (held false) is a prompt Oh My Pi admitted. It runs one admitted prompt at
+// An acknowledged prompt (held false) is one Oh My Pi admitted. It runs one admitted prompt at
 // a time, so the session's next turn is that prompt's: a turn that starts is the task's
 // (turnAnswers), its confirmation stands until the prompt's result, and a let-go leaves it
 // confirmed (sendUnproven).
 //
-// A held entry (held true) is a prompt whose frame the daemon wrote while a compaction held the
+// A held prompt (held true) is one whose frame the daemon wrote while a compaction held the
 // send, and whose reply did not come within the send's deadline (keepHeldPrompt,
 // runtime.ErrPromptUnanswered). It proves the frame was written, not that Oh My Pi received it.
 // Where Oh My Pi did receive it, the pinned build parks a prompt that reaches it while a handoff
 // runs, and admits and acknowledges it only once the handoff ends. A turn that starts confirms the
-// task as it would for an acknowledged entry, but only tentatively, since it is no proof that Oh
-// My Pi admitted the prompt: a confirmation that rests on held entries alone is unproven, because
+// task as it would for an acknowledged prompt, but only tentatively, since it is no proof that Oh
+// My Pi admitted the prompt: a confirmation that rests on a held prompt is unproven, because
 // nothing yet says the turn was not another input's, so a let-go takes it back (sendUnproven), and
 // noTurn decides whether the held prompt stays when its turn does not arrive.
 type awaitedPrompt struct {
@@ -2802,21 +2802,14 @@ type awaitedPrompt struct {
 	held bool
 }
 
-// awaitedPrompts is every prompt the pending task waits on a result for, oldest first
-// (Machine.outstanding).
-type awaitedPrompts []awaitedPrompt
-
-// ids is the delivery id of each prompt, oldest first.
-func (p awaitedPrompts) ids() []string {
-	ids := make([]string, len(p))
-	for i, prompt := range p {
-		ids[i] = prompt.id
+// LogValue logs the prompt by its id, "" for none: what it carried of news is the delivery's to
+// show.
+func (p *awaitedPrompt) LogValue() slog.Value {
+	if p == nil {
+		return slog.StringValue("")
 	}
-	return ids
+	return slog.StringValue(p.id)
 }
-
-// LogValue logs the prompts by their ids: what each carried of news is the delivery's to show.
-func (p awaitedPrompts) LogValue() slog.Value { return slog.AnyValue(p.ids()) }
 
 // restoredDoubt is a confirmation in doubt that no send or prompt of the machine's own can settle
 // (Machine.restoredDoubt): the delivery it confirms, "" for none; the event that left it in doubt,
@@ -7079,17 +7072,18 @@ func (m *Machine) recordProcessVerdict(observation runtime.Observation) (cleared
 // prompt taken since the daemon started (interrupted). One told otherwise goes back told, by the
 // confirmation that told it: where the take-back was refused, that prompt's result that takes the
 // task back, a provider error or one that ran no turn, takes the telling back too
-// (takeBackPending, moveTelling), so the retry tells that end again in its own sentence, with its
+// (takeBackPending, untellBy), so the retry tells that end again in its own sentence, with its
 // background work, and with the out-of-memory note its death kind gives where the task carries
 // that end's out-of-memory mark, as with no false death. Where the take-back landed, the task goes
 // to the process again behind the earlier end where it still tells, in that end's own words, with
 // the memory guidance of the marks the read puts back on it, and then the one sentence that says
 // the daemon read the process wrongly as ended (EndedWork.SentAgain, Delivery.message). A record
-// that keeps an earlier one tells that the take-back landed by the id it gave the task
-// (EndedWork.TookBack), and a record that keeps none by the task's turn, the task's mark and the
-// task unconfirmed: a take-back that lands clears the task's confirmation (interrupted), and one
-// the store refused leaves it. Where the false death overwrote the earlier task's marks, the read
-// restores the marks the take-back saved (EndedWork.TookBackEarlierTask and
+// that keeps an earlier one tells that the take-back landed by the id of the task it took back,
+// which only a take-back whose write landed records (EndedWork.TookBack), and a record that keeps
+// none by the task's turn, the task's mark and the task unconfirmed: a take-back that lands clears
+// the task's confirmation (interrupted), and one the store refused leaves it. Where the false
+// death overwrote the earlier task's marks, the read restores the marks the take-back saved
+// (EndedWork.TookBackEarlierTask and
 // TookBackEarlierOutOfMemory). The take-back saves them only where the daemon has taken no clean
 // result of the prompt it replaced since it started: a turn that ran that prompt to its result was
 // not interrupted, and Machine.ranTask is memory only, so after a restart between that result and
@@ -7156,7 +7150,7 @@ func (m *Machine) reportedProcess(observation runtime.Observation) (cleared, del
 			// leaves both standing over a task still confirmed. A record that keeps an earlier
 			// launch's (Earlier) can say the task's turn was cut off where either end cut it
 			// (joined), and the task can carry the earlier end's marks whether that end is told
-			// or not, so there the id the death's take-back gave the task says it
+			// or not, so there the id the death's take-back recorded with its write says it
 			// (EndedWork.TookBack).
 			taken := ended.TaskTurn && p.Interrupted && p.ConfirmedAt.IsZero()
 			if ended.Earlier != nil {

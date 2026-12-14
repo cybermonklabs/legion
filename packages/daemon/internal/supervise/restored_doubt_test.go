@@ -2109,7 +2109,7 @@ func wantTheRecordToldAgain(h *harness, ended EndedWork, before int, returned Re
 // A retirement of a pending task whose confirmation is in doubt takes back what that confirmation
 // told: each record of what became of the agent's earlier work that it marked told
 // (confirmCarrying) — the record of the last let-go (EndedWork) and the abandoned session
-// (Abandoned) — goes back to untold, as at a let-go (untellInFlight, moveTelling), so the next
+// (Abandoned) — goes back to untold, as at a let-go (untellInFlight, untellBy), so the next
 // prompt of the claim carries its sentence again. A confirmation a successful result of its prompt
 // backs keeps the record told, and so does a record another delivery's confirmation told. The two
 // retirements are queue's of a task a turn has taken, when a newer task arrives, and

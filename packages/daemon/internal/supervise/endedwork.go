@@ -600,11 +600,11 @@ func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.Dea
 // record its end before they take its task back (died, recordDisplaced). Each takes a confirmed
 // task back whatever the claim's state — died and endedFromOutside at once, displaced first thing
 // in its replacement (replaceProcess, replaceNow) — so the task is marked here as taken by this
-// decision (Machine.cutTurnOf), under the id it still holds, and the record says its turn was cut
-// off as the record of a let-go that follows its take-back says it. The take-back then moves the
-// mark to the id it gives the task (interrupted), and letGo clears it with the process. A
-// take-back the store refuses leaves the mark on the task it left confirmed, which no later
-// let-go of this process reads while the record of this launch stands (EndedWork.Generation);
+// decision (Machine.cutTurnOf), and the record says its turn was cut off as the record of a let-go
+// that follows its take-back says it. The take-back keeps the mark on the task's id (interrupted),
+// and letGo clears it with the process. A take-back the store refuses leaves the mark on the task
+// it left confirmed, which no later let-go of this process reads while the record of this launch
+// stands (EndedWork.Generation);
 // a verdict that finds the process running, after which a later end records afresh
 // (EndedWork.Outlived), clears the mark with the judgement it ends (reportedProcess).
 // death, fromOutside, displaced and died are recordEnd's.

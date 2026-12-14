@@ -180,10 +180,10 @@ func TestARestartsConfirmationOfATaskSentWithoutTheOpeningLeavesTheOpeningOwed(t
 }
 
 // The reviewer's news task, the change list of version 4 and no opening, is acknowledged, and its
-// turn does not start within the wait (noTurn): the task is taken back under a new id, and the
-// first prompt stays outstanding. The gate closes and opens again meanwhile, so the reviewer's row
-// owes the opening. The next trigger sends the task again, rendered with the opening, and Oh My Pi
-// answers that send busy, since it is preparing the first prompt's turn. That turn starts: it
+// turn does not start within the wait (noTurn): the task goes back to waiting under its id, and
+// the first prompt stays outstanding. The gate closes and opens again meanwhile, so the reviewer's
+// row owes the opening. The next trigger sends the task again, rendered with the opening, and Oh My
+// Pi answers that send busy, since it is preparing the first prompt's turn. That turn starts: it
 // confirms the task, and raises what the first prompt carried, which said nothing of the opening.
 func TestALateTurnOfAFirstPromptLeavesTheOpeningABusyResendRenderedOwed(t *testing.T) {
 	t.Parallel()
@@ -202,8 +202,8 @@ func TestALateTurnOfAFirstPromptLeavesTheOpeningABusyResendRenderedOwed(t *testi
 	if fired := clock.fire(wait); fired != 1 {
 		t.Fatalf("timers fired at the wait for the first prompt's turn = %d, want that one wait", fired)
 	}
-	if held := reviewer.Claim().Pending; held == nil || held.ID == first.ID || !held.ConfirmedAt.IsZero() {
-		t.Fatalf("the reviewer holds %+v after the wait ran out, want the task taken back under a new id", held)
+	if held := reviewer.Claim().Pending; held == nil || held.ID != first.ID || !held.ConfirmedAt.IsZero() {
+		t.Fatalf("the reviewer holds %+v after the wait ran out, want the task waiting under its id %s, unconfirmed", held, first.ID)
 	}
 
 	conn.FailPrompt(keptBusy)
@@ -274,7 +274,11 @@ func TestAConfirmationOfAnOpeningACloseAndReopeningReplacedLeavesTheReopeningOwe
 // The reviewer's news task meets a transport error before its prompt reaches the agent. The daemon
 // restarts, and the agent of the booted daemon is in a turn of its own, an Envoy message's, when
 // its first turn start is read: that turn is not the task's, so it confirms nothing and raises
-// nothing. The turn's end sends the task, and the turn its prompt starts confirms it.
+// nothing. The turn's end sends the task, and the turn its prompt starts confirms it. The task
+// keeps its id across the restart, and the booted daemon cannot say whether the earlier daemon's
+// send reached the shim, whose record of the id would answer this send (supervise's
+// Machine.shimCopy), so that confirmation credits nothing: the news stays owed, and the next news
+// task tells it — told twice where the earlier send never reached the shim, never not at all.
 func TestARestartNeverConfirmsANewsTaskWhoseSendFailedBeforeItsPrompt(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Testing})
@@ -310,7 +314,23 @@ func TestARestartNeverConfirmsANewsTaskWhoseSendFailedBeforeItsPrompt(t *testing
 		t.Fatalf("the booted daemon's prompts = %+v, want the news task, once", prompted)
 	}
 	r.startTurn(restored)
-	r.wantTold("after the turn the news task's prompt started", pathRoot, record.AudienceHolder, 4, false)
+	r.wantTold("after the turn the news task's prompt started", pathRoot, record.AudienceHolder, 3, false)
+
+	endTurn(r.ctx, t, restored, token)
+	restored.Wait()
+	before := len(booted.Prompts())
+	r.sweepNews()
+	r.run(ofKind(record.OutboxKindDesignChanges))
+	if got := r.run(startOf(pathRoot, claim.RoleReviewer, true)); len(got) != 1 {
+		t.Fatalf("the reviewer's news-only starts after the sweep = %d, want the one that tells version 4", len(got))
+	}
+	told := r.delivered(restored)
+	if prompted := promptsAfter(booted, before); len(prompted) != 1 || prompted[0].DeliveryID != told.ID ||
+		!strings.Contains(prompted[0].Message, "version 4, since version 3, which your phase last took") {
+		t.Fatalf("the reviewer's prompts after the sweep = %+v, want the news task telling version 4", prompted)
+	}
+	r.startTurn(restored)
+	r.wantTold("after the turn of the news task the sweep queued", pathRoot, record.AudienceHolder, 4, false)
 }
 
 // The reviewer's news task is confirmed by its turn, which raises what it told. While that turn
@@ -589,9 +609,12 @@ func TestAnOpenedMessageAndACloseSettleTheOpeningSoADecisionOnlyVersionSendsNoth
 // carried and leaves the new opening owed. Because the restart's question confirmed on the agent's
 // word with no result recorded, the turn's end holds the task and its standing credit through the
 // bound rather than retiring it at once. Once the bound passes with no result (restoredResultDue),
-// the machine takes the confirmation back — giving the news credit back — and resends the task
-// itself rendered with both version 4 and the reopening, with no sweep needed; its confirmation
-// raises the version and clears the reopening.
+// the machine takes the confirmation back — giving the news credit back — and sends the task again
+// itself, under the id it keeps, rendered with both version 4 and the reopening, with no sweep
+// needed. A shim that still holds the earlier prompt answers that send from its record, and the
+// booted daemon cannot say what that record carries (supervise's Machine.shimCopy), so the resend's
+// confirmation credits nothing; the next news task tells the reopening and version 4, and its
+// confirmation raises the version and clears the reopening.
 func TestARestartBetweenAReopeningAndTheTurnOfATaskThatCarriedTheEarlierOpening(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Testing})
@@ -649,6 +672,22 @@ func TestARestartBetweenAReopeningAndTheTurnOfATaskThatCarriedTheEarlierOpening(
 	if prompted := conn.Prompts(); len(prompted) != 1 || prompted[0].DeliveryID != told.ID ||
 		strings.Count(prompted[0].Message, carriedOpened) != 1 || !strings.Contains(prompted[0].Message, "version 4, since version 3") {
 		t.Fatalf("the booted daemon's prompts = %+v, want one task telling the reopening and version 4", prompted)
+	}
+	r.startTurn(restored)
+	r.wantTold("after the confirmation of the task sent again under its id", pathRoot, record.AudienceHolder, 3, true)
+
+	endTurn(r.ctx, t, restored, token)
+	restored.Wait()
+	before := len(conn.Prompts())
+	r.sweepNews()
+	r.run(ofKind(record.OutboxKindDesignChanges))
+	if got := r.run(startOf(pathRoot, claim.RoleReviewer, true)); len(got) != 1 {
+		t.Fatalf("the reviewer's news-only starts after the sweep = %d, want the one that tells the reopening", len(got))
+	}
+	next := r.delivered(restored)
+	if prompted := promptsAfter(conn, before); len(prompted) != 1 || prompted[0].DeliveryID != next.ID ||
+		strings.Count(prompted[0].Message, carriedOpened) != 1 || !strings.Contains(prompted[0].Message, "version 4, since version 3") {
+		t.Fatalf("the reviewer's prompts after the sweep = %+v, want one task telling the reopening and version 4", prompted)
 	}
 	r.startTurn(restored)
 	r.wantTold("after the confirmation of the task that told the reopening", pathRoot, record.AudienceHolder, 4, false)

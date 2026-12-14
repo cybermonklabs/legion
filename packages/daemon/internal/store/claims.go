@@ -1573,13 +1573,12 @@ func (s *Store) PutClaimAndDeliveryTx(ctx context.Context, tx pgx.Tx, c supervis
 // the claim: the row holds no delivery at all, or it holds one under another id. The first is
 // an earlier retirement whose answer the caller lost. It carries supervise.ErrNoSuchDelivery so
 // the caller can retire in memory and write any later claim changes separately. The second is a
-// different claim altogether — a write that rotated the
-// delivery's id committed after its answer was cut off, so the row holds the new delivery while
-// the caller is retiring the old one — and it carries supervise.ErrOtherDelivery, naming both
-// ids, which is not ErrNoSuchDelivery and must never be read as one: that would drop the
-// delivery memory holds and leave the stored one behind, pending and unretired. Which it is can
-// only be read from the row, so it is read in the same transaction as the delete that found
-// nothing (fencedRefusal).
+// different claim altogether — a write of another delivery committed after its answer was cut
+// off, so the row holds that delivery while the caller is retiring the one memory holds — and it
+// carries supervise.ErrOtherDelivery, naming both ids, which is not ErrNoSuchDelivery and must
+// never be read as one: that would drop the delivery memory holds and leave the stored one behind,
+// pending and unretired. Which it is can only be read from the row, so it is read in the same
+// transaction as the delete that found nothing (fencedRefusal).
 func (s *Store) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryID string) error {
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := lockCompletionTarget(ctx, tx, &c); err != nil {
@@ -1620,8 +1619,8 @@ func (s *Store) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryI
 // result, for every task, news or none. It is fenced on the delivery's id, as RetireDelivery is,
 // and refused the same two ways (fencedRefusal), because a write of the whole delivery
 // (PutDelivery) is an upsert on the claim: such a write of the mark, made after the store retired
-// the delivery, would put the retired task back on the row, and one made after a rotation of the
-// id committed would write the delivery memory holds over the one the row holds.
+// the delivery, would put the retired task back on the row, and one made after a write of another
+// delivery committed would write the delivery memory holds over the one the row holds.
 //
 // On a confirmed delivery that holds a copy (carried_news), the same transaction makes that credit
 // final and folds it into the told rows (settleDesignNews), with the confirmation and the copy's
