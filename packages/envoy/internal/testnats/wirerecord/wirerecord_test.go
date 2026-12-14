@@ -454,6 +454,13 @@ func snapshotStore(t *testing.T) (context.Context, *natsgo.Conn, jetstream.JetSt
 
 func snapshot(t *testing.T, ctx context.Context, conn *natsgo.Conn) wirerecord.StoreSnapshot {
 	t.Helper()
+	short, err := wirerecord.AwaitPendingCounted(ctx, conn)
+	if err != nil {
+		t.Fatalf("read the durables' pending counts: %v", err)
+	}
+	if len(short) != 0 {
+		t.Logf("pending counts still short when the wait ended: %v", short)
+	}
 	read, err := wirerecord.Snapshot(ctx, conn)
 	if err != nil {
 		t.Fatalf("read the store: %v", err)

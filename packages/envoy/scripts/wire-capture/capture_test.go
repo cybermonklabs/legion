@@ -393,18 +393,29 @@ type storeRead struct {
 
 func (s *store) snapshot(t *testing.T) storeRead {
 	t.Helper()
-	ctx := testnats.Context(t)
-	envoy, err := wirerecord.Snapshot(ctx, s.conn)
-	if err != nil {
-		t.Fatalf("read %s: %v", s.name, err)
-	}
-	read := storeRead{Envoy: envoy}
+	read := storeRead{Envoy: settledSnapshot(t, s.name, s.conn)}
 	if s.catchup != nil {
-		catchupRead, err := wirerecord.Snapshot(ctx, s.catchup.Connect(t, 0, s.catchup.Operator))
-		if err != nil {
-			t.Fatalf("read the catch-up cluster of %s: %v", s.name, err)
-		}
+		catchupRead := settledSnapshot(t, "the catch-up cluster of "+s.name, s.catchup.Connect(t, 0, s.catchup.Operator))
 		read.Catchup = &catchupRead
+	}
+	return read
+}
+
+// settledSnapshot reads the store conn reaches once its durables count every stored message they
+// take (wirerecord.AwaitPendingCounted), or once that wait's bound has passed.
+func settledSnapshot(t *testing.T, name string, conn *natsgo.Conn) wirerecord.StoreSnapshot {
+	t.Helper()
+	ctx := testnats.Context(t)
+	short, err := wirerecord.AwaitPendingCounted(ctx, conn)
+	if err != nil {
+		t.Fatalf("read the durables' pending counts of %s: %v", name, err)
+	}
+	if len(short) != 0 {
+		t.Logf("%s: pending counts still short when the wait ended: %v", name, short)
+	}
+	read, err := wirerecord.Snapshot(ctx, conn)
+	if err != nil {
+		t.Fatalf("read %s: %v", name, err)
 	}
 	return read
 }

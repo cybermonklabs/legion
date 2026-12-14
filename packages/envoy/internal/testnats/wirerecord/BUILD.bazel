@@ -11,6 +11,7 @@ go_library(
         "kept_expiry.go",
         "normalize.go",
         "normalize_fields.go",
+        "pending_counted.go",
         "record.go",
         "selection.go",
         "shutdown_unsubscribe.go",

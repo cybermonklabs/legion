@@ -2858,6 +2858,8 @@ The same-store comparison reads three snapshots:
 2. `xb`: stop NATS, copy its store and clone Dispatch's database, restart the base programs on those copies, then read after the intake binds and a quiet interval.
 3. `x1`: start the head programs on the original state and read at the same startup point.
 
+Each snapshot waits, for at most five seconds, until every durable counts as pending each stored message its filters take past its delivered sequence, since a stream raises those counts after it acknowledges a publish; when the wait ends first the snapshot is read anyway and the comparison reports the count.
+
 The restarts must agree on every stream and consumer setting, sequence and count, except the independently proved announcement below.
 A consumer the base keeps also keeps its original creation time and settings.
 Its delivered position and ack floor advance only over sequences the head-start transcript shows delivered and acknowledged with `+ACK`, or that a leader read shows on a subject its filter does not take.
