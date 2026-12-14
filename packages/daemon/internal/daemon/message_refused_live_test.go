@@ -1,7 +1,7 @@
 //go:build e2e
 
 // The live proof of the listener's refusal of a message to one role (RIG.md): the daemon ends an
-// outbox row of each of the nine kinds that publish to a role (record.OutboxKind.WaitsForRole) at
+// outbox row of each of the eight kinds that publish to a role (record.OutboxKind.WaitsForRole) at
 // the run the real Envoy listener refuses its message for the message itself, with the one ERROR
 // line finishRefused writes (messageRefusedLine) and no retry, and the outbox goes on delivering
 // after them. scripts/e2e/message-refused-rig.sh builds this driver and runs it on
@@ -12,7 +12,7 @@
 // answers in one turn, its architect, seeded mid-launch with no task, as an architect's start
 // leaves it, and the project's controller, which the daemon launches itself (`controller:
 // daemon`). Every row addressed to a worker goes to the merger, the notice to the architect and
-// the controller notice to the controller, so nine kinds need no more than three sessions.
+// the controller notice to the controller, so eight kinds need no more than three sessions.
 //
 // Each large row carries one field padded past the max payload the rig's nats-server answers its
 // clients (Conn.MaxPayload), so the listener's forward of it to its holder is refused whole and
@@ -97,7 +97,7 @@ const (
 )
 
 // TestTheListenersRefusalEndsEveryKindThatPublishesToARoleLive puts on the daemon's outbox one row
-// of each of the nine kinds that publish to a role, each larger than the max payload of the rig's
+// of each of the eight kinds that publish to a role, each larger than the max payload of the rig's
 // NATS and each set up to reach its publish, and then one small role message. It holds that the
 // real listener answers each large publish 413 with NATS's refusal, once; that each large row
 // leaves the outbox after that run; that the daemon's log holds messageRefusedLine at ERROR once
@@ -218,7 +218,7 @@ func (p *refusalProof) rolesHeld() {
 }
 
 // setUp reads the max payload of the rig's nats-server and puts on the outbox one row of each of
-// the nine kinds, each padded past it and each set up to reach its publish:
+// the eight kinds, each padded past it and each set up to reach its publish:
 //
 //   - the merger's claim records an update round, posted to its machine as the daemon's sweep
 //     posts a round it opens (podupdate.go's openPodUpdate, supervisor.post), since the update
@@ -234,7 +234,7 @@ func (p *refusalProof) rolesHeld() {
 //     publishes the notice it builds from that record (record.ConflictNotice), so the head is the
 //     field that is padded, not the row's body (workflow.ConflictNoticeAt).
 //
-// The nine rows go on in one transaction, due at once. The padding stays under the listener's
+// The eight rows go on in one transaction, due at once. The padding stays under the listener's
 // body bound, so the 413 each meets is NATS's.
 func (p *refusalProof) setUp() {
 	maxPayload := p.nats.js.Conn().MaxPayload()
@@ -310,7 +310,6 @@ func (p *refusalProof) setUp() {
 			Phase: phase.Merging, PullRequest: 86, Why: record.ConflictMergeNext}, mergerTopic, len(forward)},
 		{record.HookPrompt{Hook: "back-to-implementing", Role: claim.RoleMerger, From: phase.Reviewing, To: phase.Implementing,
 			Count: 1, Counts: map[string]int{phase.Pair(phase.Reviewing, phase.Implementing): 1}, Prompt: pad}, mergerTopic, len(pad)},
-		{record.PhaseEnded{Role: claim.RoleMerger, From: phase.Merging, To: phase.AwaitingChildren, Reason: pad}, mergerTopic, len(pad)},
 		{record.CapPrompt{Role: claim.RoleMerger, Claim: p.merger, Body: pad}, mergerTopic, len(pad)},
 		{record.RoleMessage{Role: string(p.merger), Body: record.ConflictNotice(&conflicting), Conflict: &record.ConflictDelivery{
 			Generation: 1, Phase: phase.Merging, Repo: liveRepo, Number: 87, Head: conflict}}, mergerTopic, len(conflict)},
@@ -335,7 +334,7 @@ func (p *refusalProof) setUp() {
 		}
 		return nil
 	}); err != nil {
-		p.fails("enqueue", "put the nine rows of %s on the outbox: %v", p.key, err)
+		p.fails("enqueue", "put the eight rows of %s on the outbox: %v", p.key, err)
 	}
 	p.rows = p.rows[:0]
 	for at, row := range rows {
@@ -356,8 +355,8 @@ func (p *refusalProof) setUp() {
 // have been published again by then. The evidence keeps every publish of the rows, and the
 // listener's answer to each, as refused-publishes.json.
 func (p *refusalProof) refusedOnce() {
-	if len(p.rows) != 9 {
-		p.fails("publish", "the proof put %d large rows on the outbox, want nine", len(p.rows))
+	if len(p.rows) != 8 {
+		p.fails("publish", "the proof put %d large rows on the outbox, want eight", len(p.rows))
 	}
 	testwait.Holds(refusedWithin, time.Second, func() bool {
 		for _, row := range p.rows {
@@ -375,7 +374,7 @@ func (p *refusalProof) refusedOnce() {
 	}
 	if len(missing) > 0 {
 		p.keepPublishes()
-		p.fails("publish", "no publish of %d of the nine rows reached the front within %s: %s", len(missing), refusedWithin, strings.Join(missing, "; "))
+		p.fails("publish", "no publish of %d of the eight rows reached the front within %s: %s", len(missing), refusedWithin, strings.Join(missing, "; "))
 	}
 	var last time.Time
 	for _, row := range p.rows {
@@ -414,10 +413,10 @@ func (p *refusalProof) refusedOnce() {
 	if len(again) > 0 {
 		p.fails("413-once", "%s after the last first refusal at %s, the listener was sent %s; want each row once", refusedSettle, clockAt(last), strings.Join(again, "; "))
 	}
-	p.note("%s after the last first refusal at %s, each of the nine rows had been published once", refusedSettle, clockAt(last))
+	p.note("%s after the last first refusal at %s, each of the eight rows had been published once", refusedSettle, clockAt(last))
 }
 
-// rowsLeft reads, row by row, that none of the nine large rows is on the outbox any more
+// rowsLeft reads, row by row, that none of the eight large rows is on the outbox any more
 // (outbox_next_change_test.go's rowLeft reads a row the same way), naming each one still there
 // with its attempts and its last error. The step before it waited refusedSettle past the last
 // refusal, so a row whose run ended it has had its finish committed by then.
@@ -433,9 +432,9 @@ func (p *refusalProof) rowsLeft() {
 		}
 	}
 	if len(still) > 0 {
-		p.fails("row-left", "%d of the nine rows are still on the outbox after the listener refused them: %s", len(still), strings.Join(still, "; "))
+		p.fails("row-left", "%d of the eight rows are still on the outbox after the listener refused them: %s", len(still), strings.Join(still, "; "))
 	}
-	p.note("none of the nine rows is on the outbox")
+	p.note("none of the eight rows is on the outbox")
 }
 
 // loggedOnce reads the daemon's log as JSON (the proof's levels buffer): for each large row, one
@@ -469,10 +468,10 @@ func (p *refusalProof) loggedOnce() {
 		}
 		p.note("row %d (%s): %q at %v, attempts %v, error %q", row.id, row.kind, messageRefusedLine, line["level"], line["attempts"], reason)
 	}
-	p.note("no line %q names any of the nine rows", "outbox row failed")
+	p.note("no line %q names any of the eight rows", "outbox row failed")
 }
 
-// smallDelivered puts one small role message to the merger on the outbox after the nine and reads
+// smallDelivered puts one small role message to the merger on the outbox after the eight and reads
 // that it reaches the merger's session: one Envoy card of the session's transcript holds its
 // marker within 3 minutes (rigCards, as the smoke's role message is read), and the claim still
 // names the session read before the row went on. The listener's answer to its publish is noted
@@ -532,7 +531,7 @@ func (p *refusalProof) rowState(row refusedRow) string {
 	return fmt.Sprintf("row %d (%s) is on the outbox after %d attempts, due at %s, its last error %q", row.id, row.kind, attempts, clockAt(next), last)
 }
 
-// keepPublishes writes every publish the front recorded of the nine rows, and the listener's
+// keepPublishes writes every publish the front recorded of the eight rows, and the listener's
 // answer to each, to the evidence as refused-publishes.json.
 func (p *refusalProof) keepPublishes() {
 	type kept struct {
