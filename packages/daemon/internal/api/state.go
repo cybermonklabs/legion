@@ -2591,8 +2591,7 @@ type WakeWaiting struct {
 // reader of every claim never waits on the decision in flight, and reading the wake from the
 // published view rather than from a claim's stored state leaves what every other reader of that
 // state makes of it untouched. Outside a wave nothing waits, so nothing is allocated; the state's
-// own marshalling is what keeps the empty list an array on the wire (State.MarshalJSON). The sort
-// is stable, so two wakes of one claim keep the order the machines gave them.
+// own marshalling is what keeps the empty list an array on the wire (State.MarshalJSON).
 func WakesWaitingOf(held []supervise.WaitingWake) []WakeWaiting {
 	var wakes []WakeWaiting
 	for _, w := range held {
@@ -2735,9 +2734,6 @@ func ClaimWakes(wakes []WakeWaiting) map[claim.Token]WakeView {
 	}
 	views := make(map[claim.Token]WakeView, len(wakes))
 	for _, wake := range wakes {
-		if _, held := views[wake.Claim]; held {
-			continue
-		}
 		views[wake.Claim] = WakeView{Kind: wake.Kind, DueAt: wake.DueAt}
 	}
 	return views
