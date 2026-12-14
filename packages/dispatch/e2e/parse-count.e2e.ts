@@ -1073,7 +1073,7 @@ function surfaces(seeded: Seeded): Surface[] {
         await page.goto(`/issues/${seeded.groundKey}`);
         await page.getByRole("button", { exact: true, name: "Details" }).click();
         await expect(bold(page, "ground")).toBeVisible();
-        await page.getByRole("button", { name: /^Referenced by \(\d+\)$/ }).click();
+        await page.getByRole("button", { name: /^Referenced by: \d+$/ }).click();
         await expect(bold(referencedBy(page), "rota")).toBeVisible();
       },
       words: async (page) => [
