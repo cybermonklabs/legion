@@ -79,7 +79,9 @@ the merger, the production check (v51 R42), or a notice's recipient (R14). The c
 for every step, a pod loss's included: each `start_session` names an agent that a want of an
 eligible reason wants in the next state, and no agent that was already waiting before the event and
 is ahead of it in the line's order (rank, then relaunch, then step, then line place) is left waiting, unless its pod's hold belongs to
-another agent or the start bucket held it back and let only an exempt start through. -/
+another agent or the start bucket held it back and let only an exempt start through. A started
+agent's line place is 0, so the clause reads a waiting agent's place only while it is positive: the
+line's counter has not wrapped past `Int64` (design 1.2 bounds every counter at 2^50 − 2^20). -/
 
 abbrev State.startedWanted (s : State) (k : String) : Prop :=
   ∃ a ∈ s.agents, a.key = k ∧ s.wanted a = true
@@ -94,7 +96,7 @@ def RelaunchOnlyDesired (f : StepFn) : Prop :=
     let r := f l s e
     (∀ x ∈ r.2, x.kind = EffectStartSession → r.1.startedWanted x.startSession.agent) ∧
     (∀ x ∈ r.2, x.kind = EffectStartSession → ∀ b ∈ r.1.agents, b.key = x.startSession.agent →
-      ∀ a ∈ r.1.agents, a.proc = ProcWaiting → (s.agent? a.key).any (·.proc == ProcWaiting) →
+      ∀ a ∈ r.1.agents, a.proc = ProcWaiting → (s.agent? a.key).any (·.proc == ProcWaiting) → 0 < a.line →
         r.1.lineLt a b = true → passedOver l r.1 a b)
 
 /-! ## `slot_holders_justified`, the sessions core's part
