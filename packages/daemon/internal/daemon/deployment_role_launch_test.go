@@ -20,10 +20,10 @@ import (
 const checkerWords = "You are the checker. Run the checks and report pass or fail."
 
 // bootedChecker is the specs a daemon launches with (launchSpecs, as openSupervision builds them,
-// on a runtime that provisions each claim's workspace itself and with no experiment) once boot has
-// read its configuration and written its copies (prepare), for a deployment whose `roles` defines
-// checker, of the type testing and the model checker-model, whose prompt file holds checkerWords;
-// and the path of that prompt file.
+// on a runtime that provisions each claim's workspace itself, with no experiment and no reader of
+// a plan's roles) once boot has read its configuration and written its copies (prepare), for a
+// deployment whose `roles` defines checker, of the type testing and the model checker-model, whose
+// prompt file holds checkerWords; and the path of that prompt file.
 func bootedChecker(t *testing.T) (specs, string) {
 	t.Helper()
 	promptFile := filepath.Join(t.TempDir(), "checker.md")
@@ -36,7 +36,7 @@ func bootedChecker(t *testing.T) (specs, string) {
 	if err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
-	s := launchSpecs(cfg, &p, quietLogger(), false, nil, nil)
+	s := launchSpecs(cfg, &p, quietLogger(), false, nil, nil, nil)
 	return s, promptFile
 }
 
@@ -51,7 +51,8 @@ func launchOf(t *testing.T, s specs, issue string, role claim.Role) (runtime.Spa
 }
 
 // A deployment-defined role runs its own words between rebuilt shared guidance, using its
-// configured model. The test plants text in state-local fragments and uses the launch assembler.
+// configured model; a role neither the deployment nor the issue's plan defines is refused, with no
+// prompt and no panic. The test plants text in state-local fragments and uses the launch assembler.
 func TestADeploymentRoleLaunchesWithItsPromptAndModel(t *testing.T) {
 	t.Parallel()
 	s, _ := bootedChecker(t)
@@ -96,8 +97,8 @@ func TestADeploymentRoleLaunchesWithItsPromptAndModel(t *testing.T) {
 		t.Errorf("the tester's model = %q, want none: Legion's roles run the profile's @default", tester.Model)
 	}
 
-	if _, err := launchOf(t, s, "S1-4", "ghost"); err == nil || !strings.Contains(err.Error(), `unsupported role "ghost"`) {
-		t.Errorf("the ghost's spawn spec = %v, want the refusal %q", err, `unsupported role "ghost"`)
+	if _, err := launchOf(t, s, "S1-4", "ghost"); err == nil || !strings.Contains(err.Error(), "neither the deployment nor the plan of S1-4 defines the role ghost") {
+		t.Errorf("the ghost's spawn spec = %v, want the refusal %q", err, "neither the deployment nor the plan of S1-4 defines the role ghost")
 	}
 }
 

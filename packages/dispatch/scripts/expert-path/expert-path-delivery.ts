@@ -23,10 +23,14 @@ import {
   type DeliveryLogCoverage,
   type Inputs,
   type JournalCoverage,
+  markServer,
   PRIMARY,
   type RequestDelivery,
+  rowServer,
   SEND_PARTS,
+  type Selection,
   type SendCoverage,
+  selectionLabel,
   type Transcript,
   type TranscriptCoverage,
   TURN_PART,
@@ -63,7 +67,7 @@ function append<K, V>(map: Map<K, V[]>, key: K, value: V): void {
 export function matchDeliveryRequests(
   requests: Iterable<RequestRow>,
   window: Window,
-  build: string | undefined
+  assets: ReadonlySet<string> | undefined
 ): RequestDelivery[] {
   const sends = new Map<string, RequestRow | null>();
   const accepts = new Map<string, RequestRow | null>();
@@ -79,7 +83,7 @@ export function matchDeliveryRequests(
     if (
       !send ||
       !accept ||
-      (build !== undefined && send.build !== build) ||
+      (assets !== undefined && (send.build === undefined || !assets.has(send.build))) ||
       (send.build !== undefined && accept.build !== undefined && send.build !== accept.build)
     )
       continue;
@@ -224,6 +228,9 @@ export function collectDeliveryLogs(
   collect: Collect
 ): ByCohort<DeliveryLogCoverage> {
   const requestWindow = input.requestWindow ?? input.window;
+  const { selection } = input;
+  // A post-roll row counts every selected asset; a historical row names the asset of its Send.
+  const whole = selection === undefined ? undefined : selectionLabel(selection);
   const byEnvelope = new Map<string, ListenerRow[]>();
   for (const row of input.listeners) append(byEnvelope, row.envelope, row);
   const coverage = byCohort<DeliveryLogCoverage>(() => ({
@@ -236,8 +243,8 @@ export function collectDeliveryLogs(
     unmatchedListener: 0,
     ambiguousListener: 0,
   }));
-  const builds = new Set(pairs.map(({ send }) => send.build ?? BUILD_UNKNOWN));
-  if (pairs.length === 0) builds.add(input.build ?? BUILD_UNKNOWN);
+  const builds = new Set(pairs.map(({ send }) => whole ?? send.build ?? BUILD_UNKNOWN));
+  if (pairs.length === 0) builds.add(whole ?? BUILD_UNKNOWN);
   for (const build of builds) {
     for (const [part, source] of Object.values(DELIVERY_LOG_PARTS)) {
       collect(
@@ -251,7 +258,10 @@ export function collectDeliveryLogs(
     }
   }
   for (const { send, accept, at } of pairs) {
-    const build = send.build ?? BUILD_UNKNOWN;
+    const build = whole ?? send.build ?? BUILD_UNKNOWN;
+    // The pair's window and cohort start at the Send, so the Dispatch pod that served it names
+    // the build; the accept's and the listener's lines give times.
+    const server = rowServer(selection, send);
     const counts =
       send.caller === input.login ? [coverage.all, coverage.configured] : [coverage.all];
     const { acceptTiming } = accept;
@@ -294,6 +304,7 @@ export function collectDeliveryLogs(
           {
             ...sample,
             ms,
+            server,
             evidence: ref === undefined ? evidence : [...evidence, input.sources.listener(ref)],
           },
           requestWindow
@@ -418,6 +429,7 @@ export function collectJournalDelivery(input: Inputs, collect: Collect) {
 
 function collectSendEstimate(
   input: Inputs,
+  selection: Selection,
   collect: Collect,
   mark: Mark,
   match: JournalDelivery | undefined,
@@ -462,28 +474,35 @@ function collectSendEstimate(
     input.sources.journal(accept),
     input.sources.transcript(turn),
   ];
+  const build = selectionLabel(selection);
+  // An old browser asset can reach a new server, so the parts the Send request served count
+  // for that request's Dispatch build, and only the browser's own part for its asset.
+  const handler = rowServer(selection, request);
   const sample = { at: start, login: mark.login, evidence };
+  const joined = { ...sample, server: handler };
   collect(
     "delivery",
     PRIMARY,
-    mark.build,
+    build,
     "RUM, request and event logs, and transcript: Send-to-turn session-and-time estimate across clocks",
-    { ...sample, ms: mark.elapsed + (turn.at - start) }
+    { ...joined, ms: mark.elapsed + (turn.at - start) }
   );
-  collect("delivery", SEND_PARTS.pressToRequest, mark.build, `RUM ${TIMING_MARK.send}`, {
+  collect("delivery", SEND_PARTS.pressToRequest, build, `RUM ${TIMING_MARK.send}`, {
     ...sample,
+    server: markServer(selection, mark),
     ms: mark.elapsed,
   });
-  collect("delivery", SEND_PARTS.handler, mark.build, "Request log: handler elapsed milliseconds", {
+  collect("delivery", SEND_PARTS.handler, build, "Request log: handler elapsed milliseconds", {
     ...sample,
+    server: handler,
     ms: request.elapsed,
   });
   collect(
     "delivery",
     SEND_PARTS.pressToAccept,
-    mark.build,
+    build,
     "RUM and request/event log: Dispatch acceptance before the session user turn",
-    { ...sample, ms: mark.elapsed + (accept.at - start) }
+    { ...joined, ms: mark.elapsed + (accept.at - start) }
   );
   return true;
 }
@@ -494,7 +513,8 @@ export function collectSend(
   deliveries: ReadonlyMap<string, JournalDelivery>,
   collect: Collect
 ): ByCohort<SendCoverage> | undefined {
-  if (input.build === undefined) return;
+  const { selection } = input;
+  if (selection === undefined) return;
   const sendRequests = new Map<string, RequestRow[]>();
   const acceptRequests = new Map<string, RequestRow[]>();
   for (const row of input.requests) {
@@ -524,6 +544,7 @@ export function collectSend(
       if (
         collectSendEstimate(
           input,
+          selection,
           collect,
           mark,
           deliveries.get(message),

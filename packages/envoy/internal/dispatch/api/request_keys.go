@@ -997,6 +997,7 @@ type heldRequestKey struct {
 	headers          http.Header
 	linkValues       map[string][]string
 	filePickerUpload filePickerUpload
+	recipients       *model.WriteRecipients
 	response         []byte
 	kept             bool
 	recovery         json.RawMessage
@@ -1258,6 +1259,7 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 	if err != nil {
 		return held, false, fmt.Errorf("read an idempotency key: %w", err)
 	}
+	held.recipients = takeStoredWriteRecipients(held.headers)
 	held.linkValues = takeSuccessorValues(held.headers)
 	held.filePickerUpload = takeFilePickerUpload(held.headers)
 	return held, true, nil
@@ -1530,7 +1532,11 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 	if held.kept && !ended {
 		recordStoredSuccessorValues(r, held.linkValues)
 		body := s.refreshWriteRecipients(r.Context(), held.response)
-		if err := deliverWriteAnswer(w, r, *held.status, held.headers, body); err == nil && held.filePickerUpload.artifactID != "" {
+		recipients := held.recipients
+		if recipients != nil && wantsWriteRecipients(r) {
+			recipients = s.replayedWriteRecipients(r.Context(), recipients)
+		}
+		if err := deliverWriteAnswer(w, r, *held.status, held.headers, body, recipients); err == nil && held.filePickerUpload.artifactID != "" {
 			accesslog.NoteFilePickerUpload(r.Context(), held.filePickerUpload.artifactID, held.filePickerUpload.version)
 		}
 		return
@@ -1739,6 +1745,15 @@ func (s *server) settleRequestKey(
 	defer cancel()
 	headers := withSuccessorValues(r, answer.Header())
 	if response != nil {
+		if answer.recipients != nil {
+			encoded, err := json.Marshal(answer.recipients)
+			if err != nil {
+				slog.Error("dispatch: store a keyed request's recipients", "error", err)
+				return
+			}
+			headers = maps.Clone(headers)
+			headers[storedWriteRecipients] = []string{string(encoded)}
+		}
 		if artifactID, version := accesslog.FilePickerUpload(r.Context()); artifactID != "" && version > 0 {
 			headers = maps.Clone(headers)
 			headers[storedFilePickerUpload] = []string{artifactID, strconv.Itoa(version)}
@@ -1986,17 +2001,18 @@ func replayKeptOrRecovered[T recoveryPoint](
 // would hand its client an answer the key had not kept, so http.ResponseController refuses it
 // (ErrNotSupported) and every byte waits for the key.
 type keyedAnswer struct {
-	w       http.ResponseWriter
-	request *http.Request
-	header  http.Header
-	status  int
-	body    bytes.Buffer
-	passed  bool
+	w          http.ResponseWriter
+	request    *http.Request
+	header     http.Header
+	status     int
+	body       bytes.Buffer
+	passed     bool
+	recipients *model.WriteRecipients
 }
 
 func (a *keyedAnswer) Header() http.Header {
 	if a.header == nil {
-		a.header = http.Header{}
+		a.header = a.w.Header().Clone()
 	}
 	return a.header
 }
@@ -2018,9 +2034,9 @@ func (a *keyedAnswer) Write(p []byte) (int, error) {
 		return a.body.Write(p)
 	}
 	a.passed = true
-	if a.Header().Get(canonicalWriteValueHeader) != "" {
+	if a.recipients != nil {
 		body := append(a.body.Bytes(), p...)
-		err := deliverWriteAnswer(a.w, a.request, a.finalStatus(), a.Header(), body)
+		err := deliverWriteAnswer(a.w, a.request, a.finalStatus(), a.Header(), body, a.recipients)
 		a.body = bytes.Buffer{}
 		return len(p), err
 	}
@@ -2034,7 +2050,13 @@ func (a *keyedAnswer) Write(p []byte) (int, error) {
 
 // writeHeader puts the handler's headers and status on the client's answer.
 func (a *keyedAnswer) writeHeader() {
-	maps.Copy(a.w.Header(), a.header)
+	for key, values := range a.header {
+		if strings.EqualFold(key, "Vary") {
+			mergeWriteVary(a.w.Header(), values)
+		} else {
+			a.w.Header()[key] = values
+		}
+	}
 	a.w.WriteHeader(a.finalStatus())
 }
 
@@ -2051,7 +2073,7 @@ func (a *keyedAnswer) deliver() {
 	if a.passed {
 		return
 	}
-	_ = deliverWriteAnswer(a.w, a.request, a.finalStatus(), a.Header(), a.body.Bytes())
+	_ = deliverWriteAnswer(a.w, a.request, a.finalStatus(), a.Header(), a.body.Bytes(), a.recipients)
 }
 
 // sweepRequestKeys deletes every key older than IdempotencyKeyTTL, the window a key is kept for,
