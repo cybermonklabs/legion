@@ -14,7 +14,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -99,20 +101,24 @@ func sessionLockLetGo(t *testing.T, locks *sessionLocks, client *bus.Client, ses
 // A call the listener makes on its main client while it holds a session's lock, with that
 // connection down, sends nothing and answers the loss at once (bus.WithLockHeld): the lock is let go
 // rather than held across a wait for the connection, so a registration or a relay restart of the
-// session takes it within bus.ConnLockWait. Each of the three paths that hold the lock across such a
+// session takes it within bus.ConnLockWait. Each of the four paths that hold the lock across such a
 // call is driven with the main connection cut and every reconnect refused: a registration's pass
 // (registerPass, whose row write is its first main-client call under the lock), a consumer delete
-// (deleteConsumer, whose leader read of the session's record is) and a relay restart
-// (sessionRelays.restart, whose read of the session's interests is). The row holds the lock first,
+// (deleteConsumer, whose leader read of the session's record is), a relay restart
+// (sessionRelays.restart, whose read of the session's interests is) and a write of the filter the
+// stored row asks for (storedFilterWrite, whose read of that row is). The row holds the lock first,
 // starts the path, which waits for it, and hands it over; the path must let it go within
 // lockLetGoBound, and another caller then takes it within bus.ConnLockWait while the connection is
 // still down. The registration answers the loss, which its caller waits for holding nothing
 // (registersAgain), and the restart answers relayReconnected with the loss, which the relay's loop
-// waits for holding nothing.
+// waits for holding nothing. The filter write waits for the connection holding nothing
+// (relockAfterReconnect) and, once the connection is back, takes the lock again and filters the
+// consumer on a topic a writer that sets no filter stored on the row before the cut.
 //
 // The negative control is request_lost.go and kv.go before the mark (no WithLockHeld wait in
 // connForRequest nor BoundedOn): each path waits for the connection with the lock held until its
-// budget ends, and each subtest fails at its lockLetGoBound check.
+// budget ends, and each subtest fails at its lockLetGoBound check. The filter write's subtest fails
+// there too with its own mark taken out (storedFilterWrite's bus.WithLockHeld).
 func TestASessionLockIsNotHeldWhileWaitingForTheMainConnection(t *testing.T) {
 	t.Parallel()
 	t.Run("registerPass", func(t *testing.T) {
@@ -178,6 +184,27 @@ func TestASessionLockIsNotHeldWhileWaitingForTheMainConnection(t *testing.T) {
 		if outcome != relayReconnected || !errors.Is(run.connLost, bus.ErrRequestLostWithConnection) {
 			t.Fatalf("the restart made with the main connection down returned outcome %d with %v, want relayReconnected with the loss, which the relay's loop waits for holding nothing", outcome, run.connLost)
 		}
+	})
+	t.Run("storedFilterWrite", func(t *testing.T) {
+		t.Parallel()
+		rig, hold, client := mainHeldRig(t)
+		const sessionID = "ses_lock_held_filter"
+		rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+		const added = "notifications.dispatch.issue.LOCKHELDFILTER.>"
+		if _, err := rig.harness.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{added}); err != nil {
+			t.Fatalf("store %s on the session's row: %v", added, err)
+		}
+		cutMainConnection(t, hold, client)
+		var writeErr error
+		returned := sessionLockLetGo(t, &rig.deps.consumers.locks, client, sessionID, func() {
+			writeErr = rig.deps.consumers.storedFilterWrite(testwait.Context(t), rig.deps.registry, sessionID, "the test's write")
+		})
+		hold.Restore()
+		testwait.Receive(t, "the filter write to return once the connection was back", returned)
+		if writeErr != nil {
+			t.Fatalf("the filter write made with the main connection down answered %v once the connection was back, want nil: a write of the row it read again on the connection that came back", writeErr)
+		}
+		requireFilteredOnStoredRow(t, rig, sessionID)
 	})
 }
 
@@ -273,6 +300,173 @@ func TestARoleKeepGuardIsReleasedBeforeWaitingForReconnect(t *testing.T) {
 				t.Fatalf("the handover forwarded %v once the connection was back, want the kept copy %s: the handover gave the lane up at the loss", handed, key)
 			}
 		})
+	}
+}
+
+// A sweep lets a role's keep guard go across every wait for the main client's connection, in both
+// places it holds the guard (handOverSweptRole, sweepKeptRoleLanes), so another handover of the role
+// takes the guard while the connection is down, and once the connection is back the role's kept
+// copies reach its holder. Each subtest cuts the main connection and refuses every reconnect, takes
+// the guard within lockLetGoBound while the connection is still down
+// (sweptGuardRig.takeGuardWhileDown), gives it back, and lets the connection back.
+//
+// The sweep's handover of a role that holds a takeover record runs the record's pass first, under
+// the guard (sweptRoleHandover). With the connection already down that pass answers the loss at
+// once, unsent, and the handover lets the guard go while it waits for the connection; once the
+// connection is back it takes the guard again, runs the pass, and hands the role's lane, the copy
+// the pass took from the previous holder among it, to the holder.
+//
+// The sweep reads the head of each lane of a role under the role's guard. The proxy holds back the
+// read of the default lane's head, so the sweep holds the guard with that read in flight, which the
+// row reads as a guard it cannot take (the control); the cut then loses that read, and the sweep
+// reads the head of the role's 30-minute lane with the connection down, which answers the loss at
+// once, and lets the guard go. The sweep's next pass, on the connection that came back, reads both
+// lanes again and hands them over.
+//
+// The negative control of each subtest is its mark taken out (bus.WithLockHeld in
+// sweptRoleHandover, and the head reads' in sweepKeptRoleLanes): the call made with the connection
+// down waits for it with the guard held, and the subtest fails at its take of the guard.
+func TestTheSweepLetsARoleKeepGuardGoWhileTheMainConnectionIsDown(t *testing.T) {
+	t.Parallel()
+	t.Run("handOverSweptRole", func(t *testing.T) {
+		t.Parallel()
+		rig := newSweptGuardRig(t, testnats.URL(t), "guard-loss-swept-handover", "ses_guard_loss_swept_handover")
+		kept := rig.keep(t, bus.Keep{}, "kept")
+		ctx := testwait.Context(t)
+		const previous = "ses_guard_loss_swept_previous"
+		taken := listenerTestEnvelope(contracts.RoleTopicPrefix+rig.role, rig.role+"-taken")
+		ack, err := rig.client.PublishStoredAck(ctx, contracts.LegacyAgentSubject(previous), taken, "")
+		if err != nil {
+			t.Fatalf("store the previous holder's message: %v", err)
+		}
+		record := bus.TakeoverRecord{Role: rig.role, Previous: previous, ClaimedAt: time.Now().UnixMilli(), Next: ack.Sequence}
+		if err := rig.client.WriteTakeoverRecord(ctx, bus.TakeoverSubject(rig.role, previous, id.New()), record); err != nil {
+			t.Fatalf("write the takeover record: %v", err)
+		}
+		records, err := rig.client.TakeoverRecords(ctx, rig.role)
+		if err != nil || len(records) != 1 {
+			t.Fatalf("read the takeover record: got %v, %v; want one record", records, err)
+		}
+		cutMainConnection(t, rig.hold, rig.client)
+		release, free := rig.cfg.roleKeepDrains.tryHold(rig.role)
+		if !free {
+			t.Fatal("the role's guard was held before the sweep's handover began")
+		}
+		ended := make(chan struct{})
+		go func() {
+			defer close(ended)
+			handOverSweptRole(ctx, rig.cfg, rig.role, records, []keptLane{{role: rig.role}}, release)
+		}()
+		other := rig.takeGuardWhileDown(t, "the sweep's handover")
+		select {
+		case <-ended:
+			other()
+			t.Fatal("the sweep's handover returned before another caller took the role's guard: it gave the lane up rather than waiting for the connection with the guard let go")
+		default:
+		}
+		other()
+		rig.hold.Restore()
+		testwait.Receive(t, "the sweep's handover to return once the connection was back", ended)
+		rig.requireHanded(t, kept.DedupeKey, takenFrameDedupeKey(taken.DedupeKey, ack.Sequence))
+	})
+	t.Run("sweepKeptRoleLanes", func(t *testing.T) {
+		t.Parallel()
+		proxy := testnats.StartProxy(t, testnats.URL(t))
+		rig := newSweptGuardRig(t, proxy.URL(), "guard-loss-sweep", "ses_guard_loss_sweep")
+		first := rig.keep(t, bus.Keep{}, "default")
+		second := rig.keep(t, bus.Keep{For: 30 * time.Minute}, "30m")
+		head := proxy.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, `"last_by_subj":"`+bus.KeptRoleSubject(rig.role)+`"`)
+		t.Cleanup(head.Release)
+		ctx := testwait.Context(t)
+		sweep := newKeptRoleSweep()
+		passed := make(chan struct{})
+		go func() {
+			defer close(passed)
+			sweepKeptRoleLanes(ctx, rig.cfg, sweep)
+		}()
+		testwait.Receive(t, "the proxy to hold back the sweep's read of the default lane's head", head.Held())
+		if release, free := rig.cfg.roleKeepDrains.tryHold(rig.role); free {
+			release()
+			t.Fatal("control: the role's guard was free while the sweep read the default lane's head under it")
+		}
+		cutMainConnection(t, rig.hold, rig.client)
+		head.Release()
+		rig.takeGuardWhileDown(t, "the sweep")()
+		rig.hold.Restore()
+		testwait.Receive(t, "the sweep's pass to end once the connection was back", passed)
+		sweepPassEnded(ctx, rig.cfg, sweep)
+		rig.requireHanded(t, first.DedupeKey, second.DedupeKey)
+	})
+}
+
+// sweptGuardRig is a listener's delivery config whose main client reaches the hub through a hold
+// (testnats.ReplyHold) dialed to upstream, with role claimed by a live holder (claimRoleWith), and
+// every forward of a kept copy to that holder recorded (handed) rather than sent.
+type sweptGuardRig struct {
+	harness listenerDeliveryHarness
+	cfg     listenerDeliveryHandlerConfig
+	client  *bus.Client
+	hold    *testnats.ReplyHold
+	role    string
+
+	mu     sync.Mutex
+	handed []string
+}
+
+func newSweptGuardRig(t *testing.T, upstream, role, holder string) *sweptGuardRig {
+	t.Helper()
+	hold := testnats.StartReplyHold(t, upstream)
+	client := setupPublishTestClientOn(t, hold.URL())
+	harness, _ := heldSessionHarness(t, client)
+	claimRoleWith(t, harness, holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
+	rig := &sweptGuardRig{harness: harness, cfg: harness.config, client: client, hold: hold, role: role}
+	rig.cfg.forwardRole = inlineForward(func(_ string, forwarded contracts.Envelope, _ string, _ time.Duration) error {
+		rig.mu.Lock()
+		defer rig.mu.Unlock()
+		rig.handed = append(rig.handed, forwarded.DedupeKey)
+		return nil
+	})
+	return rig
+}
+
+// keep keeps a message to the role, named name, on the lane keep names, and returns it.
+func (r *sweptGuardRig) keep(t *testing.T, keep bus.Keep, name string) contracts.Envelope {
+	t.Helper()
+	item := listenerTestEnvelope(contracts.RoleTopicPrefix+r.role, r.role+"-"+name)
+	if _, err := keepRoleMessage(r.cfg, r.role, item, keep); err != nil {
+		t.Fatalf("keep the copy %s; the listener log says why:\n%s", name, r.harness.logs.String())
+	}
+	return item
+}
+
+// takeGuardWhileDown takes the role's guard within lockLetGoBound, which holder gives up while the
+// hold refuses every reconnect only if it lets the guard go across its wait for the connection, and
+// returns the guard's release once it has read the main connection still down.
+func (r *sweptGuardRig) takeGuardWhileDown(t *testing.T, holder string) func() {
+	t.Helper()
+	guardCtx, cancel := context.WithTimeout(testwait.Context(t), lockLetGoBound)
+	release, taken := r.cfg.roleKeepDrains.hold(guardCtx, r.role)
+	cancel()
+	if !taken {
+		t.Fatalf("the role's guard was not let go within %s while the main connection stayed down: %s waited for the connection with the guard held", lockLetGoBound, holder)
+	}
+	if r.client.Connection().IsConnected() {
+		release()
+		t.Fatal("the main connection read up again while the hold still refused every reconnect, so the row cannot tell a guard let go from a connection back")
+	}
+	return release
+}
+
+// requireHanded fails the test unless the holder was handed a forward of each of keys, the dedupe
+// keys of the copies the role's lanes held.
+func (r *sweptGuardRig) requireHanded(t *testing.T, keys ...string) {
+	t.Helper()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, key := range keys {
+		if forwarded := roleForwardDedupePrefix + key; !slices.Contains(r.handed, forwarded) {
+			t.Fatalf("the holder was handed %v once the connection was back, want %s among them", r.handed, forwarded)
+		}
 	}
 }
 

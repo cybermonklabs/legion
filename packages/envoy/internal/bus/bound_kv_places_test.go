@@ -48,7 +48,7 @@ func kvPlaceClient(t *testing.T, config func(*nats.KeyValueConfig)) (*Client, *t
 	return client, proxy, kv
 }
 
-// C-jetstream-kv: each call of a bus.KeyValue, made outside BoundedOn and inside it, reaches the
+// Each call of a bus.KeyValue, made outside BoundedOn and inside it, reaches the
 // server while the proxy freezes its replies. The cut loses the answer, and the call must answer
 // ErrRequestLostWithConnection within 100 ms of nats.go's report of the drop, while the client is
 // still disconnected. At the base each call waits out its own bound instead: the legacy handle's
@@ -155,7 +155,7 @@ func TestAKeyValueCallEndsAtTheDrop(t *testing.T) {
 	})
 }
 
-// C-jetstream-kv-open: the open of a bucket's jetstream handle (wrapKeyValue, through
+// The open of a bucket's jetstream handle (wrapKeyValue, through
 // WrapKeyValue), a STREAM.INFO of the bucket's stream, reaches the server while the proxy freezes
 // its replies. The cut loses the answer, and the open must answer ErrRequestLostWithConnection
 // within 100 ms of nats.go's report of the drop, while the client is still disconnected. At the

@@ -32,7 +32,7 @@ type checkedBucket struct {
 func (c checkedBucket) WatchErr() error { return nil }
 func (c checkedBucket) Ping() error     { return c.watcher.Check() }
 
-// F-reader-listener: a KV ping the close of a running client's connection cut off keeps /healthz
+// A KV ping the close of a running client's connection cut off keeps /healthz
 // 503 unhealthy. The ping reads its bucket's stream (bus.KeyValue.ReadStreamState), which takes the
 // connection's watch, so the close answers bus.ErrRequestLostWithConnection rather than nats.go's
 // nats.ErrConnectionClosed, and the ping has answered (healthzPing's answered is true). Without the

@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// F-reader-kvwatch: a watcher's stop at End whose consumer delete the close of a running client's
+// A watcher's stop at End whose consumer delete the close of a running client's
 // connection cut off is a lost connection, logged at WARN as a consumer left to the server, and
 // never an ERROR: the server deletes a consumer whose interest is gone on its own. The watcher's
 // stop takes the connection's watch (bus.KeyWatcher.Stop), so the close answers

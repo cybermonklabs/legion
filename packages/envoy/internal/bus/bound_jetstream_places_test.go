@@ -132,7 +132,7 @@ func TestALegacyJetStreamReadNamesItsContextEndDuringAHeldHandshake(t *testing.T
 
 const jetStreamPlaceWait = 10 * time.Second
 
-// C-jetstream-wrappers: every row reaches the server while the proxy freezes its replies. The cut
+// Every row reaches the server while the proxy freezes its replies. The cut
 // loses the answer, and the wrapper must report that loss within 100 ms of nats.go's drop report.
 func TestALegacyJetStreamWrapperRequestEndsAtTheDrop(t *testing.T) {
 	// Not parallel: the rows bound the bus's answer to 100 ms after nats.go reports the drop.
@@ -178,7 +178,7 @@ func TestALegacyJetStreamWrapperRequestEndsAtTheDrop(t *testing.T) {
 	}
 }
 
-// C-jetstream-forward covers both a publish's pending flush and an already published forward's
+// The rows cover both a publish's pending flush and an already published forward's
 // reply wait. At the base, the former can answer the flush's own error at the cut; the latter
 // waits out its window. Neither base answer is ErrRequestLostWithConnection.
 func TestARoleLaneForwardEndsAtTheDrop(t *testing.T) {

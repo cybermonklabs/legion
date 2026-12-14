@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// C-jetstream-watcher-stop: a watcher's stop (bus.KeyWatcher.Stop) sends the delete of the ordered
+// A watcher's stop (bus.KeyWatcher.Stop) sends the delete of the ordered
 // consumer nats.go created for the watch, whose reply the hold withholds; the cut then loses it.
 // Each row is one path a stop is made on: the stop itself, KeyValue.firstDelivery (ReadHistory),
 // and the three direct callers, cistore's Writer.ReadRequests, kvwatch's scan (drainScan, whose

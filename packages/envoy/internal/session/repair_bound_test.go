@@ -20,16 +20,15 @@ func withKnownSessionAttemptContext(bound func(context.Context) (context.Context
 	return func(o *knownSessionsOpts) { o.attemptBound = bound }
 }
 
-// F6 (INFRA-8447, t-callers; carried from #4278's repair_bound_test.go): the background retry's
-// attempt lets repairMu go once its bound ends (retryRepair, attemptContext), though its request
-// for the bucket was never answered, so a reconnect hook's move (repairOnce) and the next attempt
-// are not held behind it. The attempt's request is the create of the bucket, which
-// bus.EnsureKeyValue sends on a test fixture's connection (bustest.Fixture) again until its
-// context ends: the lookup before it finds no bucket, and the proxy withholds
-// every STREAM.CREATE of the bucket's stream, so the server never answers one. Each create waits an
-// hour (WithKnownSessionOpenWait), and the client's start hang guard, which bounds the create too,
-// is an hour (bus.WithStartHangGuard), both past the test's end: nothing but the attempt's bound
-// ends an attempt.
+// The background retry's attempt lets repairMu go once its bound ends (retryRepair,
+// attemptContext), though its request for the bucket was never answered, so a reconnect hook's
+// move (repairOnce) and the next attempt are not held behind it. The attempt's request is the
+// create of the bucket, which bus.EnsureKeyValue sends on a test fixture's connection
+// (bustest.Fixture) again until its context ends: the lookup before it finds no bucket, and the
+// proxy withholds every STREAM.CREATE of the bucket's stream, so the server never answers one.
+// Each create waits an hour (WithKnownSessionOpenWait), and the client's start hang guard, which
+// bounds the create too, is an hour (bus.WithStartHangGuard), both past the test's end: nothing
+// but the attempt's bound ends an attempt.
 //
 // The row reads no clock to decide. The test ends each attempt's bound itself
 // (withKnownSessionAttemptContext). Each attempt asks for its bound while it holds repairMu, and
