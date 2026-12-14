@@ -24,11 +24,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// These are the independently specified writing scopes, not model.Scopes minus a word. In
-// particular, read would change the credential's class, and stored person would restore a
-// deliberately missing resource through the expansion trigger.
+// Every supported scope, issue-create among them, so a handler check that also admits
+// issue-create is probed. model.Scopes holds neither read, which would change the credential's
+// class, nor person.
 func scopeProbeWords() []string {
-	return []string{"inbox", "asks", "messages", "people", "subscribers", "documents", "comments", "credentials", "claims", "results", "approve", "p0"}
+	return slices.Clone(model.Scopes)
 }
 
 func otherScopeProbeWords(missing string) []string {
@@ -162,7 +162,7 @@ func testScopedRouteAdmission(t *testing.T) {
 				as   tourCaller
 			}{
 				{"one-scope", tourBearer(holder)}, {"browser", tourPerson("alice")},
-				{"all-writing-scopes-and-p0", tourBearer(personalTokenHolding(t, tour.database, scopeProbeWords()...))},
+				{"every-scope", tourBearer(personalTokenHolding(t, tour.database, scopeProbeWords()...))},
 			} {
 				t.Run(caller.name, func(t *testing.T) {
 					fixture := scopeRouteFixture(t, tour, steps, route)
@@ -1257,7 +1257,7 @@ func testScopeHistoryAdmission(t *testing.T, route apiRoute, verifier ServiceTok
 		token string
 	}{
 		{"one-scope", personalTokenHolding(t, database, "messages")},
-		{"all-writing-scopes-and-p0", personalTokenHolding(t, database, scopeProbeWords()...)},
+		{"every-scope", personalTokenHolding(t, database, scopeProbeWords()...)},
 	} {
 		t.Run(caller.name, func(t *testing.T) {
 			before := calls.Load()

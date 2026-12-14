@@ -643,10 +643,7 @@ func TestTheProposedReadTakesTheProposedIndex(t *testing.T) {
 func TestTheDocumentsScopeOpensEachOverrideOfAnotherWritersRecords(t *testing.T) {
 	t.Parallel()
 	documents := []string{"documents"}
-	complement := []string{
-		"inbox", "asks", "messages", "people", "subscribers", "comments",
-		"credentials", "claims", "results", "approve", "p0",
-	}
+	complement := otherScopeProbeWords(model.ScopeDocuments)
 	requireTransition := func(t *testing.T, rig reasoningRig, address, previous, state string, before storedState, response *httptest.ResponseRecorder) {
 		t.Helper()
 		if response.Code != http.StatusOK {

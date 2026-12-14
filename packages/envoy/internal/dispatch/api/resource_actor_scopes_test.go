@@ -5,8 +5,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func TestEachCorrectionPersonFallbackNeedsItsResourceScope(t *testing.T) {
@@ -34,7 +32,7 @@ func TestEachCorrectionPersonFallbackNeedsItsResourceScope(t *testing.T) {
 		for _, row := range rows {
 			t.Run(version+"/"+row.operation, func(t *testing.T) {
 				probe := resourceCorrectionFixture(t, tour, version, row.operation, false)
-				probe.request.As = tourBearer(personalTokenHolding(t, tour.database, resourceActorComplement(row.scope)...))
+				probe.request.As = tourBearer(personalTokenHolding(t, tour.database, otherScopeProbeWords(row.scope)...))
 				requireRefused(t, tour.send(t, probe.route, probe.request, ""), http.StatusBadRequest, "ACTOR_KIND")
 				probe.check(t, false)
 
@@ -58,10 +56,6 @@ func TestEachCorrectionPersonFallbackNeedsItsResourceScope(t *testing.T) {
 			})
 		}
 	}
-}
-
-func resourceActorComplement(scope string) []string {
-	return slices.DeleteFunc(slices.Clone(model.Scopes), func(word string) bool { return word == scope })
 }
 
 type resourceCorrectionProbe struct {
@@ -221,17 +215,10 @@ func TestEachFollowerPersonFallbackNeedsItsResourceScope(t *testing.T) {
 				const other = "resource-follow-other-session"
 				path := map[string]string{"id": id, "session_id": other}
 				put := scopeMountedRoute(t, tour, http.MethodPut, "/api/v1/"+row.resource+"/{id}/followers/{session_id}")
+				unfollow := scopeMountedRoute(t, tour, http.MethodDelete, "/api/v1/"+row.resource+"/{id}/followers/{session_id}")
 				putStatus := http.StatusNoContent
 				if row.version == "/api/v2" && method == http.MethodPut {
 					putStatus = http.StatusOK
-				}
-				seed := func(session string) {
-					t.Helper()
-					probeStatus(t, tour.send(t, put, tourRequest{Path: map[string]string{"id": id, "session_id": session},
-						Body: map[string]any{"actor": answersActor(session)}, As: tourBearer(tour.scopelessToken)}, ""), http.StatusNoContent)
-				}
-				if method == http.MethodDelete {
-					seed(other)
 				}
 				check := func(session string, following bool) {
 					t.Helper()
@@ -246,7 +233,22 @@ func TestEachFollowerPersonFallbackNeedsItsResourceScope(t *testing.T) {
 						t.Fatalf("session %s following=%v, want %v", session, got, following)
 					}
 				}
-				complement := tourBearer(personalTokenHolding(t, tour.database, resourceActorComplement(row.scope)...))
+				// follow sets a session's follow through the v1 routes as that named session, so
+				// each write below starts from the state it must change.
+				follow := func(session string, following bool) {
+					t.Helper()
+					seeding := put
+					if !following {
+						seeding = unfollow
+					}
+					probeStatus(t, tour.send(t, seeding, tourRequest{Path: map[string]string{"id": id, "session_id": session},
+						Body: map[string]any{"actor": answersActor(session)}, As: tourBearer(tour.scopelessToken)}, ""), http.StatusNoContent)
+					check(session, following)
+				}
+				if method == http.MethodDelete {
+					follow(other, true)
+				}
+				complement := tourBearer(personalTokenHolding(t, tour.database, otherScopeProbeWords(row.scope)...))
 				for _, refusal := range []struct {
 					name   string
 					body   any
@@ -271,9 +273,7 @@ func TestEachFollowerPersonFallbackNeedsItsResourceScope(t *testing.T) {
 				check(other, method == http.MethodPut)
 				for _, writer := range []string{"named session", "proved session"} {
 					t.Run(writer, func(t *testing.T) {
-						if method == http.MethodDelete {
-							seed(brokerTestSession)
-						}
+						follow(brokerTestSession, method == http.MethodDelete)
 						request := tourRequest{Path: map[string]string{"id": id, "session_id": brokerTestSession}, Body: map[string]any{}}
 						if writer == "named session" {
 							request.Body.(map[string]any)["actor"] = answersActor(brokerTestSession)
