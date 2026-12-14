@@ -715,6 +715,11 @@ func (st *stack) startCatchup(t *testing.T) {
 		catchup.AnswerCredentialsFileSetting+"="+seedFile("answer", cluster.Answerer.Seed),
 		catchup.StoreCredentialsFileSetting+"="+seedFile("store", cluster.Storage.Seed),
 		catchup.ContextCapSetting+"="+strconv.Itoa(catchuptest.ContextCap),
+		// The admission of catchuptest.Environ, which refuses none of the fixture's writes; a
+		// baseline built before the program read these settings ignores them.
+		catchup.NotificationsSoftLimitSetting+"="+strconv.FormatUint(catchuptest.UnboundedSoftLimit, 10),
+		catchup.ReadingAgeSetting+"="+time.Hour.String(),
+		catchup.WriterBytesSetting+"="+strconv.FormatUint(catchuptest.UnboundedSoftLimit, 10),
 		catchup.HealthPortSetting+"="+strconv.Itoa(port),
 	)
 	service := st.start(t, catchupProgram, cmd)
