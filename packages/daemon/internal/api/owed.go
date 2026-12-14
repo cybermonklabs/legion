@@ -32,11 +32,11 @@ type OwedRequest struct {
 // Architect is the architect claim that owns the claim now (owningArchitect): the issue's own
 // architect while its claim holds its role, else the nearest one above it whose claim does, else
 // the tree root's. It is named for a phase worker whose issue the workflow records, whether or not
-// the claim owes, and left out for an architect, the controller, a failed claim and an issue the
-// workflow does not record. The reminder's architect notice goes to it (`tellArchitect` in
-// packages/pi-shared/src/phase-reminder.ts), and so does the stall watch's notice of a stuck call
-// (packages/pi-legion/src/stall-evidence.ts), so both reach the architect the daemon's own notices
-// of the issue reach, without a read of the daemon's whole state.
+// the claim owes, and left out for an architect, the controller, a failed claim, a retired claim
+// and an issue the workflow does not record. The reminder's architect notice goes to it
+// (`tellArchitect` in packages/pi-shared/src/phase-reminder.ts), and so does the stall watch's
+// notice of a stuck call (packages/pi-legion/src/stall-evidence.ts), so both reach the architect
+// the daemon's own notices of the issue reach, without a read of the daemon's whole state.
 type OwedResponse struct {
 	Owes      bool        `json:"owes"`
 	Work      string      `json:"work"`

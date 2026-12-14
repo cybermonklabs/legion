@@ -443,8 +443,11 @@ func (s *server) turnOutcomeCaller(w http.ResponseWriter, r *http.Request, req c
 // container outlived its stop — would otherwise add its provider's refusals to the run the daemon
 // counts for the pane that replaced it, and its unprompted refusals to that claim's run of
 // provider-error turns, which a refusal that cannot clear fails the claim on (supervise's
-// turnOutcome). A current boot token of a retired claim answers 409 CLAIM_RETIRED, even when the
-// daemon no longer holds its machine; an earlier launch's token remains invalid.
+// turnOutcome). A retired claim's current boot token, reporting for that launch's generation, is
+// answered 409 CLAIM_RETIRED, whether the daemon still holds the claim's machine (supervise refuses
+// the report) or not (the stored claim is read). A token of an earlier launch is refused
+// InvalidBootToken; a report for another generation is refused StaleGeneration while the machine
+// is held and InvalidBootToken once it is not.
 func (s *server) turnOutcomeByBootToken(w http.ResponseWriter, r *http.Request, caller claim.BootCaller, generation uint64) (claim.Token, *supervise.Machine, bool) {
 	launch, known, err := s.bootTokens.Resolve(r.Context(), caller.BootToken)
 	if err != nil {
@@ -744,7 +747,8 @@ func recordedAt(at time.Time) string {
 // authenticated is the claim's machine, with the claim as it stood when secret was checked
 // against it, when secret is the one its registration was issued. A claim the daemon does not
 // supervise, one no agent has registered on, and a wrong secret return false. Each route decides
-// what to answer: activity and turn outcome name a retired claim even without its secret.
+// what to answer: activity and turn outcome name a retired claim even without its secret, and
+// owed answers a retired claim's recorded session that it owes nothing.
 func (s *server) authenticated(token claim.Token, secret string) (*supervise.Machine, supervise.Claim, bool) {
 	m, ok := s.supervisor.Machine(token)
 	if !ok {

@@ -84,6 +84,11 @@ func TestRetiredBootOutcomeNamesRetirementAfterItsMachineLeavesMemory(t *testing
 	request := claim.TurnOutcomeRequest{BootToken: boot, Generation: 1, Sequence: 1, Outcome: claim.TurnClean}
 	recorder, _ := h.turnOutcome(request)
 	refused(t, recorder, http.StatusConflict, "CLAIM_RETIRED")
+	// A report for another generation is not the current launch's, so the retirement is not named.
+	other := request
+	other.Generation = 2
+	recorder, _ = h.turnOutcome(other)
+	wantRefusal(t, recorder, claim.InvalidBootToken.Status, claim.InvalidBootToken.Message)
 	request.BootToken = "not a boot token"
 	recorder, _ = h.turnOutcome(request)
 	wantRefusal(t, recorder, claim.InvalidBootToken.Status, claim.InvalidBootToken.Message)
@@ -105,6 +110,27 @@ func TestRetiredBootOutcomeNamesRetirementAfterItsMachineLeavesMemory(t *testing
 	if got := h.stored(token).TurnOutcomes; len(got) != 0 {
 		t.Fatalf("retired claim recorded outcomes: %+v", got)
 	}
+}
+
+// The store branches of the owed read and of the boot-token outcome answer a retired claim alone. A
+// live claim whose machine the daemon no longer holds keeps its refusals: the owed read from its
+// recorded session with a wrong secret, and its current boot token for its own generation.
+func TestALiveClaimWithNoMachineKeepsItsRefusals(t *testing.T) {
+	h := newHarness(t)
+	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
+	registered := h.registered(boot, "ses_implementer")
+	h.supervisor.mu.Lock()
+	delete(h.supervisor.machines, token)
+	h.supervisor.mu.Unlock()
+	if got := h.stored(token); got.State == supervise.StateRetired || got.Session != "ses_implementer" || got.Generation != registered.Generation {
+		t.Fatalf("stored claim = %+v, want a live claim with its session at generation %d", got, registered.Generation)
+	}
+	owed := OwedRequest{ClaimToken: token, SessionID: "ses_implementer", Secret: "wrong secret"}
+	wantRefusal(t, h.request(http.MethodPost, "/legion/v1/claims/owed", owed, nil), claim.InvalidSecret.Status, claim.InvalidSecret.Message)
+	recorder, _ := h.turnOutcome(claim.TurnOutcomeRequest{
+		BootToken: boot, Generation: registered.Generation, Sequence: 1, Outcome: claim.TurnClean,
+	})
+	wantRefusal(t, recorder, claim.InvalidBootToken.Status, claim.InvalidBootToken.Message)
 }
 
 // A boot token can be replaced after it resolves but before the retired row is read.
