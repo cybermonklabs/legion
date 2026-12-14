@@ -490,6 +490,7 @@ export function drawnThread(result: Element, every: boolean, standIn: string): T
     pendingInView: [...result.querySelectorAll("[data-markdown-pending]")].filter(inView).length,
     rawInView: [...result.querySelectorAll("[data-markdown-fallback]")].filter(inView).length,
     replies: replies.flatMap((reply, index) => {
+      // The snapshot is of this one instant, the mark or the input, by design.
       const seen = inView(reply);
       return every || seen
         ? [

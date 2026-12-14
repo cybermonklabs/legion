@@ -619,6 +619,7 @@ async function moveAtMark(browser: Browser, seed: LongThread, move: ViewMove): P
     }
     await drainResponseBodies(reads);
     const threadRow = rows.filter((read) => read.at < clickedAt).at(-1)?.row ?? null;
+    // The move ended above, so this one read returns its finished, final record.
     const seen = await page.evaluate(() => {
       const {
         atInput,

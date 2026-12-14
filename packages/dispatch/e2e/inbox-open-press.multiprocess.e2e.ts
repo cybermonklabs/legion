@@ -582,6 +582,7 @@ async function openSession(
  *  each mark the page made, and closes the context. */
 async function closeSession(session: Session): Promise<void> {
   await drainResponseBodies(session.pending);
+  // The press is over, so the page makes no later mark: one count is all of them.
   const made = await session.page.evaluate(() => {
     dispatchEvent(new PageTransitionEvent("pagehide"));
     return window.__press.marks.length;
@@ -745,6 +746,7 @@ async function press(
     await page.waitForTimeout(1_000);
     const { profile } = await cdp.send("Profiler.stop");
     const trace = await browser.stopTracing();
+    // The probe stops in this read, so its one answer is the press's whole record.
     const seen = await page.evaluate((target: string) => {
       const value = window.__probe;
       if (value === undefined) return undefined;
