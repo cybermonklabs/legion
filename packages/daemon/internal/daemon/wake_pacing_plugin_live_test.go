@@ -813,7 +813,7 @@ func wakePluginStaleRegistration(r *rig, observer *wakePluginHTTP, token claim.T
 	// The sentence is spelled out rather than read from the claim package, so a build that answers
 	// with another sentence fails here.
 	want := fmt.Sprintf("pi-legion speaks daemon API contract %d; this daemon requires %d: the daemon relaunches this process onto the current plugin now; "+
-		"a session on another plugin contract that does not register again is served until the daemon's next task to it, which relaunches it", oldContract, api.DaemonAPIVersion())
+		"a session on a plugin contract below this daemon's floor that does not register again is served until the daemon's next task to it, which relaunches it", oldContract, api.DaemonAPIVersion())
 	if !strings.Contains(refused.Body, want) {
 		r.fails("registration-answer-names-the-relaunch", "409 answer %q, want it to carry %q", refused.Body, want)
 	}

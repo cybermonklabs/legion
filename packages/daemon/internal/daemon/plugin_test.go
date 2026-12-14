@@ -187,8 +187,9 @@ func seedStaleBoot(t *testing.T, cfg config.Config) staleBoot {
 	return seed
 }
 
-// At a boot on a new plugin contract the daemon relaunches the controller it manages at once, holds
-// the relaunch of a session in a turn that began before the boot for that turn's end, and
+// At a boot on a new plugin contract the daemon relaunches the controller it manages, found out of
+// a turn, at once, holds the relaunch of a session in a turn that began before the boot for that
+// turn's end, and
 // relaunches no idle session: an idle session moves to the current plugin with the next task the
 // daemon hands it. Driven through a real daemon boot over claims seeded in the store, read by the
 // lines the relaunches write.

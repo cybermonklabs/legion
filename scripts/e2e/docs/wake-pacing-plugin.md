@@ -81,7 +81,7 @@ Its named steps check:
    A separate daemon loads an explicit `worker_wakes_per_minute: 0` and pauses and resumes over the same API.
 
 3. Genuine older loaded idle and working sessions at the measured restart, with a daemon-managed controller and separately with an operator-managed controller.
-   An idle process/session/generation remains unchanged; the working process stays until its real held model request ends; the managed controller relaunches without waiting for that worker turn.
+   An idle process/session/generation remains unchanged; the working process stays until its real held model request ends; the managed controller, in no turn of its own, relaunches without waiting for that worker turn.
 
 4. Successful old-plugin activity, owed and turn-outcome calls before the idle session's next task, every call the old plugin's message turn makes included.
    In the registration case the old plugin first starts an owned job that outlives its message turn.
@@ -94,11 +94,6 @@ Its named steps check:
    Before the task, the driver waits for the worker's own activity report of its last turn.
    The first ordinary model request after relaunch must contain the relaunch record before the unique task in the same new user message, not merely somewhere in resumed history.
    The driver checks that request against the ended-work facts stored for the old process.
-
-6. A catch-up that the running daemon holds in its wake pacing, with rate 8.
-   The driver captures the outbox row the workflow wrote, stops the daemon, and restarts it with rate 8 and separately with rate 0.
-   The restore precedes `legion daemon started`, names the same row, issue and `heldFrom`, and the catch-up's wake line names that row.
-   Delivery must reach the existing architect process's model endpoint.
 
 The library retains its transcript, proof log, daemon/pane/NATS logs and the driver's extracted JSON evidence.
 The run succeeds only when its proof and process teardown succeed.
@@ -118,6 +113,6 @@ The registration case starts two idle stale sessions with a one-wake-a-minute ra
 The old refresh gate admits only one at the boot, leaving another on its old plugin long enough for its running-job activity report and its message turn to reach the daemon before any relaunch.
 The driver keeps those answers even if the boot-preservation step failed, and the control must show that running-job report refused while the daemon reads the old process idle.
 
-Accept the control only when it reaches the named runtime assertions and fails on the changed behavior: paced waits, pause refused at explicit rate zero, eager idle relaunch, refused stale activity, the old registration sentence, a missing combined first prompt, or missing restored-row logging.
+Accept the control only when it reaches the named runtime assertions and fails on the changed behavior: paced waits, pause refused at explicit rate zero, eager idle relaunch, refused stale activity, the old registration sentence, or a missing combined first prompt.
 A compile error, missing input, skipped test or nonzero wrapper status alone is not a behavioral control.
 Keep the complete positive and control evidence separately.

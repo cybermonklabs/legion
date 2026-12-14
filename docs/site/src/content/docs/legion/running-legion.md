@@ -1856,10 +1856,12 @@ Closing the terminal leaves the project without one, and the daemon logs
    another reason replaced it, runs the new image, and each agent comes back on it in its own
    session. A release whose daemon can no longer serve an older pod raises the floor, and the round
    that the floor opens replaces each pod below it (`docs/kubernetes.md` in the repository,
-   "Pinning a release that drops what a running pod still uses"). At a release that moves the
-   daemon API contract, the daemon moves its own controller (`controller: daemon`) for you where it
-   knows a plugin pair to install: it relaunches the controller at once onto the release's plugins,
-   and that relaunch replaces the controller's pod when the pod runs another image. `legion config
+   "Pinning a release that drops what a running pod still uses"). A release that moves the daemon
+   API contract relaunches no agent: the daemon serves every plugin at or above its serving floor.
+   At a release that raises that floor, the daemon moves its own controller (`controller: daemon`)
+   for you where it knows a plugin pair to install: it relaunches the controller onto the release's
+   plugins at once when it is in no turn and at the end of a turn it is in, and that relaunch
+   replaces the controller's pod when the pod runs another image. `legion config
    check` prints the gap that leaves it relaunching none. To install the release's plugins in a
    long-running agent, suspend and resume its claim:
 
@@ -2235,8 +2237,8 @@ Closing the terminal leaves the project without one, and the daemon logs
 
   The `wakes waiting` line appears only while the daemon's pacing is holding a wake (`worker_wakes_per_minute`, above).
   With no rate set, no wake waits in the pacing and the line is absent.
-  It lists how many wait and each by claim token with its kind: `launch`, a role process about to start, including an idle stale session's relaunch with its next task; `plugin-refresh`, the stale-plugin lane's relaunch at a turn's end; `catch-up`, the notice a start writes to an architect that is already running.
-  At a new plugin contract the daemon relaunches its managed controller at once, a session in a turn when that turn ends, and an idle session with its next task.
+  It lists how many wait and each by claim token with its kind: `launch`, a role process about to start, including an idle stale session's relaunch with its next task; `plugin-refresh`, the stale-plugin lane's relaunch at a turn's end.
+  When a session's plugin is below the daemon's serving floor, the daemon relaunches its managed controller at once out of a turn and at the end of a turn it is in, a session in a turn when that turn ends, and an idle session with its next task.
   The controller is exempt from the pacing.
   The line gives the pacing's estimate, at the read, of the moment it lets that wake out, by its place in the queues (`wakes waiting: 2 — legion-widgets-widgets-12-implementer launch due 2026-10-03T09:13:08Z; …`).
   A waiting wake holds a place and no moment of its own.

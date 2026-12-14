@@ -122,10 +122,10 @@ func (m *Machine) holdStaleRelaunch(trigger string) {
 
 // relaunchStale replaces the claim's process now, onto this daemon's plugin: the one act of the
 // stale-plugin lane, for a claim no turn is running on. Its callers are refreshPlugin, for the
-// controller out of a turn and for a claim whose turn has just ended; relaunchForStaleTask, for an idle or ready
-// claim a task is waiting for; and staleRegistration, whose own registration is refused in the
-// same decision. trigger names what found the claim ("boot", "sweep", "task", "registration"), for
-// the line it logs.
+// controller out of a turn and for a claim whose turn has just ended; relaunchForStaleTask, for
+// an idle or ready claim a task is waiting for; and staleRegistration, whose own registration is
+// refused in the same decision. trigger names what found the claim ("boot", "sweep", "task",
+// "registration"), for the line it logs.
 //
 // kind is the wake kind the launch waits under: WakePluginRefresh for the lane's turn-end and
 // controller relaunches, and WakeLaunch for the relaunch of a task or a registration, which is
@@ -382,10 +382,10 @@ func relaunchForStaleTask(m *Machine, ctx context.Context, ev Event) error {
 // the turn-end relaunch, a task's and a registration's. Two things end it. The claim's recorded
 // plugin contract is one this daemon serves (ServesPlugin): a registration landed inside the
 // wait, so there is nothing left to replace. Or the claim has started a turn: a relaunch now would
-// cut it. That claim keeps
-// its turn and moves to the current plugin at its next task, or, with a task pending, when that
-// turn ends (sendPending, StaleTask); the daemon's pass does not post it, since that turn began
-// after this daemon started and carries no confirmed task (RelaunchesWithoutATask).
+// cut it. That claim keeps its turn and moves to the current plugin at its next task, or, with a
+// task pending, when that turn ends (sendPending, StaleTask); the daemon's pass does not post it,
+// since that turn began after this daemon started and carries no confirmed task
+// (RelaunchesWithoutATask).
 //
 // Its one caller is runWake, ahead of the launch's own lifecycle recheck and the turn take-back
 // (StartsProcess), which is the only order in which the claim still holds what those two would
@@ -395,26 +395,27 @@ func (m *Machine) refreshOverturned() bool {
 }
 
 // staleRegistration is what register and reregister run once they have recorded the plugin
-// contract the request declared, whatever it is: a registration on a contract this daemon does not
-// serve (ServesPlugin) is relaunched onto the current one, and the registration itself is refused with the
-// sentence that tells the plugin why (claim.StalePluginRegistration) — the agent that just
-// registered is not the one the relaunch starts, and pi-legion exits on the 4xx, so its own log
-// then says why. The sentence also says that a session on an older plugin that does not register
-// again is served until the daemon's next task to it, which relaunches it (sendPending, StaleTask).
-// The relaunch runs first and is charged only when it is the second relaunch in a row still to find
-// the daemon's contract: the claim remembers, in PluginRelaunchFor, the contract its last relaunch
-// was made for, so a registration that still differs while PluginRelaunchFor already names this
-// daemon's contract means the plugin or the image the relaunch put the process on is itself behind
-// this daemon, and relaunching it again for free would loop; relaunchAfterFailure charges it
-// instead and ends it in a worker-died once the launch budget runs out. Every other stale
+// contract the request declared, whatever it is: a registration on a contract this daemon does
+// not serve (ServesPlugin) is relaunched onto the current one, and the registration itself is
+// refused with the sentence that tells the plugin why (claim.StalePluginRegistration) — the agent
+// that just registered is not the one the relaunch starts, and pi-legion exits on the 4xx, so its
+// own log then says why. The sentence also says that a session below the floor that does not
+// register again is served until the daemon's next task to it, which relaunches it (sendPending,
+// StaleTask). The relaunch runs first and is charged only when it is the second relaunch in a row
+// still to find the daemon's contract: the claim remembers, in PluginRelaunchFor, the contract
+// its last relaunch was made for, so a registration that still differs while PluginRelaunchFor
+// already names this daemon's contract means the plugin or the image the relaunch put the process
+// on is itself behind this daemon, and relaunching it again for free would loop;
+// relaunchAfterFailure charges it instead and ends it in a worker-died once the launch budget runs
+// out. Every other stale
 // registration — PluginRelaunchFor unset, or made for a contract this daemon has since moved past —
 // is relaunchStale's uncharged relaunch. This path asks the worker nothing, as the lane's own
 // pass asks nothing (refreshPlugin): the agent that just registered is refused and its process
 // exits on that refusal, so a question put to it here would wait for an answer no running turn
 // could give.
 //
-// A registration on a contract this daemon serves ends a plugin round left over the
-// claim (endCurrentPluginRound): no daemon on this release opens one, and the claim of a round an
+// A registration on a contract this daemon serves ends a plugin round left over the claim
+// (endCurrentPluginRound): no daemon on this release opens one, and the claim of a round an
 // earlier daemon opened needs no replacement, since the process that registered speaks this
 // daemon's plugin. Leaving the round open would hold the claim's next task behind it until a
 // sweep ended it.
@@ -519,26 +520,26 @@ func (m *Machine) staleRegistration(ctx context.Context, got int) error {
 
 // RelaunchReplacesStalePlugin is whether a relaunch onto the plugin of a daemon speaking
 // daemonContract, serving from floor (ServesPlugin), can and should replace the process of the
-// claim c, held in one place because two
-// packages decide by it. pluginRelaunchable is whether that daemon can relaunch onto a plugin at
-// all (Deps.PluginRelaunchable, api.Options.PluginRelaunchable) and noPluginInstall whether this
-// claim's own launch installs one (Deps.NoPluginInstall, api.Options.NoPluginInstall); nil is
-// every launch installing a plugin, which is what a tmux daemon and a harness that builds neither
-// hold.
+// claim c, held in one place because two packages decide by it. pluginRelaunchable is whether
+// that daemon can relaunch onto a plugin at all (Deps.PluginRelaunchable,
+// api.Options.PluginRelaunchable) and noPluginInstall whether this claim's own launch installs one
+// (Deps.NoPluginInstall, api.Options.NoPluginInstall); nil is every launch installing a plugin,
+// which is what a tmux daemon and a harness that builds neither hold.
 //
-// The terms are four: the recorded contract is one this daemon does not serve; the claim is in no update round,
-// whose whole point is that the daemon serves the claim on its contract of before the round until
-// the round ends; the daemon can relaunch onto a plugin; and the claim's launch installs one. A
-// claim whose launch installs no plugin — a Claude Code role's in a pod, whose plugin is the
-// image's own claude-envoy — never holds this, at any contract, because nothing but a new image
-// moves that plugin; and on a daemon that can relaunch onto no plugin no claim does, since no
-// relaunch is coming for any of them.
+// The terms are four: the recorded contract is one this daemon does not serve; the claim is in no
+// update round, whose whole point is that the daemon serves the claim on its contract of before
+// the round until the round ends; the daemon can relaunch onto a plugin; and the claim's launch
+// installs one. A claim whose launch installs no plugin — a Claude Code role's in a pod, whose
+// plugin is the image's own claude-envoy — never holds this, at any contract, because nothing but
+// a new image moves that plugin; and on a daemon that can relaunch onto no plugin no claim does,
+// since no relaunch is coming for any of them.
 //
 // The machine relaunches a ready or idle claim where this holds when a task waits for it, in place
 // of the send (relaunchReplacesStalePlugin, sendPending, StaleTask). internal/api refuses the
 // claim's own `legion` calls where this holds only while that relaunch is under way, and the
 // daemon-launched controller's where it holds and the controller is in no turn, since the daemon
-// relaunches an idle controller where its pass finds it (api's staleClaim and staleController).
+// relaunches a controller out of a turn where its pass finds it (api's staleClaim and
+// staleController).
 //
 // The cheap terms are asked first, and noPluginInstall only of a claim they find stale, with ctx:
 // under Kubernetes a role of the issue's plan can change whether its launch installs a plugin,

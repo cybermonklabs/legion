@@ -725,7 +725,7 @@ func (pl *Place) Waited() (passed, left int) {
 // before anything can let the place out: whether it waited, and for a place that did, the turns
 // the share rule gave ahead of it and the moment those turns made its estimate. It is the due time
 // a caller logs for the join and against which its run is later measured (supervise's wakeQueued
-// and wakeRan, the daemon's catch-up let-out). A read after Join cannot stand in for it: the
+// and wakeRan). A read after Join cannot stand in for it: the
 // pending turn's timer may run before Join returns, on the joining goroutine or on another, and a
 // place let out then estimates its let-out moment, which is not the moment its join was given,
 // and reads as one the burst let out at once though it waited a turn.

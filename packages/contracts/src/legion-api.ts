@@ -908,14 +908,14 @@ const legionHeldOutboxRow = z.object({
  * holds a place and no moment of its own. A change to the queues or to the pace can move that
  * moment earlier or later, so two reads can name two moments: for example, a wake ahead of it in
  * its own queue that leaves moves it earlier, and a wake that joins and is let out ahead of it
- * moves it later. The kinds are the daemon's three paced lanes: `launch`, a role process it is
- * about to start, the relaunch a task or a registration raises for a claim on another plugin
- * contract among them, and `plugin-refresh`, the stale-plugin lane's relaunch of a process whose
- * plugin speaks another contract than the daemon's, raised for the daemon-managed controller at
- * once and for a claim in a turn at that turn's end (contract 73, entry 20261212205340), both
- * held in the claim's machine and lost with a restart, which raises the wave again through its own
- * paths; and `catch-up`, the notice a start writes to an architect already running in place of a
- * launch, whose outbox row stands held while its place waits in the queue. A launch the daemon
+ * moves it later. The kinds are the daemon's two paced lanes: `launch`, a role process it is
+ * about to start, the relaunch a task or a registration raises for a claim below the daemon's
+ * plugin floor among them, and `plugin-refresh`, the stale-plugin lane's relaunch of a process
+ * whose plugin speaks a contract the daemon no longer serves, raised for the daemon-managed
+ * controller at once out of a turn and for a claim in a turn, the controller's included, at that
+ * turn's end (contract 73, entries 20261212205340 and 20261214075104), both held in the claim's
+ * machine and lost with a restart, which raises the wave again through its own paths. A catch-up
+ * notice is never paced and is never one of these (entry 20261214075104). A launch the daemon
  * holds out of the pacing because its claim's launches failed `launch_failure_limit` times within
  * the hour takes no turn and is never one of these: only its claim view's `wake` names it, as
  * `launch-held` (entry 20261206051627). `kind` is an unconstrained
@@ -2119,10 +2119,11 @@ const legionPaused = z.object({
  * learns nothing about which wakes wait; it is never a daemon older than this plugin, whom the
  * boot gate and `legion probe-image` refuse. `claimsToRefresh` is how many claims the stale-plugin
  * lane still has to relaunch onto the daemon's plugin, a number and never null, 0 when the lane has
- * nothing left (contract 73): the daemon-managed controller, and the claims on another contract in
- * a turn that began before the daemon started or that carries a confirmed task, each relaunched at
- * that turn's end. An idle or ready claim on another contract is not counted, since the daemon's
- * next task to it relaunches it, and its calls are served until then (entry 20261212205340). It is
+ * nothing left (contract 73): the daemon-managed controller, and the claims below the daemon's
+ * plugin floor in a turn that began before the daemon started or that carries a confirmed task,
+ * each relaunched at that turn's end. An idle or ready claim below the floor is not counted, since
+ * the daemon's next task to it relaunches it, and its calls are served until then (entries
+ * 20261212205340 and 20261214075104). It is
  * what `wakesWaiting` cannot say: a relaunch held for a turn's end holds no wake there, so the
  * waiting wakes are what the lane has raised and this is what it has left. It is optional for the
  * same reason `wakesWaiting` is and no other: the route strips it

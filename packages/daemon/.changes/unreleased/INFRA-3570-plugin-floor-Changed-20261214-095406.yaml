@@ -1,0 +1,22 @@
+kind: Changed
+body: |-
+  A new plugin contract relaunches no running session. The daemon serves every plugin at or
+  above its serving floor (`PluginFloor`) and not above its own contract, shaping each answer for
+  the contract the session speaks; only a release that raises the floor makes a session stale.
+  The floor is contract entry 20261214075104 (`plugin-serving-floor`), which records the change.
+  A stale registration's 409 now says "a session on a plugin contract below this daemon's floor
+  that does not register again is served until the daemon's next task to it, which relaunches
+  it".
+
+  The daemon-managed controller found stale in a turn keeps that turn and is relaunched when it
+  ends, as every working session is; out of a turn it is still relaunched at once.
+
+  The wake pacing draws no jitter: a rate a deployment sets lets its wakes out exactly one
+  interval apart, and `dueAt` counts each turn at that interval. An architect's catch-up notice is
+  no longer held on the pacing and no later notice waits behind it, so `wakesWaiting` names no
+  `catch-up` wake. A migration deletes each catch-up an earlier release held and strips the
+  pacing's account of a wait from queued notices; the architect's next ready writes a fresh
+  catch-up.
+time: 2026-12-14T09:54:06Z
+custom:
+  Issue: INFRA-3570

@@ -3538,9 +3538,9 @@ func (s sessionStop) send(session string, goneAt time.Time) {
 
 // start supervises every claim the store holds. A claim with a live locator is re-adopted — its
 // process told to the runtime and observed from now on, never launched again. Once every claim has
-// its machine, the boot orphan reconciliation has run and settle (the workflow's restore of the
-// held catch-ups and its terminal replay, nil without a workflow) has restored those catch-ups and
-// applied the stored claims' ready and failure facts, hellos are resolved: a shim reconnecting
+// its machine, the boot orphan reconciliation has run and settle (the workflow's replay of launch
+// rows and of terminal facts, nil without a workflow) has applied the stored claims' ready and
+// failure facts, hellos are resolved: a shim reconnecting
 // across the restart is admitted by a claim already supervised. The boot settles before any
 // hello is admitted because a restart brings every live shim back at once:
 // each admitted hello's second resolve, its machine's claim write and the facts that machine

@@ -4674,13 +4674,6 @@ test("the state golden names the wakes the pacing holds, and the key may be abse
       dueAt: "2126-09-22T09:17:56Z",
     },
     {
-      claim: "legion-legion-legion-208-architect",
-      issue: "LEGION-208",
-      role: "architect",
-      kind: "catch-up",
-      dueAt: "2126-09-22T09:18:03Z",
-    },
-    {
       claim: "legion-legion-legion-208-planner",
       issue: "LEGION-208",
       role: "planner",
