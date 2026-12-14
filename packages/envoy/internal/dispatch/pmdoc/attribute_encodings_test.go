@@ -349,8 +349,17 @@ func attributeMarkdownVerdict(row attributeEncodingRef, prefix, recorded, markdo
 		if err != nil {
 			return err
 		}
-		if !slices.Equal(got, want) {
-			return fmt.Errorf("written image bytes differ from the original capture")
+		if len(got) != len(want) {
+			return fmt.Errorf("written markdown holds %d images, the original capture %d", len(got), len(want))
+		}
+		var differs []string
+		for index := range want {
+			if got[index] != want[index] {
+				differs = append(differs, fmt.Sprintf("image %d written %q, original %q", index+1, got[index], want[index]))
+			}
+		}
+		if len(differs) > 0 {
+			return fmt.Errorf("written image bytes differ from the original capture: %s", strings.Join(differs, "; "))
 		}
 	}
 	if attributeRecordedBytes(recorded, markdown) {
