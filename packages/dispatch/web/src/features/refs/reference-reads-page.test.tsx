@@ -728,7 +728,10 @@ test("pinned spec block links share the page's opening reads and retry only a fa
   });
   const marginId = "beside-pinned-specs";
   const marginRead = `/api/v1/comments/${marginId}`;
-  const marginBody = { comment: { ...comment, body: "Beside the specs.", id: marginId }, replies: [] };
+  const marginBody = {
+    comment: { ...comment, body: "Beside the specs.", id: marginId },
+    replies: [],
+  };
   const bodies: { [read: string]: unknown } = { [marginRead]: marginBody };
   for (const pin of pins) {
     bodies[pin.graphRead] = pin.graph;
