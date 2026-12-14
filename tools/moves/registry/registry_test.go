@@ -61,7 +61,9 @@ func registryReport(ctx context.Context) (check.Report, error) {
 	}
 	base, head := os.Getenv("REGISTRY_BASE_SHA"), os.Getenv("REGISTRY_HEAD_SHA")
 	if base == "" || head == "" {
-		return check.Report{}, fmt.Errorf("REGISTRY_MODE is %q, and a run that names a mode names its range in REGISTRY_BASE_SHA (%q) and REGISTRY_HEAD_SHA (%q)", mode, base, head)
+		return check.Report{}, fmt.Errorf("REGISTRY_MODE is %q, which bazel-shards run sets with REGISTRY_HEAD_SHA (%q), and the range also needs REGISTRY_BASE_SHA (%q): "+
+			"in CI, text-checks' step \"Fetch the commit this run's tree lands onto\" sets REGISTRY_BASE_SHA; "+
+			"in a local run, set REGISTRY_BASE_SHA=$(git merge-base HEAD origin/main) beside the other two, or set none of the three", mode, head, base)
 	}
 	switch mode {
 	case "head":

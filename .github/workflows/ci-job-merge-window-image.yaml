@@ -53,7 +53,7 @@ jobs:
       # the build's context keeps, less the Bazel pins. A source of an external repository (@...) is
       # in the data only as Bazel's own test runtime, which no build context copies. The unit passes
       # the tag with --test_env, so it is in the key of this job's _steps target too; it changes
-      # exactly when an input of the image does.
+      # when a declared input of the image does.
       - name: Tag the image by the digest of its declared inputs
         run: |
           set -euo pipefail

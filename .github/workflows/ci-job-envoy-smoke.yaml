@@ -117,7 +117,7 @@ jobs:
       # less the Bazel pins. A source of an external repository (@...) is in the data only as Bazel's
       # own test runtime, which no build context copies. Each unit passes its tag with --test_env, so
       # the tag is in the key of every target the unit runs, this job's _steps target among them; it
-      # changes exactly when an input of the image does, so a change that reaches no input of the
+      # changes when a declared input of the image does, so a change that reaches no input of the
       # image leaves those keys as they were.
       - name: Tag the images by the digest of their declared inputs
         run: |

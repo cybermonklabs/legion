@@ -2,7 +2,7 @@
 # that changes what a test runs (a --test_env value, a configuration, a flag of the build) changes
 # that test's key itself, so an edit that changes none, a comment among them, re-runs only the
 # tests that read the file (those that hold the whole tree, //:tree). An option that changes only
-# how Bazel runs a test, such as its strategy or its timeout, is in no test's key.
+# how Bazel runs a test, such as its spawn strategy or its sandbox, is in no test's key.
 #
 # `bazel test <target>` runs a test as a developer runs it. A CI job adds --config=ci, and a job
 # whose tests need a Go build tag or the race detector adds that configuration too, in the flags of

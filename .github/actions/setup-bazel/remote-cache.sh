@@ -194,12 +194,13 @@ start() {
   #   --experimental_remote_cache_eviction_retries times (Bazel 8.9.0's default of 5, kept), and
   #   then fails it. A cache that fails after a hit can fail the job, not only slow it.
   # Each remote call has --remote_timeout as its deadline, and the read of one blob is one call
-  # (GrpcCacheClient.bsAsyncStub): at the runner's measured rate of about 11 MiB/s, 120 s reads a
-  # blob of over 1 GiB, where the test binaries' link inputs reach 280 MiB. A failed read retries
-  # from the bytes it has (--remote_retries), and each retryable failed call counts toward the
-  # failure circuit breaker, which bounds what a failing cache costs: once at least 10 remote calls
-  # were made in a 60-second window and more than 10 percent of them failed, Bazel rejects every
-  # later remote call of the command.
+  # (GrpcCacheClient.bsAsyncStub): the largest test link input is about 643 MiB
+  # (//packages/envoy/infra/host:host_test's GoLink), which a runner reads in about 15 s at the
+  # 40-50 MiB/s its job logs show for one blob, so 120 s leaves room for a read several times
+  # slower. A failed read retries from the bytes it has (--remote_retries), and each retryable
+  # failed call counts toward the failure circuit breaker, which bounds what a failing cache costs:
+  # once at least 10 remote calls were made in a 60-second window and more than 10 percent of them
+  # failed, Bazel rejects every later remote call of the command.
   {
     echo "common --remote_cache=grpc://$grpc"
     echo "common --remote_upload_local_results=true"
