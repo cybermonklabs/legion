@@ -192,6 +192,7 @@ var checkKinds = map[string]checkClass{
 	"artifacts.artifacts_primary_has_issue":                                           rowInvariant,
 	"artifacts.artifacts_primary_is_doc":                                              rowInvariant,
 	"artifacts.artifacts_role_is_an_issue_document":                                   rowInvariant,
+	"ask_chosen_label_sources.ask_chosen_label_sources_sources_check":                 onlySQL("the answer writer marshals a list of slots; it does not validate that the result is a JSON array"),
 	"asks.asks_answer_state_check":                                                    rowInvariant,
 	"asks.asks_approval_kind_check":                                                   onlySQL("approval JSON is assembled from typed documents and versions; Go does not validate the stored JSON shape or its regex bounds"),
 	"asks.asks_handed_back_reply_approval":                                            rowInvariant,

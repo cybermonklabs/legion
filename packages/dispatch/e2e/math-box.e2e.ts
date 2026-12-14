@@ -369,17 +369,17 @@ async function readFormula(
               value.endsWith("%")
                 ? (Number.parseFloat(value) * dimension) / 100
                 : Number.parseFloat(value);
-            const cut = [
+            const insets = [
               length(insetTop, at.height),
               length(insetRight, at.width),
               length(insetBottom, at.height),
               length(insetLeft, at.width),
             ];
-            if (cut.every(Number.isFinite)) {
-              top = Math.max(top, at.top + cut[0]);
-              right = Math.min(right, at.right - cut[1]);
-              bottom = Math.min(bottom, at.bottom - cut[2]);
-              left = Math.max(left, at.left + cut[3]);
+            if (insets.every(Number.isFinite)) {
+              top = Math.max(top, at.top + insets[0]);
+              right = Math.min(right, at.right - insets[1]);
+              bottom = Math.min(bottom, at.bottom - insets[2]);
+              left = Math.max(left, at.left + insets[3]);
             }
           }
           if (holder === drawnElement) continue;
