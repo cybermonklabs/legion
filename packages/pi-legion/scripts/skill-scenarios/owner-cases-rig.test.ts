@@ -376,6 +376,37 @@ describe("label-tree", () => {
     expect(readFileSync(path.join(dir, "diff.numstat"), "utf8")).toBe("");
     expect(existsSync(path.join(dir, "manifest"))).toBe(false);
   });
+
+  // Catches: a drop or replace whose target file the commit does not hold, refused with the last
+  // line of the reader's stack trace (`Bun v1.4.4 (Linux x64)`) as its reason, so the refusal
+  // never names the file that is missing. The role rebuild of #7574 deleted the targets of two
+  // forward controls, and their Job refusals named nothing more.
+  test("a manifest line whose target file the commit does not hold refuses the tree, naming that file", () => {
+    const repo = repository({ "b.md": "keep\ndrop me\n" });
+    const files = fresh("label-files");
+    mkdirSync(path.join(files, "controls/drops"), { recursive: true });
+    writeFileSync(path.join(files, "controls/drops/drop.txt"), "drop me\n");
+    const manifest = path.join(files, "controls/forward-gone.txt");
+    writeFileSync(manifest, "drop gone/b.md controls/drops/drop.txt\n");
+
+    const work = fresh("work");
+    const refused = labelTree(repo.dir, files, work, ["ctl-gone", repo.commit, manifest, files]);
+    expect(refused.code).toBe(1);
+    expect(refused.stderr).toContain(
+      `line 1 of ${manifest} (drop gone/b.md controls/drops/drop.txt) does not apply: the label tree holds no file gone/b.md`
+    );
+    expect(existsSync(path.join(work, "label-trees/ctl-gone"))).toBe(false);
+
+    // The control: the same manifest line on the file the commit holds builds the tree.
+    writeFileSync(manifest, "drop b.md controls/drops/drop.txt\n");
+    const made = labelTree(repo.dir, files, fresh("work"), [
+      "ctl-gone",
+      repo.commit,
+      manifest,
+      files,
+    ]);
+    expect({ code: made.code, stderr: made.stderr }).toEqual({ code: 0, stderr: "" });
+  });
 });
 
 /** A planted rig.sh, in a directory of its own, whose label-tree is rig.sh's own cmd_label_tree on

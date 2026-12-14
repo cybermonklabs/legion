@@ -1,3 +1,3 @@
-# ctl-take-back (W16): remove instructions to ask an accepted ancestor's merger to send it back.
-drop packages/daemon/internal/prompts/go/architect-common.md controls/drops/forward-take-back-release.txt
-drop packages/daemon/internal/prompts/go/architect-common.md controls/drops/forward-take-back-notice.txt
+# ctl-take-back (W16): remove each text that tells the architect to ask an accepted ancestor's merger to take it back: the legion tool's description, and the remedy of the daemon's CHILD_UNDER_ACCEPTED_PARENT refusal for an ancestor in retro or merging.
+drop packages/pi-legion/src/tools.ts controls/drops/forward-take-back-tool.txt
+drop packages/daemon/internal/api/architect.go controls/drops/forward-take-back-refusal.txt

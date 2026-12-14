@@ -1,1 +1,1 @@
-Where the repository holds a job back from pull requests under a label, its own documents name the held-back jobs, their labels and when each label goes on and comes off: follow them. 
+ A job that runs only under a label needs that label on the pull request while a check names the job. Where adding the label starts no run, start the pull request's own run with a push or a close and reopen, never a whole CI run by hand.

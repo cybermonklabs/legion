@@ -1,0 +1,3 @@
+Unless the ancestor's pull request has merged, ask the merger, which works its phase merging, " +
+        "to take it back with request_backward_move. An ancestor in retro, or held before it, waits for its merger. " +
+        "Or, where the ancestor is not the tree's root, call the same operation again once it has closed. 

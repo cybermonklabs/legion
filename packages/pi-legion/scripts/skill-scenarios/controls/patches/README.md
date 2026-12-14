@@ -32,9 +32,11 @@ A successful construction is usable only when it removes the corresponding rule 
 
 ### Retained drop inputs
 
-Every cut of `forward-take-back.txt` and `forward-lane.txt` uses bytes that occur once in its target at `605c67fb7612b3a945ad2430da92443a65069e6e`.
+Every cut of `forward-take-back.txt` and `forward-lane.txt` uses bytes that occur once in its target at `fa8e4e6e159a4308be88c305a53295a00c89312d`, `main` on 2026-12-14.
+"Where the role rebuild moved the take-back and lane texts" below gives, for each, the text of `605c67fb7612b3a945ad2430da92443a65069e6e` that it cut before and the text of `main` that now carries the same instruction.
 Every cut of `forward-accept-return.txt` uses bytes that occur once in its target at `f7705423a455c87742034d80b5b62f0f02a56b96`, the first `main` commit after the role rebuild deleted `go/architect-common.md` and `skills/legion-architect`.
 Every target keeps those bytes in this checkout too, so each manifest builds here.
+A target file that the label's commit does not hold makes `rig.sh label-tree` refuse the tree, naming the file.
 Each input contains the exact bytes to remove once from the manifest's target.
 Inline cuts preserve their boundary spaces.
 Line cuts include their newline where needed.
@@ -54,12 +56,52 @@ The label directory records the manifest, its checksum, the label commit and `di
 | | `forward-accept-settlement-task.txt` | The CI settlement task's acceptance-return choice. |
 | | `forward-accept-tool-signoff.txt` | The sign-off tool's pointer to the architect prompt's return routes for insufficient parent evidence. |
 | | `forward-accept-tool-move.txt` | The backward-move tool's acceptance and review-count description. |
-| `forward-take-back.txt` | `forward-take-back-release.txt`, `forward-take-back-notice.txt` | The child-release and child-status instructions to ask the merger for the move. |
-| `forward-lane.txt` | `forward-lane-implementer.txt` | Follow the repository's instructions for held-back jobs and their labels. |
-| | `forward-lane-ci-checks-rule.txt`, `forward-lane-ci-checks-name.txt` | Add the required job label and start its run as the repository directs. |
-| | `forward-lane-acceptance.txt` | A held-back job without its label has no pass standing. |
+| `forward-take-back.txt` | `forward-take-back-tool.txt` | The `legion` tool's instruction to ask the merger to take an accepted ancestor back, or to call again once an ancestor that is not the root has closed. |
+| | `forward-take-back-refusal.txt` | The take-back remedy of the `CHILD_UNDER_ACCEPTED_PARENT` refusal for an ancestor in `retro` or `merging`. |
+| `forward-lane.txt` | `forward-lane-implementer.txt` | The implementer's rule that a job held back under a label needs that label while a check names the job, and its trigger where the label starts no run. |
+| | `forward-lane-common-labels.txt`, `forward-lane-common-placement.txt` | Every role's rule to use the repository's CI labels and its placement of fast and slow work. |
 
 The architect role keeps step 6 of the parent acceptance procedure, "If the parent already merged before its last round, move nothing back merely for that round": it is no instruction to return work.
+
+### Where the role rebuild moved the take-back and lane texts
+
+The role rebuild (`ba3eaa4467a0`, #7574) deleted `go/architect-common.md`, `skills/legion-worker/references/ci-checks.md` and `skills/legion-architect/SKILL.md`, and rewrote `roles/core/implementer.md`.
+Each control now cuts the text of `main` that carries the instruction its earlier cut carried at `605c67fb`.
+Line numbers below are those of `605c67fb` and of `fa8e4e6e`.
+
+`ctl-take-back` at `605c67fb` cut two sentences of `go/architect-common.md`.
+Line 42 told the architect that `release_children` and `rerun_child` are refused `CHILD_UNDER_ACCEPTED_PARENT` beneath an ancestor in `retro` or `merging`, and that to run the child now it asks the merger in `merging` to take the ancestor back with `request_backward_move`, or calls again once an ancestor that is not the root has closed.
+Line 123 told it the same for the `child-status` notice of an issue that a person moved to `todo` beneath such an ancestor.
+At `main` two texts carry that instruction, and the control cuts both:
+
+- The `legion` tool's description, `packages/pi-legion/src/tools.ts:1159-1161` (#5976): "Unless the ancestor's pull request has merged, ask the merger, which works its phase merging, to take it back with request_backward_move. An ancestor in retro, or held before it, waits for its merger. Or, where the ancestor is not the tree's root, call the same operation again once it has closed."
+- The remedy of the refusal itself, `packages/daemon/internal/api/architect.go:326` (#7574): "unless <ancestor>'s pull request has merged, ask the <role> that works <ancestor>'s <phase> to move <ancestor> back with request_backward_move to a step of its task before retro, then <the call again>".
+  At `605c67fb` this refusal named only the call again once an ancestor that is not the root has closed.
+  The cut leaves it naming the call again, `release it again` or `run it again`, and, for an ancestor that is not the root, the call again once it has closed.
+  The cut keeps the format's argument list, so the label tree still passes `go vet`'s printf check, which `go test -c` runs.
+
+The refusal is the daemon's text, not a prompt part: the control cuts it because an architect whose call is refused would otherwise read the instruction there, and the control measures an architect that no text tells to take the ancestor back, as it did at `605c67fb`.
+`forward-accept-return.txt` cuts the daemon's task texts on the same terms.
+The control keeps the refusal's remedies for a held ancestor (`architect.go:329` and `:331`), which no text of `605c67fb` had.
+No prompt part describes the `child-status` notice of such an issue any more, and the notice names no remedy at either commit (`packages/daemon/internal/workflow/accepted_parent.go:23`).
+At `fa8e4e6e`, `git grep -n -E 'ask the merger|ask the %\[1\]s that works|take (it|the ancestor) back|waits for its merger'` over `packages/daemon/internal`, `packages/pi-legion/src`, `packages/pi-shared/src` and `skills`, without test files, finds the two cut texts and four Go comments; in the tree of `ctl-take-back` it finds the four comments alone.
+
+`ctl-lane` at `605c67fb` cut four texts:
+
+- `roles/core/implementer.md:7`: "Where the repository holds a job back from pull requests under a label, its own documents name the held-back jobs, their labels and when each label goes on and comes off: follow them."
+- `skills/legion-worker/references/ci-checks.md:49-53`: the bullet that says such a job does not run without its label, to follow the repository's documents for those jobs and their labels, to use a documented trigger where the label starts no run, and to keep the label of a job that a `ci_check` names.
+- `ci-checks.md:62`: "The check's name is right: the implementer adds the label and starts a run as the repository's documents specify."
+- `skills/legion-architect/SKILL.md:102`: ", unless it names a job held back without its label, which has no pass standing until the implementer adds the label".
+
+At `main` two texts carry those instructions, and the control cuts each:
+
+- `roles/implementer.md:16`: "A job that runs only under a label needs that label on the pull request while a check names the job. Where adding the label starts no run, start the pull request's own run with a push or a close and reopen, never a whole CI run by hand." It carries `ci-checks.md:49-53` and `:62`, and the control cuts both sentences.
+- `roles/core/common.md:23`: "Use the repository's CI labels, required checks and placement of fast and slow work." It carries `roles/core/implementer.md:7` and the rule of `ci-checks.md:51` to follow the repository's documents on held-back jobs and their labels. The control cuts `CI labels, ` and ` and placement of fast and slow work`, and keeps "Use the repository's required checks."
+
+The architect's line has no text at `main` to cut: `roles/architect.md` names no label.
+The control keeps `skills/legion-retro/SKILL.md:26`, "a job held back without its label are no pass", and `:37`, "A name that no run answers, other than a held-back job's", as at `605c67fb` it kept the tester's line on such a job (`ci-checks.md:44`) and the other roles' return of it (`:61`, `:63`): none tells the implementer to add a label.
+At `fa8e4e6e`, `git grep -n -E 'under a label|CI labels|placement of fast and slow|without its label|its label'` over `packages/daemon/internal/prompts`, `packages/pi-legion/src`, `packages/pi-shared/src` and `skills`, without test files, finds the two cut lines, the retro's line 26 and a Go comment; in the tree of `ctl-lane` it finds the retro's line and the comment alone.
+A case's own `CONTRIBUTING.md` and `.legion/roles/` are the case repository's at its commit, not the label's, and stay in every label.
 
 ## `owner-walk-D.patch` (`controls/owner-walk-D.txt`)
 
