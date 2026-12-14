@@ -44,6 +44,8 @@ func tables() []table {
 		{name: "withdrawals", cases: withdrawals, plants: "every moot effect is dropped", fault: dropMoots},
 		{name: "obligations", cases: obligations, plants: "every open effect is emitted twice", fault: openTwice},
 		{name: "work points", cases: workPoints, plants: "a work point is applied as a tick", fault: workPointIgnored},
+		{name: "notices", cases: notices, plants: "every need effect is dropped", fault: dropNeeds},
+		{name: "activity", cases: activity, plants: "every replace effect is dropped", fault: dropReplaces},
 	}
 }
 

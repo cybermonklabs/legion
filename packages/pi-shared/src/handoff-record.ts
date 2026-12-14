@@ -1,12 +1,7 @@
 import { execFile } from "node:child_process";
 import { posix as path } from "node:path";
 import { promisify } from "node:util";
-import {
-  DISPATCH_KEY_PATTERN,
-  type LegionRole,
-  type LegionStepRole,
-  parseRoleToken,
-} from "@legion/contracts";
+import { DISPATCH_KEY_PATTERN, type LegionRole, type LegionStepRole } from "@legion/contracts";
 import { LEGION_PHASES, type LegionIssue, type LegionPhase } from "@legion/contracts/legion-api";
 import { DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http";
 import { messageFor } from "@legion/envoy-client/errors";
@@ -298,7 +293,9 @@ export interface StepCopy {
 
 const FOR_STEP = "the working copy of this session's step cannot be found";
 
-/** Find the task of the delivered claim, not an undelivered step waiting for the same agent. */
+/** Find the task whose step the daemon names `token`'s claim as working (`tasks[].claim`), which is
+ * not the plan's agent where the step is of another role than its agent's own, and not an
+ * undelivered step waiting for the same claim. */
 export function stepCopy(
   env: NodeJS.ProcessEnv,
   record: Pick<LegionIssue, "phase" | "tasks" | "pullRequest">,
@@ -307,16 +304,11 @@ export function stepCopy(
   const own = issueBranch(env, FOR_STEP);
   // biome-ignore lint/complexity/useLiteralKeys: claude-envoy disallows dot access on ProcessEnv.
   const workspace = env["LEGION_WORKSPACE"] ?? "";
-  const project = token.split("-", 2)[1] ?? "";
-  const claim = parseRoleToken(project, token);
-  const task =
-    claim && "issue" in claim && claim.issue === own.issue
-      ? record.tasks?.find(
-          (task) =>
-            task.agent === claim.role &&
-            (task.state === "held" || (task.state === "running" && task.wait === undefined))
-        )
-      : undefined;
+  const task = record.tasks?.find(
+    (task) =>
+      task.claim === token &&
+      (task.state === "held" || (task.state === "running" && task.wait === undefined))
+  );
   if (task === undefined) {
     return {
       workspace,

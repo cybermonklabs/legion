@@ -1,13 +1,38 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "sessions",
     srcs = [
+        "defaults.go",
+        "doc.go",
         "effects.go",
         "events.go",
+        "facts.go",
+        "lifecycle.go",
+        "line.go",
+        "ops.go",
+        "step.go",
         "types.go",
+        "waits.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/core/sessions",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = ["//packages/daemon/internal/core"],
+)
+
+go_test(
+    name = "sessions_test",
+    srcs = [
+        "defaults_test.go",
+        "lifecycle_test.go",
+        "line_test.go",
+        "ops_test.go",
+        "step_test.go",
+        "waits_test.go",
+    ],
+    embed = [":sessions"],
+    deps = [
+        "//packages/daemon/internal/core",
+        "//packages/daemon/internal/runtime",
+    ],
 )

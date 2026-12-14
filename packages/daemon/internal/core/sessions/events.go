@@ -74,6 +74,7 @@ type Event struct {
 	StartRefused    StartRefused
 	Stopped         Stopped
 	Frozen          Frozen
+	Thawed          Thawed
 	Saved           Saved
 	Released        Released
 	Restored        Restored
@@ -276,6 +277,16 @@ type Frozen struct {
 	Effect core.EffectID
 	OK     bool
 	Cause  string
+	Moved  bool
+	Live   Target
+}
+
+// Thawed is the result of a thaw_pod; Moved says the executor found another pod than the target,
+// the one it found being Live (Pod "" when none).
+type Thawed struct {
+	Effect core.EffectID
+	Moved  bool
+	Live   Target
 }
 
 type Saved struct {
@@ -283,6 +294,8 @@ type Saved struct {
 	OK       bool
 	Cause    string
 	Manifest []SavedCopy
+	Moved    bool
+	Live     Target
 }
 
 // Outcomes of a release_pod effect.
@@ -290,12 +303,14 @@ const (
 	ReleaseReleased = "released"
 	ReleaseUnsaved  = "unsaved"
 	ReleaseFailed   = "failed"
+	ReleaseMoved    = "moved"
 )
 
 type Released struct {
 	Effect  core.EffectID
 	Outcome string
 	Cause   string
+	Live    Target
 }
 
 type Restored struct {

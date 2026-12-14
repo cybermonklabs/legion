@@ -1,5 +1,7 @@
 package delivery
 
+import "github.com/sjawhar/legion/daemon/internal/core"
+
 func (st *stepping) turnStarted(ev Turn) {
 	si, ok := st.session(ev.Agent)
 	if !ok || st.s.Sessions[si].Launch != ev.Launch {
@@ -113,5 +115,54 @@ func (st *stepping) restart() {
 		if u.Phase == TaskAccepted || u.Phase == TaskRunning {
 			u.Doubt, u.Deadline = true, st.s.Now+st.l.ResultBound
 		}
+	}
+}
+
+func (st *stepping) activityReported(ev Background) {
+	if si, ok := st.session(ev.Agent); ok && st.s.Sessions[si].Launch == ev.Launch {
+		st.s.Sessions[si].Background = ev.Running
+	}
+}
+
+// compactAsked compacts the conversation of a ready, idle session with no task beyond the queue.
+func (st *stepping) compactAsked(ev CompactAsked) {
+	si, ok := st.session(ev.Agent)
+	if !ok {
+		return
+	}
+	sess := st.s.Sessions[si]
+	if !sess.Facts.Ready || !sess.Up || sess.Activity != ActivityIdle {
+		return
+	}
+	for _, u := range st.s.Tasks {
+		if u.Agent == ev.Agent && u.Phase != TaskQueued {
+			return
+		}
+	}
+	id := st.emitAwaited(Effect{Kind: EffectCompact, Compact: Compact{Agent: ev.Agent, Launch: sess.Launch, Request: ev.Request}})
+	st.s.Sessions[si].Compact, st.s.Sessions[si].Activity = id, ActivityCompacting
+}
+
+// compactEnded ends a compaction. A good one is a fresh context, so a task waiting out its
+// provider-error ladder goes at once.
+func (st *stepping) compactEnded(id core.EffectID, ok bool) {
+	if !st.takePending(id) {
+		return
+	}
+	for si := range st.s.Sessions {
+		sess := &st.s.Sessions[si]
+		if sess.Compact != id {
+			continue
+		}
+		sess.Compact, sess.Activity = 0, ActivityIdle
+		if !ok {
+			return
+		}
+		for ti := range st.s.Tasks {
+			if u := &st.s.Tasks[ti]; u.Agent == sess.Agent && u.Phase == TaskQueued {
+				u.SendAt, u.ProviderErrors = 0, 0
+			}
+		}
+		return
 	}
 }

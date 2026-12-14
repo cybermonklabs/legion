@@ -51,7 +51,7 @@ func (st *stepping) isDue(t core.Time) bool {
 	return t != 0 && st.s.Now >= t
 }
 
-// The orders of the deadlines a step expires, as the design numbers them.
+// The orders of the deadlines a step expires, numbered as the package documentation numbers them.
 const (
 	orderRegister int64 = 3
 	orderRestop   int64 = 4
@@ -240,8 +240,8 @@ func (st *stepping) cancel(id core.EffectID) bool {
 	return false
 }
 
-// settle runs Reconcile until a round leaves the state as it found it, at most the number of
-// rounds the design's count of this core's moves allows.
+// settle runs Reconcile until a round leaves the state as it found it, for at most as many rounds as
+// there are moves a round can make: three Proc changes an agent, two operation changes an issue.
 func (st *stepping) settle() {
 	rounds := 3*len(st.s.Agents) + 2*len(st.s.Issues) + 2
 	for range rounds {

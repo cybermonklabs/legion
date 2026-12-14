@@ -602,11 +602,11 @@ func runRetrosOf(t *testing.T, pool *pgxpool.Pool, issue string) []runRetroRow {
 
 // nameClaimOnRoleRuns names token the claim of every run of key's steps that role works, as the
 // starts of a keyed agent on that role's steps write them (startStep): the role's runs are the runs
-// at the places its plan names it (pods.RunRoleSQL, record.Run.Role).
+// whose stored role is role (step_starts.role, record.Run.Role).
 func nameClaimOnRoleRuns(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, token string) {
 	t.Helper()
-	tag, err := pool.Exec(t.Context(), `update step_starts set claim = $1 where issue = $2 and kind = 'step' and `+
-		pods.RunRoleSQL("step_starts")+` = $3`, token, key, string(role))
+	tag, err := pool.Exec(t.Context(), `update step_starts set claim = $1 where issue = $2 and kind = 'step' and role = $3`,
+		token, key, string(role))
 	if err != nil || tag.RowsAffected() == 0 {
 		t.Fatalf("name %s on the runs of %s's %s: %d rows, %v; want the role's runs", token, key, role, tag.RowsAffected(), err)
 	}
@@ -1342,8 +1342,8 @@ func TestTheStartOfARetroAfterACloseNamesNoPhaseAndItsRun(t *testing.T) {
 }
 
 // The retro after a close is run by the claim of the worker on the implementer's step
-// (issueRoleLastWorker: the claim of its latest run, which the close ended), the claim the close
-// spares and the run's record names (retroAtClose), as retroHoldsRole reads it: here the runs of
+// (taskLastWorker: the claim of its latest run, which the close ended), the claim the close
+// spares and the run's record names (retroAtClose), as the retro's readers read it: here the runs of
 // the implementer's step ran under the planner's claim, an agent that started as the planner, so
 // that claim's is the retro's step start, the run's record, and the claim the retro's start names
 // (record.SuperviseRequest.Claim), since a start naming none reads back as the implementer's own

@@ -155,6 +155,8 @@ func (st *stepping) prepared(ev Prepared) {
 		}
 	case PrepareRefused:
 		u.SendAt = st.s.Now + st.l.ProbeInterval
+		st.addNotice("refused:"+u.ID+":"+strconv.FormatInt(u.Inv.ID, 10), ownerOf(st.s.Sessions[si].Facts), "",
+			"the working copy holds work; its start at the branch was refused", false)
 	}
 	st.dropWithdrawn(ti)
 }
@@ -439,6 +441,7 @@ func (st *stepping) down(ev Down) {
 	if ev.Cause != "" {
 		st.s.Sessions[si].EndToTell, st.s.Sessions[si].EndOOM = ev.Cause, ev.OOM
 	}
+	st.downNotices(ev.Agent, ev.Launch)
 }
 
 // facts stores what the sessions core told of an agent. A block ends the agent's deliver waits, and

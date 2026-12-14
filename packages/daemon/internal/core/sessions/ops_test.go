@@ -88,9 +88,11 @@ func opSequences() []sequence {
 	replacing := implFacts(1, func(f *Facts) { f.Ready = true })
 	return []sequence{
 		{
-			name: "a backlog parks the pod: it drains until every agent is quiet, freezes, saves, stops, releases and returns its slot, and a todo with a new admission restores it",
+			name:    "a backlog parks the pod: it drains until every agent is quiet, freezes, saves, stops, releases and returns its slot, and a todo with a new admission restores it",
 			control: "a good save moves the park to releasing, so its agents are never stopped before the pod goes",
-			limits:  l, start: readyImpl(Work{Busy: true, Owes: true}), steps: park,
+			limits:  l,
+			start:   readyImpl(Work{Busy: true, Owes: true}),
+			steps:   park,
 		},
 		seq("a failed save thaws the pod, keeps its processes and its admission, tells the owner once, and freezes again at its retry",
 			"the save's owner is told at every failed try (the first-failure test removed)",
@@ -146,9 +148,9 @@ func opSequences() []sequence {
 			}, []Effect{podEff(14, EffectSaveWork, 2, false), factsEff(15, impl, implFacts(1, func(f *Facts) { f.Ready, f.Frozen = true, true }))}},
 			link{NewSaved(62000, Saved{Effect: 14, OK: true, Manifest: manifest1()}), func(s *State) {
 				op := &s.Issues[0].Op
-				op.Effect, op.Manifest, op.Phase = 0, manifest1(), PhaseStopping
+				op.Effect, op.Manifest, op.Phase, op.Cause = 0, manifest1(), PhaseStopping, ""
 				a := agentIn(s, impl)
-				a.Proc, a.Effect, a.Deadline, a.StopWhy = ProcStopping, 16, 72000, "pod replacement"
+				a.Proc, a.Effect, a.Deadline, a.StopWhy, a.OwedSince = ProcStopping, 16, 72000, "pod replacement", 62000
 				a.Told = implFacts(1, func(f *Facts) { f.Frozen = true })
 				s.Pending = []Pending{{ID: 16, Kind: EffectStopSession}}
 			}, []Effect{
@@ -157,7 +159,7 @@ func opSequences() []sequence {
 			}},
 			link{NewStopped(63000, 16, StopStopped), func(s *State) {
 				a := agentIn(s, impl)
-				a.Proc, a.Effect, a.Deadline, a.StopWhy, a.OwedSince = ProcDown, 0, 0, "", 63000
+				a.Proc, a.Effect, a.Deadline, a.StopWhy = ProcDown, 0, 0, ""
 				op := &s.Issues[0].Op
 				op.Phase, op.Effect = PhaseReleasing, 20
 				s.Pending = []Pending{{ID: 20, Kind: EffectReleasePod}}

@@ -44,6 +44,25 @@ func runningA() State {
 	})
 }
 
+// startAtAssignment is a task's assignment whose send starts its working copy at the issue's branch.
+func startAtAssignment() Assignment {
+	a := assignment()
+	a.StartAt = true
+	return a
+}
+
+// preparingA is renderingA for a task that starts its working copy at the issue's branch, once its
+// render answered d1 at 2200: the start at the branch in flight (effect 4).
+func preparingA() State {
+	return with(renderingA(), func(s *State) {
+		s.Now, s.LastEffect = 2200, 4
+		u := &s.Tasks[0]
+		u.Assignment = startAtAssignment()
+		u.Phase, u.Effect, u.Inv.Rendered, u.Inv.Digest = TaskPreparing, 4, true, "d1"
+		s.Pending = []Pending{{ID: 4, Kind: EffectPrepare}}
+	})
+}
+
 func requeues() []sequence {
 	// The death case: runningA's launch 1 ends at 4000 and launch 2 comes up at 5000.
 	died := with(runningA(), func(s *State) {
@@ -140,17 +159,10 @@ func requeues() []sequence {
 	retryPrompt.Prompt.Note = "overloaded:529"
 
 	// The once-per-invocation case: a task that starts its working copy at the issue's branch.
-	startAt := assignment()
-	startAt.StartAt = true
 	readyStartAt := readyA()
-	readyStartAt.Assignment = startAt
-	renderingStartAt := with(renderingA(), func(s *State) { s.Tasks[0].Assignment = startAt })
-	preparing := with(renderingStartAt, func(s *State) {
-		s.Now, s.LastEffect = 2200, 4
-		u := &s.Tasks[0]
-		u.Phase, u.Effect, u.Inv.Rendered, u.Inv.Digest = TaskPreparing, 4, true, "d1"
-		s.Pending = []Pending{{ID: 4, Kind: EffectPrepare}}
-	})
+	readyStartAt.Assignment = startAtAssignment()
+	renderingStartAt := with(renderingA(), func(s *State) { s.Tasks[0].Assignment = startAtAssignment() })
+	preparing := preparingA()
 	prepared := with(preparing, func(s *State) {
 		s.Now, s.LastEffect = 2300, 5
 		s.Sessions[0].Seen = obs(1, 2)

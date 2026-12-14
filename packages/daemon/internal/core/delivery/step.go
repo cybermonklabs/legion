@@ -70,6 +70,15 @@ func (st *stepping) cancel(id core.EffectID) bool {
 	return true
 }
 
+func (st *stepping) pendingIndex(id core.EffectID) int {
+	for i, p := range st.s.Pending {
+		if p.ID == id {
+			return i
+		}
+	}
+	return -1
+}
+
 func (st *stepping) begin(id core.EffectID) {
 	for i, p := range st.s.Pending {
 		if p.ID == id {
@@ -85,6 +94,12 @@ func (st *stepping) apply(e Event) {
 		st.taskReady(e.TaskReady)
 	case EventTaskWithdrawn:
 		st.taskWithdrawn(e.Withdrawn)
+	case EventNoticeReady:
+		st.noticeReady(e.NoticeReady)
+	case EventNoticeWithdrawn:
+		st.noticeWithdrawn(e.Withdrawn)
+	case EventCompactAsked:
+		st.compactAsked(e.CompactAsked)
 	case EventBegin:
 		st.begin(e.Effect)
 	case EventWorkPoint:
@@ -97,12 +112,16 @@ func (st *stepping) apply(e Event) {
 		st.turnEnded(e.Turn)
 	case EventStepSeen:
 		st.stepSeen(e.Turn)
+	case EventActivityReported:
+		st.activityReported(e.Background)
 	case EventPromptResult:
 		st.promptResult(e.PromptResult)
 	case EventLateRefusal:
 		st.lateRefusal(e.LateRefusal)
 	case EventTurnOutcome:
 		st.turnOutcome(e.TurnOutcome)
+	case EventNoticeShown:
+		st.noticeShown(e.NoticeShown)
 	case EventRendered:
 		st.rendered(e.Rendered)
 	case EventPrepared:
@@ -111,6 +130,10 @@ func (st *stepping) apply(e Event) {
 		st.promptAnswer(e.PromptAnswer)
 	case EventAgentState:
 		st.agentState(e.AgentState)
+	case EventPublished:
+		st.published(e.Published)
+	case EventCompactEnded:
+		st.compactEnded(e.Effect, e.CompactOK)
 	case EventUp:
 		st.up(e.Up)
 	case EventDown:
@@ -133,9 +156,11 @@ type due struct {
 
 // The orders of the expiry table.
 const (
-	expireNoTurn   = 6
-	expireNoResult = 7
-	expireDoubt    = 8
+	expireNoTurn         = 6
+	expireNoResult       = 7
+	expireDoubt          = 8
+	expireStall          = 10
+	expireControllerTurn = 11
 )
 
 func isDue(d, now core.Time) bool {
@@ -153,11 +178,32 @@ func (st *stepping) expire() {
 			}
 		}
 	}
+	for _, sess := range st.s.Sessions {
+		for _, order := range []int64{expireStall, expireControllerTurn} {
+			if d := (due{st.sessionDeadline(sess, order), order, sess.Agent, 0}); st.expiring(d) {
+				dues = append(dues, d)
+			}
+		}
+	}
 	slices.SortFunc(dues, func(a, b due) int {
 		return cmp.Or(cmp.Compare(a.at, b.at), cmp.Compare(a.order, b.order), cmp.Compare(a.agent, b.agent), cmp.Compare(a.seq, b.seq))
 	})
 	for _, d := range dues {
 		if !st.expiring(d) {
+			continue
+		}
+		switch d.order {
+		case expireStall, expireControllerTurn:
+			si, _ := st.session(d.agent)
+			sess := &st.s.Sessions[si]
+			reason := "its turn showed no step"
+			if d.order == expireStall {
+				sess.LastStep = st.s.Now
+			} else {
+				reason = "its turn stayed open past its bound"
+				sess.TurnAt = st.s.Now
+			}
+			st.emit(Effect{Kind: EffectReplace, Replace: ReplaceAsked{Agent: sess.Agent, Launch: sess.Launch, When: "now", Reason: reason}})
 			continue
 		}
 		ti, _ := st.taskOf(d.agent, d.seq)
@@ -175,8 +221,34 @@ func (st *stepping) expire() {
 	}
 }
 
+// sessionDeadline is the session's deadline of order: the stall bound from its last step, or the
+// controller's turn bound from its turn's start; 0 where the bound is off.
+func (st *stepping) sessionDeadline(sess Session, order int64) core.Time {
+	if order == expireStall {
+		if b := stallBound(st.l, sess.Facts.Role); b > 0 {
+			return sess.LastStep + b
+		}
+		return 0
+	}
+	if sess.Facts.Controller && st.l.ControllerTurnBound > 0 {
+		return sess.TurnAt + st.l.ControllerTurnBound
+	}
+	return 0
+}
+
 // expiring says whether d's row still has d's deadline due and meets its order's condition.
 func (st *stepping) expiring(d due) bool {
+	if d.order == expireStall || d.order == expireControllerTurn {
+		si, ok := st.session(d.agent)
+		if !ok {
+			return false
+		}
+		sess := st.s.Sessions[si]
+		if at := st.sessionDeadline(sess, d.order); at != d.at || !isDue(at, st.s.Now) || sess.Activity != ActivityTurn {
+			return false
+		}
+		return d.order == expireControllerTurn || !sess.Facts.Frozen
+	}
 	ti, ok := st.taskOf(d.agent, d.seq)
 	if !ok {
 		return false
@@ -211,6 +283,11 @@ func (st *stepping) dispatch() {
 				changed = true
 			}
 			if st.send(i) {
+				changed = true
+			}
+		}
+		for i := range st.s.Notices {
+			if st.dispatchNotice(i) {
 				changed = true
 			}
 		}
@@ -329,12 +406,13 @@ func (st *stepping) updateAlarm() {
 			consider(u.SendAt)
 		}
 	}
+	for _, n := range st.s.Notices {
+		consider(n.RetryAt)
+	}
 	for _, sess := range st.s.Sessions {
-		if sess.Activity != ActivityTurn {
-			continue
-		}
-		if b := stallBound(st.l, sess.Facts.Role); b > 0 {
-			consider(sess.LastStep + b)
+		if sess.Activity == ActivityTurn {
+			consider(st.sessionDeadline(sess, expireStall))
+			consider(st.sessionDeadline(sess, expireControllerTurn))
 		}
 	}
 	if next != st.s.Alarm {
@@ -505,13 +583,22 @@ func (st *stepping) workPoint(ev WorkPoint) {
 	if oi < 0 || st.s.Owed[oi].Episode != ev.Episode {
 		return
 	}
-	if ev.Kind == KindDeliver {
+	switch ev.Kind {
+	case KindDeliver:
 		ti, ok := st.taskIndex(st.s.Owed[oi].Carrier)
 		if !ok {
 			return
 		}
 		if u := &st.s.Tasks[ti]; (u.Phase == TaskAccepted || u.Phase == TaskRunning) && !u.Started {
 			u.Phase, u.Doubt = TaskQueued, false
+		}
+	case KindNotice:
+		ni, ok := st.noticeIndex(ev.Subject)
+		if !ok {
+			return
+		}
+		if n := &st.s.Notices[ni]; n.Phase == NoticeWaiting && n.RetryAt > st.s.Now {
+			n.RetryAt = 0
 		}
 	}
 }

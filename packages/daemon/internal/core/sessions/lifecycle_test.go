@@ -37,6 +37,13 @@ func lifecycleSequences() []sequence {
 			factsEff(5, impl, implFacts(1, func(f *Facts) { f.Recipient = false })), alarmEff(6, 0),
 		}}}
 	}
+	probedLater := func(fact string) link {
+		return link{refused(2000, 1, fact, ""), func(s *State) {
+			a := agentIn(s, impl)
+			a.Proc, a.Effect, a.Deadline, a.Recover, a.RetryAt = ProcDown, 0, 0, true, 32000
+			s.Holds, s.Pending = nil, nil
+		}, []Effect{alarmEff(4, 32000)}}
+	}
 	byAgent := seq("a lookup the launcher cannot make resumes by agent, and a second one goes fresh",
 		"launchMode reads no ByAgentLaunch, so a by-agent resume that failed is tried by agent again",
 		l, launched(convS1, ModeByID),
@@ -197,6 +204,12 @@ func lifecycleSequences() []sequence {
 				s.LastSeq = 2
 			}, []Effect{implStart(5, 2, ModeFile, conv1(), ""), factsEff(6, impl, implFacts(2, nil)), alarmEff(7, 392000)}},
 		),
+		seq("a closed lifecycle is tried again a probe interval later, uncharged",
+			"lifecycle_closed is charged as a refused start",
+			l, launched(conv1(), ModeFile), probedLater(FactLifecycleClosed)),
+		seq("a pod that awaits its replacement is tried again a probe interval later, uncharged",
+			"pod_awaits_replacement fails the agent as a refused start would at the limit",
+			l, launched(conv1(), ModeFile), probedLater(FactPodAwaitsReplacement)),
 		seq("the registration deadline stops the launch and charges it, and the next launch waits its backoff",
 			"the registration deadline stops the launch without charging it",
 			l, launched(Conversation{}, ModeSpawn),

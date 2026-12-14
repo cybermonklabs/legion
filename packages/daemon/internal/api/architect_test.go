@@ -1420,7 +1420,7 @@ func setIssue(t *testing.T, h *harness, key string, change func(*record.Issue)) 
 
 // readmitRoot is the re-admission of root's tree: the root's next generation, and the tree's run
 // raised with it, as the re-admission's clear of the whole tree raises it
-// (record.Postgres.ClearTreeGeneration). PutIssue alone writes a root's next change, which leaves
+// (record.Postgres.ClearTreeGeneration). PutStanding alone writes a root's next change, which leaves
 // the tree's run.
 func readmitRoot(t *testing.T, h *harness, root string) {
 	t.Helper()

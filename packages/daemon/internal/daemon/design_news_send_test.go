@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -396,7 +397,7 @@ func TestTheRootArchitectsSummaryNamesAMemberOutOfTheWorkflowAsToldNothing(t *te
 			return err
 		}
 		tested.Status = "backlog"
-		return r.records.PutIssue(r.ctx, tx, *tested)
+		return recordtest.WriteIssue(r.ctx, tx, r.records, *tested)
 	})
 
 	task, _ := r.sendAlone(newsRoot, claim.RoleArchitect, rootSummary())

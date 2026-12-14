@@ -15,11 +15,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// phaseRow is role's phases row now of issue (record.RoleRowNow): the row of the step of the run
+// phaseRow is role's phases row now of issue (recordtest.RowNow): the row of the step of the run
 // whose start raised role's highest entry, the architect's own row for the architect, and the zero
 // row stamped with role where the record holds none.
 func phaseRow(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role) record.PhaseRow {
@@ -39,7 +40,7 @@ func phaseRow(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role) r
 		if err != nil {
 			t.Fatalf("read the entry runs of %s: %v", issue, err)
 		}
-		row = record.RoleRowNow(rows, runs, issue, role)
+		row = recordtest.RowNow(rows, runs, issue, role)
 	})
 	return row
 }
