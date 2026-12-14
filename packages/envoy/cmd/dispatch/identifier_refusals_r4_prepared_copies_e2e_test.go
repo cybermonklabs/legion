@@ -900,21 +900,66 @@ func r4PreparedHistorical(t *testing.T, h *identifierRefusalsHarness, name strin
 	}
 	hObs := r4PreparedNewObservation(roles.Head.Name)
 	hObs.Window.Start = fixture.started
-	r4PreparedHistoryCheck(t, name, fixture, hObs)
+	hSeqs := r4PreparedHistoryCheck(t, name, fixture, hObs)
 	if r4PreparedHistoryPassThrough[name] {
 		baseFixture := r4PreparedHistory(t, h, *roles.Base)
 		bObs := r4PreparedNewObservation(roles.Base.Name)
 		bObs.Window.Start = baseFixture.started
-		r4PreparedHistoryCheck(t, name, baseFixture, bObs)
+		bSeqs := r4PreparedHistoryCheck(t, name, baseFixture, bObs)
 		r4PreparedEvidence(t, []string{"D37"}, "historical/"+name+" written by a B reader and by H", fmt.Sprintf("tables=%d", len(hObs.Tables)))
-		r4PreparedCompare(t, "historical/"+name+"/writes", nil, nil, bObs, hObs, r4ComparisonConfig{}, r4ComparisonConfig{})
+		bToH := r4ComparisonConfig{IDBinder: newIdentifierIDBinder()}
+		bToH.TablePermissions = r4PreparedPublishedSeqBindings(bObs, hObs, bSeqs, hSeqs, bToH.IDBinder)
+		r4PreparedCompare(t, "historical/"+name+"/writes", nil, nil, bObs, hObs, r4ComparisonConfig{}, bToH)
 	}
+}
+
+// r4PreparedPublishedSeqBindings binds each published event's seq to the seq its own reader's
+// database stores for that event. B's writer appended the events of both databases, and the order
+// its concurrent deliveries committed in sets each event's issue seq, so the two databases' seqs
+// differ; each side must publish its own stored value. A row of H is the one the comparison pairs
+// with B's row: the same event id, or the id binder pairs with it.
+func r4PreparedPublishedSeqBindings(bObs, hObs *r4Observation, bSeqs, hSeqs map[string]int64, binder *identifierIDBinder) []r4TablePermission {
+	var permissions []r4TablePermission
+	for table, rows := range bObs.Tables {
+		if !strings.HasPrefix(table, "published|") {
+			continue
+		}
+		hKeys := map[string]bool{}
+		for _, row := range hObs.Tables[table] {
+			hKeys[row.Key] = true
+		}
+		for _, row := range rows {
+			bID := strings.TrimPrefix(row.Key, "event_id=")
+			permissions = append(permissions, r4TablePermission{
+				RuleID:   "D37/published-seq-bound-to-reader-stored-events.seq",
+				Location: r4TableLocation(table, row.Key, "event.seq"),
+				Check: func(left, right any) error {
+					hID := bID
+					if !hKeys[row.Key] {
+						hID = binder.leftToRight[bID]
+					}
+					bStored, bOK := bSeqs[bID]
+					hStored, hOK := hSeqs[hID]
+					if !bOK || !hOK {
+						return fmt.Errorf("no stored seq for event %s on B or event %q on H", bID, hID)
+					}
+					if fmt.Sprint(left) != strconv.FormatInt(bStored, 10) || fmt.Sprint(right) != strconv.FormatInt(hStored, 10) {
+						return fmt.Errorf("published seq left=%v right=%v, stored left=%d right=%d", left, right, bStored, hStored)
+					}
+					return nil
+				},
+			})
+		}
+	}
+	return permissions
 }
 
 // r4PreparedHistoryCheck holds fixture's reader to B's stored bytes on name's surface, and adds to
 // obs what a surface that writes left: the envelopes published for each variant's comment, its
-// resumed attempt and receipt, and its anchor refresh event.
-func r4PreparedHistoryCheck(t *testing.T, name string, fixture *r4PreparedHistoryFixture, obs *r4Observation) {
+// resumed attempt and receipt, and its anchor refresh event. It answers the stored seq of each
+// published event by event id.
+func r4PreparedHistoryCheck(t *testing.T, name string, fixture *r4PreparedHistoryFixture, obs *r4Observation) map[string]int64 {
+	seqs := map[string]int64{}
 	head := fixture.reader
 	if name == "anchor-refresh" {
 		if edited := r4PreparedEditDocument(t, head, fixture.artifactID, map[string]any{
@@ -1039,10 +1084,6 @@ func r4PreparedHistoryCheck(t *testing.T, name string, fixture *r4PreparedHistor
 			})
 			table := "published|" + variant.name
 			r4PreparedObservePublished(t, obs, table, head, 0, ".comment.delivery", variant.commentID)
-			// B's writer appended the events, and the order its concurrent deliveries committed in
-			// sets each one's issue seq, which differs between two databases B wrote. The reader
-			// must publish each event's seq as its own database stores it; the comparison of two
-			// readers then holds every other member.
 			for _, row := range obs.Tables[table] {
 				event, _ := row.Columns["event"].(map[string]any)
 				id, _ := event["id"].(json.Number)
@@ -1053,7 +1094,7 @@ func r4PreparedHistoryCheck(t *testing.T, name string, fixture *r4PreparedHistor
 				if published, _ := event["seq"].(json.Number); published.String() != strconv.FormatInt(stored, 10) {
 					t.Errorf("%s: %s published event %s with seq %s, not its stored seq %d", label, head.Role, id, published, stored)
 				}
-				event["seq"] = "events.seq of this event"
+				seqs[id.String()] = stored
 			}
 		case "resumed-copy":
 			var state, resolveError string
@@ -1113,6 +1154,7 @@ func r4PreparedHistoryCheck(t *testing.T, name string, fixture *r4PreparedHistor
 			r4PreparedObserveRow(obs, "anchor-refreshed|"+variant.name, "type=comment.anchor_refreshed", map[string]any{"payload": refreshed})
 		}
 	}
+	return seqs
 }
 
 func r4PreparedOpenEventsLive(t *testing.T, s *r4PreparedStack) *gws.Conn {
