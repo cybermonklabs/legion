@@ -895,11 +895,12 @@ type Carriage struct {
 // share one RecordWait on the writer's clock (Store.clock), so a read the bucket does not answer
 // ends with that wait's deadline rather than the handle's RequestTimeout for each key.
 //
-// A stopped record under the asked spelling is read again as ReadHead reads one: the stream
-// identity, then the record again from the leader, since a stream read after the record could
-// label an old stop with a recreated stream's identity. The stop and its label come from that
-// ordered pair; a recreation between them leaves an older label, which ClearVerifyStop refuses. A
-// stopped record under another spelling carries nothing and answers no stop.
+// The record under the asked spelling is read after the bucket's stream identity
+// (streamIdentity), so a stopped one answers its stop with the stream read before its leader read:
+// a stream read after the record could label an old stop with a recreated stream's identity. The
+// stop and its label come from that ordered pair; a recreation between them leaves an older
+// label, which ClearVerifyStop refuses. A stopped record under another spelling carries nothing
+// and answers no stop.
 //
 // Even where a record carries the head, CarriesHead answers nothing carried, with no time, when the
 // head's CI as a settler's Reader folds the head's records (MergeStates) waits on an end
@@ -931,21 +932,20 @@ func (w *Writer) CarriesHead(owner, repo, number, sha string) (Carriage, error) 
 	listenerReads := false
 	now := w.store.clock.Now().UnixMilli()
 	for _, found := range scanned {
-		st, created, held, err := leaderRecord(ctx, kv, found.Key())
+		var stream int64
+		if found.Key() == asked {
+			if stream, err = streamIdentity(ctx, kv); err != nil {
+				return Carriage{}, err
+			}
+		}
+		st, created, revision, held, err := leaderRecord(ctx, kv, found.Key())
 		if err != nil {
 			return Carriage{}, err
 		}
 		stopped := held && stoppedAt(st, now)
 		if stopped && found.Key() == asked {
-			record, err := w.ReadHead(owner, repo, number, sha)
-			if err != nil {
-				return Carriage{}, err
-			}
-			st, created, held, stopped = record.state, record.Created, record.Found, record.Stopped
-			if stopped {
-				carriage.Stopped, carriage.Stop, carriage.Stream = true, record.Stop, record.Stream
-				carriage.Overflowed = carriage.Overflowed || st.Overflowed
-			}
+			carriage.Stopped, carriage.Stop, carriage.Stream = true, stopOf(st, revision), stream
+			carriage.Overflowed = carriage.Overflowed || st.Overflowed
 		}
 		if !held {
 			continue
@@ -975,20 +975,21 @@ func (w *Writer) CarriesHead(owner, repo, number, sha string) (Carriage, error) 
 }
 
 // leaderRecord reads the record under a key a scan found (headKeys) from the stream's leader
-// within ctx, with when it was put, and answers false where the bucket removed the key since.
-func leaderRecord(ctx context.Context, kv bus.KeyValue, key string) (State, time.Time, bool, error) {
+// within ctx, with when it was put and the revision it is at, and answers false where the bucket
+// removed the key since.
+func leaderRecord(ctx context.Context, kv bus.KeyValue, key string) (State, time.Time, uint64, bool, error) {
 	entry, err := kv.GetFromLeader(ctx, key)
 	if errors.Is(err, nats.ErrKeyNotFound) {
-		return State{}, time.Time{}, false, nil
+		return State{}, time.Time{}, 0, false, nil
 	}
 	if err != nil {
-		return State{}, time.Time{}, false, err
+		return State{}, time.Time{}, 0, false, err
 	}
 	var st State
 	if err := json.Unmarshal(entry.Value(), &st); err != nil {
-		return State{}, time.Time{}, false, fmt.Errorf("cistore: the record of %s does not decode: %w", entry.Key(), err)
+		return State{}, time.Time{}, 0, false, fmt.Errorf("cistore: the record of %s does not decode: %w", entry.Key(), err)
 	}
-	return st, entry.Created(), true, nil
+	return st, entry.Created(), entry.Revision(), true, nil
 }
 
 // HeadRecord is what one read of the bucket's record of a head under one key says

@@ -14,14 +14,18 @@ import (
 )
 
 // afterLeaderKV is a legacy handle whose reads from the stream's leader (bus.LeaderReads) go
-// through leader, the bucket's own handle, and run after once each read has answered.
+// through leader, the bucket's own handle: before runs ahead of each such read, and after once
+// each read has answered.
 type afterLeaderKV struct {
 	natsgo.KeyValue
-	leader bus.KeyValue
-	after  func(key string)
+	leader        bus.KeyValue
+	before, after func(key string)
 }
 
 func (kv *afterLeaderKV) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
+	if kv.before != nil {
+		kv.before(key)
+	}
 	entry, err := kv.leader.NewestFromLeader(ctx, key)
 	if kv.after != nil {
 		kv.after(key)

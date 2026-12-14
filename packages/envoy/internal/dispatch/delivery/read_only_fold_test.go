@@ -608,7 +608,7 @@ func TestTheReadOnlyFoldAnswersAsTheWritersPath(t *testing.T) {
 			}
 			questions := foldQuestions(t, history.steps)
 			for _, stored := range wants[history.name] {
-				question := foldQuestion{read: "HeadStoredAt", args: []string{stored.repo, stored.commit}}
+				question := foldQuestion{read: "HeadStoredAt", args: []string{stored.repo, stored.commit, foldIssue}}
 				if !slices.ContainsFunc(questions, func(asked foldQuestion) bool { return asked.String() == question.String() }) {
 					questions = append(questions, question)
 				}
@@ -629,10 +629,10 @@ func TestTheReadOnlyFoldAnswersAsTheWritersPath(t *testing.T) {
 				}
 			}
 			for _, stored := range wants[history.name] {
-				question := foldQuestion{read: "HeadStoredAt", args: []string{stored.repo, stored.commit}}
+				question := foldQuestion{read: "HeadStoredAt", args: []string{stored.repo, stored.commit, foldIssue}}
 				for path, answers := range map[string]map[string]string{"the read-only read": got, "the writer's path": want} {
-					if answers[question.String()] != fmt.Sprint(stored.want) {
-						t.Errorf("%s: %s answered %s, want %t", question, path, answers[question.String()], stored.want)
+					if stored := fmt.Sprintf("stored %t,", stored.want); !strings.HasPrefix(answers[question.String()], stored) {
+						t.Errorf("%s: %s answered %s, want %s", question, path, answers[question.String()], stored)
 					}
 				}
 			}

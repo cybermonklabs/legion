@@ -503,7 +503,7 @@ func placedDerived(result displaymodel.CheckResult) displaymodel.CheckResult {
 // every reader of it in this package uses (verificationRolePredicate).
 func verificationOf(ctx context.Context, q queryer, issue string) (model.Artifact, bool, error) {
 	artifact, err := docs.ScanArtifact(q.QueryRow(ctx, `
-		select `+docs.ArtifactColumns+` from artifacts
+		select `+docs.ArtifactColumns+` from artifacts`+docs.ArtifactDeletionJoin+`
 		where issue_key = $1 and `+verificationRolePredicate+`
 		limit 1`, issue))
 	if errors.Is(err, pgx.ErrNoRows) {
