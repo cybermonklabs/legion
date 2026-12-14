@@ -8,8 +8,7 @@
 # naming a test no target of a unit holds, and lists a test the head deleted with its reason.
 #
 # The fixtures under testdata/coverage-list/ (not testdata/coverage/, a name .gitignore leaves out)
-# are captured from the real systems and trimmed (no file over 100 KB; each file's lines are the
-# captured ones, a subset):
+# are derived from the real systems and trimmed (no file over 100 KB):
 #   run/  a merge-group run of ci.yaml before Bazel chose the jobs' work:
 #         jobs-steps.json   `gh api 'repos/cybermonklabs/legion/actions/runs/46755317678/jobs?
 #                           filter=latest&per_page=100' --paginate`, six of its jobs' objects whole,
@@ -43,8 +42,8 @@
 #         two legs of text-checks, each bep.json cut to its started event, its
 #         canonical command line and its testResult events (the text-checks leg's for six of its
 #         targets); units.json, text-checks' units as `bazel/bazel-select.sh units` printed them;
-#         query.jsonl, `bazel query --output=streamed_jsonproto` of those targets at the head, each
-#         rule cut to its name, rule class, srcs, data and args.
+#         query.jsonl, streamed Bazel query records of those targets, each rule cut to its name,
+#         rule class, srcs, data and args.
 # The checkouts each case reads (go.mod files, Go and Python test files, .bazelrc, ci.yaml) are
 # written here by hand, under $TMPDIR (mktemp -d honours it), never /tmp by name. A stand-in Bazel
 # answers the one query --from-bep asks from query.jsonl, so nothing here reaches Bazel or the

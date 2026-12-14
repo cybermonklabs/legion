@@ -843,8 +843,8 @@ func TestAnUpgradedMergeNamesOnlyAMergerOfItsOwnVisit(t *testing.T) {
 // end. It is what the readers of the phase's role in steps.go answer for admitted: startAgent,
 // upgradedStart and endOfTransition read the walk's ending role (Walk.endingRole), which is
 // RoleFor everywhere but a stored plan's step, and upgradedStart's one read of phase.RoleFor
-// (internal/textcheck's roleForReaders) is the retro's role at merging. startAgent and
-// upgradedStart are never asked there, and endOfTransition's answer is read by no end.
+// is the retro's role at merging. startAgent and upgradedStart are never asked there, and
+// endOfTransition's answer is read by no end.
 func TestAnIssueAtAdmittedRunsNoStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
