@@ -152,8 +152,9 @@ func TestAHealthyRoomUnderWritesIsNeverRefused(t *testing.T) {
 	enough := make(chan struct{})
 	haveEnough := sync.OnceFunc(func() { close(enough) })
 	var readers sync.WaitGroup
-	// A wait below that gives up still stops the readers, the peer and the writer, and joins them
-	// before the server closes, so none of them dials or reads on past the test.
+	// When a wait below gives up, this cleanup tells the readers, the peer and the writer to stop,
+	// and then asks once whether they have, in that order: the give-up leaves only the binary's
+	// last 30 s, so it cannot wait for them, and the first still running fails the test by name.
 	testcleanup.Add(t, func() {
 		haveEnough()
 		stopPeerAndWriter()
@@ -501,8 +502,9 @@ func TestTheUpdateObserverNeverRendersAWriteHalfWay(t *testing.T) {
 		}
 	}
 	writers.Add(3)
-	// A wait below that gives up still stops the writers and joins them before the service
-	// closes.
+	// When a wait below gives up, this cleanup tells the writers to stop and asks once whether they
+	// have: the give-up leaves only the binary's last 30 s, so it cannot wait for them, and writers
+	// still running fail the test by name.
 	testcleanup.Add(t, func() {
 		haveEnough()
 		testwait.Returns(t, "the two peers and the projector to stop", writers.Wait)
