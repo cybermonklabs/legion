@@ -67,8 +67,8 @@ func TestNoAddressOutsideTheSandboxAnswers(t *testing.T) {
 // The sandbox shows the host's files read-only, and a read-only mount stops no connect() on a
 // socket. Through these the test would reach past its network namespace: Docker's daemon runs
 // containers on the network, the system bus and systemd-resolved resolve names, and Postgres's
-// socket is a job's server. .bazelrc's --config=ci-sandbox, which CI's jobs run under, blocks each
-// in the sandbox.
+// socket is a job's server. CI's sandbox options (.github/actions/setup-bazel/sandbox.bazelrc)
+// block each in the sandbox.
 func TestNoSocketOfTheHostAnswers(t *testing.T) {
 	for _, path := range []string{
 		"/run/docker.sock",

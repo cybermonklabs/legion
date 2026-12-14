@@ -334,15 +334,6 @@ def bazelrc_configs():
     return names
 
 
-def setup_bazel_configs():
-    """The configs setup-bazel turns on for every Bazel command of a job: each --config its run:
-    steps write into ~/.bazelrc (ci-sandbox, which it writes once the job has a user namespace)."""
-    path = Path(".github/actions/setup-bazel/action.yml")
-    if not path.is_file():
-        return set()
-    return set(re.findall(r'echo "[a-z]+ --config=([A-Za-z0-9_.-]+)" >> "\$HOME/\.bazelrc"', path.read_text()))
-
-
 # --- what a job's steps read ------------------------------------------------------------------
 
 TOKEN = re.compile(r"[A-Za-z0-9_.@%+/-]+")
@@ -603,7 +594,7 @@ def every_job_has_a_class():
                     problems.append(f"{name}/{unit}: its pattern {pattern} fails: {error}")
                 elif not found:
                     problems.append(f"{name}/{unit}: its pattern {pattern} matches no {what}")
-    for config in sorted(configs - {"ci"} - setup_bazel_configs() - named):
+    for config in sorted(configs - {"ci"} - named):
         problems.append(f".bazelrc: no bazel-test step of a unit names the config {config} in its flags, so no job runs the tests it builds")
 
 
