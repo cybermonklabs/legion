@@ -767,9 +767,9 @@ type Admission struct {
 // AdmissionRankView is the same rank object the admission pass publishes.
 type AdmissionRankView = record.AdmissionRank
 
-// BlockedIssue is one issue of Blocked and the issues it waits on that are not done. It is
-// record.BlockedIssue: the state's `blocked` and a tick controller notice's are the same list
-// read two ways, and the row is declared once, under both.
+// BlockedIssue is one issue of Blocked and the issues it waits on that have neither merged their
+// work nor reached done. It is record.BlockedIssue: the state's `blocked` and a tick controller
+// notice's are the same list read two ways, and the row is declared once, under both.
 type BlockedIssue = record.BlockedIssue
 
 // HeldIssue is one issue of Held: the issue, the one word for why nothing of it runs, and the

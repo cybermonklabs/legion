@@ -146,7 +146,7 @@ Each round tests a large pull request whole again; one failure holds all the wor
 It can also conflict with the default branch.
 Many small pull requests each cost a workspace, an admission wait, review, CI, a queue wait and a deploy.
 They can conflict with each other, and dependent slices run in sequence.
-A child may wait on a sibling's merge in the same repository: link it to that sibling before you release it, and Legion holds it until the sibling is `done`.
+A child may wait on a sibling's merge in the same repository: link it to that sibling before you release it, and Legion holds it until the sibling's work has merged into the default branch, or the sibling is `done`.
 Give the link with `--blocked-by <sibling>` on the `dispatch issue` that files the child, or with `dispatch issue blocker add` for a child that exists.
 
 **Each child gets an architect of its own.** When the daemon starts a child's first phase, it also
@@ -384,13 +384,18 @@ stands. When its retro starts, a parent with a live binding takes a slot again b
 can be claimed.
 
 A wait on another issue in a phase that keeps a slot is the exception: a started issue that Dispatch shows
-blocked by an issue that is not `done`, or whose own first phase waits on an open child under
-it, holds no admission slot.
+blocked by an issue that has neither merged its work nor reached `done`, or whose own first phase
+waits on an open child under it, holds no admission slot.
+A blocker has merged its work when none of its pull requests is open and one of them merged into
+the default branch of its repository, after the blocker last left `done`.
+Once a started issue has seen its blocker's work merged, a later pull request or reopen of that
+blocker takes no slot from it.
 The daemon takes its slot back and puts the issue in the waiting line within its band of Dispatch's delivery rank, among the issues whose work came back, oldest first.
 When the daemon sees the wait end, the issue can take a free slot again.
 It waits behind earlier bands and ahead of the new starts in its own band.
-The daemon sees a blocker in the same project close as a live event.
-It sees a blocker in another project close only at its periodic turn's re-read:
+The daemon sees a blocker whose pull requests it records merge, and a blocker in the same project
+close, as a live event.
+It sees any other blocker merge or close only at its periodic turn's re-read:
 the first turn comes about a minute after the daemon starts,
 then one every `controller_wake_interval_seconds`, an hour by default.
 Three started issues keep their slot although a wait
@@ -398,7 +403,7 @@ names them: a root in `awaiting_person`; a root at `admitted` whose design gate 
 opened, whose architect is writing the design; and a root that arrived from another tree
 carrying the row it held there, which the line starts whatever its links say.
 Such a wait is a wait by design, in any project, when nothing in the issue's own tree moves it:
-a `blocked_by` link to an issue that is not `done`, in another project or in this one, run by a
+a `blocked_by` link to an issue that has neither merged its work nor reached `done`, in another project or in this one, run by a
 Legion tree or by none, or an open child the daemon has released into the tree and runs.
 A wait on an open child the architect filed and has not released is not one, because releasing
 that child is the tree's own work.

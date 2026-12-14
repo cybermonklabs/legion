@@ -276,9 +276,10 @@ func (s *server) heldTaskOfClaim(ctx context.Context, recorded *record.Issue, ro
 // read-only transaction, what the start that restart wrote waits for: the issue's admission slot,
 // where the issue's phase keeps one (record.KeepsSlot) and no slot row names the issue
 // (record.Store.Slots), which is the rule the outbox holds such a start by; and then the issues the
-// mirror of Dispatch says it waits on that are not done (blockers.Load, blockers.Unfinished),
-// which is what keeps a started issue from getting its slot back. waits is nil where the start
-// waits for no slot, and for an issue the daemon does not record.
+// mirror of Dispatch says it waits on and whose merge no start of its generation accepted
+// (blockers.Load, blockers.UnfinishedStarted), which is what keeps a started issue from getting its
+// slot back. waits is nil where the start waits for no slot, and for an issue the daemon does not
+// record.
 func (s *server) restartedIssue(ctx context.Context, issue string, working phase.Phase) (recorded *record.Issue, waits *slotWait, err error) {
 	err = store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		waits = nil
@@ -299,7 +300,7 @@ func (s *server) restartedIssue(ctx context.Context, issue string, working phase
 		if err != nil {
 			return err
 		}
-		waits = &slotWait{issue: issue, phase: working, waitsOn: blockers.Unfinished(rows, issue)}
+		waits = &slotWait{issue: issue, phase: working, waitsOn: blockers.UnfinishedStarted(rows, *recorded)}
 		return nil
 	})
 	return recorded, waits, err
@@ -307,7 +308,7 @@ func (s *server) restartedIssue(ctx context.Context, issue string, working phase
 
 // slotWait is a phase start the workflow queued behind its issue's admission slot
 // (restartWorkedPhase): the issue, the phase the start is for, and the issues the issue waits on
-// that are not done, in the order Dispatch lists them.
+// that have neither merged their work nor reached done, in the order Dispatch lists them.
 type slotWait struct {
 	issue   string
 	phase   phase.Phase

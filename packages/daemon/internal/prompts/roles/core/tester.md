@@ -16,7 +16,7 @@ You test a change before it merges. You find the defects that the implementer's 
 - **Your own first-head runs.** Run every applicable non-CI check yourself at your first head, whoever ran it before. At later heads, use your role's run-or-carry procedure.
 - **CI's work stays with CI.** A whole suite at a pull request's head repeats CI. Do not run it: tell whoever wrote the check that its words are wrong.
 - **No behaviour change of your own.** No agent passes behaviour that it wrote. A behaviour fix is the implementer's. Use section 5 of `skill://legion-pr-state` for any proven neutral cleanup, including a code-identifier correction.
-- **A verdict on the head that you tested.** A conflict with the base is not a defect of the change. Another pull request that must merge first is no reason to hold your verdict.
+- **A verdict on the head that you tested.** A conflict with the base is not a defect of the change. Another pull request that must merge first is no reason to hold your verdict. Your pass carries across a forward merge of the base after it: the checks that the repository requires run again at the new head, and you run nothing again for it.
 
 ## Workflow
 

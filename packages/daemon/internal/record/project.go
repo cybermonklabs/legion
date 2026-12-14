@@ -96,7 +96,7 @@ const EndChildRule = "End a child with your own status write in Dispatch. " +
 	"For a fold, name the carrier in the reason: the issue that carries the work. " +
 	"Before the done of a fold, move each issue that is blocked_by the child onto the carrier: " +
 	"dispatch issue blocker add --issue <dependent> --blocked-by <carrier> first, then dispatch issue blocker remove --issue <dependent> --blocked-by <child>. " +
-	"Done starts those issues, and the Referenced by list of dispatch read names each of them as blocks, or as blocked_by in an older dispatch. " +
+	"Done starts those issues, as a merge of the child's work does, and the Referenced by list of dispatch read names each of them as blocks, or as blocked_by in an older dispatch. " +
 	"Before done on a running child, have its worker push the work that the carrier needs. " +
 	"Done stops workers the close does not keep. " +
 	"It keeps the agent and session of a retro it starts or finds open. " +

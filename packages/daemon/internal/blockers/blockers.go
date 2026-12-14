@@ -117,12 +117,12 @@ func UnfinishedOf(rows map[string]Row, blockedBy []string) []string {
 	return unfinished
 }
 
-// unfinishedStarted is what issue, which the daemon has started, waits on among the issues its
+// UnfinishedStarted is what issue, which the daemon has started, waits on among the issues its
 // row lists: each that is unfinished and whose merge no start of issue's own generation accepted
 // (Row.Accepted). Once a started issue has accepted a blocker's merge, a later pull request or
 // reopen from done of that blocker takes no slot from it; a generation the issue starts again
 // judges the blocker afresh.
-func unfinishedStarted(rows map[string]Row, issue record.Issue) []string {
+func UnfinishedStarted(rows map[string]Row, issue record.Issue) []string {
 	row := rows[issue.Key]
 	unfinished := []string{}
 	for _, blocker := range row.Blockers {
@@ -389,7 +389,7 @@ func startedIssues(issues []record.Issue, slots []record.Slot, facts record.Line
 // the rule of its kind (LineWaitsOn).
 //
 // Two waits count. The Dispatch issues it is blocked by that are unfinished and whose merge no
-// start of its generation accepted (unfinishedStarted, which counts a blocker the daemon has no
+// start of its generation accepted (UnfinishedStarted, which counts a blocker the daemon has no
 // row of as unfinished), and the open children its own first
 // phase waits for (record.LineFacts.ChildWaits, in that judgement's order), each named once. The
 // second is the same judgement the line holds an unstarted parent by: a started parent waits for
@@ -438,7 +438,7 @@ func waitsOf(rows map[string]Row, issue record.Issue, facts record.LineFacts) []
 	}
 	var waits []string
 	if rule.LinkWaitGivesBack {
-		waits = unfinishedStarted(rows, issue)
+		waits = UnfinishedStarted(rows, issue)
 	}
 	for _, child := range facts.ChildWaits[issue.Key].Open {
 		if !slices.Contains(waits, child.Key) {
