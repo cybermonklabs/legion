@@ -197,7 +197,7 @@ func (s *Postgres) DispatchIssuesOf(ctx context.Context, tx pgx.Tx, keys []strin
 					) source) named on true
 				left join pull_requests p on lower(p.repo) = lower(named.repo) and p.number = named.number
 				where r.key = i.key group by r.key),
-			t.history_known, t.reopened_at, t.attributed is not null
+			t.history_known, t.reopened_at, t.attributed
 		from dispatch_issues i left join dispatch_claims c on c.key = i.key left join blocker_merges m on m.issue = i.key
 			left join blocker_tracks t on t.issue = i.key
 		where i.key = any(array(
@@ -213,20 +213,21 @@ func (s *Postgres) DispatchIssuesOf(ctx context.Context, tx pgx.Tx, keys []strin
 		var row DispatchIssueRow
 		var readAt, reopened, trackReopened *time.Time
 		var known, historyKnown, trackHistory *bool
-		var attributionKnown bool
 		var seq *int64
-		var pulls, accepted, recorded []byte
+		var pulls, accepted, recorded, attributed []byte
 		if err := rows.Scan(&row.Key, &row.Project, &row.Status, &row.Blockers, &row.Seq, &row.ClaimedBy, &row.ClaimSeq, &row.Parent, &row.Labels, &row.Rank,
-			&readAt, &known, &pulls, &historyKnown, &reopened, &seq, &accepted, &recorded, &trackHistory, &trackReopened, &attributionKnown); err != nil {
+			&readAt, &known, &pulls, &historyKnown, &reopened, &seq, &accepted, &recorded, &trackHistory, &trackReopened, &attributed); err != nil {
 			return nil, fmt.Errorf("read the Dispatch mirror of %v: %w", keys, err)
 		}
-		if recorded != nil {
-			row.Merge, err = recordedMerge(row.Key, recorded, trackHistory != nil && *trackHistory, trackReopened, attributionKnown)
-		} else {
-			row.Merge, err = scanBlockerMerge(row.Key, readAt, known, pulls, historyKnown, reopened, seq)
-		}
+		stored, err := scanBlockerMerge(row.Key, readAt, known, pulls, historyKnown, reopened, seq, trackReopened)
 		if err != nil {
 			return nil, err
+		}
+		row.Merge = stored
+		if recorded != nil {
+			if row.Merge, err = recordedMerge(row.Key, recorded, attributed, trackHistory != nil && *trackHistory, trackReopened, stored); err != nil {
+				return nil, err
+			}
 		}
 		if accepted != nil {
 			if err := json.Unmarshal(accepted, &row.Accepted); err != nil {

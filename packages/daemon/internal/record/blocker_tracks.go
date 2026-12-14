@@ -15,7 +15,8 @@ import (
 // pull requests the record holds of it. Status is the issue's status at Seq. HistoryKnown says
 // ReopenedAt, the time of the issue's last move from done to another status (zero for none), is
 // known; AttributionKnown says Attributed, each pull request Dispatch attributes to the issue
-// (Repo and Number alone), is.
+// (its repository, number and the state Dispatch's answer named, which decides a pull request the
+// record holds no row of), is.
 type BlockerTrack struct {
 	Issue            string
 	Seq              int64
@@ -39,7 +40,7 @@ func (s *Postgres) PutBlockerTrack(ctx context.Context, tx pgx.Tx, track Blocker
 	if track.AttributionKnown {
 		pulls := make([]map[string]any, 0, len(track.Attributed))
 		for _, pull := range track.Attributed {
-			pulls = append(pulls, map[string]any{"repo": pull.Repo, "number": pull.Number})
+			pulls = append(pulls, map[string]any{"repo": pull.Repo, "number": pull.Number, "state": string(pull.State)})
 		}
 		var err error
 		if attributed, err = json.Marshal(pulls); err != nil {

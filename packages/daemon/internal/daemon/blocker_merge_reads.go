@@ -19,7 +19,8 @@ import (
 // each with what the store holds of it: of a blocker the daemon does not record, whether it has
 // merged its work (readMerge), a done one among them where a started issue lists it with nothing
 // that says whether it merged; of one it records (record.BlockerMerge.Recorded), its history and
-// the pull requests Dispatch attributes to it (readTrack). A blocker the turn first sees done is not
+// the pull requests Dispatch attributes to it (readTrack), and from GitHub each pull request of it
+// the record holds no row of (readOutsideTheRecord). A blocker the turn first sees done is not
 // read: done finishes it, and if a started issue lists it, the next turn reads it as a done one
 // (record.BlockerMerge.Done). Each is read from Dispatch's answer of
 // it: the turn's own single read where it made one (issues), else one read of the issue the turn
@@ -56,6 +57,9 @@ func (w *workflowRuntime) readMerges(ctx context.Context, stored []record.Blocke
 			if track, ok := w.readTrack(ctx, held.Issue, issue); ok {
 				tracks = append(tracks, track)
 			}
+			if outside, ok := w.readOutsideTheRecord(ctx, held); ok {
+				merges = append(merges, outside)
+			}
 			continue
 		}
 		merges = append(merges, w.readMerge(ctx, held, issue))
@@ -63,17 +67,38 @@ func (w *workflowRuntime) readMerges(ctx context.Context, stored []record.Blocke
 	return merges, tracks
 }
 
+// readOutsideTheRecord is the turn's read from GitHub of each pull request of held, a blocker the
+// daemon records, that its record holds no row of (record.BlockerPullRequest.Read): one Dispatch
+// attributes to the issue, or one a link names whose own read has not landed. No event of the
+// daemon's keeps such a pull request current, so the turn reads it while an issue waits on the
+// blocker, and its read is what says which branch a merge of it went into (blockers.workMerged).
+// The read answers the merge read the store keeps of the blocker, which holds those pull requests
+// alone: the record answers for every other. A blocker with none is no read.
+func (w *workflowRuntime) readOutsideTheRecord(ctx context.Context, held record.BlockerMerge) (record.BlockerMerge, bool) {
+	merge := record.BlockerMerge{Issue: held.Issue, ReadAt: w.clockNow(), Known: true, HistoryKnown: true}
+	for _, pull := range held.PullRequests {
+		if !pull.Read && pull.State != "" {
+			continue
+		}
+		merge.PullRequests = append(merge.PullRequests, w.readBlockerPullRequest(ctx, held, record.BlockerPullRequest{Repo: pull.Repo, Number: pull.Number}))
+	}
+	return merge, len(merge.PullRequests) > 0
+}
+
 // readTrack is the turn's read of the history and the attributed pull requests of key, a blocker
 // the daemon records, from issue, Dispatch's answer of it, and its event log (intake.BlockerReopenedAt).
 // An answer that is no read of the issue gives nothing; one that names no pull request leaves the
-// attribution unknown, and an event log that cannot be read the history.
+// attribution unknown, and an event log that cannot be read the history. The state Dispatch names
+// rides with the pull request: it is all the daemon knows of one its record holds no row of until
+// the turn reads that pull request from GitHub (readOutsideTheRecord).
 func (w *workflowRuntime) readTrack(ctx context.Context, key string, issue dispatch.Issue) (record.BlockerTrack, bool) {
 	if issue.LastSeq == 0 {
 		return record.BlockerTrack{}, false
 	}
 	track := record.BlockerTrack{Issue: key, Seq: issue.LastSeq, Status: issue.Status, AttributionKnown: issue.PullRequestKnown}
 	if issue.PullRequest != nil {
-		track.Attributed = []record.BlockerPullRequest{{Repo: issue.PullRequest.Repo, Number: issue.PullRequest.Number}}
+		track.Attributed = []record.BlockerPullRequest{{Repo: issue.PullRequest.Repo, Number: issue.PullRequest.Number,
+			State: record.PullRequestState(issue.PullRequest.State)}}
 	}
 	events, err := w.dispatch.EventsAfter(ctx, key, 0)
 	if err == nil {

@@ -148,7 +148,9 @@ func finished(rows map[string]Row, blocker string) bool {
 // reopen, a merge into another branch and a close with no merge end no wait and hold none. Every
 // fact the read did not get holds the wait: no read at all, a Dispatch that named no pull request
 // of the issue, an event log not read, and a pull request whose state, base, default branch or
-// merge time is unread.
+// merge time is unread. The one exception is a merge Dispatch's attribution answer alone shows
+// (record.BlockerPullRequest.Read): it names no branch, so that merge ends no wait, while the
+// pull request holds none either, being no longer open.
 func workMerged(merge *record.BlockerMerge) bool {
 	if merge == nil || !merge.Known || !merge.HistoryKnown {
 		return false
@@ -158,6 +160,9 @@ func workMerged(merge *record.BlockerMerge) bool {
 		switch pull.State {
 		case record.PullRequestClosed:
 		case record.PullRequestMerged:
+			if pull.Read && pull.Base == "" {
+				continue
+			}
 			if pull.Base == "" || pull.DefaultBranch == "" || pull.MergedAt.IsZero() {
 				return false
 			}
