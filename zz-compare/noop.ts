@@ -1075,7 +1075,7 @@ export function plainMoveAt(
   const decision = newlineChoice(model, move, parse);
   if (decision === undefined) return text;
   const form = decision.form === undefined ? decision.structural
-    : newlineFormAt(decision.structural, decision.form, formRunLines(model, decision.operation, decision.structural))!;
+    : newlineFormAt(decision.structural, decision.form, formRunLines(model, decision.operation, decision.structural, parse))!;
   return form.text;
 }
 
@@ -2764,9 +2764,16 @@ function relevantRuns(
  *  words of a run given a blank line here or of an affected unit, where the box reads that line as
  *  a block of its own and check 2 does not keep it absorbed, again for each run so added (plans
  *  v214 and v215). No run gets one whose top is the empty marker's line, whose blank line is form
- *  2's; or stands directly under that line as the first block of the marker's item, which a blank
- *  line would end before it; or is a line that check 2 keeps absorbed. */
-function formRunLines(model: KeyModel, operation: NewlineDecision["operation"], form: NewlineForm): number[] {
+ *  2's; or stands directly under that line as the first block of the marker's item, or under the
+ *  marker line of any other empty item as its first block in the box's reading of the form, which
+ *  a blank line would end before its blocks (table v41 line 37); or is a line that check 2 keeps
+ *  absorbed. */
+function formRunLines(
+  model: KeyModel,
+  operation: NewlineDecision["operation"],
+  form: NewlineForm,
+  parse: (text: string) => MdNode
+): number[] {
   const { reading } = model;
   const item = reading.items[model.touched[0]];
   const emptied = operation === "O6" || operation === "O7" ? reading.sourceLines[item.startLine] : undefined;
@@ -2785,11 +2792,23 @@ function formRunLines(model: KeyModel, operation: NewlineDecision["operation"], 
   const added: number[] = [];
   // A task's box holds the new item open past a blank line; only an empty marker line ends there.
   const boxed = form.markerLine !== undefined && /\[[ xX]\][ \t]*$/.test(form.text.split("\n")[form.markerLine]);
+  // The form's lines that stand directly under the marker line of an item whose marker line holds
+  // nothing past its marker, as the first block of that item, in the box's reading of the form.
+  const formReading = boxReadingOf(form.text, parse);
+  const formBoxLines = formReading.text.split("\n");
+  const formBoxStarts = lineStarts(formReading.text);
+  const underEmpty = new Set(formReading.items.flatMap((each) => {
+    const first = each.node.children?.[0]?.position?.start.offset;
+    const marker = formReading.sourceLines[each.startLine];
+    const below = first === undefined ? undefined : formReading.sourceLines[lineOf(formBoxStarts, first)];
+    const bare = formBoxLines[each.startLine].slice(each.markerIndex + each.token.length).trim() === "";
+    return marker !== undefined && below === marker + 1 && bare ? [below] : [];
+  }));
   const add = (run: number) => {
     if (blanked.has(run) || absorbed.has(run)) return;
     const line = form.sources.indexOf(run);
     const heldFirst = form.markerLine !== undefined && !boxed && line === form.markerLine + 1 && firstBlock?.kind === "item" && firstBlock.line === run;
-    if (line < 0 || line === form.markerLine || run === emptied || heldFirst) return;
+    if (line < 0 || line === form.markerLine || run === emptied || heldFirst || underEmpty.has(line)) return;
     blanked.set(run, line);
     added.push(run);
   };
@@ -3415,7 +3434,7 @@ function newlineChoice(model: KeyModel, move: PlainMove, parse: (text: string) =
       return { form: undefined, operation, refusal, result: base, structural };
     }
   }
-  const runLines = formRunLines(model, operation, base);
+  const runLines = formRunLines(model, operation, base, parse);
   const candidates = operation === "O6" || operation === "O7" ? [1, 3] as const : [1, 2, 3, 4] as const;
   const rejected: { form: number; failure: ReadBackRefusal; frame: boolean }[] = [];
   let typed: ReadBackRefusal | undefined;

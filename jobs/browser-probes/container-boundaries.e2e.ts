@@ -1474,16 +1474,31 @@ async function measureOutlineKey(field: Locator, workload: OutlineWorkload, coun
   return reading;
 }
 
+/** The answer to `key` at the 90th percentile, the statistic of LINUX-2406's R2 (table v41 line
+ *  46): ten presses, each on a fresh text of `workload`'s shape at `count`, and the ninth time in
+ *  order. All ten times are logged with it. */
+async function measureOutlineKeyTen(field: Locator, workload: OutlineWorkload, count: number, key: OutlineKey) {
+  const times: number[] = [];
+  for (let press = 0; press < 10; press++) {
+    const reading = await measureOutlineKey(field, workload, count, key, `${key === "Enter" ? "a" : "b"} ${crypto.randomUUID()}`);
+    times.push(reading.elapsedMs);
+  }
+  const ninth = [...times].sort((a, b) => a - b)[8];
+  console.log("OUTLINE_KEY_P90 " + JSON.stringify({ workload: workload.name, count, key, times, ninth }));
+  return ninth;
+}
+
 for (const topics of [20, 40, 80]) {
   for (const key of ["Enter", "Tab"] as const) {
     const claim = topics === 40 ? "within 200 ms" : "observation";
     // SLOW(>=2s): Seeds and warms a real textarea before measuring only the trusted key response.
     test(`outline key response ${claim}: ${topics} topics, ${key}`, async ({ page }) => {
+      test.slow();
       const world = await seedWritingBoxes();
       const { field } = await openBox(page, world, "comment");
       await warmOutline(field, topicOutline);
-      const reading = await measureOutlineKey(field, topicOutline, topics, key);
-      if (topics === 40) expect(reading.elapsedMs).toBeLessThanOrEqual(200);
+      const ninth = await measureOutlineKeyTen(field, topicOutline, topics, key);
+      if (topics === 40) expect(ninth).toBeLessThanOrEqual(200);
     });
   }
 }
@@ -1492,10 +1507,11 @@ for (const topics of [20, 40, 80]) {
   for (const key of ["Enter", "Tab"] as const) {
     // SLOW(>=2s): Gives each old-client sample the current client's fresh page and two-key warm-up.
     test(`outline key response baseline observation: ${topics} topics, ${key}`, async ({ page }) => {
+      test.slow();
       const world = await seedWritingBoxes();
       const { field } = await openBox(page, world, "comment");
       await warmOutline(field, topicOutline);
-      await measureOutlineKey(field, topicOutline, topics, key);
+      await measureOutlineKeyTen(field, topicOutline, topics, key);
     });
   }
 }
@@ -1503,21 +1519,22 @@ for (const topics of [20, 40, 80]) {
 for (const key of ["Enter", "Tab"] as const) {
   // SLOW(>=2s): Seeds and warms a real textarea before measuring only the trusted key response.
   test(`outline key response on alternating chains within 200 ms: 40 copies, ${key}`, async ({ page }) => {
+    test.slow();
     const world = await seedWritingBoxes();
     const { field } = await openBox(page, world, "comment");
     await warmOutline(field, alternatingOutline);
-    const reading = await measureOutlineKey(field, alternatingOutline, 40, key);
-    expect(reading.elapsedMs).toBeLessThanOrEqual(200);
+    expect(await measureOutlineKeyTen(field, alternatingOutline, 40, key)).toBeLessThanOrEqual(200);
   });
 }
 
 for (const key of ["Enter", "Tab"] as const) {
   // SLOW(>=2s): Gives each old-client sample the current client's fresh page and two-key warm-up.
   test(`outline key response on alternating chains, baseline observation: 40 copies, ${key}`, async ({ page }) => {
+    test.slow();
     const world = await seedWritingBoxes();
     const { field } = await openBox(page, world, "comment");
     await warmOutline(field, alternatingOutline);
-    await measureOutlineKey(field, alternatingOutline, 40, key);
+    await measureOutlineKeyTen(field, alternatingOutline, 40, key);
   });
 }
 
@@ -1527,11 +1544,11 @@ for (const inner of ["- -", "1. 1."] as const) {
     for (const key of ["Enter", "Tab"] as const) {
       // SLOW(>=2s): Seeds and warms a real textarea before measuring only the trusted key response.
       test(`outline key response on quoted chains, observation: ${inner}, ${copies} copies, ${key}`, async ({ page }) => {
+        test.slow();
         const world = await seedWritingBoxes();
         const { field } = await openBox(page, world, "comment");
         await warmOutline(field, workload);
-        const salt = crypto.randomUUID();
-        await measureOutlineKey(field, workload, copies, key, salt);
+        await measureOutlineKeyTen(field, workload, copies, key);
         await expect(field).toBeFocused();
       });
     }
