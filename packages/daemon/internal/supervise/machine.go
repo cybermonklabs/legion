@@ -4354,9 +4354,9 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 			return false, nil
 		}
 	case PromptAcked:
-		return m.fenceOutcome(ctx, "PromptAcked", ev.Generation, ev.DeliveryID, ev.Started)
+		return m.fenceOutcome(ctx, "PromptAcked", ev.Generation, ev.DeliveryID, ev.Started, false)
 	case PromptRefused:
-		return m.fenceOutcome(ctx, "PromptRefused", ev.Generation, ev.DeliveryID, ev.Started)
+		return m.fenceOutcome(ctx, "PromptRefused", ev.Generation, ev.DeliveryID, ev.Started, errors.Is(ev.Err, errSendAnswered))
 	case Timer:
 		a, ok := m.timers[ev.Kind]
 		if !ok || a.seq != ev.Seq || ev.Generation != m.claim.Generation || a.deliveryID != ev.DeliveryID ||
@@ -4455,17 +4455,25 @@ func timesADelivery(kind TimerKind) bool {
 // claim (docs/kubernetes.md) never drops the acknowledgement whose copy clears it (copyTurnNews,
 // Delivery.credit).
 //
+// So is the outcome of a send this machine no longer holds that wrote no prompt because an answer
+// reached it first (unsent, errSendAnswered), whatever the row holds: a rebuild forgot the send
+// (giveBackHeld) when the answer's decision met a refused claim write, and the row it read holds
+// no result of that answer. No prompt went out, so the outcome is no transport loss (refused) and
+// nothing of the task follows from it; it is dropped as stale, and the task stays as the rebuild
+// left it. For a send the machine holds, the answer's own mark says as much (sending.resulted).
+//
 // An outcome that passes keeps what its send's start of the working copy answered (keepStarted),
 // whatever outcome: the working copy moved whether or not the prompt went.
-func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uint64, deliveryID string, started *runtime.StartedAt) (bool, error) {
+func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uint64, deliveryID string, started *runtime.StartedAt, unsent bool) (bool, error) {
 	own := m.send != nil && m.send.id == deliveryID && m.send.generation == generation
 	resulted := own && m.send.resulted
 	if own {
 		m.send = nil
 	}
+	forgotUnsent := unsent && !own
 	p := m.claim.Pending
 	ran := p != nil && p.ID == deliveryID && !p.ConfirmedAt.IsZero() && p.Ran
-	if !resulted && !ran && generation == m.claim.Generation && pendingID(p) == deliveryID {
+	if !resulted && !ran && !forgotUnsent && generation == m.claim.Generation && pendingID(p) == deliveryID {
 		m.keepStarted(started)
 		return true, nil
 	}
@@ -4478,6 +4486,8 @@ func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uin
 		m.dropStale(event, "generation", fmt.Sprint(generation), fmt.Sprint(m.claim.Generation))
 	case ran:
 		m.dropStale(event, "result", deliveryID, "ran")
+	case forgotUnsent:
+		m.dropStale(event, "answered", deliveryID, pendingID(p))
 	default:
 		m.dropStale(event, "delivery", deliveryID, pendingID(p))
 	}

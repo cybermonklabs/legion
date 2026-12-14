@@ -2482,8 +2482,8 @@ func (m *Machine) streaming(ctx context.Context, conn runtime.Conn) (streaming, 
 // a result reporting the turn that prompt ran — one whose wait ran out, or whose turn the daemon
 // matched to no prompt — confirms the task and, in an idle claim, retires it. So the send asks
 // once more just before its prompt is written (answeredBeforePrompt), and one an answer reached
-// writes none; while the machine still holds the send, its outcome (errSendAnswered) is moot at
-// the fence (fenceOutcome).
+// writes none; its outcome (errSendAnswered) is moot at the fence (fenceOutcome), whether or not
+// the machine still holds the send.
 //
 // The news of the approved design this prompt carries is the pending delivery's own (d.News, as
 // sendPending's render and currentWorkingCopy left it), and nothing keeps a second copy of it:

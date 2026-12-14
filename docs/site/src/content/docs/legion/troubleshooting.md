@@ -2034,7 +2034,9 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   prompt of the task made moot while the send was still starting, marking or adopting the working
   copy. The daemon writes no prompt and follows that answer: a result whose turn ran the task
   confirms it, and a refusal, a result with no turn or a provider error sends the task again under
-  a new id. Nothing to do.
+  a new id. Where a refused claim write rebuilt the machine in between, the send's outcome is the
+  Warn line `supervise: dropped a stale event` with `fence=answered`, and no send failure is
+  counted. Nothing to do.
 - **`supervise: the agent's busy answer records the claim working; its task waits for the end of
   the turn the agent is in`** at Info, with the `delivery` and the prompts still `outstanding`, is
   Oh My Pi answering a prompt with `Agent is already processing`: at the send, after its

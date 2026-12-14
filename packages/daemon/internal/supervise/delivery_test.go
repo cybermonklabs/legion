@@ -2102,6 +2102,55 @@ func TestAnEarlierPromptsResultWhileTheResendAdoptsLeavesThatPromptUnsent(t *tes
 	}
 }
 
+// The same road, where the store refuses the write of the result's mark (Delivery.Ran): the
+// decision ends by building the machine again over the row (settleRefusal), which forgets the
+// send still adopting (giveBackHeld) and holds the task confirmed with no result of it. The send
+// then writes no prompt (errSendAnswered), and its outcome is of a send the machine no longer
+// holds. No prompt went out, so the outcome is no transport loss, records no send failure and
+// leaves the task as the rebuild left it.
+func TestASendAnAnswerMadeMootIsNoTransportLossAfterARefusedWriteForgetsIt(t *testing.T) {
+	t.Parallel()
+	h, gated, handle := adoptionGatedReady(t)
+
+	handle(RequestDeliver{Claim: testToken, Task: "implement the plan", Phase: phase.Implementing, Generation: 7})
+	waitFor(t, "the first send's adoption", gated.entered)
+	gated.release <- struct{}{}
+	h.m.Wait()
+	first := h.wantPrompts(1)[0].DeliveryID
+	h.advance(testRPC) // the first prompt's turn does not start in time: the task moves to a new id
+	handle(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Alive, At: h.clock.Now()}})
+	waitFor(t, "the sweep's send's adoption", gated.entered)
+
+	handle(StreamTurnStart{Claim: testToken})
+	handle(StreamTurnEnd{Claim: testToken})
+	h.store.fail("MarkDeliveryRan", checkRefusal())
+	_ = h.m.Handle(h.ctx, StreamPromptResult{Claim: testToken, DeliveryID: first, AgentInvoked: true})
+	h.store.fail("MarkDeliveryRan", nil)
+	if lines := h.logs.lines(RereadLine); len(lines) != 1 {
+		t.Fatalf("lines of the read after the refused write = %v, want one", lines)
+	}
+	rebuilt := h.pending()
+	if rebuilt.ID == first || rebuilt.ConfirmedAt.IsZero() || rebuilt.Ran {
+		t.Fatalf("after the rebuild the claim holds %+v, want the task under its new id, confirmed with no result", rebuilt)
+	}
+
+	gated.release <- struct{}{}
+	h.m.Wait()
+	if lines := h.logs.lines("the prompt was lost to the transport"); len(lines) != 0 {
+		t.Fatalf("lines of a lost prompt = %v, want none: the send wrote no prompt", lines)
+	}
+	p := h.pending()
+	if p.SendFailures != 0 {
+		t.Fatalf("the task records %d send failures, the last %q, want none: the send wrote no prompt", p.SendFailures, p.LastSendError)
+	}
+	if p.ID != rebuilt.ID || !p.ConfirmedAt.Equal(rebuilt.ConfirmedAt) {
+		t.Fatalf("after the send's outcome the claim holds %+v, want %s confirmed at %v as the rebuild left it", p, rebuilt.ID, rebuilt.ConfirmedAt)
+	}
+	if prompts := h.prompts(); len(prompts) != 1 {
+		t.Fatalf("the task was prompted %d times, %+v, want once", len(prompts), prompts)
+	}
+}
+
 // A prompt's turn ends in a provider error, and the store does not take the write of the
 // take-back that moves the task to a new id, so the task keeps the id that prompt carried. The
 // shim answers a prompt it has a record of from that record, without a second turn, so a retry
