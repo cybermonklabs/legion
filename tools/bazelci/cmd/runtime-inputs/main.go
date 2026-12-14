@@ -18,7 +18,7 @@
 // references) starts itself (runtimeinputs.BrowserService). It runs from the checkout's root and
 // reads the environment: BROWSER_IMAGE and BROWSER_CONTAINER_OPTIONS, the shard job's container
 // image and options, and PATH, for the leg's tools. The PostgreSQL server is
-// runtimeinputs.PostgreSQLServerBinaries.
+// runtimeinputs.PostgreSQLServerBinaries. It takes none of the JSON options, which name services.
 //
 // Exit codes: 0 done, 1 a failure, 2 a usage error. Only the lines go to standard output;
 // a failure prints none of them and leaves the --bazelrc file as it was.
@@ -81,6 +81,18 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "runtime-inputs: want one kind, runner, services or browser <lane> (full, pull-request or references); got %q\n%s\n", kinds, usage)
 		return 2
 	}
+	if browserLane {
+		jsonOption := ""
+		flags.Visit(func(f *flag.Flag) {
+			if strings.HasSuffix(f.Name, "-json") {
+				jsonOption = f.Name
+			}
+		})
+		if jsonOption != "" {
+			fmt.Fprintf(stderr, "runtime-inputs: --%s names services for services; browser reads its one service's inputs itself\n%s\n", jsonOption, usage)
+			return 2
+		}
+	}
 	// Under `bazel run` the working directory is the program's runfiles, not the caller's.
 	if writeFile && !filepath.IsAbs(*bazelrc) {
 		fmt.Fprintf(stderr, "runtime-inputs: --bazelrc %q: want an absolute path\n%s\n", *bazelrc, usage)
@@ -109,6 +121,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// browserService reads the inputs of a browser shard's service; tests replace it.
+var browserService = runtimeinputs.BrowserService
+
 // browser returns the service identities of a browser shard of lane.
 func browser(lane string) ([]string, error) {
 	required := func(name string) (string, error) {
@@ -126,7 +141,7 @@ func browser(lane string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	images, settings, err := runtimeinputs.BrowserService(runtimeinputs.Browser{
+	images, settings, err := browserService(runtimeinputs.Browser{
 		Lane:             lane,
 		Root:             ".",
 		Path:             os.Getenv("PATH"),

@@ -91,8 +91,11 @@ For modelled jobs, three steps come before the browser step, "Set up Bazel" (.gi
 The shard and alone jobs run in a `container:`, whose steps the runner gives `runner.temp` as a path under `/__w`; a restore under it hashes another path than the bare fill's save and finds no entry ([Why the caches are at /tmp/legion-bazel](ci-caches.md#why-the-caches-are-at-tmplegion-bazel) cites the runner's and the toolkit's lines).
 Each job's `timeout-minutes` is a ceiling that rises only for a step whose measured maximum the sum below cannot hold otherwise.
 So the rule above stays true through the browser step's bound and not the job's, where the browser step's own longest run allows it.
-The three steps carry no budget of their own, and the job counts each at its maximum over three runs of one tree: a cold one, with no remote cache, as the nightly runs and a fork's run would (49238021681, the nightly dispatched on this change's branch); the tree's first run with the cache, which built the web app and the Go programs (49188747410); and a run of the same tree again, which took every build from the cache (49198445024).
-A budget on each would cost the rule's two-minute floor three times.
+The three steps carry no budget of their own, and the job counts each at its maximum over three runs, none of them at this file's head: a cold one, with no remote cache, as the nightly runs and a fork's run would (49238021681, the nightly dispatched on this change's branch at 5b89b0ce5a1e); and two runs of one earlier tree, 1021c0c3995e, its first with the cache, which built the web app and the Go programs (49188747410), and the same tree again, which took every build from the cache (49198445024).
+In those runs only the shard job published the declared install, so the publish's figures are the shard legs'; the alone, multiprocess, embedder and visual jobs, which publish it since, count it at the shard legs' maximum.
+Since those runs `:web_dist` builds from the declared archive, which its build unpacks whole with `tar -x`, so a run that misses it pays that unpacking inside the data build.
+This file's head reads the publish and the data build of its own jobs in its first runs: the pull request's run reads the embedder job and the pull-request lane's shards, and the first run of the full lane reads the alone, multiprocess and visual jobs; a reading above a figure here re-derives that job's sum.
+A budget on each step would cost the rule's two-minute floor three times.
 
   step                                        cold        first      again      maximum
   Set up Bazel                                2-6 s       15-28 s    18-26 s    28 s
@@ -114,7 +117,7 @@ The browser step's bound is then what the job's ceiling leaves, in whole minutes
 The browser step's longest is the most over the runs its own section reads, 40 green merge-group runs of main (72 alone legs at most 64 s, 18 embedder runs at most 94 s, 18 visual runs at most 130 s) and the runs above.
 Each job sum is the sum its own section writes, with the browser step's bound replaced by the one above and the three steps added at their maxima, 28 + 32 + 296 = 356 s; each job's head comment writes it out.
 A job's `bun install` step, which the publish replaced, stays inside the figure its section counts for the steps without a budget, so each sum counts both, as an upper bound.
-The alone and visual ceilings rose from 18 and 15 minutes to 22 and 17 for the cold data build; the job totals of the cold run were 392 to 567 s for the alone legs and 401 s for visual.
+The alone and visual ceilings rose from 18 and 15 minutes to 22 and 17 for the cold data build, and their `deadline_minutes` in `.github/ci/configurations.json` with them, which the configured planner holds equal to each job's `timeout-minutes`; the job totals of the cold run were 392 to 567 s for the alone legs and 401 s for visual.
 The alone row is chromium-alone's, whose browser step also runs `conversation-large.e2e.ts` and `deep-documents.e2e.ts`, and also the Dismissed timing row: its 367 s, which [the alone job's budget](#alone-budget) derives from the 333 s of job 151060783510 of run 49107222212 and the timing row's thirty-two counted pairs; the other legs' bound stays 3 minutes, from 141 s.
 Its Bazel target, `//packages/dispatch:e2e_chromium_alone`, takes Bazel's `long` timeout, 900 s, above the browser step's 8 minutes, so the step's bound fires first: the target's attempt in run 48960447382 took 273.68 s, and 274 x 1.15 = 315 s passes `moderate`'s 300 s, which the other three alone targets keep ([the alone job's budget](#alone-budget)).
 The multiprocess job's browser step runs the two-builds rows, the dashboard rows and the sign-in row in one target (//packages/dispatch:e2e_multiprocess), so its longest is the sum of the three steps' longest in the sections below: 216 s (the two-builds rows' pod figure with the retention rolls), 202 s and 13 s, 431 s.
@@ -232,6 +235,7 @@ Each modelled job installs the workspace's packages once.
 `bazel run //bazel/tools:publish_bun_checkout` publishes `@bun_checkout`, the canonical archive of `@bun_deps`' install, into the checkout's `node_modules`, for the steps that read it outside Bazel (the contracts build, the API types).
 The data build reads the same install: `//packages/dispatch:web_dist` builds from that archive (`bazel/bun/build.sh`), and the targets that declare the `bun_checkout` tool verify the checkout against it before they run.
 A `bun install` of the job's own would be a second install, since `:e2e_data` reaches `@bun_deps` through `:web_dist` and Bazel fetches a repository to know the digests of an action's inputs even where the action is a hit.
+The dispatch-two-builds workflow's share job publishes it the same way (`.github/workflows/ci-job-dispatch-two-builds.yaml`): its browser unit's cross-build targets take `:e2e_data` too, and its CLI bundle reads the same install.
 The publish took 21 to 32 s in the runs [the Bazel budgets](#bazel-budgets) read, against 4 to 15 s for the `bun install` it replaced, beside which the data build no longer runs a second install.
 
 ## Shard container

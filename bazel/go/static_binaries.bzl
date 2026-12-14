@@ -23,10 +23,14 @@ def _static_binaries_impl(ctx):
     args = ctx.actions.args()
     args.add(output.path)
     executables = []
+    named = {}
     for target, name in ctx.attr.binaries.items():
         executable = target[DefaultInfo].files_to_run.executable
         if executable == None or "/" in name:
             fail("%s: %s must be one executable, named %r with no /" % (ctx.label, target.label, name))
+        if name in named:
+            fail("%s: %s and %s are both named %r; the second would replace the first" % (ctx.label, named[name], target.label, name))
+        named[name] = target.label
         executables.append(executable)
         args.add(name)
         args.add(executable)

@@ -45,6 +45,46 @@ func TestServicesCommandMatchesPythonStdout(t *testing.T) {
 	}
 }
 
+// browser prints what services prints for the maps runtimeinputs.BrowserService returns, from the
+// shard job's environment and the lane it is given.
+func TestBrowserCommandPrintsTheServicesIdentitiesOfItsMaps(t *testing.T) {
+	images := map[string]any{"dispatch-browser": "example/browser@sha256:aaaa"}
+	settings := map[string]any{"dispatch-browser": map[string]any{
+		"container_options": "--user 1001",
+		"tools":             map[string]any{"node": "v1:sha256:bbbb"},
+	}}
+	var read runtimeinputs.Browser
+	saved := browserService
+	browserService = func(b runtimeinputs.Browser) (map[string]any, map[string]any, error) {
+		read = b
+		return images, settings, nil
+	}
+	t.Cleanup(func() { browserService = saved })
+	t.Setenv("BROWSER_IMAGE", "example/browser@sha256:aaaa")
+	t.Setenv("BROWSER_CONTAINER_OPTIONS", "--user 1001")
+
+	imagesJSON, err := inputidentity.Canonical(images)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settingsJSON, err := inputidentity.Canonical(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want, stdout, stderr bytes.Buffer
+	if code := run([]string{"services", "--images-json", string(imagesJSON), "--settings-json", string(settingsJSON)}, &want, &stderr); code != 0 {
+		t.Fatalf("services: exit %d, stderr %q", code, &stderr)
+	}
+	code := run([]string{"browser", "references"}, &stdout, &stderr)
+	if code != 0 || stdout.String() != want.String() || stderr.Len() != 0 {
+		t.Errorf("exit %d, stdout %q, stderr %q; want services' stdout %q", code, &stdout, &stderr, &want)
+	}
+	if read.Lane != "references" || read.Image != "example/browser@sha256:aaaa" || read.ContainerOptions != "--user 1001" ||
+		read.Root != "." || read.PostgreSQLBin != runtimeinputs.PostgreSQLServerBinaries {
+		t.Errorf("BrowserService read %+v", read)
+	}
+}
+
 func TestEmptyServicesAndOptionOrder(t *testing.T) {
 	for _, args := range [][]string{
 		{"services"},
@@ -97,6 +137,7 @@ func TestCommandUsageErrors(t *testing.T) {
 	for _, args := range [][]string{
 		nil, {"other"}, {"runner", "services"}, {"services", "extra"}, {"services", "--unknown"}, {"services", "--services-json"},
 		{"browser"}, {"browser", "nightly"}, {"browser", "full", "references"}, {"references"}, {"runner", "full"},
+		{"browser", "full", "--images-json", "{}"}, {"--services-json={}", "browser", "full"}, {"browser", "references", "--settings-json", "{}"},
 	} {
 		var stdout, stderr bytes.Buffer
 		code := run(args, &stdout, &stderr)
