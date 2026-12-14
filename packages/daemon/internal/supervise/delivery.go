@@ -2152,8 +2152,10 @@ func (m *Machine) RetireStoppedTask(ctx context.Context, p phase.Phase, generati
 // confirmation back and retires it (releaseHold, dropTask), not sent, not served and with no
 // failed send counted; the outbox runs the row again, which then finds no task of look and applies
 // the report's effects. A confirmed task with no hold is left to its turn's end, where settle
-// retires it, or retires it once a let-go or a death has taken its confirmation back (settle's
-// ended-look rule). An unconfirmed task with no send in flight and no held prompt is retired here:
+// retires it. A let-go, a death or a take-back that removes its confirmation first leaves the
+// task of an ended look unconfirmed: sendPending drops it on a claim that sends again
+// (dropLookEnded), and settle's ended-look rule retires it on a suspended or failed claim. An
+// unconfirmed task with no send in flight and no held prompt is retired here:
 // it disarms TimerTurn, clears answeredBusy, answers the restart's question and gives a claim left
 // holding nothing its relaunch record.
 //
