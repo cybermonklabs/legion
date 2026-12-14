@@ -7,7 +7,11 @@ body: |-
   controller gains these writes, even where `controller_p0` was false; no key turns them off in
   this release. A file that still sets the key loads with a warning naming it obsolete; delete the
   key. A rollback to a release before this one keeps the key's old meaning, so set
-  `controller_p0: true` before such a rollback where the controller must keep its P0 writes.
+  `controller_p0: true` before such a rollback where the controller must keep its P0 writes. A
+  controller on the shared `dispatch_token_file` token loses every settings write once Dispatch
+  runs this release, since that token cannot hold the `settings` scope; the deployment's remedy
+  is `dispatch_token_broker: true`, under which the controller writes its own project's five
+  project settings.
 time: 2026-12-11T21:53:17Z
 custom:
   Issue: pr8865

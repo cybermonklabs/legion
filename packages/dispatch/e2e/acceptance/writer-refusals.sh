@@ -2434,7 +2434,8 @@ readonly -a openapi_optional_losers=(
 
 # The settings writes, each "<scope>|<unit>": every write of a setting needs the settings scope at
 # the head, where it needed person or no scope at the base, so each listed unit must gain the
-# scope named, and no other unit may gain one.
+# scope named, and no other unit of an operation at both the base and the head may gain one. An
+# operation only at the head is listed, not compared.
 readonly -a openapi_settings_gains=(
   'settings|PUT /api/v1/projects/{key}/architecture-sources/{owner}/{repo}'
   'settings|DELETE /api/v1/projects/{key}/architecture-sources/{owner}/{repo}'
