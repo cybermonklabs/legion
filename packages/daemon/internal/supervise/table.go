@@ -119,6 +119,11 @@ type StreamAnswered struct {
 // TurnSequence is the sequence of the turn report that names the prompt's turn, 0 where none does
 // (stream.PromptResult): the order of that turn's evidence against the claim's other reports
 // (promptResulted, providerErrored).
+//
+// Generation is the launch the connection that read the result was registered for, as its hello
+// names it, 0 where the stream gives none. A task keeps its id across a death of its process, so a
+// result of the dead process's prompt names the id the relaunched process is sent, and only the
+// launch tells the two apart (fence).
 type StreamPromptResult struct {
 	Claim        claim.Token
 	DeliveryID   string
@@ -132,6 +137,7 @@ type StreamPromptResult struct {
 	Code         string
 	Outcome      runtime.Outcome
 	TurnSequence uint64
+	Generation   uint64
 }
 
 // StreamClosed is the claim's connection closing. It says nothing about the process by itself.
@@ -3264,8 +3270,8 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 		return m.stopAtResult(ctx)
 	}
 	// Only a turn that ran with no provider error completed the task (Machine.ranTask): one that
-	// ended in an error keeps the task owed, under the id it holds now when the take-back's write
-	// did not land, and a send of it still in flight is still the only word on that send.
+	// ended in an error keeps the task owed, and a send of it still in flight is still the only
+	// word on that send.
 	m.ranTask = m.claim.Pending.ID
 	again := m.claim.EndedWork.SentAgain == m.ranTask
 	if again {
