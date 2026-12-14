@@ -541,4 +541,5 @@ export const nonInterruptingSublistJoin: Join = (left, right, parent) => {
   // `sublistOnMarkerLineSchema` hands remark one that holds a block after its empty paragraph as
   // a plain item.
   if (isEmptyMdastParagraph(opening)) return 1;
+  return undefined;
 };

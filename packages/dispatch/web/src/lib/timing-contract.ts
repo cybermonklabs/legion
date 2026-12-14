@@ -224,6 +224,7 @@ export function displayDurationMs(
     return;
   const duration = relayedAt - publishedAt + roundTripMs / 2 + arrivalToDraw;
   if (Number.isFinite(duration)) return duration;
+  return undefined;
 }
 
 export function displayTiming(

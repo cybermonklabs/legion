@@ -143,9 +143,7 @@ export function UnreadMark({ at, corner = false }: { at: string; corner?: boolea
 /** The delivery a reply into this thread inherits: the root's target, in the mode of the
  *  thread's most recent attempt (root or any reply). */
 function threadDelivery(root: MessageConversation): ReplyTarget["thread"] | undefined {
-  if (root.kind !== "targeted-message" || root.root.target === null) {
-    return undefined;
-  }
+  if (root.kind !== "targeted-message" || root.root.target === null) return undefined;
   let last: MessageDelivery | undefined;
   for (const attempt of [
     ...(root.root.deliveries ?? []),
@@ -556,6 +554,7 @@ function storedMentionTitles(
       return;
     const title = written.words.slice(MENTION_SIGN.length).trim();
     if (title !== "" && !titles.has(route.session)) titles.set(route.session, title);
+    return undefined;
   });
   return titles.size === 0 ? undefined : titles;
 }

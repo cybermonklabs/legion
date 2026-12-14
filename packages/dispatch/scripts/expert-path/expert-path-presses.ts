@@ -78,6 +78,7 @@ function requestReadPart(row: RequestRow, [a, b]: Inputs["issues"]) {
     case ROUTES.live:
       return REQUEST_PARTS.live;
   }
+  return undefined;
 }
 
 function issuePressStep(
@@ -87,6 +88,7 @@ function issuePressStep(
 ): PressStep | undefined {
   if (issue === a) return `issue-a-${action}`;
   if (issue === b) return `issue-b-${action}`;
+  return undefined;
 }
 
 function pressStep(mark: Mark, issues: Inputs["issues"]): PressStep | undefined {
@@ -100,6 +102,7 @@ function pressStep(mark: Mark, issues: Inputs["issues"]): PressStep | undefined 
     case TIMING_MARK.liveSend:
       return "live-send";
   }
+  return undefined;
 }
 
 function pressServerPart(step: PressStep, route: string): string | undefined {
@@ -117,6 +120,7 @@ function historicalPressStep(
   if (row.route === ROUTES.issueComments && row.kind === "write")
     return issuePressStep("comment", row.issue, issues);
   if (row.route === ROUTES.live && row.kind === "send") return "live-send";
+  return undefined;
 }
 
 function handlerFitsPress(markAt: number, span: number, drawMs: number, row: RequestRow): boolean {

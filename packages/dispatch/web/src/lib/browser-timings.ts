@@ -81,15 +81,13 @@ const draws = new BrowserDraws();
 const recentPresses: EventPaint[] = [];
 const liveTimings = createLiveTimings(draws, (sessionId) => {
   const route = visit;
-  if (
-    route?.screen === "live" &&
+  return route?.screen === "live" &&
     stillHere(route) &&
     document.querySelector(
       `#main-content ${LIVE_FRONT}[data-session-id="${CSS.escape(sessionId)}"]`
     ) !== null
-  ) {
-    return route;
-  }
+    ? route
+    : undefined;
 });
 export const { recordSendPress, trackLiveDisplay } = liveTimings;
 
@@ -555,6 +553,7 @@ function namedWriteFor(key: string, route: WritePressRoute): NamedWritePress | u
   if (press === undefined || TIMED_WRITE_ROUTES[press.name] !== route) return;
   if (recent(press)) return press;
   dropNamedPress(press);
+  return undefined;
 }
 
 /** Takes the answer to the press's timed attempt that started at `startedAt` as the request that
@@ -595,7 +594,7 @@ function answeredFields(
     };
   }
   if (ms > 0 && replayed) return { request_ms: ms, request_replayed: true, request_route: route };
-  if (press.attempts > 1 && !replayed) return { request_route: route };
+  return press.attempts > 1 && !replayed ? { request_route: route } : undefined;
 }
 
 /** This watches a committed result. A reused node's paint for the previous row is too old. */
@@ -840,7 +839,7 @@ function savedRowTargets(press: NamedWritePress): NamedDrawTargets | undefined {
         return;
       }
       const row = element.closest(target.rows);
-      if (row !== null && root.contains(row)) return target.rowKey(row);
+      return row !== null && root.contains(row) ? target.rowKey(row) : undefined;
     },
     narrow: (key) => {
       if (target.narrowedResults !== undefined) scanSelector = target.narrowedResults(key);
@@ -909,13 +908,11 @@ function startWatchingNamedWrite(press: NamedWritePress): void {
   const keyOf = (element: Element, painted: boolean): string | undefined => {
     if (!namedDraws.has(watcher) || !root.contains(element)) return;
     const key = targets.keyOf(element, painted);
-    if (
-      key !== undefined &&
+    return key !== undefined &&
       (confirmed === undefined || key === confirmed) &&
       !targets.excluded.has(key)
-    ) {
-      return key;
-    }
+      ? key
+      : undefined;
   };
   const surfaceIsCurrent = () => root.isConnected && targets.current?.() !== false;
   const drawn = (entry: ElementPaint) => {
@@ -1101,9 +1098,9 @@ export function timeInboxRead(
   route: InboxPressRoute,
   press: NamedPress | undefined
 ): BrowserRequestTiming | undefined {
-  if (press?.name === TIMING_MARK.inboxOpen && !press.marked && recent(press)) {
-    return timeRequest(route, press);
-  }
+  return press?.name === TIMING_MARK.inboxOpen && !press.marked && recent(press)
+    ? timeRequest(route, press)
+    : undefined;
 }
 
 export function timeNamedWrite(

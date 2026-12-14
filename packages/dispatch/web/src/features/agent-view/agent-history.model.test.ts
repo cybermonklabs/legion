@@ -485,9 +485,9 @@ function controls({
         read: { cursor: top, kind: "top" } satisfies HistoryPageRead,
       };
     }
-    if (top.kind === "unsupported" || (top.kind === "probe" && top.previous === "unsupported")) {
-      return { kind: "unavailable" as const };
-    }
+    return top.kind === "unsupported" || (top.kind === "probe" && top.previous === "unsupported")
+      ? { kind: "unavailable" as const }
+      : undefined;
   }
   const top =
     reducer.historyTopControl === undefined
@@ -624,9 +624,8 @@ function oracle({ host, mount }: State, view: Controls): string | undefined {
       if (missingTurn && mount.link === "live" && host.pageable && view.top?.kind !== "page") {
         return `older turns exist before ${id}, but the host's replay left no top control`;
       }
-      if (at === 1 && has(proof, 1) && view.top !== undefined) {
+      if (at === 1 && has(proof, 1) && view.top !== undefined)
         return "top control at the proven first turn";
-      }
     }
     previous = at;
     missingTurn = false;
@@ -634,6 +633,7 @@ function oracle({ host, mount }: State, view: Controls): string | undefined {
   if (shown.length !== size) return "extra or duplicate turn";
   if (Object.keys(results).length !== shownResults) return "extra or duplicate result";
   if (matchedMarks !== view.gaps.length) return "inline line not attached to a delivered turn";
+  return undefined;
 }
 
 /**

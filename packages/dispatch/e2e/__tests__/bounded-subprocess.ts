@@ -946,7 +946,7 @@ export function named({ argv, env, from }: Child): string {
  *  process table, which takes seconds on a machine of many processes (`processTableYielding`), so
  *  the time `runBounded` answers at is the child's end and that kill, and the cost line's time is
  *  both. */
-interface BoundedRun {
+export interface BoundedRun {
   readonly code: number;
   readonly endedAt: number;
   readonly named: string;
