@@ -7430,9 +7430,9 @@ func (r *outbox) checkLook(ctx context.Context, row record.OutboxRow, payload re
 // the latest pause ended, or in a project no pause has ended, keeps the bound its row was due at.
 // The pause is read as admit's readStallFloor reads it (store.OpenOrLastPauseTx), with the claim
 // of the look, in one read-only transaction: the claim the look's start reaches, the worker on the
-// check role's step of the check's task (record.Store.LastRunOfRole on check.Task, record.RunWorker),
-// since two claims of one issue can hold one role (a numbered agent `<role>-<n>` of it beside the
-// role's own claim, or the steps of two tasks), and the other's ready
+// check role's step of the check's task (record.CheckWorker, the rule the workflow's acts on a check
+// read), since two claims of one issue can hold one role (a numbered agent `<role>-<n>` of it beside
+// the role's own claim, or the steps of two tasks), and the other's ready
 // says nothing of when the look's claim could take a turn. While the project is paused the row is
 // held and does not run, so a pause read open here began after the row was claimed, and the row
 // ends the look as it would have.
@@ -7450,12 +7450,8 @@ func (r *outbox) lookBoundAfterPause(ctx context.Context, row record.OutboxRow, 
 			latest = store.Pause{}
 			return err
 		}
-		run, ran, err := r.records.LastRunOfRole(ctx, tx, row.Issue, check.Generation, check.Task, check.Role)
-		if err != nil {
-			return err
-		}
-		token, err := record.RunWorker(r.project, row.Issue, check.Role, run, ran)
-		if err != nil {
+		token, err := record.CheckWorker(ctx, r.records, tx, row.Issue, r.dispatchProject, check)
+		if err != nil || token == "" {
 			return err
 		}
 		claims, err := r.records.RoleClaims(ctx, tx, []claim.Token{token})
