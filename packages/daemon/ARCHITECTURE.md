@@ -179,7 +179,9 @@ The packages, by what they do, with paths under `internal/` unless a path says o
   It deletes the pod, disk and Sandbox unless the microVM configuration keeps the volume; durable work therefore belongs in pushed commits or Dispatch, not on an unkept pod's disk.
   The next wake for a released role resumes its claim and brings its pod back (`internal/supervise`, `Claim.Released`).
 
-- `OMP_SESSION_SQL_DSN_FILE` names the live Oh My Pi SQL sessions database shared by the pods, not a database for tests or migrations (`internal/ompsessions`).
+- `OMP_SESSION_SQL_DSN_FILE` names a pod's live Oh My Pi sessions database through its public or project-private login, never a database for tests or migrations (`internal/ompsessions`).
+  Private URLs use a Secrets Store CSI volume rather than a Kubernetes Secret because the deployment gives every project's daemon read access to the namespace's Secrets.
+  CSI reads the URL as the mounting pod's configured account; the daemon-local file path is not a child-pod setting.
 
 ## Credentials and controller
 

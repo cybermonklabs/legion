@@ -1390,11 +1390,14 @@ runtime:
 
 `runtime.kubernetes.private_session_dsn_class` names a `SecretProviderClass` in the daemon's namespace.
 `runtime.kubernetes.private_session_dsn_file` is an absolute path in the daemon's own container, not a path propagated into child pods.
-The pods mount the class separately at their fixed private-login path.
+The pods mount the class read-only through `secrets-store-gke.csi.k8s.io` at `/var/run/legion/private-session-dsn`, using their configured pod or controller account.
+Their `OMP_SESSION_SQL_DSN_FILE` names `OMP_SESSION_SQL_DSN` inside that volume.
+The URL stays out of Kubernetes Secrets because each project's daemon can read every Secret in the namespace.
 The loader accepts both keys together or neither, with either public store mode, `postgres` or `cloudsql-iam`.
 It refuses one key alone or a relative file, naming the missing or invalid key.
 The loader does not read the private URL from the file or copy it into configuration, state, logs or a Kubernetes Secret.
 With neither key, configuration loads without a private login and retains the public store settings.
+New work of a closing or private project then remains held, including after the store fence confirms; it never falls back to the public login.
 These keys change no namespace or ServiceAccount and disable no shared feature.
 
 `postgres` and `cloudsql-iam` both keep every pod agent's conversation, each role's and a daemon-launched controller's, in Oh My Pi's table;
