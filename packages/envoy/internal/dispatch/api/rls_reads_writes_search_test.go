@@ -3011,9 +3011,13 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			recordSHA = "c99c99c99c99c99c99c99c99c99c99c99c99c99c"
 			// mergeSHA is the commit acme/veiled#99 merged into veiled-secret as.
 			mergeSHA = "c9ec9ec9ec9ec9ec9ec9ec9ec9ec9ec9ec9ec9ec"
+			// holdCommit and holdMerge are a pair of acme/veiled only the direct holds row asks about,
+			// so no stored answer spares its compare.
+			holdCommit = "c9bc9bc9bc9bc9bc9bc9bc9bc9bc9bc9bc9bc9bc"
+			holdMerge  = "c9dc9dc9dc9dc9dc9dc9dc9dc9dc9dc9dc9dc9dc"
 		)
 		veil := w.content[rlsVeil]
-		var pullReads, stateReads, commitReads, compareReads atomic.Int32
+		var pullReads, stateReads, commitReads, compareReads, heldCompares atomic.Int32
 		checkRuns := newCIEachHeadGitHub()
 		checkRuns.set("acme/veiled", sha, completedRun(9901, "go-checks", "success"))
 		options := resultsGitHubOptions(t, map[string]bool{
@@ -3056,8 +3060,11 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			// walk that reaches GitHub there places a result.
 			gitHubRoute{
 				pattern: "GET /repos/acme/veiled/compare/{basehead}",
-				handler: func(rw http.ResponseWriter, _ *http.Request) {
+				handler: func(rw http.ResponseWriter, r *http.Request) {
 					compareReads.Add(1)
+					if r.PathValue("basehead") == holdCommit+"..."+holdMerge {
+						heldCompares.Add(1)
+					}
 					fmt.Fprint(rw, `{"status":"identical"}`)
 				},
 			})
@@ -3186,6 +3193,14 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		incomplete.Add(delivery.CommitPulls{Heads: []delivery.PullRequestHead{{
 			Repo: "acme/gadgets", Number: 96, HeadSHA: sha, HeadRef: "feature/96", BaseRef: "main", State: "open",
 		}}, AtHead: true})
+		// An answer that completes #96's attribution to bob's own issue would lay a row he may read,
+		// so only the stored row's own rule keeps the laid row from him.
+		credited := open.issue
+		var complete delivery.HeadAnswers
+		complete.Add(delivery.CommitPulls{Heads: []delivery.PullRequestHead{{
+			Repo: "acme/gadgets", Number: 96, HeadSHA: sha, HeadRef: "feature/96", BaseRef: "main", State: "open",
+			IssueKey: &credited, AttributionSource: "title", AttributionComplete: true,
+		}}, AtHead: true})
 		for _, read := range []struct {
 			who, repo string
 			ctx       context.Context
@@ -3197,6 +3212,8 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			{"alice with an uncredited answer laid", "acme/veiled", aliceCtx, uncredited, true},
 			{"bob with a hidden row's incomplete answer laid", "acme/gadgets", bobCtx, incomplete, false},
 			{"alice with a hidden row's incomplete answer laid", "acme/gadgets", aliceCtx, incomplete, true},
+			{"bob with a hidden row's answer crediting his issue laid", "acme/gadgets", bobCtx, complete, false},
+			{"alice with a hidden row's answer crediting bob's issue laid", "acme/gadgets", aliceCtx, complete, true},
 		} {
 			if stored, _, err := delivery.HeadStoredAt(read.ctx, srv.deps.Store.Pool, read.repo, sha, open.issue, read.answers); err != nil || stored != read.want {
 				t.Errorf("HeadStoredAt of %s@%s for %s = (%t, %v), want %t", read.repo, sha, read.who, stored, err, read.want)
@@ -3355,6 +3372,48 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		}
 		sameAnswer("k2", hiddenWalk, unreadableWalk)
 		sameAnswer("#c1", hiddenCI, unreadableCI)
+
+		// No results read of bob's reaches holds in acme/veiled while onBranch and defaultBranchIn
+		// answer the repository unseen, so holds' own gate is asked directly.
+		asked = veiledReads()
+		if answer := newComparisonReader(bobCtx, srv.served, noCommitNamed).holds(bobCtx, "acme/veiled", holdCommit, holdMerge); answer != delivery.HoldUnknown {
+			t.Errorf("bob's holds(acme/veiled, %s, %s) = %v, want %v", holdCommit, holdMerge, answer, delivery.HoldUnknown)
+		}
+		if again := veiledReads(); again != asked {
+			t.Errorf("bob's holds of acme/veiled asked GitHub about acme/veiled %d times, want none", again-asked)
+		}
+		held := heldCompares.Load()
+		if answer := newComparisonReader(aliceCtx, srv.served, noCommitNamed).holds(aliceCtx, "acme/veiled", holdCommit, holdMerge); answer != delivery.Holds || heldCompares.Load() == held {
+			t.Errorf("alice's holds(acme/veiled, %s, %s) = %v after %d compares of %s...%s, want %v after one, so bob's proves nothing",
+				holdCommit, holdMerge, answer, heldCompares.Load()-held, holdCommit, holdMerge, delivery.Holds)
+		}
+
+		// #99 now names no merge commit, so the merge of OPEN-1's work, which counts every merged
+		// pull request credited to it whatever its repository (MergeOfIssue), refreshes #99 from
+		// GitHub (mergeCommitOf, refreshMerge) before any walk of acme/veiled is gated. bob reads
+		// first: alice's refresh is a writer's, and a merge commit it stored would leave his read
+		// none to refresh.
+		withNoMergeCommitIn := func(repo string) {
+			t.Helper()
+			w.asOK(t, rlsOwner, http.MethodPatch, "/api/v1/issues/"+open.issue, map[string]any{"external_links": pullLink(repo, 99)}, http.StatusOK)
+			seed(t, `delete from pull_request_heads where repo in ('acme/veiled', 'acme/nowhere') and number = 99`)
+			seed(t, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, merged_at)
+				values ($1, 99, $2, 'feature/99', 'veiled-secret', 'merged', $3, now())`, repo, sha, open.issue)
+			seed(t, `update check_results set commit_repo = $1 where id = $2::uuid`, repo, walked.ID)
+		}
+		withNoMergeCommitIn("acme/veiled")
+		asked = veiledReads()
+		unrefreshed := k2Of(rlsMember)
+		if again := veiledReads(); again != asked {
+			t.Errorf("bob's read of %s's results, whose merged #99 names no merge commit, asked GitHub about acme/veiled %d times, want none", open.issue, again-asked)
+		}
+		states := stateReads.Load()
+		k2Of(rlsOwner)
+		if stateReads.Load() == states {
+			t.Errorf("alice's read of %s's results asked GitHub for no state of acme/veiled#99, whose merge commit Dispatch does not hold, so bob's read proves nothing", open.issue)
+		}
+		withNoMergeCommitIn("acme/nowhere")
+		sameAnswer("k2, whose #99 names no merge commit,", unrefreshed, k2Of(rlsMember))
 	})
 
 	t.Run("a_reference_to_a_component_or_a_block_is_judged_by_its_project_or_its_item", func(t *testing.T) {
