@@ -244,17 +244,22 @@ func liveHeadsCases() []liveHeadsCase {
 			unordered: []string{"", liveHeadsWidgets},
 		},
 		{
-			// The stored row keeps GitHub's mixed-case spelling, Acme/Widgets, and no row of
-			// acme/widgets heads its commit: the reads, which compare repositories without case,
-			// select the head under the copy's lower-case key.
+			// The pull request's row keeps GitHub's mixed-case spelling, Acme/Widgets, and is the only
+			// row at its commit, so only a comparison without case matches it to the copy's lower-case
+			// key: the read in the scope of acme/widgets selects it that way, and the retention must keep it.
 			name: "a stored head under a mixed-case repository", project: "LIVEK",
 			seed: func(t *testing.T, world liveHeadsWorld, issue string) {
 				writeHead(t, world.database, liveHeadsMixedCaseWidgets, 110, liveHeadsMixedCase, "open", issue)
+				var repos []string
+				if err := world.database.Pool.QueryRow(t.Context(),
+					`select array_agg(repo order by repo) from pull_request_heads where head_sha = $1`, liveHeadsMixedCase).Scan(&repos); err != nil {
+					t.Fatalf("read the repositories of the pull requests at %s: %v", liveHeadsMixedCase, err)
+				}
+				if !slices.Equal(repos, []string{liveHeadsMixedCaseWidgets}) {
+					t.Fatalf("the pull requests at %s are of %v, want %s alone, with no lower-case twin", liveHeadsMixedCase, repos, liveHeadsMixedCaseWidgets)
+				}
 			},
-			selected: []liveHeadsSelected{
-				{liveHeadsInput{"", none}, head(liveHeadsWidgets, liveHeadsMixedCase)},
-				{liveHeadsInput{liveHeadsWidgets, none}, head(liveHeadsWidgets, liveHeadsMixedCase)},
-			},
+			selected: []liveHeadsSelected{{liveHeadsInput{liveHeadsWidgets, none}, head(liveHeadsWidgets, liveHeadsMixedCase)}},
 		},
 		{
 			name: "a deleted issue's orphan and independently linked head", project: "LIVEL",
@@ -396,9 +401,10 @@ func liveHeadRows(t *testing.T, database *store.Store, head delivery.CIHead) [3]
 // the heads ciHeadsOf selects at every input of liveHeadsInputs are, with the heads of merges a
 // read cannot order, exactly the heads the copy's retention protects, compared as the copy keys a
 // head: by its repository and its commit, so two repositories at one commit are two heads. Each
-// case's reads select its heads and no other, each by the input it names. Every head of the world
-// holds a revision 30 days old with a check run and a commit status, and the retention keeps the
-// rows of each protected head and deletes the rows of every other.
+// case's reads select its heads and no other, each by the input it names, before any head of the
+// world holds a revision. Every head then gets a revision 30 days old with a check run and a commit
+// status, and the retention keeps the rows of each protected head and deletes the rows of every
+// other.
 func TestTheRetentionKeepsExactlyTheHeadsTheResultsReadReads(t *testing.T) {
 	t.Parallel()
 	options := resultsGitHubOptions(t,
@@ -411,9 +417,6 @@ func TestTheRetentionKeepsExactlyTheHeadsTheResultsReadReads(t *testing.T) {
 	now := time.Now().UTC()
 	for index, each := range cases {
 		issues[index] = issueInRepository(t, handler, each.project, liveHeadsWidgets, each.name).Key
-		for _, head := range each.heads() {
-			writeLiveHeadRevision(t, database, head, now.Add(-30*24*time.Hour))
-		}
 		each.seed(t, world, issues[index])
 	}
 
@@ -428,6 +431,11 @@ func TestTheRetentionKeepsExactlyTheHeadsTheResultsReadReads(t *testing.T) {
 			for _, head := range read.heads {
 				union[head] = true
 			}
+		}
+	}
+	for _, each := range cases {
+		for _, head := range each.heads() {
+			writeLiveHeadRevision(t, database, head, now.Add(-30*24*time.Hour))
 		}
 	}
 
@@ -493,7 +501,7 @@ func TestTheRetentionKeepsExactlyTheHeadsTheResultsReadReads(t *testing.T) {
 				selectedBy[selected.head] = true
 				head, input := selected.head, selected.input
 				if read := reads[index][input]; !slices.Contains(read.heads, head) {
-					t.Errorf("ciHeadsOf(%s) in scope %q at %q selects %v, want %s@%s among them", issues[index], input.scope, input.at, read.heads, head.Repo, head.HeadSHA)
+					t.Errorf("ciHeadsOf(%s) in scope %q at %q selects %v before its copy rows were aged, want %s@%s among them", issues[index], input.scope, input.at, read.heads, head.Repo, head.HeadSHA)
 				}
 				if !protected[head] {
 					t.Errorf("the retention does not protect %s@%s, which ciHeadsOf(%s) selects in scope %q at %q", head.Repo, head.HeadSHA, issues[index], input.scope, input.at)
