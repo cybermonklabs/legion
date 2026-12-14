@@ -268,11 +268,16 @@ func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 	for _, tc := range []struct {
 		name, key string
 		// steps are the words of the one task a of the plan the issue's owner gave (seedStepsPlan),
-		// whose start the opened gate's transition makes (move).
+		// whose start the opened gate's transition makes (move); none for an issue whose owner gave
+		// none, which starts as admission starts it (firstStep, Engine.StartFirstPhase): its first
+		// step writes the one task default on the project's default steps (defaultRows), and its
+		// start gives that task its branch (startReady, startTaskCopy) before it composes the task.
 		steps []string
 		// assigned is whether the task's first start gave it its branch (record.Store.AssignTaskBranch).
 		assigned bool
-		// role is the worker the opened gate starts, and opening its task after the working copy line.
+		// role is the worker the first start starts, and opening its task after the working copy
+		// line: empty where the case reads the working copy line alone, not the words Legion's
+		// default task opens with.
 		role    claim.Role
 		opening string
 	}{
@@ -280,12 +285,15 @@ func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 			"Continue root. Issue: LEGION-208. Phase: implementing. Task: a. Step 1 of 2: implementer."},
 		{"the row holds none", "LEGION-208", steps, false, claim.RoleImplementer,
 			"Continue root. Issue: LEGION-208. Phase: implementing. Task: a. Step 1 of 2: implementer."},
+		{"the default task holds legion/LEGION-300", "LEGION-300", nil, false, claim.RolePlanner, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			engine := textEngine()
 			root := stepRootOf(t, pool, tc.key, phase.Admitted)
-			seedStepsPlan(t, pool, root.Key, root.Generation, tc.steps...)
+			if tc.steps != nil {
+				seedStepsPlan(t, pool, root.Key, root.Generation, tc.steps...)
+			}
 			if tc.assigned {
 				var branch string
 				seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -298,7 +306,14 @@ func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 				}
 			}
 
-			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+			if tc.steps != nil {
+				move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+			} else {
+				firstStep(t, pool, engine, root.Key)
+				if task := planStandingOf(t, pool, engine, root.Key, root.Generation).task(t); task.Branch != claim.IssueBranch(root.Key) {
+					t.Fatalf("the branch task %s took at its start = %q, want %s: the case's own premise, a start on the issue's own branch", task.Task, task.Branch, claim.IssueBranch(root.Key))
+				}
+			}
 			started := lastStart(t, pool, root.Key, tc.role)
 			hasPrefix(t, string(tc.role), started, "Working copy: branch "+claim.IssueBranch(root.Key)+", directory /work/"+root.Key+".\n"+tc.opening)
 			if sent := engine.WorkingCopyAtSend(started, root.Key, ghrepo.MustParse(root.Repo)); sent != started {
