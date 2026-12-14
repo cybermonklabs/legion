@@ -1234,6 +1234,35 @@ func ForwardReadOf(pr record.PullRequest, reviewed string) *record.ForwardRead {
 	return read
 }
 
+// LeftHead says whether pr held head before the head it stands at, as the record remembers it: a
+// head of one of its moves (record.PullRequest.Moves), or of its open head run (record.HeadRun):
+// the anchor's, or one an arrival came from or reached, which an arrival still waiting for its
+// push records before it makes its move. An approval of such a head waits on the read of the
+// commits since it (workflow's readApprovalBehind), which says whether the head it stands at only
+// merges the base forward onto it; an approval of a head the record never held - one the branch
+// has not reached yet, say - is no approval of the head until that head is the pull request's.
+func LeftHead(pr record.PullRequest, head string) bool {
+	if head == "" || head == pr.HeadSHA {
+		return false
+	}
+	for _, m := range pr.Moves {
+		if m.Before == head || m.SHA == head {
+			return true
+		}
+	}
+	if run := pr.Run; run != nil {
+		if run.Anchor.HeadSHA == head {
+			return true
+		}
+		for _, step := range run.Steps {
+			if step.Head == head || step.Before == head {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // CodeOnItsWay says whether a push lies on the path forward from the pull request's current head,
 // its new head not arrived yet: any push may change code. It is the one rule of what a recorded
 // push does to an approval. A recorded push from the head is code on its way, and it takes back an

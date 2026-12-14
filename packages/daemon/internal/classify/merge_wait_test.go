@@ -362,3 +362,30 @@ func TestARoundWaitsOnTheMergeStateOfTheHeadAnApprovalIsCarriedTo(t *testing.T) 
 		})
 	}
 }
+
+// A head the record held before the one it stands at is one of its moves' heads, or a head of its
+// open head run: the anchor's, or one an arrival still waiting for its push came from or reached.
+// The head it stands at, a head it has not reached and a head it never held are none.
+func TestLeftHeadIsAHeadTheRecordHeldBeforeItsOwn(t *testing.T) {
+	waiting := &record.HeadRun{Anchor: record.Judgement{HeadSHA: "h1"}, Steps: []record.RunStep{{Head: "h3", Before: "h2"}}}
+	for _, tc := range []struct {
+		name string
+		pr   record.PullRequest
+		head string
+		want bool
+	}{
+		{"the head a move left", record.PullRequest{HeadSHA: "h2", Moves: []record.Move{{Before: "h1", SHA: "h2"}}}, "h1", true},
+		{"a head of an earlier move", record.PullRequest{HeadSHA: "h3", Moves: []record.Move{{Before: "h1", SHA: "h2"}, {Before: "h2", SHA: "h3"}}}, "h1", true},
+		{"the head of an open run's anchor", record.PullRequest{HeadSHA: "h3", Run: waiting}, "h1", true},
+		{"the head an arrival of the run came from", record.PullRequest{HeadSHA: "h3", Run: waiting}, "h2", true},
+		{"the head it stands at", record.PullRequest{HeadSHA: "h2", Moves: []record.Move{{Before: "h1", SHA: "h2"}}}, "h2", false},
+		{"a head it never held", record.PullRequest{HeadSHA: "h3", Moves: []record.Move{{Before: "h1", SHA: "h2"}}, Run: waiting}, "h9", false},
+		{"no head", record.PullRequest{HeadSHA: "h2"}, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := LeftHead(tc.pr, tc.head); got != tc.want {
+				t.Fatalf("LeftHead(%s) = %v, want %v", tc.head, got, tc.want)
+			}
+		})
+	}
+}
