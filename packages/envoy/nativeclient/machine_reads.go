@@ -28,10 +28,11 @@ func (m *Machine) sendTail(c *contextState, now time.Time, purpose tailPurpose) 
 	m.arm(c, TimerTail, now.Add(m.periods.CatchupAnswer))
 }
 
-// heartbeat is the period's tail check, of a context that reads nothing now.
+// heartbeat is the period's tail check, of a context that reads nothing now. A read of its own
+// that waits unsent behind predecessor mail reads nothing yet, so the check still goes.
 func (m *Machine) heartbeat(c *contextState, now time.Time) {
 	m.arm(c, TimerHeartbeat, now.Add(m.periods.Heartbeat))
-	if c.subscribed && c.registered && c.held != "" && c.tail == nil && !c.reading {
+	if c.subscribed && c.registered && c.held != "" && c.tail == nil && (!c.reading || (c.attempt == nil && c.inherited.wanted)) {
 		m.sendTail(c, now, tailHeartbeat)
 	}
 }

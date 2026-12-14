@@ -1,6 +1,7 @@
 package nativeclient_test
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -163,4 +164,121 @@ func inheritedTailProgress(request listenerwire.CatchupTailRequest) native.Progr
 		return nil
 	}
 	return native.ProgressReport(*request.Progress)
+}
+
+// frameBytes is the size the machine's live buffer counts for msg: its body and each header name
+// and value.
+func frameBytes(msg message) int {
+	size := len(msg.data)
+	for name, values := range msg.header {
+		for _, v := range values {
+			size += len(name) + len(v)
+		}
+	}
+	return size
+}
+
+func TestMachineInheritedOversizedPageMakesBoundedDurableProgress(t *testing.T) {
+	t.Parallel()
+	for _, bound := range []string{"frames", "bytes"} {
+		t.Run(bound, func(t *testing.T) {
+			t.Parallel()
+			probe := newRig(t, activatedAt(10))
+			size := frameBytes(probe.catchCopy(fmt.Sprintf("%032x", 2), inheritedMailbox(t, probe, "predecessor"), 40, 30))
+			r := newRig(t, activatedAt(10), func(cfg *nativeclient.Config) {
+				if bound == "frames" {
+					cfg.BufferFrames = 1
+				} else {
+					cfg.BufferBytes = size * 3 / 2
+				}
+			})
+			req := inheritedOffer(r)
+			p := inheritedMailbox(t, r, "predecessor")
+			wantCounts(t, r.live(r.catchCopy(req.Request.Request, p, 20, 0)))
+			wantCounts(t, r.live(r.catchCopy(req.Request.Request, p, 30, 20)), nativeclient.CountBufferOverflow)
+			wantCounts(t, r.live(r.catchCopy(req.Request.Request, p, 40, 30)), nativeclient.CountBufferOverflow)
+			effects := inheritedResult(r, req.Request.Request, []native.PredecessorSeq{{Session: "predecessor", LastSeq: 40}}, "predecessor0")
+			d := one[nativeclient.Deliver](t, effects)
+			if d.Copy.MailboxSeq != 20 {
+				t.Fatalf("bounded page lost its prefix: %+v", d.Copy)
+			}
+			effects = r.host(d.Ticket, nativeclient.HostApplied)
+			none[nativeclient.WritePosition](t, effects)
+			retry := one[nativeclient.SendInherited](t, effects)
+			if retry.Request.Request == req.Request.Request || retry.Request.From != "" || !slices.Equal(retry.Request.Progress, native.ProgressReport{{Session: "predecessor", LastSeq: 20}}) {
+				t.Fatalf("bounded prefix did not resume from durable progress: %+v", retry.Request)
+			}
+			r.live(r.catchCopy(retry.Request.Request, p, 30, 0))
+			d = one[nativeclient.Deliver](t, inheritedResult(r, retry.Request.Request, []native.PredecessorSeq{{Session: "predecessor", LastSeq: 30}}, "predecessor0"))
+			next := one[nativeclient.SendInherited](t, r.host(d.Ticket, nativeclient.HostAlreadyApplied))
+			if next.Request.From != "predecessor0" || !slices.Equal(next.Request.Progress, native.ProgressReport{{Session: "predecessor", LastSeq: 30}}) {
+				t.Fatalf("complete prefix lost continuation or progress: %+v", next.Request)
+			}
+			if v := r.view(); v.ReadSeq != 10 || v.MailboxSeq != 10 || v.SourceSeq != 10 {
+				t.Fatalf("inherited prefix changed native/source cursors: %+v", v)
+			}
+		})
+	}
+}
+
+func TestMachineInheritedHostAnswerOfReplacedIdentityReportsNoOldProgress(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, activatedAt(10))
+	req := inheritedOffer(r)
+	p := inheritedMailbox(t, r, "predecessor")
+	r.live(r.catchCopy(req.Request.Request, p, 20, 0))
+	d := one[nativeclient.Deliver](t, inheritedResult(r, req.Request.Request, []native.PredecessorSeq{{Session: "predecessor", LastSeq: 20}}, ""))
+	tail := one[nativeclient.SendTail](t, r.fire(nativeclient.TimerHeartbeat, r.now.Add(nativeclient.DefaultHeartbeat)))
+	r.tailOK(tail.Request.RequestID, streamB, 0)
+	effects := r.host(d.Ticket, nativeclient.HostApplied)
+	g := one[nativeclient.ReportGap](t, effects)
+	effects = r.host(g.Ticket, nativeclient.HostApplied)
+	if w := one[nativeclient.WritePosition](t, effects); w.Position.ReadSeq != 0 || w.Position.MailboxSeq != 0 || w.Position.SourceSeq != 10 {
+		t.Fatalf("old inherited copy changed replacement position: %+v", w.Position)
+	}
+	tail = one[nativeclient.SendTail](t, r.fire(nativeclient.TimerHeartbeat, r.now.Add(nativeclient.DefaultHeartbeat)))
+	if len(inheritedTailProgress(tail.Request)) != 0 {
+		t.Fatalf("old-identity host answer reported predecessor progress: %+v", tail.Request)
+	}
+}
+
+func TestMachineInheritedReconnectKeepsHandledProgressUntilAnAnswerTakesIt(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, activatedAt(10))
+	req := inheritedOffer(r)
+	p := inheritedMailbox(t, r, "predecessor")
+	r.live(r.catchCopy(req.Request.Request, p, 20, 0))
+	d := one[nativeclient.Deliver](t, inheritedResult(r, req.Request.Request, []native.PredecessorSeq{{Session: "predecessor", LastSeq: 20}}, ""))
+	r.step(nativeclient.Disconnected{Now: r.now, Context: r.ctx})
+	r.host(d.Ticket, nativeclient.HostApplied)
+	tailID := r.subscribe()
+	r.step(nativeclient.RequestFailed{Now: r.now, Context: r.ctx, Verb: listenerwire.CatchupVerbTail, RequestID: tailID})
+	effects := r.fire(nativeclient.TimerTail, r.now.Add(nativeclient.DefaultRetry))
+	tail := one[nativeclient.SendTail](t, effects)
+	if !slices.Equal(inheritedTailProgress(tail.Request), native.ProgressReport{{Session: "predecessor", LastSeq: 20}}) {
+		t.Fatalf("reconnect lost unreported progress: %+v", tail.Request)
+	}
+	r.tailOK(tail.Request.RequestID, streamA, 10)
+	if v := r.view(); v.ReadSeq != 10 || v.MailboxSeq != 10 {
+		t.Fatalf("reconnect borrowed a predecessor cursor: %+v", v)
+	}
+}
+
+func TestMachineInheritedNewerFormatWaitsWithoutProgressOrDeadLetter(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, activatedAt(10))
+	req := inheritedOffer(r)
+	p := inheritedMailbox(t, r, "predecessor")
+	f := r.catchCopy(req.Request.Request, p, 20, 0)
+	f.data = []byte(`{"format":2}`)
+	r.live(f)
+	effects := inheritedResult(r, req.Request.Request, []native.PredecessorSeq{{Session: "predecessor", LastSeq: 20}}, "predecessor0")
+	one[nativeclient.WaitsForNewerReader](t, effects)
+	none[nativeclient.SendDeadLetter](t, effects)
+	none[nativeclient.WritePosition](t, effects)
+	none[nativeclient.Deliver](t, effects)
+	tail := one[nativeclient.SendTail](t, r.fire(nativeclient.TimerHeartbeat, r.now.Add(nativeclient.DefaultHeartbeat)))
+	if len(inheritedTailProgress(tail.Request)) != 0 || r.view().SourceSeq != 10 {
+		t.Fatalf("newer inherited copy moved progress: %+v; %+v", tail.Request, r.view())
+	}
 }

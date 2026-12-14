@@ -15,13 +15,15 @@ import (
 // pass native.AcceptFrameMailbox for the pending request and the request's Nats-Last-Sequence chain,
 // which starts at 0 since the request names no cursor, and each covered predecessor's last frame
 // must be the last sequence the answer says it sent: a break or a missing last frame asks again
-// under a new request id. The copies then go to the host one at a time in the order they came, a
-// refused one to the dead-letter intake, and a predecessor's progress moves only once the host's
-// durable record holds a copy or the intake acknowledges a refusal. Predecessor progress is its own:
-// no predecessor's sequence moves read_seq, mailbox_seq or any position write, and catch-up, never
-// the library, writes the progress key. The next tail check or inherited read reports the progress
-// made since the last report that an answer took; one lost on a restart costs a repeat, which the
-// host answers already-applied.
+// under a new request id. A page larger than the live buffer keeps the prefix the buffer holds and
+// drops the rest; once the answer covers that prefix and the host has it, the next attempt asks for
+// the same page again, from the progress the prefix reported. The copies go to the host one at a
+// time in the order they came, a refused one to the dead-letter intake, and a predecessor's progress
+// moves only once the host's durable record holds a copy or the intake acknowledges a refusal.
+// Predecessor progress is its own: no predecessor's sequence moves read_seq, mailbox_seq or any
+// position write, and catch-up, never the library, writes the progress key. The next tail check or
+// inherited read reports the progress made since the last report that an answer took; one lost on a
+// restart costs a repeat, which the host answers already-applied.
 
 // inheritedState is a context's predecessor mail: wanted while a tail answer offered it or a page
 // named the predecessor to go on from (from), hold while its next attempt waits for a retry, the
@@ -35,14 +37,15 @@ type inheritedState struct {
 }
 
 // inheritedAttempt is one inherited read: its request, the pending request its frames are accepted
-// for, whose Covered its answer fills, the answer, its chain head, and validated once the answer
-// and the frames agree.
+// for, whose Covered its answer fills, the answer, its chain head, validated once the answer and the
+// frames agree, and truncated once the live buffer could hold no more of its frames.
 type inheritedAttempt struct {
 	request   listenerwire.CatchupInheritedRequest
 	pending   native.PendingCatchupRequest
 	result    *listenerwire.CatchupInheritedResult
 	head      uint64
 	validated bool
+	truncated bool
 }
 
 // inheritedFrame says f is a catch-up frame of the inherited read whose answer is still to be
@@ -158,8 +161,9 @@ func (m *Machine) chainInherited(c *contextState, e *entry) bool {
 }
 
 // validateInherited matches an answered inherited read with its frames once each is routed: every
-// predecessor's copies in stream order, and each covered predecessor's last frame the last sequence
-// the answer says it sent. A frame that never came is a break, which asks again.
+// predecessor's copies in stream order, none past the last sequence the answer says it sent, and,
+// unless the buffer truncated the page, each covered predecessor's last frame that sequence. A
+// frame that never came is a break, which asks again.
 func (m *Machine) validateInherited(c *contextState) {
 	a := c.inherited.attempt
 	if a == nil || a.result == nil || a.validated || !c.ready() {
@@ -181,7 +185,7 @@ func (m *Machine) validateInherited(c *contextState) {
 		last[e.frame.MailboxSession] = e.frame.Sequence
 	}
 	for _, p := range a.result.Covered {
-		if last[p.Session] != p.LastSeq {
+		if last[p.Session] > p.LastSeq || (!a.truncated && last[p.Session] != p.LastSeq) {
 			m.count(c, CountChainBreak, a.request.Request)
 			m.endInherited(c)
 			return
@@ -191,7 +195,8 @@ func (m *Machine) validateInherited(c *contextState) {
 }
 
 // nextInherited takes the next copy of a validated inherited read, and once none is left ends the
-// read, wanting the next page when the answer named the predecessor to go on from.
+// read, wanting the next page when the answer named the predecessor to go on from, or the same page
+// again when the buffer truncated it.
 func (m *Machine) nextInherited(c *contextState) bool {
 	a := c.inherited.attempt
 	if a == nil || !a.validated {
@@ -204,16 +209,26 @@ func (m *Machine) nextInherited(c *contextState) bool {
 		return true
 	}
 	c.inherited.attempt = nil
+	if a.truncated {
+		c.inherited.from = a.request.From
+		c.inherited.wanted = true
+		return true
+	}
 	c.inherited.from = a.result.Next
 	c.inherited.wanted = a.result.Next != ""
 	return true
 }
 
 // passInherited moves the progress through the predecessor whose mailbox frame f names, and says
-// whether f was a predecessor's: such a frame moves no position of the context's own.
+// whether f was a predecessor's: such a frame moves no position of the context's own. A copy of a
+// stream the context no longer reads, which the host can finish after a tail answer named a new
+// identity, reports no progress.
 func (m *Machine) passInherited(c *contextState, f *native.Frame) bool {
 	if f == nil || f.Mailbox != native.MailboxKindSession || f.MailboxSession == m.session {
 		return false
+	}
+	if c.replacing != "" || f.MailboxStreamID != c.pos.MailboxStreamID {
+		return true
 	}
 	for i, p := range c.inherited.progress {
 		if p.Session == f.MailboxSession {

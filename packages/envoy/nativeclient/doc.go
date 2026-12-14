@@ -23,6 +23,14 @@
 // Session decodes a tail result's restored_through with native.DecodeRestoredThrough; after a
 // stream replacement, markers at or below that boundary cannot activate, nor can any when absent.
 //
+// A tail answer that offers predecessor mail starts an inherited read, before or after activation.
+// Its frames are accepted only as catch-up frames of that pending request, for the predecessors its
+// answer covers, in its sequence chain. Each copy goes through the host's durable record, or a
+// refusal through catch-up's dead-letter intake, before the next tail check or inherited read
+// reports that predecessor's progress; catch-up writes the progress key. Predecessor copies move
+// neither read_seq nor mailbox_seq. A page larger than the live buffer is taken as handled
+// prefixes, each followed by the same page from its reported progress.
+//
 // An envelope with no format field is format 1. Supported envelopes are decoded strictly; a
 // malformed one is a permanent refusal. A higher format blocks later work for that context with
 // no receipt, position advance or dead letter. CountNewerFormat counts it and Host.WaitsForNewerReader

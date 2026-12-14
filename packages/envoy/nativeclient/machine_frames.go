@@ -2,6 +2,7 @@ package nativeclient
 
 import (
 	"errors"
+	"slices"
 	"strconv"
 	"time"
 
@@ -106,6 +107,10 @@ func (m *Machine) take(c *contextState, header map[string][]string, data []byte)
 		m.count(c, CountWrongMailbox, f.Subject)
 		return
 	}
+	if c.inheritedFrame(&f) && c.inherited.attempt.truncated {
+		m.count(c, CountBufferOverflow, "")
+		return
+	}
 	replay, ok := m.replayOf(c, header, &f)
 	if !ok {
 		return
@@ -125,6 +130,13 @@ func (m *Machine) take(c *contextState, header map[string][]string, data []byte)
 		}
 	}
 	if m.overBound(&c.frameBuffer, e.size) {
+		if c.inheritedFrame(&f) && slices.ContainsFunc(c.buf, func(e *entry) bool {
+			return e.gap == nil && e.frame.CatchupRequestID == f.CatchupRequestID
+		}) {
+			c.inherited.attempt.truncated = true
+			m.count(c, CountBufferOverflow, "")
+			return
+		}
 		m.overflow(c)
 		return
 	}

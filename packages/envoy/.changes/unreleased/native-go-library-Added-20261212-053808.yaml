@@ -51,6 +51,13 @@ body: |-
   A later attempt reports its gap again without moving a receipt or watermark.
   A context with no position registers before reading, even when the host
   remembers its earlier activation.
+  A tail answer that offers predecessor mail starts an inherited read, also
+  after activation; its frames are taken only as catch-up frames of that
+  request for the predecessors its answer covers, each copy reaches the host's
+  durable record or catch-up's dead-letter intake before its progress is
+  reported in the next tail check or inherited read, catch-up writes the
+  progress key, and neither `read_seq` nor `mailbox_seq` takes a predecessor's
+  sequence. A page larger than the live buffer is taken as handled prefixes.
   The delivery-promise replay reads each client's `restoredThrough` and uses
   the model's activation rule: a new registration marker takes precedence,
   otherwise only the first rebuild completion beyond the restored boundary

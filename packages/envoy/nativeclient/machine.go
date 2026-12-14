@@ -70,9 +70,9 @@ type Config struct {
 	// Retention is the catch-up service's retention-gap rule, which the machine reads to know,
 	// before a read's first copy, that the read reports a retention gap.
 	Retention RetentionRule
-	// BufferFrames and BufferBytes bound the frames each context holds that it has not handled,
-	// its live buffer: the frame that would pass either bound discards every buffered frame, and
-	// the context reads again from its position.
+	// BufferFrames and BufferBytes bound each context's unhandled frames. A full live buffer is
+	// discarded and read again; an inherited read keeps an authorized prefix so a larger page
+	// can make durable progress before the next attempt.
 	BufferFrames int
 	BufferBytes  int
 	// NewRequestID draws the request id of each catch-up service request: 32 lowercase hex
