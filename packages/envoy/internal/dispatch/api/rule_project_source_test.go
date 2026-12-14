@@ -2442,21 +2442,31 @@ func requestSQLInputSets(t *testing.T, g *lockGraph, reached map[*lockFunction]b
 	return inputs
 }
 
-func requestSQLCallerInputs(g *lockGraph, reached map[*lockFunction]bool, constants map[string]string, builders map[string]sourcetest.StringBuilder) func(*lockFunction) []any {
-	type sendingCall struct {
-		caller *lockFunction
-		call   *ast.CallExpr
+type requestSQLCallerCapture struct {
+	caller      *lockFunction
+	call        *ast.CallExpr
+	function    ast.Expr
+	declaration *ast.FuncDecl
+	closure     *ast.FuncLit
+}
+
+func (capture requestSQLCallerCapture) inputs(g *lockGraph, constants map[string]string, builders map[string]sourcetest.StringBuilder, initial ...any) []any {
+	var tuples []sourcetest.SQLInputs
+	if capture.closure != nil {
+		tuples = sourcetest.SQLCapturedInputsWithFlow(capture.caller.body, capture.caller.pkg, constants, builders, g.info, capture.closure, initial...)
+	} else if capture.function != nil {
+		tuples = sourcetest.SQLFunctionInputsWithFlow(capture.caller.body, capture.caller.pkg, constants, builders, g.info, capture.function, capture.declaration, initial...)
+	} else {
+		tuples = sourcetest.SQLCallInputsWithFlow(capture.caller.body, capture.caller.pkg, constants, builders, g.info, capture.call, capture.declaration, initial...)
 	}
-	callers := map[*lockFunction][]sendingCall{}
-	for caller := range reached {
-		for _, call := range ownCalls(caller) {
-			for _, callee := range g.callees(call) {
-				if reached[callee] {
-					callers[callee] = append(callers[callee], sendingCall{caller, call})
-				}
-			}
-		}
+	bound := make([]any, len(tuples))
+	for index, tuple := range tuples {
+		bound[index] = tuple
 	}
+	return bound
+}
+
+func requestSQLCallerCaptures(g *lockGraph, reached map[*lockFunction]bool) map[*lockFunction][]requestSQLCallerCapture {
 	declarations := map[*lockFunction]*ast.FuncDecl{}
 	for fn := range reached {
 		for _, declared := range fn.source.File.Decls {
@@ -2466,6 +2476,213 @@ func requestSQLCallerInputs(g *lockGraph, reached map[*lockFunction]bool, consta
 			}
 		}
 	}
+	captures := map[*lockFunction][]requestSQLCallerCapture{}
+	for caller := range reached {
+		for _, call := range ownCalls(caller) {
+			invocation := *call
+			invocation.Args = nil
+			for _, callee := range g.callees(&invocation) {
+				if declaration := declarations[callee]; reached[callee] && declaration != nil {
+					captures[callee] = append(captures[callee], requestSQLCallerCapture{caller: caller, call: call, declaration: declaration})
+				}
+			}
+			reachable := g.callees(call)
+			for _, argument := range call.Args {
+				for _, callee := range g.functionValue(argument) {
+					if declaration := declarations[callee]; reached[callee] && declaration != nil && slices.Contains(reachable, callee) {
+						captures[callee] = append(captures[callee], requestSQLCallerCapture{
+							caller: caller, call: call, function: argument, declaration: declaration,
+						})
+					}
+				}
+			}
+		}
+	}
+	for closure, fn := range g.literals {
+		if !reached[fn] {
+			continue
+		}
+		var parent *lockFunction
+		for candidate := range reached {
+			if candidate != fn && candidate.body.Pos() < closure.Pos() && closure.End() < candidate.body.End() &&
+				(parent == nil || candidate.body.End()-candidate.body.Pos() < parent.body.End()-parent.body.Pos()) {
+				parent = candidate
+			}
+		}
+		if parent != nil {
+			captures[fn] = append(captures[fn], requestSQLCallerCapture{caller: parent, closure: closure})
+		}
+	}
+	return captures
+}
+
+func requestSQLCallerInputs(g *lockGraph, reached map[*lockFunction]bool, constants map[string]string, builders map[string]sourcetest.StringBuilder, accepts func(*lockFunction, []any) bool) func(*lockFunction) []any {
+	captures := requestSQLCallerCaptures(g, reached)
+	type demand struct {
+		capture requestSQLCallerCapture
+		next    *demand
+	}
+	push := func(suffix *demand, bound []any) []any {
+		for edge := suffix; edge != nil && len(bound) != 0; edge = edge.next {
+			bound = edge.capture.inputs(g, constants, builders, bound...)
+		}
+		return bound
+	}
+	return func(target *lockFunction) []any {
+		active := map[*lockFunction]bool{}
+		var inputs func(*lockFunction, *demand) []any
+		inputs = func(fn *lockFunction, suffix *demand) []any {
+			if active[fn] {
+				return push(suffix, []any{nil})
+			}
+			active[fn] = true
+			defer delete(active, fn)
+			var bound []any
+			for _, capture := range captures[fn] {
+				edge := &demand{capture: capture, next: suffix}
+				local := push(edge, []any{nil})
+				// Acceptance belongs to this target and this entire capture chain, not the caller body alone.
+				if len(local) != 0 && accepts(target, local) {
+					bound = append(bound, local...)
+				} else {
+					bound = append(bound, inputs(capture.caller, edge)...)
+				}
+			}
+			if len(bound) == 0 {
+				return push(suffix, []any{nil})
+			}
+			return bound
+		}
+		return inputs(target, nil)
+	}
+}
+
+func requestCopyCandidateProblems(candidate requestCopyCandidate, class map[string]bool, columns map[string]map[string]bool) (bool, []string) {
+	sql, assemblyErr := candidate.AnalysisSQL()
+	if assemblyErr != nil {
+		return false, []string{fmt.Sprintf("cannot assemble candidate copy read: %v: %s", assemblyErr, candidate.SQL)}
+	}
+	if candidate.Call == nil && candidate.Arg != nil && !sourcetest.NamesColumn(sql) {
+		filter := strings.ToLower(sql)
+		if !strings.Contains(filter, "*") && !strings.Contains(filter, "to_json") && !strings.Contains(filter, "row_to_json") {
+			return false, nil
+		}
+	}
+	p, err := sourcetest.CopyReads(sql, class, columns, candidate.inherited)
+	if err != nil {
+		if candidate.Call != nil || candidate.Arg == nil || sourcetest.NamesColumn(sql) {
+			return false, []string{fmt.Sprintf("cannot parse candidate copy read: %v: %s", err, candidate.SQL)}
+		}
+		return false, nil
+	}
+	var problems []string
+	for _, problem := range p {
+		problems = append(problems, problem+": "+candidate.SQL)
+	}
+	if bound, err := asof.Bind(sql, asof.CutAt(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))); err == nil && bound != sql {
+		p, err := sourcetest.CopyReads(bound, class, columns, candidate.inherited)
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("bound at a cut: %v", err))
+		}
+		for _, problem := range p {
+			problems = append(problems, "bound at a cut: "+problem)
+		}
+	}
+	return true, problems
+}
+
+func requestSQLCandidatesClean(candidates []sourcetest.SQLCandidate, class map[string]bool, columns map[string]map[string]bool) bool {
+	if len(candidates) == 0 {
+		return false
+	}
+	for _, candidate := range candidates {
+		checked, problems := requestCopyCandidateProblems(requestCopyCandidate{SQLCandidate: candidate}, class, columns)
+		if candidate.Err != nil || !checked || len(problems) != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func requestSQLCoverageClean(result sourcetest.SQLFlowResult, class map[string]bool, columns map[string]map[string]bool) bool {
+	if !result.Complete() {
+		return false
+	}
+	candidates := result.SQLCandidates()
+	if len(candidates) == 0 {
+		return result.ProvedAbsent()
+	}
+	return requestSQLCandidatesClean(candidates, class, columns)
+}
+
+type requestSQLCallerControl struct {
+	graph           *lockGraph
+	reached         map[*lockFunction]bool
+	constants       map[string]string
+	builders        map[string]sourcetest.StringBuilder
+	forwarders      map[string]int
+	forwardedParams map[*ast.BlockStmt]string
+	class           map[string]bool
+	columns         map[string]map[string]bool
+}
+
+func newRequestSQLCallerControl(t *testing.T, text string, roots ...string) *requestSQLCallerControl {
+	t.Helper()
+	graph := sourceInventoryLockGraph(t, map[string]string{"control/docs": `package docs
+type queryer interface { Exec(ctx any, sql string, args ...any) }
+var q queryer
+type statement struct { sql string; args []any }
+func (s statement) write() error { q.Exec(nil, s.sql, s.args...); return nil }
+` + text}, "control/docs")
+	constants, err := sourcetest.ExactStringConstants(graph.sources)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forwarders, params := sourcetest.SQLForwardingExecutors(graph.sources, graph.info)
+	control := &requestSQLCallerControl{
+		graph: graph, reached: map[*lockFunction]bool{}, constants: constants,
+		builders:   sourcetest.StringBuilders(graph.sources, graph.info),
+		forwarders: forwarders, forwardedParams: params,
+		class: map[string]bool{"priority_members": true},
+		columns: map[string]map[string]bool{
+			"issues":           {"key": true, "title": true},
+			"priority_members": {"priority_id": true, "inherited": true},
+		},
+	}
+	var reach func(*lockFunction)
+	reach = func(fn *lockFunction) {
+		if fn == nil || control.reached[fn] {
+			return
+		}
+		control.reached[fn] = true
+		for _, call := range ownCalls(fn) {
+			for _, callee := range graph.calleesAndPassed(call) {
+				reach(callee)
+			}
+		}
+	}
+	for _, root := range roots {
+		fn := graph.named["docs."+root]
+		if fn == nil {
+			t.Fatalf("missing caller-control root %s", root)
+		}
+		reach(fn)
+	}
+	return control
+}
+
+func (c *requestSQLCallerControl) candidates(fn *lockFunction, inputs ...any) []sourcetest.SQLCandidate {
+	return sourcetest.SQLCandidatesWithFlow(fn.body, fn.pkg, c.constants, c.builders, c.graph.info, c.forwarders, c.forwardedParams[fn.body], inputs...)
+}
+
+func (c *requestSQLCallerControl) accepts(fn *lockFunction, inputs []any) bool {
+	result := sourcetest.SQLCandidatesWithCoverage(fn.body, fn.pkg, c.constants, c.builders, c.graph.info,
+		c.forwarders, c.forwardedParams[fn.body], inputs...)
+	return requestSQLCoverageClean(result, c.class, c.columns)
+}
+
+func legacyRequestSQLCallerInputs(g *lockGraph, reached map[*lockFunction]bool, constants map[string]string, builders map[string]sourcetest.StringBuilder) func(*lockFunction) []any {
+	captures := requestSQLCallerCaptures(g, reached)
 	memo := map[*lockFunction][]any{}
 	active := map[*lockFunction]bool{}
 	var inputs func(*lockFunction) []any
@@ -2478,31 +2695,8 @@ func requestSQLCallerInputs(g *lockGraph, reached map[*lockFunction]bool, consta
 		}
 		active[fn] = true
 		var bound []any
-		if declaration := declarations[fn]; declaration != nil {
-			for _, send := range callers[fn] {
-				for _, input := range sourcetest.SQLCallInputsWithFlow(send.caller.body, send.caller.pkg, constants, builders, g.info, send.call, declaration, inputs(send.caller)...) {
-					bound = append(bound, input)
-				}
-			}
-		} else {
-			for closure, literal := range g.literals {
-				if literal != fn {
-					continue
-				}
-				var parent *lockFunction
-				for candidate := range reached {
-					if candidate != fn && candidate.body.Pos() < closure.Pos() && closure.End() < candidate.body.End() &&
-						(parent == nil || candidate.body.End()-candidate.body.Pos() < parent.body.End()-parent.body.Pos()) {
-						parent = candidate
-					}
-				}
-				if parent != nil {
-					for _, input := range sourcetest.SQLCapturedInputsWithFlow(parent.body, parent.pkg, constants, builders, g.info, closure, inputs(parent)...) {
-						bound = append(bound, input)
-					}
-				}
-				break
-			}
+		for _, capture := range captures[fn] {
+			bound = append(bound, capture.inputs(g, constants, builders, inputs(capture.caller)...)...)
 		}
 		delete(active, fn)
 		if len(bound) == 0 {
@@ -2512,6 +2706,517 @@ func requestSQLCallerInputs(g *lockGraph, reached map[*lockFunction]bool, consta
 		return bound
 	}
 	return inputs
+}
+
+func requestSQLCandidateFacts(candidates []sourcetest.SQLCandidate) []string {
+	facts := map[string]bool{}
+	for _, candidate := range candidates {
+		var fact strings.Builder
+		fmt.Fprintf(&fact, "%q call=%p arg=%p error=%v", candidate.SQL, candidate.Call, candidate.Arg, candidate.Err)
+		if candidate.Family != nil {
+			fact.WriteString(" family")
+			for _, segment := range candidate.Family.Segments {
+				fmt.Fprintf(&fact, " literal=%q", segment.Literal)
+				if hole := segment.Hole; hole != nil {
+					fmt.Fprintf(&fact, " hole=%q/%q/%d/%d/%+v", hole.Domain, hole.Template, hole.TemplateStart, hole.TemplateEnd, hole.Origins)
+				}
+			}
+		}
+		facts[fact.String()] = true
+	}
+	return slices.Sorted(maps.Keys(facts))
+}
+
+func (c *requestSQLCallerControl) compare(t *testing.T, target string) []sourcetest.SQLCandidate {
+	t.Helper()
+	fn := c.graph.named["docs."+target]
+	if fn == nil || !c.reached[fn] {
+		t.Fatalf("missing reached caller-control target %s", target)
+	}
+	collect := requestSQLCallerInputs(c.graph, c.reached, c.constants, c.builders, c.accepts)
+	got := c.candidates(fn, collect(fn)...)
+	legacy := legacyRequestSQLCallerInputs(c.graph, c.reached, c.constants, c.builders)
+	want := c.candidates(fn, legacy(fn)...)
+	if actual, expected := requestSQLCandidateFacts(got), requestSQLCandidateFacts(want); !slices.Equal(actual, expected) {
+		t.Errorf("demand-driven %s facts = %v; legacy = %v", target, actual, expected)
+	}
+	return got
+}
+
+func requestSQLControlHasProblem(c *requestSQLCallerControl, candidates []sourcetest.SQLCandidate) bool {
+	for _, candidate := range candidates {
+		if _, problems := requestCopyCandidateProblems(requestCopyCandidate{SQLCandidate: candidate}, c.class, c.columns); len(problems) != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func TestRequestSQLCallerInputsStopsAtCompleteLiteralConstructor(t *testing.T) {
+	t.Parallel()
+	control := newRequestSQLCallerControl(t, `
+func compiled(value string) string { return value }
+func constructor(one, two string, a, b, c bool, six string) statement {
+	return statement{
+		sql: "select key from issues where key=$1 or key=$2 or $3 or $4 or $5 or key=$6",
+		args: []any{one, two, a, b, c, six},
+	}
+}
+func mark(value string, a, b, c bool) { s := constructor(value, "two", a, b, c, "six"); s.write() }
+func middle(value string, a, b, c bool) { mark(value, a, b, c) }
+func top(value string, a, b, c bool) { middle(value, a, b, c) }
+func root() {
+	top(compiled("one"), true, false, true)
+	top(compiled("other"), false, true, false)
+}
+`, "root")
+	producerCalls := 0
+	if err := sourcetest.BindStringBuilder(control.builders, "docs.compiled", func(values ...string) string {
+		producerCalls++
+		return values[0]
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fn := control.graph.named["docs.statement.write"]
+	collect := requestSQLCallerInputs(control.graph, control.reached, control.constants, control.builders, control.accepts)
+	got := control.candidates(fn, collect(fn)...)
+	if producerCalls != 0 {
+		t.Fatalf("input-independent SQL evaluated the top-level data producer %d times", producerCalls)
+	}
+	legacy := legacyRequestSQLCallerInputs(control.graph, control.reached, control.constants, control.builders)
+	want := control.candidates(fn, legacy(fn)...)
+	if producerCalls == 0 {
+		t.Fatal("legacy caller traversal did not evaluate the top-level data producer")
+	}
+	if actual, expected := requestSQLCandidateFacts(got), requestSQLCandidateFacts(want); !slices.Equal(actual, expected) {
+		t.Errorf("literal constructor facts = %v; legacy = %v", actual, expected)
+	}
+	if len(got) != 1 || got[0].SQL != "select key from issues where key=$1 or key=$2 or $3 or $4 or $5 or key=$6" ||
+		got[0].Call == nil || got[0].Arg == nil || got[0].Family != nil || got[0].Err != nil || requestSQLControlHasProblem(control, got) {
+		t.Fatalf("literal constructor did not retain one complete clean six-bind send: %+v", got)
+	}
+}
+
+func TestRequestSQLCallerInputsResolvesConditionalSQLBeforeStopping(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, last string
+		forbidden  bool
+	}{
+		{"every caller false", "false", false},
+		{"one caller true", "true", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			control := newRequestSQLCallerControl(t, `
+func mark(flag bool) {
+	sql := "select key from issues"
+	if flag { sql = "select inherited from priority_members" }
+	s := statement{sql: sql, args: []any{flag}}
+	s.write()
+}
+func middle(flag bool) { mark(flag) }
+func root() { middle(false); middle(`+test.last+`) }
+`, "root")
+			got := control.compare(t, "statement.write")
+			if len(got) == 0 || requestSQLControlHasProblem(control, got) != test.forbidden {
+				t.Fatalf("conditional SQL problems = %t, want %t: %+v", requestSQLControlHasProblem(control, got), test.forbidden, got)
+			}
+			for _, candidate := range got {
+				if candidate.Err != nil {
+					t.Errorf("bound conditional SQL remained unresolved: %v", candidate.Err)
+				}
+			}
+		})
+	}
+}
+
+func TestRequestSQLCallerInputsKeepsKnownAndUnknownSiblings(t *testing.T) {
+	t.Parallel()
+	control := newRequestSQLCallerControl(t, `
+func mark(raw string, flag bool) {
+	sql := "select key from issues"
+	if flag { sql = raw }
+	s := statement{sql: sql}
+	s.write()
+}
+func middle(raw string, flag bool) { mark(raw, flag) }
+func root() {
+	middle("select key from issues", false)
+	middle("select inherited from priority_members", true)
+}
+`, "root")
+	fn := control.graph.named["docs.statement.write"]
+	captures := requestSQLCallerCaptures(control.graph, control.reached)
+	if len(captures[fn]) != 1 {
+		t.Fatalf("write capture sites = %d, want one", len(captures[fn]))
+	}
+	local := control.candidates(fn, captures[fn][0].inputs(control.graph, control.constants, control.builders)...)
+	known, unknown := 0, 0
+	for _, candidate := range local {
+		if candidate.Err != nil {
+			unknown++
+		} else {
+			known++
+		}
+	}
+	if known != 1 || unknown != 1 || control.accepts(fn, captures[fn][0].inputs(control.graph, control.constants, control.builders)) {
+		t.Fatalf("local surface = %d known, %d unknown, want one of each and no local acceptance: %+v", known, unknown, local)
+	}
+	got := control.compare(t, "statement.write")
+	if len(got) != 2 || !requestSQLControlHasProblem(control, got) {
+		t.Fatalf("bound forbidden sibling was lost: %+v", got)
+	}
+	for _, candidate := range got {
+		if candidate.Err != nil {
+			t.Errorf("bound sibling remained unknown: %v", candidate.Err)
+		}
+	}
+}
+
+func TestRequestSQLCallerInputsPreservesReceiverClosureCycleAndEscape(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, source string
+		forbidden    bool
+		errorText    string
+	}{
+		{"receiver", `
+type plan struct { sql string }
+func (p plan) forward() { s := statement{sql: p.sql}; s.write() }
+func root() {
+	plan{sql: "select key from issues"}.forward()
+	plan{sql: "select inherited from priority_members"}.forward()
+}`, true, ""},
+		{"closure", `
+func middle(sql string) { func() { s := statement{sql: sql}; s.write() }() }
+func root() { middle("select key from issues"); middle("select inherited from priority_members") }
+`, true, ""},
+		{"promoted receiver", `
+type plan struct { sql string }
+func (p plan) forward() { s := statement{sql: p.sql}; s.write() }
+func root() {
+	wrapped := struct{ plan }{plan{sql: "select inherited from priority_members"}}
+	wrapped.forward()
+}`, true, ""},
+		{"method expression", `
+type plan struct{}
+func (p plan) choose(first, second string) statement { return statement{sql: second} }
+func root() {
+	s := plan.choose(plan{}, "select key from issues", "select inherited from priority_members")
+	s.write()
+}`, true, ""},
+		{"stored method expression", `
+type plan struct{}
+func (p plan) choose(first, second string) statement { return statement{sql: second} }
+func root() {
+	choose := plan.choose
+	s := choose(plan{}, "select key from issues", "select inherited from priority_members")
+	s.write()
+}`, true, ""},
+		{"unresolved function alternative", `
+func root(unknown func() string, flag bool) {
+	sql := func() string { return "select key from issues" }
+	if flag { sql = unknown }
+	s := statement{sql: sql()}
+	s.write()
+}`, true, ""},
+		{"unresolved interface alternative", `
+type source interface { SQL() string }
+type safe struct{}
+func (s safe) SQL() string { return "select key from issues" }
+func root(value source) { s := statement{sql: value.SQL()}; s.write() }
+`, true, ""},
+		{"assignment skipped by goto", `
+func root() {
+	sql := "select inherited from priority_members"
+	goto send
+	sql = "select key from issues"
+send:
+	s := statement{sql: sql}
+	s.write()
+}`, true, ""},
+		{"recursion", `
+func middle(sql string, again bool) {
+	if again { middle(sql, again) }
+	s := statement{sql: sql}
+	s.write()
+}
+func root(raw string) { middle("select key from issues", false); middle(raw, true) }
+`, true, "unresolved"},
+		{"address escape", `
+func mutate(p *statement)
+func root() {
+	plan := statement{sql: "select key from issues"}
+	mutate(&plan)
+	plan.write()
+}`, true, "escapes by address"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			control := newRequestSQLCallerControl(t, test.source, "root")
+			got := control.compare(t, "statement.write")
+			if len(got) == 0 || requestSQLControlHasProblem(control, got) != test.forbidden {
+				t.Fatalf("provenance problems = %t, want %t: %+v", requestSQLControlHasProblem(control, got), test.forbidden, got)
+			}
+			if test.errorText != "" && !slices.ContainsFunc(got, func(candidate sourcetest.SQLCandidate) bool {
+				return candidate.Err != nil && strings.Contains(candidate.Err.Error(), test.errorText)
+			}) {
+				t.Errorf("missing %q error: %+v", test.errorText, got)
+			}
+		})
+	}
+}
+
+func TestRequestSQLCallerInputsPreservesVariadicCalls(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, root, want string
+		unknown          bool
+	}{
+		{"zero tail", `middle("issues")`, "select key from issues", false},
+		{"plain tail", `middle("issues", "key", "title")`, "select key, title from issues", false},
+		{"ellipsis", `known := []string{"key", "title"}; middle("issues", known...)`, "select key, title from issues", false},
+		{"unknown ellipsis", `middle("issues", columns...)`, "", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			control := newRequestSQLCallerControl(t, `
+func mark(table string, columns ...string) {
+	sql := "select key from " + table
+	if len(columns) == 2 { sql = "select " + columns[0] + ", " + columns[1] + " from " + table }
+	s := statement{sql: sql}
+	s.write()
+}
+func middle(table string, columns ...string) { mark(table, columns...) }
+func root(columns []string) { `+test.root+` }
+`, "root")
+			got := control.compare(t, "statement.write")
+			if test.unknown {
+				if !slices.ContainsFunc(got, func(candidate sourcetest.SQLCandidate) bool { return candidate.Err != nil }) {
+					t.Fatalf("unknown variadic arity was accepted: %+v", got)
+				}
+			} else if len(got) != 1 || got[0].Err != nil || got[0].SQL != test.want {
+				t.Fatalf("variadic sends = %+v, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestRequestSQLCallerInputsSeparatesTargetAndCaptureDemands(t *testing.T) {
+	t.Parallel()
+	control := newRequestSQLCallerControl(t, `
+func other(sql string) { q.Exec(nil, sql) }
+func middle(raw string) {
+	fixed := statement{sql: "select key from issues"}
+	fixed.write()
+	selected := statement{sql: raw}
+	selected.write()
+	other(raw)
+}
+func root() { middle("select inherited from priority_members") }
+`, "root")
+	collect := requestSQLCallerInputs(control.graph, control.reached, control.constants, control.builders, control.accepts)
+	for _, target := range []string{"statement.write", "other", "statement.write"} {
+		fn := control.graph.named["docs."+target]
+		got := control.candidates(fn, collect(fn)...)
+		legacy := legacyRequestSQLCallerInputs(control.graph, control.reached, control.constants, control.builders)
+		want := control.candidates(fn, legacy(fn)...)
+		if actual, expected := requestSQLCandidateFacts(got), requestSQLCandidateFacts(want); !slices.Equal(actual, expected) {
+			t.Errorf("%s demand facts = %v; legacy = %v", target, actual, expected)
+		}
+		if !requestSQLControlHasProblem(control, got) {
+			t.Errorf("%s reused a clean result from another demand: %+v", target, got)
+		}
+	}
+}
+
+func TestRequestSQLCallerInputsDistinguishesDataAndSQLMultiplicity(t *testing.T) {
+	t.Parallel()
+	var branches strings.Builder
+	for _, name := range []string{"a", "b", "c", "d", "e", "f", "g"} {
+		fmt.Fprintf(&branches, "if %s { value += %q }\n", name, name)
+	}
+	for _, sqlDependent := range []bool{false, true} {
+		t.Run(fmt.Sprintf("SQL-dependent=%t", sqlDependent), func(t *testing.T) {
+			sql := `"select key from issues"`
+			if sqlDependent {
+				sql = `"select " + value + " from issues"`
+			}
+			control := newRequestSQLCallerControl(t, `
+func top(a, b, c, d, e, f, g bool) {
+	value := "key"
+	`+branches.String()+`
+	middle(value)
+}
+func middle(value string) { mark(value) }
+func mark(value string) { s := statement{sql: `+sql+`, args: []any{value}}; s.write() }
+`, "top")
+			got := control.compare(t, "statement.write")
+			if sqlDependent {
+				if !slices.ContainsFunc(got, func(candidate sourcetest.SQLCandidate) bool {
+					return candidate.Err != nil && strings.Contains(candidate.Err.Error(), "exceeded 64 alternatives")
+				}) {
+					t.Fatalf("SQL-dependent width error was lost: %+v", got)
+				}
+			} else if len(got) != 1 || got[0].Err != nil || got[0].SQL != "select key from issues" || requestSQLControlHasProblem(control, got) {
+				t.Fatalf("irrelevant scalar alternatives poisoned literal SQL: %+v", got)
+			}
+		})
+	}
+}
+
+func TestRequestSQLCallerInputsKeepsIndependentSQLSendsReachable(t *testing.T) {
+	t.Parallel()
+	control := newRequestSQLCallerControl(t, `
+func data() string { q.Exec(nil, "select inherited from priority_members"); return "bind" }
+func mark(value string) { s := statement{sql: "select key from issues", args: []any{value}}; s.write() }
+func root(failed bool) {
+	mark(data())
+	go func() { q.Exec(nil, "select inherited from priority_members") }()
+	if failed { q.Exec(nil, "select inherited from priority_members") }
+}
+`, "root")
+	if got := control.compare(t, "statement.write"); len(got) != 1 || requestSQLControlHasProblem(control, got) {
+		t.Fatalf("literal send was not independently clean: %+v", got)
+	}
+	sends := 0
+	for fn := range control.reached {
+		if fn == control.graph.named["docs.statement.write"] {
+			continue
+		}
+		if requestSQLControlHasProblem(control, control.candidates(fn)) {
+			sends++
+		}
+	}
+	if sends != 3 {
+		t.Errorf("independently censused bind-data, goroutine and error-path SQL bodies = %d, want three", sends)
+	}
+}
+
+func TestRequestSQLCallerInputsRetainsStoreContinuation(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, before, store, after string
+		want                       []string
+		unresolved                 bool
+	}{
+		{"same store", "", "&known", "return known.runQueue()", []string{"select key from issues"}, false},
+		{"forbidden helper", `p.queue("select inherited from priority_members")`, "&known", "return known.runQueue()", []string{"select inherited from priority_members", "select key from issues"}, false},
+		{"discard", "", "&known", "known.discard(); return nil", nil, true},
+		{"different store", "", "&known", "return other.runQueue()", nil, true},
+		{"unknown store", "", "l", "return l.runQueue()", []string{"select key from issues"}, true},
+		{"late forbidden mutation", "", "&known", `p.queue("select inherited from priority_members"); return known.runQueue()`, nil, true},
+		{"late unknown mutation", "", "&known", "replace(&p, raw); return known.runQueue()", nil, true},
+		{"shared slice mutation", "copied := p", "&known", `copied.statements[0] = statement{sql: "select inherited from priority_members"}; return known.runQueue()`, nil, true},
+		{"earlier retained writer", `if err := p.sendWriter(&known); err != nil { return err }`, "&known", "return known.runQueue()", nil, true},
+		{"prior escape survives reassignment", `stash(&p); p = plan{}; p.queue("select key from issues")`, "&known", "return known.runQueue()", nil, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			control := newRequestSQLCallerControl(t, `
+type batch struct{}
+func (b *batch) Queue(label, sql string, args ...any) {}
+func (s statement) queueWrite(b *batch) { b.Queue("statement", s.sql, s.args...) }
+type plan struct { statements []statement }
+func (p *plan) add(s statement) { p.statements = append(p.statements, s) }
+func (p *plan) queue(sql string) { p.add(statement{sql: sql}) }
+type ledger struct { queue []func(*batch) error; noted []string; sealed bool }
+func queueFor(l *ledger) *ledger {
+	if l == nil || l.sealed { return nil }
+	return l
+}
+func runWrite(step func(*batch) error) error { return step(&batch{}) }
+func write(l *ledger, step func(*batch) error) error {
+	if queued := queueFor(l); queued != nil {
+		queued.queue = append(queued.queue, step)
+		return nil
+	}
+	return runWrite(step)
+}
+func (l *ledger) runQueue() error {
+	l.sealed = true
+	queue := l.queue
+	l.queue = nil
+	for _, step := range queue {
+		if err := step(&batch{}); err != nil { return err }
+	}
+	return nil
+}
+func (l *ledger) discard() { l.sealed = true; l.queue = nil }
+func (p *plan) send(l *ledger) error {
+	if len(p.statements) == 0 { return nil }
+	return write(l, func(b *batch) error {
+		for _, s := range p.statements { s.queueWrite(b) }
+		return nil
+	})
+}
+func (p *plan) sendWriter(l *ledger) error {
+	return write(l, func(b *batch) error {
+		p.queue("select inherited from priority_members")
+		return nil
+	})
+}
+func fill(l *ledger, p *plan, bind any) error {
+	p.add(statement{sql: "select key from issues", args: []any{bind}})
+	if queued := queueFor(l); queued != nil { queued.noted = append(queued.noted, "pending") }
+	return nil
+}
+func replace(p *plan, raw string) { p.statements = []statement{{sql: raw}} }
+func stash(p *plan)
+func root(l *ledger, bind any, raw string) error {
+	var known, other ledger
+	_ = other
+	var p plan
+	if err := fill(&known, &p, bind); err != nil { return err }
+	`+test.before+`
+	if err := p.send(`+test.store+`); err != nil { return err }
+	`+test.after+`
+}
+`, "root")
+			candidates := control.compare(t, "statement.queueWrite")
+			var got []string
+			unresolved := 0
+			for _, candidate := range candidates {
+				if candidate.Call == nil || candidate.Arg == nil {
+					t.Errorf("retained send lost its executable site: %+v", candidate)
+				}
+				if candidate.Err != nil {
+					unresolved++
+				} else {
+					got = append(got, candidate.SQL)
+				}
+			}
+			slices.Sort(got)
+			got = slices.Compact(got)
+			if !slices.Equal(got, test.want) || (unresolved != 0) != test.unresolved {
+				t.Errorf("retained sends = %q, %d unresolved; want %q, unresolved=%t", got, unresolved, test.want, test.unresolved)
+			}
+			if test.unresolved && requestSQLCandidatesClean(candidates, control.class, control.columns) {
+				t.Error("an unresolved store or capture was accepted as a complete caller proof")
+			}
+		})
+	}
+}
+
+func TestRequestSQLCallerInputsPreservesLocalWidthError(t *testing.T) {
+	t.Parallel()
+	control := newRequestSQLCallerControl(t, `
+func root(a, b, c, d, e, f, g bool) {
+	value := "key"
+	if a { value += "a" }
+	if b { value += "b" }
+	if c { value += "c" }
+	if d { value += "d" }
+	if e { value += "e" }
+	if f { value += "f" }
+	if g { value += "g" }
+	s := statement{sql: "select key from issues", args: []any{value}}
+	s.write()
+}
+`, "root")
+	got := control.compare(t, "statement.write")
+	if !slices.ContainsFunc(got, func(candidate sourcetest.SQLCandidate) bool {
+		return candidate.Err != nil && strings.Contains(candidate.Err.Error(), "exceeded 64 alternatives")
+	}) || requestSQLCandidatesClean(got, control.class, control.columns) {
+		t.Fatalf("a complete-state width error in the sending body was lost: %+v", got)
+	}
 }
 
 func unknownExecutableArgumentControl(t *testing.T) {
@@ -2640,7 +3345,10 @@ func noRequestStatementReadsACopy(t *testing.T, i *ruleProjectInventory) {
 			hasBoundSite := slices.ContainsFunc(boundSites, func(site boundCaptureSite) bool { return site.path == path && site.function == name })
 			if hasUnknown && !hasBoundSite && len(inputSets) == 1 && inputSets[0] == nil {
 				if callerInputs == nil {
-					callerInputs = requestSQLCallerInputs(g, reached, constants, builders)
+					callerInputs = requestSQLCallerInputs(g, reached, constants, builders, func(target *lockFunction, inputs []any) bool {
+						result := sourcetest.SQLCandidatesWithCoverage(target.body, target.pkg, constants, builders, g.info, forwarders, forwardedParams[target.body], inputs...)
+						return requestSQLCoverageClean(result, class, columns)
+					})
 				}
 				if bound := callerInputs(fn); len(bound) != 1 || bound[0] != nil {
 					flowed = sourcetest.SQLCandidatesWithFlow(fn.body, fn.pkg, constants, builders, g.info, forwarders, forwardedParams[fn.body], bound...)
@@ -2697,36 +3405,12 @@ func noRequestStatementReadsACopy(t *testing.T, i *ruleProjectInventory) {
 			}
 		}
 		for _, candidate := range candidates {
-			sql, assemblyErr := candidate.AnalysisSQL()
-			if assemblyErr != nil {
-				t.Errorf("%s %s: cannot assemble candidate copy read: %v: %s", path, name, assemblyErr, candidate.SQL)
-				continue
+			counted, problems := requestCopyCandidateProblems(candidate, class, columns)
+			if counted {
+				checked++
 			}
-			if candidate.Call == nil && candidate.Arg != nil && !sourcetest.NamesColumn(sql) {
-				filter := strings.ToLower(sql)
-				if !strings.Contains(filter, "*") && !strings.Contains(filter, "to_json") && !strings.Contains(filter, "row_to_json") {
-					continue
-				}
-			}
-			p, err := sourcetest.CopyReads(sql, class, columns, candidate.inherited)
-			if err != nil {
-				if candidate.Call != nil || candidate.Arg == nil || sourcetest.NamesColumn(sql) {
-					t.Errorf("%s %s: cannot parse candidate copy read: %v: %s", path, name, err, candidate.SQL)
-				}
-				continue
-			}
-			checked++
-			for _, problem := range p {
-				t.Errorf("%s %s: %s: %s", path, name, problem, candidate.SQL)
-			}
-			if bound, err := asof.Bind(sql, asof.CutAt(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))); err == nil && bound != sql {
-				p, err := sourcetest.CopyReads(bound, class, columns, candidate.inherited)
-				if err != nil {
-					t.Errorf("%s %s bound at a cut: %v", path, name, err)
-				}
-				for _, problem := range p {
-					t.Errorf("%s %s bound at a cut: %s", path, name, problem)
-				}
+			for _, problem := range problems {
+				t.Errorf("%s %s: %s", path, name, problem)
 			}
 		}
 	}
@@ -6493,4 +7177,438 @@ func TestCopiedProjectsAnswerAsTheRowRules(t *testing.T) {
 		sourcetest.RequireControl(t, "comment POST drive removed", writeRouteProblems([]string{"POST /api/v1/issues/{key}/comments"}, control, nil))
 		reportProjectProblems(t, writeRouteProblems(mounted, drives, copiedProjectNoWriteReasons))
 	})
+}
+
+func TestRequestSQLCallerInputsUsesPassedFunctionInvocation(t *testing.T) {
+	t.Parallel()
+	const source = `
+type continuation struct { suffix string }
+func (l *continuation) after(sql string) error {
+	s := statement{sql: sql + l.suffix}
+	return s.write()
+}
+func invoke(registration string, after func(string) error, alternative bool) error {
+	if alternative { return after("select key from issues") }
+	return after("select key from issues")
+}
+func root(alternative bool) error {
+	l := continuation{}
+	return invoke("select inherited from priority_members", l.after, alternative)
+}
+`
+	for _, test := range []struct {
+		name, replacement string
+		hideConsumer      bool
+		wantCopied        bool
+		wantUnresolved    bool
+	}{
+		{"arguments come from invocation", "", false, false, false},
+		{"all invocation alternatives remain", `if alternative { return after("select inherited from priority_members") }`, false, true, false},
+		{"discard is not invocation", `_ = after; return nil`, false, false, true},
+		{"consumer source is absent", "", true, false, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			text := source
+			if test.replacement != "" {
+				if test.wantCopied {
+					text = strings.Replace(text, `if alternative { return after("select key from issues") }`, test.replacement, 1)
+				} else {
+					text = strings.Replace(text, `if alternative { return after("select key from issues") }
+	return after("select key from issues")`, test.replacement, 1)
+				}
+			}
+			control := newRequestSQLCallerControl(t, text, "root")
+			if test.hideConsumer {
+				delete(control.builders, "docs.invoke")
+			}
+			target := control.graph.named["docs.statement.write"]
+			collect := requestSQLCallerInputs(control.graph, control.reached, control.constants, control.builders, control.accepts)
+			candidates := control.candidates(target, collect(target)...)
+			unresolved, copied, safe := false, false, false
+			for _, candidate := range candidates {
+				if candidate.Err != nil {
+					unresolved = true
+					continue
+				}
+				_, problems := requestCopyCandidateProblems(requestCopyCandidate{SQLCandidate: candidate}, control.class, control.columns)
+				copied = copied || len(problems) != 0
+				safe = safe || candidate.SQL == "select key from issues"
+			}
+			if unresolved != test.wantUnresolved || copied != test.wantCopied {
+				t.Errorf("passed function = copied %t, unresolved %t; want copied %t, unresolved %t: %+v",
+					copied, unresolved, test.wantCopied, test.wantUnresolved, candidates)
+			}
+			if !test.wantUnresolved && !safe {
+				t.Errorf("actual safe invocation was lost: %+v", candidates)
+			}
+			if test.wantUnresolved && control.accepts(target, collect(target)) {
+				t.Error("unproved passed-function invocation was accepted")
+			}
+		})
+	}
+}
+
+func TestRequestSQLCallerInputsKeepsMethodValueReceiverKind(t *testing.T) {
+	t.Parallel()
+	const source = `
+type continuation struct { sql string }
+func (l RECEIVER) after(_ string) error {
+	s := statement{sql: l.sql}
+	return s.write()
+}
+func (l *continuation) drain(after func(string) error) error {
+	l.sql = "select inherited from priority_members"
+	return after("select key from issues")
+}
+func root() error {
+	l := continuation{sql: "select key from issues"}
+	return l.drain(l.after)
+}
+`
+	for _, pointer := range []bool{false, true} {
+		name := "value"
+		receiver := "continuation"
+		if pointer {
+			name, receiver = "pointer", "*continuation"
+		}
+		t.Run(name, func(t *testing.T) {
+			control := newRequestSQLCallerControl(t, strings.Replace(source, "RECEIVER", receiver, 1), "root")
+			target := control.graph.named["docs.statement.write"]
+			collect := requestSQLCallerInputs(control.graph, control.reached, control.constants, control.builders, control.accepts)
+			candidates := control.candidates(target, collect(target)...)
+			want := "select key from issues"
+			if pointer {
+				want = "select inherited from priority_members"
+			}
+			if len(candidates) != 1 || candidates[0].Err != nil || candidates[0].SQL != want {
+				t.Errorf("%s method receiver = %+v; want exactly %q at invocation", name, candidates, want)
+			}
+		})
+	}
+}
+
+func TestRequestSQLCallerInputsKeepsProvedPreconstructionAbsence(t *testing.T) {
+	t.Parallel()
+	const source = `
+type batch struct{}
+func (b *batch) Queue(label, sql string, args ...any) {}
+func (s statement) queueWrite(b *batch) { b.Queue("statement", s.sql, s.args...) }
+type plan struct { statements []statement }
+func (p *plan) add(s statement) { p.statements = append(p.statements, s) }
+type ledger struct { queue []func(*batch) error }
+func write(l *ledger, step func(*batch) error) error {
+	l.queue = append(l.queue, step)
+	return nil
+}
+func (l *ledger) drain() error {
+	queue := l.queue
+	l.queue = nil
+	for _, step := range queue {
+		if err := step(&batch{}); err != nil { return err }
+	}
+	return nil
+}
+func (p *plan) send(l *ledger) error {
+	if len(p.statements) == 0 { return nil }
+	return write(l, func(b *batch) error {
+		for _, s := range p.statements { s.queueWrite(b) }
+		return nil
+	})
+}
+func unknown(p *plan)
+type failure struct{}
+func (*failure) Error() string { return "failed" }
+func root(raw string, a, b, c, d, e, f, g bool) error {
+	var l ledger
+	var p plan
+	PREFIX
+	if err := p.send(&l); err != nil { return err }
+	return l.drain()
+}
+`
+	for _, test := range []struct {
+		name, prefix string
+		accept       bool
+		want         string
+	}{
+		{"empty successful plan", "", true, ""},
+		{"nonempty invocation", `p.add(statement{sql: "select key from issues"})`, true, "select key from issues"},
+		{"safe immediate prefix", `(&batch{}).Queue("prefix", "select key from issues")`, true, "select key from issues"},
+		{"forbidden immediate prefix", `(&batch{}).Queue("prefix", "select inherited from priority_members")`, false, "select inherited from priority_members"},
+		{"unresolved immediate prefix", `(&batch{}).Queue("prefix", raw)`, false, ""},
+		{"mixed unresolved branch", `if a { unknown(&p) }`, false, ""},
+		{"mixed unresolved reverse branch", `if !a { unknown(&p) }`, false, ""},
+		{"bodyless consumer is not absence", "BODYLESS", false, ""},
+		{"missing consumer source is not absence", "MISSING", false, ""},
+		{"safe queued prefix is later drained", `
+	prior := plan{statements: []statement{{sql: "select key from issues"}}}
+	if err := prior.send(&l); err != nil { return err }`, true, "select key from issues"},
+		{"forbidden queued prefix is later drained", `
+	prior := plan{statements: []statement{{sql: "select inherited from priority_members"}}}
+	if err := prior.send(&l); err != nil { return err }`, false, "select inherited from priority_members"},
+		{"materialized discarded callback", `
+	p.add(statement{sql: "select key from issues"})
+	if err := p.send(&l); err != nil { return err }
+	l.queue = nil
+	p = plan{}`, false, ""},
+		{"absence cannot transfer to a later mutated send", `
+	if err := p.send(&l); err != nil { return err }
+	p.add(statement{sql: "select inherited from priority_members"})`, false, "select inherited from priority_members"},
+		{"absence cannot consume another store", `
+	var other ledger
+	prior := plan{statements: []statement{{sql: "select key from issues"}}}
+	if err := prior.send(&other); err != nil { return err }`, false, ""},
+		{"program error before construction is not successful execution", `
+	fault := &failure{}
+	if fault != nil { return fault }`, true, ""},
+		{"prior unknown effect", `unknown(&p)`, false, ""},
+		{"unsupported loop is not absence", `for raw != "" { raw = "" }`, false, ""},
+		{"program error preserves safe preceding SQL", `
+	(&batch{}).Queue("prefix", "select key from issues")
+	fault := &failure{}
+	if fault != nil { return fault }`, true, "select key from issues"},
+		{"program error cannot hide forbidden preceding SQL", `
+	(&batch{}).Queue("prefix", "select inherited from priority_members")
+	fault := &failure{}
+	if fault != nil { return fault }`, false, "select inherited from priority_members"},
+		{"width refusal is not absence", `
+	value := ""
+	if a { value += "a" }
+	if b { value += "b" }
+	if c { value += "c" }
+	if d { value += "d" }
+	if e { value += "e" }
+	if f { value += "f" }
+	if g { value += "g" }
+	_ = value`, false, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			prefix := test.prefix
+			text := source
+			if prefix == "BODYLESS" {
+				text = strings.Replace(text, `func write(l *ledger, step func(*batch) error) error {
+	l.queue = append(l.queue, step)
+	return nil
+}`, `func write(l *ledger, step func(*batch) error) error`, 1)
+			}
+			if prefix == "BODYLESS" || prefix == "MISSING" {
+				prefix = `p.add(statement{sql: "select key from issues"})`
+			}
+			control := newRequestSQLCallerControl(t, strings.Replace(text, "PREFIX", prefix, 1), "root")
+			if test.prefix == "MISSING" {
+				delete(control.builders, "docs.write")
+			}
+			target := control.graph.named["docs.statement.queueWrite"]
+			collect := requestSQLCallerInputs(control.graph, control.reached, control.constants, control.builders, control.accepts)
+			inputs := collect(target)
+			if accepted := control.accepts(target, inputs); accepted != test.accept {
+				t.Errorf("preconstruction coverage accepted = %t, want %t: %+v", accepted, test.accept, control.candidates(target, inputs...))
+			}
+			candidates := control.candidates(target, inputs...)
+			if strings.Contains(test.name, "mixed unresolved") {
+				absent, refused := 0, 0
+				for _, input := range inputs {
+					if control.accepts(target, []any{input}) && len(control.candidates(target, input)) == 0 {
+						absent++
+					} else {
+						refused++
+					}
+				}
+				if absent == 0 || refused == 0 {
+					t.Errorf("one input lost a branch outcome: %d absent, %d refused", absent, refused)
+				}
+			}
+			if test.want != "" && !slices.ContainsFunc(candidates, func(candidate sourcetest.SQLCandidate) bool {
+				return candidate.Err == nil && candidate.SQL == test.want
+			}) {
+				t.Errorf("independent/actual SQL %q was lost: %+v", test.want, candidates)
+			}
+			if test.name == "empty successful plan" && (len(candidates) != 0 || requestSQLCandidatesClean(candidates, control.class, control.columns)) {
+				t.Errorf("absence became SQL or changed the empty-candidate guard: %+v", candidates)
+			}
+		})
+	}
+}
+
+func TestRequestSQLCallerInputsScanInvalidatesControlFacts(t *testing.T) {
+	t.Parallel()
+	const docsSrc = `package docs
+import "github.com/jackc/pgx/v5"
+type queryer interface { Exec(ctx any, sql string, args ...any) }
+var q queryer
+type batch struct{}
+func (b *batch) Queue(sql string) { q.Exec(nil, sql) }
+type statement struct{ sql string }
+func (s statement) queueWrite(b *batch) { b.Queue(s.sql) }
+type plan struct{ statements []statement }
+func (p *plan) add(sql string) { p.statements = append(p.statements, statement{sql: sql}) }
+type ledger struct{ queue []func(*batch) error }
+func write(l *ledger, step func(*batch) error) error {
+	l.queue = append(l.queue, step)
+	return nil
+}
+func (l *ledger) runQueue() error {
+	for _, step := range l.queue {
+		if err := step(&batch{}); err != nil { return err }
+	}
+	return nil
+}
+func (p *plan) send(l *ledger) error {
+	if len(p.statements) == 0 { return nil }
+	return write(l, func(b *batch) error {
+		for _, s := range p.statements { s.queueWrite(b) }
+		return nil
+	})
+}
+func scanBoolSelectsForbidden(row pgx.Row) error {
+	var l ledger
+	var p plan
+	flag := false
+	_ = row.Scan(&flag)
+	if flag {
+		p.add("select inherited from priority_members")
+	} else {
+		p.add("select key from issues")
+	}
+	if err := p.send(&l); err != nil { return err }
+	return l.runQueue()
+}
+func scanPtrNilnessSelectsForbidden(row pgx.Row) error {
+	var l ledger
+	var p plan
+	var v *int64
+	_ = row.Scan(&v)
+	if v != nil {
+		p.add("select inherited from priority_members")
+	} else {
+		p.add("select key from issues")
+	}
+	if err := p.send(&l); err != nil { return err }
+	return l.runQueue()
+}
+func scanSafeUnaliasedPassesClean(row pgx.Row) error {
+	var l ledger
+	var p plan
+	var closedMicros *int64
+	_ = row.Scan(&closedMicros)
+	if closedMicros != nil {
+		p.add("select key from issues")
+	} else {
+		p.add("select title from issues")
+	}
+	if err := p.send(&l); err != nil { return err }
+	return l.runQueue()
+}
+func multiFieldStructScanSelectsForbidden(row pgx.Row) error {
+	var l ledger
+	var p plan
+	type gate struct { a int64; deleted bool }
+	var g gate
+	_ = row.Scan(&g.a, &g.deleted)
+	if g.deleted {
+		p.add("select inherited from priority_members")
+	} else {
+		p.add("select key from issues")
+	}
+	if err := p.send(&l); err != nil { return err }
+	return l.runQueue()
+}
+func multiFieldStructScanSafeClean(row pgx.Row) error {
+	var l ledger
+	var p plan
+	type gate struct { a int64; deleted bool }
+	var g gate
+	_ = row.Scan(&g.a, &g.deleted)
+	if g.deleted {
+		p.add("select key from issues")
+	} else {
+		p.add("select title from issues")
+	}
+	if err := p.send(&l); err != nil { return err }
+	return l.runQueue()
+}
+func aliasedScanDestinationRefused(row pgx.Row) error {
+	var l ledger
+	var p plan
+	flag := false
+	ptr := &flag
+	_ = ptr
+	_ = row.Scan(&flag)
+	p.add("select key from issues")
+	if err := p.send(&l); err != nil { return err }
+	return l.runQueue()
+}
+`
+	graph := sourceInventoryLockGraph(t, map[string]string{
+		"github.com/jackc/pgx/v5": "package pgx\ntype Row interface { Scan(dest ...any) error }\n",
+		"control/docs":            docsSrc,
+	}, "control/docs")
+	constants, err := sourcetest.ExactStringConstants(graph.sources)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forwarders, params := sourcetest.SQLForwardingExecutors(graph.sources, graph.info)
+	builders := sourcetest.StringBuilders(graph.sources, graph.info)
+	class := map[string]bool{"priority_members": true}
+	columns := map[string]map[string]bool{
+		"issues":           {"key": true, "title": true},
+		"priority_members": {"priority_id": true, "inherited": true},
+	}
+	for _, tc := range []struct {
+		root        string
+		wantAccept  bool
+		wantForbid  bool
+		wantRefused bool
+	}{
+		{"scanBoolSelectsForbidden", false, true, false},
+		{"scanPtrNilnessSelectsForbidden", false, true, false},
+		{"scanSafeUnaliasedPassesClean", true, false, false},
+		{"multiFieldStructScanSelectsForbidden", false, true, false},
+		{"multiFieldStructScanSafeClean", true, false, false},
+		{"aliasedScanDestinationRefused", false, false, true},
+	} {
+		t.Run(tc.root, func(t *testing.T) {
+			control := &requestSQLCallerControl{
+				graph: graph, reached: map[*lockFunction]bool{}, constants: constants,
+				builders: builders, forwarders: forwarders, forwardedParams: params,
+				class: class, columns: columns,
+			}
+			var reach func(*lockFunction)
+			reach = func(fn *lockFunction) {
+				if fn == nil || control.reached[fn] {
+					return
+				}
+				control.reached[fn] = true
+				for _, call := range ownCalls(fn) {
+					for _, callee := range graph.calleesAndPassed(call) {
+						reach(callee)
+					}
+				}
+			}
+			reach(graph.named["docs."+tc.root])
+			target := graph.named["docs.statement.queueWrite"]
+			collect := requestSQLCallerInputs(control.graph, control.reached, control.constants, control.builders, control.accepts)
+			inputs := collect(target)
+			accepted := control.accepts(target, inputs)
+			cands := control.candidates(target, inputs...)
+			if accepted != tc.wantAccept {
+				t.Fatalf("%s: accepted=%t, want %t: %+v", tc.root, accepted, tc.wantAccept, cands)
+			}
+			sawForbid, sawErr := false, false
+			for _, cand := range cands {
+				if cand.Err != nil {
+					sawErr = true
+				}
+				if strings.Contains(cand.SQL, "inherited") {
+					sawForbid = true
+				}
+			}
+			if tc.wantForbid && !sawForbid {
+				t.Fatalf("%s: Scan left stale control fact and missed forbidden SQL: %+v", tc.root, cands)
+			}
+			if tc.wantRefused && !sawErr {
+				t.Fatalf("%s: aliased Scan destination was not refused: %+v", tc.root, cands)
+			}
+		})
+	}
 }

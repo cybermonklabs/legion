@@ -390,8 +390,58 @@ type StringBuilder struct {
 	valueIndex  int
 	declaration *ast.Ident
 	function    *ast.FuncDecl
+	literal     *ast.FuncLit
 	unsupported bool
 	resolve     func(...string) string
+}
+
+// sqlDeclarationKey files a declaration that builds no string apart from every builder key, so only
+// a flow interpreting a call's effects reads it.
+func sqlDeclarationKey(key string) string {
+	return "\x00declaration:" + key
+}
+
+func sqlPackageWrites(body *ast.BlockStmt, info *types.Info) bool {
+	if info == nil {
+		return false
+	}
+	writes := false
+	var check func(ast.Expr)
+	check = func(expression ast.Expr) {
+		var object types.Object
+		switch expression := ast.Unparen(expression).(type) {
+		case *ast.Ident:
+			object = info.ObjectOf(expression)
+		case *ast.SelectorExpr:
+			if info.Selections[expression] == nil {
+				object = info.ObjectOf(expression.Sel)
+			} else {
+				check(expression.X)
+			}
+		case *ast.IndexExpr:
+			check(expression.X)
+		case *ast.SliceExpr:
+			check(expression.X)
+		case *ast.StarExpr:
+			check(expression.X)
+		}
+		if variable, ok := object.(*types.Var); ok &&
+			variable.Pkg() != nil && variable.Parent() == variable.Pkg().Scope() {
+			writes = true
+		}
+	}
+	ast.Inspect(body, func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.AssignStmt:
+			for _, left := range node.Lhs {
+				check(left)
+			}
+		case *ast.IncDecStmt:
+			check(node.X)
+		}
+		return !writes
+	})
+	return writes
 }
 
 func pureStringBody(body *ast.BlockStmt) bool {
@@ -742,12 +792,15 @@ func StringBuilders(sources []Source, typed ...*types.Info) map[string]StringBui
 				}
 			}
 			fn, ok := declared.(*ast.FuncDecl)
-			if !ok || fn.Body == nil || fn.Type.Results == nil && !localSQLMethod(fn) {
+			if !ok || fn.Body == nil {
 				continue
 			}
+			// A function that returns nothing builds no string. Its declaration is kept apart from the
+			// builders, so a flow can read a call's effects from it but never call it as one.
+			void := fn.Type.Results == nil && !localSQLMethod(fn)
 			builder := StringBuilder{body: fn.Body, pkg: source.File.Name.Name, function: fn}
 			supported := pureStringBody(fn.Body)
-			if queryArgsMethod(fn, builder.pkg) || localSQLMethod(fn) {
+			if !void && (queryArgsMethod(fn, builder.pkg) || localSQLMethod(fn)) {
 				builder.mutable = fn
 				supported = true
 			}
@@ -768,14 +821,16 @@ func StringBuilders(sources []Source, typed ...*types.Info) map[string]StringBui
 				if _, variadic := field.Type.(*ast.Ellipsis); variadic {
 					builder.variadic = true
 				}
-				for _, name := range field.Names {
-					builder.parameters = append(builder.parameters, name.Name)
+				if len(field.Names) == 0 {
+					builder.parameters = append(builder.parameters, "")
+				} else {
+					for _, name := range field.Names {
+						builder.parameters = append(builder.parameters, name.Name)
+					}
 				}
 			}
 			builder.unsupported = !supported
-			if len(builder.results) == 0 && builder.mutable == nil {
-				continue
-			}
+			void = void || len(builder.results) == 0 && builder.mutable == nil
 			key := builder.pkg + "." + fn.Name.Name
 			if fn.Recv != nil {
 				if len(fn.Recv.List) != 1 || len(fn.Recv.List[0].Names) != 1 {
@@ -792,6 +847,10 @@ func StringBuilders(sources []Source, typed ...*types.Info) map[string]StringBui
 				}
 				builder.receiver = receiver.Names[0].Name
 				key = builder.pkg + "." + name.Name + "." + fn.Name.Name
+			}
+			if void {
+				builder.body = nil
+				key = sqlDeclarationKey(key)
 			}
 			if _, exists := builders[key]; exists {
 				ambiguous[key] = true
@@ -821,6 +880,40 @@ func StringBuilders(sources []Source, typed ...*types.Info) map[string]StringBui
 			}
 			return true
 		})
+	}
+	packageEffects := map[*ast.FuncDecl]bool{}
+	for _, builder := range builders {
+		if builder.function != nil {
+			packageEffects[builder.function] = sqlPackageWrites(builder.function.Body, info)
+		}
+	}
+	for changed := true; changed; {
+		changed = false
+		for _, builder := range builders {
+			if builder.function == nil || packageEffects[builder.function] {
+				continue
+			}
+			ast.Inspect(builder.function.Body, func(node ast.Node) bool {
+				if call, ok := node.(*ast.CallExpr); ok {
+					key := SQLCallName(call, builder.pkg, info)
+					callee, found := builders[key]
+					if !found {
+						callee = builders[sqlDeclarationKey(key)]
+					}
+					if callee.function != nil && packageEffects[callee.function] {
+						packageEffects[builder.function], changed = true, true
+						return false
+					}
+				}
+				return !packageEffects[builder.function]
+			})
+		}
+	}
+	for key, builder := range builders {
+		if builder.function != nil && packageEffects[builder.function] {
+			builder.unsupported = true
+			builders[key] = builder
+		}
 	}
 	return builders
 }

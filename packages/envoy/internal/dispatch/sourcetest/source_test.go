@@ -1,9 +1,13 @@
 package sourcetest
 
 import (
+	"errors"
 	"go/ast"
 	"go/importer"
+	"go/token"
 	"go/types"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -759,6 +763,159 @@ func run() {
 	}
 }
 
+const unknownReceiverEffectSource = `package reader
+type queryer interface { Exec(ctx any, sql string, args ...any) }
+var q queryer
+type holder struct { sql string }
+func stash(h *holder)
+func (h *holder) handOff() error {
+	stash(h)
+	return nil
+}
+func (h *holder) sqlAfterHandOff() string {
+	stash(h)
+	return h.sql
+}
+func (h *holder) inspect() error {
+	if h.sql == "" { return nil }
+	return nil
+}
+func (h *holder) writeThenHandOff() error {
+	h.sql = "select title from issues"
+	stash(h)
+	return nil
+}
+func (h *holder) rewrite() error {
+	h.sql = "select title from issues"
+	return nil
+}
+func ignored() {
+	h := holder{sql: "select key from issues"}
+	_ = h.handOff()
+	q.Exec(nil, h.sql)
+}
+func checked() error {
+	h := holder{sql: "select key from issues"}
+	if err := h.handOff(); err != nil { return err }
+	q.Exec(nil, h.sql)
+	return nil
+}
+func direct() {
+	h := holder{sql: "select key from issues"}
+	stash(&h)
+	q.Exec(nil, h.sql)
+}
+func readOnly() error {
+	h := holder{sql: "select key from issues"}
+	if err := h.inspect(); err != nil { return err }
+	q.Exec(nil, h.sql)
+	return nil
+}
+func mutableUnknown() {
+	h := holder{sql: "select key from issues"}
+	_ = h.writeThenHandOff()
+	q.Exec(nil, h.sql)
+}
+func rewritten() {
+	h := holder{sql: "select key from issues"}
+	_ = h.rewrite()
+	q.Exec(nil, h.sql)
+}
+type pair struct { inner, other holder }
+func nestedUnknown() {
+	h := pair{
+		inner: holder{sql: "select key from issues"},
+		other: holder{sql: "select title from issues"},
+	}
+	_ = h.inner.handOff()
+	q.Exec(nil, h.inner.sql)
+	q.Exec(nil, h.other.sql)
+}
+func priorError() {
+	h := holder{sql: "select key from issues"}
+	stash(&h)
+	_ = h.handOff()
+	q.Exec(nil, h.sql)
+}
+func temporaryReceiver() {
+	q.Exec(nil, (&holder{sql: "select key from issues"}).sqlAfterHandOff())
+}
+func forward(sql string) { q.Exec(nil, sql) }
+func caller() { forward("select key from issues") }
+`
+
+func TestSQLFlowRejectsUnknownReceiverEffectsOfSourceMethods(t *testing.T) {
+	t.Parallel()
+	sources := requestFixtureSources(t, map[string]string{"reader/holder.go": unknownReceiverEffectSource})
+	info := &types.Info{
+		Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{},
+		Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{},
+	}
+	if _, err := (&types.Config{Importer: importer.Default()}).Check("reader", sources[0].Positions, []*ast.File{sources[0].File}, info); err != nil {
+		t.Fatal(err)
+	}
+	builders := StringBuilders(sources, info)
+	functions := map[string]*ast.FuncDecl{}
+	for _, declaration := range sources[0].File.Decls {
+		if function, ok := declaration.(*ast.FuncDecl); ok && function.Recv == nil {
+			functions[function.Name.Name] = function
+		}
+	}
+	for _, test := range []struct {
+		name, root string
+		sql        []string
+		unresolved int
+		priorError bool
+	}{
+		{"ignored result of a method that lends its receiver to a bodyless call", "ignored", nil, 1, false},
+		{"checked result of a method that lends its receiver to a bodyless call", "checked", nil, 1, false},
+		{"a temporary receiver does not prove method purity", "temporaryReceiver", nil, 1, false},
+		{"address lent directly to a bodyless call", "direct", nil, 1, false},
+		{"method that only reads its receiver", "readOnly", []string{"select key from issues"}, 0, false},
+		{"a local write does not prove the whole method safe", "mutableUnknown", nil, 1, false},
+		{"a source-proved write reaches the query", "rewritten", []string{"select title from issues"}, 0, false},
+		{"a rejected field receiver keeps its sibling", "nestedUnknown", []string{"select title from issues"}, 1, false},
+		{"a rejected method keeps the prior address error", "priorError", nil, 1, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			candidates := SQLCandidatesWithFlow(functions[test.root].Body, "reader", nil, builders, info, nil, "")
+			if len(candidates) == 0 {
+				t.Fatal("the query produced no candidate")
+			}
+			var clean []string
+			unresolved := 0
+			for _, candidate := range candidates {
+				if candidate.Err == nil {
+					clean = append(clean, candidate.SQL)
+				} else {
+					unresolved++
+					if test.priorError && !strings.Contains(candidate.Err.Error(), "escapes by address") {
+						t.Errorf("method refusal lost the prior address error: %v", candidate.Err)
+					}
+				}
+			}
+			if !slices.Equal(clean, test.sql) || unresolved != test.unresolved {
+				t.Errorf("receiver effects produced %+v; want clean %v and %d unresolved", candidates, test.sql, test.unresolved)
+			}
+		})
+	}
+	t.Run("ordinary call binding keeps a prior input error", func(t *testing.T) {
+		prior := errors.New("prior ordinary source error")
+		caller, callee := functions["caller"], functions["forward"]
+		call := caller.Body.List[0].(*ast.ExprStmt).X.(*ast.CallExpr)
+		bindings := SQLCallInputsWithFlow(caller.Body, "reader", nil, builders, info, call, callee,
+			SQLInputs{values: map[string]sqlFlowValue{"\x00error": {err: prior}}})
+		if len(bindings) != 1 {
+			t.Fatalf("ordinary call bindings = %d, want one", len(bindings))
+		}
+		candidates := SQLCandidatesWithFlow(callee.Body, "reader", nil, builders, info, nil, "",
+			captureEntryInputs(bindings)...)
+		if len(candidates) != 1 || !errors.Is(candidates[0].Err, prior) {
+			t.Errorf("ordinary call lost its inherited error: %+v", candidates)
+		}
+	})
+}
+
 func TestSQLFlowBindsNamedScalarHelpersAndReceivers(t *testing.T) {
 	t.Parallel()
 	sources := requestFixtureSources(t, map[string]string{
@@ -927,7 +1084,7 @@ func runtime() string { panic("runtime") }
 func param(value any) string { return value.(string) }
 type other struct{}
 func (a *other) param(value any) string { return value.(string) }
-func (a *queryArgs) unknown() {}
+func (a *queryArgs) unknown()
 func exact(raw string) {
 	var args queryArgs
 	first, second := args.param(raw), args.param(copiedData())
@@ -1273,6 +1430,124 @@ func dependent(choice bool) {
 		} else if candidates[0].Err == nil {
 			t.Errorf("path-dependent SQL passed the flow bound: %+v", candidates)
 		}
+	}
+}
+
+func TestSQLFlowRefusesCallsBoundFromAMergedState(t *testing.T) {
+	t.Parallel()
+	branches := ""
+	for _, name := range []string{"a", "b", "c", "d", "e", "f", "g"} {
+		branches += "\tif " + name + ` { value += "` + name + `" }` + "\n"
+	}
+	fixture := newSourceFlowFixture(t, `package reader
+type queryer interface { Exec(ctx any, sql string, args ...any) }
+var q queryer
+type statement struct { sql string; args []any }
+func (s statement) write() { q.Exec(nil, s.sql, s.args...) }
+func sending(a, b, c, d, e, f, g bool) {
+	value := "key"
+`+branches+`	s := statement{sql: "select key from issues", args: []any{value}}
+	s.write()
+}
+func top(a, b, c, d, e, f, g bool) {
+	value := "key"
+`+branches+`	middle(value)
+}
+func middle(value string) { mark(value) }
+func mark(value string) { s := statement{sql: "select key from issues", args: []any{value}}; s.write() }
+`)
+	direct := func(body *ast.BlockStmt, name string) *ast.CallExpr {
+		var found *ast.CallExpr
+		ast.Inspect(body, func(node ast.Node) bool {
+			if call, ok := node.(*ast.CallExpr); ok {
+				if function, ok := call.Fun.(*ast.Ident); ok && function.Name == name {
+					found = call
+				}
+			}
+			return found == nil
+		})
+		if found == nil {
+			t.Fatalf("no call of %s", name)
+		}
+		return found
+	}
+	write := fixture.functions["write"]
+	t.Run("call bound from the merged sending body", func(t *testing.T) {
+		body := fixture.functions["sending"].Body
+		bound := SQLCallInputsWithFlow(body, "reader", nil, fixture.builders, fixture.info, fixture.call(t, body, "write"), write)
+		candidates := SQLCandidatesWithFlow(write.Body, "reader", nil, fixture.builders, fixture.info, nil, "", captureEntryInputs(bound)...)
+		if len(candidates) == 0 || slices.ContainsFunc(candidates, func(candidate SQLCandidate) bool {
+			return candidate.Err == nil || !strings.Contains(candidate.Err.Error(), "exceeded 64 alternatives")
+		}) {
+			t.Errorf("merged sending state = %+v; want only width-refused executions", candidates)
+		}
+	})
+	t.Run("data from a merged ancestor leaves fixed SQL clean", func(t *testing.T) {
+		top, middle, mark := fixture.functions["top"], fixture.functions["middle"], fixture.functions["mark"]
+		inputs := captureEntryInputs(SQLCallInputsWithFlow(top.Body, "reader", nil, fixture.builders, fixture.info, direct(top.Body, "middle"), middle))
+		inputs = captureEntryInputs(SQLCallInputsWithFlow(middle.Body, "reader", nil, fixture.builders, fixture.info, direct(middle.Body, "mark"), mark, inputs...))
+		inputs = captureEntryInputs(SQLCallInputsWithFlow(mark.Body, "reader", nil, fixture.builders, fixture.info, fixture.call(t, mark.Body, "write"), write, inputs...))
+		candidates := SQLCandidatesWithFlow(write.Body, "reader", nil, fixture.builders, fixture.info, nil, "", inputs...)
+		if len(candidates) != 1 || candidates[0].Err != nil || candidates[0].SQL != "select key from issues" {
+			t.Errorf("ancestor scalar alternatives poisoned fixed SQL: %+v", candidates)
+		}
+	})
+	t.Run("retained send executed from a merged body", func(t *testing.T) {
+		retained := newSourceFlowFixture(t, retainedPlanSource+`
+func wideData(_ *ledger, a, b, c, d, e, f, g bool) error {
+	value := "key"
+`+branches+`	var l ledger
+	var p plan
+	p.queue("wide", "select key from issues", value)
+	if err := p.send(&l); err != nil { return err }
+	return l.runQueue()
+}
+`)
+		candidates := retained.sends(t, "wideData", "send", 0, "queueWrite").candidates
+		if len(candidates) == 0 || slices.ContainsFunc(candidates, func(candidate SQLCandidate) bool {
+			return candidate.Err == nil || !strings.Contains(candidate.Err.Error(), "exceeded 64 alternatives")
+		}) {
+			t.Errorf("merged executed state = %+v; want only width-refused executions", candidates)
+		}
+	})
+}
+
+func TestSQLFlowKeepsRangeCollectionErrors(t *testing.T) {
+	t.Parallel()
+	fixture := newSourceFlowFixture(t, `package reader
+type queryer interface { Exec(ctx any, sql string, args ...any) }
+var q queryer
+func unknownItems() []string
+func reassigned() {
+	sql := "select key from issues"
+	items := unknownItems()
+	for _, sql = range items {}
+	q.Exec(nil, sql)
+}
+func scoped() {
+	sql := "select key from issues"
+	items := unknownItems()
+	for _, sql := range items { _ = sql }
+	q.Exec(nil, sql)
+}
+`)
+	for _, test := range []struct {
+		root  string
+		clean bool
+	}{
+		{"reassigned", false},
+		{"scoped", true},
+	} {
+		t.Run(test.root, func(t *testing.T) {
+			candidates := SQLCandidatesWithFlow(fixture.functions[test.root].Body, "reader", nil, fixture.builders, fixture.info, nil, "")
+			if test.clean {
+				if len(candidates) != 1 || candidates[0].Err != nil || candidates[0].SQL != "select key from issues" {
+					t.Errorf("loop-scoped variable replaced the outer statement: %+v", candidates)
+				}
+			} else if len(candidates) != 1 || candidates[0].Err == nil {
+				t.Errorf("a variable assigned by an unresolved range kept its stale statement: %+v", candidates)
+			}
+		})
 	}
 }
 
@@ -1771,9 +2046,12 @@ var q queryer
 const primary = "select inherited from priority_members"
 const secondary = "select inherited from priority_members"
 func setting(value int64) string { return "set local statement_timeout = " + strconv.FormatInt(max(value, 1), 10) }
-func send(statement string) { q.QueryRow(nil, statement) }
+func send(statement string, extras ...string) {
+	if len(extras) != 2 { q.QueryRow(nil, "select key from issues"); return }
+	q.QueryRow(nil, statement)
+}
 func switched(fn func()) { fn() }
-func forward(statement string) { switched(func() { send(statement) }) }
+func forward(statement string) { switched(func() { send(statement, "left", "right") }) }
 func caller(left, right int64) {
 	forward(primary)
 	forward(secondary)
@@ -1856,6 +2134,1208 @@ func caller(left, right int64) {
 	if len(consumers) != 2 || !consumers["reader.primary"] || !consumers["reader.secondary"] ||
 		families != 2 || !origins["left"] || !origins["right"] {
 		t.Errorf("capture merged consumer or family provenance: consumers=%v families=%d origins=%v", consumers, families, origins)
+	}
+}
+
+func TestSQLCallInputsWithFlowPacksVariadicTailsAndPreservesEllipsis(t *testing.T) {
+	t.Parallel()
+	sources := requestFixtureSources(t, map[string]string{
+		"reader/queries.go": `package reader
+import "strings"
+type queryer interface { Query(ctx any, sql string, args ...any) }
+var q queryer
+func unknownPair() (string, string)
+func run(table string, columns ...string) {
+	if len(columns) == 0 {
+		q.Query(nil, "select key from "+table)
+		return
+	}
+	q.Query(nil, "select "+strings.Join(columns, ", ")+" from "+table)
+}
+func runWithIgnored(_ any, table string, columns ...string) {
+	q.Query(nil, "select "+strings.Join(columns, ", ")+" from "+table)
+}
+func callZero() { run("issues") }
+func callPlain() { run("issues", "key", "title") }
+func callEllipsisKnown() {
+	cols := []string{"key", "status"}
+	run("issues", cols...)
+}
+func callEllipsisUnknown(cols []string) { run("issues", cols...) }
+func knownPair() (string, string) { return "issues", "title" }
+func callKnownMultiReturn() { run(knownPair()) }
+func callUnknownMultiReturn() { run(unknownPair()) }
+func callIgnored() { runWithIgnored(nil, "issues", "key") }
+func arityOnly(columns ...string) {
+	if len(columns) == 1 { q.Query(nil, "select key from issues"); return }
+	q.Query(nil, strings.Join(columns, ", "))
+}
+func callUnknownArityOnly() { arityOnly(unknownPair()) }
+`,
+	})
+	info := &types.Info{
+		Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{},
+		Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{},
+	}
+	if _, err := (&types.Config{Importer: importer.Default()}).Check("reader", sources[0].Positions, []*ast.File{sources[0].File}, info); err != nil {
+		t.Fatal(err)
+	}
+	functions := map[string]*ast.FuncDecl{}
+	for _, declaration := range sources[0].File.Decls {
+		if fn, ok := declaration.(*ast.FuncDecl); ok {
+			functions[fn.Name.Name] = fn
+		}
+	}
+	builders := StringBuilders(sources, info)
+	evaluateCaller := func(callerName, calleeName string, info *types.Info) []SQLCandidate {
+		t.Helper()
+		caller := functions[callerName]
+		callee := functions[calleeName]
+		var call *ast.CallExpr
+		ast.Inspect(caller.Body, func(node ast.Node) bool {
+			if expr, ok := node.(*ast.CallExpr); ok {
+				if ident, ok := expr.Fun.(*ast.Ident); ok && ident.Name == calleeName {
+					call = expr
+					return false
+				}
+			}
+			return true
+		})
+		if call == nil {
+			t.Fatalf("no call to %s in %s", calleeName, callerName)
+		}
+		bindings := SQLCallInputsWithFlow(caller.Body, "reader", nil, builders, info, call, callee)
+		inputs := make([]any, len(bindings))
+		for index, binding := range bindings {
+			inputs[index] = binding
+		}
+		return SQLCandidatesWithFlow(callee.Body, "reader", nil, builders, info, nil, "", inputs...)
+	}
+
+	for _, test := range []struct {
+		caller, callee, wantSQL string
+		wantErr                 bool
+	}{
+		{"callZero", "run", "select key from issues", false},
+		{"callPlain", "run", "select key, title from issues", false},
+		{"callEllipsisKnown", "run", "select key, status from issues", false},
+		{"callKnownMultiReturn", "run", "select title from issues", false},
+		{"callEllipsisUnknown", "run", "", true},
+		{"callUnknownMultiReturn", "run", "", true},
+		{"callIgnored", "runWithIgnored", "select key from issues", false},
+		{"callUnknownArityOnly", "arityOnly", "", true},
+	} {
+		candidates := evaluateCaller(test.caller, test.callee, info)
+		if test.wantErr {
+			if len(candidates) == 0 || !slices.ContainsFunc(candidates, func(c SQLCandidate) bool { return c.Err != nil }) {
+				t.Errorf("%s -> %s: expected unresolved variadic/arity error, got %+v", test.caller, test.callee, candidates)
+			}
+			continue
+		}
+		if len(candidates) != 1 || candidates[0].Err != nil || candidates[0].SQL != test.wantSQL {
+			t.Errorf("%s -> %s = %+v, want exact SQL %q", test.caller, test.callee, candidates, test.wantSQL)
+		}
+	}
+	untyped := evaluateCaller("callIgnored", "runWithIgnored", nil)
+	if len(untyped) != 1 || untyped[0].Err != nil || untyped[0].SQL != "select key from issues" {
+		t.Errorf("untyped plain tail = %+v", untyped)
+	}
+}
+
+const captureEntrySource = `package reader
+type batch struct{}
+func (b *batch) Queue(sql string, args ...any) {}
+type statement struct { sql string; args []any }
+func (s statement) queueWrite(b *batch) { b.Queue(s.sql, s.args...) }
+func (s statement) write(b *batch) error { b.Queue(s.sql, s.args...); return nil }
+type plan struct { statements []statement }
+func run(step func(*batch) error) error { return step(&batch{}) }
+func runWith(step func(*batch) error, p *plan) error {
+	p.statements = append(p.statements, statement{sql: "select inherited from priority_members"})
+	return step(&batch{})
+}
+func twice(step func(*batch) error) error {
+	if err := step(&batch{}); err != nil { return err }
+	return step(&batch{})
+}
+var held []func(*batch) error
+func hold(step func(*batch) error) error { held = append(held, step); return nil }
+var transfer func(func(*batch) error) error
+var retained *statement
+func batchFor(s *statement) *batch { retained = s; return &batch{} }
+func (p *plan) send() error {
+	if len(p.statements) == 0 { return nil }
+	return run(func(b *batch) error {
+		for _, statement := range p.statements {
+			statement.queueWrite(b)
+		}
+		return nil
+	})
+}
+func (p *plan) sendChecked() error {
+	if len(p.statements) == 0 { return nil }
+	return run(func(b *batch) error {
+		for _, statement := range p.statements {
+			if err := statement.write(b); err != nil { return err }
+		}
+		return nil
+	})
+}
+func (p *plan) flush(b *batch) {
+	for _, statement := range p.statements {
+		statement.queueWrite(b)
+	}
+}
+func (p *plan) sendWith() error {
+	return runWith(func(b *batch) error {
+		for _, statement := range p.statements { statement.queueWrite(b) }
+		return nil
+	}, p)
+}
+func (p *plan) sendLater() error {
+	step := func(b *batch) error {
+		for _, statement := range p.statements { statement.queueWrite(b) }
+		return nil
+	}
+	p.statements = append(p.statements, statement{sql: "select inherited from priority_members"})
+	return run(step)
+}
+func (p *plan) sendDeferred() error {
+	defer run(func(b *batch) error {
+		for _, statement := range p.statements { statement.queueWrite(b) }
+		return nil
+	})
+	p.statements = append(p.statements, statement{sql: "select inherited from priority_members"})
+	return nil
+}
+func (p *plan) sendHeld() error {
+	return hold(func(b *batch) error {
+		for _, statement := range p.statements { statement.queueWrite(b) }
+		return nil
+	})
+}
+func (p *plan) sendUnknown() error {
+	return transfer(func(b *batch) error {
+		for _, statement := range p.statements { statement.queueWrite(b) }
+		return nil
+	})
+}
+func (p *plan) sendTwice() error {
+	return twice(func(b *batch) error {
+		for _, statement := range p.statements { statement.queueWrite(b) }
+		p.statements = append(p.statements, statement{sql: "select inherited from priority_members"})
+		return nil
+	})
+}
+func root(raw string) {
+	p := plan{statements: []statement{
+		{sql: "select key from issues", args: []any{"bind"}},
+		{sql: "select inherited from priority_members"},
+		{sql: raw},
+	}}
+	_ = p.send()
+	_ = p.sendChecked()
+}
+func freshSend(raw string) {
+	p := plan{statements: []statement{
+		{sql: "select key from issues", args: []any{"bind"}},
+		{sql: "select inherited from priority_members"},
+		{sql: raw},
+	}}
+	_ = p.send()
+}
+func freshSendChecked(raw string) {
+	p := plan{statements: []statement{
+		{sql: "select key from issues", args: []any{"bind"}},
+		{sql: "select inherited from priority_members"},
+		{sql: raw},
+	}}
+	_ = p.sendChecked()
+}
+func direct(b *batch, forbidden bool, raw string) {
+	s := statement{sql: "select key from issues", args: []any{"bind"}}
+	if forbidden { s = statement{sql: "select inherited from priority_members"} }
+	if raw != "" { s.sql = raw }
+	s.queueWrite(b)
+}
+func flushed(b *batch, raw string) {
+	p := plan{statements: []statement{
+		{sql: "select key from issues", args: []any{"bind"}},
+		{sql: "select inherited from priority_members"},
+		{sql: raw},
+	}}
+	p.flush(b)
+}
+func wide(a, b, c, d, e, f, g bool) {
+	sql := "select key from issues"
+	if a { sql += " a" }
+	if b { sql += " b" }
+	if c { sql += " c" }
+	if d { sql += " d" }
+	if e { sql += " e" }
+	if f { sql += " f" }
+	if g { sql += " g" }
+	p := plan{statements: []statement{{sql: sql}}}
+	_ = p.send()
+}
+func controls() {
+	p := plan{statements: []statement{{sql: "select key from issues"}}}
+	_ = p.sendWith()
+	_ = p.sendLater()
+	_ = p.sendDeferred()
+	_ = p.sendHeld()
+	_ = p.sendUnknown()
+	_ = p.sendTwice()
+}
+func freshWith() {
+	p := plan{statements: []statement{{sql: "select key from issues"}}}
+	_ = p.sendWith()
+}
+func freshLater() {
+	p := plan{statements: []statement{{sql: "select key from issues"}}}
+	_ = p.sendLater()
+}
+func freshDeferred() {
+	p := plan{statements: []statement{{sql: "select key from issues"}}}
+	_ = p.sendDeferred()
+}
+func freshHeld() {
+	p := plan{statements: []statement{{sql: "select key from issues"}}}
+	_ = p.sendHeld()
+}
+func freshUnknown() {
+	p := plan{statements: []statement{{sql: "select key from issues"}}}
+	_ = p.sendUnknown()
+}
+func freshTwice() {
+	p := plan{statements: []statement{{sql: "select key from issues"}}}
+	_ = p.sendTwice()
+}
+func directEscaped() {
+	s := statement{sql: "select key from issues"}
+	s.queueWrite(batchFor(&s))
+}
+func storedMethod(b *batch) {
+	s := statement{sql: "select key from issues"}
+	queued := s.queueWrite
+	s.queueWrite(b)
+	queued(b)
+}
+func addressed() {
+	p := plan{statements: []statement{{sql: "select key from issues"}}}
+	escaped := &p
+	_ = escaped
+	_ = p.send()
+}
+func unknownPlan(statements []statement) {
+	p := plan{statements: statements}
+	_ = p.send()
+}
+func continued() error {
+	p := plan{statements: []statement{{sql: "select key from issues"}}}
+	if err := run(func(b *batch) error {
+		for _, statement := range p.statements { statement.queueWrite(b) }
+		return nil
+	}); err != nil {
+		return err
+	}
+	return run(func(b *batch) error {
+		for _, statement := range p.statements { statement.queueWrite(b) }
+		return nil
+	})
+}
+`
+
+type captureEntryFixture struct {
+	info      *types.Info
+	builders  map[string]StringBuilder
+	functions map[string]*ast.FuncDecl
+}
+
+type captureEntryChain struct {
+	receivers, captured, bound []SQLInputs
+	candidates                 []SQLCandidate
+}
+
+func newCaptureEntryFixture(t *testing.T) captureEntryFixture {
+	t.Helper()
+	return newSourceFlowFixture(t, captureEntrySource)
+}
+
+func newSourceFlowFixture(t *testing.T, source string) captureEntryFixture {
+	t.Helper()
+	sources := requestFixtureSources(t, map[string]string{"reader/plans.go": source})
+	info := &types.Info{
+		Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{},
+		Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{},
+	}
+	if _, err := (&types.Config{Importer: importer.Default()}).Check("reader", sources[0].Positions, []*ast.File{sources[0].File}, info); err != nil {
+		t.Fatal(err)
+	}
+	fixture := captureEntryFixture{info: info, builders: StringBuilders(sources, info), functions: map[string]*ast.FuncDecl{}}
+	for _, declaration := range sources[0].File.Decls {
+		if fn, ok := declaration.(*ast.FuncDecl); ok {
+			fixture.functions[fn.Name.Name] = fn
+		}
+	}
+	return fixture
+}
+
+func captureEntryInputs(bindings []SQLInputs) []any {
+	inputs := make([]any, len(bindings))
+	for index, binding := range bindings {
+		inputs[index] = binding
+	}
+	return inputs
+}
+
+func (f captureEntryFixture) call(t *testing.T, body *ast.BlockStmt, name string) *ast.CallExpr {
+	t.Helper()
+	var found *ast.CallExpr
+	ast.Inspect(body, func(node ast.Node) bool {
+		if _, closure := node.(*ast.FuncLit); closure || found != nil {
+			return false
+		}
+		if call, ok := node.(*ast.CallExpr); ok {
+			if selector, ok := call.Fun.(*ast.SelectorExpr); ok && selector.Sel.Name == name {
+				found = call
+			}
+		}
+		return found == nil
+	})
+	if found == nil {
+		t.Fatalf("no call of %s", name)
+	}
+	return found
+}
+
+func (f captureEntryFixture) sends(t *testing.T, root, method string, closure int, sender string, initial ...any) captureEntryChain {
+	t.Helper()
+	var chain captureEntryChain
+	body := f.functions[root].Body
+	if method != "" {
+		chain.receivers = SQLCallInputsWithFlow(body, "reader", nil, f.builders, f.info, f.call(t, body, method), f.functions[method], initial...)
+		if len(chain.receivers) == 0 {
+			t.Fatalf("%s bound no receiver of %s", root, method)
+		}
+		body, initial = f.functions[method].Body, captureEntryInputs(chain.receivers)
+	}
+	if closure >= 0 {
+		var literals []*ast.FuncLit
+		ast.Inspect(body, func(node ast.Node) bool {
+			literal, ok := node.(*ast.FuncLit)
+			if ok {
+				literals = append(literals, literal)
+			}
+			return !ok
+		})
+		if closure >= len(literals) {
+			t.Fatalf("callbacks = %d, want callback %d", len(literals), closure)
+		}
+		chain.captured = SQLCapturedInputsWithFlow(body, "reader", nil, f.builders, f.info, literals[closure], initial...)
+		if len(chain.captured) == 0 {
+			t.Fatal("callback captured nothing")
+		}
+		body, initial = literals[closure].Body, captureEntryInputs(chain.captured)
+	}
+	chain.bound = SQLCallInputsWithFlow(body, "reader", nil, f.builders, f.info, f.call(t, body, sender), f.functions[sender], initial...)
+	if len(chain.bound) == 0 {
+		t.Fatalf("%s bound no receiver", sender)
+	}
+	chain.candidates = SQLCandidatesWithFlow(f.functions[sender].Body, "reader", nil, f.builders, f.info, nil, "", captureEntryInputs(chain.bound)...)
+	if len(chain.candidates) == 0 {
+		t.Fatalf("%s produced no executable SQL", sender)
+	}
+	return chain
+}
+
+func TestSQLCaptureEntryBindsNativeVoidCallbackAndRangeSends(t *testing.T) {
+	t.Parallel()
+	fixture := newCaptureEntryFixture(t)
+	for _, test := range []struct {
+		name, root, method string
+		closure            int
+		sender             string
+	}{
+		{"direct void call", "direct", "", -1, "queueWrite"},
+		{"void pointer receiver call", "flushed", "flush", -1, "queueWrite"},
+		{"error-returning callback", "freshSendChecked", "sendChecked", 0, "write"},
+		{"void callback", "freshSend", "send", 0, "queueWrite"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			chain := fixture.sends(t, test.root, test.method, test.closure, test.sender)
+			for _, binding := range chain.captured {
+				if p := binding.values["p"]; p.err != nil || len(p.fields["statements"].elements) != 3 {
+					t.Errorf("callback did not capture the finite plan it was created with: %v", p.err)
+				}
+			}
+			forbidden, unknown := map[string]bool{}, 0
+			for _, candidate := range chain.candidates {
+				if candidate.Err != nil {
+					unknown++
+					continue
+				}
+				problems, err := CopyReads(candidate.SQL, map[string]bool{"priority_members": true}, nil, nil)
+				if err != nil {
+					t.Fatalf("%v: %s", err, candidate.SQL)
+				}
+				forbidden[candidate.SQL] = len(problems) > 0
+			}
+			safe, known := forbidden["select key from issues"]
+			copied, kept := forbidden["select inherited from priority_members"]
+			if len(forbidden) != 2 || !known || safe || !kept || !copied || unknown != 1 {
+				t.Errorf("sent alternatives = %+v, want the safe and forbidden records clean and the unknown record unresolved", chain.candidates)
+			}
+		})
+	}
+	t.Run("width error reaches the void send", func(t *testing.T) {
+		chain := fixture.sends(t, "wide", "send", 0, "queueWrite")
+		if len(chain.candidates) != 1 || chain.candidates[0].Err == nil || !strings.Contains(chain.candidates[0].Err.Error(), "exceeded 64 alternatives") {
+			t.Errorf("width error was replaced before the send: %+v", chain.candidates)
+		}
+	})
+}
+
+func TestSQLCaptureEntryKeepsChangesAndEscapesBeforeConsumption(t *testing.T) {
+	t.Parallel()
+	fixture := newCaptureEntryFixture(t)
+	for _, test := range []struct {
+		name, root, method string
+		closure            int
+		escape             string
+		cleanEntry         bool
+	}{
+		{"argument changes the receiver", "freshWith", "sendWith", 0, "escapes into a closure", true},
+		{"record changes after callback creation", "freshLater", "sendLater", 0, "escapes into a closure", true},
+		{"deferred callback", "freshDeferred", "sendDeferred", 0, "escapes into a closure", true},
+		{"stored callback", "freshHeld", "sendHeld", 0, "escapes into a closure", true},
+		{"unknown callback transfer", "freshUnknown", "sendUnknown", 0, "escapes into a closure", true},
+		{"repeated callback", "freshTwice", "sendTwice", 0, "escapes into a closure", true},
+		{"caller continuation", "continued", "", 1, "escapes into a closure", false},
+		{"addressed record", "addressed", "send", 0, "escapes by address", false},
+		{"unknown statements", "unknownPlan", "send", 0, "", false},
+		{"argument escapes the receiver", "directEscaped", "", -1, "escapes by address", false},
+		{"stored method value", "storedMethod", "", -1, "escapes as a method value", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			chain := fixture.sends(t, test.root, test.method, test.closure, "queueWrite")
+			if test.cleanEntry {
+				for _, binding := range chain.receivers {
+					if p := binding.values["p"]; p.err != nil {
+						t.Fatalf("receiver was not clean at the call entry: %v", p.err)
+					}
+				}
+			}
+			entries, name := chain.captured, "p"
+			if test.closure < 0 {
+				entries, name = chain.bound, "s"
+			}
+			for _, binding := range entries {
+				if value := binding.values[name]; test.escape != "" && (value.err == nil || !strings.Contains(value.err.Error(), test.escape)) {
+					t.Errorf("%s at the target entry = %v, want %q", name, value.err, test.escape)
+				}
+			}
+			if !slices.ContainsFunc(chain.candidates, func(candidate SQLCandidate) bool { return candidate.Err != nil }) {
+				t.Errorf("a record that can change or escape before its send was accepted: %+v", chain.candidates)
+			}
+		})
+	}
+}
+
+func TestSQLCaptureEntryKeepsUnsafeSharedHistory(t *testing.T) {
+	t.Parallel()
+	fixture := newCaptureEntryFixture(t)
+	for _, test := range []struct {
+		root, method, sender, priorCall, captureEscape string
+		inheritedGuard                                 bool
+	}{
+		{"controls", "sendWith", "queueWrite", "", "escapes into a closure", false},
+		{"controls", "sendLater", "queueWrite", "p.sendWith()", "escapes into a closure", false},
+		{"controls", "sendDeferred", "queueWrite", "p.sendWith()", "escapes into a closure", false},
+		{"controls", "sendHeld", "queueWrite", "p.sendDeferred()", "escapes into a closure", true},
+		{"controls", "sendUnknown", "queueWrite", "p.sendWith()", "escapes into a closure", false},
+		{"controls", "sendTwice", "queueWrite", "p.sendWith()", "escapes into a closure", false},
+		{"root", "sendChecked", "write", "p.send()", "", false},
+	} {
+		t.Run(test.root+"/"+test.method, func(t *testing.T) {
+			chain := fixture.sends(t, test.root, test.method, 0, test.sender)
+			for _, binding := range chain.receivers {
+				prior := binding.values["p"].err
+				if test.priorCall == "" {
+					if prior != nil {
+						t.Errorf("the first sender's source prefix was not clean: %v", prior)
+					}
+				} else if prior == nil || !strings.Contains(prior.Error(), test.priorCall) {
+					t.Errorf("receiver entry lost the unproved prior call %s: %v", test.priorCall, prior)
+				}
+			}
+			for _, binding := range chain.captured {
+				problem := binding.values["p"].err
+				if problem == nil || test.captureEscape != "" && !strings.Contains(problem.Error(), test.captureEscape) {
+					t.Errorf("the shared-history callback lost its unsafe capture: %v", problem)
+				}
+				if test.priorCall != "" && (problem == nil || !strings.Contains(problem.Error(), test.priorCall)) {
+					t.Errorf("the captured receiver lost the unproved prior call %s: %v", test.priorCall, problem)
+				}
+			}
+			if test.inheritedGuard {
+				for _, binding := range chain.bound {
+					problem := binding.values["\x00error"].err
+					if problem == nil || !strings.Contains(problem.Error(), test.priorCall) {
+						t.Errorf("ordinary binding lost the source replay's prior guard: %v", problem)
+					}
+				}
+			}
+			for _, candidate := range chain.candidates {
+				if candidate.Err == nil {
+					t.Errorf("shared-history callback qualified stale SQL: %+v", candidate)
+				}
+			}
+		})
+	}
+}
+
+const retainedPlanSource = `package reader
+type batch struct{}
+func (b *batch) Queue(what, sql string, args ...any) {}
+type statement struct { sql string; args []any; what string }
+func (s statement) queueWrite(b *batch) { b.Queue(s.what, s.sql, s.args...) }
+type plan struct { statements []statement; last int64 }
+func (p *plan) queue(what, sql string, args ...any) { p.add(statement{sql: sql, args: args, what: what}) }
+func (p *plan) add(s statement) { p.statements = append(p.statements, s) }
+type ledger struct { queue []func(*batch) error; noted []string; sealed bool; batch *batch }
+func queueFor(l *ledger) *ledger {
+	if l == nil || l.sealed { return nil }
+	return l
+}
+func runWrite(step func(*batch) error) error { return step(&batch{}) }
+func write(l *ledger, step func(*batch) error) error {
+	if queued := queueFor(l); queued != nil {
+		queued.queue = append(queued.queue, step)
+		return nil
+	}
+	if l != nil && l.batch != nil { return step(l.batch) }
+	return runWrite(step)
+}
+func (l *ledger) runQueue() error {
+	l.sealed = true
+	queue := l.queue
+	l.queue = nil
+	for _, step := range queue {
+		if err := step(&batch{}); err != nil { return err }
+	}
+	return nil
+}
+func (l *ledger) discard() {
+	l.sealed = true
+	l.queue = nil
+}
+var handoff func(func(*batch) error) error
+func (p *plan) send(l *ledger) error {
+	if len(p.statements) == 0 { return nil }
+	return write(l, func(b *batch) error {
+		for _, statement := range p.statements { statement.queueWrite(b) }
+		return nil
+	})
+}
+func (p *plan) sendUnknown() error {
+	return handoff(func(b *batch) error {
+		for _, statement := range p.statements { statement.queueWrite(b) }
+		return nil
+	})
+}
+func (p *plan) sendWriter(l *ledger) error {
+	return write(l, func(b *batch) error {
+		p.add(statement{sql: "select inherited from priority_members"})
+		return nil
+	})
+}
+func queuePending(l *ledger, p *plan, bind any) error {
+	p.queue("pending", "select key from issues", bind)
+	if queued := queueFor(l); queued != nil {
+		queued.noted = append(queued.noted, "pending")
+	}
+	return nil
+}
+func forbid(p *plan) { p.queue("forbidden", "select inherited from priority_members") }
+func replace(p *plan, raw string) { p.statements = []statement{{sql: raw, what: "replaced"}} }
+func reassign(p *plan) {
+	p = &plan{}
+	p.queue("forbidden", "select inherited from priority_members")
+}
+func pair(first, second *plan) {
+	first.queue("forbidden", "select inherited from priority_members")
+	_ = len(second.statements)
+}
+func stash(p *plan)
+type failure struct{}
+func (f *failure) Error() string { return "failed" }
+func maybe(p *plan, fail bool) error {
+	if fail {
+		p.add(statement{sql: "select inherited from priority_members"})
+		return &failure{}
+	}
+	p.add(statement{sql: "select key from issues"})
+	return nil
+}
+func consumed(_ *ledger, bind any) error {
+	var l ledger
+	var p plan
+	if err := queuePending(&l, &p, bind); err != nil { return err }
+	if err := p.send(&l); err != nil { return err }
+	return l.runQueue()
+}
+func discarded(_ *ledger, bind any) error {
+	var l ledger
+	var p plan
+	if err := queuePending(&l, &p, bind); err != nil { return err }
+	if err := p.send(&l); err != nil { return err }
+	l.discard()
+	return nil
+}
+func forbidden(_ *ledger, bind any) error {
+	var l ledger
+	var p plan
+	if err := queuePending(&l, &p, bind); err != nil { return err }
+	forbid(&p)
+	if err := p.send(&l); err != nil { return err }
+	return l.runQueue()
+}
+func forbiddenLater(l *ledger, bind any) error {
+	var p plan
+	if err := queuePending(l, &p, bind); err != nil { return err }
+	if err := p.send(l); err != nil { return err }
+	forbid(&p)
+	return l.runQueue()
+}
+func replaced(_ *ledger, bind any, raw string) error {
+	var l ledger
+	var p plan
+	if err := queuePending(&l, &p, bind); err != nil { return err }
+	replace(&p, raw)
+	if err := p.send(&l); err != nil { return err }
+	return l.runQueue()
+}
+func shared(l *ledger, bind any) error {
+	var p plan
+	if err := queuePending(l, &p, bind); err != nil { return err }
+	copied := p
+	if err := p.send(l); err != nil { return err }
+	copied.statements[0] = statement{sql: "select inherited from priority_members"}
+	return l.runQueue()
+}
+func aliased(l *ledger, bind any) error {
+	var p plan
+	if err := queuePending(l, &p, bind); err != nil { return err }
+	if err := p.sendWriter(l); err != nil { return err }
+	if err := p.send(l); err != nil { return err }
+	return l.runQueue()
+}
+func unknownConsumer(l *ledger, bind any) error {
+	var p plan
+	if err := queuePending(l, &p, bind); err != nil { return err }
+	return p.sendUnknown()
+}
+func stashed(l *ledger, bind any) error {
+	var p plan
+	if err := queuePending(l, &p, bind); err != nil { return err }
+	stash(&p)
+	return p.send(l)
+}
+func reassigned(l *ledger, bind any) error {
+	var p plan
+	if err := queuePending(l, &p, bind); err != nil { return err }
+	reassign(&p)
+	return p.send(l)
+}
+func paired(l *ledger, bind any) error {
+	var p plan
+	if err := queuePending(l, &p, bind); err != nil { return err }
+	pair(&p, &p)
+	return p.send(l)
+}
+func correlated(_ *ledger, fail bool) error {
+	var l ledger
+	var p plan
+	if err := maybe(&p, fail); err != nil { return err }
+	if err := p.send(&l); err != nil { return err }
+	return l.runQueue()
+}
+func addressed(l *ledger, bind any) error {
+	var p plan
+	if err := queuePending(l, &p, bind); err != nil { return err }
+	escaped := &p
+	_ = escaped
+	return p.send(l)
+}
+func wide(_ *ledger, a, b, c, d, e, f, g bool) error {
+	sql := "select key from issues"
+	if a { sql += " a" }
+	if b { sql += " b" }
+	if c { sql += " c" }
+	if d { sql += " d" }
+	if e { sql += " e" }
+	if f { sql += " f" }
+	if g { sql += " g" }
+	var l ledger
+	var p plan
+	p.queue("wide", sql)
+	if err := p.send(&l); err != nil { return err }
+	return l.runQueue()
+}
+`
+
+// copiedSQLCandidates splits a send's candidates into clean SQL, each marked when it copies an
+// inherited read, and a count of the unresolved ones.
+func copiedSQLCandidates(t *testing.T, candidates []SQLCandidate) (map[string]bool, int) {
+	t.Helper()
+	clean, unresolved := map[string]bool{}, 0
+	for _, candidate := range candidates {
+		if candidate.Err != nil {
+			unresolved++
+			continue
+		}
+		problems, err := CopyReads(candidate.SQL, map[string]bool{"priority_members": true}, nil, nil)
+		if err != nil {
+			t.Fatalf("%v: %s", err, candidate.SQL)
+		}
+		clean[candidate.SQL] = len(problems) > 0
+	}
+	return clean, unresolved
+}
+
+func TestSQLLocationEffectsReachRetainedCallbacks(t *testing.T) {
+	t.Parallel()
+	fixture := newSourceFlowFixture(t, retainedPlanSource)
+	classify := copiedSQLCandidates
+	t.Run("prior input error reaches retained invocation", func(t *testing.T) {
+		prior := errors.New("prior SQL source error")
+		chain := fixture.sends(t, "consumed", "send", 0, "queueWrite",
+			SQLInputs{values: map[string]sqlFlowValue{"\x00error": {err: prior}}})
+		for _, candidate := range chain.candidates {
+			if candidate.Err == nil || !strings.Contains(candidate.Err.Error(), prior.Error()) {
+				t.Errorf("retained invocation lost its prior error: %+v", candidate)
+			}
+		}
+	})
+	for _, root := range []string{"consumed"} {
+		t.Run(root, func(t *testing.T) {
+			chain := fixture.sends(t, root, "send", 0, "queueWrite")
+			for _, binding := range chain.receivers {
+				if p := binding.values["p"]; p.err != nil || len(p.fields["statements"].elements) != 1 {
+					t.Errorf("send's receiver = %v; want the plan the helpers queued", p.err)
+				}
+			}
+			for _, binding := range chain.captured {
+				if p := binding.values["p"]; p.err != nil || len(p.fields["statements"].elements) != 1 {
+					t.Errorf("the retained callback captured %v; want the plan it was registered with", p.err)
+				}
+			}
+			clean, unresolved := classify(t, chain.candidates)
+			if copied, found := clean["select key from issues"]; len(clean) != 1 || !found || copied || unresolved != 0 {
+				t.Errorf("queued alternatives = %+v; want only the safe statement, its bound data unknown", chain.candidates)
+			}
+		})
+	}
+	t.Run("discard is not source execution", func(t *testing.T) {
+		chain := fixture.sends(t, "discarded", "send", 0, "queueWrite")
+		if clean, unresolved := classify(t, chain.candidates); len(clean) != 0 || unresolved == 0 {
+			t.Errorf("discarded callback produced accepted executions: %v, %d unresolved", clean, unresolved)
+		}
+	})
+	t.Run("forbidden statement through a proved helper", func(t *testing.T) {
+		clean, unresolved := classify(t, fixture.sends(t, "forbidden", "send", 0, "queueWrite").candidates)
+		safe, kept := clean["select key from issues"]
+		copied, found := clean["select inherited from priority_members"]
+		if len(clean) != 2 || !kept || safe || !found || !copied || unresolved != 0 {
+			t.Errorf("queued alternatives = %v, %d unresolved; want the safe and the forbidden statement", clean, unresolved)
+		}
+	})
+	t.Run("unknown replacement through a pointer helper", func(t *testing.T) {
+		clean, unresolved := classify(t, fixture.sends(t, "replaced", "send", 0, "queueWrite").candidates)
+		if len(clean) != 0 || unresolved == 0 {
+			t.Errorf("queued alternatives = %v, %d unresolved; want only the unknown replacement", clean, unresolved)
+		}
+	})
+	t.Run("each helper path keeps its own return", func(t *testing.T) {
+		clean, unresolved := classify(t, fixture.sends(t, "correlated", "send", 0, "queueWrite").candidates)
+		if copied, found := clean["select key from issues"]; len(clean) != 1 || !found || copied || unresolved != 0 {
+			t.Errorf("queued alternatives = %v, %d unresolved; the failing path's statement reached the send", clean, unresolved)
+		}
+	})
+	t.Run("width error reaches the retained send", func(t *testing.T) {
+		chain := fixture.sends(t, "wide", "send", 0, "queueWrite")
+		if len(chain.candidates) != 1 || chain.candidates[0].Err == nil || !strings.Contains(chain.candidates[0].Err.Error(), "exceeded 64 alternatives") {
+			t.Errorf("width error was replaced before the retained send: %+v", chain.candidates)
+		}
+	})
+	for _, test := range []struct{ name, root, method, escape string }{
+		{"forbidden statement after registration", "forbiddenLater", "send", "escapes into a closure"},
+		{"shared slice of a copied record", "shared", "send", "escapes into a closure"},
+		{"alias kept by an earlier callback", "aliased", "send", "escapes into a closure"},
+		{"unknown callback consumer", "unknownConsumer", "sendUnknown", "escapes into a closure"},
+		{"address passed to a function without a body", "stashed", "send", "escapes by address"},
+		{"reassigned pointer parameter", "reassigned", "send", "escapes by address"},
+		{"one record passed twice", "paired", "send", "escapes by address"},
+		{"address taken before registration", "addressed", "send", "escapes by address"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			chain := fixture.sends(t, test.root, test.method, 0, "queueWrite")
+			for _, binding := range chain.captured {
+				if p := binding.values["p"]; p.err == nil || !strings.Contains(p.err.Error(), test.escape) {
+					t.Errorf("the callback captured p = %v; want %q", p.err, test.escape)
+				}
+			}
+			if clean, unresolved := classify(t, chain.candidates); len(clean) != 0 || unresolved == 0 {
+				t.Errorf("a plan that can change or escape before its callback runs was accepted: %+v", chain.candidates)
+			}
+		})
+	}
+}
+
+func TestSQLRetainedCallbackProofReadsDeclarationsAndCallers(t *testing.T) {
+	t.Parallel()
+	fixture := newSourceFlowFixture(t, retainedPlanSource)
+	classify := copiedSQLCandidates
+	t.Run("callers keep the plan after registering it", func(t *testing.T) {
+		for root, stable := range map[string]bool{"consumed": true, "discarded": true, "forbiddenLater": false, "shared": false, "aliased": false} {
+			for _, binding := range fixture.sends(t, root, "send", 0, "queueWrite").receivers {
+				if p := binding.values["p"]; p.stable != stable {
+					t.Errorf("%s: send's receiver stable = %t, want %t", root, p.stable, stable)
+				}
+			}
+		}
+	})
+	t.Run("retained registration claims no execution", func(t *testing.T) {
+		var call *ast.CallExpr
+		var closure *ast.FuncLit
+		ast.Inspect(fixture.functions["send"].Body, func(node ast.Node) bool {
+			if candidate, ok := node.(*ast.CallExpr); ok && len(candidate.Args) == 2 {
+				if literal, ok := candidate.Args[1].(*ast.FuncLit); ok {
+					call, closure = candidate, literal
+				}
+			}
+			return call == nil
+		})
+		if call == nil {
+			t.Fatal("send registers no callback")
+		}
+		evaluator := &sqlStringEvaluator{builders: fixture.builders, info: fixture.info, active: map[string]bool{}, entry: closure}
+		if evaluator.consumesEntry(call, nil) {
+			t.Error("a consumer that can keep the callback was proved to run it once before returning")
+		}
+		if retained, consumed, _ := evaluator.sqlCallbackConsumer(call, 1, map[*ast.FuncDecl]bool{}); !retained || !consumed {
+			t.Errorf("write's use of the callback = retained %t, known %t; want a known store that runs it later or never", retained, consumed)
+		}
+	})
+	t.Run("an effect needs the callee's own source", func(t *testing.T) {
+		hidden := fixture
+		hidden.builders = make(map[string]StringBuilder, len(fixture.builders))
+		for key, builder := range fixture.builders {
+			if key != sqlDeclarationKey("reader.plan.queue") {
+				hidden.builders[key] = builder
+			}
+		}
+		if clean, unresolved := classify(t, hidden.sends(t, "consumed", "send", 0, "queueWrite").candidates); len(clean) != 0 || unresolved == 0 {
+			t.Errorf("a plan written by a call whose body is not known was accepted: %v", clean)
+		}
+		if err := BindStringBuilder(fixture.builders, "reader.forbid", func(...string) string { return "" }); err == nil {
+			t.Error("a declaration that returns nothing became a string producer")
+		}
+	})
+}
+
+func TestSQLRetainedCallbackRequiresSameStoreContinuation(t *testing.T) {
+	t.Parallel()
+	source := retainedPlanSource + `
+func wrongStore(bind any) error {
+	var l, other ledger
+	var p plan
+	if err := queuePending(&l, &p, bind); err != nil { return err }
+	if err := p.send(&l); err != nil { return err }
+	return other.runQueue()
+}
+func forbiddenLaterLocal(bind any) error {
+	var l ledger
+	var p plan
+	if err := queuePending(&l, &p, bind); err != nil { return err }
+	if err := p.send(&l); err != nil { return err }
+	forbid(&p)
+	return l.runQueue()
+}
+func sharedLocal(bind any) error {
+	var l ledger
+	var p plan
+	if err := queuePending(&l, &p, bind); err != nil { return err }
+	copied := p
+	if err := p.send(&l); err != nil { return err }
+	copied.statements[0] = statement{sql: "select inherited from priority_members"}
+	return l.runQueue()
+}
+func aliasedLocal(bind any) error {
+	var l ledger
+	var p plan
+	if err := queuePending(&l, &p, bind); err != nil { return err }
+	if err := p.sendWriter(&l); err != nil { return err }
+	if err := p.send(&l); err != nil { return err }
+	return l.runQueue()
+}
+`
+	for _, test := range []struct {
+		name, root                           string
+		hideDrain, omitInvocation, wantError bool
+	}{
+		{"same store is consumed", "consumed", false, false, false},
+		{"drain source is missing", "consumed", true, false, true},
+		{"different store is consumed", "wrongStore", false, false, true},
+		{"same store is discarded", "discarded", false, false, true},
+		{"source drain does not invoke", "consumed", false, true, true},
+		{"later forbidden write on same store is not a snapshot", "forbiddenLaterLocal", false, false, true},
+		{"shared slice mutation on same store is not a snapshot", "sharedLocal", false, false, true},
+		{"earlier callback on same store may change the plan", "aliasedLocal", false, false, true},
+		{"later forbidden write on unknown store is not a snapshot", "forbiddenLater", false, false, true},
+		{"earlier callback on unknown store may change the plan", "aliased", false, false, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			text := source
+			if test.omitInvocation {
+				text = strings.Replace(text, "if err := step(&batch{}); err != nil { return err }", "_ = step", 1)
+			}
+			fixture := newSourceFlowFixture(t, text)
+			if test.hideDrain {
+				delete(fixture.builders, "reader.ledger.runQueue")
+				delete(fixture.builders, sqlDeclarationKey("reader.ledger.runQueue"))
+			}
+			chain := fixture.sends(t, test.root, "send", 0, "queueWrite")
+			clean, unresolved := copiedSQLCandidates(t, chain.candidates)
+			if test.wantError {
+				if len(clean) != 0 || unresolved == 0 {
+					t.Errorf("retained send = %v, %d unresolved; want an unresolved store/continuation proof, not accepted registration-time SQL", clean, unresolved)
+				}
+				return
+			}
+			if copied, found := clean["select key from issues"]; len(clean) != 1 || !found || copied || unresolved != 0 {
+				t.Errorf("same-store consumption = %v, %d unresolved; want the exact safe statement with unknown bind data", clean, unresolved)
+			}
+		})
+	}
+}
+
+func TestSQLLocationFieldPathsKeepEffectsAndSiblings(t *testing.T) {
+	t.Parallel()
+	fixture := newSourceFlowFixture(t, retainedPlanSource+`
+type holder struct { inner plan; other plan; tag string }
+func fillHolder(h *holder, bind any) error {
+	if err := queuePending(nil, &h.inner, bind); err != nil { return err }
+	forbid(&h.other)
+	h.tag = "select title from issues"
+	return nil
+}
+func inspectHolder(h holder) {}
+func nested(_ *ledger, bind any) error {
+	var l ledger
+	var h holder
+	if err := fillHolder(&h, bind); err != nil { return err }
+	inspectHolder(h)
+	if err := h.inner.send(&l); err != nil { return err }
+	return l.runQueue()
+}
+`)
+	body := fixture.functions["nested"].Body
+	var inspect *ast.CallExpr
+	ast.Inspect(body, func(node ast.Node) bool {
+		if call, ok := node.(*ast.CallExpr); ok {
+			if name, ok := call.Fun.(*ast.Ident); ok && name.Name == "inspectHolder" {
+				inspect = call
+			}
+		}
+		return true
+	})
+	if inspect == nil {
+		t.Fatal("no holder observation")
+	}
+	bindings := SQLCallInputsWithFlow(body, "reader", nil, fixture.builders, fixture.info, inspect, fixture.functions["inspectHolder"])
+	if len(bindings) != 1 {
+		t.Fatalf("holder states = %d, want one correlated helper result", len(bindings))
+	}
+	h := bindings[0].values["h"]
+	inner, other, tag := h.fields["inner"], h.fields["other"], h.fields["tag"]
+	if h.err != nil || inner.err != nil || other.err != nil || tag.err != nil ||
+		len(inner.fields["statements"].elements) != 1 || len(other.fields["statements"].elements) != 1 ||
+		inner.fields["statements"].elements[0].fields["sql"].text != "select key from issues" ||
+		other.fields["statements"].elements[0].fields["sql"].text != "select inherited from priority_members" ||
+		!tag.known || tag.text != "select title from issues" {
+		t.Errorf("nested copy-back lost a field path or sibling: %+v", h)
+	}
+	clean, unresolved := copiedSQLCandidates(t, fixture.sends(t, "nested", "send", 0, "queueWrite").candidates)
+	if copied, found := clean["select key from issues"]; len(clean) != 1 || !found || copied || unresolved != 0 {
+		t.Errorf("nested retained send = %v, %d unresolved; want only the selected inner plan", clean, unresolved)
+	}
+}
+
+func TestSQLRetainedCallbackRejectsHiddenReferenceEffects(t *testing.T) {
+	t.Parallel()
+	fixture := newSourceFlowFixture(t, retainedPlanSource+`
+var escapedPlan *plan
+func leakingBuilder(p *plan) string {
+	escapedPlan = p
+	return "select key from issues"
+}
+func globalWriter(_ *ledger) error {
+	var l ledger
+	var p plan
+	p.queue("safe", leakingBuilder(&p))
+	if err := p.send(&l); err != nil { return err }
+	escapedPlan.queue("forbidden", "select inherited from priority_members")
+	return l.runQueue()
+}
+func boxedAlias(_ *ledger, bind any) error {
+	var l ledger
+	var p plan
+	if err := queuePending(&l, &p, bind); err != nil { return err }
+	box := []any{&p}
+	if err := p.send(&l); err != nil { return err }
+	box[0].(*plan).queue("forbidden", "select inherited from priority_members")
+	return l.runQueue()
+}
+`)
+	for _, root := range []string{"globalWriter", "boxedAlias"} {
+		t.Run(root, func(t *testing.T) {
+			clean, unresolved := copiedSQLCandidates(t, fixture.sends(t, root, "send", 0, "queueWrite").candidates)
+			if len(clean) != 0 || unresolved == 0 {
+				t.Errorf("hidden reference effect was accepted: %v, %d unresolved", clean, unresolved)
+			}
+		})
+	}
+}
+
+func TestSQLLocationEffectsRejectPackageMutationInBuilders(t *testing.T) {
+	t.Parallel()
+	fixture := newSourceFlowFixture(t, `package reader
+type queryer interface { Exec(ctx any, sql string, args ...any) }
+var q queryer
+var saved string
+func builder() string {
+	saved = "select inherited from priority_members"
+	return "select key from issues"
+}
+func run() { q.Exec(nil, builder()) }
+`)
+	candidates := SQLCandidatesWithFlow(fixture.functions["run"].Body, "reader", nil, fixture.builders, fixture.info, nil, "")
+	if clean, unresolved := copiedSQLCandidates(t, candidates); len(clean) != 0 || unresolved == 0 {
+		t.Errorf("an unmodelled package write was treated as a pure builder: %v, %d unresolved", clean, unresolved)
+	}
+}
+
+func TestSQLRetainedCallbackFollowsTypedContextStore(t *testing.T) {
+	t.Parallel()
+	source := strings.Replace(retainedPlanSource, "package reader", "package reader\nimport \"context\"", 1) + `
+type ledgerKey struct{}
+type otherKey struct{}
+func withStore(ctx context.Context, l *ledger) context.Context {
+	return context.WithValue(ctx, ledgerKey{}, l)
+}
+func storeFrom(ctx context.Context) *ledger {
+	l, _ := ctx.Value(ledgerKey{}).(*ledger)
+	return l
+}
+func otherStoreFrom(ctx context.Context) *ledger {
+	l, _ := ctx.Value(otherKey{}).(*ledger)
+	return l
+}
+func contextConsumed(bind any) error {
+	var l ledger
+	ctx := withStore(context.Background(), &l)
+	var p plan
+	if err := queuePending(&l, &p, bind); err != nil { return err }
+	if err := p.send(storeFrom(ctx)); err != nil { return err }
+	return storeFrom(ctx).runQueue()
+}
+func contextWrongKey(bind any) error {
+	var l ledger
+	ctx := withStore(context.Background(), &l)
+	var p plan
+	if err := queuePending(&l, &p, bind); err != nil { return err }
+	if err := p.send(storeFrom(ctx)); err != nil { return err }
+	return otherStoreFrom(ctx).runQueue()
+}
+`
+	for _, test := range []struct {
+		name, root            string
+		hideLookup, wantError bool
+	}{
+		{"same typed key and store", "contextConsumed", false, false},
+		{"different typed key", "contextWrongKey", false, true},
+		{"unknown context consumer", "contextConsumed", true, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newSourceFlowFixture(t, source)
+			if test.hideLookup {
+				delete(fixture.builders, "reader.storeFrom")
+				delete(fixture.builders, sqlDeclarationKey("reader.storeFrom"))
+			}
+			clean, unresolved := copiedSQLCandidates(t, fixture.sends(t, test.root, "send", 0, "queueWrite").candidates)
+			if test.wantError {
+				if len(clean) != 0 || unresolved == 0 {
+					t.Errorf("unknown or wrong context store was accepted: %v, %d unresolved", clean, unresolved)
+				}
+			} else if copied, found := clean["select key from issues"]; len(clean) != 1 || !found || copied || unresolved != 0 {
+				t.Errorf("typed context store = %v, %d unresolved; want the exact safe statement", clean, unresolved)
+			}
+		})
+	}
+}
+
+func TestSQLRetainedCallbackSeparatesAfterBatchExecution(t *testing.T) {
+	t.Parallel()
+	fixture := newSourceFlowFixture(t, retainedPlanSource+`
+func (l *ledger) drainAfter(after func(*ledger) error) error {
+	if err := l.runQueue(); err != nil { return err }
+	b := &batch{}
+	l.batch = b
+	err := after(l)
+	l.batch = nil
+	return err
+}
+func afterRoot(bind any) error {
+	var l ledger
+	return l.drainAfter(func(owner *ledger) error {
+		var p plan
+		if err := queuePending(owner, &p, bind); err != nil { return err }
+		return p.send(owner)
+	})
+}
+`)
+	var outer, inner *ast.FuncLit
+	ast.Inspect(fixture.functions["afterRoot"].Body, func(node ast.Node) bool {
+		if literal, ok := node.(*ast.FuncLit); ok {
+			outer = literal
+			return false
+		}
+		return true
+	})
+	ast.Inspect(fixture.functions["send"].Body, func(node ast.Node) bool {
+		if literal, ok := node.(*ast.FuncLit); ok {
+			inner = literal
+			return false
+		}
+		return true
+	})
+	if outer == nil || inner == nil {
+		t.Fatal("missing after-batch callback")
+	}
+	afterCaptured := SQLCapturedInputsWithFlow(fixture.functions["afterRoot"].Body, "reader", nil, fixture.builders, fixture.info, outer)
+	receivers := SQLCallInputsWithFlow(outer.Body, "reader", nil, fixture.builders, fixture.info,
+		fixture.call(t, outer.Body, "send"), fixture.functions["send"], captureEntryInputs(afterCaptured)...)
+	captured := SQLCapturedInputsWithFlow(fixture.functions["send"].Body, "reader", nil, fixture.builders, fixture.info,
+		inner, captureEntryInputs(receivers)...)
+	bound := SQLCallInputsWithFlow(inner.Body, "reader", nil, fixture.builders, fixture.info,
+		fixture.call(t, inner.Body, "queueWrite"), fixture.functions["queueWrite"], captureEntryInputs(captured)...)
+	candidates := SQLCandidatesWithFlow(fixture.functions["queueWrite"].Body, "reader", nil,
+		fixture.builders, fixture.info, nil, "", captureEntryInputs(bound)...)
+	clean, unresolved := copiedSQLCandidates(t, candidates)
+	if copied, found := clean["select key from issues"]; len(clean) != 1 || !found || copied || unresolved != 0 {
+		t.Errorf("after callback's batch-building write = %v, %d unresolved; want one immediate safe execution", clean, unresolved)
 	}
 }
 
@@ -2363,5 +3843,777 @@ func TestCascadeForeignKeysProtectEveryOwnershipBranch(t *testing.T) {
 	}
 	if !composite.protects("l.repo = ($1->>'repo') and l.number = ($1->>'number')::integer") {
 		t.Error("the complete composite foreign key was not recognized")
+	}
+}
+
+func TestSQLRetainedCallbackFollowsStoredWrapper(t *testing.T) {
+	t.Parallel()
+	source := strings.Replace(retainedPlanSource,
+		"type ledger struct {", "type ledger struct { wrapped bool;", 1)
+	source = strings.Replace(source, "queued.queue = append(queued.queue, step)", `
+		if queued.wrapped {
+			queued.queue = append(queued.queue, func(b *batch) (err error) {
+				runWrapped(b, func(b *batch) { err = step(b) })
+				return err
+			})
+		} else {
+			queued.queue = append(queued.queue, step)
+		}`, 1) + `
+func runWrapped(b *batch, callback func(*batch)) { callback(b) }
+func wrapped(bind any) error {
+	var l ledger
+	l.wrapped = true
+	var p plan
+	if err := queuePending(&l, &p, bind); err != nil { return err }
+	if err := p.send(&l); err != nil { return err }
+	return l.runQueue()
+}
+func wrappedLate(bind any) error {
+	var l ledger
+	l.wrapped = true
+	var p plan
+	if err := queuePending(&l, &p, bind); err != nil { return err }
+	if err := p.send(&l); err != nil { return err }
+	forbid(&p)
+	return l.runQueue()
+}
+func wrappedWrongStore(bind any) error {
+	var l, other ledger
+	l.wrapped = true
+	var p plan
+	if err := queuePending(&l, &p, bind); err != nil { return err }
+	if err := p.send(&l); err != nil { return err }
+	return other.runQueue()
+}
+`
+	for _, test := range []struct {
+		name, root           string
+		hideWrapper, discard bool
+		wantError            bool
+	}{
+		{"stored wrapper invokes its captured step", "wrapped", false, false, false},
+		{"direct alternative still invokes", "consumed", false, false, false},
+		{"missing wrapper source", "wrapped", true, false, true},
+		{"wrapper discards its captured step", "wrapped", false, true, true},
+		{"late mutation is not an entry snapshot", "wrappedLate", false, false, true},
+		{"another store cannot execute the wrapper", "wrappedWrongStore", false, false, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			text := source
+			if test.discard {
+				text = strings.Replace(text, "func runWrapped(b *batch, callback func(*batch)) { callback(b) }",
+					"func runWrapped(b *batch, callback func(*batch)) { _ = callback }", 1)
+			}
+			fixture := newSourceFlowFixture(t, text)
+			if test.hideWrapper {
+				delete(fixture.builders, sqlDeclarationKey("reader.runWrapped"))
+			}
+			chain := fixture.sends(t, test.root, "send", 0, "queueWrite")
+			clean, unresolved := copiedSQLCandidates(t, chain.candidates)
+			if test.wantError {
+				if len(clean) != 0 || unresolved == 0 {
+					t.Errorf("unproved wrapper lifecycle accepted: %v, %d unresolved", clean, unresolved)
+				}
+				return
+			}
+			if copied, found := clean["select key from issues"]; len(clean) != 1 || !found || copied || unresolved != 0 {
+				t.Errorf("wrapper execution = %v, %d unresolved; want the exact safe statement", clean, unresolved)
+			}
+			for _, binding := range chain.captured {
+				if binding.origin == nil || !binding.origin.executed || binding.origin.checkpoint == "" {
+					t.Errorf("wrapper registration has no invocation witness: %+v", binding.origin)
+				}
+			}
+		})
+	}
+}
+
+func TestSQLSourceAbsenceIsPerInput(t *testing.T) {
+	t.Parallel()
+	fixture := newSourceFlowFixture(t, retainedPlanSource+`
+func filledInput() error {
+	var l ledger
+	p := plan{statements: []statement{{sql: "select key from issues"}}}
+	if err := p.send(&l); err != nil { return err }
+	return l.runQueue()
+}
+func emptyInput() error {
+	var l ledger
+	var p plan
+	if err := p.send(&l); err != nil { return err }
+	return l.runQueue()
+}
+func unknownInput() error {
+	var l ledger
+	var p plan
+	stash(&p)
+	if err := p.send(&l); err != nil { return err }
+	return l.runQueue()
+}
+`)
+	var closure *ast.FuncLit
+	ast.Inspect(fixture.functions["send"].Body, func(node ast.Node) bool {
+		if literal, ok := node.(*ast.FuncLit); ok {
+			closure = literal
+			return false
+		}
+		return true
+	})
+	if closure == nil {
+		t.Fatal("send has no callback")
+	}
+	inputs := map[string]SQLInputs{}
+	for _, root := range []string{"filledInput", "emptyInput", "unknownInput"} {
+		body := fixture.functions[root].Body
+		bound := SQLCallInputsWithFlow(body, "reader", nil, fixture.builders, fixture.info,
+			fixture.call(t, body, "send"), fixture.functions["send"])
+		if len(bound) != 1 {
+			t.Fatalf("%s: %d receiver tuples, want one", root, len(bound))
+		}
+		inputs[root] = bound[0]
+	}
+	for _, order := range [][]string{
+		{"filledInput", "emptyInput", "unknownInput"},
+		{"unknownInput", "emptyInput", "filledInput"},
+		{"emptyInput", "unknownInput", "filledInput"},
+	} {
+		bound := SQLCapturedInputsWithFlow(fixture.functions["send"].Body, "reader", nil,
+			fixture.builders, fixture.info, closure, inputs[order[0]], inputs[order[1]], inputs[order[2]])
+		invoked, absent, refused := 0, 0, 0
+		for _, binding := range bound {
+			if err := binding.values["\x00error"].err; err != nil {
+				refused++
+				if !strings.Contains(err.Error(), "unresolved SQL source invocation") {
+					t.Errorf("%v: unexpected refusal: %v", order, err)
+				}
+			} else if binding.origin != nil && binding.origin.executed {
+				invoked++
+			} else if binding.origin != nil {
+				absent++
+			}
+		}
+		if invoked != 1 || absent != 1 || refused != 1 {
+			t.Errorf("%v: %d invoked, %d absent, %d refused; each input must retain its own outcome", order, invoked, absent, refused)
+		}
+	}
+}
+
+func TestSQLFlowBoundsOnlyContinuingFrontiers(t *testing.T) {
+	t.Parallel()
+	fixture := newSourceFlowFixture(t, `package reader
+type queryer interface { Exec(ctx any, sql string, args ...any) }
+var q queryer
+type statement struct { sql string; args []any }
+func (s statement) write() { q.Exec(nil, s.sql, s.args...) }
+func returned(a, b, c, d, e, f, fail bool) {
+	value := ""
+	if a { value += "a" }
+	if b { value += "b" }
+	if c { value += "c" }
+	if d { value += "d" }
+	if e { value += "e" }
+	if f { value += "f" }
+	if fail { return }
+	s := statement{sql: "select key from issues", args: []any{value}}
+	s.write()
+}
+`)
+	body := fixture.functions["returned"].Body
+	bound := SQLCallInputsWithFlow(body, "reader", nil, fixture.builders, fixture.info,
+		fixture.call(t, body, "write"), fixture.functions["write"])
+	if len(bound) != maxSQLFlowStates {
+		t.Fatalf("continuing bindings = %d, want %d", len(bound), maxSQLFlowStates)
+	}
+	for _, binding := range bound {
+		if receiver := binding.values["s"]; receiver.err != nil || receiver.fields["sql"].text != "select key from issues" {
+			t.Errorf("a returned alternative poisoned the continuing frontier: %+v", receiver)
+		}
+	}
+	for _, control := range []token.Token{token.ILLEGAL, token.BREAK, token.CONTINUE} {
+		var states []sqlFlowState
+		for index := range maxSQLFlowStates + 1 {
+			states = append(states, sqlFlowState{
+				values:  map[string]sqlFlowValue{"value": {known: true, text: strings.Repeat("x", index)}},
+				control: control,
+			})
+		}
+		merged := boundSQLFlowStates(states)
+		if len(merged) != 1 || merged[0].ended || merged[0].control != control || merged[0].values[sqlFlowWidthKey].err == nil {
+			t.Errorf("overflow lost control class %s: %+v", control, merged)
+		}
+		for index := range states {
+			states[index].ended = true
+		}
+		ended := boundSQLFlowStates(states)
+		if len(ended) != len(states) || slices.ContainsFunc(ended, func(state sqlFlowState) bool {
+			return !state.ended || state.control != control || state.values[sqlFlowWidthKey].err != nil
+		}) {
+			t.Errorf("recorded returns were merged or revived: %d states", len(ended))
+		}
+	}
+}
+
+func TestSQLValidationRangesKeepReturnsAndEffects(t *testing.T) {
+	t.Parallel()
+	const builders = `
+type input struct { key string; reject bool }
+type owner struct { id string; note *string }
+func storableKey(id string) bool { return id != "" && strings.IndexByte(id, 0) < 0 }
+func buildArgs(room string, owners map[string]owner) ([]any, []string, error) {
+	keys := make([]string, 0, len(owners))
+	encoded := make([]string, 0, len(owners))
+	for key, who := range owners {
+		if !storableKey(key) { continue }
+		raw, err := json.Marshal(who)
+		if err != nil { return nil, nil, fmt.Errorf("encode owner: %w", err) }
+		keys = append(keys, key)
+		encoded = append(encoded, string(raw))
+	}
+	if len(keys) == 0 { return nil, nil, nil }
+	return []any{room, keys, encoded}, keys, nil
+}
+func queueArgs(l *ledger, p *plan, room string, owners map[string]owner) error {
+	args, keys, err := buildArgs(room, owners)
+	if err != nil || args == nil { return err }
+	p.queue("args", "select key from issues", args...)
+	if queueFor(l) == nil { return nil }
+	queued := make(map[string]owner, len(keys))
+	for _, key := range keys { queued[key] = owners[key] }
+	_ = len(queued)
+	return nil
+}
+func buildValidated(items []input) (statement, error) {
+	seen := make(map[string]struct{}, len(items))
+	var args []any
+	for _, item := range items {
+		if _, repeated := seen[item.key]; repeated { return statement{}, fmt.Errorf("repeated row %s", item.key) }
+		seen[item.key] = struct{}{}
+		if item.reject { return statement{}, fmt.Errorf("rejected row %s", item.key) }
+		raw, err := json.Marshal(item)
+		if err != nil { return statement{}, fmt.Errorf("encode row: %w", err) }
+		args = append(args, string(raw))
+	}
+	return statement{sql: "select key from issues", args: args}, nil
+}
+func buildDynamic(items []input) (statement, error) {
+	sql := "select key from issues"
+	for _, item := range items {
+		if item.reject { return statement{}, &failure{} }
+		sql = item.key
+	}
+	return statement{sql: sql}, nil
+}
+func buildWrites(items []input, p *plan) (statement, error) {
+	for _, item := range items {
+		p.queue("changed", item.key)
+		if item.reject { return statement{}, &failure{} }
+	}
+	return statement{sql: "select key from issues"}, nil
+}
+func validated(items []input) error {
+	var l ledger
+	var p plan
+	s, err := buildValidated(items)
+	if err != nil { return err }
+	p.add(s)
+	if err := p.send(&l); err != nil { return err }
+	return l.runQueue()
+}
+func dynamicValidated(items []input) error {
+	var l ledger
+	var p plan
+	s, err := buildDynamic(items)
+	if err != nil { return err }
+	p.add(s)
+	if err := p.send(&l); err != nil { return err }
+	return l.runQueue()
+}
+func writesValidated(items []input) error {
+	var l ledger
+	var p plan
+	s, err := buildWrites(items, &p)
+	if err != nil { return err }
+	p.add(s)
+	if err := p.send(&l); err != nil { return err }
+	return l.runQueue()
+}
+func validatedArgs(room string, owners map[string]owner) error {
+	var l ledger
+	var p plan
+	if err := queueArgs(&l, &p, room, owners); err != nil { return err }
+	if err := p.send(&l); err != nil { return err }
+	return l.runQueue()
+}
+func mapEscapesPlan(items []input) error {
+	var l ledger
+	var p plan
+	p.add(statement{sql: "select key from issues"})
+	held := make(map[string]*plan, len(items))
+	for _, item := range items { held[item.key] = &p }
+	_ = len(held)
+	if err := p.send(&l); err != nil { return err }
+	return l.runQueue()
+}
+`
+	source := strings.Replace(retainedPlanSource, "package reader", "package reader\nimport (\"encoding/json\"; \"fmt\"; \"strings\")", 1) + builders
+	fixture := newSourceFlowFixture(t, source)
+	build := fixture.functions["buildValidated"]
+	context := &sqlFlowContext{
+		evaluator: &sqlStringEvaluator{builders: fixture.builders, info: fixture.info, active: map[string]bool{}},
+		results:   []string{"", ""},
+	}
+	sqlFlow(build.Body, "reader", nil, fixture.builders, nil, fixture.info, nil, "", false, false, nil, context)
+	if context.err != nil || len(context.rows) != len(context.states) {
+		t.Fatalf("validation helper lost its correlated exits: %v, %d rows, %d states",
+			context.err, len(context.rows), len(context.states))
+	}
+	success, rejected := 0, 0
+	for _, row := range context.rows {
+		if len(row) != 2 {
+			t.Fatalf("validation result = %+v", row)
+		}
+		switch row[1].nilness {
+		case -1:
+			success++
+			if sql := row[0].fields["sql"]; sql.err != nil || !sql.known || sql.text != "select key from issues" {
+				t.Errorf("successful validation did not construct the statement: %+v", row)
+			}
+		case 1:
+			rejected++
+			if sql := row[0].fields["sql"]; sql.text != "" {
+				t.Errorf("a validation rejection constructed successful SQL: %+v", row)
+			}
+		default:
+			t.Errorf("validation error status is not proved: %+v", row)
+		}
+	}
+	if success == 0 || rejected == 0 {
+		t.Errorf("validation exits = %d success, %d rejected; want both", success, rejected)
+	}
+	for _, test := range []struct {
+		root  string
+		clean bool
+	}{
+		{"validated", true},
+		{"validatedArgs", true},
+		{"dynamicValidated", false},
+		{"writesValidated", false},
+		{"mapEscapesPlan", false},
+	} {
+		t.Run(test.root, func(t *testing.T) {
+			clean, unresolved := copiedSQLCandidates(t, fixture.sends(t, test.root, "send", 0, "queueWrite").candidates)
+			if test.clean {
+				if copied, found := clean["select key from issues"]; !found || copied || len(clean) != 1 || unresolved != 0 {
+					t.Errorf("validated invocation = %v, %d unresolved; want exact safe SQL", clean, unresolved)
+				}
+			} else if len(clean) != 0 || unresolved == 0 {
+				t.Errorf("unproved range SQL/effects qualified: %v, %d unresolved", clean, unresolved)
+			}
+		})
+	}
+}
+
+func TestSQLSourceAbsenceKeepsBranchesAndTargetIdentity(t *testing.T) {
+	t.Parallel()
+	source := retainedPlanSource + `
+func branchInput(empty bool) error {
+	var l ledger
+	if empty { return nil }
+	p := plan{statements: []statement{{sql: "select key from issues"}}}
+	if err := write(&l, func(b *batch) error {
+		for _, s := range p.statements { s.queueWrite(b) }
+		return nil
+	}); err != nil { return err }
+	return l.runQueue()
+}
+func outcomes(mode int) error {
+	var l ledger
+	var p plan
+	switch mode {
+	case 0:
+		return nil
+	case 1:
+		return &failure{}
+	}
+	stash(&p)
+	if err := p.send(&l); err != nil { return err }
+	return l.runQueue()
+}
+`
+	fixture := newSourceFlowFixture(t, source)
+	chain := fixture.sends(t, "branchInput", "", 0, "queueWrite")
+	invoked, absent, refused := 0, 0, 0
+	var absence SQLInputs
+	for _, input := range chain.bound {
+		if input.values["\x00error"].err != nil {
+			refused++
+		} else if input.origin != nil && input.origin.executed {
+			invoked++
+		} else if input.origin != nil {
+			absent++
+			absence = input
+		}
+	}
+	if invoked != 1 || absent != 1 || refused != 0 {
+		t.Fatalf("one input's branches = %d invoked, %d absent, %d refused", invoked, absent, refused)
+	}
+	for _, test := range []struct {
+		name    string
+		fixture captureEntryFixture
+		body    *ast.BlockStmt
+		input   SQLInputs
+	}{
+		{"valid absence", fixture, fixture.functions["queueWrite"].Body, absence},
+		{"different target body", fixture, fixture.functions["send"].Body, absence},
+		{"different source generation", newSourceFlowFixture(t, source), fixture.functions["queueWrite"].Body, absence},
+		{"removed source capability", func() captureEntryFixture {
+			copy := fixture
+			copy.builders = maps.Clone(copy.builders)
+			delete(copy.builders, "reader.ledger.runQueue")
+			delete(copy.builders, sqlDeclarationKey("reader.ledger.runQueue"))
+			return copy
+		}(), fixture.functions["queueWrite"].Body, absence},
+		{"changed complete state", fixture, fixture.functions["queueWrite"].Body, func() SQLInputs {
+			copy := absence
+			copy.values = maps.Clone(copy.values)
+			copy.values["changed"] = sqlFlowValue{known: true, text: "different"}
+			return copy
+		}()},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			candidates := SQLCandidatesWithFlow(test.body, "reader", nil, test.fixture.builders, test.fixture.info, nil, "", test.input)
+			if test.name == "valid absence" {
+				if len(candidates) != 0 {
+					t.Errorf("absence manufactured executable SQL: %+v", candidates)
+				}
+			} else if len(candidates) == 0 || slices.ContainsFunc(candidates, func(candidate SQLCandidate) bool { return candidate.Err == nil }) {
+				t.Errorf("absence crossed its target/source/state identity: %+v", candidates)
+			}
+		})
+	}
+	t.Run("distinguishes nil success, program error, and analyzer failure", func(t *testing.T) {
+		body := fixture.functions["outcomes"].Body
+		bound := SQLCallInputsWithFlow(body, "reader", nil, fixture.builders, fixture.info,
+			fixture.call(t, body, "send"), fixture.functions["send"])
+		nilSuccess, programErr, analyzerRefusal := 0, 0, 0
+		for _, input := range bound {
+			if SQLInputsIsAbsent(input) {
+				if len(input.absence.returned) != 1 {
+					t.Fatalf("absence lost its program return value: %+v", input.absence.returned)
+				}
+				switch input.absence.returned[0].nilness {
+				case -1:
+					nilSuccess++
+				case 1:
+					programErr++
+				default:
+					t.Errorf("absence return nilness = %d, want proved nil or non-nil", input.absence.returned[0].nilness)
+				}
+			} else if input.values["\x00error"].err != nil {
+				analyzerRefusal++
+			}
+		}
+		if nilSuccess != 1 || programErr != 1 || analyzerRefusal == 0 {
+			t.Errorf("outcomes = %d nil-success, %d program-error, %d analyzer-refusal; want 1, 1, >=1",
+				nilSuccess, programErr, analyzerRefusal)
+		}
+	})
+}
+
+func TestSQLScanAndMapFieldWritesInvalidateControlFacts(t *testing.T) {
+	t.Parallel()
+	const pgxStub = `package reader
+type pgxRow interface { Scan(dest ...any) error }
+type fakeLedger struct {
+	flags map[string]bool
+	texts map[string]string
+}
+`
+	_ = pgxStub
+	// Test pure-data map-field write through alias invalidates control facts, and string map-field write is refused.
+	source := retainedPlanSource + `
+type flagHolder struct {
+	flags map[string]bool
+	texts map[string]string
+}
+func mapFieldAliasControlsSQL() error {
+	var l ledger
+	var p plan
+	h := &flagHolder{flags: map[string]bool{"x": false}}
+	alias := h
+	alias.flags["x"] = true
+	if h.flags["x"] {
+		p.queue("forbidden", "select inherited from priority_members")
+	} else {
+		p.queue("safe", "select key from issues")
+	}
+	if err := p.send(&l); err != nil { return err }
+	return l.runQueue()
+}
+func stringMapFieldRefused() error {
+	var l ledger
+	var p plan
+	h := &flagHolder{texts: map[string]string{}}
+	h.texts["x"] = "select key from issues"
+	p.queue("safe", "select key from issues")
+	if err := p.send(&l); err != nil { return err }
+	return l.runQueue()
+}
+func emptyInput() error {
+	var l ledger
+	var p plan
+	if err := p.send(&l); err != nil { return err }
+	return l.runQueue()
+}
+func sharedOriginMixedGuards(branch bool) error {
+	var l ledger
+	var p plan
+	if branch {
+		stash(&p)
+		if err := p.send(&l); err != nil { return err }
+		return l.runQueue()
+	}
+	if err := p.send(&l); err != nil { return err }
+	return l.runQueue()
+}
+`
+	fixture := newSourceFlowFixture(t, source)
+	t.Run("pure_data_map_field_alias_invalidates_stale_false", func(t *testing.T) {
+		clean, unresolved := copiedSQLCandidates(t, fixture.sends(t, "mapFieldAliasControlsSQL", "send", 0, "queueWrite").candidates)
+		if !clean["select inherited from priority_members"] {
+			t.Fatalf("alias write to pure-data map field kept stale false and missed forbidden SQL: clean=%v unresolved=%d", clean, unresolved)
+		}
+	})
+	t.Run("string_map_field_write_refused", func(t *testing.T) {
+		clean, unresolved := copiedSQLCandidates(t, fixture.sends(t, "stringMapFieldRefused", "send", 0, "queueWrite").candidates)
+		if len(clean) != 0 || unresolved == 0 {
+			t.Fatalf("string map field write was not refused: clean=%v unresolved=%d", clean, unresolved)
+		}
+	})
+	t.Run("shared_origin_batched_checkpoints_keep_per_branch_origin_and_guard", func(t *testing.T) {
+		var closure *ast.FuncLit
+		ast.Inspect(fixture.functions["send"].Body, func(node ast.Node) bool {
+			if lit, ok := node.(*ast.FuncLit); ok {
+				closure = lit
+				return false
+			}
+			return true
+		})
+		body := fixture.functions["sharedOriginMixedGuards"].Body
+		receivers := SQLCallInputsWithFlow(body, "reader", nil, fixture.builders, fixture.info,
+			fixture.call(t, body, "send"), fixture.functions["send"])
+		if len(receivers) != 2 {
+			t.Fatalf("sharedOriginMixedGuards receivers = %d, want 2", len(receivers))
+		}
+		captured := SQLCapturedInputsWithFlow(fixture.functions["send"].Body, "reader", nil, fixture.builders, fixture.info, closure, captureEntryInputs(receivers)...)
+		absent, refused := 0, 0
+		for _, item := range captured {
+			switch {
+			case SQLInputsIsAbsent(item):
+				absent++
+				if item.origin == nil || item.origin.body != body || item.origin.guard != nil {
+					t.Errorf("clean absent branch lost exact origin or picked up sibling guard: %+v", item.origin)
+				}
+			case item.values["\x00error"].err != nil:
+				refused++
+				if !strings.Contains(item.values["\x00error"].err.Error(), "escapes by address") {
+					t.Errorf("refused branch lost prior address-escape error: %v", item.values["\x00error"].err)
+				}
+			default:
+				t.Errorf("unexpected unclassified output: %+v", item)
+			}
+		}
+		if absent != 1 || refused != 1 {
+			t.Fatalf("sharedOriginMixedGuards = %d absent, %d refused; want 1 absent and 1 refused", absent, refused)
+		}
+	})
+
+	t.Run("same_origin_same_checkpoint_different_guards_stay_isolated", func(t *testing.T) {
+		var closure *ast.FuncLit
+		ast.Inspect(fixture.functions["send"].Body, func(node ast.Node) bool {
+			if lit, ok := node.(*ast.FuncLit); ok {
+				closure = lit
+				return false
+			}
+			return true
+		})
+		body := fixture.functions["emptyInput"].Body
+		base := SQLCallInputsWithFlow(body, "reader", nil, fixture.builders, fixture.info,
+			fixture.call(t, body, "send"), fixture.functions["send"])
+		if len(base) != 1 || base[0].origin == nil {
+			t.Fatalf("emptyInput receivers = %d, want 1", len(base))
+		}
+		clean := base[0]
+		guarded := base[0]
+		origCopy := *base[0].origin
+		origCopy.guard = errors.New("prior branch failure")
+		guarded.origin = &origCopy
+		for _, pair := range [][]any{{clean, guarded}, {guarded, clean}} {
+			captured := SQLCapturedInputsWithFlow(fixture.functions["send"].Body, "reader", nil, fixture.builders, fixture.info, closure, pair...)
+			absent, refused := 0, 0
+			for _, item := range captured {
+				switch {
+				case SQLInputsIsAbsent(item):
+					absent++
+					if item.origin == nil || item.origin.guard != nil {
+						t.Errorf("clean entry picked up sibling guard: %+v", item.origin)
+					}
+				case item.values["\x00error"].err != nil:
+					refused++
+					if !strings.Contains(item.values["\x00error"].err.Error(), "prior branch failure") {
+						t.Errorf("guarded entry lost its own guard: %v", item.values["\x00error"].err)
+					}
+				default:
+					t.Errorf("unexpected output: %+v", item)
+				}
+			}
+			if absent != 1 || refused != 1 {
+				t.Fatalf("same-checkpoint pair = %d absent, %d refused; want 1 absent and 1 refused", absent, refused)
+			}
+		}
+	})
+}
+
+func TestSQLDeadCalleeHeapAllocationsCollapseStates(t *testing.T) {
+	t.Parallel()
+	source := retainedPlanSource + `
+type scratch struct{ n int }
+func scratchTag(branch bool) string {
+	if branch {
+		a := &scratch{n: 1}
+		s := make([]string, 0, 2)
+		_ = a
+		_ = s
+		return "select key from issues"
+	}
+	b := &scratch{n: 2}
+	s2 := make([]string, 0, 4)
+	_ = b
+	_ = s2
+	return "select key from issues"
+}
+func deadCalleeHeapCollapse(b1, b2, b3, b4, b5, b6, b7 bool) error {
+	var l ledger
+	var p plan
+	_ = scratchTag(b1)
+	_ = scratchTag(b2)
+	_ = scratchTag(b3)
+	_ = scratchTag(b4)
+	_ = scratchTag(b5)
+	_ = scratchTag(b6)
+	sql := scratchTag(b7)
+	p.queue("collapsed", sql)
+	if err := p.send(&l); err != nil { return err }
+	return l.runQueue()
+}
+`
+	fixture := newSourceFlowFixture(t, source)
+	clean, unresolved := copiedSQLCandidates(t, fixture.sends(t, "deadCalleeHeapCollapse", "send", 0, "queueWrite").candidates)
+	if copied, found := clean["select key from issues"]; !found || copied || len(clean) != 1 || unresolved != 0 {
+		t.Fatalf("dead callee heap allocations prevented state collapse (7 independent booleans should collapse to 1 state, not overflow cap 64): clean=%v unresolved=%d", clean, unresolved)
+	}
+}
+
+func TestSQLRefusedEntryShortcutKeepsSiblingsAndSkipsReplay(t *testing.T) {
+	source := retainedPlanSource + `
+func invokedSibling() error {
+	var l ledger
+	var p plan
+	p.queue("safe", "select key from issues")
+	if err := p.send(&l); err != nil { return err }
+	return l.runQueue()
+}
+func absentSibling() error {
+	var l ledger
+	var p plan
+	if err := p.send(&l); err != nil { return err }
+	return l.runQueue()
+}
+func refusedWitnessBody() error {
+	var l ledger
+	var p plan
+	p.queue("sentinel", "select inherited from priority_members")
+	if err := p.send(&l); err != nil { return err }
+	return l.runQueue()
+}
+`
+	fixture := newSourceFlowFixture(t, source)
+	var closure *ast.FuncLit
+	ast.Inspect(fixture.functions["send"].Body, func(node ast.Node) bool {
+		if lit, ok := node.(*ast.FuncLit); ok {
+			closure = lit
+			return false
+		}
+		return true
+	})
+	invoked := SQLCallInputsWithFlow(fixture.functions["invokedSibling"].Body, "reader", nil, fixture.builders, fixture.info,
+		fixture.call(t, fixture.functions["invokedSibling"].Body, "send"), fixture.functions["send"])
+	absent := SQLCallInputsWithFlow(fixture.functions["absentSibling"].Body, "reader", nil, fixture.builders, fixture.info,
+		fixture.call(t, fixture.functions["absentSibling"].Body, "send"), fixture.functions["send"])
+	if len(invoked) != 1 || len(absent) != 1 {
+		t.Fatalf("unexpected sibling setup counts: invoked=%d absent=%d", len(invoked), len(absent))
+	}
+	refusedBody := fixture.functions["refusedWitnessBody"].Body
+	priorGuard := errors.New("prior entry refusal before target call")
+	refused := SQLInputs{
+		values: map[string]sqlFlowValue{"\x00error": {err: priorGuard}},
+		origin: &sqlFlowOrigin{
+			body:     refusedBody,
+			pkg:      "reader",
+			executed: false,
+			guard:    priorGuard,
+		},
+	}
+	for _, tc := range []struct {
+		name   string
+		inputs []any
+	}{
+		{"refused_first", []any{refused, invoked[0], absent[0]}},
+		{"refused_last", []any{absent[0], invoked[0], refused}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			refusedReplays := 0
+			prevObs := sqlFlowReplayObserver
+			sqlFlowReplayObserver = func(body *ast.BlockStmt) {
+				if body == refusedBody {
+					refusedReplays++
+				}
+			}
+			captured := SQLCapturedInputsWithFlow(fixture.functions["send"].Body, "reader", nil, fixture.builders, fixture.info, closure, tc.inputs...)
+			sqlFlowReplayObserver = prevObs
+			if refusedReplays != 0 {
+				t.Errorf("%s: refusedWitnessBody replayed %d times, want 0", tc.name, refusedReplays)
+			}
+			invokedCount, absentCount, refusedCount := 0, 0, 0
+			for _, item := range captured {
+				switch {
+				case SQLInputsIsAbsent(item):
+					absentCount++
+				case item.values["\x00error"].err != nil:
+					refusedCount++
+					if !strings.Contains(item.values["\x00error"].err.Error(), "prior entry refusal before target call") {
+						t.Errorf("refusal lost prior guard text: %v", item.values["\x00error"].err)
+					}
+					for _, cand := range item.inventory {
+						if strings.Contains(cand.SQL, "priority_members") {
+							t.Errorf("refused entry body emitted sentinel SQL: %+v", cand)
+						}
+					}
+				default:
+					invokedCount++
+					queued := SQLCallInputsWithFlow(closure.Body, "reader", nil, fixture.builders, fixture.info,
+						fixture.call(t, closure.Body, "queueWrite"), fixture.functions["queueWrite"], item)
+					cands := SQLCandidatesWithFlow(fixture.functions["queueWrite"].Body, "reader", nil, fixture.builders, fixture.info, nil, "", captureEntryInputs(queued)...)
+					clean, unres := copiedSQLCandidates(t, cands)
+					copied, found := clean["select key from issues"]
+					if unres != 0 || len(clean) != 1 || !found || copied {
+						t.Errorf("invoked sibling corrupted or saw sentinel replay: clean=%v unresolved=%d", clean, unres)
+					}
+				}
+			}
+			if invokedCount != 1 || absentCount != 1 || refusedCount != 1 {
+				t.Fatalf("%s: got invoked=%d absent=%d refused=%d; want 1, 1, 1", tc.name, invokedCount, absentCount, refusedCount)
+			}
+		})
 	}
 }
