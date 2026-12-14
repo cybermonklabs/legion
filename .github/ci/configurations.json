@@ -1400,6 +1400,7 @@
         {
           "from": "envoy-go-race/store",
           "patterns": [
+            "//packages/envoy/internal/dispatch/api:api_no_database_test",
             "//packages/envoy/internal/dispatch/store:store_group1_test",
             "//packages/envoy/internal/dispatch/store:store_test"
           ]
@@ -1426,7 +1427,6 @@
           "patterns": [
             "//packages/envoy/internal/dispatch/api:api_group1_test",
             "//packages/envoy/internal/dispatch/api:api_group2_test",
-            "//packages/envoy/internal/dispatch/api:api_no_database_test",
             "//packages/envoy/internal/dispatch/api:api_test",
             "//.github/ci/jobs:envoy-go-race-api_steps"
           ]

@@ -15,10 +15,9 @@ race times on the legs' runner, heaviest first, each to the lighter of the first
 while it still fits under a third of the whole modelled time, and every other test to the last.
 A test's modelled time is a serial test's time, or a parallel test's over the package's
 -parallel of 8, where a test with parallel subtests weighs the sum of its outermost parallel
-subtests' own times; the second group starts at api_no_database_test's own modelled time, since
-that part shares the second group's leg. Then, from one run of the legs on that runner, move a
-long test of the leg that ends last into the last group. The tests that read the whole repository
-are in no group: they are REPOSITORY_WALKS of the package's BUILD.bazel, a part of their own.
+subtests' own times. Then, from one run of the legs on that runner, move a long test of the leg
+that ends last into the last group. The tests that read the whole repository are in no group:
+they are REPOSITORY_WALKS of the package's BUILD.bazel, a part of their own.
 
 Times: the race legs on a 4-CPU stand-in of the CI runner at a83d0d3a, each leg's test binary
 pinned to 4 CPUs beside its own Postgres on the same CPUs.

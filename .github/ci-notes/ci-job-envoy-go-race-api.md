@@ -46,18 +46,22 @@ and ci-ok reads the legs through ci.yaml's caller.
 Each test added later lands in `api_test`, so the groups drift apart: in main run
 [49124773451](https://github.com/cybermonklabs/legion/actions/runs/49124773451) the three targets
 took 259, 359 and 2,535 s, and the share that ran `api_test` took 44 min 52 s. They were dealt
-again from race times on this lane's runner, longest first to the group with the least modelled
-time, as `.github/scripts/go_legs_groups.py` deals. The header of `test_groups.bzl` names the run
-the times came from and the modelled time of each group.
+again from race times on this lane's runner, as the header of `test_groups.bzl` says. `api_test`
+takes its group by skipping every other group's names in one `-test.skip` argument, and Linux
+refuses to start a process with one argument over 128 KiB: three groups of about 1,400 names
+each made that argument 162,290 bytes, and the third leg's binary never started (run
+[49234487873](https://github.com/cybermonklabs/legion/actions/runs/49234487873)). So the heaviest
+tests fill the first two groups, and the last group holds most of the names.
 
 `api_no_database_test` runs `NO_DATABASE`, of the same file: the tests that pass with no database
 variable set, none of whose subtests skip without one, and that run no command and read no
-checkout. It starts no service, runs sandboxed and blanks both database variables, so it carries
-no `external` tag and the remote cache serves it while none of its inputs changes.
-`bazel-shards plan` deals the sorted labels to the legs in order, which puts the part in the
-second leg beside `api_group2_test`, so the deal starts that group at the part's modelled time. A
-test of the part that comes to need a database skips there, and the database skip count below
-fails it.
+checkout. It starts no service and runs sandboxed, so it carries no `external` tag and the remote
+cache serves it while none of its inputs changes. It runs in `envoy-go-race`'s store unit, not
+here: as a `go_test_part` it compiles its own race build of the package, which in a leg here would
+share that leg's 4 CPUs with the leg's own compile. Both database variables name a port nothing
+listens on, so a test of the part that comes to need a database fails on the refused connection;
+with no variable set it would skip and pass, and the database skip count below reads only this
+job's legs.
 
 What is new here, beside the daemon's: each leg runs under `.github/actions/bazel-test` with
 `-test.v=test2json`, and the job `envoy-go-race-api-database-skips`, once every leg passed, feeds
