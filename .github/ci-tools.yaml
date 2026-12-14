@@ -45,7 +45,9 @@
 # well as these rows: .github/ci-images.yaml's new `oven/bun` row goes first and alone, since a
 # consumer there names a digest and the new row is inert until a `FROM` moves onto it, and
 # the `ARG BUN_VERSION` defaults, every `FROM`, .bun-version and these three rows follow in the second
-# commit. What a tool row cannot do is go ahead of its pin the way an image row can, because a
+# commit, which keeps the `oven/bun` rows it leaves; a kept row may go once no pin or `FROM` names
+# it (.github/ci-images.yaml's header says why). What a tool row cannot do is go ahead of its pin
+# the way an image row can, because a
 # call site names a row rather than a version: a second row of the same tool for the same machine
 # has no name a call site could use, and this file's gate refuses two rows of one name for that
 # reason.

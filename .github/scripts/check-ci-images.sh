@@ -68,14 +68,18 @@
 #      repository to both of them.
 #   4. a reference in CI's reach that names a registry other than ghcr.io/cybermonklabs/legion/ci,
 #   5. a reference in CI's reach that is not pinned by digest (`@sha256:` and 64 hex characters):
-#      a tag is a name the registry can move, so only a digest names the bytes a job ran,
-#   6. a reference in CI's reach whose digest no row of .github/ci-images.yaml holds,
+#      a tag is a name the registry can move, so only a digest names the bytes a job ran. The
+#      digest need not be a row's: a row's digest moves when its image moves, and the package
+#      keeps the digest it left under the tag it had, so a branch pinned on it still pulls it. A
+#      digest the package lacks fails where a job pulls it, in that change's own run,
 #   7. a reference in CI's reach whose row copies library/golang at a version other than
 #      ARG GO_VERSION of packages/daemon/docker/worker.Dockerfile. Rule 3 asks for one row at
 #      that version and admits a row beside it, so without this rule a FROM could name the
 #      other row: that stage would build with the other Go, and the worker's toolchain stage
 #      downloads the ARG's. A bump's second commit moves the ARG and every FROM together, so it
-#      passes. .github/scripts/check-bun-version.sh holds a Bun FROM to .bun-version this way.
+#      passes, and it keeps the row the ARG left, so a FROM left behind on that row still fails
+#      here. A reference whose digest no row holds says no Go version, and this rule passes it.
+#      .github/scripts/check-bun-version.sh holds a Bun FROM to .bun-version this way.
 #   8. a `built` row naming a Dockerfile that .github/scripts/ci_images.py's BUILT_IMAGES does
 #      not register. .github/workflows/ci-image-build.yaml builds those files and no other, so
 #      a row built from anything else is a row nothing builds and nothing pushes: no image of
@@ -153,7 +157,7 @@
 #     name a variable this check can follow: one the same file assigns a literal reference to, or
 #     one IMAGE_FROM lists with where its value comes from and why that source is already checked.
 #     A command naming neither is refused, because an image this check cannot read is an image no
-#     row has to hold;
+#     rule holds to the package;
 #   * a string of a Go or a TypeScript source, or a shell assignment, whose value reads as a
 #     reference. Every string, not only a `const`: reads_as_reference says which values are read
 #     as one and which written-alike things (a Go import path, a TypeScript module specifier, a
@@ -1083,9 +1087,8 @@ for row in readable:
 # is enough, and a row for another version is admitted, because a bump lands its row in the
 # commit before the pin: ci.yaml's ci-images job copies the row, and the commit that moves the
 # pin and the FROMs then pulls a digest the package already holds. Nothing loosens by admitting
-# the extra row. Rule 6 refuses a FROM whose digest no row holds, rule 7 refuses a FROM on a
-# library/golang row of any Go but the pinned one, and .github/scripts/check-bun-version.sh
-# refuses a FROM on a row of any Bun but the pinned one.
+# the extra row: rule 7 refuses a FROM on a library/golang row of any Go but the pinned one, and
+# .github/scripts/check-bun-version.sh refuses a FROM on a row of any Bun but the pinned one.
 if not BUN_PIN.is_file():
     fatal(f"{BUN_PIN} is missing: the oven/bun rows of {CI_IMAGES} carry the version it pins")
 bun_pin = BUN_PIN.read_text().strip()
@@ -1158,12 +1161,12 @@ def note(path: Path, line: int, text: str, how: str) -> None:
 
 
 def judge(path: str, line: int, text: str, how: str) -> None:
-    """Rules 4, 5, 6 and 7: one reference, read against the rows."""
+    """Rules 4, 5 and 7: one reference, read against the package and the rows."""
     parts = split_reference(text)
     if parts is None:
         problems.append(
             f"{path}:{line}: {how} is {one_line(text)}, which this check cannot read as an image "
-            f"reference. Write {REGISTRY}@<digest>, naming a digest {CI_IMAGES} holds."
+            f"reference. Write {REGISTRY}@<digest>."
         )
         return
     host, repository, tag, digest = parts
@@ -1182,18 +1185,12 @@ def judge(path: str, line: int, text: str, how: str) -> None:
             f"name the digest instead: {REGISTRY}@<digest> from {CI_IMAGES}."
         )
         return
-    row = by_digest.get(digest)
-    if row is None:
-        problems.append(
-            f"{path}:{line}: {how} names a digest no row of {CI_IMAGES} holds, so nothing copies "
-            f"it into the package. Add its row to that file, and {MIRROR_JOB} publishes it."
-        )
-        return
     # Rule 7. Rule 3 admits a library/golang row beside the one the ARG names, which is what a
     # bump's first commit lands, so the row a Go FROM names is read here against that ARG. A
-    # built row is an image this repository builds and never a copy of library/golang, so it
-    # carries no upstream tag to read a Go version out of.
-    if row.kind != UPSTREAM:
+    # digest no row holds says no Go version, and a built row is an image this repository builds
+    # and never a copy of library/golang, so neither carries an upstream tag to read one out of.
+    row = by_digest.get(digest)
+    if row is None or row.kind != UPSTREAM:
         return
     _, row_repository, carried, _ = upstream_parts(row.source)
     if row_repository == GOLANG_REPOSITORY and carried.partition("-")[0] != go_pin:
@@ -1265,7 +1262,7 @@ def fetches(words: list[str]) -> bool:
 
 
 def scan_shell(path: Path, text: str, first: int, lines: list[str]) -> None:
-    """Rules 4, 5 and 6 over shell text: every assignment that reads as a reference, and the
+    """Rules 4, 5 and 7 over shell text: every assignment that reads as a reference, and the
     image of every docker fetch."""
     commands = shell_lines(text, first)
     assigned: dict[str, str] = {}
@@ -1314,7 +1311,7 @@ def expand(text: str, defaults: dict[str, str]) -> str:
 
 
 def scan_dockerfile(path: Path, lines: list[str]) -> None:
-    """Rules 4, 5 and 6 over a Dockerfile: every FROM, read with the ARG defaults substituted
+    """Rules 4, 5 and 7 over a Dockerfile: every FROM, read with the ARG defaults substituted
     into it. A FROM naming an earlier stage of the same Dockerfile is not a reference, and
     neither is a FROM on a variable the Dockerfile declares with no default anywhere."""
     defaults: dict[str, str] = {}
@@ -1371,7 +1368,7 @@ def scan_dockerfile(path: Path, lines: list[str]) -> None:
 
 
 def scan_source(path: Path, lines: list[str]) -> None:
-    """Rules 4, 5 and 6 over a Go or TypeScript source: every string literal whose value reads
+    """Rules 4, 5 and 7 over a Go or TypeScript source: every string literal whose value reads
     as a reference. Every spelling, not only a `const`."""
     for number, text in enumerate(lines, start=1):
         for found in STRING.finditer(text):
@@ -1424,7 +1421,7 @@ def scan_workflow(path: Path, lines: list[str]) -> None:
             if not isinstance(image, str) or "${{" in image:
                 problems.append(
                     f"{path}:{line}: {how} is {one_line(image)}, which this check cannot read. "
-                    f"Write {REGISTRY}@<digest>, naming a digest {CI_IMAGES} holds."
+                    f"Write {REGISTRY}@<digest>."
                 )
                 continue
             note(path, line, image, how)
@@ -1544,7 +1541,7 @@ for name, ground in sorted(EXCEPTIONS.items()):
 verdict(
     f"between {CI_IMAGES} and the images CI fetches",
     f"{CI_IMAGES} holds {len(readable)} row(s); {len(references)} reference(s) in {len(reach)} "
-    f"file(s) of CI's reach name one of those rows; of {swept} text file(s) swept, the "
+    f"file(s) of CI's reach name {REGISTRY} by digest; of {swept} text file(s) swept, the "
     f"{len(naming_mirror)} that name {MIRROR} are all in the exception list",
 )
 PY

@@ -2135,8 +2135,8 @@ run_gate "$root"
 check "fails" "$(is "$status" 1)"
 check "names the file, the line and the row" \
   "$(contains "$out" "^.github/workflows/tools.yaml:7: this file names the tool row's blob as $REGISTRY@sha256:$TOOL, a registry reference")"
-check "says which gate it would meet" \
-  "$(contains "$out" 'Rule 6 of .github/scripts/check-ci-images.sh refuses a reference of this shape')"
+check "says why that shape is wrong for a blob" \
+  "$(contains "$out" '.github/scripts/check-ci-images.sh reads a reference of this shape as an image a CI job pulls, and a tool blob.s digest names no image manifest')"
 check "and names the URL a reader of a tool blob uses" \
   "$(contains "$out" 'A tool blob is read at the full blobs/sha256: URL .github/scripts/ci-tools.sh builds from the row')"
 

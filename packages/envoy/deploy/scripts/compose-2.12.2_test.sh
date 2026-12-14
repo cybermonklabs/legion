@@ -3,7 +3,8 @@
 # the deploy scripts are held to. The binary comes out of this repository's own copy of
 # docker:20.10.20-cli (.github/ci-images.yaml), pulled by digest, so no run downloads it from
 # GitHub: that image's Compose plugin is the v2.12.2 release asset byte for byte, on amd64 and on
-# arm64. .github/scripts/check-ci-images.sh reads this file and holds the reference to that row.
+# arm64. .github/scripts/check-ci-images.sh reads this file and holds the reference to
+# ghcr.io/cybermonklabs/legion/ci and a digest.
 # The envoy-go-checks job's step 'Pull the Compose 2.12.2 image the deploy tests take'
 # (.github/workflows/ci-job-envoy-go-checks.yaml) sources it too and calls pull_compose_2_12, before
 # the job queues either test, so take_compose_2_12, in up-dispatch_test.sh and in the group of

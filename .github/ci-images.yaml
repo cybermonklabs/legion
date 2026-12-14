@@ -35,32 +35,39 @@
 #             .github/scripts/check-ci-images.sh refuses a tag that is not that whole string.
 #   digest    the manifest digest. `crane copy` keeps it, so a copied row's digest and its
 #             upstream's are one string, and a built row's digest is the one its build pushed.
-#             Every consumer names this digest.
 #
 # To add an image: add its row and push. ci.yaml's ci-images job copies the rows the package
 # does not hold yet, and then reads the package, which is the half of the gate that answers for
 # it. That job is the one copy path, and it runs on every event ci.yaml runs on. The gate refuses
-# a consumer that names anything but a digest this file holds.
+# a consumer that names another registry or no digest, and holds no consumer to a row: a row's
+# digest moves when its image moves, and the package keeps the digest it left under the tag it
+# had, so a branch pinned on that digest still pulls it. A digest the package lacks fails where a
+# job pulls it.
 #
 # To add an image this repository builds rather than copies, or to change one, push its build
 # recipe first: the push that changes any part of the recipe (rule 10 of check-ci-images.sh says
 # what the recipe holds) builds the image and lands it in the package, and a later push adds the
 # row, or moves its `digest:`, onto what that build pushed, for the reason the two commits below are two.
 #
-# To move an image to a new version, push two commits. The first adds the new version's row and
-# leaves every consumer on the row it has, so the ci-images job of that run copies the new
+# To move a copied image to a new version, push two commits. The first adds the new version's
+# row and leaves every consumer on the row it has, so the ci-images job of that run copies the new
 # digest while nothing pulls it yet. The second moves the pin (.bun-version, or
-# worker.Dockerfile's ARG GO_VERSION) and every FROM onto that row, and deletes the row they
-# left; a consumer job of that run pulls a digest the package already holds. One commit holding
-# both would race its own copy: a consumer job waits on the `changes` job alone, so it can pull
-# the new digest while the ci-images job of the same run is still copying it.
+# worker.Dockerfile's ARG GO_VERSION) and every FROM onto that row, and keeps the row they left:
+# rule 7 of check-ci-images.sh and .github/scripts/check-bun-version.sh read which Go or Bun a
+# FROM carries from its row alone, so a FROM still on the old digest fails while that row stays.
+# A kept row may go once no pin or FROM names it. A consumer job of the second commit's run pulls
+# a digest the package already holds. One commit holding both would race its own copy: a
+# consumer job waits on the `changes` job alone, so it can pull the new digest while the
+# ci-images job of the same run is still copying it.
 # .github/scripts/check-ci-images.sh admits the extra row for that reason. It asks for one row
-# at each pin, and refuses no row beside it.
+# at each pin, and refuses no row beside it. A built row is not kept: rule 10 of that check
+# refuses a built row whose image another recipe built, so it moves to what its build pushed.
 #
 # Bun moves the same way: the new `oven/bun` rows go first and alone, and the second commit
 # moves .bun-version, worker.Dockerfile's ARG BUN_VERSION, every FROM and the three bun rows of
-# .github/ci-tools.yaml together. Any other tool of .github/ci-tools.yaml moves in one commit,
-# its rows and its pin together, as that file's header says.
+# .github/ci-tools.yaml together, and keeps the `oven/bun` rows it leaves. Any other tool of
+# .github/ci-tools.yaml moves in one commit, its rows and its pin together, as that file's header
+# says.
 #
 # .github/scripts/check-ci-images.sh is the gate. It reads this file and every file a CI job
 # runs, and its header says what each of its two modes refuses.

@@ -356,7 +356,7 @@ jobs:
       - name: Check the Azure CLI lock pins requirements.in's versions and records its compile command
         run: .github/scripts/harness-pool.sh start --minutes 1 check-azure-cli-lock .github/scripts/check-azure-cli-lock.sh
 
-      - name: Check every image a CI job fetches is a row of .github/ci-images.yaml
+      - name: Check every image a CI job fetches names ghcr.io/cybermonklabs/legion/ci by digest
         run: .github/scripts/harness-pool.sh start check-ci-images-tree .github/scripts/check-ci-images.sh tree
 
       - name: Check every tool asset of .github/ci-tools.yaml agrees with its pin

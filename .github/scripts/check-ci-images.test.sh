@@ -866,22 +866,22 @@ check "an unreadable image supplied through an expression fails" "$(is "$status"
 check "names the action input and asks for a digest" \
   "$(contains "$out" "ci.yaml:14: this pull-test-images action's images input .*Write $REGISTRY@<digest>")"
 
-echo "case: rule 6 — a reference whose digest no row holds"
+echo "case: a reference on the package whose digest no row holds"
+# A row's digest moves when its image moves, and the package keeps the digest it left under the
+# tag it had, so a branch that pinned the old digest still pulls it. The tree mode holds a
+# reference to the package and to a digest, never to a current row: a digest the package lacks
+# fails where a job pulls it, in that change's own run.
 root=$(fixture digest-unknown)
 sed -i "s|$NATS|$UNKNOWN|" "$root/packages/envoy-client/test/nats-server.ts"
 run_check tree "$root"
-check "a digest outside the file fails" "$(is "$status" 1)"
-check "names the file to add it to" "$(contains "$out" 'names a digest no row of .github/ci-images.yaml holds')"
-check "and the line to edit" "$(contains "$out" "nats-server.ts:1:")"
+check "a digest outside the file passes" "$(is "$status" 0)"
 
-# A job's container is read from the parsed YAML, like a service's image, and rule 6 reads its
-# digest against the rows whatever kind of row holds it.
+# A job's container is read from the parsed YAML, like a service's image, and is held to the
+# package and a digest the same way.
 root=$(fixture container-digest-unknown)
 browser_job "$root" "$UNKNOWN"
 run_check tree "$root"
-check "a container on a digest outside the file fails" "$(is "$status" 1)"
-check "names the container it read" \
-  "$(contains "$out" "this job's container image names a digest no row of .github/ci-images.yaml holds")"
+check "a container on a digest outside the file passes" "$(is "$status" 0)"
 
 echo "case: rule 7 — a reference on a golang row at another version than ARG GO_VERSION"
 # A bump's first commit lands the next Go's row beside the pinned one, and rule 3 admits it. A
@@ -904,6 +904,20 @@ sed -i 's|ARG GO_VERSION=1.25.0|ARG GO_VERSION=1.26.3|' \
   "$root/packages/daemon/docker/worker.Dockerfile"
 run_check tree "$root"
 check "the ARG and the FROM moved together passes" "$(is "$status" 0)"
+
+# A bump's second commit moves the ARG and keeps the row it leaves, so a FROM that stayed behind
+# on that row is still read against the ARG. With the row deleted no row would say which Go the
+# FROM's digest is, and the stage would build with the old Go unseen.
+root=$(fixture golang-from-left-on-the-kept-row)
+golang_next_row "$root"
+sed -i 's|ARG GO_VERSION=1.25.0|ARG GO_VERSION=1.26.3|' \
+  "$root/packages/daemon/docker/worker.Dockerfile"
+run_check tree "$root"
+check "a FROM left on the kept golang row fails" "$(is "$status" 1)"
+check "names the kept row and the Go it copies" \
+  "$(contains "$out" 'the row for docker.io/library/golang:1.25.0-alpine on line .*, which copies Go 1.25.0-alpine')"
+check "and the ARG it disagrees with" "$(contains "$out" 'pins ARG GO_VERSION=1.26.3')"
+check "and the line of the FROM" "$(contains "$out" "packages/envoy/docker/Dockerfile:1:")"
 
 # The same rows, with Docker Hub's implicit `library/` left out of the golang upstreams:
 # docker.io/golang:1.25.0-alpine and docker.io/library/golang:1.25.0-alpine are one image. Rule
@@ -938,21 +952,21 @@ MISSING=$UNKNOWN run_check package "$root"
 check "a 404 on a digest no row holds changes nothing" "$(is "$status" 0)"
 
 echo "case: a matrix flag can select one literal service image or no service"
-for variant in pinned unpinned opaque; do
+for variant in pinned third-party opaque; do
   root=$(fixture "conditional-service-$variant")
   case "$variant" in
     pinned) expr="\${{ matrix.model.postgres && '$REGISTRY@$NATS' || '' }}" ;;
-    unpinned) expr="\${{ matrix.model.postgres && '$REGISTRY@$UNKNOWN' || '' }}" ;;
+    third-party) expr="\${{ matrix.model.postgres && 'docker.io/library/nats@$NATS' || '' }}" ;;
     opaque) expr="\${{ matrix.model.postgres && matrix.model.image || '' }}" ;;
   esac
   sed -i "s~image: $REGISTRY@$NATS~image: ${expr//&/\\&}~" "$root/.github/workflows/ci.yaml"
   run_check tree "$root"
   case "$variant" in
     pinned) check "the pinned literal passes" "$(is "$status" 0)" ;;
-    unpinned)
-      check "an unlisted digest fails" "$(is "$status" 1)"
-      check "the service literal is checked against the image rows" \
-        "$(contains "$out" "the nats service's image names a digest no row of .github/ci-images.yaml holds")"
+    third-party)
+      check "a literal on another registry fails" "$(is "$status" 1)"
+      check "the service literal is checked like any other reference" \
+        "$(contains "$out" "the nats service's image names docker.io/library/nats, and every image a CI job fetches is a copy in $REGISTRY")"
       ;;
     opaque)
       check "any other expression fails" "$(is "$status" 1)"
@@ -1274,8 +1288,8 @@ check "naming them" "$(contains "$out" 'this check takes one mode')"
 
 # The package mode alone. ci.yaml's lint job runs `check-ci-images.sh tree` over this
 # repository on every change (.github/workflows/ci-job-lint.yaml, "Check every image a CI job
-# fetches is a row of .github/ci-images.yaml"), so a tree-mode case here would run that same
-# check a second time in the same CI run. The package mode runs in a CI run too: ci.yaml's
+# fetches names ghcr.io/cybermonklabs/legion/ci by digest"), so a tree-mode case here would run
+# that same check a second time in the same CI run. The package mode runs in a CI run too: ci.yaml's
 # ci-images job runs `check-ci-images.sh package` (.github/workflows/ci-job-ci-images.yaml,
 # "Check the package holds every row of .github/ci-images.yaml") on every event ci.yaml runs
 # on, whenever the changes job selects it, and there it reads ghcr.io itself. This case runs

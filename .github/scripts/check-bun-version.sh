@@ -50,9 +50,11 @@
 #      with this gate green,
 #  10. a `FROM oven/bun` (case-insensitive) whose tag does not come from `${BUN_VERSION}`, a
 #      `FROM` on `ghcr.io/cybermonklabs/legion/ci` — the package every image a CI job fetches is copied
-#      into, named by digest — whose digest no row of `.github/ci-images.yaml` holds, or whose row
-#      copies another Bun release, an `ARG BUN_VERSION` default that disagrees with the pin, or
-#      a `RUN` of a Dockerfile (backslash continuations joined) that installs Bun,
+#      into, named by digest — whose row of `.github/ci-images.yaml` copies another Bun release,
+#      an `ARG BUN_VERSION` default that disagrees with the pin, or a `RUN` of a Dockerfile
+#      (backslash continuations joined) that installs Bun. A `FROM` whose digest no row holds
+#      says no Bun release, and this rule passes it: a Bun raise keeps the `oven/bun` row it
+#      leaves, so a `FROM` left behind on that row still fails here,
 #  11. a tool-manager manifest (any mise file, `.tool-versions`) naming bun,
 #  12. a `MODULE.bazel` that does not call `bun_toolchain`, the rule bazel/bun/repositories.bzl
 #      defines, exactly once with `version_file = "//:.bun-version"`, or that names a Bun archive
@@ -580,13 +582,7 @@ for dockerfile in dockerfiles:
             image = stripped.split()[1]
             digest = reference_parts(image)[3]
             upstream = mirror_rows().get(digest) if digest else None
-            if upstream is None:
-                problems.append(
-                    f"{dockerfile}:{number}: {one_line(image)} names a digest no row of "
-                    f"{CI_IMAGES} holds — a FROM on {MIRROR_REGISTRY} names the digest of one of "
-                    f"its rows, which ci.yaml's ci-images job publishes"
-                )
-            elif "oven/bun" in upstream.lower() and not bun_tag_is_pinned(upstream, pinned):
+            if upstream and "oven/bun" in upstream.lower() and not bun_tag_is_pinned(upstream, pinned):
                 problems.append(
                     f"{dockerfile}:{number}: {one_line(image)} is the copy of "
                     f"{one_line(upstream)}, but {PIN_FILE} locks {pinned} — raise both together: "

@@ -44,8 +44,8 @@ branch wrote and nobody else can see.
 sjawhar/legion#2517 adds the race-lane job `envoy-go-race-api`, copied from `envoy-go-race`,
 each with a Postgres `services:` entry. Its round-6 forward merge brought in #2512's
 `.github/scripts/check-ci-images.sh`, a step of the `lint` job (`.github/workflows/ci.yaml:1257`),
-which refuses any CI-reachable reference to a registry outside this repository's own package and
-requires each image to be a row of `.github/ci-images.yaml`; its sweep rule is at
+which refused any CI-reachable reference to a registry outside this repository's own package and
+then required each image to be a row of `.github/ci-images.yaml`; its sweep rule is at
 `check-ci-images.sh:104-111`. The merge carried main's conversion of `envoy-go-race`'s service
 (now `ci.yaml:2487-2488`) and left the identical line of `envoy-go-race-api` (now `:2551-2552`)
 unconverted, 64 lines apart in one file.
