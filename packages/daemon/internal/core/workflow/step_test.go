@@ -430,6 +430,38 @@ func retroReport(rating int64, reason string) Report {
 		Commit: "h2", Summary: "retro", Rating: rating, Reason: reason, MustRate: true}
 }
 
+// mergedAtRetro is atRetro with the task's pull request, acme/widgets#12, already merged as the
+// issue's own.
+func mergedAtRetro() State {
+	return with(atRetro(), func(s *State) {
+		s.PullRequest.State, s.PullRequest.Repo, s.PullRequest.Number = PullRequestMerged, "acme/widgets", 12
+	})
+}
+
+// retroOwesMerger is start once the rated retro's completion at 300 moved the task into merging and
+// owed the merger its task.
+func retroOwesMerger(start State) State {
+	return with(start, func(s *State) {
+		s.Applied = []Applied{{Key: "retro"}}
+		s.Rows = append(s.Rows, Row{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Commit: "h2", Summary: "retro",
+			Completed: 300, Rating: 4, Reason: "fit"})
+		s.MovedAt = 300
+		s.Tasks[0].At = 6
+		s.Runs = append(s.Runs, run(6, Merger, cMerger, 1))
+		s.Owed = []Owed{{Effect: 1, Claim: cMerger, Task: "a", Place: 6, Role: Merger, Entry: 1}}
+		s.LastEffect = 5
+	})
+}
+
+func retroOwesMergerEffects() []Effect {
+	return []Effect{{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cMerger, Role: Merger, Task: "a", Place: 6, Phase: Merging, Entry: 1,
+		Report: Handoff{Role: Implementer, Head: "h2", Summary: "retro"}}}, openStep(2, "LEG-7/a/6/merger/1", 1),
+		finished(3, "a", 5, Implementer, Retro, "retro", ""),
+		stepEnd(4, StepRecord{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Entry: 2, Result: ResultPassed, Commit: "h2"}),
+		{ID: 5, Kind: EffectRateRetro, Step: StepRecord{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Entry: 2,
+			Rating: 4, Reason: "fit"}}}
+}
+
 // verifying is task a merged, its issue waiting in verifying for the merger's completion.
 func verifying() State {
 	return with(atRetro(), func(s *State) {
@@ -600,6 +632,23 @@ func sequences() []sequence {
 				{NewReport(200, testerPass()), afterTesterPass(), reviewerOwed(1)},
 				{NewDelivered(250, 1), with(afterTesterPass(), func(s *State) { s.Owed = nil; s.LastEffect = 5 }),
 					[]Effect{closeStep(5, reviewerSubject, 1, OutcomeDelivered)}},
+			},
+		},
+		{
+			name:    "after a generation clear a role's new entry rises above the highest entry the record holds for it",
+			control: "a new entry rises above the role's runs of the generation alone",
+			start:   with(atTesting(), func(s *State) { s.Entries = []RoleEntry{{Role: Reviewer, Entry: 3}} }),
+			steps: []step{
+				{NewReport(200, testerPass()), with(afterTesterPass(), func(s *State) {
+					s.Entries = []RoleEntry{{Role: Reviewer, Entry: 3}}
+					s.Runs[3].Entry = 4
+					s.Owed[0].Entry = 4
+				}), func() []Effect {
+					owed := reviewerOwed(1)
+					owed[0].Owe.Entry = 4
+					owed[1].Open.Subject = "LEG-7/a/4/reviewer/4"
+					return owed
+				}()},
 			},
 		},
 		{
@@ -1188,6 +1237,62 @@ func sequences() []sequence {
 					stepEnd(5, StepRecord{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Entry: 2, Result: ResultPassed, Commit: "h2"}),
 					{ID: 6, Kind: EffectRateRetro, Step: StepRecord{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Entry: 2,
 						Rating: 4, Reason: "fit"}}}},
+			},
+		},
+		{
+			name:    "the retro's completion moves into merging over a pull request already merged as the issue's own, and the issue enters verifying with no merger owed",
+			control: "a move into merging owes the merger over a merge already made",
+			start:   mergedAtRetro(),
+			steps: []step{
+				{NewReport(300, retroReport(4, "fit")), with(mergedAtRetro(), func(s *State) {
+					s.Applied = []Applied{{Key: "retro"}}
+					s.Rows = append(s.Rows, Row{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Commit: "h2", Summary: "retro",
+						Completed: 300, Rating: 4, Reason: "fit"})
+					s.MovedAt = 300
+					s.Tasks[0].At, s.Tasks[0].State = 6, TaskVerifying
+					s.LastEffect = 4
+				}), []Effect{finished(1, "a", 5, Implementer, Retro, "retro", ""),
+					{ID: 2, Kind: EffectTakeMerge, Step: StepRecord{Task: "a", Place: 6, Role: Merger, Claim: cMerger}, Merge: PullRequestKey{Repo: "acme/widgets", Number: 12}},
+					stepEnd(3, StepRecord{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Entry: 2, Result: ResultPassed, Commit: "h2"}),
+					{ID: 4, Kind: EffectRateRetro, Step: StepRecord{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Entry: 2,
+						Rating: 4, Reason: "fit"}}}},
+			},
+		},
+		{
+			name:    "a merge already made taken at the move into merging owes the merger's completion where a merger's run given its task stands at the merge",
+			control: "the take of a merge already made never owes the merger's completion",
+			start:   with(mergedAtRetro(), func(s *State) { s.Runs = append(s.Runs, run(6, Merger, cMerger, 1)) }),
+			steps: []step{
+				{NewReport(300, retroReport(4, "fit")), with(mergedAtRetro(), func(s *State) {
+					s.Runs = append(s.Runs, run(6, Merger, cMerger, 1))
+					s.Applied = []Applied{{Key: "retro"}}
+					s.Rows = append(s.Rows, Row{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Commit: "h2", Summary: "retro",
+						Completed: 300, Rating: 4, Reason: "fit"})
+					s.MovedAt = 300
+					s.Tasks[0].At, s.Tasks[0].State = 6, TaskVerifying
+					s.MergerOwed = true
+					s.LastEffect = 4
+				}), []Effect{finished(1, "a", 5, Implementer, Retro, "retro", ""),
+					{ID: 2, Kind: EffectTakeMerge, Step: StepRecord{Task: "a", Place: 6, Role: Merger, Claim: cMerger}, Merge: PullRequestKey{Repo: "acme/widgets", Number: 12}},
+					stepEnd(3, StepRecord{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Entry: 2, Result: ResultPassed, Commit: "h2"}),
+					{ID: 4, Kind: EffectRateRetro, Step: StepRecord{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Entry: 2,
+						Rating: 4, Reason: "fit"}}}},
+			},
+		},
+		{
+			name:    "a move into merging over a merge already made owes the merger where the issue's set holds the close",
+			control: "the take of a merge already made reads no hold of the issue's set",
+			start:   with(mergedAtRetro(), func(s *State) { s.CloseHeld = true }),
+			steps: []step{
+				{NewReport(300, retroReport(4, "fit")), retroOwesMerger(with(mergedAtRetro(), func(s *State) { s.CloseHeld = true })), retroOwesMergerEffects()},
+			},
+		},
+		{
+			name:    "a move into merging over a merge into another issue's branch owes the merger",
+			control: "a merge into another issue's branch is taken as the issue's own",
+			start:   with(mergedAtRetro(), func(s *State) { s.PullRequest.MergedIntoIssueBase = true }),
+			steps: []step{
+				{NewReport(300, retroReport(4, "fit")), retroOwesMerger(with(mergedAtRetro(), func(s *State) { s.PullRequest.MergedIntoIssueBase = true })), retroOwesMergerEffects()},
 			},
 		},
 		{
