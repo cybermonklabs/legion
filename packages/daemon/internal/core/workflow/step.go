@@ -153,8 +153,13 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 			return st.refuseSpent(r, "RETURN_REFUSED", words)
 		}
 	}
-	if len(r.FailedTasks) > 0 && !(current && s.Attests && isStepPlace(t, t.At)) {
-		return st.refuse(409, "FAILED_TASKS_UNEXPECTED", failedTasksUnexpectedWords)
+	if words, fenced := mergedForwardRefusal(s, t, r, reported, current); fenced {
+		return st.refuseSpent(r, "HANDOFF_HEAD_MERGED_FORWARD", words)
+	}
+	lateReview := current && lateReviewReport(s, t, row, entry, r)
+	kept, code, words := attestationOf(s, t, row, entry, r, current, lateReview)
+	if code != "" {
+		return st.refuse(409, code, words)
 	}
 	word, writer := handoffOf(reported)
 	takes := word != "" && writer == r.Role
@@ -190,6 +195,9 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	st.closeOwed(func(o Owed) bool {
 		return o.Task == t.ID && o.Place == place && o.Role == r.Role && o.Entry == entry.Entry
 	}, OutcomeAdvanced)
+	if current && s.Attests {
+		st.keepAttestations(ti, r, kept)
+	}
 	if !current {
 		if r.Role == Merger && stands == Verifying && s.MergerOwed {
 			st.s.MergerOwed = false
@@ -199,6 +207,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 			st.emit(Effect{Kind: EffectReportStep, Step: StepRecord{Task: t.ID, Place: place, Role: r.Role, Claim: row.Claim,
 				Entry: entry.Entry, Record: row.Record}})
 		}
+		st.settleAttestations()
 		return st.s, st.effects
 	}
 	if !takes {
@@ -206,6 +215,12 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	}
 	carried := Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
 		Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}
+	if lateReview {
+		run, _ := reportedRun(s, r)
+		st.tellLateReview(ti, run.Entry, carried, row)
+		st.settleAttestations()
+		return st.s, st.effects
+	}
 	ended, worked := endingOf(s, t, stands, row, entry)
 	pr := s.PullRequest
 	switch stands {
@@ -238,6 +253,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	if deferred {
 		st.emit(Effect{Kind: EffectReadMergeState, Read: PullRequestKey{Repo: pr.Repo, Number: pr.Number}})
 	}
+	st.settleAttestations()
 	return st.s, st.effects
 }
 
@@ -260,11 +276,15 @@ func endingOf(s State, t Task, stands Phase, row Row, entry Run) (Notice, StepRe
 
 // moveOn moves the task at index ti to its next place and enters it, or finishes the task past its
 // last place, telling the owner the step it left finished (ended), and ends that step's run passed
-// (worked).
+// (worked); on an attesting plan a pass that waits for attestation moves, tells and ends nothing
+// (passAttested).
 func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRecord) {
+	if st.passAttested(ti) {
+		return
+	}
 	t := st.s.Tasks[ti]
 	if t.At+1 > int64(len(t.Line)) {
-		t.State = TaskDone
+		t.State = doneState(st.s, t)
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
 		st.tellEnded(ended)
 	} else {
@@ -280,8 +300,12 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRec
 // first step before it that implements, with reason for its task, counting a review round where
 // round says so, telling the owner the step it left finished (ended), and ends that step's run
 // failed, returning to the place it sends the work to (worked); with neither place the task stops
-// and its owner is told that instead, the run ending failed, returning nowhere.
+// and its owner is told that instead, the run ending failed, returning nowhere. A task that attests
+// inputs and implements none returns the inputs its failure failed instead (returnAttested).
 func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason string, round bool, ended Notice, worked StepRecord) {
+	if st.returnAttested(ti, carried) {
+		return
+	}
 	t := st.s.Tasks[ti]
 	target := returnTo
 	if target == 0 {
@@ -566,11 +590,26 @@ func leftItsPhase(s State, t Task, row Row, entry Run, r Report) bool {
 	return ranUnreported(row, entry, r.Claim)
 }
 
-// reportedPhase is the phase of r's own run: the run of its claim and role at its entry, else its
-// claim's run of the highest entry, at its place on its task's line; stands where none is.
+// reportedPhase is the phase of r's own run (reportedRun) at its place on its task's line; stands
+// where none is.
 func reportedPhase(s State, r Report, stands Phase) Phase {
-	if r.Claim == "" {
+	found, ok := reportedRun(s, r)
+	if !ok {
 		return stands
+	}
+	if ti, ok := taskIndex(s.Tasks, found.Task); ok {
+		if step, ok := stepAt(s.Tasks[ti], found.Place); ok {
+			return step.Phase
+		}
+	}
+	return stands
+}
+
+// reportedRun is r's own run: the run of its claim and role at its entry, else its claim's run of
+// the highest entry; none for a report that names no claim.
+func reportedRun(s State, r Report) (Run, bool) {
+	if r.Claim == "" {
+		return Run{}, false
 	}
 	var found *Run
 	for i, run := range s.Runs {
@@ -587,14 +626,9 @@ func reportedPhase(s State, r Report, stands Phase) Phase {
 		}
 	}
 	if found == nil {
-		return stands
+		return Run{}, false
 	}
-	if ti, ok := taskIndex(s.Tasks, found.Task); ok {
-		if step, ok := stepAt(s.Tasks[ti], found.Place); ok {
-			return step.Phase
-		}
-	}
-	return stands
+	return *found, true
 }
 
 func entryRun(runs []Run, task string, place int64, role string) (Run, bool) {

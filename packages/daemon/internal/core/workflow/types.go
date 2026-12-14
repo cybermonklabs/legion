@@ -322,7 +322,6 @@ const (
 
 	EffectPost        EffectKind = "post"
 	EffectRoleMessage EffectKind = "role_message"
-	EffectCapPrompt   EffectKind = "cap_prompt"
 )
 
 // EffectJudgeClose has the close of the issue judged again; it carries no payload.
@@ -348,6 +347,10 @@ type Effect struct {
 	Moot   core.Moot
 	Step   StepRecord
 	Read   PullRequestKey
+	Tell   Tell
+	Late   LateReview
+	Inputs ReadInputs
+	Join   Join
 
 	Message Message
 }
@@ -388,6 +391,7 @@ type Owe struct {
 	MovedBack bool
 	Report    Handoff
 	Reason    string
+	Failed    FailedInput
 }
 
 // Handoff is the report a next task carries: the record's word and version, its author's role and

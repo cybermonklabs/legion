@@ -13,6 +13,7 @@ go_library(
         "tree.go",
         "types.go",
         "words.go",
+        "words_attest.go",
         "words_held.go",
         "words_review.go",
         "words_tree.go",
@@ -25,6 +26,7 @@ go_library(
 go_test(
     name = "workflow_test",
     srcs = [
+        "step_attest_test.go",
         "step_held_test.go",
         "step_merger_test.go",
         "step_review_test.go",
@@ -40,6 +42,7 @@ go_test(
         "//packages/daemon/internal/intake",
         "//packages/daemon/internal/notify",
         "//packages/daemon/internal/phase",
+        "//packages/daemon/internal/plan",
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/reviewround",
     ],

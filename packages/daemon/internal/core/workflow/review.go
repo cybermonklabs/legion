@@ -457,8 +457,8 @@ func (st *stepping) clarifyAttestationFailure(t Task, row Row, inputs []string, 
 		return
 	}
 	st.s.Told = putTold(st.s.Told, told)
-	st.emit(Effect{Kind: EffectCapPrompt, Message: Message{To: reviewerClaim(st.s, t), Role: Reviewer,
-		Body: clarifyWords(t.ID, row.Decision.Head, inputs)}})
+	st.emit(Effect{Kind: EffectTell, Tell: Tell{Claim: reviewerClaim(st.s, t), Role: Reviewer, Task: t.ID,
+		Why: clarifyWords(t.ID, row.Decision.Head, inputs)}})
 }
 
 // deferredFor says whether the stuck notice row's decision defers is of pr as it stands and of the
@@ -575,7 +575,7 @@ func countRound(s State, t Task, pr PullRequest, place int64) (Task, []Effect) {
 	if tell {
 		prompt := capPromptWords(s.Issue, t, s.RoundCap, counted, agents)
 		for _, to := range agents {
-			tells = append(tells, Effect{Kind: EffectCapPrompt, Message: Message{To: to.claim, Role: to.role, Body: prompt}})
+			tells = append(tells, Effect{Kind: EffectTell, Tell: Tell{Claim: to.claim, Role: to.role, Task: t.ID, Why: prompt}})
 		}
 	}
 	return t, tells

@@ -70,11 +70,16 @@ func TestStep(t *testing.T) {
 // The composed step ignores a close or a moot of an episode it already closed, and refuses one of an
 // episode never opened, so every close and every moot this core emits must name an obligation it
 // opened: one of this run of events, or, for a task the start state already owes, the open that owed
-// it. This walks the effects of every TestStep case, as the core emits them, rather than a list
-// written beside them.
+// it. This walks the effects of every case of every event-sequence table, as the core emits them,
+// rather than a list written beside them.
 func TestEveryCloseAndMootNamesAnEpisodeItOpened(t *testing.T) {
 	t.Parallel()
-	for _, c := range sequences() {
+	var tables []sequence
+	for _, table := range [][]sequence{sequences(), heldSequences(), mergerSequences(), techreadSequences(), treeSequences(),
+		reviewSequences(), attestSequences()} {
+		tables = append(tables, table...)
+	}
+	for _, c := range tables {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			opened := map[string]bool{}
