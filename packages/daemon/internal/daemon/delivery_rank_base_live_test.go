@@ -64,6 +64,8 @@ func (p *deliveryRankProof) buildBase() {
 
 // buildBaseAt archives rev and builds its legion and Dispatch, the old processes a step runs
 // beside the current build's; an empty rev is main's first commit before the delivery-rank reader.
+// A named rev the checkout lacks, as a depth-1 checkout lacks every commit but its own, is fetched
+// from origin first: one commit deep in a shallow checkout, whose history stays as it is.
 func (p *deliveryRankProof) buildBaseAt(rev string) {
 	t := p.t
 	started := time.Now()
@@ -92,6 +94,12 @@ func (p *deliveryRankProof) buildBaseAt(rev string) {
 			}
 			rev = added + "^1"
 		}
+	} else if exec.Command("git", "-C", p.root, "cat-file", "-e", rev+"^{commit}").Run() != nil {
+		fetch := []string{"env", "GIT_ALLOW_PROTOCOL=https:file", "git", "fetch", "--quiet", "--no-tags", "--filter=blob:none"}
+		if rankRun(t, p.root, "git", "rev-parse", "--is-shallow-repository") == "true" {
+			fetch = append(fetch, "--depth=1")
+		}
+		rankRun(t, p.root, append(fetch, "origin", rev)...)
 	}
 	rev = rankRun(t, p.root, "git", "rev-parse", "--verify", "--end-of-options", rev+"^{commit}")
 	work := t.TempDir()
