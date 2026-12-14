@@ -60,7 +60,7 @@ func TestTheOldTreeAndTheWorkspaceTakeADeploymentRolesClaim(t *testing.T) {
 		}
 		removed := false
 		runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, project: "legion", log: quietLogger(), stateDir: t.TempDir(),
-			remove: func(context.Context, workspace.Workspace, sync.Locker) error { removed = true; return nil }}
+			acts: outboxActs{remove: func(context.Context, workspace.Workspace, sync.Locker) error { removed = true; return nil }}}
 
 		err := runner.execute(context.Background(), mustOutboxRow(t, issue.Key, record.WorkspaceRemove{Linger: issue.Generation}, time.Now()))
 

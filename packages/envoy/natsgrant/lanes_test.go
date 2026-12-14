@@ -102,8 +102,9 @@ func TestOnlyDispatchMayPublishItsLane(t *testing.T) {
 // built on it, Edge's included, the lane of each lane's one publisher taken off its own, the
 // resume lane added to Dispatch's, and no deny in a session's, the daemon's, the measurement job's,
 // the JetStream reader's, the leader step-down service's, the OSS Verify find-index runner's, the
-// grant of the Job that makes its durable, the event store's writer's, the topology service's or
-// the hold probe's. The webhook listener's grants differ from the listener's in that deny alone.
+// grant of the Job that makes its durable, the event store's writer's, the topology service's, the
+// proof-frontier workload's or the hold probe's. The webhook listener's grants differ from the
+// listener's in that deny alone.
 func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
 		edge, err := natsgrant.Edge(id, []string{"PRIV"})
@@ -133,6 +134,8 @@ func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 	}
 	session, err := natsgrant.Session("ses_a")
 	require.NoError(t, err)
+	proofFrontier, err := natsgrant.ProofFrontier([]string{"PRIV"})
+	require.NoError(t, err)
 	for name, grant := range map[string]natsgrant.Permissions{
 		"SessionPattern()":    natsgrant.SessionPattern(),
 		"Session(ses_a)":      session,
@@ -144,6 +147,7 @@ func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 		"OSSVFindConsumers()": natsgrant.OSSVFindConsumers(),
 		"EventStore()":        natsgrant.EventStore(),
 		"Topology()":          natsgrant.Topology(),
+		"ProofFrontier(PRIV)": proofFrontier,
 		"HoldProbe()":         natsgrant.HoldProbe(),
 	} {
 		require.Empty(t, grant.PublishDeny, "%s publish deny", name)

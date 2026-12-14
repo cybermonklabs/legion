@@ -41,7 +41,9 @@ const legionProject = 0
 // legionBuild is the build every stored facts row and filing of the history names as its writer,
 // and the project's whole-read record names as the build that made it. No process runs it, so a
 // Dispatch server started on the seeded database reads the project whole once, as each new build
-// does (legionfacts' legionProjects).
+// does (legionfacts' legionProjects): the record is dated legionNow, before any server process
+// starts (baseTime), and legionProjects reads whole a project whose record names another build
+// and was written before the process started, where it yields to one written after.
 const legionBuild = "dispatch-seed"
 
 // legionDaemonSessionPrefix starts the seed's daemon-session IDs, which legion.DaemonSession recognizes.

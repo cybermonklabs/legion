@@ -17,12 +17,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -155,9 +157,10 @@ func TestRigLaunch(t *testing.T) {
 			publishes[0].Message != want.Message || publishes[0].Key != want.Key {
 			t.Fatalf("the listener received %+v, want %+v, kept, opted out of the hand-off, with the run's Envoy bearer", publishes, want)
 		}
-		// As outbox.controllerNotice publishes it: no source session, which a controller reads as
-		// another agent's message and drops (pi-envoy's controllerInbound), and the notice marked
-		// with the daemon's origin, its class and its key, which the controller reads back by.
+		// As outbox.controllerNotice publishes it: no source session, since a controller reads a
+		// message that names one as that session's message and never reads it back as the daemon's
+		// (pi-envoy's controllerInbound), and the notice marked with the daemon's origin, its class
+		// and its key, which the controller reads back by.
 		if publishes[0].SourceSession != "" {
 			t.Errorf("the listener's publish names source session %q, want none, as the daemon's does", publishes[0].SourceSession)
 		}
@@ -488,9 +491,9 @@ func rigNoticeAudience(kind record.NoticeKind) (controller, architect bool) {
 //     the row's role-specific payload and key: an architect's notice as the notice executor
 //     publishes it, under the rig's own source session (rigLaunchSession), and a controller's as
 //     outbox.controllerNotice publishes it, marked (markedNotice) and naming no source session,
-//     since a controller takes no other agent's message and reads a daemon's notice back by its
-//     key (pi-envoy's controllerInbound). The rig asks the listener to keep the notice because
-//     the launch comes after the publish.
+//     since a controller reads a daemon's notice back by its key only when the notice names no
+//     source session (pi-envoy's controllerInbound). The rig asks the listener to keep the notice
+//     because the launch comes after the publish.
 func rigLaunch(t *testing.T, req rigLaunchRequest) rigLaunchAnswer {
 	t.Helper()
 	ctx := context.Background()
@@ -545,7 +548,7 @@ func rigLaunch(t *testing.T, req rigLaunchRequest) rigLaunchAnswer {
 		repository: func(context.Context, string) (launchRepository, error) {
 			return launchRepository{Repo: repo, DefaultBranch: req.DefaultBranch}, nil
 		},
-		appOwners: func(claim.Role) []string { return []string{owner} },
+		appOwners: func(appauth.AppRole, claim.Role) []string { return []string{owner} },
 	}
 	c := supervise.Claim{Token: token, Project: project, Tree: req.Claim.Tree, Issue: req.Claim.Issue, Role: role, Generation: 1}
 	spec, err := s.SpawnSpec(ctx, c)
@@ -558,7 +561,7 @@ func rigLaunch(t *testing.T, req rigLaunchRequest) rigLaunchAnswer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	promptFile, err := runtime.WriteSystemPrompt(req.StateDir, string(token), text)
+	promptFile, err := runtime.WriteSystemPrompt(req.StateDir, string(token), text, paneuser.Modes{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -572,12 +575,12 @@ func rigLaunch(t *testing.T, req rigLaunchRequest) rigLaunchAnswer {
 		files = append(files, runtime.SecretFile{Variable: name, Value: spec.Secrets[name],
 			Path: filepath.Join(runtime.SecretsDir(req.StateDir), string(token)+"-"+strings.ToLower(name))})
 	}
-	if err := runtime.WriteSecretFiles(req.StateDir, files[1:]); err != nil {
+	if err := runtime.WriteSecretFiles(req.StateDir, files[1:], paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	ghRoot := runtime.GHConfigDir(req.StateDir, token)
 	bundle := ghconfig.Bundle{Default: owner, Dirs: map[string]ghconfig.Rendered{owner: ghconfig.Render(req.GHToken, "", time.Time{})}}
-	if _, err := ghconfig.WriteBundle(ghRoot, bundle); err != nil {
+	if _, err := ghconfig.WriteBundle(ghRoot, bundle, paneuser.Modes{}); err != nil {
 		t.Fatalf("write the claim's gh files: %v", err)
 	}
 	variables, err := tmux.PaneVariables(spec, tmux.PaneInputs{StateDir: req.StateDir, Workspace: req.Workspace, DaemonURL: req.DaemonURL,
@@ -652,9 +655,10 @@ func rigLaunch(t *testing.T, req rigLaunchRequest) rigLaunchAnswer {
 // packages/envoy/listenerwire PublishRequest). The daemon's own kept role messages name none and
 // wait for a holder instead (publishKeptToRole), which a rig whose notice must already be waiting
 // when the owner's session starts cannot do: the owner is launched after this publish. A
-// controller's notice names none, as the daemon's does, because a controller drops a message
-// that names a source session as another agent's: the rig's listener keeps it all the same
-// (rig.sh's start_listener, ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1).
+// controller's notice names none, as the daemon's does, because a controller reads a notice back
+// as the daemon's only when it names no source session, and takes one that names a session as
+// that session's message: the rig's listener keeps it all the same (rig.sh's start_listener,
+// ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1).
 const rigLaunchSession = "rig-launch"
 
 // rigPublishKept publishes one notice to a role's topic with keep and handoff: false, as
