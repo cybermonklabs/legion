@@ -348,9 +348,13 @@ export const listTabPlugin = $prose((ctx) => {
           armListTabExit(view.dom);
           return true;
         }
+        // A description is imported just before the first edit. Never merge that import or
+        // another list key into this key's undo step, in either of the editor's undo managers:
+        // `closeHistory` closes the local step, and `dispatchListKey` the shared one
+        // (./shared-undo.ts).
         const itemKey = listItemKeyCommand(view, event, itemType, split);
         if (itemKey !== null) {
-          return itemKey(view.state, (tr) => dispatchListKey(view, tr), view);
+          return itemKey(view.state, (tr) => dispatchListKey(view, closeHistory(tr)), view);
         }
         if (!canHandleTab(view, event)) return false;
         const { state } = view;
@@ -361,10 +365,6 @@ export const listTabPlugin = $prose((ctx) => {
         const tr = moveSelectedItems(state, selection, commands, event.shiftKey);
         if (!tr) return false;
         if (!tr.docChanged) return true;
-        // A description is imported just before the first edit. Never merge that import or
-        // another list key into this key's undo step, in either of the editor's undo managers:
-        // `closeHistory` closes the local step, and `dispatchListKey` the shared one
-        // (./shared-undo.ts).
         dispatchListKey(view, closeHistory(tr));
         return true;
       },

@@ -52,6 +52,35 @@ for (const markdown of LISTS) {
   });
 }
 
+for (const [key, offset] of [
+  ["Enter", 3],
+  ["Backspace", 0],
+] as const) {
+  for (const markdown of LISTS) {
+    test(`one undo restores an imported list after ${key} as the first edit: ${JSON.stringify(markdown)}`, async () => {
+      await withMarksEditor(
+        "",
+        ({ handle, press, view }) => {
+          handle.setMarkdown(markdown);
+          let caret = 0;
+          view.state.doc.descendants((node, pos) => {
+            if (node.isText && node.text?.includes("Target"))
+              caret = pos + node.text.indexOf("Target") + offset;
+          });
+          view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, caret)));
+          view.dom.focus();
+          const before = view.state.doc.toJSON();
+          press(key);
+          expect(view.state.doc.toJSON()).not.toEqual(before);
+          press("Mod-z");
+          expect(view.state.doc.toJSON()).toEqual(before);
+        },
+        { proofMarks: false }
+      );
+    });
+  }
+}
+
 for (const markdown of LISTS) {
   test(`shared undo takes back one list key at a time: ${JSON.stringify(markdown)}`, async () => {
     await withMarksEditor(
