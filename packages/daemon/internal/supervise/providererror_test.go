@@ -107,7 +107,7 @@ func TestAProviderErrorTurnKeepsItsTaskAndSendsItAgainOnAGrowingLadder(t *testin
 // turn ended before another turn's refusal ends no run that refusal is part of, and an error
 // result whose turn ended before another turn's clean report counts in no run that report ended,
 // while its task is still kept on its own retry count. A result numbered after the other report,
-// or naming none as every Oh My Pi result does, ends or counts the run as before.
+// or naming none as every Oh My Pi result does, ends or counts the run.
 func TestAPromptResultIsOrderedByItsTurnReport(t *testing.T) {
 	const completed = shimwire.PromptStatusCompleted
 	for _, tc := range []struct {

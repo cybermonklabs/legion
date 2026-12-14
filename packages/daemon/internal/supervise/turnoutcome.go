@@ -210,9 +210,9 @@ func (m *Machine) cleanTurnAfter(o TurnOutcome) bool {
 // refusedTurnAfter is whether the newest report the claim's window holds is a refused report of a
 // turn that ran after the prompt turn the Claude Code bridge numbered sequence in the claim's
 // generation (StreamPromptResult.TurnSequence): the provider failed that turn after the prompt's
-// turn ended, so an errorless result of the prompt, completed or aborted, ends no run that refusal
-// is part of (promptResulted). A later clean report means the run has already ended, so only the
-// newest report counts. A sequence of 0 names no report, and the answer is false.
+// turn ended, so a result of the prompt with no error object, whatever its status, ends no run that
+// refusal is part of (promptResulted). A later clean report means the run has already ended, so
+// only the newest report counts. A sequence of 0 names no report, and the answer is false.
 func (m *Machine) refusedTurnAfter(sequence uint64) bool {
 	window := m.claim.TurnOutcomes
 	if sequence == 0 || len(window) == 0 {

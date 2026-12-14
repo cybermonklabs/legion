@@ -856,6 +856,9 @@ for such a turn: it carried no task.
 daemon's ran them or not, the daemon tells once, as `provider-errors on <KEY>`, with the run, the
 model where the prompt's result named one, and the cause
 (`supervise: a run of turns that ended in a provider error; it is handed to ProviderErrorRunReached`).
+For a Claude Code claim the turns count in the order the provider answered them: a prompt's provider
+error that came before another turn's clean report counts in no run, and its task is still sent
+again on the ladder when the error can clear.
 A run of a phase worker's claim is told to the architect that owns the issue and to the project's
 controller, a run of the tree root's architect's own claim to the controller alone, and a run of a
 child's own architect's claim to the architect above that child and the controller. Nothing is held
@@ -863,9 +866,12 @@ and nothing is stopped by that count. A prompt's task is still kept and still se
 ladder, and the notice says so; a turn that no prompt of the daemon's ran carried no task, so
 nothing is sent again for it, the reminders keep their pace, and a notice whose sixth turn was such
 a turn says that the daemon sends no task again for it. The run goes back to zero three ways: at a
-turn of that claim that ends with no provider error, at a compaction of its session that ran
-(`legion claims compact`, or the controller's `compact`; one Oh My Pi refused or skipped resets
-nothing, since the session is as it was), and when the claim's recorded session is forgotten, by
+turn of that claim that ends with no provider error (for a Claude Code claim, only when no other
+turn's provider error is numbered after that turn's last own step: the bridge numbers each report
+by when the provider answered the turn's last own step, so a turn whose last own step answered
+clean before such a refusal leaves the run as that refusal left it), at a compaction of its session
+that ran (`legion claims compact`, or the controller's `compact`; one Oh My Pi refused or skipped
+resets nothing, since the session is as it was), and when the claim's recorded session is forgotten, by
 `legion claims retry --fresh-session`, the controller's `fresh_session` or
 `legion claims forget-session`.
 Only after one of those can another notice go. The notice is the claim's own — the issue and the

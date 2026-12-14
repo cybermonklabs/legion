@@ -860,9 +860,13 @@ type Claim struct {
 	// ProviderErrorRun is how many turns of this claim ended in a provider error in a row, and 0
 	// for a claim whose last turn ended with none. A refused turn a prompt ran is counted from that
 	// prompt's result (promptResulted), and a refused turn that ran no prompt of the daemon's from
-	// its report (unpromptedTurnEnded), in the one run, unless the clean report of a later turn
-	// arrived before that report (cleanTurnAfter); a clean prompt result and a clean report,
-	// prompted or not, each end it (turnOutcome). At providerErrorRunTold the run is handed once
+	// its report (unpromptedTurnEnded), in the one run, unless a clean report of a later turn is
+	// already in the window (cleanTurnAfter): for a report, one that arrived before it; for a
+	// result the Claude Code bridge numbered (StreamPromptResult.TurnSequence), one numbered after
+	// its turn (providerErrored). A clean report ends the run when it is the newest report the
+	// window holds (turnOutcome). A result of a prompt whose turn ran, with no error object, ends
+	// it unless the window's newest report is a refused report numbered after its turn
+	// (promptResulted, refusedTurnAfter). At providerErrorRunTold the run is handed once
 	// to Deps.ProviderErrorRunReached, and not again until the run is back at zero: a turn with no
 	// error, a compaction that compacted the session (compactEnded) or a forgotten session
 	// (forgetStored) puts it there. It bounds nothing: R2 of dispatch://INFRA-956 forbids an

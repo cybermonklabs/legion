@@ -970,7 +970,7 @@ func TestNativeTurnIsAnsweredByItsLastOwnResultThroughRun(t *testing.T) {
 // another turn's clean result reaches the queued Send's step, which reserves sequence 1 for the
 // prompt's turn and reports the other turn at 2; the Send's own result then ends after it, so the
 // reservation goes unused and the turn reports at 3, and the next turn at 4. A turn Claude Code
-// exits in reports nothing after the other turn's report, as before.
+// exits in reports nothing after the other turn's report.
 func TestNativeTurnReportIsNumberedByItsNewestOwnResultThroughRun(t *testing.T) {
 	t.Run("a_newer_own_result_leaves_the_reservation_unused", func(t *testing.T) {
 		r := newReportingRig(t, "-p", "--resume", sessionID)

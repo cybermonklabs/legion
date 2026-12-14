@@ -466,7 +466,7 @@ func TestClaudeBridgeCapturedInterruptionPreservesPromptEligibility(t *testing.T
 // provider-error run: the other turn's 529 keeps the run at 1 after the prompt's clean turn, and
 // the other turn's clean result keeps the prompt's own older 529 out of the run, while that task
 // is kept to be sent again. A clean prompt is retired once with its phase completion; under the
-// Stop the turn ends aborted, as on main, with no error object. The other turn's result is judged
+// Stop the turn ends aborted, with no error object. The other turn's result is judged
 // once, unprompted.
 func TestClaudeBridgePromptThatRanIsNotRefusedByAQueuedSendsForeignEnd(t *testing.T) {
 	for _, tc := range []struct {
