@@ -131,7 +131,8 @@ func (r *outbox) readTaskAttestations(ctx context.Context, payload record.TaskBr
 		return fmt.Errorf("the ancestry result of task %s was refused: %s", task.Task, result.Refusal.Message)
 	}
 	if len(covered) != len(inputs)+1 {
-		return wait.Errorf("task %s head %s does not yet contain every attestation head; merge the attested input heads into its branch and keep its own commits", task.Task, head)
+		return wait.Errorf("task %s head %s does not yet contain every attestation head; merge the attested input heads into its branch and keep its own commits: inputs not contained: %s",
+			task.Task, head, inputsNotContained(inputs, covered))
 	}
 	return nil
 }

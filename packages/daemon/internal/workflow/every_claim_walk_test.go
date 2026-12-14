@@ -370,7 +370,7 @@ func checkCloseReachesSecondClaim(t *testing.T) {
 // the same place. Generation takes precedence over OpenedGeneration; legacy checks carrying only
 // OpenedGeneration use it. With neither, the existing open-run/own-token rule stays in force.
 // Replacing any path's checkWorkerNamed call with the role's open-run worker is its negative control; ignoring
-// checkGeneration also fails the recorded-generation cases because generation 8 ran on its own claim.
+// record.CheckGeneration also fails the recorded-generation cases because generation 8 ran on its own claim.
 func TestAChecksClaimFollowsItsRecordedGeneration(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

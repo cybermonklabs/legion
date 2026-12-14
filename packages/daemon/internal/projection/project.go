@@ -474,8 +474,8 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		// The pair is one task's where the plan serves its tasks: each task carries its own with its
 		// role (taskEntry), and this pair, the first task's, stays for a caller that reads one worker
 		// per issue, with no role (api.Issue.PhaseEntryRole) to name it by. The role is served where
-		// the pair is no task's: an issue with no plan rows, whose one step it is, and the architect
-		// where no step runs at the issue's phase.
+		// the pair is no task's: the architect at admitted, where no step runs. An issue with no plan
+		// rows runs no step: workflow's derivedStanding stands it at admitted.
 		issueRuns := runsByIssue[issue.Key]
 		for _, run := range issueRuns {
 			if run.Wait == nil || run.Wait.EndedAt != nil {

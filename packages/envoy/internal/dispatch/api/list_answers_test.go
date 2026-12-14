@@ -541,12 +541,14 @@ func TestANewIssueUnderARecycledKeyIsNeverAnsweredTheOldIssuesLists(t *testing.T
 
 	emptyIssuesAsAScenarioResetDoes(t, database)
 	// The comment list's counter starts again too, as a database restored under a running server
-	// starts it: the browser harness's reset does not empty comment_watermarks, which no foreign
-	// key reaches (migration 20261106020619), but a restore takes it back to the count the backup
-	// held, and an empty one holds none. Emptied, it stands where the new issue's own comment puts
-	// it, the count the first issue's list was read at.
-	if _, err := database.Pool.Exec(context.Background(), `truncate table comment_watermarks`); err != nil {
-		t.Fatalf("empty the comment lists' counters: %v", err)
+	// starts it: the browser harness's reset does not empty comment_watermarks or
+	// comment_list_marks, which no foreign key reaches (migrations 20261106020619 and
+	// 20261213074229), but a restore takes both back to what the backup held, and an empty one
+	// holds none. A write raises the counter past every mark of its list, so only with both emptied
+	// does it stand where the new issue's own comment puts it, the count the first issue's list was
+	// read at.
+	if _, err := database.Pool.Exec(context.Background(), `truncate table comment_watermarks, comment_list_marks`); err != nil {
+		t.Fatalf("empty the comment lists' counters and marks: %v", err)
 	}
 
 	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
@@ -639,7 +641,7 @@ func TestTwoBuildsNeverShareAListValidator(t *testing.T) {
 // would fill the pod.
 func TestAKeptListAnswerIsChargedTheKeyAndTheBufferItHolds(t *testing.T) {
 	t.Parallel()
-	cache := newListAnswerCache()
+	cache := newListAnswerCache(listAnswerCacheBytes)
 	const ownerBytes = 1 << 20
 	body := make(listAnswerBytes, 3, 4096)
 	key := listAnswerKey{route: eventFeedRoute, owner: strings.Repeat("k", ownerBytes), etag: `"a validator"`}

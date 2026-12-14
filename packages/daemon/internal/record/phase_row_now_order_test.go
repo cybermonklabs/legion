@@ -22,7 +22,7 @@ import (
 // the task in such a collation pick another row, which this test would catch: so it fails on any
 // server where the order drops its collation, and not only where the database's default is not
 // byte order.
-func TestTheRowNowOrderPicksRoleRowNowsRowInTheDatabase(t *testing.T) {
+func TestTheRowNowOrderPicksRoleRowNowRunsRowInTheDatabase(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-1"
 	rows := []PhaseRow{{Issue: issue, Role: claim.RoleImplementer, StepTask: "zz", StepPlace: 9, Entry: 4}}
@@ -60,7 +60,7 @@ func TestTheRowNowOrderPicksRoleRowNowsRowInTheDatabase(t *testing.T) {
 			coalesce(to_jsonb(d)->>'datlocale', to_jsonb(d)->>'daticulocale'), d.datcollate)
 			from pg_database d where d.datname = current_database()`).Scan(&collation))
 		if got := first(t, tx, order); got != want {
-			t.Fatalf("the statements' order puts first %+v in a database of collation %s, want %+v, the row RoleRowNow picks", got, collation, want)
+			t.Fatalf("the statements' order puts first %+v in a database of collation %s, want %+v, the row RoleRowNowRun picks", got, collation, want)
 		}
 		// A collation of a language the server holds, in the database's encoding, preferring CI's.
 		var language string
@@ -78,9 +78,9 @@ func TestTheRowNowOrderPicksRoleRowNowsRowInTheDatabase(t *testing.T) {
 			t.Fatalf("the order %q names no step_task collate \"C\" to replace", order)
 		}
 		if got := first(t, tx, faulty); got == want {
-			t.Fatalf("the order with the task in collation %s puts first %+v, the row RoleRowNow picks: these rows would not catch an order that drops its collation",
+			t.Fatalf("the order with the task in collation %s puts first %+v, the row RoleRowNowRun picks: these rows would not catch an order that drops its collation",
 				language, got)
 		}
-		t.Logf("the database's collation is %s; in %s the order would put first another row than RoleRowNow's %+v", collation, language, want)
+		t.Logf("the database's collation is %s; in %s the order would put first another row than RoleRowNowRun's %+v", collation, language, want)
 	})
 }

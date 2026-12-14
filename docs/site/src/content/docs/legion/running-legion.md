@@ -1817,8 +1817,7 @@ Closing the terminal leaves the project without one, and the daemon logs
    In `awaiting_children`, or in a tree that lingers, it tells nobody.
    Each decides whether to re-run it, wait for it or fix the code.
    The implementation-step agent answers each bot thread and pushes, and the bot runs again.
-   Where the task has a review step, that agent resolves the threads its review agent accepts.
-   Without a review step, it resolves each thread it fixed or declined.
+   It resolves each thread it answered and each thread its review agent names.
    A review-step agent also answers each bot thread, and a finding it cannot accept becomes its own.
    Where the bot's threads must be closed before a merge, make that the repository's own rule (a
    ruleset's "Require conversation resolution before merging").

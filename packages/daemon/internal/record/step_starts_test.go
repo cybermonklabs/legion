@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
 // runStart is the start of a run of place by agent at at, raising no entry, whose record names
@@ -469,6 +470,62 @@ func TestTheLastRunOfARoleIsScopedToItsGeneration(t *testing.T) {
 	})
 }
 
+// A production check's worker (CheckWorker) is the claim of its role's last run on its task at the
+// check's generation, its Generation or else its OpenedGeneration, not a newer generation's run at
+// the same place; a check with neither reads the role's one open run on its task, and refuses two.
+// A generation where the role ran nothing falls back to the role's own token, and a key that records
+// no steps has no worker. Reading Generation alone is the negative control of the OpenedGeneration
+// row, and reading the open run whatever the generation is the control of the Generation rows.
+func TestTheCheckWorkerIsTheClaimOfTheRolesRunAtTheChecksGeneration(t *testing.T) {
+	st := migratedStore(t)
+	records := NewStore()
+	at := time.Date(2026, 12, 14, 1, 0, 0, 0, time.UTC)
+	const own, second, third claim.Token = "legion-legion-legion-1-tester", "legion-legion-legion-1-tester-2", "legion-legion-legion-1-tester-3"
+	inTx(t, st, func(tx pgx.Tx) {
+		for _, generation := range []uint64{1, 2} {
+			runTask(t, tx, "LEGION-1", generation, "a")
+			_, err := tx.Exec(t.Context(), `insert into plan_steps (issue, generation, task, position, role, type, agent_key)
+				values ('LEGION-1', $1, 'a', 1, 'tester', 'testing', '')`, int64(generation))
+			must(t, err)
+		}
+		begin := func(generation uint64, task string, token claim.Token, when time.Time) Run {
+			t.Helper()
+			run, err := records.StartRun(t.Context(), tx, runTask(t, tx, "LEGION-1", generation, task),
+				TaskPlace{Kind: PlaceStep, Position: 1}, runStart(StepPlace{Task: task, Kind: PlaceStep, Place: 1}, token, when))
+			must(t, err)
+			return run
+		}
+		end(t, tx, begin(1, "a", second, at).Ref)
+		begin(2, "a", third, at.Add(time.Hour))
+		for _, tc := range []struct {
+			name  string
+			check ProductionCheck
+			want  claim.Token
+		}{
+			{"its Generation's ended run, not the newer generation's open one", ProductionCheck{Generation: 1, OpenedGeneration: 2}, second},
+			{"its OpenedGeneration's run where it has no Generation", ProductionCheck{OpenedGeneration: 1}, second},
+			{"the open run where it has neither", ProductionCheck{}, third},
+			{"the role's own token where its generation ran no run of the role", ProductionCheck{Generation: 3}, own},
+		} {
+			tc.check.Role, tc.check.Task = claim.RoleTester, "a"
+			if got, err := CheckWorker(t.Context(), records, tx, "LEGION-1", "LEGION", tc.check); err != nil || got != tc.want {
+				t.Errorf("%s: CheckWorker(%+v) = %s, %v; want %s", tc.name, tc.check, got, err, tc.want)
+			}
+		}
+		if got, err := CheckWorker(t.Context(), records, tx, "LEGION", "LEGION", ProductionCheck{Role: claim.RoleTester, Generation: 1}); err != nil || got != "" {
+			t.Errorf("CheckWorker of a key that records no steps = %s, %v; want none", got, err)
+		}
+		runTask(t, tx, "LEGION-1", 2, "b")
+		_, err := tx.Exec(t.Context(), `insert into plan_steps (issue, generation, task, position, role, type, agent_key)
+			values ('LEGION-1', 2, 'b', 1, 'tester', 'testing', '')`)
+		must(t, err)
+		begin(2, "b", own, at.Add(2*time.Hour))
+		if got, err := CheckWorker(t.Context(), records, tx, "LEGION-1", "LEGION", ProductionCheck{Role: claim.RoleTester}); err == nil || !strings.Contains(err.Error(), "two open runs") {
+			t.Errorf("CheckWorker of a taskless check of no generation beside two open tester runs = %s, %v; want a refusal", got, err)
+		}
+	})
+}
+
 // A fact a claim reports names the claim and not its run, so its task is read from the run of that
 // claim: its open run, which a later start of the claim elsewhere does not hide once that one has
 // ended; and once none is open, its latest run at the issue's generation, the one whose start came
@@ -701,6 +758,35 @@ func TestARunKeepsItsRoleWhenALaterVersionChangesItsPlace(t *testing.T) {
 			})
 		})
 	}
+}
+
+// The SQL map of a role to the phase its step runs as (stepRolePhasesSQL), which the issue's read
+// takes for the role of a plan step (standsAtStepSQL) as for the role of a run (stepRoleSQL,
+// stepStandsFence), answers in the database what plan.RunsAs answers in Go for each of Legion's roles
+// of a step and for a role the deployment defines. The empty role is left out: no plan step holds
+// it (plan.ParseSteps), and the map reads it as the role of a run no plan step named, which runs as
+// no phase (pods.RunPhase). So is architect, the role of the owner's acceptance run, which the map
+// reads as accepting: plan.Validate refuses it as the role of a plan step.
+//
+// The fault it catches is a map that drifts from RunsAs: its control is the map reading every role
+// it does not list as implementing, which fails the deployment's role.
+func TestTheStepRolePhaseSQLRunsEachRoleAsPlanRunsAs(t *testing.T) {
+	t.Parallel()
+	roles := []string{"checker"}
+	for _, role := range plan.BuiltinRolesInOrder() {
+		roles = append(roles, role.Name)
+	}
+	inTx(t, migratedStore(t), func(tx pgx.Tx) {
+		for _, role := range roles {
+			var got string
+			if err := tx.QueryRow(t.Context(), `select coalesce(case $1::text`+string(stepRolePhasesSQL)+`, '')`, role).Scan(&got); err != nil {
+				t.Fatalf("the phase the SQL map runs the role %s as: %v", role, err)
+			}
+			if want := string(plan.RunsAs(role)); got != want {
+				t.Errorf("the SQL map runs the role %s as %q, want %q, as plan.RunsAs runs it", role, got, want)
+			}
+		}
+	})
 }
 
 // A step that started under the release before has no run. The daemon's boot opens its run

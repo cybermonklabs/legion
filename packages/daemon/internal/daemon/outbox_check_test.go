@@ -860,6 +860,96 @@ func TestACheckLookBoundAfterAPauseCountsFromTheCheckRolesReady(t *testing.T) {
 	}
 }
 
+// The bound of a look a pause held counts from the ready of the claim that works the check
+// (record.CheckWorker), not from the ready of the role's own claim. The check carries no
+// Generation, only the OpenedGeneration its run opened it at, and at that generation the
+// implementer's step of the check's task ran on the numbered agent implementer-2, whose run has
+// ended. implementer-2 came ready eleven minutes after the pause ended; the role's own claim was
+// last ready before the pause. So the row waits a bound from implementer-2's ready. Reading the
+// check's Generation alone, or the role's open run whatever the generation, finds no run, falls
+// back to the role's own claim, and makes the row due a bound from the pause's end.
+func TestALookBoundAfterAPauseCountsFromTheReadyOfTheClaimThatWorksTheCheck(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	ctx := context.Background()
+	st, err := store.Open(ctx, pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	t.Cleanup(st.Close)
+	root := checkRoot()
+	putOutboxIssue(t, pool, records, root)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	ended := now.Add(-12 * time.Minute)
+	began := ended.Add(-3 * time.Hour)
+	endLegionPause(t, pool, openLegionPause(t, pool, began), ended)
+	lookAt := began.Add(time.Hour)
+	numbered := secondAgentToken(t, root.Key, claim.RoleImplementer)
+	own, err := claim.NewToken("legion", root.Key, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ran := lookAt.Add(-time.Hour)
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		version := record.PlanVersion{Issue: root.Key, Generation: 1, Version: 1, ArtifactID: "plan", Source: record.PlanSourceOwner, GivenAt: ran}
+		if err := records.PutPlan(ctx, tx, version,
+			[]record.PlanTask{{Issue: root.Key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.", State: record.TaskRunning}},
+			[]record.PlanStep{{Issue: root.Key, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: "implementation"}}); err != nil {
+			return err
+		}
+		run, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, root.Key, 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 1},
+			record.RunStart{Claim: numbered, StartedAt: ran, Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: workflow.StepID(ref.Issue(), ref.Generation(), ref.Place(), ref.Starts()), Task: "a", Kind: record.PlaceStep,
+					Step: 1, Role: string(claim.RoleImplementer), Agent: string(numbered), Generation: 1, StartedAt: &ran}
+			}})
+		if err != nil {
+			return err
+		}
+		_, _, err = records.EndRun(ctx, tx, run.Ref, "")
+		return err
+	}); err != nil {
+		t.Fatalf("record implementer-2's ended run of task a at generation 1: %v", err)
+	}
+	check := openCheck(root, "a1b2c3d4")
+	check.OpenedAt, check.BoundAt, check.LookWakeAt, check.LastWakeAt = lookAt, lookAt.Add(336*time.Hour), &lookAt, &lookAt
+	check.Task, check.Generation, check.OpenedGeneration = "a", 0, 1
+	putProductionCheck(t, pool, records, check)
+	if stored := readProductionCheck(t, pool, records, root.Key); stored.Generation != 0 || stored.OpenedGeneration != 1 {
+		t.Fatalf("the stored check has Generation %d and OpenedGeneration %d, want 0 and 1: the case's premise", stored.Generation, stored.OpenedGeneration)
+	}
+	for _, worker := range []struct {
+		token claim.Token
+		ready time.Time
+	}{{numbered, ended.Add(11 * time.Minute)}, {own, began.Add(-time.Hour)}} {
+		if err := st.PutClaim(ctx, supervise.Claim{Token: worker.token, Project: "legion", Tree: root.Tree, Issue: root.Key, Role: claim.RoleImplementer,
+			Generation: 1, State: supervise.StateReady, LastReady: worker.ready, Session: "ses_" + string(worker.token),
+			SessionFile: "/sessions/" + string(worker.token) + ".jsonl"}); err != nil {
+			t.Fatalf("store the claim %s: %v", worker.token, err)
+		}
+	}
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, root.Key, record.CheckLook{Look: 1, OpenedAt: check.OpenedAt}, lookAt.Add(workflow.CheckLookBound)))
+	engine := workflow.New(records, workflow.Config{Project: "legion", Linger: 24 * time.Hour}, quietLogger())
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{engine}, project: "legion",
+		log: quietLogger(), now: func() time.Time { return now }}
+
+	if err := runner.RunOnce(ctx); err != nil {
+		t.Fatalf("run once: %v", err)
+	}
+	if got := readProductionCheck(t, pool, records, root.Key); !got.LookOpen {
+		t.Fatal("look 1 after its row ran twelve minutes after the pause's end is ended, want it open: its bound counts from implementer-2's ready")
+	}
+	var attempts int
+	var nextAt time.Time
+	if err := pool.QueryRow(ctx, `select attempts, next_at from outbox where issue = $1 and kind = 'check_look'`, root.Key).Scan(&attempts, &nextAt); err != nil {
+		t.Fatalf("read the waiting check_look row: %v", err)
+	}
+	if want := ended.Add(11*time.Minute + workflow.CheckLookBound); attempts != 1 || !nextAt.Equal(want) {
+		t.Fatalf("the check_look row = attempts %d due %s after the pause's end, want one attempt due %s after it: the bound counts from the ready of implementer-2, which ran the check's task at its OpenedGeneration",
+			attempts, nextAt.Sub(ended), want.Sub(ended))
+	}
+}
+
 // sentStatements records every statement a pool's connections send (pgx.QueryTracer).
 type sentStatements struct {
 	mu  sync.Mutex
