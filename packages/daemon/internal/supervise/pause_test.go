@@ -300,6 +300,34 @@ func TestAPauseHoldWaitsForTheTurnsResultAndKeepsATaskAProviderRefused(t *testin
 	h.wantPrompts(1)
 }
 
+// A pause held until a prompt's answer must win over the prompt retirement that answer would
+// otherwise cause: the pause keeps the task for the resumed role.
+func TestAPromptRetirementRunsThePauseHeldForItsAnswer(t *testing.T) {
+	h, flag, stops := pauseHarness(t, queuedClaim())
+	h.reach(StateReady)
+	h.m.deps.Limits.PromptFailures = 1
+	h.must(RequestDeliver{Claim: h.token, Task: "continue the work"})
+	id := h.pending().ID
+	h.must(StreamTurnStart{Claim: h.token})
+	flag.set(7)
+	if err := h.handle(pauseStop(h.token, 7)); !errors.Is(err, ErrSuspendHeld) {
+		t.Fatalf("pause stop: got %v, want held", err)
+	}
+	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	stops.wantStops(t)
+
+	h.must(StreamPromptResult{Claim: h.token, DeliveryID: id, AgentInvoked: false,
+		Outcome: runtime.OutcomeNoTurnRun})
+
+	h.wantState(StateSuspended)
+	h.wantBudgets(Budgets{})
+	h.wantCalls("Suspend", 1)
+	stops.wantStops(t, stopCall{stop: PauseStop{Pause: 7, LaunchOwed: true}, landed: true})
+	if p := h.claim().Pending; p == nil || p.Task != "continue the work" || !p.ConfirmedAt.IsZero() {
+		t.Fatalf("pending after pause: %+v, want the unanswered task kept", p)
+	}
+}
+
 // A pause's hold over a claim whose turn ends before the answer to its prompt's send waits for
 // that answer as it waits for the result of an acknowledged prompt (stopWaitsForResult,
 // resultPending's send window). The send's outcome reaches the machine on the send's own
