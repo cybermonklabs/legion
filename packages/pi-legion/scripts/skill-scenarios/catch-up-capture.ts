@@ -876,18 +876,15 @@ function memberIssue(
 }
 
 /** A child of an issue as that issue's read at a cut lists it (model.IssueChild): its key, its
- * Dispatch status, and the issues of its subtree, itself among them, with those of them Dispatch
- * shows done. */
+ * Dispatch status, and the count of the issues of its subtree, itself among them. */
 const IssueChild = z.looseObject({
   key: z.string().min(1),
   status: z.string().min(1),
-  subtree_done: z.number().int().nonnegative(),
   subtree_total: z.number().int().nonnegative(),
 });
-type IssueChild = z.infer<typeof IssueChild>;
 
-/** An issue read's children at a cut, as the walk of the owned issues' descendants reads them. */
-const IssueChildren = z.looseObject({ children: z.array(IssueChild) });
+/** An issue read at a cut as the walk reads it: its Dispatch status and its children. */
+const WalkedIssue = z.looseObject({ status: z.string().min(1), children: z.array(IssueChild) });
 
 /** The Dispatch statuses that take an issue out of the workflow (record.OutOfWorkflowStatuses).
  * A root holds the ancestor's sign-off and close, and its architect's catch-up names it, only
@@ -895,28 +892,106 @@ const IssueChildren = z.looseObject({ children: z.array(IssueChild) });
  * of these statuses rests on nothing the catch-up at the moment would state. */
 const OUT_OF_WORKFLOW: ReadonlySet<string> = new Set(["triage", "icebox", "backlog", "done"]);
 
+/** The most events one page of an issue's event log holds (Dispatch's maxEventPage). */
+const EVENT_PAGE = 200;
+
+/** The route of the page of `key`'s event log that holds its events after the event `after`,
+ * oldest first. */
+function eventsRead(key: string, after: number): string {
+  return cliRoute(["api", "v1", "issues", key, "events"], { after, limit: EVENT_PAGE });
+}
+
+/** An event of an issue's log at a cut, as far as the walk reads it (model.Event): its place in
+ * the log, its type, when Dispatch wrote it and its payload. */
+const LoggedEvent = z.looseObject({
+  seq: z.number().int().nonnegative(),
+  type: z.string(),
+  created_at: z.string(),
+  payload: z.unknown(),
+});
+
+/** A child.removed event's payload: the issue that moved away from under the log's issue. */
+const ChildRemoved = z.looseObject({ child_key: z.string().min(1) });
+
+/** An issue that left another, as the other's log shows it: the child.removed event's child, the
+ * issue it left and the event's time. */
+type Departure = { child: string; from: string; at: string };
+
 /**
- * Refuses the case where a root can rest at `at`, the moment, on the approval of an issue the
- * owner owns (`owned`): a root whose design gate rests on an ancestor's document registers on an
- * issue of its own Dispatch `child_of` chain (the daemon's BASIS_NOT_ON_CHAIN), so such a root is
- * a Dispatch descendant of that issue, and the world seeds no root but the owner's own tree. The
- * walk starts at the children each owned issue's read at the moment lists and goes down, passing
- * over `members`, the issues of the owner's recorded tree, whose record the world seeds: a
- * descendant of an owned issue that is a member is owned itself, since the owned issues are the
- * members whose parent chain reaches the owner, and a member that is no descendant of an owned
- * issue is on no such chain.
+ * The issues that left each of `keys`, as the log of each at `at`, the moment, shows them: each
+ * child.removed event's child, the issue it left and the event's time. Dispatch writes that event
+ * on the old parent's log at each move of an issue (Dispatch's api/issue_patch.go), and only that
+ * write and an issue's creation set a parent (api/issue_route_writer_guard_test.go). A page of a
+ * log that the capture lacks, that Dispatch does not answer 200 or that holds no list of events,
+ * and a child.removed event that names no child, refuse the case, since the issues that left are
+ * then unknown.
+ */
+async function childrenThatLeft(
+  keys: readonly string[],
+  at: string,
+  atCut: CutRead
+): Promise<Departure[]> {
+  const unknownRest =
+    "so whether an issue that left it rests on the approval of an issue the owner owns is unknown";
+  const left: Departure[] = [];
+  let paging = keys.map((key) => ({ key, route: eventsRead(key, 0) }));
+  while (paging.length > 0) {
+    const { answers } = await atCut(
+      paging.map(({ route }) => route),
+      at
+    );
+    const next: typeof paging = [];
+    for (const { key, route } of paging) {
+      const read = answers.find((each) => each.path === route);
+      const page = LoggedEvent.array().safeParse(capturedBody(read));
+      if (!page.success)
+        throw new CatchUpRefusal(
+          `Dispatch's event log of ${key} at the moment ${at} ${read === undefined ? "is not captured" : read.status === 200 ? "holds no list of events" : `answered ${read.status}`}, ${unknownRest}`
+        );
+      for (const event of page.data) {
+        if (event.type !== "child.removed") continue;
+        const removed = ChildRemoved.safeParse(event.payload);
+        if (!removed.success)
+          throw new CatchUpRefusal(
+            `event ${event.seq} of ${key}'s log at the moment ${at}, a child.removed, names no child, ${unknownRest}`
+          );
+        left.push({ child: removed.data.child_key, from: key, at: event.created_at });
+      }
+      const last = page.data.at(-1);
+      if (page.data.length >= EVENT_PAGE && last !== undefined)
+        next.push({ key, route: eventsRead(key, last.seq) });
+    }
+    paging = next;
+  }
+  return left;
+}
+
+/**
+ * Refuses the case where a root other than the owner's own can rest at `at`, the moment, on the
+ * approval of an issue the owner owns (`owned`), since the world seeds no root but the owner's
+ * tree. A root's design gate registers its basis on an issue of the root's own Dispatch `child_of`
+ * chain (the daemon's BASIS_NOT_ON_CHAIN), so such a root was under the issue it rests on when it
+ * came to rest, and it rests there for its generation wherever it moves after (record/store.go
+ * rests_on).
  *
- * A descendant outside that tree, of any project, refuses the case unless Dispatch's status of it
- * at the moment takes it out of the workflow (OUT_OF_WORKFLOW): nothing else the record holds
- * says whether its gates rest on an owned issue, since Dispatch's observations of the daemon hold
- * no gate row (state.go Observations) and the daemon of a root in another project than the
+ * The walk reaches every issue that was under an owned issue at any time Dispatch's logs hold. It
+ * starts at the owned issues and reads, at the moment, each issue it reaches: its children then,
+ * and each issue its event log shows left it (childrenThatLeft). An issue that was under an owned
+ * issue at some time and is under none at the moment left, itself or with an issue above it then,
+ * an issue the walk reaches, so the walk reaches it too. It reads issues of any project and
+ * Dispatch status. `members`, the issues of the owner's recorded tree, are no root of another
+ * tree, but one the owner does not own, a member under an issue outside the tree, can hold such a
+ * root under it.
+ *
+ * Each issue the walk reaches outside that tree refuses the case unless Dispatch's status of it at
+ * the moment takes it out of the workflow (OUT_OF_WORKFLOW): nothing else the record holds says
+ * whether its gates rest on an owned issue, since Dispatch's observations of the daemon hold no
+ * gate row (state.go Observations) and the daemon of a root in another project than the
  * ancestor's tells that ancestor's architect nothing of the rest (workflow/gate_basis.go
- * ancestorInLiveTree), so no notice of it reaches the owner's session. Its own descendants are
- * walked, since one of them can be in the workflow and rest where it does not, unless Dispatch
- * counts every issue of its subtree done, a subtree whose issues are each out of the workflow.
- * A read of an issue whose children the walk needs that the capture lacks, that Dispatch does not
- * answer 200 or that holds no list of children refuses the case too, since the roots under it are
- * unknown.
+ * ancestorInLiveTree). The walk reads no time a rest began, so an issue that left at any time
+ * counts. A read of an issue the walk needs that the capture lacks, that Dispatch does not answer
+ * 200 or that holds no issue with its status and children refuses the case too, since the roots
+ * under it are unknown.
  */
 async function noRestingRoot(
   { owned, members }: { owned: ReadonlySet<string>; members: ReadonlySet<string> },
@@ -924,38 +999,59 @@ async function noRestingRoot(
   captured: readonly CapturedRead[],
   atCut: CutRead
 ): Promise<void> {
-  const childrenOf = (key: string, read: CapturedRead | undefined): IssueChild[] => {
-    const issue = IssueChildren.safeParse(capturedBody(read));
-    if (issue.success) return issue.data.children;
+  const issueAt = (key: string, read: CapturedRead | undefined) => {
+    const issue = WalkedIssue.safeParse(capturedBody(read));
+    if (issue.success) return issue.data;
     throw new CatchUpRefusal(
-      `Dispatch's read of ${key} at the moment ${at} ${read === undefined ? "is not captured" : read.status === 200 ? "holds no list of its children" : `answered ${read.status}`}, so whether a root rests on the approval of an issue the owner owns is unknown`
+      `Dispatch's read of ${key} at the moment ${at} ${read === undefined ? "is not captured" : read.status === 200 ? "holds no issue with its status and children" : `answered ${read.status}`}, so whether a root rests on the approval of an issue the owner owns is unknown`
     );
   };
-  const walked = new Set<string>();
-  let reading = [...owned].map((key) => ({
+  const canRest = (key: string, status: string) =>
+    !members.has(key) && !OUT_OF_WORKFLOW.has(status);
+  // The issues the walk reads next: whether each has children to read, and the departure an issue
+  // was reached by, whose status only its own read gives.
+  const reached = new Set(owned);
+  let walking: { key: string; children: boolean; left?: Departure }[] = [...owned].map((key) => ({
     key,
-    read: captured.find((each) => each.path === issueRead(key)),
+    children: true,
   }));
-  while (reading.length > 0) {
-    const below: string[] = [];
-    for (const { key, read } of reading) {
-      for (const child of childrenOf(key, read)) {
-        if (members.has(child.key) || walked.has(child.key)) continue;
-        walked.add(child.key);
-        if (!OUT_OF_WORKFLOW.has(child.status))
+  while (walking.length > 0) {
+    const fresh = walking
+      .filter(({ key, children }) => children && !owned.has(key))
+      .map(({ key }) => issueRead(key));
+    const { answers } = fresh.length === 0 ? { answers: [] } : await atCut(fresh, at);
+    const left = await childrenThatLeft(
+      walking.map(({ key }) => key),
+      at,
+      atCut
+    );
+    const next: typeof walking = [];
+    for (const { key, children, left: by } of walking) {
+      if (!children) continue;
+      const issue = issueAt(
+        key,
+        (owned.has(key) ? captured : answers).find((each) => each.path === issueRead(key))
+      );
+      if (by !== undefined && canRest(key, issue.status))
+        throw new CatchUpRefusal(
+          `${key}, which left ${by.from} in Dispatch at ${by.at}, is no member of the owner's recorded tree and stands ${issue.status} at the moment ${at}, so it can be a root resting on the approval of an issue the owner owns: a root that came to rest while under that issue rests there for its generation wherever it moves (the daemon's rests_on), and the world does not seed it`
+        );
+      for (const child of issue.children) {
+        if (reached.has(child.key)) continue;
+        reached.add(child.key);
+        if (canRest(child.key, child.status))
           throw new CatchUpRefusal(
             `${child.key}, under ${key} in Dispatch, is no member of the owner's recorded tree and stands ${child.status} at the moment ${at}, so it can be a root resting on the approval of an issue the owner owns, which the world does not seed`
           );
-        if (child.subtree_total <= 1 || child.subtree_done === child.subtree_total) continue;
-        below.push(child.key);
+        next.push({ key: child.key, children: child.subtree_total > 1 });
       }
     }
-    if (below.length === 0) return;
-    const { answers } = await atCut(below.map(issueRead), at);
-    reading = below.map((key) => ({
-      key,
-      read: answers.find((each) => each.path === issueRead(key)),
-    }));
+    for (const departure of left) {
+      if (reached.has(departure.child)) continue;
+      reached.add(departure.child);
+      next.push({ key: departure.child, children: true, left: departure });
+    }
+    walking = next;
   }
 }
 

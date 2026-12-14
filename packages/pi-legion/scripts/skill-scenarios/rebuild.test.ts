@@ -2620,6 +2620,44 @@ const CATCH_UP_DOCUMENTS: Readonly<Record<string, CatchUpDocument>> = {
   "art-0": { key: "DEMO-0", name: "spec.md", primary: true, approval: approval("approved", 2, 2) },
 };
 
+/** An event of an issue's log, as Dispatch's event log gives it (model.Event). */
+type LoggedEvent = {
+  id: number;
+  issue_key: string;
+  artifact_id: null;
+  project: string;
+  seq: number;
+  type: string;
+  actor: { kind: string; id: string };
+  notify: boolean;
+  created_at: string;
+  payload: Readonly<Record<string, unknown>>;
+};
+
+/** The event of the log of the issue `key` at `seq`, of `type` with `payload`, written at `at`. */
+const loggedEvent = (
+  key: string,
+  seq: number,
+  type: string,
+  payload: Readonly<Record<string, unknown>>,
+  at = "2026-11-30T23:30:00Z"
+): LoggedEvent => ({
+  id: 1000 + seq,
+  issue_key: key,
+  artifact_id: null,
+  project: key.slice(0, key.indexOf("-")),
+  seq,
+  type,
+  actor: { kind: "user", id: "rig" },
+  notify: true,
+  created_at: at,
+  payload,
+});
+
+/** The child.removed event of `parent`'s log at `seq`: `child` moved away from under it. */
+const childRemoved = (parent: string, child: string, seq = 1) =>
+  loggedEvent(parent, seq, "child.removed", { child_key: child });
+
 /** How stageCatchUp stages a catch-up case: the daemon's recorded history; each answer of
  * Dispatch's present as `presentOver` gives it from the one presentDispatch gives, its route's URL
  * beside it, where it throws the read failing; the case's session; by the cut, each document's
@@ -2627,7 +2665,8 @@ const CATCH_UP_DOCUMENTS: Readonly<Record<string, CatchUpDocument>> = {
  * documents absent from their lists, and the routes Dispatch answers 404 (`notFound`); each issue's
  * parent where it is not the one CATCH_UP_PARENTS gives it, and its status where it is not the one
  * CATCH_UP_STATUSES gives it; each issue read as `issueOver` gives it from the one the stand-in
- * gives; and main at the case's time, or the error its read throws. */
+ * gives; each issue's event log by its key (`events`), none for an issue it does not name; and
+ * main at the case's time, or the error its read throws. */
 type CatchUpStaging = {
   history?: readonly Observed[];
   presentOver?: (url: URL, answer: PresentAnswer) => PresentAnswer;
@@ -2640,6 +2679,7 @@ type CatchUpStaging = {
   parents?: Readonly<Record<string, string | null>>;
   statuses?: Readonly<Record<string, string>>;
   issueOver?: (key: string, issue: Readonly<Record<string, unknown>>) => unknown;
+  events?: Readonly<Record<string, readonly LoggedEvent[]>>;
   main?: string | Error;
 };
 
@@ -2650,7 +2690,8 @@ type CatchUpStaging = {
  * CATCH_UP_PARENTS), and with its children as model.IssueChild gives them, each with the count of
  * its subtree's issues and of those done; each issue's documents list with its documents of
  * CATCH_UP_DOCUMENTS but those `absent` names for the cut, each at the approval `approvals` gives
- * it for the cut and else at its own; and every other read with an empty list; and the case's
+ * it for the cut and else at its own; each page of an issue's event log of `events`, as the route
+ * pages it by `after` and `limit`; and every other read with an empty list; and the case's
  * session, its lines `session`. It answers what the stage threw and staged, its record, each read
  * of the present, each capture with its cut, and the commits it fetched.
  */
@@ -2666,6 +2707,7 @@ async function stageCatchUp(
     parents = {},
     statuses = {},
     issueOver = (_key, issue) => issue,
+    events = {},
     main = planningKase.commit,
   }: CatchUpStaging = {}
 ) {
@@ -2722,6 +2764,13 @@ async function stageCatchUp(
                   approval: given === undefined ? standing : given,
                 };
               });
+          const logged = /^\/api\/v1\/issues\/([^/?]+)\/events\?(.*)$/.exec(route);
+          if (logged?.[1] !== undefined) {
+            const query = new URLSearchParams(logged[2]);
+            const after = Number(query.get("after") ?? 0);
+            const limit = Number(query.get("limit") ?? 200);
+            return (events[logged[1]] ?? []).filter((event) => event.seq > after).slice(0, limit);
+          }
           const key = /^\/api\/v1\/issues\/([^/?]+)$/.exec(route)?.[1];
           if (key === undefined) return [];
           const fields = {
@@ -4209,7 +4258,7 @@ await tool.legion({"op": "register_plan", **gate})`
     {
       issueOver: (key, issue) => (key === "DEMO-23" ? { ...issue, children: undefined } : issue),
     },
-    "Dispatch's read of DEMO-23 at the moment 2026-12-01T00:00:00Z holds no list of its children, so whether a root rests on the approval of an issue the owner owns is unknown",
+    "Dispatch's read of DEMO-23 at the moment 2026-12-01T00:00:00Z holds no issue with its status and children, so whether a root rests on the approval of an issue the owner owns is unknown",
   ],
   // Control: the walk takes a read whose children it does not read as one that lists none.
   [
@@ -4221,6 +4270,108 @@ await tool.legion({"op": "register_plan", **gate})`
       notFound: { [CATCH_UP_AT]: ["/api/v1/issues/DEMO-22"] },
     },
     "Dispatch's read of DEMO-22 at the moment 2026-12-01T00:00:00Z answered 404, so whether a root rests on the approval of an issue the owner owns is unknown",
+  ],
+  // DEMO-40, a member of the owner's tree, hangs under DEMO-60, a backlog issue outside it under the
+  // owned DEMO-23, so the owner does not own DEMO-40. Control: the walk passes over a member it does
+  // not own and reads none of its children.
+  [
+    "an issue in the workflow under a member the owner does not own, under an owned issue's backlog child outside the owner's tree",
+    "DEMO-20",
+    {
+      history: [...HISTORY, ...reparented("planning")],
+      parents: { "DEMO-60": "DEMO-23", "DEMO-40": "DEMO-60", "DEMO-61": "DEMO-40" },
+      statuses: { "DEMO-60": "backlog" },
+    },
+    "DEMO-61, under DEMO-40 in Dispatch, is no member of the owner's recorded tree and stands in_progress at the moment 2026-12-01T00:00:00Z, so it can be a root resting on the approval of an issue the owner owns, which the world does not seed",
+  ],
+  // DEMO-55 stands under DEMO-2 at the moment, outside the subtree of every owned issue. The logs
+  // the rows plant are of issues no planning read reads. Control: noRestingRoot reads no issue's
+  // event log.
+  [
+    "an issue in the workflow that left an owned issue in Dispatch and stands outside its subtree at the moment",
+    "DEMO-20",
+    {
+      parents: { "DEMO-55": "DEMO-2" },
+      events: { "DEMO-23": [childRemoved("DEMO-23", "DEMO-55")] },
+    },
+    "DEMO-55, which left DEMO-23 in Dispatch at 2026-11-30T23:30:00Z, is no member of the owner's recorded tree and stands in_progress at the moment 2026-12-01T00:00:00Z, so it can be a root resting on the approval of an issue the owner owns: a root that came to rest while under that issue rests there for its generation wherever it moves (the daemon's rests_on), and the world does not seed it",
+  ],
+  // Control: the walk reads no children of an issue that left an issue it reached.
+  [
+    "an issue in the workflow under a backlog issue that left an owned issue in Dispatch",
+    "DEMO-20",
+    {
+      parents: { "DEMO-55": "DEMO-2", "DEMO-58": "DEMO-55" },
+      statuses: { "DEMO-55": "backlog" },
+      events: { "DEMO-23": [childRemoved("DEMO-23", "DEMO-55")] },
+    },
+    "DEMO-58, under DEMO-55 in Dispatch, is no member of the owner's recorded tree and stands in_progress at the moment 2026-12-01T00:00:00Z, so it can be a root resting on the approval of an issue the owner owns, which the world does not seed",
+  ],
+  // DEMO-59 left DEMO-55 after DEMO-55 left DEMO-23. Control: the walk reads the event log of no
+  // issue that left an issue it reached.
+  [
+    "an issue in the workflow that left a backlog issue that left an owned issue in Dispatch",
+    "DEMO-20",
+    {
+      parents: { "DEMO-55": "DEMO-2", "DEMO-59": "DEMO-2" },
+      statuses: { "DEMO-55": "backlog" },
+      events: {
+        "DEMO-23": [childRemoved("DEMO-23", "DEMO-55")],
+        "DEMO-55": [
+          loggedEvent(
+            "DEMO-55",
+            1,
+            "child.removed",
+            { child_key: "DEMO-59" },
+            "2026-11-30T23:40:00Z"
+          ),
+        ],
+      },
+    },
+    "DEMO-59, which left DEMO-55 in Dispatch at 2026-11-30T23:40:00Z, is no member of the owner's recorded tree and stands in_progress at the moment 2026-12-01T00:00:00Z",
+  ],
+  // Control: the walk reads no subtree Dispatch counts wholly done.
+  [
+    "an issue in the workflow that left an issue of a done subtree under an owned issue",
+    "DEMO-20",
+    {
+      parents: { "OTHER-6": "DEMO-21", "OTHER-7": "OTHER-6", "DEMO-56": "DEMO-2" },
+      statuses: { "OTHER-6": "done", "OTHER-7": "done" },
+      events: { "OTHER-7": [childRemoved("OTHER-7", "DEMO-56")] },
+    },
+    "DEMO-56, which left OTHER-7 in Dispatch at 2026-11-30T23:30:00Z, is no member of the owner's recorded tree and stands in_progress at the moment 2026-12-01T00:00:00Z",
+  ],
+  // The log's first page holds 200 events, the most a page holds. Control: noRestingRoot reads the
+  // first page of each log alone.
+  [
+    "an issue in the workflow that left an owned issue, on the second page of its event log",
+    "DEMO-20",
+    {
+      parents: { "DEMO-55": "DEMO-2" },
+      events: {
+        "DEMO-23": [
+          ...Array.from({ length: 200 }, (_, index) =>
+            loggedEvent("DEMO-23", index + 1, "issue.updated", { changed: ["title"] })
+          ),
+          childRemoved("DEMO-23", "DEMO-55", 201),
+        ],
+      },
+    },
+    "DEMO-55, which left DEMO-23 in Dispatch at 2026-11-30T23:30:00Z, is no member of the owner's recorded tree and stands in_progress at the moment 2026-12-01T00:00:00Z",
+  ],
+  // Control: noRestingRoot takes an event log it cannot read as one that holds no event.
+  [
+    "an owned issue whose event log at the moment answers 404",
+    "DEMO-20",
+    { notFound: { [CATCH_UP_AT]: ["/api/v1/issues/DEMO-23/events?after=0&limit=200"] } },
+    "Dispatch's event log of DEMO-23 at the moment 2026-12-01T00:00:00Z answered 404, so whether an issue that left it rests on the approval of an issue the owner owns is unknown",
+  ],
+  // Control: noRestingRoot passes over a child.removed event that names no child.
+  [
+    "a child.removed event of an owned issue's log that names no child",
+    "DEMO-20",
+    { events: { "DEMO-23": [loggedEvent("DEMO-23", 1, "child.removed", {})] } },
+    "event 1 of DEMO-23's log at the moment 2026-12-01T00:00:00Z, a child.removed, names no child, so whether an issue that left it rests on the approval of an issue the owner owns is unknown",
   ],
 ];
 
@@ -4343,21 +4494,77 @@ test.each([
   }
 );
 
-// Catches: a catch-up case refused for a child of an owned issue outside the owner's tree that
+// Catches: a catch-up case refused for a descendant of an owned issue outside the owner's tree that
 // Dispatch shows out of the workflow with no issue in the workflow under it, where no root can
-// rest; or the stage reading the subtree of a child whose issues Dispatch counts all done.
-// Controls, each alone: OUT_OF_WORKFLOW lacks backlog; the walk reads the subtree of every child
-// out of the workflow that has one.
-test("rebuild stages a catch-up case whose owned issues' children outside the owner's tree are out of the workflow, and reads no subtree Dispatch counts done", async () => {
+// rest; or the stage passing over the event log of an issue under an owned issue: under a backlog
+// child, inside a subtree Dispatch counts all done, or under a member the owner does not own
+// (DEMO-40, under the backlog DEMO-60). Controls, each alone: OUT_OF_WORKFLOW lacks backlog; the
+// walk reads no subtree Dispatch counts done; the walk reads the children of no member it does not
+// own; noRestingRoot reads no event log.
+test("rebuild stages a catch-up case whose owned issues' descendants outside the owner's tree are out of the workflow, and reads the event log of every issue under its owned issues", async () => {
   const { result, staged, captures } = await stageCatchUp(catchUpKase(), {
-    parents: { "DEMO-52": "DEMO-22", "OTHER-6": "DEMO-21", "OTHER-7": "OTHER-6" },
-    statuses: { "DEMO-52": "backlog", "OTHER-6": "done", "OTHER-7": "done" },
+    history: [...HISTORY, ...reparented("planning")],
+    parents: {
+      "DEMO-52": "DEMO-22",
+      "OTHER-6": "DEMO-21",
+      "OTHER-7": "OTHER-6",
+      "DEMO-60": "DEMO-23",
+      "DEMO-40": "DEMO-60",
+      "DEMO-62": "DEMO-40",
+    },
+    statuses: {
+      "DEMO-52": "backlog",
+      "OTHER-6": "done",
+      "OTHER-7": "done",
+      "DEMO-60": "backlog",
+      "DEMO-62": "backlog",
+    },
   });
   expect(result).toBeUndefined();
   expect(staged?.catchUp?.generation).toBe(3);
-  const read = captures.flatMap(({ paths }) => paths);
-  expect(read).toContain("/api/v1/issues/DEMO-22");
-  expect(read).not.toContain("/api/v1/issues/OTHER-6");
+  const logs = captures
+    .flatMap(({ paths }) => paths)
+    .map((route) => /^\/api\/v1\/issues\/([^/]+)\/events\?after=0&limit=200$/.exec(route)?.[1])
+    .filter((key) => key !== undefined);
+  expect(logs.sort()).toEqual([
+    "DEMO-20",
+    "DEMO-21",
+    "DEMO-22",
+    "DEMO-23",
+    "DEMO-40",
+    "DEMO-52",
+    "DEMO-60",
+    "DEMO-62",
+    "OTHER-6",
+    "OTHER-7",
+  ]);
+});
+
+// Catches: a catch-up case refused for an issue that left an owned issue in Dispatch and stands
+// out of the workflow at the moment with nothing under it (DEMO-55, done and under no issue), or
+// stands under an owned issue (DEMO-57), where no root can rest that the walk does not read; for
+// an event of another kind; or the stage passing over the log of an issue that left one it
+// reached. Controls, each alone: the walk refuses every issue that left an issue it reached; it
+// reads every event of a log as a child.removed one; it reads the event log of no issue that left
+// an issue it reached.
+test("rebuild stages a catch-up case whose issues that left its owned issues stand out of the workflow or under an owned issue at the moment, beside other events of their logs", async () => {
+  const { result, staged, captures } = await stageCatchUp(catchUpKase(), {
+    parents: { "DEMO-55": null, "DEMO-57": "DEMO-20" },
+    statuses: { "DEMO-55": "done", "DEMO-57": "backlog" },
+    events: {
+      "DEMO-23": [
+        loggedEvent("DEMO-23", 1, "child.added", { child_key: "DEMO-57" }),
+        loggedEvent("DEMO-23", 2, "issue.updated", { changed: ["title"] }),
+        childRemoved("DEMO-23", "DEMO-57", 3),
+        childRemoved("DEMO-23", "DEMO-55", 4),
+      ],
+    },
+  });
+  expect(result).toBeUndefined();
+  expect(staged?.catchUp?.generation).toBe(3);
+  expect(captures.flatMap(({ paths }) => paths)).toContain(
+    "/api/v1/issues/DEMO-55/events?after=0&limit=200"
+  );
 });
 
 // Catches: the stage of a catch-up case reading the session's task entry, which such a case names

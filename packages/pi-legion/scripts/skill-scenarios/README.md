@@ -587,10 +587,13 @@ It refuses the case where the catch-up cannot be written from the record as of t
   The world seeds no other root, so its catch-up would name none;
 
 - a root that can rest on an owned issue at the moment, which no notice need show: Dispatch's observations hold no gate row, the daemon of a root in another project tells the ancestor's architect nothing of the rest (`workflow/gate_basis.go` `ancestorInLiveTree`), and a notice can go to a sub-owner or arrive after the moment.
-  A root registers its basis on an issue of its own Dispatch `child_of` chain (`BASIS_NOT_ON_CHAIN`), so such a root is a Dispatch descendant of the issue it rests on.
-  The stage walks the children of each owned issue from that issue's read at the cut and refuses the case for a descendant outside the owner's recorded tree, of any project, that Dispatch does not show at `triage`, `icebox`, `backlog` or `done`, naming the issue, its Dispatch parent, its status and the moment: a root holds the ancestor's sign-off and close, and its architect's catch-up names it, only while it is in the workflow (`record.RestingRoots`).
-  It walks the descendants of an issue it passes over, since one of them can be in the workflow, and reads no subtree Dispatch counts wholly done.
-  A read it needs that the capture lacks, that Dispatch does not answer 200 or that holds no list of children refuses the case too, naming the issue and the moment;
+  A root registers its basis on an issue of its own Dispatch `child_of` chain (`BASIS_NOT_ON_CHAIN`), so such a root was under the issue it rests on when it came to rest.
+  It rests there for its generation wherever it moves after, since a move in Dispatch ends no rest (the daemon's `record/store.go`, `rests_on`).
+  The stage walks from the owned issues and reads, at the cut, each issue it reaches: its children, and each issue that its whole event log shows left it, a `child.removed` event of any time.
+  Dispatch writes that event on the old parent's log at each move, so an issue that was under an owned issue at some time and is not at the moment left, itself or with an issue above it, an issue the walk reaches, and the walk reaches it too.
+  It reads issues of any project and status, members of the owner's recorded tree among them: a member the owner does not own, one under an issue outside the tree, can hold a root under it.
+  The stage refuses the case for an issue it reaches outside that tree that Dispatch does not show at `triage`, `icebox`, `backlog` or `done`, naming the issue, its Dispatch parent or the issue it left and when, its status and the moment: a root holds the ancestor's sign-off and close, and its architect's catch-up names it, only while it is in the workflow (`record.RestingRoots`).
+  A read it needs that the capture lacks, that Dispatch does not answer 200, or that holds no issue with its status and children or no list of events refuses the case too, naming the issue and the moment, and so does a `child.removed` event that names no child;
 
 - a new launch of the owner after T and by the moment: Dispatch recorded the owner issue's `claim.architect` changing into `launch_uncertain`, `launching`, `shim_connected` or `registered`, states only a launch enters (the daemon's `supervise.ClaimState`), or into `ready` after a state outside those five; the launch that delivered the catch-up had reached `ready` before T, since the daemon queues an architect's catch-up at the claim's ready, but Dispatch records the daemon's state as it samples it, so that `ready` alone can be recorded after T;
 
