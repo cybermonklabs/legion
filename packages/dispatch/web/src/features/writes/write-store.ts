@@ -466,11 +466,12 @@ export type WriteOutcome =
   | { readonly kind: "discarded"; readonly write: Write };
 
 /** A kept write this build cannot take up (`Writes.unreadable`): one of a kind it does not
- *  register, one whose record its kind rejects or makes nothing of, one of another format or one
- *  that does not parse (`WriteStorage.unreadable`), or an upload whose file the browser no longer
- *  holds. It stays in storage, sends nothing and is shown until the person discards it
- *  (`Writes.discardUnreadable`): under `label` where its entry gives one and names a login, and
- *  with Reload where a build that reads it can send it (`reloadable`). */
+ *  register, one whose record its kind rejects, one of a kind with no `resume` and no kept
+ *  request, one of another format or one that does not parse (`WriteStorage.unreadable`), or an
+ *  upload whose file the browser no longer holds. It stays in storage, sends nothing and is shown
+ *  until the person discards it (`Writes.discardUnreadable`): under `label` where its entry gives
+ *  one and names a login, and with Reload where a build that reads it can send it
+ *  (`reloadable`). */
 export interface UnreadableWrite extends UnreadableKeptWrite {
   readonly id: number;
   readonly reloadable: boolean;
@@ -1415,8 +1416,10 @@ export class Writes {
    * (`WriteKind.checksOnTakeUp`) is made again at once whatever its age or state, under a key of
    * its own, the record it was taken up from standing for it as long as it stands
    * (`Entry.takenUpFrom`). A write its kind kept as one Pending changes shows for a build before
-   * this one goes back to its composer (`WriteKind.keptInIndicator`). One this build cannot take
-   * up - of a kind it does not register, whose record its kind rejects or makes nothing of,
+   * this one goes back to its composer (`WriteKind.keptInIndicator`). A record whose kind's
+   * `resume` answers nothing goes, with no row and nothing sent: its kind ends the write with the
+   * page that pressed it, as a Define's does. One this build cannot take up - of a kind it does
+   * not register, whose record its kind rejects, of a kind with no `resume` and no kept request,
    * unreadable in storage, or an upload whose file is gone - stays in storage and shows in
    * `unreadable`, and no callback of its kind runs on a record the kind rejects. An upload is
    * taken up once its file is read back, and a write behind it on its line after it; a sign-out,
@@ -1490,11 +1493,15 @@ export class Writes {
     }
     const request = kept.request === null ? null : (requestFrom(kept.request, file) ?? null);
     let attempt: Attempt<unknown> | undefined;
-    if (kind.resume !== undefined) attempt = kind.resume(detail, request);
-    else if (request !== null) attempt = (bounds) => api.send(request, bounds);
-    if (attempt === undefined) {
-      return this.#unreadableOf(kept, true);
-    }
+    if (kind.resume !== undefined) {
+      attempt = kind.resume(detail, request);
+      // Its kind ends the write with the page that pressed it: nothing is left to keep or show.
+      if (attempt === undefined) {
+        this.#forgetRecord(kept.key, file !== undefined);
+        return undefined;
+      }
+    } else if (request !== null) attempt = (bounds) => api.send(request, bounds);
+    if (attempt === undefined) return this.#unreadableOf(kept, true);
     const { state } = kept;
     const stopping = state.status === "late" && state.stopping;
     // A refusal that answered only the request another build made of the write is no verdict
@@ -2013,8 +2020,7 @@ export class Writes {
    *  (`Entry.takenUpFrom`), what a refused write it took the place of kept and that still stands
    *  for the reader's text (`Entry.replaces`), the record it moved from (`Entry.moved`), an
    *  upload's file, and the file of a keep still in flight under another key, whose row
-   *  `kept-files` drops rather than leaving it for `keepOnly` to reap a day later, and keeps a
-   *  put still in flight from writing it back. */
+   *  `kept-files` drops, and keeps a put still in flight from writing it back. */
   #forget(entry: Entry): void {
     this.#kept.forget(entry.write.key);
     if (entry.takenUpFrom !== undefined) this.#kept.forget(entry.takenUpFrom.key);

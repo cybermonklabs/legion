@@ -145,17 +145,20 @@ func TestLateReadMarkRoutesAndGuideSayForwardOnly(t *testing.T) {
 
 	const issueForward = "last_read_seq moves forward only"
 	const issueLower = "a lower mark keeps the stored position"
+	const documentForward = "version moves forward only"
 	const documentLower = "a lower mark keeps the stored version"
 	const documentRefresh = "a mark at or above the stored version refreshes read_at"
 	const changed = "leaves last_read_seq out of the changed list of its user_state.updated event"
-	v2Rules := []string{issueForward, issueLower, "read_version moves forward only", documentLower, documentRefresh, changed}
+	issueRules := []string{issueForward, issueLower, changed}
+	documentRules := []string{documentForward, documentLower, documentRefresh}
+	v2Rules := append(append([]string{"read_version moves forward only"}, issueRules...), documentRules[1:]...)
 	for _, route := range []struct {
 		method, path string
 		index        []routeIndexEntry
 		rules        []string
 	}{
-		{http.MethodPut, "/api/v1/me/issues/{key}/state", v1, []string{issueForward, issueLower, changed}},
-		{http.MethodPut, "/api/v1/me/documents/{id}/read", v1, []string{"version moves forward only", documentLower, documentRefresh}},
+		{http.MethodPut, "/api/v1/me/issues/{key}/state", v1, issueRules},
+		{http.MethodPut, "/api/v1/me/documents/{id}/read", v1, documentRules},
 		{http.MethodPatch, "/api/v2/me/marks/{kind}/{id}", v2, v2Rules},
 		{http.MethodPatch, "/api/v2/me/marks", v2, v2Rules},
 	} {
@@ -164,18 +167,32 @@ func TestLateReadMarkRoutesAndGuideSayForwardOnly(t *testing.T) {
 				return entry.Method == route.method && entry.Path == route.path
 			})
 			if i < 0 {
-				t.Error("route is missing from the served index")
-			} else {
-				checkLateReadMarkWords(t, "served description", route.index[i].Description, route.rules)
+				t.Fatal("route is missing from the served index")
 			}
-			_, entry, found := strings.Cut(string(guide), "- `"+route.path+"` ("+route.method+";")
-			if !found {
-				t.Fatal("route is missing from the guide")
-			}
-			_, entry, _ = strings.Cut(entry, "\n\n")
-			entry, _, _ = strings.Cut(entry, "\n\n")
-			checkLateReadMarkWords(t, "guide entry", entry, route.rules)
+			checkLateReadMarkWords(t, "served description", route.index[i].Description, route.rules)
 		})
+	}
+
+	// The guide states each mark kind's rules once, in its own list item of "Read marks".
+	_, section, found := strings.Cut(string(guide), "\n## Read marks\n")
+	if !found {
+		t.Fatal(`the guide has no "Read marks" section`)
+	}
+	section, _, _ = strings.Cut(section, "\n## ")
+	for _, mark := range []struct {
+		item  string
+		rules []string
+	}{
+		{"- An issue mark:", issueRules},
+		{"- A document mark:", documentRules},
+	} {
+		_, item, found := strings.Cut(section, mark.item)
+		if !found {
+			t.Errorf("the guide's Read marks section has no item %q", mark.item)
+			continue
+		}
+		item, _, _ = strings.Cut(item, "\n\n")
+		checkLateReadMarkWords(t, "guide item "+mark.item, item, mark.rules)
 	}
 }
 
