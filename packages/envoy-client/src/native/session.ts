@@ -11,6 +11,7 @@ import {
   type CatchupTailResult,
   type EnvoyContextCommitAnswer,
   type InheritedReadAnswer,
+  issueReloadHints,
   type NativeHeaders,
   type NativeOrigin,
   type ProgressReport,
@@ -65,7 +66,13 @@ import {
   isAcceptedGap,
   type LiveBufferBound,
 } from "./frame-acceptance";
-import { frameGapReport, type HandleOutcome, type NativeGapReport, type NativeHost } from "./host";
+import {
+  type HandleOutcome,
+  type NativeGapReport,
+  type NativeHost,
+  type NativeReloadState,
+  sessionFrameGapReport,
+} from "./host";
 import { type RandomBytes, type RandomId128, randomId128 } from "./ids";
 import { ContextInbox, INBOX_DROP_REASONS, type InboxDropReason, type InboxOutcome } from "./inbox";
 import { copyOrigin } from "./origin";
@@ -142,8 +149,12 @@ import { wireText } from "./wire-text";
  *    agent-input copy the origin rule refuses or one whose body holds no envelope `readEnvelope`
  *    takes (`envelope_refused`), is dead-lettered through catch-up and its position written as
  *    `refused` only once the dead letter is durable; a copy whose envelope names a newer format
- *    waits for a newer reader, counted and reported to the host once, with nothing after it
- *    handed over; a gap with its report; a replay with no position move. A marker
+ *    waits for a newer reader, counted and reported to the host once, and nothing after it in its
+ *    own order is handed over while every other order goes on: a role copy's order is its role
+ *    mailbox's, whose position the role service keeps, and any other copy's the context's own; a
+ *    replay of one holds up nothing. A gap goes with its report, whose reload list names the issue
+ *    state of the follows applied when the report is made (`issueReloadHints`), and none for a
+ *    role mailbox's gap; a replay moves no position. A marker
  *    of the context's own mailbox carries nothing for the host: no host call, and its position
  *    passes it as `accounted`. Once every frame a read brought is handled, a read that accounted
  *    for the mailbox through its tail moves the position as `accounted`: a merged read that
@@ -155,9 +166,10 @@ import { wireText } from "./wire-text";
  * and expiry floor to the role adapter (`RoleMailboxes`), never to the position writer. The adapter
  * releases role frames in each mailbox's stored order and fills a missing predecessor through the
  * contracts' ordered role read on the context inbox, whose catch-up frames come on the live
- * subject. Each role copy it releases goes to the host in the same order as every other item, and
- * then its receipt to the role service through `RoleReceipts`: a handled receipt, or a refusal
- * receipt for a copy the host must never see, as above (never a catch-up dead letter); a
+ * subject. Each role copy it releases goes to the host in the same order as every other item, but
+ * for an order parked behind a copy only a newer reader reads (7.), and then its receipt to the
+ * role service through `RoleReceipts`: a handled receipt, or a refusal receipt for a copy the host
+ * must never see, as above (never a catch-up dead letter); a
  * receipt's success raises the mailbox's committed position. Each role gap goes to the host as a
  * gap, and moves no position and sends no receipt. Each reconnect starts the recovery of every
  * receipt whose answer was outstanding.
@@ -171,7 +183,8 @@ import { wireText } from "./wire-text";
  *
  * A tail answer whose `predecessor_mail` is true makes the context send an inherited read, before
  * its activation point or after it alike, once no read of its own is outstanding and the host holds
- * nothing queued, and again from the predecessor each page's answer names to go on from (`next`).
+ * no item of the context's own order queued, and again from the predecessor each page's answer
+ * names to go on from (`next`).
  * Its catch-up frames name a predecessor's mailbox, which the frame-acceptance machine takes only
  * for that pending request and in its chain. Each copy goes to the host in the order the chain
  * brought it, and a copy the host must never see to catch-up's dead-letter intake, as any copy;
@@ -384,8 +397,8 @@ interface InheritedAttempt {
   answer?: InheritedReadAnswer;
 }
 
-/** What `handle` made of one item: done, wait for the host, or park behind a copy only a newer
- *  reader can read, which no retry of this reader moves. */
+/** What `handle` made of one item: done, wait for the host, or park its order behind a copy only a
+ *  newer reader can read, which no retry of this reader moves. */
 type Handled = "done" | "wait" | "parked";
 
 /** A header block as the contracts read one: each name with each value, in order. The native
@@ -511,8 +524,9 @@ class Session implements NativeSession {
   private readonly refusedCases = zeroCounts(AGENT_INPUT_REFUSAL_CASES);
   private envelopeRefused = 0;
   private newerFormat = 0;
-  /** The copy the queue is parked behind, which the host was told waits for a newer reader. */
-  private parkedBehind: string | undefined;
+  /** The orders (`orderOf`) parked behind a copy only a newer reader reads, which the host was
+   *  told of. */
+  private readonly parked = new Set<string>();
   private deadLettersNotFound = 0;
   private presenceFailures = 0;
   /** The presence each put writes, made once at the start (`presenceEntry`). */
@@ -973,14 +987,20 @@ class Session implements NativeSession {
           mailbox: "context",
           kind: "context_retired",
           retirementSeq: BigInt(refusal.retirement_seq as number),
-          reload: "session_mail",
+          reload: this.reloadHints(),
         }
       : {
           session: this.session,
           mailbox: "context",
           kind: "context_unknown",
-          reload: "session_mail",
+          reload: this.reloadHints(),
         };
+  }
+
+  /** What the host can read again from Dispatch for a gap of the context's own: the issue state
+   *  the follows applied now name, never a change still pending. */
+  private reloadHints(): NativeReloadState {
+    return issueReloadHints(this.follows ?? []);
   }
 
   /**
@@ -1227,7 +1247,7 @@ class Session implements NativeSession {
         mailboxStreamId: frame.mailbox_stream_id,
         kind: "retention",
         firstSeq: gap.first_seq,
-        reload: "session_mail",
+        reload: this.reloadHints(),
       },
     });
   }
@@ -1249,7 +1269,7 @@ class Session implements NativeSession {
         subject: this.ownMailbox,
         mailboxStreamId: current,
         kind: "stream_replaced",
-        reload: "session_mail",
+        reload: this.reloadHints(),
       },
     });
     this.requestCatchup();
@@ -1398,7 +1418,10 @@ class Session implements NativeSession {
     if (result.predecessor_mail) this.inheritedWanted = true;
     if (this.accountedThrough === undefined || result.tail_seq > this.accountedThrough) {
       if (this.attempt === undefined || this.attempt.sentAt < sentAt) this.requestCatchup();
-    } else if (this.attempt === undefined && this.queue.length === 0) {
+    } else if (
+      this.attempt === undefined &&
+      !this.queue.some((work) => this.orderOf(work) === this.ownMailbox)
+    ) {
       // Nothing was stored since the context accounted for the stream: the check itself
       // accounts for the mailbox through its tail.
       keeper.offerWatermark(result.mailbox_stream_id, result.tail_seq, result.tail_at);
@@ -1538,7 +1561,7 @@ class Session implements NativeSession {
           mailboxStreamId: answer.mailbox_stream_id,
           kind: answer.gap.kind,
           firstSeq: answer.gap.first_seq,
-          reload: "session_mail",
+          reload: this.reloadHints(),
         },
       });
     }
@@ -1561,8 +1584,8 @@ class Session implements NativeSession {
   // ---- inherited reads ----
 
   /** The next inherited read, when one is owed and the context could send a read of its own: never
-   *  beside one, nor while the host holds items queued, so the host takes one read's copies at a
-   *  time and the read's progress report holds every copy handled before it. */
+   *  beside one, nor while an item of the context's own order is queued, so the host takes one
+   *  read's copies at a time and the read's progress report holds every copy handled before it. */
   private sendInherited(): void {
     const client = this.client;
     const acceptance = this.acceptance;
@@ -1577,7 +1600,7 @@ class Session implements NativeSession {
       acceptance?.heldIdentity() === undefined ||
       this.attempt !== undefined ||
       this.catchupAgain ||
-      this.queue.length > 0
+      this.queue.some((work) => this.orderOf(work) === this.ownMailbox)
     ) {
       return;
     }
@@ -1730,14 +1753,18 @@ class Session implements NativeSession {
   }
 
   /** It clears `draining` in the same turn it finds nothing to hand over, so an item queued after
-   *  that starts the next drain rather than waiting on this one. */
+   *  that starts the next drain rather than waiting on this one. Each item goes in queue order,
+   *  but for the items of a parked order, which stay queued. */
   private async drainQueue(): Promise<void> {
     try {
       while (!this.stopped && this.registered && this.handing && !this.hostWaiting) {
-        const work = this.queue[0];
+        const work = this.queue.find((item) => !this.parked.has(this.orderOf(item)));
         if (work === undefined) return;
         const handled = await this.handle(work);
-        if (handled === "parked") return;
+        if (handled === "parked") {
+          this.parked.add(this.orderOf(work));
+          continue;
+        }
         if (handled === "wait") {
           this.hostWaiting = true;
           this.after(this.periods.hostRetryMs, () => {
@@ -1746,12 +1773,22 @@ class Session implements NativeSession {
           });
           return;
         }
-        if (this.queue[0] === work) this.queue.shift();
+        const at = this.queue.indexOf(work);
+        if (at !== -1) this.queue.splice(at, 1);
         if (work.kind === "gap") work.reported?.();
       }
     } finally {
       this.draining = false;
     }
+  }
+
+  /** The order `work` keeps: its role mailbox's, whose position the role service keeps, or else
+   *  the context's own, named by its own mailbox, whose position record and predecessor progress
+   *  take every other item. */
+  private orderOf(work: Work): string {
+    if (work.kind === "role_copy") return work.accepted.frame.subject;
+    if (work.kind === "gap" && work.report.mailbox === "role") return work.report.subject;
+    return this.ownMailbox;
   }
 
   private async handle(work: Work): Promise<Handled> {
@@ -1795,7 +1832,9 @@ class Session implements NativeSession {
   private async handleFrame(accepted: AcceptedFrame, activated: boolean): Promise<Handled> {
     const predecessor = this.predecessorOf(accepted);
     if (predecessor !== undefined) return this.handleInherited(accepted, predecessor);
-    if (isAcceptedGap(accepted)) return this.reportGap(frameGapReport(accepted));
+    if (isAcceptedGap(accepted)) {
+      return this.reportGap(sessionFrameGapReport(accepted, this.reloadHints()));
+    }
     if (!isAcceptedCopy(accepted)) {
       this.passMarker(accepted, activated);
       return "done";
@@ -1857,15 +1896,13 @@ class Session implements NativeSession {
 
   /**
    * A copy of a format newer than this reader: it gets no receipt, no dead letter and no position
-   * move, and every item queued after it waits with it, since a position cannot pass a copy that
-   * was neither handled nor refused. The host is told once, and the copy counted once, however
-   * often a drain reaches it again.
+   * move, and is counted and told to the host. Every later item of its own order waits with it,
+   * since that order's position cannot pass a copy that was neither handled nor refused, and the
+   * drain hands that order nothing more, so the host is told once. A replay moves no position, so
+   * nothing waits behind it.
    */
   private parkBehind(accepted: AcceptedCopy, format: number): Handled {
-    const { frame, session } = accepted;
-    const key = `${frame.mailbox_stream_id} ${frame.subject} ${frame.sequence}`;
-    if (this.parkedBehind === key) return "parked";
-    this.parkedBehind = key;
+    const { frame, replay, session } = accepted;
     this.newerFormat += 1;
     this.host.waitsForNewerReader({
       session,
@@ -1876,8 +1913,9 @@ class Session implements NativeSession {
         sequence: frame.sequence,
         mailboxStreamId: frame.mailbox_stream_id,
       },
+      replay,
     });
-    return "parked";
+    return replay ? "done" : "parked";
   }
 
   /** Hands the host one accepted copy, keyed by the receiving session and its digest. */

@@ -416,7 +416,7 @@ describe.skipIf(!nativeClusterEnabled)("a context's follow and unfollow", () => 
         mailbox: "context",
         kind: "context_retired",
         retirementSeq: 9n,
-        reload: "session_mail",
+        reload: [],
       })
     );
 

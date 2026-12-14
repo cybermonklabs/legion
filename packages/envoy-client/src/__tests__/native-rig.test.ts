@@ -391,7 +391,7 @@ describe("the host stand-in", () => {
       mailboxStreamId: "a".repeat(32),
       kind: "expired",
       identity: { form: "scalar", digest: "d".repeat(64), coveredSeq: 1n },
-      reload: "role_mail",
+      reload: [],
     };
     expect(await first.handle(copy)).toBe("applied");
     expect(await first.reportGap(gap)).toBe("applied");
