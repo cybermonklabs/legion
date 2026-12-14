@@ -406,15 +406,14 @@ func TestAWakeDroppedBeforeItsTurnLaunchesNothingAndTheNextTakesItsTurn(t *testi
 
 // R2 of dispatch://INFRA-976/spec: a wake that waits blocks nothing and loses nothing, and its
 // claim "still decides a suspend, a stop, a tree close". A roll or a restart puts hundreds of
-// claims in the queue, so a claim far down it waits tens of minutes, and an operator's drain of
+// claims in the queue, so a claim far down it waits tens of minutes, and the daemon's drain of
 // such a claim must not wait with it: the claim records no process, so the suspension has no
 // process to protect and nothing to wait for. It must be decided where it arrives, and written,
-// since the hold lives in memory alone (holdSuspension) and no outbox row carries an operator's
-// suspend — a restart inside the wait would forget it and the boot would relaunch the claim it
-// was told to drain. The wake behind it takes the turn the drained claim's place would have taken,
-// as it does behind every other wake the pacing drops: a waiting place has drawn no token, so the
-// turn goes to the next head (wakepace.Place.Leave), where before this test read the dropped
-// token left spent.
+// since the hold lives in memory alone (holdSuspension) — a restart inside the wait would forget
+// it and the boot would relaunch the claim it was told to drain. The wake behind it takes the turn
+// the drained claim's place would have taken, as it does behind every other wake the pacing drops:
+// a waiting place has drawn no token, so the turn goes to the next head (wakepace.Place.Leave),
+// where before this test read the dropped token left spent.
 func TestASuspendOfAWaitingProcesslessClaimIsDecidedWhereItArrives(t *testing.T) {
 	h := pacedHarness(t, wakeRate)
 	second := h.machineFor(wakeClaim(secondToken, StateSuspended))

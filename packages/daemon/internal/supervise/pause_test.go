@@ -1047,7 +1047,7 @@ func TestAPauseStopNamesTheReleasesSourceAndAPausesID(t *testing.T) {
 // whatever row it meets: the resume ended the pause between the `pause_stop` executor's read of
 // it and the machine's decision, or a later pause followed. An idle claim (suspend), a claim in a
 // turn (holdSuspension), a launch waiting for its agent (holdSuspendUntilReady), a claim already
-// suspended (suspendedAgain) and a claim the operator's held suspension holds each answer
+// suspended (suspendedAgain) and a claim the daemon's held suspension holds each answer
 // ErrPauseEnded and are left as they stood: no process is stopped, no stop transaction is made,
 // and no hold of the ended pause is taken. Stopped instead, a role that holds nothing a wake would
 // bring back stays stopped after the resume until its next wake (R4 of dispatch://INFRA-3759).

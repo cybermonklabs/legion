@@ -354,8 +354,8 @@ func TestAnUnownedPodWhoseDeclineNamesUnpushedWorkIsKept(t *testing.T) {
 //
 // idle_release: the idle release's check reads the workspace and the release goes on.
 //
-// left_pod: the close of a parked child whose planner an operator's resume brought back reads the
-// workspace through the planner, and the close goes on.
+// left_pod: the close of a parked child whose planner the fresh session's resume brought back
+// reads the workspace through the planner, and the close goes on.
 func TestACleanReadForgetsTheDecline(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -1329,8 +1329,8 @@ func TestACompactionThatEndsInATurnUnderAHeldSuspensionSaysTheClaimWasNotGivenBa
 // the hold's end stops the process more often than not, so the ten minutes of a model reading
 // the transcript would be spent on a session that is about to go, and the compaction's own end
 // would hand the claim to that hold rather than back to its agent. The claim is left exactly
-// where the request found it, which here is ready with the operator's hold intact — a
-// ready-time stop the runtime refused, waiting on its retry at the probe interval.
+// where the request found it, which here is ready with the daemon's hold intact — a ready-time
+// stop the runtime refused, waiting on its retry at the probe interval.
 //
 // It is refused in that state, as every other action refuses a held claim, so the api door
 // answers the hold once for both recoveries rather than writing a second sentence of its own

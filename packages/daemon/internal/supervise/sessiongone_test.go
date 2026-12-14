@@ -297,7 +297,7 @@ func TestASuspensionThatEndsAProcessStopsItsSessionOnce(t *testing.T) {
 			want: []string{session},
 		},
 		{
-			name: "an operator's suspension of an idle claim",
+			name: "a daemon's suspension of an idle claim",
 			end: func(t *testing.T, h *harness, _ *[]string) {
 				h.reach(StateIdle)
 				h.must(RequestSuspend{Claim: h.token, Reason: "the daemon suspends it", By: SuspendedByDaemon})

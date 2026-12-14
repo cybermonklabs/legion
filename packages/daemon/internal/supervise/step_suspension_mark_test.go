@@ -37,9 +37,9 @@ func TestAStepPreparationMarksTheClaimAndReviveClearsIt(t *testing.T) {
 
 // Every suspension other than the step preparation's leaves the mark false: a retirement, a
 // restart's read of a claim left suspended (NormalizeClaim), a linger that meets a step-suspended
-// claim at its own rank, and an operator's take-over of one all clear it. The fault: the mark
-// outlived its suspension, so a start that names no agent finished without acting on a claim that
-// was no longer suspended for a step.
+// claim at its own rank, and a daemon suspension's take-over of one all clear it. The fault: the
+// mark outlived its suspension, so a start that names no agent finished without acting on a claim
+// that was no longer suspended for a step.
 func TestEveryOtherSuspensionLeavesTheStepMarkFalse(t *testing.T) {
 	t.Parallel()
 

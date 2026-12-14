@@ -36,7 +36,7 @@
 //     (part 9) and when the run leaves with no merge (part 10, a child and then a root), with no
 //     row of its own for the issue's claims and pod. A last part, which no check numbers, holds
 //     that the ready after a fresh session sends nothing of a look that ended.
-//   - upgrade (c-upgrade), the ten parts the check names, each on a daemon and a check of its own,
+//   - upgrade (c-upgrade), the eight parts the check names, each on a daemon and a check of its own,
 //     part 6 in both of its orders: the store left as a daemon of the release before this change
 //     leaves it after the way back, written with the daemon stopped, and the daemon booted on it.
 //     What the way back does is the guide's section "Rolling back the release whose look report
@@ -48,11 +48,11 @@
 //     merge replaced (part 7), a look whose task gives no check_opened_at (part 8), a look of a
 //     root out of the workflow whose tester holds a task that gives the look's kept id in a
 //     delivery that holds none (part 9), and a look of a root that runs again whose tester holds
-//     the look's id (part 10). Parts 1 to 9 hold that no text that release left reaches a
-//     connection, and that the look gets a new id and its new task reaches the tester once it
-//     registers on this change's contract; part 10, that no task of a look reaches the tester and
-//     the look keeps its id; and each, that a report with the look id the look's task gave the
-//     tester is taken.
+//     the look's id (part 10). Parts 1, 2, 4 and 6 to 9 hold that no text that release left
+//     reaches a connection, and that the look gets a new id and its new task reaches the tester
+//     once it registers on this change's contract; part 10, that no task of a look reaches the
+//     tester and the look keeps its id; and each, that a report with the look id the look's task
+//     gave the tester is taken.
 //   - id hidden (c-id-hidden): the last step. It searches every look id the run saw in the routes
 //     a role reads and in the daemon's whole log. Every step feeds it: each prompt a role's agent
 //     reads goes through lookIDAgent, which records the look id of each task it reads
