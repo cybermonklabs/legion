@@ -490,7 +490,7 @@ func plannerStartedWhileTheSecondMergeIsAsked(t *testing.T) *pgxpool.Pool {
 // push and no landing, so nothing owes the merge and no worker waits for it: the held rule names
 // nobody, and the planner's completion at the head the first merge replaced is still refused, with
 // the refusal that tells it to work at the head the pull request stands at rather than to wait for
-// a landed message that cannot come (mergedForwardFence.Wait).
+// a landed message that cannot come (the workflow core's mergedForwardRefusal).
 func TestARefusalOnAClosedPullRequestTellsNoWorkerToWait(t *testing.T) {
 	t.Parallel()
 	pool := plannerStartedWhileTheSecondMergeIsAsked(t)

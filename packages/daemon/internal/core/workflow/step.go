@@ -104,6 +104,9 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	place := rolePlace(t, r.Role)
 	row := rowAt(s.Rows, t.ID, place, r.Role)
 	entry, ran := entryRun(s.Runs, t.ID, place, r.Role)
+	if place == 0 {
+		entry, ran = roleEntryRun(s.Runs, r.Role)
+	}
 	worker := entry.Claim
 	if _, ok := stepAt(t, place); ok && !ran {
 		worker = claimOf(s, t, place)
@@ -196,7 +199,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	st.s.Rows = putRow(st.s.Rows, row)
 	st.s.MovedAt = at
 	st.closeOwed(func(o Owed) bool {
-		return o.Task == t.ID && o.Place == place && o.Role == r.Role && o.Entry == entry.Entry
+		return o.Task == entry.Task && o.Place == entry.Place && o.Role == r.Role && o.Entry == entry.Entry
 	}, OutcomeAdvanced)
 	if current && s.Attests {
 		st.keepAttestations(ti, r, kept)
@@ -207,7 +210,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 			st.mergerCompleted(r, entry)
 		}
 		if row.Record != "" {
-			st.emit(Effect{Kind: EffectReportStep, Step: StepRecord{Task: t.ID, Place: place, Role: r.Role, Claim: row.Claim,
+			st.emit(Effect{Kind: EffectReportStep, Step: StepRecord{Task: entry.Task, Place: entry.Place, Role: r.Role, Claim: row.Claim,
 				Entry: entry.Entry, Record: row.Record}})
 		}
 		st.settleAttestations()
@@ -593,12 +596,16 @@ func leftItsPhase(s State, t Task, row Row, entry Run, r Report) bool {
 	return ranUnreported(row, entry, r.Claim)
 }
 
-// reportedPhase is the phase of r's own run (reportedRun) at its place on its task's line; stands
-// where none is.
+// reportedPhase is the phase of r's own run (reportedRun): the phase its start recorded, which a
+// later version of the plan does not change, else the phase of its place on its task's line;
+// stands where neither is.
 func reportedPhase(s State, r Report, stands Phase) Phase {
 	found, ok := reportedRun(s, r)
 	if !ok {
 		return stands
+	}
+	if found.Phase != "" {
+		return found.Phase
 	}
 	if ti, ok := taskIndex(s.Tasks, found.Task); ok {
 		if step, ok := stepAt(s.Tasks[ti], found.Place); ok {
@@ -639,6 +646,19 @@ func entryRun(runs []Run, task string, place int64, role string) (Run, bool) {
 	ran := false
 	for _, run := range runs {
 		if run.Task == task && run.Place == place && run.Role == role && (!ran || run.Entry > found.Entry) {
+			found, ran = run, true
+		}
+	}
+	return found, ran
+}
+
+// roleEntryRun is role's run of its highest entry on the issue, the entry of a role its task gives
+// no place: equal entries prefer the later task, then the later place (record.RoleEntryRun).
+func roleEntryRun(runs []Run, role string) (Run, bool) {
+	var found Run
+	ran := false
+	for _, run := range runs {
+		if run.Role == role && (!ran || cmp.Or(cmp.Compare(run.Entry, found.Entry), cmp.Compare(run.Task, found.Task), cmp.Compare(run.Place, found.Place)) > 0) {
 			found, ran = run, true
 		}
 	}
