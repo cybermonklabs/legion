@@ -2555,9 +2555,9 @@ The run saves commits alone. Each tracked file that matches neither the copy's H
 bookmark's child of HEAD on origin, nor the jj working-copy commit that origin holds, is listed with
 its status, not saved: `M`, `D`, `T`, `A` (in the index and in no tree), `U` (unmerged), or `?` and
 why for a path the run could not compare, such as a submodule, which counts as not read. A file
-that differs only in CRLF line endings, whatever `.gitattributes` says, or holds the Git LFS object
-its pointer names, is clean. A git worktree outside the workspaces, such as a pre-push check's
-scratch checkout, is no working copy: nothing of it is pushed, and its HEAD and its tracked files
+whose bytes differ only in line endings is listed as `M`, even where git normalizes them. A file
+holding the Git LFS object its pointer names is clean. A git worktree outside the workspaces, such
+as a pre-push check's scratch checkout, is no working copy: nothing of it is pushed, and its HEAD and its tracked files
 are compared as a ref's and a copy's are. A new file jj has not snapshotted yet is in no commit and
 no index, and is neither saved nor listed: to keep a pod's edits, carry them out by hand as
 [Carrying unpushed work out of an issue's pod](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes.md#carrying-unpushed-work-out-of-an-issues-pod)

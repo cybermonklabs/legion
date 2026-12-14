@@ -710,9 +710,8 @@ func TestSavePodChangesReadsADirectoryInAFilesPlaceAsGitDoes(t *testing.T) {
 	}
 }
 
-// A text file git normalizes, `text eol=crlf`, is clean when its working bytes are the blob's
-// with each line ended by CRLF; an edit beside it is still M.
-func TestSavePodChangesReadsATextFileAsGitNormalizesIt(t *testing.T) {
+// Compare the actual working bytes even when Git normalizes line endings.
+func TestSavePodChangesReportsLineEndingOnlyChanges(t *testing.T) {
 	t.Parallel()
 	c := newPodCopy(t, func(f *saveFixture, dir string) {
 		f.write(dir, ".gitattributes", "*.txt text eol=crlf\n")
@@ -722,12 +721,12 @@ func TestSavePodChangesReadsATextFileAsGitNormalizesIt(t *testing.T) {
 		if blob := f.git(dir, "cat-file", "blob", "HEAD:windows.txt"); blob != "one\ntwo" {
 			t.Fatalf("git stored windows.txt as %q, want its lines ended by LF", blob)
 		}
-		f.write(dir, "README.md", "widgets, edited\n")
+		f.write(dir, "README.md", "widgets\r\n")
 	})
 	if content, err := os.ReadFile(filepath.Join(c.dir, "windows.txt")); err != nil || string(content) != "one\r\ntwo\r\n" {
 		t.Fatalf("the working windows.txt holds %q (%v), want its lines ended by CRLF", content, err)
 	}
-	if got, want := c.changes(t, c.tree(c.save.head)), []string{"M README.md"}; !slices.Equal(got, want) {
+	if got, want := c.changes(t, c.tree(c.save.head)), []string{"M README.md", "M windows.txt"}; !slices.Equal(got, want) {
 		t.Fatalf("changes %q, want %q", got, want)
 	}
 }

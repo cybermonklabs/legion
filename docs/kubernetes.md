@@ -7265,7 +7265,8 @@ A tracked file is listed when it matches neither the commit the copy's HEAD name
 Each listed file has a status, as `git status` writes it where git has one:
 `M` for its content or executable bit, `D` for a file that is gone, `T` for one that is no longer a file of its kind, `A` for a file the index holds and no tree does (one `git add`ed, or one jj's working-copy commit added, which jj marks intent-to-add), `U` for an unmerged path, and `?` with a reason for a path the run could not compare, such as a submodule, whose own working copy the run does not read, or a directory it could not read.
 A working copy with a `?` path counts as not read.
-A file whose content matches its commit's once each CRLF in it is read as LF, as git's `text eol=crlf` normalization stores it, is clean whatever `.gitattributes` says, so a change of line endings alone is not listed; so is a file whose content is the Git LFS object its pointer names.
+A file whose bytes differ from its commit only in line endings is listed as `M`, even where git normalizes those line endings.
+A file whose content is the Git LFS object its pointer names is clean.
 A file under another clean filter is listed as `M`.
 
 The run changes nothing on a pod's disk, and brings no credential into a pod.

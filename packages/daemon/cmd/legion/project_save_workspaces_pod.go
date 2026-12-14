@@ -515,11 +515,10 @@ func dockerContainer(ctx context.Context, image, dir, origin string, args ...str
 // the entries of the trees that hold the path, the one its letter is computed against first, and
 // D where the path's absence is a deletion. For each path the working copy matches no entry of it
 // writes `<status>\0<path>\0<reason>\0`: M, D or T as git status writes them, or ? with why the
-// file could not be compared. A regular file matches a blob of its bytes, of its bytes with each
-// CRLF as LF (git's normalization of a text file), or of the Git LFS pointer of its bytes; each is
-// hashed as it is read, so no file is held in memory. It reads files alone: no directory is opened
-// through a link, and no file is opened that is not a regular file. It exits 3 when the working
-// copy's directory is gone.
+// file could not be compared. A regular file matches a blob of its bytes or of the Git LFS pointer
+// of its bytes; each is hashed as it is read, so no file is held in memory. It reads files alone:
+// no directory is opened through a link, and no file is opened that is not a regular file.
+// It exits 3 when the working copy's directory is gone.
 const podChangesScript = podScriptPrelude + `import hashlib
 
 CHUNK = 1 << 20
@@ -543,36 +542,19 @@ def blob(algorithm, size, parts):
         digest.update(part)
     return digest.hexdigest().encode()
 
-def lf(parts):
-    held = b""
-    for part in parts:
-        part = held + part
-        held = part[-1:] if part.endswith(b"\r") else b""
-        yield part[:len(part) - len(held)].replace(b"\r\n", b"\n")
-    yield held
-
 def ids(file, size, algorithm):
     raw = hashlib.new(algorithm)
     raw.update(b"blob %d\0" % size)
-    read, crlf, last = 0, 0, b""
+    read = 0
     for chunk in chunks(file):
         raw.update(chunk)
         read += len(chunk)
-        crlf += chunk.count(b"\r\n") + (last == b"\r" and chunk[:1] == b"\n")
-        last = chunk[-1:]
     if read != size:
         raise Changed()
     yield raw.hexdigest().encode()
     content = hashlib.sha256()
-    def hashed(parts):
-        for part in parts:
-            content.update(part)
-            yield part
-    if crlf:
-        yield blob(algorithm, size - crlf, lf(hashed(chunks(file))))
-    else:
-        for _ in hashed(chunks(file)):
-            pass
+    for chunk in chunks(file):
+        content.update(chunk)
     pointer = LFS % (content.hexdigest().encode(), size)
     yield blob(algorithm, len(pointer), [pointer])
 
