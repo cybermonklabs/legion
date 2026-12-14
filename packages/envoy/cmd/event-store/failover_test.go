@@ -605,6 +605,113 @@ func TestTiedLastSeenTakesTheNewerRow(t *testing.T) {
 	}
 }
 
+// Both replicas hold old-1..old-5 and the checkpoint 5/5 when the second stops replicating. The
+// stream is restored, keeping its id, to a snapshot at 2, and new-3..new-5 reuse sequences 3..5 on
+// the first replica only. Then the writer moves to the second replica holding a coverage at or below
+// that replica's own 5, so setup keeps the writer's coverage rather than the stored row's:
+//   - equal/failover: new-3..new-5 are covered on the first (5/5) and the first goes down;
+//   - lower/failover: new-3 and new-4 are covered (4/4), the first goes down, and the write before
+//     new-5's insert fails, so the writer holds coverage 4 and last_seen 5;
+//   - equal/coldstart: a new writer, holding nothing, starts on the second with the first behind it.
+//
+// The second replica's row saw old-5 at sequence 5: whatever coverage setup kept, that replica lacks
+// the messages at the reused sequences, and they must be read back into it.
+func TestReplicaLaggingAcrossAStreamRestoreUnderAHeldCoverageLendsNoCoverage(t *testing.T) {
+	for _, v := range []struct{ coverage, mode string }{{"equal", "failover"}, {"lower", "failover"}, {"equal", "coldstart"}} {
+		t.Run(v.coverage+"/"+v.mode, func(t *testing.T) {
+			url := testnats.URL(t)
+			nc := testnats.Connect(t, url)
+			defer nc.Close()
+			js, err := nc.JetStream()
+			if err != nil {
+				t.Fatal(err)
+			}
+			notificationStream(t, js, "held")
+			written, lagging := newFakeTables(), newFakeTables()
+			first, firstServer := serveReplica(t, written)
+			_, secondServer := serveReplica(t, lagging)
+			w := writer{js: js, stored: storedReader(t, url), clickhouse: clickhouse{urls: []string{firstServer.URL, secondServer.URL}, client: firstServer.Client()}}
+			ctx := context.Background()
+			if err := w.setup(ctx); err != nil {
+				t.Fatal(err)
+			}
+			// deliver publishes payloads and stores every message the durable has pending. After the
+			// restore the durable is new and delivers old-1 and old-2 again first.
+			deliver := func(payloads ...string) {
+				t.Helper()
+				publishAll(t, js, "notifications.legion.p.state", payloads...)
+				for {
+					info, err := js.ConsumerInfo(streamName, "event-store")
+					if err != nil {
+						t.Fatal(err)
+					}
+					if info.NumPending == 0 {
+						return
+					}
+					if err := w.insertAndAck(ctx, fetchOne(t, js)); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			cover := func() {
+				t.Helper()
+				if err := w.checkCoverage(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			deliver("old-1", "old-2")
+			cover()
+			snapshot := snapshotStream(t, nc)
+			deliver("old-3", "old-4", "old-5")
+			cover()
+			lagging.restore(written)
+			restoreStream(t, nc, js, snapshot)
+			if err := w.setup(ctx); err != nil {
+				t.Fatal(err)
+			}
+			wantHeld := uint64(5)
+			if v.coverage == "lower" {
+				deliver("new-3", "new-4")
+				cover()
+				first.set(true, false)
+				publishAll(t, js, "notifications.legion.p.state", "new-5")
+				if err := w.insertAndAck(ctx, fetchOne(t, js)); err == nil {
+					t.Fatal("the insert reached the replica that is down")
+				}
+				wantHeld = 4
+			} else {
+				deliver("new-3", "new-4", "new-5")
+				cover()
+			}
+			if behind := lagging.checkpoint(); behind.Covered != 5 || behind.LastSeen != 5 || w.covered != wantHeld || w.lastSeen != 5 {
+				t.Fatalf("the second replica at %+v, the writer at %d/%d; want 5/5 and %d/5: the case judges nothing", behind, w.covered, w.lastSeen, wantHeld)
+			}
+			switch {
+			case v.mode == "coldstart":
+				w = writer{js: js, stored: storedReader(t, url), clickhouse: clickhouse{urls: []string{secondServer.URL, firstServer.URL}, client: secondServer.Client()}}
+			case v.coverage == "equal":
+				first.set(true, false)
+				if err := w.checkCoverage(ctx); err == nil {
+					t.Fatal("the coverage check reached the replica that is down")
+				}
+			}
+			if err := w.setup(ctx); err != nil {
+				t.Fatal(err)
+			}
+			// Each new message is on the second replica or inside a gap row there. In lower/failover
+			// new-5 was never acknowledged, so the read-back stops before it and the durable delivers
+			// it again later; the restore's gap names it meanwhile.
+			raws, gaps := lagging.raws(), lagging.gapList()
+			for seq, payload := range map[uint64]string{3: "new-3", 4: "new-4", 5: "new-5"} {
+				inGap := slices.ContainsFunc(gaps, func(g fakeGap) bool { return g.First <= seq && seq <= g.Last })
+				if raws[payload] != 1 && !inGap {
+					t.Fatalf("the second replica holds %v: %s missing behind the coverage setup kept, in no gap; gaps %v, checkpoint %+v", raws, payload, gaps, lagging.checkpoint())
+				}
+			}
+		})
+	}
+}
+
 // The same two rows, with the writer starting on the replica that holds the older one: its
 // last_seen ties the other's at 2, but its timestamp is of a message a restore has since replaced,
 // so its coverage predates the restore, and this replica lacks two-2, which the durable has already

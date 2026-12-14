@@ -733,18 +733,19 @@ func TestReplicatedWriterAcceptance(t *testing.T) {
 	caseLogf("lagging failover: the writer failed over to a replica whose checkpoint had last_seen %d, below %d; gap %s %d..%d; duration %s", lagSeen, unstored, newKey, unstored, unstored, time.Since(caseStart))
 
 	// The second replica stops fetching rows and checkpoints after covering three messages. The
-	// stream is then restored, keeping its id, to a snapshot before them, and four new messages
-	// reuse their sequences. The writer then fails over to the second replica, the first gone for
-	// good, or a new writer starts on it with the first answering behind it. That replica's
-	// checkpoint names the same stream, and its coverage counts the stream before the restore: the
-	// new messages at the reused sequences must be read back into it.
+	// stream is then restored, keeping its id, to a snapshot before them, and new messages reuse
+	// their sequences. The writer then fails over to the second replica, the first gone for good, or
+	// a new writer starts on it with the first answering behind it. That replica's checkpoint names
+	// the same stream, and its coverage counts the stream before the restore: the new messages at the
+	// reused sequences must be read back into it. In failover-held only three new messages come, so
+	// the writer's own coverage equals that replica's and setup keeps it.
 	unreachable, err := url.Parse("http://127.0.0.1:1")
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel = context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	for _, mode := range []string{"failover", "cold-start"} {
+	for _, mode := range []string{"failover", "failover-held", "cold-start"} {
 		caseStart = beginCase("lagging-across-restore-" + mode)
 		restartCovered()
 		snapshot, err := testnats.SnapshotStream(ctx, nc, streamName)
@@ -768,7 +769,11 @@ func TestReplicatedWriterAcceptance(t *testing.T) {
 			t.Fatal(err)
 		}
 		reused := "raw IN ('" + mode + "-new-a','" + mode + "-new-b','" + mode + "-new-c')"
-		for _, payload := range []string{"new-a", "new-b", "new-c", "new-d"} {
+		newPayloads := []string{"new-a", "new-b", "new-c", "new-d"}
+		if mode == "failover-held" {
+			newPayloads = newPayloads[:3]
+		}
+		for _, payload := range newPayloads {
 			publishOn("notifications.legion.test.state", mode+"-"+payload)
 		}
 		child = startChild("writer")
@@ -780,7 +785,7 @@ func TestReplicatedWriterAcceptance(t *testing.T) {
 			t.Fatalf("lag control: the second replica covers %d and holds %s of the reused sequences' messages, want %d and 0", covered, countWhere(lagged, reused), base+3)
 		}
 		first, second := p.targetOf(0), p.targetOf(1)
-		if mode == "failover" {
+		if strings.HasPrefix(mode, "failover") {
 			p.retarget(0, unreachable)
 			publishOn("notifications.legion.test.state", mode+"-after-failover")
 		} else {

@@ -28,6 +28,7 @@ go_test(
         "acceptance_proxy_test.go",  # keep: selected only with the eventstorelive Go build tag
         "acceptance_test.go",  # keep: selected only with the eventstorelive Go build tag
         "capture_test.go",
+        "checkpoint_merge_test.go",
         "checkpoint_test.go",
         "coverage_test.go",
         "failover_test.go",

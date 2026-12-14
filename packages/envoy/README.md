@@ -152,8 +152,9 @@ to the next, in order, after any failure. Its coverage comes from the replica it
 passes the coverage it held before the failure; `last_seen` is the highest that replica, every
 other replica that answers, and the writer itself hold, the writer keeping one it saw and could not
 write and writing it to the replica it now writes, so a replica that lags hides no message any of
-them recorded. A coverage whose row's `last_seen` now holds another message than the one that row
-saw predates a restore, which setup then records.
+them recorded. When the replica it writes saw another message at its own `last_seen` than the
+stream now holds, whatever coverage setup kept, that replica's rows predate a restore, which setup
+then records and reads back.
 For a service account, set `NATS_SERVICE_TOKEN_FILE` to its projected token file and
 `ENVOY_ALLOW_REMOTE_NATS=1` when NATS is remote.
 The database schema must exist before the command starts.
