@@ -6,6 +6,7 @@ import {
   type BoundEvidence,
   deferredResponseBody,
   type Layout,
+  type Mode,
   type PressRecord,
   REQUIRED_PRESSES,
   type RecordedSeed,
@@ -238,6 +239,7 @@ function judge(
     lists?: PressSeed["lists"];
     askThreads?: RecordedSeed["askThreads"];
     members?: PressSeed["members"];
+    mode?: Mode;
   } = {}
 ): Judgement {
   const presses = opens.map(({ press }) => press);
@@ -247,6 +249,7 @@ function judge(
     run: {
       kinds: options.kinds ?? [...new Set(presses.map((press) => press.kind))],
       layouts: options.layouts ?? [...new Set(presses.map((press) => press.layout))],
+      mode: options.mode ?? "gate",
     },
     seed: {
       askThreads: options.askThreads ?? askThreads,
@@ -538,6 +541,27 @@ test("retired decision presses are included in percentile and native gates", () 
 
   const estimateOnly = judge(
     replace(opens, open("desktop", "retired-decision", "repeated", 0, estimate(90)))
+  );
+  expect(failed(estimateOnly)).toEqual([
+    { gate: "native", kind: "retired-decision", layout: "desktop", sequence: "repeated" },
+  ]);
+  expect(estimateOnly.exitCode).toBe(1);
+});
+
+test("a profile run's percentiles decide no gate, while its other gates still fail it", () => {
+  const late = caseOf("desktop", "retired-decision", { first: Array(20).fill(250) });
+  const profiled = judge(late, { mode: "profile" });
+  expect(p90Gates(profiled).map(({ sequence, p90 }) => [sequence, p90])).toEqual([
+    ["first", "not gating"],
+    ["repeated", "not gating"],
+  ]);
+  expect(failed(profiled)).toEqual([]);
+  expect(profiled.verdict).toBe("pass");
+  expect(profiled.exitCode).toBe(0);
+
+  const estimateOnly = judge(
+    replace(late, open("desktop", "retired-decision", "repeated", 0, estimate(90))),
+    { mode: "profile" }
   );
   expect(failed(estimateOnly)).toEqual([
     { gate: "native", kind: "retired-decision", layout: "desktop", sequence: "repeated" },

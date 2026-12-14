@@ -70,6 +70,7 @@ import {
   GATE_P90_MS,
   LAYOUT_NAMES,
   type Layout,
+  type Mode,
   type PressRecord,
   REQUIRED_PRESSES,
   type RecordedSeed,
@@ -92,7 +93,9 @@ import {
 // --- the gates ---------------------------------------------------------------------------------
 
 export type GateName = "marks" | "native" | "bound" | "membership" | "driver" | "p90";
-export type Decision = "pass" | "fail" | "not decided";
+/** `not gating`: a profile run's percentile, which holds the profiler's and the trace's own work
+ *  and so decides nothing; only a gate run's percentile is the qualifying one. */
+export type Decision = "pass" | "fail" | "not decided" | "not gating";
 export type BoundClass = "late content" | "missing paint observation" | "unknown";
 /** How the production reader reads the receiver's copy of a mark: `native` a duration to the
  *  result's element paint, `estimate` a duration to a frame estimate, `bound` a run over the
@@ -181,7 +184,8 @@ export interface Judgement {
 }
 
 export interface RunInput {
-  readonly run: Pick<RunShape, "layouts" | "kinds">;
+  /** A run named without a mode is a gate run. */
+  readonly run: Pick<RunShape, "layouts" | "kinds"> & Partial<Pick<RunShape, "mode">>;
   readonly seed: Pick<PressSeed, "size" | "members" | "lists"> &
     Partial<Pick<RecordedSeed, "askThreads">>;
   readonly rum: readonly RumActionEvent[];
@@ -445,6 +449,7 @@ function judgeSequence(
   sequence: Sequence,
   presses: readonly PressJudgement[],
   size: RunInput["seed"]["size"],
+  mode: Mode,
   inputs: readonly PressRecord["input"][]
 ): { judgement: SequenceJudgement; failures: GateFailure[] } {
   const counted = presses.filter((press) => press.outcome !== "driver error");
@@ -485,6 +490,12 @@ function judgeSequence(
   const high = quantile([...values, ...Array<number>(unknown).fill(Number.POSITIVE_INFINITY)], 0.9);
   const range: [number, number] | null = low === null || high === null ? null : [low, high];
   const p90 = ((): { decision: Decision; note: string | null } => {
+    if (mode === "profile") {
+      return {
+        decision: "not gating",
+        note: "a profile run, whose times hold the profiler's and the trace's own work",
+      };
+    }
     if (size !== "production") return { decision: "not decided", note: `a ${size} seed` };
     if (presses.length < REQUIRED_PRESSES || range === null) {
       return { decision: "not decided", note: `${presses.length} presses of ${REQUIRED_PRESSES}` };
@@ -592,6 +603,7 @@ export function judgeRun({ presses, rum, run, seed }: RunInput): Judgement {
             (press) => press.layout === layout && press.kind === kind && press.sequence === sequence
           ),
           seed.size,
+          run.mode ?? "gate",
           presses
             .filter(
               (press) =>
