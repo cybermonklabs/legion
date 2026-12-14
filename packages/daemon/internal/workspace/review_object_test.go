@@ -574,8 +574,9 @@ func configPair(env []string, key string) (string, bool) {
 // A pod reviewer's fetch of a commit the shared clone lacks reaches the repository of the pull
 // request it reviews, which can be another than the clone's, on GitHub, or, under the git base the
 // daemon tells it (GitBaseURLVariable), that repository under the base, trusting the copy of the
-// origin's CA bundle the shared clone keeps for that base alone. A base that is no https URL is
-// refused, naming the variable, and nothing is fetched.
+// origin's CA bundle the shared clone keeps for that base alone. A reviewer told no repository, as
+// a daemon that tells none launches it, fetches from the clone's own repository there. A base that
+// is no https URL is refused, naming the variable, and nothing is fetched.
 func TestAPodReviewersFetchReachesTheReviewedRepositoryUnderItsBase(t *testing.T) {
 	// Not parallel: changes the package's review staging root.
 	f := newReviewFixture(t)
@@ -590,18 +591,21 @@ func TestAPodReviewersFetchReachesTheReviewedRepositoryUnderItsBase(t *testing.T
 	reviewed := ghrepo.MustParse("partner/deploy")
 	const gitBase = "https://git.example.test/mirror"
 	for _, tc := range []struct {
+		reviewed     ghrepo.Repository
 		gitBase, url string
 	}{
-		{"", GitHubURL(reviewed)},
-		{gitBase, gitBase + "/" + reviewed.String()},
+		{reviewed, "", GitHubURL(reviewed)},
+		{reviewed, gitBase, gitBase + "/" + reviewed.String()},
+		{ghrepo.Repository{}, "", GitHubURL(f.ws.Repo)},
+		{ghrepo.Repository{}, gitBase, gitBase + "/" + f.ws.Repo.String()},
 	} {
 		run := &reviewFetchStub{Runner: NewRunnerIn(procgroup.NoReaper, f.fixture.Env, CommandTimeout, map[string]string{"git": f.git})}
-		if err := PreparePodReviewObjects(t.Context(), run, f.ws.Dir, reviewed, base, missing, tc.gitBase); err == nil || len(run.fetches) != 1 {
-			t.Fatalf("prepare of %s under base %q = %v after %d fetches, want one refused fetch", missing, tc.gitBase, err, len(run.fetches))
+		if err := PreparePodReviewObjects(t.Context(), run, f.ws.Dir, tc.reviewed, base, missing, tc.gitBase); err == nil || len(run.fetches) != 1 {
+			t.Fatalf("prepare of %s of %q under base %q = %v after %d fetches, want one refused fetch", missing, tc.reviewed, tc.gitBase, err, len(run.fetches))
 		}
 		fetch := run.fetches[0]
 		if !slices.Contains(fetch.Argv, tc.url) || !slices.Contains(fetch.Argv, missing) {
-			t.Errorf("under base %q the fetch ran %q, want %s of %s", tc.gitBase, fetch.Argv, missing, tc.url)
+			t.Errorf("for %q under base %q the fetch ran %q, want %s of %s", tc.reviewed, tc.gitBase, fetch.Argv, missing, tc.url)
 		}
 		ca, trusted := configPair(fetch.Env, caKey(gitBase))
 		if want := tc.gitBase != ""; trusted != want || (want && ca != kept) {

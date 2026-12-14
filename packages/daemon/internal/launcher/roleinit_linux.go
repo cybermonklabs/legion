@@ -166,7 +166,8 @@ func roleWorkspace(ctx context.Context, cfg RoleInitConfig) error {
 // prepareReviewObjects fills, for a reviewer told a recorded head (workspace.ReviewHeadEnv), the
 // launch commits the shared object store of the workspace dir lacks, through the first compiled
 // git on PATH in the role's own unprivileged user namespace, from the repository of the pull
-// request under review (workspace.ReviewRepositoryEnv) at the git origin the daemon tells it
+// request under review (workspace.ReviewRepositoryEnv; the shared clone's own where it is unset,
+// which is all a daemon that never sets it reviews) at the git origin the daemon tells it
 // (workspace.GitBaseURLVariable, GitHub where it tells none), and tells the reviewer that git
 // (workspace.ReviewGitExecEnv). A reviewer told no head prepares nothing.
 func prepareReviewObjects(ctx context.Context, dir string) error {
@@ -174,9 +175,12 @@ func prepareReviewObjects(ctx context.Context, dir string) error {
 	if head == "" {
 		return nil
 	}
-	reviewed, err := ghrepo.Parse(workspace.ReviewRepositoryEnv, os.Getenv(workspace.ReviewRepositoryEnv))
-	if err != nil {
-		return fmt.Errorf("prepare the recorded review commits: %w", err)
+	var reviewed ghrepo.Repository
+	if told := os.Getenv(workspace.ReviewRepositoryEnv); told != "" {
+		var err error
+		if reviewed, err = ghrepo.Parse(workspace.ReviewRepositoryEnv, told); err != nil {
+			return fmt.Errorf("prepare the recorded review commits: %w", err)
+		}
 	}
 	git := CompiledOnPath("git")
 	if git == "" {
