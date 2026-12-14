@@ -49,6 +49,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -1269,6 +1270,10 @@ type identifierRoleStack struct {
 	// passes are the witnessed reconcile passes launched on the stack, settled at stop while its
 	// pool is open (identifierPassRecord.settle).
 	passes []*identifierPassRecord
+	// The gone horizon and reaper interval the stack's listener logged at its start, zero until
+	// awaitSessionReaps first reads them.
+	sessionWindowsMu sync.Mutex
+	sessionWindows   identifierSessionWindows
 }
 
 func startIdentifierRoleStack(t *testing.T, role string, input identifierRoleInput, rig *identifierSharedRig, databaseURL string) *identifierRoleStack {
@@ -1931,9 +1936,10 @@ func (s *identifierRoleStack) ensureListenerSession(t *testing.T, sessionID stri
 }
 
 // quiesce waits up to 20s for background outbox publishing and delivery retries on this stack to
-// settle before taking an effect snapshot or cross-build comparison read. No columns are excluded
-// from table fingerprints; if background work stays busy past the deadline, the case fails naming
-// exactly what remained busy.
+// settle before taking an effect snapshot or cross-build comparison read, and then for every reap
+// the listener's session reaper owes within identifierSessionReapLead (awaitSessionReaps), settling
+// the rest again after such a wait. No columns are excluded from table fingerprints; if background
+// work stays busy past the deadline, the case fails naming exactly what remained busy.
 func (s *identifierRoleStack) quiesce(t *testing.T, label string) {
 	t.Helper()
 	identifierInventoryPhase(t, "")
@@ -1942,6 +1948,245 @@ func (s *identifierRoleStack) quiesce(t *testing.T, label string) {
 	}
 	if err := s.quiesceResult(context.Background(), label, false); err != nil {
 		t.Fatal(err)
+	}
+	if s.awaitSessionReaps(t, label) {
+		if err := s.quiesceResult(context.Background(), label, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// identifierSessionReapLead bounds what follows a wait for the session reaper before a case's
+// second snapshot: the settle that runs again after the wait (quiesce, a listener_ready heartbeat it
+// waits out, a caller's own settle steps) and the case's own request.
+const identifierSessionReapLead = 2 * time.Minute
+
+type identifierSessionWindows struct{ horizon, reapInterval time.Duration }
+
+// identifierSessionReapReading is what one read of a session found: whether the session bucket
+// holds its record and when that record was last written (zero for a record that holds no time),
+// and whether its consumer stands on the stream.
+type identifierSessionReapReading struct {
+	record    bool
+	updatedAt time.Time
+	consumer  bool
+}
+
+// identifierSessionReapOwed decides whether the listener's session reaper owes a session a reap that
+// can publish the session's resume floor within lead of now. The reaper deletes the record of a
+// session past the gone horizon and then its consumer, and that delete records the consumer's floor
+// on notifications.envoy.resume.<session id> before it removes the consumer (session.ReapSessions,
+// cmd/listener's sessionDelivery.deleteConsumer, bus.SessionConsumers.Delete):
+//   - a record within lead of the horizon, past it or undated is owed: the next pass takes it;
+//   - a gone record whose consumer stands is owed: the delete that records the floor is under way;
+//   - a gone record whose consumer is gone is settled: the floor was stored before the consumer went.
+func identifierSessionReapOwed(r identifierSessionReapReading, now time.Time, horizon, lead time.Duration) bool {
+	if !r.record {
+		return r.consumer
+	}
+	return r.updatedAt.IsZero() || now.Sub(r.updatedAt) >= horizon-lead
+}
+
+// awaitSessionReaps waits until the session reaper of the stack's listener owes no reap within
+// identifierSessionReapLead (identifierSessionReapOwed). A session registered once and never
+// refreshed, as each session a case or the stack's start registers is, reaches the listener's gone
+// horizon that long after it registered, and its reap publishes on the stack's notification stream
+// although no request made it. Each owed session is waited for until it registered again, or until
+// its record and its consumer are both gone. It answers whether it waited, so the caller settles
+// the stack's other writers again.
+func (s *identifierRoleStack) awaitSessionReaps(t *testing.T, label string) bool {
+	t.Helper()
+	if s.Listener == nil || s.Probes == nil || s.Probes.NATSJetStream == nil {
+		return false
+	}
+	windows := s.listenerSessionWindows(t)
+	owed := s.sessionReapsOwed(t, windows.horizon)
+	if len(owed) == 0 {
+		return false
+	}
+	began := time.Now()
+	testwait.Until(t, label+": the session reaper of "+s.Role+"'s listener to make the reaps it owes", func() (string, bool) {
+		kv := s.sessionBucket(t)
+		for id := range owed {
+			if !identifierSessionReapOwed(s.readSessionReap(t, kv, id), time.Now(), windows.horizon, identifierSessionReapLead) {
+				delete(owed, id)
+			}
+		}
+		if len(owed) == 0 {
+			if owed = s.sessionReapsOwed(t, windows.horizon); len(owed) == 0 {
+				return "no reap owed", true
+			}
+		}
+		if waited := time.Since(began); waited > identifierSessionReapLead+2*windows.reapInterval+30*time.Second {
+			t.Fatalf("%s: %s's listener still owes %d session reap(s) after %s, two reaper passes past the lead",
+				label, s.Role, len(owed), waited.Round(time.Second))
+		}
+		return fmt.Sprintf("%d reap(s) owed", len(owed)), false
+	})
+	return true
+}
+
+// listenerSessionWindows is the gone horizon and the reaper's interval the stack's listener runs
+// with, as it logs them at its start.
+func (s *identifierRoleStack) listenerSessionWindows(t *testing.T) identifierSessionWindows {
+	t.Helper()
+	s.sessionWindowsMu.Lock()
+	defer s.sessionWindowsMu.Unlock()
+	if s.sessionWindows.horizon > 0 {
+		return s.sessionWindows
+	}
+	for line := range strings.Lines(s.Listener.Output.Lines("gone_horizon")) {
+		line = strings.TrimSpace(line)
+		fields := parseSlogTextLine(line)
+		if strings.HasPrefix(line, "{") {
+			var record map[string]any
+			if json.Unmarshal([]byte(line), &record) != nil {
+				continue
+			}
+			fields = map[string]string{}
+			for key, value := range record {
+				if text, ok := value.(string); ok {
+					fields[key] = text
+				}
+			}
+		}
+		horizon, horizonErr := time.ParseDuration(fields["gone_horizon"])
+		interval, intervalErr := time.ParseDuration(fields["reap_interval"])
+		if horizonErr != nil || intervalErr != nil || horizon <= 0 {
+			continue
+		}
+		s.sessionWindows = identifierSessionWindows{horizon: horizon, reapInterval: interval}
+		return s.sessionWindows
+	}
+	t.Fatalf("%s's listener logged no session windows (gone_horizon, reap_interval) at its start", s.Role)
+	return identifierSessionWindows{}
+}
+
+// sessionReapsOwed is each session the reaper of the stack's listener owes a reap, of those whose
+// record the session bucket holds and those whose consumer stands on the stream: a reap whose record
+// delete came before this read leaves the consumer until it has recorded the consumer's floor.
+func (s *identifierRoleStack) sessionReapsOwed(t *testing.T, horizon time.Duration) map[string]bool {
+	t.Helper()
+	ids := map[string]bool{}
+	kv := s.sessionBucket(t)
+	if kv != nil {
+		keys, err := kv.Keys()
+		if err != nil && !errors.Is(err, natsgo.ErrNoKeysFound) {
+			t.Fatalf("list %s's session records: %v", s.Role, err)
+		}
+		for _, id := range keys {
+			ids[id] = true
+		}
+	}
+	for name := range s.Probes.NATSJetStream.ConsumerNames(bus.Stream) {
+		if id, ok := identifierSessionOfConsumer(name); ok {
+			ids[id] = true
+		}
+	}
+	owed := map[string]bool{}
+	now := time.Now()
+	for id := range ids {
+		if identifierSessionReapOwed(s.readSessionReap(t, kv, id), now, horizon, identifierSessionReapLead) {
+			owed[id] = true
+		}
+	}
+	return owed
+}
+
+// readSessionReap reads session id's record from kv, the stack's session bucket (nil while it holds
+// none), and its consumer from the stream.
+func (s *identifierRoleStack) readSessionReap(t *testing.T, kv natsgo.KeyValue, id string) identifierSessionReapReading {
+	t.Helper()
+	var reading identifierSessionReapReading
+	if kv != nil {
+		entry, err := kv.Get(id)
+		switch {
+		case errors.Is(err, natsgo.ErrKeyNotFound):
+		case err != nil:
+			t.Fatalf("read %s's session record: %v", s.Role, err)
+		default:
+			var record struct {
+				UpdatedAt int64 `json:"updated_at"`
+			}
+			if err := json.Unmarshal(entry.Value(), &record); err != nil {
+				t.Fatalf("decode %s's session record: %v", s.Role, err)
+			}
+			reading.record = true
+			if record.UpdatedAt > 0 {
+				reading.updatedAt = time.UnixMilli(record.UpdatedAt)
+			}
+		}
+	}
+	if name, ok := bus.SessionConsumerName(id); ok {
+		_, err := s.Probes.NATSJetStream.ConsumerInfo(bus.Stream, name)
+		switch {
+		case errors.Is(err, natsgo.ErrConsumerNotFound):
+		case err != nil:
+			t.Fatalf("read %s's session consumer: %v", s.Role, err)
+		default:
+			reading.consumer = true
+		}
+	}
+	return reading
+}
+
+// sessionBucket is the session bucket of the stack's listener, nil while it holds none.
+func (s *identifierRoleStack) sessionBucket(t *testing.T) natsgo.KeyValue {
+	t.Helper()
+	kv, err := s.Probes.NATSJetStream.KeyValue(bus.SessionBucket)
+	if errors.Is(err, natsgo.ErrBucketNotFound) {
+		return nil
+	}
+	if err != nil {
+		t.Fatalf("open %s's session bucket: %v", s.Role, err)
+	}
+	return kv
+}
+
+// identifierSessionConsumerPrefix is what bus.SessionConsumerName puts before a session id.
+var identifierSessionConsumerPrefix = func() string {
+	name, _ := bus.SessionConsumerName("x")
+	return strings.TrimSuffix(name, "x")
+}()
+
+// identifierSessionOfConsumer is the session whose consumer the stream names name, and whether name
+// is one: the harness's listeners name each session consumer as bus.SessionConsumerName does
+// (ENVOY_CONSUMER_NAMES=fixed).
+func identifierSessionOfConsumer(name string) (string, bool) {
+	id, ok := strings.CutPrefix(name, identifierSessionConsumerPrefix)
+	if !ok {
+		return "", false
+	}
+	if fixed, valid := bus.SessionConsumerName(id); !valid || fixed != name {
+		return "", false
+	}
+	return id, true
+}
+
+// TestIdentifierSessionReapOwedDecision holds the reap settle's decision to each step of the
+// reaper's order: record delete, floor recorded, consumer delete.
+func TestIdentifierSessionReapOwedDecision(t *testing.T) {
+	const horizon, lead = time.Hour, 2 * time.Minute
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		name    string
+		reading identifierSessionReapReading
+		owed    bool
+	}{
+		{"record written now", identifierSessionReapReading{record: true, updatedAt: now, consumer: true}, false},
+		{"record a second short of the lead", identifierSessionReapReading{record: true, updatedAt: now.Add(-horizon + lead + time.Second), consumer: true}, false},
+		{"record at the lead", identifierSessionReapReading{record: true, updatedAt: now.Add(-horizon + lead), consumer: true}, true},
+		{"record past the horizon", identifierSessionReapReading{record: true, updatedAt: now.Add(-horizon - time.Minute), consumer: true}, true},
+		{"record past the horizon with no consumer", identifierSessionReapReading{record: true, updatedAt: now.Add(-horizon - time.Minute)}, true},
+		{"record that holds no time", identifierSessionReapReading{record: true, consumer: true}, true},
+		{"record gone, consumer standing", identifierSessionReapReading{consumer: true}, true},
+		{"record and consumer gone", identifierSessionReapReading{}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := identifierSessionReapOwed(c.reading, now, horizon, lead); got != c.owed {
+				t.Errorf("owed=%v, want %v", got, c.owed)
+			}
+		})
 	}
 }
 
