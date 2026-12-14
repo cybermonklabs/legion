@@ -889,8 +889,8 @@ func (r *durableReceiver) receive(ctx, termCtx context.Context) bool {
 // lease's from here (receiveTerm.leaseTerm), which the receive loop serves (run, adopt). The
 // relays that followed the term with no loss deadline (begin) are bounded by the lease's loss
 // deadline here, before the adopt serves the term again (sessionRelays.setOwned): each act they
-// check from here on, and every pull and frame publish, stops once the lease may be lost, while
-// an act that passed its check before the join ends as sessionRelays.termContext says. The
+// check from here on, and every pull and frame publish, stops at that deadline, and how a release
+// and an act that passed its check before the join end is sessionRelays.termContext's rule. The
 // holder-only loops the term ran without a lease have been told to stop, and start again under the
 // lease's term. So does a lease whose first rounds met a dead holder's record, one nobody renews
 // whatever its age: they took it once it had stood unchanged for the ttl, as any standby takes it,
@@ -906,14 +906,15 @@ func (r *durableReceiver) receive(ctx, termCtx context.Context) bool {
 // store on, nothing the handler takes is forwarded or acked, so each such message comes
 // back to the holder at its ack wait and is delivered there once, while the message in hand
 // settles as normal, its ack included (endLost). The relays stop first, their term cleared, which
-// ends each act of theirs on a session's consumer at once, a restart in flight among them, while
-// the term's context, the receive loop's own, stays live (sessionRelays.termContext); they are
-// given relayFormerSettle, the settle a former holder's successor waits out (lease.FormerSettleWait),
-// before the durable's subscription goes: that subscription's end is what lets the holder start,
-// and its relays restart each session's consumer at its ack floor (sessionRelays.restart), so the
-// frames this pod's relays forwarded settle, their acks included, before that floor is read and
-// none comes back as a repeat. This pod then stands by under the lease, as any pod that never
-// held it.
+// ends at once each act they started on a session's consumer under the term, a restart in flight
+// among them, while the term's context, the receive loop's own, stays live
+// (sessionRelays.termContext); the settle of their frames follows no term, and they are given
+// relayFormerSettle for it, the settle a former holder's successor waits out
+// (lease.FormerSettleWait), before the durable's subscription goes: that subscription's end is
+// what lets the holder start, and its relays restart each session's consumer at its ack floor
+// (sessionRelays.restart), so the frames this pod's relays forwarded settle, their acks included,
+// before that floor is read and none comes back as a repeat. This pod then stands by under the
+// lease, as any pod that never held it.
 func (r *durableReceiver) joinTerm(ctx context.Context) {
 	l := r.joined.Load()
 	status := l.Status()
@@ -927,7 +928,7 @@ func (r *durableReceiver) joinTerm(ctx context.Context) {
 		r.adopted = status
 		// Bound the relays by the joined lease's loss deadline at once, in place of the term with
 		// no loss deadline they followed while this pod held no lease (begin), so what they check
-		// from here on stops once the lease may be lost, before the adopt serves the term again
+		// from here on stops at that lease's loss deadline, before the adopt serves the term again
 		// (sessionRelays.setOwned, sessionRelays.termContext).
 		r.relays.setOwned(&relayTerm{ctx: ctx, untilLoss: func() time.Duration { return l.UntilLoss(status.Term) }})
 		r.logger.Info(leaseJoinedHolderLine,

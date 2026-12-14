@@ -154,10 +154,11 @@ func (r leaseRecord) encode() ([]byte, error) {
 // its stopped relays have relaySettleGrace to hear the session's reply to the frame they had
 // unanswered and ack it (sessionRelays.settleStoppedFrames). A successor that restarted the
 // consumer before that ended would publish a frame the session may already have taken. This is
-// that grace and a margin: where the lease's own loop releases the record (a give-up, or a receive
-// connection that is down), the term's end reaches the relays a moment after the release the
-// successor takes, so the successor must wait a little longer than they hold; a graceful stop
-// clears the relays' term before it releases.
+// that grace and a margin: where the lease's own loop releases the record while the relays hold
+// the term (a receive connection that is down), the term's end reaches the relays a moment after
+// the release the successor takes, so the successor must wait a little longer than they hold; a
+// give-up comes only before the relays take the term (abandon, before durableReceiver.begin), and
+// a graceful stop clears the relays' term before it releases.
 //
 // It is a wait every message of the session pays once per soft take-over, so it is kept as short
 // as the grace allows rather than tied to the ledger's own wait below, which bounds something

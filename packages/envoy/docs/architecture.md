@@ -1120,9 +1120,9 @@ no read can tell (not a JSON object, or a topic or `role` that is not a string a
 is sent to the session whose subject holds it, as a frame that is no role message is. So the relay
 ends no message: every role message it tells is copied or delivered. A claim read or a copy that
 failed gives the frame back with a delay, neither delivered nor acknowledged, while the relays'
-term holds; once the term is over the frame is left at the consumer, unanswered, for the next
-relay of the session (`takeOverFrame`). A frame that is no role message costs the read of its
-topic and role and nothing
+term allows an act on the consumer; once the term is over or its loss deadline has passed, the
+frame is left at the consumer, unanswered, for the next relay of the session (`takeOverFrame`).
+A frame that is no role message costs the read of its topic and role and nothing
 else. A forward to a holder from the role lane, the publish route or Dispatch's outbox whose
 resolution is 55 minutes old when its publish starts (`roles.ForwardFenceAge`, the keep window
 less one sweep interval) resolves the holder again first, so a forward the previous holder was

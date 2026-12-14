@@ -452,8 +452,8 @@ func TestAShutdownRightAfterTheLeaseTookTheTermOverHandsTheTermBack(t *testing.T
 // A pod that delivered without a lease and then joins its machine's lease, taking the record and
 // holding it (joinTerm), bounds its session relays by the joined lease's loss deadline at the
 // take, before the adopt serves the term again (adopt). So each act the relays check from the
-// join on, and every pull and publish, stops once the lease may be lost, not only once the adopt
-// sets the term: currentTerm reports a term bounded by that lease, not math.MaxInt64, and
+// join on, and every pull and publish, stops at the joined lease's loss deadline, not only once
+// the adopt sets the term: currentTerm reports a term bounded by that lease, not math.MaxInt64, and
 // termContext and pullBound read the same bound (sessionRelays.fencedTerm). The row gives the
 // receiver its own session relays and waits for the term the receive loop gives them as it begins
 // receiving (begin), which comes after the loop stands active, and requires it unbounded. It then
