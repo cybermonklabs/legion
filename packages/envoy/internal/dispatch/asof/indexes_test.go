@@ -23,10 +23,10 @@ import (
 // it last changed through events_issue_activity; the asks read each ask's newest state through
 // events_ask_state and its follows through events_ask_follower; the comments and the messages
 // read their own events through events_comment_state and events_message_state; the documents read
-// their renames through events_artifact_renamed and their deleted marks through
+// their renames through artifacts_history_renamed and their deleted marks through
 // events_artifact_deleted, the one of these not measured on the copy. They read the role of one
-// retired after the cut and its retirement at the cut from its owner's events, by the owner's key;
-// the projects and their delivery-rank settings (project_rank_orders) read their settings through
+// retired after the cut from their typed history by owner key, and its retirement at the cut from
+// its owner's events; the projects and their delivery-rank settings read their settings through
 // events_project_setting. An issue's children and the issues it blocks take their candidates at
 // the cut through events_issue_parent and events_issue_blocked_by (asof.IssuesNamingParent,
 // asof.IssuesNamingBlocker). The bound of an event log's page reads the ids at the cut through
@@ -104,7 +104,7 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			name:      "the names of an issue's documents",
 			statement: `select a.id, a.name from artifacts a where a.issue_key = $1 order by a.slug`,
 			arguments: []any{"IDX-7"},
-			index:     "events_artifact_renamed",
+			index:     "artifacts_history_renamed",
 		},
 		{
 			name:      "the deleted marks of an issue's documents",
@@ -178,17 +178,15 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			index:     "events_issue_blocked_by",
 		},
 		{
-			// The role at the cut of a document retired after it: the first document.retired event
-			// its owner holds for it. An issue's document's is read through an index of the issue's
-			// events the planner costs lowest (events_issue_key_seq_key, or events_issue_activity,
-			// whose predicate the type implies), so the case names none.
+			// The owner's first retirement restores the role before the cut. Both owner probes
+			// must remain keyed; the long-history cases below bound how many rows they read.
 			name:      "the role of an issue's document retired after the cut",
 			statement: `select a.id, a.role from artifacts a where a.issue_key = $1`,
 			arguments: []any{"IDX-10"},
 			index:     explaintest.AnyIndex,
 		},
 		{
-			// A project document's is read through events_artifact_id_seq_key.
+			// The project document's probe is keyed by artifact_id.
 			name:      "the role of a project document retired after the cut",
 			statement: `select a.id, a.role from artifacts a where a.id = md5('handbook-1')::uuid`,
 			index:     explaintest.AnyIndex,
@@ -205,8 +203,10 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 				rule = explaintest.CondOptional
 			}
 			keys.RequireIndexKeyed(t, plan, read.index, read.name+" at a cut", rule)
-			if read.index == explaintest.AnyIndex && explaintest.SeqScansRelation(t, plan, "events") {
-				t.Errorf("%s at a cut scans events whole:\n%s", read.name, plan)
+			for _, relation := range []string{"events", "artifacts_history"} {
+				if read.index == explaintest.AnyIndex && explaintest.SeqScansRelation(t, plan, relation) {
+					t.Errorf("%s at a cut scans %s whole:\n%s", read.name, relation, plan)
+				}
 			}
 		})
 	}
@@ -254,6 +254,7 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 	// retirement (seedLongHistory): the role read takes the owner's first document.retired event
 	// by seq, and stops there, so it reads at most roleReadBound rows of the owner's events: the
 	// owner's first event and the retirement, and none of the 500 after it.
+	historyIndexes := indexesOf(t, w, "artifacts_history")
 	for _, long := range []struct{ name, document, owner string }{
 		{"an issue's document", "long-notes", "issue_key"},
 		{"a project document", "long-handbook", "artifact_id"},
@@ -275,15 +276,15 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			}
 			plan, text := explaintest.AnalyzedPlan(t, ctx, w.database.Pool, bound, long.document)
 			keys.RequireIndexKeyed(t, plan, explaintest.AnyIndex, name, explaintest.CondRequired)
-			read, probed := ownerEventsRead(t, keys, eventIndexes, plan, long.owner)
+			read, probed := ownerEventsRead(t, keys, historyIndexes, plan, long.owner)
 			switch {
 			case !probed:
-				t.Errorf("%s runs no probe of an index of events keyed by %s:\n%s", name, long.owner, text)
+				t.Errorf("%s runs no probe of an index of artifacts_history keyed by %s:\n%s", name, long.owner, text)
 			case read > roleReadBound:
-				t.Errorf("%s reads %v rows of events through indexes keyed by %s, want at most %d: the read stops at the first retirement:\n%s",
+				t.Errorf("%s reads %v rows of artifacts_history through indexes keyed by %s, want at most %d: the read stops at the first retirement:\n%s",
 					name, read, long.owner, roleReadBound, text)
 			default:
-				t.Logf("%s reads %v rows of events through indexes keyed by %s, at most %d", name, read, long.owner, roleReadBound)
+				t.Logf("%s reads %v rows of artifacts_history through indexes keyed by %s, at most %d", name, read, long.owner, roleReadBound)
 			}
 		})
 	}
@@ -803,7 +804,7 @@ func seedIndexedReads(t *testing.T, w world) {
 	seedLongHistory(t, w)
 	w.exec(`update issues set last_seq = (select max(e.seq) from events e where e.issue_key = issues.key)`)
 	w.exec(`update artifacts set last_seq = (select max(e.seq) from events e where e.artifact_id = artifacts.id) where issue_key is null`)
-	w.exec(`vacuum analyze events, issues, asks, comments, messages, artifacts, artifact_retirements`)
+	w.exec(`vacuum analyze events, issues, asks, comments, messages, artifacts, artifact_retirements, artifacts_history`)
 }
 
 // seedLongHistory writes two documents whose owner's first events are a creation and the

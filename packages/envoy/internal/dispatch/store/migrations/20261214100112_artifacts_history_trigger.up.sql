@@ -1,0 +1,64 @@
+-- 20261214100112_artifacts_history_trigger.up.sql
+--
+-- Writes 20261214100012's artifacts_history row of each event the artifacts shadow reads, in the
+-- event's own transaction (dispatch://INFRA-7377, R4). A trigger rather than a write in
+-- events.Broker.Append, because the release before still serves while this one starts, and it
+-- appends the same events through its own Append, which writes no history row. On events rather
+-- than on artifacts, because the row is an event's (its id, its seq, its created_at), and most of
+-- the events the shadow reads, a comment on a project document or a retirement, write no artifacts
+-- row. The events stored before this migration commits are 20261214100212's fill.
+--
+-- The selection rule, which the fill writes word for word: the when list is every type of
+-- contracts.DispatchEventTypes, because the shadow's last_seq reads each event of a project
+-- document whatever its type, so a type added to the log later needs a migration that replaces
+-- this trigger and fills that type (asof's TestAHistoryRowCommitsWithItsWrite names it until
+-- then). The function's guard selects the events the shadow reads: an event of a project document
+-- (last_seq, and such a document's retirement), a rename of any owner (the name), and a retirement
+-- on an issue (the role of an issue's document). It reads `is not true`, because a predicate over
+-- the nullable owner columns can be null, which `if not (…)` would let through and the fill's
+-- `where` leaves out.
+--
+-- A plain trigger after each insert, not a constraint trigger deferred to the commit as
+-- 20261117100015's events_session_title is: that one defers for its row lock on session_titles,
+-- which a second write of the same session waits on, and this one inserts the row of a new event's
+-- id, which no other writer waits on. At the insert it also reads each event as that event left it.
+--
+-- The function sets no lock_timeout, which would last for the rest of the writer's transaction.
+-- Only a function and a trigger, so the migration holds the lock of events alone: create trigger
+-- takes SHARE ROW EXCLUSIVE on events, which waits for the transactions that have inserted an event
+-- and holds back new inserts for as long as it waits, under the runner's five-second bound.
+create or replace function public.artifacts_history_capture() returns trigger language plpgsql as $$
+begin
+  if (new.artifact_id is not null or new.type = 'artifact.renamed' or (new.issue_key is not null and new.type = 'document.retired')) is not true then return null; end if;
+  insert into public.artifacts_history (event_id, event_seq, created_at, kind, issue_key, artifact_id, document_id, previous_name, role)
+  values (new.id, new.seq, new.created_at, new.type, new.issue_key, new.artifact_id,
+          case new.type when 'artifact.renamed' then (new.payload->'artifact'->>'id')::uuid
+                        when 'document.retired' then (new.payload->>'artifact_id')::uuid end,
+          case when new.type = 'artifact.renamed' then new.payload->>'previous_name' end,
+          case when new.type = 'document.retired' then new.payload->>'role' end);
+  return null;
+end;
+$$;
+create trigger artifacts_history_capture after insert on public.events for each row
+  when (new.type in (
+    'architecture.sync_failed', 'architecture.synced', 'artifact.approved',
+    'artifact.changes_requested', 'artifact.created', 'artifact.human_edited', 'artifact.removed',
+    'artifact.renamed', 'artifact.restored', 'artifact.version', 'ask.anchor_refreshed',
+    'ask.answered', 'ask.asked_of', 'ask.edited', 'ask.follower_added', 'ask.follower_removed',
+    'ask.handed_back', 'ask.opened', 'ask.resolved', 'ask.rewrite_failed', 'ask.rewriting',
+    'block.invalid', 'block.repaired', 'child.added', 'child.removed', 'child.status',
+    'comment.anchor_refreshed', 'comment.answered', 'comment.created', 'comment.deleted',
+    'comment.delivery', 'comment.edited', 'comment.reopened', 'comment.resolved', 'decision.kept',
+    'deploy.recorded', 'document.retired', 'handoff.recorded', 'issue.claimed', 'issue.closed',
+    'issue.created', 'issue.deployed', 'issue.pull_request_attribution_changed',
+    'issue.pull_request_closed', 'issue.released', 'issue.role_holders_changed', 'issue.updated',
+    'message.accepted', 'message.answered', 'message.created', 'message.deleted',
+    'message.delivery', 'message.edited', 'message.withdrawn', 'priority.updated',
+    'project.access_changed', 'project.controller_changed', 'project.created', 'project.updated',
+    'references.published', 'result.recorded', 'result.retracted', 'role.undelivered',
+    'settings.architecture_source.updated', 'settings.project_default_assignee.updated',
+    'settings.repo_project.updated', 'settings.spec_source.updated',
+    'subscription.remove_requested', 'subscription.removed', 'suggestion.accepted',
+    'suggestion.rejected', 'thread.follower_added', 'thread.follower_removed',
+    'user_agent_state.updated', 'user_state.updated', 'user_thread_state.updated'))
+  execute function public.artifacts_history_capture();

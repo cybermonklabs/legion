@@ -68,22 +68,36 @@ func (w world) encode(value any) []byte {
 	return encoded
 }
 
-// owner is the owner of an event as events_one_owner holds it: an issue or a project here.
+// owner is the owner of an event as events_one_owner holds it: an issue, a project document or a
+// project.
 type owner struct {
-	issue, project *string
+	issue, artifact, project *string
 }
 
 func issueOwned(key string) owner   { return owner{issue: &key} }
+func artifactOwned(id string) owner { return owner{artifact: &id} }
 func projectOwned(key string) owner { return owner{project: &key} }
+
+// eventAppender is what an event is appended through: the world's pool, or the transaction of a
+// test that decides whether the append commits.
+type eventAppender interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
 
 // event appends an event as events.Broker.QueueAppend does, in one statement: the owner's next
 // seq, read from its row, and that row's last_seq (and an issue's updated_at, by greatest())
 // moved to it. The event's created_at is at, the start of the transaction that wrote it.
 func (w world) event(o owner, kind string, actor model.Actor, payload any, at time.Time) int64 {
 	w.t.Helper()
-	args := []any{o.issue, nil, o.project, kind, w.encode(actor), w.encode(payload), at}
+	return w.eventThrough(w.database.Pool, o, kind, actor, payload, at)
+}
+
+// eventThrough is event appended through q.
+func (w world) eventThrough(q eventAppender, o owner, kind string, actor model.Actor, payload any, at time.Time) int64 {
+	w.t.Helper()
+	args := []any{o.issue, o.artifact, o.project, kind, w.encode(actor), w.encode(payload), at}
 	var id int64
-	if err := w.database.Pool.QueryRow(context.Background(), `
+	if err := q.QueryRow(context.Background(), `
 		with appended as (
 			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, created_at)
 			values ($1, $2::uuid, $3, coalesce(

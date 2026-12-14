@@ -97,8 +97,8 @@ Under a context that carries a cut the decorator binds each statement before it 
 PostgreSQL resolves the table's name to that member before the table, so the statement reads the table as it stood at the cut.
 So a read at a cut runs the filters, the joins, the order and the pages of the read at the present.
 A shadow answers the columns of its table at the cut (`asof.ShadowedTables`, `TestEveryShadowAnswersEveryColumnOfItsTable`).
-It reads `events`, the append-only tables, `post_body_history`, `schema_migrations`, and the present rows of `issues`, `issue_links`, `issue_components`, `priority_tuples`, `projects`, `project_rank_orders`, `asks`, `comments`, `messages`, `comment_deliveries`, `message_deliveries` and `artifacts`.
-It keeps a present row only where the row existed at the cut, and takes the row's values at the cut from the events where they record them.
+It reads `events`, the append-only tables, `post_body_history`, `schema_migrations`, `artifacts_history`, and the present rows of `issues`, `issue_links`, `issue_components`, `priority_tuples`, `projects`, `project_rank_orders`, `asks`, `comments`, `messages`, `comment_deliveries`, `message_deliveries` and `artifacts`.
+It keeps a present row only where the row existed at the cut, and takes the row's values at the cut from the events where they record them, or from their typed history.
 The cut is a `timestamptz` literal in each shadow, written from the parsed time and never from the text of a request.
 Each base table in a shadow is named with the schema `public`, so no shadow reads another shadow.
 `Bind` reads a statement's tokens through `internal/pgmigrate`'s transcription of PostgreSQL 18's lexer, `scan.l` (`pgmigrate.Tokens`), with `standard_conforming_strings` on: a literal, a quoted identifier and a dollar-quoted body are each one token and a comment is none, so a word inside any of them names no table.
@@ -124,6 +124,15 @@ A user that serves its purpose pool under the shared pool's decorators wraps the
 Under a context with no cut, the decorator passes each call on as the caller made it.
 A table that a read at a cut reads with no shadow is in `asof.MachineryTables`, the state of Dispatch's own machinery read as it is now, or in `asof.CutReadTables`, read under a predicate of its own that holds the read to the cut, each with its reason.
 
+The `artifacts` shadow reads `artifacts_history`, not `events`.
+Migration `20261214100012` creates that table and its indexes, with one unique `event_id` and no foreign key.
+Migration `20261214100112` installs an immediate `AFTER INSERT` trigger on `events`, so the release before records history too while the release rolls.
+Its type list is every type of `contracts.DispatchEventTypes`: besides renames and retirements, every event owned by a project document can advance its `last_seq`.
+Its function writes `artifacts_history` alone; `20261214100212` fills earlier events under the same type list and owner predicate, keeping rows the trigger already wrote.
+The reader still reads present documents and their retirement marks: a removed document is absent at every cut, and the role stays null after its first retirement even if a rollback restored it.
+The frozen-oracle tests in `asof/history*_test.go` compare every column at the event and row-time boundaries, across writes before, after and around the trigger and fill.
+
+
 **Each purpose pool is declared by the package that uses it.**
 A purpose pool is a pool of its own beside the shared pool, for work that must not wait for the shared pool's connections, or must not hold one of them for long.
 Its user declares it (`Purpose`: its name, its size, the floor a test process's connection budget keeps it at, and the `application_name` its connections give `pg_stat_activity`) beside the argument for each number, and opens it through a `PurposePool`, the one way `store` opens one.
@@ -138,14 +147,14 @@ It declares the events outbox's (`outbox.PoolPurpose`) where it builds the outbo
 `cmd/dispatch` sums what a serving process opens (`connectionsPerProcess`): the shared pool, every purpose pool but the listener pool, the registry's own connection (`processes.RegistryPoolSize`) and the connections that the listener pool dials and hands off (`pglisten.ListenerConnections`); `testlimits.ConnectionsPerProcess` states that sum for the test suites and `envoy-infra`, and a test of `cmd/dispatch` holds the two equal.
 A test process given `DISPATCH_TEST_POOL_BUDGET` opens its pools at the sizes a `Budget` gives them (`NewBudget`): every pool the budget scales starts at its floor, and the connections left are shared in proportion to what each pool gives up from its production size; `Open` takes the shared pool's size from it (`WithBudget`), and each user opens its own at `Budget.Of` of its `Purpose`.
 
-**Thirteen indexes on `events` serve the reads at a cut.**
+**The event indexes serve payload shadows and other reads at a cut.**
 Each index is a migration of its own, marked `-- pgmigrate:non-transactional`, holding one `CREATE INDEX CONCURRENTLY IF NOT EXISTS`.
 The build takes `SHARE UPDATE EXCLUSIVE` on `events`, which no ordinary read or write of `events` waits on.
 Each header names the read that it serves and the size of the index on a copy of production's event log; the headers of `events_issue_parent` and `events_issue_blocked_by` give instead the size and the build time of the index on the database `cmd/dispatch-seed` writes at `--scale 1`, since neither was measured on production.
 The predicate of each partial index that serves a shadow matches the shadow's list of types because the planner uses a partial index only when the read's condition implies its predicate.
 `asof.TestEachEventIndexNamesTheTypesItsShadowReads` compares the type list of each index whose predicate is `type in (…)` or `type not in (…)` with its shadow's list.
 `events_created_at` has no predicate, and the predicates of `events_artifact_renamed` and `events_repo_project` each name one type.
-`asof.TestTheShadowsUseTheirIndexes` checks that each of the thirteen indexes appears in the plan of the read it serves.
+`asof.TestTheShadowsUseTheirIndexes` checks that the indexes still serving shadows appear in the plans of those reads; typed-history reads use their history table's indexes.
 A build that fails leaves an invalid index, which the planner does not use, and the next boot drops it and builds it again.
 Reads at a cut stay correct until then, and slower.
 
@@ -181,7 +190,7 @@ Reads at a cut stay correct until then, and slower.
 
 - `20261120140006_events_ask_follower`, `((payload->>'ask_id'), id) include (created_at)` over `asof.AskFollowerTypes`: the follows and unfollows of an ask at the cut (the `ask_followers` shadow).
 
-- `20261120140007_events_artifact_renamed`, `((payload->'artifact'->>'id'), id)` over `artifact.renamed`: the name of a document at the cut, the `previous_name` of its first rename after the cut (the `artifacts` shadow).
+- `20261120140007_events_artifact_renamed`, `((payload->'artifact'->>'id'), id)` over `artifact.renamed`, serves no read in this build. The `artifacts` shadow now reads the same name from `artifacts_history_renamed`; the old index stays for the preceding build during a rolling release.
 
 - `20261130142333_events_artifact_deleted`, `((payload->'artifact'->>'id'), id)` over `asof.ArtifactDeletedTypes`: the deleted mark of a document at the cut, the time and the actor of its newest `artifact.removed` at or before the cut where no `artifact.restored` follows it (the `artifact_deletions` shadow).
 

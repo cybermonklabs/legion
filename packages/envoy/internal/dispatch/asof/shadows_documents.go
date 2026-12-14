@@ -9,15 +9,15 @@ import "slices"
 // (artifactDeletionsShadow), which a statement that reads the mark joins.
 //   - name: the previous_name of the first artifact.renamed after the cut, which records the
 //     name the correction replaced (renameArtifact, api/artifact_rename.go); else the row's. The
-//     rename names the document in its payload (artifact.id), by which events_artifact_renamed
-//     keys it.
+//     rename names the document in its payload (artifact.id), which artifacts_history keeps as
+//     document_id and artifacts_history_renamed keys.
 //   - last_seq: the newest seq of the document's own events at the cut, as the append sets it; 0
 //     for a document whose events are its issue's.
 //   - role: the row's if it was never retired. At or after its first retirement it is null,
 //     even if a later rollback upload has set a role. Before the first retirement the shadow
 //     reads the role recorded by that document.retired event, its owner's first for the
 //     document by seq, which each owner's read finds at its first match in its index
-//     (documentRetiredOnOwner).
+//     (artifactHistoryRetiredOnOwner).
 //   - Every other column: the row's. No write changes slug, kind, is_primary, created_by,
 //     project_key, ref_key or session_id.
 //
@@ -31,27 +31,40 @@ func artifactsShadow(cut string) string {
 		a.issue_key as issue_key,
 		a.slug as slug,
 		coalesce((
-			select r.payload->>'previous_name' from public.events r
-			where r.type = 'artifact.renamed' and r.payload->'artifact'->>'id' = a.id::text
+			select r.previous_name from public.artifacts_history r
+			where r.kind = 'artifact.renamed' and r.document_id = a.id
 				and r.created_at > ` + cut + `
-			order by r.id limit 1), a.name) as name,
+			order by r.event_id limit 1), a.name) as name,
 		a.kind as kind,
 		a.is_primary as is_primary,
 		a.created_by as created_by,
 		a.created_at as created_at,
 		a.project_key as project_key,
 		a.ref_key as ref_key,
-		coalesce((select e.seq from public.events e where e.artifact_id = a.id and e.created_at <= ` + cut + `
-			order by e.seq desc limit 1), 0) as last_seq,
+		coalesce((select e.event_seq from public.artifacts_history e where e.artifact_id = a.id and e.created_at <= ` + cut + `
+			order by e.event_seq desc limit 1), 0) as last_seq,
 		a.session_id as session_id,
 		case
 			when retirement.artifact_id is null then a.role
 			when retirement.retired_at <= ` + cut + ` then null
-			else (select nullif(e.payload->>'role', '') from ` + documentRetiredOnOwner("", "seq") + `
-				order by e.seq limit 1) end as role
+			else (select nullif(e.role, '') from ` + artifactHistoryRetiredOnOwner() + `
+				order by e.event_seq limit 1) end as role
 	from public.artifacts a
 	left join public.artifact_retirements retirement on retirement.artifact_id = a.id
 	where a.created_at <= ` + cut
+}
+
+// Each arm stops at its owner's first retirement. The outer order and limit preserve the merge
+// of those ordered probes, rather than a bitmap read of every event of the owner.
+func artifactHistoryRetiredOnOwner() string {
+	arm := func(owner string) string {
+		return `(select * from public.artifacts_history
+				where ` + owner + ` and kind = 'document.retired' and document_id = a.id
+				order by event_seq limit 1)`
+	}
+	return `(` + arm(`issue_key = a.issue_key`) + `
+			union all
+			` + arm(`a.issue_key is null and artifact_id = a.id`) + `) e`
 }
 
 // artifactDeletedTypes are the events that mark a document deleted and live again: its delete's

@@ -38,6 +38,11 @@ go_test(
         "cut_test.go",
         "decorator_test.go",
         "events_shadow_test.go",
+        "history_artifacts_test.go",
+        "history_harness_test.go",
+        "history_oracle_artifacts_test.go",
+        "history_oracle_test.go",
+        "history_test.go",
         "indexes_test.go",
         "issue_needs_test.go",
         "payload_shapes_test.go",
@@ -56,6 +61,7 @@ go_test(
     # input of the test's action holds that server's state, so no pass of it is reused.
     tags = ["external"],  # keep
     deps = [
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/prioritystore",
