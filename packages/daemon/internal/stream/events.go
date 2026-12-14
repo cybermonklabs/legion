@@ -99,6 +99,9 @@ type ToolStep struct {
 // Outcome is minted here for a prompt that ran no turn, from the result's machine-readable code
 // (PromptRefusalOutcome), never its words: runtime.OutcomeAgentBusy where the code says the agent
 // was busy, else runtime.OutcomeNoTurnRun. A result whose prompt ran a turn carries none.
+//
+// TurnSequence is the frame's (shimwire.PromptResult.TurnSequence): the sequence of the turn
+// report that names the prompt's turn, 0 where none does.
 type PromptResult struct {
 	Claim        claim.Token
 	DeliveryID   string
@@ -111,6 +114,7 @@ type PromptResult struct {
 	Model        string
 	Code         string
 	Outcome      runtime.Outcome
+	TurnSequence uint64
 }
 
 // LateRefusal is OMP answering `{success:false}` for a prompt it had already answered

@@ -129,7 +129,8 @@ The rules the legs keep under Bazel:
   the flags are the unit's and no leg's own.
 - **ci-ok reads the legs through the caller.** It needs `.github/workflows/ci.yaml#daemon-go`,
   whose result GitHub makes out of every job of this file, legs included.
-  The producers run independently; only the stable memory-guard and held-merge-close case proofs wait for the plain legs.
+  The producers run independently; only the stable memory-guard, workflow-regression and
+  held-merge-close case proofs wait for the plain legs.
   Each judges the selected legs' artifacts and every case its declaration in
   `.github/ci/stable-proofs.json` requires, without running tests again, and refuses a producer
   matrix whose result is not success.
@@ -138,7 +139,7 @@ The rules the legs keep under Bazel:
   A leg whose runner is lost never reaches that step, and a leg that fails while its group is
   behind the front posts nothing; in both cases ci.yaml's ci-ok job carries the failing verdict
   at the end of the run.
-  Neither stable proof has a report step of its own, matching the component-input proof's convention.
+  The stable proofs have no report step of their own, matching the component-input proof's convention.
 
 What it costs:
 
@@ -206,8 +207,8 @@ Those cases cover the owning architect's done on a merged child held with its ta
 The proof selects no tests and runs none a second time.
 
 Each leg of `daemon-go-legs` reads the same configured plan through `.github/actions/ci-unit-result` in plan mode.
-The `held_merge_close` output reports whether that plan selected the proof's target; the separate `memory_guard_kill_retry` output reports the memory-guard proof's plan state.
-A run whose `changes` job failed has no configured plan to read, so both plan steps read none and both proof jobs stay skipped while the producers run on all their legs.
+The `held_merge_close` output reports whether that plan selected the proof's target; the separate `memory_guard_kill_retry` and `workflow_regression` outputs report the memory-guard and workflow-regression proofs' plan states.
+A run whose `changes` job failed has no configured plan to read, so all three plan steps read none and all three proof jobs stay skipped while the producers run on all their legs.
 An unreadable or invalid plan under successful `changes`, including `planner_failed` not set to `false`, fails the producer.
 
 On a pull request, the planner omits the legs that `.github/ci/pull-request-held-back.json` holds back.
@@ -221,5 +222,5 @@ The job posts no separate check run: its native job result is the proof, and the
 
 `.github/scripts/ci-ok.test.sh` recognizes an evidence-only consumer by its evaluator, proof, dependency and plan condition.
 It holds no unit, waits for one producer in its file, and runs on `!cancelled() && needs.<producer>.outputs.<output> == 'planned'`, where that output is the producer's plan state for the proof it evaluates.
-Its steps may only check out the repository and run the evaluator with that proof, the caller's changes and that producer's result.
+Its steps may only check out the repository and, as its last step, run the evaluator with that proof, the caller's changes and that producer's result.
 

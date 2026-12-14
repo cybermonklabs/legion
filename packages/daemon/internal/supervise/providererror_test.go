@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 // providerErrorTaskText is the work the cases below give the claim, so a prompt's own sentence is
@@ -98,6 +99,126 @@ func TestAProviderErrorTurnKeepsItsTaskAndSendsItAgainOnAGrowingLadder(t *testin
 	if state := h.state(); state != StateWorking {
 		t.Fatalf("the claim is %s after eight provider errors, want it still working its task", state)
 	}
+}
+
+// The Claude Code bridge numbers a prompt's result with its turn report's sequence
+// (StreamPromptResult.TurnSequence), and the daemon orders the result by it against the reports it
+// already holds. An errorless result, completed or aborted, whose turn ended before another turn's
+// refusal ends no run that refusal is part of, and an error result whose turn ended before another
+// turn's clean report adds nothing to the run when the daemon already holds that report, and counts
+// like any other when it arrives first, while its task is still kept on its own retry count. A
+// result numbered after the other report, or naming none as every Oh My Pi result does, ends or
+// counts the run.
+func TestAPromptResultIsOrderedByItsTurnReport(t *testing.T) {
+	const completed = shimwire.PromptStatusCompleted
+	for _, tc := range []struct {
+		name          string
+		status        string
+		reportRefused bool
+		turnSequence  uint64
+		resultFirst   bool
+		wantRun       int
+	}{
+		{"clean before a later refusal, the refusal first", completed, true, 1, false, 1},
+		{"clean before a later refusal, the result first", completed, true, 1, true, 1},
+		{"aborted before a later refusal, the refusal first", "aborted", true, 1, false, 1},
+		{"clean after the refusal", completed, true, 3, false, 0},
+		{"clean naming no report", completed, true, 0, false, 0},
+		{"error after the clean report", "error", false, 3, false, 1},
+		{"error naming no report", "error", false, 0, false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := workingClaim(t)
+			result := StreamPromptResult{Claim: h.token, AgentInvoked: true, DeliveryID: h.pending().ID, Status: tc.status,
+				TurnSequence: tc.turnSequence}
+			if tc.status == "error" {
+				result.Error, result.HTTPStatus = "overloaded_error", 529
+			}
+			answer := func() {
+				h.mustQuiet(StreamTurnEnd{Claim: h.token})
+				h.must(result)
+			}
+			status := 0
+			if tc.reportRefused {
+				status = 529
+			}
+			if tc.resultFirst {
+				answer()
+				h.pluginTurn(2, tc.reportRefused, status)
+			} else {
+				h.pluginTurn(2, tc.reportRefused, status)
+				answer()
+			}
+			if live, stored := h.claim().ProviderErrorRun, h.store.load(h.token).ProviderErrorRun; live != tc.wantRun || stored != tc.wantRun {
+				t.Fatalf("provider-error run live=%d stored=%d, want %d", live, stored, tc.wantRun)
+			}
+			if tc.status == "error" {
+				if p := h.claim().Pending; p == nil || p.ProviderErrorRetries != 1 {
+					t.Fatalf("the failed prompt's task is %+v, want it kept with one send counted", p)
+				}
+			} else if p := h.claim().Pending; p != nil {
+				t.Fatalf("the prompt's task is %+v, want it retired", p)
+			}
+		})
+	}
+}
+
+// An error result numbered before another turn's clean report counts in no run when the daemon
+// already holds that clean report, and counts like any other when it arrives first. Either way its
+// task keeps its own effect: one that can clear is recorded, kept with one send counted and sent
+// again on the ladder, and one that cannot fails the claim.
+func TestAnErrorResultBeforeACleanReportKeepsItsTasksOwnEffect(t *testing.T) {
+	const keptLine = "supervise: the turn this task's prompt ran ended in a provider error; the task is kept and sent again"
+	for _, resultFirst := range []bool{false, true} {
+		name := map[bool]string{false: "clean report first", true: "error result first"}[resultFirst]
+		t.Run(name, func(t *testing.T) {
+			h := workingClaim(t)
+			numbered := StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529, Status: "error", TurnSequence: 1}
+			if resultFirst {
+				h.errorTurn(numbered)
+				h.pluginTurn(2, false, 0)
+			} else {
+				h.pluginTurn(2, false, 0)
+				h.errorTurn(numbered)
+			}
+			if live, stored := h.claim().ProviderErrorRun, h.store.load(h.token).ProviderErrorRun; live != 0 || stored != 0 {
+				t.Fatalf("provider-error run live=%d stored=%d, want 0", live, stored)
+			}
+			if p := h.pending(); p.ProviderErrorRetries != 1 {
+				t.Fatalf("the task is %+v, want it kept with one send counted", p)
+			}
+			lines := h.records.of(keptLine)
+			if len(lines) != 1 {
+				t.Fatalf("%d records of %q, want 1", len(lines), keptLine)
+			}
+			if status, ok := lines[0].attr("httpStatus"); !ok || status.Int64() != 529 {
+				t.Fatalf("the recorded error's status is %v (%v), want 529", status, ok)
+			}
+			// The error counts only when it reaches the daemon before the clean report.
+			wantRun := map[bool]int64{false: 0, true: 1}[resultFirst]
+			if run, ok := lines[0].attr("providerErrorRun"); !ok || run.Int64() != wantRun {
+				t.Fatalf("the error was recorded at provider-error run %v (%v), want %d", run, ok, wantRun)
+			}
+			if message := h.climbs(1, promptRetryFirst); !strings.HasSuffix(message, providerErrorTaskText) {
+				t.Fatalf("after %s the claim sent %q, want the task again", promptRetryFirst, message)
+			}
+			if state := h.state(); state != StateWorking {
+				t.Fatalf("the claim is %s, want working", state)
+			}
+		})
+	}
+	t.Run("cannot clear", func(t *testing.T) {
+		h := workingClaim(t)
+		h.pluginTurn(2, false, 0)
+		h.errorTurn(StreamPromptResult{Error: "invalid_request_error", HTTPStatus: 400, Status: "error", TurnSequence: 1})
+		h.wantState(StateFailed)
+		if live := h.claim().ProviderErrorRun; live != 0 {
+			t.Fatalf("provider-error run %d, want 0: the error is numbered before the clean report", live)
+		}
+		if failure := h.claim().Failure; !strings.Contains(failure, "HTTP 400") {
+			t.Fatalf("the claim's failure is %q, want it to name HTTP 400", failure)
+		}
+	})
 }
 
 // promptRetryDelay is read by nothing else, and the step it is asked for comes from a persisted

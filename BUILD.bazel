@@ -41,13 +41,13 @@ load("//bazel/sh:defs.bzl", "step_test")
 # gazelle:exclude .github/scripts
 gazelle(name = "gazelle")
 
-# The pins no rule reads as a label: every test target holds them through its macro.
+# The Bazel version no rule reads as a label: every test target holds it through its macro, and a
+# test that runs in the checkout finds the checkout where its runfile links to
+# (bazel/sh/checkout.sh). .bazelrc is not a pin: .github/actions/bazel-test hashes its option lines
+# into every test's key, and only a test that reads the whole tree (//:tree) holds the file.
 filegroup(
     name = "bazel_pins",
-    srcs = [
-        ".bazelrc",
-        ".bazelversion",
-    ],
+    srcs = [".bazelversion"],
     visibility = ["//visibility:public"],
 )
 
@@ -1056,6 +1056,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/legionfacts:all_files",
         "//packages/envoy/internal/dispatch/legionfacts/independent:all_files",
         "//packages/envoy/internal/dispatch/legionfacts/independent/cmd:all_files",
+        "//packages/envoy/internal/dispatch/memorybudget:all_files",
         "//packages/envoy/internal/dispatch/mergebot:all_files",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:all_files",
         "//packages/envoy/internal/dispatch/mergebot/mergebotstore:all_files",

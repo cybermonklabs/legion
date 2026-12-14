@@ -158,7 +158,9 @@ type comparisonReader struct {
 	at             string
 	repos          map[string]repositoryAnswer
 	defaults       map[string]defaultBranchAnswer
-	bases          map[[3]string]comparison
+	bases          map[comparisonKey]comparison
+	issueHeads     map[string][]delivery.AttributedHead
+	partBranches   map[string]model.CheckBranchSet
 	headGeneration uint64
 	linkedBases    map[[3]string]comparison
 	linkedMerges   map[string]linkedMergesAnswer
@@ -232,6 +234,12 @@ type comparisonReader struct {
 	completionMark uint64
 }
 
+// An empty branches key means a whole-issue check for before_merge comparisons, and an empty repo
+// key a check that names no repository in `ci_repo` (ciRepoScope).
+type comparisonKey struct {
+	issue, when, branches, repo string
+}
+
 // noCommitNamed is the `at` of a read that named no commit, which is every read but the one a
 // reader pins to a commit of its own.
 const noCommitNamed = ""
@@ -285,6 +293,7 @@ type comparison struct {
 	mergeUnread  string
 	subjects     []headSubject
 	unordered    bool
+	headReadErr  error
 	ci           map[ciHeadKey]*model.CheckCI
 	live         bool
 	program      string
@@ -353,7 +362,9 @@ func newComparisonReader(ctx context.Context, s *server, at string) *comparisonR
 	reader := &comparisonReader{
 		server: s, readOnly: readOnlyCredential(ctx) != nil, at: at, repos: map[string]repositoryAnswer{},
 		defaults:     map[string]defaultBranchAnswer{},
-		bases:        map[[3]string]comparison{},
+		bases:        map[comparisonKey]comparison{},
+		issueHeads:   map[string][]delivery.AttributedHead{},
+		partBranches: map[string]model.CheckBranchSet{},
 		linkedBases:  map[[3]string]comparison{},
 		linkedMerges: map[string]linkedMergesAnswer{},
 		mergeSets:    map[[2]string]mergeSet{},
@@ -501,13 +512,11 @@ func checkWordsMoved(check *displaymodel.CheckBlock, result *displaymodel.CheckR
 	return check.SHA256 != result.CheckSHA256 && check.Version != result.CheckVersion
 }
 
-// comparedWith is the bases of one check, read once per issue, `when` and repository scope: two
-// `before_merge` checks of one issue compare with the same heads, and two `default_branch` checks
-// with the same branch. Every head GitHub had to be asked for is in that memo before the first
-// check is answered (learn), so the two checks name one list and not two.
+// comparedWith returns a check's bases, memoized by issue, when, repository scope and, for a
+// before_merge check, its branch scope.
 //
-// The scope is the repository a check names in `ci_repo`, lower-cased (ciRepoScope), or ""
-// where it names none. Ordinary and CI-derived checks share this applicability rule and memo.
+// The repository scope is the repository a check names in `ci_repo`, lower-cased (ciRepoScope),
+// or "" where it names none. Ordinary and CI-derived checks share this applicability rule and memo.
 //
 // A reader that named a commit is answered that commit and nothing else, for every check of
 // the issue and whatever its `when`, and no read of GitHub is made for it.
@@ -516,7 +525,7 @@ func (c *comparisonReader) comparedWith(ctx context.Context, check displaymodel.
 		return comparison{bases: []model.CheckBasis{{Kind: model.CheckBasisNamed, Commit: c.at}}}
 	}
 	scope := ciRepoScope(check)
-	key := [3]string{check.IssueKey, check.When, scope}
+	key := comparisonKeyFor(check, scope)
 	for {
 		if c.headGeneration != c.fills.generation {
 			c.clearHeadComparisons()
@@ -525,7 +534,7 @@ func (c *comparisonReader) comparedWith(ctx context.Context, check displaymodel.
 		compared, held := c.bases[key]
 		if !held {
 			if check.When == docs.CheckWhenBeforeMerge {
-				compared = c.headBases(ctx, check.IssueKey, scope)
+				compared = c.headBases(ctx, check, scope)
 			} else {
 				compared = c.branchBases(ctx, check)
 			}
@@ -544,6 +553,7 @@ func (c *comparisonReader) comparedWith(ctx context.Context, check displaymodel.
 // clearHeadComparisons keeps every head-derived memo on the same learned head generation.
 func (c *comparisonReader) clearHeadComparisons() {
 	clear(c.bases)
+	clear(c.issueHeads)
 	clear(c.linkedBases)
 	clear(c.linkedMerges)
 	clear(c.mergeSets)
@@ -724,13 +734,9 @@ func (c *comparisonReader) nothingReason(ctx context.Context, issueKey string) s
 //
 // It is what stops a result recorded at a commit before any pull request carried it from
 // standing at no basis for ever (dispatch://INFRA-1240). It runs over the whole document
-// before any check is answered, so every `before_merge` check of one issue names the same
-// list of heads: a head one check's result taught Dispatch is a basis the sibling check is
-// read against too, whichever came first in the document. It runs before any check CI proves
-// is derived, too (deriveCIResults), which reads the issue's newest pull request head after it
-// (delivery.NewestPullRequestHead): a head learned here is the head such a check is derived at, as it
-// is another check's basis. The checks' results it reads are the recorded ones, since a derived
-// result is at that newest head and has nothing left to learn.
+// before any check is answered, so a head learned from one check's result can be
+// a basis of another check or make a whole-issue check not yet due. CI derives
+// only after learning has finished.
 //
 // A reader that named a commit asks GitHub nothing at all, and learns nothing here.
 //
@@ -744,6 +750,7 @@ func (c *comparisonReader) learn(ctx context.Context, checks []displaymodel.Chec
 	if c.at != noCommitNamed {
 		return
 	}
+	c.learnPartBranches(checks)
 	reads := c.prefetchCommitPulls(ctx, checks)
 	if c.server.resultsPrefetched != nil {
 		c.server.resultsPrefetched()
@@ -948,7 +955,7 @@ func (c *comparisonReader) commitStands(
 		// A comparison left unread is answered below, whether or not it named a basis, so its
 		// unknown answer can name the linked repository whose discovery failed.
 		switch compared.reason {
-		case model.ReasonNoPullRequestOrBranch, model.ReasonNotMerged:
+		case model.ReasonNoPullRequestOrBranch, model.ReasonNotMerged, model.ReasonNoPullRequestOnBranches, model.ReasonNotYetDue:
 			return model.ResultCommitStands{Answer: model.CommitOtherCommit}
 		case model.ReasonRepositoryUnreadable, model.ReasonReadFailed:
 			return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: compared.reason}
