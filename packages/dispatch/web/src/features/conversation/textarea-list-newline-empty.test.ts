@@ -1612,12 +1612,13 @@ for (const [before, carets, after, items, [kept, typed, checked]] of [
 // the item as at the start of those words: the item keeps its marker line, empty, and the new
 // item, the next of its list, takes the words on its own marker line with the caret before them,
 // so the words typed there join the first word, as the editor's do. A number counts on, and a
-// wider one moves the item's later lines right with it. A task's box alone on the marker line goes
-// to the new item with the words, at the start of those words too, and the item left is a plain
-// empty item, as the editor stores it: one that opens right after a paragraph, which an empty item
-// cannot interrupt, gets a blank line before it, and a line of markers it ends, which would read as
-// a thematic break, takes the other bullet. GFM reads the editor's items and words after the key
-// (`items`) and once `Zed` is typed at the caret (`typed`). `|` marks the caret after the key.
+// wider one moves the item's later lines right with it. Where the empty item left opens right after
+// a paragraph, which an empty item cannot interrupt, a blank line goes before it, and where it ends
+// a line of markers that would read as a thematic break, its list takes the other bullet. A task's
+// box alone on the marker line stays there, with the item's lines, and a new unchecked empty task
+// goes above them, as above a kept box, with the caret at the start of the words.
+// GFM reads the editor's items and words after the key (`items`) and once `Zed` is typed at the
+// caret (`typed`). `|` marks the caret after the key.
 for (const [before, carets, after, items, typed] of [
   [
     "- Zero\n  - Alpha\n  - \n    more\n    even\n- Bravo",
@@ -1709,18 +1710,18 @@ for (const [before, carets, after, items, typed] of [
   [
     "- [ ] Zero\n  - [ ] Alpha\n  - [x] \n    more\n    even\n- [x] Bravo",
     [25, 28, 30, 33, 38],
-    "- [ ] Zero\n  - [ ] Alpha\n  - \n  - [x] |more\n    even\n- [x] Bravo",
+    "- [ ] Zero\n  - [ ] Alpha\n  - [ ] \n  - [x] \n    |more\n    even\n- [x] Bravo",
     [
       ["Zero", null, 1, false],
       ["Alpha", "Zero", 2, false],
-      ["", "Zero", 2, null],
+      ["[ ]", "Zero", 2, null],
       ["more\neven", "Zero", 2, true],
       ["Bravo", null, 1, true],
     ],
     [
       ["Zero", null, 1, false],
       ["Alpha", "Zero", 2, false],
-      ["", "Zero", 2, null],
+      ["[ ]", "Zero", 2, null],
       ["Zedmore\neven", "Zero", 2, true],
       ["Bravo", null, 1, true],
     ],
@@ -1728,69 +1729,69 @@ for (const [before, carets, after, items, typed] of [
   [
     "- [x]\n  words",
     [0, 5, 8],
-    "- \n- [x] |words",
+    "- [ ] \n- [x]\n  |words",
     [
-      ["", null, 1, null],
+      ["[ ]", null, 1, null],
       ["words", null, 1, true],
     ],
     [
-      ["", null, 1, null],
+      ["[ ]", null, 1, null],
       ["Zedwords", null, 1, true],
     ],
   ],
   [
     "- [ ]\n  words",
     [0, 5],
-    "- \n- [ ] |words",
+    "- [ ] \n- [ ]\n  |words",
     [
-      ["", null, 1, null],
+      ["[ ]", null, 1, null],
       ["words", null, 1, false],
     ],
     [
-      ["", null, 1, null],
+      ["[ ]", null, 1, null],
       ["Zedwords", null, 1, false],
     ],
   ],
   [
     "Para\n- [ ]\n  words",
     [5, 10, 13],
-    "Para\n\n- \n- [ ] |words",
+    "Para\n- [ ] \n- [ ]\n  |words",
     [
-      ["", null, 1, null],
+      ["[ ]", null, 1, null],
       ["words", null, 1, false],
     ],
     [
-      ["", null, 1, null],
+      ["[ ]", null, 1, null],
       ["Zedwords", null, 1, false],
     ],
   ],
   [
     "- - - [ ]\n      words",
     [9, 16],
-    "- - * \n    * [ ] |words",
+    "- - - [ ] \n    - [ ]\n      |words",
     [
       ["", null, 1, null],
       ["", "", 2, null],
-      ["", "", 3, null],
+      ["[ ]", "", 3, null],
       ["words", "", 3, false],
     ],
     [
       ["", null, 1, null],
       ["", "", 2, null],
-      ["", "", 3, null],
+      ["[ ]", "", 3, null],
       ["Zedwords", "", 3, false],
     ],
   ],
   [
     "   - [ ]\n\t- -\n      1)\n   b\n      code\n\t1)",
     [0, 8],
-    "   - \n   - [ ] |- -\n      1\\)\n   b\n      code\n\t1\\)",
+    "   - [ ] \n   - [ ]\n\t|- -\n      1\\)\n   b\n      code\n\t1\\)",
     [
-      ["", null, 1, null],
+      ["[ ]", null, 1, null],
       ["- -\n1)\nb\ncode\n1)", null, 1, false],
     ],
     [
-      ["", null, 1, null],
+      ["[ ]", null, 1, null],
       ["Zed- -\n1)\nb\ncode\n1)", null, 1, false],
     ],
   ],
@@ -1818,16 +1819,16 @@ test("the newline key preserves lazy marker words in a moved task's child", () =
   ]);
   const { caret, text } = pressedNewline(before, 9);
   const items = [
-    ["", null, 1, null],
+    ["[ ]", null, 1, null],
     ["-", null, 1, false],
     ["-", "-", 2, null],
     ["", "-", 2, null],
   ] as const;
-  expect(caret).toBe(25);
+  expect(caret).toBe(29);
   expect(gfmItems(text)).toEqual(items);
   expect(itemRuns(text)).toEqual(plainRuns(items));
   const typed = [
-    ["", null, 1, null],
+    ["[ ]", null, 1, null],
     ["Zed-", null, 1, false],
     ["-", "Zed-", 2, null],
     ["", "Zed-", 2, null],
@@ -1987,12 +1988,12 @@ for (const [before, carets, after, items, typed] of [
 }
 
 // Before words that open on the next line GFM reads `[X]` alone as a checked task's box, as the
-// editor's parser does, so the newline key on its marker line splits the item at the start of
-// those words as for `[x]`: the box goes with them, and the item left is a plain empty item.
+// editor's parser does, so the newline key on its marker line keeps it as for `[x]`: the item keeps
+// its lines, under a new unchecked empty task.
 test("the newline key on an uppercase box before words on the next line keeps it a task's box", () => {
-  expect(pressNewline("- [X]\n  words", 0)).toEqual({ caret: 9, text: "- \n- [X] words" });
-  expect(gfmItems("- \n- [X] words")).toEqual([
-    ["", null, 1, null],
+  expect(pressNewline("- [X]\n  words", 0)).toEqual({ caret: 15, text: "- [ ] \n- [X]\n  words" });
+  expect(gfmItems("- [ ] \n- [X]\n  words")).toEqual([
+    ["[ ]", null, 1, null],
     ["words", null, 1, true],
   ]);
 });

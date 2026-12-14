@@ -47,3 +47,61 @@ for (const [family, before, at, parent, depth, checked] of [
     expect(result.text.slice(result.caret).replace(/^[\s>]+/, "")).toMatch(/^more/);
   });
 }
+
+// A task's box that ends its marker line before the item's words on the next line is kept too:
+// Enter on that line or at the start of those words writes a new unchecked empty task above the
+// item, whose lines stay as they were, and the caret ends at the start of its words (the nested
+// row is in `textarea-list-newline-empty.test.ts`). `|` marks the caret after the key.
+for (const [before, carets, after, items, typed] of [
+  [
+    "- z\n- [ ]\n  more",
+    [4, 5, 9, 12],
+    "- z\n- [ ] \n- [ ]\n  |more",
+    [
+      ["z", null, 1, null],
+      ["[ ]", null, 1, null],
+      ["more", null, 1, false],
+    ],
+    [
+      ["z", null, 1, null],
+      ["[ ]", null, 1, null],
+      ["Zedmore", null, 1, false],
+    ],
+  ],
+  [
+    "9. [ ]\n   more\n   even",
+    [0, 7],
+    "9. [ ] \n10. [ ]\n    |more\n    even",
+    [
+      ["[ ]", null, 1, null],
+      ["more\neven", null, 1, false],
+    ],
+    [
+      ["[ ]", null, 1, null],
+      ["Zedmore\neven", null, 1, false],
+    ],
+  ],
+  [
+    "> - [ ]\n>   more",
+    [2, 7],
+    "> - [ ] \n> - [ ]\n>   |more",
+    [
+      ["[ ]", null, 1, null],
+      ["more", null, 1, false],
+    ],
+    [
+      ["[ ]", null, 1, null],
+      ["Zedmore", null, 1, false],
+    ],
+  ],
+] as const) {
+  for (const at of carets) {
+    test(`the newline key before a box that ends its marker line keeps the item under a new empty task: ${JSON.stringify(before)} at ${at}`, () => {
+      const caret = after.indexOf("|");
+      const text = after.replace("|", "");
+      expect(pressedNewline(before, at)).toEqual({ caret, text });
+      expect(gfmItems(text)).toEqual(items);
+      expect(gfmItems(typeZed(text, caret))).toEqual(typed);
+    });
+  }
+}

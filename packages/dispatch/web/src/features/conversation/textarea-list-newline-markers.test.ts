@@ -266,8 +266,8 @@ for (const [before, at, after, caret, items, typed] of [
   [
     "q\n-\t1. 2) b",
     2,
-    "q\n\n-\t\n-   1. 2\\) b",
-    10,
+    "q\n\n- \n-\t1. 2\\) b",
+    8,
     [
       ["", null, 1, null],
       ["", null, 1, null],

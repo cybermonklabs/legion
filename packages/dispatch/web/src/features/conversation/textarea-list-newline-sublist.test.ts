@@ -48,8 +48,8 @@ for (const [family, beforeHead, newMarker, at, innerIndent, numKidIndent, bulKid
             : kind === "num"
               ? "      "
               : "     ";
-        const after = `${beforeHead}\n${newMarker}${token} \n${afterIndent}kid`;
-        expect(pressNewline(before, at)).toEqual({ caret: at + 1 + newMarker.length, text: after });
+        const after = `${beforeHead}\n\n${newMarker}${token} \n${afterIndent}kid`;
+        expect(pressNewline(before, at)).toEqual({ caret: at + 2 + newMarker.length, text: after });
         expect(gfmItems(before)).toEqual([
           ["Zed", null, 1, null],
           ["kid", "Zed", 2, null],
@@ -795,26 +795,26 @@ test("the newline key at the end of a paragraph's later line puts the new marker
 });
 
 // Where the content an item goes on with after blank lines is a sublist whose first item cannot
-// interrupt a paragraph, an empty item or one numbered other than 1, a new marker line with no
-// words before the blank lines ends at them, as an empty item that a blank line follows does, and
-// one after them would read that first item as more of the words typed on it. So the newline key
-// at the end of the item's words puts the new marker on the item's next line with that first
-// item's marker after it, in place of the blank lines, right after the new marker and its one
-// space, at the new item's content column, as the document service writes the editor's new
-// item, an empty paragraph and the sublist, with the sublist on the marker's line. The sublist's
-// other lines move as far as its first marker, so an item of the sublist keeps its own sublist,
-// and a sublist that stood five columns or more past the new marker comes to its content column
-// rather than reading as code. Each later item of the sublist goes to that column too, as
-// Shift+Tab moves the items it adopts, wherever it was written, further left or right of the
-// first, so it stays in the sublist. Right after the key GFM reads the new item holding the
-// sublist (`items`). The caret ends before the inner marker, at the start of the new item's
-// words, and once `More` is typed there (`listTypingEdit`) More holds the sublist (`typed`). A
-// task's new item is the next table's.
+// interrupt a paragraph, an empty item or one numbered other than 1, a new marker line of its own
+// right before that sublist would read its first item as more of the words typed on it. So the
+// newline key at the end of the item's words leaves the blank lines where they are and writes the
+// new marker on the sublist's first line, with that first item's marker after it, right after the
+// new marker and its one space, at the new item's content column, as the document service writes
+// the editor's new item, an empty paragraph and the sublist, with the sublist on the marker's
+// line. The blank lines are no line the key writes, so they keep their bytes. The sublist's other
+// lines move as far as its first marker, so an item of the sublist keeps its own sublist, and a
+// sublist that stood five columns or more past the new marker comes to its content column rather
+// than reading as code. Each later item of the sublist goes to that column too, as Shift+Tab moves
+// the items it adopts, wherever it was written, further left or right of the first, so it stays
+// in the sublist. Right after the key GFM reads the new item holding the sublist (`items`). The
+// caret ends before the inner marker, at the start of the new item's words, and once `More` is
+// typed there (`listTypingEdit`) More holds the sublist (`typed`). A task's new item is the next
+// table's.
 for (const [before, after, caret, items, typed] of [
   [
     "- Alpha\n- Zed\n\n  - \n- Charlie",
-    "- Alpha\n- Zed\n- - \n- Charlie",
-    16,
+    "- Alpha\n- Zed\n\n- - \n- Charlie",
+    17,
     [
       ["Alpha", null, 1, null],
       ["Zed", null, 1, null],
@@ -832,8 +832,8 @@ for (const [before, after, caret, items, typed] of [
   ],
   [
     "- Alpha\n- Zed\n\n  2. Kid\n- Charlie",
-    "- Alpha\n- Zed\n- 2. Kid\n- Charlie",
-    16,
+    "- Alpha\n- Zed\n\n- 2. Kid\n- Charlie",
+    17,
     [
       ["Alpha", null, 1, null],
       ["Zed", null, 1, null],
@@ -851,8 +851,8 @@ for (const [before, after, caret, items, typed] of [
   ],
   [
     "> - Zed\n>\n>   - \n> - Charlie",
-    "> - Zed\n> - - \n> - Charlie",
-    12,
+    "> - Zed\n>\n> - - \n> - Charlie",
+    14,
     [
       ["Zed", null, 1, null],
       ["", null, 1, null],
@@ -868,8 +868,8 @@ for (const [before, after, caret, items, typed] of [
   ],
   [
     "9. Zed\n\n   2. Kid\n10. Charlie",
-    "9. Zed\n10. 2. Kid\n10. Charlie",
-    11,
+    "9. Zed\n\n10. 2. Kid\n10. Charlie",
+    12,
     [
       ["Zed", null, 1, null],
       ["", null, 1, null],
@@ -885,8 +885,8 @@ for (const [before, after, caret, items, typed] of [
   ],
   [
     "- Alpha\n- \n- Zed\n\n  - \n- Charlie",
-    "- Alpha\n- \n- Zed\n- - \n- Charlie",
-    19,
+    "- Alpha\n- \n- Zed\n\n- - \n- Charlie",
+    20,
     [
       ["Alpha", null, 1, null],
       ["", null, 1, null],
@@ -906,8 +906,8 @@ for (const [before, after, caret, items, typed] of [
   ],
   [
     "1. Alpha\n2. \n3. Zed\n\n   1. \n4. Charlie",
-    "1. Alpha\n2. \n3. Zed\n4. 1. \n4. Charlie",
-    23,
+    "1. Alpha\n2. \n3. Zed\n\n4. 1. \n4. Charlie",
+    24,
     [
       ["Alpha", null, 1, null],
       ["", null, 1, null],
@@ -927,8 +927,8 @@ for (const [before, after, caret, items, typed] of [
   ],
   [
     "> - Alpha\n> - \n> - Zed\n>\n>   - \n> - Charlie",
-    "> - Alpha\n> - \n> - Zed\n> - - \n> - Charlie",
-    27,
+    "> - Alpha\n> - \n> - Zed\n>\n> - - \n> - Charlie",
+    29,
     [
       ["Alpha", null, 1, null],
       ["", null, 1, null],
@@ -948,8 +948,8 @@ for (const [before, after, caret, items, typed] of [
   ],
   [
     "-  Zed\n\n      - \n- Charlie",
-    "-  Zed\n- - \n- Charlie",
-    9,
+    "-  Zed\n\n- - \n- Charlie",
+    10,
     [
       ["Zed", null, 1, null],
       ["", null, 1, null],
@@ -965,8 +965,8 @@ for (const [before, after, caret, items, typed] of [
   ],
   [
     "-  Zed\n\n      2. Kid\n         - Deep\n- Charlie",
-    "-  Zed\n- 2. Kid\n     - Deep\n- Charlie",
-    9,
+    "-  Zed\n\n- 2. Kid\n     - Deep\n- Charlie",
+    10,
     [
       ["Zed", null, 1, null],
       ["", null, 1, null],
@@ -984,8 +984,8 @@ for (const [before, after, caret, items, typed] of [
   ],
   [
     "> -  Zed\n>\n>       2. Kid\n>          - Deep\n> - Charlie",
-    "> -  Zed\n> - 2. Kid\n>      - Deep\n> - Charlie",
-    13,
+    "> -  Zed\n>\n> - 2. Kid\n>      - Deep\n> - Charlie",
+    15,
     [
       ["Zed", null, 1, null],
       ["", null, 1, null],
@@ -1003,8 +1003,8 @@ for (const [before, after, caret, items, typed] of [
   ],
   [
     "9.   Zed\n\n        2. Kid\n           - Deep\n10. Charlie",
-    "9.   Zed\n10. 2. Kid\n       - Deep\n10. Charlie",
-    13,
+    "9.   Zed\n\n10. 2. Kid\n       - Deep\n10. Charlie",
+    14,
     [
       ["Zed", null, 1, null],
       ["", null, 1, null],
@@ -1022,45 +1022,7 @@ for (const [before, after, caret, items, typed] of [
   ],
   [
     "- Zed\n\n    2. Kid\n   3. Next\n- Charlie",
-    "- Zed\n- 2. Kid\n  3. Next\n- Charlie",
-    8,
-    [
-      ["Zed", null, 1, null],
-      ["", null, 1, null],
-      ["Kid", "", 2, null],
-      ["Next", "", 2, null],
-      ["Charlie", null, 1, null],
-    ],
-    [
-      ["Zed", null, 1, null],
-      ["More", null, 1, null],
-      ["Kid", "More", 2, null],
-      ["Next", "More", 2, null],
-      ["Charlie", null, 1, null],
-    ],
-  ],
-  [
-    "9. Zed\n\n      2. Kid\n     3. Next\n10. Charlie",
-    "9. Zed\n10. 2. Kid\n    3. Next\n10. Charlie",
-    11,
-    [
-      ["Zed", null, 1, null],
-      ["", null, 1, null],
-      ["Kid", "", 2, null],
-      ["Next", "", 2, null],
-      ["Charlie", null, 1, null],
-    ],
-    [
-      ["Zed", null, 1, null],
-      ["More", null, 1, null],
-      ["Kid", "More", 2, null],
-      ["Next", "More", 2, null],
-      ["Charlie", null, 1, null],
-    ],
-  ],
-  [
-    "-  Zed\n\n      2. Kid\n     3. Next\n- Charlie",
-    "-  Zed\n- 2. Kid\n  3. Next\n- Charlie",
+    "- Zed\n\n- 2. Kid\n  3. Next\n- Charlie",
     9,
     [
       ["Zed", null, 1, null],
@@ -1078,9 +1040,47 @@ for (const [before, after, caret, items, typed] of [
     ],
   ],
   [
+    "9. Zed\n\n      2. Kid\n     3. Next\n10. Charlie",
+    "9. Zed\n\n10. 2. Kid\n    3. Next\n10. Charlie",
+    12,
+    [
+      ["Zed", null, 1, null],
+      ["", null, 1, null],
+      ["Kid", "", 2, null],
+      ["Next", "", 2, null],
+      ["Charlie", null, 1, null],
+    ],
+    [
+      ["Zed", null, 1, null],
+      ["More", null, 1, null],
+      ["Kid", "More", 2, null],
+      ["Next", "More", 2, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "-  Zed\n\n      2. Kid\n     3. Next\n- Charlie",
+    "-  Zed\n\n- 2. Kid\n  3. Next\n- Charlie",
+    10,
+    [
+      ["Zed", null, 1, null],
+      ["", null, 1, null],
+      ["Kid", "", 2, null],
+      ["Next", "", 2, null],
+      ["Charlie", null, 1, null],
+    ],
+    [
+      ["Zed", null, 1, null],
+      ["More", null, 1, null],
+      ["Kid", "More", 2, null],
+      ["Next", "More", 2, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
     "- Alpha\n\n  Zed\n\n  2. Kid\n- Charlie",
-    "- Alpha\n\n  Zed\n- 2. Kid\n- Charlie",
-    17,
+    "- Alpha\n\n  Zed\n\n- 2. Kid\n- Charlie",
+    18,
     [
       ["Alpha", null, 1, null],
       ["", null, 1, null],
@@ -1096,8 +1096,8 @@ for (const [before, after, caret, items, typed] of [
   ],
   [
     "* Alpha\n  *\n\n    Zed\n\n    *\n* Charlie\n",
-    "* Alpha\n  *\n\n    Zed\n* * \n* Charlie\n",
-    23,
+    "* Alpha\n  *\n\n    Zed\n\n* * \n* Charlie\n",
+    24,
     [
       ["Alpha\n*", null, 1, null],
       ["", null, 1, null],
@@ -1127,19 +1127,19 @@ for (const [before, after, caret, items, typed] of [
 for (const [before, after, code] of [
   [
     "-  Zed\n\n      2. Kid\n\n         ```\n         x\n             \n         ```\n- Charlie",
-    "-  Zed\n- 2. Kid\n\n     ```\n     x\n         \n     ```\n- Charlie",
+    "-  Zed\n\n- 2. Kid\n\n     ```\n     x\n         \n     ```\n- Charlie",
     "x\n    ",
   ],
   [
     "-  Zed\n\n      2. Kid\n\n         ```\n         \tx\n         ```\n- Charlie",
-    "-  Zed\n- 2. Kid\n\n     ```\n     \tx\n     ```\n- Charlie",
+    "-  Zed\n\n- 2. Kid\n\n     ```\n     \tx\n     ```\n- Charlie",
     "\tx",
   ],
-  ["-  Zed\n\n      2.\tKid\n\n\t\t\t\tcode", "-  Zed\n- 2.    Kid\n\n            code", "code"],
+  ["-  Zed\n\n      2.\tKid\n\n\t\t\t\tcode", "-  Zed\n\n- 2.    Kid\n\n            code", "code"],
 ] as const) {
   test(`the newline key keeps the code of a sublist's first item when moving its marker: ${JSON.stringify(before)}`, () => {
     const made = pressNewline(before, before.indexOf("Zed") + 3);
-    expect(made).toEqual({ caret: 9, text: after });
+    expect(made).toEqual({ caret: 10, text: after });
     if (made === undefined) throw new Error("The newline key was not taken");
     for (const text of [before, made.text]) {
       const kid = firstItem(gfmTree(text), (item) => itemWords(item) === "Kid");
@@ -1180,26 +1180,31 @@ for (const [box, checked] of [
 // holding the sublist, whose item's words are `inner`, and then Para, with Charlie in the same
 // list, and once `More` is typed at the caret (`listTypingEdit`) More holds both.
 for (const [before, after, caret, inner] of [
-  ["- Zed\n\n  - \n\n  Para\n- Charlie", "- Zed\n- - \n\n  Para\n- Charlie", 8, ""],
-  ["- Zed\n\n    - \n\n  Para\n- Charlie", "- Zed\n- - \n\n  Para\n- Charlie", 8, ""],
-  ["-  Zed\n\n      - \n\n   Para\n- Charlie", "-  Zed\n- - \n\n  Para\n- Charlie", 9, ""],
+  ["- Zed\n\n  - \n\n  Para\n- Charlie", "- Zed\n\n- - \n\n  Para\n- Charlie", 9, ""],
+  ["- Zed\n\n    - \n\n  Para\n- Charlie", "- Zed\n\n- - \n\n  Para\n- Charlie", 9, ""],
+  ["-  Zed\n\n      - \n\n   Para\n- Charlie", "-  Zed\n\n- - \n\n  Para\n- Charlie", 10, ""],
   [
     "> - Zed\n>\n>     - \n>\n>   Para\n> - Charlie",
-    "> - Zed\n> - - \n>\n>   Para\n> - Charlie",
+    "> - Zed\n>\n> - - \n>\n>   Para\n> - Charlie",
+    14,
+    "",
+  ],
+  [
+    "9. Zed\n\n     - \n\n   Para\n10. Charlie",
+    "9. Zed\n\n10. - \n\n    Para\n10. Charlie",
     12,
     "",
   ],
-  ["9. Zed\n\n     - \n\n   Para\n10. Charlie", "9. Zed\n10. - \n\n    Para\n10. Charlie", 11, ""],
   [
     "- Zed\n\n    2. Kid\nlazy\n\n  Para\n- Charlie",
-    "- Zed\n- 2. Kid\nlazy\n\n  Para\n- Charlie",
-    8,
+    "- Zed\n\n- 2. Kid\nlazy\n\n  Para\n- Charlie",
+    9,
     "Kid\nlazy",
   ],
   [
     "> - Zed\n>\n>     2. Kid\nlazy\n>\n>   Para\n> - Charlie",
-    "> - Zed\n> - 2. Kid\nlazy\n>\n>   Para\n> - Charlie",
-    12,
+    "> - Zed\n>\n> - 2. Kid\nlazy\n>\n>   Para\n> - Charlie",
+    14,
     "Kid\nlazy",
   ],
 ] as const) {
@@ -1235,17 +1240,18 @@ test("the newline key joins no marker that stands in code", () => {
 });
 
 // After a task, the new item gets an empty box, which would make a sublist's marker after it on
-// its line words. So there the newline key at the end of the item's words puts the new marker
-// line, with its empty box, right after the item's line, and the blank lines stay after it. The
-// box gives the new item content, so it goes on past the blank lines and holds the sublist: GFM
-// reads a box alone as the item's words, `[ ]`, the empty task the editor holds (`items`). The
-// caret ends after the box, where `More` typed is the browser's own typing, and More is a task
-// that holds the sublist (`typed`), as the editor's More typed there is.
+// its line words. So there the newline key at the end of the item's words leaves the blank lines
+// where they are and puts the new marker line, with its empty box, after them, with a blank line
+// between it and the sublist, as it does before any other content its item goes on with after
+// blank lines. The box gives the new item content, so it goes on past that blank line and holds
+// the sublist: GFM reads a box alone as the item's words, `[ ]`, the empty task the editor holds
+// (`items`). The caret ends after the box, where `More` typed is the browser's own typing, and
+// More is a task that holds the sublist (`typed`), as the editor's More typed there is.
 for (const [before, after, caret, items, typed] of [
   [
     "- [x] Zed\n\n  2. Kid\n- [ ] Charlie",
-    "- [x] Zed\n- [ ] \n\n  2. Kid\n- [ ] Charlie",
-    16,
+    "- [x] Zed\n\n- [ ] \n\n  2. Kid\n- [ ] Charlie",
+    17,
     [
       ["Zed", null, 1, true],
       ["[ ]", null, 1, null],
@@ -1261,8 +1267,8 @@ for (const [before, after, caret, items, typed] of [
   ],
   [
     "- [ ] Alpha\n- [ ] \n- [ ] Zed\n\n  - \n- [ ] Charlie",
-    "- [ ] Alpha\n- [ ] \n- [ ] Zed\n- [ ] \n\n  - \n- [ ] Charlie",
-    35,
+    "- [ ] Alpha\n- [ ] \n- [ ] Zed\n\n- [ ] \n\n  - \n- [ ] Charlie",
+    36,
     [
       ["Alpha", null, 1, false],
       ["[ ]", null, 1, null],
@@ -1282,8 +1288,8 @@ for (const [before, after, caret, items, typed] of [
   ],
   [
     "> - [ ] Zed\n>\n>   - \n> - [ ] Charlie",
-    "> - [ ] Zed\n> - [ ] \n>\n>   - \n> - [ ] Charlie",
-    20,
+    "> - [ ] Zed\n>\n> - [ ] \n>\n>   - \n> - [ ] Charlie",
+    22,
     [
       ["Zed", null, 1, false],
       ["[ ]", null, 1, null],
@@ -1299,8 +1305,8 @@ for (const [before, after, caret, items, typed] of [
   ],
   [
     "9. [x] Zed\n\n   - \n10. [ ] Charlie",
-    "9. [x] Zed\n10. [ ] \n\n    - \n10. [ ] Charlie",
-    19,
+    "9. [x] Zed\n\n10. [ ] \n\n    - \n10. [ ] Charlie",
+    20,
     [
       ["Zed", null, 1, true],
       ["[ ]", null, 1, null],
@@ -1316,8 +1322,8 @@ for (const [before, after, caret, items, typed] of [
   ],
   [
     "- Alpha\n  - [x] Zed\n\n    1) \n- Charlie",
-    "- Alpha\n  - [x] Zed\n  - [ ] \n\n    1) \n- Charlie",
-    28,
+    "- Alpha\n  - [x] Zed\n\n  - [ ] \n\n    1) \n- Charlie",
+    29,
     [
       ["Alpha", null, 1, null],
       ["Zed", "Alpha", 2, true],
@@ -1334,10 +1340,41 @@ for (const [before, after, caret, items, typed] of [
     ],
   ],
 ] as const) {
-  test(`the newline key after a task keeps the new item's box before the blank lines and a sublist that cannot interrupt a paragraph: ${JSON.stringify(before)}`, () => {
+  test(`the newline key after a task puts the new item's box after the blank lines before a sublist that cannot interrupt a paragraph: ${JSON.stringify(before)}`, () => {
     expect(pressNewline(before, before.indexOf("Zed") + 3)).toEqual({ caret, text: after });
     expect(gfmItems(after)).toEqual(items);
     expect(listTypingEdit(after, caret, "More")).toBeUndefined();
     expect(gfmItems(typeMore(after, caret))).toEqual(typed);
+  });
+}
+
+// With the caret at the end of an item's words that blank lines and such a sublist follow, the
+// source blank lines keep their bytes above the new marker line, a task's new box line included.
+for (const [before, at, after, caret] of [
+  ["- Alpha\n- Echo\n\n  - \n- Charlie", 14, "- Alpha\n- Echo\n\n- - \n- Charlie", 18],
+  ["- Alpha\n- Echo\n\n  2. Kid\n- Charlie", 14, "- Alpha\n- Echo\n\n- 2. Kid\n- Charlie", 18],
+  ["9. Echo\n\n   2. Kid\n10. Charlie", 7, "9. Echo\n\n10. 2. Kid\n10. Charlie", 13],
+  ["> - Echo\n>\n>   - \n> - Charlie", 8, "> - Echo\n>\n> - - \n> - Charlie", 15],
+  [
+    "- [ ] Alpha\n- [x] Echo\n\n  2. Kid\n- [ ] Charlie",
+    22,
+    "- [ ] Alpha\n- [x] Echo\n\n- [ ] \n\n  2. Kid\n- [ ] Charlie",
+    30,
+  ],
+  [
+    "> - [ ] Zed\n>\n>   - \n> - [ ] Charlie",
+    11,
+    "> - [ ] Zed\n>\n> - [ ] \n>\n>   - \n> - [ ] Charlie",
+    22,
+  ],
+  [
+    "> - [ ] Alpha\n> - [x] Bravo\n> - [ ] Charlie\n>\n>   9. Width",
+    43,
+    "> - [ ] Alpha\n> - [x] Bravo\n> - [ ] Charlie\n>\n> - [ ] \n>\n>   9. Width",
+    54,
+  ],
+] as const) {
+  test(`the newline key keeps the blank lines before a sublist that cannot interrupt a paragraph above the new marker line: ${JSON.stringify(before)}`, () => {
+    expect(pressNewline(before, at)).toEqual({ caret, text: after });
   });
 }

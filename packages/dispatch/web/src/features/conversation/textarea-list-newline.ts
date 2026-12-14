@@ -145,13 +145,13 @@ function shiftLaterLines(
  *  at `end` inside `quotes` quotes, for a split on the line that ends at `lineEnd`, the marker
  *  line or the later line a mark that the split follows ends on (`place`): right there, or,
  *  where blank lines follow that line and the item goes on after them, at the end of the last
- *  blank line. A marker that ends its line before a blank line starts an empty item,
- *  which would hold none of what follows. Where what follows them is a sublist whose first item
- *  cannot interrupt a paragraph (`interruptsParagraph`), such as an empty item, the words typed on
- *  a marker line right before that sublist would read its first item as more of their paragraph:
- *  there `place` is right after the split's line, and `sublist` reads that first item's marker,
- *  which the new marker line takes in place of the blank lines, but for a task's new item, which
- *  goes before them with its box (`listNewlineEdit`). */
+ *  blank line, so those lines, which the key does not write, keep their bytes. A marker that ends
+ *  its line before a blank line starts an empty item, which would hold none of what follows.
+ *  Where what follows them is a sublist whose first item cannot interrupt a paragraph
+ *  (`interruptsParagraph`), such as an empty item, the words typed on a marker line of its own
+ *  right before that sublist would read its first item as more of their paragraph: there
+ *  `sublist` reads that first item's marker, which the new marker line takes on its line, but
+ *  for a task's new item, whose box would make that marker words (`listNewlineEdit`). */
 function newItemPlace(
   text: string,
   head: ListMarker,
@@ -169,7 +169,7 @@ function newItemPlace(
       return next !== undefined &&
         next.indent < contentIndent(head) + 4 &&
         !interruptsParagraph(next)
-        ? { place: lineEnd, sublist: next }
+        ? { place, sublist: next }
         : { place };
     }
     place = text.indexOf("\n", at);
@@ -196,11 +196,11 @@ function wordsAfterLine(text: string, lineEnd: number, blanks: RegExp): number {
 /** Whether an unescaped backslash ends the words of the marks split at `cut`, the end of the
  *  innermost one's words before the caret, which start at `wordsStart` among the inline `nodes`.
  *  Such a backslash would escape the first closing delimiter put right after it, and GFM would
- *  read the marks' delimiters as words: right before the end of a line the paragraph goes on
- *  past, it is a hard break, which goes, and anywhere else a backslash of the words, which a
- *  second backslash keeps, as the editor writes it. A backslash that ends a bare web address
- *  belongs to the address, which a delimiter right after it ends, so it ends no words here and
- *  stays as it is. */
+ *  read the marks' delimiters as words: it is a backslash of the words, which a second backslash
+ *  keeps, as the editor writes it. A hard break, a backslash right before the end of a line the
+ *  paragraph goes on past, ends no words here: the split item keeps it (`completedBreakRun`). A
+ *  backslash that ends a bare web address belongs to the address, which a delimiter right after
+ *  it ends, so it ends no words here and stays as it is. */
 function loneBackslashEnds(
   text: string,
   nodes: readonly Inline[],
@@ -244,17 +244,23 @@ function flanking(before: string, after: string) {
   };
 }
 
-/** A literal delimiter run that the split cuts, or one that the split leaves at the end of the
- *  first item's words or at the start of the new item's words where that new edge lets it open or
- *  close a mark it could not before. A run whose flanking the edge does not widen stays as it is,
- *  for the block-syntax escapes of each side to judge. */
+/** A literal delimiter run that the split cuts where one of its parts can open or close a mark at
+ *  its new edge, or one that the split leaves at the end of the first item's words or at the
+ *  start of the new item's words where that new edge lets it open or close a mark it could not
+ *  before. A run neither part of which can open or close stays the same words without escapes. A
+ *  run whose flanking the edge does not widen stays as it is, for the block-syntax escapes of each
+ *  side to judge. */
 function literalSplitRun(
   text: string,
   nodes: readonly Inline[],
   at: number
 ): readonly [number, number] | undefined {
   const inside = literalDelimiterRun(text, nodes, at);
-  if (inside !== undefined) return inside;
+  if (inside !== undefined) {
+    const first = flanking(text[inside[0] - 1] ?? "", "");
+    const second = flanking("", text[inside[1]] ?? "");
+    return first.left || first.right || second.left || second.right ? inside : undefined;
+  }
   const charAt = /[*_~]/.test(text[at] ?? "") ? at : at - 1;
   const node = literalTextAt(nodes, charAt);
   const char = text[charAt];
@@ -286,37 +292,32 @@ function relocatedClose(text: string, wordsEnd: number, end: number): string {
  *  ends an item's words or closes the marks it splits after them. Where `flanking`, as for
  *  strong, emphasis and strikethrough, which close after no Unicode whitespace, they end before
  *  what of it ends them; else before the spaces and tabs CommonMark drops at a line's end, as a
- *  link keeps the rest (`cut`). `lineEnd` is the end of their line where their paragraph or
- *  heading goes on past that line, and undefined where the line ends it. A backslash that ends the
- *  words right before `lineEnd` is a hard break, whose line break the new marker line's takes the
- *  place of: it goes, with the whitespace before it, and the words end where it was (`end`,
- *  `hardBreak`), as the editor's new item starts with the break. At the end of the paragraph's
- *  or the heading's last line, GFM reads a backslash as a word, which the editor keeps, so it
- *  stays. That one and any other backslash that ends the words left before closing delimiters is
- *  a backslash of the words, which keeps a second one before them (`backslash`,
- *  `loneBackslashEnds`). */
+ *  link keeps the rest (`cut`). A backslash that ends the words left before closing delimiters,
+ *  also one at the end of the paragraph's last line, which GFM reads as a word, is a backslash of
+ *  the words, which keeps a second one before them (`backslash`, `loneBackslashEnds`). */
 function closingPlace(
   text: string,
   nodes: readonly Inline[],
   wordsStart: number,
   to: number,
-  lineEnd: number | undefined,
   flanking: boolean
 ) {
-  const trim = (words: string) => (flanking ? words.trimEnd() : words.replace(/[ \t]+$/, ""));
-  const cut = wordsStart + trim(text.slice(wordsStart, to)).length;
-  const lone = loneBackslashEnds(text, nodes, wordsStart, cut);
-  const hardBreak = lone && cut === lineEnd;
-  const end = hardBreak ? wordsStart + trim(text.slice(wordsStart, cut - 1)).length : cut;
-  const kept = hardBreak ? loneBackslashEnds(text, nodes, wordsStart, end) : lone;
-  return { backslash: kept ? "\\" : "", cut, end, hardBreak };
+  const words = text.slice(wordsStart, to);
+  const cut = wordsStart + (flanking ? words.trimEnd() : words.replace(/[ \t]+$/, "")).length;
+  return { backslash: loneBackslashEnds(text, nodes, wordsStart, cut) ? "\\" : "", cut };
 }
 
-/** Completed consecutive breaks need content after them to remain breaks rather than terminal
- *  backslashes. A lone break keeps the existing split mapping; a caret before a break's source
- *  is not after that break, even when the line's container prefix maps it there. */
+/** The run of hard breaks right before `at` among the inline `nodes`, where `at` stands at the
+ *  start of the words of the line after the run, or at the end of the line its last break ends,
+ *  which stands after that break, its later edge where both are as near: where it
+ *  starts, each break as written up to its line break (`spellings`, a backslash or spaces), and
+ *  where the words after it start (`place`). The split item keeps the run, one break or more, and
+ *  breaks need content after them to stay breaks rather than a backslash of the words or nothing.
+ *  A caret before a break's source is not after that break, even when the line's container prefix
+ *  maps it there. Undefined where no break stands right before `at`, and where a mark's closing
+ *  delimiter stands between them, as where a link closes right after the run. */
 function completedBreakRun(text: string, nodes: readonly Inline[], at: number) {
-  let count = 0;
+  const spellings: string[] = [];
   let start = 0;
   let end = 0;
   const visit = (nodes: readonly Inline[]): void => {
@@ -330,31 +331,31 @@ function completedBreakRun(text: string, nodes: readonly Inline[], at: number) {
         node.type === "break" &&
         (to <= at || (at === lineEndAt(text, from) && to === text.indexOf("\n", at) + 1))
       ) {
-        if (count === 0) start = from;
-        count++;
+        if (spellings.length === 0) start = from;
+        spellings.push(text.slice(from, lineEndAt(text, from)));
         end = to;
       } else {
-        count = 0;
+        spellings.length = 0;
       }
     }
   };
   visit(nodes);
-  return count < 2
-    ? undefined
-    : { count, place: Math.max(at, sourceLine(text, end).contentStart), start };
+  if (spellings.length === 0) return undefined;
+  const place = sourceLine(text, end).contentStart;
+  return at > place ? undefined : { place, spellings, start };
 }
 
 /** The newline key at the end of a link's words on a line of an item's words, the marker line or
- *  a later one, where a hard break ends the line and the link goes on past it with nothing but
- *  blanks: from `from`, where its words before the caret end, before a backslash hard break,
- *  which goes (`listNewlineEdit`), to `closer`, where its closing delimiter starts. Only a link or
- *  a full reference link holds such words, which a flanking mark cannot end with. The editor's
- *  Enter there leaves the new item the hard break alone, which GFM reads as no words, so the
- *  link's words end at `from`, with `backslash` and its closing delimiter right after them, and
- *  the key splits after the link, on the line it now closes on (`listNewlineEdit`): the new item
- *  starts after the link and takes what follows it there. A browser's newline at the caret would
- *  leave a blank line inside the link, and with it the link's delimiters as words. Undefined
- *  where the split after the link is the browser's own. */
+ *  a later one, where two or more spaces end the line, a hard break, with the caret before them
+ *  or among them, and the link goes on past it with nothing but blanks: from `from`, where its
+ *  words end, to `closer`, where its closing delimiter starts. Only a link or a full reference
+ *  link holds such words, which a flanking mark cannot end with. The editor's caret stands before
+ *  the break there, and its Enter leaves the new item the hard break alone, which GFM reads as no
+ *  words, so the link's words end at `from`, with `backslash` and its closing delimiter right
+ *  after them, and the key splits after the link, on the line it now closes on
+ *  (`listNewlineEdit`): the new item starts after the link and takes what follows it there. A
+ *  browser's newline at the caret would leave a blank line inside the link, and with it the
+ *  link's delimiters as words. Undefined where the split after the link is the browser's own. */
 function endWordsAt(
   text: string,
   from: number,
@@ -702,8 +703,8 @@ function interruptingWordsEscape(
 
 /** Where a backslash goes in the line the newline key leaves before its split, whose words start
  *  at `words` in `text` and which ends at `cut`, then `closing`, the marks' closing delimiters the
- *  key writes there. The words that went on past the split, or a hard break that ended the line,
- *  read as words with it, but what stays can read as block syntax: under a paragraph's line, `-`
+ *  key writes there. The words that went on past the split read as words with it, but what stays
+ *  can read as block syntax: under a paragraph's line, `-`
  *  or `==` underlines a heading, `#`, `***` or `>` opens a block that interrupts the paragraph,
  *  and `-|-`, `:-|-:` or `|-|-|` makes a line above it that holds a `|` a table's header; on a
  *  marker line, `#` makes the item a heading, `-` opens an item in it and `- ---` is a thematic
@@ -1066,26 +1067,36 @@ function wordsRunEnd(item: Item, paragraph: Block | undefined, end: number): num
  *  later line the item held. A numbered item counts on. After a task's words, or inside them, the
  *  new item gets an empty box. Inside marked words, each mark the caret stands in closes before
  *  the new line and opens again after the new marker (`splitMarks`); outside a code span, which
- *  keeps its blanks, the marks close before GFM's Unicode whitespace before the caret and open
- *  again after it after the caret. That whitespace starts the new item's words, after a task's new
- *  box, and the caret ends before it. After a plain marker, leading spaces and tabs stay where
+ *  keeps its blanks, strong, emphasis and strikethrough close before GFM's Unicode whitespace
+ *  before the caret and open again after it after the caret, and a link, whose brackets close and
+ *  open beside any blank, keeps every blank at the split inside them, at both edges, ordinary
+ *  spaces and tabs included, with the marks inside it closing before those blanks and opening
+ *  after them; a line break the split takes the place of, with the spaces and tabs CommonMark
+ *  drops around it, is the split point, not blanks it keeps.
+ *  Whitespace outside the marks starts the new item's words, after a task's new box, and the
+ *  caret ends before it; inside a link it ends after the link's opening bracket. After a plain
+ *  marker, leading spaces and tabs outside a link stay where
  *  the parser reads them as wider padding; where they would instead open code, they go. Later
  *  blocks move by the resulting parsed content column. Where no whitespace comes first, the caret
  *  ends past the opening delimiters of the new item's marks (`afterOpeners`), so the words typed
  *  there take those marks, as in the editor, but
  *  before a code span's, which the editor does not extend to words typed before it. On a later
  *  line, a caret at the start of its words stands after the line break the editor holds as a
- *  space, and the split takes the place of that line break, the whitespace before it and a hard
- *  break there, where the words before it end, as at the end of their line (`closingPlace`).
- *  A completed run of consecutive hard breaks instead stays before an empty inline link, which
- *  contributes no native content but keeps those breaks inside the old paragraph. Its marks close
- *  before the run and reopen in the new item; a link cannot contain the empty-link carrier.
+ *  space, and the split takes the place of that line break and the whitespace before it, where
+ *  the words before it end, as at the end of their line (`closingPlace`). A run of one or more
+ *  hard breaks there instead stays, each as written, and a caret at the end of the line that a
+ *  hard break ends stands after it, the later edge where both are as near, so it splits there too
+ *  (`completedBreakRun`). A link that holds the run closes after it, on the next
+ *  line at the item's content column, with the marks around it, and opens again in the new item;
+ *  the marks inside it close before the run, and so do all of them where no link holds it, and an
+ *  empty inline link, which contributes no native content but keeps those breaks inside the old
+ *  paragraph, goes after the run. Where a link closes right after the run, the split is after it.
  *  Where those words open the item's first paragraph
  *  after a marker line that holds none of them, every caret on that marker line stands there too
  *  (`newlineItem`): the item keeps its marker line, empty, and the new item takes the words on its
  *  own marker line, as the editor's Enter at the start of those words leaves them; a task's box
- *  alone on the marker line goes with them, and the item left is a plain empty item, with no box,
- *  as the editor stores it, where GFM would read a box alone as the item's words. A code span
+ *  alone on the marker line stays there, with the item's lines, and the new item goes above them
+ *  as above any kept box, below. A code span
  *  keeps that line break, but for one whose closing delimiter of three or more backticks would
  *  open fenced code there, first on the caret's line less than four columns past the item's
  *  content column: its code before the caret ends with the space GFM reads the line break as,
@@ -1105,9 +1116,14 @@ function wordsRunEnd(item: Item, paragraph: Block | undefined, end: number): num
  *  character of each such row, past a framing pipe where the row is a kept table's header
  *  (`rowsOutsideTables`), judged in the text as the key writes it, so GFM reads the new item's
  *  words as a paragraph and the table with the same cells. At the start of the marker line's
- *  words, the new item takes all of them, a task's box with them, and the item left before the
- *  caret gets an unchecked box and one space, but where the box stood alone on the line. Where the
- *  line that item leaves holds nothing after its marker, as where markers share the line, and
+ *  words, the split item's own line keeps its bytes, a task's box among them, but for a number
+ *  that counts on and the padding that keeps its content column where that number gains a digit,
+ *  and a new empty item goes above it: its indent as spaces, its marker and one space, and after a
+ *  task's marker an unchecked box and one space, as the editor's Enter writes one.
+ *  Where markers share the line, the new empty item keeps that line, the markers before
+ *  the split item's with it, and the split item's marker goes on a line of its own, after those
+ *  markers' columns as spaces. Where the line the new empty item holds has nothing after its
+ *  marker, as where markers share the line, and
  *  Dispatch's readers would read that empty marker as words, as right after a paragraph or a
  *  definition, which an item with nothing after its marker cannot interrupt, the one contract
  *  writes a form with a blank line before it, or before the topmost line of the difference-(2)
@@ -1121,26 +1137,27 @@ function wordsRunEnd(item: Item, paragraph: Block | undefined, end: number): num
  *  takes, past their marks' opening delimiters. At the end of the words the new item's marker line
  *  holds none,
  *  Dispatch's readers must read its marker as the new item, where the box reads it, as the
- *  contract checks, and the caret ends at its end; a backslash hard break that ends the line goes,
- *  with the whitespace before it, as
- *  the editor's new item starts with the break, which GFM reads as no words, and what the line
- *  then keeps stays words (`leftLineEscape`). A mark that goes on past the line closes at the end
- *  of its words there and opens again where the new item's words start, on the next line. A link
+ *  contract checks, and the caret ends at its end. A mark that goes on past the line closes at the
+ *  end of its words there and opens again where the new item's words start, on the next line. A
+ *  link
  *  closes and opens beside any whitespace, so there it keeps the Unicode whitespace that ends its
  *  words on the line, as the editor's link does, and opens again at its next character that is no
  *  space or tab. Where only spaces and tabs, which CommonMark drops at a line's end, stand before
  *  the caret in the link's words, the editor's caret stands before the link, and the key splits
  *  there; where only spaces, tabs and the line break stand after it, which the editor holds as one
  *  space of the link's words, the new item holds the link over one space, and the caret ends
- *  before it. Where a hard break ends the line there, the editor's new item holds the break alone,
- *  which GFM reads as no words: the link's words end at the caret and the new item starts after
- *  the link (`endWordsAt`). A caret in the closing delimiter of a mark that goes on past the line,
+ *  before it. Where two or more spaces there that the caret stands before or among are a hard
+ *  break, the editor's new item holds the break alone, which GFM reads as no words: the link's
+ *  words end at the caret and the new item starts after the link (`endWordsAt`). A caret in the
+ *  closing delimiter of a mark that goes on past the line,
  *  as a link whose title or destination does, stands after the mark (`splitMarks`), on the line
  *  it ends on: the split is on that line, so the mark stays whole in the item. On a blank marker
  *  line, nothing after the marker but maybe a task's box, `[ ]` or `[x]`, of an item that holds
  *  more but no words on the next line, the new item goes above the kept content. A task leaves
  *  an unchecked empty task above its kept box, with a space after each box where none followed
- *  it. The caret stays after the kept box: Markdown cannot write the editor's task with an
+ *  it, and so it does above a box alone on its marker line before the item's words on the next
+ *  line (`keptBox`). The caret stays after the kept box, at the start of those words where they
+ *  follow: Markdown cannot write the editor's task with an
  *  empty first paragraph before its later paragraph, so that box and its blank lines stay as
  *  written until words typed after it make it the task the editor holds. `[X]`
  *  there asks for no task (`taskFromBox`): GFM and the editor read it as the item's words, which
@@ -1153,11 +1170,12 @@ function wordsRunEnd(item: Item, paragraph: Block | undefined, end: number): num
  *  difference between the new and old content columns, so a wider number moves them right and
  *  narrower marker padding moves them left. Where blank lines
  *  follow the item's marker line and the item goes on after them, a new marker line with no
- *  words goes after them, right before that content. A task's new box keeps an empty first
- *  paragraph, with a blank line between the box and that content. Where that content is a sublist
- *  whose first item cannot interrupt a paragraph (`newItemPlace`), an empty item or one numbered
- *  other than 1, the new marker line instead takes that item's marker, in place of the blank
- *  lines, right after the new marker and its one space, at the new item's content
+ *  words goes after them, right before that content, and they keep their bytes, as no line the
+ *  key writes. A task's new box keeps an empty first paragraph, with a blank line between the box
+ *  and that content. Where that content is a sublist whose first item cannot interrupt a
+ *  paragraph (`newItemPlace`), an empty item or one numbered other than 1, the new marker line
+ *  instead takes that item's marker on its line, right after the new marker and its one space,
+ *  at the new item's content
  *  column, as in `- - `, which is how the editor writes an item that opens with a sublist, and the
  *  caret ends before that marker, where words typed go on the new item's line and that marker moves
  *  under them (`listTypingEdit`). Each item of the sublist moves to that column with its lines, as
@@ -1165,19 +1183,19 @@ function wordsRunEnd(item: Item, paragraph: Block | undefined, end: number): num
  *  was written, and the blocks after it stay where they are but for a wider number's move, at the
  *  new item's content column, so they stay in the new item.
  *  After a task, whose new item gets an empty box, that box would make the marker after it words,
- *  so there the new marker line, with its box, goes right after the item's line and the blank
- *  lines stay after it: the box gives the new item content, so the item goes on past the blank
- *  lines and holds the sublist, and the words typed after the box are the task's, as in the
- *  editor. So does the new marker line of any item where CommonMark reads no list there, as where
- *  the marker stands in code.
+ *  so there the new marker line, with its box and a blank line after it, goes before the sublist
+ *  as before any other content: the box gives the new item content, so the item goes on past
+ *  that blank line and holds the sublist, and the words typed after the box are the task's, as in
+ *  the editor. So does the new marker line, without the box and its blank line, of any item where
+ *  CommonMark reads no list there.
  *  Where marks close before the caret, an unescaped backslash that ends their words gets a second
- *  one, so it escapes no closing delimiter, but one right before the end of a line the paragraph
- *  goes on past, a hard break, goes, with the whitespace before it (`loneBackslashEnds`). At the
- *  end of the paragraph's last line a backslash is no hard break but a word, which stays
- *  (`closingPlace`).
+ *  one, so it escapes no closing delimiter, also at the end of the paragraph's last line, where a
+ *  backslash is no hard break but a word (`loneBackslashEnds`, `closingPlace`).
  *  Where a split cuts a run of literal emphasis or strikethrough delimiters, both halves are
- *  escaped: changing the run's length can make delimiters pair that GFM read as literal words
- *  before the split (`literalDelimiterRun`). A whole literal run that the split leaves at an edge
+ *  escaped where either can open or close a mark at its new edge: changing the run's length can
+ *  make delimiters pair that GFM read as literal words before the split (`literalDelimiterRun`).
+ *  Where neither can, as in a run of tildes between spaces, they stay the same words without
+ *  escapes. A whole literal run that the split leaves at an edge
  *  of the words is escaped only where that edge lets it open or close a mark it could not before;
  *  literal `][` and an exposed protocol or `www.` get a backslash for the same reason
  *  (`literalSplitRun`, `literalTextAt`).
@@ -1264,9 +1282,11 @@ function newlinePlan(text: string, caret: number): NewlinePlan | "unchanged" | u
     nodes,
     unitEdge(text, nodes, offset, lineEndAt(text, offset))
   );
-  const completed = completedBreakRun(text, nodes, place);
+  let completed = completedBreakRun(text, nodes, place);
   if (completed !== undefined && completed.place !== place) {
     ({ marks, place } = splitMarks(text, nodes, completed.place));
+    // A link that closes right after the run takes the split past it, and keeps the run.
+    if (place !== completed.place) completed = undefined;
   }
   // Where the item's words open on the line after its marker line, past a task's box alone on that
   // line, `[X]` included, which GFM reads as a checked task's box there, as the editor does
@@ -1283,23 +1303,39 @@ function newlinePlan(text: string, caret: number): NewlinePlan | "unchanged" | u
   const box = markerLineBox(text, head, opening !== undefined);
   // Where the item's words start, after a task's box.
   const boxEnd = words + (box?.length ?? 0);
-  // Where a task's box stands alone on its marker line and the words open on the next line
-  // (`opening`), a split at their start takes the box with them to the new item, and the line
-  // left is a plain empty item (`emptied`).
-  const movesBox = box !== undefined && place === opening;
+  // A task's box alone on its marker line stays with its item where the split is at the item's
+  // start: before later content of the item (difference (3)), and before the item's words that
+  // open on the next line, at their start.
+  const keptBox = box !== undefined && (blankMarkerLine || place === opening);
   const inner = marks.at(-1);
   const closing = marks
     .map((mark) => (mark.code ? mark.close : relocatedClose(text, mark.wordsEnd, mark.end)))
     .reverse();
   const closers = closing.join("");
   const openers = marks.map((mark) => mark.open).join("");
+  // Every blank at a split inside a link stays inside its brackets: the link and
+  // the marks around it close after the blanks before the split and open again before those after
+  // it, and the marks inside the link close before them and open again after them, as strong,
+  // emphasis and strikethrough close after no blank and open before none. Without a link, every
+  // mark is inside.
+  const linkAt = marks.findIndex((mark) => !mark.flanking && !mark.code);
+  const linkOpeners = marks
+    .slice(0, linkAt + 1)
+    .map((mark) => mark.open)
+    .join("");
+  const innerClosers = closing.slice(0, marks.length - 1 - linkAt).join("");
+  const linkClosers = closers.slice(innerClosers.length);
   // The split stands on the line that holds its place: the caret's line, or, for a caret in the
   // closing delimiter of a mark that goes on past that line, as a link's title or destination on
   // the next line, the line where the mark ends, so the mark stays whole in the item.
   const lineEnd = lineEndAt(text, place);
   const atEnd = /^[ \t]*$/.test(text.slice(place, lineEnd));
   const emptyBox =
-    box === undefined ? "" : atEnd || place <= boxEnd ? "[ ] " : `[ ]${box.slice(3) || " "}`;
+    box === undefined
+      ? ""
+      : atEnd || keptBox || place <= boxEnd
+        ? "[ ] "
+        : `[ ]${box.slice(3) || " "}`;
   // Whether the words the key splits, a paragraph's or a heading's, go on past the split's line:
   // a backslash right before the line's end is a hard break only there, as in a heading underlined
   // on a later line, and a word at the end of their last line (`closingPlace`).
@@ -1309,15 +1345,11 @@ function newlinePlan(text: string, caret: number): NewlinePlan | "unchanged" | u
       : undefined;
   const paragraphEnd = wordsEnd ?? lineEnd;
   const goesOn = paragraphEnd > lineEnd;
-  const breakEnd = goesOn ? lineEnd : undefined;
   const runEnd = wordsRunEnd(found.item, paragraph, paragraphEnd);
   // Where the split leaves the marker line nothing after its marker that it held before: at the
-  // start of its words, where it holds no box, or where a task's box alone on it goes on to the
-  // new item with words that open on the next line (`movesBox`).
-  // The line left is then a plain empty item with no box, as the editor stores the item it leaves,
-  // where GFM would read a box alone as the item's words, and Dispatch's readers must read it as
-  // that item, not as a thematic break (`emptiedLine`).
-  const emptied = box === undefined ? !atEnd && place <= boxEnd : movesBox;
+  // start of its words, where it holds no box. Dispatch's readers must read the empty item left
+  // there as that item, not as a thematic break (`emptiedLine`).
+  const emptied = box === undefined && !atEnd && place <= boxEnd;
   const atStart = blankMarkerLine || place <= (opening ?? boxEnd);
   // CommonMark counts the kept item on from the new empty item; its source number need not
   // gain a digit and move an otherwise untouched supplied line to another content column.
@@ -1334,9 +1366,9 @@ function newlinePlan(text: string, caret: number): NewlinePlan | "unchanged" | u
     paragraph?.type === "paragraph" &&
     paragraph !== found.item.children[0] &&
     place <= (paragraph.position?.start.offset ?? place);
-  const intent: NewlineIntent = {
+  let intent: Extract<NewlineIntent, { readonly kind: "split" }> = {
     bare: atEnd && !atStart,
-    box: box !== undefined && !movesBox,
+    box: box !== undefined,
     item: head.at,
     kind: "split",
     lead: lead.length,
@@ -1350,7 +1382,6 @@ function newlinePlan(text: string, caret: number): NewlinePlan | "unchanged" | u
   let writtenWidth = newWidth;
   // The edits of the line the split leaves before its marker's end, which come first.
   const edits: SourceEdit[] = [...leftLine.edits];
-  const leading = edits.length;
   // Where the words of the line that holds `at` start: after the marker on the marker line, after
   // the quotes and indent on a later line.
   const lineWordsAt = (at: number) => {
@@ -1364,8 +1395,8 @@ function newlinePlan(text: string, caret: number): NewlinePlan | "unchanged" | u
   // Where the line after the split's line starts, where its escape writes its indent too
   // (`continuationEscape`): the item's later lines are those after it.
   let placedLine: number | undefined;
-  // Where the split mark opens again on a later line.
-  let reopen: number | undefined;
+  // Where the split marks open again on a later line, each with its opening delimiters.
+  let reopens: SourceEdit[] = [];
   // Where the words start on each line of the paragraph under the new item's first line that no
   // table held as a row under its header before the key (`rowsOutsideTables`): such a line can
   // read as a table's delimiter row after it.
@@ -1375,36 +1406,54 @@ function newlinePlan(text: string, caret: number): NewlinePlan | "unchanged" | u
   // written so that its fence opens no fenced code there (`newItemCodeSpan`).
   const escapes: SourceEdit[] = [];
   let lineCaret: number;
-  if (blankMarkerLine && box !== undefined) {
-    // A task's box alone on its marker line before later content of its item (difference (3)):
-    // the new unchecked task goes above it, its marker with one space as any new empty marker
-    // has, and the person's line keeps its padding and box under it, so its content column and
-    // the lines after it stay. Only a number that gains a digit takes the padding that keeps the
-    // column.
+  // Where the caret ends in the text before the key, where a later line it stands on can move.
+  let wordsCaret: number | undefined;
+  // Whether the split item's marker is the first on its line, which it then keeps as its own.
+  const ownLine = head.split === undefined;
+  if (keptBox || (!atEnd && place <= boxEnd && ownLine)) {
+    // A new empty item goes above the split item, at the start of its words or above a task's box
+    // that its item keeps (`keptBox`): its line is the item's indent as spaces (`lead`), its
+    // marker, one space and, for a task, an unchecked box and one space, as the editor's Enter
+    // writes one. The split item's own line keeps its bytes under it, a task's box and tabs among
+    // them, but for a number that counts on: only one that gains a digit takes the padding that
+    // keeps the content column, so the lines after it stay. Where other markers
+    // share that line, they stay with the new empty item, and the split item's marker goes on a
+    // line of its own after `lead`.
     const tokenEnd = head.at + head.token.length;
+    const prefix = ownLine ? text.slice(start, head.at) : lead;
     const kept = text.slice(tokenEnd, words);
     const keepsPadding = newMarkerReading(text, head, lead, token, kept).width === oldWidth;
     if (keepsPadding) writtenWidth = oldWidth;
-    const above = ` ${emptyBox}\n${lead}${token}${keepsPadding ? kept : padding}`;
-    edits.push({ end: words, start: tokenEnd, text: above });
-    const spaced = needsSpaceAt(text, head, head.end);
-    if (spaced) edits.push({ end: head.end, start: head.end, text: " " });
-    lineCaret = head.end + above.length - kept.length + (spaced ? 1 : 0);
+    const written = keepsPadding ? kept : padding;
+    const above = ` ${emptyBox}\n${prefix}${token}${written}`;
+    const indent = ownLine && prefix !== lead ? lead : undefined;
+    if (indent !== undefined) edits.push({ end: head.at, start, text: indent });
+    // A first space after the marker stays where it is.
+    const same = kept.startsWith(" ") ? 1 : 0;
+    edits.push({ end: words, start: tokenEnd + same, text: above.slice(same) });
+    const moved = (indent ?? prefix).length - prefix.length + above.length - kept.length;
+    intent = { ...intent, lead: prefix.length };
+    if (blankMarkerLine) {
+      const spaced = needsSpaceAt(text, head, head.end);
+      if (spaced) edits.push({ end: head.end, start: head.end, text: " " });
+      lineCaret = head.end + moved + (spaced ? 1 : 0);
+    } else if (keptBox) {
+      // The caret ends at the start of the item's words, past their marks' opening delimiters,
+      // once the later lines move (`wordsCaret`), on the line after the marker the key writes.
+      wordsCaret = afterOpeners(text, nodes, place);
+      lineCaret = wordsCaret + moved;
+      const marker = tokenEnd + above.length - `${token}${written}`.length;
+      intent = { ...intent, lead: marker - (lineStart(text, place) + above.length - kept.length) };
+    } else {
+      lineCaret = afterOpeners(text, nodes, boxEnd) + moved;
+    }
   } else if (atEnd) {
     let closed = 0;
-    // Where a hard break that ended the line went, and the line the key leaves, which ends there
-    // and then the marks' closing delimiters (`leftLineEscape`).
-    let broken: { readonly at: number; readonly closing: string } | undefined;
     if (inner !== undefined) {
-      const {
-        backslash,
-        cut,
-        end: start,
-        hardBreak,
-      } = closingPlace(text, nodes, inner.wordsStart, place, breakEnd, inner.flanking);
-      // With no words of the mark before the caret but a hard break, the editor's caret stands
-      // before the mark.
-      if (start === inner.wordsStart) return newlinePlan(text, inner.start);
+      const { backslash, cut } = closingPlace(text, nodes, inner.wordsStart, place, inner.flanking);
+      // With no words of the mark before the caret but blanks, the editor's caret stands before
+      // the mark.
+      if (cut === inner.wordsStart) return newlinePlan(text, inner.start);
       // The mark opens again at its next words, after each line's quotes and indent, and after
       // the Unicode whitespace a flanking mark cannot open before.
       const next = wordsAfterLine(text, lineEnd, inner.flanking ? /^\s*/ : /^\r?/);
@@ -1416,60 +1465,55 @@ function newlinePlan(text: string, caret: number): NewlinePlan | "unchanged" | u
         // indent, with the marks open again over one space, right before the link's closing
         // delimiter, which starts at `next`: the link's words take in its line break, so its
         // `close` takes in that line's quotes and indent. The caret ends before that space, where
-        // the words typed go in the link. A hard break there, a backslash or two spaces before the
-        // line break, is no space: the editor's new item starts with the break (`endWordsAt`).
-        if (hardBreak || /^ {2,}$/.test(text.slice(cut, lineEnd))) {
-          return endWordsAt(text, start, backslash, next);
-        }
+        // the words typed go in the link. A hard break there, two spaces or more before the line
+        // break that the caret stands before or among, is no space: the editor's new item starts
+        // with the break (`endWordsAt`).
+        if (/^ {2,}$/.test(text.slice(cut, lineEnd))) return endWordsAt(text, cut, backslash, next);
         const close = `${text.slice(next, inner.end)}${closers.slice(closing[0].length)}`;
         const line = `${backslash}${close}${newMarker}${emptyBox}${openers} `;
-        edits.push({ end: next, start, text: line });
+        edits.push({ end: next, start: cut, text: line });
         const shift = newWidth - oldWidth;
         shiftLaterLines(text, head, end, shift, found.quotes, edits, false, next);
-        return { caret: start + line.length - 1 + leftLine.shift, edits, intent };
+        return { caret: cut + line.length - 1 + leftLine.shift, edits, intent };
       }
-      reopen = next;
-      edits.push({ end: cut, start, text: `${backslash}${closers}` });
-      closed = backslash.length + closers.length - (cut - start);
-      if (hardBreak) broken = { at: start, closing: `${backslash}${closers}` };
-    } else {
-      // A hard break that ends the line's words, a backslash right before the end of a line the
-      // paragraph goes on past, goes with the whitespace before it: the new marker line's line
-      // break takes the place of its own, as the editor's new item starts with the break, which
-      // GFM reads as no words.
-      const closing = closingPlace(text, nodes, boxEnd, place, breakEnd, false);
-      if (closing.hardBreak) {
-        edits.push({ end: closing.cut, start: closing.end, text: "" });
-        closed = closing.end - closing.cut;
-        broken = { at: closing.end, closing: "" };
+      // A link keeps the blanks before the caret that GFM reads as words inside its brackets, past
+      // the closing delimiters of the marks inside it, and opens again before the next line's
+      // blanks, where those marks open after them.
+      const linkEnd =
+        linkClosers === "" ? cut : cut + text.slice(cut, place).replace(/[ \t]+$/, "").length;
+      const linkNext = linkOpeners === "" ? next : wordsAfterLine(text, lineEnd, /^\r?/);
+      reopens =
+        linkNext === next
+          ? [{ end: next, start: next, text: openers }]
+          : [
+              { end: linkNext, start: linkNext, text: linkOpeners },
+              { end: next, start: next, text: openers.slice(linkOpeners.length) },
+            ];
+      if (linkEnd === cut) {
+        edits.push({ end: cut, start: cut, text: `${backslash}${closers}` });
+      } else {
+        edits.push(
+          { end: cut, start: cut, text: `${backslash}${innerClosers}` },
+          { end: linkEnd, start: linkEnd, text: linkClosers }
+        );
       }
-    }
-    // Without its hard break, what the line keeps can read as block syntax (`leftLineEscape`). The
-    // backslash goes after the edits before the line's marker ends (`leading`).
-    const escapeAt =
-      broken === undefined
-        ? undefined
-        : leftLineEscape(text, lineWordsAt(broken.at), broken.at, broken.closing);
-    if (escapeAt !== undefined) {
-      edits.splice(leading, 0, { end: escapeAt, start: escapeAt, text: "\\" });
-      closed += 1;
+      closed = backslash.length + closers.length;
     }
     // An empty marker line splits where its words would start, before the later blocks.
     const { place: split, sublist } = blankMarkerLine
       ? { place: words, sublist: undefined }
       : newItemPlace(text, head, end, found.quotes, lineEnd);
-    // Before a sublist whose first item cannot interrupt a paragraph (`newItemPlace`), and which
-    // CommonMark reads as the item's list after its words (`sublistAt`), the new marker takes that
-    // item's marker on its line, in place of the line break, the blank lines and that line's
-    // quotes and indent, as the editor writes an item that opens with a sublist: right after the
-    // new marker and its one space, at the new item's content column. Each item of the
-    // sublist moves to that column, and its later lines as far as its content, as Shift+Tab moves
-    // the items it adopts (`moveItem`), so items written further left or right stay in it; a lazy
-    // line moves as far as its blanks allow and stays more of its paragraph. The blocks after the
-    // sublist move by the new content column minus the old one's (`shiftLaterLines`), so they stay
-    // in the new item. A task's new box would make the inner
-    // marker words, so after a task the new marker line, box and all, goes right after the item's
-    // line, before the blank lines, and the box keeps the item open past them.
+    // A sublist whose first item cannot interrupt a paragraph would join the words typed on a
+    // new marker line of its own (`newItemPlace`). Where CommonMark reads that sublist
+    // (`sublistAt`), its first marker instead shares the new item's line, after the source blank
+    // lines, right after the new marker and its one space, at the new item's content column.
+    // Each item of the sublist moves to that column, and its later lines as far as its content,
+    // as Shift+Tab moves the items it adopts (`moveItem`), so items written further left or right
+    // stay in it; a lazy line moves as far as its blanks allow and stays more of its paragraph.
+    // The blocks after the sublist move by the new content column minus the old one's
+    // (`shiftLaterLines`), so they stay in the new item. A task's new box would make the inner
+    // marker words, so it gets a line of its own after the source blank lines and a blank line
+    // after its box, as before any other later content.
     const list =
       sublist === undefined || box !== undefined ? undefined : sublistAt(found.item, sublist.at);
     const listEnd = list === undefined ? undefined : blockEnd(text, list);
@@ -1513,7 +1557,7 @@ function newlinePlan(text: string, caret: number): NewlinePlan | "unchanged" | u
       // after it opens the new item's content (`continuationEscape`): not after a task's new box,
       // which the paragraph goes on after, nor where a split mark opens again before its words.
       if (
-        reopen === undefined &&
+        reopens.length === 0 &&
         box === undefined &&
         !blankMarkerLine &&
         paragraph?.type === "paragraph" &&
@@ -1544,11 +1588,16 @@ function newlinePlan(text: string, caret: number): NewlinePlan | "unchanged" | u
       }
     }
   } else if (place <= boxEnd) {
-    // The box goes on with the words, after the new marker, and the line left keeps the empty box,
-    // but where the box stood alone on it (`emptied`).
-    const line = `${emptied ? "" : emptyBox}${newMarker}`;
-    edits.push({ end: words, start: words, text: line });
-    lineCaret = boxEnd + line.length + afterOpeners(text, nodes, boxEnd) - boxEnd;
+    // Where other markers share the marker line, the new empty item keeps the split item's marker
+    // after them, with one space, and for a task an unchecked box and one space, as the editor's
+    // Enter writes one, and the words, a task's box with them, go on after the new marker on a
+    // line of their own. A first space after the marker stays where it is.
+    const tokenEnd = head.at + head.token.length;
+    const spaced = text[tokenEnd] === " ";
+    const from = spaced ? tokenEnd + 1 : tokenEnd;
+    const line = `${spaced ? "" : " "}${emptyBox}${newMarker}`;
+    edits.push({ end: words, start: from, text: line });
+    lineCaret = line.length + afterOpeners(text, nodes, boxEnd) - (words - from);
   } else if (laterStart) {
     // The new marker takes the place of the quotes and indent before the paragraph's first line,
     // so the paragraph and every block after it go to the new item, and the item keeps everything
@@ -1568,13 +1617,17 @@ function newlinePlan(text: string, caret: number): NewlinePlan | "unchanged" | u
     // uses only spaces and tabs: micromark, which reads the box's text as the Proof editor does,
     // takes it as JavaScript's `\s` (`unicodeWhitespace`,
     // https://github.com/micromark/micromark/blob/main/packages/micromark-util-character/dev/index.js),
-    // which `trimEnd` trims too. Non-code marks close before the whitespace before the caret and
-    // reopen after the whitespace after it; a code span keeps it. After a task's new box all of
-    // it is words and moves nothing. After a marker, leading spaces and tabs stay where the
-    // parser reads them as wider padding, and later blocks move by that parsed column. Where
-    // those blanks would instead open code, they go; Unicode whitespace stays as words before
-    // the reopened marks. Each slice read here but the words before a line break the split takes
-    // the place of (`breakAt`) lies on the split's line, so none holds a line break.
+    // which `trimEnd` trims too. Strong, emphasis and strikethrough close before the whitespace
+    // before the caret and reopen after the whitespace after it; a link keeps every blank there
+    // inside its brackets, the marks inside it closing before the blanks and opening after them,
+    // and a code span keeps all of it. After a task's new box all of it is words and moves
+    // nothing. After a marker, leading spaces and tabs outside a link stay where the parser reads
+    // them as wider padding, and later blocks move by that parsed column. Where those blanks would
+    // instead open code, they go; Unicode whitespace stays as words before the reopened marks. At
+    // the start of a later line, the line break the split takes the place of (`breakAt`) and the
+    // spaces and tabs CommonMark drops around it are the split point, which no link keeps. Each
+    // slice read here but the words before that line break lies on the split's line, so none
+    // holds a line break.
     let cut = place;
     // A backslash that ends the marks' words before the caret, which mid-line is one of the words
     // and no hard break, keeps a second one before the closing delimiters (`loneBackslashEnds`).
@@ -1588,10 +1641,11 @@ function newlinePlan(text: string, caret: number): NewlinePlan | "unchanged" | u
     // the line break, which it holds as a space of the words, and the split leaves that space at
     // the end of the item's words. So the split stands where that line break is (`breakAt`): the
     // new marker line takes its place, with the quotes and indent after it and the whitespace
-    // before it, and the words before it end, and their marks close, as at the end of their line,
-    // where a hard break before it goes too (`closingPlace`). No line of nothing but blanks stays
-    // in the item, which would part its paragraph. A code span keeps its blanks, its line break
-    // among them, but for one whose closing delimiter of three or more backticks would open fenced
+    // before it, and the words before it end, and their marks close, as at the end of their line
+    // (`closingPlace`), but before a run of hard breaks there, which stays (`completedBreakRun`).
+    // No line of nothing but blanks stays in the item, which would part its paragraph. A code
+    // span keeps its blanks, its line break among them, but for one whose closing delimiter of
+    // three or more backticks would open fenced
     // code first on the caret's line (`fences`): where that line lacks one of the item's quotes or
     // stands less than four columns past the item's content column, as fenced code can interrupt
     // a paragraph there. There too the split takes the place of the line break, and the code
@@ -1618,19 +1672,33 @@ function newlinePlan(text: string, caret: number): NewlinePlan | "unchanged" | u
         : undefined;
     let codeBreak = "";
     if (completed !== undefined) {
-      const left = splitMarks(text, nodes, completed.start);
-      const last = left.marks.at(-1);
+      // A break inside a link stays inside it, and the link, with the marks around it, closes
+      // after the run; the marks inside the link close before the run, as every mark does where
+      // no link holds it, and an empty inline link then goes after the run. The whitespace those
+      // marks cannot close after stays before the run, outside them.
+      const run = completed.start;
+      const left = splitMarks(text, nodes, run);
+      const link = marks.find((mark) => !mark.flanking && !mark.code && mark.wordsStart <= run);
+      const linkAt = link === undefined ? -1 : left.marks.findIndex((m) => m.start === link.start);
+      // A link whose words the run opens holds it, though the run's start stands before the link.
+      const opened = link !== undefined && linkAt === -1;
+      const before = link === undefined ? left.marks : opened ? [] : left.marks.slice(linkAt + 1);
+      const from = opened ? run : left.place;
+      const last = before.at(-1);
       const closing =
         last === undefined
           ? undefined
-          : closingPlace(text, nodes, last.wordsStart, left.place, undefined, last.flanking);
-      cut = closing?.end ?? left.place;
-      const closed = left.marks
-        .map((mark) => relocatedClose(text, mark.wordsEnd, mark.end))
-        .reverse()
-        .join("");
+          : closingPlace(text, nodes, last.wordsStart, from, last.flanking);
+      cut = closing?.cut ?? from;
+      const close = (each: typeof marks) =>
+        each
+          .map((mark) => relocatedClose(text, mark.wordsEnd, mark.end))
+          .reverse()
+          .join("");
       const prefix = sourceLead(sourceLine(text, head.at), words);
-      carried = `${closing?.backslash ?? ""}${closed}${`\\\n${prefix}`.repeat(completed.count)}[]()`;
+      const breaks = completed.spellings.map((spelling) => `${spelling}\n${prefix}`).join("");
+      const after = link === undefined ? "[]()" : close(marks.slice(0, marks.indexOf(link) + 1));
+      carried = `${closing?.backslash ?? ""}${close(before)}${text.slice(cut, from)}${breaks}${after}`;
     } else if (breakAt !== undefined && inner?.code) {
       const span = codeSpanAt(text, nodes, inner.start);
       if (span === undefined) return undefined;
@@ -1643,20 +1711,20 @@ function newlinePlan(text: string, caret: number): NewlinePlan | "unchanged" | u
         nodes,
         inner?.wordsStart ?? boxEnd,
         breakAt,
-        breakAt,
         inner?.flanking ?? false
       );
-      // With no words of the mark before the caret but a hard break, the editor's caret stands
-      // before the mark.
-      if (inner !== undefined && closing.end === inner.wordsStart) {
+      // With no words of the mark before the caret but blanks, the editor's caret stands before
+      // the mark.
+      if (inner !== undefined && closing.cut === inner.wordsStart) {
         return newlinePlan(text, inner.start);
       }
-      cut = closing.end;
+      cut = closing.cut;
       if (inner !== undefined) backslash = closing.backslash;
     } else if (inner !== undefined && !inner.code) {
       const before = text.slice(inner.wordsStart, place);
-      cut = inner.wordsStart + before.trimEnd().length;
-      if (cut === inner.wordsStart || resume === inner.wordsEnd) return undefined;
+      if (before.trimEnd() === "" || resume === inner.wordsEnd) return undefined;
+      // A link keeps every blank before the caret inside its brackets.
+      cut = inner.wordsStart + (inner.flanking ? before.trimEnd() : before).length;
       if (loneBackslashEnds(text, nodes, inner.wordsStart, cut)) backslash = "\\";
     }
     const literal =
@@ -1695,31 +1763,33 @@ function newlinePlan(text: string, caret: number): NewlinePlan | "unchanged" | u
     }
     const paddingEnd = /^[ \t]*/.exec(blanks)?.[0].length ?? 0;
     const padded =
-      box === undefined && paddingEnd > 0
+      box === undefined && linkAt === -1 && paddingEnd > 0
         ? newMarkerReading(text, head, lead, token, `${padding}${blanks.slice(0, paddingEnd)}`)
         : undefined;
     const keepsBlanks = padded !== undefined && padded.width > newWidth;
     if (keepsBlanks) writtenWidth = padded.width;
-    const kept = box !== undefined || keepsBlanks ? blanks : blanks.slice(paddingEnd);
-    const before = breakAt === undefined ? text.slice(cut, place) : "";
+    const kept =
+      box !== undefined || keepsBlanks || linkAt !== -1 ? blanks : blanks.slice(paddingEnd);
+    // At the start of a later line the split takes the place of its line break, and of the spaces
+    // and tabs CommonMark drops around it; a link keeps any other blanks before it.
+    const before =
+      breakAt === undefined
+        ? text.slice(cut, place)
+        : linkAt === -1
+          ? ""
+          : text.slice(cut, breakAt).replace(/[ \t]+$/, "");
     const left = literal === undefined ? before : before.replace(/[*_~]/g, "\\$&");
     const leftEnd =
       carried ??
       (literal === undefined
-        ? `${backslash}${codeBreak}${closers}${left}`
+        ? `${backslash}${codeBreak}${innerClosers}${left}${linkClosers}`
         : `${backslash}${codeBreak}${left}${closers}`);
-    // A task's box alone on the marker line goes on to the new item with the words that open on
-    // the next line, and the line left is a plain empty item (`movesBox`, `emptied`): the box and
-    // the blanks after it go from that line, which ends with them at `cut`.
-    const newBox = movesBox ? `${text.slice(words, words + 3)} ` : emptyBox;
-    const line = `${leftEnd}${newMarker}${newBox}`;
+    const line = `${leftEnd}${newMarker}${emptyBox}`;
     // The line the split leaves, which ends at `cut` and then `leftEnd`, can read as block syntax
     // once the words that went on past the caret are gone: a backslash goes before its words there,
     // after the marker on the marker line (`leftLineEscape`).
     const escapeAt = leftLineEscape(text, lineWordsAt(cut), cut, leftEnd);
     if (escapeAt !== undefined) edits.push({ end: escapeAt, start: escapeAt, text: "\\" });
-    const lost = movesBox ? boxEnd - words : 0;
-    if (movesBox) edits.push({ end: boxEnd, start: words, text: "" });
     // A non-code mark cannot open immediately before the remaining whitespace's line break: it
     // opens again at its next words, after each line's quotes and indent and whitespace
     // (`wordsAfterLine`). Where nothing but blanks stands between there and the end of the mark's
@@ -1727,8 +1797,11 @@ function newlinePlan(text: string, caret: number): NewlinePlan | "unchanged" | u
     // the words after the caret on its line are nothing but blanks.
     const reopenLater = inner !== undefined && !inner.code && resume === lineEnd;
     if (reopenLater) {
-      reopen = wordsAfterLine(text, lineEnd, /^\s*/);
+      const reopen = wordsAfterLine(text, lineEnd, /^\s*/);
       if (reopen >= inner.wordsEnd) return undefined;
+      // A link opens again before the blanks, which it holds, and only the marks inside it there.
+      const inside = openers.slice(linkOpeners.length);
+      if (inside !== "") reopens = [{ end: reopen, start: reopen, text: inside }];
     }
     // A code span split here opens again first in the new item's words where no mark opens
     // around it; where its fence of three or more backticks would open fenced code there, as
@@ -1748,14 +1821,20 @@ function newlinePlan(text: string, caret: number): NewlinePlan | "unchanged" | u
         escapes.push(...written.edits);
       }
     }
-    const reopened = reopenLater ? "" : `${outerOpeners}${codeOpen}`;
-    edits.push({ end: resume, start: cut, text: `${line}${kept}${reopened}` });
-    lineCaret = cut - lost + (escapeAt === undefined ? 0 : 1) + line.length + literalShift;
+    const reopened = `${outerOpeners}${codeOpen}`;
+    const resumed = `${linkOpeners}${kept}${reopenLater ? "" : reopened.slice(linkOpeners.length)}`;
+    edits.push({ end: resume, start: cut, text: `${line}${resumed}` });
+    lineCaret = cut + (escapeAt === undefined ? 0 : 1) + line.length + literalShift;
     // With no blank first, the words typed there take the marks the new item's words open with,
     // but the editor's code mark does not reach words typed right before the code. Where the
     // marks open on a later line (`reopenLater`), the kept whitespace holds more than spaces and
-    // tabs, so it is never empty.
-    if (kept === "") lineCaret += outerOpeners.length + afterOpeners(text, nodes, resume) - resume;
+    // tabs, so it is never empty. Blanks a link holds follow its opening delimiters, before the
+    // caret.
+    if (kept === "") {
+      lineCaret += outerOpeners.length + afterOpeners(text, nodes, resume) - resume;
+    } else {
+      lineCaret += linkOpeners.length;
+    }
     // With no mark open again and no task's new box before them, the words after the caret stand
     // at the start of the new item's content: the blanks before them, which outside marks hold
     // only spaces and tabs, widen the new marker's padding or go (`blockSyntaxEscape`). A code
@@ -1776,8 +1855,10 @@ function newlinePlan(text: string, caret: number): NewlinePlan | "unchanged" | u
   }
   const shift = writtenWidth - oldWidth;
   const blankLine = atEnd && joinedEnd === undefined && placedLine === undefined;
-  const after = placedLine ?? joinedEnd ?? lineEnd;
+  // A kept box's later lines, the first line of the item's words among them, move with its marker.
+  const after = placedLine ?? joinedEnd ?? (keptBox ? head.end : lineEnd);
   shiftLaterLines(text, head, end, shift, found.quotes, edits, blankLine, after);
+  if (wordsCaret !== undefined) lineCaret = placeAfter(edits)(wordsCaret);
   const { bullet } = leftLine;
   if (bullet !== undefined) {
     // The later items of the list take the other bullet too, so they stay in it.
@@ -1790,12 +1871,13 @@ function newlinePlan(text: string, caret: number): NewlinePlan | "unchanged" | u
   }
   // The escapes go in after any move of their lines, and after the new marker line where one goes
   // right before the words; a code span that goes on its first line takes in its later lines, and
-  // so the moves of those lines go (`newItemCodeSpan`). Where a split mark opens again on a later
-  // line, which happens only where no escape goes in, it opens again after any move of that line.
+  // so the moves of those lines go (`newItemCodeSpan`). Where split marks open again on a later
+  // line, which happens only where no escape goes in, they open again after any move of that
+  // line, a link before that line's blanks and the marks inside it after them (`reopens`).
   // It is never a code span: the split inside words reopens later only outside code, and one at
   // the end of a line's words never falls inside a code span that goes on past the line, which
   // the list keys keep whole (`unitEdge`).
-  const added = reopen === undefined ? escapes : [{ end: reopen, start: reopen, text: openers }];
+  const added = reopens.length === 0 ? escapes : reopens;
   for (const taken of added) {
     for (let index = edits.length - 1; index >= 0; index--) {
       const from = edits[index].start;

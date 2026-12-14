@@ -335,7 +335,7 @@ for (const [before, after, items] of [
   ],
   [
     ">\t-\ta‸\n>\t  - kid\n>\t  - kid2",
-    ">\t-\ta\n>\t- ‸\n>     \\- kid\n>     \\- kid2",
+    ">\t-\ta\n>   - ‸\n>     \\- kid\n>     \\- kid2",
     [
       ["a", null, 1, null],
       ["- kid\n- kid2", null, 1, null],
@@ -444,6 +444,27 @@ for (const [before, after] of [
   ],
 ] as const) {
   test(`the newline key keeps the lines Dispatch absorbed before the key: ${JSON.stringify(before)}`, () => {
+    const from = marked(before);
+    expect(pressedNewline(from.text, from.caret)).toEqual(marked(after));
+  });
+}
+
+// Check 2 compares the task state of each item the key names and of the item right before one:
+// where a difference-(2) `-` under a task's words makes Dispatch read them as a heading, which is
+// no task, that line cannot stay absorbed, and the key writes form 3, with a blank line before the
+// line, where both readings read the task. A new empty task that a moved `-` underlines keeps the
+// plain form, since its box is words until words follow.
+for (const [before, after] of [
+  ["- [ ] Alpha\n  -\n- [x] Charlie‸", "- [ ] Alpha\n\n  -\n- [x] Charlie\n- [ ] ‸"],
+  ["‸- [ ] Alpha\n  -\n- [x] Charlie", "- [ ] \n- [ ] ‸Alpha\n\n  -\n- [x] Charlie"],
+  ["-‸ [ ] Alpha\n  -\n- [x] Charlie", "- [ ] \n- [ ] ‸Alpha\n\n  -\n- [x] Charlie"],
+  ["- [ ] Alpha\n  -\n‸- [x] Charlie", "- [ ] Alpha\n\n  -\n- [ ] \n- [x] ‸Charlie"],
+  ["- [ ] Alpha\n  -\n-‸ [x] Charlie", "- [ ] Alpha\n\n  -\n- [ ] \n- [x] ‸Charlie"],
+  ["- [ ] Alpha\n  -\n- [x] ‸Charlie", "- [ ] Alpha\n\n  -\n- [ ] \n- [x] ‸Charlie"],
+  ["- [ ] Alpha\n  -\n- [x] Cha‸rlie", "- [ ] Alpha\n\n  -\n- [x] Cha\n- [ ] ‸rlie"],
+  ["- [ ] Alpha‸\n  -\n- [x] Charlie", "- [ ] Alpha\n- [ ] ‸\n  -\n- [x] Charlie"],
+] as const) {
+  test(`the newline key compares the task state Dispatch reads: ${JSON.stringify(before)}`, () => {
     const from = marked(before);
     expect(pressedNewline(from.text, from.caret)).toEqual(marked(after));
   });
@@ -992,8 +1013,8 @@ for (const [row, before, caret, text, at, items, typed] of [
     "a run below the place",
     "- A\n\t- - \n\t    1. \n\t        2. \n\t          - [ ] \n\t             1. \n\t                - [ ] ",
     32,
-    "- A\n\n\t- - \n\t    1. \n\t        2. \n\t          - [ ] \n\t          - [ ] \n\n\t             1. \n\t                - [ ] ",
-    68,
+    "- A\n\n\t- - \n\t    1. \n\t        2. \n              - [ ] \n\t          - [ ] \n\n\t             1. \n\t                - [ ] ",
+    71,
     [
       ["A", null, 1, null],
       ["", "A", 2, null],

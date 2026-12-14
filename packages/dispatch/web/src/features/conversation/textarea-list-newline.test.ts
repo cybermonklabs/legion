@@ -249,6 +249,98 @@ for (const [before, caret, after, placed] of [
   });
 }
 
+// R2 writes the columns after each quote's `>` on a line the key writes as spaces of their width,
+// so the new marker line holds no tab copied from the split item's line, which keeps its own: at
+// the start of the words the line the key writes is the new empty item's, above it.
+for (const [before, caret, after, placed] of [
+  [">\t- z\n>\t- b", 5, ">\t- z\n>   - \n>\t- b", 12],
+  [
+    "> - Alpha\n> \t- Bravo\n> \t\t- Charlie\n> - Delta",
+    20,
+    "> - Alpha\n> \t- Bravo\n>   - \n> \t\t- Charlie\n> - Delta",
+    27,
+  ],
+  [
+    "> - Alpha\n> \t- Bravo\n> \t\t- Charlie\n> - Delta",
+    17,
+    "> - Alpha\n> \t- Br\n>   - avo\n> \t\t- Charlie\n> - Delta",
+    24,
+  ],
+  [">\t1. z\n>\t   1. b", 16, ">\t1. z\n>\t   1. b\n>      2. ", 27],
+  [">\t- z\n>\t- b", 0, ">   - \n>\t- z\n>\t- b", 11],
+  [">\t1. z\n>\t2. b", 0, ">   1. \n>\t2. z\n>\t2. b", 13],
+  [">\t- [ ] z\n>\t- [ ] b", 0, ">   - [ ] \n>\t- [ ] z\n>\t- [ ] b", 19],
+  [
+    "> - Alpha\n> \t- Bravo\n> \t\t- Charlie\n> - Delta",
+    10,
+    "> - Alpha\n>\n>   - \n> \t- Bravo\n> \t\t- Charlie\n> - Delta",
+    24,
+  ],
+] as const) {
+  test(`the newline key writes the columns after a quote's marker on its new marker line as spaces: ${JSON.stringify(before)} at ${caret}`, () => {
+    expect(pressNewline(before, caret)).toEqual({ caret: placed, text: after });
+  });
+}
+
+// The new marker line's indent before its first marker is written as spaces to the same column,
+// by CommonMark's tab stops, never a tab copied from the split item's line; a line the key does
+// not move keeps its tabs, and so does the split item's own line at the start of its words, under
+// the new empty item's line.
+for (const [before, caret, after, placed] of [
+  ["- a\n- b\n  \t- c", 14, "- a\n- b\n  \t- c\n    - ", 21],
+  ["- a\n- b\n  \t- c", 8, "- a\n- b\n\n    - \n  \t- c", 21],
+  [
+    "- x\n\n  9. a\n\t  - c\n\t\t  - d\n\n\t\t    ```\n\t\t    x\n\t\t    ```",
+    18,
+    "- x\n\n  9. a\n\t  - c\n      - \n\t\t  - d\n\n\t\t    ```\n\t\t    x\n\t\t    ```",
+    27,
+  ],
+  [
+    "- Alpha\n\t- Bravo\n\t\t- Charlie\n- Delta",
+    16,
+    "- Alpha\n\t- Bravo\n    - \n\t\t- Charlie\n- Delta",
+    23,
+  ],
+  [
+    "- Alpha\n\t- Bravo\n\t\t- Charlie\n- Delta",
+    13,
+    "- Alpha\n\t- Br\n    - avo\n\t\t- Charlie\n- Delta",
+    20,
+  ],
+  [
+    "1. Alpha\n\t1. Bravo\n\t\t1. Charlie\n2. Delta",
+    19,
+    "1. Alpha\n\t1. Bravo\n\n        1. \n\t\t2. Charlie\n2. Delta",
+    37,
+  ],
+  [
+    "- [ ] Alpha\n\t- [x] Bravo\n\t\t- [ ] Charlie\n- [x] Delta",
+    25,
+    "- [ ] Alpha\n\t- [x] Bravo\n        - [ ] \n\t\t- [ ] Charlie\n- [x] Delta",
+    48,
+  ],
+] as const) {
+  test(`the newline key writes the indent of its new marker line as spaces: ${JSON.stringify(before)} at ${caret}`, () => {
+    expect(pressNewline(before, caret)).toEqual({ caret: placed, text: after });
+  });
+}
+
+// At the start of the item's words, the split item's own line keeps its bytes, its tabs among
+// them, but for a number that counts on, and the new empty item's line above it is its indent as
+// spaces, its marker, one space, and for a task an unchecked box and one space; so is the line
+// above a kept task box, before later content or before the item's words on the next line.
+for (const [before, caret, after, placed] of [
+  ["1.\tAlpha", 0, "1. \n2.\tAlpha", 7],
+  ["9.\tAlpha", 0, "9. \n10.\tAlpha", 8],
+  ["-\t[ ] b\n\n\t    code", 0, "- [ ] \n-\t[ ] b\n\n\t    code", 13],
+  ["- z\n\t- [ ]\n\t  more", 4, "- z\n    - [ ] \n\t- [ ]\n\t  more", 25],
+  ["- z\n\t- [x]\n\n\t  more", 4, "- z\n    - [ ] \n\t- [x] \n\n\t  more", 22],
+] as const) {
+  test(`the newline key keeps the split item's own line under the new empty item: ${JSON.stringify(before)} at ${caret}`, () => {
+    expect(pressNewline(before, caret)).toEqual({ caret: placed, text: after });
+  });
+}
+
 for (const hardBreak of ["", "\\", "  "]) {
   test(`an end-split link refusal keeps its preparatory join unapplied: ${JSON.stringify(hardBreak)}`, () => {
     const before = `-  [a${hardBreak}\n  ](https://x.y)\n  - kid`;
@@ -935,9 +1027,9 @@ function itemBlocks(markdown: string): readonly (readonly string[])[] {
 // empty heading, `***`, a thematic break, or `#`, `-` or `---` right after the marker, a backslash
 // escapes its first character, or a number's `.` or `)`; a line left that reads as words, as `1.`
 // or `+` under a paragraph's line, which cannot interrupt it, stays as it is. A backslash hard
-// break that ends the line the key leaves goes, as the editor's new item starts with the break,
-// which GFM reads as no words, for a caret at the end of that line and at the start of the next,
-// and what the line keeps is judged so too. Where a split at the start of a later line of a code
+// break that ends the line the key leaves stays, with `[]()` after it, for a caret at the end of
+// that line, which stands after the break, as for one at the start of the next line, so the line
+// stays words. Where a split at the start of a later line of a code
 // span would leave its closing delimiter of three or more backticks first on that line less than
 // four columns past the item's content column, or on a line that lacks one of the item's quotes,
 // which would open fenced code, the code before the caret ends with the space GFM reads the line
@@ -1073,7 +1165,7 @@ for (const [before, after, runs, typed] of [
   ],
   [
     "- [Bold\\|\n](https://x.y) - y",
-    "- [Bold](https://x.y)\n- | \\- y",
+    "- [Bold\\\n](https://x.y)\n- | \\- y",
     [
       [null, [["Bold", "link https://x.y"]]],
       [null, [["- y", ""]]],
@@ -1838,7 +1930,7 @@ for (const [before, after, runs, typed] of [
   ],
   [
     "- Alpha\n  -\\\n  |x\n- Bravo",
-    "- Alpha\n  \\-\n- |x\n- Bravo",
+    "- Alpha\n  -\\\n  []()\n- |x\n- Bravo",
     plainItems("Alpha\n-", "x", "Bravo"),
     plainItems("Alpha\n-", "Zedx", "Bravo"),
   ],
@@ -1861,21 +1953,21 @@ for (const [before, after, runs, typed] of [
   ["1. #|x", "1. \\#\n2. |x", plainItems("#", "x"), plainItems("#", "Zedx")],
   [
     "- Alpha\\|\n  more\n- Bravo",
-    "- Alpha\n- |\n  more\n- Bravo",
+    "- Alpha\\\n  []()\n- |more\n- Bravo",
     plainItems("Alpha", "more", "Bravo"),
-    plainItems("Alpha", "Zed\nmore", "Bravo"),
+    plainItems("Alpha", "Zedmore", "Bravo"),
   ],
   [
     "- Alpha\n  -\\|\n  Bravo\n- Charlie",
-    "- Alpha\n  \\-\n- |\n  Bravo\n- Charlie",
+    "- Alpha\n  -\\\n  []()\n- |Bravo\n- Charlie",
     plainItems("Alpha\n-", "Bravo", "Charlie"),
-    plainItems("Alpha\n-", "Zed\nBravo", "Charlie"),
+    plainItems("Alpha\n-", "ZedBravo", "Charlie"),
   ],
   [
     "- #\\|\n  Bravo",
-    "- \\#\n- |\n  Bravo",
+    "- #\\\n  []()\n- |Bravo",
     plainItems("#", "Bravo"),
-    plainItems("#", "Zed\nBravo"),
+    plainItems("#", "ZedBravo"),
   ],
   [
     "- a|\n      ```x\n      y```",
@@ -1940,7 +2032,7 @@ for (const [before, after, runs, typed] of [
   ],
   [
     "- a\\|\n      ```x\n      y```",
-    "- a\n- |\n  `x\n      y`",
+    "- a\\\n  []()\n- |`x\n      y`",
     [
       [null, [["a", ""]]],
       [null, [["x\n    y", "inlineCode"]]],
@@ -1950,7 +2042,7 @@ for (const [before, after, runs, typed] of [
       [
         null,
         [
-          ["Zed\n", ""],
+          ["Zed", ""],
           ["x\n    y", "inlineCode"],
         ],
       ],
@@ -2031,23 +2123,24 @@ for (const marked of [
 
 // The line the key leaves can read as a table's delimiter row under a line that holds a `|`, which
 // GFM would read with it as a table, where both were words of one paragraph: `-|-`, `:-|-:` and
-// `|-|-|`, at the caret, and where a hard break ended the line, for a caret at its end and at the
-// start of the next line. So can the paragraph's next line under the new item's first line, the
-// words after the caret, where it read as none under the whole line, which held more cells:
-// `-|-` under `x | y`, the end of `a | x | y`, before the next item, in a numbered item and in a
-// quote, `:-|-:` there too, and `-|-` under `b | c` with no item after it. So can a later line at
-// the end of the item's first line, where the paragraph's lazy lines move to the new item's
-// content column and GFM reads a table in them, where lazy lines hold none: `-|-` under `x | y`,
-// the new item's first line or a later one. A backslash escapes its first character, as the
-// editor's writer escapes a line that would read so, and GFM reads both lines as the item's
-// words, in no table (`blocks`), as the editor's items hold them. `^` marks the caret, before the
-// key and after it, since `|` is a table's.
+// `|-|-|`, at the caret. Where a hard break ends the line, the item keeps the break, with `[]()`
+// after it, for a caret at the line's end and at the start of the next line, and the line holds
+// its backslash, so it reads as no row. So can the paragraph's next line under the new
+// item's first line, the words after the caret, where it read as none under the whole line, which
+// held more cells: `-|-` under `x | y`, the end of `a | x | y`, before the next item, in a
+// numbered item and in a quote, `:-|-:` there too, and `-|-` under `b | c` with no item after it.
+// So can a later line at the end of the item's first line, where the paragraph's lazy lines move
+// to the new item's content column and GFM reads a table in them, where lazy lines hold none:
+// `-|-` under `x | y`, the new item's first line or a later one. A backslash escapes its first
+// character, as the editor's writer escapes a line that would read so, and GFM reads both lines as
+// the item's words, in no table (`blocks`), as the editor's items hold them. `^` marks the caret,
+// before the key and after it, since `|` is a table's.
 for (const [before, after, blocks] of [
   ["- a | b\n  -|-^x", "- a | b\n  \\-|-\n- ^x", [["a | b\n-|-"], ["x"]]],
   ["- a | b\n  :-|-:^x", "- a | b\n  \\:-|-:\n- ^x", [["a | b\n:-|-:"], ["x"]]],
   ["- a | b\n  |-|-|^x", "- a | b\n  \\|-|-|\n- ^x", [["a | b\n|-|-|"], ["x"]]],
-  ["- a | b\n  -|-\\^\n  x", "- a | b\n  \\-|-\n- ^\n  x", [["a | b\n-|-"], ["x"]]],
-  ["- a | b\n  -|-\\\n  ^x", "- a | b\n  \\-|-\n- ^x", [["a | b\n-|-"], ["x"]]],
+  ["- a | b\n  -|-\\^\n  x", "- a | b\n  -|-\\\n  []()\n- ^x", [["a | b\n-|-"], ["x"]]],
+  ["- a | b\n  -|-\\\n  ^x", "- a | b\n  -|-\\\n  []()\n- ^x", [["a | b\n-|-"], ["x"]]],
   [
     "- a | ^x | y\n  -|-\n- Bravo",
     "- a | \n- ^x | y\n  \\-|-\n- Bravo",
@@ -2239,12 +2332,13 @@ for (const [before, after, items, runs, typed] of [
 
 // At the start of an item's words, or before them on its line, where the editor has no place and
 // reads the caret at the start of the words (the line's start, the indent, a quote prefix, the
-// marker, its padding or a task's box), the newline key splits the item at that start: the item
-// before the caret is left empty, and the new item takes all the words. A task's box stays with
-// its words and the blanks after it, and the emptied item gets an unchecked box and one space, as
-// the editor's Enter writes a new empty task. An item with nothing after its marker cannot
-// interrupt a paragraph, so where the emptied item opens its list right after one, a blank line
-// goes before it. The caret ends at the start of the words.
+// marker, its padding or a task's box), the newline key splits the item at that start: a new empty
+// item goes above it, its indent as spaces, its marker and one space, and for a task an unchecked
+// box and one space, as the editor's Enter writes one, and the split item keeps its own line with
+// all its words, a task's box among them, as it was, tabs included, but for a number that counts
+// on. An item with nothing after its marker cannot interrupt a paragraph, so where the new empty
+// item opens its list right after one, a blank line goes before it. The caret ends at the start
+// of the words.
 for (const [before, at, after, caret, items, typed] of [
   [
     "- [x] Bravo",
@@ -2342,6 +2436,106 @@ for (const [before, at, after, caret, items, typed] of [
     [
       ["[ ]", null, 1, null],
       ["  Zeda b", null, 1, false],
+    ],
+  ],
+  [
+    "-   [ ] Alpha\n-   [x] Bravo",
+    0,
+    "- [ ] \n-   [ ] Alpha\n-   [x] Bravo",
+    15,
+    [
+      ["[ ]", null, 1, null],
+      ["Alpha", null, 1, false],
+      ["Bravo", null, 1, true],
+    ],
+    [
+      ["[ ]", null, 1, null],
+      ["ZedAlpha", null, 1, false],
+      ["Bravo", null, 1, true],
+    ],
+  ],
+  [
+    "1.  [x] a",
+    0,
+    "1. [ ] \n2.  [x] a",
+    16,
+    [
+      ["[ ]", null, 1, null],
+      ["a", null, 1, true],
+    ],
+    [
+      ["[ ]", null, 1, null],
+      ["Zeda", null, 1, true],
+    ],
+  ],
+  [
+    "-   Alpha",
+    0,
+    "- \n-   Alpha",
+    7,
+    [
+      ["", null, 1, null],
+      ["Alpha", null, 1, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["ZedAlpha", null, 1, null],
+    ],
+  ],
+  [
+    "-   Alpha",
+    2,
+    "- \n-   Alpha",
+    7,
+    [
+      ["", null, 1, null],
+      ["Alpha", null, 1, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["ZedAlpha", null, 1, null],
+    ],
+  ],
+  [
+    "-\tAlpha",
+    0,
+    "- \n-\tAlpha",
+    5,
+    [
+      ["", null, 1, null],
+      ["Alpha", null, 1, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["ZedAlpha", null, 1, null],
+    ],
+  ],
+  [
+    "1.  Alpha",
+    0,
+    "1. \n2.  Alpha",
+    8,
+    [
+      ["", null, 1, null],
+      ["Alpha", null, 1, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["ZedAlpha", null, 1, null],
+    ],
+  ],
+  [
+    "> -   Alpha",
+    2,
+    "> - \n> -   Alpha",
+    11,
+    [
+      ["", null, 1, null],
+      ["Alpha", null, 1, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["ZedAlpha", null, 1, null],
     ],
   ],
   [
@@ -2820,10 +3014,11 @@ test("the newline key lifts an existing empty task with its tab separator", () =
 // item's marker line holds no words, and the paragraph's later lines open its content. The
 // editor's caret at the start of a line's words, a caret in its quotes and indent included,
 // stands after the line break it holds as a space: the split takes the place of that line break,
-// with the blanks before it and a hard break there, so the item's words end on the line before
-// and no line of blanks parts its paragraph. GFM reads the editor's items, with its line breaks
-// written as spaces, after the key (`items`) and after `Zed` typed at the caret (`typed`). `|`
-// marks the caret, before the key and after it.
+// with the blanks before it, so the item's words end on the line before and no line of blanks
+// parts its paragraph; a hard break there stays, with `[]()` after it, so it stays a break of the
+// item's words. GFM reads the editor's items, with its line breaks written as spaces, after the
+// key (`items`) and after `Zed` typed at the caret (`typed`). `|` marks the caret, before the key
+// and after it.
 for (const [before, after, items, typed] of [
   [
     "- One\n  more|",
@@ -3075,7 +3270,7 @@ for (const [before, after, items, typed] of [
   ],
   [
     "- Zero\n- Alpha\\\n  |more\n- Bravo",
-    "- Zero\n- Alpha\n- |more\n- Bravo",
+    "- Zero\n- Alpha\\\n  []()\n- |more\n- Bravo",
     [
       ["Zero", null, 1, null],
       ["Alpha", null, 1, null],
@@ -3091,7 +3286,7 @@ for (const [before, after, items, typed] of [
   ],
   [
     "- Zero\n- Alpha  \n  |more\n- Bravo",
-    "- Zero\n- Alpha\n- |more\n- Bravo",
+    "- Zero\n- Alpha  \n  []()\n- |more\n- Bravo",
     [
       ["Zero", null, 1, null],
       ["Alpha", null, 1, null],
@@ -3267,7 +3462,9 @@ for (const [before, after, items, typed] of [
 // Enter does, in a bullet, a bare marker's and a numbered item, a task, a quote, and with a
 // sublist, a line of words that would open a block and later items. The marker line stays as it
 // is, and the new item's marker takes one space after it, whatever blanks the marker line holds,
-// where they would widen the new item's padding. Where the split leaves the task with no words
+// where they would widen the new item's padding. At the start of a task's words, the task keeps its
+// box and its lines, and a new unchecked empty task goes above it. Where the split
+// leaves the task with no words
 // before the caret, or gives the new task none, the box writes the empty task as `- [ ]`, keeping
 // the box so that words typed after it make the task, though GFM reads `[ ]` alone as words with
 // no box; the editor's stored Markdown writes it as `*`, with no box.
@@ -3498,14 +3695,14 @@ for (const [before, after, items, typed] of [
   ],
   [
     "- [ ]\n  |more\n- [ ] Bravo",
-    "- \n- [ ] |more\n- [ ] Bravo",
+    "- [ ] \n- [ ]\n  |more\n- [ ] Bravo",
     [
-      ["", null, 1, null],
+      ["[ ]", null, 1, null],
       ["more", null, 1, false],
       ["Bravo", null, 1, false],
     ],
     [
-      ["", null, 1, null],
+      ["[ ]", null, 1, null],
       ["Zedmore", null, 1, false],
       ["Bravo", null, 1, false],
     ],

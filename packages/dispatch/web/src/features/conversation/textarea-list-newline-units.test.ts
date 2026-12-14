@@ -653,6 +653,65 @@ test("the newline key keeps real atoms before a completed hard-break run", () =>
   expect(itemRuns(typeZed(result.text, result.caret)).at(-1)).toEqual([null, [["ZedMore", ""]]]);
 });
 
+// The split item keeps everything before the caret, a run of hard breaks right before it of any
+// length included, each written as the person wrote it. A caret at the end of a line that ends in
+// a hard break stands after the break, the later edge where both are as near, so it gives the
+// same result as a caret at the start of the next line. A break inside a link stays inside it, and
+// the link closes after the run; anywhere else `[]()` goes after the run, so the breaks stay breaks
+// before the paragraph's end rather than a backslash of the words or nothing.
+for (const [before, at, after, caret] of [
+  [
+    "- Alpha\n- [Bold\\\n  text](https://x.y)\n- Charlie",
+    16,
+    "- Alpha\n- [Bold\\\n  ](https://x.y)\n- [text](https://x.y)\n- Charlie",
+    37,
+  ],
+  [
+    "- Alpha\n- [Bold\\\n  text](https://x.y)\n- Charlie",
+    19,
+    "- Alpha\n- [Bold\\\n  ](https://x.y)\n- [text](https://x.y)\n- Charlie",
+    37,
+  ],
+  [
+    "- Alpha\n- [Bold  \n  text](https://x.y)\n- Charlie",
+    17,
+    "- Alpha\n- [Bold  \n  ](https://x.y)\n- [text](https://x.y)\n- Charlie",
+    38,
+  ],
+  [
+    "- Alpha\n- [Bold  \n  text](https://x.y)\n- Charlie",
+    20,
+    "- Alpha\n- [Bold  \n  ](https://x.y)\n- [text](https://x.y)\n- Charlie",
+    38,
+  ],
+  [
+    "- Alpha\n- **[Bold\\\n  text](https://x.y)**\n- Charlie",
+    18,
+    "- Alpha\n- **[Bold\\\n  ](https://x.y)**\n- **[text](https://x.y)**\n- Charlie",
+    43,
+  ],
+  [
+    "- Alpha\n- [**Bold\\\n  text**](https://x.y)\n- Charlie",
+    18,
+    "- Alpha\n- [**Bold**\\\n  ](https://x.y)\n- [**text**](https://x.y)\n- Charlie",
+    43,
+  ],
+  ["- Alpha\n  -\\\n  Bravo\n- Charlie", 12, "- Alpha\n  -\\\n  []()\n- Bravo\n- Charlie", 22],
+  ["- Alpha\n  -\\\n  Bravo\n- Charlie", 15, "- Alpha\n  -\\\n  []()\n- Bravo\n- Charlie", 22],
+  ["- Alpha\n  ==\\\n  Bravo\n- Charlie", 13, "- Alpha\n  ==\\\n  []()\n- Bravo\n- Charlie", 23],
+  ["- Alpha\n  ==\\\n  Bravo\n- Charlie", 16, "- Alpha\n  ==\\\n  []()\n- Bravo\n- Charlie", 23],
+  ["- Alpha\n  #\\\n  Bravo\n- Charlie", 12, "- Alpha\n  #\\\n  []()\n- Bravo\n- Charlie", 22],
+  ["- Alpha\n  #\\\n  Bravo\n- Charlie", 15, "- Alpha\n  #\\\n  []()\n- Bravo\n- Charlie", 22],
+  ["- Alpha\n  ***\\\n  Bravo\n- Charlie", 14, "- Alpha\n  ***\\\n  []()\n- Bravo\n- Charlie", 24],
+  ["- Alpha\n  ***\\\n  Bravo\n- Charlie", 17, "- Alpha\n  ***\\\n  []()\n- Bravo\n- Charlie", 24],
+  ["- Zed  \n  \\\n  More\n", 14, "- Zed  \n  \\\n  []()\n- More\n", 21],
+  ["- Zed  \n  \\\n  More\n", 11, "- Zed  \n  \\\n  []()\n- More\n", 21],
+] as const) {
+  test(`the newline key keeps the hard breaks right before the caret as written: ${JSON.stringify(before)} at ${at}`, () => {
+    expect(pressNewline(before, at)).toEqual({ caret, text: after });
+  });
+}
+
 test("the newline key keeps literal reference brackets at a split boundary", () => {
   const result = pressedNewline("- a [r][missing]\n\n[r]: /u", 7);
   expect(itemRuns(result.text)).toEqual([

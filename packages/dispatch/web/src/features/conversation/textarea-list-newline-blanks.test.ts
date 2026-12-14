@@ -14,7 +14,8 @@ import { itemRuns, pressNewline, typeZed } from "./textarea-list-fixture";
 // byte order mark U+FEFF among it. It stays outside the closed and reopened marks, but only
 // leading ASCII spaces and tabs widen marker padding. A Unicode space starts the new item's words
 // and moves no later line; an ASCII blank after it is words too. A code span keeps both kinds of
-// whitespace inside the code.
+// whitespace inside the code, and a link keeps every blank inside its brackets, so there nothing
+// moves and the caret ends after the link's opening bracket.
 // The spaces after the caret in marked words go after the new marker and before the marks opened
 // again, and the caret ends before them, as between plain words: they widen the marker's padding,
 // so the item's child list moves right as far and stays in the new item, before and after typing,
@@ -367,8 +368,8 @@ for (const [before, at, after, caret, items, runs, typed, typedRuns] of [
   [
     "- [link text](https://example.com)\n  - Kid",
     7,
-    "- [link](https://example.com)\n-  [text](https://example.com)\n   - Kid",
-    32,
+    "- [link](https://example.com)\n- [ text](https://example.com)\n  - Kid",
+    33,
     [
       ["", null, 1, null],
       ["", null, 1, null],
@@ -376,23 +377,17 @@ for (const [before, at, after, caret, items, runs, typed, typedRuns] of [
     ],
     [
       [null, [["link", "link https://example.com"]]],
-      [null, [["text", "link https://example.com"]]],
+      [null, [[" text", "link https://example.com"]]],
       [null, [["Kid", ""]]],
     ],
     [
       ["", null, 1, null],
-      ["Zed ", null, 1, null],
-      ["Kid", "Zed ", 2, null],
+      ["", null, 1, null],
+      ["Kid", "", 2, null],
     ],
     [
       [null, [["link", "link https://example.com"]]],
-      [
-        null,
-        [
-          ["Zed ", ""],
-          ["text", "link https://example.com"],
-        ],
-      ],
+      [null, [["Zed text", "link https://example.com"]]],
       [null, [["Kid", ""]]],
     ],
   ],
@@ -851,8 +846,9 @@ for (const before of [
 // whitespace is words of the link, as the editor holds them: before the caret the link closes
 // after it, and after the line the link opens again before it. Where only spaces and tabs, which
 // CommonMark drops at a line's end, stand before the caret in the link's words, the editor's
-// caret stands before the link, and the new item takes it whole. A full reference link splits as
-// a link does. `|` marks the caret, before the key and after it.
+// caret stands before the link, and the new item takes it whole, but two or more spaces there are
+// a hard break, which the item keeps with the link closed after it. A full
+// reference link splits as a link does. `|` marks the caret, before the key and after it.
 for (const [before, after, runs] of [
   [
     "- [Bold|\n](https://x.y)",
@@ -944,7 +940,7 @@ for (const [before, after, runs] of [
   ],
   [
     "- [  |\nBold](https://x.y)",
-    "- \n- [|  \nBold](https://x.y)",
+    "- [  \n  ](https://x.y)\n- [|Bold](https://x.y)",
     [
       [null, []],
       [null, [["Bold", "link https://x.y"]]],
@@ -1024,6 +1020,199 @@ for (const [before, after, runs] of [
   ],
 ] as const) {
   test(`the newline key at the end of a line splits a link that goes on past it: ${JSON.stringify(before)}`, () => {
+    expect(pressNewline(before.replace("|", ""), before.indexOf("|"))).toEqual({
+      caret: after.indexOf("|"),
+      text: after.replace("|", ""),
+    });
+    expect(itemRuns(after.replace("|", ""))).toEqual(runs);
+  });
+}
+
+// Every blank at a split inside a link stays inside its brackets, at both edges, ordinary spaces
+// and tabs included: the link closes after the blanks before the caret and opens again before the
+// blanks after it, and the caret ends after the link's opening bracket, before those blanks. A
+// mark inside the link closes before the blanks and opens after them, as it cannot close after a
+// blank or open before one; a mark that goes on past the caret's line opens again there. A line
+// break that the split takes the place of is the split point, not blanks the link keeps, and so
+// are the spaces and tabs CommonMark drops around it. `|` marks the caret, before the key and
+// after it.
+for (const [before, after, runs] of [
+  [
+    "- Alpha\n- [Bold\u00a0|\n  \u00a0more](https://x.y)\n- Charlie",
+    "- Alpha\n- [Bold\u00a0](https://x.y)\n- |\n  [\u00a0more](https://x.y)\n- Charlie",
+    [
+      [null, [["Alpha", ""]]],
+      [null, [["Bold\u00a0", "link https://x.y"]]],
+      [null, [["\u00a0more", "link https://x.y"]]],
+      [null, [["Charlie", ""]]],
+    ],
+  ],
+  [
+    "- Alpha\n- [Bold\u00a0\n  |\u00a0more](https://x.y)\n- Charlie",
+    "- Alpha\n- [Bold\u00a0](https://x.y)\n- [|\u00a0more](https://x.y)\n- Charlie",
+    [
+      [null, [["Alpha", ""]]],
+      [null, [["Bold\u00a0", "link https://x.y"]]],
+      [null, [["\u00a0more", "link https://x.y"]]],
+      [null, [["Charlie", ""]]],
+    ],
+  ],
+  [
+    "- [Bold|\u00a0more](https://x.y)",
+    "- [Bold](https://x.y)\n- [|\u00a0more](https://x.y)",
+    [
+      [null, [["Bold", "link https://x.y"]]],
+      [null, [["\u00a0more", "link https://x.y"]]],
+    ],
+  ],
+  [
+    "- [Bold\u00a0|more](https://x.y)",
+    "- [Bold\u00a0](https://x.y)\n- [|more](https://x.y)",
+    [
+      [null, [["Bold\u00a0", "link https://x.y"]]],
+      [null, [["more", "link https://x.y"]]],
+    ],
+  ],
+  [
+    "- [link |text](https://x.y)",
+    "- [link ](https://x.y)\n- [|text](https://x.y)",
+    [
+      [null, [["link ", "link https://x.y"]]],
+      [null, [["text", "link https://x.y"]]],
+    ],
+  ],
+  [
+    "- [link| text](https://x.y)",
+    "- [link](https://x.y)\n- [| text](https://x.y)",
+    [
+      [null, [["link", "link https://x.y"]]],
+      [null, [[" text", "link https://x.y"]]],
+    ],
+  ],
+  [
+    "- [link\t|text](https://x.y)",
+    "- [link\t](https://x.y)\n- [|text](https://x.y)",
+    [
+      [null, [["link\t", "link https://x.y"]]],
+      [null, [["text", "link https://x.y"]]],
+    ],
+  ],
+  [
+    "- [**Bold\u00a0|more**](https://x.y)",
+    "- [**Bold**\u00a0](https://x.y)\n- [**|more**](https://x.y)",
+    [
+      [
+        null,
+        [
+          ["Bold", "link https://x.y+strong"],
+          ["\u00a0", "link https://x.y"],
+        ],
+      ],
+      [null, [["more", "link https://x.y+strong"]]],
+    ],
+  ],
+  [
+    "- [**Bold|\u00a0more**](https://x.y)",
+    "- [**Bold**](https://x.y)\n- [|\u00a0**more**](https://x.y)",
+    [
+      [null, [["Bold", "link https://x.y+strong"]]],
+      [
+        null,
+        [
+          ["\u00a0", "link https://x.y"],
+          ["more", "link https://x.y+strong"],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- [**Bold |more**](https://x.y)",
+    "- [**Bold** ](https://x.y)\n- [**|more**](https://x.y)",
+    [
+      [
+        null,
+        [
+          ["Bold", "link https://x.y+strong"],
+          [" ", "link https://x.y"],
+        ],
+      ],
+      [null, [["more", "link https://x.y+strong"]]],
+    ],
+  ],
+  [
+    "- [Bold|\u00a0\nmore](https://x.y)",
+    "- [Bold](https://x.y)\n- [|\u00a0\nmore](https://x.y)",
+    [
+      [null, [["Bold", "link https://x.y"]]],
+      [null, [["\u00a0\nmore", "link https://x.y"]]],
+    ],
+  ],
+  [
+    "- [**Bold|\u00a0\nmore**](https://x.y)",
+    "- [**Bold**](https://x.y)\n- [|\u00a0\n**more**](https://x.y)",
+    [
+      [null, [["Bold", "link https://x.y+strong"]]],
+      [
+        null,
+        [
+          ["\u00a0\n", "link https://x.y"],
+          ["more", "link https://x.y+strong"],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- [Bold \n  |more](https://x.y)",
+    "- [Bold](https://x.y)\n- [|more](https://x.y)",
+    [
+      [null, [["Bold", "link https://x.y"]]],
+      [null, [["more", "link https://x.y"]]],
+    ],
+  ],
+  [
+    "- [**Bold\u00a0\n  |more**](https://x.y)",
+    "- [**Bold**\u00a0](https://x.y)\n- [**|more**](https://x.y)",
+    [
+      [
+        null,
+        [
+          ["Bold", "link https://x.y+strong"],
+          ["\u00a0", "link https://x.y"],
+        ],
+      ],
+      [null, [["more", "link https://x.y+strong"]]],
+    ],
+  ],
+  [
+    "- [**Bold\u00a0|\nmore**](https://x.y)",
+    "- [**Bold**\u00a0](https://x.y)\n- |\n  [**more**](https://x.y)",
+    [
+      [
+        null,
+        [
+          ["Bold", "link https://x.y+strong"],
+          ["\u00a0", "link https://x.y"],
+        ],
+      ],
+      [null, [["more", "link https://x.y+strong"]]],
+    ],
+  ],
+  [
+    "- [**Bold|\n\u00a0more**](https://x.y)",
+    "- [**Bold**](https://x.y)\n- |\n  [\u00a0**more**](https://x.y)",
+    [
+      [null, [["Bold", "link https://x.y+strong"]]],
+      [
+        null,
+        [
+          ["\u00a0", "link https://x.y"],
+          ["more", "link https://x.y+strong"],
+        ],
+      ],
+    ],
+  ],
+] as const) {
+  test(`the newline key keeps the whitespace at a split inside a link in its brackets: ${JSON.stringify(before)}`, () => {
     expect(pressNewline(before.replace("|", ""), before.indexOf("|"))).toEqual({
       caret: after.indexOf("|"),
       text: after.replace("|", ""),

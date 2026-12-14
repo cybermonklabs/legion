@@ -16,12 +16,14 @@ import { itemRuns, pressNewline, typeZed } from "./textarea-list-fixture";
 // one, so at a space the marks close before it and open again after the spaces after the caret,
 // which go after the new marker, outside the marks, where the editor's stored Markdown puts them
 // and GFM reads them as the marker's padding. A caret right after a space leaves that space after
-// the closing delimiters, at the end of the line. A code span keeps its spaces.
+// the closing delimiters, at the end of the line. A link's brackets close and open beside any
+// blank, so a link keeps the spaces at the split inside them, on both sides. A
+// code span keeps its spaces.
 // The caret ends after the markup opened again, so the words typed next take its marks, as in the
 // editor; the editor's code mark does not reach the words typed before it, so the caret ends
 // before a code span's backtick. Before the spaces the caret ends right after the new marker, as
 // the editor's ends before them, so the words typed there go before the spaces, outside the marks
-// the editor's typing there takes.
+// the editor's typing there takes, but inside a link, after its opening bracket.
 for (const [before, at, after, caret, items, typed] of [
   [
     "- **Bold text**",
@@ -128,21 +130,15 @@ for (const [before, at, after, caret, items, typed] of [
   [
     "- [link text](https://example.com)",
     7,
-    "- [link](https://example.com)\n-  [text](https://example.com)",
-    32,
+    "- [link](https://example.com)\n- [ text](https://example.com)",
+    33,
     [
       [null, [["link", "link https://example.com"]]],
-      [null, [["text", "link https://example.com"]]],
+      [null, [[" text", "link https://example.com"]]],
     ],
     [
       [null, [["link", "link https://example.com"]]],
-      [
-        null,
-        [
-          ["Zed ", ""],
-          ["text", "link https://example.com"],
-        ],
-      ],
+      [null, [["Zed text", "link https://example.com"]]],
     ],
   ],
   [
@@ -283,34 +279,28 @@ for (const [before, at, after, caret, items, typed] of [
   [
     "- [link text][ref]\n\n[ref]: https://example.com",
     7,
-    "- [link][ref]\n-  [text][ref]\n\n[ref]: https://example.com",
-    16,
+    "- [link][ref]\n- [ text][ref]\n\n[ref]: https://example.com",
+    17,
     [
       [null, [["link", "linkReference"]]],
-      [null, [["text", "linkReference"]]],
+      [null, [[" text", "linkReference"]]],
     ],
     [
       [null, [["link", "linkReference"]]],
-      [
-        null,
-        [
-          ["Zed ", ""],
-          ["text", "linkReference"],
-        ],
-      ],
+      [null, [["Zed text", "linkReference"]]],
     ],
   ],
   [
     "- [link text][ref]\n\n[ref]: https://example.com",
     8,
-    "- [link][ref] \n- [text][ref]\n\n[ref]: https://example.com",
+    "- [link ][ref]\n- [text][ref]\n\n[ref]: https://example.com",
     18,
     [
-      [null, [["link", "linkReference"]]],
+      [null, [["link ", "linkReference"]]],
       [null, [["text", "linkReference"]]],
     ],
     [
-      [null, [["link", "linkReference"]]],
+      [null, [["link ", "linkReference"]]],
       [null, [["Zedtext", "linkReference"]]],
     ],
   ],
@@ -331,14 +321,14 @@ for (const [before, at, after, caret, items, typed] of [
   [
     "- Alpha [ref text][r]\n\n[r]: https://example.com",
     13,
-    "- Alpha [ref][r] \n- [text][r]\n\n[r]: https://example.com",
+    "- Alpha [ref ][r]\n- [text][r]\n\n[r]: https://example.com",
     21,
     [
       [
         null,
         [
           ["Alpha ", ""],
-          ["ref", "linkReference"],
+          ["ref ", "linkReference"],
         ],
       ],
       [null, [["text", "linkReference"]]],
@@ -348,7 +338,7 @@ for (const [before, at, after, caret, items, typed] of [
         null,
         [
           ["Alpha ", ""],
-          ["ref", "linkReference"],
+          ["ref ", "linkReference"],
         ],
       ],
       [null, [["Zedtext", "linkReference"]]],
@@ -528,6 +518,49 @@ for (const [before, at, after, caret, items] of [
   });
 }
 
+// A literal run that the split cuts gets no escape where neither part can open or close a mark
+// at its new edge, as a run of tildes between spaces: both parts stay the literal words they were.
+for (const [before, at, after, caret, items, typed] of [
+  [
+    "- Alpha ~~~ Bravo\n- Charlie",
+    9,
+    "- Alpha ~\n- ~~ Bravo\n- Charlie",
+    12,
+    [
+      [null, [["Alpha ~", ""]]],
+      [null, [["~~ Bravo", ""]]],
+      [null, [["Charlie", ""]]],
+    ],
+    [
+      [null, [["Alpha ~", ""]]],
+      [null, [["Zed~~ Bravo", ""]]],
+      [null, [["Charlie", ""]]],
+    ],
+  ],
+  [
+    "- Alpha ~~~ Bravo\n- Charlie",
+    10,
+    "- Alpha ~~\n- ~ Bravo\n- Charlie",
+    13,
+    [
+      [null, [["Alpha ~~", ""]]],
+      [null, [["~ Bravo", ""]]],
+      [null, [["Charlie", ""]]],
+    ],
+    [
+      [null, [["Alpha ~~", ""]]],
+      [null, [["Zed~ Bravo", ""]]],
+      [null, [["Charlie", ""]]],
+    ],
+  ],
+] as const) {
+  test(`the newline key escapes no literal run whose parts cannot open or close a mark: ${JSON.stringify(before)} at ${at}`, () => {
+    expect(pressNewline(before, at)).toEqual({ caret, text: after });
+    expect(itemRuns(after)).toEqual(items);
+    expect(itemRuns(typeZed(after, caret))).toEqual(typed);
+  });
+}
+
 for (const [before, at, items, typed] of [
   [
     "- Zed**[Bold text](https://x.y)**",
@@ -595,12 +628,13 @@ for (const [before, at, items, typed] of [
 // delimiter the key puts after it, and GFM would read the mark's delimiters as words. A
 // backslash of the words, one a space follows or one inside the line, gets a second one before
 // the delimiter, as the editor writes it, and an escaped one, a pair, needs none. One right
-// before the line's end is a hard break, whose line break the new marker line's takes the place
-// of: it goes, where the editor's new item starts with the break, which GFM reads as no words,
-// with the whitespace before it, which strong, emphasis and strikethrough cannot close after and
-// a link's words end without, as in the editor, and where it is the mark's only word before the
-// caret, the new item takes the whole mark; a backslash of the words that ends what is left gets
-// its second one. A backslash that ends a bare web address is the address's, which the closing
+// before the line's end is a hard break, and a caret at the line's end stands after it, so the
+// item keeps it as written: a link closes after it, at the start of the next line
+// past the item's content column, and opens again in the new item, but where the link already
+// closes there, the new item starts after the link; strong, emphasis and strikethrough close
+// before it, the whitespace before it outside them, with `[]()` after it, and a backslash of the
+// words that ends what is left before them gets its second one. A backslash that ends a bare web
+// address is the address's, which the closing
 // delimiter ends, and stays one. Where nothing but the line break follows the caret in a link's
 // words, the new item holds the link over one space, as the editor holds that line break
 // (`textarea-list-newline-blanks.test.ts`). `|` marks the caret, before the key and after it.
@@ -623,7 +657,7 @@ for (const [before, after, runs] of [
   ],
   [
     "- [Bold\\|\n](https://x.y)",
-    "- [Bold](https://x.y)\n- |",
+    "- [Bold\\\n](https://x.y)\n- |",
     [
       [null, [["Bold", "link https://x.y"]]],
       [null, []],
@@ -631,7 +665,7 @@ for (const [before, after, runs] of [
   ],
   [
     "- [Bold\\|\n][r]\n\n[r]: https://x.y",
-    "- [Bold][r]\n- |\n\n[r]: https://x.y",
+    "- [Bold\\\n][r]\n- |\n\n[r]: https://x.y",
     [
       [null, [["Bold", "linkReference"]]],
       [null, []],
@@ -647,7 +681,7 @@ for (const [before, after, runs] of [
   ],
   [
     "- [Bold\\|\nmore](https://x.y)",
-    "- [Bold](https://x.y)\n- |\n  [more](https://x.y)",
+    "- [Bold\\\n  ](https://x.y)\n- [|more](https://x.y)",
     [
       [null, [["Bold", "link https://x.y"]]],
       [null, [["more", "link https://x.y"]]],
@@ -655,7 +689,7 @@ for (const [before, after, runs] of [
   ],
   [
     "- [\\|\nBold](https://x.y)",
-    "- \n- [|\\\nBold](https://x.y)",
+    "- [\\\n  ](https://x.y)\n- [|Bold](https://x.y)",
     [
       [null, []],
       [null, [["Bold", "link https://x.y"]]],
@@ -687,25 +721,37 @@ for (const [before, after, runs] of [
   ],
   [
     "- **Bold \\|\nmore**",
-    "- **Bold**\n- |\n  **more**",
+    "- **Bold** \\\n  []()\n- **|more**",
     [
-      [null, [["Bold", "strong"]]],
+      [
+        null,
+        [
+          ["Bold", "strong"],
+          [" ", ""],
+        ],
+      ],
       [null, [["more", "strong"]]],
     ],
   ],
   [
     "- ~~Bold\u00a0\\|\nmore~~",
-    "- ~~Bold~~\n- |\n  ~~more~~",
+    "- ~~Bold~~\u00a0\\\n  []()\n- ~~|more~~",
     [
-      [null, [["Bold", "delete"]]],
+      [
+        null,
+        [
+          ["Bold", "delete"],
+          ["\u00a0", ""],
+        ],
+      ],
       [null, [["more", "delete"]]],
     ],
   ],
   [
     "- [Bold \\|\nmore](https://x.y)",
-    "- [Bold](https://x.y)\n- |\n  [more](https://x.y)",
+    "- [Bold \\\n  ](https://x.y)\n- [|more](https://x.y)",
     [
-      [null, [["Bold", "link https://x.y"]]],
+      [null, [["Bold ", "link https://x.y"]]],
       [null, [["more", "link https://x.y"]]],
     ],
   ],
@@ -739,41 +785,53 @@ for (const [before, after, runs] of [
   ],
   [
     "- **Bold\\ \\|\nmore**",
-    "- **Bold\\\\**\n- |\n  **more**",
+    "- **Bold\\\\** \\\n  []()\n- **|more**",
     [
-      [null, [["Bold\\", "strong"]]],
+      [
+        null,
+        [
+          ["Bold\\", "strong"],
+          [" ", ""],
+        ],
+      ],
       [null, [["more", "strong"]]],
     ],
   ],
   [
     "- ~~Bold\\\u00a0\\|\nmore~~",
-    "- ~~Bold\\\\~~\n- |\n  ~~more~~",
+    "- ~~Bold\\\\~~\u00a0\\\n  []()\n- ~~|more~~",
     [
-      [null, [["Bold\\", "delete"]]],
+      [
+        null,
+        [
+          ["Bold\\", "delete"],
+          ["\u00a0", ""],
+        ],
+      ],
       [null, [["more", "delete"]]],
     ],
   ],
   [
     "- [Bold\\ \\|\nmore](https://x.y)",
-    "- [Bold\\\\](https://x.y)\n- |\n  [more](https://x.y)",
+    "- [Bold\\ \\\n  ](https://x.y)\n- [|more](https://x.y)",
     [
-      [null, [["Bold\\", "link https://x.y"]]],
+      [null, [["Bold\\ ", "link https://x.y"]]],
       [null, [["more", "link https://x.y"]]],
     ],
   ],
   [
     "- [Bold\\ \\|\n](https://x.y)",
-    "- [Bold\\\\](https://x.y)\n- |",
+    "- [Bold\\ \\\n](https://x.y)\n- |",
     [
-      [null, [["Bold\\", "link https://x.y"]]],
+      [null, [["Bold\\ ", "link https://x.y"]]],
       [null, []],
     ],
   ],
   [
     "- [Bold\\ \\|\n][r]\n\n[r]: https://x.y",
-    "- [Bold\\\\][r]\n- |\n\n[r]: https://x.y",
+    "- [Bold\\ \\\n][r]\n- |\n\n[r]: https://x.y",
     [
-      [null, [["Bold\\", "linkReference"]]],
+      [null, [["Bold\\ ", "linkReference"]]],
       [null, []],
     ],
   ],
@@ -1021,11 +1079,11 @@ for (const [before, at, after, caret, items, typed] of [
 // code span, closes before the new line and opens again after the new marker, and the caret ends
 // past the opening delimiters of strong and the link, and before the code span's backtick. A
 // caret at the start of a line's words stands after the line break the editor holds as a space of
-// the marked words: the marks close at the end of the line before, where a hard break goes, as
-// the editor's split leaves the space at the end of the item's words, and a code span keeps its
-// line break, as it keeps its blanks. GFM reads the editor's items and marks, with its line
-// breaks written as spaces, after the key (`runs`) and after `Zed` typed at the caret (`typed`).
-// `|` marks the caret, before the key and after it.
+// the marked words: the marks close at the end of the line before, as the editor's split leaves
+// the space at the end of the item's words, before a hard break there, which the item keeps with
+// `[]()` after it, and a code span keeps its line break, as it keeps its blanks. GFM reads the
+// editor's items and marks, with its line breaks written as spaces, after the key (`runs`) and
+// after `Zed` typed at the caret (`typed`). `|` marks the caret, before the key and after it.
 for (const [before, after, runs, typed] of [
   [
     "- Zero\n- **Alpha\n  mo|re** x\n- Bravo",
@@ -1085,7 +1143,7 @@ for (const [before, after, runs, typed] of [
   ],
   [
     "- Zero\n- **Alpha\\\n  |more** x\n- Bravo",
-    "- Zero\n- **Alpha**\n- **|more** x\n- Bravo",
+    "- Zero\n- **Alpha**\\\n  []()\n- **|more** x\n- Bravo",
     [
       [null, [["Zero", ""]]],
       [null, [["Alpha", "strong"]]],

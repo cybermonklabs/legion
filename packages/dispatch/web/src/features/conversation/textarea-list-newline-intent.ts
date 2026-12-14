@@ -59,7 +59,10 @@ import { listTypingEdit } from "./textarea-list-typing";
  *    undefined where the item opens with no paragraph. `box` is whether the item the key adds takes
  *    an unchecked box, and `bare` whether the new item's marker line holds no words of its own, at
  *    the end of the words or of a line inside them. The marker the key writes stands `lead`
- *    columns into the line of the caret the plain form leaves.
+ *    characters past the start of the line of the caret the plain form leaves, or before that
+ *    start where `lead` is negative: at the start of a task's words that open on the line after
+ *    its kept box, the caret ends on that line, under the marker (`keptBox` in
+ *    `textarea-list-newline.ts`).
  *  - `lift`: the item whose marker starts at `item` moves out one level, as Shift+Tab moves it,
  *    with the blocks `moved` names (`itemLiftPlan` in `textarea-list-move.ts`).
  *  - `remove`: the marker of the empty item whose marker starts at `item` goes, and its line is
@@ -113,6 +116,25 @@ function readings(text: string): Readings | undefined {
 function previousSibling(blocks: readonly ReadBlock[], block: ReadBlock): ReadBlock | undefined {
   const siblings = blocks.filter((each) => each.holder === block.holder);
   return siblings[siblings.indexOf(block) - 1];
+}
+
+/** The task state GFM reads for an item whose first block a reading reads as `first` in `text`:
+ *  `x` for a checked box and a space for an unchecked one, where that block is a paragraph that
+ *  opens with the box and holds words after it (`gfmTaskListItem`); none for a heading, which
+ *  holds no task, and for any other block. */
+function taskState(text: string, first: ReadBlock | undefined): string | undefined {
+  if (first?.kind !== "paragraph") return undefined;
+  const box = /^\[([ \txX])\](?:[ \t]*\r?\n|[ \t]+[^ \t\r\n])/.exec(
+    text.slice(first.at, first.end)
+  );
+  return box === null ? undefined : box[1].toLowerCase() === "x" ? "x" : " ";
+}
+
+/** Whether `first`, an item's first block in a reading, holds a task's box alone: R7's differences
+ *  (1) and (3) for an empty task, whose task state check 2 does not compare, as both readings read
+ *  its box as words until words follow. */
+function boxAlone(first: ReadBlock | undefined): boolean {
+  return /^\[[xX]?\]$/.test(first?.words ?? "");
 }
 
 /** The blocks of the box's reading of the text before the key that the intent names: the item it
@@ -223,8 +245,9 @@ function emptiesToBreak(text: string, plain: string, item: ReadBlock, at: number
  *  `names` holds, matched to `before`, the box's reading of the text before the key, by identity
  *  (`blockImages`). Identity follows the operation's lineage (`place`, where each offset of the
  *  text before the key stands in `written`), never a marker that stays at an offset: in a split at
- *  the start, the old marker is the new empty item and the marker the key writes, `lead` columns
- *  into the line of `caret`, the caret the form leaves, leads the split item. A block the intent
+ *  the start, the old marker is the new empty item and the marker the key writes, `lead`
+ *  characters past the start of the line of `caret`, the caret the form leaves, leads the split
+ *  item. A block the intent
  *  moves goes where it says, one level only (`placements`).
  *  No block is dropped, duplicated or put where none stood. Each block the intent does not name
  *  keeps its kind, its words and its holder, which is compared as the image of the holder it had,
@@ -517,9 +540,10 @@ function placeBefore(edits: readonly SourceEdit[], at: number): number | undefin
  *  block of `compared`, as the box reads it there (`after`), as the box does: at the same place,
  *  of the same kind and words, and right in the item or quote that starts at the same place,
  *  inside as many quotes; an item with the same own words, those of the paragraph or heading it
- *  opens with. Its words are what check 2 compares, not the kind of the block that holds them: a
- *  difference-(2) line the box reads as an empty item under them, which check 2 does not compare,
- *  Dispatch reads as a heading's underline. Where Dispatch absorbs untouched lines into that
+ *  opens with, and the same task state (`taskState`). Its words are what check 2 compares, not the
+ *  kind of the block that holds them: a difference-(2) line the box reads as an empty item under
+ *  them, which check 2 does not compare, Dispatch reads as a heading's underline, but a heading
+ *  holds no task, so a task's words fail there. Where Dispatch absorbs untouched lines into that
  *  paragraph or heading, or into a compared paragraph, it may keep them where it absorbed the same
  *  lines into a block of the same kind before the key (`absorbs`). A supplied item on that first
  *  line may be absent from Dispatch's items, even after a split moves it, but only inside its
@@ -527,8 +551,8 @@ function placeBefore(edits: readonly SourceEdit[], at: number): number | undefin
  *  or the block just before one, and exist with its intended holder and quotes. Every other item's
  *  existence, holder and quotes are compared all the same.
  *  Holders are compared by where their markers stand, never by depth. Both readings read a task's
- *  empty box as words, so R7's differences (1) and (3) need no exception here, and check 4's typed
- *  word confirms the task. Returns the failure where one reads otherwise. */
+ *  empty box as words until words follow, so its task state is not compared, as R7's differences
+ *  (1) and (3) say (`boxAlone`). Returns the failure where one reads otherwise. */
 function rawReadsNamed(
   text: string,
   written: string,
@@ -586,7 +610,10 @@ function rawReadsNamed(
       read.holder?.at !== block.holder?.at ||
       read.holder?.kind !== block.holder?.kind ||
       quoted(read, rawQuotes) !== quoted(block, boxQuotes) ||
-      (block.kind === "listItem" && words(kept) !== words(own) && !absorbed(own, kept))
+      (block.kind === "listItem" && words(kept) !== words(own) && !absorbed(own, kept)) ||
+      (block.kind === "listItem" &&
+        !boxAlone(own) &&
+        taskState(written, own) !== taskState(written, kept))
     );
   });
   return unread === undefined
@@ -858,7 +885,7 @@ function wordsHolding(text: string, raw: readonly ReadBlock[], line: number) {
  *  affected item or the block just before one, the difference-(2) line right under them and the
  *  lines after it that Dispatch's reading before the key takes into that block's paragraph or
  *  heading, where no edit of the plan, `edits`, rewrites them, other than an affected item's own
- *  line. */
+ *  line, and where that item keeps its task state there (`taskState`). */
 function absorbedLines(
   text: string,
   { box, raw }: Readings,
@@ -881,6 +908,8 @@ function absorbedLines(
     );
     const under = text.indexOf("\n", words.end) + 1;
     if (kept === undefined || under === 0 || !isEmptyItemChain(text, under)) continue;
+    const opens = block?.kind === "listItem" && box.find((each) => each.holder === block) === words;
+    if (opens && !boxAlone(words) && taskState(text, words) !== taskState(text, kept)) continue;
     const to = lineBreakAfter(text, kept.end);
     const end = lineEndAt(text, kept.end);
     const rewritten = edits.some(

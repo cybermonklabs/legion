@@ -1452,11 +1452,11 @@ export function holdsWords(text: string, at: number, quotes: number): boolean {
 
 /** The item whose words the caret at `caret` stands in, on the line that starts at `start`,
  *  where the item `found` starts and `head` reads its marker; that item's marker, and what goes
- *  before a new marker of its list (`lead`). Where `found` opens with a list whose first item's
- *  marker follows `head` on the line, a caret past the place after `head`'s marker and padding
- *  stands in the inner item, as `itemPlace` reads it, and so on inward, as the Proof editor's
- *  caret stands in the inner item there; the markers before an inner item go before a new
- *  marker of its list as spaces. Where `found` opens on that line with a quote that opens with a
+ *  before a new marker of its list (`lead`), the line's indent and any markers before the item
+ *  written as spaces (`innerLead`). Where `found` opens with a list whose first item's marker
+ *  follows `head` on the line, a caret past the place after `head`'s marker and padding stands in
+ *  the inner item, as `itemPlace` reads it, and so on inward, as the Proof editor's caret stands
+ *  in the inner item there. Where `found` opens on that line with a quote that opens with a
  *  list, as in `- > - q`, or with quotes nested on the line down to one that does, as in
  *  `- > > - q`, the line is no list item line of `found`, which the editor holds with an empty
  *  first paragraph before the quote, but one of that list's first item: every caret on it stands
@@ -1517,8 +1517,7 @@ function caretItem(text: string, start: number, caret: number, found: Located, h
     };
     itemHead = innerHead;
   }
-  const lead = item === found ? text.slice(start, head.at) : innerLead(text, start, itemHead);
-  return { found: item, head: itemHead, lead };
+  return { found: item, head: itemHead, lead: innerLead(text, start, itemHead) };
 }
 
 /** The item whose words the caret at `caret` stands in (`caretItem`), on the line that starts at
@@ -1553,11 +1552,12 @@ export function ownLineItem(text: string, item: Item, tree: readonly Block[]) {
   return own?.found.item === item ? { ...own, start } : undefined;
 }
 
-/** What goes before a marker of the list of the item whose marker `head` reads, where that marker
- *  follows other markers on the line that starts at `start`: the line's quotes, every piece before
- *  them as spaces of its columns, and the item's indent, where each quote that takes no blank on
- *  the line, the last included, first takes one (`sourceLead`), so a marker after them stands at
- *  the item's column past its quotes, in each item the line stands in. */
+/** What goes before a new marker of the list of the item whose marker `head` reads on the line
+ *  that starts at `start`: the line's quotes, every other piece before them as spaces of its
+ *  columns, and the item's indent as spaces, where each quote that takes no blank on the line, the
+ *  last included, first takes one (`sourceLead`), so a marker after them stands at the item's
+ *  column past its quotes, in each item the line stands in. No tab of the line goes there: R2 and
+ *  R7 write the columns of a line the key writes as spaces, and the line keeps its own. */
 export function innerLead(text: string, start: number, head: ListMarker): string {
   const quotes = sourceLead(sourceLine(text, start), start + head.prefixEnd);
   const quoteSpace = head.needsQuoteSpace && head.indent > 0 ? 1 : 0;
