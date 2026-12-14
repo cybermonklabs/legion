@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -198,7 +199,7 @@ func (r *inFlightRig) wentOn(issue *inFlightIssue) error {
 			}
 		}
 	}
-	first := record.TodaysRole(stood)
+	first := recordtest.LineRole(stood)
 	var resumed *fake.Call
 	for i := range launches {
 		if launches[i].Spec.Role == first {
@@ -416,7 +417,7 @@ func (r *inFlightRig) seedInFlight(issue *inFlightIssue, seeded phase.Phase, sta
 				key, string(r.tokenOf(key, claim.RoleImplementer)), stepRecordsHead, counts, "implement-record-"+key)
 		}
 	}
-	working := record.TodaysRole(seeded)
+	working := recordtest.LineRole(seeded)
 	if working != claim.RoleArchitect {
 		handoff, last := "", ""
 		if seeded == phase.Retro {

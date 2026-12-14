@@ -27,7 +27,7 @@ func TestTheSignOffIsOwedToTheFirstMoveIntoMergingOfItsGeneration(t *testing.T) 
 	const architect = "legion-legion-legion-1-architect"
 	owed := SignOffTaken{Owed: true}
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(t.Context(), tx, issueFixture("LEGION-1")))
+		must(t, writeIssue(t.Context(), tx, records, issueFixture("LEGION-1")))
 	})
 	raise := func(tx pgx.Tx, issue string, generation uint64, at time.Time) int64 {
 		t.Helper()
@@ -127,7 +127,7 @@ func TestTheSignOffIsOwedToTheFirstMoveIntoMergingOfItsGeneration(t *testing.T) 
 
 	other := "LEGION-2"
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(t.Context(), tx, issueFixture(other)))
+		must(t, writeIssue(t.Context(), tx, records, issueFixture(other)))
 		task := runTask(t, tx, other, 3, "default")
 		must(t, records.MarkSignedOff(t.Context(), tx, task, acceptance))
 		if got, found, err := records.LatestRun(t.Context(), tx, other, acceptance.StepPlace("default")); err != nil || found {

@@ -229,10 +229,14 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 			At: projectedAt.Add(-15 * time.Minute).In(time.FixedZone("UTC-5", -5*60*60))},
 	}
 	// The root the child reads its tree's facts from. It does not linger, a linger of the tree
-	// being what suppresses the hold's reason.
+	// being what suppresses the hold's reason. It runs the implementer's step of today's line
+	// (record.RunningOf of a run with no plan rows), the step whose role its view serves the entries
+	// of the claim below by: a role is read from a step the issue runs (record.Issue.RunWorkerAt),
+	// never from its phase alone.
 	tree := record.Issue{
 		Key: root, Tree: root, Project: "OTHER", Phase: phase.Implementing, Generation: 3,
 		Status: "in_progress", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Running: record.RunningOf(record.PhaseCopy{Phase: phase.Implementing}, false, nil),
 	}
 	drawnAt := projectedAt.Add(-36 * time.Hour)
 	// The assignment record with every field set, recorded against the root for the unit `tree`,
@@ -481,7 +485,7 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 			"memoryDrawnAt":  drawn.DrawnAt,
 			"tasks": []api.TaskView{{
 				ID: "a", State: "running", Needs: []string{}, Kind: "step", Phase: "step",
-				Branch: "legion/" + issue.Key, Position: 2, Role: "checker", Agent: "checker",
+				Branch: "legion/" + issue.Key, Position: 2, Role: "checker", Agent: "checker", Claim: "legion-legion-legion-501-checker",
 			}},
 			"assignments": []map[string]any{{
 				"experiment": drawn.Experiment, "variant": drawn.Variant,

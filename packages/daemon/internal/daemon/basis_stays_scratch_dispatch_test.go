@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -408,7 +409,7 @@ func (r *personHandoverRig) reopenedOnBasis(run basisRun) {
 // finished as the notice executor finishes a notice whose publish the architect's session took
 // (noticeAnswered), which deletes the row. The architect of a running root hears that approval
 // when the person gives it; the rig's Envoy answers nothing, so the notice would stay queued,
-// failing at each attempt of its backoff (record.RetryBackoff), for the rest of the run. An attempt
+// failing at each attempt of its backoff (fault.Backoff), for the rest of the run. An attempt
 // that lands while a person's move to the backlog has the tree linger finishes it undelivered
 // and keeps the approval as a decision made while nobody in the tree could hear it (the outbox's
 // stoppedWithTree, parkDecision), and the re-admission's start then names that decision
@@ -793,9 +794,10 @@ func (r *personHandoverRig) moveRecord(key string, to phase.Phase) {
 // write of the issue (workflow.Engine.WriteIssue) refuses a record in which they disagree. The task
 // runs at the step that runs as the phase, at its retro or at its merge, and waits at no act at
 // admitted. A run with no plan rows has only its phase. It, seedTransact,
-// versionNewsPluginContract and seedIssueAt are the four seams of the approved-version-news driver
-// that its control supplies on an older base (scripts/e2e/approved-version-news.sh, control_compat).
-// The first three live here. seedIssueAt lives in seed_at_test.go. The control copies neither file.
+// versionNewsPluginContract, seedLineRole and seedIssueAt are the five seams of the
+// approved-version-news driver that its control supplies on an older base
+// (scripts/e2e/approved-version-news.sh, control_compat). The first four live here. seedIssueAt
+// lives in seed_at_test.go. The control copies neither file.
 func recordTaskAt(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue) error {
 	stored, err := records.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
@@ -837,6 +839,12 @@ func seedTransact(ctx context.Context, pool *store.Pool, write func(ctx context.
 // (api.DaemonAPIVersion()), where an older base declares it as a constant, so it is a seam of
 // that driver too (recordTaskAt says why it lives here).
 func versionNewsPluginContract() int { return api.DaemonAPIVersion() }
+
+// seedLineRole is the role the approved-version-news seed starts as a member's phase worker in p,
+// the role that works p on the line of the task default (recordtest.LineRole). An older base reads
+// it from the phase alone and has no recordtest package, so it is a seam of that driver too
+// (recordTaskAt says why it lives here).
+func seedLineRole(p phase.Phase) claim.Role { return recordtest.LineRole(p) }
 
 // requestApprovalWithVerification asks the person, as an architect's session does with
 // `dispatch request-approval --include-verification`, to approve the latest version of

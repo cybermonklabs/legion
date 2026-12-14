@@ -29,7 +29,7 @@ func askedTaskPullRequests(t *testing.T, tx pgx.Tx, bMerges bool) (PullRequest, 
 	ctx, records := t.Context(), NewStore()
 	issue := issueFixture("LEGION-208")
 	issue.Generation = 1
-	must(t, records.PutIssue(ctx, tx, issue))
+	must(t, writeIssue(ctx, tx, records, issue))
 	version := 1
 	if stored := readPlan(t, tx, issue.Key, issue.Generation); stored != nil {
 		version = stored.Version.Version + 1
@@ -195,7 +195,7 @@ func TestTheIdleMergeGateReadsThePullRequestItsEndedMergerRunNames(t *testing.T)
 			ctx, tx, records := t.Context(), runFixtureTx(t), NewStore()
 			issue := issueFixture(planIssue)
 			issue.Phase = phase.Merging
-			must(t, records.PutIssue(ctx, tx, issue))
+			must(t, writeIssue(ctx, tx, records, issue))
 			place := TaskPlace{Kind: PlaceMerge}
 			putPlan(t, tx, PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1,
 				ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt},

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -317,7 +318,7 @@ func lookLifeSecondAgent(t *testing.T) (checkRig, claim.Token) {
 
 // lookStartReachesSecondClaim checks that the production check's look start (lookStart) names the
 // second claim that worked the checking role's ended run. Replacing lookStart's checkWorkerNamed
-// call with workerNamed is the negative control: an open-run reader misses the ended tester run.
+// call with the role's open-run worker is the negative control: an open-run reader misses the ended tester run.
 func lookStartReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	rig, want := lookLifeSecondAgent(t)
@@ -350,7 +351,7 @@ func lookRetirementReachesSecondClaim(t *testing.T) {
 // the pass) names the second claim that works the checking role's step, and no other row does
 // before it: the issue's close at the merge spares that claim (leave's spare of the checking role's
 // step worker), so the issue_close that names it is closeCheck's alone. Replacing checkClosed's
-// checkWorkerNamed call with workerNamed is the negative control: it names the role's own token.
+// checkWorkerNamed call with the role's open-run worker is the negative control: it names the role's own token.
 func checkCloseReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	rig, want := lookLifeSecondAgent(t)
@@ -368,7 +369,7 @@ func checkCloseReachesSecondClaim(t *testing.T) {
 // A check's start, retirement and close use its recorded generation, not a newer issue run at
 // the same place. Generation takes precedence over OpenedGeneration; legacy checks carrying only
 // OpenedGeneration use it. With neither, the existing open-run/own-token rule stays in force.
-// Replacing any path's checkWorkerNamed call with workerNamed is its negative control; ignoring
+// Replacing any path's checkWorkerNamed call with the role's open-run worker is its negative control; ignoring
 // checkGeneration also fails the recorded-generation cases because generation 8 ran on its own claim.
 func TestAChecksClaimFollowsItsRecordedGeneration(t *testing.T) {
 	t.Parallel()
@@ -517,7 +518,7 @@ func seedTwoImplementerClaims(t *testing.T, pool *pgxpool.Pool, engine *Engine, 
 		}
 	}
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		return engine.store.PutIssue(ctx, tx, issue)
+		return recordtest.WriteIssue(ctx, tx, engine.store, issue)
 	}); err != nil {
 		t.Fatalf("write the issue: %v", err)
 	}
@@ -557,7 +558,7 @@ func leaveReachesSecondClaim(t *testing.T) {
 	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Title: "root", Tree: "LEGION-208", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		return engine.store.PutIssue(ctx, tx, root)
+		return recordtest.WriteIssue(ctx, tx, engine.store, root)
 	}); err != nil {
 		t.Fatalf("write the root: %v", err)
 	}
@@ -588,7 +589,7 @@ func lingeringTreeOfTwoClaims(t *testing.T) (*pgxpool.Pool, *Engine, record.Issu
 	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Title: "root", Tree: "LEGION-208", Phase: phase.Merging, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		return engine.store.PutIssue(ctx, tx, root)
+		return recordtest.WriteIssue(ctx, tx, engine.store, root)
 	}); err != nil {
 		t.Fatalf("write the root: %v", err)
 	}
@@ -834,7 +835,7 @@ func claimTargetsFallbackReachesSecondClaim(t *testing.T) {
 	own := claim.Token(treeRoleToken(t, issue.Key, claim.RoleImplementer))
 	second := walkSecondAgent(t, issue.Key, claim.RoleImplementer)
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		return engine.store.PutIssue(ctx, tx, issue)
+		return recordtest.WriteIssue(ctx, tx, engine.store, issue)
 	}); err != nil {
 		t.Fatalf("write the issue: %v", err)
 	}

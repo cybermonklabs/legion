@@ -2,6 +2,7 @@ package projection
 
 import (
 	"context"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -27,7 +28,7 @@ import (
 // open run raised (record.Run.Entry), which a phase worker's phases row holds none of, so the
 // store holds that run beside the rows (storedRuns). The given number is the claim's and not the
 // phases row's: LEGION-30's row names a token of an earlier run, and the number served is the one
-// held by the claim of that open run (record.RunOfRole), here the role's own claim, which the
+// held by the claim of that open run (record.Issue.RunAt), here the role's own claim, which the
 // start names; that is the claim the admission pass weighs (admit's resumeSlottedWorkers).
 //
 // The run of a role the issue has moved past is read by nothing: LEGION-20's planner stands on
@@ -45,10 +46,10 @@ func TestProjectShowsThePhaseEntryAndTheEntryTheRoleWasGiven(t *testing.T) {
 		Phase: phase.Step, Agent: "checker", RunsAsAgent: "checker"}}
 	store := projectionStore{
 		issues: []record.Issue{
-			issue("LEGION-20", phase.Implementing, "in_progress"),
-			issue("LEGION-30", phase.Testing, "testing"),
-			issue("LEGION-40", phase.Reviewing, "needs_review"),
-			issue("LEGION-50", phase.Planning, "in_progress"),
+			runningStep(issue("LEGION-20", phase.Implementing, "in_progress"), "a", 2, claim.RoleImplementer),
+			runningStep(issue("LEGION-30", phase.Testing, "testing"), "a", 2, claim.RoleTester),
+			runningStep(issue("LEGION-40", phase.Reviewing, "needs_review"), "a", 2, claim.RoleReviewer),
+			runningStep(issue("LEGION-50", phase.Planning, "in_progress"), "a", 1, claim.RolePlanner),
 			issue("LEGION-60", phase.Held, "in_progress"),
 			atStep,
 		},
@@ -125,6 +126,14 @@ func TestProjectShowsThePhaseEntryAndTheEntryTheRoleWasGiven(t *testing.T) {
 				key, view.PhaseEntry, view.GivenEntry, want.PhaseEntry, want.GivenEntry)
 		}
 	}
+}
+
+// runningStep is issue running the step at place of task, which role works, at the issue's phase:
+// the running step the store's read of the issue gives where its task stands there
+// (record.RunningOf), whose role and open run the projection reads the issue's numbers from.
+func runningStep(issue record.Issue, task string, place int, role claim.Role) record.Issue {
+	issue.Running = []record.RunningStep{{Task: task, Place: record.TaskPlace{Kind: record.PlaceStep, Position: place}, Role: role, Phase: issue.Phase}}
+	return issue
 }
 
 // A root carries the two numbers as a child does: the architect works admitted, the phase a root's
@@ -260,13 +269,13 @@ func TestARootCarriesItsArchitectHandshakeOfThisRunInEveryPhase(t *testing.T) {
 	store := projectionStore{
 		issues: []record.Issue{
 			issue("LEGION-70", "LEGION-70", phase.AwaitingPerson, 2),
-			issue("LEGION-71", "LEGION-71", phase.Accepting, 2),
-			issue("LEGION-72", "LEGION-72", phase.Planning, 2),
+			runningStep(issue("LEGION-71", "LEGION-71", phase.Accepting, 2), "a", 3, claim.RoleArchitect),
+			runningStep(issue("LEGION-72", "LEGION-72", phase.Planning, 2), "a", 1, claim.RolePlanner),
 			issue("LEGION-73", "LEGION-73", phase.Admitted, 3),
-			issue("LEGION-74", "LEGION-74", phase.Planning, 2),
+			runningStep(issue("LEGION-74", "LEGION-74", phase.Planning, 2), "a", 1, claim.RolePlanner),
 			issue("LEGION-90", "LEGION-72", phase.Done, 2),
 			issue("LEGION-100", "LEGION-72", phase.Held, 2),
-			issue("LEGION-110", "LEGION-72", phase.Implementing, 2),
+			runningStep(issue("LEGION-110", "LEGION-72", phase.Implementing, 2), "a", 2, claim.RoleImplementer),
 		},
 		phases: map[string][]record.PhaseRow{
 			"LEGION-70":  {architect("LEGION-70", 1)},
@@ -488,8 +497,8 @@ func TestAnIssueShowsTheEntryItsStepsWorkerWasGiven(t *testing.T) {
 		issues: []record.Issue{
 			{Key: "LEGION-10", Project: project, Tree: "LEGION-10", Phase: phase.Testing, Generation: 1,
 				Status: "testing", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Rank: "a"},
-			{Key: "LEGION-20", Project: project, Tree: "LEGION-10", Phase: phase.Testing, Generation: 1,
-				Status: "testing", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Rank: "b"},
+			runningStep(record.Issue{Key: "LEGION-20", Project: project, Tree: "LEGION-10", Phase: phase.Testing, Generation: 1,
+				Status: "testing", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Rank: "b"}, "task-2", 2, claim.RoleTester),
 		},
 		phases: map[string][]record.PhaseRow{
 			"LEGION-20": {{Issue: "LEGION-20", Role: claim.RoleTester, Claim: keyed, StepTask: "task-2", StepPlace: 2}},
@@ -521,11 +530,11 @@ func TestAnIssueShowsTheEntryItsStepsWorkerWasGiven(t *testing.T) {
 // On a plan of two tasks whose implementer steps run under two agents that differ (impl-a and
 // impl-b), while the implementer's phases row now names a's impl-a and task b is the running step
 // at implementing (task a having moved to testing), Project reads the given entry and handshake
-// off task b's agent impl-b (record.RunOfRole over the issue's open runs), never a's ended run.
+// off task b's agent impl-b (record.Issue.RunAt over the issue's open runs), never a's ended run.
 //
 // The fault it catches is reading the role's latest report instead of its open run. The control is
 // Project's workerEntry selecting the Claim of the highest-entry row of the requested role in
-// rows instead of RunOfRole: LEGION-20 shows impl-a's given entry 2 and handshake instead of impl-b's 5.
+// rows instead of record.Issue.RunAt: LEGION-20 shows impl-a's given entry 2 and handshake instead of impl-b's 5.
 func TestProjectReadsEachTasksStepsAgent(t *testing.T) {
 	const project = "LEGION"
 	oldQueued, oldConfirmed := projectedAt.Add(-20*time.Minute), projectedAt.Add(-19*time.Minute)
@@ -584,11 +593,11 @@ func TestProjectReadsEachTasksStepsAgent(t *testing.T) {
 // On a plan of two tasks whose implementer steps both run, a's under the implementer's own claim
 // and b's under implementer-2, the second agent of the role, b's entry came last, so the
 // implementer's row now is b's (entry 2). The issue's view carries the entry and the given entry of
-// its first running step, a's: the entry of a's stored run (record.RunOfRole), 1, which admission
+// its first running step, a's: the entry of a's stored run (record.Issue.RunAt), 1, which admission
 // weighs a's claim against (admit's owedOf), beside a's claim's given 1, level.
 //
 // The fault it catches is another task's higher entry shown beside the selected agent's given
-// entry. The control is Project replacing RunOfRole with RoleEntryRun when selecting PhaseEntry,
+// entry. The control is Project replacing record.Issue.RunAt with RoleEntryRun when selecting PhaseEntry,
 // leaving workerEntry unchanged: LEGION-20 shows entry 2 given 1, a's claim behind on b's entry.
 func TestProjectReadsTheEntryOfTheStepsOwnRowWhereClaimsGoByTask(t *testing.T) {
 	const project = "LEGION"
@@ -633,10 +642,95 @@ func TestProjectReadsTheEntryOfTheStepsOwnRowWhereClaimsGoByTask(t *testing.T) {
 	}
 }
 
-// Both running steps name default at place 2, but only RunningOf's unplanned step reads the
-// role's row now: task a's numbered worker on entry 7. A planned default task keeps its own
-// worker and entry 1. The given entry and handshake must follow the same selected row.
-func TestProjectKeepsAnUnplannedDefaultStepDistinctFromAPlannedDefaultStep(t *testing.T) {
+// Each task of a plan whose steps run at once carries its own phase entry, the entry its given
+// claim was given and their role (api.TaskView.PhaseEntry, GivenEntry and PhaseEntryRole), as
+// admission weighs each open step's run against that run's own claim (admit's phaseWorkersOf).
+// LEGION-20's tasks a and b both stand at implementing under impl-a and impl-b, a level at entry 3
+// and b behind at entry 6 given 4; d stands at reviewing, a phase that is not the issue's, level at
+// entry 2; c is held and carries none. The issue's own two numbers are a's, the first open step at
+// its phase, which a caller before the contract reads, and name no role: the role is each task's.
+//
+// The fault it catches is an issue's one-task reading served as the only one: b's and d's entries
+// read by nobody, the issue's role naming a's implementer as the issue's, or a held task named
+// behind for an entry the daemon sends it no work of.
+func TestEachTaskCarriesItsOwnPhaseEntry(t *testing.T) {
+	const project = "LEGION"
+	token := func(agent claim.Agent) claim.Token {
+		token, err := claim.AgentToken("legion", "LEGION-20", agent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return token
+	}
+	implA, implB, implC, reviewD := token("impl-a"), token("impl-b"), token("impl-c"), token("review-d")
+	first := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+	second := record.TaskPlace{Kind: record.PlaceStep, Position: 2}
+	steps := map[string]record.RunningStep{
+		"a": {Task: "a", Place: first, Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "impl-a", RunsAsAgent: "impl-a"},
+		"b": {Task: "b", Place: first, Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "impl-b", RunsAsAgent: "impl-b"},
+		"c": {Task: "c", Place: first, Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "impl-c", RunsAsAgent: "impl-c", Held: true},
+		"d": {Task: "d", Place: second, Role: claim.RoleReviewer, Phase: phase.Reviewing, Agent: "review-d", RunsAsAgent: "review-d"},
+	}
+	member := record.Issue{Key: "LEGION-20", Project: project, Tree: "LEGION-10", Phase: phase.Implementing, Generation: 1,
+		Status: "in_progress", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Rank: "b",
+		Running: []record.RunningStep{steps["a"], steps["b"], steps["c"], steps["d"]}}
+	planned := func(id string, state record.TaskState, place record.TaskPlace) record.PlanTask {
+		return record.PlanTask{Issue: member.Key, Generation: 1, Task: id, PlanVersion: 1, State: state, Place: place}
+	}
+	store := projectionStore{
+		issues: []record.Issue{
+			{Key: "LEGION-10", Project: project, Tree: "LEGION-10", Phase: phase.Implementing, Generation: 1,
+				Status: "in_progress", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Rank: "a"},
+			member,
+		},
+		planTasks: []record.PlanTask{
+			planned("a", record.TaskRunning, first), planned("b", record.TaskRunning, first),
+			planned("c", record.TaskHeld, first), planned("d", record.TaskRunning, second),
+		},
+		taskActs: map[string]map[string]record.RunningStep{member.Key: steps},
+		runs: storedRuns(t,
+			startedRun{key: member.Key, generation: 1, task: "a", line: []claim.Role{claim.RoleImplementer}, place: 1, token: implA, entry: 3},
+			startedRun{key: member.Key, generation: 1, task: "b", line: []claim.Role{claim.RoleImplementer}, place: 1, token: implB, entry: 6},
+			startedRun{key: member.Key, generation: 1, task: "d", line: []claim.Role{claim.RoleImplementer, claim.RoleReviewer}, place: 2,
+				token: reviewD, entry: 2}),
+	}
+	claims := []supervise.Claim{
+		{Token: implA, Issue: member.Key, Role: claim.RoleImplementer, State: supervise.StateIdle, Session: "ses_a", GivenEntry: 3},
+		{Token: implB, Issue: member.Key, Role: claim.RoleImplementer, State: supervise.StateWorking, Session: "ses_b", GivenEntry: 4},
+		{Token: implC, Issue: member.Key, Role: claim.RoleImplementer, State: supervise.StateIdle, Session: "ses_c", GivenEntry: 1},
+		{Token: reviewD, Issue: member.Key, Role: claim.RoleReviewer, State: supervise.StateIdle, Session: "ses_d", GivenEntry: 2},
+	}
+	got, err := Project(context.Background(), Inputs{Store: store, Project: project, Claims: claims, Now: projectedAt})
+	if err != nil {
+		t.Fatalf("Project: %v", err)
+	}
+	type entries struct {
+		entry, given int64
+		role         claim.Role
+	}
+	view := got.Issues[member.Key]
+	served := map[string]entries{}
+	for _, task := range view.Tasks {
+		served[task.ID] = entries{task.PhaseEntry, task.GivenEntry, task.PhaseEntryRole}
+	}
+	want := map[string]entries{
+		"a": {3, 3, claim.RoleImplementer},
+		"b": {6, 4, claim.RoleImplementer},
+		"c": {},
+		"d": {2, 2, claim.RoleReviewer},
+	}
+	if !reflect.DeepEqual(served, want) {
+		t.Fatalf("%s's tasks carry the entries %+v, want %+v", member.Key, served, want)
+	}
+	if issue := (entries{view.PhaseEntry, view.GivenEntry, view.PhaseEntryRole}); issue != (entries{entry: 3, given: 3}) {
+		t.Fatalf("%s carries the entries %+v of its own, want a's 3 and 3 with no role: each task names its role", member.Key, issue)
+	}
+}
+
+// A planned default task at place 2 keeps its own worker and entry 1, the run of its own step, though
+// a numbered worker of the role raised a higher entry on another task. The given entry and handshake
+// must follow the same selected run.
+func TestProjectReadsAPlannedDefaultStepsOwnRun(t *testing.T) {
 	const project = "LEGION"
 	own := realToken("LEGION-20", claim.RoleImplementer)
 	second, err := claim.AgentToken("legion", "LEGION-20", "implementer-2")
@@ -657,7 +751,6 @@ func TestProjectKeepsAnUnplannedDefaultStepDistinctFromAPlannedDefaultStep(t *te
 		entry             int64
 		queued, confirmed time.Time
 	}{
-		{"without plan rows", false, 7, queued, confirmed},
 		{"planned default task", true, 1, oldQueued, oldConfirmed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -715,7 +808,7 @@ func TestATasksAgentWaitFindsThePlanIdentityNotTheClaim(t *testing.T) {
 		{Task: "unrelated", Place: place, Agent: "other", RunsAsAgent: "k"},
 		{Task: "working", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Agent: "k", RunsAsAgent: "implementer"},
 	}}
-	view := taskView(&issue, &task, act, nil, nil, nil)
+	view := taskView(&issue, &task, act, nil, nil, nil, nil, "")
 	if view.WaitsFor == nil || *view.WaitsFor != (api.AgentStepView{Agent: "k", Task: "working", Position: 2}) {
 		t.Fatalf("waitsFor = %+v, want plan agent k working task working at step 2, not the unrelated claim k", view.WaitsFor)
 	}

@@ -117,7 +117,7 @@ func workStarts(t *testing.T, pool *pgxpool.Pool, issue string) int {
 // The fifth path that resumes work, a re-admission's promotion (startMidPhaseMembers), read
 // against the two holds of an owner's plan (workflow's TestAStoppedTaskAndAHeldParentGetNoWork
 // reads the other four). A member held in either has no owner, since held has no role
-// (record.TodaysRole), so no phase worker of it is started and no start carries it work; a role of it
+// (record.Issue.RunWorkerAt), so no phase worker of it is started and no start carries it work; a role of it
 // that has run comes back with no task, as each held member's does today. Nor does its step start
 // again: the stopped task's step, task a's step 2, ended stopped when its owner stopped it, and it
 // stays so until a later version of the plan starts the task again, and a parent held for its

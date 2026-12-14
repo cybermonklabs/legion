@@ -23,7 +23,7 @@ import (
 // EntryRuns is, of each of issues, each run whose start raised the highest entry its role raised
 // at its place (Run.Role, Run.Entry), one for each issue, role, task, kind and place, whatever its
 // mark and its generation, in one read: the runs a reader of a phase worker's entry reads it from
-// (RoleEntryRun, EntryRunAt, RoleRowNow). A run whose start raised no entry (the zero RunEntry: the
+// (RoleEntryRun, EntryRunAt, TaskRowNow). A run whose start raised no entry (the zero RunEntry: the
 // owner's acceptance, a promotion's start of a step whose worker it does not start, a retro after
 // a close) is none of them, so the place keeps the entry an earlier run raised. No issues read
 // nothing.
@@ -124,7 +124,7 @@ func (r Run) GivenFor(generation uint64) (string, bool) {
 // PhaseRowsEntry is the highest entry role's phases rows among rows hold, 0 where they hold none:
 // the number a release before this one raised on a row, before the runs held entries. The raise
 // of a phase worker's entry (workflow's enter) rises one above it where the role's runs hold none
-// above it. Row-now selection (rowNowOrder, RoleRowNow) also reads it.
+// above it. Row-now selection (RoleRowNowRun, TaskRowNow) also reads it.
 func PhaseRowsEntry(rows []PhaseRow, role claim.Role) int64 {
 	var entry int64
 	for _, row := range rows {
@@ -135,29 +135,53 @@ func PhaseRowsEntry(rows []PhaseRow, role claim.Role) int64 {
 	return entry
 }
 
-// RoleRowNow is role's row now among rows, issue's phases rows, read with no walk: the row of the
-// step of the run whose start raised role's highest entry (RoleEntryRun among runs,
-// Store.EntryRuns; StepRowOf at its task and place), the row of the step role works now or worked
-// last; where role's runs hold no entry above the highest its rows hold (PhaseRowsEntry), the row
-// of that entry, which a release before this one raised there, of rows level on it the later step,
-// by task and then place; and the zero row stamped with role where rows hold none of role. The
-// store's statements that read a role's row now among many issues' rows, and the fold of a new
-// generation, order a role's rows by the same rule (rowNowOrder). RoleRowNowRun answers the same
-// row with the run that chose it.
-func RoleRowNow(rows []PhaseRow, runs []Run, issue string, role claim.Role) PhaseRow {
-	row, _, _ := RoleRowNowRun(rows, runs, issue, role)
-	return row
+// TaskRowNow is role's row now on task of issue, among rows, issue's phases rows, and runs
+// (Store.EntryRuns), read with no walk: the row of the step of task's run whose start raised role's
+// highest entry on task (StepRowOf at task and that run's place), the row of the step role works
+// now or worked last there; where role's runs of task hold no entry above the highest its rows of
+// task's steps and its row of no step hold, the row of that entry, which a release before this one
+// raised there, of rows level on it the later place; and the zero row stamped with role where rows
+// hold none of role there. Neither a run of another task nor a row of another task's step is read,
+// so the row the next entry of role on task builds on (workflow's enter), with the record the role
+// named last and the counts of its rounds, is task's own.
+func TaskRowNow(rows []PhaseRow, runs []Run, issue, task string, role claim.Role) PhaseRow {
+	var run Run
+	ran := false
+	for _, r := range runs {
+		if r.Ref.Issue() == issue && r.Role == role && r.Ref.Task().String() == task &&
+			(!ran || r.Entry.Entry > run.Entry.Entry || r.Entry.Entry == run.Entry.Entry && r.Ref.Position() > run.Ref.Position()) {
+			run, ran = r, true
+		}
+	}
+	legacy, now := int64(0), -1
+	for i, row := range rows {
+		if row.Role != role || row.StepTask != task && row.StepTask != "" {
+			continue
+		}
+		if now < 0 || row.Entry > legacy || row.Entry == legacy &&
+			(row.StepTask > rows[now].StepTask || row.StepTask == rows[now].StepTask && row.StepPlace > rows[now].StepPlace) {
+			legacy, now = row.Entry, i
+		}
+	}
+	if ran && run.Entry.Entry >= legacy {
+		row, _ := StepRowOf(rows, role, task, run.Ref.Position())
+		return row
+	}
+	if now < 0 {
+		return PhaseRow{Role: role}
+	}
+	return rows[now]
 }
 
-// RoleRowNowRun is RoleRowNow's row with the run that chose it, and true: the run of role's highest
-// entry (RoleEntryRun) where its entry is no lower than the highest role's rows hold, the row being
-// StepRowOf's at that run's task and place, which is role's row of no step where that step's own row
-// does not stand, a row a new generation folded or a release before wrote. It answers the zero Run
-// and false where the rows chose the row: where role's runs raised no entry, or none as high as an
-// entry a release before this one raised on a row of role, and where rows hold none of role. It is
-// the one place the choice is made, so a reader that needs the task the row now stands for reads it
-// off the run that chose the row (Run.Ref), and never off role's highest run alone, which a higher
-// row of a release before may outrank.
+// RoleRowNowRun is role's row now among rows, issue's phases rows, over every task, with the run
+// that chose it, and true: the run of role's highest entry (RoleEntryRun) where its entry is no lower
+// than the highest role's rows hold, the row being StepRowOf's at that run's task and place, which
+// is role's row of no step where that step's own row does not stand, a row a new generation folded
+// or a release before wrote. It answers the zero Run and false where the rows chose the row: where
+// role's runs raised no entry, or none as high as an entry a release before this one raised on a row
+// of role, and where rows hold none of role. Its one reader is the state's listing of an issue's
+// workers, which shows one worker for each role (projection's listIssues); a reader of one task's
+// row reads TaskRowNow.
 func RoleRowNowRun(rows []PhaseRow, runs []Run, issue string, role claim.Role) (PhaseRow, Run, bool) {
 	run, ran := RoleEntryRun(runs, issue, role)
 	legacy := PhaseRowsEntry(rows, role)

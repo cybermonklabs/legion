@@ -836,7 +836,7 @@ type Issue struct {
 	// its hold took it out of step (record.Issue.ObservedStepRole): a role of the deployment or of
 	// the issue's plan, which no
 	// phase names, so the phase alone does not say who works the issue. Absent at every other
-	// phase, whose role is Legion's own step's there (record.TodaysRole).
+	// phase, whose role is Legion's own step's there (PhaseEntryRole names it).
 	StepRole string `json:"stepRole,omitempty"`
 	// Status is the status the daemon means the issue to have and writes to Dispatch
 	// (record.Issue.Status). It is not the status Dispatch shows: that is
@@ -1042,6 +1042,15 @@ type Issue struct {
 	// where PhaseView.Claim is a required value no reader parses empty.
 	PhaseEntry int64 `json:"phaseEntry,omitempty"`
 	GivenEntry int64 `json:"givenEntry,omitempty"`
+	// PhaseEntryRole is the role PhaseEntry and GivenEntry are of (contract 20261214073354), where
+	// that pair is no task's: on an issue with no plan rows, the role of its one running step's open
+	// run, else of that step (record.Issue.RunWorkerAt), and the architect at admitted, where no step
+	// runs. On an issue whose plan serves its Tasks, each running task carries its own pair and role
+	// (TaskView.PhaseEntry), since several tasks of one issue stand at several steps; wherever a step
+	// runs at the issue's phase this is absent there, and the pair is the first running step's, kept
+	// for a caller that reads one worker per issue. Absent too for a phase no role works and for a
+	// caller below that contract. Where present, either number is absent where it is 0.
+	PhaseEntryRole claim.Role `json:"phaseEntryRole,omitempty"`
 	// EntryQueuedAt is when a task of an entry was first queued to a claim, and EntryConfirmedAt
 	// is when a turn of that claim's worker first confirmed one (the turn the task's prompt
 	// started). They are the two halves of the handshake between the daemon and the role it hands
@@ -1187,24 +1196,45 @@ type Issue struct {
 
 // TaskView is where a task stands, what its current step waits for, and its own pull request and
 // counts. A task that has not started names no place, and a branch only once one was given to it.
-// Needs is empty when it has none.
+// Needs is empty when it has none. Claim is the token of the claim that works the task's current
+// step: the claim its open run names, else the claim its start takes (record.StepRunClaim). It is
+// not Agent's where the step is of another role than its agent's own (record.PlaceAgents), and a
+// worker finds the task of its own step by it (packages/pi-shared/src/handoff-record.ts, stepCopy).
+//
+// PhaseEntry, GivenEntry and PhaseEntryRole are the task's own phase entry (contract
+// 20261214073354): the entry the role of the task's running step stands on, the entry Claim's
+// claim was last given of that role (supervise.Claim.GivenEntryOf), and that role, which is the
+// role of the step's open run, else of the step. The entry is the one the start of the open run
+// raised (record.Run.Entry), and for the architect, which works the owner's acceptance and runs no
+// step of its own, the entry of its own phases row (record.ArchitectRow). The daemon sends the
+// work of each task's entry to its own claim (admit's phaseWorkersOf), so a reader tells each
+// task's worker holding its work from one the daemon has still to reach. All three are absent for
+// a task that is not among the issue's running steps (record.RunningOf): one not started, waiting,
+// passed, done, left or stopped, and one whose step still waits (its agent, its join); for a held
+// task; and for every task of a held issue, where no work is sent. PhaseEntryRole is present on
+// each other running task, with either number absent where it is 0, as api.Issue's are; a caller
+// below that contract is served the tasks without the three (withoutPhaseEntryRole).
 type TaskView struct {
-	ID            string           `json:"id"`
-	State         string           `json:"state"`
-	Needs         []string         `json:"needs"`
-	Kind          string           `json:"kind,omitempty"`
-	Phase         string           `json:"phase,omitempty"`
-	Branch        string           `json:"branch,omitempty"`
-	Position      int              `json:"position,omitempty"`
-	Role          string           `json:"role,omitempty"`
-	Agent         string           `json:"agent,omitempty"`
-	HoldReason    string           `json:"holdReason,omitempty"`
-	StoppedReason string           `json:"stoppedReason,omitempty"`
-	Wait          string           `json:"wait,omitempty"`
-	WaitsFor      *AgentStepView   `json:"waitsFor,omitempty"`
-	PullRequest   *PullRequestView `json:"pullRequest,omitempty"`
-	MergeWait     *MergeWaitView   `json:"mergeWait,omitempty"`
-	Counts        TaskCountsView   `json:"counts"`
+	ID             string           `json:"id"`
+	State          string           `json:"state"`
+	Needs          []string         `json:"needs"`
+	Kind           string           `json:"kind,omitempty"`
+	Phase          string           `json:"phase,omitempty"`
+	Branch         string           `json:"branch,omitempty"`
+	Position       int              `json:"position,omitempty"`
+	Role           string           `json:"role,omitempty"`
+	Agent          string           `json:"agent,omitempty"`
+	Claim          claim.Token      `json:"claim,omitempty"`
+	PhaseEntry     int64            `json:"phaseEntry,omitempty"`
+	GivenEntry     int64            `json:"givenEntry,omitempty"`
+	PhaseEntryRole claim.Role       `json:"phaseEntryRole,omitempty"`
+	HoldReason     string           `json:"holdReason,omitempty"`
+	StoppedReason  string           `json:"stoppedReason,omitempty"`
+	Wait           string           `json:"wait,omitempty"`
+	WaitsFor       *AgentStepView   `json:"waitsFor,omitempty"`
+	PullRequest    *PullRequestView `json:"pullRequest,omitempty"`
+	MergeWait      *MergeWaitView   `json:"mergeWait,omitempty"`
+	Counts         TaskCountsView   `json:"counts"`
 }
 
 // AgentStepView names the agent a task waits for and its delivered step, if it has one.

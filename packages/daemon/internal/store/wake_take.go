@@ -89,7 +89,7 @@ type DeliveryWake struct {
 
 // TakeDeliveryWake takes the wake of the outbox's delivery wake (internal/daemon's
 // wakeForDelivery) in a transaction of its own: the wake for a notice, a phase-ended message, a
-// hook prompt, the review round cap's prompt, a merge-queue removal or a merge forward's message
+// hook prompt, a kept prompt to an agent of a task, a merge-queue removal or a merge forward's message
 // that found the claim it is for released. While a release mark of issue stands, it writes nothing
 // and answers InRelease. While a marked merger start at generation is queued, even with an open
 // resume, or an unconditional start is queued with no open resume, it writes nothing and answers
@@ -241,12 +241,13 @@ func (s *Store) TakeDeliveryWake(ctx context.Context, project, issue string, tok
 }
 
 // resumeStartRow is the shape of an outbox `start` that names no phase and waits for no admission
-// slot, over the outer table `outbox`, unaliased. Five rows have that shape: the row a wake queues
+// slot, over the outer table `outbox`, unaliased. Six rows have that shape: the row a wake queues
 // (workflow's wakeRow), the row a cancelled release queues for each claim it suspended
-// (CancelIssueRelease), a root architect's entry start, a production check's look, and an
-// architect's start queued for news of the approved design alone (record.SuperviseRequest.News),
-// which names no phase for an architect (the daemon's settleNews). StartQueued reads each of them
-// but the look and the start of news alone.
+// (CancelIssueRelease), a root architect's entry start, a production check's look, an architect's
+// start queued for news of the approved design alone (record.SuperviseRequest.News), which names
+// no phase for an architect (the daemon's settleNews), and the start a declared wait queues when
+// its time comes for a claim no release took (workflow's waitDue, record.SuperviseRequest.WaitID).
+// StartQueued reads each of them but the look and the start of news alone.
 const resumeStartRow = `outbox.kind = 'supervise' and outbox.payload->>'op' = 'start'
 	and coalesce(outbox.payload->>'phase', '') = '' and coalesce(outbox.payload->>'needsSlot', '') <> 'true'`
 

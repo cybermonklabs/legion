@@ -112,7 +112,7 @@ func TestAPlanAgentsSlotAndStartUseTheSameRoleAfterItsFirstPlaceIsRemoved(t *tes
 				issue := record.Issue{Key: key, Tree: key, Project: "LEGION", Title: key, Generation: 1,
 					Status: "in_progress", Rank: "A", LastDispatchSeq: 1,
 					Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
-				if err := records.PutIssue(ctx, tx, issue); err != nil {
+				if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
 					return err
 				}
 				version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
@@ -218,7 +218,7 @@ func TestARetainedRoleNameCannotTakeAnotherRolesClaimOrSlot(t *testing.T) {
 				issue := record.Issue{Key: key, Tree: key, Project: "LEGION", Title: key, Generation: 1,
 					Status: "in_progress", Rank: "A", LastDispatchSeq: 1,
 					Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
-				if err := records.PutIssue(ctx, tx, issue); err != nil {
+				if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
 					return err
 				}
 				version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
@@ -353,7 +353,7 @@ func TestAKeysNameAgreesWithTheRoleThatOwnsItWhateverTheTaskOrder(t *testing.T) 
 		}
 	}
 	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, record.Issue{Key: key, Tree: key, Project: "LEGION", Title: key, Generation: 1,
+		if err := recordtest.WriteIssue(ctx, tx, records, record.Issue{Key: key, Tree: key, Project: "LEGION", Title: key, Generation: 1,
 			Status: "in_progress", Rank: "A", LastDispatchSeq: 1,
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}); err != nil {
 			return err
@@ -449,7 +449,7 @@ func TestThePlanInventoryIncludesEveryEffectiveSlotOfASharedKey(t *testing.T) {
 		t.Fatalf("the production naming premise = %+v", steps)
 	}
 	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, issue); err != nil {
+		if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
 			return err
 		}
 		if err := records.PutPlan(ctx, tx, record.PlanVersion{Issue: issue.Key, Generation: 1, Version: 1,
