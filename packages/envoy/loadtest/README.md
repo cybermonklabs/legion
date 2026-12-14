@@ -23,7 +23,7 @@ same step before and after its change, and compares the two rows.
 | `seed.go` | The seed: 4 projects, 1,000 issues and 8,000 comments through Dispatch's API, and `seed.json` |
 | `seedfinish.go` | `loadgen seed-finish`: the steps after the seed (the wait for the outbox, the wait for the block-index backfill, `vacuum analyze`, the commit-time trigger), which `stack.sh seed` and `cluster.sh seed` both run |
 | `seedlists.go` | `loadgen seed-lists`: the list seed of [INFRA-7293](dispatch://INFRA-7293) (`listseed.Seed` at c-limits' sizes) by SQL, its stored roster made stale, then the people's agent tokens, which `seedtokens.go` mints (The ten-times corpus and the list seed, below) |
-| `seedissuelists.go` | `loadgen seed-issue-lists`: the issue list's corpus of [INFRA-7548](dispatch://INFRA-7548) (`issuelistseed.Seed` at its `Production` profile, or `Tenfold` with `-profile tenfold`) by SQL, `issue-list-corpus.json`, and the counts it reads back; for `Tenfold`, the restricted reader, who sees one small project alone (The issue list's corpus, below) |
+| `seedissuelists.go` | `loadgen seed-issue-lists`: the issue list's corpus of [INFRA-7548](dispatch://INFRA-7548) (`issuelistseed.Seed` at its `Production` profile, or `Tenfold` with `-profile tenfold`) by SQL, `issue-list-corpus.json`, and the counts it reads back; for `Tenfold`, the restricted reader, who sees one small project alone, and the private project, which `person-7` alone is listed on and the people's tokens do not see (The issue list's corpus, below) |
 | `seedtokens.go` | `loadgen seed-tokens`: the people's agent tokens alone, the token half of `seed-lists`, which `stack.sh seed --corpus issue-lists` runs |
 | `tokens.go` | The people's own agent tokens: their mint through `POST /api/v1/me/agent-tokens`, `tokens.json` (mode 600), and who a route's request is sent as (`requestIdentity`), a line's one person of `person:<login>` among them |
 | `probe.go` | `loadgen probe`: a step's writes and identities tried once on the clone the step measures (The probe, below) |
@@ -122,8 +122,8 @@ same step before and after its change, and compares the two rows.
 | `routes-spec-loop-sensitivity-2026-11-07.txt` | That mix with its two meaning searches served by the proposal's own comment listing, for INFRA-988's report (The sensitivity mix, below) |
 | `routes-INFRA-7293.txt` | The route mix of [INFRA-7293](dispatch://INFRA-7293)'s read limits: each of its routes at its rate a second (The INFRA-7293 mix, below) |
 | `routes-INFRA-7548.txt` | The route mix of [INFRA-7548](dispatch://INFRA-7548)'s issue list: each form of the issue list at its rate a second, with the encoding and the headers of the clients that send it (The INFRA-7548 mix, below) |
-| `routes-INFRA-7548-v2-tenfold.txt` | The route mix of R7, the `/api/v2` issue list at ten times the data: each `/api/v2` form c-v2-tenfold names at 1 a second, the `changed_after` forms a second time as the restricted reader, who sees one small project alone, each paging through its whole answer, which the issue list's Job's `v2-explain` mode explains and its `v2-tenfold` mode runs (The INFRA-7548 mix, below) |
-| `routes-INFRA-7548-v2-tenfold.counts.sql` | The count by SQL of the issues each form of that mix keeps, with which the Job's `v2-tenfold` mode compares each page's `total` (The INFRA-7548 mix, below) |
+| `routes-INFRA-7548-v2-tenfold.txt` | The route mix of R7, the `/api/v2` issue list at ten times the data: each `/api/v2` form c-v2-tenfold names at 1 a second, read with a person's token as the reader who sees every project but the private one, and the `changed_after`, `priority` and `advances` forms twice more, as `person-7`, who sees every project, and as the restricted reader, who sees one small project alone, each paging through its whole answer, which the issue list's Job's `v2-explain` mode explains and its `v2-tenfold` mode runs (The INFRA-7548 mix, below) |
+| `routes-INFRA-7548-v2-tenfold.counts.sql` | The count by SQL of the issues each form of that mix keeps and its reader may read, with which the Job's `v2-tenfold` mode compares each page's `total` (The INFRA-7548 mix, below) |
 | `testdata/accesslog/` | Dispatch's access lines as the real systems wrote them, for `loadgen accesslog`'s tests: `production.txt`, one line of each shape from production's log, each host, caller, address and peer replaced by a placeholder; `issue-list-production.txt`, production's lines of the issue list in each size class and of `GET /api/v2/issues`, read the same way; `issue-list-new-shapes.txt`, the lines of each shape the request line gained for the issue list, which `TestTheRequestLineShapesForTheJudge` (`internal/dispatch/accesslog`) prints; and `issue-list-advances-forms.txt`, the lines of four advances forms, which `TestTheRequestLineNamesTheAdvancesFormAndNoID` (`internal/dispatch/api`) writes under `ISSUE_LIST_CAPTURE_DIR` (The access-log report, below) |
 | `testdata/changedafter/` | The `/api/v2` issue list's `changed_after` pages as a built server answered them, which `TestTheV2IssueFiltersAnswerOnABuiltServer` (`cmd/dispatch`) writes under `ISSUE_LIST_CAPTURE_DIR`, and the base's refusal of the filter, `base-refused.json`: the load client's cursor is tested on them |
 | `testdata/heaponly/` | Two made-up `heap-only.json` in `heap_only_summary`'s shape, a base run and a head run, over which `heaponly_test.go` runs `job/issue-list-run.sh heap-only-judge` (The issue list's checks in a Job, below) |
@@ -1223,16 +1223,31 @@ writes, on the database the seed builds, in this order (`common.sh` `seed_writes
    and the priorities' lists scaled by 163,710 over 17,502,
    which the issue list's Job's `v2-explain` mode seeds (The issue list's checks in a Job, below).
    At `tenfold` it then writes the restricted reader (`writeRestrictedReader`), `person-10`, whom
-   c-v2-tenfold's mix reads its `changed_after` forms as a second time:
+   c-v2-tenfold's mix reads its three-reader forms as a third time:
    a people row of a restricted member, and that person on the access list of one small project,
    the last of the corpus's projects that holds an issue (it lists them largest first).
-   Every project is public, and Dispatch admits a restricted member to a public project only by its
-   owner or its access list (`store.PersonSeesProjectSQL`), so the reader sees that project alone,
-   where the corpus's people, full members, see every project.
+   Dispatch admits a restricted member to a project only by its owner or its access list
+   (`store.PersonSeesProjectSQL`), so the reader sees that project alone.
    In the same transaction it reads what the reader sees as Dispatch resolves a request in its
    identity header (`access.VisibleProjectsSQL`, which `access.Resolve` runs), refuses the seed
    unless that is the one project, and prints the project and its issues.
-   `TestTheRestrictedReaderSeesItsOneProjectAlone` holds the write and its refusals.
+   Then it makes one project private (`writePrivateProject`): of the projects but `P01` and the
+   restricted reader's, the one of fewest issues under one of whose issues an issue of `P01` hangs
+   that, through that issue or one above it, both advances the largest priority and, with no
+   priority of its own, resolves priority 0, so a reader who may not read the project reads that
+   issue with neither (in the grouped layout an issue of `P01` hangs under another project's only
+   where the swap of a group's halves moved one of the two, which never reaches the projects at the
+   end of every group's list).
+   `person-7` alone stands on its list, and `person-0` stays its owner, as of every project of the
+   corpus, since the stack's writes go through `person-0`'s identity header.
+   A personal token sees the public projects alone (`access.VisibleProjectsSQL`), so each of the
+   people's tokens sees every project but that one, while `person-0` and `person-7` in the identity
+   header see every project.
+   In the same transaction it reads what each of those readers sees, refuses the seed unless each
+   sees that, naming what it sees, then keeps the project's key in the corpus as `private_project`
+   and prints the project and its issues.
+   `TestTheRestrictedReaderSeesItsOneProjectAlone` and
+   `TestThePrivateProjectHidesItselfFromTheTokensAlone` hold the two writes and their refusals.
 3. `loadgen seed` and `loadgen seed-refs`, as above, in their own projects `LGA` to `LGD`.
 4. `loadgen seed-tokens` (log `$LOADTEST_ROOT/logs/seed-tokens.log`): the token half of
    `seed-lists` alone, one personal agent token for each of `person-0` to `person-6`, minted
@@ -2024,47 +2039,62 @@ set again.
 
 `routes-INFRA-7548-v2-tenfold.txt` is R7's mix of the `/api/v2` list at ten times the data,
 over the corpus `seed-issue-lists -profile tenfold` writes:
-each form c-v2-tenfold names, one line a form at 1 a second, `--requests 35` in all.
+each form c-v2-tenfold names, one line a form at 1 a second, `--requests 49` in all.
 `GET /api/v2/issues` and `GET /api/v2/projects/{il_big_project}/issues` are each read with no filter
 and with each of `status`, `parent`, `label`, `priority`, `advances` with and without `own`, `open`,
 `moved`, `pinned` (as `person:person-0`), `route_status`, the `updated` and `closed` windows,
 `ancestor` (the largest subtree), `changed_after` and `key`, and `GET /api/v2/issues` with `ref` too,
 which the project's route does not take: 33 forms, each at `limit=250`, in `identity`, with a person's own token.
-The `changed_after` forms run a second time as the restricted reader, `person:person-10`,
-who sees one small project alone (The issue list's corpus, above), as c-v2-tenfold asks:
-`v2-restricted-changed-after` on `GET /api/v2/issues`,
-and `v2-project-restricted-changed-after` on `GET /api/v2/projects/{il_restricted_project}/issues`, the project the reader sees,
-since the project's route answers `404 PROJECT_NOT_FOUND` to a reader who may not see the project.
-So the report gives each `changed_after` form's row for a reader who sees every project and, apart, for one who sees one small project.
+The seed makes one project private (The issue list's corpus, above), and a personal token sees the public projects alone,
+so each of those forms reads as the reader who sees every project but the private one;
+the pinned forms read as `person-0`, who owns every project, the private one included, so as a reader who sees every project.
+The `changed_after`, `priority`, `advances` and `advances` with `own` forms run twice more, as c-v2-tenfold asks,
+each reader's forms named apart, so the report gives each reader's rows apart:
+as `person:person-7`, alone on the private project's list, who sees every project
+(`v2-listed-priority` and the rest on both routes);
+and as the restricted reader, `person:person-10`, who sees one small project alone
+(`v2-restricted-priority` and the rest on `GET /api/v2/issues`,
+and `v2-project-restricted-priority` and the rest on `GET /api/v2/projects/{il_restricted_project}/issues`, the project the reader sees,
+since the project's route answers `404 PROJECT_NOT_FOUND` to a reader who may not see the project).
+`issuelist.go`'s `v2Reader` names each reader in one place.
 The plain forms are 1 a second too: ten times their baseline means
 (297 and 3 requests in the 24 hours from 2026-11-30T04:00Z) are below 1 a second.
 Each form pages through its whole answer, one page a request at its rate, and then from its first page again:
 by offset (`offset={il_page_offset}`), as the deployed readers page it,
-and the four `changed_after` forms by `changed_through` (`changed_after={il_page_cursor}`) to `changed_complete` (Route mix, above).
+and the six `changed_after` forms by `changed_through` (`changed_after={il_page_cursor}`) to `changed_complete` (Route mix, above).
 The issue list's Job's `v2-explain` mode explains each form at its first page and at its last,
 and its `v2-tenfold` mode runs the mix for c-v2-tenfold (The issue list's checks in a Job, below).
-`TestTheV2TenfoldMixNamesEveryFormAtOneASecond` holds the file to those forms and their pagers,
+`TestTheV2TenfoldMixNamesEveryFormAtOneASecond` holds the file to those forms, their readers and their pagers,
 and both mixes are held to the checks every issue-list mix keeps (`checkIssueListMix`):
 each form named once, each placeholder one the corpus fills, and the rates summed to the header's `--requests`.
 
-`routes-INFRA-7548-v2-tenfold.counts.sql` is the count by SQL of the issues each form of the mix keeps,
-which each of its pages must answer as its `total`:
+`routes-INFRA-7548-v2-tenfold.counts.sql` is the count by SQL of the issues each form of the mix keeps
+and its reader may read, which each of its pages, and the first page past its end, must answer as its `total`:
 one statement for each form, each with the form's own filter written in SQL
 as `internal/dispatch/api` defines the `/api/v2` filters
 (the priority an issue resolves to, the `advances` relations it states or inherits, and the rest),
-a null row for each `changed_after` form, whose `total` is null, the restricted reader's two among them,
-and two checks that the reader of every other form may read every issue:
-no private project, and no restricted member but the restricted reader, whose forms the file counts nothing for.
+over the projects its reader may read: the public projects for a token,
+every project for `person-0` and `person-7`, and the one project `person-10` owns or is listed on;
+a chain each statement reads ends at the first issue its reader may not read,
+so `priority=`, `advances=`, `own=true` and `ancestor=` take nothing from above a hidden issue;
+a null row for each `changed_after` form, whose `total` is null;
+and four checks of the readers: the one private project is the corpus's `private_project`,
+each token's person is a full member on no private project's list,
+`person-0` and `person-7` see every project, and `person-10` is a restricted member who reads one project.
 `v2-tenfold` runs it with psql, its variables from the corpus as the load client renders its placeholders,
 and `route_status=no_holder`'s from the listener's roster: the sessions a route reaches and the roles whose holder it reaches.
-`TestTheV2TenfoldCountsHoldOneStatementForEachForm` holds the file to the mix,
+`TestTheV2TenfoldCountsHoldOneStatementForEachForm` holds the file to the mix and each statement to its reader,
 and `TestTheV2TenfoldCountsCountWhatTheFormsKeep`, which takes a database (`DISPATCH_TEST_DATABASE_URL`),
-runs it on Production's corpus beside the restricted reader, whose row the check of the restricted people leaves out while a second restricted member makes it 1,
-and checks nine forms' counts against counts made another way:
+runs it on Production's corpus beside the restricted reader and the private project as the seed writes them,
+with each check's control (`person-1` on the private project's list, `person-7` off it, a second private project,
+`person-10` on a second list) making that check 1;
+checks ten forms' counts against counts made another way:
 the plain list's and the project's, `status=`'s from the event log, `ancestor=`'s on both routes by a walk up each issue's chain,
-and `open=`, `advances=`, `pinned=` and `key=` against the corpus's own counts;
-and `route_status=no_holder`'s over three rosters: none, the corpus's role held, and that role held with every session it routes to reached.
-The Job's run proves the others against the server's totals.
+and `open=`, `person-7`'s `advances=`, `pinned=` and `key=` against the corpus's own counts;
+`route_status=no_holder`'s over three rosters: none, the corpus's role held, and that role held with every session it routes to reached;
+that the token reader's `priority=` and `advances=` count fewer issues on both routes than the same filters with whole chains, the cut;
+and the first page of every form but the `changed_after` and `route_status` forms against the total of a Dispatch built from the tree,
+each read as its own reader. The Job's run proves the rest against the server's totals.
 
 ### Editors
 
@@ -4404,7 +4434,14 @@ mode, which the script's header describes in full:
 - `load`, c-limits, at the base and at the head (`ISSUE_LIST_SIDE`: `base` or `head`, the commit
   Dispatch is built at): `stack.sh setup` with `LOADTEST_DISPATCH_COMMIT` at that commit,
   `LOADTEST_PG_BINDIR` at the image's PostgreSQL 18 and Dispatch's `GOMAXPROCS` at the
-  container's CPU limit, `start`, and `seed --corpus issue-lists`. Before the load, on a clone of
+  container's CPU limit, `start`, and `seed --corpus issue-lists`.
+  Then each boot fill whose record its reads take the stored path by must read done in the seeded
+  template, which every reset clones (`fills_done`: `priority_members_fill`,
+  `priority_members_fields_fill`, `priority_members_order_fill` and `issue_resolved_fill` for
+  `load`, the first and the last for `v2-explain` and `v2-tenfold`; a table this build's schema lacks
+  is a fill it does not read): one read, since the seed's Dispatch has stopped and no fill can move on
+  the template, so the run fails naming a fill not done, and `fills.txt` and the report give each.
+  Before the load, on a clone of
   the template that Dispatch serves, it sends one request of each form of `routes-INFRA-7548.txt`,
   one at a time, as `loadgen issue-list-forms -mix <file> [-issue-list-corpus <path>]` prints it:
   one JSON line a form, with its rate, its path rendered over the seeded corpus by the load client's
@@ -4459,25 +4496,37 @@ mode, which the script's header describes in full:
     `status`, an open issue's status back and forth between `todo` and `backlog`;
     and `rank`, an issue's rank after and then before another's, the move the web app's board sends.
     Without `pg_walinspect` it first turns autovacuum off on `issues` and on `issue_last_event` (where the build has it),
-    so that no autovacuum or analyze writes in a kind's WAL.
+    so that no autovacuum or analyze writes in the whole records the report gives for each kind.
     Then the quiet gate: it reads `pg_stat_wal`'s `wal_records` every 10 s
     and goes on once a 30 s span holds at most 5 records a second
     (the smallest kind of the four runs at 37796d38 wrote about 490 a second; the script's comment gives the reason),
     for at most 10 minutes, past which the run fails (exit 4), naming the rate it read, rather than measure on noise.
-    Then it reads `pg_stat_wal` (`wal_records`, `wal_fpi`, `wal_bytes`), `pg_current_wal_lsn()`
-    and the autovacuum and autoanalyze runs of `issues`
+    Then it reads `pg_stat_wal` (`wal_records`, `wal_fpi`, `wal_bytes`), `pg_current_wal_lsn()`,
+    the autovacuum and autoanalyze runs of `issues` and of `issue_last_event`,
+    the rows each of them inserted, updated and HOT-updated (`n_tup_ins`, `n_tup_upd`, `n_tup_hot_upd` of `pg_stat_user_tables`)
+    and the rows inserted in `events`,
     around a quiet window of 60 s with no request (Dispatch's own loops),
     and around each kind, just before its first write and 12 s after its last,
-    once every backend has reported its WAL to `pg_stat_wal`.
+    once every backend has reported its counts (within 10 s of going idle),
+    and then every 5 s until two readings in a row hold the same row counts,
+    for at most 60 s, past which the run fails (exit 4), naming the counts that moved;
+    c-heap-only reads the counts at least 10 s after the kind's driver stops and again, and takes them only where the two readings are equal.
     Each kind reports its exact LSN range and its operation count.
     A kind's records, full-page images and bytes for each operation are raw,
     and corrected: less the quiet window's rate over the kind's span, divided by its operations.
-    With `pg_walinspect`, a physical replication slot keeps the phase's WAL,
-    and `pg_get_wal_stats` reads the records of the quiet window and of each kind by resource manager and by record type.
+    With `pg_walinspect`, a physical replication slot keeps the phase's WAL until it has been read:
+    `pg_get_wal_stats` reads the records of the quiet window and of each kind by resource manager and by record type,
+    and `pg_get_wal_block_info` by relation and record type.
+    That function gives a row for each block a record holds, so a relation's records of a type are their distinct `start_lsn`:
+    a record on two blocks of a relation counts once, a record on two relations counts on each,
+    and a record with no block (a commit) is on none, which the record-type counts alone hold.
+    A relation is its tablespace, database and relfilenode, resolved (`pg_filenode_relation`) in the measured database
+    while it still has the relation, and only for that database or the shared catalogs;
+    a relation of another database, or one the database no longer has, keeps those three numbers and no name.
     The autovacuum and autoanalyze counts and time of `issues` and of `issue_last_event` are read before each kind
     and after it, once its requests have stopped and the flush pause has passed.
-    No resource manager or record type names the operation or the process that wrote a record:
-    each range holds any background write in it too.
+    No resource manager, record type or relation names the operation or the process that wrote a record:
+    each range holds any background write in it too, of any database.
     A write not answered 2xx fails the run, naming its kind.
 
   From the snapshots, the step's `dispatch.log` and the kinds phase it writes `heap-only.json` and, as tables, `heap-only.md`:
@@ -4490,7 +4539,11 @@ mode, which the script's header describes in full:
   and its heap's, its indexes' and each index's size at both snapshots and each index's definition,
   and `kinds`, the kinds phase's object (`kinds.json`: the quiet gate, whether `pg_walinspect` read the phase,
   the tables it turned autovacuum off on, the quiet window, and each kind's request, issues, operations, answers, span, LSN range and WAL,
-  with the records by resource manager and by record type and the measured autovacuum and autoanalyze counts and time of `issues` and of `issue_last_event`,
+  with the records by resource manager, by record type and by relation and record type (`by_relation`, null without `pg_walinspect`),
+  the measured autovacuum and autoanalyze counts and time of `issues` and of `issue_last_event`,
+  the rows inserted, updated and HOT-updated in `issues` (`issues_inserts`, `issues_updates`, `issues_hot_updates`)
+  and in `issue_last_event` (`issue_last_event_rows`, null for a build without it) and inserted in `events` (`events_inserts`),
+  the row counts of the kind's last two readings with the seconds since its driver stopped (`row_readings`),
   and for the append phase the updates and HOT updates of `issues` per append in its range).
   It passes once both files are in the bucket; `heap-only-judge`, below, gives the check's verdict.
 - `v2-explain`, R7's measurement of the `/api/v2` list at ten times the data,
@@ -4499,7 +4552,8 @@ mode, which the script's header describes in full:
   (The INFRA-7548 mix, below),
   and `seed --corpus issue-lists` with `LOADTEST_ISSUE_LIST_PROFILE=tenfold`,
   which `stack.sh` hands `loadgen seed-issue-lists` as `-profile tenfold`
-  (`issuelistseed.Tenfold`: 163,710 issues, the largest project of 75,580).
+  (`issuelistseed.Tenfold`: 163,710 issues, the largest project of 75,580, with the restricted reader
+  and the private project, The issue list's corpus, above).
   Then `load`'s `EXPLAIN` of the forms, each form at its first page and at its last:
   the last page is a form of its own, `<form>-last`, with its own User-Agent,
   at `offset=` the last multiple of the page's limit below the first page's `total`,
@@ -4522,11 +4576,13 @@ mode, which the script's header describes in full:
   at the base or at the head (`ISSUE_LIST_SIDE`, as for `load`):
   `v2-explain`'s setup and seed with `routes-INFRA-7548-v2-tenfold.txt` over `Tenfold`'s corpus, no `EXPLAIN`,
   and `load`'s step, its sessions, writes and 5-minute warm-up, and a 30-minute window,
-  the mix at its 35 requests a second, each form at 1 a second (the plain forms too, as the mix's header says),
+  the mix at its 49 requests a second, each form at 1 a second (the plain forms too, as the mix's header says),
   each form paging through its whole answer at `limit=250` and then from its first page again,
   by offset and the `changed_after` forms by `changed_through` (The INFRA-7548 mix, above),
-  the `changed_after` forms once with a person's token, as a reader who sees every project,
-  and once as the restricted reader, `person-10`, who sees one small project alone (The issue list's corpus, above).
+  every form with a person's token, as the reader who sees every project but the private one,
+  but the pinned forms, as `person-0`, who owns every project,
+  and the `changed_after`, `priority` and `advances` forms twice more, as `person-7`, who sees every project,
+  and as the restricted reader, `person-10`, who sees one small project alone (The issue list's corpus, above).
   Beside the step, a reader in the background takes two readings, at the window's start and at its end,
   as common.sh's `wait_for_window` gives them (Acting at a moment of the window, above):
   the share of the heap pages of `issues` that are all-visible, `relallvisible` over `relpages` of `pg_class`,
@@ -4547,13 +4603,17 @@ mode, which the script's header describes in full:
   It reads the listener's roster, the sessions it lists live or unresponsive and the roles they hold,
   as Dispatch judges a route by them,
   and psql runs `routes-INFRA-7548-v2-tenfold.counts.sql`, its variables from the corpus and from that roster,
-  which `route_status=no_holder`'s count takes;
-  the run fails on its checks of the readers, a private project or a restricted member other than the restricted reader,
+  which counts each form as its own reader and whose `route_status=no_holder` count takes the roster;
+  the run fails on its checks of the readers (a private project other than the seed's,
+  a token's person who is not a full member or is on a private project's list,
+  `person-0` or `person-7` not seeing every project, `person-10` not a restricted member who reads one project),
   and on a roster that moved between its read before the `route_status` forms' pages, which are read first, and its read after them.
-  Each form is read one request at a time as the load client sends it:
+  Each form is read one request at a time as the load client sends it, as its own reader:
   by offset at up to 20 pages spread evenly over the pages of its count, the first and the last among them,
   and a `changed_after` form along its whole chain from the corpus's cursor;
-  each page's `total` must equal its form's count, null for `changed_after`,
+  and then the first page past its end, by offset at the first multiple of the limit at or past its count,
+  and of a `changed_after` form from its chain's last `changed_through`;
+  each page's `total` must equal its form's count, null for `changed_after`, and a form that did not read the page past its end fails,
   which `loadgen issue-list-totals -forms <the forms> -pages <the pages read> -json <totals.json>` judges,
   printing the totals' table (`TestTheV2TotalsCompareEachPagesTotalWithItsFormsCount` holds it to that rule).
   It writes `report.md`, the judge's report and then the totals' table,
@@ -4624,45 +4684,51 @@ mode, which the script's header describes in full:
   two at the base, then two at the head, each a run's name under `ISSUE_LIST_BUCKET`,
   whose `heap-only.json` it reads with `gcloud storage cat`.
   It prints the four runs' tables and c-heap-only's verdict term by term, for each head run on its own:
-  its HOT share of `issues` updates at least the lower base share;
-  the WAL records of each append of the kinds phase, less the quiet window's, at most the higher base value
-  plus one for the row of the issue in `issue_last_event` and one for each index of `issue_last_event`,
-  counted from the head run's own snapshots (none for a run without that table, as a base run is),
-  its line giving the base values, that allowance with the count of indexes, the bound and each head run's value
-  (the WAL records per write request of the mixed window stay in the tables, unjudged,
-  beside its exact LSN range and every resource manager's and record type's records, workload and background writes alike,
-  and the measured autovacuum and autoanalyze runs and time on `issues`, which the tables give without attributing any record to them);
-  the heap of `issues` and each index of `issues` that the base has at its first snapshot
+  (a) its HOT share of `issues` updates at least the lower base share less 0.02 percentage point
+  (six base runs spanned 0.0115 point, and the widest of their 225 pairings needs 0.0084);
+  (b) the heap of `issues` and each index of `issues` that the base has at its first snapshot
   at most the larger base value plus the larger of the two base runs' difference of it and one 8 KiB page (8,192 bytes),
   its line giving the base values, which allowance it took and each head run's value
   (an index a run has not counts 0 there);
-  each index of `issues` that the base lacks reported at both snapshots, not judged on its size,
+  (c) its indexes of `issues` the base's and `issues_list_order` and `issues_project_list_order`, which R7's page needs, and no other,
+  and each index of `issues` that the base lacks reported at both snapshots, not judged on its size,
   and failed when its definition names a column the append writes
   (`last_seq`, `last_event_at`, `last_event_at_seq` or `updated_at`, which `QueueAppendWithLogins` in `internal/dispatch/events/broker.go` writes);
-  and the WAL records of each create, status change and rank change of the kinds phase, less the quiet window's,
-  at most the larger base value plus one for each index of `issues` that the head run has and the base lacks.
-  With `pg_walinspect` the terms on the kinds count the records of the resource managers Heap, Btree and Transaction over the kind's range,
-  less the same population over the quiet window at its rate over the kind's span;
-  the tables give beside them, unjudged, the kind's records of the other resource managers
-  (Heap2 among them, which also holds on-access pruning and multi-insert)
-  and the measured autovacuum and autoanalyze counts and time of `issues` and `issue_last_event` in the kind's range,
-  without attributing any record to those processes.
-  Where no run's PostgreSQL had `pg_walinspect`, so that each kinds phase ran with autovacuum off,
-  the terms judge the kind's whole records less the quiet window's.
+  and (d) for each kind of the kinds phase (`append`, `create`, `status` and `rank`), per write over the kind's range,
+  as `pg_stat_user_tables` counts rows at least 10 s after the kind's driver stops and again, the two readings equal:
+  (1) the inserts plus updates of `issues`, for every kind,
+  and (2) its updates that are not heap-only, for the append and the create,
+  each at most the higher base value plus the larger of the two base runs' difference and 0.5,
+  since an index of `issues` takes an entry only for an insert or an update that is not heap-only,
+  so a wrong head adds about one to each write it affects
+  (a status write's updates of `issues` are not heap-only at both sides, so (1) holds them,
+  and a rank write's second update is heap-only only where its page has room, so (2) judges neither);
+  and (3) the inserts plus updates of `issue_last_event` at most the inserts of `events` in the range,
+  since each event upserts at most one row of it (none for a run without `issue_last_event`).
+  With (c), (1) and (2) bound every index entry of `issues`. The terms are row counts and need no `pg_walinspect`.
+  No term judges WAL: the tables give, unjudged, the mixed window's WAL records per write request,
+  its exact LSN range and every resource manager's and record type's records, workload and background writes alike,
+  each kind's records by resource manager (Heap2 among them, which also holds on-access pruning and multi-insert),
+  by record type and by relation and record type, raw and per operation,
+  WAL that a write adds without adding rows (rows of other tables, a lock-only upsert) among them,
+  or, without `pg_walinspect`, each kind's whole records,
+  and the measured autovacuum and autoanalyze counts and time of `issues` and `issue_last_event`,
+  without attributing any record to an operation or a process.
   Its last line is `heap-only-judge: pass` (exit 0) or `heap-only-judge: fail: <the terms that fail>` (exit 1).
   It refuses (exit 2) four runs it cannot read, a run with no write request or no update of `issues` to judge,
   a run without the kinds phase's object (any run before the phase),
-  runs of which `pg_walinspect` read the kinds phase of some and not of the others,
-  a run without it whose phase left autovacuum on `issues` or on an `issue_last_event` it has,
-  a run with it that holds no records by resource manager of a phase,
-  a kind of any run whose quiet window's judged records over the kind's span are more than a fifth of the kind's raw ones,
-  naming the run and the kind, so that a noisy run can neither pass nor fail a term,
+  a run without the row counts of a kind (any run before those readings),
+  a kind whose counts were not read at least 10 s after its driver stopped and again with the two readings equal,
   and a head run whose snapshots hold no definition of an index the base lacks.
   It touches no cluster.
   `heaponly_test.go` runs it with a `gcloud` that reads each run from a directory,
   over `testdata/heaponly/heap-only-base.json` and `heap-only-head.json`, made-up runs in `heap_only_summary`'s shape:
   a base without `issue_last_event`, and a head with it and two indexes of `issues` in the list's order,
-  whose kinds phase holds more Heap2 and XLOG records over its append and its create than the base's.
+  whose kinds phase holds more Heap2 and XLOG records over its append and its create than the base's,
+  with each phase's row counts, its two readings after the kind and a few of the relations its records hold blocks of.
+  Its fixture cases show that each term can fail, as c-heap-only's negative control names them:
+  one more update of `issues` per write fails (1), one more update of `issues` that is not heap-only per create fails (2),
+  two writes of `issue_last_event` per event fail (3), and a third added index of `issues` fails (c).
 
 Every mode prints its last line as `issue-list-run: <mode> pass` and exits 0, or as
 `issue-list-run: <mode> fail: <why>` and exits 3 when the check ran and failed (a route over the
@@ -4695,9 +4761,9 @@ the render refuses an unset name, a value of the wrong form, and a Job
 that still holds a `${NAME}`.
 `load` runs on the on-demand class with 32 GiB, a 4-hour deadline and a CPU request and limit of 16,
 so Dispatch's `GOMAXPROCS` (`ISSUE_LIST_CPUS`) is the same in every `load` run of a base and a head;
-`heap-only` likewise with a 2-hour deadline, which holds two runs of at most about 47 minutes with the kinds phase and its quiet gate's 10 minutes at most among them (`render_mode`'s row),
+`heap-only` likewise with a 2-hour deadline, which holds two runs of at most about 51 minutes with the kinds phase, its quiet gate's 10 minutes at most and each kind's row counts' minute at most to settle among them (`render_mode`'s row),
 `v2-explain` likewise with a 4.5-hour deadline, about twice its run's estimate (`render_mode`'s row: the Tenfold seed's commit, priority_members' deferred triggers, about an hour of it),
-`v2-tenfold` likewise with a 4.5-hour deadline, which holds two runs of about 2 h 10 min: `v2-explain-1`'s measured seed, the step, the judge and the totals (`render_mode`'s row),
+`v2-tenfold` likewise with a 5-hour deadline, which holds two runs of about 2 h 20 min: `v2-explain-1`'s measured seed, the step, the judge and the totals of 49 forms, each with the page past its end (`render_mode`'s row),
 and the other modes on Spot, `check-stream` with a 6-hour deadline and `v1-same` with a 6.5-hour one,
 each of which holds one full rerun after a reclaim at the first run's end: twice its measured run plus 30 minutes (`render_mode`'s row).
 The image and the bucket are the deployment's, named at render and never in the repository, which is public:

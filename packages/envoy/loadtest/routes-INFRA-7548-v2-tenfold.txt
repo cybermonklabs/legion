@@ -1,37 +1,46 @@
 # The route mix of dispatch://INFRA-7548's /api/v2 issue list at ten times the data (R7,
 # c-v2-tenfold): one line for each form c-v2-tenfold names, GET /api/v2/issues and
 # GET /api/v2/projects/{key}/issues on the largest project, each with no filter and with each
-# filter it takes, each line's weight its rate a second, so a step run with --requests 35, the sum
+# filter it takes, and the changed_after, priority, advances and advances with own forms as two
+# more readers; each line's weight its rate a second, so a step run with --requests 49, the sum
 # of every weight here, drives each form at its rate. Each line's caller is the form's name, which
 # its requests carry as the User-Agent loadgen-issue-list/<form>, so the access-log judge joins
-# Dispatch's lines to the forms without reading a query. The Job's v2-explain mode
-# (job/issue-list-run.sh) sends each form's first page and its last; its v2-tenfold mode runs the
-# mix for c-v2-tenfold's 30 minutes, judges each form (loadgen accesslog -v2-forms) and compares
-# each form's totals with routes-INFRA-7548-v2-tenfold.counts.sql, the SQL count of each form.
+# Dispatch's lines to the forms, each reader's apart, without reading a query. The Job's
+# v2-explain mode (job/issue-list-run.sh) sends each form's first page and its last; its
+# v2-tenfold mode runs the mix for c-v2-tenfold's 30 minutes, judges each form (loadgen accesslog
+# -v2-forms) and compares each form's totals with routes-INFRA-7548-v2-tenfold.counts.sql, the
+# SQL count of each form as its own reader.
 #
 # Source: R7 and c-v2-tenfold. Each form is 1 a second, the plain forms too: their rate is the
 # larger of ten times their baseline mean and 1 a second, and ten times the baseline's 297
 # requests of GET /api/v2/issues and 3 of GET /api/v2/projects/{key}/issues in the 24 hours from
 # 2026-11-30T04:00Z (the plan's "The rates of the load", which routes-INFRA-7548.txt's rates come
 # from) is 0.034 and 0.0003 a second. GET /api/v2/projects/{key}/issues takes no ref=, so ref
-# reads GET /api/v2/issues alone: 17 forms of GET /api/v2/issues and 16 of the project's. The
-# changed_after forms run once more, at 1 a second each, as a reader who sees one small project
-# alone, as c-v2-tenfold asks, so the report gives their rows for that reader apart from those for
-# a reader who sees every project: GET /api/v2/issues, and the project's route on the project that
-# reader sees, since the route answers 404 PROJECT_NOT_FOUND to a reader who may not see its project.
+# reads GET /api/v2/issues alone: 17 forms of GET /api/v2/issues and 16 of the project's.
+#
+# The readers (issuelist.go, v2Reader). loadgen seed-issue-lists -profile tenfold makes one
+# project of the corpus private (writePrivateProject), one under whose issues issues of the
+# largest project hang, and lists person-7 alone on it; person-0 owns it, as every project of the
+# corpus. A personal token sees the public projects alone, so every token line reads as the
+# reader who sees every project but the private one: its person, one of person-0 to person-6, is a
+# full member of every other project and is not on the private project's list. The changed_after,
+# priority, advances and advances with own forms run, at 1 a second each, twice more, as
+# c-v2-tenfold asks, each reader's lines apart under a name of their own: as person-7 in the
+# identity header (listed-), who sees every project; and as person-10 in the identity header
+# (restricted-), the restricted member whom the seed lists on {il_restricted_project} alone
+# (writeRestrictedReader), who sees that project and no other, on GET /api/v2/issues and on the
+# project's route on that project, since the route answers 404 PROJECT_NOT_FOUND to a reader who
+# may not see its project. The seed mints neither a token. The pinned listing reads as person-0
+# in the identity header, who pins the corpus's issues (its pinned_by, which loadgen run holds the
+# line to), as routes-INFRA-7548.txt's pinned form reads, since a token line's person is drawn for
+# each request; person-0 owns every project, so it reads as a reader who sees every project.
 #
 # Each form is read at limit=250, as the deployed readers page it, with identity encoding (no
-# Accept-Encoding) and a person's own token, as the scripts read it; the pinned listing reads as
-# person-0, who pins the corpus's issues (its pinned_by, which loadgen run holds the line to), as
-# routes-INFRA-7548.txt's pinned form reads, since a token line's person is drawn for each request.
-# The reader who sees one small project is person-10 in the identity header, the restricted
-# member that loadgen seed-issue-lists -profile tenfold lists on that project and no other
-# (writeRestrictedReader), for whom it mints no token.
-# Each form pages through its whole answer, one page a request at the form's rate, and then from
-# its first page again (issuelist.go, formPager): by offset ({il_page_offset}: 0, 250, 500, ...,
-# until a page holds fewer than 250 issues or the offset reaches its total), and the changed_after
-# forms by changed_through ({il_page_cursor}: the corpus's cursor, then each page's
-# changed_through, until a page says changed_complete: true).
+# Accept-Encoding). Each form pages through its whole answer, one page a request at the form's
+# rate, and then from its first page again (issuelist.go, formPager): by offset ({il_page_offset}:
+# 0, 250, 500, ..., until a page holds fewer than 250 issues or the offset reaches its total), and
+# the changed_after forms by changed_through ({il_page_cursor}: the corpus's cursor, then each
+# page's changed_through, until a page says changed_complete: true).
 #
 # Format, one route per line (README.md, "Route mix"):
 #   <weight> <form> <identity: person|person:<login>|agent|token> GET <path template> <identity|gzip> [trees]
@@ -44,7 +53,7 @@
 # the newest tenth of the updates and of the closes, and {il_keys_100} its 100 keys as repeated
 # key= pairs; {il_page_offset} and {il_page_cursor} are each line's own next page.
 
-# GET /api/v2/issues: 17.0
+# GET /api/v2/issues as the reader who sees every project but the private one: 17.0
 1 v2-plain token GET /api/v2/issues?limit=250&offset={il_page_offset} identity
 1 v2-status token GET /api/v2/issues?status=in_progress&limit=250&offset={il_page_offset} identity
 1 v2-parent token GET /api/v2/issues?parent={il_parent_20}&limit=250&offset={il_page_offset} identity
@@ -63,7 +72,7 @@
 1 v2-keys token GET /api/v2/issues?{il_keys_100}&limit=250&offset={il_page_offset} identity
 1 v2-ref token GET /api/v2/issues?ref={il_leaf}&limit=250&offset={il_page_offset} identity
 
-# GET /api/v2/projects/{key}/issues on the largest project: 16.0
+# GET /api/v2/projects/{key}/issues on the largest project, as that reader: 16.0
 1 v2-project-plain token GET /api/v2/projects/{il_big_project}/issues?limit=250&offset={il_page_offset} identity
 1 v2-project-status token GET /api/v2/projects/{il_big_project}/issues?status=in_progress&limit=250&offset={il_page_offset} identity
 1 v2-project-parent token GET /api/v2/projects/{il_big_project}/issues?parent={il_parent_20}&limit=250&offset={il_page_offset} identity
@@ -81,6 +90,22 @@
 1 v2-project-changed-after token GET /api/v2/projects/{il_big_project}/issues?changed_after={il_page_cursor}&limit=250 identity
 1 v2-project-keys token GET /api/v2/projects/{il_big_project}/issues?{il_keys_100}&limit=250&offset={il_page_offset} identity
 
-# The changed_after forms as person-10, who sees {il_restricted_project} alone: 2.0
+# The changed_after, priority and advances forms as person-7, who sees every project: 8.0
+1 v2-listed-priority person:person-7 GET /api/v2/issues?priority=0&limit=250&offset={il_page_offset} identity
+1 v2-listed-advances person:person-7 GET /api/v2/issues?advances={il_largest_priority}&limit=250&offset={il_page_offset} identity
+1 v2-listed-advances-own person:person-7 GET /api/v2/issues?advances={il_largest_priority}&own=true&limit=250&offset={il_page_offset} identity
+1 v2-listed-changed-after person:person-7 GET /api/v2/issues?changed_after={il_page_cursor}&limit=250 identity
+1 v2-project-listed-priority person:person-7 GET /api/v2/projects/{il_big_project}/issues?priority=0&limit=250&offset={il_page_offset} identity
+1 v2-project-listed-advances person:person-7 GET /api/v2/projects/{il_big_project}/issues?advances={il_largest_priority}&limit=250&offset={il_page_offset} identity
+1 v2-project-listed-advances-own person:person-7 GET /api/v2/projects/{il_big_project}/issues?advances={il_largest_priority}&own=true&limit=250&offset={il_page_offset} identity
+1 v2-project-listed-changed-after person:person-7 GET /api/v2/projects/{il_big_project}/issues?changed_after={il_page_cursor}&limit=250 identity
+
+# The changed_after, priority and advances forms as person-10, who sees {il_restricted_project} alone: 8.0
+1 v2-restricted-priority person:person-10 GET /api/v2/issues?priority=0&limit=250&offset={il_page_offset} identity
+1 v2-restricted-advances person:person-10 GET /api/v2/issues?advances={il_largest_priority}&limit=250&offset={il_page_offset} identity
+1 v2-restricted-advances-own person:person-10 GET /api/v2/issues?advances={il_largest_priority}&own=true&limit=250&offset={il_page_offset} identity
 1 v2-restricted-changed-after person:person-10 GET /api/v2/issues?changed_after={il_page_cursor}&limit=250 identity
+1 v2-project-restricted-priority person:person-10 GET /api/v2/projects/{il_restricted_project}/issues?priority=0&limit=250&offset={il_page_offset} identity
+1 v2-project-restricted-advances person:person-10 GET /api/v2/projects/{il_restricted_project}/issues?advances={il_largest_priority}&limit=250&offset={il_page_offset} identity
+1 v2-project-restricted-advances-own person:person-10 GET /api/v2/projects/{il_restricted_project}/issues?advances={il_largest_priority}&own=true&limit=250&offset={il_page_offset} identity
 1 v2-project-restricted-changed-after person:person-10 GET /api/v2/projects/{il_restricted_project}/issues?changed_after={il_page_cursor}&limit=250 identity

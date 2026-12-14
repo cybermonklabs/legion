@@ -6,16 +6,18 @@
 # base and at the head. The script's header says what each mode does: heap-only, for one, runs
 # load's step with the database's write counters snapshotted around it, and then its kinds phase,
 # each kind of write (an append, an issue's create, a status change and a rank change) alone
-# through Dispatch's HTTP API with pg_stat_wal read around it and, where the image's PostgreSQL
-# has pg_walinspect, its records by resource manager (else with autovacuum off on issues), and
-# writes both to heap-only.json, which the submitter's heap-only-judge reads from the bucket for
-# each of four runs; v2-tenfold runs the /api/v2 forms over Tenfold's corpus for 30 minutes, the
-# changed_after forms once as a reader who sees every project and once as one who sees one small
-# project alone, each form paging through its whole answer, judges each form on the read limits
-# over the whole window and over its last 5 minutes, reports the all-visible share of issues at the
-# window's start and end, and compares each page's total with its form's count by SQL, and its two
-# negative controls are the same Job at ISSUE_LIST_SIDE=base. It is agent-infra's catalog template
-# build-warm with every EDIT line edited.
+# through Dispatch's HTTP API with its row counts of issues, issue_last_event and events read
+# twice after it and, where the image's PostgreSQL has pg_walinspect, its records by record type
+# and relation (else with autovacuum off on issues), and writes both to heap-only.json, which the
+# submitter's heap-only-judge reads from the bucket for each of four runs; v2-tenfold runs the
+# /api/v2 forms over Tenfold's corpus for 30 minutes, the changed_after, priority and advances
+# forms as three readers (the token lines, who see every project but the seed's one private
+# project; person-7, who sees every project; person-10, who sees one small project), each form
+# paging through its whole answer, judges each form on the read limits over the whole window and
+# over its last 5 minutes, reports the all-visible share of issues at the window's start and end,
+# and compares each page's total, and the total of the page past its end, with its form's count by
+# SQL as its own reader; its negative controls are the same Job at ISSUE_LIST_SIDE=base. It is
+# agent-infra's catalog template build-warm with every EDIT line edited.
 #
 # Never create this file as it stands: `issue-list-run.sh render <mode>` fills each ${NAME} below
 # with yq's envsubst (only the string values that hold one, so the container's own $NAME words are

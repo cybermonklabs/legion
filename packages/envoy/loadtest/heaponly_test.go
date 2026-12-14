@@ -35,7 +35,9 @@ const (
 )
 
 // termChanged is the name of term (d)(1) of the kind kind: its inserts plus updates of issues.
-func termChanged(kind string) string { return "the inserts plus updates of issues per " + kind + " write" }
+func termChanged(kind string) string {
+	return "the inserts plus updates of issues per " + kind + " write"
+}
 
 // termCold is the name of term (d)(2) of the kind kind: its updates of issues that are not
 // heap-only.

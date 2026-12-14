@@ -6,7 +6,11 @@
 # Modes (the first argument):
 #   load          c-limits. stack.sh setup with LOADTEST_DISPATCH_COMMIT at the side's commit
 #                 (ISSUE_LIST_SIDE: base or head) and LOADTEST_PG_BINDIR at the image's PostgreSQL
-#                 18, start, and seed --corpus issue-lists. Before the load, on a clone of the seeded
+#                 18, start, and seed --corpus issue-lists. Then each boot fill its reads take the
+#                 stored path by (fills_load: priority_members', its fields', its order's and
+#                 issue_resolved's) must read done in the seeded template, which every reset clones,
+#                 or the run fails naming the fill (fills_done, fills.txt; v2-explain and v2-tenfold
+#                 read fills_v2 alike). Before the load, on a clone of the seeded
 #                 template that this Dispatch serves, it sends one request of each form of
 #                 routes-INFRA-7548.txt, one at a time, as loadgen issue-list-forms renders it over the
 #                 seeded corpus (the load client's own code: its path, identity, encoding and trees
@@ -103,10 +107,12 @@
 #                 bucket; heap-only-judge, below, gives the check's verdict.
 #   v2-explain    R7's measurement, before c-v2-tenfold's run. load's setup at ISSUE_LIST_SIDE's
 #                 commit (the same Job shape) with routes-INFRA-7548-v2-tenfold.txt, every /api/v2
-#                 form that c-v2-tenfold names, seeded with --corpus issue-lists at the profile
-#                 tenfold (LOADTEST_ISSUE_LIST_PROFILE, which stack.sh hands loadgen
-#                 seed-issue-lists as -profile: issuelistseed.Tenfold, 163,710 issues, the largest
-#                 project of 75,580). Then load's EXPLAIN of the forms, each form at its first page
+#                 form that c-v2-tenfold names, each of the three-reader forms as each reader,
+#                 seeded with --corpus issue-lists at the profile tenfold
+#                 (LOADTEST_ISSUE_LIST_PROFILE, which stack.sh hands loadgen seed-issue-lists as
+#                 -profile: issuelistseed.Tenfold, 163,710 issues, the largest project of 75,580,
+#                 then the restricted reader person-10 and the private project, whose list names
+#                 person-7 alone). Then load's EXPLAIN of the forms, each form at its first page
 #                 and at its last: the last as a form of its own, <form>-last, at offset= the last
 #                 multiple of the page's limit below the first page's total, or, where the total is
 #                 null (changed_after), at changed_after= the first page's changed_through, while it
@@ -121,14 +127,18 @@
 #   v2-tenfold    c-v2-tenfold, R7's run of the /api/v2 list at ten times the data, at
 #                 ISSUE_LIST_SIDE's commit in load's Job shape: v2-explain's setup and seed
 #                 (routes-INFRA-7548-v2-tenfold.txt over the Tenfold corpus), no EXPLAIN, and
-#                 load's step at the mix's 35 requests a second (each form at 1 a second, the plain
+#                 load's step at the mix's 49 requests a second (each form at 1 a second, the plain
 #                 forms too, as the mix's header says), load's sessions, writes and 5-minute
 #                 warm-up, and a 30-minute window. Each form pages through its whole answer at
 #                 limit 250, a page a request in its own slots, and then from its first page again
 #                 (loadtest/issuelist.go, formPager): by offset, as the deployed readers page it,
-#                 and the changed_after forms by changed_through to changed_complete, once with a
-#                 person's token, a reader who sees every project, and once as the restricted
-#                 reader person-10, whom the seed lists on one small project alone. Beside the
+#                 and the changed_after forms by changed_through to changed_complete. Every form
+#                 reads with a person's token, the reader who sees every project but the seed's
+#                 private one (a token sees the public projects alone), but the pinned forms, as
+#                 person-0, who owns every project; and the changed_after, priority, advances and
+#                 advances with own forms read twice more, as person-7, on the private project's
+#                 list, who sees every project, and as person-10, whom the seed lists on one small
+#                 project alone (loadtest/issuelist.go, v2Reader). Beside the
 #                 step, a reader in the background reads, at the window's start and at its end,
 #                 the share of the heap pages of issues that are all-visible (relallvisible over
 #                 relpages of pg_class, each read just after an analyze (skip_locked) of issues,
@@ -149,16 +159,21 @@
 #                 window's load registered. It reads the listener's roster (the sessions it lists
 #                 live or unresponsive, and the roles they hold, as Dispatch judges a route by
 #                 them), and psql runs loadtest/routes-INFRA-7548-v2-tenfold.counts.sql, each form's
-#                 count by SQL, with its variables from the corpus and from that roster, which
-#                 route_status=no_holder's count takes; the run fails on its checks of the readers
-#                 (a private project, a restricted member other than the restricted reader). Each
-#                 form is then read one request at a time as the load client sends it, the
-#                 route_status forms first, after which the roster is read again and must not have
-#                 moved: by offset at up to 20 pages spread evenly over the pages of its count, the
-#                 first and the last among them, and a
-#                 changed_after form along its whole chain from the corpus's cursor; loadgen
-#                 issue-list-totals then holds each page's total to its form's count (null for
-#                 changed_after). It writes report.md (the judge's report, then the totals' table)
+#                 count by SQL as its own reader, with its variables from the corpus and from that
+#                 roster, which route_status=no_holder's count takes; the run fails on its checks
+#                 of the readers (a private project other than the seed's, a token person who is
+#                 not a full member or is on a private project's list, person-0 or person-7 not
+#                 seeing every project, person-10 not a restricted member who reads one project).
+#                 Each form is then read one request at a time as the load client sends it, as its
+#                 own reader, the route_status forms first, after which the roster is read again
+#                 and must not have moved: by offset at up to 20 pages spread evenly over the pages
+#                 of its count, the first and the last among them, and a
+#                 changed_after form along its whole chain from the corpus's cursor; and then the
+#                 first page past its end: by offset, at the first multiple of the limit at or past
+#                 its count, and a changed_after form from its chain's last changed_through.
+#                 loadgen issue-list-totals then holds each page's total to its form's count (null
+#                 for changed_after), and fails a form that did not read the page past its end. It
+#                 writes report.md (the judge's report, then the totals' table)
 #                 and v2-tenfold.json (the run, the commits, the corpus, the window, the
 #                 all-visible readings, the judge's command, rows and verdict, and each form's
 #                 count, pages and totals), and passes only when every row meets the read limits
@@ -414,7 +429,7 @@ render_mode() {
     v2-explain)
       # class: the on-demand class, as load: the run cannot resume, and one rerun from scratch would
       # cost its whole run (references/sizing.md, "Which class").
-      # deadline: [placeholder] about 1 h 45 min estimated. The setup and start: about 1.3 min in
+      # deadline: [placeholder] about 1 h 50 min estimated. The setup and start: about 1.3 min in
       # the run load-head-3 (run.txt's start to the seed's). The seed: Tenfold's corpus measured in
       # the issue pod (2026-12-04, PostgreSQL 18 on 2 CPUs, a scratch test over issuelistseed.Seed):
       # its writes 3 min 22 s, and its commit more than 31 min, stopped unfinished. The commit runs
@@ -425,7 +440,7 @@ render_mode() {
       # grows, so the commit grows faster than the square of the issues (3.6 and then 5.4 times
       # each doubling), about 1 to 1.25 h at 163,710 issues, extrapolated. Then the stack's own
       # seed, references, tokens and seed-finish, about 9.5 min of load-head-3's 675 s
-      # (seed.log); and the EXPLAIN of 35 forms and their last pages, about 16 min (load-head-3's
+      # (seed.log); and the EXPLAIN of 49 forms and their last pages, about 22 min (load-head-3's
       # of 27 forms took 2.2 min, each statement here about ten times slower). 4.5 h holds two such
       # runs, the first and one rerun, with the node's start and the clone, under the class's
       # 43,200 s.
@@ -439,7 +454,7 @@ render_mode() {
     v2-tenfold)
       # class: the on-demand class, as load: the run cannot resume, and one rerun from scratch would
       # cost its whole run (references/sizing.md, "Which class").
-      # deadline: about 2 h 10 min estimated, from: the setup and start, [measured] 2.3 min in
+      # deadline: about 2 h 20 min estimated, from: the setup and start, [measured] 2.3 min in
       # v2-explain-1 (run.txt's start at 10:57:46Z to envoy-dispatch.json at 11:00:05Z); the seed,
       # [measured] 4,095 s in v2-explain-1 (seed.meta.json's seed_seconds: the Tenfold corpus
       # about 57 min of it, then the stack's own seed, references, tokens and seed-finish); the
@@ -447,20 +462,21 @@ render_mode() {
       # explain-dispatch.log at 02:47:09Z to its step.log at 03:23:35Z: the reset, the probe, the
       # 5-minute warm-up, the 30-minute window, the grace and the tables), and more here for the
       # reset's clone of a template ten times as large; the judge and its uploads, [measured] 32 s
-      # in load-head-3 (step.log to report.md); and the totals, [placeholder] about 15 min: a
+      # in load-head-3 (step.log to report.md); and the totals, [placeholder] about 25 min: a
       # second reset, the counts by SQL (a few seconds over Production's corpus, in
-      # TestTheV2TenfoldCountsCountWhatTheFormsKeep), and 31 forms' 20 pages and the two
-      # changed_after chains (at most a few hundred pages) read one at a time, each in about 1 s at
-      # most (the base's plain list's p95 was 1,081 ms in INFRA-7641's run). 4.5 h holds two such
-      # runs, the first and one rerun, with the node's start and the clone, under the class's
-      # 43,200 s.
+      # TestTheV2TenfoldCountsCountWhatTheFormsKeep), and 43 forms' 20 pages and the page past
+      # each one's end, and the six changed_after chains (at most a few hundred pages each, the
+      # restricted reader's two a page or two) and the page past each one's end, read one at a
+      # time, each in about 1 s at most (the base's plain list's p95 was 1,081 ms in INFRA-7641's
+      # run). 5 h holds two such runs, the first and one rerun, with the node's start and the
+      # clone, under the class's 43,200 s.
       # cpu: load's, since c-v2-tenfold runs in c-limits' Job shape: a CPU request equal to its
       # limit of 16, the label theorem.dev/cpu-qos "guaranteed" and no runtimeClassName (render),
       # so a base and a head, and each control, are timed alike.
       # memory: [placeholder] v2-explain's 32 GiB: Postgres's 1 GB of shared buffers, the seed's
       # layout of 163,710 issues in loadgen, the step's 1,000 sessions and its pages of 250 issues,
       # whose bodies the pagers read, and the page cache of the corpus.
-      class=default deadline=16200 cpu_request=16 cpu_limit=16 memory=32Gi timed=true
+      class=default deadline=18000 cpu_request=16 cpu_limit=16 memory=32Gi timed=true
       ;;
     check-stream)
       # class: Spot: the run is cheap to rerun, and one pod of it ends inside the 4 h the Spot
@@ -1539,6 +1555,42 @@ load_setup() {
   [ "$requests" = "$named" ] || fail "the mix's rates sum to $requests a second, and its header names --requests $named"
 }
 
+# The boot fills whose record a measured read takes its stored path by (internal/dispatch/api,
+# fillRecordRead): until a fill's table reads done, a server reads the issues' chains by the walk.
+# fills_v2 are those of the /api/v2 forms (priority= reads issue_resolved, issueResolvedFilled;
+# advances= priority_members, priorityMembersFilled), and fills_load those of load's mix too, whose
+# priority page of /api/v1 reads the fields and the order priority_members stores as well
+# (priorityPageSource).
+fills_v2=(priority_members_fill issue_resolved_fill)
+fills_load=(priority_members_fill priority_members_fields_fill priority_members_order_fill issue_resolved_fill)
+
+# fills_done TABLE...: the seeded template's record of each fill TABLE names, one line each into
+# fills.txt (in the bucket): done, absent (a build whose schema has no such table reads no such
+# fill), or the run fails, naming the fill. The seed's Dispatch ran each boot fill while it served
+# the seed's database, and every reset after the seed (the EXPLAIN's, the step's, the totals')
+# clones the template, so a fill done there reads done on each clone from Dispatch's first read of
+# it, and the stored path serves from the first request. Its bound is one read: the seed's Dispatch
+# has stopped, so no fill can move on the template, and a longer wait would only put off the
+# failure, which names the fill that the seed stopped before it ended.
+fills_done() {
+  local table present state
+  : >"$out/fills.txt"
+  for table in "$@"; do
+    present=$(stack_psql dispatch_seed -c "select to_regclass('public.$table') is not null") ||
+      fail "could not read whether the seeded template holds $table"
+    if [ "$present" != t ]; then
+      printf '%s: absent from this build'"'"'s schema, which reads no such fill\n' "$table" >>"$out/fills.txt"
+      continue
+    fi
+    state=$(stack_psql dispatch_seed -c "select done from $table") || fail "could not read $table.done in the seeded template"
+    [ "$state" = t ] ||
+      fail "the seeded template holds the fill $table not done ($table.done is '$state'): the seed's Dispatch stopped before that boot fill ended, so every clone a reset makes would run it again under the measurement, and its reads would walk the chains until it ended"
+    printf '%s: done in the seeded template at its first read, a wait of 0 s\n' "$table" >>"$out/fills.txt"
+  done
+  upload "$out/fills.txt"
+  cat -- "$out/fills.txt" >&2
+}
+
 # load_step: load's, heap-only's and v2-tenfold's step, run-step.sh issue-lists --probe over the mix
 # at its rate (step, its directory), with the container's cgroup read at its start and at its end,
 # checked by what it says; its tables, summary, meta.json, run.log, access log (gzipped) and
@@ -1583,6 +1635,7 @@ run_load() {
   local from to verdict=0
   local -a judge
   load_setup routes-INFRA-7548.txt production
+  fills_done "${fills_load[@]}"
   explain_forms
   load_step
   capture_fixture
@@ -1598,6 +1651,7 @@ run_load() {
     report_head c-limits " ($from to $to)"
     printf 'The running database: %s\n\n' "$(tr '\n' ' ' <"$out/database.txt")"
     printf 'The container at the start of the step: %s\nat its end: %s\n\n' "$(cat "$out/cgroup-start.txt")" "$(cat "$out/cgroup-end.txt")"
+    printf 'The boot fills its reads depend on: %s\n\n' "$(paste -sd ';' "$out/fills.txt" | sed 's/;/; /g')"
     printf 'The forms'"'"' statements before the load: explain.md (%s plans did not EXPLAIN).\n\n' "$explain_errors"
     # shellcheck disable=SC2016 # Markdown's code span, not a command substitution
     printf '`loadgen accesslog %s`\n\n' "${judge[*]}"
@@ -1685,6 +1739,7 @@ v2_explain_report() {
 # explain-v2.json, uploaded beside explain_forms' plans (explain.tgz, explain-plans.jsonl).
 run_v2_explain() {
   load_setup routes-INFRA-7548-v2-tenfold.txt tenfold
+  fills_done "${fills_v2[@]}"
   explain_forms last
   v2_explain_report
   upload "$out/explain-v2.md" "$out/explain-v2.json"
@@ -1704,14 +1759,16 @@ v2_total_pages=20
 v2_chain_pages=2000
 
 # v2_totals_how: how the totals read what they give, which report.md and v2-tenfold.json print.
-v2_totals_how="How: after the window, stack.sh start-dispatch starts Dispatch again, which the step stopped, on the step's database as the window's writes left it, with no write running, so no total moves while it is read; NATS and the listener keep running, with the sessions the window's load registered. The listener's roster is read (GET /v1/sessions?include=unresponsive): the sessions it lists live or unresponsive, and the roles they hold, as Dispatch judges a route by them. psql runs loadtest/routes-INFRA-7548-v2-tenfold.counts.sql, with its variables from the corpus as the load client renders its placeholders and from that roster, which counts by SQL the issues each form's filters keep; each is one the reader may read, since its checks find no private project and no restricted member but the restricted reader person-10, whose forms are changed_after's and count nothing. Each form is read one request at a time as the load client sends it (its identity, encoding and User-Agent), the route_status forms first, after which the roster is read again and must not have moved: a form paged by offset at up to $v2_total_pages pages spread evenly over the pages of its count, the first and the last among them, and a changed_after form along its whole chain of changed_through from the corpus's cursor to changed_complete. A page is equal when it answered 200 with its form's count as its total (null for changed_after), and a form passes when every page it read is equal."
+v2_totals_how="How: after the window, stack.sh start-dispatch starts Dispatch again, which the step stopped, on the step's database as the window's writes left it, with no write running, so no total moves while it is read; NATS and the listener keep running, with the sessions the window's load registered. The listener's roster is read (GET /v1/sessions?include=unresponsive): the sessions it lists live or unresponsive, and the roles they hold, as Dispatch judges a route by them. psql runs loadtest/routes-INFRA-7548-v2-tenfold.counts.sql, with its variables from the corpus as the load client renders its placeholders and from that roster, which counts by SQL the issues each form's filters keep that the form's own reader may read: a person's token, every project but the seed's private one, whose chains a count of priority=, advances= and own=true cuts at the first issue the reader may not read; person-0, who reads the pinned forms, and person-7, every project; and person-10, its one small project, its chains cut alike. Its checks fail the run on a private project other than the seed's, a token person who is not a full member or stands on a private project's list, person-0 or person-7 not seeing every project, and person-10 not a restricted member who reads one project. Each form is read one request at a time as the load client sends it (its identity, encoding and User-Agent), as its own reader, the route_status forms first, after which the roster is read again and must not have moved: a form paged by offset at up to $v2_total_pages pages spread evenly over the pages of its count, the first and the last among them, and a changed_after form along its whole chain of changed_through from the corpus's cursor to changed_complete; then each form's first page past its end, by offset at the first multiple of the limit at or past its count, and of a changed_after form from its chain's last changed_through. A page is equal when it answered 200 with its form's count as its total (null for changed_after), and a form passes when it read the first page past its end and every page it read is equal."
 
 # v2_count_vars: into count_vars, psql's -v NAME=VALUE for each variable of the counts file: from
 # the corpus the seed wrote (issue-list-corpus.json), each as the load client's placeholder renders
 # it (issuelist.go, issueListValues) before its URL escape, a moment in RFC 3339 to the second, as
-# Go's time.RFC3339 writes it, and the 100 keys as one text[] literal; and from the listener's
-# roster before the pages (totals/roster-before.json), the sessions a route reaches and the roles
-# a route reaches the holder of, each as one text[] literal.
+# Go's time.RFC3339 writes it, the private project's key (private_project, which loadgen
+# seed-issue-lists writes at Tenfold) and the 100 keys as one text[] literal; and from the
+# listener's roster before the pages (totals/roster-before.json), the sessions a route reaches and
+# the roles a route reaches the holder of, each as one text[] literal. A corpus that names no
+# private project gives none of its variable.
 v2_count_vars() {
   local pair
   count_vars=()
@@ -1723,10 +1780,11 @@ v2_count_vars() {
       "largest_subtree=\(.largest_subtree)", "largest_priority=\(.priorities[0].id)",
       "updated_from=\(.updated_window.from | second)", "updated_to=\(.updated_window.to | second)",
       "closed_from=\(.closed_window.from | second)", "closed_to=\(.closed_window.to | second)",
-      "pinned_by=\(.pinned_by)", "keys={\(.keys | join(","))}"' "$LOADTEST_ROOT/issue-list-corpus.json"
+      "pinned_by=\(.pinned_by)", (.private_project // empty | "private_project=\(.)"),
+      "keys={\(.keys | join(","))}"' "$LOADTEST_ROOT/issue-list-corpus.json"
     jq -r '"reached_sessions={\(.reached | map(@json) | join(","))}", "held_roles={\(.held | map(@json) | join(","))}"' "$out/totals/roster-before.json"
   )
-  ((${#count_vars[@]} == 26)) || fail "the corpus and the roster gave ${#count_vars[@]} of the counts' 26 psql arguments (issue-list-corpus.json, totals/roster-before.json)"
+  ((${#count_vars[@]} == 28)) || fail "the corpus and the roster gave ${#count_vars[@]} of the counts' 28 psql arguments (issue-list-corpus.json, totals/roster-before.json)"
 }
 
 # v2_listener_roster WHEN: the listener's roster as Dispatch judges a route by it (api's
@@ -1757,34 +1815,39 @@ v2_listener_roster() {
     fail "the stack's listener answered no list of sessions $1 the route_status forms (totals/listener-$1.json)"
 }
 
-# v2_total_page FORM K POSITION PATH COUNT: the totals' request K of the form FORM at PATH (its
-# offset or its cursor, POSITION) with the headers form_headers wrote (totals-headers), recorded as
-# one line of totals/pages.jsonl beside the form's COUNT (a number, or null for a changed_after
-# form): its status, whether its answer held a total (has_total) and that total, its items,
-# changed_through, changed_complete and error code, which loadgen issue-list-totals compares
-# (v2_totals). It sets page_status, and page_complete and page_through to a changed_after page's
-# (none where the answer holds none).
+# v2_total_page FORM K POSITION PATH COUNT PAST_END: the totals' request K of the form FORM at PATH
+# (its offset or its cursor, POSITION; PAST_END true for the first page past the form's end, else
+# false) with the headers form_headers wrote (totals-headers), recorded as one line of
+# totals/pages.jsonl beside the form's COUNT (a number, or null for a changed_after form): its
+# status, whether its answer held a total (has_total) and that total, its items, changed_through,
+# changed_complete and error code, which loadgen issue-list-totals compares (v2_totals). It sets
+# page_status, and page_complete and page_through to a changed_after page's (none where the answer
+# holds none).
 v2_total_page() {
-  local form=$1 k=$2 position=$3 path=$4 count=$5 body=$work/tmp/totals-page.body parsed
+  local form=$1 k=$2 position=$3 path=$4 count=$5 past_end=$6 body=$work/tmp/totals-page.body parsed
   page_status=$(curl -sS --max-time 300 -H @"$work/tmp/totals-headers" -A "loadgen-issue-list/$form" -o "$body" -w '%{http_code}' \
     "http://127.0.0.1:$dispatch_port$path" </dev/null 2>>"$out/totals/curl.err" || true)
   [[ $page_status =~ ^[0-9]{3}$ ]] || page_status=0
   parsed=$(jq -c 'if type == "object" then {total, has_total: has("total"), items: (.items | if type == "array" then length else null end),
       changed_through, changed_complete, error_code: (.error.code // .code // null)} else empty end' "$body" 2>/dev/null) || parsed=""
   [ -n "$parsed" ] || parsed='{}'
-  jq -nc --arg form "$form" --argjson k "$k" --arg position "$position" --arg path "$path" --argjson count "$count" \
-    --argjson status "$((10#$page_status))" --argjson b "$parsed" '
-    {form: $form, page: $k, position: $position, path: $path, status: $status, count: $count} + $b' >>"$out/totals/pages.jsonl" ||
+  jq -nc --arg form "$form" --argjson k "$k" --arg position "$position" --arg path "$path" --argjson past_end "$past_end" \
+    --argjson count "$count" --argjson status "$((10#$page_status))" --argjson b "$parsed" '
+    {form: $form, page: $k, position: $position, path: $path, past_end: $past_end, status: $status, count: $count} + $b' >>"$out/totals/pages.jsonl" ||
     fail "could not record the totals' page $k of $form (totals/pages.jsonl)"
   page_complete=$(jq -rn --argjson b "$parsed" '$b.changed_complete | if . == null then "none" else tostring end')
   page_through=$(jq -rn --argjson b "$parsed" '$b.changed_through | if . == null then "none" else tostring end')
 }
 
 # v2_total_form FORM PATH WHO ENCODING TREES: the totals' pages of the form FORM, whose first page
-# is at PATH, as the load client sends it (form_headers), each beside the form's count in
-# totals/counts.tsv (v2_total_page): a form paged by offset at up to v2_total_pages offsets spread
-# evenly over the pages of its count, the first and the last among them, and a changed_after form
-# along its chain of changed_through from the cursor PATH names to changed_complete.
+# is at PATH, as the load client sends it as its own reader (form_headers: a token line with
+# person-0's own token, a line of one person in the identity header as that person), each beside
+# the form's count in totals/counts.tsv (v2_total_page): a form paged by offset at up to
+# v2_total_pages offsets spread evenly over the pages of its count, the first and the last among
+# them, and a changed_after form along its chain of changed_through from the cursor PATH names to
+# changed_complete; and then the first page past the form's end, by offset at the first multiple of
+# the limit at or past its count, and of a changed_after form from the changed_through of its
+# chain's last page, where that page answered 200 with changed_complete true.
 v2_total_form() {
   local form=$1 path=$2 who=$3 encoding=$4 trees=$5 count limit offset offsets cursor k=0
   form_headers "$form" "$who" "$encoding" "$trees" "$work/tmp/totals-headers"
@@ -1794,14 +1857,18 @@ v2_total_form() {
     cursor=$(jq -rn --arg path "$path" '$path | capture("[?&]changed_after=(?<c>[0-9]+)").c')
     [[ $cursor =~ ^[0-9]+$ ]] || fail "the form $form's path $path names no changed_after cursor"
     while :; do
-      v2_total_page "$form" "$k" "$cursor" "$(jq -rn --arg path "$path" --arg value "$cursor" "$path_with_def"' with("changed_after"; $value)')" "$count"
+      v2_total_page "$form" "$k" "$cursor" "$(jq -rn --arg path "$path" --arg value "$cursor" "$path_with_def"' with("changed_after"; $value)')" "$count" false
       k=$((k + 1))
       if [ "$page_status" != 200 ] || [ "$page_complete" != false ] || [[ ! $page_through =~ ^[0-9]+$ ]]; then
-        return 0
+        break
       fi
       ((k < v2_chain_pages)) || fail "the changed_after form $form's chain did not end within $v2_chain_pages pages (totals/pages.jsonl)"
       cursor=$page_through
     done
+    if [ "$page_status" = 200 ] && [ "$page_complete" = true ] && [[ $page_through =~ ^[0-9]+$ ]]; then
+      v2_total_page "$form" "$k" "$page_through" "$(jq -rn --arg path "$path" --arg value "$page_through" "$path_with_def"' with("changed_after"; $value)')" "$count" true
+    fi
+    return 0
   fi
   [[ $count =~ ^[0-9]+$ ]] || fail "routes-INFRA-7548-v2-tenfold.counts.sql answers $count for $form, which pages by offset (totals/counts.tsv)"
   limit=$(jq -rn --arg path "$path" '$path | capture("[?&]limit=(?<l>[0-9]+)").l')
@@ -1814,9 +1881,11 @@ v2_total_form() {
     | unique | .[] | . * $limit')
   [ -n "$offsets" ] || fail "no page offsets for the form $form, whose count is $count at limit $limit"
   while IFS= read -r offset; do
-    v2_total_page "$form" "$k" "$offset" "$(jq -rn --arg path "$path" --arg value "$offset" "$path_with_def"' with("offset"; $value)')" "$count"
+    v2_total_page "$form" "$k" "$offset" "$(jq -rn --arg path "$path" --arg value "$offset" "$path_with_def"' with("offset"; $value)')" "$count" false
     k=$((k + 1))
   done <<<"$offsets"
+  offset=$(jq -rn --argjson count "$count" --argjson limit "$limit" '(($count + $limit - 1) / $limit | floor) * $limit')
+  v2_total_page "$form" "$k" "$offset" "$(jq -rn --arg path "$path" --arg value "$offset" "$path_with_def"' with("offset"; $value)')" "$count" true
 }
 
 # v2_totals: the totals after the window (the header, v2_totals_how): stack.sh start-dispatch on the
@@ -1954,6 +2023,7 @@ run_v2_tenfold() {
   local from to verdict=0 judged totals_failed why="" reader
   local -a judge
   load_setup routes-INFRA-7548-v2-tenfold.txt tenfold
+  fills_done "${fills_v2[@]}"
   mkdir -p -- "$out/visibility"
   : >"$out/visibility/readings.jsonl"
   v2_visibility_reader >"$out/visibility/reader.log" 2>&1 &
@@ -1979,6 +2049,7 @@ run_v2_tenfold() {
   {
     report_head c-v2-tenfold " ($from to $to)"
     printf 'The container at the start of the step: %s\nat its end: %s\n\n' "$(cat "$out/cgroup-start.txt")" "$(cat "$out/cgroup-end.txt")"
+    printf 'The boot fills its reads depend on: %s\n\n' "$(paste -sd ';' "$out/fills.txt" | sed 's/;/; /g')"
     # shellcheck disable=SC2016 # Markdown's code span, not a command substitution
     printf '`loadgen accesslog %s`\n\n' "${judge[*]}"
     cat -- "$out/report.log"
@@ -1990,7 +2061,7 @@ run_v2_tenfold() {
     --arg judged "$judged" --arg how "$v2_totals_how" --rawfile report "$out/report.log" --slurpfile corpus "$out/issue-list-corpus.json" \
     --slurpfile totals "$out/totals.json" --slurpfile visibility "$out/visibility/readings.jsonl" "$v2_judge_rows_def"'
     {run: $run, side: $side, dispatch_commit: $dispatch, harness_commit: $harness, base_commit: $base, postgres: $postgres, mix: $mix,
-     corpus: ($corpus[0] | {profile, issues, open, events, largest_project, largest_project_issues: .projects[0].issues}),
+     corpus: ($corpus[0] | {profile, issues, open, events, largest_project, largest_project_issues: .projects[0].issues, private_project}),
      window: {from: $from, to: $to}, visibility: $visibility,
      judge: {command: $command, verdict: $judged, rows: ($report | judge_rows)},
      totals: {how: $how, verdict: (if all($totals[0][]; .pass) then "pass" else "fail" end), forms: [$totals[0][] | .pages |= ((. // []) | map(del(.form)))]}}' \

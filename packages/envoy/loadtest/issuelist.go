@@ -187,8 +187,37 @@ const (
 	pageCursorHole = "il_page_cursor"
 )
 
-// issueListRestrictedReader is the person c-v2-tenfold's mix reads its changed_after forms as a
-// second time (person:person-10): a restricted member whom the Tenfold seed lists on one small
+// c-v2-tenfold's mix reads its changed_after, priority=, advances= and advances= with own=true forms,
+// on both routes, as three readers, each a v2Reader: the reader who sees every project but the
+// Tenfold seed's private project (writePrivateProject), the reader who sees every project, and the
+// reader who sees one small project. Every other form reads as the first, but the pinned forms,
+// which read as the corpus's pinner, person-0 in the identity header: person-0 owns every project
+// of the corpus, the private one included, so they read as a reader who sees every project.
+// routes-INFRA-7548-v2-tenfold.counts.sql counts each form as its own reader.
+type v2Reader struct {
+	// mark is what the names of the reader's forms carry after their route's prefix (v2- or
+	// v2-project-): the access-log judge tells the readers' rows apart by the form's name.
+	mark string
+	// identity is what the reader's lines read as, and person the one person they name, if any.
+	identity identity
+	person   string
+}
+
+var (
+	// v2OutsideReader sees every project but the private one: a person's own token, of person-0 to
+	// person-6 (routePeople), each a full member whom the private project's list does not name. A
+	// personal token is an agent credential that lists no project, and such a credential sees the
+	// public projects alone, whatever its person owns or is listed on (access.VisibleProjectsSQL).
+	v2OutsideReader = v2Reader{identity: identityToken}
+	// v2EveryProjectReader sees every project: person-7 in the identity header, a full member of the
+	// corpus's people, whom writePrivateProject names alone on the private project's list.
+	v2EveryProjectReader = v2Reader{mark: "listed-", identity: identityPerson, person: "person-7"}
+	// v2RestrictedReader sees one small project alone: issueListRestrictedReader in the identity
+	// header.
+	v2RestrictedReader = v2Reader{mark: "restricted-", identity: identityPerson, person: issueListRestrictedReader}
+)
+
+// issueListRestrictedReader is the restricted member whom the Tenfold seed lists on one small
 // project alone (writeRestrictedReader), so that a request in its identity header reads as a
 // reader who sees that project and no other. Its number is past the corpus's people, person-0 to
 // person-9, whom issuelistseed writes as full members before the reader's row, which would keep
@@ -495,15 +524,17 @@ func runIssueListForms(args []string) error {
 }
 
 // totalsPage is one page that the totals after c-v2-tenfold's window read (job/issue-list-run.sh,
-// v2_total_page): its form, its place among the form's pages (page, its offset or cursor, path),
-// the answer's status, the form's count by SQL (null for a changed_after form), whether the answer
-// held a total and that total, and its items, changed_through, changed_complete and error code.
-// Equal is issueListTotals' verdict of the page.
+// v2_total_page): its form, its place among the form's pages (page, its offset or cursor, path,
+// and whether it is the first page past the form's end), the answer's status, the form's count by
+// SQL (null for a changed_after form), whether the answer held a total and that total, and its
+// items, changed_through, changed_complete and error code. Equal is issueListTotals' verdict of
+// the page.
 type totalsPage struct {
 	Form            string  `json:"form"`
 	Page            int     `json:"page"`
 	Position        string  `json:"position"`
 	Path            string  `json:"path"`
+	PastEnd         bool    `json:"past_end"`
 	Status          int     `json:"status"`
 	Count           *int64  `json:"count"`
 	HasTotal        bool    `json:"has_total"`
@@ -516,13 +547,15 @@ type totalsPage struct {
 }
 
 // formTotals is one form's totals: its count by SQL, how many pages it read and how many of them
-// were equal, the totals and the statuses they answered (each once, a null total first), its pages,
-// and Pass: it read a page and every page it read was equal.
+// were equal, whether it read the first page past its end, the totals and the statuses they
+// answered (each once, a null total first), its pages, and Pass: it read a page and the first page
+// past its end, and every page it read was equal.
 type formTotals struct {
 	Form       string       `json:"form"`
 	Count      *int64       `json:"count"`
 	PagesRead  int          `json:"pages_read"`
 	PagesEqual int          `json:"pages_equal"`
+	PastEnd    bool         `json:"past_end"`
 	Totals     []*int64     `json:"totals"`
 	Statuses   []int        `json:"statuses"`
 	Pass       bool         `json:"pass"`
@@ -553,7 +586,8 @@ func jsonLines[T any](path string) ([]T, error) {
 // file at formsPath (issue-list-forms' lines) in its order, over the pages of the file at
 // pagesPath. A page is equal where it answered 200 with a total that is its form's count, a null
 // total for a changed_after form, whose count is null, so a page that answered no total, or a
-// changed_after page that answered a number, is not.
+// changed_after page that answered a number, is not. The first page past a form's end answers its
+// total as every other page does, and a form that did not read it does not pass.
 func issueListTotals(formsPath, pagesPath string) ([]formTotals, error) {
 	forms, err := jsonLines[issueListFormLine](formsPath)
 	if err != nil {
@@ -575,6 +609,7 @@ func issueListTotals(formsPath, pagesPath string) ([]formTotals, error) {
 				t.Count = p.Count
 			}
 			t.PagesRead++
+			t.PastEnd = t.PastEnd || p.PastEnd
 			if p.Equal {
 				t.PagesEqual++
 			}
@@ -596,17 +631,18 @@ func issueListTotals(formsPath, pagesPath string) ([]formTotals, error) {
 			return cmp.Compare(*a, *b)
 		})
 		slices.Sort(t.Statuses)
-		t.Pass = t.PagesRead > 0 && t.PagesEqual == t.PagesRead
+		t.Pass = t.PagesRead > 0 && t.PagesEqual == t.PagesRead && t.PastEnd
 		out = append(out, t)
 	}
 	return out, nil
 }
 
 // writeIssueListTotals writes the totals as a table: each form's count by SQL, its pages read and
-// equal, the totals and statuses they answered, and its verdict.
+// equal, whether it read the first page past its end, the totals and statuses they answered, and
+// its verdict.
 func writeIssueListTotals(md *markdown, totals []formTotals) {
-	md.line("| Form | Count by SQL | Pages read | Pages equal | Totals answered | Statuses | Verdict |")
-	md.line("| --- | ---: | ---: | ---: | --- | --- | --- |")
+	md.line("| Form | Count by SQL | Pages read | Pages equal | Past its end | Totals answered | Statuses | Verdict |")
+	md.line("| --- | ---: | ---: | ---: | --- | --- | --- | --- |")
 	for _, t := range totals {
 		count, answered, statuses := "null", make([]string, len(t.Totals)), make([]string, len(t.Statuses))
 		if t.Count != nil {
@@ -625,7 +661,11 @@ func writeIssueListTotals(md *markdown, totals []formTotals) {
 		if t.Pass {
 			verdict = "pass"
 		}
-		md.row(t.Form, count, strconv.Itoa(t.PagesRead), strconv.Itoa(t.PagesEqual), strings.Join(answered, ", "), strings.Join(statuses, ", "), verdict)
+		pastEnd := "not read"
+		if t.PastEnd {
+			pastEnd = "read"
+		}
+		md.row(t.Form, count, strconv.Itoa(t.PagesRead), strconv.Itoa(t.PagesEqual), pastEnd, strings.Join(answered, ", "), strings.Join(statuses, ", "), verdict)
 	}
 }
 
