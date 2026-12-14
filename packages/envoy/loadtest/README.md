@@ -5464,19 +5464,26 @@ so its verdict predicts the counted wave's: the small cases (below) run only aft
 has closed, the tail read and the window's samplers stopped, as `st_post_window_cases` orders
 them. A second load at the recipe's rates and concurrency starts from the revisions the measured
 load left (`load --phase post-window`), and `version-insert`, `claim-commit` and `search-coverage`
-run under it (`small-cases.json`); the load is told to stop, and the drive waits until it has
-stopped whole, every request it sent answered; then `window-row` runs with no load
-(`window-row.json`) and `search-exclusion` last. Each case runs under its own bound and the load's
-stop under its own, the longest each can take from the waits it makes at most
-(`short-transactions.ts post-window-bounds`, `post-window-bounds.json`; the budget records them as
-`post_window`), and the launcher adds their sum to a diagnostic Job's deadline; the lock-wait
-phase's own bound is unchanged. The analysis judges nothing after the window's close: R3's reading
-of the cases' span (`r3-post-window.json`) judges nothing, and the summary lists each long server
-transaction it holds that began after the window's end in its own section (`post_window`: path,
-length, the case span it began in, under that case's statement logging), counted for nothing and
-dropped from nothing; one open across the window's close is the window's, which the window's own
-reading holds. Its result is `diagnostic-summary.json` and its verdict, which passes only when
-the analysis exists and none of its failures counts, its cold phase holds no unknown observation
+run under it (`small-cases.json`), with the embedding commit's pair of `pg_stat_statements` reads
+around them, taken while that load runs: once when it has started and again after the cases,
+every 30 s while the pair proves no speed until the load has run a load span's length
+(`short-transactions.ts post-window-storage`, `storage-gate-post-window.json`, recorded in
+`small-cases.json` as `storage`). The load is then told to stop, and the drive waits until it has
+stopped whole; then `window-row` runs with no load (`window-row.json`) and `search-exclusion` last.
+Each case runs under its own bound, the storage reads and the load's stop under theirs, the longest
+each can take from the waits it makes at most (`short-transactions.ts post-window-bounds
+--duration-s`, `post-window-bounds.json`; the budget records them as `post_window`), and the
+launcher adds their sum to a diagnostic Job's deadline; the lock-wait phase's own bound is
+unchanged. The analysis judges nothing after the window's close: R3 reads the measured window to
+its exact close, the later of the load's and the lock-wait phase's end then the tail, to the
+microsecond, the very instant the analysis takes (`windowEndUs`), and a cold case's window
+likewise; its reading of the cases' span (`r3-post-window.json`) starts at that same close and
+judges nothing, and the summary lists each long server transaction it holds that began after the
+close in its own section (`post_window`: path, length, the case span it began in, under that
+case's statement logging), counted for nothing and dropped from nothing; one opened at or before
+the close is the window's, which the window's own reading holds, as R3 keeps a transaction opened
+at or before its `--to`. Its result is `diagnostic-summary.json` and its verdict, which passes only
+when the analysis exists and none of its failures counts, its cold phase holds no unknown observation
 (`cold_phase.unknown`), every small case ran and passed, and every site the phase scheduled was
 driven whole by the analysis's own report, with no attempt left in flight. Every
 failure line counts (an R1 recurrence, a sampler that failed, a missing R3 reading among them)
@@ -5523,9 +5530,19 @@ coverage read for the census under its 10 s bound. Those three run under the pos
 inside one statement log (`log_statement=all`, `log_duration=on`, the witness prefix with `%v` and
 `%c`, and `auto_explain.log_min_duration=0`) for their span only, put back after it, beside a
 50 ms `pg_stat_activity` sampler of their own, whose span, rounds and longest gap
-`small-cases.json` records. `window-row` confirms from the post-window load's summary that the
-load has stopped whole, every request answered, before it stages, and records when it confirmed
-it; it refuses to stage otherwise. It holds one of an ordinary editable document's window rows
+`small-cases.json` records. A case passes only where that sampler covered its span whole: a round
+at or before its start, one at or after its end, and no gap between them past 100 ms; otherwise a
+pass is unproven and any other verdict stands, the cause named. They are judged on the post-window
+load's own storage, from its pair: a pass is admitted only on storage proven no faster per block
+read than production's, and is unproven on faster storage or a pair that proves no speed (too few
+blocks read, an evicted or reset entry), the cause named. `window-row` confirms from the
+post-window load's summary that the load has stopped whole before it stages, and records when it
+confirmed it: the summary is written once every request has settled, and for each kind with a rate
+the load scheduled (`scheduled`, kept apart from the tallies, which hold only the kinds that sent
+something), the request each scheduled one begins with (an upload's read, else the kind's own) was
+sent as many times, and no request of any kind, the resyncing reads among them, ended with no HTTP
+answer (status 0). It refuses to stage otherwise, naming each kind and its counts. It holds one of
+an ordinary editable document's window rows
 `FOR UPDATE` for more than 5 s, owes the document's windows at the head of the block-index queue,
 and passes only on Verification v25's whole no-wait predicate, judged from the state after its own
 staging write. Each read takes the window rows' versions and the window arm's own columns (text,
@@ -5559,8 +5576,9 @@ the hold through the later pass with no gap past 100 ms.
 A case whose one failure is its timing is I/O-only only where complete samples of its
 backend, from its transaction's start to its last line with no gap past 100 ms (the 50 ms sampler
 reads every backend in a transaction, however young), each show an I/O wait; one whose start no
-sample covers is not. Such a case is unproven, never a failure, where the analysis finds the
-storage slower per block read than production's. The summary reads the producers' own records: a
+sample covers is not. Such a case is unproven, never a failure, where its storage is slower per
+block read than production's (for the load cases, the post-window load's pair; with that pair
+proving no speed, it stays a failure, named). The summary reads the producers' own records: a
 lock-wait phase whose `in_flight` map is empty finished, and the cold phase's unknowns are the
 analysis's lists and its count not judged against 5 s.
 

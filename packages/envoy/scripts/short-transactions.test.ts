@@ -62,6 +62,7 @@ import {
   pickProtectedRead,
   postgresScramVerifier,
   postWindowLoadStopped,
+  postWindowStorage,
   prepareQuietOwners,
   productionPathTableProblems,
   type ReadWitness,
@@ -78,6 +79,7 @@ import {
   type SearchExclusionRecord,
   SITES,
   type SmallCase,
+  samplerCoverage,
   searchExclusionCase,
   searchIndexBuildState,
   searchTransactions,
@@ -96,6 +98,8 @@ import {
   windowRowAttempts,
   windowRowCase,
   withinBound,
+  withPostWindowStorage,
+  withSamplerCoverage,
   writeLockWaits,
 } from "./short-transactions";
 
@@ -7379,12 +7383,69 @@ test("R3's reading after a cold case's event starts at the new postmaster's star
     expect(ran.exitCode).toBe(0);
     // r3-cold.json's and r3-cold.txt's runs, then r3.json's and r3.txt's.
     expect(r3Calls).toHaveLength(4);
-    for (const call of r3Calls.slice(2))
+    for (const call of r3Calls.slice(2)) {
       expect(/ --from (\S+) /.exec(call)?.[1]).toBe("2026-12-12T09:56:16.735851Z");
+      // It ends at the window's close (the load's end then the tail) to the microsecond too.
+      expect(/ --to (\S+) /.exec(call)?.[1]).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/);
+    }
     // The cold reading still runs through the stop to the second after that start.
     for (const call of r3Calls.slice(0, 2))
       expect(/ --to (\S+) /.exec(call)?.[1]).toBe("2026-12-12T09:56:17Z");
   }
+});
+
+test("R3 judges a drive's measured window to its exact close, the later of the load's and the lock-wait phase's end then the tail, to the microsecond, and reads a diagnostic's cases from that same close", () => {
+  const root = join(work, `drive-r3-${runs++}`);
+  mkdirSync(join(root, "logs"), { recursive: true });
+  writeFileSync(
+    join(root, "logs", "measured.log"),
+    'time=2026-12-14T05:00:00.000000Z level=INFO msg="dispatch: transaction observer started"\n'
+  );
+  const record = join(root, "record");
+  const loadStartUs = Date.parse("2026-12-14T05:05:00Z") * 1000;
+  const loadEndUs = loadStartUs + 720_250_000;
+  const lockEndUs = loadEndUs + 3_123_456;
+  const postWindowEndUs = lockEndUs + 900_654_321;
+  const iso = (us: number) =>
+    `${new Date(Math.floor(us / 1e6) * 1000).toISOString().slice(0, 19)}.${String(us % 1e6).padStart(6, "0")}Z`;
+  const drive = (postEnd: string) => {
+    writeFileSync(record, "");
+    const ran = recipeShell(
+      ["st_drive_r3_readings", "st_rfc3339_us"],
+      String.raw`
+r3=reader st_out=$ST_ROOT window_start=$((LOAD_START - 60000000)) load_start_us=$LOAD_START
+load_end_us=$LOAD_END lock_end_us=$LOCK_END st_tail_s=5 post_window_end_us=$POST_END
+st_die() { printf 'died: %s\n' "$*" >&2; exit 1; }
+st_r3_drive_readings() { printf '%s\n' "$@" >"$ST_RECORD"; }
+st_drive_r3_readings
+`,
+      [],
+      {
+        ST_ROOT: root,
+        ST_RECORD: record,
+        LOAD_START: String(loadStartUs),
+        LOAD_END: String(loadEndUs),
+        LOCK_END: String(lockEndUs),
+        POST_END: postEnd,
+      }
+    );
+    expect(ran.stderr.toString()).toBe("");
+    expect(ran.exitCode).toBe(0);
+    return readFileSync(record, "utf8").split("\n").slice(0, -1);
+  };
+  const close = iso(lockEndUs + 5_000_000);
+  expect(close).toBe("2026-12-14T05:17:08.373456Z");
+  expect(drive(String(postWindowEndUs))).toEqual([
+    "reader",
+    "2026-12-14T05:00:00.000000Z",
+    "2026-12-14T05:05:01Z",
+    "2026-12-14T05:05:00Z",
+    close,
+    close,
+    iso(postWindowEndUs),
+  ]);
+  // A drive with no cases after its window reads none.
+  expect(drive("").at(-1)).toBe("");
 });
 
 test("a cold case on storage faster per block read than production's does not pass", () => {
@@ -13248,8 +13309,11 @@ test("F9: the diagnostic's cases after the window are judged by no window analys
       To: at(windowEnd + 601 * S),
       Pass: false,
       Records: [],
+      // 703 opened at the window's close itself, which the window's reading holds (R3 keeps a
+      // transaction opened at or before its --to), so it is not listed after the window.
       Transactions: [
         straddler,
+        long(703, windowEnd, true),
         long(700, windowEnd + 20 * S, true),
         long(701, windowEnd + 200 * S, false),
         long(702, null, true),
@@ -13263,7 +13327,7 @@ test("F9: the diagnostic's cases after the window are judged by no window analys
   expect(analysis.failures).toContainEqual(
     expect.stringContaining(`R3 confirmed 902@${BACKEND_START}#13/902 long (7300 ms)`)
   );
-  for (const pid of [700, 701, 702]) {
+  for (const pid of [700, 701, 702, 703]) {
     expect(analysis.failures.join("\n")).not.toContain(`#13/${pid}`);
     expect(analysis.census.transactions.filter((tx) => tx.pid === pid)).toEqual([]);
   }
@@ -13323,7 +13387,7 @@ test("F9: the diagnostic's cases after the window are judged by no window analys
   ).toEqual([expect.stringContaining("after the window, R3's reading program was not run")]);
 }, 20_000);
 
-test("F10: after the window, the load cases run under the post-window load, which stops whole before window-row and search-exclusion run", () => {
+test("F10: after the window, the load cases run under the post-window load, with the embedding commit's pair read around them while it runs, and the load stops whole before window-row and search-exclusion run", () => {
   const root = join(work, `post-window-${runs++}`);
   mkdirSync(root, { recursive: true });
   const record = join(root, "record");
@@ -13332,15 +13396,19 @@ test("F10: after the window, the load cases run under the post-window load, whic
   // summary once its last answer is in; each case records whether the load was alive and whether
   // the load's summary existed when it ran.
   const body = String.raw`
-st_ts=ts st_out=$ST_ROOT/out st_work=$ST_ROOT/work baseline_token=t baseline_url=u
-admin_conninfo=a fixture_json=f baseline_log=l st_load_pid="" post_window_start_us="" post_window_end_us=""
+st_ts=ts st_out=$ST_ROOT/out st_work=$ST_ROOT/work baseline_token=t baseline_url=u duration_s=1
+admin_conninfo=a stats_conninfo=s database=d min_ms_per_block=0.687 min_blocks=1000 fixture_json=f
+baseline_log=l st_load_pid="" post_window_start_us="" post_window_end_us=""
 mkdir -p "$st_out/logs" "$st_work"
 st_log() { :; }
 st_die() { printf 'died: %s\n' "$*" >>"$ST_RECORD"; exit 1; }
 st_now_us() { date +%s%6N; }
 timeout() { shift 3; "$@"; }
+st_statements() {
+  printf 'statements %s %s\n' "$(basename "$3")" "$([[ -e "$st_work/load.alive" ]] && echo load || echo no-load)" >>"$ST_RECORD"
+}
 bun() {
-  local sub=$2 arg until="" ready="" out="" summary=""
+  local sub=$2 all="$*" until="" ready="" out="" summary=""
   shift 2
   while (($#)); do
     case "$1" in
@@ -13353,7 +13421,10 @@ bun() {
   done
   case "$sub" in
     post-window-bounds) printf '{}\n' ;;
-    get) printf '5\n5\n5\n5\n' ;;
+    get) [[ " $all " == *" verdict "* ]] && printf 'pass\n' || printf '5\n5\n5\n5\n' ;;
+    post-window-storage)
+      printf 'post-window-storage %s\n' "$([[ -e "$st_work/load.alive" ]] && echo load || echo no-load)" >>"$ST_RECORD"
+      ;;
     load)
       : >"$st_work/load.alive"
       date +%s%6N >"$ready"
@@ -13378,62 +13449,353 @@ printf 'span %s %s\n' "$([[ -n "$post_window_start_us" ]] && echo start)" "$([[ 
   expect(ran.stderr.toString()).toBe("");
   expect(ran.exitCode).toBe(0);
   expect(readFileSync(record, "utf8").split("\n").filter(Boolean)).toEqual([
+    "statements statements-post-window-start.json load",
     "small-cases load -",
+    "statements statements-post-window-end.json load",
+    "post-window-storage load",
     "window-row no-load stopped",
     "search-exclusion no-load -",
     "span start end",
   ]);
 });
 
-test("F10: window-row stages only once the post-window load has stopped whole, every request it sent answered, and records when it confirmed that", () => {
-  const stopped = {
-    phase: "post-window",
-    until: "/w/post-window-load.done",
-    last_scheduled_us: 1_000,
-    load_end_us: 2_000,
+/** The part of the post-window load's summary.json its stop check reads. */
+interface PostWindowLoadSummary {
+  load_end_us: number;
+  last_scheduled_us: number;
+  scheduled: Record<string, number>;
+  kinds: Record<
+    string,
+    { sent: number; transport_errors: number; statuses: Record<string, number> }
+  >;
+}
+
+/**
+ * runPostWindowLoad runs the real post-window load against url, sending edits, uploads and searches,
+ * until stop settles; then it makes the load's until file and answers the summary.json the load
+ * wrote once it had exited.
+ */
+async function runPostWindowLoad(url: string, stop: Promise<void>): Promise<PostWindowLoadSummary> {
+  const dir = join(work, `post-window-load-${runs++}`);
+  mkdirSync(join(dir, "out"), { recursive: true });
+  const file = (name: string, value: unknown) => {
+    writeFileSync(join(dir, name), JSON.stringify(value));
+    return join(dir, name);
   };
-  expect(postWindowLoadStopped(stopped, 3_000)).toEqual({
-    load_end_us: 2_000,
-    confirmed_us: 3_000,
-  });
-  for (const [summary, refused] of [
-    [null, "the post-window load wrote no summary"],
-    [{ ...stopped, phase: "measured" }, "the summary is not the post-window load's"],
-    [{ ...stopped, load_end_us: undefined }, "the summary records no answer to every request"],
-    [{ ...stopped, last_scheduled_us: 2_500 }, "the summary records no answer to every request"],
-  ] as const)
-    expect(postWindowLoadStopped(summary, 3_000)).toEqual({
-      refused: expect.stringContaining(refused),
-    });
-  expect(postWindowLoadStopped(stopped, 1_500)).toEqual({
-    refused: "the load's end is after this check",
-  });
-  // The command refuses before it connects or stages anything.
-  const dir = join(work, `window-row-${runs++}`);
-  mkdirSync(dir);
-  const refusedRun = Bun.spawnSync(
+  const rates = { coverage: 0, inbox: 0, "inbox-read": 0, "inbox-dismiss": 0 };
+  const load = Bun.spawn(
     [
       process.execPath,
       SCRIPT,
-      "window-row",
-      "--admin-env",
-      "ST_NONE",
+      "load",
+      "--url",
+      url,
+      "--token-env",
+      "ST_LOAD_TOKEN",
+      "--inputs",
+      file("inputs.json", {
+        ...inputs,
+        concurrency: 8,
+        rates: { ...rates, edit: 8, upload: 4, search: 8 },
+      }),
       "--fixture",
-      join(dir, "fixture.json"),
-      "--server-log",
-      join(dir, "measured.log"),
-      "--load-summary",
-      join(dir, "summary.json"),
+      file("fixture.json", {
+        fingerprint: inputs.fixture_fingerprint,
+        docs: [
+          { artifact_id: "doc-1", key: "LWP-1", revision: 1, band: "ordinary", bytes: 40 },
+          { artifact_id: "doc-2", key: "LWP-2", revision: 1, band: "ordinary", bytes: 40 },
+        ],
+        search_queries: ["alpha"],
+        person: "person",
+        project: "LWP",
+        projects: ["LWP"],
+      }),
+      "--phase",
+      "post-window",
+      "--revisions",
+      file("measured-summary.json", { revisions: { "doc-1": 1, "doc-2": 1 } }),
+      "--until",
+      join(dir, "done"),
       "--out",
-      join(dir, "window-row.json"),
+      join(dir, "out"),
     ],
-    { env: { ...process.env, ST_NONE: "" } }
+    { env: { ...process.env, ST_LOAD_TOKEN: "token" }, stdout: "ignore", stderr: "pipe" }
   );
-  expect(refusedRun.exitCode).toBe(2);
-  expect(refusedRun.stderr.toString()).toContain(
+  await stop;
+  writeFileSync(join(dir, "done"), "");
+  const exit = await load.exited;
+  if (exit !== 0)
+    throw new Error(`the load exited ${exit}: ${await new Response(load.stderr).text()}`);
+  return JSON.parse(readFileSync(join(dir, "out", "summary.json"), "utf8"));
+}
+
+/**
+ * loadServer is a stand-in Dispatch for the post-window load: it answers each request (a document
+ * read with textStatus) or, with hold, keeps every request open. seen settles once at least two of
+ * each of the load's document reads, searches and writes have reached it; with hold, one read, one
+ * write and two searches, since the first held request of each document keeps the rest of that
+ * document's requests queued behind it.
+ */
+function loadServer(textStatus: number, hold = false) {
+  const counts = { text: 0, search: 0, write: 0 };
+  const least = hold ? 1 : 2;
+  const { promise: seen, resolve } = Promise.withResolvers<void>();
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      const path = new URL(request.url).pathname;
+      const kind = path.endsWith("/text") ? "text" : path === "/api/v1/search" ? "search" : "write";
+      counts[kind]++;
+      if (counts.text >= least && counts.write >= least && counts.search >= 2) resolve();
+      if (hold) return new Promise<Response>(() => undefined);
+      if (kind === "text")
+        return Response.json(
+          { markdown: "# Doc\n\nRevision token r1.\n", token: "document" },
+          { status: textStatus }
+        );
+      return Response.json(kind === "search" ? { results: [] } : {});
+    },
+  });
+  return { server, seen };
+}
+
+test("F10: window-row stages only once the post-window load has stopped whole, every request it scheduled sent and answered, and records when it confirmed that", async () => {
+  const answering = loadServer(200);
+  let answered: PostWindowLoadSummary;
+  try {
+    answered = await runPostWindowLoad(answering.server.url.origin, answering.seen);
+  } finally {
+    answering.server.stop(true);
+  }
+  const { kinds, scheduled } = answered;
+  expect(Object.keys(kinds).sort()).toEqual(["edit", "search", "upload", "upload-read"]);
+  expect(kinds.edit?.sent).toBe(scheduled.edit);
+  expect(kinds.search?.sent).toBe(scheduled.search);
+  expect(kinds["upload-read"]?.sent).toBe(scheduled.upload);
+  expect(kinds.upload?.sent).toBe(scheduled.upload);
+  const confirmed = Date.now() * 1000 + 1_000_000;
+  expect(postWindowLoadStopped(answered, confirmed)).toEqual({
+    load_end_us: answered.load_end_us,
+    confirmed_us: confirmed,
+  });
+  const fewer = (kinds.edit?.sent ?? 0) - 1;
+  for (const [changed, refused] of [
+    [null, "the post-window load wrote no summary"],
+    [{ ...answered, phase: "measured" }, "the summary is not the post-window load's"],
+    [{ ...answered, load_end_us: undefined }, "the summary records no answer to every request"],
+    [
+      { ...answered, last_scheduled_us: answered.load_end_us + 1 },
+      "the summary records no answer to every request",
+    ],
+    [
+      { ...answered, kinds: { ...kinds, edit: { ...kinds.edit, sent: fewer } } },
+      `the load's requests are not all answered: edit: ${scheduled.edit} scheduled, ${fewer} edit requests sent`,
+    ],
+    [
+      { ...answered, scheduled: { ...scheduled, upload: undefined } },
+      "the load's requests are not all answered: upload: the summary records no scheduled count",
+    ],
+  ] as const)
+    expect(postWindowLoadStopped(changed, confirmed)).toEqual({
+      refused: expect.stringContaining(refused),
+    });
+  expect(postWindowLoadStopped(answered, answered.load_end_us - 1)).toEqual({
+    refused: "the load's end is after this check",
+  });
+  // Every upload's read answered 404 sends no upload, so no upload tally exists; the load still
+  // answered every request it scheduled, from the scheduled counts the summary keeps apart.
+  const refusing = loadServer(404);
+  let unread: PostWindowLoadSummary;
+  try {
+    unread = await runPostWindowLoad(refusing.server.url.origin, refusing.seen);
+  } finally {
+    refusing.server.stop(true);
+  }
+  expect(unread.kinds.upload).toBeUndefined();
+  expect(unread.kinds["upload-read"]?.sent).toBe(unread.scheduled.upload);
+  expect(postWindowLoadStopped(unread, Date.now() * 1000 + 1_000_000)).toMatchObject({
+    load_end_us: unread.load_end_us,
+  });
+  // Requests left open, then cut with the server's connections, and those sent after, refused, end
+  // with no HTTP answer (status 0): that load has not stopped whole.
+  const holding = loadServer(200, true);
+  const unanswered = await runPostWindowLoad(
+    holding.server.url.origin,
+    holding.seen.then(() => holding.server.stop(true))
+  );
+  const refusal = postWindowLoadStopped(unanswered, Date.now() * 1000 + 1_000_000);
+  const refused = "refused" in refusal ? refusal.refused : "";
+  expect(refused).toStartWith("the load's requests are not all answered: ");
+  for (const kind of ["edit", "search", "upload-read"])
+    expect(refused).toMatch(new RegExp(`${kind}: \\d+ of \\d+ requests had no HTTP answer`));
+  expect(refused).not.toContain("scheduled");
+  // The command refuses before it connects or stages anything, naming why.
+  const dir = join(work, `window-row-${runs++}`);
+  mkdirSync(dir);
+  const windowRow = (summaryFile: string) =>
+    Bun.spawnSync(
+      [
+        process.execPath,
+        SCRIPT,
+        "window-row",
+        "--admin-env",
+        "ST_NONE",
+        "--fixture",
+        join(dir, "fixture.json"),
+        "--server-log",
+        join(dir, "measured.log"),
+        "--load-summary",
+        summaryFile,
+        "--out",
+        join(dir, "window-row.json"),
+      ],
+      { env: { ...process.env, ST_NONE: "" } }
+    );
+  const missing = windowRow(join(dir, "summary.json"));
+  expect(missing.exitCode).toBe(2);
+  expect(missing.stderr.toString()).toContain(
     "window-row stages only once the post-window load has stopped whole: the post-window load wrote no summary"
   );
+  writeFileSync(join(dir, "unanswered.json"), JSON.stringify(unanswered));
+  const transport = windowRow(join(dir, "unanswered.json"));
+  expect(transport.exitCode).toBe(2);
+  expect(transport.stderr.toString()).toMatch(/edit: \d+ of \d+ requests had no HTTP answer/);
   expect(existsSync(join(dir, "window-row.json"))).toBe(false);
+}, 30_000);
+
+test("F11: the post-window load cases are judged on that load's own storage, from the embedding commit's pair around it, recorded in small-cases.json", () => {
+  const dir = join(work, `post-window-storage-${runs++}`);
+  mkdirSync(dir, { recursive: true });
+  const commit = (calls: number, read: number, readMs: number) => ({
+    queryid: "42",
+    userid: "10",
+    dbid: "5",
+    toplevel: true,
+    stats_since: "2026-12-14 05:00:00+00",
+    calls,
+    rows: calls * 2,
+    total_exec_time: readMs * 2,
+    max_exec_time: readMs,
+    shared_blks_hit: 10,
+    shared_blks_read: read,
+    shared_blk_read_time: readMs,
+    query:
+      "update embeddings e set embedding = v.embedding::vector from unnest($1) v where e.id = v.id",
+  });
+  const state = {
+    pg_stat_statements_max: 10000,
+    pg_stat_statements_save: true,
+    dealloc: 0,
+    stats_reset_us: 1,
+    postmaster_start_us: 2,
+    read_us: 3,
+  };
+  const reads = (name: string, row: ReturnType<typeof commit>) => {
+    writeFileSync(join(dir, `${name}.json`), JSON.stringify([row]));
+    writeFileSync(join(dir, `${name}-info.json`), JSON.stringify(state));
+  };
+  reads("statements-post-window-start", commit(1, 100, 50));
+  writeFileSync(join(dir, "small-cases.json"), JSON.stringify({ cases: [], sessions: [] }));
+  const judge = (after: ReturnType<typeof commit>) => {
+    reads("statements-post-window-end", after);
+    const ran = Bun.spawnSync([
+      process.execPath,
+      SCRIPT,
+      "post-window-storage",
+      "--run",
+      dir,
+      "--before",
+      "statements-post-window-start.json",
+      "--after",
+      "statements-post-window-end.json",
+    ]);
+    expect(ran.exitCode).toBe(0);
+    const recorded = JSON.parse(readFileSync(join(dir, "small-cases.json"), "utf8")).storage;
+    expect(recorded).toEqual(
+      JSON.parse(readFileSync(join(dir, "storage-gate-post-window.json"), "utf8"))
+    );
+    return postWindowStorage(recorded);
+  };
+  // 2,000 blocks in 2 s: 1 ms a block, slower than production's 0.687; in 0.4 s, faster.
+  expect(judge(commit(9, 2100, 2050))).toMatchObject({ speed: "slower", ms_per_block_read: 1 });
+  expect(judge(commit(9, 2100, 450))).toMatchObject({ speed: "faster", ms_per_block_read: 0.2 });
+  // Too few blocks, or an evicted entry, prove no speed: unknown, with the cause named.
+  const few = judge(commit(2, 200, 60));
+  expect(few).toMatchObject({ speed: "unknown", shared_blks_read: 100 });
+  expect(few.cause).toContain("proves no speed");
+  expect(postWindowStorage(undefined)).toMatchObject({
+    speed: "unknown",
+    cause: "small-cases.json records no pair of the embedding commit around the post-window load",
+  });
+  const base = (verdict: SmallCase["verdict"], ioOnly = false): SmallCase => ({
+    ...SMALL_BASE("version-insert"),
+    witness: null,
+    verdict,
+    ...(ioOnly ? { io_only: true } : {}),
+    reasons: verdict === "pass" ? [] : ["its transaction ran at least 7300 ms, over 5000 ms"],
+  });
+  const slower = judge(commit(9, 2100, 2050));
+  const faster = judge(commit(9, 2100, 450));
+  // A pass is admitted only on storage proven no faster than production's.
+  expect(withPostWindowStorage(base("pass"), slower).verdict).toBe("pass");
+  expect(withPostWindowStorage(base("pass"), faster)).toMatchObject({
+    verdict: "unproven",
+    reasons: [expect.stringContaining("its pass on storage faster per block read")],
+  });
+  expect(withPostWindowStorage(base("pass"), few).verdict).toBe("unproven");
+  // An I/O-only timing failure is unproven on slower storage, a failure on faster storage, and a
+  // failure, named, on storage of unknown speed.
+  expect(withPostWindowStorage(base("fail", true), slower).verdict).toBe("unproven");
+  expect(withPostWindowStorage(base("fail", true), faster).verdict).toBe("fail");
+  expect(withPostWindowStorage(base("fail", true), few)).toMatchObject({
+    verdict: "fail",
+    reasons: [
+      "its transaction ran at least 7300 ms, over 5000 ms",
+      expect.stringContaining(
+        "it stays a failure: an I/O-only timing is not judged on storage of unknown speed"
+      ),
+    ],
+  });
+  expect(withPostWindowStorage(base("fail"), slower).verdict).toBe("fail");
+});
+
+test("F12: a load case passes only where its own sampler covered its span whole, a round at or before its start and one at or after its end with no gap past 100 ms", () => {
+  const rounds = Array.from({ length: 41 }, (_, index) => 1_000_000 + index * 50_000);
+  // Rounds every 50 ms from 1.0 s to 3.0 s cover a case from 1.2 s to 2.8 s.
+  expect(samplerCoverage(rounds, 1_200_000, 2_800_000)).toBeNull();
+  expect(samplerCoverage([], 1_200_000, 2_800_000)).toBe("its sampler took no sample");
+  expect(samplerCoverage(rounds, 900_000, 2_800_000)).toContain(
+    "its sampler's first sample (1970-01-01T00:00:01.000Z) is after the case's start"
+  );
+  expect(samplerCoverage(rounds, 1_200_000, 3_100_000)).toContain(
+    "its sampler's last sample (1970-01-01T00:00:03.000Z) is before the case's end"
+  );
+  // Rounds at 2.00, 2.05 and 2.10 s missing leave 1.95 s to 2.15 s with none.
+  const gapped = rounds.filter((at) => at < 2_000_000 || at > 2_100_000);
+  expect(samplerCoverage(gapped, 1_200_000, 2_800_000)).toBe(
+    "its sampler left a gap of 200 ms ending at 1970-01-01T00:00:02.150Z, past 100 ms"
+  );
+  // A gap outside the case's span is none of its own.
+  expect(samplerCoverage(gapped, 2_200_000, 2_800_000)).toBeNull();
+  const one = (verdict: SmallCase["verdict"]): SmallCase => ({
+    ...SMALL_BASE("claim-commit"),
+    witness: null,
+    verdict,
+    reasons: verdict === "fail" ? ["1 claim or commit transactions ran past 5 s"] : [],
+  });
+  expect(withSamplerCoverage(one("pass"), null).verdict).toBe("pass");
+  expect(withSamplerCoverage(one("pass"), "its sampler took no sample")).toMatchObject({
+    verdict: "unproven",
+    reasons: ["its sampler did not cover its span whole: its sampler took no sample"],
+  });
+  expect(withSamplerCoverage(one("fail"), "its sampler took no sample")).toMatchObject({
+    verdict: "fail",
+    reasons: [
+      "1 claim or commit transactions ran past 5 s",
+      "its sampler did not cover its span whole: its sampler took no sample",
+    ],
+  });
 });
 
 const OBSERVATION_LINES = {
@@ -13522,12 +13884,46 @@ test("F1: the diagnostic verdict reads the producers' own records, keeps every a
   const every = ["version-insert", "claim-commit", "search-coverage", "window-row"].map((id) =>
     smallCase(id)
   );
+  // The post-window load's storage gate, from the embedding commit's pair around it: 2,000 blocks
+  // read past the first read, 1 ms a block (slower than production's 0.687) or 0.2 ms (faster).
+  const commitRead = (calls: number, read: number, readMs: number) => ({
+    queryid: "42",
+    userid: "10",
+    dbid: "5",
+    toplevel: true,
+    stats_since: "2026-12-14 05:00:00+00",
+    calls,
+    rows: calls * 2,
+    total_exec_time: readMs * 2,
+    max_exec_time: readMs,
+    shared_blks_hit: 10,
+    shared_blks_read: read,
+    shared_blk_read_time: readMs,
+    query:
+      "update embeddings e set embedding = v.embedding::vector from unnest($1) v where e.id = v.id",
+  });
+  const readState = {
+    pg_stat_statements_max: 10000,
+    pg_stat_statements_save: true,
+    dealloc: 0,
+    stats_reset_us: 1,
+    postmaster_start_us: 2,
+    read_us: 3,
+  };
+  const postGate = (readMs: number) =>
+    storageGate(
+      { rows: [commitRead(1, 100, 50)], state: readState, startBound: undefined },
+      { rows: [commitRead(9, 2100, readMs)], state: readState, startBound: undefined },
+      0.687,
+      1000
+    );
   const write = (
     change: {
       analysis?: (analysis: SummaryAnalysis) => void;
       lockWaits?: (file: Parameters<typeof beginAttempt>[0]) => void;
       cases?: SmallCase[];
       record?: unknown;
+      storage?: unknown;
     } = {}
   ) => {
     const analysis: SummaryAnalysis = JSON.parse(analysisText);
@@ -13544,7 +13940,11 @@ test("F1: the diagnostic verdict reads the producers' own records, keeps every a
     const cases = change.cases ?? every;
     writeFileSync(
       join(dir, "small-cases.json"),
-      JSON.stringify({ cases: cases.filter((one) => one.id !== "window-row"), sessions: [] })
+      JSON.stringify({
+        cases: cases.filter((one) => one.id !== "window-row"),
+        sessions: [],
+        storage: "storage" in change ? change.storage : postGate(2050),
+      })
     );
     writeFileSync(
       join(dir, "window-row.json"),
@@ -13724,18 +14124,40 @@ test("F1: the diagnostic verdict reads the producers' own records, keeps every a
       },
     }).summary.reasons
   ).toEqual(["1 scheduled sites not driven whole: edit-owner"]);
-  // An I/O-only timing failure on storage slower than production's proves nothing; on storage as fast it fails.
+  // The load cases are judged on the post-window load's own storage, not the measured window's: an
+  // I/O-only timing failure on storage slower than production's proves nothing; on faster storage it
+  // fails; with the pair unproven it stays a failure, named, and a pass proves nothing.
   const ioCase = [smallCase("version-insert", "fail", true), ...every.slice(1)];
   const slower = write({
-    analysis: (a) => (a.pressure.time_per_block_read.storage = "slower"),
+    analysis: (a) => (a.pressure.time_per_block_read.storage = "same"),
     cases: ioCase,
   });
   expect(slower.summary.small_cases[0]).toMatchObject({ verdict: "unproven" });
   expect(slower.summary.reasons).toEqual(["small case version-insert: unproven"]);
-  expect(
-    write({ analysis: (a) => (a.pressure.time_per_block_read.storage = "same"), cases: ioCase })
-      .summary.small_cases[0].verdict
-  ).toBe("fail");
+  expect(slower.summary.post_window.storage).toMatchObject({
+    speed: "slower",
+    ms_per_block_read: 1,
+  });
+  const faster = write({
+    analysis: (a) => (a.pressure.time_per_block_read.storage = "slower"),
+    cases: ioCase,
+    storage: postGate(450),
+  });
+  expect(faster.summary.small_cases[0].verdict).toBe("fail");
+  expect(faster.summary.small_cases.slice(1, 3).map((one: SmallCase) => one.verdict)).toEqual([
+    "unproven",
+    "unproven",
+  ]);
+  const unknown = write({ cases: ioCase, storage: undefined });
+  expect(unknown.summary.small_cases[0]).toMatchObject({
+    verdict: "fail",
+    reasons: expect.arrayContaining([
+      expect.stringContaining(
+        "it stays a failure: an I/O-only timing is not judged on storage of unknown speed"
+      ),
+    ]),
+  });
+  expect(unknown.summary.small_cases[1]).toMatchObject({ verdict: "unproven" });
   rmSync(join(dir, "analysis.json"));
   expect(
     Bun.spawnSync([

@@ -163,6 +163,7 @@ function main(argv: string[]): Promise<number> {
     "lock-waits": runLockWaits,
     "lock-wait-budget": runLockWaitBudget,
     "post-window-bounds": runPostWindowBounds,
+    "post-window-storage": runPostWindowStorage,
     capture: runCapture,
     "rollback-rows": runRollbackRows,
     analyze: runAnalyze,
@@ -4192,7 +4193,6 @@ async function runLoad(flags: Flags): Promise<number> {
   const kinds: Record<string, unknown> = {};
   for (const [kind, tally] of tallies) {
     kinds[kind] = {
-      scheduled: scheduled[kind as Kind] ?? null,
       sent: tally.sent,
       ok: tally.ok,
       failed: tally.sent - tally.ok,
@@ -4216,6 +4216,9 @@ async function runLoad(flags: Flags): Promise<number> {
       last_scheduled_us: lastScheduledUs,
       load_end_us: endUs,
       setup_only: setupStop !== undefined,
+      // How many of each kind with a rate the load scheduled, kept apart from the tallies, which
+      // hold only the kinds that sent something (an upload whose every read failed sent no upload).
+      scheduled,
       kinds,
       // Each editable document's revision as the load left it, which the next phase starts from.
       revisions: Object.fromEntries(docs.map((state) => [state.doc.artifact_id, state.revision])),
@@ -9892,7 +9895,7 @@ async function runLockWaitBudget(flags: Flags): Promise<number> {
   const record = {
     ...budget,
     schedule,
-    ...(budget.diagnostic ? { post_window: postWindowBounds() } : {}),
+    ...(budget.diagnostic ? { post_window: postWindowBounds(LOCK_PLAN, inputs.duration_s) } : {}),
   };
   const out = optional(flags, "--out");
   if (out !== undefined) writeFileSync(out, canonical(record));
@@ -9904,11 +9907,13 @@ async function runLockWaitBudget(flags: Flags): Promise<number> {
  * postWindowBounds is the longest each of a diagnostic's cases after the measured window can take,
  * in seconds, from the waits each makes at most: each request its whole timeout
  * (REQUEST_TIMEOUT_MS), each wait for a pass its census reach, each statement log's open and close
- * a reload's 10 s, and a minute's slack. The drive bounds each case by it, and the post-window
- * load's stop by load_stop_s (short-transactions.sh st_post_window_cases); the launcher adds
- * total_s to a diagnostic Job's deadline.
+ * a reload's 10 s, and a minute's slack. The drive bounds each case by it, the post-window load's
+ * reading of its storage by storage_s (it reads again until its pair proves a speed or the load
+ * has run a load span's length, durationS) and the load's stop by load_stop_s
+ * (short-transactions.sh st_post_window_cases); the launcher adds total_s to a diagnostic Job's
+ * deadline.
  */
-export function postWindowBounds(plan: LockPlan = LOCK_PLAN) {
+export function postWindowBounds(plan: LockPlan = LOCK_PLAN, durationS = DEFAULT_DURATION_S) {
   const request = REQUEST_TIMEOUT_MS / 1000;
   const logs = 2 * 10;
   const slack = 60;
@@ -9924,21 +9929,34 @@ export function postWindowBounds(plan: LockPlan = LOCK_PLAN) {
   // flight; the 2 s pause before the last read.
   const searchExclusion =
     logs + 2 * (10 + 10 + SEARCH_HOLD_LIMIT_MS / 1000) + 2 * request + 2 + slack;
+  // Reads of pg_stat_statements every 30 s past the load cases, to a load span's length from the
+  // post-window load's start.
+  const storage = durationS + 30 + slack;
   // The load sends nothing once its until file exists and stops once its last request is answered.
   const loadStop = request + 10;
   return {
     small_cases_s: smallCases,
     window_row_s: windowRow,
     search_exclusion_s: searchExclusion,
+    storage_s: storage,
     load_stop_s: loadStop,
-    total_s: smallCases + windowRow + searchExclusion + loadStop,
+    total_s: smallCases + windowRow + searchExclusion + storage + loadStop,
   };
 }
 
-/** runPostWindowBounds prints postWindowBounds, for the drive and the launcher. */
+/**
+ * runPostWindowBounds prints postWindowBounds for a load span of --duration-s (the recipe's default
+ * where none is given), for the drive and the launcher.
+ */
 async function runPostWindowBounds(flags: Flags): Promise<number> {
-  refuseUnknown(flags, []);
-  console.log(canonical(postWindowBounds()));
+  refuseUnknown(flags, ["--duration-s"]);
+  const durationS = integer(
+    optional(flags, "--duration-s") ?? String(DEFAULT_DURATION_S),
+    "--duration-s",
+    1,
+    86400
+  );
+  console.log(canonical(postWindowBounds(LOCK_PLAN, durationS)));
   return 0;
 }
 
@@ -20000,8 +20018,8 @@ function diagnosticExemption(
  * runDiagnosticSummary writes a diagnostic drive's one summary, which counts for no check, and its
  * verdict. The verdict passes only where the analysis exists and every one of its failures counts
  * against it but those a named rule exempts (diagnosticExemption); its cold phase holds no unknown
- * observation; every small case is recorded (SMALL_CASE_IDS) and passed (a lone timing failure that
- * waited on I/O alone is unproven on storage slower per block read than production's), the
+ * observation; every small case is recorded (SMALL_CASE_IDS) and passed (the load cases judged on
+ * the post-window load's own storage, withPostWindowStorage), the
  * search-exclusion case judged against the meaning catalog the analysis read and accepted; and every
  * site the lock-wait phase scheduled ran and finished, driven whole by the analysis's own report of
  * it, with no attempt left in flight. The small cases run after the measured window has closed
@@ -20038,25 +20056,19 @@ async function runDiagnosticSummary(flags: Flags): Promise<number> {
   const exempted = failures
     .map((line) => ({ rule: diagnosticExemption(line, scheduled, manifestHeld), line }))
     .filter((entry) => entry.rule !== null);
-  const storage = member(member(member(analysis, "pressure"), "time_per_block_read"), "storage");
   const caseFiles = ["small-cases.json", "window-row.json"].map((name) => ({
     name,
     record: read(name),
   }));
-  const smallCases = caseFiles
-    .flatMap(({ record }) => (member(record, "cases") as SmallCase[] | undefined) ?? [])
-    .map((one) =>
-      one.verdict === "fail" && one.io_only === true && storage === "slower"
-        ? {
-            ...one,
-            verdict: "unproven" as const,
-            reasons: [
-              ...one.reasons,
-              "its one failure is its timing, spent waiting on I/O alone on storage slower per block read than production's, which proves nothing until it fails again on storage no slower (Verification v25)",
-            ],
-          }
-        : one
-    );
+  // The load cases ran under the post-window load: their storage is that span's own, from the
+  // embedding commit's pair around it (small-cases.json storage), never the measured window's.
+  const postStorage = postWindowStorage(member(caseFiles[0]?.record, "storage"));
+  const smallCases = caseFiles.flatMap(({ name, record }) => {
+    const cases = (member(record, "cases") as SmallCase[] | undefined) ?? [];
+    return name === "small-cases.json"
+      ? cases.map((one) => withPostWindowStorage(one, postStorage))
+      : cases;
+  });
   const searchRecord = read("search-exclusion.json") as SearchExclusionRecord | null;
   const catalogRecord = member(member(analysis, "meaning_search"), "catalog");
   const catalogFile = stringMember(catalogRecord, "file");
@@ -20173,6 +20185,7 @@ async function runDiagnosticSummary(flags: Flags): Promise<number> {
       window_end_us: windowEnd,
       end_us: postWindowEnd ?? null,
       case_spans: caseSpans,
+      storage: postStorage,
       reading:
         postReading === null
           ? { status: null, problems: ["run.json records no post-window span"] }
@@ -20188,6 +20201,126 @@ async function runDiagnosticSummary(flags: Flags): Promise<number> {
 }
 
 // --- small cases -----------------------------------------------------------------------------------
+
+/** The post-window load's storage, from the embedding commit's pair around it (postWindowStorage). */
+export interface PostWindowStorage {
+  /** Slower, the same or faster per block read than production's, or unknown with its cause. */
+  speed: "slower" | "same" | "faster" | "unknown";
+  ms_per_block_read: number | null;
+  min_ms_per_block: number | null;
+  shared_blks_read: number | null;
+  cause: string | null;
+}
+
+/**
+ * postWindowStorage is the post-window load's storage from its storage gate (storageGate over the
+ * embedding commit's pair around that load, which post-window-storage records in small-cases.json):
+ * slower, the same or faster per block read than production's (the gate's min_ms_per_block); an
+ * absent gate, or a pair the gate found invalid or too short, is unknown, its cause named.
+ */
+export function postWindowStorage(gate: unknown): PostWindowStorage {
+  const ms = member(gate, "ms_per_block_read");
+  const min = member(gate, "min_ms_per_block");
+  const blocks = member(gate, "shared_blks_read");
+  const known = {
+    ms_per_block_read: typeof ms === "number" ? ms : null,
+    min_ms_per_block: typeof min === "number" ? min : null,
+    shared_blks_read: typeof blocks === "number" ? blocks : null,
+  };
+  if (gate === null || gate === undefined)
+    return {
+      speed: "unknown",
+      ...known,
+      cause: "small-cases.json records no pair of the embedding commit around the post-window load",
+    };
+  const verdict = member(gate, "verdict");
+  if (verdict !== "pass" && verdict !== "refuse")
+    return {
+      speed: "unknown",
+      ...known,
+      cause: `the post-window load's pair of the embedding commit proves no speed: ${
+        ((member(gate, "problems") as string[] | undefined) ?? []).join("; ") ||
+        `${known.shared_blks_read ?? "no"} blocks read, under the ${String(member(gate, "min_blocks"))} the gate needs`
+      }`,
+    };
+  const speed =
+    known.ms_per_block_read === null || known.min_ms_per_block === null
+      ? "unknown"
+      : known.ms_per_block_read > known.min_ms_per_block
+        ? "slower"
+        : known.ms_per_block_read === known.min_ms_per_block
+          ? "same"
+          : "faster";
+  return { speed, ...known, cause: speed === "unknown" ? "the gate records no speed" : null };
+}
+
+/**
+ * withPostWindowStorage judges a load case on the post-window load's own storage: a pass is
+ * admitted only on storage proven no faster than production's, so on faster storage or one of
+ * unknown speed it is unproven; a failure stays a failure, but one whose only failure is its
+ * timing, spent waiting on I/O alone, is unproven on slower storage (Verification v25), and with
+ * the speed unknown that demotion is unavailable, named.
+ */
+export function withPostWindowStorage(one: SmallCase, storage: PostWindowStorage): SmallCase {
+  const speed =
+    storage.speed === "unknown"
+      ? `storage of unknown speed over the post-window load (${storage.cause})`
+      : `storage ${storage.speed} per block read than production's over the post-window load (${storage.ms_per_block_read} ms a block against ${storage.min_ms_per_block})`;
+  if (one.verdict === "pass" && (storage.speed === "faster" || storage.speed === "unknown"))
+    return {
+      ...one,
+      verdict: "unproven",
+      reasons: [...one.reasons, `its pass on ${speed} proves nothing`],
+    };
+  if (one.verdict === "fail" && one.io_only === true && storage.speed === "slower")
+    return {
+      ...one,
+      verdict: "unproven",
+      reasons: [
+        ...one.reasons,
+        `its one failure is its timing, spent waiting on I/O alone on ${speed}, which proves nothing until it fails again on storage no slower (Verification v25)`,
+      ],
+    };
+  if (one.verdict === "fail" && one.io_only === true && storage.speed === "unknown")
+    return {
+      ...one,
+      reasons: [...one.reasons, `it stays a failure: an I/O-only timing is not judged on ${speed}`],
+    };
+  return one;
+}
+
+/**
+ * runPostWindowStorage is the storage gate over the embedding commit's pair around the post-window
+ * load (storageGate over --before and --after, two reads the drive took), written to
+ * storage-gate-post-window.json and recorded in small-cases.json as its storage where the load
+ * cases wrote it. It exits 0 whatever the gate finds: the summary judges the cases on it.
+ */
+async function runPostWindowStorage(flags: Flags): Promise<number> {
+  refuseUnknown(flags, ["--run", "--before", "--after", "--min-ms-per-block", "--min-blocks"]);
+  const dir = required(flags, "--run");
+  const minMsPerBlock = Number(optional(flags, "--min-ms-per-block") ?? "0.687");
+  if (!(minMsPerBlock > 0)) throw new InputError("--min-ms-per-block must be a positive number");
+  const minBlocks = integer(
+    optional(flags, "--min-blocks") ?? "1000",
+    "--min-blocks",
+    1,
+    10_000_000
+  );
+  const gate = storageGate(
+    readStatementsRead(dir, required(flags, "--before")),
+    readStatementsRead(dir, required(flags, "--after")),
+    minMsPerBlock,
+    minBlocks
+  );
+  writeFileSync(`${dir}/storage-gate-post-window.json`, canonical(gate));
+  const cases = parseJSON(readIfPresent(`${dir}/small-cases.json`) ?? "null");
+  if (cases !== null && typeof cases === "object")
+    writeFileSync(`${dir}/small-cases.json`, canonical({ ...cases, storage: gate }));
+  console.log(
+    `post-window storage: ${gate.verdict}, ${gate.ms_per_block_read ?? "no"} ms a block over ${gate.shared_blks_read ?? "no"} blocks`
+  );
+  return 0;
+}
 
 /** The span of a diagnostic's case after the measured window: its statement log's open to close. */
 export interface CaseSpan {
@@ -20210,10 +20343,11 @@ export interface PostWindowTransaction {
 
 /**
  * postWindowTransactions lists each long transaction (over 5 s) R3 read over a diagnostic's cases
- * after the measured window that began at or after the window's end, with its path, its length,
- * and the case span it began in, under that case's statement logging. One opened before the end
- * straddles the window's close and stays the window's: the analysis judges it from the window's own
- * reading, so it is not listed here. One whose start R3 does not bound is listed, its start unknown.
+ * after the measured window that began after the window's end, with its path, its length, and the
+ * case span it began in, under that case's statement logging. One opened at or before the end is
+ * in the window's own reading, whose --to is that exact end (R3 keeps a transaction opened at or
+ * before --to), so the analysis judges it and it is not listed here. One whose start R3 does not
+ * bound is listed, its start unknown.
  */
 export function postWindowTransactions(
   verdict: R3Verdict | null,
@@ -20222,7 +20356,7 @@ export function postWindowTransactions(
 ): PostWindowTransaction[] {
   return (verdict?.Transactions ?? []).flatMap((tx) => {
     const opened = rfc3339Micros(tx.Opened ?? "");
-    if (!Number.isNaN(opened) && opened < windowEnd) return [];
+    if (!Number.isNaN(opened) && opened <= windowEnd) return [];
     const span = Number.isNaN(opened)
       ? undefined
       : spans.find((one) => one.started_us <= opened && opened <= one.ended_us);
@@ -21366,13 +21500,51 @@ function smallCaseDocument(fixture: Fixture): FixtureDoc {
 }
 
 /**
+ * samplerCoverage names how a 50 ms sampler's rounds (their times, in order) fail to cover a span
+ * whole, or answers null: a round at or before the span's start and one at or after its end, and no
+ * gap between them longer than the window analysis allows (MAX_GAP_US).
+ */
+export function samplerCoverage(rounds: number[], from: number, to: number): string | null {
+  const first = rounds.filter((at) => at <= from).at(-1);
+  const last = rounds.find((at) => at >= to);
+  if (rounds.length === 0) return "its sampler took no sample";
+  if (first === undefined)
+    return `its sampler's first sample (${isoOf(rounds[0] ?? 0)}) is after the case's start (${isoOf(from)})`;
+  if (last === undefined)
+    return `its sampler's last sample (${isoOf(rounds.at(-1) ?? 0)}) is before the case's end (${isoOf(to)})`;
+  const covering = rounds.filter((at) => at >= first && at <= last);
+  for (let index = 1; index < covering.length; index++) {
+    const gap = (covering[index] ?? 0) - (covering[index - 1] ?? 0);
+    if (gap > MAX_GAP_US)
+      return `its sampler left a gap of ${gap / 1000} ms ending at ${isoOf(covering[index] ?? 0)}, past ${MAX_GAP_US / 1000} ms`;
+  }
+  return null;
+}
+
+/**
+ * withSamplerCoverage holds a load case to its sampler's whole coverage of its span (samplerCoverage):
+ * where coverage fails, a case that passed is unproven and any other keeps its verdict, each with
+ * the cause; a case never passes on a span its sampler did not cover.
+ */
+export function withSamplerCoverage(one: SmallCase, problem: string | null): SmallCase {
+  if (problem === null) return one;
+  const reason = `its sampler did not cover its span whole: ${problem}`;
+  return {
+    ...one,
+    verdict: one.verdict === "pass" ? "unproven" : one.verdict,
+    reasons: [...one.reasons, reason],
+  };
+}
+
+/**
  * runSmallCases is a diagnostic drive's load cases, run after the measured window has closed under
  * the post-window load, each its own drive on the measured server: an edit alone of a large
  * editable document as the load edits it (version-insert), the claims and embedding commits it
  * brings and every other in the case window (claim-commit) and a coverage read (search-coverage),
  * all inside one statement log with auto_explain at 0 ms for its span only, beside a 50 ms
- * pg_stat_activity sampler of their own. It writes small-cases.json (--out) with each case, its
- * own sessions, the span its statement log ran and its sampler's record.
+ * pg_stat_activity sampler of their own, which must cover each case's span whole
+ * (withSamplerCoverage). It writes small-cases.json (--out) with each case, its own sessions, the
+ * span its statement log ran and its sampler's record.
  */
 async function runSmallCases(flags: Flags): Promise<number> {
   refuseUnknown(flags, ["--url", "--token-env", "--admin-env", "--fixture", "--out"]);
@@ -21411,7 +21583,13 @@ async function runSmallCases(flags: Flags): Promise<number> {
     let sampling = true;
     const samples: WaitSample[] = [];
     const sampledWaits: string[] = [];
-    const sampler = { started_us: nowMicros(), ended_us: 0, rounds: 0, max_gap_us: 0 };
+    const sampler = {
+      started_us: nowMicros(),
+      ended_us: 0,
+      rounds: 0,
+      max_gap_us: 0,
+      rounds_us: [] as number[],
+    };
     const sampled = (async () => {
       let last = sampler.started_us;
       while (sampling) {
@@ -21425,6 +21603,7 @@ async function runSmallCases(flags: Flags): Promise<number> {
         const now = nowMicros();
         sampler.max_gap_us = Math.max(sampler.max_gap_us, now - last);
         sampler.rounds++;
+        sampler.rounds_us.push(now);
         sampler.ended_us = last = now;
         for (const row of rows) {
           samples.push({
@@ -21488,60 +21667,80 @@ async function runSmallCases(flags: Flags): Promise<number> {
     // A last read after a pause, so each transaction begun in the window has its end in the log.
     await Bun.sleep(2000);
     text = await statementLog.read();
+    // The case window ends at that last read; the sampler runs until a round at or after it.
+    const caseEndUs = nowMicros();
+    const roundBy = performance.now() + 5000;
+    while (sampler.ended_us < caseEndUs && performance.now() < roundBy) await Bun.sleep(10);
     sampling = false;
     await sampled;
     await statementLog.close();
     const spanEndUs = nowMicros();
+    const covered = (one: SmallCase) =>
+      withSamplerCoverage(
+        one,
+        samplerCoverage(sampler.rounds_us, one.invocation.started_us, one.invocation.ended_us)
+      );
     const transactions = loggedTransactions(text);
     const loadState =
       "the fixture's state after the measured window, under the post-window load at the recipe's rates, which runs on through the case";
     cases.push(
-      boundedCase(
-        {
-          id: "version-insert",
-          fixture_state: `${loadState}; the large editable document ${doc.key} (${doc.bytes} bytes), edited as the load edits it`,
-          invocation: edit,
-        },
-        // The version insert binds the document ($1), the markdown with its new revision token
-        // ($3) and the edit's summary, the case's own marker ($6), all in one statement.
-        invocationWitness(transactions, "version-insert", edit.started_us, edit.ended_us, [
-          `'${doc.artifact_id}'`,
-          editToken,
-          editMarker,
-        ]),
-        LONG_US / 1000,
-        samples
-      )
-    );
-    cases.push(
-      claimCommitCase(
-        {
-          id: "claim-commit",
-          fixture_state: `${loadState}; the version-insert edit's windows owed embedding, beside the load's`,
-          invocation: {
-            what: "the queue's claims and commits from the edit to the case window's end",
-            started_us: edit.started_us,
-            ended_us: nowMicros(),
-            status: null,
-            detail: `statement log from ${new Date(windowStartMs).toISOString()}`,
+      covered(
+        boundedCase(
+          {
+            id: "version-insert",
+            fixture_state: `${loadState}; the large editable document ${doc.key} (${doc.bytes} bytes), edited as the load edits it`,
+            invocation: edit,
           },
-        },
-        statementExecutions(text).filter((execution) => execution.at_ms >= windowStartMs),
-        transactions,
-        sampledWaits,
-        samples
+          // The version insert binds the document ($1), the markdown with its new revision token
+          // ($3) and the edit's summary, the case's own marker ($6), all in one statement.
+          invocationWitness(transactions, "version-insert", edit.started_us, edit.ended_us, [
+            `'${doc.artifact_id}'`,
+            editToken,
+            editMarker,
+          ]),
+          LONG_US / 1000,
+          samples
+        )
       )
     );
     cases.push(
-      boundedCase(
-        {
-          id: "search-coverage",
-          fixture_state: `${loadState}; recorded for the census, under the route's own 10 s bound`,
-          invocation: coverage,
-        },
-        invocationWitness(transactions, "search-coverage", coverage.started_us, coverage.ended_us),
-        10_000,
-        samples
+      covered(
+        claimCommitCase(
+          {
+            id: "claim-commit",
+            fixture_state: `${loadState}; the version-insert edit's windows owed embedding, beside the load's`,
+            invocation: {
+              what: "the queue's claims and commits from the edit to the case window's end",
+              started_us: edit.started_us,
+              ended_us: caseEndUs,
+              status: null,
+              detail: `statement log from ${new Date(windowStartMs).toISOString()}`,
+            },
+          },
+          statementExecutions(text).filter((execution) => execution.at_ms >= windowStartMs),
+          transactions,
+          sampledWaits,
+          samples
+        )
+      )
+    );
+    cases.push(
+      covered(
+        boundedCase(
+          {
+            id: "search-coverage",
+            fixture_state: `${loadState}; recorded for the census, under the route's own 10 s bound`,
+            invocation: coverage,
+          },
+          invocationWitness(
+            transactions,
+            "search-coverage",
+            coverage.started_us,
+            coverage.ended_us
+          ),
+          10_000,
+          samples
+        )
       )
     );
     writeFileSync(
@@ -21550,7 +21749,13 @@ async function runSmallCases(flags: Flags): Promise<number> {
         cases,
         sessions,
         span: { started_us: spanStartUs, ended_us: spanEndUs },
-        sampler: { ...sampler, samples: samples.length },
+        sampler: {
+          started_us: sampler.started_us,
+          ended_us: sampler.ended_us,
+          rounds: sampler.rounds,
+          max_gap_us: sampler.max_gap_us,
+          samples: samples.length,
+        },
       })
     );
     for (const one of cases)
@@ -21565,10 +21770,49 @@ async function runSmallCases(flags: Flags): Promise<number> {
 }
 
 /**
+ * loadAccounting names each way a load's summary does not account for every request it scheduled
+ * as sent and answered, each line with its kind and counts. For each kind it sends (a rate above
+ * zero) the summary must record how many it scheduled (scheduled), and the request each scheduled
+ * one begins with (an upload's read of the document, else the kind's own) must have been sent as
+ * many times; and no request of any kind, the resyncing reads among them, may have ended with no
+ * HTTP answer (status 0, which the load counts as a transport error).
+ */
+export function loadAccounting(summary: unknown): string[] {
+  const kinds = member(summary, "kinds");
+  const rates = member(member(summary, "inputs"), "rates");
+  const scheduledCounts = member(summary, "scheduled");
+  if (kinds === null || typeof kinds !== "object" || rates === null || typeof rates !== "object")
+    return ["the summary records no request tallies or no rates"];
+  const problems: string[] = [];
+  for (const kind of KINDS) {
+    const rate = member(rates, kind);
+    if (typeof rate !== "number" || rate <= 0) continue;
+    const scheduled = member(scheduledCounts, kind);
+    const first = kind === "upload" ? "upload-read" : kind;
+    const sent = member(member(kinds, first), "sent") ?? 0;
+    if (typeof scheduled !== "number")
+      problems.push(`${kind}: the summary records no scheduled count`);
+    else if (sent !== scheduled)
+      problems.push(`${kind}: ${scheduled} scheduled, ${sent} ${first} requests sent`);
+  }
+  for (const [kind, tally] of Object.entries(kinds as Record<string, unknown>)) {
+    const transport = member(tally, "transport_errors");
+    const unanswered = (member(member(tally, "statuses"), "0") as number | undefined) ?? 0;
+    if (typeof transport !== "number" || transport > 0 || unanswered > 0)
+      problems.push(
+        `${kind}: ${Math.max(Number(transport) || 0, unanswered)} of ${String(member(tally, "sent"))} requests had no HTTP answer`
+      );
+  }
+  return problems;
+}
+
+/**
  * postWindowLoadStopped is whether the post-window load has stopped whole, from its summary.json:
- * it sends nothing once its until file exists, and it writes its summary, with load_end_us, only
- * after every request it sent has been answered. It answers that end and the moment this check
- * confirmed it, or why the load has not stopped, so the window-row case stages on no live input.
+ * it sends nothing once its until file exists, it writes its summary, with load_end_us, only once
+ * every request it sent has settled, and that summary accounts for every request it scheduled as
+ * sent and answered with an HTTP answer (loadAccounting). It answers that end and the moment this
+ * check confirmed it, or why the load has not stopped whole, so the window-row case stages on no
+ * live input.
  */
 export function postWindowLoadStopped(
   summary: unknown,
@@ -21583,6 +21827,9 @@ export function postWindowLoadStopped(
   if (typeof end !== "number" || typeof last !== "number" || last > end)
     return { refused: "the summary records no answer to every request the load sent" };
   if (end > confirmedUs) return { refused: "the load's end is after this check" };
+  const accounting = loadAccounting(summary);
+  if (accounting.length > 0)
+    return { refused: `the load's requests are not all answered: ${accounting.join("; ")}` };
   return { load_end_us: end, confirmed_us: confirmedUs };
 }
 

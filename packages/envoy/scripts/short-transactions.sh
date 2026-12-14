@@ -2704,27 +2704,30 @@ st_drive_window() {
     st_log "the server's own log is not readable here ('$pg_log'): its statement log and plans are not kept"
   fi
 
-  # R3's reading program over both boots' logs, twice: r3-cold.json judges the measured boot from
-  # its observer's start record (the window's start where it wrote none) to the measured window's
-  # start, the cold phase; r3.json judges the measured window, from its load's start to the end of
-  # the tail after that load, which ran on until a lock-wait phase after the load span had ended.
-  # A diagnostic's reading of its cases after the window, r3-post-window.json, from the window's end
-  # to their end, judges nothing: the summary lists its long transactions apart. The restart
-  # between the two boots is a stretch no process covers, which the reader never passes. Each
-  # writes its verdict as JSON and as text, and exits 0 only on a pass.
-  local observed cold_from="" cold_to="" measured_from="" to="" post_from="" post_to=""
+  st_drive_r3_readings
+}
+
+# st_drive_r3_readings: R3's reading program over both boots' logs, inside st_drive, whose locals
+# it reads: r3-cold.json judges the measured boot from its observer's start record (the window's
+# start where it wrote none) to the measured window's start, the cold phase; r3.json judges the
+# measured window, from its load's start to its close, the later of the load's end and the
+# lock-wait phase's then the tail, to the microsecond, the very close the analysis takes
+# (short-transactions.ts windowEndUs), as R3 keeps a transaction opened at or before --to. A
+# diagnostic's reading of its cases after the window, r3-post-window.json, runs from that same
+# close to their end and judges nothing: the summary lists the long transactions it holds that
+# opened after the close. The restart between the two boots is a stretch no process covers, which
+# the reader never passes. Each writes its verdict as JSON and as text, and exits 0 only on a pass.
+st_drive_r3_readings() {
+  local observed cold_from="" cold_to="" measured_from="" to="" post_to=""
   if [[ -n "$r3" ]]; then
     observed="$(sed -n '/msg="dispatch: transaction observer started"/{s/^time=\([^ ]*\) .*/\1/p;q;}' "$st_out/logs/measured.log")"
     cold_from="${observed:-$(date -u -d "@$((window_start / 1000000))" +%Y-%m-%dT%H:%M:%SZ)}"
     cold_to="$(date -u -d "@$(((load_start_us / 1000000) + 1))" +%Y-%m-%dT%H:%M:%SZ)"
     measured_from="$(date -u -d "@$((load_start_us / 1000000))" +%Y-%m-%dT%H:%M:%SZ)"
-    to="$(date -u -d "@$(((load_end_us > lock_end_us ? load_end_us : lock_end_us) / 1000000 + st_tail_s + 1))" +%Y-%m-%dT%H:%M:%SZ)"
-    if [[ -n "$post_window_end_us" ]]; then
-      post_from="$(date -u -d "@$(((load_end_us > lock_end_us ? load_end_us : lock_end_us) / 1000000 + st_tail_s))" +%Y-%m-%dT%H:%M:%SZ)"
-      post_to="$(date -u -d "@$((post_window_end_us / 1000000 + 1))" +%Y-%m-%dT%H:%M:%SZ)"
-    fi
+    to="$(st_rfc3339_us "$(((load_end_us > lock_end_us ? load_end_us : lock_end_us) + st_tail_s * 1000000))")"
+    [[ -z "$post_window_end_us" ]] || post_to="$(st_rfc3339_us "$post_window_end_us")"
   fi
-  st_r3_drive_readings "$r3" "$cold_from" "$cold_to" "$measured_from" "$to" "$post_from" "$post_to"
+  st_r3_drive_readings "$r3" "$cold_from" "$cold_to" "$measured_from" "$to" "$to" "$post_to"
 }
 
 # st_post_window_cases: a diagnostic's small cases after its measured window has closed, inside
@@ -2732,15 +2735,20 @@ st_drive_window() {
 # load at the recipe's rates and concurrency starts from the revisions the measured load left
 # (short-transactions.ts load --phase post-window); version-insert, claim-commit and
 # search-coverage run under it, with their statement log and their own sampler (small-cases.json).
-# The load is then told to stop, and the drive waits until it has stopped whole, every request it
-# sent answered (load/post-window/summary.json); window-row, which needs the block-index tick and
-# the embedder, not the load, confirms that from the summary before it stages (window-row.json);
-# search-exclusion runs last (search-exclusion.json). Each case runs under its own bound and the
-# load's stop under its own (short-transactions.ts post-window-bounds, post-window-bounds.json);
-# the summary judges the cases, so a failed case stops nothing here.
+# The embedding commit's pair around them, read when the load has started and again after them,
+# every 30 s while it proves no speed until the load has run a load span's length, is that span's
+# storage, which post-window-storage records in small-cases.json and the summary judges the cases
+# on. The load is then told to stop, and the drive waits until it has stopped
+# (load/post-window/summary.json); window-row, which needs the block-index tick and the embedder,
+# not the load, confirms from the summary that the load sent every request it scheduled and got an
+# HTTP answer to each before it stages (window-row.json); search-exclusion runs last
+# (search-exclusion.json). Each case runs under its
+# own bound, and the reads and the load's stop under theirs (short-transactions.ts
+# post-window-bounds, post-window-bounds.json); the summary judges the cases, so a failed case
+# stops nothing here.
 st_post_window_cases() {
-  local bounds small_s window_s search_s stop_s waited=0 status=0
-  bun "$st_ts" post-window-bounds >"$st_out/post-window-bounds.json" ||
+  local bounds small_s window_s search_s stop_s waited=0 status=0 ready_us verdict
+  bun "$st_ts" post-window-bounds --duration-s "$duration_s" >"$st_out/post-window-bounds.json" ||
     st_die "could not write the post-window cases' bounds"
   bounds="$(bun "$st_ts" get --file "$st_out/post-window-bounds.json" \
     --keys small_cases_s,window_row_s,search_exclusion_s,load_stop_s)" ||
@@ -2762,12 +2770,26 @@ st_post_window_cases() {
     sleep 0.2
     waited=$((waited + 1))
   done
+  ready_us="$(<"$st_work/post-window-load.ready")"
+  st_statements "$stats_conninfo" "$database" "$st_out/statements-post-window-start.json"
   st_log "the load cases run under it (logs/small-cases.log, small-cases.json)"
   ST_AGENT_TOKEN="$baseline_token" ST_SMALL_ADMIN="$admin_conninfo" \
     timeout --signal=TERM --kill-after=30 "${small_s}s" bun "$st_ts" small-cases \
     --url "$baseline_url" --token-env ST_AGENT_TOKEN --admin-env ST_SMALL_ADMIN \
     --fixture "$fixture_json" --out "$st_out/small-cases.json" >"$st_out/logs/small-cases.log" 2>&1 ||
     st_log "the load cases ended in an error or at their ${small_s} s bound (logs/small-cases.log); the summary finds no small-cases.json"
+  while :; do
+    st_statements "$stats_conninfo" "$database" "$st_out/statements-post-window-end.json"
+    bun "$st_ts" post-window-storage --run "$st_out" --before statements-post-window-start.json \
+      --after statements-post-window-end.json --min-ms-per-block "$min_ms_per_block" \
+      --min-blocks "$min_blocks" >>"$st_out/logs/storage-gate.log" 2>&1 ||
+      st_die "could not judge the post-window load's storage (logs/storage-gate.log)"
+    verdict="$(bun "$st_ts" get --file "$st_out/storage-gate-post-window.json" --key verdict)" ||
+      st_die "could not read storage-gate-post-window.json"
+    [[ "$verdict" == unproven ]] && (($(st_now_us) < ready_us + duration_s * 1000000)) || break
+    sleep 30
+  done
+  st_log "$(tail -n 1 "$st_out/logs/storage-gate.log")"
   : >"$st_work/post-window-load.done" || st_die "could not tell the post-window load to stop"
   waited=0
   while kill -0 "$st_load_pid" 2>/dev/null && ((waited < stop_s * 5)); do
@@ -3101,13 +3123,14 @@ SQL
   # R3 over the measured boot's log: r3-cold.json from its observer's start to PostgreSQL's start,
   # through the stop, and r3.json from PostgreSQL's start to the tail, the window the case decides on.
   # r3.json starts at the new postmaster's start to its microsecond (pg_postmaster_start_time()):
-  # a span from that start's whole second would take in the outage's records from before it.
+  # a span from that start's whole second would take in the outage's records from before it. It
+  # ends at the window's close to the microsecond, the close the analysis takes (windowEndUs).
   local observed cold_from cold_to measured_from to
   observed="$(sed -n '/msg="dispatch: transaction observer started"/{s/^time=\([^ ]*\) .*/\1/p;q;}' "$st_out/logs/measured.log")"
   cold_from="${observed:-$(date -u -d "@$((window_start / 1000000))" +%Y-%m-%dT%H:%M:%SZ)}"
   cold_to="$(date -u -d "@$(((postmaster_start_us / 1000000) + 1))" +%Y-%m-%dT%H:%M:%SZ)"
   measured_from="$(st_rfc3339_us "$postmaster_start_us")"
-  to="$(date -u -d "@$(((load_end_us / 1000000) + st_tail_s + 1))" +%Y-%m-%dT%H:%M:%SZ)"
+  to="$(st_rfc3339_us "$((load_end_us + st_tail_s * 1000000))")"
   st_r3_drive_readings "$r3" "$cold_from" "$cold_to" "$measured_from" "$to"
 }
 
