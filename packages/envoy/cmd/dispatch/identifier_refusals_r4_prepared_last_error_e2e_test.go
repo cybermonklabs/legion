@@ -1080,7 +1080,7 @@ func r4PreparedRunLastErrorSubs(t *testing.T, h *identifierRefusalsHarness, labe
 			if prepared {
 				want = r4PreparedPreparedLastError(actualRaw)
 				for index, failure := range failures {
-					if !r4PreparedContributionSteps[failure.Step] {
+					if !r4PreparedContributionError.MatchString(failure.Error) {
 						continue
 					}
 					relation, err := r4PreparedStoredEntryError(stored, failures, index)

@@ -218,6 +218,19 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 					role.Name, r4PreparedShape(out.health), r4PreparedShape(out.cause))
 			}
 		}
+		// The failing pass's step lines, whole once duty.Exclusive has logged the pass.
+		r4PreparedPoll(t, role.Name+" the failing pass's duty line", r4PreparedWait, func() (string, bool) {
+			return "no duty line", len(stack.Process.logLines("dispatch duty: leased pass", "lease=delivery-reconcile")) > 0
+		})
+		var stepErrors []string
+		for _, line := range stack.Process.logLines("level=ERROR", "dispatch delivery: ") {
+			if !strings.Contains(line, "record reconcile error") {
+				stepErrors = append(stepErrors, line)
+			}
+		}
+		if r4PreparedObserveLog(out.obs, "error-log", stepErrors) == 0 {
+			t.Errorf("%s copies/%s: the failing pass logged no failed step", role.Name, name)
+		}
 		out.copies = r4PreparedPersistedCopies(t, stack, r4PreparedCopiesTags[name])
 		r4PreparedObserveSources(t, out.obs, stack)
 		r4PreparedEvidence(t, []string{"D29"}, fmt.Sprintf("role=%s case=%s", role.Name, name),
@@ -277,8 +290,9 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 				}
 			}
 		}
-		r4PreparedCompareWitnessed(t, "copies/"+name, copiesObs(warning), nil, bObs, copiesObs(&head),
-			r4ComparisonConfig{}, r4ComparisonConfig{Permitted: identifierUniquePermissions(permitted)})
+		bToH := r4ComparisonConfig{Permitted: identifierUniquePermissions(permitted)}
+		r4PreparedPermitContributionLines(&bToH, bObs, head.obs, "error-log")
+		r4PreparedCompareWitnessed(t, "copies/"+name, copiesObs(warning), nil, bObs, copiesObs(&head), r4ComparisonConfig{}, bToH)
 	}
 
 	switch name {
