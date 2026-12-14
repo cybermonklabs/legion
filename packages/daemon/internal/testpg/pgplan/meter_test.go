@@ -488,19 +488,54 @@ func TestEachInsertPassesTheSearchCount(t *testing.T) {
 const parallelIndexSettings = "set local debug_parallel_query = on; set local enable_seqscan = off; " +
 	"set local enable_bitmapscan = off; set local enable_indexonlyscan = off"
 
+// workerPool runs one at a time this package's tests that launch parallel workers. Every backend
+// of the server takes its workers from one pool of max_parallel_workers slots, within
+// max_worker_processes, and an execution that finds no free slot runs with fewer workers than it
+// planned, none at all, so such tests run side by side can leave one with no worker.
+var workerPool sync.Mutex
+
+// holdWorkerPool holds workerPool until t ends.
+func holdWorkerPool(t *testing.T) {
+	t.Helper()
+	workerPool.Lock()
+	t.Cleanup(workerPool.Unlock)
+}
+
+// workersOf is what a failure that wanted a launched worker names: the workers each form meter
+// measured planned and launched, and the server's max_parallel_workers and max_worker_processes.
+func workersOf(t *testing.T, pool *pgxpool.Pool, meter *Meter) string {
+	t.Helper()
+	var forms []string
+	for _, statement := range meter.Statements() {
+		for _, measured := range statement.Measured {
+			var planned, launched float64
+			for _, node := range ParallelNodes(t, measured.Plan) {
+				planned, launched = planned+node.WorkersPlanned, launched+node.WorkersLaunched
+			}
+			forms = append(forms, fmt.Sprintf("the %s plan planned %g workers and launched %g", measured.Form, planned, launched))
+		}
+	}
+	var parallel, processes string
+	if err := pool.QueryRow(context.Background(), "select current_setting('max_parallel_workers'), current_setting('max_worker_processes')").Scan(&parallel, &processes); err != nil {
+		t.Fatalf("read the server's worker limits: %v", err)
+	}
+	return fmt.Sprintf("%s; the server's max_parallel_workers is %s and its max_worker_processes %s", strings.Join(forms, ", "), parallel, processes)
+}
+
 // A parallel index scan whose one worker runs the whole plan passes the search count with the
 // worker's search taken from the shared statistics, where the leader's own counter does not move.
 func TestAWorkersSearchIsCountedFromTheSharedStatistics(t *testing.T) {
 	t.Parallel()
 	meter := New(t, "claims")
 	pool := onePool(t, Copy(t, pointTemplate(t)), nil)
+	holdWorkerPool(t)
 	inTx(t, pool, meter, func(tx pgx.Tx) {
 		exec(t, tx, parallelIndexSettings)
 		query(t, tx, "select count(state) from claims where project = $1", "p")
 	})
 	for _, measured := range onlyStatement(t, meter).Measured {
 		if measured.Workers != 1 || !measured.Isolated {
-			t.Fatalf("the %s plan launched %d workers, isolated %t; want one worker under the lock", measured.Form, measured.Workers, measured.Isolated)
+			t.Fatalf("the %s plan launched %d workers, isolated %t; want one worker under the lock: %s", measured.Form, measured.Workers, measured.Isolated, workersOf(t, pool, meter))
 		}
 		if measured.LeaderRowsRead != 0 || measured.RowsRead != 20000 {
 			t.Errorf("the %s plan read %d rows, %d of them in the leader; want 20,000, none in the leader", measured.Form, measured.RowsRead, measured.LeaderRowsRead)
@@ -571,6 +606,7 @@ func TestAParallelStatementCountsItsWorkersRows(t *testing.T) {
 			t.Parallel()
 			meter := New(t, "claims")
 			pool := onePool(t, Copy(t, template), nil)
+			holdWorkerPool(t)
 			inTx(t, pool, meter, func(tx pgx.Tx) {
 				exec(t, tx, parallelSettings)
 				exec(t, tx, workersAloneSettings)
@@ -579,7 +615,7 @@ func TestAParallelStatementCountsItsWorkersRows(t *testing.T) {
 			for _, measured := range onlyStatement(t, meter).Measured {
 				gathers := ParallelNodes(t, measured.Plan)
 				if len(gathers) != 1 || gathers[0].Type != c.gather || gathers[0].WorkersLaunched < 1 {
-					t.Fatalf("the %s plan's parallel nodes = %v, want one %s with a worker", measured.Form, gathers, c.gather)
+					t.Fatalf("the %s plan's parallel nodes = %v, want one %s with a worker: %s", measured.Form, gathers, c.gather, workersOf(t, pool, meter))
 				}
 				if measured.RowsRead != 20000 || measured.LeaderRowsRead >= 20000 {
 					t.Errorf("the %s plan read %d rows, %d in the leader; want the table's 20,000, fewer in the leader", measured.Form, measured.RowsRead, measured.LeaderRowsRead)
@@ -608,6 +644,7 @@ func TestMeasureWithKeepsPlannerSettingsInItsTransaction(t *testing.T) {
 	if err := pool.QueryRow(ctx, "select current_setting('max_parallel_workers_per_gather'), pg_backend_pid()").Scan(&before, &pid); err != nil {
 		t.Fatal(err)
 	}
+	holdWorkerPool(t)
 	var count int
 	if err := pool.QueryRow(ctx, "select count(*) from claims where project = $1", "p").Scan(&count); err != nil {
 		t.Fatal(err)
@@ -615,8 +652,8 @@ func TestMeasureWithKeepsPlannerSettingsInItsTransaction(t *testing.T) {
 	statement := onlyStatement(t, meter)
 	for _, measured := range statement.Measured {
 		if measured.Workers < 1 {
-			t.Fatalf("the ordinary %s plan launched %d workers, want at least one:\n%s",
-				measured.Form, measured.Workers, Outline(t, measured.Plan))
+			t.Fatalf("the ordinary %s plan launched %d workers, want at least one: %s\n%s",
+				measured.Form, measured.Workers, workersOf(t, pool, meter), Outline(t, measured.Plan))
 		}
 	}
 	for _, form := range []Form{Generic, Custom} {
@@ -683,6 +720,7 @@ func TestAnotherBackendCannotMoveAParallelMeasurement(t *testing.T) {
 			})
 		}
 		pool := onePool(t, dsn, nil)
+		holdWorkerPool(t)
 		inTx(t, pool, meter, func(tx pgx.Tx) {
 			exec(t, tx, parallelSettings)
 			query(t, tx, "select count(*) from claims where project = $1", "p")
@@ -711,12 +749,13 @@ func TestAnotherBackendCannotMoveAParallelMeasurement(t *testing.T) {
 		recorded := &recording{TB: t}
 		meter := New(recorded, "claims")
 		pool := onePool(t, dsn, nil)
+		holdWorkerPool(t)
 		inTx(t, pool, meter, func(tx pgx.Tx) {
 			exec(t, tx, parallelSettings)
 			query(t, tx, "select count(*) from claims where project = $1", "p")
 		})
 		if failures := recorded.all(); !strings.Contains(failures, fmt.Sprint(pid)) {
-			t.Fatalf("a parallel measurement beside a connected backend %d did not fail naming it: %q", pid, failures)
+			t.Fatalf("a parallel measurement beside a connected backend %d did not fail naming it: %q; %s", pid, failures, workersOf(t, pool, meter))
 		}
 	})
 }
