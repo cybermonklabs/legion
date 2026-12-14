@@ -10,8 +10,8 @@ The one Bun package that does not is the fixture package itself, whose tests imp
 - Take a temporary directory from `@legion/test-fixtures/temporary-directories`, never from an `mkdtemp` with a cleanup of your own.
   One directory for a whole file or `describe` is `temporaryDirectory(prefix)`:
   call it at the test file's module scope, or in the body of a `describe`, never inside a test body.
-  It reserves the path at the call and returns it, and registers the `beforeAll` that makes the directory and the `afterAll` that removes it where it is called;
-  with `{ removeInBackground: true }` the `afterAll` hands the directory to a removal in a process of its own and does not wait for it, so no removal runs under Bun's 5 s default hook limit, which a slow disk's removal of a large tree (a stack's built binaries) can outlast.
+  It reserves the path at the call and returns it, and registers the `beforeAll` that makes the directory and the `afterAll` that removes it where it is called.
+  The `afterAll` waits for the removal, so the directory is gone before the `bun test` process ends: nothing runs at that end to wait for a removal still running, and a Bazel target with `tmpdir_left_empty` lists the process's `TMPDIR` as soon as it exits and fails on what is there (`bazel/bun/runner.sh`).
   A directory per test is `temporaryDirectories(prefix)`, registered in those same two places, which returns a maker that makes a directory at each call and removes every one of them in its `afterEach`.
   Call that maker from a test body or a `beforeEach`, never from a `beforeAll`:
   it makes its directory at the call, and its `afterEach` removes it after the scope's first row, so one a `beforeAll` made is gone for every later row.
