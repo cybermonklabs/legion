@@ -10086,6 +10086,11 @@ The record is in the store, so a pause holds across a daemon restart, and only a
 When the operator pauses or resumes the project, the daemon tells the controller, where one is registered: a `project-paused` notice says who paused, when and why, and a `project-resumed` notice says who resumed and when.
 The controller's own pause or resume sends it no notice.
 
+`start_paused: true`, a top-level key of `legion.yaml` (default `false`), makes the daemon open a pause by the operator at its boot, before its first admission pass and before it restores or launches any claim, where no pause is open.
+A daemon on an empty database then admits nothing and starts nothing until `legion project resume`.
+It is how a project moves to a new release paused: set the key, start the new release, read its state, and resume.
+A deployment that leaves the key set pauses again at each boot, so take it out once the project runs.
+
 **What the pause holds.**
 Four gates hold the project's work:
 

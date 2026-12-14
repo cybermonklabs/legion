@@ -2332,6 +2332,14 @@ The instance lock of `legion start` is still a file on each machine, claim recor
    over a locator of the other runtime is refused, and a tmux daemon pointed at a store a
    Kubernetes daemon still drives waits at least 90 seconds for that daemon's hold and then stops, with or without `take_over`.
 
+## Starting a project paused
+
+`start_paused: true`, a top-level key of `legion.yaml` (default `false`), makes the daemon open a pause by the operator at its boot, before its first admission pass and before it restores or launches any claim, where no pause is open.
+A daemon on an empty database then admits nothing and starts nothing until `legion project resume --operator-token-file <file>`.
+It is how a project moves to a new release paused: set the key, start the new release, read `legion state`, and resume.
+A pause holds on every runtime, tmux included: it stops each session but the controller's with its conversation kept, and the resume starts each one it stopped whose issue is still in the workflow, never one in backlog.
+A deployment that leaves the key set pauses again at each boot, so take it out once the project runs.
+
 ## Rotating broker-held App keys
 
 Rotate the keys in the broker's `github-app` secrets, not on the daemon's machine:
