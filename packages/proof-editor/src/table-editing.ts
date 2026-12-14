@@ -14,9 +14,10 @@
  * The repair runs after a local edit, a paste, a local undo and a redo, and skips a load and
  * another writer's change, so a table another writer sent waits for this reader's first edit of
  * it, as a table does after an open, and that edit changes the table in any case. A load is not
- * an edit: `setMarkdown` and `setDocumentJSON` (./document-load.ts) mark the transaction that loads their
- * document with `DOCUMENT_LOAD_META`, and so does the live document's first sync on each batch
- * that builds it (./progressive-build.ts, `place`). Nor is another writer's change an edit of this
+ * an edit: `loadDocument` (./document-load.ts), which `setMarkdown` and `setDocumentJSON`
+ * load through, marks the transaction that loads their document with `DOCUMENT_LOAD_META`,
+ * and so does the live document's first sync on each batch that builds it
+ * (./progressive-build.ts, `place`). Nor is another writer's change an edit of this
  * reader's: y-prosemirror marks each change it applies from the Yjs document with
  * `ySyncPluginKey`'s `isChangeOrigin` (`sync-plugin.js`, `_typeChanged`), and the progressive
  * build marks another person's change it applies before the binding exists the same way
@@ -102,9 +103,9 @@ import { Mapping } from "@milkdown/prose/transform";
 import type { EditorView } from "@milkdown/prose/view";
 import { ySyncPluginKey } from "y-prosemirror";
 
-/** The meta `setMarkdown` and `setDocumentJSON` (./document-load.ts) set on the transaction that loads
- *  their document, and the live build (./progressive-build.ts) on each batch of the live
- *  document's first sync. It is not the `"document-load"` meta that
+/** The meta `loadDocument` (./document-load.ts) sets on the transaction that loads a document for
+ *  `setMarkdown` and `setDocumentJSON`, and the live build (./progressive-build.ts) on each batch
+ *  of the live document's first sync. It is not the `"document-load"` meta that
  *  ./editor/schema/block-ids-plugin.ts reads (`tr.getMeta("document-load")`), on which the
  *  block-id plugin stamps nothing, so the blocks `setMarkdown` and `setDocumentJSON` load still
  *  get their ids. */

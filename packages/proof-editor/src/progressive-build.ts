@@ -53,9 +53,10 @@
  * tells a remote change from a reader's - the block-id stamp (`./editor/schema/block-ids.ts`)
  * and the ask content rule (`./ask-content.ts`) - reads the build as what it is, none of it is
  * undoable, and none of it is written back to the Yjs document. Each batch also carries
- * `DOCUMENT_LOAD_META`, as the transaction of `setMarkdown` and `setDocumentJSON` (`./document-load.ts`)
- * does, because the build is a load of the document and not an edit of it: neither
- * prosemirror-tables' `fixTables` (`./table-editing.ts`) nor `./table-repair.ts` repairs a table
+ * `DOCUMENT_LOAD_META`, as `loadDocument` (`./document-load.ts`) marks the
+ * transaction of `setMarkdown` and `setDocumentJSON`, because the build is a
+ * load of the document and not an edit of it: neither prosemirror-tables'
+ * `fixTables` (`./table-editing.ts`) nor `./table-repair.ts` repairs a table
  * it brings. So a table with a header row alone keeps its empty body row, as every other reader
  * reads it, or no body row where the room holds none, the shape `relaxTableContentCheck` admits,
  * and the binding, which writes any difference between the editor and the fragment at its first
