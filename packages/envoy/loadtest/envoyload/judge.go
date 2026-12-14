@@ -1745,8 +1745,6 @@ func noLossVerdict(v *judgeView) ClauseVerdict {
 		switch {
 		case p.Counts == nil:
 			issues.addf("phase %s holds no counts", p.Name)
-		case p.SettledAt == nil:
-			unsettled.addf("phase %s ended before its settle: its %d lost deliveries are what was owed at its cut", p.Name, p.Counts.Lost)
 		case p.Counts.Lost > 0:
 			issues.addf("phase %s lost %d deliveries with no planted fault", p.Name, p.Counts.Lost)
 		}

@@ -4090,7 +4090,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		}
 		// A count made before the step's drain and settle, as when the step failed first, holds what
 		// was owed at its cut, not what was lost: its record's settled_at is null.
-		var settledAt *time.Time
+		settledAt := &comparisonCut
 		if !settled.IsZero() {
 			settledAt = &settled
 		}
