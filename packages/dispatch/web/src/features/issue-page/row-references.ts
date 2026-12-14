@@ -359,7 +359,7 @@ function citeIn(text: string, cited: Set<string>): void {
   const pieces: string[] = [];
   for (const one of readingOf(text, undefined).reading.references) {
     if (one.form === "question" || one.start < at) continue;
-    if (one.form === "key") cited.add(`dispatch://${one.text}`);
+    if (one.form === "key") cited.add(buildDispatchReference({ key: one.text, kind: "issue" }));
     else if (one.reference !== undefined) cited.add(one.reference);
     else continue;
     pieces.push(text.slice(at, one.start));

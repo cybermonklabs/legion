@@ -10,14 +10,14 @@ import { api } from "../../api/client";
 import type { AskRead, IssueReferenceSummary } from "../../api/types";
 import { Publisher } from "../issue-page/projection-fixture";
 import { MarkdownBody } from "./MarkdownBody";
-import { warmMarkdownRenderer } from "./markdown-engine";
+import * as markdownEngine from "./markdown-engine";
 import { PlainText, usePlainHeadline } from "./plain-text";
 import { type PublishedReferences, ReferenceNamesProvider } from "./reference-names";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
-  await warmMarkdownRenderer();
+  await markdownEngine.warmMarkdownRenderer();
 });
 
 /**
@@ -75,18 +75,18 @@ function client(): QueryClient {
   return new QueryClient({ defaultOptions: { queries: { retry: false } } });
 }
 
-// The architect's ruling on the CI row `margin-thread-reply`, which lost its click to a margin
-// that changed shape between the press's aim and the press: a line sets nothing while it is
-// drawn, so it is drawn once for each change of what it reads and never twice for one - the
-// projection's answer, the store's name landing, the projection read again with it - and a page
-// that publishes the same references again, in sets made anew, draws no line again.
-test("a plain line is drawn once for each change of what it reads, and never for the same names published anew", async () => {
-  const reference = "dispatch://CORE-1";
-  const names = new Map([[reference, "Fix the thing"]]);
+/** The reference the line of `drawsOfNamedLine` cites. */
+const CITED_ISSUE = "dispatch://CORE-1";
+
+/** Draws a line citing `CITED_ISSUE` under a page that publishes its name, until the line reads
+ *  the name; answers every text the line was drawn with, after checking that the same names
+ *  published again, in sets made anew, draw the line no more. */
+async function drawsOfNamedLine(): Promise<(string | undefined)[]> {
+  const names = new Map([[CITED_ISSUE, "Fix the thing"]]);
   const drawn: (string | undefined)[] = [];
   // One element for every draw of the page, so the line draws again only for what it reads.
   const line = (
-    <PlainText markdown={`Tied to ${reference} here.`}>
+    <PlainText markdown={`Tied to ${CITED_ISSUE} here.`}>
       {(text) => {
         drawn.push(text);
         return <span data-testid="line">{text ?? ""}</span>;
@@ -97,18 +97,44 @@ test("a plain line is drawn once for each change of what it reads, and never for
   const view = render(page(queries, publication({ names }), line));
   try {
     await waitFor(() => expect(view.getByTestId("line").textContent).toBe("Tied to CORE-1 here."));
-    expect(drawn, "the line was drawn again for nothing it reads").toEqual([
-      undefined,
-      `Tied to ${reference} here.`,
-      `Tied to ${reference} here.`,
-      "Tied to CORE-1 here.",
-    ]);
-    const settled = drawn.length;
+    const settled = [...drawn];
     view.rerender(page(queries, publication({ names }), line));
-    expect(drawn.length - settled, "the same names published anew drew the line again").toBe(0);
+    expect(drawn.length - settled.length, "the same names published anew drew the line again").toBe(
+      0
+    );
+    return settled;
   } finally {
     view.unmount();
   }
+}
+
+// The architect's ruling on the CI row `margin-thread-reply`, which lost its click to a margin
+// that changed shape between the press's aim and the press: a line sets nothing while it is
+// drawn, so it is drawn once for each change of what it reads and never twice for one, and a
+// page that publishes the same references again, in sets made anew, draws no line again. Once
+// the engine has loaded, the store names the reference in the render that takes the page's
+// names (`reference-names.tsx`), so the line reads the words written and then the name, with no
+// draw between them.
+test("a plain line is drawn once for each change of what it reads, and never for the same names published anew", async () => {
+  expect(await drawsOfNamedLine(), "the line was drawn again for nothing it reads").toEqual([
+    undefined,
+    `Tied to ${CITED_ISSUE} here.`,
+    "Tied to CORE-1 here.",
+  ]);
+});
+
+// While the engine loads, the store names nothing in its render: a projection answers the name
+// in a commit of its own, and the store's name lands in the next. The line reads the words
+// written for the page's answer that names nothing yet, and then the name, and never twice for
+// one of them - the projection's answer, the store's name landing, the projection read again.
+test("a plain line drawn before the store's engine loads is drawn once for each change of what it reads", async () => {
+  spies.push(spyOn(markdownEngine, "loadedEngine").mockReturnValue(undefined));
+  expect(await drawsOfNamedLine(), "the line was drawn again for nothing it reads").toEqual([
+    undefined,
+    `Tied to ${CITED_ISSUE} here.`,
+    `Tied to ${CITED_ISSUE} here.`,
+    "Tied to CORE-1 here.",
+  ]);
 });
 
 /** CORE-2, as its summary answers it. */

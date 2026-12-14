@@ -2298,8 +2298,10 @@ const OLD_WORDS = "Hold the deploy.";
 /** The page open on the issue: the workspace's event feed, the tree and what it publishes, signed
  *  in as alice, with the comments read answering `stored` and the names read naming each comment
  *  by its words until `deliver` makes every names read fail. A first load that fails puts back
- *  what the page took before it throws. Returns what each step reads. */
+ *  what the page took before it throws. Returns what each step reads, and every name the page
+ *  published for `CITED` in each of its renders (`named`). */
 async function openCorrectedPage(stored: Comment[]) {
+  const named: (string | undefined)[] = [];
   let failing = false;
   let namesReads = 0;
   const sockets = installFakeLiveSockets();
@@ -2340,9 +2342,11 @@ async function openCorrectedPage(stored: Comment[]) {
       () => {
         useEventFeed();
         const { namesFailure } = useIssueTree(issue);
+        const name = useKnownReferenceName(CITED);
+        named.push(name);
         return {
           edited: useKnownEditedReferences(),
-          name: useKnownReferenceName(CITED),
+          name,
           namesFailed: namesFailure !== undefined,
         };
       },
@@ -2383,6 +2387,7 @@ async function openCorrectedPage(stored: Comment[]) {
           .map((query) => query.state.status);
         expect(states, "the names read the event led to failed").toContain("error");
       },
+      named: (): readonly (string | undefined)[] => [...named],
       restore,
       view,
     };
@@ -2404,81 +2409,123 @@ function deletionOf(cited: Comment) {
   };
 }
 
-test("a deleted post's names read whose refetch fails names the deleted line, never the old words", async () => {
-  const cited: Comment = { ...comment, body: OLD_WORDS, id: CITED_ID };
-  const stored: Comment[] = [{ ...comment, body: `Read ${CITED} first.` }, cited];
-  const page = await openCorrectedPage(stored);
-  try {
-    const deleted = deletionOf(cited);
-    stored[1] = deleted.stored;
-    await page.deliver(feedEvent("comment.deleted", deleted.payload));
-    expect({
-      cached: page.cached(),
-      published: page.view.result.current.name,
-    }).toEqual({
-      cached: [{ ...deleted.marks, gone: false, kind: "comment", name: "", ref: CITED }],
-      published: `${KEY} · comment · Deleted by alice`,
-    });
-  } finally {
-    page.restore();
-  }
-});
+/** The names the page published for `CITED` that hold its old words: none, in any render. */
+function oldWordsNamed(page: { named: () => readonly (string | undefined)[] }) {
+  return page.named().filter((name) => name?.includes(OLD_WORDS) === true);
+}
 
-test("an edited post's names read whose refetch fails marks the post edited", async () => {
-  const cited: Comment = { ...comment, body: OLD_WORDS, id: CITED_ID };
-  const stored: Comment[] = [{ ...comment, body: `Read ${CITED} first.` }, cited];
-  const page = await openCorrectedPage(stored);
+/** Delivers `event` on `page` (`deliver`); where `late` holds, the page is told of the event, and
+ *  of the failure of the names read it leads to, only once that read has failed, as a browser
+ *  holds the timer the notify manager sets (`holdNotifications`). */
+async function deliverTold(
+  page: Awaited<ReturnType<typeof openCorrectedPage>>,
+  event: DispatchEvent,
+  late: boolean
+): Promise<void> {
+  const held = late ? holdNotifications() : undefined;
   try {
-    const editedAt = "2026-11-05T02:00:00Z";
-    const edited: Comment = {
-      ...cited,
-      body: "Hold the deploy until Friday.",
-      edited_at: editedAt,
-    };
-    stored[1] = edited;
-    await page.deliver(feedEvent("comment.edited", { ...edited, artifact_name: "" }));
-    // The words stay the kept answer's until a read succeeds; the mark is the edit's own.
-    expect({
-      cached: page.cached(),
-      edited: [...page.view.result.current.edited],
-    }).toEqual({
-      cached: [{ edited_at: editedAt, gone: false, kind: "comment", name: OLD_WORDS, ref: CITED }],
-      edited: [CITED],
-    });
+    await page.deliver(event);
   } finally {
-    page.restore();
+    held?.tell();
   }
-});
+}
 
-// The same where a new turn has changed the tree's set of addresses while every names read
-// fails: the page draws the answer the cache holds for the set it answered last
-// (`useLastAnswered`), and a delete that arrives only then writes its mark into that answer, so
-// the page names the deleted line there too, after the citation, never the old words.
-test("a delete after a grown tree's names read failed names the deleted line, never the old words", async () => {
-  const cited: Comment = { ...comment, body: OLD_WORDS, id: CITED_ID };
-  const stored: Comment[] = [{ ...comment, body: `Read ${CITED} first.` }, cited];
-  const page = await openCorrectedPage(stored);
-  try {
-    // A new turn arrives: the tree holds one address more, and the names read of that set fails.
-    const second: Comment = { ...comment, body: "A second turn.", id: "comment-3" };
-    stored.push(second);
-    await page.deliver(feedEvent("comment.created", { ...second, artifact_name: "" }));
-    expect(page.view.result.current).toMatchObject({ name: `${KEY} · comment`, namesFailed: true });
+// The page publishes the names it prepares in tasks after the read that changed them
+// (`prepared-snapshot.ts`), so each of these reads what the page publishes once those tasks have
+// run, and every name it published for the post in any render on the way. Each runs again with
+// the page told of the event and of the failed read only once the read has failed, so those
+// tasks still wait when the wait for the failure has ended.
+for (const late of [false, true]) {
+  const busy = late ? ", the page told of it late" : "";
 
-    const deleted = deletionOf(cited);
-    stored[1] = deleted.stored;
-    await page.deliver(feedEvent("comment.deleted", deleted.payload, { id: 3, seq: 3 }));
-    expect({
-      cached: page.cached(),
-      published: page.view.result.current.name,
-    }).toEqual({
-      cached: [{ ...deleted.marks, gone: false, kind: "comment", name: "", ref: CITED }],
-      published: `${KEY} · comment · Deleted by alice`,
-    });
-  } finally {
-    page.restore();
-  }
-});
+  test(`a deleted post's names read whose refetch fails names the deleted line, never the old words${busy}`, async () => {
+    const cited: Comment = { ...comment, body: OLD_WORDS, id: CITED_ID };
+    const stored: Comment[] = [{ ...comment, body: `Read ${CITED} first.` }, cited];
+    const page = await openCorrectedPage(stored);
+    try {
+      const deleted = deletionOf(cited);
+      stored[1] = deleted.stored;
+      await deliverTold(page, feedEvent("comment.deleted", deleted.payload), late);
+      expect(page.cached()).toEqual([
+        { ...deleted.marks, gone: false, kind: "comment", name: "", ref: CITED },
+      ]);
+      await waitFor(() =>
+        expect(page.view.result.current.name).toBe(`${KEY} · comment · Deleted by alice`)
+      );
+      expect(oldWordsNamed(page), "the page named the deleted post by its old words").toEqual([]);
+    } finally {
+      page.restore();
+    }
+  });
+
+  test(`an edited post's names read whose refetch fails marks the post edited${busy}`, async () => {
+    const cited: Comment = { ...comment, body: OLD_WORDS, id: CITED_ID };
+    const stored: Comment[] = [{ ...comment, body: `Read ${CITED} first.` }, cited];
+    const page = await openCorrectedPage(stored);
+    try {
+      const editedAt = "2026-11-05T02:00:00Z";
+      const edited: Comment = {
+        ...cited,
+        body: "Hold the deploy until Friday.",
+        edited_at: editedAt,
+      };
+      stored[1] = edited;
+      await deliverTold(page, feedEvent("comment.edited", { ...edited, artifact_name: "" }), late);
+      // The words stay the kept answer's until a read succeeds; the mark is the edit's own.
+      expect(page.cached()).toEqual([
+        { edited_at: editedAt, gone: false, kind: "comment", name: OLD_WORDS, ref: CITED },
+      ]);
+      await waitFor(() => expect([...page.view.result.current.edited]).toEqual([CITED]));
+    } finally {
+      page.restore();
+    }
+  });
+
+  // The same where a new turn has changed the tree's set of addresses while every names read
+  // fails: the page draws the answer the cache holds for the set it answered last
+  // (`useLastAnswered`), and a delete that arrives only then writes its mark into that answer, so
+  // the page names the deleted line there too, after the citation, never the old words.
+  test(`a delete after a grown tree's names read failed names the deleted line, never the old words${busy}`, async () => {
+    const cited: Comment = { ...comment, body: OLD_WORDS, id: CITED_ID };
+    const stored: Comment[] = [{ ...comment, body: `Read ${CITED} first.` }, cited];
+    const page = await openCorrectedPage(stored);
+    try {
+      // A new turn arrives: the tree holds one address more, and the names read of that set fails.
+      // The page reads the grown set's names only once it is told of the new turn, so it is told
+      // at once; the delete after it is the event told late.
+      const second: Comment = { ...comment, body: "A second turn.", id: "comment-3" };
+      stored.push(second);
+      await deliverTold(
+        page,
+        feedEvent("comment.created", { ...second, artifact_name: "" }),
+        false
+      );
+      await waitFor(() =>
+        expect(page.view.result.current).toMatchObject({
+          name: `${KEY} · comment`,
+          namesFailed: true,
+        })
+      );
+
+      const deleted = deletionOf(cited);
+      stored[1] = deleted.stored;
+      await deliverTold(
+        page,
+        feedEvent("comment.deleted", deleted.payload, { id: 3, seq: 3 }),
+        late
+      );
+      expect(page.cached()).toEqual([
+        { ...deleted.marks, gone: false, kind: "comment", name: "", ref: CITED },
+      ]);
+      await waitFor(() =>
+        expect(page.view.result.current.name).toBe(`${KEY} · comment · Deleted by alice`)
+      );
+      expect(oldWordsNamed(page), "the page named the deleted post by its old words").toEqual([]);
+    } finally {
+      page.restore();
+    }
+  });
+}
 
 test("a names answer is prepared before a separate task draws its words for every consumer", async () => {
   const answer = Promise.withResolvers<{ targets: ReferenceTarget[] }>();
