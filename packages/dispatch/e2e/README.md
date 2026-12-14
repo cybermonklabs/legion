@@ -1953,7 +1953,11 @@ e2e/playwright.config.ts --project=<project> e2e/<file>:<line> --retries=0 --tra
 (node_modules/.bun/playwright@1.64.1/node_modules/playwright/lib/common/index.js:583-585).
 Recording every first attempt leaves each worker's trace files in its artifacts directory
 (`<outputDir>/.playwright-artifacts-<n>/traces`) until the worker exits, with no screencast
-frames among them (`screenshots: false`). Playwright 1.64.1's runner removed them before it
+frames among them (`screenshots: false`). The same directory holds the temporary pictures of
+the `screenshot` below: one for each page open at a context's close, taken in every row, moved
+into a failed row's results and left there by a passing one (`_createTemporaryArtifact` and
+`_snapshotPage`, node_modules/.bun/playwright@1.64.1/node_modules/playwright/lib/index.js:611-626).
+Playwright 1.64.1's runner removed them before it
 let the worker's stop end, and timed that wait by heartbeats of a worker that had already
 exited, so a slow disk printed "worker-<n> process did not exit within 300000ms after stop"
 for a worker that had exited. patches/playwright@1.64.1.patch removes them in the background
