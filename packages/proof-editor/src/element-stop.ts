@@ -26,6 +26,7 @@ export class EarlyElementStop extends Error {
 type GuardContext = TokenizeContext & { _elementGuardFrom?: number };
 /** The kinds of run a closer can close: a closing run matches only an open run of its own kind. */
 type RunKind = "*" | "_" | "~" | "~~";
+const RUN_KINDS = ["*", "_", "~", "~~"] as const;
 interface InlineCount {
   pending: number;
   nested: number;
@@ -46,15 +47,16 @@ interface InlineCount {
   labels: number;
   /** The last run read, which the text read again past a stop can end with: there the end of the
    *  text follows it, which can let it close where the character after it did not. */
-  lastRun: { kind: RunKind; size: number } | undefined;
+  lastRunKind: RunKind | undefined;
+  lastRunSize: number;
 }
 
 /** The most marks, links and images that nest in the textblock `count` holds, whatever closes
  *  what: each needs an opener and a closer of its own kind. */
 function marksPossible(count: InlineCount): number {
   let marks = count.labels;
-  for (const kind of ["*", "_", "~", "~~"] as const) {
-    const boundary = count.lastRun?.kind === kind ? count.lastRun.size : 0;
+  for (const kind of RUN_KINDS) {
+    const boundary = count.lastRunKind === kind ? count.lastRunSize : 0;
     marks += Math.min(count.opening[kind], count.closing[kind] + boundary);
   }
   return marks;
@@ -240,7 +242,8 @@ export function weighing<T>(
         opening: { "*": 0, _: 0, "~": 0, "~~": 0 },
         closing: { "*": 0, _: 0, "~": 0, "~~": 0 },
         labels: 0,
-        lastRun: undefined,
+        lastRunKind: undefined,
+        lastRunSize: 0,
       };
       inlineCounts.set(context, state);
     }
@@ -287,7 +290,8 @@ export function weighing<T>(
         const closesARun = token._close === true && openRuns[marker] > 0;
         if (token._open) opening[marker] += length;
         if (token._close) closing[marker] += length;
-        state.lastRun = { kind: marker, size: length };
+        state.lastRunKind = marker;
+        state.lastRunSize = length;
         marksBound = Math.max(marksBound, marksPossible(state));
         if (length === 1 && openLabels === 0) {
           if (token._close && openMarks > 0 && pureMarker === marker) {
@@ -317,7 +321,8 @@ export function weighing<T>(
         pureMarker = "";
         if (token._open) opening[run] += 1;
         if (token._close) closing[run] += 1;
-        state.lastRun = { kind: run, size: 1 };
+        state.lastRunKind = run;
+        state.lastRunSize = 1;
         marksBound = Math.max(marksBound, marksPossible(state));
         if (token._close && openRuns[run] > 0 && openMarks + openLabels > INLINE_NESTING_BOUND) {
           inlineNestingPossible = true;

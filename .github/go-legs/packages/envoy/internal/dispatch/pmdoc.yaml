@@ -7,6 +7,7 @@
 # Rebalance with .github/scripts/go_legs_groups.py from a run on the legs' runner.
 # Times: the 71 tests CI run 49187701803 timed at e6ab4380 in envoy-go leg 4 (job 151316671092, cut at its 20-minute -timeout), and the other 638 in remote run 20261214T023925Z-e6ab438093f6-4c8f (4 CPU, native).
 # Modelled leg time, serial tests' sum plus parallel tests' sum over 4: group 1 489 s, group 2 489 s, group 3 489 s.
+# The estimates exclude tests without a timing annotation.
 1:
   - FuzzContext16MatchesFrozen  # 0.0 s
   - FuzzFindAllRunesMatchesFrozen  # 0.0 s
@@ -125,6 +126,7 @@
   - TestAskDirectiveRoundTripsOpenAndAnsweredState  # 0.0 s
   - TestAttributeEqualityCallerContracts  # 0.1 s
   - TestAttributeJSONCallerContracts  # 0.0 s
+  - TestAttributeMarkdownReadbackUsesTheListsDeclaredSpreadDefault
   - TestAttributesCompareAsTheBaseCompares  # 0.0 s
   - TestAttributesNestedPastTheBoundAreOutsideTheSchema  # 0.0 s
   - TestBalanceCutMarkdownAndHeadlineTagsAreLinearInUnclosedComments  # 38.5 s
@@ -273,6 +275,7 @@
   - TestPadTablesStopsAtTheFirstNestedTablePastTheBudget  # 0.0 s
   - TestParseForWriteReads32NestedTypedBlocks  # 0.1 s
   - TestParseForWriteRefusesADocumentItsRenderingReadsBackOtherwise  # 0.0 s
+  - TestParseForWriteStoresAFootnoteListItsRenderingKeeps
   - TestParseInlineReadsNulAsReplacement  # 0.0 s
   - TestParseIsLinearInATableOfEscapedPipes  # 0.0 s
   - TestParseIsLinearInFootnoteReferences  # 0.0 s
@@ -352,6 +355,7 @@
   - TestRenderKeepsNonAutolinkURLAsExplicitLink  # 0.0 s
   - TestRenderKeepsStruckTextBeginningWithATilde  # 0.0 s
   - TestRenderKeepsTheBlocksOfATightListItem  # 0.0 s
+  - TestRenderKeepsTheImageAltLabelsDeployedClientsStored
   - TestRenderKeepsWhitespaceAtATextblocksEdges  # 0.0 s
   - TestRenderLeavesABlockFinalBackslashAlone  # 0.0 s
   - TestRenderLeavesOrdinaryProseUnescaped  # 0.0 s
@@ -521,6 +525,7 @@
   - TestAsWrittenIsTheOldPipelineOnRealSizeDocuments  # 23.0 s
   - TestBlockIndexesAnswerTwoBlockIndexLookups  # 2.3 s
   - TestBrowserListSpacingReadsAsTheBrowserReadsIt  # 0.0 s
+  - TestBrowserQuestionsNormalizeOnlyNonTypedBlockIDs
   - TestBuiltInBlockTargetsAreTheBlocksTheBlockListHolds  # 0.6 s
   - TestCRLFOffsetsCountTheStoredBytes  # 0.0 s
   - TestCountTasksMarkdownAgreesWithCountTasks  # 0.0 s
@@ -630,6 +635,7 @@
   - TestAnUploadKeepsAnUntypedContainersIDWhenItsContentsChange  # 0.0 s
   - TestAnUploadsReadBackAndLayoutRenderShareOneSerializerWrite  # 0.0 s
   - TestAttributeMarkdownReadbackKeepsWrittenAttributes  # 0.0 s
+  - TestAttributeMarkdownVerdictPinsImageBytes
   - TestBareURLMarkdownComesBackFromAWriteAsWritten  # 0.1 s
   - TestBlockChecksSpendNoSpanBudgetForEachBlock  # 0.0 s
   - TestBlockPathIndexMatchesBlockPathsAndTableRows  # 1.5 s
@@ -686,6 +692,7 @@
   - TestRenderKeepsABackslashInsideABareURL  # 0.1 s
   - TestRenderKeepsAsterisksAndUnderscoresThatWouldPair  # 0.0 s
   - TestRenderKeepsHeadingAndTaskTextThatReadsAsSyntax  # 0.0 s
+  - TestRenderKeepsImageAltTextWithLaterHTMLClose
   - TestRenderKeepsTextAroundFootnoteReferences  # 0.0 s
   - TestRenderKeepsTheBlocksAfterALineThatWouldOpenAFenceOrCloseATypedBlock  # 0.1 s
   - TestRenderKeepsWhitespaceAtAMarksEdges  # 0.0 s
