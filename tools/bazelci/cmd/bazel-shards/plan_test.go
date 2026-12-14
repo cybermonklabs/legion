@@ -697,6 +697,12 @@ func plannedRepository(t *testing.T, base, head map[string]string) (string, stri
 // plan's own admission.
 func runPlanFor(t *testing.T, root, base, event string, d dependencies) *shardPlan {
 	t.Helper()
+	return runPlanWith(t, root, base, event, "", d)
+}
+
+// runPlanWith is runPlanFor with bazel as the planner's Bazel, or the no-op one where bazel is "".
+func runPlanWith(t *testing.T, root, base, event, bazel string, d dependencies) *shardPlan {
+	t.Helper()
 	_, catalog := planFixture(t, "merge_group")
 	raw, err := json.Marshal(catalog)
 	if err != nil {
@@ -727,12 +733,15 @@ func runPlanFor(t *testing.T, root, base, event string, d dependencies) *shardPl
 	if d.placement == nil {
 		d.placement = func(outputs map[string]string) (map[string]string, error) { return outputs, nil }
 	}
+	if bazel == "" {
+		bazel = filepath.Join(dir, "bazel")
+	}
 	out := filepath.Join(dir, "plan", "configured-plan.json")
 	var stdout, stderr bytes.Buffer
 	if code := runPlan([]string{
 		"--configurations", filepath.Join(dir, "configurations.json"), "--workflow", filepath.Join(dir, ".github/workflows/ci.yaml"),
 		"--out", out, "--root", root, "--registry-mode", "head", "--base", base,
-		"--event-name", event, "--event-path", filepath.Join(dir, "event.json"), "--bazel", filepath.Join(dir, "bazel"),
+		"--event-name", event, "--event-path", filepath.Join(dir, "event.json"), "--bazel", bazel,
 	}, &stdout, &stderr, d); code != 0 {
 		t.Fatalf("plan exited %d: %s", code, stderr.String())
 	}

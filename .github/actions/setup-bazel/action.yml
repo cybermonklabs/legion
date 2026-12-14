@@ -7,10 +7,13 @@ description: >-
   .github/scripts/ci-tools.sh and held to the row's one digest, from the release asset or, where
   that does not serve the bytes, from the copy in ghcr.io/cybermonklabs/legion/ci.
 
-  It then writes ~/.bazelrc, which every Bazel command of the job reads (bazel-diff's queries
-  among them), with a repository cache at /tmp/legion-bazel/repository-cache: one fixed path
-  outside the runner's work directory, which a `container:` job's steps see as the same string as
-  a bare job's, so a container job restores what a fill on a bare runner saved
+  It then writes ~/.bazelrc, which each Bazel command a later step of the job runs reads, since
+  none passes --nohome_rc or --ignore_all_rc_files: a unit's tests and builds, `bazel run` steps,
+  the planner's queries, and bazel-diff's `info`, `query` and `mod` in the planner's worktree of
+  the base commit. Its first line holds a repository cache at
+  /tmp/legion-bazel/repository-cache: one fixed path outside the runner's work directory, which a
+  `container:` job's steps see as the same string as a bare job's, so a container job restores
+  what a fill on a bare runner saved
   (.github/ci-notes/ci-caches.md#why-the-caches-are-at-tmplegion-bazel says why).
   It restores that cache from the Actions cache unless `restore-cache` is 'false'.
   .github/workflows/ci-caches.yaml saves it into main's shared scope, one entry per OS and
@@ -29,8 +32,10 @@ description: >-
 
   In a job that builds or tests, it allows unprivileged user namespaces, fails where the job gets
   none, a container job's included, and otherwise adds the option lines of its `sandbox.bazelrc`
-  to ~/.bazelrc, so every Bazel command of the job, in any tree, runs its sandboxed actions under
-  linux-sandbox, with a digest of those lines in each test's key (`LEGION_TEST_SANDBOX`).
+  to ~/.bazelrc, so the sandboxed actions of those commands run under linux-sandbox, with a digest
+  of the lines in each test's key (`LEGION_TEST_SANDBOX`). bazel-diff's commands over the base
+  commit read them too, harmlessly: they are plain options that a Bazel over any tree accepts, and
+  `info`, `query` and `mod` run no sandboxed action.
 
   In a job that builds or tests (`restore-cache` is not 'false'), it
   reads and writes the remote cache in S3 when its three cache inputs (`cache-bucket`,

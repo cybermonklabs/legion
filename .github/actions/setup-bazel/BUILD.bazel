@@ -14,6 +14,17 @@ harness_test(
     ],
 )
 
+# The lines setup-bazel adds to a job's ~/.bazelrc for its sandbox, which the planner's test
+# reads as the job's home rc when it hashes a base commit.
+filegroup(
+    name = "sandbox_rc",
+    srcs = [
+        "sandbox.bazelrc",
+        "sandbox-rc.sh",
+    ],
+    visibility = ["//tools/bazelci/cmd/bazel-shards:__pkg__"],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",
