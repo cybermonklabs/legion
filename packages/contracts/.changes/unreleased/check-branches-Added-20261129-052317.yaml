@@ -1,7 +1,7 @@
 kind: Added
 body: |-
-  Dispatch block schema version 18 reads `check.branches`, and version 19 can create it.
-  Version 18 keeps `plan_role`, `check.ci_repo` and `plan_task.issue` uncreatable until version 19
+  Dispatch block schema version 18 reads `check.branches`, and version 20 can create it.
+  Version 18 keeps `plan_role`, `check.ci_repo` and `plan_task.issue` uncreatable until version 20
   because their writers are not on `main`; `decision`, `reading`, the `decision` attributes and
   `ask.shaped` stay creatable from version 15, and `plan_task`'s `size`, `skills` and `docs` from
   version 16.
