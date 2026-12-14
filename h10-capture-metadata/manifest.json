@@ -1,0 +1,59 @@
+{
+  "tested_head": "f33fb75ca8fa347987befe13a466c7394148d9d9",
+  "input_overlay_sha256": "3daf10a7205893dd2d3a21e952a49a8a077c25f91508f1a61ed9ababff835038",
+  "pushed_candidate": "9828ae9e0bdac3e41ee31aaa328295352b876ea6",
+  "relation_to_pushed_candidate": "The generated candidate.patch equals the diff from the tested base to the pushed candidate, apart from Git index-line abbreviation. This is not exact-head CI evidence.",
+  "run": "20261214T040556Z-f33fb75ca8fa-e379",
+  "archive_generation": "1797221506185230",
+  "archive_sha256": "dc8b8139550b8b5276b126f41ce4654e12a1dd054fb7379994dd261d52764d30",
+  "capture_leaf_results": {
+    "fail": 7,
+    "pass": 443
+  },
+  "corrected_capture": {
+    "corrected_rows": {
+      "TestEveryAttributeEncodingIsTheBases/corpus/empty-items-in-a-quote-after-indented-code.md": "pass",
+      "TestEveryAttributeEncodingIsTheBases/corpus/generated-indented-code-g21-g7991-round6.md": "pass",
+      "TestEveryAttributeEncodingIsTheBases/corpus/generated-indented-code-g22-g1471-round6.md": "pass",
+      "TestEveryAttributeEncodingIsTheBases/corpus/lists-after-code-after-a-list.md": "pass",
+      "TestEveryAttributeEncodingIsTheBases/corpus/lists-after-code-after-a-quote.md": "pass",
+      "TestEveryAttributeEncodingIsTheBases/corpus/lists-opening-in-a-container-after-code.md": "pass",
+      "TestEveryAttributeEncodingIsTheBases/corpus/tab-indented-list-markers.md": "pass",
+      "TestEveryAttributeEncodingIsTheBases/fixtures.json/empty-items-in-a-quote-after-indented-code": "pass",
+      "TestEveryAttributeEncodingIsTheBases/fixtures.json/generated-indented-code-g21-g7991-round6": "pass",
+      "TestEveryAttributeEncodingIsTheBases/fixtures.json/generated-indented-code-g22-g1471-round6": "pass",
+      "TestEveryAttributeEncodingIsTheBases/fixtures.json/lists-after-code-after-a-list": "pass",
+      "TestEveryAttributeEncodingIsTheBases/fixtures.json/lists-after-code-after-a-quote": "pass",
+      "TestEveryAttributeEncodingIsTheBases/fixtures.json/lists-opening-in-a-container-after-code": "pass",
+      "TestEveryAttributeEncodingIsTheBases/fixtures.json/tab-indented-list-markers": "pass"
+    },
+    "other_failing_cells": [
+      "TestEveryAttributeEncodingIsTheBases",
+      "TestEveryAttributeEncodingIsTheBases/corpus/adjacent-lists.md",
+      "TestEveryAttributeEncodingIsTheBases/corpus/callout.md",
+      "TestEveryAttributeEncodingIsTheBases/corpus/generated-indented-code-g21-g6243-round6.md",
+      "TestEveryAttributeEncodingIsTheBases/fixtures.json/adjacent-lists",
+      "TestEveryAttributeEncodingIsTheBases/fixtures.json/callout",
+      "TestEveryAttributeEncodingIsTheBases/fixtures.json/generated-indented-code-g21-g6243-round6",
+      "TestEveryAttributeEncodingIsTheBases/in-memory-ygo/spread-absent"
+    ],
+    "all_corrected_pass": true
+  },
+  "vet_exit": 0,
+  "gazelle_exit": 0,
+  "gazelle_change": "packages/envoy/internal/dispatch/pmdoc/BUILD.bazel adds list_after_indented_code_test.go to the test target",
+  "files": {
+    "SHA256SUMS": "db9a37d233c0af372887da099dec1e6bbde66b4b60b649e8397dd5c2d365d768",
+    "bazel-install.log": "f83febdd3769bd3e4837c1654c6eedd88547aa915282ddae05ab677d38f2d713",
+    "candidate.patch": "07c4298673aae0e80a4ddc275ee01f45ff39667d1394d9cc2b0fccc2a566d4d8",
+    "candidate.stat": "e76cc5f599b0f9d73a17045d94f50e7c9258230138c0db22c34ba8f8c4fea5ea",
+    "capture-summary.json": "01fcb482b7424267501c222a3baca4ea2bbe4915292edb7b8e054ecca0cd87fd",
+    "capture.jsonl": "1c9188b1f12cb9f50a3630484cca4f8d4bbaa63d7f3c523fbe5979ba850ac3c1",
+    "engine.log": "cf16c3728e6419c92e9a7e7c3f51f8c69e99b2eec14ff2e3a87315e4fc1ddd4d",
+    "gazelle.log": "0ca16626173b0ef5c302fc7ea96ebc721f5ee8328d091ba4401b268834e89590",
+    "install.log": "888c028981bdf62fc9d55866a5692fb8f9524e1df47511f09ebe001c2721fe40",
+    "llvm.log": "1f25c001c20aec95fafee84774911fab58039cddf4a5692c1fc32f6bbc06b31d",
+    "status.txt": "5b7f80b8c89de37bb4d4a0515721944c8fe2c4e20da8224b9d141f9f83b76f06",
+    "vet.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  }
+}
