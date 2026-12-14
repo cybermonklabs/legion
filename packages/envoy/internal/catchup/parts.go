@@ -101,7 +101,7 @@ func (s *Service) contextPart(ctx context.Context, sid, cid string, verb listene
 		default:
 			return native.ContextPartAnswer{}, fmt.Errorf("unknown context part kind %q", item.Kind)
 		}
-		if err := s.ensureKey(ctx, key, item.Bytes); err != nil {
+		if err := s.ensureChangeKey(ctx, sid, cid, kind == native.ContextChangeRegistration, key, item.Bytes); err != nil {
 			return native.ContextPartAnswer{}, err
 		}
 		stored++
@@ -136,7 +136,7 @@ func (s *Service) manifestTexts(ctx context.Context, sid, cid string, request na
 		if refusal := topicRefusal(sid, []string{topic}); refusal != nil {
 			return nil, refusal
 		}
-		if err := s.ensureKey(ctx, key, msg.Data); err != nil {
+		if err := s.ensureChangeKey(ctx, sid, cid, request.Kind == native.ContextChangeRegistration, key, msg.Data); err != nil {
 			return nil, err
 		}
 		topics = append(topics, topic)
@@ -173,7 +173,7 @@ func (s *Service) stagedAuthority(ctx context.Context, sid, cid string, request 
 		if err != nil {
 			return "", false, nil, err
 		}
-		if err := s.ensureKey(ctx, key, part); err != nil {
+		if err := s.ensureChangeKey(ctx, sid, cid, true, key, part); err != nil {
 			return "", false, nil, err
 		}
 	}
@@ -287,6 +287,13 @@ func (s *Service) manifestUnfollow(ctx context.Context, sid, cid string, request
 				return native.ContextCommitAnswer{}, nil, err
 			}
 			continue
+		}
+		digests := make([]string, 0, len(request.Topics))
+		for _, topic := range request.Topics {
+			digests = append(digests, topic.Digest)
+		}
+		if err := s.refreshTexts(ctx, sid, cid, digests); err != nil {
+			return native.ContextCommitAnswer{}, nil, err
 		}
 		value := *h.value
 		value.StatusBefore, value.Collect, value.Retirement = value.Status, nil, nil

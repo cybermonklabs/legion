@@ -11,6 +11,7 @@ go_library(
         "deadletter.go",
         "endpoints.go",
         "epochs.go",
+        "fence.go",
         "heads.go",
         "hooks.go",
         "inherited.go",
@@ -47,7 +48,6 @@ go_library(
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsurl",
         "//packages/envoy/topology",
-        "@com_github_nats_io_nkeys//:nkeys",
     ],
 )
 
