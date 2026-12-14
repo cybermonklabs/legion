@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
@@ -269,6 +270,88 @@ func TestASecondPauseAtTheSameGenerationGivesItsSlotBack(t *testing.T) {
 
 	if got := readIssue(t, rig.pool, doorChild); got.Backlog == nil || got.Backlog.ReleasedAt == nil || slotHeld(t, rig.pool, doorChild) {
 		t.Fatalf("the child after its second pause and close = pause %+v, slot held %t; want its slot given back", got.Backlog, slotHeld(t, rig.pool, doorChild))
+	}
+}
+
+// A todo can wait for Dispatch's rank decision before admission promotes it. The pending close
+// must survive that interval: another backlog can arrive first, and then that same close must
+// release the pod and the slot.
+func TestBacklogAgainBeforeHeldTodoPromotionStillClosesPod(t *testing.T) {
+	t.Parallel()
+	rig := newChildArchitectRig(t)
+	pods := &podEndingRuntime{Runtime: rig.rt}
+	rig.sup.deps.Runtime = pods
+	startedChild(t, rig)
+	planner := rig.boot(doorChild, claim.RolePlanner, "ses-child-planner")
+	rig.drain()
+	handleAll(t, planner, supervise.StreamTurnStart{Claim: planner.Claim().Token})
+	childToBacklog(rig)
+	if got := readIssue(t, rig.pool, doorChild); got.Backlog == nil || got.Backlog.SavedAt == nil || !slotHeld(t, rig.pool, doorChild) {
+		t.Fatalf("after the backlog: pause %+v, slot held %t; want a saved pause holding its slot", got.Backlog, slotHeld(t, rig.pool, doorChild))
+	}
+	var closeID int64
+	if err := rig.pool.QueryRow(rig.ctx, `select id from outbox where issue = $1 and kind = $2`, doorChild, string(record.OutboxKindIssueSuspend)).Scan(&closeID); err != nil {
+		t.Fatalf("read the pending close: %v", err)
+	}
+	admission := rig.handlers[2].(*admit.Admission)
+	// The todo changes the returned line, so admission asks Dispatch for a new rank decision.
+	// Do not answer that ask until after the close has had a chance to run.
+	rig.dispatch.issue = childAt("todo", 4)
+	result, err := intake.ApplyFact(rig.ctx, rig.pool, "test", "held-todo", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated",
+		Status: "todo", Title: doorChild, Parent: doorRoot, Rank: "V"}, rig.handlers...)
+	if err != nil || result.Refusal != nil {
+		t.Fatalf("apply the todo = %+v, %v; want it accepted", result.Refusal, err)
+	}
+	settleOwedPasses(t, rig.pool, rig.handlers...)
+	ask, asked := admission.TakeRankAsk()
+	if !asked || !slices.Contains(ask.Returned, doorChild) {
+		got := readIssue(t, rig.pool, doorChild)
+		t.Fatalf("rank ask after the todo = %+v, asked %t, child %+v; want Dispatch asked to rank the returning child", ask, asked, got)
+	}
+	handleAll(t, planner, supervise.StreamTurnEnd{Claim: planner.Claim().Token})
+	if _, err := rig.pool.Exec(rig.ctx, `update outbox set next_at = now() where issue = $1`, doorChild); err != nil {
+		t.Fatal(err)
+	}
+	settleOwedPasses(t, rig.pool, rig.handlers...)
+	for range 3 {
+		if err := rig.runner.RunOnce(rig.ctx); err != nil {
+			t.Fatalf("run the outbox while the rank read waits: %v", err)
+		}
+		for _, m := range rig.sup.supervised() {
+			m.Wait()
+		}
+	}
+	if got := readIssue(t, rig.pool, doorChild); got.Status != "todo" || got.Backlog == nil || !slotHeld(t, rig.pool, doorChild) {
+		t.Fatalf("held todo: status %s, pause %+v, slot held %t; want the saved pause holding its slot", got.Status, got.Backlog, slotHeld(t, rig.pool, doorChild))
+	}
+	var waited string
+	if err := rig.pool.QueryRow(rig.ctx, `select coalesce(last_error, '') from outbox where id = $1`, closeID).Scan(&waited); err != nil || !strings.Contains(waited, "waits for its todo to resume it") {
+		t.Errorf("close %d after the todo: last error %q, %v; want it pending on the todo", closeID, waited, err)
+	}
+	rig.dispatch.issue = childAt("backlog", 5)
+	rig.apply("backlog-again-before-promotion", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated",
+		Status: "backlog", Title: doorChild, Parent: doorRoot, Rank: "V"})
+	var closes []int64
+	if err := rig.pool.QueryRow(rig.ctx, `select coalesce(array_agg(id), '{}') from outbox where issue = $1 and kind = $2`, doorChild, string(record.OutboxKindIssueSuspend)).Scan(&closes); err != nil || !slices.Equal(closes, []int64{closeID}) {
+		t.Errorf("closes after the second backlog = %v, %v; want only the original close %d", closes, err, closeID)
+	}
+	if _, err := rig.pool.Exec(rig.ctx, `update outbox set next_at = now() where issue = $1`, doorChild); err != nil {
+		t.Fatal(err)
+	}
+	// One pass can run the original close, but not a new row that this pass enqueues.
+	if err := rig.runner.RunOnce(rig.ctx); err != nil {
+		t.Fatalf("run the original close after the second backlog: %v", err)
+	}
+	for _, m := range rig.sup.supervised() {
+		m.Wait()
+	}
+	settleOwedPasses(t, rig.pool, rig.handlers...)
+	var stillPending bool
+	if err := rig.pool.QueryRow(rig.ctx, `select exists(select 1 from outbox where id = $1)`, closeID).Scan(&stillPending); err != nil || stillPending {
+		t.Errorf("original close %d after its pass: pending %t, %v; want it finished", closeID, stillPending, err)
+	}
+	if ended := pods.endedPods(); !slices.Equal(ended, []string{doorChild}) || slotHeld(t, rig.pool, doorChild) {
+		t.Fatalf("after the second backlog: pods ended %v, slot held %t; want the pod closed and the slot returned", ended, slotHeld(t, rig.pool, doorChild))
 	}
 }
 
