@@ -39,12 +39,15 @@ const reviewAssignCaller = "review_assign"
 // reviewAssign records the pull request and head an architect assigns the reviewer of an issue of
 // its tree (record.ReviewAssignment), which a launch of that reviewer reviews while the issue's own
 // pull request is not open (the daemon's recordedReviewPR), and answers the empty object. It
-// replaces the issue's last assignment; nothing updates it after a push to the pull request, so a
-// launch at a head GitHub no longer answers fails until the architect assigns again (the daemon's
-// readReviewBase). A process the reviewer runs at another head is started again at the assigned
-// one at the end of its turn, and before the daemon hands it a task or a message the daemon holds
-// for it (supervise's reviewHeadHolds); a message an architect sends the reviewer through Envoy
-// reaches the process it runs then. It refuses, recording nothing:
+// replaces the issue's last assignment, and nothing else updates it after a push to the pull
+// request: a launch at a head GitHub no longer answers waits for the architect's next assignment,
+// for at most the bound of a first message's keep, and then fails (the daemon's readReviewBase).
+// Once it records the assignment it retries a failed reviewer of the issue (retryFailedReviewer),
+// so the assignment the failure names is the whole fix. A process the reviewer runs at another
+// head is started again at the assigned one at the end of its turn, and before the daemon hands it
+// a task or a message the daemon holds for it (supervise's reviewHeadHolds); a message an
+// architect sends the reviewer through Envoy reaches the process it runs then. Its refusals record
+// nothing; among them:
 //   - a grant that is no architect's (ARCHITECT_REQUIRED), the reviewer's own among them, so no
 //     reviewer chooses its own commits, and an architect of another tree (ISSUE_OUTSIDE_TREE);
 //   - a head that is no full commit ID (INVALID_HEAD), and no pull request (INVALID_PULL_REQUEST);
@@ -58,13 +61,16 @@ const reviewAssignCaller = "review_assign"
 //     which the reviewer would fetch into the issue's workspace (PULL_REQUEST_FROM_FORK), one GitHub
 //     answers at another head (HEAD_NOT_CURRENT), and a read of it that fails (GITHUB_UNREAD), which
 //     the architect tries again;
-//   - an issue that left the generation its architect's authority was read at while the route read
-//     GitHub (REVIEW_ASSIGNMENT_STALE), a next change's among them: an assignment is of the run it
-//     was written in, so the architect of the new run assigns it again.
+//   - an issue that left the generation its architect's authority was read at, or whose tree left
+//     the run read with it, while the route read GitHub (REVIEW_ASSIGNMENT_STALE), a next change
+//     and a re-admission of the tree's root among them: an assignment is of the run it was written
+//     in, so the architect of the new run assigns it again.
 //
 // The assignment is a record of its own, which no workflow decision reads, so the route applies no
-// fact. It is bound to the issue's generation (record.ReviewAssignment.Generation), and each clear
-// of a generation that covers the issue deletes it (record's clearReviewAssignments).
+// fact. It is bound to the issue's generation and its tree's run (record.ReviewAssignment's
+// Generation and TreeGeneration) and to the issue's own pull request the write read
+// (OwnPullRequest), and each clear of a generation that covers the issue deletes it (record's
+// clearReviewAssignments).
 func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 	var req ReviewAssignRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r,

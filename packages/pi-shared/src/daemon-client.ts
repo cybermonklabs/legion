@@ -403,8 +403,8 @@ export interface LegionDaemonClient {
   /** The architect's `assign_review` (`POST /legion/v1/reviews/assign`, entry 20261213110235,
    * review-assignment): the reviewer of an issue of its tree reviews one pull request of the
    * issue's repository at one head, while the issue's own pull request is not open. The daemon
-   * records it in place of the issue's last assignment; a push to that pull request needs another
-   * assignment. */
+   * records it in place of the issue's last assignment and retries the issue's reviewer where its
+   * claim failed; a push to that pull request needs another assignment. */
   readonly reviewAssign: (
     input: z.input<typeof LegionReviewAssignRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
