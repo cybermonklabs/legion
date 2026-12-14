@@ -36,8 +36,9 @@
 
 ## Component notes
 
-No note in `.dispatch/architecture/` at the repository root names this package among its `paths`.
-Two notes describe what it serves:
+The editor's component note and the notes of its consumers are:
+
+- `.dispatch/architecture/proof-editor.md`: the editor and its Milkdown input-rule patch.
 
 - `.dispatch/architecture/dispatch-web.md`: the web app.
 
