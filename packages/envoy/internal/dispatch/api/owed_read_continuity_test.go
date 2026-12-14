@@ -38,18 +38,15 @@ func owedReadVersion(heavy bool, d0, g1, other string) string {
 
 // namePastedVersion has a browser peer paste a copy of block id beside itself in the live
 // document of artifactID, under the same id, as the editor's paste leaves it until a settlement
-// stamps a new one, and put the list past the block bound first, then names version number from
-// that live tree (POST /api/v1/artifacts/{id}/versions). A named version is written from the live
-// tree as it stands, repeat included, and its write leaves its blocks to the reconciliation with
-// the listing of that tree, which names the id twice. With listed false that listing is deleted,
-// as a build before the listings table leaves the version.
+// stamps a new one, then names version number from that live tree (POST
+// /api/v1/artifacts/{id}/versions). A named version is written from the live tree as it stands,
+// repeat included, and the block index of artifactID does not hold the version before it, so the
+// write leaves its blocks to the reconciliation with the listing of that tree, which names the id
+// twice. With listed false that listing is deleted, as a build before the listings table leaves
+// the version.
 func namePastedVersion(t *testing.T, handler http.Handler, deps Deps, database *store.Store, artifactID string, number int, id string, listed bool) {
 	t.Helper()
 	ctx := context.Background()
-	heavy, err := pmdoc.Parse(strings.Repeat("- x\n", itemsOverTheBlockBound))
-	if err != nil {
-		t.Fatal(err)
-	}
 	peer := connectBrowserPeer(t, deps.Docs.(*docs.Service), artifactID)
 	testcleanup.Add(t, peer.close)
 	peer.edit(t, func(tree *pmdoc.Node) error {
@@ -67,7 +64,6 @@ func namePastedVersion(t *testing.T, handler http.Handler, deps Deps, database *
 		if !pasted {
 			return fmt.Errorf("the live document holds no block %s", id)
 		}
-		tree.Children = append(heavy.Children, tree.Children...)
 		return nil
 	})
 	peer.barrier(t)
@@ -119,11 +115,15 @@ func blockIDsNamed(markdown, id string) int {
 // version 1, which the reconciliation keeps. Where version 2 changed it and version 3 restored it
 // (A, B, A), it answers version 3, which the reconciliation records. Where version 2 holds no
 // markdown, or markdown the parse refuses (A, X, A), its history is unknown and the read answers
-// the owed version, 3. Where version 2 holds the block twice under its one parent and version 3
-// restores one copy (A, P, A), named from a live document a browser's paste left holding the copy
-// under the same id, the reconciliation indexes the first copy of a listed version 2 and
-// keeps version 1, which the read answers; it carries no row through an unlisted version 2 whose
-// group of identical siblings changed its count, and records version 3, which the read answers.
+// the owed version, 3. Where a version holds the block twice under its one parent and the next
+// restores one copy (A, A, P, A), the pasted version is named from a live document a browser's
+// paste left holding the copy under the same id: a named version is written from the live tree
+// as it stands, and it records a listing only where its write leaves its blocks to the
+// reconciliation, which a version whose predecessor the index holds does not, so version 2 is an
+// owed upload and the paste is version 3. The reconciliation indexes the first copy of a listed
+// version 3 and keeps version 1, which the read answers; it carries no row through an unlisted
+// version 3 whose group of identical siblings changed its count, and the read answers the owed
+// version, 4.
 // Where a version 4 holds A as version 3 does (A, B, A, A), the reconciliation records version 3
 // and the read answers 3 or 4, the owed one, since a change between the indexed version and the
 // owed one may leave the owed version standing. A listed version is uploaded through the route,
@@ -160,8 +160,8 @@ func TestTheOwedReadOfABlockAnswersNoEarlierVersionThanTheReconciliationRecords(
 			{"A, B, A, A listed", listed, b, listed, true, 3, []int{3, 4}},
 			{"A, X, A with no markdown", noMarkdown, a, listed, false, 0, []int{3}},
 			{"A, X, A refused by the parse", refused, a, listed, false, 0, []int{3}},
-			{"A, P, A listed", pastedListed, a, listed, false, 1, []int{1}},
-			{"A, P, A unlisted", pastedUnlisted, a, unlisted, false, 3, []int{3}},
+			{"A, A, P, A listed", pastedListed, a, listed, false, 1, []int{1}},
+			{"A, A, P, A unlisted", pastedUnlisted, a, unlisted, false, 0, []int{4}},
 		} {
 			t.Run(block+" "+row.name, func(t *testing.T) {
 				t.Parallel()
@@ -191,8 +191,6 @@ func TestTheOwedReadOfABlockAnswersNoEarlierVersionThanTheReconciliationRecords(
 								t.Fatalf("delete the listing of version %d: %v", number, err)
 							}
 						}
-					case pastedListed, pastedUnlisted:
-						namePastedVersion(t, handler, deps, database, specID, number, block, k == pastedListed)
 					case noMarkdown, refused:
 						var markdown *string
 						if k == refused {
@@ -207,13 +205,20 @@ func TestTheOwedReadOfABlockAnswersNoEarlierVersionThanTheReconciliationRecords(
 						}
 					}
 				}
-				d0Two, g1Two := texts(row.text)
-				write(2, row.second, d0Two, g1Two, "Second.")
-				write(3, row.third, a, a, "Third.")
 				owed := 3
-				if row.fourth {
+				if listedPaste := row.second == pastedListed; listedPaste || row.second == pastedUnlisted {
+					write(2, row.third, a, a, "Second.")
+					namePastedVersion(t, handler, deps, database, specID, 3, block, listedPaste)
 					owed = 4
 					write(4, row.third, a, a, "Fourth.")
+				} else {
+					d0Two, g1Two := texts(row.text)
+					write(2, row.second, d0Two, g1Two, "Second.")
+					write(3, row.third, a, a, "Third.")
+					if row.fourth {
+						owed = 4
+						write(4, row.third, a, a, "Fourth.")
+					}
 				}
 				if indexed := blockIndexVersion(t, database, specID); indexed != nil {
 					t.Fatalf("the spec is indexed at version %d, want its block index owed", *indexed)
