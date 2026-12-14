@@ -2721,13 +2721,17 @@ export async function priorityScenario(
         for (const ms of [0, 1] as const) {
           step = ms;
           const sent = requests.length;
-          await spendPageClock(
-            page,
-            ms,
-            () => requests.slice(sent).some((one) => one.path === ROUND_TRIP_READ),
-            true,
-            `${label}: the read round trip after the ${ms} ms step never reached the request watch`
-          );
+          // Resetting the date behind the last fetch makes query-refresh count a later event as
+          // already answered. This bounded delivery step keeps the page's date moving forward.
+          await page.clock.runFor(ms);
+          await page.evaluate(async (path) => {
+            await (await fetch(path)).text();
+          }, ROUND_TRIP_READ);
+          await expect
+            .poll(() => requests.slice(sent).some((one) => one.path === ROUND_TRIP_READ), {
+              message: `${label}: the read round trip after the ${ms} ms step never reached the request watch`,
+            })
+            .toBe(true);
           receipt = await receive();
           if (receipt !== undefined) break;
         }
