@@ -25,8 +25,9 @@ test("an ownerless access-group event refreshes the open comment's source and do
     title: "Access changes keep question references current",
   });
   await expect
-    .poll(async () =>
-      (await getIssue(issue.key)).open_asks?.filter((ask) => ask.block_id === "ask-1").length
+    .poll(
+      async () =>
+        (await getIssue(issue.key)).open_asks?.filter((ask) => ask.block_id === "ask-1").length
     )
     .toBe(1);
   const ask = (await getIssue(issue.key)).open_asks?.find((ask) => ask.block_id === "ask-1");
@@ -50,10 +51,7 @@ test("an ownerless access-group event refreshes the open comment's source and do
   });
   page.on("response", (response) => {
     const url = new URL(response.url());
-    if (
-      response.request().method() !== "GET" ||
-      url.pathname !== "/api/v1/references/questions"
-    ) {
+    if (response.request().method() !== "GET" || url.pathname !== "/api/v1/references/questions") {
       return;
     }
     mapResponses.push({
