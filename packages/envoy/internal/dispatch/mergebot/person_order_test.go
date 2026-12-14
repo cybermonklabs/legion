@@ -22,22 +22,64 @@ func orderCandidate(id string, number string, choice string, at time.Time) merge
 	}
 }
 
-func TestPersonOrdersSelectNewestQualifyingAndKeepWithdrawal(t *testing.T) {
+func TestPersonOrdersSelectNewestAndKeepWithdrawal(t *testing.T) {
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	old := orderCandidate("old", "7", "Next, despite the hold", at)
 	withdraw := orderCandidate("withdraw", "7", "Keep the hold", at.Add(time.Minute))
-	invalid := orderCandidate("invalid", "7", "Next, despite the hold", at.Add(2*time.Minute))
-	invalid.ApproveScope = false
 	other := orderCandidate("other", "8", "At its rank, despite the hold", at)
-	selected, results := mergebot.SelectPersonOrders([]mergebot.PersonOrderCandidate{invalid, old, other, withdraw})
+	selected, results := mergebot.SelectPersonOrders([]mergebot.PersonOrderCandidate{old, other, withdraw})
 	if got := selected[7]; got.AskID != "withdraw" || got.Decision != mergebot.PersonOrderKeepHold || got.Number != 7 || got.Head != strings.Repeat("a", 40) || got.Link != "dispatch://TEST-1/ask/withdraw" || !got.AnsweredAt.Equal(withdraw.AnsweredAt) {
 		t.Fatalf("withdrawal = %+v", got)
 	}
 	if got := selected[8]; got.Decision != mergebot.PersonOrderAtRank || got.AskID != "other" {
 		t.Fatalf("other = %+v", got)
 	}
-	if len(results) != 4 || results[0].Reason == "" || results[1].Reason == "" || results[2].Reason != "" || results[3].Reason != "" {
+	if len(results) != 3 || results[0].Reason != "superseded by ask withdraw" || results[1].Reason != "" || results[2].Reason != "" {
 		t.Fatalf("results = %+v", results)
+	}
+}
+
+// The newest answered order ask of a pull request whose first line parses decides it, valid or
+// not: an answer the person withdrew is never revived by a newer answer that cannot decide, such
+// as a "Keep the hold" re-answered by an agent without the approve scope or with text, or an
+// answer whose time cannot be read. Only a valid newest Next or At its rank lifts the hold.
+func TestPersonOrdersNewestAnswerDecidesAndFailsClosed(t *testing.T) {
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	next := orderCandidate("next", "7", "Next, despite the hold", at)
+	keep := func(change func(*mergebot.PersonOrderCandidate)) mergebot.PersonOrderCandidate {
+		c := orderCandidate("keep", "7", "Keep the hold", at.Add(2*time.Minute))
+		change(&c)
+		return c
+	}
+	for _, tc := range []struct {
+		name       string
+		candidates []mergebot.PersonOrderCandidate
+		lifts      bool
+	}{
+		{"a newest Next lifts", []mergebot.PersonOrderCandidate{orderCandidate("kept", "7", "Keep the hold", at), orderCandidate("next", "7", "Next, despite the hold", at.Add(time.Minute))}, true},
+		{"Keep re-answered by an agent without the approve scope", []mergebot.PersonOrderCandidate{next, keep(func(c *mergebot.PersonOrderCandidate) { c.ApproveScope = false })}, false},
+		{"Keep re-answered by the person with text", []mergebot.PersonOrderCandidate{next, keep(func(c *mergebot.PersonOrderCandidate) { text := "not yet"; c.Text = &text })}, false},
+		{"Keep re-answered by another person", []mergebot.PersonOrderCandidate{next, keep(func(c *mergebot.PersonOrderCandidate) { c.ProvenPerson = false })}, false},
+		{"a newer Next without the approve scope", []mergebot.PersonOrderCandidate{orderCandidate("kept", "7", "Keep the hold", at), next, keep(func(c *mergebot.PersonOrderCandidate) {
+			c.Selected, c.ApproveScope = []string{"Next, despite the hold"}, false
+		})}, false},
+		{"a newest answer that cannot be read", []mergebot.PersonOrderCandidate{next, keep(func(c *mergebot.PersonOrderCandidate) {
+			c.Answered, c.AnsweredAt, c.Selected, c.ReadError = false, time.Time{}, nil, "answer: bad JSON"
+		})}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			selected, results := mergebot.SelectPersonOrders(tc.candidates)
+			order, found := selected[7]
+			lifts := found && (order.Decision == mergebot.PersonOrderNext || order.Decision == mergebot.PersonOrderAtRank)
+			if lifts != tc.lifts {
+				t.Fatalf("lifts the hold = %t (selected %+v), want %t; results %+v", lifts, order, tc.lifts, results)
+			}
+			for _, result := range results {
+				if result.Candidate.AskID == "next" && !tc.lifts && result.Reason == "" {
+					t.Fatalf("the older Next reads as followable: %+v", results)
+				}
+			}
+		})
 	}
 }
 

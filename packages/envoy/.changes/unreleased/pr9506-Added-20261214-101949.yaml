@@ -5,8 +5,10 @@ body: |-
   despite the hold" to the order ask lifts the window's hold at the covered head
   (or a later head whose only new commits merge the base) in land mode. The
   bot rechecks the order at the staging's end and before queue entry, names the
-  order on the holder's conflict comment, and journals each order it reads. A
-  newer "Keep the hold" answer withdraws the order.
+  order on the holder's conflict comment, and journals each order it reads. The
+  newest order answer of a pull request decides it: a newer "Keep the hold", or a
+  newer answer that cannot decide (one without the approve scope, with text, or by
+  another person), keeps the hold.
 time: 2026-12-14T10:19:49Z
 custom:
   Issue: pr9506

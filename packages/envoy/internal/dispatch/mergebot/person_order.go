@@ -78,9 +78,6 @@ func parsePersonOrder(candidate PersonOrderCandidate) (PersonOrder, string) {
 			order.Decision = PersonOrderDecision(candidate.Selected[0])
 		}
 	}
-	if candidate.IssueKey == "" {
-		return order, "order ask is on no issue"
-	}
 	line, _, _ := strings.Cut(candidate.Question, "\n")
 	parts := personOrderLine.FindStringSubmatch(line)
 	if parts == nil {
@@ -91,6 +88,9 @@ func parsePersonOrder(candidate PersonOrderCandidate) (PersonOrder, string) {
 		return order, "invalid pull request number"
 	}
 	order.Number, order.Head = number, strings.ToLower(parts[2])
+	if candidate.IssueKey == "" {
+		return order, "order ask is on no issue"
+	}
 	if candidate.ReadError != "" {
 		return order, "unreadable ask: " + candidate.ReadError
 	}
@@ -123,26 +123,50 @@ func parsePersonOrder(candidate PersonOrderCandidate) (PersonOrder, string) {
 	return order, ""
 }
 
+// SelectPersonOrders decides each pull request by its newest answered order ask whose first line
+// parses, valid or not, so an answer the person withdrew is never revived by a newer answer that
+// cannot decide (one without the approve scope, with text, or by another person). An order ask of
+// the pull request whose answer cannot be read or dated keeps the hold too, since it may be the
+// newest. The selected order is that newest valid answer, a Keep included; a pull request whose
+// newest answer is invalid has none, and its hold stands.
 func SelectPersonOrders(candidates []PersonOrderCandidate) (map[int]PersonOrder, []PersonOrderResult) {
-	selected := make(map[int]PersonOrder)
 	results := make([]PersonOrderResult, len(candidates))
+	newest := make(map[int]int)
+	undated := make(map[int]string)
 	for i, candidate := range candidates {
 		order, reason := parsePersonOrder(candidate)
 		results[i] = PersonOrderResult{Candidate: candidate, Order: order, AnswerEventID: candidate.AnswerEventID, Reason: reason}
-		if reason != "" {
+		if order.Number == 0 {
 			continue
 		}
-		previous, found := selected[order.Number]
+		if order.AnsweredAt.IsZero() {
+			undated[order.Number] = order.AskID
+			continue
+		}
+		j, found := newest[order.Number]
+		previous := results[j].Order
 		if !found || order.AnsweredAt.After(previous.AnsweredAt) ||
 			(order.AnsweredAt.Equal(previous.AnsweredAt) && order.AnswerEventID > previous.AnswerEventID) ||
 			(order.AnsweredAt.Equal(previous.AnsweredAt) && order.AnswerEventID == previous.AnswerEventID && order.AskID > previous.AskID) {
-			selected[order.Number] = order
+			newest[order.Number] = i
+		}
+	}
+	selected := make(map[int]PersonOrder)
+	for number, i := range newest {
+		if _, blocked := undated[number]; !blocked && results[i].Reason == "" {
+			selected[number] = results[i].Order
 		}
 	}
 	for i := range results {
 		result := &results[i]
-		if result.Reason == "" && selected[result.Order.Number].AskID != result.Order.AskID {
-			result.Reason = fmt.Sprintf("superseded by ask %s", selected[result.Order.Number].AskID)
+		number := result.Order.Number
+		if result.Reason != "" || number == 0 {
+			continue
+		}
+		if ask, blocked := undated[number]; blocked {
+			result.Reason = fmt.Sprintf("order ask %s of this pull request has an unreadable answer", ask)
+		} else if winner := results[newest[number]].Order.AskID; winner != result.Order.AskID {
+			result.Reason = fmt.Sprintf("superseded by ask %s", winner)
 		}
 	}
 	return selected, results
