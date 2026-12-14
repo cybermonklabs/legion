@@ -144,6 +144,26 @@ func keptVolume(t *testing.T) []sessions.Event {
 	return append(evs, sessions.NewTick(8), sessions.NewReleaseKept(9, issue1, arch))
 }
 
+// otherVolume is an admitted issue with no agent moved to backlog: its park saves vol-1 and releases
+// pod-1, and the release finds no pod, only vol-2.
+func otherVolume(t *testing.T) []sessions.Event {
+	t.Helper()
+	evs := []sessions.Event{
+		sessions.NewIssueFacts(1, sessions.IssueFacts{Issue: issue1, Status: sessions.Workflow, Rank: 1, Owners: []string{arch},
+			Pod: "pod-1"}),
+		sessions.NewPodSeen(1, sessions.PodSeen{Issue: issue1, Pod: "pod-1", PodUID: "uid-1", Volume: "vol-1"}),
+		sessions.NewAdmitted(2, issue1, 7),
+		sessions.NewIssueFacts(3, sessions.IssueFacts{Issue: issue1, Status: sessions.Backlog, Rank: 1, Owners: []string{arch},
+			Pod: "pod-1"}),
+	}
+	s := play(sessions.State{}, evs)
+	evs = append(evs, sessions.NewSaved(4, sessions.Saved{Effect: s.Issues[0].Op.Effect, OK: true,
+		Manifest: []sessions.SavedCopy{{Copy: "c1"}}}))
+	s = play(sessions.State{}, evs)
+	return append(evs, sessions.NewReleased(5, sessions.Released{Effect: s.Issues[0].Op.Effect, Outcome: sessions.ReleaseMoved,
+		Live: sessions.Target{Volume: "vol-2"}}))
+}
+
 func fixedCases() []fixedCase {
 	return []fixedCase{
 		{
@@ -323,6 +343,33 @@ func fixedCases() []fixedCase {
 				}
 			},
 		},
+		{
+			// B9: a good save covers only its own volume: the release of the saved pod finds only vol-2,
+			// which stays kept and is told as save:, not released.
+			name:   "b9-other-volume-kept",
+			events: otherVolume,
+			check: func(t *testing.T, s sessions.State, effects []sessions.Effect) {
+				var notices []string
+				var releases []sessions.Target
+				for _, e := range effects {
+					switch e.Kind {
+					case sessions.EffectTell:
+						notices = append(notices, e.Tell.Notice)
+					case sessions.EffectReleasePod:
+						releases = append(releases, e.PodWork.Target)
+					}
+				}
+				if want := []sessions.Target{{Pod: "pod-1", PodUID: "uid-1", Volume: "vol-1"}}; !slices.Equal(releases, want) {
+					t.Errorf("releases %v, want only the saved pod's %v", releases, want)
+				}
+				if want := []string{"save:" + issue1 + ":1"}; !slices.Equal(notices, want) {
+					t.Errorf("notices %v, want %v", notices, want)
+				}
+				if is := s.Issues[0]; is.Volume != "vol-2" || is.Op.Phase != sessions.PhaseDraining {
+					t.Errorf("the issue after the release finds vol-2: %+v, want vol-2 kept and the park draining", is)
+				}
+			},
+		},
 	}
 }
 
@@ -352,7 +399,7 @@ func TestStepAgreesWithLean_PlantedFault(t *testing.T) {
 	linked(t)
 	waitCase := admittedIssue(map[string][]sessions.Want{impl: {{Reason: sessions.ReasonStep, Ref: "T1"}}})
 	waitCase = append(waitCase, sessions.NewWaitDeclared(5, sessions.WaitDeclared{Wait: "w1", Agent: impl, Run: "r", For: 60_000}))
-	kept := keptVolume(t)
+	kept, other := keptVolume(t), otherVolume(t)
 	faults := []struct {
 		name   string
 		events []sessions.Event
@@ -406,8 +453,27 @@ func TestStepAgreesWithLean_PlantedFault(t *testing.T) {
 			event: len(kept) - 3,
 			field: ".State.Issues[0].Op.Phase",
 		},
+		{
+			// The rule of 4b10405e: after a good save, a release that finds only another volume releases it.
+			name:   "other-volume-released",
+			events: other,
+			step: func(l sessions.Limits, s sessions.State, e sessions.Event) (sessions.State, []sessions.Effect) {
+				next, fx := sessions.Step(l, s, e)
+				if e.Kind == sessions.EventReleased && e.Released.Outcome == sessions.ReleaseMoved && e.Released.Live.Pod == "" &&
+					e.Released.Live.Volume != "" {
+					for i := range next.Issues {
+						if next.Issues[i].Op.Kind != sessions.OpNone {
+							next.Issues[i].Op.Phase = sessions.PhaseReleasing
+						}
+					}
+				}
+				return next, fx
+			},
+			event: len(other) - 1,
+			field: ".State.Issues[0].Op.Phase",
+		},
 	}
-	for _, evs := range [][]sessions.Event{waitCase, kept} {
+	for _, evs := range [][]sessions.Event{waitCase, kept, other} {
 		if d, err := leancopy.Compare(leancopy.Copy, sessions.Step, sessions.Defaults(), sessions.State{}, evs); err != nil || d != nil {
 			t.Fatalf("the unchanged step differs from the copy: %v %v", d, err)
 		}
