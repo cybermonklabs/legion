@@ -1288,8 +1288,11 @@ func New(deps Deps) *Service {
 	// AnswerParkedNotApplied stays off, so the frame keeps the answer an unjudged apply gets.
 	srv.RelayIntegratedOnly = true
 	// A frame the room's list item repair wrote to, or whose deletion its guard narrowed, reaches
-	// every page, its sender included, as the room left it (installListItemRepair).
+	// every page, its sender included, as the room left it (installListItemRepair), and only once
+	// the commit is stored with the repair's record: no page receives a repair no row holds, and
+	// a commit whose store fails reaches no page. The same holds for a guarded landing's.
 	srv.RelayRewrittenApplies = true
+	srv.RelayRewrittenOnceStored = true
 	srv.CompactEvery = 200
 	// The rooms decode under the service's own cap (Service.maxPendingItems; see maxUpdateItems),
 	// which ygo reads as each room loads. It is also the most a room's peers can park in it, about

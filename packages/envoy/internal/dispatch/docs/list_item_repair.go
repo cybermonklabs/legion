@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/reearth/ygo/crdt"
+	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -22,10 +23,17 @@ import (
 // item, nested text and all, in every page that holds it. So every apply into a room that leaves
 // a list item so is repaired in its own transaction, before anything stores or relays it: an
 // empty paragraph goes in at the item's start, and every child keeps its Yjs item
-// (repairListItems). The repair is recorded with the row that stores it (doc_list_item_repairs),
-// and the record guards the item against a page that never saw the repair: such a page cleans the
-// item up as soon as it holds the merge, by deleting the item with each child it knows, which
+// (repairListItems). A history that already holds such an item is repaired as its room loads
+// (repairLoadedListItems). The repair is recorded with the row that stores it
+// (doc_list_item_repairs), and a commit that holds a repair reaches no page before that row is
+// stored. The record guards the item against a page that never saw the repair: such a page cleans
+// the item up as soon as it holds the merge, by deleting the item with each child it knows, which
 // cannot name the repair's paragraph, and that deletion is dropped (listItemRepairs.guard).
+
+// repairStoreTimeout bounds the store of a repair that rode in a stored commit, which waits for
+// the document's lock: a store that takes longer fails the room, which reloads and repairs the
+// item again at its load.
+const repairStoreTimeout = 30 * time.Second
 
 // listItemRepair is one repair: the item, the paragraph it inserted at the item's start, and the
 // IDs of the structs it wrote, the paragraph and its block ID.
@@ -36,8 +44,8 @@ type listItemRepair struct {
 
 // listItemRepairs is a room instance's record of its document's repaired items: each item's ID
 // and the IDs of the paragraphs repairs inserted in it, from the room's own repairs, its load
-// (readListItemRepairs) and its catch-ups (readCatchUp). An item whose deletion a page applied is
-// let go, since nothing deletes it again.
+// (readListItemRepairs) and its catch-ups (readCatchUp). A record is let go once its item is
+// deleted, or once none of its paragraphs is live (listItemRepairs.guard).
 type listItemRepairs struct {
 	mu    sync.Mutex
 	items map[crdt.ID][]crdt.ID
@@ -54,23 +62,35 @@ func (r *listItemRepairs) add(item, paragraph crdt.ID) {
 	}
 }
 
+func (r *listItemRepairs) addAll(repairs []listItemRepair) {
+	for _, repair := range repairs {
+		r.add(repair.item, repair.paragraph)
+	}
+}
+
 // pageApply is a page's apply in flight (onPeerUpdate): guarded is set when the delete filter
-// dropped its deletion of a repaired item.
+// dropped its deletion of a repaired item, keep is the judgement a reconnect's SyncStep2 is applied
+// under (judgeReconnect), nil for any other frame, and kept counts the items the keep rule kept.
 type pageApply struct {
 	guarded atomic.Bool
+	keep    *keepJudgement
+	kept    atomic.Int32
 }
 
 // installListItemRepair installs the room's repair (crdt.Doc.SetApplyRepair) and its guard
 // (crdt.Doc.SetDeleteFilter) after the room's trusted load, so neither sees the load's apply. The
 // repair runs for every remote apply that stands and changes a type: a page's frame, a catch-up
-// batch, the room's apply of a published write and a guarded landing.
+// batch, the room's apply of a published write and a guarded landing. A catch-up's records join
+// the room's inside the apply of the rows that hold their paragraphs, so the guard never judges a
+// record whose paragraph the room does not hold yet.
 func (s *Service) installListItemRepair(doc *crdt.Doc, rendering *roomRendering, repairs *listItemRepairs) {
 	fragment := rendering.fragment
 	doc.SetApplyRepair(func(txn *crdt.Transaction, view *crdt.ApplyView) error {
-		made := repairListItems(txn, view, fragment)
-		for _, repair := range made {
-			repairs.add(repair.item, repair.paragraph)
+		if catchUp, ok := txn.Origin.(*remoteUpdateOrigin); ok {
+			repairs.addAll(catchUp.records)
 		}
+		made := repairListItems(txn, view, fragment)
+		repairs.addAll(made)
 		rendering.noteRepairs(txn, made)
 		return nil
 	})
@@ -80,10 +100,25 @@ func (s *Service) installListItemRepair(doc *crdt.Doc, rendering *roomRendering,
 			return nil
 		}
 		drop := repairs.guard(view, deletes)
-		if apply, ok := value.(*pageApply); ok && drop != nil {
+		apply, ok := value.(*pageApply)
+		if !ok {
+			return drop
+		}
+		if drop != nil {
 			apply.guarded.Store(true)
 		}
-		return drop
+		if apply.keep == nil {
+			return drop
+		}
+		kept, items := repairs.keep(view, deletes, apply.keep)
+		if items == 0 {
+			return drop
+		}
+		apply.kept.Store(int32(items))
+		if drop == nil {
+			return kept
+		}
+		return crdt.MergeIDSets(drop, kept)
 	})
 }
 
@@ -99,14 +134,19 @@ func repairListItems(txn *crdt.Transaction, view *crdt.ApplyView, fragment *crdt
 		if !ok || item.NodeName != "list_item" || leadsWithParagraph(item) || !liveUnder(view, item, fragment) {
 			continue
 		}
-		paragraph := crdt.NewYXmlElement("paragraph")
-		paragraph.SetAttributeValue(txn, pmdoc.BlockIDAttr, pmdoc.MintBlockID())
-		item.InsertElement(txn, 0, paragraph)
+		paragraph := insertRepairParagraph(txn, item)
 		itemID, _ := view.ItemID(item)
 		paragraphID, _ := view.ItemID(paragraph)
 		made = append(made, listItemRepair{item: itemID, paragraph: paragraphID, structs: view.SubtreeIDs(paragraph)})
 	}
 	return made
+}
+
+func insertRepairParagraph(txn *crdt.Transaction, item *crdt.YXmlElement) *crdt.YXmlElement {
+	paragraph := crdt.NewYXmlElement("paragraph")
+	paragraph.SetAttributeValue(txn, pmdoc.BlockIDAttr, pmdoc.MintBlockID())
+	item.InsertElement(txn, 0, paragraph)
+	return paragraph
 }
 
 func leadsWithParagraph(item *crdt.YXmlElement) bool {
@@ -140,6 +180,11 @@ func liveUnder(view *crdt.ApplyView, node crdt.SharedType, fragment *crdt.YXmlFr
 // its deletion applies whole; a page that never saw the repair cannot name the paragraph, so its
 // deletion, a cleanup of the merged item or a deliberate deletion made before the repair reached
 // it, is dropped. The rest of the frame applies. Nil drops nothing.
+//
+// A record none of whose paragraphs is live guards nothing, and is let go: a page that deletes
+// such an item cannot name a live repair paragraph, whether a later edit deleted the paragraphs or
+// the history no longer holds them (the release before this one prunes rows without their
+// records). The item, should it lose its leading paragraph again, is repaired again.
 func (r *listItemRepairs) guard(view *crdt.ApplyView, deletes *crdt.IDSet) *crdt.IDSet {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -149,10 +194,7 @@ func (r *listItemRepairs) guard(view *crdt.ApplyView, deletes *crdt.IDSet) *crdt
 			continue
 		}
 		element, ok := view.TypeByID(item)
-		if !ok {
-			continue
-		}
-		if view.Deleted(element) {
+		if !ok || view.Deleted(element) || !slices.ContainsFunc(paragraphs, func(paragraph crdt.ID) bool { return liveType(view, paragraph) }) {
 			delete(r.items, item)
 			continue
 		}
@@ -168,6 +210,12 @@ func (r *listItemRepairs) guard(view *crdt.ApplyView, deletes *crdt.IDSet) *crdt
 	return drop
 }
 
+// liveType is whether the document holds a type at id that is not deleted.
+func liveType(view *crdt.ApplyView, id crdt.ID) bool {
+	held, ok := view.TypeByID(id)
+	return ok && !view.Deleted(held)
+}
+
 // deletedAbove is the items of the types above element that deletes names. Deleting one of them
 // would delete element with it.
 func deletedAbove(view *crdt.ApplyView, element crdt.SharedType, deletes *crdt.IDSet) *crdt.IDSet {
@@ -180,37 +228,143 @@ func deletedAbove(view *crdt.ApplyView, element crdt.SharedType, deletes *crdt.I
 	return above
 }
 
-// errRepairedItemGuarded is the cause a page's socket is closed with when the room dropped its
-// frame's deletion of a repaired item it never saw (listItemRepairs.guard). ygo reads CloseCode off
-// the cause and sends that close frame.
-var errRepairedItemGuarded error = repairedItemGuarded{}
+// keepCatchUpTimeout bounds the flush and catch-up a reconnect's SyncStep2 waits for before the
+// keep rule judges it (catchUpForKeep): a room that cannot catch up within it keeps the items it
+// would keep all the same, and never refuses the frame, which would loop while one process is
+// slow and leave the page's unrelated edits unstored.
+const keepCatchUpTimeout = 10 * time.Second
 
-type repairedItemGuarded struct{}
-
-func (repairedItemGuarded) Error() string {
-	return "the page deleted a repaired list item it never saw; it reads the document again"
+// keepJudgement is what a reconnect's SyncStep2 is judged under by the keep rule
+// (listItemRepairs.keep): candidates, the live list items the frame deletes, and whether the room
+// had caught up every update any process stored before the frame.
+type keepJudgement struct {
+	candidates []crdt.ID
+	caughtUp   bool
 }
 
-// CloseCode is the schema close, on which the page drops its copy of the document, reads it again
-// and shows the item, keeping its unsent edits.
-func (repairedItemGuarded) CloseCode() (int, string) {
-	return documentSchemaCloseCode, contracts.DocumentSchemaCloseReason
+// judgeReconnect prepares the keep rule's judgement of a reconnect's SyncStep2: a page that was
+// offline can hold a merged item that no repair reached, which y-prosemirror cleaned up by deleting
+// it, and send that cleanup with its own half of the merge in one frame, where no record of a
+// repair can name it. Only a frame that deletes a live list item is judged, after the room has
+// caught up (catchUpForKeep); every other frame answers nil at the cost of a decode of its delete
+// set.
+func (s *Service) judgeReconnect(info websocket.PeerUpdateInfo) *keepJudgement {
+	ids, err := crdt.ContentIDsFromUpdateV1(info.Update)
+	if err != nil || ids.Deletes.IsEmpty() {
+		return nil
+	}
+	fragment := s.fragmentOf(info.Doc)
+	var candidates []crdt.ID
+	info.Doc.View(func(view *crdt.ApplyView) {
+		walkListItems(view.XMLChildren(fragment), func(item *crdt.YXmlElement) {
+			if id, ok := view.ItemID(item); ok && ids.Deletes.HasID(id) {
+				candidates = append(candidates, id)
+			}
+		})
+	})
+	if len(candidates) == 0 {
+		return nil
+	}
+	return &keepJudgement{candidates: candidates, caughtUp: s.catchUpForKeep(info.Room, info.Doc)}
 }
 
-// closeGuardedPage closes the socket of a page whose frame the room took without its deletion of a
-// repaired item. The frame stood, so ygo ignores a refusal the hook returns; the socket's own
-// context is cancelled instead, as a re-check closes one.
-func (s *Service) closeGuardedPage(info websocket.PeerUpdateInfo) {
-	if info.Context == nil {
-		return
+// catchUpForKeep asks every other process that holds room to store its updates, catches the room
+// up to the stored head, and reports whether the room then holds every update any process applied
+// before the frame: an unanswered flush, a failed read, or a catch-up that does not finish within
+// keepCatchUpTimeout is not caught up.
+func (s *Service) catchUpForKeep(room string, live *crdt.Doc) bool {
+	ctx, cancel := s.clock.WithTimeout(context.Background(), keepCatchUpTimeout)
+	defer cancel()
+	rooms, err := s.store.Pool.Rooms()
+	if err != nil {
+		return false
 	}
-	connection, ok := info.Context.Value(connectionContextKey{}).(*connectionState)
-	if !ok || connection == nil || connection.admission == nil {
-		return
+	if _, _, unanswered, err := s.roomQueries.askMembers(ctx, rooms, room, roomQueryFlush); err != nil || len(unanswered) > 0 {
+		return false
 	}
-	s.log().Info("dispatch: close a page whose update deleted a repaired list item it never saw; the page reads the document again",
-		"room", info.Room, "connection", connection.id)
-	connection.admission.cancel(errRepairedItemGuarded)
+	outcome, err := s.catchUpRoom(ctx, rooms, room, live)
+	return err == nil && (outcome == catchUpCurrent || outcome == catchUpApplied)
+}
+
+// keep is what the room keeps back of a reconnect's SyncStep2 under the keep rule, with how many
+// items it keeps. A list item is kept when the frame deletes it together with every leading
+// paragraph it still holds (its paragraphs before its first child of another type), no repair
+// record names a paragraph of it that is live and that the frame does not delete, and another
+// child of the item was deleted before the frame: the other half of the merge the page cleaned up.
+// A room that could not catch up may lack that other half, and keeps such an item all the same.
+// What is kept back is the deletion of the item, of the types above it that the frame deletes, and
+// of everything under the item but those leading paragraphs: their deletion applies, and the repair
+// gives the item a leading paragraph of its own in the same apply. A deliberate deletion of such a
+// whole item in such a frame comes back too, and the person deletes it again.
+func (r *listItemRepairs) keep(view *crdt.ApplyView, deletes *crdt.IDSet, judged *keepJudgement) (*crdt.IDSet, int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	drop := crdt.NewIDSet()
+	kept := 0
+	for _, id := range judged.candidates {
+		held, _ := view.TypeByID(id)
+		item, ok := held.(*crdt.YXmlElement)
+		if !ok || view.Deleted(item) || !deletes.HasID(id) {
+			continue
+		}
+		if slices.ContainsFunc(r.items[id], func(paragraph crdt.ID) bool { return liveType(view, paragraph) && !deletes.HasID(paragraph) }) {
+			continue
+		}
+		leading := leadingParagraphs(view, item)
+		if len(leading) == 0 || slices.ContainsFunc(leading, func(paragraph *crdt.YXmlElement) bool {
+			paragraphID, _ := view.ItemID(paragraph)
+			return !deletes.HasID(paragraphID)
+		}) {
+			continue
+		}
+		if judged.caughtUp && len(view.DeletedChildren(item)) == 0 {
+			continue
+		}
+		keptBack := crdt.IntersectIDSets(deletes, view.SubtreeIDs(item))
+		for _, paragraph := range leading {
+			keptBack = crdt.ExcludeIDSet(keptBack, view.SubtreeIDs(paragraph))
+		}
+		drop = crdt.MergeIDSets(drop, keptBack, deletedAbove(view, item, deletes))
+		kept++
+	}
+	return drop, kept
+}
+
+// leadingParagraphs is item's live children before its first child of another type.
+func leadingParagraphs(view *crdt.ApplyView, item *crdt.YXmlElement) []*crdt.YXmlElement {
+	var leading []*crdt.YXmlElement
+	for _, child := range view.XMLChildren(item) {
+		paragraph, ok := child.(*crdt.YXmlElement)
+		if !ok || paragraph.NodeName != "paragraph" {
+			break
+		}
+		leading = append(leading, paragraph)
+	}
+	return leading
+}
+
+// closeNarrowedPage closes, with the schema close, the socket of a page whose frame the room took
+// without its deletion of a list item - a repaired item it never saw (listItemRepairs.guard), or
+// one the keep rule kept (listItemRepairs.keep) - so the page reads the document again and shows
+// the item, keeping its unsent edits. The frame stood, so ygo ignores a refusal the hook returns;
+// ClosePeer sends the close after the frame's answer, which has the page drop the edit rather than
+// send the deletion again on its next connection. The lines it logs name no text of the document.
+func (s *Service) closeNarrowedPage(info websocket.PeerUpdateInfo, apply *pageApply) {
+	var connection uint64
+	if info.Context != nil {
+		if state, ok := info.Context.Value(connectionContextKey{}).(*connectionState); ok && state != nil {
+			connection = state.id
+		}
+	}
+	if kept := apply.kept.Load(); kept > 0 {
+		s.log().Info("dispatch: keep a list item a reconnecting page deleted with its leading paragraphs; the page reads the document again",
+			"room", info.Room, "connection", connection, "items", kept, "caught_up", apply.keep.caughtUp)
+	}
+	if apply.guarded.Load() {
+		s.log().Info("dispatch: close a page whose update deleted a repaired list item it never saw; the page reads the document again",
+			"room", info.Room, "connection", connection)
+	}
+	s.srv.ClosePeer(info.Origin, documentSchemaCloseCode, contracts.DocumentSchemaCloseReason)
 }
 
 // insertListItemRepairsStatement records the repairs one stored row holds, with the row's version.
@@ -290,41 +444,35 @@ func repairStructs(repairs []listItemRepair) map[crdt.ClientID][]crdt.ClockRange
 	return ranges
 }
 
-// repairWait is where the writer of a stored commit - a catch-up, a published write - learns
-// whether the room stored the repair that rode in its commit (queueRepairOfStoredCommit), set by
-// the commit's drain before the writer's apply returns.
+// repairWait is where the writer of a stored commit - a catch-up, a published write - finds the
+// repair that rode in its commit, which the commit's drain queued for the room's persistence
+// before the writer's apply returned (queueRepairOfStoredCommit).
 type repairWait struct {
-	result atomic.Pointer[chan bool]
+	queued atomic.Pointer[queuedRepair]
 }
 
-// stored waits for the room's store of the repair the commit held, and reports whether the room
-// stored it: true for a commit that held none.
-func (w *repairWait) stored() bool {
-	result := w.result.Load()
-	if result == nil {
-		return true
-	}
-	return <-*result
+// queuedRepair is a stored commit's repair as its room queued it: the bytes its class is queued
+// under, or failed where cutting it from the commit failed the room.
+type queuedRepair struct {
+	update []byte
+	failed bool
+}
+
+// held is whether the writer's commit held a repair.
+func (w *repairWait) held() bool {
+	return w.queued.Load() != nil
 }
 
 // queueRepairOfStoredCommit queues the repairs of a commit whose own update is stored already - a
 // catch-up's batch, a published write - as an update of the room instance's own: the repair's
 // structs, cut from the commit, at the commit's position, stored by the room's persistence as a
-// page's update is, with the records in the same transaction, and answers on wait whether it was
-// stored. ygo hands the room's persistence the commit alone, whose class is stored, so the room's
-// persistence is handed the repair here, on a goroutine of its own: a catch-up can run under a
-// settlement that holds the document's advisory lock, which the append waits for, and that
-// settlement stores the repair itself when it flushes the room. The writer relays the commit only
-// once the repair is stored (catchUpRoom, publishLiveUpdate), unless a settlement's transaction
-// stores it; an append that fails fails the room, as for any of its updates, and the room reloads
-// from the store having relayed nothing of the repair.
+// page's update is, with the records in the same transaction (relayOnceRepairStored). ygo hands
+// the room's persistence the commit alone, whose class is stored.
 func (s *Service) queueRepairOfStoredCommit(room string, instance *roomInstance, logged crdt.LoggedUpdate, seq uint64, repairs []listItemRepair, wait *repairWait) {
-	result := make(chan bool, 1)
-	wait.result.Store(&result)
 	_, cut, err := crdt.CutUpdateV1(logged.Update, repairStructs(repairs))
 	if err != nil {
 		s.failRoom(room, fmt.Errorf("cut a list item repair from the commit it rode in: %w", err))
-		result <- false
+		wait.queued.Store(&queuedRepair{failed: true})
 		return
 	}
 	class := documentUpdateClass{
@@ -339,17 +487,96 @@ func (s *Service) queueRepairOfStoredCommit(room string, instance *roomInstance,
 	}
 	queued := s.queueUpdateClass(room, cut, class, false)
 	instance.listUnstored(queued)
-	if !s.admit(&s.repairStores) {
-		result <- false
+	wait.queued.Store(&queuedRepair{update: queued.update})
+}
+
+// relayOnceRepairStored stores the repair a stored commit held (wait), with its record, and runs
+// relay, the commit's relay to room's pages, only once it is stored, so no page receives a repair
+// no row holds. It stores on a goroutine of its own and returns at once: the writer can hold the
+// room's catch-up mutex, which a settlement that holds the document's lock waits for, and the
+// append waits for that lock. The append is bounded (repairStoreTimeout), and one that fails fails
+// the room, as any failed append of the room's does, which relays nothing of the commit and
+// reloads from the store, repairing the item at its load (repairLoadedListItems).
+func (s *Service) relayOnceRepairStored(room string, wait *repairWait, relay func()) {
+	queued := wait.queued.Load()
+	if queued == nil || queued.failed || !s.admit(&s.repairStores) {
 		return
 	}
 	go func() {
 		defer s.repairStores.Done()
-		// The writer waits for this append before it relays, so the append lingers for nothing.
+		ctx, cancel := context.WithTimeout(context.Background(), repairStoreTimeout)
+		defer cancel()
+		// The commit's relay waits for this append, so the append lingers for nothing.
 		asked := s.askRoomAppends(room)
 		defer asked()
 		adapter := &servicePersistenceAdapter{store: s.persistence, service: s}
-		stored, _ := adapter.StoreUpdateStored(context.Background(), room, queued.update)
-		result <- stored
+		if stored, _ := adapter.StoreUpdateStored(ctx, room, queued.update); stored {
+			relay()
+		}
 	}()
+}
+
+// repairLoadedListItems repairs, in doc as room's load decoded it, each live list item that does
+// not start with a paragraph, and stores the repair with its record before the room serves any
+// page: a history an earlier build stored, or one whose repair's store failed, can hold such an
+// item, which no page can build. It answers the version the repair is stored at and the repairs,
+// and 0 when doc holds no such item. The repair is written before the room's observers exist, so
+// nothing else stores or relays it, and a repair that cannot be stored refuses the load, so no
+// page reads the item without it.
+func (s *Service) repairLoadedListItems(ctx context.Context, room string, doc *crdt.Doc) (persistence.Version, []listItemRepair, error) {
+	var broken []*crdt.YXmlElement
+	walkListItems(doc.GetXmlFragment(fragmentName).Children(), func(item *crdt.YXmlElement) {
+		if !leadsWithParagraph(item) {
+			broken = append(broken, item)
+		}
+	})
+	if len(broken) == 0 {
+		return 0, nil, nil
+	}
+	var update []byte
+	unsubscribe := doc.OnUpdate(func(committed []byte, _ any) {
+		update = append([]byte(nil), committed...)
+	})
+	paragraphs := make([]*crdt.YXmlElement, len(broken))
+	doc.Transact(func(txn *crdt.Transaction) {
+		for index, item := range broken {
+			paragraphs[index] = insertRepairParagraph(txn, item)
+		}
+	})
+	unsubscribe()
+	repairs := make([]listItemRepair, len(broken))
+	doc.View(func(view *crdt.ApplyView) {
+		for index, item := range broken {
+			repairs[index].item, _ = view.ItemID(item)
+			repairs[index].paragraph, _ = view.ItemID(paragraphs[index])
+		}
+	})
+	ctx, cancel := context.WithTimeout(ctx, repairStoreTimeout)
+	defer cancel()
+	version, err := s.persistence.AppendUpdatesWithCredit(ctx, room, []BrowserUpdate{{
+		Update:         update,
+		ContentChanged: true,
+		Observed:       time.Now(),
+		repairs:        repairs,
+	}})
+	if err != nil {
+		return 0, nil, fmt.Errorf("store the repair of the list items the document's stored history left with no leading paragraph: %w", err)
+	}
+	s.log().Info("dispatch: repaired list items the document's stored history left with no leading paragraph",
+		"room", room, "items", len(repairs), "version", version)
+	return version, repairs, nil
+}
+
+// walkListItems calls visit for each list item under nodes, outermost first.
+func walkListItems(nodes []crdt.XMLNode, visit func(item *crdt.YXmlElement)) {
+	for _, node := range nodes {
+		element, ok := node.(*crdt.YXmlElement)
+		if !ok {
+			continue
+		}
+		if element.NodeName == "list_item" {
+			visit(element)
+		}
+		walkListItems(element.Children(), visit)
+	}
 }

@@ -1,13 +1,16 @@
 kind: Changed
 body: |-
   Dispatch pins ygo at the fork member `sjawhar/ygo`
-  `v1.55.1-sami.14.0.20261214215607-63ea11182f5f` in place of `cybermonklabs/ygo`
-  `v1.55.1-legion.18`. The member holds every capability of `v1.55.1-legion.20` and adds three
+  `v1.55.1-sami.14.0.20261214224959-cb524974dc86` in place of `cybermonklabs/ygo`
+  `v1.55.1-legion.18`. The member holds every capability of `v1.55.1-legion.20` and adds these
   opt-in APIs: a repair that writes in a remote apply's own transaction
-  (`crdt.Doc.SetApplyRepair`), a filter of a remote update's delete set
-  (`crdt.Doc.SetDeleteFilter`), and `websocket.Server.RelayRewrittenApplies`, which, with
+  (`crdt.Doc.SetApplyRepair`); a filter of a remote update's delete set
+  (`crdt.Doc.SetDeleteFilter`), with a view of the deleted children of a type
+  (`crdt.ApplyView.DeletedChildren`); `websocket.Server.RelayRewrittenApplies`, which, with
   `RelayIntegratedOnly`, sends a page's update that a repair wrote to, or a filter narrowed, to
-  every peer, its sender included.
+  every peer, its sender included; `websocket.Server.RelayRewrittenOnceStored`, which holds that
+  relay, and a guarded landing's (`crdt.GuardedLanding.Rewritten`), until the commit is stored;
+  and the frame's message type in `websocket.PeerUpdateInfo.MessageType`.
 time: 2026-12-14T20:50:28Z
 custom:
     Issue: ygo-apply-repair

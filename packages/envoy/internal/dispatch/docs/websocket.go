@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"github.com/reearth/ygo/crdt"
+	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
+	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -809,6 +811,22 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 			rendered.rendering, renderErr = layoutRenderingOf(rendered.tree)
 		}
 	}
+	// A history that holds a list item left with no leading paragraph renders outside the schema:
+	// the load repairs the item and stores the repair before anything reads the document
+	// (repairLoadedListItems), and renders the repaired document.
+	var repairedAt persistence.Version
+	var loadRepairs []listItemRepair
+	if errors.Is(renderErr, ErrDocOutsideSchema) {
+		if repairedAt, loadRepairs, err = s.repairLoadedListItems(ctx, room, doc); err != nil {
+			return err
+		}
+		if repairedAt != 0 {
+			rendered.tree, renderErr = treeOf(doc)
+			if renderErr == nil {
+				rendered.rendering, renderErr = layoutRenderingOf(rendered.tree)
+			}
+		}
+	}
 	var askBlocks map[string]struct{}
 	switch {
 	case errors.Is(renderErr, ErrDocOutsideSchema):
@@ -923,8 +941,13 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	// classifies each commit is armed last, below, once everything a commit reaches is in place.
 	rendering := s.keepRendering(room, doc, doc.OpenUpdateLog(), rendered.rendering, rendered.tree, renderErr)
 	instance := s.keepInstance(room, doc, counted, retired, deletes)
-	for _, repair := range repaired {
-		instance.repairs.add(repair.item, repair.paragraph)
+	instance.repairs.addAll(repaired)
+	instance.repairs.addAll(loadRepairs)
+	if repairedAt != 0 {
+		// The load stored its repair outside the room's persistence, so the room takes that
+		// version here, as it takes a published write's.
+		instance.hold.add(int64(repairedAt))
+		advanceRoomCursor(&instance.cursor, repairedAt)
 	}
 	rendering.cursor = &instance.cursor
 	rendering.classify = func(logged crdt.LoggedUpdate, seq uint64, contentChanged bool, asks map[string]struct{}) (bool, bool, bool) {
@@ -1022,13 +1045,17 @@ func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error
 	// done, does not leave the origin, a peer with its connection, in pageApplies for the life of
 	// the process.
 	applied := &pageApply{}
+	// A reconnect's SyncStep2 alone is judged by the keep rule, once the room has caught up.
+	if info.MessageType == ygsync.MsgSyncStep2 {
+		applied.keep = s.judgeReconnect(info)
+	}
 	s.pageApplies.Store(info.Origin, applied)
 	defer s.pageApplies.Delete(info.Origin)
 	err := apply()
 	s.storeParked(info.Room)
-	// A frame the guard narrowed stood; its page is closed so it reads the item it never saw.
-	if err == nil && applied.guarded.Load() {
-		s.closeGuardedPage(info)
+	// A frame the room narrowed stood; its page is closed so it reads the item it deleted.
+	if err == nil && (applied.guarded.Load() || applied.kept.Load() > 0) {
+		s.closeNarrowedPage(info, applied)
 	}
 	return s.refusePageUpdate(info, err)
 }
@@ -1275,8 +1302,8 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 	if published && origin.shadow != nil {
 		s.reachShadow(room, origin.shadow, &instance.cursor, seq)
 	}
-	// The stored commit's repair is the room's own to store, and its writer waits for that store
-	// before it relays the commit (queueRepairOfStoredCommit).
+	// The stored commit's repair is the room's own to store, and its writer relays the commit
+	// only once that store is done (queueRepairOfStoredCommit, relayOnceRepairStored).
 	if published && len(repairs) > 0 {
 		s.queueRepairOfStoredCommit(room, instance, logged, seq, repairs, &origin.repair)
 	} else if catchUp, ok := logged.Origin.(*remoteUpdateOrigin); ok && len(repairs) > 0 {

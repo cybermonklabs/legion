@@ -517,7 +517,25 @@ func (c *processHeaderConn) Write(p []byte) (int, error) {
 // document and makes no query of the stored history (heldTree). A cold socket offers the state it
 // read, and what it rendered of it, to the room's load (offerPreload), and withdraw is what the
 // socket's end runs to take that offer back.
+//
+// A stored history that holds a list item left with no leading paragraph is outside the schema
+// only until its room loads, which repairs and stores it (repairLoadedListItems). So a cold read
+// outside the schema loads the room and judges the socket again by the verdict that load reached;
+// a resident room's verdict already stands after its load's repair.
 func (s *Service) admitDocument(ctx context.Context, room string) (withdraw func(), documentSince int, err error) {
+	withdraw, documentSince, err = s.admitDocumentAsRead(ctx, room)
+	if !errors.Is(err, ErrDocOutsideSchema) || s.srv.GetDoc(room) != nil {
+		return withdraw, documentSince, err
+	}
+	if err := s.warmLiveDocument(ctx, room); err != nil {
+		return nil, 0, err
+	}
+	return s.admitDocumentAsRead(ctx, room)
+}
+
+// admitDocumentAsRead is admitDocument's judgement of room's document as it is resident or stored
+// now.
+func (s *Service) admitDocumentAsRead(ctx context.Context, room string) (withdraw func(), documentSince int, err error) {
 	verdict, err := s.residentVerdict(ctx, room)
 	if err != nil {
 		return nil, 0, err
