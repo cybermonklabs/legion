@@ -125,7 +125,7 @@ env:
     --patch-path scripts/go-third-party-notices.sh --patch-path scripts/assemble-third-party-notices.sh
     --patch-path .github/go-release-targets.json
     -- packages/daemon/ packages/daemon/internal/prompts/roles/
-    packages/envoy/awsbody/ packages/envoy/cievidence/ packages/envoy/cipheraddr/ packages/envoy/cipherclient/ packages/envoy/dispatchblocks/
+    packages/envoy/awsbody/ packages/envoy/cievidence/ packages/envoy/cipheraddr/ packages/envoy/cipherclient/ packages/envoy/consumernames/ packages/envoy/dispatchblocks/
     packages/envoy/dispatchbody/ packages/envoy/fileerr/ packages/envoy/githubrate/ packages/envoy/httpoutage/
     packages/envoy/internal/bus/ packages/envoy/internal/buildversion/
     packages/envoy/internal/cipher/oauthwire/ packages/envoy/internal/cipherclient/
@@ -140,7 +140,7 @@ env:
     packages/envoy/listenfd/
     packages/envoy/migrationid/ packages/envoy/natsconn/ packages/envoy/natscred/ packages/envoy/natsgrant/ packages/envoy/natsurl/ packages/envoy/natsversion/ packages/envoy/pgdsn/ packages/envoy/programfile/
     packages/envoy/roleholder/
-    packages/envoy/sessiontiming/ packages/envoy/steprecord/ packages/envoy/subjectforms/ packages/envoy/tlsalert/ packages/envoy/tlstimeout/
+    packages/envoy/sessiontiming/ packages/envoy/steprecord/ packages/envoy/subjectforms/ packages/envoy/tlsalert/ packages/envoy/tlstimeout/ packages/envoy/topology/
     packages/envoy/go.mod packages/envoy/go.sum packages/envoy/infra/go.mod packages/envoy/infra/go.sum
     tools/go.mod tools/go.sum go.work go.work.sum
     tools/moves/cmd/ tools/moves/internal/
