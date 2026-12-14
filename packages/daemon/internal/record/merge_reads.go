@@ -100,7 +100,7 @@ func (s *Postgres) CancelMergeRead(ctx context.Context, tx pgx.Tx, issue string)
 // candidate or stopped after its third failed attempt (MergeReadStateUnread, MergeReadStateStopped),
 // by issue.
 func (s *Postgres) UnreadMergeReads(ctx context.Context, tx pgx.Tx, project string) ([]PendingMergeRead, error) {
-	rows, err := tx.Query(ctx, `select id, payload from outbox where kind = $1 and split_part(issue, '-', 1) = $2
+	rows, err := tx.Query(ctx, `select id, payload from outbox where kind = $1 and project = $2
 		and payload->'progress'->>'state' = any($3) order by issue, id`,
 		string(OutboxKindMergeRead), project, []string{MergeReadStateUnread, MergeReadStateStopped})
 	if err != nil {
