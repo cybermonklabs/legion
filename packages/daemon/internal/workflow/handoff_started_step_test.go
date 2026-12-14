@@ -16,7 +16,7 @@ import (
 
 func TestOnlyAStartedStepOfThisRunCanReportALeftPhase(t *testing.T) {
 	t.Parallel()
-	for _, which := range []string{"no entry", "entry without task", "started", "empty token", "missing record", "cleared issue", "cleared tree"} {
+	for _, which := range []string{"no entry", "entry without task", "started", "empty token", "no report", "cleared issue", "cleared tree"} {
 		t.Run(which, func(t *testing.T) {
 			pool := migratedPool(t)
 			engine := testEngine(config.DesignGateRootIssues, nil)
@@ -50,7 +50,7 @@ func TestOnlyAStartedStepOfThisRunCanReportALeftPhase(t *testing.T) {
 			if which == "empty token" {
 				fact.Claim = ""
 			}
-			if which == "missing record" {
+			if which == "no report" {
 				fact.HandoffRecord, fact.HandoffVersion = "", 0
 			}
 			before := reportedOf(t, pool, engine, issue.Key, claim.RoleTester, false)
@@ -60,12 +60,13 @@ func TestOnlyAStartedStepOfThisRunCanReportALeftPhase(t *testing.T) {
 			if which == "started" {
 				want = ""
 			}
-			if which == "missing record" {
-				want = "HANDOFF_RECORD_REQUIRED"
+			status := 409
+			if which == "no report" {
+				want, status = "HANDOFF_REPORT_REQUIRED", 400
 			}
 			if want != "" {
-				if result.Refusal == nil || result.Refusal.Status != 409 || result.Refusal.Code != want {
-					t.Fatalf("result = %+v, want 409 %s", result.Refusal, want)
+				if result.Refusal == nil || result.Refusal.Status != status || result.Refusal.Code != want {
+					t.Fatalf("result = %+v, want %d %s", result.Refusal, status, want)
 				}
 				if after := reportedOf(t, pool, engine, issue.Key, claim.RoleTester, false); !reflect.DeepEqual(after, before) {
 					t.Fatalf("refused report changed records:\nbefore %+v\nafter %+v", before, after)

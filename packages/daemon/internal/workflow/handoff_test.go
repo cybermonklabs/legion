@@ -90,9 +90,10 @@ func TestTheHandoffWriterOfEachPhaseIsTheRoleTheWorkflowStartsOnIt(t *testing.T)
 
 // A completion the workflow does not act on is refused, not answered as though it applied: a role
 // the daemon has never started on the issue - no claim of its own, and no handoff on its row -
-// reporting a phase of it, and a file-backed phase's completion that names no handoff record. A
-// role the issue has moved on without is the other case, and its completion is recorded instead
-// (engine's leftItsPhase).
+// reporting a phase of it, and a file-backed phase's completion that carries no report, so names
+// no record the route wrote, which is refused unspent so the same completion with its report
+// applies. A role the issue has moved on without is the other case, and its completion is
+// recorded instead (engine's leftItsPhase).
 func TestIgnoredCompletionsAreRefused(t *testing.T) {
 	t.Parallel()
 	// Each completion carries the claim of the worker the seed's runs name (seedAt), so it is
@@ -102,17 +103,19 @@ func TestIgnoredCompletionsAreRefused(t *testing.T) {
 		name    string
 		current phase.Phase
 		fact    intake.HandoffComplete
+		status  int
 		code    string
+		unspent bool
 	}{
 		{
 			name: "role no longer owns the phase", current: phase.Testing,
-			fact: intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, Commit: "late", HandoffRecord: "implement-late", HandoffVersion: 3},
-			code: "HANDOFF_NOT_CURRENT_PHASE",
+			fact:   intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, Commit: "late", HandoffRecord: "implement-late", HandoffVersion: 3},
+			status: 409, code: "HANDOFF_NOT_CURRENT_PHASE",
 		},
 		{
-			name: "tester naming no handoff record", current: phase.Testing,
-			fact: intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: tester, Verdict: "pass"},
-			code: "HANDOFF_RECORD_REQUIRED",
+			name: "tester carrying no report", current: phase.Testing,
+			fact:   intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: tester, Verdict: "pass"},
+			status: 400, code: "HANDOFF_REPORT_REQUIRED", unspent: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -123,8 +126,8 @@ func TestIgnoredCompletionsAreRefused(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ApplyFact: %v", err)
 			}
-			if result.Refusal == nil || result.Refusal.Status != 409 || result.Refusal.Code != tc.code {
-				t.Fatalf("refusal = %+v, want 409 %s", result.Refusal, tc.code)
+			if result.Refusal == nil || result.Refusal.Status != tc.status || result.Refusal.Code != tc.code || result.Unspent != tc.unspent {
+				t.Fatalf("refusal = %+v, unspent %t; want %d %s, unspent %t", result.Refusal, result.Unspent, tc.status, tc.code, tc.unspent)
 			}
 			assertPhase(t, pool, tc.current)
 			assertOutboxKinds(t, pool, []string{})
@@ -267,52 +270,11 @@ func TestAnApprovalBeforeTheChecksSettleAdvancesWithoutThem(t *testing.T) {
 	assertPhase(t, pool, phase.Accepting)
 }
 
-// A file-backed phase's completion names the Dispatch handoff record the role wrote for it. When a
-// role names, in a later phase, the record it named before, it wrote no handoff since its previous
-// phase ended: the completion is refused, whatever commit it reports. A new record is a new
-// handoff even at the commit the role reported before.
-func TestAHandoffMustBeNewSinceTheRolesPreviousPhase(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	ctx := context.Background()
-	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head", Failing: []string{}})
-	engine := testEngine(config.DesignGateRootIssues, nil)
-	implementer, tester := wakeTokenOf(t, "LEGION-208", claim.RoleImplementer), wakeTokenOf(t, "LEGION-208", claim.RoleTester)
-	complete := func(eventID string, fact intake.HandoffComplete) *intake.Refusal {
-		t.Helper()
-		result, err := intake.ApplyFact(ctx, pool, "api", eventID, fact, engine, admissionStub{})
-		if err != nil {
-			t.Fatalf("ApplyFact %s: %v", eventID, err)
-		}
-		return result.Refusal
-	}
-	if refusal := complete("implement-0", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, Commit: "head", HandoffRecord: "implement-record-0", HandoffVersion: 1}); refusal != nil {
-		t.Fatalf("round 0 refused: %+v", *refusal)
-	}
-	assertPhase(t, pool, phase.Testing)
-	if refusal := complete("test-0", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: tester, Verdict: "fail", HandoffRecord: "test-record-0", HandoffVersion: 1}); refusal != nil {
-		t.Fatalf("tester refused: %+v", *refusal)
-	}
-	assertPhase(t, pool, phase.Implementing)
-
-	refusal := complete("implement-1-stale", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, Commit: "head-2", HandoffRecord: "implement-record-0", HandoffVersion: 1})
-	if refusal == nil || refusal.Status != 409 || refusal.Code != "HANDOFF_NOT_NEW" || !strings.Contains(refusal.Message, "handoff record implement-record-0") {
-		t.Fatalf("round 1 naming round 0's record = %+v, want 409 HANDOFF_NOT_NEW naming the record", refusal)
-	}
-	assertPhase(t, pool, phase.Implementing)
-	if refusal := complete("implement-1", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, Commit: "head", HandoffRecord: "implement-record-1", HandoffVersion: 2}); refusal != nil {
-		t.Fatalf("round 1 with its own record, at round 0's commit, refused: %+v", *refusal)
-	}
-	assertPhase(t, pool, phase.Testing)
-}
-
 // toSecondReviewRound takes LEGION-208, seeded in its first review round (seedReviewOf at head),
 // through that round by record — its reviewer's request for changes and completion — and through
 // implementing and testing, each completed by record, into its second review round, whose reviewer
 // has not completed. The implementer's push to head-2 arrives with its synchronize, so no head run
-// holds a red at head-2. The reviewer's row then holds no handoff record, and keeps the first
-// round's as the record it last named.
+// holds a red at head-2. The reviewer's row then holds no handoff record, report or session.
 func toSecondReviewRound(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	t.Helper()
 	applyRefusingNothing(t, pool, engine,
@@ -350,11 +312,10 @@ func phaseRowOf(t *testing.T, pool *pgxpool.Pool, role claim.Role) record.PhaseR
 }
 
 // A reviewer whose first round completed by record starts its second round not completed: the
-// record its first completion named is cleared with the round, so a completion naming it again is
-// no completion of this round (HANDOFF_NOT_NEW), and the round's own record is what its second
-// completion names. The push to head-2 took GitHub's answer with it, as every head move does, so
-// the approval of head-2 waits on the daemon's read of the merge state for that head and the
-// round ends there rather than at either completion.
+// record its first completion named is cleared with the round, and the round's own record is what
+// its second completion names. The push to head-2 took GitHub's answer with it, as every head move
+// does, so the approval of head-2 waits on the daemon's read of the merge state for that head and
+// the round ends there rather than at either completion.
 func TestASecondReviewRoundIsNotCompletedByTheFirstRoundsRecord(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -363,12 +324,6 @@ func TestASecondReviewRoundIsNotCompletedByTheFirstRoundsRecord(t *testing.T) {
 	toSecondReviewRound(t, pool, engine)
 	applyRefusingNothing(t, pool, engine,
 		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headTwo, HeadSHA: headTwo, Author: testReviewApp, Body: reviewBody("ship it", headTwo)})
-	assertPhase(t, pool, phase.Reviewing)
-	result, err := intake.ApplyFact(t.Context(), pool, "api", "review-2-stale", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer,
-		Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1}, engine, admissionStub{})
-	if err != nil || result.Refusal == nil || result.Refusal.Code != "HANDOFF_NOT_NEW" {
-		t.Fatalf("round 2's completion naming round 1's record = %+v, %v; want HANDOFF_NOT_NEW", result.Refusal, err)
-	}
 	assertPhase(t, pool, phase.Reviewing)
 	applyRefusingNothing(t, pool, engine,
 		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-2", HandoffVersion: 2})
@@ -382,9 +337,8 @@ func TestASecondReviewRoundIsNotCompletedByTheFirstRoundsRecord(t *testing.T) {
 	assertPhase(t, pool, phase.Accepting)
 }
 
-// A tester whose first run completed by record is started again not completed: the record is
-// cleared with the run, and the record it last named is kept, so its next completion must name a
-// new one.
+// A tester whose first run completed by record is started again not completed: the record, its
+// report and its session are cleared with the run.
 func TestARerunTesterIsNotCompletedByItsLastRunsRecord(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

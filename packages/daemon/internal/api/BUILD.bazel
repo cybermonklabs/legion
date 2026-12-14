@@ -87,6 +87,7 @@ go_library(
         "contract_20261211120656_retired-activity.go",
         "contract_20261213110235_review-assignment.go",
         "contract_20261214072435_declared-wait-line.go",
+        "contract_20261214075937_one-call-completion.go",
         "contracts.go",
         "controller.go",
         "controller_notice.go",
