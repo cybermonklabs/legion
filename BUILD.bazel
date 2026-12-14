@@ -725,6 +725,8 @@ filegroup(
         "//packages/daemon/internal/controller:all_files",
         "//packages/daemon/internal/core:all_files",
         "//packages/daemon/internal/core/coretest:all_files",
+        "//packages/daemon/internal/core/daemon:all_files",
+        "//packages/daemon/internal/core/daemon/leancopy:all_files",
         "//packages/daemon/internal/core/delivery:all_files",
         "//packages/daemon/internal/core/lean:all_files",
         "//packages/daemon/internal/core/leancodec:all_files",
