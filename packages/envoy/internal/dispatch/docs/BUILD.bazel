@@ -467,6 +467,7 @@ go_test(
         "version_line_feeds_test.go",
         "version_listings_test.go",
         "version_reads_test.go",
+        "version_sums_test.go",
         "waits_on_person_test.go",
         "websocket_test.go",
         "write_corpus_reads_test.go",
