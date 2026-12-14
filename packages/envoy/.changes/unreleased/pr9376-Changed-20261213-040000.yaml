@@ -15,10 +15,13 @@ body: |-
   earlier build writes, carries forward only the rows whose blocks read the same in their places
   there, so every other block takes a new version even where a later version restores its bytes.
   The `dispatch: block index` log line counts the same, different, unknown and ambiguous readings.
-  The references read of a block of a document whose block index is owed keeps an earlier changed
-  version only where every owed version before it holds the block in the same bytes, so a block
-  that one owed version changed and a later one restored answers no earlier version than the
-  reconciliation records. Each write's listing records its blocks' text sums for that read.
+  The references read of a block of a document whose block index is owed answers the changed
+  version the reconciliation records or the owed version, never an earlier one: it keeps the
+  indexed row's version only where every version since the indexed one holds the block in the
+  same bytes, as each write's listing, a carried listing or an earlier build's stored text shows
+  it, so a block that one owed version changed and a later one restored, or that a version holds
+  twice beside itself, answers no earlier version than the reconciliation records. Each write's
+  listing records its blocks' text sums for that read.
   The Markdown parser finds each code span's closing backticks through one index of a block's
   backtick runs, so a paragraph of many unmatched runs parses in linear time. The serializer's
   respelling search reads back writings whose backtick runs are given short lengths that keep how
