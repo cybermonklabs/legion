@@ -12,7 +12,7 @@ R2 charges nothing for data sent out, so a job's downloads cost nothing; storage
 ## Credentials
 
 The owner made the bucket and the CI key in the Cloudflare dashboard.
-The CI key is an R2 API token with **Object Read & Write** on this bucket alone: it can read, write and list the bucket's objects, and Cloudflare refuses it the bucket's settings and every other bucket.
+The CI key is an R2 API token with **Object Read & Write** on this bucket alone: it can read, write and list the bucket's objects, but it cannot read or change the bucket's settings, and it cannot reach any other bucket.
 Its S3 form is an access key id, the token's id, and a secret access key, the SHA-256 of the token's value.
 On the owner's laptop the token is the agent-tier key `R2_API_KEY_LEGION`, and its S3 form is `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY`.
 
