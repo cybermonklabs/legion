@@ -1,12 +1,14 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
   agentSubject,
+  decodeCatchup,
   ENVOY_POSITIONS_BUCKET,
   ENVOY_PRESENCE_BUCKET,
   encodeCatchup,
   NATS_MSG_ID_HEADER,
   nativePositionKeySubject,
   presenceKeySubject,
+  sessionLiveSubject,
   sessionReplyPrefix,
   sessionServiceSubject,
 } from "@legion/contracts";
@@ -39,14 +41,14 @@ import {
   startSession,
   TOKEN,
 } from "../../test/native/session-harness";
-import { natsFailureReason } from "../errors";
+import { natsFailureReason, natsRefusal } from "../errors";
 import { type NativePeriods, nativePeriods } from "../native/clock";
 import type { NativeHost } from "../native/host";
 import { cryptoRandomBytes, randomId128 } from "../native/ids";
 import type { PreparedSend, PreparedSendResult, SenderBudget } from "../native/publish";
 import { type NativeSession, startNativeSession } from "../native/session";
-import { NATS_DIAL_PLAN, type NatsDialPlan } from "../nats-connection";
-import { CLOSED_DIAL_REASONS, closedWith, outcomeOf } from "./driven-dial-clock";
+import { NATS_DIAL_PLAN, NATS_DIAL_TIMEOUT_MS, type NatsDialPlan } from "../nats-connection";
+import { CLOSED_DIAL_REASONS, closedWith, type Outcome, outcomeOf } from "./driven-dial-clock";
 import { type FakeNatsBehaviour, type FakeNatsServer, startFakeNats } from "./fake-nats-server";
 import { type HeldNatsTimers, holdNatsTimers } from "./held-nats-timers";
 import { connectResolving } from "./resolving-connect";
@@ -55,13 +57,15 @@ import { connectResolving } from "./resolving-connect";
 // and settle, the reservation's instance the settle names, the empty budget's retryable answer,
 // and each request under the exact context inbox grant, on the three-server cluster with the
 // catch-up stand-in; that presence puts and position writes carry no publication id; and the
-// bounded dial of `nats-connection.ts`, each property proven through the native session's start,
-// against the package's fake NATS servers and the cluster. Every period of the library is on a
-// clock the row drives, and nats.js's own timers are held where a row reads a dial's bound. A
-// session's presence writes are proven by native-session-clocks.test.ts ("the heartbeat's tail
-// check and the presence put come at their own periods of the injected clock and at no other
-// time", "a client with no instance id puts its presence under the missing key, and no id is
-// made up for it"). Run it alone:
+// bounded dial of `nats-connection.ts`, each property proven through the native session's start.
+// A dial that ends in a fault (an address that never answers, a lookup that never answers, an
+// early close, a spent budget) runs against the package's fake NATS servers; a dial that ends
+// connected reaches a server of the cluster in the same dial, and each NATS error a row names is
+// one a server of the cluster sent. Every period of the library is on a clock the row drives, and
+// nats.js's own timers are held where a row reads a dial's bound. A session's presence writes are
+// proven by native-session-clocks.test.ts ("the heartbeat's tail check and the presence put come
+// at their own periods of the injected clock and at no other time", "a client with no instance id
+// puts its presence under the missing key, and no id is made up for it"). Run it alone:
 // `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-send-dial.test.ts`.
 
 const clusterDirectory = useNativeClusterDirectory();
@@ -77,6 +81,11 @@ const LATE = sessionUser("sess-send-late");
 const REFUSED = sessionUser("sess-send-refused");
 const LIMITED = sessionUser("sess-send-limited");
 const KEYS = sessionUser("sess-send-keys");
+const NAMED = sessionUser("sess-send-named");
+const ADDRESSES = sessionUser("sess-send-addresses");
+const RESOLVED = sessionUser("sess-send-resolved");
+const CLOSED_FIRST = sessionUser("sess-send-closed-first");
+const RETRIED = sessionUser("sess-send-retried");
 
 /** One dial, with no redial. */
 const ONCE: NatsDialPlan = { firstDelayMs: 0, maxDelayMs: 0, budgetMs: 0 };
@@ -100,12 +109,80 @@ function prepared(result: PreparedSendResult): PreparedSend {
   return result.send;
 }
 
+/** A wait armed on a row's clock, and whether its disarm ran. */
+interface ArmedWait {
+  readonly ms: number;
+  disarmed: boolean;
+}
+
+/** `driven`, recording each wait armed on it, in the order they were armed. */
+function recordingClock(driven: DrivenClock): {
+  readonly clock: DrivenClock;
+  readonly armed: readonly ArmedWait[];
+} {
+  const armed: ArmedWait[] = [];
+  return {
+    armed,
+    clock: {
+      ...driven,
+      setTimer: (ms, fire) => {
+        const wait: ArmedWait = { ms, disarmed: false };
+        armed.push(wait);
+        const disarm = driven.setTimer(ms, fire);
+        return () => {
+          wait.disarmed = true;
+          disarm();
+        };
+      },
+    },
+  };
+}
+
+/**
+ * A listener at `host`:`port` that closes each connection it takes before it sends anything: a
+ * dead address of a name whose live address is a server of the cluster on the same port, which
+ * a name's addresses share. It holds the address for the row, so no other program answers there.
+ */
+function deadAddress(host: string, port: number): { connections(): number; stop(): void } {
+  let connections = 0;
+  const listener = Bun.listen({
+    hostname: host,
+    port,
+    socket: {
+      open(socket) {
+        connections += 1;
+        socket.end();
+      },
+      data() {},
+    },
+  });
+  return { connections: () => connections, stop: () => listener.stop(true) };
+}
+
 describe.skipIf(!nativeClusterEnabled)("a native session's sends", () => {
   const cluster = nativeCluster(clusterDirectory, {
-    sessions: [SENDER, RATED, UNANSWERED, REUSED, GRANT, REDIAL, LATE, REFUSED, LIMITED, KEYS],
+    sessions: [
+      SENDER,
+      RATED,
+      UNANSWERED,
+      REUSED,
+      GRANT,
+      REDIAL,
+      LATE,
+      REFUSED,
+      LIMITED,
+      KEYS,
+      NAMED,
+      ADDRESSES,
+      RESOLVED,
+      CLOSED_FIRST,
+      RETRIED,
+    ],
   });
   const sessions: NativeSession[] = [];
-  const fakes: FakeNatsServer[] = [];
+  const fakes: { stop(): void }[] = [];
+  /** nats.js's own timers, while a row holds them (`./held-nats-timers`). */
+  let nats: HeldNatsTimers | undefined;
   let harness: NatsConnection;
   let catchup: CatchupStandIn;
   /** The catch-up stand-in's own clock, which neither a session nor a host reads: a row moves it
@@ -124,9 +201,19 @@ describe.skipIf(!nativeClusterEnabled)("a native session's sends", () => {
   });
 
   afterEach(async () => {
+    nats?.release();
+    nats = undefined;
     await Promise.all(sessions.splice(0).map((session) => session.close()));
     for (const server of fakes.splice(0)) server.stop();
   });
+
+  /** The session a start answered, closed by the teardown; a start that failed fails the row with
+   *  its own error. */
+  function sessionOf(outcome: Outcome<NativeSession>): NativeSession {
+    if (outcome.error !== undefined) throw outcome.error;
+    sessions.push(outcome.value);
+    return outcome.value;
+  }
 
   /** A session of `user` on a driven clock, registered, closed by the teardown. */
   async function begin(
@@ -422,25 +509,57 @@ describe.skipIf(!nativeClusterEnabled)("a native session's sends", () => {
     ).toEqual(writes.map((item) => ({ subject: item.subject, msgId: "" })));
   });
 
-  // The service import gives each request a reply subject of its own on the way in, so the
-  // replies are read where the library publishes them, on its own connection.
-  test("every request of a session goes under its context inbox, the inbox prefix it dials with, and the server refuses a request whose answer would come on a default _INBOX", async () => {
-    const dialed: ConnectionOptions[] = [];
+  // The library builds the reply subject of each request of its own from the context inbox
+  // (`ContextInbox`), so the inbox prefix its dial sets shows in a request made through nats.js's
+  // own request API on the session's connection, whose answer comes under that prefix: the row
+  // sends one, and the grant refuses it unless the prefix is the context inbox. The service import
+  // gives each request a reply subject of its own on the way in, so the replies are read where the
+  // session publishes them, on its own connection.
+  test("every request of a session goes under its context inbox and is answered there: a request through nats.js's own request API on the session's connection is answered under the inbox, every reply subject the session sends is under it, and the server refuses a request whose answer would come on a default _INBOX", async () => {
+    let dialed: NatsConnection | undefined;
     const published: { readonly subject: string; readonly reply: string | undefined }[] = [];
     const { session } = await begin(GRANT, {
       connect: async (options) => {
-        dialed.push(options);
         const connection = await natsConnect(options);
         const publish = connection.publish.bind(connection);
         connection.publish = (subject, payload, publishOptions) => {
           published.push({ subject, reply: publishOptions?.reply });
           publish(subject, payload, publishOptions);
         };
+        dialed = connection;
         return connection;
       },
     });
     const inbox = sessionReplyPrefix(GRANT.sid, GRANT.ctx);
-    expect(dialed.map((options) => options.inboxPrefix)).toEqual([inbox]);
+    /** A tail check sent through nats.js's request API on `connection`, and what came of it. */
+    const askTail = (connection: NatsConnection) => {
+      const request_id = randomId128();
+      return settled(
+        "a tail check through nats.js's request API",
+        outcomeOf(
+          connection
+            .request(
+              sessionServiceSubject("tail", GRANT.sid, GRANT.ctx),
+              encodeCatchup("CatchupTailRequest", { request_id }),
+              { timeout: timeLeft() }
+            )
+            .then((answer) => ({
+              request_id,
+              subject: answer.subject,
+              answer: decodeCatchup("CatchupTailAnswer", answer.string()),
+            }))
+        )
+      );
+    };
+
+    const answered = await askTail(await until("the session's connection", () => dialed));
+    expect(answered.error).toBeUndefined();
+    expect(answered.value?.subject.startsWith(`${inbox}.`)).toBe(true);
+    expect(answered.value?.answer).toMatchObject({
+      request_id: answered.value?.request_id,
+      result: { mailbox_stream_id: expect.any(String) },
+    });
+
     await until("the context's first read", () => catchup.requestsOf("catchup", GRANT).length > 0);
     const subject = recipientSubject();
     const send = prepared(session.prepareSend(subject, envelopeBody(subject, GRANT.sid)));
@@ -464,19 +583,10 @@ describe.skipIf(!nativeClusterEnabled)("a native session's sends", () => {
       inboxPrefix: "_INBOX",
     });
     open.push(defaulted);
-    const asked = await settled(
-      "a request with a default inbox",
-      outcomeOf(
-        defaulted.request(
-          sessionServiceSubject("tail", GRANT.sid, GRANT.ctx),
-          encodeCatchup("CatchupTailRequest", { request_id: randomId128() }),
-          { timeout: timeLeft() }
-        )
-      )
-    );
+    const refused = await askTail(defaulted);
     // nats.js fails the request with its RequestError, whose cause is the server's refusal of the
     // reply subscription (`natsFailureReason` reads such a cause).
-    expect(asked.error).toMatchObject({
+    expect(refused.error).toMatchObject({
       name: "RequestError",
       cause: {
         name: "PermissionViolationError",
@@ -511,6 +621,164 @@ describe.skipIf(!nativeClusterEnabled)("a native session's sends", () => {
     sessions.push(await settled("the start", starting));
     await until("the registration", () => catchup.requestsOf("register", REDIAL).length > 0);
     expect(dials).toBe(2);
+  });
+
+  // The name's first address takes the connection and closes it, and its second is a server of
+  // the cluster on the same port, which nats.js dials next within the same dial.
+  test("one bound across a name's addresses, ending connected: a name whose first address is dead and whose second is a server of the cluster reaches that server in the same dial, under one bound armed for the whole dial and disarmed once it connects, and the session registers", async () => {
+    const port = Number(new URL(cluster.urls[0] as string).port);
+    const dead = deadAddress("127.0.0.2", port);
+    fakes.push(dead);
+    const { clock, armed } = recordingClock(drivenClock(START_MS));
+    const host = hostStandIn({ directory: hostDirectory(), now: () => clock.now() });
+    const lookups: string[] = [];
+    const resolving = connectResolving(async (name) => {
+      lookups.push(name);
+      return ["127.0.0.2", "127.0.0.1"];
+    });
+    let dialArmed: number[] = [];
+    sessionOf(
+      await settled(
+        "the start",
+        outcomeOf(
+          startSession({
+            cluster,
+            user: ADDRESSES,
+            clock,
+            host,
+            periods: quietPeriods(),
+            servers: [`nats://two-addresses.test:${port}`],
+            dialPlan: ONCE,
+            connect: async (options) => {
+              const connection = await resolving(options);
+              dialArmed = armed.map((wait) => wait.ms);
+              return connection;
+            },
+          })
+        )
+      )
+    );
+    await until("the registration", () => catchup.requestsOf("register", ADDRESSES).length > 0);
+    expect(lookups).toEqual(["two-addresses.test"]);
+    expect(dead.connections()).toBe(1);
+    expect(dialArmed).toEqual([NATS_DIAL_TIMEOUT_MS]);
+    expect(armed[0]).toEqual({ ms: NATS_DIAL_TIMEOUT_MS, disarmed: true });
+  });
+
+  test("one bound across DNS, ending connected: a name whose lookup answers late with a server of the cluster reaches that server in the same dial, under one bound armed before the lookup and disarmed once the dial connects, and the session registers", async () => {
+    const port = new URL(cluster.urls[0] as string).port;
+    const { clock, armed } = recordingClock(drivenClock(START_MS));
+    const host = hostStandIn({ directory: hostDirectory(), now: () => clock.now() });
+    const lookup = Promise.withResolvers<string[]>();
+    let lookups = 0;
+    const starting = outcomeOf(
+      startSession({
+        cluster,
+        user: RESOLVED,
+        clock,
+        host,
+        periods: quietPeriods(),
+        servers: [`nats://late-answer.test:${port}`],
+        dialPlan: ONCE,
+        connect: connectResolving(() => {
+          lookups += 1;
+          return lookup.promise;
+        }),
+      })
+    );
+    await until("the lookup under the dial's bound", () => lookups === 1 && clock.pending());
+    expect(clock.pending()).toEqual([
+      { dueAt: START_MS + NATS_DIAL_TIMEOUT_MS, ms: NATS_DIAL_TIMEOUT_MS },
+    ]);
+    lookup.resolve(["127.0.0.1"]);
+    sessionOf(await settled("the start once the lookup answered", starting));
+    await until("the registration", () => catchup.requestsOf("register", RESOLVED).length > 0);
+    expect(lookups).toBe(1);
+    expect(armed[0]).toEqual({ ms: NATS_DIAL_TIMEOUT_MS, disarmed: true });
+  });
+
+  // nats.js's own timers are held until the dial connects and the row moves no clock, so neither
+  // a handshake timer nor the dial's bound can move the dial past the first server: only that
+  // server's close does.
+  test("early close, ending connected: a server that sends INFO and closes, named before a server of the cluster, gives way to it at once in the same dial, before the dial's bound or any handshake timer runs out, and the session registers", async () => {
+    const closing = startFakeNats(() => "close");
+    fakes.push(closing);
+    const { clock, armed } = recordingClock(drivenClock(START_MS));
+    const host = hostStandIn({ directory: hostDirectory(), now: () => clock.now() });
+    let dialArmed: number[] = [];
+    nats = holdNatsTimers();
+    sessionOf(
+      await settled(
+        "the start",
+        outcomeOf(
+          startSession({
+            cluster,
+            user: CLOSED_FIRST,
+            clock,
+            host,
+            periods: quietPeriods(),
+            servers: [closing.url, cluster.urls[0] as string],
+            dialPlan: ONCE,
+            connect: async (options) => {
+              const connection = await natsConnect(options);
+              nats?.release();
+              dialArmed = armed.map((wait) => wait.ms);
+              return connection;
+            },
+          })
+        )
+      )
+    );
+    await until("the registration", () => catchup.requestsOf("register", CLOSED_FIRST).length > 0);
+    expect(closing.connections()).toBe(1);
+    expect(clock.now()).toBe(START_MS);
+    expect(dialArmed).toEqual([NATS_DIAL_TIMEOUT_MS]);
+    expect(armed[0]).toEqual({ ms: NATS_DIAL_TIMEOUT_MS, disarmed: true });
+  });
+
+  // Each armed wait of the clock is read as it is armed: the dials' bounds, each the budget left
+  // and at most the timeout, and the waits between them, each twice the one before, up to the cap.
+  test("pass-budget retries, ending connected: a server that closes the first three dials is dialed again after 250, 500 and 1000 ms of the injected clock, each later dial bounded by the budget left, and the fourth dial, within the budget, reaches a server of the cluster and the session registers", async () => {
+    const closing = startFakeNats(() => "close");
+    fakes.push(closing);
+    const { clock, armed } = recordingClock(drivenClock(START_MS));
+    const host = hostStandIn({ directory: hostDirectory(), now: () => clock.now() });
+    let dials = 0;
+    let dialArmed: number[] = [];
+    let ended: Outcome<NativeSession> | undefined;
+    const starting = outcomeOf(
+      startSession({
+        cluster,
+        user: RETRIED,
+        clock,
+        host,
+        periods: quietPeriods(),
+        dialPlan: { firstDelayMs: 250, maxDelayMs: 1_000, budgetMs: 10_000 },
+        connect: async (options) => {
+          dials += 1;
+          if (dials < 4) return natsConnect({ ...options, servers: [closing.url] });
+          const connection = await natsConnect(options);
+          dialArmed = armed.map((wait) => wait.ms);
+          return connection;
+        },
+      })
+    ).then((outcome) => {
+      ended = outcome;
+      return outcome;
+    });
+    for (const wait of [250, 500, 1_000]) {
+      await until(`the wait of ${wait} ms`, () => {
+        if (ended?.error !== undefined) throw ended.error;
+        return clock.pending().some((timer) => timer.ms === wait);
+      });
+      clock.advance(wait);
+    }
+    sessionOf(await settled("the start on the fourth dial", starting));
+    await until("the registration", () => catchup.requestsOf("register", RETRIED).length > 0);
+    expect(dials).toBe(4);
+    expect(closing.connections()).toBe(3);
+    expect(dialArmed).toEqual([10_000, 250, 9_750, 500, 9_250, 1_000, 8_250]);
+    expect(armed[6]).toEqual({ ms: 8_250, disarmed: true });
   });
 
   test("the dial at a session's start: a connection that opens after the bound fails the start at the bound with the library's own error, and is closed", async () => {
@@ -569,6 +837,62 @@ describe.skipIf(!nativeClusterEnabled)("a native session's sends", () => {
     expect(natsFailureReason(started.error)).toBe("Authorization Violation");
     expect(dials).toBe(1);
     expect(clock.pending()).toEqual([]);
+  });
+
+  // The first dial meets a fake server's close, which a redial cures; the second meets servers of
+  // the cluster that refuse its credential, which no redial does: the start fails with their
+  // refusal, the last dial's own error.
+  test("NATS error names: each refusal a server of the cluster sends keeps nats.js's own error name and is named in nats-server's own words: the refusal of a credential at a start's last dial fails the start under AuthorizationError, and the refusal of a subscription outside a session context's grant comes under PermissionViolationError", async () => {
+    const closing = startFakeNats(() => "close");
+    fakes.push(closing);
+    const clock = drivenClock(START_MS);
+    const host = hostStandIn({ directory: hostDirectory(), now: () => clock.now() });
+    let dials = 0;
+    const starting = outcomeOf(
+      startSession({
+        cluster,
+        user: NAMED,
+        clock,
+        host,
+        periods: quietPeriods(),
+        connect: (options) => {
+          dials += 1;
+          return natsConnect(
+            dials === 1
+              ? { ...options, servers: [closing.url] }
+              : { ...options, pass: randomId128() }
+          );
+        },
+      })
+    );
+    await until("the wait after the closed dial", () =>
+      clock.pending().some((timer) => timer.ms === NATS_DIAL_PLAN.firstDelayMs)
+    );
+    clock.advance(NATS_DIAL_PLAN.firstDelayMs);
+    const refusedStart = await settled("the start the servers refused", starting);
+    expect(dials).toBe(2);
+    expect(refusedStart.error?.name).toBe("AuthorizationError");
+    expect(natsRefusal(refusedStart.error)).toBe("Authorization Violation");
+    expect(natsFailureReason(refusedStart.error)).toBe("Authorization Violation");
+
+    const connection = await cluster.connectSession(NAMED.sid, NAMED.ctx);
+    open.push(connection);
+    const outside = sessionLiveSubject(SENDER.sid, SENDER.ctx);
+    const refusal = Promise.withResolvers<Error>();
+    connection.subscribe(outside, {
+      callback: (error) => {
+        if (error !== null) refusal.resolve(error);
+      },
+    });
+    const refused = await settled("the server's refusal of the subscription", refusal.promise);
+    expect(refused).toMatchObject({
+      name: "PermissionViolationError",
+      operation: "subscription",
+      subject: outside,
+    });
+    expect(natsFailureReason(refused)).toBe(
+      "the server refused a permission (its text is withheld)"
+    );
   });
 });
 
@@ -692,32 +1016,11 @@ describe("the bounded dial at a native session's start", () => {
     expect(clock.pending()).toEqual([]);
   });
 
-  test("NATS error names: a server's authentication timeout fails the start under nats.js's AuthorizationError, in the server's own words", async () => {
-    const server = fake(() => "refuse");
-    nats = holdNatsTimers();
-    const clock = drivenClock(START_MS);
-    const started = await settled(
-      "the refused start",
-      outcomeOf(start(clock, { servers: [server.url] }, { dialPlan: ONCE }))
-    );
-    expect(started.error?.name).toBe("AuthorizationError");
-    expect(started.error?.message).toBe("Authentication Timeout");
-    expect(natsFailureReason(started.error)).toBe("Authentication Timeout");
-  });
-
   // Each armed wait of the clock is read as it is armed: the dials' bounds, each the budget left
   // and at most the timeout, and the waits between them, each twice the one before, up to the cap.
   test("pass-budget retries: a server that closes every dial is dialed again after 250, 500 and 1000 ms while the budget allows, and the start then fails with the last dial's own error", async () => {
     const server = fake(() => "close");
-    const driven = drivenClock(START_MS);
-    const armed: number[] = [];
-    const clock: DrivenClock = {
-      ...driven,
-      setTimer: (ms, fire) => {
-        armed.push(ms);
-        return driven.setTimer(ms, fire);
-      },
-    };
+    const { clock, armed } = recordingClock(drivenClock(START_MS));
     const plan: NatsDialPlan = { firstDelayMs: 250, maxDelayMs: 1_000, budgetMs: 3_000 };
     const starting = outcomeOf(start(clock, { servers: [server.url] }, { dialPlan: plan }));
     for (const wait of [250, 500, 1_000]) {
@@ -729,7 +1032,7 @@ describe("the bounded dial at a native session's start", () => {
     const started = await settled("the start once the budget is spent", starting);
     expect(CLOSED_DIAL_REASONS).toContain(closedWith(started.error));
     expect(server.connections()).toBe(4);
-    expect(armed).toEqual([10_000, 250, 2_750, 500, 2_250, 1_000, 1_250]);
+    expect(armed.map((wait) => wait.ms)).toEqual([10_000, 250, 2_750, 500, 2_250, 1_000, 1_250]);
     expect(clock.pending()).toEqual([]);
   });
 });
