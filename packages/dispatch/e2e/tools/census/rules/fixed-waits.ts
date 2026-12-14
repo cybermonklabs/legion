@@ -18,6 +18,13 @@
  *  `lint --config-path=<biome/fixed-waits.json> --reporter=json --max-diagnostics=none`, in
  *  batches so that no command line grows too long.
  *
+ *  The pinned Biome 2.5.15 can skip a plugin, or fail one with only an info diagnostic, and still
+ *  exit 0; the census would then read no wait, and every allow-list line would read stale, which
+ *  only warns. So each run is also handed a planted canary, `fixed-wait-canary.ts` at the scratch
+ *  directory's root, a path no census file has, which holds one fixed wait. A report that holds
+ *  no `no-fixed-wait` diagnostic on it fails the rule by name, naming the canary and the plugin. A
+ *  diagnostic on the canary is never an item, so the canary is in no allow-list.
+ *
  *  `waitsOfReport` reads each report. It keeps each diagnostic of the category `plugin` and skips
  *  each of a category that starts `suppressions/`. It fails by name, as `fixed-waits: ...`, on
  *  any other category (a parse error, a file too large), on output that is not Biome's JSON
@@ -50,6 +57,14 @@ const biomeBinary = join(packageDirectory, "..", "..", "node_modules", ".bin", "
 
 /** The config that holds the plugin alone. */
 export const pluginConfig = join(packageDirectory, "biome", "fixed-waits.json");
+
+/** What every message of the plugin starts with, before its `:`. */
+const pluginName = "no-fixed-wait";
+
+/** The file each Biome run is handed beside the census's files: one fixed wait, which the plugin
+ *  reports wherever it runs, at a path no census file has, since every census path starts
+ *  `packages/`. */
+const canary: CensusFile = { path: "fixed-wait-canary.ts", text: "Bun.sleep(1);\n" };
 
 /** The most bytes of paths one Biome command line holds, well below Linux's limit for a whole
  *  command line and its environment: a quarter of the stack's limit, 2 MiB under the default
@@ -108,8 +123,12 @@ type BiomeRun = {
   readonly exitCode: number;
 };
 
-/** Runs the pinned Biome with the plugin's config over `paths`, relative to `root`. */
-export function lintWithPlugin(root: string, paths: readonly string[]): BiomeRun {
+/** Runs the pinned Biome with the Biome config `config` over `paths`, relative to `root`. */
+export function lintWithPlugin(
+  root: string,
+  paths: readonly string[],
+  config = pluginConfig
+): BiomeRun {
   if (!existsSync(biomeBinary)) {
     throw new Error(
       `fixed-waits: ${biomeBinary} is missing, so the census cannot run the Biome bun.lock pins; run bun install at the repository root`
@@ -119,7 +138,7 @@ export function lintWithPlugin(root: string, paths: readonly string[]): BiomeRun
     [
       biomeBinary,
       "lint",
-      `--config-path=${pluginConfig}`,
+      `--config-path=${config}`,
       "--reporter=json",
       "--max-diagnostics=none",
       ...paths,
@@ -207,11 +226,15 @@ function lineStartsOf(text: string): number[] {
 
 /** The waits one Biome report names. `named` maps each path as the report names it to the file
  *  Biome was handed under that path; each wait's content is read from that file's text.
- *  `stderr` is what Biome wrote beside the report, named when the report cannot be read. */
+ *  `stderr` is what Biome wrote beside the report, named when the report cannot be read.
+ *  `canary`, where given, is the path of the planted canary among `named`: a diagnostic on it is
+ *  no wait, and a report that holds no `no-fixed-wait` diagnostic on it fails, since then the
+ *  plugin did not run. */
 export function waitsOfReport(
   report: string,
   named: ReadonlyMap<string, CensusFile>,
-  stderr = ""
+  stderr = "",
+  canary?: string
 ): Item[] {
   let parsed: unknown;
   try {
@@ -246,6 +269,7 @@ export function waitsOfReport(
   const lineStarts = new Map<string, number[]>();
   const seen = new Set<string>();
   const waits: { item: Item; at: number }[] = [];
+  let canaryReported = false;
   for (const value of diagnostics) {
     const diagnostic = diagnosticOf(value);
     if (diagnostic === undefined) {
@@ -259,6 +283,10 @@ export function waitsOfReport(
     if (category.startsWith("suppressions/")) continue;
     if (category !== "plugin") {
       throw new Error(`fixed-waits: Biome reported ${category} at ${where}: ${message}`);
+    }
+    if (path === canary) {
+      canaryReported ||= message.startsWith(`${pluginName}:`);
+      continue;
     }
     if (file === undefined) {
       throw new Error(`fixed-waits: Biome reported a wait in ${path}, which it was not handed`);
@@ -275,6 +303,11 @@ export function waitsOfReport(
     const to = offsetOf(file.text, starts, end);
     const content = oneLine(file.text.slice(from, to));
     waits.push({ item: { file: file.path, content, line: start.line }, at: from });
+  }
+  if (canary !== undefined && !canaryReported) {
+    throw new Error(
+      `fixed-waits: Biome's report holds no ${pluginName} diagnostic on the canary ${canary}, a planted fixed wait, so the plugin biome/no-fixed-wait.grit did not run and no wait of the files it was handed was read`
+    );
   }
   return waits
     .sort((a, b) => compareCodeUnit(a.item.file, b.item.file) || a.at - b.at)
@@ -300,8 +333,9 @@ function batchesOf(files: readonly CensusFile[]): CensusFile[][] {
   return batches;
 }
 
-/** Every wait the plugin reports in `files`, in path order and then in file order. */
-function find(files: readonly CensusFile[]): Item[] {
+/** Every wait the plugin reports in `files`, run under the Biome config `config`, in path order
+ *  and then in file order. */
+export function waitsUnder(config: string, files: readonly CensusFile[]): Item[] {
   const code = files.filter((file) => isCodeFile(file.path));
   if (code.length === 0) return [];
   const scratch = mkdtempSync(join(tmpdir(), "census-fixed-waits-"));
@@ -311,17 +345,20 @@ function find(files: readonly CensusFile[]): Item[] {
       mkdirSync(dirname(copy), { recursive: true });
       writeFileSync(copy, withoutIgnoreComments(file), "utf8");
     }
+    writeFileSync(join(scratch, canary.path), canary.text, "utf8");
     const waits: Item[] = [];
     for (const batch of batchesOf(code)) {
+      const handed = [...batch, canary];
       const run = lintWithPlugin(
         scratch,
-        batch.map((file) => file.path)
+        handed.map((file) => file.path),
+        config
       );
       if (run.exitCode !== 0 && run.exitCode !== 1) {
         throw new Error(`fixed-waits: Biome exited ${run.exitCode}: ${run.stderr.trim()}`);
       }
-      const named = new Map(batch.map((file) => [file.path, file]));
-      waits.push(...waitsOfReport(run.stdout, named, run.stderr));
+      const named = new Map(handed.map((file) => [file.path, file]));
+      waits.push(...waitsOfReport(run.stdout, named, run.stderr, canary.path));
     }
     return waits;
   } finally {
@@ -335,5 +372,5 @@ export const rule: Rule = {
     "a fixed wait that Biome's no-fixed-wait plugin (biome/no-fixed-wait.grit) reports, by the text of its whole span",
   reads: ["e2e", "web-tests", "web-support"],
   counts: false,
-  find,
+  find: (files) => waitsUnder(pluginConfig, files),
 };

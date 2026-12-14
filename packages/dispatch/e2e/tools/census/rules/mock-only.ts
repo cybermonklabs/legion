@@ -2,13 +2,17 @@
  *  this rule names each such test, which checks no behaviour a user of the page sees.
  *
  *  An item is a test (`test`, `it` and their modifiers, `.each(rows)` included) that holds at
- *  least one `expect`, each of whose chains ends in a mock-call matcher (`toHaveBeenCalled`,
- *  `toHaveBeenCalledWith`, `toHaveReturned` and the rest below), with or without `.not`,
- *  `.resolves` or `.rejects` before it. An `expect.soft(…)` is an `expect` as `expect(…)` is, so
- *  a soft expect that ends in a mock-call matcher is one of them and one that ends in any other
- *  matcher keeps the test from being an item. The `expect` calls counted are those of the test's
- *  own body, the callbacks in it (`waitFor`) included, and none of a test nested in it or of a
- *  helper it calls. Its content is the test's titles (`titlesOf`).
+ *  least one `expect`, each of which is a mock-call expect: its chain ends in a mock-call matcher
+ *  (`toHaveBeenCalled`, `toHaveBeenCalledWith`, `toHaveReturned` and the rest below), with or
+ *  without `.not`, `.resolves` or `.rejects` before it; or its subject, the argument of the
+ *  `expect`, reads a mock's record (`.mock.calls`, `.mock.results`, `.mock.lastCall` or
+ *  `.mock.instances`) anywhere in it, whatever its matcher (`expect(save.mock.calls).toEqual(…)`,
+ *  `expect(search.mock.calls.map(…)).toEqual(…)`). An `expect` of what a mock returned, used as
+ *  data, reads no record. An `expect.soft(…)` is an `expect` as `expect(…)` is, so a soft expect
+ *  of either kind is one of them and one of any other kind keeps the test from being an item.
+ *  The `expect` calls counted are those of the test's own body, the callbacks in it (`waitFor`)
+ *  included, and none of a test nested in it or of a helper it calls. Its content is the test's
+ *  titles (`titlesOf`).
  */
 
 import * as ts from "typescript";
@@ -20,6 +24,7 @@ import {
   parseCode,
   perFile,
   type Rule,
+  someNode,
   testCalls,
   titlesOf,
 } from "../rule";
@@ -40,6 +45,9 @@ const mockMatchers = new Set([
   "toHaveLastReturnedWith",
   "toHaveNthReturnedWith",
 ]);
+
+/** The members of a mock's `mock` that record its calls. */
+const mockRecords = new Set(["calls", "results", "lastCall", "instances"]);
 
 /** Whether a call is an `expect`: `expect(…)` or `expect.soft(…)`. */
 function isExpect(call: ts.CallExpression): boolean {
@@ -70,9 +78,26 @@ function endsInMockMatcher(expectCall: ts.CallExpression): boolean {
   return false;
 }
 
+/** Whether an `expect(…)` call's subject reads a mock's record, as `save.mock.calls` does. */
+function readsMockRecord(expectCall: ts.CallExpression): boolean {
+  const [subject] = expectCall.arguments;
+  return (
+    subject !== undefined &&
+    someNode(
+      subject,
+      (node) =>
+        ts.isPropertyAccessExpression(node) &&
+        mockRecords.has(node.name.text) &&
+        ts.isPropertyAccessExpression(node.expression) &&
+        node.expression.name.text === "mock"
+    )
+  );
+}
+
 export const rule: Rule = {
   id: "mock-only",
-  summary: "a web test each of whose expect calls ends in a mock-call matcher, by its titles",
+  summary:
+    "a web test each of whose expect calls ends in a mock-call matcher or reads a mock's record, by its titles",
   reads: ["web-tests"],
   counts: false,
   find: perFile((file) => {
@@ -83,7 +108,10 @@ export const rule: Rule = {
       forEachNodeOfTest(test, (node) => {
         if (ts.isCallExpression(node) && isExpect(node)) expects.push(node);
       });
-      if (expects.length > 0 && expects.every(endsInMockMatcher)) {
+      const mockCallsOnly = expects.every(
+        (call) => endsInMockMatcher(call) || readsMockRecord(call)
+      );
+      if (expects.length > 0 && mockCallsOnly) {
         items.push(titlesOf(test) ?? "");
       }
     }

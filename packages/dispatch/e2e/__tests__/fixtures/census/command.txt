@@ -55,11 +55,6 @@ const api = { getInbox: () => [] };
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 export const sourceText = readFileSync(join(import.meta.dir, "../src/lib-headless.ts"), "utf8");
-=== trivial-bun-test
-import { expect, test } from "bun:test";
-test("collected", () => {
-  expect(1).toBe(1);
-});
 === wait-once
 import { test } from "bun:test";
 test("waits once", async () => {

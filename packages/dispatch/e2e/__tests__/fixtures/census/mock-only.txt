@@ -120,3 +120,45 @@ test("the title saves and shows softly", () => {
   expect(save).toHaveBeenCalledTimes(1);
   expect.soft(screen.getByText("x")).toBeInTheDocument();
 });
+=== R-M12 packages/dispatch/web/src/__tests__/search-tier-route.test.tsx
+import { expect, mock, test } from "bun:test";
+
+test("the search asks for keywords first", async () => {
+  const search = mock(async (_words: string, _options: { keywords_only?: boolean }) => []);
+  await search("astrolabe", { keywords_only: true });
+  expect(search.mock.calls.map((args) => args[1]?.keywords_only)).toEqual([true]);
+});
+=== R-M13 packages/dispatch/web/src/features/issue/issue-title.test.tsx
+import { expect, mock, test } from "bun:test";
+
+test("the title's save answers once", async () => {
+  const save = mock(async () => "saved");
+  await save();
+  expect(save.mock.results).toHaveLength(1);
+});
+=== R-M14 packages/dispatch/web/src/features/issue/issue-title.test.tsx
+import { expect, mock, test } from "bun:test";
+
+test("the title saves last", () => {
+  const save = mock((_key: string) => undefined);
+  save("CORE-1");
+  expect(save.mock.lastCall?.[0]).toBe("CORE-1");
+});
+=== R-M15 packages/dispatch/web/src/features/issue/issue-title.test.tsx
+import { expect, mock, test } from "bun:test";
+
+test("the title makes one draft", () => {
+  const Draft = mock(function (this: { title: string }) {
+    this.title = "x";
+  });
+  new Draft();
+  expect(Draft.mock.instances.length).toBe(1);
+});
+=== R-M16 packages/dispatch/web/src/features/issue/issue-title.test.tsx
+import { expect, mock, test } from "bun:test";
+
+test("the title shows what the load answers", () => {
+  const load = mock(() => ({ title: "Saved" }));
+  const issue = load();
+  expect(issue.title).toBe("Saved");
+});

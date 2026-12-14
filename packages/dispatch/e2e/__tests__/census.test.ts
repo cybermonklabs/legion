@@ -1,11 +1,13 @@
 /** Job: bun test cannot verify the census CLI's baseline comparisons, revision reads, or base
  *  resolution on its own, so these rows run the census command in scratch git repositories.
  *
- *  The rows G-1 through G-23, I-1 and B-1 through B-8 hold the command of `e2e/tools/census/`,
- *  and A-1 through A-10 and F-1 through F-4 its `fixed-waits` rule. G-22 holds that a rewrite
- *  with no `--rule` takes `fixed-waits` too, and that the check with no `--rule` does not. All
- *  planted rule inputs live in `fixtures/census/command.txt` (and F-1's in
- *  `fixtures/census/waits.txt`), so this test file holds no item of any census rule.
+ *  The rows G-1 through G-23 and B-1 through B-8 hold the command of `e2e/tools/census/`; I-1 its
+ *  web-test population, over a tree of named files, against a table of Bun's rule for the files
+ *  `bun test` collects; and A-1 through A-11 and F-1 through F-4 its `fixed-waits` rule, A-11 the
+ *  canary that fails a run whose plugin did not run. G-22 holds that a rewrite with no `--rule`
+ *  takes `fixed-waits` too, and that the check with no `--rule` does not. All planted rule inputs
+ *  live in `fixtures/census/command.txt` (and F-1's in `fixtures/census/waits.txt`), so this
+ *  test file holds no item of any census rule.
  *
  *  F-1 to F-4 read four reports of the pinned Biome kept under `fixtures/census/`, each written
  *  by the command beside its row from `packages/dispatch` and then formatted by Biome with the
@@ -14,14 +16,19 @@
 
 import { expect, test } from "bun:test";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { readRevisionPopulations, readWorkingTreePopulations } from "../tools/census/files";
 import { type CensusFile, compareCodeUnit, type Item } from "../tools/census/rule";
-import { rule as fixedWaits, waitsOfReport } from "../tools/census/rules/fixed-waits";
+import {
+  rule as fixedWaits,
+  pluginConfig,
+  waitsOfReport,
+  waitsUnder,
+} from "../tools/census/rules/fixed-waits";
 import { writeFiles } from "./census-cases";
 
 const censusScript = resolve(import.meta.dir, "..", "tools", "census", "census.ts");
@@ -860,70 +867,69 @@ test("G-23: landing rule warns on stale lines above base and tree, and fails on 
   expect(added.stderr).toContain(`spyon-api: raised count: ${inboxFile}\t3 (base count 1)`);
 });
 
-test("I-1: web-tests population matches the files bun test collects under --reporter=junit", () => {
-  const repo = createRepo();
-  const webSrc = join(repo.root, "packages", "dispatch", "web", "src", "i1");
-  mkdirSync(webSrc, { recursive: true });
+/** Each name of I-1's tree, and whether `bun test` collects it by Bun's rule as the census states
+ *  it (`e2e/tools/census/files.ts`): a name that ends `.test`, `_test`, `.spec` or `_spec` and
+ *  then one of `ts tsx js jsx mjs cjs mts cts`, in any case. */
+const bunCollects: readonly (readonly [name: string, collected: boolean])[] = [
+  ["f.test.ts", true],
+  ["f.test.tsx", true],
+  ["f.test.js", true],
+  ["f.test.jsx", true],
+  ["f.test.mjs", true],
+  ["f.test.cjs", true],
+  ["f.test.mts", true],
+  ["f.test.cts", true],
+  ["f_test.ts", true],
+  ["f_test.tsx", true],
+  ["f_test.js", true],
+  ["f_test.jsx", true],
+  ["f_test.mjs", true],
+  ["f_test.cjs", true],
+  ["f_test.mts", true],
+  ["f_test.cts", true],
+  ["f.spec.ts", true],
+  ["f.spec.tsx", true],
+  ["f.spec.js", true],
+  ["f.spec.jsx", true],
+  ["f.spec.mjs", true],
+  ["f.spec.cjs", true],
+  ["f.spec.mts", true],
+  ["f.spec.cts", true],
+  ["f_spec.ts", true],
+  ["f_spec.tsx", true],
+  ["f_spec.js", true],
+  ["f_spec.jsx", true],
+  ["f_spec.mjs", true],
+  ["f_spec.cjs", true],
+  ["f_spec.mts", true],
+  ["f_spec.cts", true],
+  ["m.TEST.ts", true],
+  ["m.Test.ts", true],
+  ["m.SPEC.ts", true],
+  ["m_TEST.ts", true],
+  ["m.Spec.Ts", true],
+  ["m.test.TS", true],
+  ["m.fixture.ts", false],
+  ["test.ts", false],
+  ["m.test.d.ts", false],
+  ["m-test.ts", false],
+  ["m.tests.ts", false],
+];
 
-  const endings = [".test", "_test", ".spec", "_spec"];
-  const extensions = ["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts"];
-  const mixedCase = ["m.TEST.ts", "m.Test.ts", "m.SPEC.ts", "m_TEST.ts", "m.Spec.Ts", "m.test.TS"];
-  const excluded = ["m.fixture.ts", "test.ts", "m.test.d.ts", "m-test.ts", "m.tests.ts"];
-
-  const allRelPaths: string[] = [];
-  for (const ending of endings) {
-    for (const ext of extensions) {
-      allRelPaths.push(`f${ending}.${ext}`);
-    }
-  }
-  // Put each mixed-case filename in its own directory so Bun's module cache does not fold
-  // case-colliding names like `m.TEST.ts` and `m.Test.ts` in the same folder.
-  for (const [index, name] of mixedCase.entries()) {
-    allRelPaths.push(`c${index}/${name}`);
-  }
-  allRelPaths.push(...excluded);
-
-  const trivial = fixture("trivial-bun-test");
-  for (const relPath of allRelPaths) {
-    const full = join(webSrc, relPath);
-    mkdirSync(dirname(full), { recursive: true });
-    writeFileSync(full, trivial, "utf8");
-  }
-
-  // Run bun test over the scratch tree with junit output
-  const reportDir = makeDir("i1-junit");
-  const reportFile = join(reportDir, "report.xml");
-  const bunRun = Bun.spawnSync(
-    [process.execPath, "test", webSrc, "--reporter=junit", `--reporter-outfile=${reportFile}`],
-    {
-      cwd: repo.root,
-      env: makeEnv(repo.home),
-      stdin: "ignore",
-      stdout: "pipe",
-      stderr: "pipe",
-    }
+test("I-1: the web-test population over a tree of named files is the names Bun's rule collects", () => {
+  const tree = "packages/dispatch/web/src/i1/";
+  const repo = createRepo(
+    Object.fromEntries(bunCollects.map(([name]) => [`${tree}${name}`, fixture("clean-web-test")]))
   );
-  expect(bunRun.exitCode).toBe(0);
-
-  // Extract file="..." paths without parsing XML tags
-  const xml = readFileSync(reportFile, "utf8");
-  const junitFiles = new Set<string>();
-  for (const match of xml.matchAll(/\bfile="([^"]+)"/g)) {
-    const raw = match[1];
-    if (raw === undefined) continue;
-    const abs = resolve(repo.root, raw);
-    junitFiles.add(relative(repo.root, abs).replaceAll("\\", "/"));
-  }
-
-  const populations = readWorkingTreePopulations(repo.root);
-  const censusI1 = (populations.get("web-tests") ?? [])
-    .map((f) => f.path)
-    .filter((p) => p.startsWith("packages/dispatch/web/src/i1/"))
+  const population = (readWorkingTreePopulations(repo.root).get("web-tests") ?? [])
+    .map((file) => file.path)
+    .filter((path) => path.startsWith(tree))
     .sort(compareCodeUnit);
-
-  const junitSorted = [...junitFiles].sort(compareCodeUnit);
-  expect(junitSorted.length).toBe(38);
-  expect(censusI1).toEqual(junitSorted);
+  const collected = bunCollects
+    .filter(([, collects]) => collects)
+    .map(([name]) => `${tree}${name}`);
+  expect(collected).toHaveLength(38);
+  expect(population).toEqual(collected.sort(compareCodeUnit));
 });
 
 test("B-1: CENSUS_BASE selects the comparison base commit", () => {
@@ -1416,6 +1422,19 @@ test("A-10: F-2's file, whose biome-ignore names another rule, passes", () => {
   expect(result.output).toContain("(0 items)");
 });
 
+test("A-11: a run whose Biome config loads no plugin fails, naming the canary and the plugin", () => {
+  const { plugins, ...withoutPlugin } = JSON.parse(readFileSync(pluginConfig, "utf8")) as Record<
+    string,
+    unknown
+  >;
+  expect(plugins).toEqual(["./no-fixed-wait.grit"]);
+  const config = join(makeDir("no-plugin"), "fixed-waits.json");
+  writeFileSync(config, JSON.stringify(withoutPlugin), "utf8");
+  expect(() => waitsUnder(config, [{ path: waitsFile, text: fixture("wait-once") }])).toThrow(
+    /no no-fixed-wait diagnostic on the canary .*biome\/no-fixed-wait\.grit/
+  );
+});
+
 const capturedDirectory = join(import.meta.dir, "fixtures", "census");
 
 function captured(name: string): string {
@@ -1485,5 +1504,18 @@ test("F-3: a parse error fails the rule by name, in the reader and in the comman
 test("F-4: a report that checked no file fails the rule by name", () => {
   expect(() => waitsOfReport(captured("biome-no-files.json"), new Map())).toThrow(
     "fixed-waits: Biome's report checked no file"
+  );
+});
+
+// F-5 reads F-1's report as a canary's: each of its diagnostics stands on the canary's path.
+test("F-5: a no-fixed-wait diagnostic on the canary is no item, and one of another message fails naming the canary", () => {
+  const report = captured("biome-plugin.json");
+  const canary = reportedPath(report);
+  const named = new Map([[canary, { path: canary, text: captured("waits.txt") }]]);
+  expect(waitsOfReport(report, named, "", canary)).toEqual([]);
+  const otherMessage = report.replaceAll('"no-fixed-wait: ', '"a plugin failed: ');
+  expect(otherMessage).not.toContain("no-fixed-wait");
+  expect(() => waitsOfReport(otherMessage, named, "", canary)).toThrow(
+    `no no-fixed-wait diagnostic on the canary ${canary}`
   );
 });

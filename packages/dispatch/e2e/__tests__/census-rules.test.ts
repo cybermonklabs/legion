@@ -136,6 +136,39 @@ const rows: readonly Row[] = [
     what: "a test with a mock-call matcher and a soft expect of what the page draws is none",
     expected: 0,
   },
+  // R-M12 to R-M15 hold that an expect whose subject reads a mock's record is a mock-call
+  // expect, one row for each record; R-M16 that an expect of what a mock answered, used as data,
+  // is not.
+  {
+    id: "R-M12",
+    rule: mockOnly,
+    what: "a test whose one expect's subject maps the mock's calls is an item",
+    expected: ["the search asks for keywords first"],
+  },
+  {
+    id: "R-M13",
+    rule: mockOnly,
+    what: "a test whose one expect's subject is the mock's results is an item",
+    expected: ["the title's save answers once"],
+  },
+  {
+    id: "R-M14",
+    rule: mockOnly,
+    what: "a test whose one expect's subject reads the mock's last call is an item",
+    expected: ["the title saves last"],
+  },
+  {
+    id: "R-M15",
+    rule: mockOnly,
+    what: "a test whose one expect's subject counts the mock's instances is an item",
+    expected: ["the title makes one draft"],
+  },
+  {
+    id: "R-M16",
+    rule: mockOnly,
+    what: "a test whose one expect is of what a mock returned, used as data, is none",
+    expected: 0,
+  },
 
   {
     id: "R-W1",
@@ -782,6 +815,88 @@ const rows: readonly Row[] = [
     what: "a test whose body is a function's name and whose third argument is a timeout is an item, and one with options before that body is none",
     expected: ["the header > its chips fit the frame"],
   },
+  // R-G13 to R-G23 hold that a row is a call reached from test, it, xtest or xit through members
+  // and calls, under any name the file binds one to, since Bun takes a row's limit in the same
+  // places in each; R-G24 that a name bound to a function of the file's own is none.
+  {
+    id: "R-G13",
+    rule: rowGuard,
+    what: "a test.only row with a timeout is an item",
+    expected: ["the harness starts alone"],
+  },
+  {
+    id: "R-G14",
+    rule: rowGuard,
+    what: "a test.skip row with a timeout option before its body is an item",
+    expected: ["the harness starts later"],
+  },
+  {
+    id: "R-G15",
+    rule: rowGuard,
+    what: "a test.skipIf row with a timeout is an item",
+    expected: ["the title saves quickly"],
+  },
+  {
+    id: "R-G16",
+    rule: rowGuard,
+    what: "an xtest row with a timeout is an item",
+    expected: ["the harness starts"],
+  },
+  {
+    id: "R-G17",
+    rule: rowGuard,
+    what: "an xit row with a timeout is an item",
+    expected: ["the title saves"],
+  },
+  {
+    id: "R-G18",
+    rule: rowGuard,
+    what: "a test whose options before its body are a const holding a timeout is an item",
+    expected: ["the harness starts under its options"],
+  },
+  {
+    id: "R-G19",
+    rule: rowGuard,
+    what: "a row of test under the name an import renames it to, with a timeout, is an item",
+    expected: ["a row declared through a renamed import of test"],
+  },
+  {
+    id: "R-G20",
+    rule: rowGuard,
+    what: "a row through a const bound to test two names deep, to a modifier, or to a name bound below it, with a timeout, is an item",
+    expected: [
+      "a row declared through a name bound to a name bound to test",
+      "a row declared through a name bound to a modifier",
+      "a row declared through a name bound to a name bound below it",
+    ],
+  },
+  {
+    id: "R-G21",
+    rule: rowGuard,
+    what: "a row of test destructured under another name off an import() of bun:test, with a timeout, is an item",
+    expected: ["a row declared through a name destructured off the module"],
+  },
+  {
+    id: "R-G22",
+    rule: rowGuard,
+    what: "a row of test as a member of a name bound to an import() or a require of bun:test, with a timeout, is an item",
+    expected: [
+      "a row declared through a name bound to the module",
+      "a row declared through the module require loads",
+    ],
+  },
+  {
+    id: "R-G23",
+    rule: rowGuard,
+    what: "a row through a modifier the census does not name, called with a timeout, is an item",
+    expected: ["the title saves again"],
+  },
+  {
+    id: "R-G24",
+    rule: rowGuard,
+    what: "a call through a const bound to a function of the file's own, with a third argument, is none",
+    expected: 0,
+  },
 
   {
     id: "R-J1",
@@ -850,6 +965,38 @@ const rows: readonly Row[] = [
     rule: junitReader,
     what: "the R-J1 form under e2e/__recordings__ is an item",
     expected: ["packages/dispatch/e2e/__recordings__/reader.ts"],
+  },
+  // R-J14 to R-J18 hold the reader of a junit report: a file that names the report and takes
+  // values out of text. R-J14 is row I-1 of census.test.ts as it stood at 3366afe5.
+  {
+    id: "R-J14",
+    rule: junitReader,
+    what: "a test that runs the junit reporter, reads its report and takes each file attribute out with a regular expression is an item",
+    expected: ["packages/dispatch/e2e/__tests__/census.test.ts"],
+  },
+  {
+    id: "R-J15",
+    rule: junitReader,
+    what: "a test that reads the junit reporter's file and searches its text for a tag is an item",
+    expected: ["packages/dispatch/e2e/__tests__/junit-properties.test.ts"],
+  },
+  {
+    id: "R-J16",
+    rule: junitReader,
+    what: "an XML parser over a report file in a module that names no junit tag is an item",
+    expected: ["packages/dispatch/e2e/tools/report-files.ts"],
+  },
+  {
+    id: "R-J17",
+    rule: junitReader,
+    what: "a module that runs the junit reporter and searches its log for words that are no tag is none",
+    expected: 0,
+  },
+  {
+    id: "R-J18",
+    rule: junitReader,
+    what: "a tag search and a regular expression over markup in a file that names no junit report are none",
+    expected: 0,
   },
 
   {

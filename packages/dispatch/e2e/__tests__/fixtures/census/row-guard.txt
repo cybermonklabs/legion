@@ -111,3 +111,111 @@ describe("the header", () => {
 });
 
 test("its chips fit after a change", { retry: 2 }, chipsFit);
+=== R-G13 packages/dispatch/e2e/__tests__/harness-start.test.ts
+import { expect, test } from "bun:test";
+
+test.only("the harness starts alone", async () => {
+  expect(await Promise.resolve(1)).toBe(1);
+}, 1000);
+=== R-G14 packages/dispatch/e2e/__tests__/harness-start.test.ts
+import { expect, test } from "bun:test";
+
+test.skip("the harness starts later", { timeout: 1000 }, async () => {
+  expect(await Promise.resolve(1)).toBe(1);
+});
+=== R-G15 packages/dispatch/web/src/features/issue/IssueTitle.test.tsx
+import { expect, test } from "bun:test";
+
+const slow = process.env.SLOW === "1";
+
+test.skipIf(slow)("the title saves quickly", async () => {
+  expect(await Promise.resolve("saved")).toBe("saved");
+}, 1000);
+=== R-G16 packages/dispatch/e2e/__tests__/harness-start.test.ts
+import { expect, xtest } from "bun:test";
+
+xtest("the harness starts", async () => {
+  expect(await Promise.resolve(1)).toBe(1);
+}, 1000);
+=== R-G17 packages/dispatch/web/src/features/issue/IssueTitle.test.tsx
+import { expect, xit } from "bun:test";
+
+xit("the title saves", async () => {
+  expect(await Promise.resolve("saved")).toBe("saved");
+}, 1000);
+=== R-G18 packages/dispatch/e2e/__tests__/harness-start.test.ts
+import { expect, test } from "bun:test";
+
+const options = { timeout: 90_000 };
+
+test("the harness starts under its options", options, async () => {
+  expect(await Promise.resolve(1)).toBe(1);
+});
+=== R-G19 packages/dispatch/e2e/__tests__/harness-start.test.ts
+import { expect, test as row } from "bun:test";
+
+row("a row declared through a renamed import of test", () => {
+  expect(1).toBe(1);
+}, 90_000);
+=== R-G20 packages/dispatch/e2e/__tests__/harness-start.test.ts
+import { expect, test as row } from "bun:test";
+
+const bound = row;
+const boundAgain = bound;
+boundAgain("a row declared through a name bound to a name bound to test", () => {
+  expect(1).toBe(1);
+}, 90_000);
+
+const only = row.only;
+only("a row declared through a name bound to a modifier", () => {
+  expect(1).toBe(1);
+}, 90_000);
+
+const declareRows = (): void => {
+  const declared = boundBelow;
+  declared("a row declared through a name bound to a name bound below it", () => {
+    expect(1).toBe(1);
+  }, 90_000);
+};
+const boundBelow = row;
+declareRows();
+=== R-G21 packages/dispatch/e2e/__tests__/harness-start.test.ts
+const { expect, test: destructured } = await import("bun:test");
+
+destructured("a row declared through a name destructured off the module", () => {
+  expect(1).toBe(1);
+}, 90_000);
+=== R-G22 packages/dispatch/e2e/__tests__/harness-start.test.ts
+const loaded = await import("bun:test");
+
+loaded.test("a row declared through a name bound to the module", () => {
+  loaded.expect(1).toBe(1);
+}, 90_000);
+
+const required = require("bun:test");
+
+required.test("a row declared through the module require loads", () => {
+  required.expect(1).toBe(1);
+}, 90_000);
+=== R-G23 packages/dispatch/web/src/features/issue/IssueTitle.test.tsx
+import { expect, test } from "bun:test";
+
+const flaky = process.env.FLAKY === "1";
+
+test.retryIf(flaky)("the title saves again", async () => {
+  expect(await Promise.resolve("saved")).toBe("saved");
+}, 1000);
+=== R-G24 packages/dispatch/e2e/__tests__/harness-start.test.ts
+import { expect, test } from "bun:test";
+
+function measure(title: string, body: () => void, limit: number): void {
+  expect(title.length).toBeGreaterThan(limit > 0 ? 0 : 1);
+  body();
+}
+
+const timed = measure;
+timed("the harness starts", () => {}, 1000);
+
+test("the harness measures", () => {
+  expect(1).toBe(1);
+});

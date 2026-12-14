@@ -115,3 +115,113 @@ export function testcaseNames(xml: string): string[] {
   }
   return names;
 }
+=== R-J14 packages/dispatch/e2e/__tests__/census.test.ts
+import { expect, test } from "bun:test";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
+import { readWorkingTreePopulations } from "../tools/census/files";
+import { compareCodeUnit } from "../tools/census/rule";
+
+test("I-1: web-tests population matches the files bun test collects under --reporter=junit", () => {
+  const repo = createRepo();
+  const webSrc = join(repo.root, "packages", "dispatch", "web", "src", "i1");
+  mkdirSync(webSrc, { recursive: true });
+
+  const endings = [".test", "_test", ".spec", "_spec"];
+  const extensions = ["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts"];
+  const mixedCase = ["m.TEST.ts", "m.Test.ts", "m.SPEC.ts", "m_TEST.ts", "m.Spec.Ts", "m.test.TS"];
+  const excluded = ["m.fixture.ts", "test.ts", "m.test.d.ts", "m-test.ts", "m.tests.ts"];
+
+  const allRelPaths: string[] = [];
+  for (const ending of endings) {
+    for (const ext of extensions) {
+      allRelPaths.push(`f${ending}.${ext}`);
+    }
+  }
+  // Put each mixed-case filename in its own directory so Bun's module cache does not fold
+  // case-colliding names like `m.TEST.ts` and `m.Test.ts` in the same folder.
+  for (const [index, name] of mixedCase.entries()) {
+    allRelPaths.push(`c${index}/${name}`);
+  }
+  allRelPaths.push(...excluded);
+
+  const trivial = fixture("trivial-bun-test");
+  for (const relPath of allRelPaths) {
+    const full = join(webSrc, relPath);
+    mkdirSync(dirname(full), { recursive: true });
+    writeFileSync(full, trivial, "utf8");
+  }
+
+  // Run bun test over the scratch tree with junit output
+  const reportDir = makeDir("i1-junit");
+  const reportFile = join(reportDir, "report.xml");
+  const bunRun = Bun.spawnSync(
+    [process.execPath, "test", webSrc, "--reporter=junit", `--reporter-outfile=${reportFile}`],
+    {
+      cwd: repo.root,
+      env: makeEnv(repo.home),
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    }
+  );
+  expect(bunRun.exitCode).toBe(0);
+
+  // Extract file="..." paths without parsing XML tags
+  const xml = readFileSync(reportFile, "utf8");
+  const junitFiles = new Set<string>();
+  for (const match of xml.matchAll(/\bfile="([^"]+)"/g)) {
+    const raw = match[1];
+    if (raw === undefined) continue;
+    const abs = resolve(repo.root, raw);
+    junitFiles.add(relative(repo.root, abs).replaceAll("\\", "/"));
+  }
+
+  const populations = readWorkingTreePopulations(repo.root);
+  const censusI1 = (populations.get("web-tests") ?? [])
+    .map((f) => f.path)
+    .filter((p) => p.startsWith("packages/dispatch/web/src/i1/"))
+    .sort(compareCodeUnit);
+
+  const junitSorted = [...junitFiles].sort(compareCodeUnit);
+  expect(junitSorted.length).toBe(38);
+  expect(censusI1).toEqual(junitSorted);
+});
+=== R-J15 packages/dispatch/e2e/__tests__/junit-properties.test.ts
+import { expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+test("the junit file carries Bun's properties", () => {
+  const junit = join(process.env.TMPDIR ?? "/tmp", "junit-report");
+  spawnSync("bun", ["test", "--reporter=junit", `--reporter-outfile=${junit}`]);
+  expect(readFileSync(junit, "utf8").includes("<properties>")).toBe(true);
+});
+=== R-J16 packages/dispatch/e2e/tools/report-files.ts
+import { readFileSync } from "node:fs";
+import { XMLParser } from "fast-xml-parser";
+
+/** A junit report read whole by an XML parser. */
+export function reportOf(path = "report.xml"): unknown {
+  return new XMLParser({ ignoreAttributes: false }).parse(readFileSync(path, "utf8"));
+}
+=== R-J17 packages/dispatch/e2e/tools/lane-passed.ts
+import { spawnSync } from "node:child_process";
+import { join } from "node:path";
+
+/** Whether a lane passed, by its log; its junit file is left for a reader elsewhere. */
+export function lanePassed(dir: string): boolean {
+  const junit = join(dir, "junit.xml");
+  const run = spawnSync("bun", ["test", "--reporter=junit", `--reporter-outfile=${junit}`]);
+  return run.stdout.toString().includes(" 0 fail");
+}
+=== R-J18 packages/dispatch/web/src/features/issue/issue-marks.test.tsx
+import { expect, test } from "bun:test";
+
+const markup = '<mark class="hit">x</mark>';
+
+test("a hit is drawn as a mark", () => {
+  expect(markup.includes("<mark")).toBe(true);
+  expect(/class="(\w+)"/.exec(markup)?.[1]).toBe("hit");
+});
