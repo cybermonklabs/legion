@@ -35,7 +35,9 @@ test("the recipients are read again once their injected staleness passes, not be
   setPeriodForTests("askRecipientsStale", staleMs);
   await onFakeClock(async () => {
     const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
-    const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+    const getIssueSubscribers = spyOn(api, "getIssueSubscribers")
+      .mockResolvedValueOnce([])
+      .mockResolvedValue([subscriber("b0b0b0b0b0b0b0b0", "Platform PO")]);
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     client.setQueryData(["whoami"], { kind: "user", login: "alice" });
     const tree = (key: number) => (
@@ -60,11 +62,15 @@ test("the recipients are read again once their injected staleness passes, not be
       expect(getIssueSubscribers).toHaveBeenCalledWith("CORE-1");
       await jump(staleMs - 2);
       view.rerender(tree(1));
+      expect(screen.getByRole("heading", { name: /^Reaches/ }).textContent).toBe("Reaches 2");
       expect(getIssueSubscribers).toHaveBeenCalledTimes(1);
       await jump(0);
       view.rerender(tree(2));
-      expect(getIssueSubscribers).toHaveBeenCalledTimes(2);
       await act(settle);
+      expect(screen.getByRole("heading", { name: /^Reaches/ }).textContent).toBe("Reaches 3");
+      const viaIssue = screen.getByRole("list", { name: "Via issue subscription" });
+      expect(within(viaIssue).getByText("Platform PO")).toBeTruthy();
+      expect(getIssueSubscribers).toHaveBeenCalledTimes(2);
     } finally {
       view.unmount();
       client.clear();

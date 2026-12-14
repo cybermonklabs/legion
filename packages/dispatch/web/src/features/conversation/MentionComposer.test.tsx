@@ -511,8 +511,14 @@ test("the parties a draft names are read once the injected pause passes, not bef
     // One change event starts the debounce without user-event advancing the fake clock.
     fireEvent.change(field, { target: { value: "[@Planner](dispatch://agent/A) please look." } });
     await jump(composerTargetsMs - 2);
+    expect(screen.queryByText(/does not advertise Send/)).toBeNull();
     expect(states).not.toHaveBeenCalled();
     await jump(0);
+    expect(
+      screen.getByText(
+        "Planner does not advertise Send, so sending it records a failed attempt. Prefix with /btw to send it as a BTW instead."
+      )
+    ).toBeTruthy();
     expect(states.mock.calls).toEqual([[["A"], []]]);
   } finally {
     view.unmount();

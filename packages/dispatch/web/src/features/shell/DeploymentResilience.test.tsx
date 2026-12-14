@@ -1235,6 +1235,12 @@ test("waits for the injected interval before checking for another deployment on 
     // The tab regaining focus is a window event: user-event has no form for it.
     fireEvent.focus(window);
     await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    fetch.mockImplementation(
+      serverAnswering({
+        status: 200,
+        body: { serving: "/assets/index-new.js", live: ["/assets/index-new.js"] },
+      })
+    );
 
     // The tab regaining focus is a window event: user-event has no form for it.
     fireEvent.focus(window);
@@ -1246,7 +1252,9 @@ test("waits for the injected interval before checking for another deployment on 
     now += 1;
     // The tab regaining focus is a window event: user-event has no form for it.
     fireEvent.focus(window);
-    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    const notice = await screen.findByRole("status", { name: "A new version is available" });
+    expect(notice).toHaveTextContent("A new version is available - Reload");
+    expect(fetch).toHaveBeenCalledTimes(2);
   } finally {
     fetch.mockRestore();
     dateNow.mockRestore();

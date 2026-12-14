@@ -17,7 +17,8 @@ import { GITHUB } from "../api/queries";
 import * as queryClientModule from "../api/query-client";
 import { DispatchQueryClient } from "../api/query-client";
 import type { AuthenticatedUser, DispatchEvent, LiveServerFrame } from "../api/types";
-import { credentialPendingQuery } from "../features/credentials/pending";
+import { credentialPendingQuery, credentialRequestsOf } from "../features/credentials/pending";
+import { secretRequest } from "../features/inbox/inbox-fixture";
 import { DeploymentResilience } from "../features/shell/DeploymentResilience";
 import { setPeriodForTests } from "../lib/periods";
 import { quietConsoleError } from "./act-warnings";
@@ -165,17 +166,21 @@ test("a batch of events refreshes once its injected window passes, not before", 
   await onFakeClock(async () => {
     const client = newClient();
     const queryKey = ["issue", "CORE-1"];
-    const queryFn = jest.fn(async () => ({ key: "CORE-1" }));
+    let served = "title-0";
+    const queryFn = jest.fn(async () => ({ key: "CORE-1", title: served }));
     const stop = new QueryObserver(client, { queryFn, queryKey }).subscribe(() => {});
     const hook = renderHook(() => useEventFeed(), { wrapper: wrapperFor(client) });
     try {
       // Leave the query's own refresh spacing behind before sending another event.
       await jump(1_100);
       const { socket, sub } = openFeed("0", true);
+      served = "title-2";
       receive(socket, eventFrame(sub, issueUpdated(1)), eventFrame(sub, issueUpdated(2)));
       await jump(batchMs - 2);
+      expect(client.getQueryData(queryKey)).toEqual({ key: "CORE-1", title: "title-0" });
       expect(queryFn).toHaveBeenCalledTimes(1);
       await jump(0);
+      expect(client.getQueryData(queryKey)).toEqual({ key: "CORE-1", title: "title-2" });
       expect(queryFn).toHaveBeenCalledTimes(2);
     } finally {
       hook.unmount();
@@ -571,14 +576,25 @@ test("a credential list from a configured broker is polled at the injected inter
   setPeriodForTests("credentialPoll", pollMs);
   await inABrowser(() =>
     onFakeClock(async () => {
-      const read = spyOn(api, "getCredentialPending").mockResolvedValue({ pending: [] });
+      const arrived = secretRequest();
+      const read = spyOn(api, "getCredentialPending")
+        .mockResolvedValueOnce({ pending: [] })
+        .mockResolvedValue({ pending: [arrived] });
       const observer = new QueryObserver(newClient(), credentialPendingQuery());
       const unsubscribe = observer.subscribe(() => {});
       try {
         await onRealTurns(() => observer.getCurrentResult().isSuccess, "the credential list");
         await jump(pollMs - 2);
+        expect(credentialRequestsOf(observer.getCurrentResult())).toEqual({
+          requests: [],
+          status: "listed",
+        });
         expect(read).toHaveBeenCalledTimes(1);
         await jump(0);
+        expect(credentialRequestsOf(observer.getCurrentResult())).toEqual({
+          requests: [arrived],
+          status: "listed",
+        });
         expect(read).toHaveBeenCalledTimes(2);
       } finally {
         unsubscribe();

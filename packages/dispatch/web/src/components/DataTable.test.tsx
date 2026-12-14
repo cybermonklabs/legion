@@ -1175,13 +1175,17 @@ function scrollBoxTo(box: HTMLElement, top: number): void {
 test("a real-clock scroll gives the virtualizer an inert reset delay", () => {
   linesTall();
   draw(<Deploys pageSize={100} pager={null} rows={manyDeploys(60)} />);
+  const box = screen.getByTestId("deploys-scroll");
   const arm = spyOn(window, "setTimeout");
   try {
-    scrollBoxTo(screen.getByTestId("deploys-scroll"), 64);
+    scrollBoxTo(box, 10_000);
     expect(arm).toHaveBeenCalledWith(expect.any(Function), 100_000_000);
   } finally {
     arm.mockRestore();
   }
+  // The reset never fires in this row, so the box draws the rows the scroll reaches without it.
+  expect(listed(box)).toContain("d60");
+  expect(listed(box)).not.toContain("d1");
 });
 
 /** The place each drawn line of `table` says it holds among the table's rows. */
