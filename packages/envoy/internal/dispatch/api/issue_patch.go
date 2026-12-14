@@ -133,17 +133,13 @@ func (s *server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call i
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	var answer any = written.issue
-	if written.needsChange != nil {
-		answer = issuePatchAnswer{Issue: written.issue, NeedsChange: written.needsChange}
-	}
-	WriteJSON(w, http.StatusOK, withAdvice(answer, written.advice))
+	WriteJSON(w, http.StatusOK, withAdvice(issuePatchAnswer{Issue: written.issue, NeedsChange: written.needsChange}, written.advice))
 }
 
-// issuePatchAnswer is the answer of a write through answerIssueWrite whose body carries needs_add
-// or needs_remove: the issue as the write left it, and beside its fields needs_change, what the
-// write did to its blocked-by links. The answer to every other write is the issue alone, which is
-// why needs_change is optional in the shape of the routes that answer it.
+// issuePatchAnswer is the answer of a write through answerIssueWrite: the issue as the write left
+// it, and beside its fields needs_change, what a write whose body carries needs_add or needs_remove
+// did to its blocked-by links. needs_change is nil for every other write, whose answer is then the
+// issue alone, which is why needs_change is optional in the shape of the routes that answer it.
 type issuePatchAnswer struct {
 	model.Issue
 	NeedsChange *issueNeedsChange `json:"needs_change,omitempty"`
