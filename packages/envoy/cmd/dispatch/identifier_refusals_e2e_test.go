@@ -3631,6 +3631,12 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 								targetHead.quiesce(t, targetHead.Role+" before "+id+"/"+form)
 								before := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.refusalSnapshotTables())
 								ans, headWindow, logLines := targetHead.sendBuilt(t, req)
+								if len(req.RefusalTables) > 0 {
+									if _, err := targetHead.Pool.Exec(context.Background(), `insert into word_questions (source, text_key, person, project, written_at, day, verdict, words, state, attempts)
+										values ('define', 'define:control-' || gen_random_uuid()::text, 'control@example.test', null, now(), now()::date, 'asks_word_meaning', '{transaction}', 'done', 1)`); err != nil {
+										t.Fatalf("control insert: %v", err)
+									}
+								}
 								after := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.refusalSnapshotTables())
 								if ans.status != spec.HeadStatus {
 									t.Errorf("%s %s (%s, class=%s): status=%d, want refusal status %d", req.Method, req.Path, form, spec.Class, ans.status, spec.HeadStatus)
