@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test")
+load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
 
@@ -11,6 +11,20 @@ bun_script_test(
         "//packages/envoy/internal/dispatch/pmdoc:gen_check_inputs",
         "//packages/proof-editor:srcs",
     ],
+    tags = ["x86_64"],
+)
+
+# Job envoy-go-build (unit envoy-go-build/envoy-go-build): `bun test`, the tests of
+# compare-writers.ts's copy of a document without its shapes (shape-copy.ts), which the proof
+# editor's headless engine writes.
+bun_test(
+    name = "bun_test",
+    srcs = glob(["*.test.ts"]),
+    data = glob(
+        ["**"],
+        exclude = ["*.test.ts"],
+    ) + ["//packages/proof-editor:srcs"],
+    script = None,
     tags = ["x86_64"],
 )
 
