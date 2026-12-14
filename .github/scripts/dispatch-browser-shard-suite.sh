@@ -117,17 +117,21 @@ export DISPATCH_E2E_LEG_ROWS_DIR="$RUNNER_TEMP/leg-report/rows"
 # default set under a name nobody meant, and this is the one place that refuses it now
 # that no install step reads the lane for engines.
 #
-# `stub`, `stub-phone` and `stub-layout` are in the pull-request and full lanes: a stubbed
-# row is a row of this suite like any other, and it runs here rather than in a leg of its own
-# so that neither the leg capture of the merge job's readings nor its row accounting has
-# to learn a new name.
+# `stub` and `stub-phone` are in the pull-request and full lanes, and `stub-layout` in the
+# pull-request lane: a stubbed row is a row of this suite like any other, and it runs here
+# rather than in a leg of its own so that neither the leg capture of the merge job's readings
+# nor its row accounting has to learn a new name.
 # They start no harness of their own either - this run starts one stack per worker
 # already, for the real-stack rows beside them - and the config starts their static
 # file server itself, for a run that names one of them (`packages/dispatch/e2e/playwright.config.ts#webServer`).
 # `stub-layout` holds the layout rows and caps them at one worker (`workers: 1` in that
-# config), so a leg runs its layout rows one at a time while its other three workers run
-# the leg's other rows: four layout rows at once on this leg's four workers read past
+# config), so a pull-request leg runs its layout rows one at a time while its other three
+# workers run the leg's other rows: four layout rows at once on this leg's four workers read past
 # the time a layout reading is given (`layoutRowTimeoutMs`, packages/dispatch/e2e/layout-check.ts).
+# The full lane runs its layout rows on machines of their own, the layout job's
+# (.github/scripts/dispatch-browser-layout-suite.sh): on its shard legs they ran one at a time
+# while three workers waited, 1.5 to 2.6 times slower beside the real-stack rows, and one timed
+# out (.github/ci-notes/dispatch-browser.md#layout-legs).
 #
 # `--grep '@pr'` on the pull-request lane alone is what holds that lane to the rows a
 # pull request is answered by: every stubbed row carries the tag, and so do the
@@ -156,8 +160,7 @@ case "$lane" in
   full)
     projects="--project=chromium --project=iphone --project=webkit --project=webkit-iphone
     --project=firefox --project=firefox-download-navigation --project=chromium-plain-http
-    --project=chromium-plain-http-sign-out --project=stub --project=stub-phone
-    --project=stub-layout"
+    --project=chromium-plain-http-sign-out --project=stub --project=stub-phone"
     lane_grep=""
     lane_files=""
     ;;
@@ -203,7 +206,7 @@ esac
 # (`projects.filter((project) => includeNonDefault || project.default)` at
 # Playwright 1.64.1's runner, lib/runner/index.js in its package, under its
 # `if (!projectNames)`), and every lane above names its own: five in
-# the pull-request lane, eleven in the full one and one in the references one. The
+# the pull-request lane, ten in the full one and one in the references one. The
 # `default: false` each `-alone` project carries (the three entries of
 # `packages/dispatch/e2e/playwright.config.ts#aloneProjects`) is what keeps them out of a run
 # that names no project, which this is not. The alone job names them, one machine each.

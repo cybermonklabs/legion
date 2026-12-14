@@ -625,6 +625,23 @@ check "keeps only the exact renamed suffix under the exact caller" \
   "$(is "$(jq -c 'map(.id)' "$work/out.json")" '[12]')"
 check "the artifact key stays shard-1" "$(is "$(field 12 .leg)" shard-1)"
 
+echo "case: a layout job is a leg of its part, and a name that is no part is not this lane's"
+# The layout job's legs owe a blob report and row lists as the shard legs do, so each needs a leg
+# name reading one can look its files up by. A layout job the filter dropped would owe nothing.
+fixture 0
+page "1|dispatch-browser / layout-share (2)|success" \
+  "2|approval / dispatch-browser / layout-share (3)|failure" \
+  "3|dispatch-browser / layout-share (two)|failure" \
+  "4|dispatch-browser / layout (2)|failure" \
+  "5|dispatch-browser-pr / layout-share (1)|failure"
+drive jobs "$work/out.json" "$caller"
+check "exits 0" "$(is "$status" 0)"
+check "keeps the two layout jobs of this caller, the second under an outer name" \
+  "$(is "$(jq -c 'map(.id)' "$work/out.json")" '[1,2]')"
+check "the first reads layout-2" "$(is "$(field 1 .leg)" layout-2)"
+check "the second reads layout-3, with its conclusion" \
+  "$(is "$(field 2 '"\(.leg) \(.conclusion)"')" 'layout-3 failure')"
+
 echo "case: every attempt refused with HTTP 502"
 fixture 3 "HTTP 502"
 retry_seconds=1

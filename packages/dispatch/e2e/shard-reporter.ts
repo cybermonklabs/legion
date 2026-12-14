@@ -146,9 +146,11 @@ export function rowOf(projectSuite: Suite, fileSuite: Suite, test: TestCase): Ro
  *  blob report's metadata, so nothing downstream of the run reads a different shape.
  *
  *  It is named in `e2e/playwright.config.ts`'s reporter list, so a local `--shard` run splits as
- *  CI does, and on the shard job's command line (.github/scripts/dispatch-browser-shard-suite.sh),
- *  because a `--reporter` there replaces the config's list. A run that loads it twice would call
- *  `skipSharding` twice, which Playwright refuses by name.
+ *  CI does, and on the shard and layout jobs' command lines
+ *  (.github/scripts/dispatch-browser-shard-suite.sh and
+ *  .github/scripts/dispatch-browser-layout-suite.sh), because a `--reporter` there replaces the
+ *  config's list. A run that loads it twice would call `skipSharding` twice, which Playwright
+ *  refuses by name.
  *
  *  A project another project names in `dependencies` or `teardown` is left out of the placement:
  *  Playwright runs it in full on every leg and refuses `exclude` on it (`dependencyProjects`, in
@@ -162,14 +164,17 @@ export function rowOf(projectSuite: Suite, fileSuite: Suite, test: TestCase): Ro
  *  whose estimates are a tenth of the leg (`tableWarnings`), which the runner shows on the run's
  *  summary.
  *
- *  Where DISPATCH_E2E_LEG_ROWS_DIR names a directory - the shard job's, which the leg uploads
- *  beside its blob report - it writes two lists there, one row a line (`rowId`, e2e/leg-rows.ts):
- *  `shard-N.selection.jsonl`, every row of the selection as `preprocess` reads it before any
- *  exclusion, and `shard-N.ran.jsonl`, the rows `onBegin` is handed, which is what Playwright
- *  schedules on this leg after every filter. The merge job's reading one holds the legs'
- *  lists against each other (e2e/tools/leg-rows.ts): a row of the selection that no leg ran, or
- *  that two ran, fails it by name. The second list is read from Playwright and not from this
- *  hook's own choice, so a fault in the choice cannot hide in both. */
+ *  Where DISPATCH_E2E_LEG_ROWS_DIR names a directory - a shard or layout leg's, which the leg
+ *  uploads beside its blob report - it writes two lists there, one row a line (`rowId`,
+ *  e2e/leg-rows.ts): `<leg>.selection.jsonl`, every row of the selection as `preprocess` reads it
+ *  before any exclusion, and `<leg>.ran.jsonl`, the rows `onBegin` is handed, which is what
+ *  Playwright schedules on this leg after every filter. `<leg>` is DISPATCH_E2E_LEG_NAME where it
+ *  is set, and `shard-N` otherwise: the layout job's legs set `layout-N`, since their lists land
+ *  in the merge job's one directory beside the shard legs' `shard-N` lists and are held against
+ *  each other as a group of their own. The merge job's reading one holds each group's lists
+ *  against each other (e2e/tools/leg-rows.ts): a row of the selection that no leg ran, or that two
+ *  ran, fails it by name. The second list is read from Playwright and not from this hook's own
+ *  choice, so a fault in the choice cannot hide in both. */
 export default class ShardReporter implements Reporter {
   /** Where this leg writes its lists, and which leg and setup projects they are of; unset where
    *  the run is not sharded or names no directory. */
@@ -197,7 +202,8 @@ export default class ShardReporter implements Reporter {
     );
     const dir = process.env.DISPATCH_E2E_LEG_ROWS_DIR;
     if (dir) {
-      this.lists = { dir, leg: `shard-${shard.current}`, setups };
+      const leg = process.env.DISPATCH_E2E_LEG_NAME || `shard-${shard.current}`;
+      this.lists = { dir, leg, setups };
       this.writeList("selection", suite);
     }
     // One unit for each holder `groupOf` names, each carrying its own rows, so the rows a leg
@@ -269,8 +275,8 @@ export default class ShardReporter implements Reporter {
     if (this.lists) this.writeList("ran", suite);
   }
 
-  /** Writes `<dir>/shard-N.<kind>.jsonl`: every row of `suite` outside the setup projects,
-   *  sorted, one a line. */
+  /** Writes `<dir>/<leg>.<kind>.jsonl`: every row of `suite` outside the setup projects, sorted,
+   *  one a line. */
   private writeList(kind: "selection" | "ran", suite: Suite): void {
     if (!this.lists) return;
     const { dir, leg, setups } = this.lists;

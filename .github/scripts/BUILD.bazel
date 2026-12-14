@@ -1252,7 +1252,11 @@ filegroup(
     name = "reads_dispatch_harness",
     # dispatch's e2e/reference-lane.ts reads each lane's arm: e2e/__tests__/shard-split.test.ts
     # holds it, and the web lane's surface-lists.test.ts reads the references lane's files with it.
-    srcs = ["dispatch-browser-shard-suite.sh"],
+    # e2e/__tests__/pull-request-lane.test.ts reads the layout job's project out of its script.
+    srcs = [
+        "dispatch-browser-layout-suite.sh",
+        "dispatch-browser-shard-suite.sh",
+    ],
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
@@ -1301,6 +1305,7 @@ exports_files(
         "dispatch-browser-alone-suite.sh",
         "dispatch-browser-fetch-artifact.sh",
         "dispatch-browser-latest-blobs.sh",
+        "dispatch-browser-layout-suite.sh",
         "dispatch-browser-merge-reports.sh",
         "dispatch-browser-postgres.sh",
         "dispatch-browser-reading-flake-rate.sh",

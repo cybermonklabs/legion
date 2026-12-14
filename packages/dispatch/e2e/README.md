@@ -1887,6 +1887,13 @@ of `aloneProjects` says, and the run's own `workers` stays what it was given. Th
 project's one remedy: a row's time budget is `layoutRowTimeoutMs`'s, `retries: 0` is `stub`'s,
 and no row skips. The rows' recordings are under `e2e/__recordings__/stub-layout/`, since a
 recording's directory is named for its project (e2e/stub/recordings.ts).
+CI runs each row once in each lane: the pull-request lane's shard legs run them beside their other
+rows, under the cap, and the full lane runs them on machines of their own, the three legs of
+`.github/workflows/dispatch-browser.yaml`'s layout job, each a third of the rows by measured row
+time (`--shard=<part>/3 --workers=1`, `.github/scripts/dispatch-browser-layout-suite.sh`). On the
+full lane's shard legs the capped rows ran one at a time while the other workers waited, and
+beside the real-stack rows they ran slower
+([the layout legs](../../../.github/ci-notes/dispatch-browser.md#layout-legs)).
 
 `testIgnore`:
 The projects in `e2e/playwright.config.ts` that name no `testIgnore` of their own inherit this one. `stubSpecs` is
