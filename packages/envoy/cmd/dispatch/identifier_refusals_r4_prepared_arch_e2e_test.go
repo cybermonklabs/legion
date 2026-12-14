@@ -306,13 +306,14 @@ func r4PreparedObserveCall(t *testing.T, obs *r4Observation, name string, s *r4P
 		path = r4PreparedDeliveryReadPath(t, path)
 	}
 	win := identifierTimeWindow{Start: time.Now()}
-	ans, exchange, clocks := s.callExchanged(t, credPersonalPerson, method, path, "", nil)
+	ans, exchange, clocks, effects := s.windowedCallExchanged(t, credPersonalPerson, method, path, "", nil)
 	win.End = time.Now()
 	r4PreparedObserveAnswer(obs, name, method, ans, win)
 	answer := obs.Answers[name]
 	answer.Clocks = clocks
 	answer.Exchange = exchange
 	obs.Answers[name] = answer
+	r4ObserveWindow(obs, name, effects)
 	r4PreparedObserveSources(t, obs, s)
 	return ans
 }
@@ -397,6 +398,7 @@ func r4PreparedObserveLiveTimeline(t *testing.T, obs *r4Observation, s *r4Prepar
 
 func r4PreparedObserveLiveTimelineNamed(t *testing.T, obs *r4Observation, s *r4PreparedStack, name string) {
 	t.Helper()
+	window := beginR4Window(t, s.Pool, s.Role+" "+name)
 	conn := r4PreparedOpenDeliveryLive(t, s)
 	win := identifierTimeWindow{Start: time.Now()}
 	const subscription = "r4-prepared-fixed-window"
@@ -439,6 +441,7 @@ func r4PreparedObserveLiveTimelineNamed(t *testing.T, obs *r4Observation, s *r4P
 		answer := obs.Answers[name]
 		answer.Clocks = identifierRerootedClocks(clocks, "$.body", "$")
 		obs.Answers[name] = answer
+		r4ObserveWindow(obs, name, window.end(t))
 		r4PreparedObserveSources(t, obs, s)
 		return
 	}
@@ -450,9 +453,11 @@ func r4PreparedObserveLiveTimelineNamed(t *testing.T, obs *r4Observation, s *r4P
 func r4PreparedObserveReferenceHead(t *testing.T, obs *r4Observation, s *r4PreparedStack) string {
 	t.Helper()
 	before := r4PreparedArchCatalog(t, s, "issues")
+	window := beginR4Window(t, s.Pool, s.Role+" reference issue")
 	created := identifierTimeWindow{Start: time.Now()}
 	issueKey := r4PreparedCreateIssue(t, s, "R4 component reference")
 	created.End = time.Now()
+	r4ObserveWindow(obs, "reference-issue", window.end(t))
 	issues := r4PreparedArchRememberWrites(t, obs, s, "the issue's create", created, before, r4PreparedArchWatch{
 		table: "issues", selectors: map[string]any{"key": issueKey}, columns: []string{"created_at", "updated_at"},
 	})
@@ -462,6 +467,7 @@ func r4PreparedObserveReferenceHead(t *testing.T, obs *r4Observation, s *r4Prepa
 	r4PreparedArchRememberCopies(t, obs, s, `type = 'issue.created' and issue_key = $1`, issueKey, issues, "issues",
 		map[string]any{"key": issueKey}, "last_seq", map[string]string{"updated_at": "updated_at"})
 	before = r4PreparedArchCatalog(t, s, "comments", "comment_blocks", "comment_block_refs")
+	window = beginR4Window(t, s.Pool, s.Role+" reference comment")
 	posted := identifierTimeWindow{Start: time.Now()}
 	commented := s.call(t, credPersonalPerson, http.MethodPost, "/api/v1/issues/"+url.PathEscape(issueKey)+"/comments",
 		r4PreparedJSON(t, map[string]any{
@@ -469,6 +475,7 @@ func r4PreparedObserveReferenceHead(t *testing.T, obs *r4Observation, s *r4Prepa
 			"actor": map[string]string{"kind": "session", "id": idRefSharedAgentSess},
 		}), nil)
 	posted.End = time.Now()
+	r4ObserveWindow(obs, "reference-comment", window.end(t))
 	if commented.status/100 != 2 {
 		t.Fatalf("%s comment naming the component status=%d code=%s", s.Role, commented.status, commented.code())
 	}

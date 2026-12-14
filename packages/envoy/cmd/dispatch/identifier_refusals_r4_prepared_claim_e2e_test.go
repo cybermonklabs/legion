@@ -378,7 +378,7 @@ func r4PreparedClaimTitle(t *testing.T, h *identifierRefusalsHarness, kind, sour
 				before := captureR4Probes(t, stack.Probes)
 				beforeEffects := captureEffectSnapshot(t, context.Background(), stack.Pool, stack.Probes, nil)
 				win := identifierTimeWindow{Start: time.Now()}
-				ans := stack.call(t, credSharedAgent, route.method, route.path, body, header)
+				ans, effects := stack.windowedCall(t, credSharedAgent, route.method, route.path, body, header)
 				win.End = time.Now()
 				if ans.status != wantStatus || ans.code() != wantCode {
 					t.Fatalf("%s %s %s %s: status=%d code=%s, want %d %s", role.Name, kind, variant.name, route.name, ans.status, ans.code(), wantStatus, wantCode)
@@ -397,6 +397,7 @@ func r4PreparedClaimTitle(t *testing.T, h *identifierRefusalsHarness, kind, sour
 				}
 				r4PreparedRememberSource(obs, r4TableLocation(prefix+"|claim_row", "key="+issueKey, "claimed_at").canonicalPath(), claimTime)
 				r4PreparedObserveAnswer(obs, prefix, route.method, ans, win)
+				r4ObserveWindow(obs, prefix, effects)
 				if wantStatus == http.StatusConflict {
 					r4PreparedRememberSource(obs, "answer:"+prefix+":$.claim.at", claimTime)
 				}
@@ -425,9 +426,10 @@ func r4PreparedClaimTitle(t *testing.T, h *identifierRefusalsHarness, kind, sour
 							replayHeader.Set("Prefer", prefer)
 						}
 						win := identifierTimeWindow{Start: time.Now()}
-						replay := stack.call(t, credSharedAgent, route.method, route.path, body, replayHeader)
+						replay, effects := stack.windowedCall(t, credSharedAgent, route.method, route.path, body, replayHeader)
 						win.End = time.Now()
 						r4PreparedObserveAnswer(obs, prefix+"|replay prefer="+prefer, route.method, replay, win)
+						r4ObserveWindow(obs, prefix+"|replay prefer="+prefer, effects)
 						r4PreparedRememberSource(obs, "answer:"+prefix+"|replay prefer="+prefer+":$.claim.at", claimTime)
 						if role.Name == roles.Head.Name {
 							r4PreparedScanClaim(t, prefix+" replay", stack, replay, holder)
@@ -703,9 +705,10 @@ func r4PreparedClaimHistoricalReplay(t *testing.T, h *identifierRefusalsHarness)
 						header.Set("Prefer", prefer)
 					}
 					win := identifierTimeWindow{Start: time.Now()}
-					ans := s.call(t, credSharedAgent, entry.route.method, entry.route.path, entry.body, header)
+					ans, effects := s.windowedCall(t, credSharedAgent, entry.route.method, entry.route.path, entry.body, header)
 					win.End = time.Now()
 					r4PreparedObserveAnswer(obs, entry.claim.name+"|replay prefer="+prefer, entry.route.method, ans, win)
+					r4ObserveWindow(obs, entry.claim.name+"|replay prefer="+prefer, effects)
 					if ans.status != http.StatusConflict || ans.code() != "CLAIM_CONTENDED" || !bytes.Equal(ans.body, expectedBody) {
 						t.Errorf("%s historical %s: replay changed bytes outside the exact holder-ID substitution", obs.Role, entry.claim.name)
 					}

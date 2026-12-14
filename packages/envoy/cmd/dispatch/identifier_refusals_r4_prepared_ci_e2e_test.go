@@ -473,8 +473,20 @@ func r4PreparedCIRefusalSpecs(kind string) []r4PreparedCIRunSpec {
 // envelopes concurrently, so each is published once the one before it is recorded, and every
 // program records the runs, and lists them in its results, in one order. On the webhook entry it
 // adds to obs, under prefix, the intake's deliveries and redeliveries, and on the leased entry's
-// restart the CI-results read's lines of the process it replaces.
+// restart the CI-results read's lines of the process it replaces. Where it has obs, the drive is
+// one R4 window, whose rows go on obs as prefix+"drive".
 func r4PreparedCIDrive(t *testing.T, s *r4PreparedStack, js natsgo.JetStreamContext, entry string, specs []r4PreparedCIRunSpec, seq int, obs *r4Observation, prefix string) {
+	t.Helper()
+	if obs == nil {
+		r4PreparedCIDriveRuns(t, s, js, entry, specs, seq, nil, "")
+		return
+	}
+	window := beginR4Window(t, s.Pool, s.Role+" CI drive")
+	r4PreparedCIDriveRuns(t, s, js, entry, specs, seq, obs, prefix)
+	r4ObserveWindow(obs, prefix+"drive", window.end(t))
+}
+
+func r4PreparedCIDriveRuns(t *testing.T, s *r4PreparedStack, js natsgo.JetStreamContext, entry string, specs []r4PreparedCIRunSpec, seq int, obs *r4Observation, prefix string) {
 	t.Helper()
 	if entry == "leased" {
 		passes := len(ciReconcilePasses(s.Process.Output.String()))

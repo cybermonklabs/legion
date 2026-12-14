@@ -164,9 +164,10 @@ func r4PreparedSendArchSync(t *testing.T, obs *r4Observation, answer string, s *
 	}
 	before := r4PreparedArchCatalog(t, s, "architecture_sources")
 	win := identifierTimeWindow{Start: time.Now()}
-	ans := s.call(t, credPersonalPerson, http.MethodPost, path, "", header)
+	ans, effects := s.windowedCall(t, credPersonalPerson, http.MethodPost, path, "", header)
 	win.End = time.Now()
 	r4PreparedObserveAnswer(obs, answer, http.MethodPost, ans, win)
+	r4ObserveWindow(obs, answer, effects)
 	// A kept replay answers the stored answer, whose last_sync_at the first send's failure record
 	// wrote (architecture's recordFailure); the replay writes none.
 	r4PreparedArchRememberWrites(t, obs, s, answer, win, before, r4PreparedArchWatch{
@@ -199,12 +200,13 @@ func r4PreparedObserveArchFailure(t *testing.T, obs *r4Observation, s *r4Prepare
 		"/api/v2/projects/" + r4PreparedArchFailProject + "/architecture-sources",
 	} {
 		win := identifierTimeWindow{Start: time.Now()}
-		ans := s.call(t, credPersonalPerson, http.MethodGet, read, "", nil)
+		ans, effects := s.windowedCall(t, credPersonalPerson, http.MethodGet, read, "", nil)
 		win.End = time.Now()
 		if ans.status != http.StatusOK {
 			t.Errorf("%s GET %s status=%d code=%s", s.Role, read, ans.status, ans.code())
 		}
 		r4PreparedObserveAnswer(obs, "read "+read, http.MethodGet, ans, win)
+		r4ObserveWindow(obs, "read "+read, effects)
 	}
 }
 
@@ -316,6 +318,12 @@ func r4PreparedArchFailView(t *testing.T, base *r4Observation) *r4Observation {
 		answer.Body = body
 		view.Answers[name] = answer
 	}
+	for name, answer := range view.Answers {
+		if answer.RequestEffects != nil && answer.RequestEffects.Tables != nil {
+			answer.RequestEffects = r4PreparedArchFailEffectsView(t, answer.RequestEffects, dropped, droppedSequences)
+			view.Answers[name] = answer
+		}
+	}
 	// Each event's audience is its subjects, one interests read each (api/write_recipients.go,
 	// writeRecipients), and every event a case appends is a sync_failed of one project, so each
 	// costs the same reads and the event H does not append costs none.
@@ -346,6 +354,67 @@ func r4PreparedArchFailView(t *testing.T, base *r4Observation) *r4Observation {
 		}
 		return path, true
 	})
+	return &view
+}
+
+// r4PreparedArchFailEffectsView is a window's delta as r4PreparedArchFailView leaves B's
+// observation: without the dropped event's row, each later event's seq and the project's last_seq
+// as they stand without it.
+func r4PreparedArchFailEffectsView(t *testing.T, delta *identifierRequestEffectDelta, dropped map[string]bool, droppedSequences []int64) *identifierRequestEffectDelta {
+	t.Helper()
+	seqOf := func(image map[string]any, column string) (int64, bool) {
+		raw, ok := image[column].(json.Number)
+		if !ok {
+			return 0, false
+		}
+		seq, err := raw.Int64()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return seq, true
+	}
+	droppedBelow := func(seq int64) int64 {
+		var n int64
+		for _, droppedSeq := range droppedSequences {
+			if droppedSeq <= seq {
+				n++
+			}
+		}
+		return n
+	}
+	view := *delta
+	view.Tables = map[string][]r4TableRow{}
+	for table, rows := range delta.Tables {
+		for _, row := range rows {
+			columns := maps.Clone(row.Columns)
+			for _, side := range []string{"before", "after"} {
+				image, ok := columns[side].(map[string]any)
+				if !ok {
+					continue
+				}
+				image = maps.Clone(image)
+				switch {
+				case table == "events" && dropped[fmt.Sprint(image["id"])]:
+					columns = nil
+				case table == "events":
+					if seq, ok := seqOf(image, "seq"); ok {
+						image["seq"] = json.Number(strconv.FormatInt(seq-droppedBelow(seq-1), 10))
+					}
+				case table == "projects" && image["key"] == r4PreparedArchFailProject:
+					if seq, ok := seqOf(image, "last_seq"); ok {
+						image["last_seq"] = json.Number(strconv.FormatInt(seq-droppedBelow(seq), 10))
+					}
+				}
+				if columns == nil {
+					break
+				}
+				columns[side] = image
+			}
+			if columns != nil {
+				view.Tables[table] = append(view.Tables[table], r4TableRow{Key: row.Key, Columns: columns})
+			}
+		}
+	}
 	return &view
 }
 
@@ -437,6 +506,9 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 			firstReq := r4PreparedArchSyncRequest(t, s, firstWrote)
 			secondReq := r4PreparedArchSyncRequest(t, s, secondWrote)
 			first, second := make(chan r4PreparedSent, 1), make(chan r4PreparedSent, 1)
+			// The two callers share one flight, so they share one window, whose rows go on the
+			// first answer.
+			window := beginR4Window(t, s.Pool, role.Name+" shared flight")
 			go func() { first <- r4PreparedSend(s.DirectHTTP, firstReq) }()
 			go func() { second <- r4PreparedSend(s.DirectHTTP, secondReq) }()
 			for _, wrote := range []chan struct{}{firstWrote, secondWrote} {
@@ -475,6 +547,7 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 					named[fmt.Sprint(id)] = true
 				}
 			}
+			r4ObserveWindow(obs, "sync-a", window.end(t))
 			joined = gh.treeReads(r4PreparedArchFailRepoA) == 1
 			t.Logf("%s architecture-failure/shared-flight: tree reads=%d joined=%t", role.Name, gh.treeReads(r4PreparedArchFailRepoA), joined)
 			var appended []string
@@ -496,6 +569,7 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 			}
 		case "leased-loop":
 			r4PreparedObserveArchLog(obs, s)
+			window := beginR4Window(t, s.Pool, role.Name+" leased import")
 			s.restart(t, map[string]string{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START": "1"})
 			// The loop logs a failed sync before its pass records the attempt (architecture's
 			// syncAllLeased), and the line reaches the harness through the process's pipe.
@@ -504,6 +578,7 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 				logged := r4PreparedLogCount(s, `msg="dispatch architecture: sync failed"`)
 				return fmt.Sprintf("found=%t cause=%s lines=%d", found, r4PreparedShape(cause), logged), found && cause != "" && logged > 0
 			})
+			r4ObserveWindow(obs, "leased-import", window.end(t))
 			at, succeeded, cause, _ := r4PreparedReadCause(t, s, "architecture_import")
 			r4PreparedObserveRow(obs, "github_read_attempts", "read=architecture_import", map[string]any{
 				"at": at.UTC().Format(time.RFC3339Nano), "succeeded": succeeded, "cause": cause,
@@ -512,7 +587,7 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 			r4PreparedSendArchSync(t, obs, "sync", s, "", "", "")
 		}
 		for answerName, answer := range obs.Answers {
-			if answer.Status != http.StatusOK {
+			if !strings.HasPrefix(answerName, "window:") && answer.Status != http.StatusOK {
 				t.Errorf("%s architecture-failure/%s %s: status=%d", role.Name, name, answerName, answer.Status)
 			}
 		}

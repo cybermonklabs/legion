@@ -2357,6 +2357,12 @@ func recoveryAssertCountsUnchanged(t *testing.T, label string, before, after map
 
 var recoveryEffectTables = []string{"artifacts", "artifact_versions", "comments", "asks", "ask_followers", "architecture_sources"}
 
+// recoveryStatusChangeTables are the tables a status change's window compares: the counts
+// recoveryCheckStatusEffects reads, the statuses and the outcome recoveryAssertStatusOutcome reads,
+// and the key row recoveryReadStoredKey reads. The window's table guard holds every other table
+// (beginTableGuard).
+var recoveryStatusChangeTables = []string{"comments", "events", "issues", "request_keys", "request_key_steps"}
+
 type recoveryEffects struct {
 	Counts map[string]int64
 	Snap   identifierEffectSnapshot
@@ -3712,8 +3718,10 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 		hFinKey := "rec-h-status-change-finished"
 		hFinStart := recoveryReadStatusStart(t, pool, hFinParent, hFinChild)
 		beforeFinished := recoveryCaptureEffects(t, dbStack, "before H finished status change")
+		hFinGuard := beginTableGuard(t, pool, recoveryStatusChangeTables...)
 		hFinAns, hFinTE, hFinWin := recoverySend(t, client, hProc.url(""), http.MethodPost, hFinPath, hFinBody,
 			recoveryHeaders(in, true, hFinKey, idRefRecoveryPreferNone, "rec-h-fsc"))
+		hFinGuard.endTableGuard(t, "H finished status change")
 		if hFinAns.status != http.StatusOK {
 			t.Fatalf("H finished status change: status=%d body=%s", hFinAns.status, string(hFinAns.body))
 		}
@@ -4102,7 +4110,9 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 					bCnt := resumeBefore.Counts
 					resumeAfter := recoveryEventHead(t, pool)
 					resHdr := recoveryHeaders(in, seed.UseAgentToken, seed.Key, idRefRecoveryPreferNone, "rec-r-resume-"+seed.ID)
+					resGuard := beginTableGuard(t, pool, recoveryStatusChangeTables...)
 					resAns, resTE, resWin := recoverySend(t, client, in.URL, seed.Method, seed.Path, seed.Body, resHdr)
+					resGuard.endTableGuard(t, seed.ID+" resume on "+in.targetLabel())
 					resumeAfterState := recoveryCaptureEffects(t, dbStack, "after "+seed.ID+"/resume")
 					aCnt := resumeAfterState.Counts
 					for rowKey, old := range resumeBefore.Snap.Rows["request_key_steps"].Rows {
