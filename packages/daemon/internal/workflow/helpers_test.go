@@ -178,7 +178,17 @@ func completeRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, fa
 // (routed).
 func completion(pool store.TxPool, engine *Engine, id string) intake.Handler {
 	withCoreEvents(pool, engine)
-	return routedCompletion{workflowcore.Completion(runnerOf(pool, workflowcore.New(engine.store, engine), engine), id)}
+	return routedCompletion{workflowcore.Completion(runnerOf(pool, workflowcore.New(adapterStore(engine), engine), engine), id)}
+}
+
+// adapterStore is the store the workflow core's adapter reads over engine: engine's own, less the
+// counter of a test that counts the engine's reads up to a start (pullReads), so the count is of
+// the engine's start path alone, not of the core's load of its state.
+func adapterStore(engine *Engine) record.Store {
+	if reads, ok := engine.store.(*pullReads); ok {
+		return reads.Store
+	}
+	return engine.store
 }
 
 // runnerOf is the workflow core's runner of core, the adapter over engine's writes, on engine's
@@ -198,7 +208,7 @@ func withCoreEvents(pool store.TxPool, engine *Engine) {
 	coreEventsSet.Lock()
 	defer coreEventsSet.Unlock()
 	if engine.coreEvents == nil {
-		core := workflowcore.New(engine.store, engine)
+		core := workflowcore.New(adapterStore(engine), engine)
 		engine.UseCoreEvents(workflowcore.NewEvents(pool, runnerOf(pool, core, engine), core))
 	}
 }
