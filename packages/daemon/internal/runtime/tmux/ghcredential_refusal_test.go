@@ -56,7 +56,7 @@ func TestASpawnStoppedByARefusedBundleMintTellsTheControllerOnce(t *testing.T) {
 		TellRefusal: func(_ context.Context, refusal *fault.Error) { told = append(told, refusal) }})
 	repo := ghrepo.MustParse("acme/widgets")
 	f := newFakeServerRuntimeWith(t, nil, quiet, func(o *Options) {
-		o.GitHubBundles = appauth.GitHubBundles(apps, servesOneOf(repo), ghrepo.Renames{}, nil, nil, nil, quiet)
+		o.GitHubBundles = appauth.GitHubBundles(apps, servesOneOf(repo), ghrepo.Renames{}, nil, nil, appauth.RoleApps{}, quiet)
 	})
 	spec := f.spec(t, claim.RoleImplementer)
 

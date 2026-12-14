@@ -404,7 +404,7 @@ func refusedBundles(t *testing.T, told *toldRefusals) func() *appauth.Bundles {
 		Review:    config.GitHubApp{AppID: "2", PrivateKey: privateKey},
 	}, appauth.Options{BaseURL: github.URL, HTTPClient: github.Client(), Log: quiet, TellRefusal: told.tell})
 	repos := func() []ghrepo.Repository { return []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion-smoke")} }
-	return appauth.GitHubBundles(apps, servesOneOf(repos), ghrepo.Renames{}, nil, nil, nil, quiet)
+	return appauth.GitHubBundles(apps, servesOneOf(repos), ghrepo.Renames{}, nil, nil, appauth.RoleApps{}, quiet)
 }
 
 // checkLaunchStoppedAndToldOnce fails the test unless err is a launch's failure at stop carrying

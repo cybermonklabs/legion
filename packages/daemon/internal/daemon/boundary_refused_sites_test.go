@@ -221,10 +221,10 @@ func TestSandboxCredentialRefreshRefusalsDoNotTellTheController(t *testing.T) {
 				}
 			} else {
 				newBundles := appauth.GitHubBundles(apps, func(r ghrepo.Repository) bool { return r == repo },
-					ghrepo.Renames{}, nil, nil, nil, quietLogger())
+					ghrepo.Renames{}, nil, nil, appauth.RoleApps{}, quietLogger())
 				for range 2 {
 					// Refresh takes a new memo each tick, including after a refusal.
-					_, err := newBundles().Bundle(ctx, claim.RoleImplementer, repo)
+					_, err := newBundles().Bundle(ctx, "", claim.RoleImplementer, repo)
 					var refused *appauth.AnswerError
 					if !errors.As(err, &refused) || refused.Answer.Status != http.StatusForbidden {
 						t.Fatalf("refresh bundle = %v, want an App refusal", err)
