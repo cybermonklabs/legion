@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+    register_plan takes a task with no `implementer` step that needs no task where none of its steps reads a pull request, such as the one step `acceptance:owner` of a root whose code all lands in its children. Such a task has no pull request: a `tester` or `reviewer` step in it is refused, naming that step, and so is such a task that another task needs.
+    The pass of such a task's last step, or its retro's end on the line of the retro before the merge, moves it into verifying in place of its merge: Legion starts no merger, the task is done where it stands, the owner's retro runs beside the wait, and the issue closes once nothing beneath it is in the workflow and its checks pass. With no merge, each check counts as Dispatch computes it, and no production check opens.
+    The implementer no longer opens a pull request on an empty commit for a root with no code of its own.
+time: 2026-12-14T07:00:58.848579978Z
+custom:
+    Issue: INFRA-3570

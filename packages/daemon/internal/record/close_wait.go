@@ -64,6 +64,10 @@ type CloseFacts struct {
 	// OpenChange says that a next change of the issue has started and has neither merged nor
 	// ended.
 	OpenChange bool
+	// Unmerged says that the issue never merged and its task that merges has no pull request:
+	// its work landed beneath it (workflow's enterUnmerged), so no merge binds a check's basis and
+	// no production check is of it.
+	Unmerged bool
 }
 
 // CloseCheckFacts reads the repository-specific merges used by close and look decisions.
@@ -281,12 +285,14 @@ const (
 //   - Beneath, OpenChildren and PullRequests are taken as the facts give them.
 //   - The read counts only where it answered and began after the issue's newest entry into
 //     verifying. Each check's basis must count for the recorded merge under its class's rule
-//     (checkAtNewestMerge). A check with no counted basis makes the read Unread and is not listed.
-//     Each check that counts and does not pass is listed with its state (CloseCheckOf).
+//     (checkAtNewestMerge), and an Unmerged issue's checks count as Dispatch computes them. A
+//     check with no counted basis makes the read Unread and is not listed. Each check that counts
+//     and does not pass is listed with its state (CloseCheckOf).
 //   - Unapproved compares the approved version's check blocks with the current ones
 //     (unapprovedSince).
 //   - The production term reads every check of the issue's generation (productionTerm).
-//     It waits for a check of the newest merge to open and for each check to close as recorded.
+//     It waits for a check of the newest merge to open and for each check to close as recorded,
+//     and holds nothing for an Unmerged issue.
 //   - Defects is each open defect that is no check's reason, no production check's reason and no
 //     request: the read answers a check's reason, and the production term a production reason, so
 //     neither holds the close as a defect. Requests is each open request for new work, listed
@@ -413,8 +419,12 @@ func (f CloseFacts) freshAnswer() (CheckReadAnswer, bool) {
 //   - A before_merge check: its subject at the selected repository's final head, else, for the
 //     primary head alone, the check in atMergeHead, whose named basis must hold that head.
 //
-// A check of another class is not fresh.
+// A check of another class is not fresh. An Unmerged issue has no merge to hold, so each check of
+// it is read as Dispatch computes it.
 func (f CloseFacts) checkAtNewestMerge(check dispatch.CheckBlock, answer CheckReadAnswer) (CheckWait, bool) {
+	if f.Unmerged {
+		return CloseCheckOf(check), true
+	}
 	switch check.When {
 	case dispatch.CheckAfterMerge:
 		_, counts := f.AfterMergeBasis(check, answer.MergeAncestry)
@@ -535,9 +545,10 @@ func (f CloseFacts) checkAtMergeHead(check dispatch.CheckBlock, atMergeHead *dis
 // otherwise. Once it opens, an open check, a not_run and a defect each still hold the close.
 // The check of the newest merge is the one ProductionCheck.CountsFor reads, which the workflow's
 // opening of a check in verifying reads too, so the term never waits for an opening that passes
-// over it. For a stacked Merge the check is Carried's (CheckedMerge).
+// over it. For a stacked Merge the check is Carried's (CheckedMerge). An Unmerged issue deployed
+// nothing of its own, so the term holds nothing for it.
 func productionTerm(f CloseFacts) string {
-	if !f.ProductionOn {
+	if !f.ProductionOn || f.Unmerged {
 		return ""
 	}
 	var holds string

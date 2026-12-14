@@ -3987,11 +3987,7 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 	}
 	view, w := s.issue, s.walk
 	issue = &view
-	accepted, err := acceptedRoleOn(*issue, w)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	report, err := e.phaseRowOn(ctx, tx, *issue, w, accepted)
+	report, err := e.acceptedReportOn(ctx, tx, *issue, w)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -4028,6 +4024,20 @@ func acceptedRoleOn(issue record.Issue, w Walk) (claim.Role, error) {
 		return "", fmt.Errorf("sign off %s: task %s of its line %v has no step before its acceptance", issue.Key, w.Task, w.Line)
 	}
 	return claim.Role(w.Steps[place.Position-2].Role), nil
+}
+
+// acceptedReportOn is the report of the step the owner's acceptance of issue accepts on w
+// (acceptedRoleOn), and no report where the acceptance is its task's first step: in a task with no
+// pull request it judges the issue against its goal, and accepts no step's work.
+func (e *Engine) acceptedReportOn(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (record.PhaseRow, error) {
+	if place, ok := w.PlaceOf(phase.Accepting); ok && place.Position == 1 {
+		return record.PhaseRow{}, nil
+	}
+	accepted, err := acceptedRoleOn(issue, w)
+	if err != nil {
+		return record.PhaseRow{}, err
+	}
+	return e.phaseRowOn(ctx, tx, issue, w, accepted)
 }
 
 // oweSlot records the approval with a request for admission to account for its slot in this
@@ -4081,7 +4091,7 @@ func (e *Engine) SignOffRefusal(ctx context.Context, tx pgx.Tx, fact intake.Sign
 // daemon records as no acceptance.
 func signOffAccepts(s TaskScope, pr *record.PullRequest) bool {
 	at := s.at()
-	row, ok := s.walk.row(at, TriggerSignOff, record.TaskPlace{}, transitionSnapshot(at, pr))
+	row, ok := s.walk.row(at, TriggerSignOff, record.TaskPlace{}, transitionSnapshot(s.walk, at, pr))
 	return ok && PhaseStatus(row.To) == PhaseStatus(phase.Retro)
 }
 
@@ -4090,8 +4100,8 @@ func signOffAccepts(s TaskScope, pr *record.PullRequest) bool {
 // signOffAccepts share, so the judgement of whether a sign-off accepts reads the row the
 // transition takes. transition adds to it whether the close waits (Snapshot.CloseWaits) for a
 // merge alone, which no sign-off's row reads.
-func transitionSnapshot(at phase.Phase, pr *record.PullRequest) Snapshot {
-	return Snapshot{Phase: at, HasOpenOrMergedPR: record.LetsImplementationMove(pr)}
+func transitionSnapshot(w Walk, at phase.Phase, pr *record.PullRequest) Snapshot {
+	return Snapshot{Phase: at, HasOpenOrMergedPR: record.LetsImplementationMove(pr), HasPullRequest: pr != nil || !w.opensNoPullRequest()}
 }
 
 // signOffRefusal is SignOffRefusal of issue as the caller read it, and, where it refuses nothing,
@@ -4188,7 +4198,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// the step at the task's place names (Walk.endingRole), so a step of the task is never read as
 	// another task's step at the same phase.
 	ended := w.endingRole(at)
-	snapshot := transitionSnapshot(at, pr)
+	snapshot := transitionSnapshot(w, at, pr)
 	// The merge's two rows are chosen by whether the close waits (closeWait): the predicate is read
 	// as at an entry into verifying now, so no read made before the merge counts, and a merge alone
 	// closes nothing (D4, "A merge is not sufficient by itself").
@@ -4236,8 +4246,9 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// force defines, or the plan defines it on a model the deployment no longer lists) starts no
 	// role: the task stops where it stands, naming the step (stopLostRole), and the step it stood
 	// at ends as the move would have ended it. A move to done moves into no step: the last step of a
-	// line with no merge stays the task's place (Row.ToPlace), and nothing starts there.
-	if lost, ok := w.lostAt(row.ToPlace, e.cfg.Deployment); ok && row.To != phase.Done {
+	// line with no merge stays the task's place (Row.ToPlace), and nothing starts there, as at the
+	// move with no pull request into verifying (Row.closesUnmerged).
+	if lost, ok := w.lostAt(row.ToPlace, e.cfg.Deployment); ok && row.To != phase.Done && !row.closesUnmerged() {
 		return e.stopLostRole(ctx, tx, s, lost, endOfTransition(w, trigger, s.placedAt(), stepSite{}, handoff))
 	}
 	// A step's pass is the task's implementation pass only at its last step of the type
@@ -4386,9 +4397,13 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	if held.code != "" {
 		return e.holdBeforeRetro(ctx, tx, s, trigger, row.To, row.ToPlace, handoff, pr, reason, held, ended)
 	}
-	// A merge whose close waits stands the issue in verifying, where no role works and nothing
-	// starts (enterVerifying). Only the task that merges walks the merge (plan.Line), so s is that
-	// task, done at its merge, the row's own place (Row.ToPlace).
+	// A move with no pull request into verifying in place of the merge leaves its task done where
+	// it stands (enterUnmerged); a merge whose close waits stands the issue in verifying, where no
+	// role works and nothing starts (enterVerifying). Only the task that merges walks the merge
+	// (plan.Line), so s is that task, done at the row's own place (Row.ToPlace).
+	if row.closesUnmerged() {
+		return e.enterUnmerged(ctx, tx, s, trigger, row.ToPlace, handoff)
+	}
 	if row.To == phase.Verifying {
 		return e.enterVerifying(ctx, tx, s, trigger, row.ToPlace, handoff, pr)
 	}

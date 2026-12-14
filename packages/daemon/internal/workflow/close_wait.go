@@ -81,11 +81,19 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 	for at, hold := range holds {
 		held[at] = hold.held()
 	}
+	unmerged := false
+	if !issue.Merge.Merged() {
+		pr, err := e.store.MergeRunPullRequestRow(ctx, tx, issue.Key)
+		if err != nil {
+			return closeView{}, err
+		}
+		unmerged = pr == nil
+	}
 	facts := record.CloseFacts{
 		Repo: issue.Repo, Merge: issue.Merge, Renames: e.cfg.RepositoryRenames,
 		Entered: entered, Beneath: record.OpenBeneath(issue, members), PullRequests: held, Read: read,
 		Generation: issue.Generation, Production: checks, ProductionOn: e.checkRole() != "",
-		Defects: defects, OpenChange: record.OnNextChange(issue),
+		Defects: defects, OpenChange: record.OnNextChange(issue), Unmerged: unmerged,
 	}
 	if facts.Stacked, facts.Carried, err = e.stackedSnapshot(ctx, tx, issue); err != nil {
 		return closeView{}, err
@@ -507,6 +515,43 @@ func (e *Engine) enterVerifying(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 	return e.waitEntered(ctx, tx, issue, view, pr)
 }
 
+// enterUnmerged is the move of s's task, the task that merges, with no pull request into verifying
+// on trigger in place of its merge (Row.closesUnmerged), its task done at place, where it stands.
+// Nothing merged, so the open change of the issue, where one is, ends at this move as a merge ends
+// it (changeMerged), and no merger's completion is owed. The retro of the run goes to its agent
+// beside the wait on the line of the retro beside the merge, as a merge's move into merging gives
+// it (giveRetroBesideMerge). The rest is an entry into verifying: the stored wait, the row that
+// writes close-wait.md, the first read of the checks, and the close-waits notice.
+func (e *Engine) enterUnmerged(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, place record.TaskPlace, handoff record.PhaseRow) error {
+	now := e.now()
+	issue, ended, err := e.changeMerged(ctx, tx, s.issue, nil, now)
+	if err != nil {
+		return err
+	}
+	s.issue = issue
+	if _, _, err := e.arrive(ctx, tx, &s, trigger, phase.Verifying, place, nil, handoff, nil, ""); err != nil {
+		return err
+	}
+	issue, view, err := e.storeEnteredWait(ctx, tx, &s, ended, now)
+	if err != nil {
+		return err
+	}
+	if s.walk.RetroBesideMerge {
+		if err := e.giveRetroBesideMerge(ctx, tx, s, nil, false); err != nil {
+			return err
+		}
+	}
+	if err := e.publishWait(ctx, tx, issue); err != nil {
+		return err
+	}
+	if err := e.askCloseRead(ctx, tx, issue); err != nil {
+		return err
+	}
+	e.logOnCommit(ctx, "workflow: an issue with no pull request waits in verifying for the checks of its goal", "issue", issue.Key, "tree", issue.Tree,
+		"task", s.walk.Task, "beneath", view.wait.Beneath)
+	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "close-waits", Role: claim.RoleArchitect, Reason: unmergedWaitsReason(issue, s.walk.Task, view.wait)})
+}
+
 // storeEnteredWait reads the close's wait of s's issue as a merge's move into verifying wrote it
 // (closeWaitFrom over s's issue, the issue as written, entered at now: the issues beneath it are
 // read with the issue already standing in verifying, so one held at admitted under it while it
@@ -584,10 +629,22 @@ func closeWaitsReason(issue record.Issue, applied string, wait record.CloseWait)
 		reason = fmt.Sprintf("Pull request %s of %s merged. %s now waits in verifying for the checks of its goal at the merge of %s, the newest merge of its pull requests by GitHub's merge time, with the status testing.",
 			applied, issue.Key, issue.Key, merge)
 	}
+	return reason + waitsBeneath(wait)
+}
+
+// unmergedWaitsReason is the close-waits notice of the move of task, the task of issue that
+// merges, with no pull request into verifying (enterUnmerged).
+func unmergedWaitsReason(issue record.Issue, task string, wait record.CloseWait) string {
+	return fmt.Sprintf("Task %s of %s passed its last step with no pull request, so nothing merges. %s now waits in verifying for the checks of its goal, with the status testing.",
+		task, issue.Key, issue.Key) + waitsBeneath(wait)
+}
+
+// waitsBeneath is the end of a close-waits notice: each issue beneath the issue its close waits
+// for, and where the wait is read.
+func waitsBeneath(wait record.CloseWait) string {
+	reason := " "
 	if len(wait.Beneath) > 0 {
-		reason += " Its close also waits for these issues beneath it:" + bulleted(wait.Beneath) + "\n"
-	} else {
-		reason += " "
+		reason = " Its close also waits for these issues beneath it:" + bulleted(wait.Beneath) + "\n"
 	}
 	return reason + "Read what the close waits for in close-wait.md and in legion state."
 }
@@ -723,7 +780,7 @@ func readCounted(read *record.CheckRead, entered time.Time) bool {
 // A merged root whose children still run opens its checks at the read its last child's leave
 // queues, so their bound counts from that open. An issue whose set held its close opens its checks
 // at the read the end of that hold queues (judgeVerifyingSet). A project that runs no production
-// check opens nothing.
+// check opens nothing, and neither does an issue with no merge (record.CloseFacts.Unmerged).
 func (e *Engine) openCheckAtRead(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	if e.checkRole() == "" {
 		return nil
@@ -732,7 +789,7 @@ func (e *Engine) openCheckAtRead(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil {
 		return err
 	}
-	if view.wait.Unread {
+	if view.wait.Unread || view.facts.Unmerged {
 		return nil
 	}
 	failed := slices.ContainsFunc(view.wait.Checks, func(check record.CheckWait) bool { return check.State == record.CheckStateFail })

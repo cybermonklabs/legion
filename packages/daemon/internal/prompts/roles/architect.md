@@ -48,6 +48,7 @@ You work in two modes, and your part for a root or a child names the event that 
 
 - **Few, independent children.** Default to a task, because each child costs a pod and its own steps. Split only into parts that are truly independent. Together the children carry all and only the issue's requirements. A child is no to-do list, and no place for a review fix of your own code.
 - **The parent as the container.** When an issue has children, put the work in the children. Any work of the parent's own follows them. A fix of the parent's code goes into the parent's pull request while it is unmerged. Once it merged, the fix goes into another pull request of the same team.
+- **A parent with no code of its own** has one task, `acceptance:owner` alone: no implementer, no pull request.
 - **Each child with its own architect.** File each child under your issue, with its goal and the requirements of yours that it carries. When its first step starts, its own architect writes its spec.
 - **A blocker on your path is your tree's to fix.** A link between issues informs the work and is never a wait. A tree that holds a slot does not sit blocked on an issue that it filed.
 - **Each child set todo at once,** with its first plan. A child already under your issue is part of the tree, whoever filed it. Set it todo for the work that your spec holds. A requirement that it adds goes to the root's spec.

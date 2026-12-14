@@ -561,8 +561,9 @@ func (p StoredPlan) BaseOf(issue Issue, id string) (string, error) {
 }
 
 // Implements reports whether the task has a step of type implementation: the step that opens the
-// task's pull request. A task with no such step gets its pull request from Legion (the daemon's
-// openTaskPullRequest), and its owner does its retro (OwnersRetro).
+// task's pull request. A task with no such step gets its pull request from Legion where it needs
+// another task (the daemon's openTaskPullRequest), has none where it needs none, and its owner does
+// its retro (OwnersRetro).
 func (p StoredPlan) Implements(id string) bool {
 	return implements(p.Steps[id])
 }

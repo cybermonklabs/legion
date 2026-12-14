@@ -384,6 +384,8 @@ func (e *Engine) handRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issu
 		text = retroAfterCloseTask(stood, at, topic)
 	case plan.linkHolds:
 		text = retroBesideMergeTask(stood, at)
+	case pr == nil:
+		text = retroUnmergedTask(stood, at)
 	case mergeClosesAtMove(pr, phase.Merging):
 		text = retroMergedTask(stood, at)
 	case record.MergedIntoIssueBranch(pr):
@@ -570,6 +572,14 @@ func retroBesideMergeTask(stood record.Issue, at Standing) string {
 // the retro moves the issue nowhere and holds no close.
 func retroMergedTask(stood record.Issue, at Standing) string {
 	return retroTask(stood, at, openMergedFindingsClause, " This issue is not closed: its pull request merged before the merge's start, so no merger runs, "+
+		"and the issue waits in verifying until the terms of its close are met, its checks among them. The retro moves the issue nowhere and holds no close.")
+}
+
+// retroUnmergedTask is the task of the retro of stood's issue (retroTask) whose task that merges
+// passed its last step with no pull request (enterUnmerged): nothing merges, the issue waits in
+// verifying until the terms of its close are met, and the retro moves it nowhere.
+func retroUnmergedTask(stood record.Issue, at Standing) string {
+	return retroTask(stood, at, openMergedFindingsClause, " This issue is not closed: it has no pull request, so nothing merges, "+
 		"and the issue waits in verifying until the terms of its close are met, its checks among them. The retro moves the issue nowhere and holds no close.")
 }
 

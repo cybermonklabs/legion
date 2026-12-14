@@ -109,6 +109,8 @@ const (
 	stepKey
 	roleTwice
 	noImplementer
+	readsNoPullRequest
+	neededNoPullRequest
 	readsBeforeImplementer
 	implementationAfter
 	noTaskBlock
@@ -142,7 +144,9 @@ var causeWords = [causes]string{
 	acceptanceNoKey:        "steps that name acceptance with no key",
 	stepKey:                "steps that name a key this release does not take",
 	roleTwice:              "roles a task names at two steps",
-	noImplementer:          "tasks with no step implementer that need no task or have a step of the type implementation",
+	noImplementer:          "tasks with no step implementer that have a step of the type implementation",
+	readsNoPullRequest:     "steps that read a pull request in a task with no step implementer that needs no task",
+	neededNoPullRequest:    "tasks with no pull request that another task needs",
 	readsBeforeImplementer: "steps that read a pull request before their task's step implementer",
 	implementationAfter:    "steps of the type implementation after the step implementer",
 	noTaskBlock:            "plans with no task block",
@@ -804,14 +808,17 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 
 // Supported refuses multiple sinks (Sinks), multiple merging tasks (Merging), task owners, parts
 // and bindings to another issue's workflow (Task.IssueRef), invalid owner keys, repeated roles
-// within a task, missing implementers and steps that read a pull request before their
-// implementer. It also refuses an implementation-type step after the implementer, whose agent
-// does that task's retro. Types come from RolesOf, including roles the plan defines.
+// within a task, missing implementers where a step has the type implementation, steps that read a
+// pull request in a task that has none, a task with none that another task needs, and steps that
+// read a pull request before their implementer. It also refuses an implementation-type step after
+// the implementer, whose agent does that task's retro. Types come from RolesOf, including roles
+// the plan defines.
 //
 // Several tasks and their needs are supported: independent tasks run concurrently, and dependent
-// tasks start after their inputs pass their own steps, before attestation. A dependent task with
-// no implementation-type step may omit the implementer: Legion opens its pull request and its
-// owner does its retro. The one sink's work merges as the issue's.
+// tasks start after their inputs pass their own steps, before attestation. A task with no
+// implementation-type step may omit the implementer, and its owner does its retro: Legion opens
+// the pull request of one that needs another, and one that needs none has no pull request, so it
+// pushes nothing a task that needs it could join. The one sink's work merges as the issue's.
 //
 // Other keys name the agents of their steps (AgentOf). Steps may otherwise appear in any order.
 // A task with no steps uses the project's defaults, which pass these same checks.
@@ -829,8 +836,14 @@ func Supported(p Plan, d Deployment) []Refusal {
 		})
 	}
 	roles := RolesOf(p, d)
+	needed := neededIDs(p.Tasks)
 	for _, task := range p.Tasks {
 		taskReasons(task, roles, &found)
+		if needed[task.ID] && task.NamesSteps() && len(task.Needs) == 0 && !slices.ContainsFunc(task.Steps, func(step Step) bool { return step.Role == "implementer" }) {
+			found.yet(neededNoPullRequest, task.ID, func() string {
+				return fmt.Sprintf("task %s has no step implementer and needs no task, so it has no pull request, and a task that needs it has no work of it to join.", task.ID)
+			})
+		}
 	}
 	return found.refusals()
 }
@@ -859,23 +872,26 @@ func taskReasons(t Task, roles map[string]RoleDef, found *reasons) {
 // has no pull request to read, and this release refuses it. A task that needs other tasks and has
 // no step of the type implementation gets its pull request from Legion (the daemon's
 // openTaskPullRequest), and its steps read that one: their work attests the work of the tasks it
-// needs. A task that needs no task and has no implementer attests nothing, and this release
-// refuses it (noImplementer), as it refuses a task with no implementer whose step of a role of the
-// deployment has the type implementation, for which Legion opens no pull request. A role of
-// the deployment reports pass or fail and reads no pull request, so it needs no implementer before
-// it. The role decides, never the step's type.
+// needs. A task that needs no task and has no implementer has no pull request (needsPullRequest).
+// A role of the deployment reports pass or fail and reads no pull request, so it needs no
+// implementer before it. The role decides, never the step's type.
 var readsPullRequest = map[string]bool{"tester": true, "reviewer": true, "acceptance": true}
+
+// needsPullRequest is each role of readsPullRequest whose step has nothing to judge in a task with
+// no pull request: the owner's acceptance there judges the issue against its goal, such as the
+// work a root's children land.
+var needsPullRequest = map[string]bool{"tester": true, "reviewer": true}
 
 // stepReasons adds Supported's causes in the steps of t to found, in this order: each step that
 // names the key owner on a role but acceptance, or acceptance with a key but owner or with none, in
-// step order; each role named at two steps, at its first two; no implementer in a task that needs
-// no task or that has a step of the type implementation, named by its first such step; each
-// step of a role that reads a pull request before the task's implementer step, in step order, named
-// by its word as the plan writes it; and each step after the implementer's whose role defs
-// (RolesOf) gives the type implementation, in step order. A task with no implementer that needs
-// other tasks and has no implementation-type step has none of the last three causes: its steps
-// read the pull request Legion opens for it (readsPullRequest). The owner does the accepting
-// step, so a key on it but owner would name another agent.
+// step order; each role named at two steps, at its first two; no implementer in a task that has a
+// step of the type implementation, named by its first such step; in a task with no implementer
+// that needs no task, each step whose role needs a pull request (needsPullRequest), in step order;
+// each step of a role that reads a pull request before the task's implementer step, in step order,
+// named by its word as the plan writes it; and each step after the implementer's whose role defs
+// (RolesOf) gives the type implementation, in step order. A task with no implementer has none of
+// the last two causes. The owner does the accepting step, so a key on it but owner would name
+// another agent.
 func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
 	firstAt := map[string]int{}
 	var roles []string // each role once, in the order of its first step
@@ -910,20 +926,26 @@ func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
 		}
 	}
 	if implementerAt == 0 {
-		// The first step of the type implementation, 0 for none: a task that needs other tasks
-		// may lack the implementer only where it has none, as record.StoredPlan.Implements and
-		// record.OwnersRetro read it, so Legion opens its pull request and its owner does its retro.
+		// The first step of the type implementation, 0 for none: a task may lack the implementer
+		// only where it has none, as record.StoredPlan.Implements and record.OwnersRetro read it,
+		// so its owner does its retro.
 		implementsAt := slices.IndexFunc(t.Steps, func(step Step) bool { return defs[step.Role].Type == TypeImplementation }) + 1
-		switch {
-		case len(t.Needs) == 0:
-			found.yet(noImplementer, t.ID, func() string {
-				return fmt.Sprintf("task %s has no step implementer and needs no task, so its steps have no work to read.", t.ID)
-			})
-		case implementsAt > 0:
+		if implementsAt > 0 {
 			found.yet(noImplementer, t.ID, func() string {
 				return fmt.Sprintf("task %s has no step implementer and names %s at step %d, a step of the type implementation: a task with no step implementer has no step of that type in this release.",
 					t.ID, quoted(t.Steps[implementsAt-1].Role), implementsAt)
 			})
+		}
+		if len(t.Needs) > 0 {
+			return
+		}
+		for i, step := range t.Steps {
+			if needsPullRequest[step.Role] {
+				found.yet(readsNoPullRequest, t.ID, func() string {
+					return fmt.Sprintf("step %d of task %s names %s, whose step reads a pull request, and task %s has no step implementer and needs no task, so it has no pull request to read.",
+						i+1, t.ID, quoted(step.String()), t.ID)
+				})
+			}
 		}
 		return
 	}

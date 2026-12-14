@@ -49,12 +49,15 @@ const (
 // counts: the work landed, the merge told the architect (pr-merged), and the workflow runs on. The
 // implementer's completion never moves an issue on a pull request closed without merging, nor with
 // none recorded (hasOpenOrMergedPR). No other step's completion reads it.
+// HasPullRequest is whether the issue has a pull request record in any state: the guard of the
+// move into the merge of the task that merges (hasPullRequest, noPullRequest).
 // CloseWaits is whether the close of a merged issue waits for anything (record.CloseWaitOf, read
 // by closeWait at the merge): transition fills it for TriggerPullRequestMerged alone, and it picks
 // which of the merge's two rows the merge takes.
 type Snapshot struct {
 	Phase             phase.Phase
 	HasOpenOrMergedPR bool
+	HasPullRequest    bool
 	GateOpen          bool
 	CloseWaits        bool
 }
@@ -136,8 +139,9 @@ var stepRows = []struct {
 // its two positions (placeAt), so a line that holds a phase at two places, two steps of roles the
 // deployment defines, has a row for each; the merge's two rows and verifying's close are each at
 // the merge, where the merge leaves the task done. In verifying the task stays where it stands,
-// done: at its merge after a merge, or where the end of a next change with no pull request left
-// it (endChange); Walk.row reads verifying's close at the merge whatever place the task stays at.
+// done: at its merge after a merge, or where a move with no pull request (StoredTableOf) or the
+// end of a next change with none (endChange) left it; Walk.row reads verifying's close at the
+// merge whatever place the task stays at.
 // A row into accepting starts nobody, because accepting's role is the tree's architect; every
 // other row into a phase of the line starts its role, and a row into done starts nobody. A row
 // into verifying starts nobody either: no role works the wait. No row carries a status of its
@@ -193,13 +197,24 @@ func TableOf(line []phase.Phase) []Row {
 }
 
 // StoredTableOf is the table of a stored walk's line (Walk.table): TableOf(line), every row with
-// its places, then, for each step of the line whose phase has a return (stepRows: the tester's
-// fail, a review's request for changes, the fail of a step that runs as step), one row of that
-// return to each step before it that TableOf's return to implementing does not reach, in the
+// its places, each move into merging but the implementer's split by whether the issue has a pull
+// request (intoMerge), then, for each step of the line whose phase has a return (stepRows: the
+// tester's fail, a review's request for changes, the fail of a step that runs as step), one row of
+// that return to each step before it that TableOf's return to implementing does not reach, in the
 // order of the line. So the work of a failed step goes back to whichever earlier step its report
-// or its plan names (returnTarget, returnStep), the step before an implementer included.
+// or its plan names (returnTarget, returnStep), the step before an implementer included. A walk
+// with no plan rows has its implementer's pull request at every move into merging, so only a
+// stored walk's task can have none.
 func StoredTableOf(line []phase.Phase) []Row {
-	table := TableOf(line)
+	var table []Row
+	for _, row := range TableOf(line) {
+		// The implementer's move on waits for its open pull request (hasOpenOrMergedPR).
+		if row.To == phase.Merging && row.From != phase.Implementing {
+			table = append(table, intoMerge(row)...)
+			continue
+		}
+		table = append(table, row)
+	}
 	type move struct {
 		from, to record.TaskPlace
 		trigger  TriggerKind

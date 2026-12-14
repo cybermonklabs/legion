@@ -144,7 +144,8 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 - The plan is the issue's `plan.md` document, not its primary document or its plan handoff receipt.
   `register_plan` reads one version of a document's `plan_task` blocks (`internal/api/plan.go`, `internal/plan/blocks.go`).
   The planner's elements guide later steps but are not tasks Legion carries out (`internal/plan/plan.go`, `Element`).
-  The plan validator refuses a tester, reviewer or owner-acceptance step with no implementer before it, because those steps read the pull request the implementer opens (`internal/plan/validate.go`).
+  The plan validator refuses a tester, reviewer or owner-acceptance step before its task's implementer, because those steps read the pull request the implementer opens (`internal/plan/validate.go`).
+  A task with no implementer that needs no task has no pull request, so it takes no tester or reviewer step: a root whose code all lands in its children gives the owner's acceptance alone, and the workflow moves such a task into verifying in place of its merge (`internal/workflow/no_pull_request.go`).
 
 - Task execution (`.dispatch/architecture/daemon-workflow.md`): The workflow accepts a plan with several tasks through the normal registration route.
   Independent tasks run concurrently in separate working copies within one issue pod.
