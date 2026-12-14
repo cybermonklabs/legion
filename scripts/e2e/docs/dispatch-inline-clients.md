@@ -31,6 +31,8 @@ The script registers under `elsewhere` in `.github/e2e-scripts.json`: a CI check
 
 `serving-predecessor` is the build the producer change's owner reported production serving since 2026-12-12T01:58:02Z; this run does not observe production.
 `comparison-main` is a comparison, not a deployed predecessor, and `unmerged-producer-candidate` is not a serving build.
+Its rows come from `c77946ca`, an unmerged head of #9376 at renderer 11 that will not ship, so they are no evidence for the producer that ships.
+When #9376 merges, the forward merge that brings it pins `unmerged-producer-candidate` to #9376's merge commit and records its rows again.
 `builds.json` records each binary's and bundle's SHA-256, the released archive's integrity and the settings each server ran with.
 
 ## The inputs

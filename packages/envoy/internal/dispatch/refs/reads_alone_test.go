@@ -31,8 +31,8 @@ func twoBuildTexts() map[string]string {
 	}
 	texts := map[string]string{
 		"other marker":           otherMarkerDocument,
-		"respelled, this build":  "See [**RFC** \\[7231\\]](https://x.test) for details.\n\n| header |\n| ------ |\n| cell   |\n\n* a\n* b\n\nfirst\n\n***\n\nClosing paragraph.\n",
-		"respelled, earlier":     "See [**RFC** [7231]](https://x.test) for details.\n\n| header |\n| --- |\n| cell |\n\n- a\n- b\n\nfirst\n\n---\n\nClosing paragraph, reworded.\n",
+		"respelled, one way":     "See [**RFC** \\[7231\\]](https://x.test) for details.\n\n| header |\n| ------ |\n| cell   |\n\n* a\n* b\n\nfirst\n\n***\n\nClosing paragraph.\n",
+		"respelled, another way": "See [**RFC** [7231]](https://x.test) for details.\n\n| header |\n| --- |\n| cell |\n\n- a\n- b\n\nfirst\n\n---\n\nClosing paragraph, reworded.\n",
 		"repeated in containers": "- a\n * b\n * c\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\n* b\n * c\n:::\n",
 	}
 	for index, pair := range pairs {

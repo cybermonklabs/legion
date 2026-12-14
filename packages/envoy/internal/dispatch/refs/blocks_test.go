@@ -359,9 +359,10 @@ func insertRenderedVersion(t *testing.T, tx pgx.Tx, artifact string, number int,
 var versionOneAt = time.Date(2026, time.November, 1, 9, 0, 0, 0, time.UTC)
 
 // indexOtherRendererVersionOne stores markdown as version 1 of document artifact, written at
-// versionOneAt by a build of the renderer version before this build's, and indexes its blocks as
-// that build handed them to IndexBlocks (respelledVersionBlocks, cut by cuts). It answers the tree
-// markdown reads as and those blocks.
+// versionOneAt by a build of another renderer version, and indexes its blocks as that build handed
+// them to IndexBlocks (respelledVersionBlocks, cut by cuts). It answers the tree markdown reads as
+// and those blocks. The index reads only that the stamp differs from this build's
+// (pmdoc.OtherRenderer), so the stamp one below this build's stands for any other build.
 func indexOtherRendererVersionOne(t *testing.T, tx pgx.Tx, artifact, markdown string, cuts []struct{ nodeType, text string }) (*pmdoc.Node, []model.ArtifactBlock) {
 	t.Helper()
 	tree, err := pmdoc.ParseRendering(markdown)
@@ -961,14 +962,15 @@ func TestEqualBlockBytesAreComparedInTheirDocumentContext(t *testing.T) {
 	}
 }
 
-// The earlier build writes a link's bracketed words, a table's cells, a bullet marker and a rule
-// in its own spelling. A version it writes after this build's, which rewords a separate paragraph,
-// changes the bytes of those blocks and not their trees in place: each keeps its version. The
-// reworded paragraph reads otherwise and takes the new version.
+// Another build could write a link's bracketed words, a table's cells, a bullet marker and a rule
+// in a spelling of its own; the rule's `---` is renderer 10's, where this build writes `***`. A
+// version such a build writes after this build's, which rewords a separate paragraph, changes the
+// bytes of those blocks and not their trees in place: each keeps its version. The reworded
+// paragraph reads otherwise and takes the new version.
 func TestABlockRespelledByAnotherWriterKeepsItsVersion(t *testing.T) {
 	t.Parallel()
 	const thisBuild = "See [**RFC** \\[7231\\]](https://x.test) for details.\n\n| header |\n| ------ |\n| cell   |\n\n- a\n- b\n\nfirst\n\n***\n\nClosing paragraph.\n"
-	earlierSpelling := strings.NewReplacer("\\[7231\\]", "[7231]", "| ------ |", "| --- |", "| cell   |", "| cell |",
+	otherSpelling := strings.NewReplacer("\\[7231\\]", "[7231]", "| ------ |", "| --- |", "| cell   |", "| cell |",
 		"- a\n- b", "* a\n* b", "***", "---", "Closing paragraph.", "Closing paragraph, reworded.")
 	ctx := context.Background()
 	tx := windowFixture(t)
@@ -995,12 +997,12 @@ func TestABlockRespelledByAnotherWriterKeepsItsVersion(t *testing.T) {
 	cuts := make([]struct{ nodeType, text string }, len(blocks))
 	reworded := ""
 	for index, block := range blocks {
-		cuts[index] = struct{ nodeType, text string }{block.Type, earlierSpelling.Replace(markdown[block.From:block.To])}
+		cuts[index] = struct{ nodeType, text string }{block.Type, otherSpelling.Replace(markdown[block.From:block.To])}
 		if markdown[block.From:block.To] == "Closing paragraph." {
 			reworded = block.ID
 		}
 	}
-	later := earlierSpelling.Replace(markdown)
+	later := otherSpelling.Replace(markdown)
 	laterBlocks := respelledVersionBlocks(t, tree, later, cuts)
 	at := versionOneAt.Add(time.Hour)
 	insertRenderedVersion(t, tx, artifact, 2, later, pmdoc.RendererVersion-1, at)
@@ -1022,8 +1024,9 @@ func TestABlockRespelledByAnotherWriterKeepsItsVersion(t *testing.T) {
 }
 
 // A pass over a version that no pass indexed reads no block's earlier reading: version 2 changed
-// item b and version 3 restores it in the earlier writer's spelling, so the list keeps no version
-// a reading of versions 1 and 3 alone would give it, and takes version 3, where its text stands.
+// item b and version 3 restores it in a spelling another build could write, so the list keeps no
+// version a reading of versions 1 and 3 alone would give it, and takes version 3, where its text
+// stands.
 func TestAPassOverAnUnindexedVersionKeepsNoVersionByReading(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
