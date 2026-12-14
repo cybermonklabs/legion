@@ -5,8 +5,10 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -40,6 +42,12 @@ type actRowCaseRecord struct {
 	DefinitionID     string
 	MarkKind         string
 	MarkTargetID     string
+	// AgentTokenSecret is the secret the mint of AgentTokenID answered, the witness of which
+	// row's prefix and hash are that token's (actRowBindSeededTokenSecret).
+	AgentTokenSecret string
+	// SeedTimes is each time a row the case seeded held right after its seed, keyed table.column
+	// (actRowNoteSeedTimes).
+	SeedTimes map[string]time.Time
 }
 
 var (
@@ -180,9 +188,21 @@ func actRowBindRouteComparison(entry identifierInventoryEntry, seq int64) func(
 		leftAns, rightAns httpAnswer, binder *identifierIDBinder,
 	) {
 		t.Helper()
+		if built.IDPaths == nil {
+			built.IDPaths = map[string]string{}
+		}
+		if built.TimestampPaths == nil {
+			built.TimestampPaths = map[string]identifierTimestampBinding{}
+		}
+		ctx := context.Background()
 		lRec := actRowGetCase(seq, leftStack)
 		rRec := actRowGetCase(seq, rightStack)
 		actRowBindCasePathIDs(lRec, rRec, binder)
+		actRowBindSeedTimes(lRec, rRec, built)
+		actRowBindSeededTokenSecret(ctx, leftStack.Pool, rightStack.Pool, lRec, rRec, binder)
+		if strings.HasSuffix(entry.Pattern, "/rebuild") || strings.HasSuffix(entry.Pattern, "/rebuilds") {
+			actRowBindRebuiltBlocks(ctx, leftStack.Pool, rightStack.Pool, lRec.ArtifactID, rRec.ArtifactID, binder)
+		}
 		if len(leftAns.body) == 0 || len(rightAns.body) == 0 {
 			return
 		}
@@ -190,19 +210,13 @@ func actRowBindRouteComparison(entry identifierInventoryEntry, seq int64) func(
 			lRoot, lErr := decodeStrictJSON(leftAns.body)
 			rRoot, rErr := decodeStrictJSON(rightAns.body)
 			if lErr == nil && rErr == nil {
-				if built.IDPaths == nil {
-					built.IDPaths = map[string]string{}
-				}
-				if built.TimestampPaths == nil {
-					built.TimestampPaths = map[string]identifierTimestampBinding{}
-				}
-				actRowBindReadExplicit(context.Background(), entry, lRec, rRec,
+				actRowBindReadExplicit(ctx, entry, lRec, rRec,
 					actRowSnapshotKnownSeeds(leftStack), actRowSnapshotKnownSeeds(rightStack),
 					leftStack.Pool, rightStack.Pool, lRoot, rRoot, built, binder)
 			}
 		}
 		actRowBindExplicit(t, entry, lRec, rRec, leftStack.Pool, rightStack.Pool, leftAns.body, rightAns.body, built, binder)
-		actRowBindActTokenIDs(context.Background(), leftStack.Pool, rightStack.Pool, leftAns.body, rightAns.body, built, binder)
+		actRowBindActTokenIDs(ctx, leftStack.Pool, rightStack.Pool, leftAns.body, rightAns.body, built, binder)
 	}
 }
 
@@ -240,10 +254,129 @@ func actRowBindCasePathIDs(lRec, rRec actRowCaseRecord, binder *identifierIDBind
 		{"messages.id", lRec.MessageID, rRec.MessageID},
 		{"broadcasts.id", lRec.BroadcastID, rRec.BroadcastID},
 		{"definitions.id", lRec.DefinitionID, rRec.DefinitionID},
+		{"graph_nodes.id", lRec.NodeID, rRec.NodeID},
 	}
 	for _, p := range pairs {
 		if p.l != "" && p.r != "" {
 			_ = binder.BindPair(p.l, p.r, p.source)
+		}
+	}
+}
+
+// actRowSeedTimes reads the time columns of the row of table where selects, each keyed
+// table.column.
+func actRowSeedTimes(ctx context.Context, pool *pgxpool.Pool, table string, columns []string, where string, args ...any) (map[string]time.Time, error) {
+	values := make([]time.Time, len(columns))
+	dest := make([]any, len(columns))
+	for i := range values {
+		dest[i] = &values[i]
+	}
+	query := fmt.Sprintf(`SELECT %s FROM %s WHERE %s`, strings.Join(columns, ", "), table, where)
+	if err := pool.QueryRow(ctx, query, args...).Scan(dest...); err != nil {
+		return nil, err
+	}
+	out := make(map[string]time.Time, len(columns))
+	for i, column := range columns {
+		out[table+"."+column] = values[i]
+	}
+	return out, nil
+}
+
+// actRowNoteSeedTimes keeps in the case's record the times the row it seeded holds right after the
+// seed: the request deletes or keeps that row, and each copy of those times it sends or stores
+// binds to them (actRowBindSeedTimes).
+func actRowNoteSeedTimes(t *testing.T, env *identifierCaseEnv, table string, columns []string, where string, args ...any) {
+	t.Helper()
+	times, err := actRowSeedTimes(context.Background(), env.Stack.Pool, table, columns, where, args...)
+	if err != nil {
+		t.Fatalf("%s read the times of the seeded %s row: %v", env.Stack.Role, table, err)
+	}
+	actRowUpdateCase(env.Seq, env.Stack, func(r *actRowCaseRecord) {
+		// A new map, so a record actRowGetCase answered before keeps the one it was given.
+		next := make(map[string]time.Time, len(r.SeedTimes)+len(times))
+		maps.Copy(next, r.SeedTimes)
+		maps.Copy(next, times)
+		r.SeedTimes = next
+	})
+}
+
+// actRowBindSeedTimes declares each time both sides' seeded rows held, each side's read from its
+// own row, so a copy of it the request sends or stores binds by the clock rule's exact pair as a
+// time the request found (identifierEffectContext.timeBinding). The key is no JSON path, so the
+// declaration binds no member of the answer.
+func actRowBindSeedTimes(lRec, rRec actRowCaseRecord, built *identifierBuiltRequest) {
+	for column, l := range lRec.SeedTimes {
+		if r, ok := rRec.SeedTimes[column]; ok {
+			built.TimestampPaths["source:"+column] = identifierTimestampBinding{SourceColumn: column, LeftExpected: l, RightExpected: r, Preexisting: true}
+		}
+	}
+}
+
+// actRowBindSeededTokenSecret binds the prefix and the stored hash of the token each side's case
+// seeded to the other side's, where the secret that side's own mint answered matches its row
+// (identifierMintedTokenMatches). The request reads, edits or revokes that row, and the answer of a
+// revoke carries neither value.
+func actRowBindSeededTokenSecret(ctx context.Context, lPool, rPool *pgxpool.Pool, lRec, rRec actRowCaseRecord, binder *identifierIDBinder) {
+	type tokRow struct {
+		prefix    string
+		tokenHash []byte
+	}
+	load := func(pool *pgxpool.Pool, rec actRowCaseRecord) (tokRow, bool) {
+		var row tokRow
+		if rec.AgentTokenID == "" || rec.AgentTokenSecret == "" {
+			return row, false
+		}
+		err := pool.QueryRow(ctx, `SELECT prefix, token_hash FROM agent_tokens WHERE id = $1::uuid AND owner = $2`,
+			rec.AgentTokenID, idRefPersonEmail).Scan(&row.prefix, &row.tokenHash)
+		return row, err == nil && identifierMintedTokenMatches(rec.AgentTokenSecret, row.prefix, row.tokenHash)
+	}
+	lRow, lOK := load(lPool, lRec)
+	rRow, rOK := load(rPool, rRec)
+	if !lOK || !rOK {
+		return
+	}
+	_ = binder.BindPair(lRow.prefix, rRow.prefix, "agent_tokens.prefix")
+	_ = binder.BindPair(actRowTokenHashText(lRow.tokenHash), actRowTokenHashText(rRow.tokenHash), "agent_tokens.token_hash")
+}
+
+// actRowTokenHashText is a token hash as a captured row holds a bytea column (row_to_json).
+func actRowTokenHashText(hash []byte) string {
+	return `\x` + hex.EncodeToString(hash)
+}
+
+// actRowBindRebuiltBlocks binds each block id a rebuild drew for its document, which
+// document_blocks indexes, to the id the other side's rebuild drew for the block of the same type
+// and text. A type and text more than one block of the document holds, on either side, binds none
+// of them: which of two alike blocks is the other's counterpart is never guessed.
+func actRowBindRebuiltBlocks(ctx context.Context, lPool, rPool *pgxpool.Pool, lArtID, rArtID string, binder *identifierIDBinder) {
+	if lArtID == "" || rArtID == "" {
+		return
+	}
+	load := func(pool *pgxpool.Pool, artID string) (map[[2]string][]string, bool) {
+		rows, err := pool.Query(ctx, `SELECT type, text_sha256, block_id FROM document_blocks WHERE artifact_id = $1::uuid`, artID)
+		if err != nil {
+			return nil, false
+		}
+		defer rows.Close()
+		blocks := map[[2]string][]string{}
+		for rows.Next() {
+			var kind, sum, id string
+			if err := rows.Scan(&kind, &sum, &id); err != nil {
+				return nil, false
+			}
+			key := [2]string{kind, sum}
+			blocks[key] = append(blocks[key], id)
+		}
+		return blocks, rows.Err() == nil
+	}
+	lBlocks, lOK := load(lPool, lArtID)
+	rBlocks, rOK := load(rPool, rArtID)
+	if !lOK || !rOK {
+		return
+	}
+	for key, lIDs := range lBlocks {
+		if rIDs := rBlocks[key]; len(lIDs) == 1 && len(rIDs) == 1 {
+			_ = binder.BindPair(lIDs[0], rIDs[0], "document_blocks.block_id")
 		}
 	}
 }
@@ -551,11 +684,15 @@ func actRowBindAskRewriteRow(
 	if lAskID == "" || rAskID == "" {
 		return
 	}
+	var lRun, rRun string
 	var lt, rt time.Time
-	lErr := lPool.QueryRow(ctx, `SELECT started_at FROM ask_rewrites WHERE ask_id = $1::uuid ORDER BY started_at DESC LIMIT 1`, lAskID).Scan(&lt)
-	rErr := rPool.QueryRow(ctx, `SELECT started_at FROM ask_rewrites WHERE ask_id = $1::uuid ORDER BY started_at DESC LIMIT 1`, rAskID).Scan(&rt)
+	lErr := lPool.QueryRow(ctx, `SELECT run::text, started_at FROM ask_rewrites WHERE ask_id = $1::uuid`, lAskID).Scan(&lRun, &lt)
+	rErr := rPool.QueryRow(ctx, `SELECT run::text, started_at FROM ask_rewrites WHERE ask_id = $1::uuid`, rAskID).Scan(&rRun, &rt)
 	actRowBindExactID(built, binder, lRoot, rRoot, "$.ask_id", "asks.id", lAskID, rAskID)
 	if lErr == nil && rErr == nil {
+		// run is the id the request drew for the rewrite it started (api/ask_rewrite.go), and the
+		// ask's one ask_rewrites row holds it, so each copy of it binds to that row's on its side.
+		_ = binder.BindPair(lRun, rRun, "ask_rewrites.run")
 		actRowBindExactTS(built, lRoot, rRoot, "$.rewrite.at", "ask_rewrites.started_at", &lt, &rt, false)
 	}
 }
@@ -641,6 +778,10 @@ func actRowBindDeliveriesForMessage(
 		actRowBindExactID(built, binder, lRoot, rRoot, base+".message_id", "messages.id", lMsgID, rMsgID)
 		actRowBindPersonActTokenID(ctx, lPool, rPool, lRoot, rRoot, built, binder, base+".requested_by.act.token_id")
 		if lRows[i].envelopeID != nil && rRows[i].envelopeID != nil {
+			// The message the delivery published carries the envelope id the send answered as its
+			// event_id, and a broadcast's answer names no envelope: so the pair binds from each
+			// side's own delivery of the attempt, and the answer's path is declared where it has one.
+			_ = binder.BindPair(*lRows[i].envelopeID, *rRows[i].envelopeID, "message_deliveries.envelope_id")
 			actRowBindExactID(built, binder, lRoot, rRoot, base+".envelope_id", "message_deliveries.envelope_id",
 				*lRows[i].envelopeID, *rRows[i].envelopeID)
 		}
@@ -957,6 +1098,9 @@ func actRowBindMintedTokenRow(
 	actRowBindExactID(built, binder, lRoot, rRoot, "$.id", "agent_tokens.id", lRow.id, rRow.id)
 	actRowBindExactID(built, binder, lRoot, rRoot, "$.prefix", "agent_tokens.prefix", lRow.prefix, rRow.prefix)
 	actRowBindExactID(built, binder, lRoot, rRoot, "$.token", "agent_tokens.token", lTok, rTok)
+	// No answer carries the hash: the stored row's binds through the secret its side's own answer
+	// minted, which loadAndVerify matched to that row.
+	_ = binder.BindPair(actRowTokenHashText(lRow.tokenHash), actRowTokenHashText(rRow.tokenHash), "agent_tokens.token_hash")
 	actRowBindExactTS(built, lRoot, rRoot, "$.created_at", "agent_tokens.created_at", &lRow.createdAt, &rRow.createdAt, false)
 }
 
@@ -1204,7 +1348,9 @@ func TestActRowComparisonRejectsWrongRowBindings(t *testing.T) {
 		t.Logf("rejected undeclared field: %v", res.Differences)
 	})
 
-	runTokenCmp := func(rightID, rightPref, rightTok string) identifierComparisonResult {
+	lTokWin := identifierTimeWindow{Start: lTokTsA.Add(-time.Second), End: lTokTsA.Add(time.Second)}
+	rTokWin := identifierTimeWindow{Start: rTokTsA.Add(-time.Second), End: rTokTsA.Add(time.Second)}
+	bindMintedToken := func(rightID, rightPref, rightTok string) ([]byte, []byte, identifierBuiltRequest, *identifierIDBinder) {
 		t.Helper()
 		lBytes, _ := json.Marshal(map[string]any{
 			"id": lTokIDA, "name": "actrow-created-1", "prefix": lPrefA, "token": lTokA,
@@ -1221,9 +1367,14 @@ func TestActRowComparisonRejectsWrongRowBindings(t *testing.T) {
 		entry := identifierInventoryEntry{Method: http.MethodPost, Pattern: "/api/v1/me/agent-tokens"}
 		actRowBindExplicit(t, entry, actRowCaseRecord{CreatedTokenName: "actrow-created-1"}, actRowCaseRecord{CreatedTokenName: "actrow-created-1"},
 			leftPool, rightPool, lBytes, rBytes, &built, binder)
+		return lBytes, rBytes, built, binder
+	}
+	runTokenCmp := func(rightID, rightPref, rightTok string) identifierComparisonResult {
+		t.Helper()
+		lBytes, rBytes, built, binder := bindMintedToken(rightID, rightPref, rightTok)
 		return compareIdentifierAnswers(
-			identifierObservedAnswer{Method: http.MethodPost, Status: 201, Header: http.Header{"Content-Type": {"application/json"}}, Body: lBytes, Window: identifierTimeWindow{Start: lTokTsA.Add(-time.Second), End: lTokTsA.Add(time.Second)}},
-			identifierObservedAnswer{Method: http.MethodPost, Status: 201, Header: http.Header{"Content-Type": {"application/json"}}, Body: rBytes, Window: identifierTimeWindow{Start: rTokTsA.Add(-time.Second), End: rTokTsA.Add(time.Second)}},
+			identifierObservedAnswer{Method: http.MethodPost, Status: 201, Header: http.Header{"Content-Type": {"application/json"}}, Body: lBytes, Window: lTokWin},
+			identifierObservedAnswer{Method: http.MethodPost, Status: 201, Header: http.Header{"Content-Type": {"application/json"}}, Body: rBytes, Window: rTokWin},
 			identifierComparisonConfig{Mode: compareBToH, IDBinder: binder, IDPaths: built.IDPaths, TimestampPaths: built.TimestampPaths},
 		)
 	}
@@ -1241,6 +1392,407 @@ func TestActRowComparisonRejectsWrongRowBindings(t *testing.T) {
 		}
 		t.Logf("rejected wrong minted token: %v", res.Differences)
 	})
+
+	lSumA, rSumA, rSumB := sha256.Sum256([]byte(lTokA)), sha256.Sum256([]byte(rTokA)), sha256.Sum256([]byte(rTokB))
+	t.Run("minted-token-hash-binds-to-the-row-its-own-secret-matches", func(t *testing.T) {
+		stored := func(id, prefix string, hash []byte) map[string][]r4TableRow {
+			return map[string][]r4TableRow{"agent_tokens": {{Key: "id=" + id, Columns: map[string]any{
+				"operation": "added",
+				"after":     map[string]any{"id": id, "prefix": prefix, "token_hash": actRowTokenHashText(hash)},
+			}}}}
+		}
+		equal := func(rightHash []byte) bool {
+			lBytes, rBytes, built, binder := bindMintedToken(rTokIDA, rPrefA, rTokA)
+			return actRowCompareEffects(
+				actRowEffectAnswer(lBytes, nil, lTokWin, stored(lTokIDA, lPrefA, lSumA[:]), nil),
+				actRowEffectAnswer(rBytes, nil, rTokWin, stored(rTokIDA, rPrefA, rightHash), nil),
+				built, binder,
+			).Equal
+		}
+		if !equal(rSumA[:]) {
+			t.Fatal("the stored hash of the row each side's own minted secret matches must bind")
+		}
+		if equal(rSumB[:]) {
+			t.Fatal("the stored hash of another token's row must fail")
+		}
+	})
+
+	lStack := &identifierRoleStack{Role: "W", Pool: leftPool}
+	rStack := &identifierRoleStack{Role: "B", Pool: rightPool}
+	var lastSeq int64
+	newCase := func(lRec, rRec actRowCaseRecord) int64 {
+		lastSeq++
+		actRowUpdateCase(lastSeq, lStack, func(r *actRowCaseRecord) { *r = lRec })
+		actRowUpdateCase(lastSeq, rStack, func(r *actRowCaseRecord) { *r = rRec })
+		return lastSeq
+	}
+	// bindCase runs the case binder of seq's records on two answers with no body, as a refusal
+	// build's W-to-B comparison runs it on a 204.
+	bindCase := func(seq int64, method, pattern string) (identifierBuiltRequest, *identifierIDBinder) {
+		t.Helper()
+		built := identifierBuiltRequest{}
+		binder := newIdentifierIDBinder()
+		actRowBindRouteComparison(identifierInventoryEntry{Method: method, Pattern: pattern}, seq)(t, &built, lStack, rStack, httpAnswer{}, httpAnswer{}, binder)
+		return built, binder
+	}
+	effectStart := time.Date(2026, 12, 13, 14, 0, 0, 0, time.UTC)
+	lWin := identifierTimeWindow{Start: effectStart, End: effectStart.Add(2 * time.Second)}
+	rWin := identifierTimeWindow{Start: effectStart.Add(time.Minute), End: effectStart.Add(time.Minute + 2*time.Second)}
+
+	t.Run("seeded-token-prefix-and-hash-bind-through-each-side's-own-secret", func(t *testing.T) {
+		revoked := func(win identifierTimeWindow, id, prefix string, hash []byte) map[string][]r4TableRow {
+			before := map[string]any{"id": id, "prefix": prefix, "token_hash": actRowTokenHashText(hash), "revoked_at": nil}
+			after := maps.Clone(before)
+			after["revoked_at"] = win.Start.Add(time.Second).Format(time.RFC3339Nano)
+			return map[string][]r4TableRow{"agent_tokens": {{Key: "id=" + id, Columns: map[string]any{"operation": "changed", "before": before, "after": after}}}}
+		}
+		equal := func(rightSecret, rightPrefix string) bool {
+			seq := newCase(actRowCaseRecord{AgentTokenID: lTokIDA, AgentTokenSecret: lTokA}, actRowCaseRecord{AgentTokenID: rTokIDA, AgentTokenSecret: rightSecret})
+			built, binder := bindCase(seq, http.MethodDelete, "/api/v1/me/agent-tokens/{id}")
+			return actRowCompareEffects(
+				actRowEffectAnswer(nil, nil, lWin, revoked(lWin, lTokIDA, lPrefA, lSumA[:]), nil),
+				actRowEffectAnswer(nil, nil, rWin, revoked(rWin, rTokIDA, rightPrefix, rSumA[:]), nil),
+				built, binder,
+			).Equal
+		}
+		if !equal(rTokA, rPrefA) {
+			t.Fatal("the prefix and hash of the token each side seeded, matched by the secret its own mint answered, must bind")
+		}
+		if equal(rTokB, rPrefA) {
+			t.Fatal("a secret no row of the seeded token matches must bind nothing")
+		}
+		if equal(rTokA, rPrefB) {
+			t.Fatal("another token's prefix must fail")
+		}
+	})
+
+	t.Run("copied-seed-times-bind-to-each-side's-own-seeded-row", func(t *testing.T) {
+		seedSources := func(pool *pgxpool.Pool, at time.Time) {
+			t.Helper()
+			for i, repo := range []string{"acme/widgets", "acme/other"} {
+				created := at.Add(time.Duration(i) * time.Hour)
+				if _, err := pool.Exec(ctx, `
+					INSERT INTO spec_sources (project_key, repo, branch, created_by, created_at, updated_at)
+					VALUES ('CTRL', $1, 'main', '{"kind":"user","id":"ada@example.test"}', $2, $3)`, repo, created, created.Add(time.Second)); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		lAt := time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC)
+		rAt := lAt.Add(3 * time.Second)
+		seedSources(leftPool, lAt)
+		seedSources(rightPool, rAt)
+		note := func(stack *identifierRoleStack, seq int64, repo string) {
+			actRowNoteSeedTimes(t, &identifierCaseEnv{Stack: stack, Seq: seq}, "spec_sources", []string{"created_at", "updated_at"},
+				"project_key = $1 AND repo = $2", "CTRL", repo)
+		}
+		// removed is what the DELETE of acme/widgets wrote and published: the source as it stood.
+		removed := func(id int, created time.Time) (map[string][]r4TableRow, map[string][]map[string]any) {
+			payload := map[string]any{"deleted": true, "source": map[string]any{
+				"repo": "acme/widgets", "created_at": created.Format(time.RFC3339Nano), "updated_at": created.Add(time.Second).Format(time.RFC3339Nano),
+			}}
+			data, err := json.Marshal(map[string]any{"type": "settings.spec_source.updated", "payload": payload})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return map[string][]r4TableRow{"events": {{Key: fmt.Sprintf("id=%d", id), Columns: map[string]any{
+					"operation": "added",
+					"after":     map[string]any{"id": json.Number(strconv.Itoa(id)), "type": "settings.spec_source.updated", "payload": payload},
+				}}}},
+				map[string][]map[string]any{"nats": {actRowNATSMessage(string(data))}}
+		}
+		equal := func(rightRepo string, noted bool) bool {
+			seq := newCase(actRowCaseRecord{}, actRowCaseRecord{})
+			if noted {
+				note(lStack, seq, "acme/widgets")
+				note(rStack, seq, rightRepo)
+			}
+			built, binder := bindCase(seq, http.MethodDelete, "/api/v1/projects/{key}/spec-sources/{owner}/{repo}")
+			lTables, lCalls := removed(5, lAt)
+			rTables, rCalls := removed(9, rAt)
+			return actRowCompareEffects(actRowEffectAnswer(nil, nil, lWin, lTables, lCalls), actRowEffectAnswer(nil, nil, rWin, rTables, rCalls), built, binder).Equal
+		}
+		if !equal("acme/widgets", true) {
+			t.Fatal("the times the request copied from each side's own seeded row must bind as times it found")
+		}
+		if equal("acme/other", true) {
+			t.Fatal("the times of another seeded row must fail")
+		}
+		if equal("acme/widgets", false) {
+			t.Fatal("a copied time no seed declares must fail")
+		}
+	})
+
+	t.Run("request-path-lens-binds-to-each-side's-own-lens", func(t *testing.T) {
+		const lNode, rNode, otherNode = "0195d1a0-3242-4000-8000-00000000c0a1", "0195d1a0-3242-4000-8000-00000000c0a2", "0195d1a0-3242-4000-8000-00000000c0a3"
+		stored := func(node string) map[string][]r4TableRow {
+			return map[string][]r4TableRow{"request_keys": {{Key: "key=actrow-lens", Columns: map[string]any{
+				"operation": "added",
+				"after":     map[string]any{"path": "/api/v1/issues/CTRL-1/nodes/dispatch://lens/" + node + "/settle"},
+			}}}}
+		}
+		equal := func(rRec actRowCaseRecord, rightNode string) bool {
+			built, binder := bindCase(newCase(actRowCaseRecord{NodeID: lNode}, rRec), http.MethodPost, "/api/v1/issues/{key}/nodes/{id}/settle")
+			return actRowCompareEffects(actRowEffectAnswer(nil, nil, lWin, stored(lNode), nil), actRowEffectAnswer(nil, nil, rWin, stored(rightNode), nil), built, binder).Equal
+		}
+		if !equal(actRowCaseRecord{NodeID: rNode}, rNode) {
+			t.Fatal("the path naming each side's own lens must bind")
+		}
+		if equal(actRowCaseRecord{NodeID: rNode}, otherNode) {
+			t.Fatal("a path naming another lens must fail")
+		}
+		if equal(actRowCaseRecord{}, rNode) {
+			t.Fatal("a path whose case recorded no lens must fail")
+		}
+	})
+
+	t.Run("rewrite-run-binds-to-the-rewrite-of-each-side's-own-ask", func(t *testing.T) {
+		seedRewrites := func(pool *pgxpool.Pool) (askID, run, otherRun string) {
+			t.Helper()
+			var runs [2]string
+			for i := range runs {
+				var ask string
+				if err := pool.QueryRow(ctx, `
+					INSERT INTO asks (issue_key, author, question, state)
+					VALUES ('CTRL-1', '{"kind":"user","id":"ada@example.test"}', $1, 'open') RETURNING id::text`, fmt.Sprintf("Rewrite control %d?", i)).Scan(&ask); err != nil {
+					t.Fatal(err)
+				}
+				if err := pool.QueryRow(ctx, `
+					INSERT INTO ask_rewrites (ask_id, run, state, asked_by, original)
+					VALUES ($1::uuid, gen_random_uuid(), 'rewriting', '{}'::jsonb, '{}'::jsonb) RETURNING run::text`, ask).Scan(&runs[i]); err != nil {
+					t.Fatal(err)
+				}
+				if i == 0 {
+					askID = ask
+				}
+			}
+			return askID, runs[0], runs[1]
+		}
+		lAsk, lRun, _ := seedRewrites(leftPool)
+		rAsk, rRun, rOtherRun := seedRewrites(rightPool)
+		equal := func(rightRun string) bool {
+			body := func(ask string) []byte { return []byte(`{"ask_id":"` + ask + `"}` + "\n") }
+			lBody, rBody := body(lAsk), body(rAsk)
+			built := identifierBuiltRequest{}
+			binder := newIdentifierIDBinder()
+			entry := identifierInventoryEntry{Method: http.MethodPost, Pattern: "/api/v1/asks/{id}/rewrites"}
+			actRowBindExplicit(t, entry, actRowCaseRecord{AskID: lAsk}, actRowCaseRecord{AskID: rAsk}, leftPool, rightPool, lBody, rBody, &built, binder)
+			stored := func(ask, run string) map[string][]r4TableRow {
+				return map[string][]r4TableRow{"ask_rewrites": {{Key: "ask_id=" + ask, Columns: map[string]any{
+					"operation": "added",
+					"after":     map[string]any{"ask_id": ask, "run": run, "state": "rewriting"},
+				}}}}
+			}
+			return actRowCompareEffects(actRowEffectAnswer(lBody, nil, lWin, stored(lAsk, lRun), nil), actRowEffectAnswer(rBody, nil, rWin, stored(rAsk, rightRun), nil), built, binder).Equal
+		}
+		if !equal(rRun) {
+			t.Fatal("the run of the rewrite each side's request started on its own ask must bind")
+		}
+		if equal(rOtherRun) {
+			t.Fatal("the run of another ask's rewrite must fail")
+		}
+	})
+
+	t.Run("rebuilt-block-ids-bind-one-to-one-by-type-and-text", func(t *testing.T) {
+		type block struct{ id, kind, sum string }
+		seedBlocks := func(pool *pgxpool.Pool, blocks []block) string {
+			t.Helper()
+			var artID string
+			if err := pool.QueryRow(ctx, `INSERT INTO artifacts (issue_key, project_key, slug, name, kind, created_by) VALUES ('CTRL-1', 'CTRL', 'rebuild', 'rebuild.md', 'doc', '{"kind":"user","id":"ada@example.test"}') RETURNING id::text`).Scan(&artID); err != nil {
+				t.Fatal(err)
+			}
+			for _, b := range blocks {
+				if _, err := pool.Exec(ctx, `
+					INSERT INTO document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
+					VALUES ($1::uuid, $2, $3, $4, $5, '', 1, now())`, artID, b.id, "dispatch://CTRL-1/rebuild#"+b.id, b.kind, b.sum); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return artID
+		}
+		const (
+			lPara, rPara, rOtherPara = "0195d1a0-3242-4000-8000-00000000b0a1", "0195d1a0-3242-4000-8000-00000000b1a1", "0195d1a0-3242-4000-8000-00000000b1a2"
+			lTieA, lTieB             = "0195d1a0-3242-4000-8000-00000000b0b1", "0195d1a0-3242-4000-8000-00000000b0b2"
+			rTieA, rTieB             = "0195d1a0-3242-4000-8000-00000000b1b1", "0195d1a0-3242-4000-8000-00000000b1b2"
+			lHead, rHeadA, rHeadB    = "0195d1a0-3242-4000-8000-00000000b0c1", "0195d1a0-3242-4000-8000-00000000b1c1", "0195d1a0-3242-4000-8000-00000000b1c2"
+		)
+		lArt := seedBlocks(leftPool, []block{{lPara, "paragraph", "sum-1"}, {lTieA, "paragraph", "sum-3"}, {lTieB, "paragraph", "sum-3"}, {lHead, "heading", "sum-4"}})
+		rArt := seedBlocks(rightPool, []block{
+			{rPara, "paragraph", "sum-1"}, {rOtherPara, "paragraph", "sum-2"}, {rTieA, "paragraph", "sum-3"}, {rTieB, "paragraph", "sum-3"},
+			{rHeadA, "heading", "sum-4"}, {rHeadB, "heading", "sum-4"},
+		})
+		equal := func(pattern, lBlock, rBlock string) bool {
+			built, binder := bindCase(newCase(actRowCaseRecord{ArtifactID: lArt}, actRowCaseRecord{ArtifactID: rArt}), http.MethodPost, pattern)
+			sent := func(block string) map[string][]map[string]any {
+				return map[string][]map[string]any{"nats": {actRowNATSMessage(`{"blockId":"` + block + `"}`)}}
+			}
+			return actRowCompareEffects(actRowEffectAnswer(nil, nil, lWin, nil, sent(lBlock)), actRowEffectAnswer(nil, nil, rWin, nil, sent(rBlock)), built, binder).Equal
+		}
+		for _, pattern := range []string{"/api/v1/artifacts/{id}/rebuild", "/api/v2/artifacts/{id}/rebuilds"} {
+			if !equal(pattern, lPara, rPara) {
+				t.Errorf("%s: the one block of a type and text on each side must bind", pattern)
+			}
+		}
+		for name, pair := range map[string][2]string{
+			"a-block-of-other-text":           {lPara, rOtherPara},
+			"two-alike-blocks-on-each-side":   {lTieA, rTieA},
+			"two-alike-blocks-crosswise":      {lTieA, rTieB},
+			"two-alike-blocks-on-the-right":   {lHead, rHeadA},
+			"another-route's-case-binds-none": {lPara, rPara},
+		} {
+			pattern := "/api/v1/artifacts/{id}/rebuild"
+			if name == "another-route's-case-binds-none" {
+				pattern = "/api/v1/artifacts/{id}/restores"
+			}
+			if equal(pattern, pair[0], pair[1]) {
+				t.Errorf("%s: the block ids must fail", name)
+			}
+		}
+	})
+
+	t.Run("thread-read-through-binds-to-each-side's-own-thread-as-the-restore-found-it", func(t *testing.T) {
+		equal := func(rightThread string, rightRead time.Time) bool {
+			body := func(thread string, read time.Time) []byte {
+				b, err := json.Marshal(map[string]any{"id": thread, "read_through": read.Format(time.RFC3339Nano)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return append(b, '\n')
+			}
+			lBody, rBody := body(lCA, lTsA), body(rCA, rightRead)
+			built := identifierBuiltRequest{}
+			binder := newIdentifierIDBinder()
+			entry := identifierInventoryEntry{Method: http.MethodPatch, Pattern: "/api/v2/me/marks/{kind}/{id}"}
+			actRowBindExplicit(t, entry, actRowCaseRecord{MarkKind: "thread", MarkTargetID: lCA}, actRowCaseRecord{MarkKind: "thread", MarkTargetID: rightThread},
+				leftPool, rightPool, lBody, rBody, &built, binder)
+			return compareIdentifierAnswers(
+				identifierObservedAnswer{Method: http.MethodPatch, Status: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: lBody, Window: lWin},
+				identifierObservedAnswer{Method: http.MethodPatch, Status: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: rBody, Window: rWin},
+				identifierComparisonConfig{Mode: compareBToH, IDBinder: binder, IDPaths: built.IDPaths, TimestampPaths: built.TimestampPaths},
+			).Equal
+		}
+		if !equal(rCA, rTsA) {
+			t.Fatal("the read mark each side's own thread held before its window must bind")
+		}
+		if equal(rCB, rTsA) {
+			t.Fatal("a case whose mark names another thread must fail")
+		}
+		if equal(rCA, rTsB) {
+			t.Fatal("another thread's read mark must fail")
+		}
+	})
+
+	commentBody := func(t *testing.T, commentID string, extra map[string]any) []byte {
+		t.Helper()
+		obj := map[string]any{"id": commentID, "body": "A", "indexed": false, "blocks": []any{}}
+		maps.Copy(obj, extra)
+		b, err := json.Marshal(obj)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return append(b, '\n')
+	}
+	commentETag := func(t *testing.T, body []byte) string {
+		t.Helper()
+		tag, ok := actRowCommentBodyETag(body, 0)
+		if !ok {
+			t.Fatalf("no comment body ETag of %s", body)
+		}
+		return tag
+	}
+	bindCommentBody := func(lBody, rBody []byte) (identifierBuiltRequest, *identifierIDBinder) {
+		t.Helper()
+		built := identifierBuiltRequest{}
+		binder := newIdentifierIDBinder()
+		entry := identifierInventoryEntry{Method: http.MethodPut, Pattern: "/api/v2/comments/{id}/body"}
+		actRowBindExplicit(t, entry, actRowCaseRecord{CommentID: lCA}, actRowCaseRecord{CommentID: rCA}, leftPool, rightPool, lBody, rBody, &built, binder)
+		return built, binder
+	}
+
+	t.Run("comment-body-etags-derive-from-each-side's-own-answer-when-the-bodies-differ", func(t *testing.T) {
+		lBody := commentBody(t, lCA, nil)
+		rBody := commentBody(t, rCA, map[string]any{"write_recipients": map[string]any{"known": true, "items": []any{}, "event_ids": []any{}}})
+		compare := func(rightTag string) identifierComparisonResult {
+			built, binder := bindCommentBody(lBody, rBody)
+			answer := func(body []byte, tag string, win identifierTimeWindow) identifierObservedAnswer {
+				return identifierObservedAnswer{Method: http.MethodPut, Status: 200, Header: http.Header{"Content-Type": {"application/json"}, "Etag": {tag}}, Body: body, Window: win}
+			}
+			return actRowCompareEffects(answer(lBody, commentETag(t, lBody), lWin), answer(rBody, rightTag, rWin), built, binder)
+		}
+		etagDiffers := func(res identifierComparisonResult) bool {
+			return slices.ContainsFunc(res.Differences, func(d string) bool { return strings.HasPrefix(d, "header:Etag") })
+		}
+		res := compare(commentETag(t, rBody))
+		if etagDiffers(res) || !slices.ContainsFunc(res.Bindings, func(b identifierBindingRecord) bool { return b.Path == "header:Etag" && b.Kind == "derived-etag" }) {
+			t.Fatalf("each side's ETag must bind as derived from its own answer while the bodies differ: %v", res.Differences)
+		}
+		if !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, "write_recipients") }) {
+			t.Fatalf("the body difference must stay reported at its own path: %v", res.Differences)
+		}
+		if !etagDiffers(compare(commentETag(t, commentBody(t, lCA, nil)))) {
+			t.Fatal("a right ETag derived from the left comment must fail")
+		}
+	})
+
+	t.Run("stored-comment-body-etags-derive-from-each-side's-own-stored-answer", func(t *testing.T) {
+		lBody, rBody := commentBody(t, lCA, nil), commentBody(t, rCA, nil)
+		equal := func(rightStoredTag string) bool {
+			built, binder := bindCommentBody(lBody, rBody)
+			stored := func(body []byte, tag string) map[string][]r4TableRow {
+				return map[string][]r4TableRow{"request_keys": {{Key: "key=actrow-comment-body", Columns: map[string]any{
+					"operation": "added",
+					"after":     map[string]any{"headers": map[string]any{"Etag": []any{tag}}, "response": identifierEffectPayload(body)},
+				}}}}
+			}
+			etag := func(body []byte) http.Header { return http.Header{"Etag": {commentETag(t, body)}} }
+			return actRowCompareEffects(
+				actRowEffectAnswer(lBody, etag(lBody), lWin, stored(lBody, commentETag(t, lBody)), nil),
+				actRowEffectAnswer(rBody, etag(rBody), rWin, stored(rBody, rightStoredTag), nil),
+				built, binder,
+			).Equal
+		}
+		if !equal(commentETag(t, rBody)) {
+			t.Fatal("each side's stored ETag derived from its own stored answer must bind")
+		}
+		if equal(commentETag(t, lBody)) {
+			t.Fatal("a right stored ETag derived from the left comment must fail")
+		}
+	})
+}
+
+// actRowEffectAnswer is an answer of body whose request wrote the rows tables holds and made the
+// calls calls holds inside its capture window win, as the inventory's effect capture records them.
+func actRowEffectAnswer(body []byte, header http.Header, win identifierTimeWindow, tables map[string][]r4TableRow, calls map[string][]map[string]any) identifierObservedAnswer {
+	h := http.Header{"Content-Type": {"application/json"}}
+	maps.Copy(h, header)
+	if tables == nil {
+		tables = map[string][]r4TableRow{}
+	}
+	if calls == nil {
+		calls = map[string][]map[string]any{}
+	}
+	return identifierObservedAnswer{
+		Method: http.MethodPost, Status: http.StatusOK, Header: h, Body: body, Window: win,
+		RequestEffects: &identifierRequestEffectDelta{Tables: tables, Probes: map[string]int64{}, Calls: calls, Window: win},
+	}
+}
+
+// actRowNATSMessage is a notification a request published with data, as the effect capture
+// records it.
+func actRowNATSMessage(data string) map[string]any {
+	return map[string]any{
+		"stream": "S", "sequence": json.Number("1"), "subject": "notifications.dispatch.issue.CTRL-1.event",
+		"headers": map[string]any{}, "data": identifierEffectPayload([]byte(data)),
+	}
+}
+
+// actRowCompareEffects compares W's answer and its request's effects with B's as a refusal
+// build's W-to-B comparison does (identifierRefusalBuildWToBConfig), by what the case's binder
+// declared and bound.
+func actRowCompareEffects(w, b identifierObservedAnswer, built identifierBuiltRequest, binder *identifierIDBinder) identifierComparisonResult {
+	return compareIdentifierAnswersUnrecorded(w, b, identifierRefusalBuildWToBConfig(w, b, identifierRefusalBuildWToB{
+		Binder: binder, IDPaths: built.IDPaths, TimestampPaths: built.TimestampPaths, DeriveETag: built.DeriveETag,
+	}))
 }
 
 func TestActRowBroadcastWriteBindingsRejectWrongRows(t *testing.T) {
@@ -1259,11 +1811,17 @@ func TestActRowBroadcastWriteBindingsRejectWrongRows(t *testing.T) {
 	leftPool, rightPool := openPool(), openPool()
 	type seeded struct {
 		broadcastID, messageID, otherMessageID, tokenID, otherTokenID string
+		envelope, otherEnvelope                                       string
 		at                                                            time.Time
 	}
 	seed := func(pool *pgxpool.Pool, tag string) seeded {
 		t.Helper()
 		row := seeded{at: time.Date(2026, 12, 13, 16, 0, 0, 0, time.UTC)}
+		envelope := func(name string) string {
+			sum := sha256.Sum256([]byte(tag + name))
+			return hex.EncodeToString(sum[:16])
+		}
+		row.envelope, row.otherEnvelope = envelope("envelope"), envelope("other envelope")
 		if tag == "right" {
 			row.at = row.at.Add(time.Second)
 		}
@@ -1300,56 +1858,62 @@ func TestActRowBroadcastWriteBindingsRejectWrongRows(t *testing.T) {
 				RETURNING id::text`, "session:"+actRowBroadcastTarget, broadcastID, row.at).Scan(&id); err != nil {
 				t.Fatal(err)
 			}
+			envelopeID := row.envelope
 			if i == 0 {
 				row.messageID = id
-				if _, err := pool.Exec(ctx, `
-					INSERT INTO message_deliveries (message_id, attempt, delivery, session_id, state, created_at)
-					VALUES ($1::uuid, 1, 'steer', $2, 'sent', $3)`, id, actRowBroadcastTarget, row.at); err != nil {
-					t.Fatal(err)
-				}
 			} else {
-				row.otherMessageID = id
+				row.otherMessageID, envelopeID = id, row.otherEnvelope
+			}
+			if _, err := pool.Exec(ctx, `
+				INSERT INTO message_deliveries (message_id, attempt, delivery, session_id, state, envelope_id, created_at)
+				VALUES ($1::uuid, 1, 'steer', $2, 'sent', $3, $4)`, id, actRowBroadcastTarget, envelopeID, row.at); err != nil {
+				t.Fatal(err)
 			}
 		}
 		return row
 	}
 	left, right := seed(leftPool, "left"), seed(rightPool, "right")
-	compare := func(rightTokenID, rightItemID string) identifierComparisonResult {
-		t.Helper()
-		encode := func(row seeded, tokenID, itemID string) []byte {
-			actor := map[string]any{"act": map[string]string{"token_id": tokenID}}
-			body, err := json.Marshal(map[string]any{
-				"id": row.broadcastID, "created_at": row.at.Format(time.RFC3339Nano), "author": actor,
-				"recipients": []any{map[string]any{"message": map[string]any{
-					"id": row.messageID, "broadcast_id": row.broadcastID, "author": actor,
-					"created_at": row.at.Format(time.RFC3339Nano),
-					"deliveries": []any{map[string]any{
-						"message_id": row.messageID, "created_at": row.at.Format(time.RFC3339Nano),
-						"requested_by": actor,
+	encode := func(row seeded, tokenID, itemID string) []byte {
+		actor := map[string]any{"act": map[string]string{"token_id": tokenID}}
+		body, err := json.Marshal(map[string]any{
+			"id": row.broadcastID, "created_at": row.at.Format(time.RFC3339Nano), "author": actor,
+			"recipients": []any{map[string]any{"message": map[string]any{
+				"id": row.messageID, "broadcast_id": row.broadcastID, "author": actor,
+				"created_at": row.at.Format(time.RFC3339Nano),
+				"deliveries": []any{map[string]any{
+					"message_id": row.messageID, "created_at": row.at.Format(time.RFC3339Nano),
+					"requested_by": actor,
+				}},
+			}}},
+			"write_recipients": map[string]any{
+				"known": true, "event_ids": []int{},
+				"items": []any{map[string]any{
+					"kind": "session", "id": actRowBroadcastTarget, "state": "attempted",
+					"attempts": []any{map[string]any{
+						"item_id": itemID, "target": "session:" + actRowBroadcastTarget, "state": "sent",
+						"delivery": "steer", "session_id": actRowBroadcastTarget, "kept": false, "attempt": 1,
 					}},
-				}}},
-				"write_recipients": map[string]any{
-					"known": true, "event_ids": []int{},
-					"items": []any{map[string]any{
-						"kind": "session", "id": actRowBroadcastTarget, "state": "attempted",
-						"attempts": []any{map[string]any{
-							"item_id": itemID, "target": "session:" + actRowBroadcastTarget, "state": "sent",
-							"delivery": "steer", "session_id": actRowBroadcastTarget, "kept": false, "attempt": 1,
-						}},
-					}},
-				},
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			return append(body, '\n')
+				}},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
 		}
-		lBody, rBody := encode(left, left.tokenID, left.messageID), encode(right, rightTokenID, rightItemID)
+		return append(body, '\n')
+	}
+	bind := func(lBody, rBody []byte) (identifierBuiltRequest, *identifierIDBinder) {
+		t.Helper()
 		built := identifierBuiltRequest{}
 		binder := newIdentifierIDBinder()
 		entry := identifierInventoryEntry{Method: http.MethodPost, Pattern: "/api/v2/broadcasts"}
 		record := actRowCaseRecord{BroadcastBody: "Binding broadcast"}
 		actRowBindExplicit(t, entry, record, record, leftPool, rightPool, lBody, rBody, &built, binder)
+		return built, binder
+	}
+	compare := func(rightTokenID, rightItemID string) identifierComparisonResult {
+		t.Helper()
+		lBody, rBody := encode(left, left.tokenID, left.messageID), encode(right, rightTokenID, rightItemID)
+		built, binder := bind(lBody, rBody)
 		return compareIdentifierAnswers(
 			identifierObservedAnswer{Method: http.MethodPost, Status: 201, Header: http.Header{"Content-Type": {"application/json"}}, Body: lBody, Window: identifierTimeWindow{Start: left.at, End: left.at}},
 			identifierObservedAnswer{Method: http.MethodPost, Status: 201, Header: http.Header{"Content-Type": {"application/json"}}, Body: rBody, Window: identifierTimeWindow{Start: right.at, End: right.at}},
@@ -1374,5 +1938,35 @@ func TestActRowBroadcastWriteBindingsRejectWrongRows(t *testing.T) {
 			t.Fatal("an unrelated message passed broadcast receipt comparison")
 		}
 		t.Logf("rejected unrelated receipt item: %v", res.Differences)
+	})
+	t.Run("delivery-envelopes-bind-to-each-side's-own-delivery-of-the-message", func(t *testing.T) {
+		// The answers name no envelope, as a broadcast's do: only each side's delivery row holds it.
+		published := func(row seeded, envelope string) (map[string][]r4TableRow, map[string][]map[string]any) {
+			return map[string][]r4TableRow{"message_deliveries": {{Key: "message_id=" + row.messageID + ",attempt=1", Columns: map[string]any{
+					"operation": "added",
+					"after":     map[string]any{"message_id": row.messageID, "attempt": json.Number("1"), "envelope_id": envelope},
+				}}}},
+				map[string][]map[string]any{"nats": {actRowNATSMessage(`{"event_id":"` + envelope + `"}`)}}
+		}
+		equal := func(rightEnvelope string) bool {
+			lBody, rBody := encode(left, left.tokenID, left.messageID), encode(right, right.tokenID, right.messageID)
+			built, binder := bind(lBody, rBody)
+			lTables, lCalls := published(left, left.envelope)
+			rTables, rCalls := published(right, rightEnvelope)
+			return actRowCompareEffects(
+				actRowEffectAnswer(lBody, nil, identifierTimeWindow{Start: left.at, End: left.at}, lTables, lCalls),
+				actRowEffectAnswer(rBody, nil, identifierTimeWindow{Start: right.at, End: right.at}, rTables, rCalls),
+				built, binder,
+			).Equal
+		}
+		if !equal(right.envelope) {
+			t.Fatal("the envelope of each side's own delivery of the message must bind")
+		}
+		if equal(right.otherEnvelope) {
+			t.Fatal("the envelope of another message's delivery must fail")
+		}
+		if equal(strings.Repeat("ab", 16)) {
+			t.Fatal("an envelope id no delivery row holds must fail")
+		}
 	})
 }

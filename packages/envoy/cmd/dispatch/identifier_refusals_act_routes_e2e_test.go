@@ -328,6 +328,7 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 		} else {
 			id = actRowSeedPersonComment(t, env, issue.Key, "Original comment.")
 		}
+		actRowNoteSeedTimes(t, env, "comments", []string{"created_at"}, "id = $1::uuid", id)
 		path = strings.ReplaceAll(path, "{id}", id)
 		if strings.HasSuffix(pattern, "/reopen") || strings.HasPrefix(entry.Branch, "state:open/") {
 			ans := actRowSendAs(t, env.Stack, credPersonCookie, http.MethodPost, "/api/v1/comments/"+id+"/resolve", "{}")
@@ -418,6 +419,7 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 		case entry.Method == http.MethodPatch:
 			body["name"] = fmt.Sprintf("renamed-%d.md", env.Seq)
 		}
+		actRowNoteSeedTimes(t, env, "artifacts", []string{"created_at"}, "id = $1::uuid", id)
 		path = strings.ReplaceAll(path, "{id}", id)
 	case strings.Contains(pattern, "/projects/{key}"):
 		project := fmt.Sprintf("AR%d", env.Seq)
@@ -429,6 +431,8 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 			seedEnv := *env
 			seedEnv.Project = project
 			actRowSeedSpecSource(t, &seedEnv)
+			actRowNoteSeedTimes(t, env, "spec_sources", []string{"created_at", "updated_at"}, "project_key = $1 AND repo = $2",
+				project, idRefGitHubOwner+"/"+idRefGitHubRepo)
 			path = strings.ReplaceAll(strings.ReplaceAll(path, "{owner}", idRefGitHubOwner), "{repo}", idRefGitHubRepo)
 		case strings.HasSuffix(pattern, "/default-assignee"):
 			body["assignee"] = idRefPersonEmail
