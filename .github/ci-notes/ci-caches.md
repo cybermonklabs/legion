@@ -76,7 +76,7 @@ Only `refill-superseded`, `envoy-infra-superseded`, `dispatch-builds-superseded`
 
 ## The Go families, their readers and their runners
 
-Nine Go families, each one a restore step of ci.yaml's run names, keyed on the runner's
+Eight Go families, each one a restore step of ci.yaml's run names, keyed on the runner's
 architecture and on the Go version the family's own module installs (go-envoy-infra on the hash
 of its module files too, for the reason its job gives): go-notices (lint's notices step),
 go-daemon (typecheck, text-checks, daemon-go, step-models-chain and pi-legion), go-envoy
@@ -95,12 +95,7 @@ out of that same set, the dispatch-memory job of .github/workflows/ci-job-dispat
 dispatch-multiprocess, whose ceiling step and tests read its modules and objects, and pi-legion,
 after its go-daemon restore, for its suite's Dispatch server, listener and connections builds,
 .github/ci-notes/ci-job-pi-legion.md#why-pi-legion-restores-go-envoy-test-after-go-daemon),
-go-browser-binaries (the binaries job of
-.github/workflows/dispatch-browser.yaml, which runs for every caller of the file and on every
-lane, and whose `CGO_ENABLED=0` builds share most of their cache keys with a cgo build: net and
-os/user build other files without cgo, so they and every package above them have other keys, and
-on a go-envoy-test entry 427 of the 1,034 packages of the job's closure were stale;
-.github/ci-notes/ci-caches.md#the-go-browser-binaries-family), go-envoy-smoke
+go-envoy-smoke
 (envoy-smoke, whose three go commands build in the root workspace: the smoke test, and
 envoy-infra's host live tests and plugin; .github/ci-notes/ci-caches.md#the-envoy-smoke-family),
 go-envoy-race (every leg of
@@ -127,8 +122,8 @@ lane run; go-daemon, go-envoy, go-envoy-test and go-envoy-infra on ubuntu-24.04-
 ubuntu-24.04 both, since each has a reader on each (typecheck, text-checks and the envoy lanes but one on the
 first; daemon-go, step-models-chain, pi-legion, envoy-go-build,
 the browser lane, the two-build jobs and the release builds on the second);
-and go-envoy-smoke, go-envoy-darwin-vet and go-browser-binaries on ubuntu-24.04 alone, where
-envoy-smoke, envoy-go-build and the binaries job run. A leg builds what that
+and go-envoy-smoke and go-envoy-darwin-vet on ubuntu-24.04 alone, where envoy-smoke and
+envoy-go-build run. A leg builds what that
 runner's readers build and no more: go-daemon's arm64 readers are typecheck and text-checks, whose
 host-go tests load the daemon module against the export data typecheck's vet compiles, so its arm64 leg
 runs typecheck's vet and leaves the test and race builds to the x86_64 leg; go-envoy-test's
@@ -138,14 +133,14 @@ x86_64 leg leaves both agent-secrets' builds
 their envoy-go readers run.
 
 go-notices carries the architecture before the OS (go-notices-<arch>-<os>-go<version>) and the
-other eight after it: the go-notices entry holds go-licenses, a program lint's notices step runs,
+other seven after it: the go-notices entry holds go-licenses, a program lint's notices step runs,
 and a run of a workflow file older than the architecture in the key restores by go-notices-<os>-,
 which an <os>-<arch> key starts with (ci-job-lint.yaml's restore step says what that did). One Go
 setup per leg, since the key carries the version that module's go.mod names: the daemon's go.mod
 for go-daemon and for go-notices, which lint installs the daemon's Go for; the envoy module's for
-go-envoy, go-envoy-test, go-envoy-smoke, go-envoy-race, go-envoy-darwin-vet and
-go-browser-binaries (go-envoy-smoke builds in the infra module's workspace too, on that same Go,
-as envoy-smoke does); the infra module's for go-envoy-infra.
+go-envoy, go-envoy-test, go-envoy-smoke, go-envoy-race and go-envoy-darwin-vet (go-envoy-smoke
+builds in the infra module's workspace too, on that same Go, as envoy-smoke does); the infra
+module's for go-envoy-infra.
 
 A fill's restore asks for the readers' key, with that key and a `-` as its restore-keys. GitHub
 matches the key itself as a prefix too, so an entry of another Go version is restored only when
@@ -179,8 +174,7 @@ every restored entry unused, the build marks what it reads or writes, and a step
 the rest (.github/scripts/go-cache-working-set.sh). Without that, an entry grew with each fill: a
 build adds the objects of every package that changed and nothing takes the replaced ones out, since
 Go's own trim deletes only what no build has used for five days and every fill was within that.
-go-envoy-test grew from 690 MB on 2026-11-22 to 2,039 MB by 19:18Z on 2026-11-23, and its restore
-in dispatch-browser's binaries job from 15.5 s to 59 s at the median.
+go-envoy-test grew from 690 MB on 2026-11-22 to 2,039 MB by 19:18Z on 2026-11-23, and its restore from 15.5 s to 59 s at the median, measured in a dispatch-browser job that restored it before it built the suite's Go binaries.
 The module cache keeps every extracted module version it has downloaded, with its adjacent metadata.
 `end` deletes unused build objects and module zips, not old extracted versions or their `.info`, `.mod` and `.ziphash` files.
 Those versions can accumulate across fills.
@@ -649,8 +643,8 @@ fetched that zip on every run. The script now reads the tree's directory from `g
 which fetches nothing, and keeps `go mod download` for a version no cache holds (its -server
 2.15.3 and -server 2.10.29 runs). So every fill that saves a module cache deletes its
 zips before the save: the end command of .github/scripts/go-cache-working-set.sh does it
-for go-daemon, go-notices, go-envoy, go-envoy-test, go-envoy-smoke, go-envoy-race and
-go-browser-binaries, and its zips command alone for go-envoy-infra, which builds from nothing and
+for go-daemon, go-notices, go-envoy, go-envoy-test, go-envoy-smoke and go-envoy-race, and its
+zips command alone for go-envoy-infra, which builds from nothing and
 runs no begin. The go-envoy-darwin-vet fill runs end too, on the go-envoy entry it restores for its
 module cache; its save holds only its own darwin build cache directory, so the zips it deletes
 are in no entry and the delete changes nothing it saves. A job that does need a zip downloads it
@@ -728,45 +722,10 @@ No entry holds the Playwright browsers or the browser suite's apt packages: disp
 shard and alone jobs run in the image this repository builds, which carries both, and
 check-workflow-files.sh rule 14 refuses a save whose restore no job makes.
 
-## The go-browser-binaries family
-
-What dispatch-browser.yaml's binaries job compiles, and nothing else: the two `CGO_ENABLED=0`
-builds (five binaries, natsd, the bus of the alone job's `chromium-bus` leg, among them) of its
-"Build the binaries the browser suite runs" step and the `go run` of its connections step. The
-job runs for every caller of that file - ci.yaml's dispatch-browser and
-dispatch-browser-pr jobs and dispatch-browser-nightly.yaml - and on
-every lane. Each of the fill's two steps runs the text of the job's step whose name it starts
-with, in its directory, so the entry holds each object under the key that job asks for:
-`.github/scripts/ci_workflow_rules.py#BINARIES_FILLS` gives the two texts, and rule 17 of
-check-workflow-files.sh fails the check when a step of either side runs another text, in another
-directory or under an env or an earlier step that can move what go compiles, when the two jobs set
-Go up from another go-version-file, go-version, go-download-base-url or architecture, which the
-readers' restore-keys do not carry (they carry `runner.arch`, not the architecture of the Go
-setup-go installs, whose default GOARCH changes the key of every object), and when the job runs a go
-command in a step no pair names. So a change to the job's step changes the table and the fill with
-it.
-
-The job restored go-envoy-test before, whose objects are compiled with cgo on. With
-`CGO_ENABLED=0`, net and os/user build other files, so every package above them has other cache
-keys: on a go-envoy-test entry, 427 of the 1,034 packages of the job's closure were stale (`go
-list -deps -f {{.Stale}}`), against 4 with cgo on. In one 4-CPU build-cluster pod (main
-1cd586b462b, three runs each), the job's builds took 94-103 s on no build cache, 77-80 s on
-go-envoy-test (423 compiles) and 7.5 s on this family's entry (0 compiles). On CI the build step
-took 64-108 s on go-envoy-test over 22 binaries jobs of 2026-11-27, and the job's restore 12-27 s
-of a 721 MB entry (it was 3.18 GB, and 6 min 37 s of untar, in job 138563907113, before the fills
-stopped saving module zips).
-
-The family starts with no module cache, so its builds download only the 106 modules this closure
-reads, and the fill deletes their zips as every fill does
-(.github/ci-notes/ci-caches.md#why-the-fills-delete-the-module-zips). A fill from nothing with the
-zips kept, run 45468247148, saved 523,275,050 B, so an entry is less than that by its zips. It
-runs on ubuntu-24.04 alone, the runner the binaries job runs on; from nothing the job took 138 s
-in that run, its builds 98 s of it.
-
 ## What the refill-superseded job deletes, and why it is a job of its own
 
-The entries of go-daemon, go-notices, go-envoy, go-envoy-test, go-envoy-smoke, go-envoy-race,
-go-envoy-darwin-vet and go-browser-binaries, and lint's two Bazel caches, that the fills replaced,
+The entries of go-daemon, go-notices, go-envoy, go-envoy-test, go-envoy-smoke, go-envoy-race and
+go-envoy-darwin-vet, and lint's two Bazel caches, that the fills replaced,
 deleted once each fill has saved its new one. Each fill saves a new entry, over a
 gigabyte for most families, so without this the entries would pile up: GitHub drops an entry only
 after seven days unread, and over the repository's cache limit it evicts the least recently used
@@ -987,13 +946,13 @@ The ci configuration reuses a test result whose action inputs match.
 The Go, shell and Bun test macros add `external` to every `no-sandbox` or `requires-network` target, so those tests execute on every invocation.
 This also covers the network-only image-package check, both moves-tool suites, the sessions Bun suite and envoy-client's long suite, whose remote dependencies are not represented by the sandbox.
 `.github/actions/bazel-test` supplies `LEGION_TEST_RUNTIME_ID`, and `.bazelrc` passes it through `--test_env`, so the job's runtime identity is an input of every test action the ci configuration runs.
-Each caller passes its `job.workflow_file_path` through the required `workflow` input, so the file is the one GitHub says defines the calling job, also in a step copied from another workflow.
-The action refuses a missing or empty workflow file, then hashes that file plus `.github/ci-images.yaml` and `.github/ci-tools.yaml`, which contain the service images' immutable digests and runtime-tool versions.
-Thus changing a service image, even at the same connection address, changes the test action key.
-Editing a workflow changes the runtime identity only for jobs that call the action from that file; changes to the central image/tool pins change it for every caller.
+The identity is the hash of `.github/ci-images.yaml` and `.github/ci-tools.yaml`, which contain the service images' immutable digests and runtime-tool versions, and of `.bazelrc`'s option lines (`grep -Ev '^[[:space:]]*(#|$)'`), since no test holds that file and an option that changes only how Bazel runs a test (its spawn strategy, its sandbox) is in no other part of the key.
+Thus changing a service image, even at the same connection address, changes the test action key, and so does any option edit of `.bazelrc`; a comment or a blank line does not.
+The calling workflow file is not part of it: a workflow edit changes a test's key only through an input of that test (the file in its data, a `--test_env` value, a pin of those two files).
+A change to either pin file or to an option line of `.bazelrc` changes the identity of every caller.
 The identity includes no run id or service container id that changes on every run.
 Linked NATS server code and its version are already Go dependencies in the test action key.
-Job-managed NATS services use the image digest in the workflow hash.
+A job-managed NATS service's image is a digest its workflow names, which this identity does not hold, so the tests of such a service stay `external`.
 Tests that install or reach a standalone server outside those declared inputs remain `external`; no installed server is run or silently substituted while forming the key.
 The service addresses, normal test environment, flags, sources, dependencies and declared data are Bazel inputs too.
 These inputs invalidate a result when a pin changes.
@@ -1028,11 +987,14 @@ The digest is SHA-256 of UTF-8 JSON with recursively sorted object keys, compact
   With `--bazelrc <absolute path>` it prints nothing and writes the two identities to that file as `test:ci --test_env=NAME=value` lines, replacing the file only when both are computed.
   A step that starts a job's services runs it as `bazel run //tools/bazelci/cmd/runtime-inputs -- services --bazelrc "$RUNNER_TEMP/runtime.bazelrc" …`, and each test step then runs `bazel --bazelrc="$RUNNER_TEMP/runtime.bazelrc" test --config=ci …`.
   The lines are `test:ci`, not `test`: `--config=ci` on the command line expands the `test:ci --test_env=NAME` line in `.bazelrc`, which takes the client's value, after every plain `test` line of every rc file, and before the `test:ci` lines of a `--bazelrc` file; so the file applies only to a command that passes `--config=ci`.
-  No CI step calls `services` yet, so each job's two service keys are the identities of no services that `runner` wrote.
+  Browser shard jobs build the program in their own step, with or without the remote cache, and call `browser <lane>`, which reads the contracts and generated API documents the job builds, the container image and options, the leg's tools and the container's PostgreSQL server, and prints the same two assignments `services` prints.
+  They write those `LEGION_SERVICE_IMAGES` and `LEGION_SERVICE_SETTINGS` assignments to `GITHUB_ENV` before the browser step; `.bazelrc` forwards those client values into the tests.
+  Other jobs keep the identities of no services until they declare their own service inputs.
 
 - `--images-json` and `--settings-json` take named JSON objects for services outside `job.services`.
   Those declarations name immutable image bytes and effective settings, never connection coordinates.
   Names must not duplicate a job service.
+  The Dispatch browser shard job writes its service `dispatch-browser` with the same program's `browser <lane>` kind, which reads the contracts, the generated API files, the leg's tools and the container's PostgreSQL server with the same readers as `runner`; the web app and the Go programs the legs run are Bazel outputs the targets declare, so no projection reads them.
 
 - `.bazelrc` passes all three keys under `--config=ci`.
   The API targets inherit `LEGION_RUNNER_TOOLS` too (`env_inherit`), and not the two service keys: Bazel takes an `env_inherit` variable from the client environment over a `--bazelrc` file's value, and `runner` writes the identities of no services into the client environment.
@@ -1159,6 +1121,7 @@ A difference exits 1, so the command can gate the same-head comparison.
 
 Each job of this repository's runs that builds or tests reads and writes the Bazel remote cache through `.github/actions/setup-bazel`, in R2 or in S3.
 R2 is used when its four secrets are all set: `LEGION_CACHE_R2_ENDPOINT` (the bucket's S3 API host, `<account id>.r2.cloudflarestorage.com`, no scheme), `LEGION_CACHE_R2_BUCKET`, and the one read/write key, `LEGION_CACHE_R2_ACCESS_KEY_ID` and `LEGION_CACHE_R2_SECRET_ACCESS_KEY`, which a workflow passes as `cache-r2-endpoint`, `cache-r2-bucket`, `cache-r2-access-key-id` and `cache-r2-secret-access-key`.
+The Pulumi stack in `deploy/cloudflare/ci-cache` writes those four secrets, and its `README.md` gives the steps to rotate the CI key.
 Otherwise S3 is used, with one role: the secret `LEGION_CACHE_WRITER_ROLE`, which a workflow passes as `cache-role` beside `LEGION_CACHE_BUCKET` and `LEGION_CACHE_REGION`.
 A job with some of the four R2 secrets but not all warns with the names of the empty ones and decides as with none.
 Each ci.yaml job whose called job uses the cache passes the seven cache secrets by name, through one YAML anchor (`cache-secrets`), never `inherit`, which would hand the called job every secret the run can read, and grants `id-token: write`, the scope the pinned AWS credential action needs to assume the S3 role with the job's OIDC token: the `bazel-cache` permissions most jobs share, and the ci-images and worker-image jobs' own blocks, where worker-image.yaml's workflow-level block declares it for its build too.
@@ -1186,7 +1149,7 @@ Its check of an action result's outputs stays on (its default; no `--disable_grp
 With R2 it keeps each CAS blob zstd-compressed (`--storage_mode=zstd`), in its directory and in the bucket alike, where the key of a CAS blob starts `cas.v2/` and that of an action result `ac/`, a fraction of the bytes each blob costs to store and to download.
 With S3 it keeps them uncompressed (`--storage_mode=uncompressed`), under `cas/`, the form the bucket's entries already have.
 Bazel sends and reads uncompressed blobs either way (no `--remote_cache_compression`): bazel-remote runs on the runner, so compressing between them saves no byte to the bucket.
-Bazel gets `--remote_upload_local_results=true`, a 10-second timeout, one retry with at most a one-second delay, and the failure circuit breaker: once at least 10 remote calls were made in 60 seconds and more than 10 percent of them failed, Bazel rejects every later remote call of the command.
+Bazel gets `--remote_upload_local_results=true`, a 120-second timeout for each remote call (the read of one blob is one call), three retries with at most a one-second delay, and the failure circuit breaker: once at least 10 remote calls were made in 60 seconds and more than 10 percent of them failed, Bazel rejects every later remote call of the command.
 Every job that runs setup-bazel also gets `--jobs=64` and `--local_resources=cpu=HOST_CPUS`, as described in [How many actions Bazel runs at once](#how-many-actions-bazel-runs-at-once).
 
 A failing cache does not always leave a job to run its actions on the runner.

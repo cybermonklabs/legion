@@ -1385,6 +1385,10 @@ func TestEveryStreamEventMapsToItsSuperviseEvent(t *testing.T) {
 		// no turn because the agent was busy carries both, and neither is dropped for the other.
 		{stream.PromptResult{Claim: token, DeliveryID: "d1", Error: "Agent is busy", Code: shimwire.CodeSessionBusy, Outcome: runtime.OutcomeAgentBusy},
 			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", Error: "Agent is busy", Code: shimwire.CodeSessionBusy, Outcome: runtime.OutcomeAgentBusy}},
+		// The bridge's turn report number orders the result against the claim's reports; a result
+		// that loses it ends or counts the provider-error run as though it named none.
+		{stream.PromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true, Status: "completed", TurnSequence: 7},
+			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true, Status: "completed", TurnSequence: 7}},
 		{stream.LateRefusal{Claim: token, DeliveryID: "d1", Error: "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion.",
 			Outcome: runtime.OutcomeAgentBusy},
 			supervise.StreamLateRefusal{Claim: token, DeliveryID: "d1", Error: "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion.",
