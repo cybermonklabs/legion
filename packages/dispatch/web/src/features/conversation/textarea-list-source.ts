@@ -588,17 +588,26 @@ function readLines(
 
 /** Marker-only lines directly under an item's paragraph can supply empty sub-items that raw
  *  CommonMark absorbs into words or setext headings. Each such line is a candidate, and the box
- *  holds it as a chain of empty items only where it still belongs to an item once a blank line
- *  (its probe) parts it from the paragraph above. A candidate that its probe takes out of its item
- *  is not held, and dropping its probe again may not make another line a chain that the reading
- *  with that probe lacked. Both block readings and the line pieces keep their offsets in the
- *  original text. */
+ *  holds it as a chain of empty items only where it still belongs to an item, as its sublist, once
+ *  a blank line (its probe) parts it from the paragraph above. A candidate that its probe would
+ *  make code or take out of its item stays words, as CommonMark reads it, so its probe judges no
+ *  other line: whatever stands above an item's words, a lazy line included, a chain under them
+ *  stays a chain. Both block readings and the line pieces keep their offsets in the original
+ *  text. */
 function sourceReading(text: string): Reading {
   const kept = readings.get(text);
   if (kept !== undefined) return kept;
   const tree = fromMarkdown(text, BOX_READING).children;
   let lines = readLines(text);
-  const chainLines: { readonly at: number; readonly number: number; readonly probe: Probe }[] = [];
+  const raw = lines;
+  const chainLines: {
+    readonly at: number;
+    readonly number: number;
+    readonly probe: Probe;
+    /** The column where the line's markers start, and the quotes before them. */
+    readonly column: number;
+    readonly quotes: number;
+  }[] = [];
   const judged = new Map<string, boolean>();
   let number = 0;
   for (const line of lines.values()) {
@@ -612,44 +621,106 @@ function sourceReading(text: string): Reading {
     while (quote >= 0 && (line.pieces[quote].kind !== "quote" || line.pieces[quote].end > at))
       quote--;
     const quotes = text.slice(line.start, line.pieces[quote]?.end ?? line.start);
-    chainLines.push({ at, number, probe: { at: line.start, text: `${quotes}\n` } });
+    const before = line.pieces.filter((piece) => piece.end <= at);
+    const last = before.at(-1);
+    chainLines.push({
+      at,
+      column: last === undefined ? 0 : last.column + last.columns,
+      number,
+      probe: { at: line.start, text: `${quotes}\n` },
+      quotes: before.filter((piece) => piece.kind === "quote").length,
+    });
   }
   lastChainLines = judged;
-  // A speculative blank can take every candidate out of its item. Their negative judgements
-  // survive returning to the raw tree; otherwise dropping that blank would invent new chains.
-  // Once a settled chain survives, its own marker-only items must not split the batch of later
-  // chains. Quote boundaries still separate ownership, even inside a chain's item.
-  const held = chainLines.map((chain) => underItemWords(tree, chain.number));
+  // Whether the candidate at `index` would leave the item whose words it goes on with in `blocks`,
+  // or read as that item's code, once its probe goes before it: where it misses a quote marker the
+  // item stands in or the item's content column, or starts four or more columns past it. Such a
+  // line is no chain under those words. Where `blocks` holds the line's probe (`probed`), those
+  // words are the ones that end right above it. An item that `text` holds no marker line of, as
+  // one only a probe makes, is left to the reads.
+  const apart = (blocks: readonly Block[], index: number, probed: boolean) => {
+    const chain = chainLines[index];
+    const above = chain.number - 1;
+    const item = (
+      probed
+        ? itemBlockOnLine(
+            blocks,
+            above,
+            (child) =>
+              (child.type === "paragraph" || child.type === "heading") &&
+              child.position?.end.line === above
+          )
+        : continuedItem(blocks, chain.number, false)
+    )?.item.position?.start.offset;
+    if (item === undefined) return false;
+    const line = raw.get(lineStart(text, item));
+    const marker = line?.pieces.find((piece) => piece.kind === "list" && piece.start === item);
+    if (line === undefined || marker === undefined) return false;
+    const quotes = line.pieces.filter(
+      (piece) => piece.kind === "quote" && piece.end <= item
+    ).length;
+    if (chain.quotes < quotes) return true;
+    const content = marker.column + marker.width - lineView(line, quotes).baseColumn;
+    const own = raw.get(lineStart(text, chain.at));
+    if (own === undefined) return false;
+    const column = chain.column - lineView(own, quotes).baseColumn;
+    return column < content || column >= content + 4;
+  };
+  // Each pass reads the held candidates' probes and settles the lines through the first one that
+  // changed. A line that turns held settles only once a read with its own probe has kept it under
+  // the words, and a line that turns unheld drops its probe from the reads that judge the lines
+  // below it, also when no candidate stays held. A candidate that is `apart` in a read is never
+  // held in it, so it costs no pass. Once a settled chain survives, its own marker-only items must
+  // not split the batch of later chains. Quote boundaries still separate ownership, even inside a
+  // chain's item.
+  const held = chainLines.map(
+    (chain, index) => underItemWords(tree, chain.number) && !apart(tree, index, false)
+  );
   let read: readonly Block[] = tree;
   let allHeld: readonly Block[] | undefined;
   for (let settled = 0; ; ) {
-    const probes = chainLines.filter((_, index) => held[index]).map(({ probe }) => probe);
-    if (probes.length === 0) {
-      read = tree;
-      break;
-    }
-    read = allHeld ?? probedBlocks(text, probes);
+    const inRead = held.slice();
+    const probes = chainLines.filter((_, index) => inRead[index]).map(({ probe }) => probe);
+    read = allHeld ?? (probes.length === 0 ? tree : probedBlocks(text, probes));
     allHeld = undefined;
     let changed = -1;
     for (let index = settled; index < chainLines.length; index++) {
       const line = chainLines[index].number;
-      const now = held[index] ? afterItemWords(read, line) : underItemWords(read, line);
+      const now =
+        (inRead[index] ? afterItemWords(read, line) : underItemWords(read, line)) &&
+        !apart(read, index, inRead[index]);
       if (now === held[index]) continue;
       held[index] = now;
       if (changed === -1) changed = index;
     }
     if (changed === -1) break;
-    settled = changed + 1;
+    settled = held[changed] ? changed : changed + 1;
     if (settled === chainLines.length || !held.slice(0, settled).includes(true)) continue;
-    const trial = chainLines.filter((_, index) => index >= settled || held[index]);
-    const all = probedBlocks(
-      text,
-      trial.map(({ probe }) => probe)
+    // The trial probes every unsettled candidate but those that go on with words they would
+    // leave in this read. Where its own read finds probed candidates `apart`, as one whose context
+    // only the trial's earlier chains settle, it is read once more without their probes.
+    let trial = new Set(
+      chainLines.flatMap((_, index) =>
+        (index < settled ? held[index] : inRead[index] || !apart(read, index, false)) ? [index] : []
+      )
     );
+    let all = probedBlocks(
+      text,
+      [...trial].map((index) => chainLines[index].probe)
+    );
+    const drop = [...trial].filter((index) => index >= settled && apart(all, index, true));
+    if (drop.length > 0) {
+      trial = new Set([...trial].filter((index) => !drop.includes(index)));
+      all = probedBlocks(
+        text,
+        [...trial].map((index) => chainLines[index].probe)
+      );
+    }
     // A later candidate that the trial reading does not hold still joins the batch, as not held,
     // where the item of a candidate the batch holds contains it, through any quote between them
-    // (`containingItems`): it is one of that chain's own items, which do not split the batch. Any
-    // other candidate the trial reading does not hold ends the batch there.
+    // (`containingItems`): it is one of that chain's own items, which do not split the batch. So
+    // does one that is `apart` there and whose probe the trial left out. Any other candidate the
+    // trial reading does not hold ends the batch there.
     const containers = containingItems(all);
     const batched = new Set<number>();
     for (let index = 0; index < settled; index++) {
@@ -658,6 +729,11 @@ function sourceReading(text: string): Reading {
     let run = settled;
     let sameProbes = true;
     for (; run < chainLines.length; run++) {
+      if (apart(all, run, trial.has(run))) {
+        if (trial.has(run)) break;
+        held[run] = false;
+        continue;
+      }
       const chain = chainLines[run];
       const now = afterItemWords(all, chain.number);
       if (!now) {
@@ -679,41 +755,21 @@ function sourceReading(text: string): Reading {
   let chains: ReadonlySet<number> = new Set();
   if (candidates.length > 0) {
     const nested = nestedItems(read);
-    let accepted = candidates.filter(({ at }) => nested.has(at));
+    const accepted = candidates.filter(({ at }) => nested.has(at));
     if (accepted.length > 0) {
-      const heldAt = new Set(candidates.map(({ at }) => at));
-      const contextual = chainLines.filter(
-        (chain) => heldAt.has(chain.at) || underItemWords(read, chain.number)
-      );
-      if (contextual.length > candidates.length) {
-        const trial = probedBlocks(
-          text,
-          contextual.map(({ probe }) => probe)
-        );
-        const trialNested = nestedItems(trial);
-        const rejected = new Set(
-          contextual.filter(({ at }) => !heldAt.has(at) && !trialNested.has(at)).map(({ at }) => at)
-        );
-        if (rejected.size > 0) {
-          // A failed prefix supplies only negative evidence. Its blank must not authorize a
-          // chain that the settled reading lacked, nor may removing it expose a new one.
-          const guards = contextual.filter(({ at }) => heldAt.has(at) || rejected.has(at));
-          const guarded =
-            guards.length === contextual.length
-              ? trial
-              : probedBlocks(
-                  text,
-                  guards.map(({ probe }) => probe)
-                );
-          const guardedNested = nestedItems(guarded);
-          accepted = accepted.filter(({ at }) => guardedNested.has(at));
-        }
-      }
-    }
-    if (accepted.length > 0) {
-      const probes = accepted.map(({ probe }) => probe);
+      let probes = accepted.map(({ probe }) => probe);
       chains = new Set(probes.map(({ at }) => at));
       blocks = accepted.length === candidates.length ? read : probedBlocks(text, probes);
+      // An item that Dispatch's readers start right after a line the box reads as indented code
+      // starts there in the box too: a heading the box then drops, put before its line, ends that
+      // code, as no blank line does for micromark.
+      const freed = itemsAfterBoxCode(text, blocks, tree);
+      if (freed.length > 0) {
+        probes = [...probes, ...freed].sort((a, b) => a.at - b.at);
+        const freedBlocks = [...probedBlocks(text, probes)];
+        dropHeadingsAt(freedBlocks, new Set(freed.map(({ at }) => at)));
+        blocks = freedBlocks;
+      }
       const { inserted, original, source } = withProbes(text, probes);
       lines = readLines(text, source, original, inserted);
     }
@@ -725,6 +781,66 @@ function sourceReading(text: string): Reading {
   }
   readings.set(text, reading);
   return reading;
+}
+
+/** The probes that free each line where `blocks`, the box's reading of `text`, starts a paragraph
+ *  right after indented code and `tree`, Dispatch's readers' reading, starts a list item: micromark
+ *  starts no item that cannot interrupt a paragraph, as an empty one or one numbered other than 1,
+ *  while it holds indented code open, blank lines between included. Each is an empty heading with
+ *  the line's own quotes and indent, which ends the code and leaves the line in its blocks. */
+function itemsAfterBoxCode(
+  text: string,
+  blocks: readonly Block[],
+  tree: readonly Block[]
+): Probe[] {
+  const itemLines = new Set<number>();
+  const items = (nodes: readonly Block[]) => {
+    for (const node of nodes) {
+      if (node.type === "listItem" && node.position !== undefined) {
+        itemLines.add(node.position.start.line);
+      }
+      if (node.type === "list" || node.type === "listItem" || node.type === "blockquote") {
+        items(node.children);
+      }
+    }
+  };
+  items(tree);
+  const probes: Probe[] = [];
+  const visit = (nodes: readonly Block[]) => {
+    for (const [index, node] of nodes.entries()) {
+      const code = nodes[index - 1];
+      const start = node.position?.start;
+      if (
+        node.type === "paragraph" &&
+        code?.type === "code" &&
+        start?.offset !== undefined &&
+        itemLines.has(start.line) &&
+        !/^[ \t]*(?:`{3}|~{3})/.test(text.slice(code.position?.start.offset ?? 0))
+      ) {
+        const at = lineStart(text, start.offset);
+        probes.push({ at, text: `${text.slice(at, start.offset)}#\n` });
+      }
+      if (node.type === "list" || node.type === "listItem" || node.type === "blockquote") {
+        visit(node.children);
+      }
+    }
+  };
+  visit(blocks);
+  return probes;
+}
+
+/** Takes out of `nodes`, at any depth, each empty heading that a probe put in at one of `ats`,
+ *  which reads as no place of the text. */
+function dropHeadingsAt(nodes: Block[], ats: ReadonlySet<number>): void {
+  for (let index = nodes.length - 1; index >= 0; index--) {
+    const node = nodes[index];
+    const span = node.position;
+    if (node.type === "heading" && span?.start.offset === span?.end.offset) {
+      if (ats.has(span?.start.offset ?? -1)) nodes.splice(index, 1);
+    } else if (node.type === "list" || node.type === "listItem" || node.type === "blockquote") {
+      dropHeadingsAt(node.children, ats);
+    }
+  }
 }
 
 /** The line of `text` that holds `offset`, as the box reads it (`sourceReading`): the one reading
@@ -1340,10 +1456,10 @@ function underItemWords(tree: readonly Block[], line: number): boolean {
 }
 
 /** Whether a paragraph of a list item in `tree` ends on the line right before `line`, and the item
- *  goes on with `line` as its next block, a list or code: how CommonMark reads a line of markers
- *  that stood right under the item's words (`underItemWords`) once the blank line of the chain of
- *  empty items it holds goes before it (`sourceReading`), as the item's sublist or, four or more
- *  columns past the item's content, as its code. */
+ *  goes on with `line` as its sublist: how CommonMark reads a line of markers that stood right
+ *  under the item's words (`underItemWords`) once the blank line of the chain of empty items it
+ *  holds goes before it (`sourceReading`). Four or more columns past the item's content, that
+ *  line reads as the item's code instead, which is no chain of empty items (R7's difference (2)). */
 function afterItemWords(tree: readonly Block[], line: number): boolean {
   for (const node of tree) {
     const span = node.position;
@@ -1357,7 +1473,7 @@ function afterItemWords(tree: readonly Block[], line: number): boolean {
     const next = blocks.findIndex((child) => child.position?.start.line === line);
     const words = blocks[next - 1];
     if (words?.type === "paragraph" && words.position?.end.line === line - 1) {
-      return blocks[next].type === "list" || blocks[next].type === "code";
+      return blocks[next].type === "list";
     }
     return afterItemWords(blocks, line);
   }

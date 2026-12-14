@@ -4,7 +4,8 @@
  * blocks after that sublist, a marker in code, and the new item after a task.
  */
 
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import * as markdown from "mdast-util-from-markdown";
 
 import {
   blockValues,
@@ -1147,6 +1148,69 @@ for (const [before, after, code] of [
     }
   });
 }
+
+// A tab before the sublist's first marker can reach past the split item's content column, where
+// it holds columns of its own before the marker. The new marker takes the place of the whole
+// indent, those columns included, so the joined marker stands right after the new marker and
+// each later item of the sublist comes to the same column, as Bravo does.
+for (const [before, at, after, caret] of [
+  ["- Alpha\n\n\t- \n\t- Bravo\n- Charlie", 7, "- Alpha\n\n- - \n  - Bravo\n- Charlie", 11],
+  [
+    "9. a\n\n\t- \n\t- c\n\t\t- d\n\n\t\t  ```\n\t\t  x\n\t\t  ```",
+    4,
+    "9. a\n\n10. - \n\t- c\n\t\t- d\n\n\t\t  ```\n\t\t  x\n\t\t  ```",
+    10,
+  ],
+  [
+    "> 1. Alpha\n>\n> \t\t1. \n> \t\t2. Bravo\n> \t\t\t1. Charlie\n> 2. Delta",
+    10,
+    "> 1. Alpha\n>\n> 2. 1. \n>    2. Bravo\n>        1. Charlie\n> 2. Delta",
+    18,
+  ],
+] as const) {
+  test(`the newline key writes no column of a tab before a sublist's first marker that it joins: ${JSON.stringify(before)}`, () => {
+    expect(pressNewline(before, at)).toEqual({ caret, text: after });
+  });
+}
+
+// Where the join fails a check, as where it would put `<div>` inside the joined item, the new
+// marker goes on a line of its own, right above the sublist, after the source blank lines, and
+// the sublist's lines move as every block the split moves into the new item does: by the new
+// item's content column less the split item's. The caret ends at the end of the new marker line.
+for (const [before, at, after, caret] of [
+  [
+    "* a\n*  b\n\n\n     - \n         - [ ] t\n      <div>\n- [ ] t",
+    8,
+    "* a\n*  b\n\n\n* \n    - \n        - [ ] t\n     <div>\n- [ ] t",
+    13,
+  ],
+  ["> 1. a b\n>\n>\n>     2. - \n>   \t-", 8, "> 1. a b\n>\n>\n> 2. \n>     2. - \n>   \t-", 18],
+] as const) {
+  test(`the newline key puts the new marker on a line of its own where the join fails a check: ${JSON.stringify(before)}`, () => {
+    expect(pressNewline(before, at)).toEqual({ caret, text: after });
+  });
+}
+
+// The join and the own-line form count among the key's four forms, so a key that writes the
+// own-line form after a failing join still reads at most nine whole texts: the text before the
+// key, each form it tries and each word it types. A fresh last item keeps the box's readings of
+// an earlier text out of the count.
+test("the newline key that writes the own-line form after a failing join reads at most nine whole texts", () => {
+  const last = `- [ ] t ${crypto.randomUUID()}`;
+  const before = `* a\n*  b\n\n\n     - \n         - [ ] t\n      <div>\n${last}`;
+  const read = spyOn(markdown, "fromMarkdown");
+  try {
+    expect(pressNewline(before, 8)).toEqual({
+      caret: 13,
+      text: `* a\n*  b\n\n\n* \n    - \n        - [ ] t\n     <div>\n${last}`,
+    });
+    const whole = read.mock.calls.filter(([value]) => String(value).length > before.length / 2);
+    expect(whole.length).toBeGreaterThan(0);
+    expect(whole.length).toBeLessThanOrEqual(9);
+  } finally {
+    read.mockRestore();
+  }
+});
 
 // A tab between a later item's marker and its task's box is padding: a wider number moves that
 // line and writes the tab as spaces of its width, so the task's content column, and the code under

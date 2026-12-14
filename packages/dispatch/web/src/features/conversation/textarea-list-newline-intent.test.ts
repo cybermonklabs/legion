@@ -107,11 +107,6 @@ for (const [row, before, after] of [
     "- Alpha\n- Zed\n  - ‸2. Kid\n- Charlie",
     "- Alpha\n- Zed\n\n  - \n  - ‸2\\. Kid\n- Charlie",
   ],
-  [
-    "a marker read as words over a lazy line",
-    "   - a\n    -\n‸      - - \n      b\n      - - \n      b\n- Last x",
-    "   - a\n    -\n\n      - \n      - ‸\\- \n      b\n      - - \n      b\n- Last x",
-  ],
 ] as const) {
   test(`the newline key splits at the start of the words with the form both readings read: ${row}`, () => {
     const from = marked(before);
@@ -122,7 +117,9 @@ for (const [row, before, after] of [
 // The last empty item of a sublist moves out one level. Where the line it leaves, or the line
 // right before it in its new holder, is a line of markers alone that Dispatch's readers read as
 // words or a heading's underline, the blank line goes before that line: a blank line before the
-// lifted item's own line would leave the item before it unread and the words above a heading.
+// lifted item's own line would leave the item before it unread and the words above a heading. So
+// it does before a line of list markers alone that the lift leaves directly under words, also
+// where no run stood there before the key, as where the lifted task's box stood on that line.
 for (const [row, before, after] of [
   [
     "two dash markers on one line",
@@ -156,6 +153,21 @@ for (const [row, before, after] of [
     "the destination's supplied holder above a holder with words",
     "- Z\n  - \n    1. A\n       1. ‸\n          1. C",
     "- Z\n\n  - \n    1. A\n    1. ‸\n       1. C",
+  ],
+  [
+    "a task's markers left under words",
+    "- Parent\n- First\n  - - ‸[ ] \n  - Tail",
+    "- Parent\n- First\n\n  -\n  - [ ] ‸\n  - Tail",
+  ],
+  [
+    "a task's markers left under words, the caret after its box",
+    "- Parent\n- First\n  - - [ ] ‸\n  - Tail",
+    "- Parent\n- First\n\n  -\n  - [ ] ‸\n  - Tail",
+  ],
+  [
+    "markers left under a task's box",
+    "  - 1.\n-\n* a\n    1.\n        -\n      - [ ]\n   - -‸",
+    "  - 1.\n-\n* a\n    1.\n        -\n      - [ ]\n\n   -\n   - ‸",
   ],
 ] as const) {
   test(`the newline key lifts an empty item with the form both readings read: ${row}`, () => {
@@ -307,7 +319,10 @@ for (const [before, after] of [
 // split item's last line, as `2. ` once `eggs` goes, the box would read them as an empty item, so a
 // backslash goes before the number's `.` or `)`. Where a later line of the split paragraph would
 // open a block once the key moves it to the new item's content column, as `- kid2` four columns
-// past a quote's content, a backslash goes before its bullet. GFM reads the words of each item.
+// past a quote's content, a backslash goes before its bullet. A line of markers alone right under
+// an item's words, as `+` under `a`, the box reads as an empty item already, so it gets none. Nor
+// does markers alone left on a lazy line, as `\t-` under a task's box: short of the item's content
+// column, both readings read it as more of the item's words. GFM reads the words of each item.
 for (const [before, after, items] of [
   [
     "- Buy milk\n  2. ‸eggs",
@@ -374,11 +389,27 @@ for (const [before, after, items] of [
   ],
   [
     "\n>* a\n‸\t- 1.\n>     + a\n>         +",
-    "\n>* a\n>* ‸\\- 1.\n>     + a\n>         \\+",
+    "\n>* a\n>* ‸\\- 1.\n>     + a\n>         +",
     [
       ["a", null, 1, null],
       ["- 1.", null, 1, null],
       ["a\n+", "- 1.", 2, null],
+    ],
+  ],
+  [
+    "   - [ ]\n\t-‸ -\n      1)\n   b\n      code\n\t1)",
+    "   - [ ]\n\t-\n   - [ ] ‸ -\n      1)\n   b\n      code\n\t1)",
+    [
+      ["-", null, 1, false],
+      [" -\n1)\nb\ncode\n1)", null, 1, false],
+    ],
+  ],
+  [
+    "   - [ ]\n\t- ‸-\n      1)\n   b\n      code\n\t1)",
+    "   - [ ]\n\t- \n   - [ ] ‸-\n      1)\n   b\n      code\n\t1)",
+    [
+      ["-", null, 1, false],
+      ["-\n1)\nb\ncode\n1)", null, 1, false],
     ],
   ],
 ] as const) {
@@ -418,6 +449,19 @@ test("the newline key at the start of an item's words after a definition in a qu
 test("the newline key keeps an unrelated empty chain under the preceding item's words", () => {
   const from = marked("- Topic\n  - \n- Last‸");
   expect(pressedNewline(from.text, from.caret)).toEqual(marked("- Topic\n  - \n- Last\n- ‸"));
+});
+
+// Check 2 compares the block just before an affected item too, but not one that Dispatch read
+// otherwise before the key only because its reader held indented code open at its place, and
+// reads just as before after the key, where it reads every affected item and its holder as the
+// intent says: the quote's first `- ` stays the words `-`, and the key writes form 2. A block
+// that Dispatch read otherwise for another cause, as a run its paragraph takes in, is still
+// compared, and the form that separates that run stays (form 3, below).
+test("the newline key keeps Dispatch's reading of a block before the item that code held open", () => {
+  const from = marked("- a\n  -\n\n      code\n  - > - \n    > ‸- b");
+  expect(pressedNewline(from.text, from.caret)).toEqual(
+    marked("- a\n  -\n\n      code\n  - > - \n    >\n    > - \n    > - ‸b")
+  );
 });
 
 // A difference-(2) line right under the words of an item the key names may stay in Dispatch's
@@ -962,8 +1006,9 @@ for (const [row, before, caret, text, at, items, typed] of [
 
 // Form 3 also separates a run whose topmost line Dispatch takes, before the key, into one
 // paragraph with the block before the split item, the split item's holder or a run's place below
-// it, and a run right under a line that a separated run's words took in. Dispatch then reads each
-// form as the box does, typed words included.
+// it, and a run right under a line that a separated run's words took in. So it does where that
+// paragraph is the split item's words, at whose end the split moves the run out of them. Dispatch
+// then reads each form as the box does, typed words included.
 for (const [row, before, caret, text, at, items, typed] of [
   [
     "the block before the split item",
@@ -1038,6 +1083,24 @@ for (const [row, before, caret, text, at, items, typed] of [
       ["[ ]", "", 7, null],
     ],
   ],
+  [
+    "the split item's words, at whose end the split moves the run out of them",
+    " + a\n\t*\n      code\n      2.",
+    4,
+    " + a\n + \n\t*\n      code\n\n      2.",
+    8,
+    [
+      ["a", null, 1, null],
+      ["", null, 1, null],
+      ["code", "", 2, null],
+      ["", "code", 3, null],
+    ],
+    [
+      ["a", null, 1, null],
+      ["Zed\n*\ncode", null, 1, null],
+      ["", "Zed\n*\ncode", 2, null],
+    ],
+  ],
 ] as const) {
   test(`the newline key separates each run that Dispatch's paragraph joins: ${row}`, () => {
     const result = pressedNewline(before, caret);
@@ -1077,6 +1140,19 @@ test("the newline key separates a chain that stands under words a separated chai
   ]);
 });
 
+// A run right under the last line of a paragraph that Dispatch took into a separated run's words,
+// and that the box reads as a block of its own, is separated too: at the start of chain 2's inner
+// item, Dispatch read the next `a a -` paragraph as that item's heading, and chain 3 stands right
+// under it, so form 3 puts a blank line before chain 3 as well as before chain 2.
+test("the newline key separates a run under a paragraph that a separated chain's words took in", () => {
+  const chain = "  - - \n    - -\n  a\n  a\n      -\n";
+  const before = `- - a\n${chain}${chain}${chain}- end 8ae57144-c018-4a7c-af0e-454ec738a79b`;
+  const after = `- - a\n${chain}\n  - - \n    - \n    - -\n  a\n  a\n      -\n\n${chain}- end 8ae57144-c018-4a7c-af0e-454ec738a79b`;
+  for (const caret of [48, 49, 50]) {
+    expect(pressedNewline(before, caret)).toEqual({ caret: 58, text: after });
+  }
+});
+
 test("the newline key separates a run under a line that the split item's own words took in", () => {
   const before = "- a\n  - - \n  b\n  1.\n  - - \n  b\n  1.\n  - - \n  b\n  1.\n  - - \n  b\n  1.";
   const result = pressedNewline(before, 36);
@@ -1089,6 +1165,17 @@ test("the newline key separates a run under a line that the split item's own wor
     ["", "a", 2, null],
     ["", "", 3, null],
   ]);
+});
+
+// A split at the start of an item's words puts the new empty item above the item's line, and the
+// item keeps each later line under the lines that stood above it: no marker there gets a
+// backslash, neither one that opens an item's words nor one alone on a paragraph's line.
+test("the newline key at the start of an item escapes no marker of the later lines it keeps", () => {
+  const chain = "  - - \n    - -\n  a\n  a\n      -\n";
+  const before = `- - a\n${chain}${chain}${chain}- end 8ae57144-c018-4a7c-af0e-454ec738a79b`;
+  for (const caret of [0, 2]) {
+    expect(pressedNewline(before, caret)).toEqual({ caret: 5, text: `- \n${before}` });
+  }
 });
 
 test("the newline key's run separator keeps a removed inner marker from underlining its parent", () => {

@@ -236,6 +236,15 @@ body: |-
   with its descendant list, keeping the destination of words typed there.
   A newline at either end of list words still creates an item when Markdown reads the old marker as
   paragraph text. Blank-line repairs keep nested items under their existing empty parent.
+  Where the sublist's first marker on the new item's line would make Markdown read a later block
+  otherwise, the new marker goes on a line of its own directly above the sublist instead, and the
+  sublist moves with the new item. A line that continues a moved item's words without its indent
+  moves only as far as its own spaces allow. A line of only list markers right under an item's
+  words holds that item's empty items whatever stands above it among those words, a line that
+  continues them without their indent included, and where a lift leaves such a line right under
+  words that Markdown would run it into, the newline key puts a blank line before it. After code,
+  a writing box reads an empty item where Markdown starts one. A key no longer reads the box's
+  text more times as an outline holds more of these lines.
 time: 2026-12-08T22:22:55Z
 custom:
   Issue: LINUX-2760

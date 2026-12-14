@@ -32,6 +32,14 @@ function indentedLazyPrefix(units: number): string {
   return `   - a\n    -\n${lines.join("\n")}\n- Last ${crypto.randomUUID()}`;
 }
 
+/** An item that holds chains of empty items, each under a paragraph whose last line stands four
+ *  columns past the item's content. Until the chain above that paragraph is read, the line goes
+ *  on with the words of that chain's own item, where it is no code. */
+function deeperLineChains(units: number): string {
+  const lines = Array.from({ length: units }, () => "  - - \n    - -\n  a\n  a\n      -");
+  return `- - a\n${lines.join("\n")}\n- Last ${crypto.randomUUID()}`;
+}
+
 function press(text: string, key: Key): void {
   if (key === "Enter") listNewlineEdit(text, text.length);
   else listTabEdit(text, text.length, false);
@@ -116,8 +124,14 @@ for (const key of ["Enter", "Tab"] as const) {
     const reads = [5, 10, 20, 40].map((units) => {
       const text = indentedLazyPrefix(units);
       const count = wholeReads(text, key);
-      expect(chainLines(text)).toEqual([]);
-      expect(boxBlocks(text)).toEqual(readerBlocks(text));
+      expect(chainLines(text)).toEqual(Array.from({ length: units }, (_, index) => index * 2 + 3));
+      expect(itemReadings(boxBlocks(text)).slice(0, -1)).toEqual([
+        ["a\n-", null, 1],
+        ...Array.from({ length: units }, (): ItemReading[] => [
+          ["", "a\n-", 2],
+          ["", "", 3],
+        ]).flat(),
+      ]);
       return count;
     });
     expect(reads[0]).toBeGreaterThan(0);
@@ -134,15 +148,35 @@ for (const key of ["Enter", "Tab"] as const) {
       );
       expect(text.split("\n").slice(-4)).toEqual([">* a", "\t- 1.", ">     + a", ">         +"]);
       const count = wholeReads(text, key);
-      expect(chainLines(text)).toEqual(Array.from({ length: units }, (_, index) => index * 2 + 2));
-      expect(itemReadings(boxBlocks(text)).slice(-2)).toEqual([
+      expect(chainLines(text)).toEqual([
+        ...Array.from({ length: units }, (_, index) => index * 2 + 2),
+        units * 2 + 5,
+      ]);
+      expect(itemReadings(boxBlocks(text)).slice(-3)).toEqual([
         ["a\n- 1.", null, 1],
-        ["a\n+", "a\n- 1.", 2],
+        ["a", "a\n- 1.", 2],
+        ["", "a", 3],
       ]);
       return count;
     });
     expect(reads[0]).toBeGreaterThan(0);
     expect(reads).toEqual([reads[0], reads[0], reads[0]]);
+  });
+}
+
+for (const key of ["boxBlocks", "Enter", "Tab"] as const) {
+  test(`${key} reads as many whole texts on chains under deeper lines of 10, 20 and 40 units`, () => {
+    press(alternating(2), "Enter");
+    press(alternating(2), "Tab");
+    const texts = [10, 20, 40].map(deeperLineChains);
+    const reads = texts.map((text) => wholeReads(text, key));
+    expect(reads[0]).toBeGreaterThan(0);
+    expect(reads).toEqual([reads[0], reads[0], reads[0]]);
+    for (const [index, units] of [10, 20, 40].entries()) {
+      expect(chainLines(texts[index])).toEqual(
+        Array.from({ length: units - 1 }, (_, chain) => chain * 5 + 7)
+      );
+    }
   });
 }
 
@@ -290,25 +324,34 @@ for (const [family, inner, ordered] of [
   });
 }
 
-test("a rejected lazy marker preserves quoted paragraph words and an earlier chain", () => {
+test("a marker line under quoted words below a lazy marker line reads as a chain, after an earlier chain", () => {
   const text =
     "\t- [ ]\r\n- -\r\n   - 1.\r\n>* a\r\n\t- 1.\r\n>     + a\r\n>         +\r\n        1. -";
-  expect(chainLines(text)).toEqual([3]);
+  expect(chainLines(text)).toEqual([3, 7]);
   expect(itemReadings(boxBlocks(text))).toEqual([
     ["-", null, 1],
     ["", "-", 2],
     ["", "", 3],
     ["a\r\n- 1.", null, 1],
-    ["a\r\n+\r\n1. -", "a\r\n- 1.", 2],
+    ["a", "a\r\n- 1.", 2],
+    ["", "a", 3],
   ]);
-  expect(boxBlocks(text).map((block) => block.type)).toEqual(["code", "list", "blockquote"]);
+  expect(boxBlocks(text).map((block) => block.type)).toEqual([
+    "code",
+    "list",
+    "blockquote",
+    "code",
+  ]);
   expect(boxBlocks(text)[0]).toMatchObject({ type: "code", value: "- [ ]" });
 });
 
 for (const units of [1, 2, 3, 4, 5, 6]) {
-  test(`a quoted cascade of ${units} units keeps its chains and reads its lazy tail as words`, () => {
+  test(`a quoted cascade of ${units} units keeps its chains and reads the marker line under its lazy tail as a chain`, () => {
     const text = quotedCascade(units);
-    expect(chainLines(text)).toEqual(Array.from({ length: units }, (_, index) => index * 2 + 2));
+    expect(chainLines(text)).toEqual([
+      ...Array.from({ length: units }, (_, index) => index * 2 + 2),
+      units * 2 + 5,
+    ]);
     expect(itemReadings(boxBlocks(text))).toEqual([
       ["a", null, 1],
       ...Array.from({ length: units }, (): ItemReading[] => [
@@ -316,7 +359,8 @@ for (const units of [1, 2, 3, 4, 5, 6]) {
         ["", "", 3],
       ]).flat(),
       ["a\n- 1.", null, 1],
-      ["a\n+", "a\n- 1.", 2],
+      ["a", "a\n- 1.", 2],
+      ["", "a", 3],
     ]);
   });
 }
@@ -327,33 +371,152 @@ test("a rejected lazy marker in an inner quote creates no chain among the follow
   expect(boxBlocks(text)).toEqual(readerBlocks(text));
 });
 
-// In the next two texts, a blank line before the lazy marker line makes its tab take it out of
-// its item, and every held candidate below it then reads as code. No candidate stays held, so the
-// raw reading stands, and the lines judged against that blank line keep their raw reading.
-test("numbered words below a dropped lazy marker line stay words when no chain remains held", () => {
+// In the next two texts, a blank line before the lazy marker line would take that line out of its
+// item, so it is no chain and stays words. The marker line under those words is a chain all the
+// same.
+test("numbered markers below a lazy marker line read as a chain under the item's words", () => {
   const text = " # h\n  b\n   - [ ]\n\t-\n        1. -\n        -\t";
-  expect(chainLines(text)).toEqual([]);
-  expect(boxBlocks(text)).toEqual(readerBlocks(text));
-  expect(boxBlocks(text)[2]).toMatchObject({
-    children: [
-      {
-        children: [
-          { type: "paragraph" },
-          { children: [{ children: [{ children: [{ type: "text" }], type: "paragraph" }] }] },
-          { children: [{ children: [] }], ordered: false, type: "list" },
-        ],
-      },
-    ],
-    type: "list",
-  });
+  expect(chainLines(text)).toEqual([5]);
+  expect(itemReadings(boxBlocks(text))).toEqual([
+    ["[ ]\n-", null, 1],
+    ["", "[ ]\n-", 2],
+    ["", "", 3],
+    ["", "[ ]\n-", 2],
+  ]);
 });
 
-test("bare numbered markers under a dropped lazy marker line stay paragraph words", () => {
+test("a bare numbered marker below a lazy marker line reads as a chain under the item's words", () => {
   const text = "   - [ ]\n\t- -\n      1)\n   b\n      code\n\t1)";
-  expect(chainLines(text)).toEqual([]);
-  expect(boxBlocks(text)).toEqual(readerBlocks(text));
-  expect(boxBlocks(text)[0]).toMatchObject({
-    children: [{ children: [{ type: "paragraph" }] }],
-    type: "list",
+  expect(chainLines(text)).toEqual([3]);
+  expect(itemReadings(boxBlocks(text))).toEqual([
+    ["[ ]\n- -", null, 1],
+    ["", "[ ]\n- -", 2],
+  ]);
+  expect(boxBlocks(text).map((block) => block.type)).toEqual(["list", "paragraph"]);
+});
+
+// The words end in a line that a blank line before it would make code or take out of the item,
+// and a lone marker line stands under them, which Dispatch's readers read as a heading's
+// underline or as words. The box reads that marker line as an empty item of the item, as Tab
+// writes it, and the words above it as the item's paragraph.
+const loneMarkerRows: [text: string, chains: number[], items: ItemReading[]][] = [
+  [
+    "  + a\n  b\n\n* a\n      -\n    -",
+    [6],
+    [
+      ["a\nb", null, 1],
+      ["a\n-", null, 1],
+      ["", "a\n-", 2],
+    ],
+  ],
+  [
+    "*\n- [ ]\n- a\n      1)\n b\n   - \n -\t\n      - a",
+    [6],
+    [
+      ["", null, 1],
+      ["[ ]", null, 1],
+      ["a\n1)\nb", null, 1],
+      ["", "a\n1)\nb", 2],
+      ["", null, 1],
+      ["a", "", 2],
+    ],
+  ],
+  [
+    " \n+ a\n      1. -\n  -\n        a\n *\n  - 1.\n a",
+    [4],
+    [
+      ["a\n1. -", null, 1],
+      ["", "a\n1. -", 2],
+      ["", null, 1],
+      ["", null, 1],
+      ["", "", 2],
+    ],
+  ],
+  [
+    ">   1.\n> a\n  > - a\n    - -\n>   -\n> 1.\n  > - a\n    [ ]\n>   -\n> - -",
+    [5, 9],
+    [
+      ["", null, 1],
+      ["a\n- -", null, 1],
+      ["", "a\n- -", 2],
+      ["", null, 1],
+      ["a\n[ ]", null, 1],
+      ["", "a\n[ ]", 2],
+      ["", null, 1],
+      ["", "", 2],
+    ],
+  ],
+  [
+    ">   [ ]\n> code\n  - -\n    > - a\n>   a\n> code\n  > - a\n    +\n>   -\n> -",
+    [9],
+    [
+      ["", null, 1],
+      ["", "", 2],
+      ["a", "", 2],
+      ["a\n+", null, 1],
+      ["", "a\n+", 2],
+      ["", null, 1],
+    ],
+  ],
+];
+for (const [text, chains, items] of loneMarkerRows) {
+  test(`a lone marker line under words that end in a deeper or lazy line reads as an empty item: ${JSON.stringify(text)}`, () => {
+    expect(chainLines(text)).toEqual(chains);
+    expect(itemReadings(boxBlocks(text))).toEqual(items);
   });
+}
+
+// Each `  - - ` line under the item's words is a chain of empty items, with the `    - -` line
+// under it as more of those items, also where those words end in a line that a blank line before
+// it would make code.
+test("alternating chains under words that end in a deeper line each read as a chain of empty items", () => {
+  const end = "end 8ae57144-c018-4a7c-af0e-454ec738a79b";
+  const unit = "  - - \n    - -\n  a\n  a\n      -";
+  const text = `- - a\n${unit}\n${unit}\n${unit}\n- ${end}`;
+  expect(chainLines(text)).toEqual([7, 12]);
+  const chain: ItemReading[] = [
+    ["", "", 2],
+    ["", "", 3],
+    ["", "", 3],
+    ["", "", 4],
+  ];
+  expect(itemReadings(boxBlocks(text))).toEqual([
+    ["", null, 1],
+    ["a", "", 2],
+    ...chain,
+    ...chain,
+    ...chain,
+    [end, null, 1],
+  ]);
+  const blocks = boxBlocks(text);
+  const item = blocks[0]?.type === "list" ? blocks[0].children[0] : undefined;
+  expect(item?.children.map((child) => child.type)).toEqual([
+    "list",
+    "paragraph",
+    "list",
+    "paragraph",
+    "list",
+    "paragraph",
+  ]);
+});
+
+// The chain under `a` leaves the next two lines as indented code in the box's reading, where
+// Dispatch's readers read words. micromark starts no empty item right after indented code, but
+// Dispatch's readers start one at `   1)`, so the box reads that item, and the code after it, as
+// they do.
+test("an empty item that Dispatch's readers start after lines the box reads as code stays an item", () => {
+  const text = "   - a\n      - 1.\n    -\n       code\n   1)\n\t- 1.\n   1. a\n  # h";
+  expect(chainLines(text)).toEqual([2]);
+  const blocks = boxBlocks(text);
+  expect(blocks.map((block) => [block.type, block.position?.start.offset])).toEqual([
+    ["list", 3],
+    ["code", 18],
+    ["code", 24],
+    ["list", 39],
+    ["code", 42],
+    ["list", 51],
+    ["heading", 58],
+  ]);
+  expect(blocks.slice(3)).toEqual(readerBlocks(text).slice(1));
+  expect(blocks[3]).toMatchObject({ children: [{ children: [], type: "listItem" }], type: "list" });
 });

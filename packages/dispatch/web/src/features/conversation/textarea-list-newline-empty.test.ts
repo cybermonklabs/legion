@@ -1093,8 +1093,10 @@ for (const [before, after, typed] of [
 // after it, whose marker would go on a line of those blocks, and the key changes no line but the
 // empty item's own and the blank lines around it. So it is where the empty item comes after other
 // items of its sublist, under a task, in a quote, in a numbered list, where the empty item's
-// marker follows its parent's on their line and in a sublist deeper down. The text and the caret
-// stay, as Tab and Shift+Tab leave them where they move nothing.
+// marker follows its parent's on their line, in a sublist deeper down, and where the empty item
+// is a chain of empty items that the box reads under words a lazy line ends, which Dispatch reads
+// as more of them. The text and the caret stay, as Tab and Shift+Tab leave them where they move
+// nothing.
 for (const [before, carets] of [
   ["- p\n  - \n\n  para", [8]],
   ["- p\n  -\n\n   * c\n\n    para", [7]],
@@ -1150,6 +1152,7 @@ for (const [before, carets] of [
   ["- Z\n  - P\n    - Alpha\n    - \n\n        code", [26, 28]],
   ["> - P\n>   - Alpha\n>   - \n>\n>       code", [22, 24]],
   ["-   P\n    - a\n    -\n\n    para\n  - Q", [14, 19]],
+  ["   - a\n    -\n      - - \n      b\n      - - \n      b\n- Last x", [13]],
 ] as const) {
   for (const at of carets) {
     test(`the newline key on an empty last item changes nothing where its parent holds blocks after its list: ${JSON.stringify(before)} at ${at}`, () => {
@@ -1785,7 +1788,7 @@ for (const [before, carets, after, items, typed] of [
   [
     "   - [ ]\n\t- -\n      1)\n   b\n      code\n\t1)",
     [0, 8],
-    "   - [ ] \n   - [ ]\n\t|- -\n      1\\)\n   b\n      code\n\t1\\)",
+    "   - [ ] \n   - [ ]\n\t|- -\n      1)\n   b\n      code\n\t1)",
     [
       ["[ ]", null, 1, null],
       ["- -\n1)\nb\ncode\n1)", null, 1, false],

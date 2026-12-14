@@ -108,6 +108,16 @@ for (const [id, before, caret, after, placed] of [
   });
 }
 
+// A fence that the item leaves open holds the text's last line of only blanks, which the item's
+// content column takes in full, though micromark ends the code before it. Past the new item's
+// content column that line's blanks would be code, so the line moves with the fence.
+test("the newline key moves the last blank line of an unclosed fence with the code", () => {
+  const before = "\n-  b\n   ```\n   x\n   ";
+  const after = "\n-  b\n- \n  ```\n  x\n  ";
+  expect(pressNewline(before, 5)).toEqual({ caret: 8, text: after });
+  expect(codeValues(after)).toEqual(codeValues(before));
+});
+
 for (const [id, before, caret] of [
   ["J-begin-in-item", "- a\n\n      code\n  1) b", 21],
   ["J-begin-top", "    code\n1) b", 12],
@@ -251,7 +261,9 @@ for (const [before, caret, after, placed] of [
 
 // R2 writes the columns after each quote's `>` on a line the key writes as spaces of their width,
 // so the new marker line holds no tab copied from the split item's line, which keeps its own: at
-// the start of the words the line the key writes is the new empty item's, above it.
+// the start of the words the line the key writes is the new empty item's, above it, also inside
+// two quotes. Right under a paragraph's line, where the empty marker would be more of its words, a
+// blank line goes before the new marker line.
 for (const [before, caret, after, placed] of [
   [">\t- z\n>\t- b", 5, ">\t- z\n>   - \n>\t- b", 12],
   [
@@ -270,6 +282,9 @@ for (const [before, caret, after, placed] of [
   [">\t- z\n>\t- b", 0, ">   - \n>\t- z\n>\t- b", 11],
   [">\t1. z\n>\t2. b", 0, ">   1. \n>\t2. z\n>\t2. b", 13],
   [">\t- [ ] z\n>\t- [ ] b", 0, ">   - [ ] \n>\t- [ ] z\n>\t- [ ] b", 19],
+  [">\t>\t- b", 4, ">   >   - \n>\t>\t- b", 17],
+  [">\t>\t- a", 0, ">   >   - \n>\t>\t- a", 17],
+  ["para\n>\t>\t- b", 9, "para\n\n>   >   - \n>\t>\t- b", 23],
   [
     "> - Alpha\n> \t- Bravo\n> \t\t- Charlie\n> - Delta",
     10,
@@ -649,7 +664,8 @@ for (const [prefix, indent, boundaries] of [
 // by an empty box. An item's later lines stay after the new item, where they were unless the
 // number grows wider or they are lazy (`textarea-list-newline-sublist.test.ts`). Where an item's
 // marker follows another's on one line, the words are the inner item's, and the new item is the
-// next of the inner item's list.
+// next of the inner item's list. Where lines of markers alone stand right under the words the new
+// item takes, a blank line goes before each, so both readings read them as empty items (form 3).
 for (const [before, caret, after] of [
   ["- One", 5, "- One\n- "],
   ["* One", 5, "* One\n* "],
@@ -671,12 +687,12 @@ for (const [before, caret, after] of [
   [
     "   - a\n    -\n      - - \n      b\n      - - \n      b\n      - - \n      b\n      - - \n      b\n- Last x",
     6,
-    "   - a\n   - \n     \\-\n      - \\- \n      b\n      - - \n      b\n      - \\- \n      b\n      - - \n      b\n- Last x",
+    "   - a\n   - \n     \\-\n\n      - - \n      b\n\n      - - \n      b\n\n      - - \n      b\n\n      - - \n      b\n- Last x",
   ],
   [
     "   - a\n    -\n      - - \n      b\n      - - \n      b\n      - - \n      b\n      - - \n      b\n- Last x",
     7,
-    "   - a\n   - \\-\n      - \\- \n      b\n      - - \n      b\n      - \\- \n      b\n      - - \n      b\n- Last x",
+    "   - a\n   - \\-\n\n      - - \n      b\n\n      - - \n      b\n\n      - - \n      b\n\n      - - \n      b\n- Last x",
   ],
 ] as const) {
   test(`the newline key continues the list: ${JSON.stringify(before)} at ${caret}`, () => {
@@ -3434,18 +3450,6 @@ for (const [before, after, items, typed] of [
       ["Charlie", null, 1, null],
     ],
   ],
-  [
-    "   - [ ]\n\t- -\n      1)\n   b\n      code|\n\t1)",
-    "   - [ ]\n\t- -\n      1)\n   b\n      code\n   - [ ] |\n     1\\)",
-    [
-      ["- -\n1)\nb\ncode", null, 1, false],
-      ["1)", null, 1, false],
-    ],
-    [
-      ["- -\n1)\nb\ncode", null, 1, false],
-      ["Zed\n1)", null, 1, false],
-    ],
-  ],
 ] as const) {
   test(`the newline key on a later line of an item's words splits that item: ${JSON.stringify(before)}`, () => {
     const caret = after.indexOf("|");
@@ -3893,8 +3897,9 @@ for (const [before, after, runs, typed] of [
 }
 
 // Away from a list item's line the newline key is the browser's: in plain text, in code, on a
-// paragraph after a list, on the lines of a heading's words in an item, on a number that cannot
-// start a list inside a paragraph, and on a bare marker under a paragraph.
+// paragraph after a list, as one the box reads after a line of markers alone that ends an item's
+// words though Dispatch reads it in the item, on the lines of a heading's words in an item, on a
+// number that cannot start a list inside a paragraph, and on a bare marker under a paragraph.
 for (const [text, caret] of [
   ["Plain text", 10],
   ["# Heading", 9],
@@ -3906,6 +3911,7 @@ for (const [text, caret] of [
   ["- \n  Title\n  ---", 16],
   ["Before\n2. Two", 13],
   ["Before\n- ", 9],
+  ["   - [ ]\n\t- -\n      1)\n   b\n      code\n\t1)", 38],
 ] as const) {
   test(`the newline key stays native: ${JSON.stringify(text)} at ${caret}`, () => {
     expect(listNewlineEdit(text, caret)).toBeUndefined();
