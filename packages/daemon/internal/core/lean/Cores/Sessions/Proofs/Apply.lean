@@ -420,9 +420,7 @@ theorem AFin.releaseKept {c : Ctx} (ev : ReleaseKept) (ha : AInv l s e c) : AFin
       dsimp only
       have h2 := (AInv.modOpKP ha hkp
         (f := fun o => { o with target := { volume := is.volume }, phase := PhaseReleasing }) fun _ => by rfl).fin
-      split
-      · exact h2.emitPhase.tellUnsaved
-      · exact h2.emitPhase
+      exact h2.emitPhase.tellUnsaved
 
 theorem AFin.frozen {c : Ctx} (ev : Frozen) (ha : AInv l s e c) : AFin l s e (c.frozen ev) := by
   unfold Ctx.frozen
