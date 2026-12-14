@@ -703,7 +703,7 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 		"HANDOFF_STALE_ENTRY",
 		"this completion is of entry 1, which is 1 behind the entry 2 the phase is on",
 		"nothing was recorded",
-		"The task of the entry the phase is on is owed to this claim, and the daemon sends it by itself",
+		intake.StaleEntryInstruction,
 	} {
 		if !strings.Contains(refusal, want) {
 			t.Fatalf("the refusal = %s, want it to say %q", refusal, want)
