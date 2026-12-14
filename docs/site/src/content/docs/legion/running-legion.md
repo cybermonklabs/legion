@@ -2541,21 +2541,25 @@ same pause still stands and waits on no claim.
 
 For each working copy of each issue pod, the commits under its HEAD that no branch, tag or pull
 request head on GitHub holds go to `legion/<KEY>.cutover-<YYYYMMDD>`, with a task's own part after
-it for a task's copy. That name can also be a task's branch, so the run creates such a branch, or
-fast-forwards one only from a tip a run in the same `--work-dir` pushed; any other branch of that
-name refuses the copy. A push goes only to the repository the daemon's record of the pod's issue
-names, never to one a directory of the pod's disk names, and it names its commit by id once the
-leak guard a pod's own push passes has cleared it. The guard runs the shared leak check your
-environment names and the private-name rules of `LEGION_PRIVATE_NAME_RULES_FILE`, or of the
-daemon's `private_name_rules_file` where you name none.
+it for a task's copy. Where the copy is a jj workspace whose working-copy commit holds an edit or a
+description, the run pushes that commit in the place of HEAD, so what jj snapshotted is saved too.
+That name can also be a task's branch, so the run creates such a branch, or takes one only where a
+run in the same `--work-dir` pushed its tip, and then moves it only by a fast-forward; any other
+branch of that name refuses the copy, even one that holds its commits. A push goes only to the
+repository the daemon's record of the pod's issue names, never to one a directory of the pod's
+disk names, and it names its commit by id once the leak guard a pod's own push passes has cleared
+it. The guard runs the shared leak check your environment names and the private-name rules of
+`LEGION_PRIVATE_NAME_RULES_FILE`, or of the daemon's `private_name_rules_file` where you name none.
 
-The run saves commits alone. Each tracked file that matches neither the copy's HEAD nor its own
-bookmark's child of HEAD on origin is listed with its status, not saved: `M`, `D`, `T`, `A` (in the
-index and in no tree), `U` (unmerged), or `?` and why for a path the run could not compare, such as
-a submodule, which counts as not read. A file that differs only by `text eol=crlf` normalization,
-or holds the Git LFS object its pointer names, is clean. A new file jj has not snapshotted yet is in
-no commit and no index, and is neither saved nor listed: to keep a pod's edits, carry them out by
-hand as
+The run saves commits alone. Each tracked file that matches neither the copy's HEAD, nor its own
+bookmark's child of HEAD on origin, nor the jj working-copy commit the run pushed, is listed with
+its status, not saved: `M`, `D`, `T`, `A` (in the index and in no tree), `U` (unmerged), or `?` and
+why for a path the run could not compare, such as a submodule, which counts as not read. A file
+that differs only in CRLF line endings, whatever `.gitattributes` says, or holds the Git LFS object
+its pointer names, is clean. A git worktree outside the workspaces, such as a pre-push check's
+scratch checkout, is no working copy: nothing of it is pushed, and its HEAD and its tracked files
+are compared as a ref's and a copy's are. A new file jj has not snapshotted yet is in no commit and
+no index, and is neither saved nor listed: to keep a pod's edits, carry them out by hand as
 [Carrying unpushed work out of an issue's pod](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes.md#carrying-unpushed-work-out-of-an-issues-pod)
 says.
 

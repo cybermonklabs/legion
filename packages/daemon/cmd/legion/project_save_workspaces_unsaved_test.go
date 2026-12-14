@@ -1,11 +1,13 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -31,6 +33,34 @@ func wantLines(t *testing.T, code int, stdout, stderr string, want int, lines ..
 	if code != want || len(missing) > 0 {
 		t.Fatalf("save-workspaces exited %d, want %d; report:\n%s\nwant the lines:\n%s\nstderr:\n%s", code, want, stdout, strings.Join(missing, "\n"), stderr)
 	}
+}
+
+// jjPod is WID-1's pod made with the jj the worker image runs: a colocated jj clone of origin, and
+// the jj workspace wid-1 at main, a git worktree of the clone at the place the layout gives WID-1's
+// own copy, named as Legion names it, for its directory. run runs that jj in a directory and
+// answers what it printed.
+func jjPod(t *testing.T, f *saveFixture) (run func(dir string, args ...string) string, one *fakePod, copied string) {
+	t.Helper()
+	jj := fixturegit.PinnedJJ(t)
+	run = func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command(jj, args...)
+		cmd.Dir, cmd.Env = dir, f.env
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("jj %s in %s: %v\n%s", strings.Join(args, " "), dir, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	one = &fakePod{name: "legion-widgets-wid-1", issue: "WID-1", phase: "Running", root: realDir(t, t.TempDir())}
+	f.pods.add(one)
+	run(one.root, "git", "clone", "--quiet", "--colocate", f.origin, one.clone())
+	copied = filepath.Join(one.root, "legion", "workspaces", "acme", "widgets", "wid-1")
+	if err := os.MkdirAll(filepath.Dir(copied), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run(one.clone(), "workspace", "add", "--quiet", "--name", "wid-1", "-r", "main", copied)
+	return run, one, copied
 }
 
 // A commit origin lacks that a ref of the clone holds is reported by what names it, whatever the
@@ -71,7 +101,7 @@ func TestProjectSaveWorkspacesListsEachRefWhoseCommitsOriginLacks(t *testing.T) 
 
 	code, stdout, stderr := f.run(f.daemon(true))
 	wantLines(t, code, stdout, stderr, 1,
-		"  acme/widgets wid-1 at "+clean+": nothing origin lacks; no uncommitted change",
+		"  acme/widgets wid-1 at "+clean+": nothing origin lacks; no uncommitted change to a tracked file",
 		"  acme/widgets HEAD at "+head+unsavedLine,
 		"  acme/widgets ref refs/kept/work at "+kept+unsavedLine,
 		"  acme/widgets ref refs/notes/commits at "+notes+unsavedLine,
@@ -91,32 +121,15 @@ func TestProjectSaveWorkspacesListsEachRefWhoseCommitsOriginLacks(t *testing.T) 
 // worktree of a colocated clone, `jj commit` and then `jj new main` leave a side head that no
 // working copy, bookmark or git branch reaches, which git holds only under refs/jj/keep; an edit
 // stashed with git is in refs/stash alone; and a new file jj then snapshotted is in the
-// workspace's working-copy commit. The run reads jj's visible heads from its operation log and
-// view, and lists the side head, the stash and that working-copy commit, named for its workspace,
-// beside the file it lists as added. It does not list the clone's own empty working-copy commit,
-// which is a visible head too but holds no work, and it exits 1.
+// workspace's working-copy commit, a child of the copy's HEAD. That commit is a commit like any
+// other: the run pushes it in place of the copy's HEAD, by its id, to the copy's branch, and the
+// file it holds counts as saved. The run reads jj's visible heads from its operation log and view,
+// lists the side head and the stash, and exits 1 for them. It does not list the clone's own empty
+// working-copy commit, which is a visible head too but holds no work.
 func TestProjectSaveWorkspacesListsAHeadOnlyJJShows(t *testing.T) {
 	t.Parallel()
 	f := newSaveFixture(t)
-	jj := fixturegit.PinnedJJ(t)
-	run := func(dir string, args ...string) string {
-		t.Helper()
-		cmd := exec.Command(jj, args...)
-		cmd.Dir, cmd.Env = dir, f.env
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("jj %s in %s: %v\n%s", strings.Join(args, " "), dir, err, out)
-		}
-		return strings.TrimSpace(string(out))
-	}
-	one := &fakePod{name: "legion-widgets-wid-1", issue: "WID-1", phase: "Running", root: realDir(t, t.TempDir())}
-	f.pods.add(one)
-	run(one.root, "git", "clone", "--quiet", "--colocate", f.origin, one.clone())
-	copied := filepath.Join(one.root, "legion", "workspaces", "acme", "widgets", "wid-1")
-	if err := os.MkdirAll(filepath.Dir(copied), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	run(one.clone(), "workspace", "add", "--quiet", "--name", "wid-1", "-r", "main", copied)
+	run, one, copied := jjPod(t, f)
 	f.write(copied, "side.txt", "side work\n")
 	run(copied, "commit", "--quiet", "-m", "side work only jj keeps")
 	side := run(copied, "log", "--no-graph", "-r", "@-", "-T", "commit_id")
@@ -132,16 +145,19 @@ func TestProjectSaveWorkspacesListsAHeadOnlyJJShows(t *testing.T) {
 	branches := f.legionBranches()
 
 	code, stdout, stderr := f.run(f.daemon(true))
+	branch := "legion/WID-1.cutover-" + saveDate
 	wantLines(t, code, stdout, stderr, 1,
-		"  acme/widgets wid-1 at "+main+": nothing origin lacks; 1 uncommitted change to a tracked file, not saved:",
-		"    A wip.txt",
+		"  acme/widgets wid-1 at "+main+": 1 commit origin lacks up to jj's working-copy commit "+wip+", pushed to "+branch+
+			" (new branch); no uncommitted change to a tracked file (a file that matches jj's working-copy commit "+wip+", which origin holds, counts as saved)",
 		"  acme/widgets ref refs/stash at "+stash+unsavedLine,
 		"  acme/widgets jj head at "+side+unsavedLine,
-		"  acme/widgets jj working copy of workspace wid-1 at "+wip+unsavedLine,
-		"saved 0 working copies to branches; not saved: 1 uncommitted change in 1 working copy, 3 refs or jj heads; failed: 0",
+		"saved 1 working copy to branches; not saved: 0 uncommitted changes in 0 working copies, 2 refs or jj heads; failed: 0",
 	)
-	if got := f.legionBranches(); got != branches {
-		t.Fatalf("origin's legion/ branches after the run:\n%s\nwant them unchanged:\n%s", got, branches)
+	if strings.Contains(stdout, "jj working copy of workspace") {
+		t.Fatalf("report:\n%s\nwant no line of the working-copy commit the run pushed", stdout)
+	}
+	if got, want := f.legionBranches(), strings.Join(slices.Sorted(slices.Values(append(strings.Split(branches, "\n"), branch+" "+wip))), "\n"); got != want {
+		t.Fatalf("origin's legion/ branches after the run:\n%s\nwant:\n%s", got, want)
 	}
 }
 
@@ -235,7 +251,7 @@ func TestProjectSaveWorkspacesPushesNothingOfAClonesOfAnotherRepository(t *testi
 	wantLines(t, code, stdout, stderr, 1,
 		"  acme/gadgets: not read: the daemon's record of WID-1 names acme/widgets, not this one, so the run fetched and pushed nothing of this clone; read what is listed below it and push what you keep by hand",
 		"  acme/gadgets wid-1 at "+role+": not compared with origin, and not pushed",
-		"  acme/widgets wid-1 at "+own+": 1 commit origin lacks, pushed to legion/WID-1.cutover-"+saveDate+" (new branch); no uncommitted change",
+		"  acme/widgets wid-1 at "+own+": 1 commit origin lacks, pushed to legion/WID-1.cutover-"+saveDate+" (new branch); no uncommitted change to a tracked file",
 	)
 	if got := f.git(gadgets, "for-each-ref", "--format=%(refname)", "refs/heads/legion/"); got != "refs/heads/legion/WID-1\nrefs/heads/legion/WID-2" {
 		t.Fatalf("acme/gadgets holds the branches\n%s\nafter the run; want only the two it was cloned with", got)
@@ -260,7 +276,7 @@ func TestProjectSaveWorkspacesPushesNoCommitTheLeakGuardRefuses(t *testing.T) {
 	clean1 := f.git(f.origin, "rev-parse", "legion/WID-1")
 
 	code, stdout, stderr := f.run(f.daemon(true))
-	line := "  acme/widgets wid-1 at " + leaked + ": 1 commit origin lacks, not pushed: the leak guard a pod's push passes refused them, so read them and push them by hand once it clears them; no uncommitted change"
+	line := "  acme/widgets wid-1 at " + leaked + ": 1 commit origin lacks, not pushed: the leak guard a pod's push passes refused them, so read them and push them by hand once it clears them; no uncommitted change to a tracked file"
 	wantLines(t, code, stdout, stderr, 1, line)
 	lines := strings.Split(stdout, "\n")
 	at := slices.Index(lines, line)
@@ -278,8 +294,9 @@ func TestProjectSaveWorkspacesPushesNoCommitTheLeakGuardRefuses(t *testing.T) {
 }
 
 // The names a role chose reach the operator's terminal escaped: the id of a git worktree record,
-// which names no working copy here, and a directory no worktree names, each with an escape and a
-// newline in it. No ESC or BEL of theirs is in the report, and neither forges a line.
+// which names a directory of the workspaces that is no working copy of the issue, and a directory
+// no worktree names, each with an escape and a newline in it. No ESC or BEL of theirs is in the
+// report, and neither forges a line.
 func TestProjectSaveWorkspacesEscapesTheNamesARoleChose(t *testing.T) {
 	t.Parallel()
 	f := newSaveFixture(t)
@@ -289,15 +306,161 @@ func TestProjectSaveWorkspacesEscapesTheNamesARoleChose(t *testing.T) {
 	one.asMounted(t)
 	record := filepath.Join(one.clone(), ".git", "worktrees", "odd\x1b[31m\nforged line")
 	f.write(record, "HEAD", clean+"\n")
-	f.write(record, "gitdir", "/legion/elsewhere/.git\n")
+	f.write(record, "gitdir", "/legion/workspaces/acme/widgets/elsewhere/.git\n")
 	f.write(filepath.Join(one.root, "legion", "workspaces", "acme", "widgets", "stray\x1b]0;title\a\nforged"), ".git", "gitdir: /legion/nowhere\n")
 
 	code, stdout, stderr := f.run(f.daemon(true))
 	wantLines(t, code, stdout, stderr, 1,
-		`  acme/widgets worktree odd\x1b[31m\nforged line at `+clean+`: not read: its record names /legion/elsewhere/.git, which is no working copy of WID-1, so the run did not read it`,
+		`  acme/widgets worktree odd\x1b[31m\nforged line at `+clean+`: not read: its record names /legion/workspaces/acme/widgets/elsewhere/.git, which is no working copy of WID-1, so the run did not read it`,
 		`  working copy /legion/workspaces/acme/widgets/stray\x1b]0;title\a\nforged`+unnamedLine,
 	)
 	if strings.ContainsAny(stdout, "\x1b\a") || hasLine(stdout, "forged line") || slices.ContainsFunc(strings.Split(stdout, "\n"), func(line string) bool { return strings.HasPrefix(line, "forged") }) {
 		t.Fatalf("the report holds a role's control character or a line it forged:\n%q", stdout)
+	}
+}
+
+// A jj workspace that `jj sparse set` narrowed to docs/ holds no README.md on its disk, and jj
+// writes the git index of the workspace with each file outside its patterns marked skip-worktree,
+// which the comparison reads as no deletion: the copy reads as clean, and the run exits 0.
+func TestProjectSaveWorkspacesReadsASparseJJWorkspaceAsClean(t *testing.T) {
+	t.Parallel()
+	f := newSaveFixture(t)
+	run, one, copied := jjPod(t, f)
+	run(copied, "sparse", "set", "--clear", "--add", "docs")
+	if _, err := os.Lstat(filepath.Join(copied, "README.md")); !os.IsNotExist(err) {
+		t.Fatalf("README.md in the sparse workspace: %v; the case needs it off the disk", err)
+	}
+	main := f.git(f.origin, "rev-parse", "main")
+	one.asMounted(t)
+
+	code, stdout, stderr := f.run(f.daemon(true))
+	prefix := "  acme/widgets wid-1 at " + main + ": nothing origin lacks; "
+	lines := strings.Split(stdout, "\n")
+	if code != 0 || !slices.ContainsFunc(lines, func(line string) bool { return strings.HasPrefix(line, prefix) }) ||
+		slices.ContainsFunc(lines, func(line string) bool { return strings.HasPrefix(line, "    D ") }) {
+		t.Fatalf("save-workspaces exited %d, want 0; report:\n%s\nwant a line that begins %q, and no file listed as deleted\nstderr:\n%s", code, stdout, prefix, stderr)
+	}
+}
+
+// A git worktree whose record names a directory outside the workspaces layout, as the record of
+// the pre-push step's scratch checkout below TMPDIR does where a kill or its cleanup's bound left
+// it, is no working copy of the issue, and does not fail the pod: the run pushes nothing of it,
+// compares its HEAD with origin as it compares a ref, and its tracked files as it compares a
+// copy's. One whose directory is gone and whose HEAD origin holds leaves the run's exit 0; one
+// with a commit and an edit of its own has both listed, and the run exits 1.
+func TestProjectSaveWorkspacesReadsAWorktreeOutsideTheWorkspacesAsNoCopy(t *testing.T) {
+	t.Parallel()
+	scratch := filepath.Join("legion", "scratch", "tmp", "tmp.prepush", "scratch", "c0ffee", "prepush.1", "worktrees", "check")
+	outside := "  acme/widgets worktree check at "
+	words := ": outside the workspaces, so nothing of it is pushed; its HEAD is compared with origin as a ref is; "
+	t.Run("its record alone", func(t *testing.T) {
+		t.Parallel()
+		f := newSaveFixture(t)
+		one := f.pod("legion-widgets-wid-1", "WID-1")
+		clean := f.git(one.clone(), "rev-parse", "origin/legion/WID-1")
+		f.copyOf(one, "wid-1", "legion/WID-1")
+		dir := filepath.Join(one.root, scratch)
+		f.git(one.clone(), "worktree", "add", "-q", "--detach", dir, "origin/legion/WID-1")
+		one.asMounted(t)
+		if err := os.RemoveAll(dir); err != nil {
+			t.Fatal(err)
+		}
+
+		code, stdout, stderr := f.run(f.daemon(true))
+		wantLines(t, code, stdout, stderr, 0,
+			"  acme/widgets wid-1 at "+clean+": nothing origin lacks; no uncommitted change to a tracked file",
+			outside+clean+words+"its directory is gone, so no uncommitted change was read")
+	})
+	t.Run("work of its own", func(t *testing.T) {
+		t.Parallel()
+		f := newSaveFixture(t)
+		one := f.pod("legion-widgets-wid-1", "WID-1")
+		f.copyOf(one, "wid-1", "legion/WID-1")
+		dir := filepath.Join(one.root, scratch)
+		f.git(one.clone(), "worktree", "add", "-q", "--detach", dir, "origin/legion/WID-1")
+		own := f.commit(dir, "scratch.txt", "work only the scratch checkout holds\n")
+		f.write(dir, "README.md", "widgets, edited in the scratch checkout\n")
+		one.asMounted(t)
+		branches := f.legionBranches()
+
+		code, stdout, stderr := f.run(f.daemon(true))
+		wantLines(t, code, stdout, stderr, 1,
+			outside+own+words+"1 uncommitted change to a tracked file, not saved:",
+			"    M README.md",
+			"  acme/widgets worktree check's HEAD at "+own+unsavedLine)
+		if got := f.legionBranches(); got != branches || f.originHas(own) {
+			t.Fatalf("origin's legion/ branches after the run:\n%s\nwant them unchanged:\n%s", got, branches)
+		}
+	})
+}
+
+// legion/WID-1.cutover-<date> is also the branch of a task of WID-1 whose slug is cutover-<date>,
+// which a person can delete with its task. Where origin's branch of that name already holds the
+// copy's commit, at a tip no run in this work directory pushed, the run does not count the commit
+// as saved: it refuses the copy, leaves the branch where it is, and exits 1.
+func TestProjectSaveWorkspacesCountsNoBranchItDidNotPushAsSavingACopy(t *testing.T) {
+	t.Parallel()
+	f := newSaveFixture(t)
+	branch := "legion/WID-1.cutover-" + saveDate
+	one := f.pod("legion-widgets-wid-1", "WID-1")
+	copied := f.copyOf(one, "wid-1", "legion/WID-1")
+	own := f.commit(copied, "own.txt", "the issue's own work\n")
+	f.git(copied, "push", "-q", "origin", "HEAD:refs/heads/"+branch)
+	one.asMounted(t)
+	branches := f.legionBranches()
+
+	code, stdout, stderr := f.run(f.daemon(true))
+	wantLines(t, code, stdout, stderr, 1,
+		"  acme/widgets wid-1 at "+own+": 1 commit origin lacks, not pushed: origin already holds "+branch+" at "+own+
+			", which no run in this work directory pushed: it can be the branch of a task of that slug, so push the commits by hand to a branch of another name; no uncommitted change to a tracked file")
+	if got := f.legionBranches(); got != branches {
+		t.Fatalf("origin's legion/ branches after the run:\n%s\nwant them unchanged:\n%s", got, branches)
+	}
+}
+
+// Two pods can hold one commit origin lacks, and the fetch of the other pod can store it in
+// origin's clone after this pod's read of what the clone lacks and before this pod's bundle, which
+// then leaves it out, or holds nothing at all. The clone holds the commit either way, checked as it
+// entered, so the copy is saved as any other. Here the commits of a pod of WID-9 are stored just
+// before the bundle of WID-1's pod is made: one of its two copies' commits, and then both.
+func TestProjectSaveWorkspacesSavesACommitAnotherPodsFetchStoredFirst(t *testing.T) {
+	t.Parallel()
+	for name, both := range map[string]bool{"one of the pod's commits": false, "each commit of the pod": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newSaveFixture(t)
+			one := f.pod("legion-widgets-wid-1", "WID-1")
+			own := f.commit(f.copyOf(one, "wid-1", "legion/WID-1"), "own.txt", "the issue's own work\n")
+			task := f.commit(f.copyOf(one, "wid-1.impl", "legion/WID-1"), "impl.txt", "a task's work\n")
+			other := filepath.Join(realDir(t, t.TempDir()), "other.git")
+			f.git(filepath.Dir(other), "init", "-q", "--bare", other)
+			stored := []string{own}
+			if both {
+				stored = append(stored, task)
+			}
+			for i, commit := range stored {
+				f.git(one.clone(), "push", "-q", other, fmt.Sprintf("%s:refs/heads/stored-%d", commit, i))
+			}
+			one.asMounted(t)
+			clone := filepath.Join(f.work, "clones", "acme", "widgets.git")
+			var once sync.Once
+			f.aroundBundle = func(_ string, bundle func() ([]byte, error)) ([]byte, error) {
+				once.Do(func() {
+					for i := range stored {
+						cmd := exec.Command("git", "fetch", "-q", other, fmt.Sprintf("refs/heads/stored-%d:refs/legion-cutover/legion-widgets-wid-9/save-%d", i, i))
+						cmd.Dir, cmd.Env = clone, f.env
+						if out, err := cmd.CombinedOutput(); err != nil {
+							t.Errorf("store the other pod's commit in origin's clone: %v: %s", err, out)
+						}
+					}
+				})
+				return bundle()
+			}
+
+			code, stdout, stderr := f.run(f.daemon(true))
+			wantLines(t, code, stdout, stderr, 0,
+				"  acme/widgets wid-1 at "+own+": 1 commit origin lacks, pushed to legion/WID-1.cutover-"+saveDate+" (new branch); no uncommitted change to a tracked file",
+				"  acme/widgets wid-1.impl at "+task+": 1 commit origin lacks, pushed to legion/WID-1.cutover-"+saveDate+".impl (new branch); no uncommitted change to a tracked file")
+		})
 	}
 }

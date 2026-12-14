@@ -245,14 +245,16 @@ def openroot(root):
 `
 
 // podListingScript writes to stdout a tar of the small files that say what the pod's disk holds,
-// its root the first argument. Of each clone: its HEAD, packed refs and refs, refs/stash's reflog,
-// the HEAD, gitdir, index and own refs of each of its git worktrees, and of jj's repository the
-// kinds of its operation stores, the heads of its operation log and, for each head, the operation
-// and the view it names (the protobuf field 1 of an operation, its view id), from which the run
-// reads jj's visible heads. Of each directory at workspaces/<owner>/<name>/<dir>: its .git where
-// that is a file, its .jj/repo pointer, and a directory entry for a .git or a .jj of any other
-// kind, which says only that it is there. A link where the layout has a directory fails it, and a
-// file it would list that is no regular file is left out, as find -type f leaves it out. Any other
+// its root the first argument. Of each clone: its HEAD; its loose refs and then its packed refs, as
+// git reads them, since a git pack-refs writes packed-refs before it deletes a loose ref, so one
+// read or the other finds each ref however the two fall; refs/stash's reflog; the HEAD, gitdir,
+// index and own refs of each of its git worktrees; and of jj's repository the kinds of its
+// operation stores, the heads of its operation log and, for each head, the operation and the view
+// it names (the protobuf field 1 of an operation, its view id), from which the run reads jj's
+// visible heads. Of each directory at workspaces/<owner>/<name>/<dir>: its .git where that is a
+// file, its .jj/repo pointer, and a directory entry for a .git or a .jj of any other kind, which
+// says only that it is there. A link where the layout has a directory fails it, and a file it
+// would list that is no regular file is left out, as find -type f leaves it out. Any other
 // error, a file larger than its second argument, and a file that changed size while it was read
 // fail it too, so a listing that ends with exit 0 is a whole one.
 const podListingScript = podScriptPrelude + `import io, tarfile
@@ -350,9 +352,9 @@ def worktree(out, fd, path):
     directory(fd, "refs", path + "/refs", lambda sub, at: refs(out, sub, at))
 
 def git(out, fd, path):
-    for name in ("HEAD", "packed-refs"):
-        member(out, fd, name, path + "/" + name)
+    member(out, fd, "HEAD", path + "/HEAD")
     directory(fd, "refs", path + "/refs", lambda sub, at: refs(out, sub, at))
+    member(out, fd, "packed-refs", path + "/packed-refs")
     directory(fd, "logs", path + "/logs", lambda logs, at: directory(logs, "refs", at + "/refs",
         lambda sub, at: member(out, sub, "stash", at + "/stash")))
     directory(fd, "worktrees", path + "/worktrees",
@@ -472,16 +474,17 @@ exec tar --hard-dereference --exclude=./info -cf - .
 // saveBundleScript makes a bundle of the objects a pod holds and origin lacks, in a container with
 // no network and no credential: its arguments are the directory it reads and writes, the bare
 // clone of origin (read-only), the tar of the pod's objects in that directory, the bundle to
-// write there, and each head to bundle. A head is put under refs/save/<n> rather than a branch,
-// since an annotated tag's object can be one and git keeps a branch for a commit alone. A head the
-// objects lack fails the script.
+// write there, and each head to bundle. Its scratch repository takes origin's object format, which
+// is the pod's clone's. A head is put under refs/save/<n> rather than a branch, since an annotated
+// tag's object can be one and git keeps a branch for a commit alone. A head the objects lack fails
+// the script.
 const saveBundleScript = `set -eu
 work=$1 origin=$2 objects=$1/$3 bundle=$1/$4
 shift 4
 odd=$(tar -tvf "$objects" | awk '$1 !~ /^[-d]/')
 if [ -n "$odd" ]; then echo "$objects holds entries that are neither files nor directories: $odd" >&2; exit 3; fi
 repo=$(mktemp -d)/pod.git
-git init --quiet --bare "$repo"
+git init --quiet --bare --object-format="$(git -C "$origin" rev-parse --show-object-format)" "$repo"
 tar -C "$repo/objects" -xf "$objects"
 printf '%s\n' "$origin/objects" > "$repo/objects/info/alternates"
 n=0
@@ -715,14 +718,15 @@ func (e indexEntry) inTree(tree map[string]lsTreeEntry) bool {
 
 // readPodChanges runs podChangesScript in pod over the working copy at dir, and answers each file
 // that differs from what the copy's commits and index hold, in path order, or gone where the
-// directory is. trees[0] is the tree of commit, the copy's HEAD, and trees[1], where given, the
-// tree of the copy's own bookmark that origin holds as HEAD's child, each as `git ls-tree -r -z
-// --full-tree` wrote it; index is the entries of the copy's git index.
+// directory is. trees[0] is the tree of commit, the copy's HEAD, and each tree after it that of a
+// commit origin holds whose files count as saved: the copy's own bookmark that origin holds as
+// HEAD's child, and jj's working-copy commit the run pushed in HEAD's place; each as `git ls-tree
+// -r -z --full-tree` wrote it. index is the entries of the copy's git index.
 //
 // A path of a tree is listed only where the working copy matches no tree: a file equal to an
 // entry of any tree is clean, and a missing one is D only where every tree holds it and its index
-// entry is not skip-worktree. Its letter is computed against trees[0]'s entry, or trees[1]'s where
-// trees[0] has none, and a submodule's gitlink is ?, since the run reads none of its files. Of the
+// entry is not skip-worktree. Its letter is computed against the entry of the first tree that holds
+// it, and a submodule's gitlink is ?, since the run reads none of its files. Of the
 // index, a path no tree holds is A, an unmerged path is U, and an entry that matches no tree's,
 // and is not intent-to-add, is M.
 func readPodChanges(ctx context.Context, pods projectPods, pod, dir, commit string, trees [][]byte, index []indexEntry) (changes []fileChange, gone bool, err error) {
@@ -730,9 +734,6 @@ func readPodChanges(ctx context.Context, pods projectPods, pod, dir, commit stri
 		if entry.unread != "" {
 			return nil, false, errors.New(entry.unread)
 		}
-	}
-	if len(trees) == 0 {
-		return nil, false, errors.New("the run has no tree to compare its files with")
 	}
 	algorithm := "sha1"
 	if len(commit) == 64 {
@@ -1358,6 +1359,36 @@ func protoBytes(msg []byte, number protowire.Number) ([][]byte, error) {
 	return values, nil
 }
 
+// jjWorkingCopy is the commit jj's view names as the working copy of workspace, or "" where it
+// names none, the view cannot be read, or the views of the operation log's heads disagree.
+func (c *podClone) jjWorkingCopy(workspace string) string {
+	j := c.jj
+	if j == nil {
+		return ""
+	}
+	found := ""
+	for _, op := range j.heads {
+		named, err := protoBytes(j.operations[op], 1)
+		if err != nil || len(named) != 1 {
+			return ""
+		}
+		copies, err := jjWorkingCopies(j.views[hex.EncodeToString(named[0])])
+		if err != nil {
+			return ""
+		}
+		for commit, owner := range copies {
+			if owner != workspace {
+				continue
+			}
+			if found != "" && found != commit {
+				return ""
+			}
+			found = commit
+		}
+	}
+	return found
+}
+
 // tip is a commit a clone's refs or jj's view name, by what the report calls it.
 type tip struct {
 	name, commit string
@@ -1366,9 +1397,10 @@ type tip struct {
 // tips is every commit the clone holds that a ref of it or jj names, but for what origin's own
 // refs and jj's keep refs name (refs/remotes/*, refs/jj/*): its own HEAD where that names a commit
 // rather than a ref; each ref, a branch, a tag, refs/stash, refs/notes/* or any other; each ref of
-// a git worktree's own; each entry of refs/stash's reflog; and each head jj shows (jjHeads). A
-// stash entry or a jj head whose commit an earlier tip names is that tip. The error is jjHeads',
-// with every other tip answered beside it.
+// a git worktree's own; the HEAD of each git worktree outside the workspaces layout
+// (outsideLayout); each entry of refs/stash's reflog; and each head jj shows (jjHeads). An
+// outside worktree's HEAD, a stash entry or a jj head whose commit an earlier tip names is that
+// tip. The error is jjHeads', with every other tip answered beside it.
 func (c *podClone) tips() ([]tip, error) {
 	var tips []tip
 	if objectID.MatchString(c.head) && strings.Trim(c.head, "0") != "" {
@@ -1379,7 +1411,8 @@ func (c *podClone) tips() ([]tip, error) {
 			tips = append(tips, tip{name: refName(ref), commit: c.refs[ref]})
 		}
 	}
-	for _, id := range slices.Sorted(maps.Keys(c.worktrees)) {
+	ids := slices.Sorted(maps.Keys(c.worktrees))
+	for _, id := range ids {
 		refs := c.worktrees[id].refs
 		for _, ref := range slices.Sorted(maps.Keys(refs)) {
 			tips = append(tips, tip{name: "worktree " + id + "'s ref " + ref, commit: refs[ref]})
@@ -1387,6 +1420,11 @@ func (c *podClone) tips() ([]tip, error) {
 	}
 	named := func(commit string) bool {
 		return slices.ContainsFunc(tips, func(t tip) bool { return t.commit == commit })
+	}
+	for _, id := range ids {
+		if head, err := c.commitOf(c.worktrees[id].head); c.outsideLayout(id) && err == nil && head != "" && !named(head) {
+			tips = append(tips, tip{name: "worktree " + id + "'s HEAD", commit: head})
+		}
 	}
 	for i, commit := range c.stash {
 		if !named(commit) {
@@ -1457,11 +1495,21 @@ func (c *podClone) recordDir(id string) string {
 	return filepath.Dir(c.recordGitdir(id))
 }
 
+// outsideLayout reports whether the record of the clone's git worktree id names the .git of a
+// directory outside the workspaces layout, such as the scratch checkout the worker image's
+// pre-push step makes below TMPDIR (packages/daemon/docker/githooks/prepush-check), whose record a
+// kill or its cleanup's bound can leave. The daemon gives no working copy there, so the run reads
+// it as an outside copy (copySave) rather than failing the pod.
+func (c *podClone) outsideLayout(id string) bool {
+	root, dir := workspace.WorkspaceRoot(sandbox.TreeRoot), c.recordDir(id)
+	return filepath.Base(c.recordGitdir(id)) == ".git" && dir != root && !strings.HasPrefix(dir, root+"/")
+}
+
 // workingCopies is each git worktree of the clone that is a working copy of issue, the issue's
-// own or a task's, at the place Location and TaskDir name, with the commit its HEAD names; and a
-// failed copySave for each worktree that is none, since the run cannot say what it holds. A copy
-// whose .jj names another repository than the clone's own fails too: jj's commits there are in no
-// view the run reads.
+// own or a task's, at the place Location and TaskDir name, or an outside copy (outsideLayout),
+// with the commit its HEAD names; and a failed copySave for each other worktree, since the run
+// cannot say what it holds. A copy whose .jj names another repository than the clone's own fails
+// too: jj's commits there are in no view the run reads.
 func (c *podClone) workingCopies(disk podDisk, issue string) (copies, refused []copySave) {
 	own, err := workspace.Location(sandbox.TreeRoot, c.repo, issue)
 	if err != nil {
@@ -1471,13 +1519,16 @@ func (c *podClone) workingCopies(disk podDisk, issue string) (copies, refused []
 		record := c.worktrees[id]
 		gitdir, dir := c.recordGitdir(id), c.recordDir(id)
 		head, err := c.commitOf(record.head)
-		part, ours := copyPart(own.Dir, issue, dir)
-		if !ours || filepath.Base(gitdir) != ".git" {
+		copied := copySave{repo: c.repo, name: filepath.Base(dir), head: head, index: record.index, err: err, dir: dir}
+		if c.outsideLayout(id) {
+			copied.name, copied.outside = "worktree "+id, true
+		} else if part, ours := copyPart(own.Dir, issue, dir); ours && filepath.Base(gitdir) == ".git" {
+			copied.part = part
+		} else {
 			refused = append(refused, copySave{repo: c.repo, name: "worktree " + id, head: head,
 				err: fmt.Errorf("its record names %s, which is no working copy of %s, so the run did not read it", terminalText(record.gitdir), issue)})
 			continue
 		}
-		copied := copySave{repo: c.repo, name: filepath.Base(dir), part: part, head: head, index: record.index, err: err, dir: dir}
 		switch marks := disk.copies[dir]; {
 		case err == nil && head == "":
 			copied.err = errors.New("its HEAD names no commit yet, so the run read none of its files")

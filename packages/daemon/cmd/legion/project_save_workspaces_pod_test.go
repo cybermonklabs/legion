@@ -769,3 +769,37 @@ func TestSavePodChangesSaysWhatItCouldNotRead(t *testing.T) {
 		t.Fatalf("changes %q, want %q", got, want)
 	}
 }
+
+// The listing reads a clone's loose refs before its packed-refs, as git does: git pack-refs writes
+// packed-refs before it deletes the loose refs it packed, so a ref that moves into packed-refs
+// between the two reads is in one or the other, and the listing never reads it as gone.
+func TestSavePodListingReadsLooseRefsBeforePackedRefs(t *testing.T) {
+	t.Parallel()
+	f := newSaveFixture(t)
+	p := f.pod("legion-widgets-wid-1", "WID-1")
+	f.git(p.clone(), "pack-refs", "--all")
+	f.git(p.clone(), "update-ref", "refs/heads/loose", f.git(p.clone(), "rev-parse", "HEAD"))
+
+	var listing bytes.Buffer
+	if err := podPython(context.Background(), f.pods, p.name, nil, &listing, podListingScript, "/legion", strconv.Itoa(listingFileLimit)); err != nil {
+		t.Fatalf("list the pod's disk: %v", err)
+	}
+	const git = "repos/github.com/acme/widgets/.git/"
+	var order []string
+	archive := tar.NewReader(&listing)
+	for {
+		header, err := archive.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if header.Name == git+"packed-refs" || strings.HasPrefix(header.Name, git+"refs/") {
+			order = append(order, header.Name)
+		}
+	}
+	if !slices.Contains(order, git+"refs/heads/loose") || slices.Index(order, git+"packed-refs") != len(order)-1 {
+		t.Fatalf("the listing holds the clone's refs in the order %q; want each loose ref, refs/heads/loose among them, before packed-refs", order)
+	}
+}

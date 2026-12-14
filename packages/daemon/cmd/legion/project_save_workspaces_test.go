@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -38,25 +39,37 @@ const saveDate = "20261214"
 // answers its state, a bare repository standing in for GitHub's acme/widgets, and the project's
 // pods, each a directory that holds the disk its pod mounts at /legion. Its environment names the
 // leak guard's fixture rule file, so every push the run makes passes the guard's rule pass.
-// remote, where a test sets it, is the stand-in for GitHub of each repository in place of origin.
+// remote, where a test sets it, is the stand-in for GitHub of each repository in place of origin;
+// gitEnv, the environment of the run's git in place of env; and aroundBundle runs in place of the
+// bundle script, which it runs by calling bundle, as another pod's fetch that stored objects
+// before the bundle, or a container that wrote in its directory, would act around it.
 type saveFixture struct {
-	t      *testing.T
-	env    []string
-	origin string
-	work   string
-	pods   *fakeProjectPods
-	remote func(ghrepo.Repository) string
+	t            *testing.T
+	env          []string
+	origin       string
+	work         string
+	pods         *fakeProjectPods
+	remote       func(ghrepo.Repository) string
+	gitEnv       []string
+	aroundBundle func(dir string, bundle func() ([]byte, error)) ([]byte, error)
 }
 
 func newSaveFixture(t *testing.T) *saveFixture {
+	t.Helper()
+	return newSaveFixtureOf(t, "sha1")
+}
+
+// newSaveFixtureOf is newSaveFixture with a stand-in for GitHub whose objects are of format, as
+// git init's --object-format names one.
+func newSaveFixtureOf(t *testing.T, format string) *saveFixture {
 	t.Helper()
 	base := realDir(t, t.TempDir())
 	env := append(fixtureenv.Isolated(t.TempDir()), leakguard.RulesFileVar+"="+leakguardtest.WriteRules(t, t.TempDir()))
 	f := &saveFixture{t: t, env: env, origin: filepath.Join(base, "origin.git"),
 		work: realDir(t, t.TempDir()), pods: &fakeProjectPods{t: t}}
-	f.git(base, "init", "-q", "--bare", "-b", "main", f.origin)
+	f.git(base, "init", "-q", "--bare", "--object-format="+format, "-b", "main", f.origin)
 	seed := filepath.Join(base, "seed")
-	f.git(base, "init", "-q", "-b", "main", seed)
+	f.git(base, "init", "-q", "--object-format="+format, "-b", "main", seed)
 	f.write(seed, "README.md", "widgets\n")
 	f.write(seed, "docs/guide.md", "how to use widgets\n")
 	f.write(seed, ".github/workflows/ci.yaml", "on: push\n")
@@ -142,20 +155,30 @@ func (f *saveFixture) run(daemon string) (code int, stdout, stderr string) {
 	if remote == nil {
 		remote = func(ghrepo.Repository) string { return f.origin }
 	}
+	gitEnv := f.gitEnv
+	if gitEnv == nil {
+		gitEnv = f.env
+	}
 	code = workspaceSave{
 		daemon:  daemon,
 		workDir: f.work,
 		date:    saveDate,
 		podsOf:  f.pods.of,
 		contain: func(ctx context.Context, _, dir, origin string, args ...string) ([]byte, error) {
-			cmd := exec.CommandContext(ctx, "sh", append([]string{"-s", "--", dir, origin}, args...)...)
-			cmd.Stdin = strings.NewReader(saveBundleScript)
-			cmd.Dir = dir
-			cmd.Env = f.env
-			return cmd.CombinedOutput()
+			bundle := func() ([]byte, error) {
+				cmd := exec.CommandContext(ctx, "sh", append([]string{"-s", "--", dir, origin}, args...)...)
+				cmd.Stdin = strings.NewReader(saveBundleScript)
+				cmd.Dir = dir
+				cmd.Env = f.env
+				return cmd.CombinedOutput()
+			}
+			if f.aroundBundle != nil {
+				return f.aroundBundle(dir, bundle)
+			}
+			return bundle()
 		},
 		remote: remote,
-		gitEnv: f.env,
+		gitEnv: gitEnv,
 		stdout: &out,
 		stderr: &errb,
 	}.run(context.Background())
@@ -447,9 +470,9 @@ func TestProjectSaveWorkspacesPushesEachCopysUnpushedCommitsAndListsWhatItCannot
 		"project WIDGETS: paused: pause 7 since 2026-12-14T09:00:00Z by the operator: the cutover; waits on no claim",
 		"2 issue pods; each commit origin lacks goes to legion/<KEY>.cutover-" + saveDate,
 		"pod legion-widgets-wid-1 (WID-1)",
-		"  acme/widgets wid-1 at " + own + ": 1 commit origin lacks, pushed to legion/WID-1.cutover-" + saveDate + " (new branch); no uncommitted change",
-		"  acme/widgets wid-1.docs at " + clean + ": nothing origin lacks; no uncommitted change",
-		"  acme/widgets wid-1.impl at " + task + ": 1 commit origin lacks, pushed to legion/WID-1.cutover-" + saveDate + ".impl (new branch); no uncommitted change",
+		"  acme/widgets wid-1 at " + own + ": 1 commit origin lacks, pushed to legion/WID-1.cutover-" + saveDate + " (new branch); no uncommitted change to a tracked file",
+		"  acme/widgets wid-1.docs at " + clean + ": nothing origin lacks; no uncommitted change to a tracked file",
+		"  acme/widgets wid-1.impl at " + task + ": 1 commit origin lacks, pushed to legion/WID-1.cutover-" + saveDate + ".impl (new branch); no uncommitted change to a tracked file",
 		"pod legion-widgets-wid-2 (WID-2)",
 		"  acme/widgets wid-2 at " + clean + ": nothing origin lacks; 2 uncommitted changes to tracked files, not saved:",
 		"    M README.md",
@@ -560,9 +583,9 @@ func TestProjectSaveWorkspacesReportsWhatItWithholds(t *testing.T) {
 		"project WIDGETS: paused: pause 7 since 2026-12-14T09:00:00Z by the operator: the cutover; waits on no claim",
 		"3 issue pods; each commit origin lacks goes to legion/<KEY>.cutover-" + saveDate,
 		"pod legion-widgets-wid-3 (WID-3)",
-		"  acme/widgets wid-3 at " + workflow + ": 1 commit origin lacks, not pushed: its commits change .github/workflows/ci.yaml, which the agents' App may not push, so read them and push them by hand; no uncommitted change",
+		"  acme/widgets wid-3 at " + workflow + ": 1 commit origin lacks, not pushed: its commits change .github/workflows/ci.yaml, which the agents' App may not push, so read them and push them by hand; no uncommitted change to a tracked file",
 		"pod legion-widgets-wid-4 (WID-4)",
-		"  acme/widgets wid-4 at " + mainHead + ": nothing origin lacks; no uncommitted change (a file that matches legion/WID-4 at " + pushed + ", which origin holds, counts as saved)",
+		"  acme/widgets wid-4 at " + mainHead + ": nothing origin lacks; no uncommitted change to a tracked file (a file that matches legion/WID-4 at " + pushed + ", which origin holds, counts as saved)",
 		"pod legion-widgets-wid-5 (WID-5): not read: the pod is Pending, not Running",
 		"saved 0 working copies to branches; not saved: 0 uncommitted changes in 0 working copies, 0 refs or jj heads; failed: 2",
 		"after the last pod was read, project WIDGETS is still under pause 7, which waits on no claim",
@@ -604,7 +627,7 @@ func TestProjectSaveWorkspacesWithholdsAMergeThatBringsInAWorkflowChange(t *test
 	if got := f.legionBranches(); got != branches || f.originHas(merge) {
 		t.Fatalf("origin's legion/ branches after the run:\n%s\nwant them unchanged:\n%s\nstdout:\n%s", got, branches, stdout)
 	}
-	line := "  acme/widgets wid-3 at " + merge + ": 1 commit origin lacks, not pushed: its commits change .github/workflows/ci.yaml, which the agents' App may not push, so read them and push them by hand; no uncommitted change"
+	line := "  acme/widgets wid-3 at " + merge + ": 1 commit origin lacks, not pushed: its commits change .github/workflows/ci.yaml, which the agents' App may not push, so read them and push them by hand; no uncommitted change to a tracked file"
 	if !hasLine(stdout, line) {
 		t.Fatalf("report:\n%s\nwant the line:\n%s\nstderr:\n%s", stdout, line, stderr)
 	}
@@ -689,7 +712,7 @@ func TestProjectSaveWorkspacesLeavesABranchNoRunOfItsWorkDirectoryPushed(t *test
 		t.Fatalf("origin's legion/ branches after the run:\n%s\nwant them unchanged:\n%s\nstdout:\n%s", got, branches, stdout)
 	}
 	line := "  acme/widgets wid-1 at " + own + ": 1 commit origin lacks, not pushed: origin already holds " + branch + " at " + clean +
-		", which no run in this work directory pushed: it can be the branch of a task of that slug, so push the commits by hand to a branch of another name; no uncommitted change"
+		", which no run in this work directory pushed: it can be the branch of a task of that slug, so push the commits by hand to a branch of another name; no uncommitted change to a tracked file"
 	if !hasLine(stdout, line) {
 		t.Fatalf("report:\n%s\nwant the line:\n%s\nstderr:\n%s", stdout, line, stderr)
 	}
@@ -746,8 +769,8 @@ func TestProjectSaveWorkspacesMovesOnlyABranchItsWorkDirectoryPushed(t *testing.
 	daemon := f.daemon(true)
 
 	for i, want := range []string{
-		"1 commit origin lacks, pushed to " + branch + " (new branch); no uncommitted change",
-		"1 commit that only " + branch + " holds on origin: the branch already held it; no uncommitted change",
+		"1 commit origin lacks, pushed to " + branch + " (new branch); no uncommitted change to a tracked file",
+		"1 commit that only " + branch + " holds on origin: the branch already held it; no uncommitted change to a tracked file",
 	} {
 		code, stdout, stderr := f.run(daemon)
 		line := "  acme/widgets wid-1 at " + own + ": " + want
@@ -762,7 +785,7 @@ func TestProjectSaveWorkspacesMovesOnlyABranchItsWorkDirectoryPushed(t *testing.
 	later := f.git(one.clone(), "commit-tree", own+"^{tree}", "-p", own, "-m", "more of the issue's work")
 	f.write(filepath.Join(one.clone(), ".git", "worktrees", "wid-1"), "HEAD", later+"\n")
 	code, stdout, stderr := f.run(daemon)
-	line := "  acme/widgets wid-1 at " + later + ": 2 commits origin lacks, pushed to " + branch + " (fast-forward); no uncommitted change"
+	line := "  acme/widgets wid-1 at " + later + ": 2 commits origin lacks, pushed to " + branch + " (fast-forward); no uncommitted change to a tracked file"
 	if code != 0 || !hasLine(stdout, line) {
 		t.Fatalf("the run after a later commit exited %d, want 0; report:\n%s\nwant the line:\n%s\nstderr:\n%s", code, stdout, line, stderr)
 	}
@@ -806,8 +829,10 @@ func TestProjectSaveWorkspacesRefusesAMalformedObjectOfAPod(t *testing.T) {
 
 // The header of the bundle the container makes is read before git stores any of its objects: a v2
 // or v3 signature, v3's object format alone of the capabilities, prerequisites, then the ref of
-// each head the run asked for, by its number, at that head, then a blank line before the pack. A
-// header of any other shape is refused, and the refusal names what it found.
+// each head the run asked for, by its number, at that head, once at most, then a blank line before
+// the pack. A head it names no ref of is one origin's clone held when the bundle was made, which
+// fetchBundle checks once the pack is stored. A header of any other shape is refused, and the
+// refusal names what it found.
 func TestProjectSaveWorkspacesRefusesABundleHeaderOfAnotherShape(t *testing.T) {
 	t.Parallel()
 	one, two := strings.Repeat("1", 40), strings.Repeat("2", 40)
@@ -826,7 +851,7 @@ func TestProjectSaveWorkspacesRefusesABundleHeaderOfAnotherShape(t *testing.T) {
 		"a ref of another name":        {header: "# v2 git bundle\n" + one + " refs/heads/main\n" + two + " refs/save/1\n\n", refusal: "refs/heads/main"},
 		"a head at another commit":     {header: "# v2 git bundle\n" + two + " refs/save/0\n" + two + " refs/save/1\n\n", refusal: "refs/save/0 at " + two},
 		"a head twice":                 {header: "# v2 git bundle\n" + heads + one + " refs/save/0\n\n", refusal: "twice"},
-		"a head missing":               {header: "# v2 git bundle\n" + one + " refs/save/0\n\n", refusal: "refs/save/1"},
+		"a head origin's clone held":   {header: "# v2 git bundle\n" + one + " refs/save/0\n\n"},
 		"a prerequisite after a ref":   {header: "# v2 git bundle\n" + heads + base + "\n", refusal: "-" + strings.Repeat("0", 40)},
 		"a header with no blank line":  {header: "# v2 git bundle\n" + heads, refusal: "ends"},
 		"a ref line longer than a ref": {header: "# v2 git bundle\n" + one + " refs/save/0" + strings.Repeat("x", 200<<10) + "\n" + two + " refs/save/1\n\n", refusal: "longer"},
@@ -980,4 +1005,122 @@ func digestChange(before, after map[string]string) string {
 		}
 	}
 	return "no entry differs"
+}
+
+// A clone of SHA-256 objects is saved as a clone of SHA-1 objects is: the work directory's clone of
+// origin takes origin's object format, and so does the container's bundle of the pod's commits.
+func TestProjectSaveWorkspacesSavesTheCommitsOfASHA256Clone(t *testing.T) {
+	t.Parallel()
+	f := newSaveFixtureOf(t, "sha256")
+	one := f.pod("legion-widgets-wid-1", "WID-1")
+	own := f.commit(f.copyOf(one, "wid-1", "legion/WID-1"), "own.txt", "the issue's own work\n")
+	if len(own) != 64 {
+		t.Fatalf("the fixture's commit %s is no SHA-256 id", own)
+	}
+	one.asMounted(t)
+
+	code, stdout, stderr := f.run(f.daemon(true))
+	wantLines(t, code, stdout, stderr, 0,
+		"  acme/widgets wid-1 at "+own+": 1 commit origin lacks, pushed to legion/WID-1.cutover-"+saveDate+" (new branch); no uncommitted change to a tracked file")
+	if got := f.git(f.origin, "rev-parse", "legion/WID-1.cutover-"+saveDate); got != own {
+		t.Fatalf("origin's legion/WID-1.cutover-%s is at %s after the run, want %s", saveDate, got, own)
+	}
+}
+
+// A git under safe.bareRepository=explicit, as an operator's configuration can set it, refuses a
+// bare repository it finds by its working directory alone. The run names its clone of origin to
+// each git it runs there, the leak guard's included, and saves as any other run.
+func TestProjectSaveWorkspacesNamesItsCloneToAGitThatFindsNoBareRepositoryItself(t *testing.T) {
+	t.Parallel()
+	f := newSaveFixture(t)
+	f.gitEnv = append(slices.Clip(f.env), "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=safe.bareRepository", "GIT_CONFIG_VALUE_0=explicit")
+	one := f.pod("legion-widgets-wid-1", "WID-1")
+	own := f.commit(f.copyOf(one, "wid-1", "legion/WID-1"), "own.txt", "the issue's own work\n")
+	one.asMounted(t)
+
+	code, stdout, stderr := f.run(f.daemon(true))
+	wantLines(t, code, stdout, stderr, 0,
+		"  acme/widgets wid-1 at "+own+": 1 commit origin lacks, pushed to legion/WID-1.cutover-"+saveDate+" (new branch); no uncommitted change to a tracked file")
+}
+
+// The container writes in the directory where the run keeps a pod's archive of objects and its
+// bundle, so the run follows nothing the container can have left there: an archive path that is a
+// link is replaced, never written through, and a bundle that is a link or a FIFO is not read, so
+// no file a link names reaches the report and no open waits for a writer.
+func TestProjectSaveWorkspacesFollowsNothingTheContainerLeft(t *testing.T) {
+	t.Parallel()
+	t.Run("an archive that is a link", func(t *testing.T) {
+		t.Parallel()
+		f := newSaveFixture(t)
+		one := f.pod("legion-widgets-wid-1", "WID-1")
+		own := f.commit(f.copyOf(one, "wid-1", "legion/WID-1"), "own.txt", "the issue's own work\n")
+		one.asMounted(t)
+		victim := filepath.Join(realDir(t, t.TempDir()), "victim")
+		f.write(filepath.Dir(victim), "victim", "a file the run must not write\n")
+		dir := filepath.Join(f.work, "pods", one.name)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(victim, filepath.Join(dir, "acme.widgets-objects.tar")); err != nil {
+			t.Fatal(err)
+		}
+
+		code, stdout, stderr := f.run(f.daemon(true))
+		if got, err := os.ReadFile(victim); err != nil || string(got) != "a file the run must not write\n" {
+			t.Fatalf("the file the archive's link named holds %.80q (%v) after the run; want it as it was", got, err)
+		}
+		wantLines(t, code, stdout, stderr, 0,
+			"  acme/widgets wid-1 at "+own+": 1 commit origin lacks, pushed to legion/WID-1.cutover-"+saveDate+" (new branch); no uncommitted change to a tracked file")
+	})
+	for name, plant := range map[string]func(t *testing.T, bundle, secret string){
+		"a bundle that is a link": func(t *testing.T, bundle, secret string) {
+			if err := os.Symlink(secret, bundle); err != nil {
+				t.Errorf("link the bundle's path to %s: %v", secret, err)
+			}
+		},
+		"a bundle that is a FIFO": func(t *testing.T, bundle, _ string) {
+			if err := syscall.Mkfifo(bundle, 0o600); err != nil {
+				t.Errorf("make a FIFO at the bundle's path: %v", err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newSaveFixture(t)
+			one := f.pod("legion-widgets-wid-1", "WID-1")
+			own := f.commit(f.copyOf(one, "wid-1", "legion/WID-1"), "own.txt", "the issue's own work\n")
+			one.asMounted(t)
+			secret := filepath.Join(realDir(t, t.TempDir()), "secret")
+			f.write(filepath.Dir(secret), "secret", "a secret first line\n")
+			f.aroundBundle = func(dir string, bundle func() ([]byte, error)) ([]byte, error) {
+				out, err := bundle()
+				path := filepath.Join(dir, "acme.widgets.bundle")
+				if removed := os.Remove(path); removed != nil {
+					t.Errorf("remove the bundle the script made: %v", removed)
+				}
+				plant(t, path, secret)
+				return out, err
+			}
+			daemon := f.daemon(true)
+
+			var code int
+			var stdout, stderr string
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				code, stdout, stderr = f.run(daemon)
+			}()
+			select {
+			case <-done:
+			case <-time.After(time.Minute):
+				t.Fatal("the run had not ended a minute after it began: it waits on what the container left at the bundle's path")
+			}
+			prefix := "  acme/widgets wid-1 at " + own + ": not read: "
+			if code != 1 || !slices.ContainsFunc(strings.Split(stdout, "\n"), func(line string) bool { return strings.HasPrefix(line, prefix) }) ||
+				strings.Contains(stdout, "a secret first line") || f.originHas(own) {
+				t.Fatalf("save-workspaces exited %d, want 1; report:\n%s\nwant a line that begins %q, no line of the file the link named, and origin without %s\nstderr:\n%s",
+					code, stdout, prefix, own, stderr)
+			}
+		})
+	}
 }
