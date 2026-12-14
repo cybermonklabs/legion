@@ -1,8 +1,9 @@
 kind: Changed
 body: |-
   Each `depends_on` edge of an architecture note now names its kind, build (the component's code
-  imports the target's) or runtime (it reaches the target at run time: events, HTTP calls, a deploy
-  or a wire contract), in one line: `depends_on: {contracts: build, envoy-listener: runtime}`.
+  imports or may import the target's) or runtime (it reaches the target at run time: events, HTTP
+  calls, a deploy or a wire contract), in one line:
+  `depends_on: {contracts: build, envoy-listener: runtime}`.
   `notes.Parse` and `architecture-check` refuse an edge with no kind, another kind or the old list
   form, naming the note and the edge, and a block mapping or a flow mapping over more than one
   line, naming the note, so a source whose notes have no kinds is refused at import and keeps its

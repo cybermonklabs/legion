@@ -26,8 +26,8 @@ import (
 )
 
 // DependencyKind is a depends_on edge's kind: Build where the component's code imports or may import
-// the target's (a module note's import permission is Build), Runtime where it reaches the target only
-// as it runs (an event subject, an HTTP route, a wire contract, a deploy). An edge of both is Build.
+// the target's, Runtime where it reaches the target only as it runs (an event subject, an HTTP route,
+// a wire contract, a deploy). An edge of both is Build.
 type DependencyKind string
 
 const (

@@ -40,6 +40,9 @@ test("a front-matter block with no closing line is unclosed", () => {
   expect(() => edgesOf("open.md", `${mark}---\ndepends_on: {beta: build}\n`)).toThrow(
     "open.md has unclosed front matter"
   );
+  for (const text of ["---", `${mark}---`, "---\n", `${mark}---\r\n`]) {
+    expect(() => edgesOf("alone.md", text)).toThrow("alone.md has unclosed front matter");
+  }
 });
 
 test("malformed YAML and a non-fence closing line are refused", () => {

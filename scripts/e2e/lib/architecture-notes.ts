@@ -10,7 +10,8 @@ export const noKind = "-";
  *  whose edges has no kind. A note with no depends_on, or a null one, has no edge. As notes.Parse
  *  does, it passes over one byte order mark the note starts with; a second mark is the first line's
  *  text, so a note behind two opens no front matter. A note that opens with no front matter, has
- *  an unclosed block, or whose depends_on is neither form, throws naming `file`. */
+ *  an unclosed block, holds front matter that is not valid YAML, or whose depends_on is neither
+ *  form, throws naming `file`. */
 export function edgesOf(file: string, text: string): Map<string, string> {
   if (!/^\uFEFF?---\r?(?:\n|$)/.test(text)) throw new Error(`${file} opens with no front matter`);
   const front = /^\uFEFF?---\r?\n((?:[^\n]*\n)*?)---\r?(?:\n|$)/.exec(text);

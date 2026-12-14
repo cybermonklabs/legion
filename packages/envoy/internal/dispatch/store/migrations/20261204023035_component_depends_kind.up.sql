@@ -1,9 +1,9 @@
 -- 20261204023035_component_depends_kind.up.sql
 --
 -- Each depends_on edge of an architecture note has a kind: build, where the
--- component's code imports the target's, or runtime, where it reaches the target only as it runs
--- (notes.DependencyKind). The importer stores it on the edge, component_depends.kind, and the
--- graph reads it through graph_edges' new last column, dependency_kind.
+-- component's code imports or may import the target's, or runtime, where it reaches the target
+-- only as it runs (notes.DependencyKind). The importer stores it on the edge, component_depends.kind,
+-- and the graph reads it through graph_edges' new last column, dependency_kind.
 --
 -- The column is nullable with no default, so every edge stored before reads a null kind and the
 -- release before, which inserts three columns (architecture.Importer.project, cmd/dispatch-seed),
