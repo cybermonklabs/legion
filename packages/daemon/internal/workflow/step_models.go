@@ -55,7 +55,8 @@ func appliedFactOf(ctx context.Context) (appliedFact, bool) {
 var _ intake.Reader = (*Engine)(nil)
 
 // ReadFact reads, before fact's transaction, the totals of each live launch of the agents whose
-// steps fact can start or end (intake.Reader). It answers ctx carrying fact and those reads.
+// steps fact can start or end (intake.Reader), and waits for the writes of their final totals that
+// a step's end reads (Config.ReadTotals). It answers ctx carrying fact and those reads.
 //
 // The agents are the claims of the issue fact names, and the architects of its tree
 // (record.Store.StepAgentClaims). A fact of a pull request or a branch names the issue of its

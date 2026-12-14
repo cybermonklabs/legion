@@ -12,8 +12,8 @@ import (
 // (Hello), OMP starting and ending a turn (TurnStart, TurnEnd), one tool call of a turn
 // starting or ending (ToolStep), OMP saying how one prompt's work ended (PromptResult), OMP
 // taking back a prompt it had acknowledged (LateRefusal), the model that answered (Answered), a
-// launch's last model totals (FinalTotals), and the connection going away (Closed); and one mark
-// that is no agent fact, the place in the queue a consumer asked for (Drained). The
+// launch's last model totals (FinalTotals), and the connection going away (Closed); and two marks
+// that are no agent fact, the place in the queue a consumer asked for (Drained, Passed). The
 // acknowledgement of a prompt is not one of them — it is Conn.Prompt's return, so the one
 // goroutine that sent the prompt is the one that learns it was taken (B4).
 type Event interface{ isEvent() }
@@ -177,6 +177,13 @@ type Drained struct {
 	Done  chan<- struct{}
 }
 
+// Passed is the mark Listener.Pass queued: every event the listener had queued when it was asked
+// for comes before it on Events(). It is no agent fact. The consumer closes Done once it has taken
+// each event before the mark from Events(), whatever it then does with them.
+type Passed struct {
+	Done chan<- struct{}
+}
+
 func (Hello) isEvent()        {}
 func (TurnStart) isEvent()    {}
 func (TurnEnd) isEvent()      {}
@@ -187,6 +194,7 @@ func (Answered) isEvent()     {}
 func (FinalTotals) isEvent()  {}
 func (Closed) isEvent()       {}
 func (Drained) isEvent()      {}
+func (Passed) isEvent()       {}
 
 // eventQueue is the ordered, unbounded hand-off between every connection's reader and the one
 // channel Events() returns.

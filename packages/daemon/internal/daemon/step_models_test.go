@@ -34,6 +34,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -363,6 +365,59 @@ func TestAStepRecordAddsTheCallsOfTwoLaunches(t *testing.T) {
 		r.waitModels(r.key, 2, 2, stepModels{result: "passed", setModel: "",
 			answers: answerList(answerOf(stepRecordsModel, 1), answerOf(stepRecordsModelB, 1)), model: stepRecordsModelB})
 	})
+	// The first launch's final totals are kept on a goroutine of their own, and here that write is
+	// held until a fact begins to wait for it (overrides.beforeKeepFinal, overrides.finalsWaitBegan).
+	// The step still counts the first launch's call: no fact read the launch rows of the planner
+	// while that write was still to come.
+	t.Run("final totals kept after the next launch came up", func(t *testing.T) {
+		r := newStepRecordsRig(t, 1)
+		planner, _ := r.plannerTakes()
+		kept := make(chan struct{})
+		var once sync.Once
+		keep := func() { once.Do(func() { close(kept) }) }
+		t.Cleanup(keep)
+		r.tune = func(o *overrides) {
+			o.beforeKeepFinal = func(stream.FinalTotals) { <-kept }
+			o.finalsWaitBegan = func([]claim.Token) { keep() }
+		}
+		// The restart boots the daemon with those seams, and the planner's pane reconnects to it.
+		r.restart()
+		planner.exit(true)
+		r.relaunchTakes(planner)
+		r.finish(planner, "plan", plannedRound, phase.Implementing)
+		r.waitModels(r.key, 1, 1, stepModels{result: "passed", setModel: stepRecordsModel,
+			answers: answerList(answerOf(stepRecordsModel, 2)), model: stepRecordsModel})
+		if lines := linesOf(t, r.logs, finalsWaitLine); len(lines) != 0 {
+			t.Fatalf("a fact went on at its bound while the final totals were held, so the write did not end the wait: %v", lines)
+		}
+	})
+	// The implementer's harness exits while a fact reads its calls: its shim refuses that read and
+	// every later one, and sends its final totals right after the first refusal. Their write is
+	// held until a fact begins to wait for it. The architect's stop then ends the run: the run counts
+	// the call the launch made, because a fact refused that way waited for the final totals.
+	t.Run("a harness that exits during a fact's read", func(t *testing.T) {
+		r := newStepRecordsRig(t, 1)
+		implementer := implementAgain(r)
+		implementer.take()
+		kept := make(chan struct{})
+		var once sync.Once
+		keep := func() { once.Do(func() { close(kept) }) }
+		t.Cleanup(keep)
+		r.tune = func(o *overrides) {
+			o.beforeKeepFinal = func(stream.FinalTotals) { <-kept }
+			o.finalsWaitBegan = func([]claim.Token) { keep() }
+		}
+		// The restart boots the daemon with those seams, and each pane reconnects to it. A restarted
+		// daemon knows no model until the agent answers again, so the record names none.
+		r.restart()
+		implementer.harnessExits.Store(true)
+		stopTheTask(r)
+		r.waitModels(r.key, 2, 2, stepModels{result: "stopped", setModel: stepRecordsModel,
+			answers: answerList(answerOf(stepRecordsModel, 1)), model: ""})
+		if lines := linesOf(t, r.logs, finalsWaitLine); len(lines) != 0 {
+			t.Fatalf("a fact went on at its bound while the final totals were held, so the write did not end the wait: %v", lines)
+		}
+	})
 }
 
 // A read of an agent's calls ends at its bound while the daemon's writer to that agent is held. The
@@ -449,6 +504,225 @@ func TestTheReasonOfAReadThatGaveNoTotals(t *testing.T) {
 			t.Errorf("%s: totalsFailure(%v) = %q, want %q", tc.name, tc.err, got, tc.want)
 		}
 	}
+}
+
+// A fact's read of its agents' totals waits for the writes of their final totals a step's end
+// reads, within one bound of streamDrainBound on the read's clock that also bounds the reads
+// (readTotals): a write already under way when the read starts; the write of a launch whose read
+// the shim refused because its harness exited, which the shim sends next; and a write the stream
+// read from a connection that is gone, once the pump has taken its frames. A launch's own start
+// fact waits for its claim's writes under way (awaitFinals). The planner's machine records its
+// process at generation 2, and its launch at generation 1 ended.
+func TestAFactWaitsForItsAgentsFinalTotalsWithinOneBound(t *testing.T) {
+	t.Parallel()
+	ended := record.LaunchKey{Claim: totalsPlanner, Generation: 1}
+	live := record.LaunchKey{Claim: totalsPlanner, Generation: 2}
+	t.Run("one bound covers a write under way and a read", func(t *testing.T) {
+		read := make(chan struct{})
+		walk := newTotalsWalk(t, func(ctx context.Context) (runtime.LaunchTotals, error) {
+			close(read)
+			<-ctx.Done()
+			return runtime.LaunchTotals{}, context.Cause(ctx)
+		})
+		t.Cleanup(walk.sup.finals.begin(ended))
+		returned := walk.reads()
+		testwait.Receive(t, "the planner's read", read)
+		if !testwait.Holds(5*time.Second, time.Millisecond, func() bool { return readBoundsArmed(walk.clock) == 1 }) {
+			t.Fatalf("%d bounds armed while the fact waits for the write and the read, want one", readBoundsArmed(walk.clock))
+		}
+		walk.clock.advance(streamDrainBound)
+		if fired := walk.clock.fire(streamDrainBound); fired != 1 {
+			t.Fatalf("firing the bound ran %d timers, want the fact's one", fired)
+		}
+		testwait.Receive(t, "the fact's read after its bound fired", returned)
+		if _, total := walk.clock.armed(streamDrainBound); total != 1 {
+			t.Fatalf("the fact armed %d bounds in all, want one for the wait and the read together", total)
+		}
+		if lines := linesOf(t, walk.logs, finalsWaitLine); len(lines) != 1 || lines[0]["generation"] != float64(1) || lines[0]["waited"] != float64(streamDrainBound) {
+			t.Fatalf("the write the bound left under way logged %v, want one line of generation 1 that waited %s", lines, streamDrainBound)
+		}
+		if line := walk.noTotals(t); line["reason"] != "no answer within the bound" || line["waited"] != float64(streamDrainBound) {
+			t.Fatalf("the read the bound ended logged %v, want no answer within the bound after %s", line, streamDrainBound)
+		}
+	})
+	refused := func(context.Context) (runtime.LaunchTotals, error) {
+		return runtime.LaunchTotals{}, &stream.RefusedError{Claim: totalsPlanner, Command: shimwire.TypeModelTotals, Reason: shimwire.ModelTotalsExited}
+	}
+	t.Run("a read refused as the harness exited waits for the final totals that follow", func(t *testing.T) {
+		walk := newTotalsWalk(t, refused)
+		waiting := walk.waits()
+		returned := walk.reads()
+		testwait.Receive(t, "the fact's wait for the final totals", waiting)
+		select {
+		case <-returned:
+			t.Fatal("the fact went on before the final totals that follow its refused read were kept")
+		default:
+		}
+		walk.sup.finals.begin(live)()
+		testwait.Receive(t, "the fact's read once the final totals were kept", returned)
+		walk.unbounded(t)
+	})
+	t.Run("a read refused after the final totals were kept goes on at once", func(t *testing.T) {
+		walk := newTotalsWalk(t, refused)
+		walk.sup.finals.begin(live)()
+		testwait.Receive(t, "the fact's read", walk.reads())
+		walk.unbounded(t)
+	})
+	t.Run("a launch with no connection waits for the final totals the stream read", func(t *testing.T) {
+		walk := newTotalsWalk(t, nil)
+		asked, passed := make(chan struct{}), make(chan struct{})
+		walk.sup.streamPassed = func() <-chan struct{} {
+			close(asked)
+			return passed
+		}
+		waiting := walk.waits()
+		returned := walk.reads()
+		// The fact asked for the mark before the pump took the final totals the connection sent
+		// before its close, so the write is not yet under way when the fact read the writes first.
+		testwait.Receive(t, "the fact's ask for the stream's mark", asked)
+		end := walk.sup.finals.begin(live)
+		close(passed)
+		testwait.Receive(t, "the fact's wait for the final totals", waiting)
+		select {
+		case <-returned:
+			t.Fatal("the fact went on before the final totals the stream read were kept")
+		default:
+		}
+		end()
+		testwait.Receive(t, "the fact's read once the final totals were kept", returned)
+		walk.unbounded(t)
+	})
+	t.Run("a launch with no connection and no final totals goes on once the stream passed", func(t *testing.T) {
+		walk := newTotalsWalk(t, nil)
+		passed := make(chan struct{})
+		walk.sup.streamPassed = func() <-chan struct{} { return passed }
+		returned := walk.reads()
+		close(passed)
+		testwait.Receive(t, "the fact's read", returned)
+		walk.unbounded(t)
+	})
+	t.Run("a launch fact waits for its claim's write under way", func(t *testing.T) {
+		walk := newTotalsWalk(t, nil)
+		end := walk.sup.finals.begin(ended)
+		waiting := walk.waits()
+		returned := make(chan struct{})
+		go func() {
+			walk.w.awaitFinals(t.Context(), totalsPlanner)
+			close(returned)
+		}()
+		testwait.Receive(t, "the launch fact's wait", waiting)
+		end()
+		testwait.Receive(t, "the launch fact once the write was kept", returned)
+		walk.unbounded(t)
+	})
+	t.Run("another claim's write holds nothing", func(t *testing.T) {
+		walk := newTotalsWalk(t, nil)
+		t.Cleanup(walk.sup.finals.begin(record.LaunchKey{Claim: "tester", Generation: 1}))
+		walk.w.awaitFinals(t.Context(), totalsPlanner)
+		if _, total := walk.clock.armed(streamDrainBound); total != 0 {
+			t.Fatalf("a launch fact with no write of its claim under way armed %d bounds, want none", total)
+		}
+	})
+}
+
+// totalsPlanner is the claim of TestAFactWaitsForItsAgentsFinalTotalsWithinOneBound's walks.
+const totalsPlanner = claim.Token("planner")
+
+// totalsWalk is a workflow runtime by hand over a supervisor of one claim, totalsPlanner, whose
+// machine records its process at generation 2, its reads on a held clock and its log in logs.
+type totalsWalk struct {
+	t     *testing.T
+	w     *workflowRuntime
+	sup   *supervisor
+	clock *heldClock
+	logs  *syncBuffer
+	began chan struct{}
+}
+
+// newTotalsWalk is a totalsWalk whose planner's connection answers each read with read, or that
+// has no connection where read is nil.
+func newTotalsWalk(t *testing.T, read func(context.Context) (runtime.LaunchTotals, error)) *totalsWalk {
+	t.Helper()
+	machine, err := supervise.NewMachine(context.Background(), supervise.Deps{Clock: &heldClock{}, Runtime: fake.NewRuntime(),
+		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
+		PluginContract: 24, RefreshGate: supervise.NewRefreshGate(0)}, supervise.Claim{Token: totalsPlanner, Generation: 2, State: supervise.StateReady,
+		Locator: &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: totalsPlanner, Incarnation: "4242:2", Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}})
+	if err != nil {
+		t.Fatalf("build the planner's machine: %v", err)
+	}
+	sup := &supervisor{}
+	sup.members.Store(totalsPlanner, &member{machine: machine})
+	conns := totalsConns{}
+	if read != nil {
+		conns[totalsPlanner] = totalsConn{read: read}
+	}
+	sup.deps.Conns = conns
+	walk := &totalsWalk{t: t, sup: sup, clock: &heldClock{}, logs: &syncBuffer{}, began: make(chan struct{}, 8)}
+	walk.clock.advance(0)
+	walk.w = &workflowRuntime{log: jsonLogger(walk.logs), totalsClock: walk.clock, finalsWaitBegan: func([]claim.Token) {
+		select {
+		case walk.began <- struct{}{}:
+		default:
+		}
+	}}
+	walk.w.outboxWake.Store(&outbox{supervisor: sup})
+	return walk
+}
+
+// reads runs the fact's read of the planner's totals on a goroutine of its own, and answers what
+// closes once it returns.
+func (walk *totalsWalk) reads() <-chan struct{} {
+	returned := make(chan struct{})
+	go func() {
+		walk.w.readTotals(walk.t.Context(), []claim.Token{totalsPlanner})
+		close(returned)
+	}()
+	return returned
+}
+
+// waits is what receives once a fact begins to wait for a write of final totals (finalsWaitBegan).
+func (walk *totalsWalk) waits() <-chan struct{} { return walk.began }
+
+// unbounded fails the walk unless the fact went on with no bound of its left armed and no write
+// logged as left under way.
+func (walk *totalsWalk) unbounded(t *testing.T) {
+	t.Helper()
+	if live, _ := walk.clock.armed(streamDrainBound); live != 0 {
+		t.Fatalf("%d bounds stay armed after the fact went on, want its own stopped", live)
+	}
+	if lines := linesOf(t, walk.logs, finalsWaitLine); len(lines) != 0 {
+		t.Fatalf("a fact whose writes ended logged %v, want nothing", lines)
+	}
+}
+
+// noTotals is the one line of the planner's read that gave no totals.
+func (walk *totalsWalk) noTotals(t *testing.T) map[string]any {
+	t.Helper()
+	lines := linesOf(t, walk.logs, noTotalsLine)
+	if len(lines) != 1 {
+		t.Fatalf("the fact logged %v of reads that gave no totals, want one", lines)
+	}
+	return lines[0]
+}
+
+// totalsConns is a connection directory of fixed connections (runtime.Conns).
+type totalsConns map[claim.Token]runtime.Conn
+
+func (c totalsConns) Conn(token claim.Token) (runtime.Conn, bool) {
+	conn, ok := c[token]
+	return conn, ok
+}
+
+// totalsConn is a connection whose reads of the totals read answers. It has no other method a
+// read of the totals calls.
+type totalsConn struct {
+	runtime.Conn
+	read func(context.Context) (runtime.LaunchTotals, error)
+}
+
+func (c totalsConn) ModelTotals(ctx context.Context) (runtime.LaunchTotals, error) {
+	return c.read(ctx)
 }
 
 // implementAgain walks the issue to its implementer's second run. The planner plans, the
