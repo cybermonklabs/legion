@@ -41,6 +41,8 @@
       "Cores.Daemon.DeliveryWire",
       "Cores.Daemon.DeliveryLink",
       "Cores.Daemon.DeliveryWitnesses",
+      "Cores.Daemon.DeliveryC5",
+      "Cores.Daemon.Faults.DeliveryMootByWhy",
       "Cores.Daemon.Link"
     ],
     "archive": "Cores.Daemon.Link"
@@ -112,7 +114,9 @@
       "name": "Daemon.DeliveryWitness.toldAndCarried_ends_the_entry",
       "module": "Cores.Daemon.DeliveryWitnesses",
       "test": "TestLean_toldAndCarried_ends_the_entry"
-    }
+    },
+    {"name": "Daemon.delivery_opens_valid", "module": "Cores.Daemon.DeliveryC5", "test": "TestLean_delivery_opens_valid"},
+    {"name": "Daemon.delivery_moots_withdraw", "module": "Cores.Daemon.DeliveryC5", "test": "TestLean_delivery_moots_withdraw"}
   ],
   "faults": [
     {
@@ -321,6 +325,9 @@
     },
     {"id": "go-routing-drops-a-moot", "kind": "go", "test": "TestDeliveryStepAgreesWithLean/the_routing_drops_a_delivery_Moot", "refutes": "TestDeliveryStepAgreesWithLean"},
     {"id": "go-owner-check-before-the-delivery-work-point", "kind": "go", "test": "TestDeliveryStepAgreesWithLean/the_owner_check_runs_before_the_work_point_of_the_delivery_core", "refutes": "TestDeliveryStepAgreesWithLean"},
-    {"id": "go-telling-carried-unrouted", "kind": "go", "test": "TestDeliveryStepAgreesWithLean/the_NoticeCarried_of_a_telling_is_not_routed_to_the_table", "refutes": "TestDeliveryStepAgreesWithLean"}
+    {"id": "go-telling-carried-unrouted", "kind": "go", "test": "TestDeliveryStepAgreesWithLean/the_NoticeCarried_of_a_telling_is_not_routed_to_the_table", "refutes": "TestDeliveryStepAgreesWithLean"},
+    {"id": "delivery-moot-by-why", "kind": "lean", "module": "Cores.Daemon.Faults.DeliveryMootByWhy",
+      "refutes": "Daemon.delivery_moots_withdraw", "witness": "Daemon.Faults.DeliveryMootByWhy.refutes",
+      "test": "TestLean_moot_by_why_breaks_delivery_moots_withdraw"}
   ]
 }
