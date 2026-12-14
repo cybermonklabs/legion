@@ -966,7 +966,7 @@ A test whose target starts its servers itself is eligible for reuse on the terms
 Such a target reads no job's server: one that names `job_services` keeps `external` (`bazel/go/defs.bzl#service_test_tags`), and so does one tagged `no-sandbox` or `requires-network`.
 Neither a test's duration nor a comparison of its own results is a condition of its eligibility.
 The daily run with no cache on `main` runs every target and fails naming each one whose result differs from the cached one: it watches the whole set, and no target waits on a comparison of its own results.
-No test of a server drops `external` before that daily run has run once on `main`; after it, a target moves by naming its `services` and deleting its `no-sandbox` and `requires-network` tags.
+A server test drops `external` as soon as its target starts its own servers inside its action and reads nothing else, by naming its `services` and deleting its `no-sandbox` and `requires-network` tags; a stale pass from an input the key misses is caught by the scheduled run with no cache, one job on the merged CI layout, which runs every target and names each one whose result differs from the cached one.
 `no-sandbox` alone exempts no test for good: a test that reads files outside its runfiles declares them instead, and only a test whose purpose is to observe something outside the tree, a live service or the runner itself, keeps `external`.
 
 The additional service-input contract uses three variables, each `v1:sha256:<64 lowercase hex>`.
