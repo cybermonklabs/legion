@@ -6,7 +6,6 @@ import (
 	"maps"
 	"os"
 	"slices"
-	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -55,11 +54,6 @@ func TestEveryOneTimeTableNamesItsRetireCondition(t *testing.T) {
 		_, err := tables.LoadFS(os.DirFS("../../../../.."), records, owners)
 		wantError(t, err, "records/entries.yaml: one-time lifecycle needs a retire condition")
 	})
-	records := loadRecords(t).Records
-	for _, table := range slices.Sorted(maps.Keys(records)) {
-		record := records[table]
-		if record.Lifecycle == "one-time" && strings.TrimSpace(record.Retire) == "" {
-			t.Errorf("%s: one-time table needs a retire condition", table)
-		}
-	}
+	// The committed records load only where each one-time record names its retire condition.
+	loadRecords(t)
 }

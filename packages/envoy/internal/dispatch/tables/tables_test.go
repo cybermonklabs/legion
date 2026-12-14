@@ -179,18 +179,26 @@ func TestEveryOwnerHasAModuleNote(t *testing.T) {
 	}
 }
 
+// The inventory of R6's class: each bookkeeping table with its class and lifecycle. A backfill record
+// outside it fails, so a new fill is classed here as it lands.
 func TestEveryBookkeepingTableHasItsPlannedLifecycle(t *testing.T) {
 	set, err := Load(os.DirFS("../../../../.."))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []struct{ table, class, lifecycle string }{
+	inventory := []struct{ table, class, lifecycle string }{
 		{"session_titles_backfill", "backfill", "one-time"},
 		{"document_search_backfill", "backfill", "one-time"},
 		{"embeddings_project_key_backfill", "backfill", "one-time"},
 		{"session_projects_filled", "backfill", "one-time"},
 		{"search_coverage_filled", "backfill", "one-time"},
 		{"parent_status_fix", "backfill", "one-time"},
+		{"issue_sessions_fill", "backfill", "one-time"},
+		{"search_items_fill", "backfill", "one-time"},
+		{"priority_members_fill", "backfill", "one-time"},
+		{"priority_members_fields_fill", "backfill", "one-time"},
+		{"priority_members_order_fill", "backfill", "one-time"},
+		{"issue_resolved_fill", "backfill", "one-time"},
 		{"search_text_versions_fill", "backfill", "lasting"},
 		{"text_tree_rebuild", "backfill", "lasting"},
 		{"graph_backfill_horizon", "cursor", "lasting"},
@@ -212,7 +220,10 @@ func TestEveryBookkeepingTableHasItsPlannedLifecycle(t *testing.T) {
 		{"doc_pending_authors", "queue", "lasting"},
 		{"doc_settlements_pending", "queue", "lasting"},
 		{"search_term_queue", "queue", "lasting"},
-	} {
+	}
+	listed := map[string]bool{}
+	for _, want := range inventory {
+		listed[want.table] = true
 		record, ok := set.Records[want.table]
 		if !ok {
 			t.Errorf("missing records/%s.yaml", want.table)
@@ -223,6 +234,11 @@ func TestEveryBookkeepingTableHasItsPlannedLifecycle(t *testing.T) {
 		}
 		if strings.TrimSpace(record.LifecycleReason) == "" {
 			t.Errorf("%s: missing lifecycle_reason", want.table)
+		}
+	}
+	for table, record := range set.Records {
+		if record.Class == "backfill" && !listed[table] {
+			t.Errorf("records/%s.yaml: a backfill outside the inventory", table)
 		}
 	}
 }

@@ -241,7 +241,9 @@ func runUnjudged(ctx context.Context, template string, records *tables.Set, owne
 	}
 	f := addedFile{path: testFile, owner: owner, parsed: parsed}
 	f.migration.Name, f.migration.SQL = testFile, text
-	return run.judge(ctx, f, func(*session) fileRules { return admitAll{} })
+	// The superuser's session runs what PostgreSQL would refuse the owner's role, so the backstop
+	// alone judges the change.
+	return run.judgeAs(ctx, f, "", func(*session) fileRules { return admitAll{} })
 }
 
 // The rules attribute to the file's owner what the backstop reads as another owner's: the trigger

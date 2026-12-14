@@ -61,7 +61,7 @@ func TestSQLOwnerRefusesAForeignWriteInsideAStore(t *testing.T) {
 }
 
 func TestTwoOwnersOfOnePackageCannotWriteEachOthersTables(t *testing.T) {
-	runFixture(t, "", "./alphastore")
+	runFixture(t, "", "./pairstore")
 }
 
 func TestSQLOwnerRefusesANewSiteInAListedFunction(t *testing.T) {

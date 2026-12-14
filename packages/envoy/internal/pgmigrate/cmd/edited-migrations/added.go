@@ -221,7 +221,14 @@ type fileRules interface {
 // does not run, so the marks stay the records'; one that the role may run only with a superuser's
 // rights runs through the run's token (tokenStatement).
 func (r *scratchRun) judge(ctx context.Context, f addedFile, rules func(*session) fileRules) (err error) {
-	s, err := r.openSession(ctx, f.migration.NonTransactional, f.owner)
+	return r.judgeAs(ctx, f, f.owner, rules)
+}
+
+// judgeAs is judge with the file's session logged in as login's role, "" for the server's superuser,
+// which the backstop's tests take so that the backstop alone judges a change PostgreSQL would refuse
+// the owner's role.
+func (r *scratchRun) judgeAs(ctx context.Context, f addedFile, login string, rules func(*session) fileRules) (err error) {
+	s, err := r.openSession(ctx, f.migration.NonTransactional, login)
 	if err != nil {
 		return err
 	}

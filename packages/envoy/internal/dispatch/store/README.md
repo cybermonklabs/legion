@@ -19,9 +19,9 @@ The lint job runs golangci-lint built with the `sqlowner` analyzer (`packages/en
 In Go code, `sqlowner` refuses SQL outside the owner's store package (`place`), an SQL call whose statement it cannot read (`dynamic`), and a write to a table whose record names another owner (`owner`).
 A read-only statement outside a store passes when each record of its tables lists the reading package.
 In the database, `TestNoTriggerOrFunctionWritesATableItsOwnerDoesNotOwn` refuses a trigger or function that writes a table of an owner other than the one whose owner file names it.
-The depguard rule `dispatch-pgx-in-stores` refuses a pgx import outside a store package and test support, except for the files its `platform`, `baseline` and `shared` lists name.
+The depguard rule `dispatch-pgx-in-stores` refuses a pgx import outside a store package, test support (each directory whose name ends in `test`, `internal/dispatch/testlimits`, `internal/dispatch/benchtime` and `internal/tests3`) and `internal/dispatch/platform`, except for the files its `platform`, `baseline` and `shared` lists name.
 `internal/dispatch/tables/baseline/` lists each site that the rules refuse and that was there before the lint, by rule and by holder, with its count of sites and the tables it writes; `baseline/functions.txt` lists each database function that writes two owners' tables.
-The lint's next step, `go run ./sqlcheck/cmd/sqlbaseline -check -base <base>`, refuses a baseline line, a higher count or a pgx exception that the base does not hold, and a line that no longer matches the code (see below).
+The lint's next step, `go run ./sqlcheck/cmd/sqlbaseline -check -base <base>`, refuses a baseline line, a higher count or an entry of the pgx `platform` or `baseline` list that the base does not hold, and a line that no longer matches the code (see below); the `shared` list may take new entries.
 `sqlowner` reads the baseline files and the module notes (`.dispatch/architecture/`) from the checkout, and the table records and owner files from the copy that `tables.Load` embeds in `custom-gcl` when it is built.
 After a local edit of a baseline file, a table record, an owner file or a module note, run `custom-gcl cache clean` before the next local lint run, and after an edit of a record or an owner file build `custom-gcl` again first (`golangci-lint custom` from the repository root): golangci-lint's cache does not key on those files, and CI starts with no cache.
 
@@ -38,6 +38,19 @@ PostgreSQL keeps an object's owner through a rename, a move and a `create or rep
 Before each statement, each rule reads the object that a name resolves to in that migration's session, as PostgreSQL resolves it there, and that object's owner; an error PostgreSQL raises for a statement refuses the migration with PostgreSQL's message.
 A plain `create` of a relation, and the new name of a rename or a move, fail in PostgreSQL where a relation of any kind, an index or a sequence among them, holds the name in that schema; where none does, a new relation of `public` is the migration owner's unless a head entry, else a base entry, of any kind names it for another owner.
 A `create … if not exists` or a `create or replace` of a name that a relation holds is judged as a change of that relation, under its owner; `if not exists` then creates nothing.
+
+Each owner's role logs in and is not a superuser, and it has no `CREATEROLE`, `CREATEDB`, `REPLICATION` or `BYPASSRLS`.
+On another owner's table it holds only `SELECT`, `REFERENCES` and `TRIGGER`, and on another owner's sequence only `SELECT`, also for the ones a later migration makes.
+So PostgreSQL itself refuses a write of another owner's table on every path, stored code that no rule reads included, such as the triggers of a foreign key.
+The check reports that refusal in its own words, with the object, its owner and the migration's owner, and PostgreSQL's message after them.
+It never uses `SET ROLE`, which a migration could undo with `RESET ROLE`.
+`platform`'s migrations run as `platform`'s role too.
+
+A statement that the rules admit and that PostgreSQL refuses the migration's role only because the role does not own an object runs through one function of the check that a superuser owns.
+The function takes the statement and a one-time token, which the check wrote and committed before on a connection of its own.
+These statements are a drop, rename, comment or extension dependency of a trigger on another owner's table whose function the migration's owner owns, a change by its owner of a function with an execution role (see below), an `ALTER TABLE` that changes an owner among other subcommands, and, for `platform`, a `CREATE EXTENSION` of a version that is not trusted, a change of an extension that a superuser made and each statement of an event trigger.
+The check decides it from the statement and the catalog before the statement runs, never from a refusal, so a statement that PostgreSQL refused never runs again with a superuser's rights.
+A publication for all tables also needs a superuser; the rules refuse it for every owner.
 
 The check judges `ALTER … OWNER TO` against the object's current owner.
 A statement made only of owner changes does not run.
@@ -59,7 +72,7 @@ The check refuses `COPY … PROGRAM` before execution with `COPY PROGRAM is not 
 This applies in both directions, through called bodies and through constant `EXECUTE`.
 Other `COPY` statements keep their existing rules.
 `COPY FROM` checks the target table's owner.
-`COPY TO` adds no write target.
+`COPY TO` adds no write target; a `COPY TO` a server file fails in PostgreSQL, because no owner's role may write a server file, which could be the data file of another owner's table.
 
 An added migration may not change another owner's table, index, sequence, constraint, trigger, policy, partition or inheritance child, function, view, type or domain, or grant or revoke privileges on another owner's object; a schema, an extension, an event trigger and a default privilege belong to `platform`.
 An added migration creates and alters no domain and uses none, creates no base type, and creates no range type that names a `CANONICAL` or `SUBTYPE_DIFF` function; the check refuses each such statement, naming the domain or the type.
@@ -101,7 +114,7 @@ For a view or a materialized view it reads, that is its query, and the query of 
 For a table it writes, each child and partition the write reaches, and, for an update or a delete, each table a foreign key with `CASCADE`, `SET NULL` or `SET DEFAULT` reaches from it in turn, it is also each column default and generated column, each check constraint and default of its columns' domains, each rule's condition and action, and each trigger's `WHEN` condition.
 
 PostgreSQL also folds each immutable call with constant arguments of a table's partition-key expressions and its ancestors', its check constraints, its index expressions and predicates and its statistics expressions (`eval_const_expressions`) wherever it plans a query of the table or proves a constraint from its checks: it builds the partition key (`RelationBuildPartitionKey`), excludes the table from a plan or proves a constraint implied (`relation_excluded_by_constraints`, `ConstraintImpliedByRelConstraint`), reads the index's expressions (`RelationGetIndexExpressions`, `RelationGetIndexPredicate`) and plans with the table's statistics (`get_relation_statistics`).
-So the check reads each call of those texts, which a call whose arguments are columns can inline into one that folds, for each table a statement reads or writes, each child a read reaches without `ONLY`, and each table these statements reach:
+So the check reads each call of those texts, which a call whose arguments are columns can inline into one that folds, for each table a statement reads or writes, each child a read reaches without `ONLY`, and, for these statements, the tables named with each:
 
 - `ALTER TABLE` of a table, with its children without `ONLY`: `SET NOT NULL`, `ADD … NOT NULL` and `ADD PRIMARY KEY` prove the not-null constraint from the table's checks (`set_attnotnull`).
 
@@ -120,20 +133,27 @@ So the check reads each call of those texts, which a call whose arguments are co
 
 - `REINDEX` of a table or of an index (`reindex_relation`, `reindex_index`) and `CLUSTER` (`cluster_rel`), with the table's partitions, and `REFRESH MATERIALIZED VIEW` for the view's indexes (`ExecRefreshMatView`): as for an `ALTER TABLE` that rewrites the table.
 
-The other statements that scan rows evaluate only what their own text holds, whose calls are the statement's, or nothing the rules refuse.
-They are a new check, not-null or primary-key constraint over the rows (`ATAddCheckNNConstraint`, `ATRewriteTable`), `CREATE INDEX` and a `UNIQUE`, `PRIMARY KEY` or `EXCLUDE` constraint (`DefineIndex`), a default that `ADD COLUMN` stores as the missing value (`ATExecAddColumn`) and a partition bound (`transformPartitionBound`).
-A virtual generated column that a check or a not-null constraint expands (`expand_generated_columns_in_expr`, `ExecRelGenVirtualNotNull`) calls only built-in immutable functions, since PostgreSQL refuses any other (`check_virtual_generated_security`), and `TRUNCATE` rebuilds the indexes of an empty table (`ExecuteTruncateGuts`).
-The check refuses the rest by their rules: `VACUUM FULL` (`cluster_rel`) and `ANALYZE` (`compute_index_stats`, `BuildRelationExtStatistics`) have no rule, and `ALTER DOMAIN … ADD CONSTRAINT` or `VALIDATE CONSTRAINT` (`validateDomainCheckConstraint`, `validateDomainNotNullConstraint`) is refused with every domain.
+The check refuses `VACUUM FULL` (`cluster_rel`) and `ANALYZE` (`compute_index_stats`, `BuildRelationExtStatistics`), which have no rule, and `ALTER DOMAIN … ADD CONSTRAINT` or `VALIDATE CONSTRAINT` (`validateDomainCheckConstraint`, `validateDomainNotNullConstraint`) with every domain.
+This list is not every place where PostgreSQL runs a stored text: a foreign key's own triggers plan the other table of the key at a plain `INSERT`, `UPDATE` or `DELETE` (`RI_FKey_check`, `ri_restrict`), and `CREATE INDEX` on a partitioned table reads the partition key of each partition it recurses into (`DefineIndex`).
+The reads above give the rules' refusal for the forms they name; for the rest, a write of another owner's table from such a text fails in PostgreSQL, because the migration's role may not write that table, and the check refuses the migration with PostgreSQL's message.
 
 The check judges a view's query, a rule's action, a policy and each expression by the migration's rules, so each call they make is a call of the statement, and the body rules above read those calls as the command's.
 So a block that reads a view whose query calls `set_config`, or fills a default that calls it, and then runs another command is refused.
 A relation of `pg_catalog`, of `information_schema` or of an extension keeps the rules of a built-in: the check reads nothing it runs.
-The function of a trigger of a written table that another owner owns runs as that owner, and passes when everything its body changes belongs to the function's owner.
+Each trigger function runs with its owner's rights on the scratch database, since the check makes it `SECURITY DEFINER`, and passes when everything its body changes belongs to the function's owner.
 So `events_session_title`, which `agents` owns and which writes `session_titles`, passes when `platform` writes `events`.
 It may also write another owner's table that the function's line of `internal/dispatch/tables/baseline/functions.txt` lists in both the base commit and the head, so a pull request cannot add a line to admit its own migration's write.
+On the scratch database such a function belongs to an execution role of its own, a member of its owner's role that also holds the writes its lines name and that no login role is a member of, and every rule reads that role as the function's owner.
 A body a migration stores reads the triggers of each table its writes reach, including through a foreign-key action, again at the file's end.
 These triggers are judged under the same function-owner and baseline rules.
 The check refuses, by its name, a schema function it reaches this way whose body is in a language other than SQL and PL/pgSQL.
+
+A body that can run after the migration is judged as it will resolve there: a function's body, and each function body that a stored text reaches (a partition key, an index expression, a check, a default, a statistics expression, a view, a policy, a rule or a trigger).
+Its relation names resolve as they do outside the migration's session: the temporary schema is left out, also where the function's own `SET search_path` lists `pg_temp` first, and a name qualified with it is refused.
+A body with no `SET search_path` of its own is judged under the caller's path and again under `public`, the path a session of the runner resets to.
+The check judges each body that a migration stores when it stores it, and again at the end of the file, as the file left the names it reads.
+Such a body may call no function of `pg_temp`, which no later session holds.
+A function of `pg_temp` and a `DO` block run only in the migration's session, so their names keep the session's resolution.
 
 It refuses a call from a stored body to a function of which a later added migration of the pull request creates, replaces, renames to or moves into `public` an overload, since a database may run that migration before the body's first call.
 A stored body that no function holds once the file has run, because the file dropped or replaced its function, runs nothing later, so the check reads none of its calls; a body that some function still holds, under any name, is read.
@@ -164,7 +184,7 @@ For a `one-time` lifecycle, set `retire` to the condition that must hold before 
 CI also lints each added migration with Squawk, as described below.
 Put each `-- squawk-ignore` at the affected statement, not at file scope; the owner check rejects `-- squawk-ignore-file`.
 For `ban-drop-column`, `ban-drop-table`, `renaming-column`, `renaming-table` or `changing-column-type`, put `-- contract: legion-envoy-v<major>.<minor>.<patch>` on the line immediately before the `-- squawk-ignore`.
-Choose a release that works without the old schema: `origin` must list its tag, and the tag must be `legion-envoy-v30.11.0` or a later release descended from it.
+Choose a release that works without the old schema: `origin` must list its tag, and the tag must name a release at or above `legion-envoy-v30.11.0`.
 The tag must also be an ancestor of CI's comparison base, which is the branch's merge base with `main` by default on a manually started branch run.
 The `dispatch-two-builds` job runs a separate Go two-build test leg pairing this change with each distinct contract release and requires every leg to pass.
 
@@ -522,8 +542,7 @@ With no visible queued row for the project, the step writes nothing.
 
 - Another writer changed the totals row's `refreshed_at`.
 
-Document removal deletes its `document_search` row and its queued rows through `artifactRemovalClears` in `api/artifact_removal.go`.
-No trigger queues that document deletion.
+Deleting a document marks it deleted and deletes no row of it, `document_search`'s included (`deleteArtifactAs` in `api/artifact_removal.go`), so no trigger queues a change for it.
 At the end of the refresh pass, `searchTermQueueSweep` deletes queued rows that no project's step can apply.
 The sweep uses one statement.
 

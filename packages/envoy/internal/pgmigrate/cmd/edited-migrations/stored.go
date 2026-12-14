@@ -484,9 +484,8 @@ type scannedTable struct {
 }
 
 // rebuiltTables reads each table whose stored expressions node evaluates over existing rows, or
-// folds as it plans or proves a constraint (storedSource.folded). The list is PostgreSQL 18's: each
-// statement of src/backend/commands that scans the rows of a table or of its partitions and
-// evaluates an expression over them, or folds a table's stored texts, by the function that does it.
+// folds as it plans or proves a constraint (storedSource.folded), for these statements of PostgreSQL
+// 18's src/backend/commands, each by the function that scans the rows or folds the texts:
 //   - ALTER TABLE of a table, with each child it reaches without ONLY: the table's folded texts, since
 //     SET NOT NULL, ADD … NOT NULL and ADD PRIMARY KEY prove the not-null constraint from its checks
 //     (set_attnotnull, NotNullImpliedByRelConstraints): reachFold.
@@ -526,18 +525,15 @@ type scannedTable struct {
 //     (cluster_rel), with the table's partitions, and REFRESH MATERIALIZED VIEW, whose indexes it
 //     rebuilds (ExecRefreshMatView): reachRebuild.
 //
-// These evaluate only what the statement's text holds, whose calls are its own, or stored texts that
-// call nothing the rules refuse: a new check, not-null or primary-key constraint over the rows
-// (ATAddCheckNNConstraint, ATRewriteTable), CREATE INDEX and a UNIQUE, PRIMARY KEY or EXCLUDE
-// constraint (DefineIndex), a default that ADD COLUMN stores as the missing value (ATExecAddColumn) and
-// a partition bound (transformPartitionBound); a virtual generated column, which a check or a not-null
-// constraint expands (expand_generated_columns_in_expr, ExecRelGenVirtualNotNull), and which PostgreSQL
-// restricts to built-in immutable functions (heap.c, check_virtual_generated_security); and TRUNCATE,
-// which rebuilds the indexes of an empty table (ExecuteTruncateGuts). A query that reads a table plans
-// it and each child it reaches (readRelations). The check refuses the rest by their rules: VACUUM FULL
-// (cluster_rel) and ANALYZE (compute_index_stats, BuildRelationExtStatistics) have no rule, and ALTER
-// DOMAIN … ADD or VALIDATE CONSTRAINT (validateDomainCheckConstraint, validateDomainNotNullConstraint)
-// is refused with every domain.
+// The check refuses VACUUM FULL (cluster_rel) and ANALYZE (compute_index_stats,
+// BuildRelationExtStatistics), which have no rule, and ALTER DOMAIN … ADD or VALIDATE CONSTRAINT
+// (validateDomainCheckConstraint, validateDomainNotNullConstraint) with every domain. A query that
+// reads a table plans it and each child it reaches (readRelations). The list is not every place
+// PostgreSQL runs a stored text: a foreign key's own triggers plan the other table of the key at a
+// plain INSERT, UPDATE or DELETE (RI_FKey_check, ri_restrict), and CREATE INDEX on a partitioned table
+// reads the partition key of each partition it recurses into (DefineIndex). These reads give the
+// rules' refusal for the forms they name; the file's role, which may write no other owner's table
+// (grantReads), refuses a write from the rest.
 func (w *writeReader) rebuiltTables(node proto.Message) ([]scannedTable, error) {
 	switch n := node.(type) {
 	case *pg.AlterTableStmt:

@@ -1,0 +1,210 @@
+package main
+
+import (
+	"context"
+	"maps"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/tables"
+)
+
+// roleRow is one file that judgeAsOwnersRole runs on a run of base, with the refusal it must hold
+// ("" where the file passes), and the table whose sentinel rows an earlier file of its owner writes
+// and the file must leave as they were ("" for none).
+type roleRow struct {
+	name, sql, refusal string
+	sentinels, owner   string
+}
+
+// judgeAsOwnersRole runs each row on a run of its own, as the check runs an added file, once over an
+// empty sentinel table and once over the sentinel rows 41 and 42 that an earlier file of the table's
+// owner writes, and reads the table after the check before the run ends. The files are
+// non-transactional, so a statement that ran before the refusal keeps what it wrote, and the
+// sentinel rows show whether the refused write ran.
+func judgeAsOwnersRole(t *testing.T, base []string, records *tables.Set, rows []roleRow) {
+	t.Helper()
+	ctx := context.Background()
+	template, err := scratch.template(ctx, loadTestMigrations(t, map[string]string{"0001_base.up.sql": strings.Join(base, "\n")}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			for _, sentinel := range []bool{false, true} {
+				if sentinel && row.sentinels == "" {
+					continue
+				}
+				name := "empty"
+				if sentinel {
+					name = "sentinels"
+				}
+				t.Run(name, func(t *testing.T) {
+					run, err := scratch.newRun(ctx, template, slices.Collect(maps.Keys(records.Owners)))
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer func() {
+						if err := run.close(); err != nil {
+							t.Error(err)
+						}
+					}()
+					if err := run.markBase(ctx, records, records); err != nil {
+						t.Fatal(err)
+					}
+					if err := run.giveExecutionRoles(ctx, treeBaselines); err != nil {
+						t.Fatal(err)
+					}
+					var want []int32
+					if sentinel {
+						owner := records.Records[row.sentinels].Owner
+						if err := judgeNonTransactional(t, ctx, run, records, "20000000000000_sentinels.up.sql",
+							"-- owner: "+owner+"\ninsert into public."+row.sentinels+" (id) values (41), (42);"); err != nil {
+							t.Fatalf("earlier %s file: %v", owner, err)
+						}
+						want = []int32{41, 42}
+					}
+					owner := row.owner
+					if owner == "" {
+						owner = "issues"
+					}
+					err = judgeNonTransactional(t, ctx, run, records, testFile, "-- owner: "+owner+"\n"+row.sql)
+					switch {
+					case row.refusal == "" && err != nil:
+						t.Errorf("valid file refused: %v", err)
+					case row.refusal != "" && (err == nil || !strings.Contains(err.Error(), row.refusal)):
+						t.Errorf("refusal = %v, want %q", err, row.refusal)
+					}
+					if !sentinel {
+						return
+					}
+					conn, err := pgx.Connect(ctx, run.url)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer conn.Close(ctx)
+					var got []int32
+					if err := conn.QueryRow(ctx, "select coalesce(array_agg(id order by id), '{}') from public."+row.sentinels).Scan(&got); err != nil {
+						t.Fatal(err)
+					}
+					if !slices.Equal(got, want) {
+						t.Errorf("public.%s after the check = %v, want unchanged rows %v", row.sentinels, got, want)
+					}
+				})
+			}
+		})
+	}
+}
+
+// The owner's role holds on another owner's table only SELECT, REFERENCES and TRIGGER, so
+// PostgreSQL refuses a write of it on a path the rules do not read: a temporary view made after the
+// body under the name the body writes; a called function replaced to call another owner's writer,
+// run by a statement that folds a partition key, and then replaced back; and a block that writes a
+// temporary view over another owner's table. A rename followed by a new relation under the name the
+// body writes is refused by the rules where the body is read as it resolves. In each, the other
+// owner's rows stay as they were.
+func TestAWriteOfAnotherOwnersTableIsRefusedOnEveryPath(t *testing.T) {
+	t.Parallel()
+	all := loadTestRecords(t)
+	records := recordSet(all, map[string]string{versionTable: "platform", "issues": "issues", "events": "platform", "delivery_changes": "deploys"})
+	records.FunctionOwners["delivery_changes_drain"] = "deploys"
+	base := []string{
+		"create table issues (id int); create table events (id int); create table delivery_changes (id int);",
+		"create function delivery_changes_drain(n int) returns int language sql as $$ with d as (delete from public.delivery_changes returning 1) select count(*)::int from d $$;",
+	}
+	const box = `create table public.issues_box (id int);
+		create function public.issues_clear() returns void language sql as $$ delete from issues_box $$;
+		`
+	judgeAsOwnersRole(t, base, records, []roleRow{
+		{name: "a temporary view made after the body, under the name the body uses", sentinels: "events",
+			sql: box + `create temp view issues_box as select * from public.events;
+				select public.issues_clear();`,
+			refusal: `owner "issues" cannot write or alter table "events", owned by "platform"`},
+		{name: "a rename followed by a new relation under the same name", sentinels: "events",
+			sql: box + `alter table public.issues_box rename to issues_box_old;
+				create view public.issues_box as select * from public.events;
+				select public.issues_clear();`,
+			refusal: `view "issues_box"`},
+		{name: "a called function replaced to call another owner's writer and then replaced back", sentinels: "delivery_changes",
+			sql: `create function public.issues_inner() returns int language sql as $$ select 1 $$;
+				create function public.issues_imm(anyelement) returns int language sql immutable as $$ select public.issues_inner() $$;
+				create table public.issues_p (id int) partition by range ((id + public.issues_imm(0)));
+				create or replace function public.issues_inner() returns int language sql as $$ select public.delivery_changes_drain(1) $$;
+				create index issues_p_i on public.issues_p (id);
+				create or replace function public.issues_inner() returns int language sql as $$ select 1 $$;`,
+			refusal: `owner "issues" cannot write or alter table "delivery_changes", owned by "deploys"`},
+		{name: "a block that writes a temporary view over another owner's table", sentinels: "events",
+			sql:     `do $$ begin create temp view issues as select * from public.events; delete from issues; end $$;`,
+			refusal: `owner "issues" cannot write or alter table "events", owned by "platform"`},
+		{name: "the owner's own write through its own function passes", sentinels: "events",
+			sql: box + `select public.issues_clear();`},
+	})
+}
+
+// A body that runs after the file is read as it will resolve there: at the end of the file, a body
+// whose table the file dropped and gave its name to a view over another owner's table is refused,
+// where no statement of the file calls it. So is a body of search's, the owner of a function the
+// baseline lets write graph's table, that writes that table while a temporary table holds its name:
+// the baseline admits that one function, through its execution role, and no write of search's role.
+func TestABodyIsJudgedAsItResolvesAfterTheFile(t *testing.T) {
+	t.Parallel()
+	all := loadTestRecords(t)
+	records := recordSet(all, map[string]string{versionTable: "platform", "issues": "issues", "events": "platform",
+		"messages": "posts", "question_owner_revisions": "graph"})
+	records.FunctionOwners["messages_search_items_queue"] = "search"
+	base := []string{
+		"create table issues (id int); create table events (id int); create table messages (id int); create table question_owner_revisions (id int);",
+		"create function messages_search_items_queue() returns trigger language plpgsql as $$ begin insert into public.question_owner_revisions (id) values (new.id); return new; end $$;",
+		"create trigger messages_search_items_queue after insert on messages for each row execute function messages_search_items_queue();",
+	}
+	judgeAsOwnersRole(t, base, records, []roleRow{
+		{name: "a drop followed by a new relation under the name a stored body writes", sentinels: "events",
+			sql: `create table public.issues_box (id int);
+				create function public.issues_clear() returns void language sql as $$ delete from issues_box $$;
+				drop table public.issues_box;
+				create view public.issues_box as select * from public.events;`,
+			refusal: `view "issues_box"`},
+		{name: "a temporary table under the name of a table the baseline lets another function write", owner: "search", sentinels: "question_owner_revisions",
+			sql: `create temp table question_owner_revisions (id int);
+				create function public.search_clear() returns int language sql as $$ with d as (delete from question_owner_revisions returning 1) select 1 $$;
+				create function public.search_imm(anyelement) returns int language sql immutable as $$ select public.search_clear() $$;
+				create table public.search_p (id int) partition by range ((id + public.search_imm(0)));
+				drop table pg_temp.question_owner_revisions;
+				create index search_p_i on public.search_p (id);
+				create temp table question_owner_revisions (id int);`,
+			refusal: `owner "search" cannot write or alter table "question_owner_revisions", owned by "graph"`},
+	})
+}
+
+// The roles keep what the rules admit: a trigger function of another owner runs with its owner's
+// rights, so platform's write of events fires agents' events_session_title, which writes agents'
+// session_titles; and search changes the function its execution role owns through the run's token.
+func TestTheOwnersRolesRunWhatTheRulesAdmit(t *testing.T) {
+	t.Parallel()
+	all := loadTestRecords(t)
+	records := recordSet(all, map[string]string{versionTable: "platform", "events": "platform", "session_titles": "agents",
+		"messages": "posts", "question_owner_revisions": "graph"})
+	records.FunctionOwners["events_session_title"] = "agents"
+	records.FunctionOwners["messages_search_items_queue"] = "search"
+	base := []string{
+		"create table events (id int, actor jsonb, created_at timestamptz); create table session_titles (session_id text primary key, title text, titled_at timestamptz);",
+		`create function events_session_title() returns trigger language plpgsql as $$ begin
+			insert into session_titles (session_id, title, titled_at) values (new.actor->>'id', new.actor->'origin'->>'session_title', new.created_at)
+			on conflict (session_id) do update set title = excluded.title, titled_at = excluded.titled_at;
+			return null; end $$;`,
+		"create trigger events_session_title after insert on events for each row execute function events_session_title();",
+		"create table messages (id int); create table question_owner_revisions (id int);",
+		"create function messages_search_items_queue() returns trigger language plpgsql as $$ begin insert into public.question_owner_revisions (id) values (new.id); return new; end $$;",
+		"create trigger messages_search_items_queue after insert on messages for each row execute function messages_search_items_queue();",
+	}
+	judgeAsOwnersRole(t, base, records, []roleRow{
+		{name: "platform writes events, which fires agents' events_session_title", owner: "platform",
+			sql: `insert into public.events (id, actor, created_at) values (1, '{"id": "s1", "origin": {"session_title": "t"}}', now());`},
+		{name: "search changes the function its execution role owns", owner: "search",
+			sql: `alter function public.messages_search_items_queue() cost 101;`},
+		{name: "posts writes messages, which fires search's trigger function and its baseline write", owner: "posts",
+			sql: `insert into public.messages (id) values (1);`},
+	})
+}

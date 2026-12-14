@@ -77,10 +77,10 @@ func (r *scratchRun) login(owner string) (*pgx.ConnConfig, error) {
 
 // grantReads gives each owner's role what PostgreSQL needs to run the statements the rules admit,
 // and no write of another owner's object: platform owns each schema of the database's objects, each
-// role may create in it, in the database (a schema or a publication of its own tables, which the
-// rules judge) and in its temporary schema, and PUBLIC holds SELECT, REFERENCES and TRIGGER on each
-// relation and SELECT on each sequence, now and, by each role's default privileges, for those a later
-// file makes. It runs on the superuser session that marks the base (markBase).
+// role may create in each schema, in the database (a schema or a publication of its own tables, which
+// the rules judge) and in its temporary schema, and PUBLIC holds SELECT, REFERENCES and TRIGGER on
+// each relation and SELECT on each sequence, now and, by each role's default privileges, for those a
+// later file makes. It runs on the superuser session that marks the base (markBase).
 func (s *session) grantReads() error {
 	rows, err := s.q().Query(s.ctx, `select pg_catalog.quote_ident(nspname) from pg_catalog.pg_namespace where oid in (`+userNamespacesSQL+`) and nspname !~ '^pg_temp_' order by nspname`)
 	if err != nil {
@@ -93,7 +93,9 @@ func (s *session) grantReads() error {
 	var grants strings.Builder
 	fmt.Fprintf(&grants, "grant create, temporary on database %s to public;\n", pgx.Identifier{s.run.database}.Sanitize())
 	for _, schema := range schemas {
-		fmt.Fprintf(&grants, "alter schema %s owner to %s;\n", schema, pgx.Identifier{s.run.roles["platform"]}.Sanitize())
+		if platform := s.run.roles["platform"]; platform != "" {
+			fmt.Fprintf(&grants, "alter schema %s owner to %s;\n", schema, pgx.Identifier{platform}.Sanitize())
+		}
 		fmt.Fprintf(&grants, "grant usage, create on schema %s to public;\n", schema)
 		fmt.Fprintf(&grants, "grant select, references, trigger on all tables in schema %s to public;\n", schema)
 		fmt.Fprintf(&grants, "grant select on all sequences in schema %s to public;\n", schema)
@@ -101,12 +103,18 @@ func (s *session) grantReads() error {
 	roles := []string{"current_user"}
 	for _, owner := range slices.Sorted(maps.Keys(s.run.roles)) {
 		if owner != unowned {
-			roles = append(roles, pgx.Identifier{s.run.roles[owner]}.Sanitize())
+			role := pgx.Identifier{s.run.roles[owner]}.Sanitize()
+			roles = append(roles, role)
+			// The rules admit a COPY from a server file, which a role that is no superuser runs only
+			// with pg_read_server_files. No role may write a server file (pg_write_server_files):
+			// it could write the data file of another owner's table, which no privilege guards.
+			fmt.Fprintf(&grants, "grant pg_read_server_files to %s;\n", role)
 		}
 	}
 	for _, role := range roles {
 		fmt.Fprintf(&grants, "alter default privileges for role %s grant select, references, trigger on tables to public;\n", role)
 		fmt.Fprintf(&grants, "alter default privileges for role %s grant select on sequences to public;\n", role)
+		fmt.Fprintf(&grants, "alter default privileges for role %s grant usage, create on schemas to public;\n", role)
 	}
 	if _, err := s.q().Exec(s.ctx, grants.String(), pgx.QueryExecModeSimpleProtocol); err != nil {
 		return fmt.Errorf("grant the owners' reads: %w", err)
