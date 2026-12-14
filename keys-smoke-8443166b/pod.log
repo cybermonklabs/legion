@@ -1,0 +1,28 @@
+legion-remote-test: 05:53:31Z +0s ref 8443166bacb002abb3f6103cb5410c693c9e14f0, run 20261214T055107Z-8443166bacb0-95d6, class build, image ghcr.io/cybermonklabs/legion/ci@sha256:d15919acf0e615bea3638d3ba0ccbfbf66cfeb316842f4aa4de47e2cc464ef82, 7 CPUs visible, kernel 4.19.0-gvisor, AppArmor none
+legion-remote-test: 05:53:31Z +0s browser image: apt-get skipped to preserve its browser host packages
+legion-remote-test: 05:53:31Z +0s browser image: keeping Node v26.13.0, browsers at /ms-playwright and PostgreSQL binaries at /usr/lib/postgresql/18/bin
+go version go1.27.3 linux/amd64
+legion-remote-test: 05:53:33Z +2s toolchain: go1.27.3, bun 1.4.4, node v26.13.0, npm 11.20.0, git version 2.43.0, jj 0.46.0-sami.20261209-063922-c3e850bd1a43e06b73f9117ab4041de5d3b81b46; optional tmux, zsh and stress-ng are not supplied by browser mode
+legion-remote-test: 05:54:02Z +31s checked out 8443166bacb002abb3f6103cb5410c693c9e14f0 fix(dispatch): seed the reading census with base readers and claim its harness
+legion-remote-test: 05:54:02Z +31s input keys.tar.gz object linux/LINUX-3830/keys-smoke-20261214T055058Z/keys.tar.gz generation 1797227460321520 size 35120 sha256 ce19542a23b086df9728bb2fc63839e0c21e6573aa9952564e43e54bca502922
+legion-remote-test: 05:54:03Z +32s input keys-smoke.sh object linux/LINUX-3830/keys-smoke-20261214T055058Z/keys-smoke.sh generation 1797227464347259 size 1836 sha256 487766a6402e4af191ca221134b6b19ca87c189f8efd7f685db93e7e4c4b8f5b
+legion-remote-test: 05:54:03Z +32s services: PostgreSQL 18.6 (Debian 18.6-1.pgdg12+2), max_connections 1000, shared_preload_libraries [pg_textsearch], nats-server 2.15.3 with JetStream
+legion-remote-test: 05:54:09Z +38s go cache: restored gs://theorem-build-io/out/legion/gocache/go1.27.3/sh.tar.gz, generation 1797227492387058: 116825809 compressed bytes, 2627 entries, in 6 s; expired test results and refreshed trim.txt
+legion-remote-test: 05:54:09Z +38s --store-key: /work/bin/rt-store (RT_STORE) stores under gs://theorem-build-io/out/legion/scored/20261214T055107Z-8443166bacb0-95d6/, which holds 0 names; uid 1000 listed it
+legion-remote-test: 05:54:09Z +38s setup done: since the pod started its network received 277385038 bytes and sent 484922 bytes, every interface but lo
+legion-remote-test: 05:54:09Z +38s running in . as uid 1000: bash "$RT_INPUTS/keys-smoke.sh"
+legion-remote-test: the test command runs on CPUs 0-6
+2026-12-14T05:54:10Z head=8443166bacb002abb3f6103cb5410c693c9e14f0
+2026-12-14T05:54:10Z refusal wrong-mode exit 64
+2026-12-14T05:54:10Z refusal no-mode exit 64
+2026-12-14T05:54:10Z refusal extra-args exit 64
+2026-12-14T05:54:10Z refusal empty-grep exit 64
+2026-12-14T05:54:40Z llvm ready
+2026-12-14T05:58:46Z candidate filtered smoke exit 0
+legion-remote-test: 05:58:46Z +315s the test command exited 0
+legion-remote-test: 05:58:46Z +315s --artifacts: /work/tmp/keys-out packed, 421084 bytes, sha256 a0a12c5f9fe92d218b50fac8e7b48cf86f164e8c04b7e698ea0cbfb9460f27e3
+legion-remote-test: 05:58:47Z +316s --artifacts: stored as gs://theorem-build-io/out/legion/20261214T055107Z-8443166bacb0-95d6/artifacts.tar.gz
+legion-remote-test: usage: 277 s, mean 3.04 cores, busiest minute 5.99 cores, memory peak 3.25 GiB (the gVisor sandbox cgroup), PostgreSQL data peak 0.04 GiB
+legion-remote-test: 05:58:49Z +318s disk: /work/src 2.4G, /work/gopath 1.2G, /work/gocache 1.6G, /work/tmp 535M, /work/home 81K, /work/cache 224K, 
+legion-remote-test: 05:59:07Z +336s go cache: not stored: gs://theorem-build-io/out/legion/gocache/go1.27.3/sh.tar.gz no longer matches generation 1797227492387058; a prior upload attempt may already have succeeded
+LEGION_REMOTE_TEST_EXIT=0
