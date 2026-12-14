@@ -229,6 +229,13 @@ func runPlanRows(t *testing.T, f *planFixture, rows []planRow) []string {
 			}
 			for i, statement := range statements {
 				pgplan.Require(t, row.keys[min(i, len(row.keys)-1)], statement, "claims", row.bounds[i])
+				if row.bounds[i].SeqRows == 0 && len(row.bounds[i].Scans) > 0 {
+					for _, measured := range statement.Measured {
+						if len(pgplan.IndexScans(t, measured.Plan, "claims")) == 0 {
+							t.Errorf("%s: %s plan has no claims index scan", row.keys[min(i, len(row.keys)-1)], measured.Form)
+						}
+					}
+				}
 			}
 		})
 	}
@@ -264,9 +271,8 @@ func readInventory(t *testing.T) []inventoryLine {
 	return lines
 }
 
-// storeInventory is the keys of the inventory's internal/store lines, in the file's order, but a
-// migration's: the send of a migrations.Migration's SQL is no read at run time, which no plan row
-// holds (internal/textcheck's TestTheWalkListsAMigrationOfTheEmbeddedList).
+// storeInventory is the keys of the inventory's internal/store lines, in the file's order,
+// excluding migration sends, which are not runtime reads.
 func storeInventory(t *testing.T) []string {
 	t.Helper()
 	var keys []string

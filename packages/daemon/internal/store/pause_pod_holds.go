@@ -425,8 +425,6 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 	// The unique open-hold index orders issues within a project. Keyset probes keep
 	// PostgreSQL from scanning other projects' open holds when its estimates are wrong.
 	// An ended hold older than since is needed only when its own pause has a late or owed resume.
-	// ofIssues follows each `where h.project = $1`: internal/textcheck's
-	// TestTheClaimsMatcherNamesEachStatementAsItIsSent sends the issue-set form built that way.
 	candidates := `with recursive standing_holds as (
 		(select h.issue, h.id from project_pause_pod_holds h
 			where h.project = $1` + ofIssues + ` and h.ended_at is null order by h.issue limit 1)

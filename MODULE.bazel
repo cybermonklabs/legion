@@ -58,10 +58,9 @@ go_deps.gazelle_override(
     path = "github.com/pulumi/appdash",
 )
 
-# pg_query_go's root package holds libpg_query's generated parse-tree types, which
-# internal/pgmigrate reads, and, in pg_query.go (built only with cgo), the Scan and Parse that call
-# the cgo parser in its parser package, which the claims walk (packages/daemon/internal/textcheck/
-# claimwalk) uses. parser.go names its include tree with a relative `#cgo CFLAGS: -Iinclude`, which
+# pg_query_go's root package holds libpg_query's generated parse-tree types,
+# which internal/pgmigrate reads. parser.go names its include tree with a
+# relative `#cgo CFLAGS: -Iinclude`, which
 # a compile in an external repository cannot find, so the rule Gazelle writes for the package finds
 # no pg_query.h. Gazelle skips parser/, and the patch writes parser/BUILD.bazel: the package's
 # cgo go_library and a cc_library of its include tree, headers and the .c files that other C files
