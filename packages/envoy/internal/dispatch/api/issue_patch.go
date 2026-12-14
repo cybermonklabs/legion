@@ -438,6 +438,11 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		if err := s.refuseP0BeforeSettlement(ctx, call.writer, key, p0); err != nil {
 			return issueWriteResult{}, err
 		}
+		if parentProvided && parent == nil && detachNeedsController(call.writer) {
+			if err := s.refuseDetachBeforeSettlement(ctx, call.writer, key); err != nil {
+				return issueWriteResult{}, err
+			}
+		}
 		// Before the transaction, which settlement's own would queue behind on the issue's owner
 		// lock.
 		s.settleIssueBeforeClose(call.outliving, key)
@@ -645,6 +650,16 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		others := input.Title != nil || input.Labels != nil || input.LabelsAdd != nil || priorityProvided || input.Route != nil || addsLink || assigneeProvided || parentProvided || waitsProvided || changesBlockers || input.Advances != nil || repoProvided || dueDateProvided
 		if others || (input.Status != nil && !reopening) || (input.Status == nil && input.Rank == nil && !componentsProvided && input.ExternalLinks == nil && call.gates == nil) {
 			return issueWriteResult{}, errorf(apicode.IssueClosed, "issue is closed")
+		}
+	}
+	if parentProvided && parent == nil && before.Parent != nil && detachNeedsController(call.writer) {
+		// The share lock keeps the controller's binding until this write commits.
+		authorized, err := detachAuthorized(ctx, tx, call.writer, controllerP0Select+` for share`, before.Project)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		if !authorized {
+			return issueWriteResult{}, detachRefusal(fmt.Sprintf("%s stays under %s", key, *before.Parent))
 		}
 	}
 	// needs_add and needs_remove merge into the links the issue holds as this write read them

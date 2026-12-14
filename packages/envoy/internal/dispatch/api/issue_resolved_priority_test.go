@@ -930,16 +930,16 @@ func TestAMoveOrAClearThatMakesWorkP0NeedsP0(t *testing.T) {
 	})
 }
 
-// TestADetachNeverNeedsP0 (R6): under the shared token, which holds no scope, a detach writes,
-// since taking away the issues above an issue only turns a priority it took from them into none. A
-// PATCH that sets no parent on M0 writes, and M0c keeps 0 from M0; the same on C writes, and C reads
-// none; and POST /api/v1/issues/{key}/status-change on B with done and unlink_children writes, M0 is
-// a root, and M0c keeps 0 from M0. A check by the root's priority, under which M0c goes from 1 to 0,
-// refuses the first and the third.
+// TestADetachNeverNeedsP0 (R6): under a personal token that holds person and not p0, a detach
+// writes, since taking away the issues above an issue only turns a priority it took from them into
+// none. A PATCH that sets no parent on M0 writes, and M0c keeps 0 from M0; the same on C writes,
+// and C reads none; and POST /api/v1/issues/{key}/status-change on B with done and unlink_children
+// writes, M0 is a root, and M0c keeps 0 from M0. A check by the root's priority, under which M0c
+// goes from 1 to 0, refuses the first and the third.
 func TestADetachNeverNeedsP0(t *testing.T) {
 	t.Parallel()
 	rig := newResolvedRig(t, testServerOptions{})
-	shared := rig.credential(t, legionSharedToken)
+	person := rig.credential(t, "a personal token holding person")
 	// detached fails unless key is a root and each issue reads as wants say.
 	detached := func(t *testing.T, seed resolvedSeed, key string, wants ...resolvedWant) {
 		t.Helper()
@@ -954,17 +954,17 @@ func TestADetachNeverNeedsP0(t *testing.T) {
 
 	t.Run("a PATCH that sets no parent on M0", func(t *testing.T) {
 		seed := rig.freshSeed(t)
-		requireTaken(t, "the detach of M0", shared.send(t, http.MethodPatch, "/api/v1/issues/"+seed.m0, map[string]any{"parent": nil}), http.StatusOK)
+		requireTaken(t, "the detach of M0", person.send(t, http.MethodPatch, "/api/v1/issues/"+seed.m0, map[string]any{"parent": nil}), http.StatusOK)
 		detached(t, seed, seed.m0, resolvedWant{key: seed.m0c, resolved: new(0), from: seed.m0})
 	})
 	t.Run("a PATCH that sets no parent on C", func(t *testing.T) {
 		seed := rig.freshSeed(t)
-		requireTaken(t, "the detach of C", shared.send(t, http.MethodPatch, "/api/v1/issues/"+seed.c, map[string]any{"parent": nil}), http.StatusOK)
+		requireTaken(t, "the detach of C", person.send(t, http.MethodPatch, "/api/v1/issues/"+seed.c, map[string]any{"parent": nil}), http.StatusOK)
 		detached(t, seed, seed.c, resolvedWant{key: seed.c})
 	})
 	t.Run("a status change of B to done with unlink_children", func(t *testing.T) {
 		seed := rig.freshSeed(t)
-		requireTaken(t, "the status change of B", shared.send(t, http.MethodPost, legionStatusChangePath(seed.b), map[string]any{
+		requireTaken(t, "the status change of B", person.send(t, http.MethodPost, legionStatusChangePath(seed.b), map[string]any{
 			"status": "done", "unlink_children": true,
 		}), http.StatusOK)
 		detached(t, seed, seed.m0, resolvedWant{key: seed.m0c, resolved: new(0), from: seed.m0})

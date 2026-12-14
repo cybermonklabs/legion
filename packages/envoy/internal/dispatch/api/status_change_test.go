@@ -511,15 +511,15 @@ func TestAScopedStatusChangeMovesAnAncestorOfAnotherProject(t *testing.T) {
 }
 
 // TestAScopedStatusChangeWritesADescendantOfAnotherProject: a child may be an issue of another
-// project, so include_children can move, and unlink_children can unlink, an issue below the
-// caller's own of a project other than the one its credential names. A credential scoped to ALPHA
-// writes each object of another project that a credential naming no project may write, so its
-// status change of its own ALPHA parent writes the BETA child under it: include_children out of
-// work moves the child before the parent, include_children into work moves it after the parent,
-// and unlink_children leaves it with no parent. Each case files a parent and a child of its own,
-// so no case starts from another's write. Each dry run answers the call's changes and writes
-// nothing - no status or parent moved, no event appended and no comment left on either issue -
-// and each call answers the same changes, and a read of the child answers what the call wrote.
+// project, so include_children can move an issue below the caller's own of a project other than
+// the one its credential names. A credential scoped to ALPHA writes each object of another project
+// that a credential naming no project may write, so its status change of its own ALPHA parent
+// writes the BETA child under it: include_children out of work moves the child before the parent,
+// and include_children into work moves it after the parent. Each case files a parent and a child
+// of its own, so no case starts from another's write. Each dry run answers the call's changes and
+// writes nothing - no status or parent moved, no event appended and no comment left on either
+// issue - and each call answers the same changes, and a read of the child answers what the call
+// wrote.
 func TestAScopedStatusChangeWritesADescendantOfAnotherProject(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{})
@@ -616,23 +616,6 @@ func TestAScopedStatusChangeWritesADescendantOfAnotherProject(t *testing.T) {
 			wantChange{child, "todo", named, seq[child], seq[child] + 2},
 		))
 		ruleRig{database: rig.database}.requireIssue(t, child, "todo", named)
-	})
-
-	t.Run("unlink_children leaves the child with no parent", func(t *testing.T) {
-		named, child := family(t, "Closed without its child", true)
-		seq := issueLastSeqs(t, rig.database, named, child)
-		label := "a scoped unlink_children unlinking a child of another project"
-		body := map[string]any{"status": "done", optionUnlinkChildren: true}
-		dryRun(t, label, named, child, body, map[string]any{
-			"issue":   wantChange{named, "in_progress", "", 0, seq[named]}.issue(),
-			"changed": entries([]wantChange{{child, "in_progress", "", seq[child], -1}, {named, "done", "", seq[named], -1}}),
-		})
-		requireStatusChange(t, label, scoped(t, named, body), http.StatusOK, wantAnswer(
-			wantChange{named, "done", "", seq[named] + 1, seq[named] + 2},
-			wantChange{child, "in_progress", "", seq[child], seq[child] + 2},
-			wantChange{named, "done", "", seq[named] + 1, seq[named] + 2},
-		))
-		ruleRig{database: rig.database}.requireIssue(t, child, "in_progress", "")
 	})
 }
 

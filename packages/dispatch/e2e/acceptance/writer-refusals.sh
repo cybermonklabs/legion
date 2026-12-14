@@ -53,13 +53,16 @@
 #                                                              refusal row (plus suggestion
 #                                                              accept/reject/state) is driven or excluded, and
 #                                                              every spec-driven route passed in this run
-#   tree        c-tree: six rows on a fresh labelled tree as `ses-other`:
+#   tree        c-tree: six rows on a fresh labelled tree as `ses-other`, four writes it makes and the
+#               two detaches it is refused, 403 DETACH_NOT_PERMITTED (person) with each issue's
+#               status, parent and last_seq as they were:
 #                 create-under-root                     POST /api/v1/issues and POST /api/v2/issues under root
 #                 move-unlabelled-under-root            PATCH /api/v1/issues/{u} parent -> root
 #                 move-child-under-sibling              PATCH /api/v1/issues/{c1} parent -> c2
-#                 move-child-to-root                    PATCH /api/v1/issues/{c} parent -> null
+#                 move-child-to-root                    PATCH /api/v1/issues/{c} parent -> null: refused
 #                 remove-legion-label                   PATCH /api/v1/issues/{root} labels -> []
-#                 close-root-unlink-children            POST /api/v1/issues/{root}/status-change unlink_children
+#                 close-root-unlink-children            POST /api/v1/issues/{root}/status-change unlink_children:
+#                                                       refused
 #   person-scope
 #               c-person-scope: each row from its own starting state on a fresh unmarked tree; the
 #               shared bearer naming `ses-other` (each read-back records ses-other), and each
@@ -144,6 +147,15 @@
 #                 p0-child                              POST /api/v1/issues with no priority under a
 #                                                       P0 parent: ses-other 403 (p0); the parent's
 #                                                       architect ses-architect
+#                 detach                                PATCH /api/v1/issues/{c} parent -> null: the
+#                                                       shared bearer 403 DETACH_NOT_PERMITTED
+#                                                       (person), the child still under its root;
+#                                                       alice's cookie, the child a root
+#                 unlink-children                       POST /api/v1/issues/{root}/status-change done
+#                                                       with unlink_children: the shared bearer 403
+#                                                       DETACH_NOT_PERMITTED (person), root open and
+#                                                       child under it; alice's cookie, root done and
+#                                                       child a root
 #                 rebuild                               POST /api/v1/artifacts/{id}/rebuild of a
 #                                                       document that does not load: the shared
 #                                                       bearer 403 (person); alice's cookie
@@ -252,7 +264,8 @@ sections:
   close         close/reopen/status-change rows plus the parent-status-rule child run
   close-rule    parent-status-rule refusal check (DISPATCH_PARENT_STATUS_RULE=on)
   spec          spec.md and verification.md writes on /api/v1 and /api/v2 plus spec-inventory
-  tree          create, reparent, label removal and unlink_children on a labelled tree
+  tree          create, reparent and label removal on a labelled tree, and its detach and
+                unlink_children refused
   person-scope  rename, suggestion accept/reject and reopen by the shared token and its
                 commands, then by a person's own token
   own-post      own edits and deletes of comments and issue messages under three credentials,
@@ -1617,6 +1630,35 @@ run_spec() {
 
 # --- section: tree -------------------------------------------------------------------------------
 
+issue_states=""
+
+# read_issue_states KEY...: each KEY's status, parent and last_seq as GET /api/v1/issues/{key}
+# answers them, one KEY a line, into issue_states.
+read_issue_states() {
+  local key
+  issue_states=""
+  for key in "$@"; do
+    get "/api/v1/issues/${key}"
+    fixture_want_status 200 "read ${key}"
+    issue_states+="$(jq -r '"\(.key) \(.status) \(.parent // "-") \(.last_seq)"' "$work/body")"$'\n'
+  done
+}
+
+# detach_refused ROW BEFORE KEY...: the last answer refuses ses-other's detach 403
+# DETACH_NOT_PERMITTED under a challenge for person, and each KEY reads as BEFORE
+# (read_issue_states), so the refusal wrote nothing. Records ROW.
+detach_refused() {
+  local row="$1" before="$2" answered="$status"
+  shift 2
+  kept_refused "$row" 403 DETACH_NOT_PERMITTED person || return 0
+  read_issue_states "$@"
+  if [[ "$issue_states" != "$before" ]]; then
+    row_fail "$row" "$answered" "DETACH_WRITTEN" "the refused detach moved ${before} to ${issue_states}"
+    return 0
+  fi
+  row_pass "$row"
+}
+
 run_tree() {
   # 1. create an issue under the root (v1 and v2)
   local row="create-under-root"
@@ -1669,16 +1711,14 @@ run_tree() {
     row_pass "$row"
   fi
 
-  # 4. move a child out to no parent
+  # 4. move a child out to no parent: refused, since an agent session detaches no work
   row="move-child-to-root"
   make_tree 1
+  read_issue_states "$tree_root" "$tree_child"
+  local before_detach="$issue_states"
   send PATCH "/api/v1/issues/${tree_child}" "$(jq -cn --argjson a "$(actor_json)" \
     '{parent: null, actor: $a}')"
-  if [[ "$status" != "200" ]]; then
-    row_fail_http "$row"
-  elif check_issue_fields "$row" "$tree_child" "" '[]' "triage"; then
-    row_pass "$row"
-  fi
+  detach_refused "$row" "$before_detach" "$tree_root" "$tree_child"
 
   # 5. take the label `legion` off the root
   row="remove-legion-label"
@@ -1691,17 +1731,14 @@ run_tree() {
     row_pass "$row"
   fi
 
-  # 6. close the root with unlink_children, taking its open child out from under it
+  # 6. close the root with unlink_children: refused, nothing closed and nothing unlinked
   row="close-root-unlink-children"
   make_tree 1
+  read_issue_states "$tree_root" "$tree_child"
+  before_detach="$issue_states"
   send POST "/api/v1/issues/${tree_root}/status-change" "$(jq -cn --argjson a "$(actor_json)" \
     '{status: "done", unlink_children: true, actor: $a}')"
-  if [[ "$status" != "200" ]]; then
-    row_fail_http "$row"
-  elif check_issue_fields "$row" "$tree_root" "" '["legion"]' "done" &&
-       check_issue_fields "$row" "$tree_child" "" '[]' "triage"; then
-    row_pass "$row"
-  fi
+  detach_refused "$row" "$before_detach" "$tree_root" "$tree_child"
 }
 
 # --- section: person-scope -----------------------------------------------------------------------
@@ -2802,6 +2839,36 @@ kept_p0_child() {
   row_pass "$row"
 }
 
+# The detach pairs: ses-other on the shared bearer is refused 403 DETACH_NOT_PERMITTED naming the
+# person scope, since an agent session gives no work away, and alice's cookie makes the write.
+
+kept_detach() {
+  local row="detach"
+  make_unmarked_tree 1
+  send PATCH "/api/v1/issues/${tree_child}" "$(jq -cn --argjson a "$(actor_json)" '{parent: null, actor: $a}')"
+  kept_refused "$row" 403 DETACH_NOT_PERMITTED person || return 0
+  kept_holds "$row" "/api/v1/issues/${tree_child}" '.parent == $p' --arg p "$tree_root" || return 0
+  person_send PATCH "/api/v1/issues/${tree_child}" '{"parent":null}'
+  kept_admitted "$row" 200 || return 0
+  kept_holds "$row" "/api/v1/issues/${tree_child}" '.parent == null' || return 0
+  row_pass "$row"
+}
+
+kept_unlink_children() {
+  local row="unlink-children"
+  make_unmarked_tree 1
+  send POST "/api/v1/issues/${tree_root}/status-change" "$(jq -cn --argjson a "$(actor_json)" \
+    '{status: "done", unlink_children: true, actor: $a}')"
+  kept_refused "$row" 403 DETACH_NOT_PERMITTED person || return 0
+  kept_holds "$row" "/api/v1/issues/${tree_child}" '.parent == $p' --arg p "$tree_root" || return 0
+  kept_holds "$row" "/api/v1/issues/${tree_root}" '.status != "done"' || return 0
+  person_send POST "/api/v1/issues/${tree_root}/status-change" '{"status":"done","unlink_children":true}'
+  kept_admitted "$row" 200 || return 0
+  kept_holds "$row" "/api/v1/issues/${tree_child}" '.parent == null' || return 0
+  kept_holds "$row" "/api/v1/issues/${tree_root}" '.status == "done"' || return 0
+  row_pass "$row"
+}
+
 # not-author-KIND: ses-intruder's edit of ses-other's KIND (comment or message) is refused 403
 # NOT_AUTHOR, and its author's own edit is admitted.
 kept_not_author() {
@@ -2924,6 +2991,8 @@ run_kept() {
   kept_proven_sessions_off
   kept_p0_priority
   kept_p0_child
+  kept_detach
+  kept_unlink_children
   kept_rebuild
   kept_not_author comment
   kept_not_author message

@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The OpenAPI documents describe `403 DETACH_NOT_PERMITTED` on `POST /api/v1/issues/{key}/status-change`,
+  `PATCH /api/v1/issues/{key}` and `PATCH /api/v2/issues/{key}`, and `dispatch_issue_update` says
+  that `unlink_children`, and a `parent` of `null` on an issue that has a parent, give work away:
+  Dispatch takes them only from a person or the project's controller, refuses any other agent
+  session, the issue's architect included, and the refusal says whom to ask.
+time: 2026-12-14T06:49:01Z
+custom:
+    Issue: INFRA-3570

@@ -2662,7 +2662,11 @@ posted first as for every close, and with `--expected-sequence` beside any other
 the status change route reads as the PATCH does. The schema refuses them beside any other field,
 and `--include-children` beside `--unlink-children`, before anything is sent (exit 2).
 `--include-children` with `--status done` closes the open issues under the issue together with
-it, from any credential that may write the project. The answer names each issue
+it, from any credential that may write the project. `--unlink-children`, and `--clear-parent` on
+an issue that has a parent, give work away: Dispatch takes them only from a credential that holds
+`person` or from the project's controller on its own broker credential, and refuses any other
+agent session with `403 DETACH_NOT_PERMITTED`, which the command prints as Dispatch wrote it, with
+who can make the change and how to ask. The answer names each issue
 the call changed with its status after the call, so the command reads before it writes: the
 issue's own read names its children, with `--include-children` it reads the project's issues too,
 and with `--include-parent` alone it reads each issue above the issue, one parent at a time. It
