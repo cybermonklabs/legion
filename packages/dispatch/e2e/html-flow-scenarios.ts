@@ -29,6 +29,22 @@ import { baseUrl, createPriority, listPriorities, patchPriority } from "./api";
 import { documentEditor, placeCaretIn, selectTextIn } from "./editor";
 import type { DispatchProcess } from "./harness-processes";
 import { pauseClock } from "./page-clock";
+import {
+  attachPriorityConsumer,
+  CONSUMER_EFFECTS,
+  CONSUMER_RECEIPT,
+  type ConsumerInput,
+  type ConsumptionRecord,
+  consumerProps,
+  deliveryRecords,
+  isConsumption,
+  isReceipt,
+  observePriorityDelivery,
+  PAGE_CONSUMPTION,
+  type ReceiptRecord,
+  sameInput,
+  savePathCalls,
+} from "./priority-delivery";
 import { sql } from "./psql";
 import { engineReadBack } from "./read-back";
 import { spendPageClock } from "./round-trips";
@@ -728,6 +744,9 @@ export async function observeEditor(editor: Locator): Promise<void> {
             args,
             doc: handle.view.state.doc.toJSON(),
             markdown: handle.getMarkdown(),
+            from: handle.view.state.selection.from,
+            to: handle.view.state.selection.to,
+            composing: handle.view.composing,
             storedMarks: handle.view.state.storedMarks?.map((mark) => mark.toJSON()) ?? null,
             effectiveMarks: (
               handle.view.state.storedMarks ?? handle.view.state.selection.$from.marks()
@@ -777,6 +796,9 @@ export async function observeEditor(editor: Locator): Promise<void> {
           dom: root.innerHTML,
           selection: handle.view.state.selection.toJSON(),
           storedMarks: handle.view.state.storedMarks?.map((mark) => mark.toJSON()) ?? null,
+          effectiveMarks: (
+            handle.view.state.storedMarks ?? handle.view.state.selection.$from.marks()
+          ).map((mark) => mark.toJSON()),
           dragging: handle.view.dragging
             ? { move: handle.view.dragging.move, slice: handle.view.dragging.slice.toJSON() }
             : null,
@@ -1128,15 +1150,31 @@ function publicLifecycle(
   });
 }
 
-function emptyParagraphBeforeHtml(doc: DocumentJSON, fixture: FlowFixture): DocumentJSON | null {
+/** The HTML's holder: the node whose child is the HTML's paragraph. */
+function htmlHolder(doc: DocumentJSON, fixture: FlowFixture): { holder: DocumentJSON; at: number } {
   const html = occurrences(doc).find((one) => one.value === fixture.html);
   if (html === undefined) throw new Error("the HTML occurrence disappeared");
-  const paragraph = html.path.slice(0, -1);
   let holder = doc;
-  for (const index of paragraph.slice(0, -1))
+  for (const index of html.path.slice(0, -2))
     holder = holder.content?.[index] ?? { type: "missing" };
-  const block = holder.content?.[(paragraph.at(-1) ?? 0) - 1];
+  return { holder, at: html.path.at(-2) ?? 0 };
+}
+
+function blockBeforeHtml(doc: DocumentJSON, fixture: FlowFixture): DocumentJSON | undefined {
+  const { holder, at } = htmlHolder(doc, fixture);
+  return holder.content?.[at - 1];
+}
+
+function emptyParagraphBeforeHtml(doc: DocumentJSON, fixture: FlowFixture): DocumentJSON | null {
+  const block = blockBeforeHtml(doc, fixture);
   return block?.type === "paragraph" && !block.content?.length ? block : null;
+}
+
+/** The block ids of each list beside the HTML in its holder: a sublist fixture's child list. */
+function childLists(doc: DocumentJSON, fixture: FlowFixture): unknown[][] {
+  return (htmlHolder(doc, fixture).holder.content ?? [])
+    .filter((node) => node.type === "bullet_list")
+    .map(blockIds);
 }
 
 function expectNoNewEmptyFiller(
@@ -1951,6 +1989,213 @@ export interface PriorityHost {
   open(page: Page, id: string): Promise<void>;
 }
 
+/** One record of the page's event log (`observeEditor`, and the delivery observer of
+ *  `e2e/priority-delivery.ts`), with the fields this file reads. */
+type RecordedEvent = Partial<ConsumerInput> & {
+  kind: string;
+  at?: number;
+  args?: unknown[];
+  doc?: DocumentJSON;
+  markdown?: string;
+  from?: number;
+  to?: number;
+  selection?: { anchor: number; head: number };
+  storedMarks?: unknown;
+  effectiveMarks?: unknown;
+  composing?: boolean;
+  trusted?: boolean;
+  data?: string | null;
+  inputType?: string;
+  text?: unknown;
+};
+
+const DRAWS = new Set(["setMarkdown", "setDocumentJSON"]);
+/** What may not happen between a server text's receipt and the end command while the editor
+ *  composes: a redraw, applied access, settlement or the composition's end. */
+const INTERRUPTIONS = new Set([...DRAWS, "setAccess", "settleCompositionNow", "compositionend"]);
+/** The page records the restored cancellation's order evidence keeps. */
+const ORDERED = new Set([...INTERRUPTIONS, CONSUMER_RECEIPT, CONSUMER_EFFECTS, PAGE_CONSUMPTION]);
+/** The read `spendPageClock` makes after its jump (`requestRoundTrip` of `e2e/round-trips.ts`). */
+const ROUND_TRIP_READ = "/api/v1/me/state";
+
+function caretOf(event: RecordedEvent): { from: number; to: number } | undefined {
+  const { from, to, selection } = event;
+  if (from !== undefined && to !== undefined) return { from, to };
+  if (selection === undefined) return undefined;
+  return {
+    from: Math.min(selection.anchor, selection.head),
+    to: Math.max(selection.anchor, selection.head),
+  };
+}
+
+interface RestoredCancellation {
+  settle: number;
+  access: number;
+  ended: number;
+  preparation: { id: unknown; texts: string[] };
+  restoredWriters: WriterReadings;
+}
+
+/** The six/seven/last cancellation whose restoration is compared with the pre-edit state,
+ *  witnessed in the log rather than chosen by the row's name: one repair-owned preparation stands
+ *  before the HTML from its first update until the trusted empty composition input empties it
+ *  while the editor composes, and nothing else comes before settlement removes it - no
+ *  composition end, no input but composition text, no draw and no access - while the HTML
+ *  paragraph and its child list keep their identities. A timer save that lands meanwhile persists
+ *  text and ends no composition. The restored state the cleanup, its applied access and the
+ *  compositionend log, before any later draw or received text, is then the complete pre-edit
+ *  state. */
+function expectRestoredCancellation(
+  log: RecordedEvent[],
+  start: number,
+  settlementStart: number,
+  before: FlowSnapshot,
+  baseline: WriterReadings,
+  fixture: FlowFixture
+): RestoredCancellation {
+  const settle = log.findIndex(
+    (event, index) => index >= settlementStart && event.kind === "settleCompositionNow"
+  );
+  expect(settle, "the editor's cleanup runs after the native cancel").toBeGreaterThanOrEqual(0);
+  const composing = log.slice(start, settle);
+  const html = (doc: DocumentJSON) => occurrences(doc).find((one) => one.value === fixture.html);
+  const original = htmlParagraph(before.doc, html(before.doc));
+  const lists = childLists(before.doc, fixture);
+  const known = new Set(blockIds(before.doc));
+  const states: {
+    index: number;
+    kind: string;
+    id: unknown;
+    text: string;
+    doc: DocumentJSON;
+  }[] = [];
+  composing.forEach((event, offset) => {
+    if (event.doc === undefined) return;
+    const block = blockBeforeHtml(event.doc, fixture);
+    if (block?.type !== "paragraph" || known.has(block.attrs?.blockId)) return;
+    states.push({
+      index: start + offset,
+      kind: event.kind,
+      id: block.attrs?.blockId,
+      text: (block.content ?? []).map((part) => part.text ?? "").join(""),
+      doc: event.doc,
+    });
+  });
+  const texts = states
+    .map((state) => state.text)
+    .filter((text, index, all) => index === 0 || text !== all[index - 1]);
+  expect(
+    new Set(states.map((state) => state.id)).size,
+    "one repair-owned preparation stands before the HTML from its first update to settlement"
+  ).toBe(1);
+  expect(texts, "the preparation runs empty, Composed, Composed again, then empty").toEqual([
+    "",
+    "Composed",
+    "Composed again",
+    "",
+  ]);
+  for (const state of states) {
+    const when = `${state.kind} ${state.index}`;
+    expect(
+      htmlParagraph(state.doc, html(state.doc)),
+      `${when}: the original HTML paragraph is unchanged`
+    ).toEqual(original);
+    expect(childLists(state.doc, fixture), `${when}: the child list keeps its identities`).toEqual(
+      lists
+    );
+  }
+  const emptied = log.findIndex(
+    (event, index) =>
+      index >= settlementStart &&
+      index < settle &&
+      event.kind === "beforeinput" &&
+      event.inputType === "insertCompositionText" &&
+      event.data === "" &&
+      event.trusted === true &&
+      event.composing === true
+  );
+  expect(
+    emptied,
+    "the native cancel reaches the editor as a trusted empty composition input while it composes"
+  ).toBeGreaterThanOrEqual(settlementStart);
+  const emptiedTexts = states.filter((state) => state.index > emptied).map((state) => state.text);
+  expect(
+    [...new Set(emptiedTexts)],
+    "the preparation is empty from that input until settlement"
+  ).toEqual([""]);
+  expect(
+    composing.filter((event) => event.composing === false).map((event) => event.kind),
+    "the editor composes until settlement"
+  ).toEqual([]);
+  expect(
+    composing.filter((event) => INTERRUPTIONS.has(event.kind)).map((event) => event.kind),
+    "no composition end, draw, access or cleanup comes before settlement"
+  ).toEqual([]);
+  const inputs = composing.filter(
+    (event) => event.kind === "beforeinput" || event.kind === "input"
+  );
+  expect(
+    inputs
+      .filter((event) => event.inputType !== "insertCompositionText")
+      .map((event) => event.kind),
+    "only composition text is input before settlement, so no editor commit is made"
+  ).toEqual([]);
+  const later = log.findIndex(
+    (event, index) => index > settle && (DRAWS.has(event.kind) || event.kind === CONSUMER_RECEIPT)
+  );
+  const until = later === -1 ? log.length : later;
+  const access = log.findIndex(
+    (event, index) => index > settle && index < until && event.kind === "setAccess"
+  );
+  const ended = log.findIndex(
+    (event, index) => index > settle && index < until && event.kind === "compositionend"
+  );
+  expect(
+    access,
+    "the restored state's applied access is logged before any later draw or received text"
+  ).toBeGreaterThan(settle);
+  expect(
+    ended,
+    "the restored state's compositionend is logged before any later draw or received text"
+  ).toBeGreaterThan(settle);
+  const caret = { from: before.from, to: before.to };
+  for (const index of [settle, access, ended]) {
+    const event = log[index];
+    const when = `${event.kind} at the restored state`;
+    expect(event.doc, `${when}: the complete pre-edit model, identities included`).toEqual(
+      before.doc
+    );
+    if (event.doc === undefined) throw new Error(`${when}: the record holds no document`);
+    expectFlow(event.doc, fixture);
+    expect(
+      htmlParagraph(event.doc, html(event.doc)),
+      `${when}: the original HTML paragraph`
+    ).toEqual(original);
+    expect(html(event.doc)?.holder, `${when}: the HTML's original holder`).toEqual(
+      html(before.doc)?.holder
+    );
+    expect(childLists(event.doc, fixture), `${when}: the separate child list`).toEqual(lists);
+    expect(caretOf(event), `${when}: the pre-edit caret`).toEqual(caret);
+    expect(event.storedMarks, `${when}: the pre-edit raw storedMarks`).toEqual(before.marks);
+    expect(event.effectiveMarks, `${when}: the pre-edit effective marks`).toEqual(
+      before.effectiveMarks
+    );
+    if (event.kind !== "compositionend")
+      expect(event.markdown, `${when}: the exact pre-edit live bytes`).toBe(before.markdown);
+  }
+  const cleanup = log[settle];
+  if (cleanup.doc === undefined || cleanup.markdown === undefined)
+    throw new Error("the cleanup's record holds no document");
+  const restoredWriters = bothWriters({ ...before, doc: cleanup.doc, markdown: cleanup.markdown });
+  expect(restoredWriters.headless, "the exact pre-edit headless bytes").toBe(baseline.headless);
+  for (const writer of ["liveReading", "headlessReading"] as const)
+    expect(
+      withoutBlockIds(restoredWriters[writer]),
+      `the restored ${writer} is the pre-edit one, apart from the reader's new block ids`
+    ).toEqual(withoutBlockIds(baseline[writer]));
+  return { settle, access, ended, preparation: { id: states[0]?.id, texts }, restoredWriters };
+}
+
 /** SUPPLEMENTARY, never native input: a page-script `compositionstart`, then a page-script
  *  `insertCompositionText` `beforeinput` holding `Composed`, reach the editor's production
  *  handlers, which make the repair's preparation. A script event has no default action, so no
@@ -2054,6 +2299,16 @@ export async function priorityScenario(
   const writes: SaveWrite[] = [];
   const observations: { text: string; exact: unknown; at: number }[] = [];
   const pending = new Map<object, SaveWrite>();
+  const requests: { method: string; path: string; nodeAt: number }[] = [];
+  page.on("request", (request) => {
+    const { pathname, search } = new URL(request.url());
+    const read =
+      request.method() === "GET" &&
+      (pathname === "/api/v1/priorities" || pathname === ROUND_TRIP_READ);
+    const write = request.method() === "PATCH" && pathname === `/api/v1/priorities/${priority.id}`;
+    if (read || write)
+      requests.push({ method: request.method(), path: `${pathname}${search}`, nodeAt: Date.now() });
+  });
   page.on("request", (request) => {
     if (
       request.method() !== "PATCH" ||
@@ -2122,6 +2377,7 @@ export async function priorityScenario(
   });
   await preparePage(page);
   await page.clock.install();
+  await observePriorityDelivery(page, priority.id);
   const inRow = scenario.end === "disclosure" || scenario.end === "virtualized";
   if (scenario.end === "virtualized")
     for (let index = 0; index < 45; index++)
@@ -2141,6 +2397,18 @@ export async function priorityScenario(
   await pauseClock(page);
   if (host) await page.clock.runFor(MIN_REFETCH_INTERVAL_MS + BATCH_WINDOW_MS);
   await observeEditor(editor);
+  const attached = await attachPriorityConsumer(editor);
+  evidence.add("actual PriorityDescription consumer of the server text", {
+    clock: "page",
+    ...attached,
+  });
+  expect(attached.hook, "React finds the observer's developer-tools hook as it loads").toBe(
+    "installed"
+  );
+  expect(
+    attached.input?.identified,
+    "the nearest function component above the editor's box carries PriorityDescription's props"
+  ).toBe(true);
   if (fixture.key === "six" || fixture.key === "seven")
     await sinkFollowingItem(page, editor, fixture);
   else await nativePaste(page, editor, sources[scenario.fixture]);
@@ -2177,6 +2445,15 @@ export async function priorityScenario(
   const chromeBefore = await accessChrome(editor);
   const beforeNative = await flowEditorSnapshot(editor);
   const startEvents = (await editorEvents(page)).length;
+  const restoring =
+    scenario.interleaving === 1 && scenario.end === "cancel" && scenario.input === undefined;
+  const baseline = restoring ? bothWriters(beforeNative) : undefined;
+  if (baseline !== undefined)
+    evidence.add("actual pre-input live state and its baseline writers", {
+      state: beforeNative,
+      chrome: chromeBefore,
+      ...baseline,
+    });
   const cdp = controlled ? undefined : await compose(page, "Composed");
   const nativeIme = (): CDPSession => {
     if (cdp === undefined)
@@ -2249,8 +2526,125 @@ export async function priorityScenario(
         );
       }
     };
+    const deliveryState = async () => ({
+      snapshot: await flowEditorSnapshot(editor),
+      chrome: await accessChrome(editor),
+      requests: requests.length,
+      savePath: await savePathCalls(page),
+      events: (await editorEvents(page)).length,
+    });
+    const receipts: { label: string; text: string; input: ReceiptRecord }[] = [];
+    /** Waits for the page to parse the read that carries `text`, then for the description's own
+     *  component to receive that text, reading and exactness. The query client tells its
+     *  subscribers through a zero-delay timer, which the paused page clock holds, so a receipt not
+     *  yet made gets at most two bounded steps of the page's clock: 0 ms, which runs a zero-delay
+     *  timer set outside a jump, then 1 ms, since Playwright 1.64.1's clock dates a zero-delay
+     *  timer set while a jump runs the page's timers one tick later. A step is an actuator and
+     *  proves nothing: the page's own records are the witness, and the step must start no request,
+     *  run no save path and change neither the composition nor access. */
+    const deliver = async (text: string, label: string, from: number) => {
+      let parsed: ConsumptionRecord | undefined;
+      await expect
+        .poll(
+          async () => {
+            parsed = (await deliveryRecords(page, from))
+              .filter(isConsumption)
+              .find((one) => one.text === text);
+            return parsed !== undefined;
+          },
+          { message: `${label}: the page never parsed a priorities answer carrying this text` }
+        )
+        .toBe(true);
+      if (parsed === undefined) throw new Error(`${label}: the page parsed no answer`);
+      const consumption = parsed;
+      const receive = async () =>
+        (await deliveryRecords(page, consumption.position + 1))
+          .filter(isReceipt)
+          .find((one) => sameInput(one, consumption));
+      // The log only grows, so a receipt recorded by now stays recorded; one not made yet is what
+      // the bounded page-clock steps below are for.
+      let receipt = await receive();
+      let step: "none" | 0 | 1 = "none";
+      if (receipt === undefined) {
+        // `spendPageClock`'s read round trip (`requestRoundTrip` of `e2e/round-trips.ts`), made
+        // with no jump, so every request the page started before the step is in the watch.
+        await page.evaluate(async (path) => {
+          await (await fetch(path)).text();
+        }, ROUND_TRIP_READ);
+        const before = await deliveryState();
+        for (const ms of [0, 1] as const) {
+          step = ms;
+          const sent = requests.length;
+          await spendPageClock(
+            page,
+            ms,
+            () => requests.slice(sent).some((one) => one.path === ROUND_TRIP_READ),
+            true,
+            `${label}: the read round trip after the ${ms} ms step never reached the request watch`
+          );
+          receipt = await receive();
+          if (receipt !== undefined) break;
+        }
+        const after = await deliveryState();
+        const stepEvents = ((await editorEvents(page)) as RecordedEvent[]).slice(before.events);
+        const stepRequests = requests
+          .slice(before.requests)
+          .filter((one) => one.path !== ROUND_TRIP_READ);
+        evidence.add(`${label}: bounded page-clock delivery step`, {
+          step,
+          clocks: "page for the step and the editor's records; node for the request watch",
+          requests: stepRequests,
+          savePath: { calls: after.savePath - before.savePath, counted: attached.savePath },
+          events: stepEvents.map((event) => event.kind),
+          before: { composing: before.snapshot.composing, chrome: before.chrome },
+          after: { composing: after.snapshot.composing, chrome: after.chrome },
+        });
+        if (repaired) {
+          expect(
+            stepRequests,
+            `${label}: the delivery step sends no write and no priorities read`
+          ).toEqual([]);
+          expect(
+            after.savePath - before.savePath,
+            `${label}: no save path runs in the delivery step`
+          ).toBe(0);
+          expect(
+            after.snapshot,
+            `${label}: the delivery step leaves the composition as it was`
+          ).toEqual(before.snapshot);
+          expect(after.chrome, `${label}: the delivery step leaves access as it was`).toEqual(
+            before.chrome
+          );
+          expect(
+            stepEvents.filter((event) => INTERRUPTIONS.has(event.kind)).map((event) => event.kind),
+            `${label}: the delivery step neither redraws nor applies access nor settles`
+          ).toEqual([]);
+        }
+      }
+      const latest = await consumerProps(page);
+      evidence.add(`${label}: PriorityDescription delivery`, {
+        clocks: "node for this process's read of the answer; page for the parse and the receipt",
+        node: observations.at(-1),
+        page: { parsed: consumption, receipt: receipt ?? null, latest },
+        step,
+      });
+      if (receipt === undefined)
+        throw new Error(`${label}: no PriorityDescription commit received the parsed answer`);
+      expect(receipt.order, `${label}: the receipt is in the event log`).toBeGreaterThanOrEqual(0);
+      receipts.push({ label, text, input: receipt });
+      if (repaired) {
+        await expect
+          .poll(() => accessChrome(editor), { message: `${label}: access is unchanged at receipt` })
+          .toEqual(chromeBefore);
+        expect(
+          (await flowEditorSnapshot(editor)).composing,
+          `${label}: the editor composes at its receipt`
+        ).toBe(true);
+      }
+    };
     const peer = async (text: string, label: string) => {
       firstPeerAt ??= Date.now();
+      const from = (await deliveryRecords(page)).length;
       await patchPriority(priority.id, { description: text }, { ...on, login: "bob" });
       evidence.add(label, { text, stored: await stored() });
       if (host) {
@@ -2288,6 +2682,7 @@ export async function priorityScenario(
       await expect
         .poll(() => observations.at(-1)?.text, { message: `${label} never arrived at the reader` })
         .toBe(text);
+      await deliver(text, label, from);
     };
     if (
       scenario.order === "after-timer" ||
@@ -2380,6 +2775,40 @@ export async function priorityScenario(
       chrome: await accessChrome(editor),
       stored: await stored(),
     });
+    const inputs = (await deliveryRecords(page)).filter(isReceipt);
+    const beforeEnd = await consumerProps(page);
+    evidence.add("PriorityDescription input immediately before the end command", {
+      clock: "page",
+      latest: beforeEnd,
+      received: inputs,
+      witnessed: receipts.map(({ label, input }) => ({ label, order: input.order })),
+    });
+    if (repaired && receipts.length > 0) {
+      const recorded = (await editorEvents(page)) as RecordedEvent[];
+      for (const { label, input } of receipts) {
+        const since = recorded.slice(input.order);
+        expect(
+          since.filter((event) => INTERRUPTIONS.has(event.kind)).map((event) => event.kind),
+          `${label}: from its receipt to the end command nothing redraws, applies access or settles`
+        ).toEqual([]);
+        expect(
+          since.filter((event) => event.composing === false).map((event) => event.kind),
+          `${label}: the editor composes from its receipt to the end command`
+        ).toEqual([]);
+      }
+      await expect
+        .poll(() => accessChrome(editor), {
+          message: "access is unchanged from the receipts to the end command",
+        })
+        .toEqual(chromeBefore);
+      if (scenario.newerPeer) {
+        const newer = receipts.at(-1)?.input;
+        expect(
+          [beforeEnd?.description, beforeEnd?.descriptionTree, beforeEnd?.descriptionTreeExact],
+          "the newer peer's text, reading and exactness are the latest input at the end command"
+        ).toEqual([newer?.description, newer?.descriptionTree, newer?.descriptionTreeExact]);
+      }
+    }
     const settlementEventStart = (await editorEvents(page)).length;
     const heldRoot = controlled ? await editor.elementHandle() : undefined;
     if (scenario.end === "commit" || scenario.end === "cancel") {
@@ -2454,9 +2883,50 @@ export async function priorityScenario(
       for (const write of writes.filter((one) => one.status === 200))
         expect(write.expected).not.toContain(sources[scenario.arrival ?? "readable"]);
     }
+    let restored: RestoredCancellation | undefined;
+    if (repaired && baseline !== undefined) {
+      const restoredLog = (await editorEvents(page)) as RecordedEvent[];
+      restored = expectRestoredCancellation(
+        restoredLog,
+        startEvents,
+        settlementEventStart,
+        beforeNative,
+        baseline,
+        fixture
+      );
+      evidence.add("restored cancellation checkpoint", {
+        attribution: "the conditional empty-restoration checkpoint, not repaired R1 success",
+        records: {
+          settleCompositionNow: restored.settle,
+          setAccess: restored.access,
+          compositionend: restored.ended,
+        },
+        preparation: restored.preparation,
+        restoredWriters: restored.restoredWriters,
+      });
+      expect(server?.description, "the final stored answer is the exact pre-edit live bytes").toBe(
+        beforeNative.markdown
+      );
+      expect(writes.at(-1)?.text, "the final save carries the exact pre-edit live bytes").toBe(
+        beforeNative.markdown
+      );
+    }
     if (repaired && server?.description?.includes(fixture.html.split("\n")[1] ?? "")) {
       const written = bothWriters({ ...active, markdown: server.description });
-      expectFlow(written.liveReading, fixture);
+      // Restoring the pending preparation restores the pre-edit tight spacing too, whose unchanged
+      // reading already takes a following child list into the HTML.
+      if (restored !== undefined && baseline !== undefined && fixture.child !== undefined) {
+        evidence.add("stored answer read as the unchanged pre-edit baseline", {
+          attribution: "the unchanged pre-edit reading, not a repaired boundary",
+          written,
+          baseline,
+        });
+        for (const writer of ["liveReading", "headlessReading"] as const)
+          expect(
+            withoutBlockIds(written.liveReading),
+            `the stored answer reads as the pre-edit ${writer}, apart from new block ids`
+          ).toEqual(withoutBlockIds(baseline[writer]));
+      } else expectFlow(written.liveReading, fixture);
     }
     if (repaired && scenario.input !== undefined && scenario.interleaving === 5)
       expect(
@@ -2484,11 +2954,74 @@ export async function priorityScenario(
         expect(writes.length, "late compositionend must not repeat a leave save").toBe(count);
     }
     if (repaired && (scenario.end === "commit" || scenario.end === "cancel")) {
-      const events = (await editorEvents(page)) as { kind: string; at: number; args?: unknown[] }[];
+      const events = (await editorEvents(page)) as RecordedEvent[];
       const draws = events
         .slice(settlementEventStart)
         .filter((event) => event.kind === "setMarkdown" || event.kind === "setDocumentJSON");
       expect(draws.length).toBeLessThanOrEqual(1);
+      if (scenario.newerPeer) {
+        const unreadable =
+          beforeEnd?.descriptionTree !== undefined && beforeEnd?.descriptionTreeExact === false;
+        const settling = events.slice(settlementEventStart);
+        const access = settling.findIndex((event) => event.kind === "setAccess");
+        const drawn = settling.findIndex((event) => DRAWS.has(event.kind));
+        const ended = settling.findIndex((event) => event.kind === "compositionend");
+        expect(draws, "the newer peer's input is the sole settlement draw").toHaveLength(1);
+        expect(draws[0]?.kind, "the newer peer's input is drawn in its received form").toBe(
+          unreadable ? "setDocumentJSON" : "setMarkdown"
+        );
+        expect(
+          draws[0]?.args?.[0],
+          "the settlement draw is the newer peer's received input"
+        ).toEqual(unreadable ? beforeEnd?.descriptionTree : beforeEnd?.description);
+        expect(settling[access]?.args?.[0], "settlement applies the newer peer's access").toBe(
+          unreadable ? "read" : "edit"
+        );
+        expect(access, "settlement applies access").toBeGreaterThanOrEqual(0);
+        expect(drawn, "the newer peer's input is drawn after access").toBeGreaterThan(access);
+        expect(ended, "the newer peer's input is drawn before compositionend").toBeGreaterThan(
+          drawn
+        );
+      }
+      if (restored !== undefined && baseline !== undefined) {
+        const settled = restored.settle;
+        const drawAt = events.findIndex((event, index) => index > settled && DRAWS.has(event.kind));
+        // The answer's arrival path may draw the server's reading of the restored bytes. Every
+        // write the page sent has answered and the stored read returned before this log was read.
+        const baselineDraw = drawAt === -1 ? undefined : events[drawAt];
+        if (baselineDraw !== undefined) {
+          expect(baselineDraw.markdown, "the later draw's live bytes are the baseline bytes").toBe(
+            beforeNative.markdown
+          );
+          for (const writer of ["liveReading", "headlessReading"] as const)
+            expect(
+              withoutBlockIds(baselineDraw.doc ?? { type: "missing" }),
+              `the later draw is the baseline ${writer}, apart from the reader's new block ids`
+            ).toEqual(withoutBlockIds(baseline[writer]));
+          const received = events
+            .slice(0, drawAt)
+            .filter((event) => event.kind === CONSUMER_RECEIPT);
+          // Before any change of its props, the component holds those it held at the attach.
+          const input = received.at(-1) ?? attached.input;
+          const unreadable =
+            input?.descriptionTree !== undefined && input?.descriptionTreeExact === false;
+          const writable = input?.canWrite === true && !unreadable;
+          evidence.add("later draw of the unchanged baseline reading", {
+            attribution: "the unchanged pre-edit baseline reading, not a repaired child list",
+            draw: { index: drawAt, kind: baselineDraw.kind, markdown: baselineDraw.markdown },
+            input,
+            access: writable ? "edit" : "read",
+          });
+          await expect
+            .poll(async () => (await accessChrome(editor)).readOnly, {
+              message: "the later draw's access follows the exactness received with its text",
+            })
+            .toBe(String(!writable));
+          if (writable) await expect(editor).not.toHaveAttribute("aria-readonly", "true");
+          else await expect(editor).toHaveAttribute("aria-readonly", "true");
+          if (unreadable) await expect(page.getByText(UNREADABLE, { exact: false })).toBeVisible();
+        }
+      }
       if (repaired && scenario.arrival && !scenario.returnBase) expect(draws).toHaveLength(1);
       if (scenario.returnBase && !scenario.newerPeer) {
         expect(
@@ -2506,6 +3039,44 @@ export async function priorityScenario(
           expect((await accessChrome(editor)).readOnly).toBe("true");
         }
       }
+    }
+    if (baseline !== undefined) {
+      const orderLog = (await editorEvents(page)) as RecordedEvent[];
+      evidence.add("restored cancellation order", {
+        clocks: "page: the page's event log order and clock; node: the request watch's clock",
+        crossClockOrder: "none claimed",
+        page: orderLog
+          .map((event, index) => ({ event, index }))
+          .filter(({ event, index }) => index >= settlementEventStart && ORDERED.has(event.kind))
+          .map(({ event, index }) => ({
+            index,
+            kind: event.kind,
+            pageAt: event.at,
+            access: event.kind === "setAccess" ? event.args?.[0] : undefined,
+            text: event.description ?? event.text,
+            trusted: event.trusted,
+          })),
+        node: writes.map(({ text, status, at, answeredAt }) => ({
+          text,
+          status,
+          nodeSentAt: at,
+          nodeAnsweredAt: answeredAt,
+        })),
+        nativeCommands: ["Composed", "Composed again", ""].map((text) => ({
+          method: "Input.imeSetComposition",
+          text,
+        })),
+        nativeEvents: orderLog
+          .slice(startEvents)
+          .filter((event) => event.trusted !== undefined)
+          .map(({ kind, inputType, data, trusted, composing }) => ({
+            kind,
+            inputType,
+            data,
+            trusted,
+            composing,
+          })),
+      });
     }
     if (repaired && scenario.arrival && (!scenario.returnBase || scenario.end === "permission")) {
       const expectedLocal =
@@ -2607,13 +3178,18 @@ export async function priorityScenario(
         writes.every((write) => write.status !== undefined || write.failure !== undefined)
       )
       .toBe(true);
+    const final = (await stored())?.description;
+    if (repaired && scenario.newerPeer)
+      expect(final, "the final independent read keeps the newer peer's text").toBe(
+        sources.unreadable
+      );
     return {
       beforeArrival: writes
         .filter((write) => firstPeerAt === undefined || write.at < firstPeerAt)
         .map((write) => write.status),
       writes,
       local: allLocal,
-      stored: (await stored())?.description,
+      stored: final,
     };
   } finally {
     releaseAnswer?.();
