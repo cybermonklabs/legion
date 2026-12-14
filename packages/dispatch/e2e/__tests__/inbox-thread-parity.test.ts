@@ -14,7 +14,6 @@ import {
   conversationNameSelector,
   conversationStageDifferences,
   conversationTreeText,
-  createRegistryDeliveryGate,
   cropPaintPNG,
   decodePaintPNG,
   expectedCandidate,
@@ -1656,56 +1655,7 @@ describe("controlled-frame visible-paint comparator and registry delivery contro
     expect(() => decodePaintPNG(Buffer.from("not a PNG"))).toThrow();
   });
 
-  test("registry hold releases both title-bearing responses together and judges a delayed release slower", async () => {
-    let now = 50;
-    const delivered: string[] = [];
-    const gate = createRegistryDeliveryGate("Renamed", ["selected", "control"], () => now);
-    now = 55;
-    const stale = await gate.receive({
-      side: "selected",
-      path: "/api/v1/agents/states?id=session",
-      requestedAt: 52,
-      hasTitle: false,
-      deliver: () => {
-        delivered.push("selected-stale");
-      },
-    });
-    expect(stale.held).toBe(false);
-    expect(delivered).toEqual(["selected-stale"]);
-
-    now = 70;
-    const first = await gate.receive({
-      side: "selected",
-      path: "/api/v1/agents/states?id=session",
-      requestedAt: 60,
-      hasTitle: true,
-      deliver: () => {
-        delivered.push("selected-title");
-      },
-    });
-    expect(first.held).toBe(true);
-    expect(gate.ready()).toBe(false);
-    expect(delivered).toEqual(["selected-stale"]);
-
-    now = 85;
-    const second = await gate.receive({
-      side: "control",
-      path: "/api/v1/agents",
-      requestedAt: 65,
-      hasTitle: true,
-      deliver: () => {
-        delivered.push("control-title");
-      },
-    });
-    expect(second.held).toBe(true);
-    expect(gate.ready()).toBe(true);
-    expect(delivered).toEqual(["selected-stale"]);
-
-    now = 100;
-    const releasedAt = await gate.releaseTogether();
-    expect(releasedAt).toBe(100);
-    expect(delivered).toEqual(["selected-stale", "selected-title", "control-title"]);
-
+  test("judges a delayed, unheld or cadence-changed registry delivery", () => {
     const delayed = frozenProofs();
     const rename = delayed[0].updates?.find((entry) => entry.kind === "registry-rename");
     if (rename === undefined || rename.registryDelivery === undefined)

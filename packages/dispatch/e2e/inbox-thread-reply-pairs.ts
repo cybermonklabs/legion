@@ -57,6 +57,7 @@ import {
   launchPaintBrowsers,
   measureNativePaint,
   normalizedJson,
+  observeRoutes,
   openPairedParityThreads,
   PAINT_BROWSER_FLAGS,
   PAINT_FRAME_INTERVAL_MS,
@@ -692,27 +693,30 @@ async function measureReplyUpdate(
             )
           )
         : [];
-    const measuring = pair.stages.run(
-      `${stage}/measure`,
-      () =>
-        measureNativePaint(
-          pair,
-          () => {
-            released = true;
-            for (const hold of events) hold.release();
-          },
-          info,
-          key,
-          readStart,
-          async (releasedAt) => {
-            const receipts = await Promise.all(
-              pair.pages.map((page, side) => readEventReceipt(page, receiptIds[side], releasedAt))
-            );
-            return [receipts[0], receipts[1]];
-          }
-        ),
-      30_000
-    );
+    observeRoutes(pair.stages, `${stage}/routes-at-release`, pair.pages);
+    const measuring = pair.stages
+      .run(
+        `${stage}/measure`,
+        () =>
+          measureNativePaint(
+            pair,
+            () => {
+              released = true;
+              for (const hold of events) hold.release();
+            },
+            info,
+            key,
+            readStart,
+            async (releasedAt) => {
+              const receipts = await Promise.all(
+                pair.pages.map((page, side) => readEventReceipt(page, receiptIds[side], releasedAt))
+              );
+              return [receipts[0], receipts[1]];
+            }
+          ),
+        30_000
+      )
+      .finally(() => observeRoutes(pair.stages, `${stage}/routes-after-measure`, pair.pages));
     if (censuses.length > 0)
       await attachJson(info, `${key}-element-timing-census`, {
         releasedAt: await measuring.then(
