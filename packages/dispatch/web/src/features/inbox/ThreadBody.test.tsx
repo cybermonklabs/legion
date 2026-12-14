@@ -2465,3 +2465,24 @@ test("an unanchored document thread disappears when its document read fails", as
     timeout: 1_000,
   });
 });
+
+test("an unanchored document thread draws its reply box with its turns, before its document read answers", async () => {
+  const document = Promise.withResolvers<never>();
+  restores.push(spyOn(api, "getProjectArtifact").mockReturnValue(document.promise));
+  spy("getComment", {
+    comment: comment("comment-1", "Early thread", {
+      artifact_id: "artifact-1",
+      issue_key: null,
+    }),
+    replies: [],
+  });
+  renderCard(
+    commentRow({
+      document: { name: "Runbook", project: "CORE", slug: "runbook" },
+      issue: undefined,
+    })
+  );
+  await screen.findByText("Early thread");
+  expect(screen.getByRole("textbox", { name: "Reply" })).toHaveValue("");
+  expect(screen.getByRole("button", { name: "Send" })).toHaveAttribute("aria-disabled", "true");
+});

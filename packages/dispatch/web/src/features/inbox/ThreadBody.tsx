@@ -448,10 +448,14 @@ function QuotableReplyThread({
 }
 
 function CommentThreadBody({
+  documentProject,
   openAtFirstUnread,
-  owner,
+  owner: given,
   thread,
 }: {
+  /** The project of the document an unanchored root is in: its own read names the document's
+   *  id, so its reply box and read mark need not wait for the document's read. */
+  documentProject?: string;
   openAtFirstUnread: boolean;
   owner: ThreadOwner | undefined;
   thread: MyReplyThreadRow;
@@ -459,6 +463,15 @@ function CommentThreadBody({
   // Quote reply on the thread's words goes into its box, while the thread takes a reply and none
   // is out (`threads/quote-reply.ts`).
   const { sending } = useSending(threadSendKey(thread.thread_id));
+  const options = inboxCommentQuery(thread.thread_id);
+  const timing = useInboxOpenRead(options.queryKey, DISPATCH_TIMING_GET_ROUTES.comment);
+  const comments = useQuery(inboxCommentQuery(thread.thread_id, timing.read));
+  const rootArtifact = comments.data?.comment.artifact_id ?? null;
+  const owner: ThreadOwner | undefined =
+    given ??
+    (documentProject === undefined || rootArtifact === null
+      ? undefined
+      : { artifactId: rootArtifact, kind: "artifact", project: documentProject });
   const markNewest = useThreadRead(
     thread,
     owner === undefined
@@ -469,9 +482,6 @@ function CommentThreadBody({
   );
   const issueKey = owner?.kind === "issue" ? owner.issueKey : undefined;
   const issue = useQuery({ ...issueQuery(issueKey), enabled: issueKey !== undefined });
-  const options = inboxCommentQuery(thread.thread_id);
-  const timing = useInboxOpenRead(options.queryKey, DISPATCH_TIMING_GET_ROUTES.comment);
-  const comments = useQuery(inboxCommentQuery(thread.thread_id, timing.read));
   useInboxOpenResult(timing.open, comments.data, thread.thread_id);
   // A document owner waits on this thread's content before it builds its document; a read given
   // up is content it will never have.
@@ -1016,6 +1026,7 @@ export function ThreadBody({
     if (document === undefined || (artifactId === undefined && artifact.isError)) return null;
     return (
       <CommentThreadBody
+        documentProject={document.project}
         openAtFirstUnread={openAtFirstUnread}
         owner={
           artifactId === undefined
