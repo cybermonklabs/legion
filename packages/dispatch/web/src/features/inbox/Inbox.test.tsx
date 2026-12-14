@@ -3980,7 +3980,7 @@ const LIVE_PRESSES: Record<LivePressKind, (ys: readonly InboxRow[]) => LivePress
  *  comes before that frame, under any load. Every other timer stays real. */
 function holdFrames(): () => Promise<void> {
   const realTimeout = window.setTimeout.bind(window);
-  const realClear = window.clearTimeout.bind(window);
+  const realClear = window.clearTimeout;
   const realCancel = window.cancelAnimationFrame.bind(window);
   const held = new Map<number, () => void>();
   let next = 0;
@@ -4008,7 +4008,7 @@ function holdFrames(): () => Promise<void> {
       if (!held.delete(id)) realCancel(id);
     }),
     spyOn(window, "clearTimeout").mockImplementation((id) => {
-      if (id === undefined || !held.delete(id)) realClear(id);
+      if (typeof id !== "number" || !held.delete(id)) Reflect.apply(realClear, window, [id]);
     }),
   ];
   return async () => {
@@ -4047,7 +4047,7 @@ async function livePressThenTakenElsewhere(
   const live = LIVE_PRESSES[kind](ys);
   let asks = live.asks;
   let threads = live.threads;
-  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => asks);
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => [...asks]);
   const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async () =>
     threadsAnswer(threads)
   );
