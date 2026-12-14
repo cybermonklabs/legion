@@ -434,3 +434,62 @@ func TestAnOwnersStopOfOneTaskHoldsNothing(t *testing.T) {
 	taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
 	holdsNothing("once b's implementation passed", phase.Reviewing)
 }
+
+// A stopped task stands at its place and works there no more: no act of its owner moves it. Task a
+// of `implementer acceptance:owner reviewer` stands at its owner's acceptance, step 2, when its
+// owner stops it. The owner's sign_off naming a is refused 409 TASK_NOT_AT_PHASE; the sign_off
+// naming no task, and the owner's move back to implementing, find no task working at accepting and
+// are refused too. Each changes nothing: a stays stopped at step 2, and no start is queued. A
+// person's request for changes on a stopped task's pull request
+// (TestAStoppedTasksPullRequestMovesNoTaskAndItsMergeIsTheIssuesMerge) meets the same rule in
+// transition.
+//
+// The fault it catches is a stopped task read as working at its place's phase (its control:
+// actScopeWith without its test of the task's state, under which the sign-off is taken and a
+// moves on).
+func TestAStoppedTaskWorksAtNoAct(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		code string
+		fact func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) intake.Fact
+	}{
+		{"the owner's sign-off naming the task", "TASK_NOT_AT_PHASE", func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) intake.Fact {
+			signOff := rootsSignOff(t, pool, engine, key)
+			signOff.Task = "a"
+			return signOff
+		}},
+		{"the owner's sign-off naming no task", "", func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) intake.Fact {
+			return rootsSignOff(t, pool, engine, key)
+		}},
+		{"the owner's move back to implementing", "", func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) intake.Fact {
+			return rootsMoveBack(t, pool, engine, key, phase.Implementing, "the widget is wrong")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := returnEngine()
+			root := stepRoot(t, pool, phase.Admitted)
+			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "acceptance:owner", "reviewer")
+			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+			move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+			assertWalksAt(t, pool, engine, root.Key, phase.Accepting, stepPlace(2))
+			apply := applyFacts(t, pool, engine)
+			mustTake(t, "the owner's stop", apply("stop", ownersStop(t, issueOf(t, pool, engine, root.Key), "a")))
+			mark := lastOutboxID(t, pool)
+
+			result := apply("act", tc.fact(t, pool, engine, root.Key))
+
+			if result.Refusal == nil || tc.code != "" && result.Refusal.Code != tc.code {
+				t.Fatalf("%s on the stopped task = %+v, want it refused (code %q)", tc.name, result.Refusal, tc.code)
+			}
+			if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.Place != stepPlace(2) {
+				t.Fatalf("task a after %s = %s at %+v, want stopped at step 2", tc.name, task.State, task.Place)
+			}
+			if starts := startsSince(t, pool, root.Key, mark); len(starts) != 0 {
+				t.Fatalf("%s queued the starts %+v, want none", tc.name, starts)
+			}
+		})
+	}
+}

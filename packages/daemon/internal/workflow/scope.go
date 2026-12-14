@@ -682,13 +682,16 @@ func (e *Engine) actScope(ctx context.Context, tx pgx.Tx, issue record.Issue, ta
 }
 
 // actScopeWith is actScope on stored, the plan of issue's run, which the caller read and which is
-// not nil.
+// not nil. A stopped task stands at its place but works at no act, so it answers no call: named,
+// it is refused (intake.TaskStoppedAtPhase), and a call that names none passes over it.
 func actScopeWith(issue record.Issue, stored *record.StoredPlan, task string, at phase.Phase) (TaskScope, bool, *intake.Refusal) {
 	if task != "" {
 		s, ok := scopeOn(issue, stored, task)
 		switch {
 		case !ok:
 			return TaskScope{}, false, intake.TaskNotAtPhase(issue.Key, task, "", at)
+		case s.walk.State == record.TaskStopped:
+			return TaskScope{}, false, intake.TaskStoppedAtPhase(issue.Key, task, at)
 		case s.at() != at:
 			return TaskScope{}, false, intake.TaskNotAtPhase(issue.Key, task, s.at(), at)
 		}
@@ -697,7 +700,7 @@ func actScopeWith(issue record.Issue, stored *record.StoredPlan, task string, at
 	var standing []TaskScope
 	var ids []string
 	for _, s := range scopesOn(issue, stored) {
-		if s.at() == at {
+		if s.at() == at && s.walk.State != record.TaskStopped {
 			standing, ids = append(standing, s), append(ids, s.walk.Task)
 		}
 	}

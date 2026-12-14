@@ -4252,6 +4252,12 @@ func (e *Engine) logUnprovedStart(ctx context.Context, s TaskScope, reason strin
 }
 
 func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, target record.TaskPlace, handoff record.PhaseRow, pr *record.PullRequest, reason string) error {
+	// A stopped task stands at its place but works there no more, so no fact moves it: only a later
+	// version of its plan that changes it starts it again (restartTask). The merge of a task stopped
+	// at its merge runs it before it moves it (takeMerge).
+	if s.walk.Stored && s.walk.State == record.TaskStopped {
+		return nil
+	}
 	// The row comes from the table of the task's walk: the line of its plan's task, or today's
 	// line for a run with no plan rows (Walk). issue and w are s's issue and walk, read again from s
 	// after the move writes s below, and at is the phase s's task stands at before the move
