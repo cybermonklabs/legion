@@ -173,7 +173,8 @@ func (l Locking) ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 // leftover; so does a drop migration's statement, for which sent is never called. Where ctx has
 // ended once those steps are done, it sends no statement and returns ctx's error, so a stop before
 // the build starts nothing for a caller to leave running. sent is called just before the statement
-// is sent, so it tells the caller the moment from which ctx's end no longer ends the call.
+// is sent, so it tells the caller the moment from which ctx's end no longer ends the call: a build
+// that then succeeds gives the session's settings back past ctx's end too.
 func (l Locking) ExecNonTransactionalOutlivingCancel(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, sent func()) error {
 	return l.execNonTransactional(ctx, conn, migration, signIn, sent)
 }
@@ -212,7 +213,13 @@ func (l Locking) execNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 		return fmt.Errorf("migration %s: read session settings: %w", migration.Name, err)
 	}
 	defer func() {
+		// After success the restore runs where the statement ran, with no timer: on ctx, or on ctx
+		// without its cancellation for a build that outlives it (sent), so a build that outlived
+		// ctx gives its settings back instead of answering ctx's end over a valid index.
 		cleanup := ctx
+		if sent != nil {
+			cleanup = context.WithoutCancel(ctx)
+		}
 		if err != nil || !l.Deadline.IsZero() {
 			var cancel context.CancelFunc
 			cleanup, cancel = l.Deadline.WithTimeout(l.clock(), context.WithoutCancel(ctx), diagnosisCleanupTimeout)

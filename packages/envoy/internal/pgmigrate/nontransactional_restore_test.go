@@ -335,3 +335,36 @@ func TestExecNonTransactionalKeepsExplicitDeadlineOnRestore(t *testing.T) {
 		})
 	}
 }
+
+// A build whose ctx ends once its statement is sent (ExecNonTransactionalOutlivingCancel, as
+// Dispatch's search index build at a shutdown) builds its index and gives the session's settings
+// back, answering nil: its restore runs on the statement's context, which ctx's end does not reach.
+// A restore on ctx would answer ctx's end over a valid index, and store.Store would log every such
+// build as one that built its index and then failed.
+func TestExecNonTransactionalOutlivingCancelRestoresAfterItsContextEnds(t *testing.T) {
+	t.Parallel()
+	background := context.Background()
+	conn := connect(t, background, testpg.URL(t))
+	if _, err := conn.Exec(background, "create table things (kind text); set lock_timeout = '123ms'"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, endCtx := context.WithCancel(background)
+	defer endCtx()
+	locking := Locking{Clock: clocktest.New(time.Unix(0, 0).UTC())}
+	if err := locking.ExecNonTransactionalOutlivingCancel(ctx, conn, indexMigration(), nil, endCtx); err != nil {
+		t.Fatalf("ExecNonTransactionalOutlivingCancel whose ctx ended once its statement was sent = %v, want nil", err)
+	}
+	if ctx.Err() == nil {
+		t.Fatal("ctx did not end at the statement's send: the test proves nothing")
+	}
+	if got := indexState(t, background, conn, "things_kind"); !got.Index || !got.Valid {
+		t.Fatalf("things_kind = %+v, want a valid index", got)
+	}
+	var lockTimeout string
+	if err := conn.QueryRow(background, "show lock_timeout").Scan(&lockTimeout); err != nil {
+		t.Fatal(err)
+	}
+	if lockTimeout != "123ms" {
+		t.Fatalf("lock_timeout after the build = %q, want the session's own 123ms given back", lockTimeout)
+	}
+}
