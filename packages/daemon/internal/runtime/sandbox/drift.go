@@ -563,13 +563,14 @@ const contractAnnotation = "legion.dev/daemon-api-version"
 // contract this daemon speaks (api.DaemonAPIVersion()), which each pod it makes records
 // (contractAnnotation). Floor is the oldest contract whose pods it can still run roles in
 // (api.DaemonAPIFloor). FirstFloor is the contract a pod that records none counts as made at
-// (api.DaemonAPIFirstFloor): it stands for every daemon before the record existed. TaskBranch is
-// the first contract whose pods' shim adopts a task's own branch (api.DaemonAPITaskBranchAdoption,
-// BelowTaskBranch), MergedHeads the first whose pods' shim and launcher leave a workspace read's
-// merged heads out of the work they count (api.DaemonAPIWorkspaceMergedHeads, BelowMergedHeads),
-// and ResumeInCWD the task-branch entry, from which pods' Oh My Pi is known to take --resume-in-cwd
-// (api.DaemonAPITaskBranchAdoption, BelowResumeInCWD); zero holds no pod below any of them.
-type Contracts struct{ Daemon, Floor, FirstFloor, TaskBranch, MergedHeads, ResumeInCWD int }
+// (api.DaemonAPIFirstFloor): it stands for every daemon before the record existed. WorkingCopy is
+// the first contract whose pods' `legion` runs `legion working-copy`
+// (api.DaemonAPIWorkingCopyCommand, BelowWorkingCopy), MergedHeads the first whose pods' shim and
+// launcher leave a workspace read's merged heads out of the work they count
+// (api.DaemonAPIWorkspaceMergedHeads, BelowMergedHeads), and ResumeInCWD the task-branch entry,
+// from which pods' Oh My Pi is known to take --resume-in-cwd (api.DaemonAPITaskBranchAdoption,
+// BelowResumeInCWD); zero holds no pod below any of them.
+type Contracts struct{ Daemon, Floor, FirstFloor, WorkingCopy, MergedHeads, ResumeInCWD int }
 
 // floorDrift is the floor's reason for a pod whose template's annotations are annotations, and
 // whether the pod was made below the floor, by the floor rule (Contracts.Below) under this
@@ -615,11 +616,11 @@ func (c Contracts) Below(pod PodContract) (runtime.DriftReason, bool) {
 	return runtime.DriftReason{Kind: runtime.DriftFloor, Text: fmt.Sprintf("contract %d, below the floor %d", made, floor)}, true
 }
 
-// BelowTaskBranch is whether pod, whose template records its maker's contract, was made below c's
-// TaskBranch, so its shim cannot adopt the working copy of a task's own branch: the rule a start of
-// a step on such a branch waits by (Runtime.PodLacksTaskBranch), read by belowEntry.
-func (c Contracts) BelowTaskBranch(pod PodContract) bool {
-	return c.belowEntry(c.TaskBranch, pod)
+// BelowWorkingCopy is whether pod, whose template records its maker's contract, was made below c's
+// WorkingCopy, so its `legion` cannot run `legion working-copy`: the rule a start whose role runs
+// that command waits by (Runtime.PodLacksWorkingCopy), read by belowEntry.
+func (c Contracts) BelowWorkingCopy(pod PodContract) bool {
+	return c.belowEntry(c.WorkingCopy, pod)
 }
 
 // BelowMergedHeads is whether pod, whose template records its maker's contract, was made below c's

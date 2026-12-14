@@ -210,13 +210,13 @@ func TestABusyRefusalsTakeBackTheStoreRefusedSurvivesARestart(t *testing.T) {
 	}
 }
 
-// A refused adoption finds the task unconfirmed. When its delivery write fails owed, the daemon's
+// A refused prompt finds the task unconfirmed. When its delivery write fails owed, the daemon's
 // suspension can still write the claim alone. There is no confirmation in the store to take back.
 // The negative control sets the carry anyway: the suspension's write then carries the delivery
 // and fails, leaving the stored claim ready.
 func TestARefusalsTakeBackOfAnUnconfirmedTaskCarriesNothing(t *testing.T) {
-	h := adoptingHarness(t)
-	h.rt.FailAdoptWorkingCopy(adoptRefusal(staleLockRefusal))
+	h := readyPhaseHarness(t)
+	h.conn.RefusePrompt(providerRefusal)
 	const task = "the task"
 	h.must(RequestDeliver{Claim: h.token, Task: task, Phase: phase.Implementing})
 	wantTakeBackPending(h, task)

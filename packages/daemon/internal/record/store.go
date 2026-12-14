@@ -162,8 +162,8 @@ func (s *Postgres) Processed(ctx context.Context, tx pgx.Tx, source, eventID str
 // later answer and leaves the four columns as they were, and that answer then reads as one with
 // no document (PutStanding). It reads claim_left, the entry of the newest claim release that left the
 // issue's claim (RecordClaimLeft), as the JSON it stores, null for none, and
-// branch_started_generation, the newest generation whose start of the working copy at the issue's
-// branch has run (MarkBranchStarted), as it stands, the step role the issue stands at, computed
+// branch_started_generation, the newest generation a task of which carried the start of the working
+// copy at the issue's branch (MarkBranchStarted), as it stands, the step role the issue stands at, computed
 // from its step-run rows as it is read (observedStepRoleColumn, Issue.ObservedStepRole), and not
 // the copy its last write recorded, the issue's own state (issues.issue_state, Issue.OwnState) as
 // it stands, and tree_generation, the tree's run (Issue.TreeGeneration). The four issues.memory_*
@@ -388,7 +388,7 @@ func (s *Postgres) SlottedIssues(ctx context.Context, tx pgx.Tx, project string)
 // stall it was already told about with it. claim_left is named in neither half either: a claim
 // release runs on a lane of its own, so a copy read before it wrote its entry would write the
 // entry away, and a copy that carries an older entry would write that one back. Nor is
-// branch_started_generation, for the same reason: the supervisor marks a start at the branch
+// branch_started_generation, for the same reason: the supervisor marks a carried start at the branch
 // on the claim's own lane (MarkBranchStarted), so a newly recorded issue takes the column's
 // default, 0, and a copy read before the mark never writes it away. The four
 // memory_* columns are named here no more than they are on Issue, which no longer carries
@@ -5816,7 +5816,7 @@ func (s *Postgres) RecordClaimLeft(ctx context.Context, tx pgx.Tx, key string, l
 }
 
 // MarkBranchStarted is the one writer of branch_started_generation: PutStanding names the column
-// nowhere, so a copy of the issue read before the supervisor marked a start at the branch never writes the
+// nowhere, so a copy of the issue read before the supervisor marked a carried start never writes the
 // mark away or writes an older one back. The statement matches the row only where it raises the
 // mark, so a second mark of the same generation, and a late one of an earlier generation, write
 // nothing. A key with no record matches no row and writes nothing. The column is no observed
@@ -7119,23 +7119,24 @@ func (s *Postgres) HeldRows(ctx context.Context, tx pgx.Tx, project, issue strin
 
 // StartsWaitingForPodSince is, for each issue of project, the starts whose row waits because the
 // issue's pod was built without the slot its claim runs in or the role of its step, or, for a start
-// on a task's own branch, by a daemon whose shim cannot adopt that branch
-// (pods.StartWaitsForPodSQL), one for each role, claim and task branch and in the order of its
-// oldest row, each with the claim and slot it acts on (claim.ResolveSlot), its task branch
-// ("" for the issue's own), and when its wait began: the oldest awaits_pod_since of its rows
-// that wait. RetryOutbox writes that column, by the daemon's clock, at the first try of a row that
-// ends in the wait and keeps it at each later one, so it is the moment the wait began; a row's
-// created_at is not, since a start may begin to wait long after its row was queued. It is the
-// daemon's one read of the starts that wait: the served state names each by its claim
-// (internal/projection), and the walk and a launch ask the pod for its slot, and whether it can
-// adopt the branch (internal/daemon's startsWaitingForPod). A name no role need have
+// whose role runs `legion working-copy` (one on a task's own branch, or one that names a start at
+// the issue's branch), by a daemon whose pods' `legion` cannot run it (pods.StartWaitsForPodSQL),
+// one for each role, claim, task branch and start at the branch and in the order of its oldest row,
+// each with the claim and slot it acts on (claim.ResolveSlot), its task branch ("" for the issue's
+// own), whether it names a start at the branch, and when its wait began: the oldest
+// awaits_pod_since of its rows that wait. RetryOutbox writes that column, by the daemon's clock, at
+// the first try of a row that ends in the wait and keeps it at each later one, so it is the moment
+// the wait began; a row's created_at is not, since a start may begin to wait long after its row was
+// queued. It is the daemon's one read of the starts that wait: the served state names each by its
+// claim (internal/projection), and the walk and a launch ask the pod for its slot, and whether its
+// `legion` runs that command (internal/daemon's startsWaitingForPod). A name no role need have
 // (`implementer-2`) is the slot of a start a second agent of a role brings up.
 func (s *Postgres) StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, project string) (map[string][]WaitingStart, error) {
 	token, err := claim.ProjectToken(project)
 	if err != nil {
 		return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 	}
-	rows, err := tx.Query(ctx, `select issue, payload->>'role', coalesce(payload->>'claim', ''), coalesce(payload->>'branch', ''), awaits_pod_since from outbox
+	rows, err := tx.Query(ctx, `select issue, payload->>'role', coalesce(payload->>'claim', ''), coalesce(payload->>'branch', ''), payload ? 'startAt', awaits_pod_since from outbox
 		where project = $1 and `+pods.StartWaitsForPodSQL("outbox")+` order by id`, project)
 	if err != nil {
 		return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
@@ -7145,18 +7146,18 @@ func (s *Postgres) StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, proj
 	for rows.Next() {
 		var issue, claimed string
 		var start WaitingStart
-		if err := rows.Scan(&issue, &start.Role, &claimed, &start.Branch, &start.Since); err != nil {
+		if err := rows.Scan(&issue, &start.Role, &claimed, &start.Branch, &start.StartAt, &start.Since); err != nil {
 			return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 		}
 		if start.Token, start.Slot, err = claim.ResolveSlot(token, issue, start.Role, claim.Token(claimed)); err != nil {
 			return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 		}
-		// The rows come ordered by id; the starts that resolve to one (role, claim, branch) — an
-		// unnamed start and one naming the role's own token among them — are merged here, at the
-		// oldest row's place and the earliest wait, so this loop is the one statement of the
-		// grouping, order and earliest Since.
+		// The rows come ordered by id; the starts that resolve to one (role, claim, branch, start at
+		// the branch) — an unnamed start and one naming the role's own token among them — are merged
+		// here, at the oldest row's place and the earliest wait, so this loop is the one statement of
+		// the grouping, order and earliest Since.
 		if at := slices.IndexFunc(waiting[issue], func(w WaitingStart) bool {
-			return w.Role == start.Role && w.Token == start.Token && w.Branch == start.Branch
+			return w.Role == start.Role && w.Token == start.Token && w.Branch == start.Branch && w.StartAt == start.StartAt
 		}); at >= 0 {
 			if start.Since.Before(waiting[issue][at].Since) {
 				waiting[issue][at].Since = start.Since

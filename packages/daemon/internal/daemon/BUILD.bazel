@@ -981,7 +981,6 @@ go_test(
         "stallbackstop_test.go",
         "stalled_work_live_test.go",
         "stand_in_credential_test.go",
-        "start_at_refused_notice_test.go",
         "start_failure_boot_test.go",
         "start_merged_head_test.go",
         "state_boot_test.go",

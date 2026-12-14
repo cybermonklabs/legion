@@ -222,19 +222,19 @@ type IdleRoot struct {
 
 // StartWaitsForPodPrefix begins the last error the outbox writes to a start row that waits
 // because the issue's pod was built before the deployment defined its role (the outbox's
-// roleWaitsForItsPod), or because it is a start on a task's own branch and a daemon whose shim
-// cannot adopt that branch made the pod (taskBranchWaitsForItsPod), and operators read it there.
+// roleWaitsForItsPod), or because its role runs `legion working-copy` and a daemon whose pods'
+// `legion` cannot run it made the pod (workingCopyWaitsForItsPod), and operators read it there.
 // Every daemon reader of the wait tests the row's awaits_pod_since column (StartWaitsForPodSQL),
 // never this text.
 const StartWaitsForPodPrefix = "the start waits for its issue's pod: "
 
 // StartWaitsForPodSQL is the predicate of a start that waits for the issue's pod, built before the
-// deployment defined its role or, for a start on a task's own branch, by a daemon whose shim cannot
-// adopt that branch (StartWaitsForPodPrefix), over row, an SQL name of the outbox row: a supervise
-// start whose awaits_pod_since is set. record.Store.RetryOutbox sets that column when a try of
-// the row ends in a wait for the pod (runtime.ErrAwaitsPodUpdate) and clears it at every other
-// end of a try, and every write that resets the row's attempt clears it too, so the column alone
-// says the row waits so, from when.
+// deployment defined its role or, for a start whose role runs `legion working-copy`, by a daemon
+// whose pods' `legion` cannot run it (StartWaitsForPodPrefix), over row, an SQL name of the outbox
+// row: a supervise start whose awaits_pod_since is set. record.Store.RetryOutbox sets that column
+// when a try of the row ends in a wait for the pod (runtime.ErrAwaitsPodUpdate) and clears it at
+// every other end of a try, and every write that resets the row's attempt clears it too, so the
+// column alone says the row waits so, from when.
 //
 // It is the one statement of that rule, and every reader of it embeds this text: the store's idle
 // view, for its Waiting and its WaitingStarts, and the release's boundary and teardown
@@ -507,10 +507,9 @@ type IdleView struct {
 	// prompt the claim the row names, and for a hook prompt or a phase-ended message the claim the
 	// row names, else its role's own (record.ClaimOrOwn), as the daemon's executor delivers it.
 	// Such a claim comes back only by a start, a delivery or a retry, which brings a pod of its own
-	// (store's idleWaitingRow). A start that waits for the pod, built
-	// before its role or unable to adopt its task's branch (StartWaitsForPodSQL), is no such delivery
-	// either: the pod cannot run it. The rule reads only whether there is one, so the store reads
-	// only that.
+	// (store's idleWaitingRow). A start that waits for the pod, built before its role or unable to
+	// run `legion working-copy` (StartWaitsForPodSQL), is no such delivery either: the pod cannot run
+	// it. The rule reads only whether there is one, so the store reads only that.
 	Waiting bool
 	// RoleStopQueued is whether a supervise row that stops a role of the issue still waits in
 	// the outbox: a close's suspend, issue_close or tree_close, or an idle release's role stop.

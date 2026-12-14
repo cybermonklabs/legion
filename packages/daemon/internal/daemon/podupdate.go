@@ -35,8 +35,8 @@ import (
 // exchange identity, the session store, a gh layout from before contract 152, an unreadable shape
 // record, a contract below the floor, a pod made below the workspace-merged-heads entry whose
 // issue's record names a merged head (mergedHeadsDrift) — and for a start or a claim of a role
-// the pod was built without, or a start on a task's own branch where the pod lacks task-branch
-// adoption, which waits on the pod (runtime.DriftKind's StartWaits, waitingStartDrift), the
+// the pod was built without, or a start whose role runs `legion working-copy` where the pod's
+// `legion` lacks it, which waits on the pod (runtime.DriftKind's StartWaits, waitingStartDrift), the
 // daemon opens a round over the pod instead — each
 // role the round asks (roundAsks) is asked, on its own Envoy topic, to do the steps of the update
 // message and answer (supervise.UpdateTask holds those steps; openPodUpdate, record.UpdateAsk,
@@ -230,13 +230,14 @@ func (s *supervision) walkPodUpdates(ctx context.Context, claims []supervise.Cla
 		}
 		return nil
 	}
-	// The starts that wait for their issue's pod, of a role the pod was built without or on a
-	// task's branch the pod cannot adopt, read once for the project with the moment each wait
-	// began: such a start makes no claim, so the claims say nothing of it, and it opens a round
-	// over its pod at once (waitingStartDrift). A store that cannot be read decides nothing, as
-	// above: a round found open at the boot would be read without it and ended as one over drift
-	// that drains. A start's wait is dated by its row alone, from the try that first ended in it
-	// (startsWaitingForPod), so the walk keeps no date of its own and a restart keeps the row's.
+	// The starts that wait for their issue's pod, of a role the pod was built without or of
+	// `legion working-copy` where the pod's `legion` lacks it, read once for the project with the
+	// moment each wait began: such a start makes no claim, so the claims say nothing of it, and it
+	// opens a round over its pod at once (waitingStartDrift). A store that cannot be read decides
+	// nothing, as above: a round found open at the boot would be read without it and ended as one
+	// over drift that drains. A start's wait is dated by its row alone, from the try that first
+	// ended in it (startsWaitingForPod), so the walk keeps no date of its own and a restart keeps
+	// the row's.
 	waiting, err := s.startsWaitingForPod(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -820,10 +821,11 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 	}
 	if open == "" && !drift.reasons.Breaks() {
 		// A start or a claim that waits on the pod opens this round (waitingStartDrift, rolesDrift: a
-		// role or slot the pod was built without, or a task's branch it cannot adopt for a start on
-		// that branch), and so does a slot its plan names that the pod was built without, with no
-		// waiting start (planSlotsDrift, runtime.PlanSlotsDrift); and nothing of the drift breaks
-		// the pod, so the round's read keeps a pod whose workspace holds work that origin does not
+		// role or slot the pod was built without, or `legion working-copy`, which the pod's `legion`
+		// lacks, for a start whose role runs it), and so does a slot its plan names that the pod was
+		// built without, with no waiting start (planSlotsDrift, runtime.PlanSlotsDrift); and nothing
+		// of the drift breaks the pod, so the round's read keeps a pod whose workspace holds work
+		// that origin does not
 		// hold (roundKeeps). While a decline of this pod stands whose read came after the oldest
 		// such wait began (podKeepStands, waitBegan) — an earlier round's keep, the idle release's
 		// own decline or a left pod's close, one row of the issue — the walk opens none: no role of
@@ -990,7 +992,7 @@ func (s *supervision) bootRoundUnread(group []supervise.Claim, round string) boo
 // (runtime.Breaks), which a daemon recorded over drift that breaks the pod: every round this
 // release opens over such drift, and an older daemon's round over a drift it marked (R7 of #5285).
 // A round this release opened only for a start or a claim that waits on the pod (a start of a
-// role the pod was built without or on a task's branch it cannot adopt, a claim of such a role)
+// role the pod was built without or of `legion working-copy` the pod lacks, a claim of such a role)
 // records no mark (waitingStartDrift, rolesDrift), so the first reading after a restart decides
 // it: it goes on while a start still waits on the pod or a claim of a role the pod lacks remains,
 // and ends with no replacement once neither does (reconcileIssuePodUpdate). The reading by claim
@@ -2138,7 +2140,7 @@ var (
 // pod lets go on. The read is sent the merged heads the issue's record names
 // (readWithMergedHeads), and a store that cannot answer them is an ordinary failed read too. The
 // read is bounded by slow_command_timeout_seconds, the budget the runtime gives the role's shim or
-// the pod's launcher (the adoption's, which snapshots the same working copy), and one sweep
+// the pod's launcher, and one sweep
 // interval more for the request and its answer; a read its bound ends is a read that failed. A read
 // holds its caller for as long as it runs. The sweep makes each replacement's read one after
 // another, after its walk
@@ -3102,7 +3104,7 @@ func (s *supervision) bootReadingAtLaunch(ctx context.Context, issue string, gro
 // where no claim's process can be asked: the drift the runtime states of the pod
 // (runtime.IssuePodDriftReader), with the drift the daemon decides itself, as the by-claim reading
 // adds it (groupDrift): a reason for each start of waiting, the starts that wait for the pod, of a
-// role the pod lacks or on a task's branch it cannot adopt (waitingStartDrift, of
+// role the pod lacks or of `legion working-copy` the pod lacks (waitingStartDrift, of
 // runtime.DriftRoles, which a start waits on), each judged by the one read of the issue's plan
 // (readPodPlanRoles), a pod made below the workspace-merged-heads entry whose record names a merged
 // head (mergedHeadsDrift, of runtime.DriftMergedHeads, which breaks; a failed read is an error), and
@@ -4445,7 +4447,7 @@ type podDrift struct {
 // over every claim of the group that records a process or a pod its launch waits on (podLocator),
 // each reason with its kind, in the claims' own order and without repeats
 // (runtime.DriftReasons.Union), then a reason for each start of waiting, the starts that wait for
-// the issue's pod, of a role that pod lacks or on a task's branch it cannot adopt
+// the issue's pod, of a role that pod lacks or of `legion working-copy` the pod lacks
 // (waitingStartDrift, a reason of runtime.DriftRoles), each judged by its slot where the issue's
 // plan defines its role (readPodPlanRoles, runtime.JudgedRole, read once per issue in each sweep),
 // a reason for a pod made below the workspace-merged-heads entry whose record names a merged head
@@ -4465,7 +4467,7 @@ type podDrift struct {
 // that something drifted, and a round must neither open nor end on one. A failed read of whether
 // the plan defines a waiting start's role is not such an error: that start's wait in a slot of
 // another name (podPlanRoles.judged) adds no reason of what the pod lacks of its slot or role, and
-// is dated only by the reason of a task's branch the pod cannot adopt, where it has one
+// is dated only by the reason of `legion working-copy` the pod lacks, where it has one
 // (waitReasons); the reading carries the failure (podDrift.plans), as an unread record is. So a
 // round found open at the boot is not ended on it, and no round over drift that does not break
 // opens at this sweep, since a decline may hold such a round back and the waits it is read against
@@ -4573,12 +4575,13 @@ func (s *supervision) planSlotsDrift(ctx context.Context, issue, podUID string) 
 
 // startsWaitingForPod is, for each issue of the project, the starts that wait for the issue's pod:
 // a start of a role the pod was built before the deployment defined, or whose claim runs in a slot
-// the pod was built without, and a start on a task's own branch where the pod lacks task-branch
-// adoption (it records a contract below that entry, or none), each role once for each claim and
-// task branch its starts name, in the order their rows were queued,
+// the pod was built without, and a start whose role runs `legion working-copy` (one on a task's
+// own branch, or one that names a start at the issue's branch) where the pod's `legion` lacks it
+// (it records a contract below that entry, or none), each role once for each claim, task branch
+// and start at the branch its starts name, in the order their rows were queued,
 // each with when its wait began (record.Store.StartsWaitingForPodSince: a supervise start row
 // whose awaits_pod_since is set, pods.StartWaitsForPodSQL, which the outbox's retry of the wait of
-// roleWaitsForItsPod or taskBranchWaitsForItsPod writes with the moment, by the daemon's clock,
+// roleWaitsForItsPod or workingCopyWaitsForItsPod writes with the moment, by the daemon's clock,
 // that the first try of the wait ended, and which a later try of it keeps). Such a start makes no
 // claim, so no claim's role names it. The date is the row's alone, which a restart keeps and which
 // a new row takes from no other (record's EnqueueStart), and not the row's created_at: that is
@@ -4596,12 +4599,12 @@ func (s *supervision) startsWaitingForPod(ctx context.Context) (map[string][]rec
 // (startsWaitingForPod), wait on pod (waitReasons), each of runtime.DriftRoles, the kind a start
 // waits on. It is one of the reasons the daemon decides itself (repositoryDrift and
 // mergedHeadsDrift are the others): such a start makes no claim, so no PodDrift of a claim reads
-// the pod for its slot, its role or its task branch (the runtime reads a pod against the roles it
-// is read for, rolesDrift).
+// the pod for its slot, its role or the command its role runs (the runtime reads a pod against the
+// roles it is read for, rolesDrift).
 // Its kind drains, since every role the pod was built with keeps working in it, and opens a round
 // at once (runtime.DriftReasons.OpensRound): the round asks each role to push first, and its read
 // of the workspace keeps a pod that holds work that origin does not hold (roundKeeps). A start
-// whose slot, role and task-branch contract the pod holds, another pod or none, and a runtime with
+// whose slot, role and working-copy contract the pod holds, another pod or none, and a runtime with
 // no pods add none: the start goes on at its row's next try. Each start is judged by plans, the
 // reading's one reading of the issue's plan (readPodPlanRoles).
 func (s *supervision) waitingStartDrift(issue, pod string, waiting []record.WaitingStart, plans podPlanRoles) runtime.DriftReasons {
@@ -4619,7 +4622,7 @@ func (s *supervision) waitingStartDrift(issue, pod string, waiting []record.Wait
 // step, or its slot where the issue's plan defines that role, runtime.JudgedRole), whose text
 // names what the pod lacks as the outbox names it (runtime.JudgedLack, runtime.PodLack.Names,
 // waitingStartReason), so two starts of one role on different slots are two reasons rather than
-// one the text dedupe folds; and one where the pod cannot adopt the task branch the start names. A
+// one the text dedupe folds; and one where the pod's `legion` lacks `legion working-copy`. A
 // role of the plan is judged by its actual slot alone, its own, a numbered own-role slot or a
 // legacy or injected alias. A start in a slot of another name whose role's read failed adds no
 // reason of the first kind (podPlanRoles.judged); a start in its role's own slot needs no read. A
@@ -4628,14 +4631,14 @@ func (s *supervision) waitingStartDrift(issue, pod string, waiting []record.Wait
 // against is dated from each start it gives a reason (waitBegan), so no round opens over a start
 // whose wait goes undated.
 func waitReasons(rt runtime.Runtime, issue, pod string, start record.WaitingStart, plans podPlanRoles) runtime.DriftReasons {
-	lack := startPodLack(rt, issue, pod, start.Slot, start.Role, start.Branch, plans)
+	lack := startPodLack(rt, issue, pod, start.Slot, start.Role, runsWorkingCopy(start.Branch, start.StartAt), plans)
 	var reasons runtime.DriftReasons
 	if lack.PodLack.Any() {
 		judged, _ := plans.judged(start.Slot, start.Role)
 		reasons = append(reasons, runtime.DriftReason{Kind: runtime.DriftRoles, Text: waitingStartReason(start.Slot, judged, start.Role, lack.PodLack, pod)})
 	}
-	if lack.Branch {
-		reasons = append(reasons, runtime.DriftReason{Kind: runtime.DriftRoles, Text: waitingTaskBranchReason(start.Role, start.Branch, pod)})
+	if lack.WorkingCopy {
+		reasons = append(reasons, runtime.DriftReason{Kind: runtime.DriftRoles, Text: waitingWorkingCopyReason(start.Role, start.Branch, pod)})
 	}
 	return reasons
 }
@@ -4703,25 +4706,31 @@ func readPodPlanRoles(ctx context.Context, read planRoleReader, issue string, wa
 }
 
 // startLack is what an issue's pod lacks of a start or a claim (startPodLack): the slot its claim
-// runs in and the role of its step, as the runtime reads them (runtime.PodLack), and Branch,
-// whether the pod cannot adopt the task branch a start runs on.
+// runs in and the role of its step, as the runtime reads them (runtime.PodLack), and WorkingCopy,
+// whether the pod's `legion` cannot run `legion working-copy`, which the start's role runs.
 type startLack struct {
 	runtime.PodLack
-	Branch bool
+	WorkingCopy bool
 }
 
 // Any reports whether the pod lacks anything of the start, so it waits for the pod's update round.
-func (l startLack) Any() bool { return l.PodLack.Any() || l.Branch }
+func (l startLack) Any() bool { return l.PodLack.Any() || l.WorkingCopy }
+
+// runsWorkingCopy is whether the role of a start on branch, a task's own branch ("" for the
+// issue's own), that names a start at the issue's branch where startAt is set, runs `legion
+// working-copy`, which the first line of its task names (the outbox's workingCopyWaitsForItsPod).
+func runsWorkingCopy(branch string, startAt bool) bool { return branch != "" || startAt }
 
 // startPodLack is what the issue's live pod, still pod, lacks of a start or a claim that runs in
-// slot on a step of role, on branch, a task's own branch ("" for the issue's own), as plans judges
-// it (podPlanRoles.judged): the slot and the role the pod was built without
-// (runtime.IssuePodRoles.PodLacks of the role the start is judged by, its slot where the issue's
-// plan defines role and slot names another role, named as the outbox names it, runtime.JudgedLack),
-// and whether it cannot adopt branch (runtime.IssuePodTaskBranches). Each part is zero where the
-// runtime does not read it, where there is no pod, or where the runtime says the live pod is
-// another than pod; the first is zero too where plans could not read role for a slot of another
-// name. A claim names no branch: only a start waits for one. It is the one rule of what a pod lacks
+// slot on a step of role, whose role runs `legion working-copy` where workingCopy is set
+// (runsWorkingCopy), as plans judges it (podPlanRoles.judged): the slot and the role the pod was
+// built without (runtime.IssuePodRoles.PodLacks of the role the start is judged by, its slot where
+// the issue's plan defines role and slot names another role, named as the outbox names it,
+// runtime.JudgedLack), and whether its `legion` cannot run that command
+// (runtime.IssuePodWorkingCopy). Each part is zero where the runtime does not read it, where there
+// is no pod, or where the runtime says the live pod is another than pod; the first is zero too
+// where plans could not read role for a slot of another name. A claim runs no such command: only a
+// start waits for it. It is the one rule of what a pod lacks
 // of a start. waitReasons reads it, which opens the round and dates the wait (waitBegan);
 // waitingRoles and awaitingPodClaims read it, which name the wait in a notice; and so does the idle
 // release's notice (unownedPodWaiters). The walk's readers judge a start by the sweep's one reading
@@ -4729,7 +4738,7 @@ func (l startLack) Any() bool { return l.PodLack.Any() || l.Branch }
 // reading, by the role of the step. So one rule judges the waits that are dated and the waits that
 // are named, but each reader calls it apart: where the pod is replaced between two calls, the waits
 // one call dates and the waits another names can differ.
-func startPodLack(rt any, issue, pod string, slot claim.Agent, role claim.Role, branch string, plans podPlanRoles) startLack {
+func startPodLack(rt any, issue, pod string, slot claim.Agent, role claim.Role, workingCopy bool, plans podPlanRoles) startLack {
 	var lack startLack
 	if pod == "" {
 		return lack
@@ -4741,9 +4750,9 @@ func startPodLack(rt any, issue, pod string, slot claim.Agent, role claim.Role, 
 			}
 		}
 	}
-	if podBranches, ok := rt.(runtime.IssuePodTaskBranches); ok && branch != "" {
-		if live, lacks := podBranches.PodLacksTaskBranch(issue); lacks && live == pod {
-			lack.Branch = true
+	if podCopies, ok := rt.(runtime.IssuePodWorkingCopy); ok && workingCopy {
+		if live, lacks := podCopies.PodLacksWorkingCopy(issue); lacks && live == pod {
+			lack.WorkingCopy = true
 		}
 	}
 	return lack
@@ -4751,7 +4760,7 @@ func startPodLack(rt any, issue, pod string, slot claim.Agent, role claim.Role, 
 
 // waitBegan is the moment the oldest wait on pod, issue's pod, began: of each start of waiting,
 // the starts of the issue that wait (startsWaitingForPod), that waits on pod (one waitReasons
-// gives a reason, judged by plans: the pod lacks its slot, its role or its task branch,
+// gives a reason, judged by plans: the pod lacks its slot, its role or the command its role runs,
 // startPodLack), the moment its row records (record.WaitingStart.Since), and of each claim of group
 // that records no process and whose launch waits on pod for a name the pod was built without
 // (awaitingPodClaims), the moment that wait began (AwaitsPodSince). Both dates are the daemon's
@@ -4796,10 +4805,15 @@ func waitingStartReason(slot claim.Agent, judged, stepRole claim.Role, lack runt
 	return "start of " + string(judged) + " waits for pod " + pod + ", built without " + lack.Names(slot, stepRole)
 }
 
-// waitingTaskBranchReason is the text of the reason waitingStartDrift adds to a round when a start
-// on a task's branch waits on a pod whose shim lacks task-branch adoption.
-func waitingTaskBranchReason(role claim.Role, branch, pod string) string {
-	return "start of " + string(role) + " on " + branch + " waits for pod " + pod + ", built without task-branch adoption"
+// waitingWorkingCopyReason is the text of the reason waitingStartDrift adds to a round when a
+// start whose role runs `legion working-copy`, on branch ("" for the issue's own), waits on a pod
+// whose `legion` lacks it.
+func waitingWorkingCopyReason(role claim.Role, branch, pod string) string {
+	on := ""
+	if branch != "" {
+		on = " on " + branch
+	}
+	return "start of " + string(role) + on + " waits for pod " + pod + ", built without `legion working-copy`"
 }
 
 // mergedHeadsDrift is the reason the daemon gives pod, the issue's pod, for a shim and a launcher

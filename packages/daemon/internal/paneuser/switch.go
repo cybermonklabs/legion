@@ -61,7 +61,8 @@ const (
 	// (OpWarmCodegraphRun), because no launch waits on an index build.
 	OpWarmCodegraph = "warm-codegraph"
 	// OpWarmCodegraphRun is that build. The daemon sends it through no switch: the warm-codegraph
-	// helper starts it, as the same user, in a session and process group of its own with its
+	// helper starts it, and so does a role's `legion working-copy` for a task's copy it made,
+	// each as its own user, in a session and process group of its own with its
 	// input on /dev/null and its output in a log file, and it runs the whole build and exits.
 	// It reads no request, so the workspace it builds is the word after it in its own argv, and
 	// the daemon the request named (WarmCodegraphRequest.Repairer) the word after that.

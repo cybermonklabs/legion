@@ -53,12 +53,6 @@ func Charges(o runtime.Outcome) bool {
 		return false
 	case runtime.OutcomePromptRefused:
 		return true
-	case runtime.OutcomeAdoptionRefused:
-		return true
-	case runtime.OutcomeStartAtRefused:
-		return false
-	case runtime.OutcomeIdentityUnavailable:
-		return false
 	case runtime.OutcomeBranchStartMarkUnavailable:
 		return false
 	case runtime.OutcomeTransportLost:
@@ -113,12 +107,11 @@ func failureCause(o runtime.Outcome) FailureCause {
 
 // sendOutcome is the outcome of a send that failed (refused): the member the error carries, where
 // the package that read the far side's answer minted one (runtime.RefusalOutcome: internal/stream's
-// refusal of a prompt, of an adoption or of a start at the branch); else the runtime's own sentinel
-// for the daemon's identity mint, for the daemon's store of the issue's mark of its start at the
-// branch and for the shim's adoption; else, for an error that is no answer about the prompt at all
-// — the transport, or a refusal of the negotiation ahead of it, which mints nothing — the
-// transport. A prompt refusal that carries no member is OutcomeUnrecognised: nothing here reads the
-// refusal's words, and whether the agent was busy is the next rule's (agentRefusalOutcome).
+// refusal of a prompt); else the runtime's own sentinel for the daemon's store of the issue's mark
+// of its start at the branch; else, for an error that is no answer about the prompt at all — the
+// transport, or a refusal of the negotiation ahead of it, which mints nothing — the transport. A
+// prompt refusal that carries no member is OutcomeUnrecognised: nothing here reads the refusal's
+// words, and whether the agent was busy is the next rule's (agentRefusalOutcome).
 func sendOutcome(err error) runtime.Outcome {
 	if minted := runtime.RefusalOutcome(err); minted != runtime.OutcomeUnrecognised {
 		return minted
@@ -126,15 +119,6 @@ func sendOutcome(err error) runtime.Outcome {
 	switch {
 	case errors.Is(err, runtime.ErrPromptRefused):
 		return runtime.OutcomeUnrecognised
-	case errors.Is(err, runtime.ErrAdoptRefused):
-		return runtime.OutcomeAdoptionRefused
-	case errors.Is(err, runtime.ErrStartAtRefused):
-		// The stream mints this for a refusal it reads itself (stream's refusal switch), and a
-		// runtime that wraps the sentinel around its own answer carries none, so the sentinel is
-		// read here as well: one error, one member of the set, whoever raised it.
-		return runtime.OutcomeStartAtRefused
-	case errors.Is(err, runtime.ErrIdentityUnavailable):
-		return runtime.OutcomeIdentityUnavailable
 	case errors.Is(err, runtime.ErrBranchStartMarkUnavailable):
 		return runtime.OutcomeBranchStartMarkUnavailable
 	}
@@ -165,8 +149,8 @@ func sendOutcome(err error) runtime.Outcome {
 // budget of the turn doing the work. Neither fact is the agent's words, and the code is read by
 // the stream alone, which mints OutcomeAgentBusy from code session_busy; so a busy outcome comes
 // back as it is, unasked, and so does every outcome that is no answer of the agent's (a lost
-// transport, a refused adoption, an identity the daemon could not mint, a mark of the start at the
-// branch the daemon's store could not read or write). A refusal that neither fact nor its code
+// transport, a mark of the start at the branch the daemon's store could not read). A refusal that
+// neither fact nor its code
 // makes busy comes back as the stream minted it, and is charged.
 //
 // The facts are what keep a pod on the earlier worker image from being charged for being busy:

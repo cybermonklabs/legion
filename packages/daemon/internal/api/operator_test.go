@@ -1624,7 +1624,7 @@ func TestClaimViewCarriesTheSendFailures(t *testing.T) {
 	}
 	failing := supervise.Delivery{ID: "delivery-1", Task: "implement the plan", QueuedAt: queued,
 		SendFailures: 4, LastSendFailureAt: failedAt,
-		LastSendError: "worker-stream: " + string(token) + " refused adopt-working-copy: " +
+		LastSendError: "worker-stream: " + string(token) + " refused workspace-work: " +
 			"the git lock /legion/workspaces/acme/widgets/legion-209/.git/index.lock was last written 31m ago"}
 	if err := h.store.PutDelivery(h.ctx, token, failing); err != nil {
 		t.Fatalf("put the delivery: %v", err)

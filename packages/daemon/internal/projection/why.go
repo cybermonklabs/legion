@@ -217,7 +217,7 @@ func treeStopped(reason record.HeldReason) bool {
 // final head of the merge the change's branch starts from (api.WhyWaiting), and "" otherwise. The
 // condition is the one under which every start of the issue's roles carries the start at the
 // branch and no place has given a head: the issue stands on a next change (record.OnNextChange)
-// whose start at the branch has not run at its generation (record.Issue.BranchStartedGeneration),
+// whose start at the branch no task has carried at its generation (record.Issue.BranchStartedGeneration),
 // whose start merge names a merge (record.Issue.NextChangeStart, record.Merge.Merged), with a base
 // to start from, which is when workflow's nextChangeStartAt names the branch; and that merge names
 // no head (record.Issue.NextChangeStart.Head). A change whose start merge names no merge, the run
