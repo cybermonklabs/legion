@@ -162,9 +162,9 @@ const (
 // issue's rows and holding none of them back. The role-message lane runs the kinds the daemon
 // addresses to one role of the issue on that role's own topic: the end of a parent's phase that
 // its open children stopped, which goes to that phase's worker (phase_ended), a hook's words,
-// which go to a phase worker (hook_prompt), the review round cap's prompt, which goes to each agent
-// of a task (cap_prompt), the message that tells the merger its pull request left the merge queue
-// (merge_queue_removal), the messages of a merge forward, which go to the
+// which go to a phase worker (hook_prompt), a kept prompt to one agent of a task, the review round
+// cap's among them (cap_prompt), the message that tells the merger its pull request left the merge
+// queue (merge_queue_removal), the messages of a merge forward, which go to the
 // role asked to merge and to the worker of the phase the issue stays in
 // (merge_forward), and an update round's ask, which goes to any role whose process runs in the
 // issue's pod, its architect included (update_ask). It also runs the two reads of GitHub that
@@ -4932,12 +4932,14 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // it, so the way back of migration 20261120042902 deletes its unsent rows.
 //
 // `next-change-workspace` is a next change's branch or working copy the owning architect must look
-// at before the change's work can go on: a branch tip that is neither the merged head nor holds the
-// base, which the daemon left where it stands (internal/daemon's startBranchAtBase,
-// branchLeftNotice), and a task of the change, written before the generation's start at the branch
-// ran, whose start of the working copy at the branch the shim refused (internal/daemon's
-// startAtRefused, once for each claim and task), which waits. No earlier release decodes it, so
-// block A of the done-by-checks migration deletes its unsent rows.
+// at before the change's work can go on: a branch tip that is neither the merged head nor a commit
+// the merged head holds, and does not hold the base, which the daemon left where it stands
+// (internal/daemon's startBranchAtBase, branchLeftNotice); a start of the change that knows no head
+// of the merge its branch starts from, which waits until that head is recorded or read
+// (internal/daemon's noStartMergedHead); and a task of the change, written before the generation's
+// start at the branch ran, whose start of the working copy at the branch the shim refused
+// (internal/daemon's startAtRefused, once for each claim and task), which waits. No earlier release
+// decodes it, so block A of the done-by-checks migration deletes its unsent rows.
 //
 // `close-waits`, `check-failed`, `check-unknown`, `defect-reported`, `next-change`,
 // `close-wait-no-result`, `close-wait-standing`, `checks-unapproved` and `next-change-count` are
