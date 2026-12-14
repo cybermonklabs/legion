@@ -6494,7 +6494,6 @@ runs the set on a server, binding, pulling and acknowledging the durable and ref
 update and delete of a consumer and both gets on the stream, and
 `TestTheReadRequestCallsAreTheCallsAnAskMakes` runs `kvask.Ask` under the read request's calls alone.
 
-
 The auth service handles `operator`, `probe`, `jsread`, `stepdown`, `ossv-find`,
 `ossv-find-consumers`, `topology` and `proof-frontier` entries of `BROKER_NATS_SERVICES`; on a hub
 with the auth callout, none of those entries configures a static user. List `operator` and

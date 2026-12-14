@@ -45,7 +45,7 @@ func NewCIHeadReads(conn *natsgo.Conn) *CIHeadReads {
 // Ask puts the read request of head, asked for reason at now, in the CI store where none for
 // the head waits, and answers whether it put one: a request that waits is kept as it is, and Ask
 // answers false, which is no failure, since intake answers the request that waits. The request
-// names the head's owner and repository, its repository split at the one '/' of its canonical
+// names the head's owner and repository, its repository split at the one '/' of its lower-cased
 // owner/name, and its SHA; a head the contract refuses (cievidence.EncodeReadRequest), one whose
 // repository holds no '/' or more than one among them, is Ask's error, as is a store it cannot
 // open or a put that fails. The ask ends within ciHeadAskTimeout.

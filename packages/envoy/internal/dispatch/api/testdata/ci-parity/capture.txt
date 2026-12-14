@@ -59,45 +59,8 @@ The fake also needs repository, suite, workflow-run and commit pull-request answ
     Each answer was one page. The fetcher follows next links and keeps response headers.
 These supplemental captures do not replace or change any check-run or status input.
 
-Recording driver:
-  Recovered with:
-    dispatch api --path /api/v1/issues/INFRA-7399/artifacts/ci-parity-recording-driver-go/versions/1
-  Source: dispatch://INFRA-7399/artifact/ci-parity-recording-driver-go@v1
-  Original driver SHA-256:
-    bdca9b2619859193a714135ce922a8eb3ebfd2d711e5c3e3d519e05faaf1211e
-  Adapted driver SHA-256:
-    905289044c0b6b0b3fcaaad8eac8cc7dc54ea7b4535e52e42b3607187b81afcb
-  The fake GitHub, signed check_run delivery builder, kvask.Ask driver and stream-state reader
-  are the recovered driver's. The adaptation replaces its copied stream/durable settings with
-  topology.Declared(), provisions the listener-state bucket from the same table, saves exact
-  signed delivery bodies and headers, and fails an expected publication that misses its existing
-  30-second wait. Only replicas (one) and the revisions stream's byte limit (64 MiB) are reduced
-  for the isolated single-server run.
-
-The recording inputs archive recording-inputs-v2.tgz has SHA-256:
-  02ca181f42549b7797a5d4db887db0ca392636d50d53e8e9b8101e6f7be3074a
-It contains the original and adapted drivers, all fake GitHub inputs, a per-file SHA256SUMS,
-the unchanged committed recorder and record.py, the process/build orchestration command.
-record.py has SHA-256:
-  38bf0a2b943c1bad919c9c20b63d97ba2e8135740127fe20adfe363e94efe418
-The recording evidence retains that archive, the complete runner and process logs, exact signed
-webhook inputs, environment settings, timestamps and a message-by-message coverage summary.
-
 All producer builds and the recording ran through the unchanged remote-test runner in an external
-build Job with its own NATS and PostgreSQL sidecars. The recording evidence identifies the runner
-revision. No GitHub credential was passed to the Job.
-The server dry run selected kueue.x-k8s.io/multikueue. The runner used --ref above, --cpus 2,
---mem 6Gi, --deadline 2400, --expect-secs 900 and --artifacts /work/recording.
-The actual scenario command, after extracting the hash-checked input archive, was:
-  python3 /work/tmp/recording-inputs/record.py /work/tmp/recording-inputs
-From packages/envoy of the publisher checkout, the scenario built:
-  go build -p=2 -o /work/recording/bin/listener ./cmd/listener
-  go build -p=2 -o /work/recording/bin/dispatch ./cmd/dispatch
-  go build -p=2 -o /work/recording/bin/natsd ./internal/testnats/cmd/natsd
-  go build -p=2 -o /work/recording/bin/cifixturerig /work/tmp/recording-inputs/ci-parity-recording-driver.go
-  go build -p=2 -o /work/recording/bin/ci-revisions-recorder /work/tmp/recording-inputs/recorder/main.go
-Every build exited 0. The recorder source is the committed recorder from the fixture checkout,
-unchanged, SHA-256 031e73a6fd3d9617bbeddc52c6cdaf845c40addeca07fa9fcd23728f384d4ac6.
+build Job with its own NATS and PostgreSQL sidecars.
 
 The scenario ran natsd -ci-evidence-at against its isolated NATS before starting the listener.
 The listener had ENVOY_CI_REVISIONS=on, ENVOY_CI_VERIFY=on and ENVOY_CI_DEBOUNCE=250ms.
@@ -141,9 +104,3 @@ Coverage of the recorded bytes:
   Line 29 has suite/event, completed output and an unsettled run together.
   Lines 32 and 33 carry cbbfe0f2's success then newer-created_at pending status, with each status's
   ID, context, state, URL, description, created_at and creator login/id.
-
-The scenario and runner exited 0; the runner read the terminal Job result and deleted its Job.
-The fake intentionally has no webhook-redelivery listing; that unrelated sweep logged HTTP 404.
-After recording, Dispatch exited 0 on SIGTERM, the listener exited 1 after logging shutdown
-complete, and the fake ended on SIGTERM. Consumer tests and a merged-publisher comparison were
-not run as part of this recording.
