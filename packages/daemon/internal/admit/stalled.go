@@ -163,10 +163,11 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 	if a.stalledTreeNotice <= 0 {
 		return nil
 	}
-	// A nonempty unread line gets one notice period from the daemon's stored
-	// wait start. If there is no stored wait yet, this pass starts one. A line that takes the
-	// order before the reader release, since Dispatch serves no delivery-rank route, moves.
-	if !facts.RankCurrent && !facts.RankFallback && len(line) > 0 {
+	// A line whose entries no decision ranks while a read is due gets one notice period from the
+	// daemon's stored wait start. If there is no stored wait yet, this pass starts one. A line the
+	// last decision ranks part of moves (record.LineFacts.RankRanked), and so does one that takes
+	// the order before the reader release, since Dispatch serves no delivery-rank route.
+	if !facts.RankCurrent && !facts.RankFallback && facts.RankRanked == 0 && len(line) > 0 {
 		unread := facts.RankState.Unread
 		if unread == nil || unread.Since.IsZero() || facts.Now.Sub(unread.Since) <= a.stalledTreeNotice {
 			return nil
@@ -900,10 +901,11 @@ func (a *Admission) lineCanMove(issues []record.Issue, facts record.LineFacts, h
 		// the slot back, so the project's line can move.
 		return true
 	}
-	if !facts.RankCurrent && !facts.RankFallback {
-		return false
-	}
 	for _, entry := range holds.line {
+		if !facts.RankCurrent && !facts.RankFallback && entry.Band == "" {
+			// An entry no decision ranks waits for the fresh read (record.RankLine).
+			continue
+		}
 		if len(blockers.LineWaitsOn(rows, entry)) == 0 && a.capLets(entry, held, facts, gate) {
 			// An entry the promotion of this very pass starts: the line moves.
 			return true

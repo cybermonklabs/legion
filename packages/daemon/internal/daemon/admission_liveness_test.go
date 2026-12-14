@@ -62,6 +62,13 @@ type livenessRig struct {
 	arrived []string // every root handed to Legion, in the order it arrived
 	started map[string]bool
 	closed  map[string]bool
+	// changed is when each root arrived or last moved rank, and ranked and readAt the roots the
+	// decision admission stored at the last check ranks and when Dispatch read it: a start is held
+	// to the board's rank only against roots that decision ranks and neither of which changed
+	// after its read (check).
+	changed map[string]time.Time
+	ranked  map[string]bool
+	readAt  time.Time
 	// stalled is when a slot last came to stand free with a root waiting and none starting, zero
 	// while that is not so.
 	stalled time.Time
@@ -83,7 +90,7 @@ func newLivenessRig(t *testing.T, capacity int, latency, longest time.Duration, 
 	a := admit.New(records, engine, capacity, livenessProject, logger)
 	a.UseClock(clock.Now)
 	r := &livenessRig{t: t, clock: clock, cap: capacity, bound: 2*longest + 10*time.Second,
-		started: map[string]bool{}, closed: map[string]bool{}}
+		started: map[string]bool{}, closed: map[string]bool{}, changed: map[string]time.Time{}}
 	r.board = &livenessBoard{clock: clock, issues: map[string]*livenessIssue{}, latency: func() time.Duration { return latency }}
 	for _, option := range options {
 		option(r.board)
@@ -176,6 +183,7 @@ func (r *livenessRig) arrive(key, rank string) {
 	r.t.Helper()
 	r.board.put(key, &livenessIssue{title: key, rank: rank, status: "todo", seq: 1, revision: 1})
 	r.arrived = append(r.arrived, key)
+	r.changed[key] = r.clock.Now()
 	r.logf("%s arrives at rank %s", key, rank)
 	r.publish(key, "issue.created")
 	r.quiet()
@@ -200,6 +208,7 @@ func (r *livenessRig) edit(key string) {
 // revision.
 func (r *livenessRig) rerank(key, rank string) {
 	r.t.Helper()
+	r.changed[key] = r.clock.Now()
 	r.board.change(key, func(i *livenessIssue) {
 		i.seq++
 		i.revision++
@@ -250,9 +259,11 @@ func (r *livenessRig) holders() []string {
 	return keys
 }
 
-// check holds the run to its rule at the clock's moment: no more slots held than the cap; each root
-// that started since the last check ranks above every root still waiting; and a slot stands free
-// while a root waits no longer than bound with no root starting.
+// check holds the run to its rule at the clock's moment: no more slots held than the cap; no root
+// starts while a root waits that the last decision ranks above it, where neither root arrived or
+// moved rank after Dispatch read that decision (an arrival waits for the next read, and a move
+// reorders the line at it); and a slot stands free while a root waits no longer than bound with no
+// root starting.
 func (r *livenessRig) check() {
 	r.t.Helper()
 	holders := r.holders()
@@ -266,10 +277,11 @@ func (r *livenessRig) check() {
 			fresh = append(fresh, key)
 		}
 	}
+	settled := func(key string) bool { return r.changed[key].Before(r.readAt) }
 	for _, key := range fresh {
 		for _, other := range waiting {
-			if !slices.Contains(fresh, other) && r.board.compare(other, key) < 0 {
-				r.fail("%s started while %s, which ranks above it, still waits", key, other)
+			if !slices.Contains(fresh, other) && r.ranked[other] && settled(other) && settled(key) && r.board.compare(other, key) < 0 {
+				r.fail("%s started while %s, which the decision ranks above it, still waits", key, other)
 			}
 		}
 		r.started[key] = true
@@ -287,6 +299,27 @@ func (r *livenessRig) check() {
 		r.fail("%d slots stood free from +%s with %v waiting and no root starting, past the bound of %s",
 			free, r.stalled.Sub(livenessStart), waiting, r.bound)
 	}
+	r.ranked, r.readAt = map[string]bool{}, time.Time{}
+	if decision := r.rankState().Decision; decision != nil {
+		r.readAt = decision.ReadAt
+		for _, band := range decision.Bands {
+			for _, key := range slices.Concat(band.Returned, band.Starting) {
+				r.ranked[key] = true
+			}
+		}
+	}
+}
+
+// rankState is the rank state admission stored.
+func (r *livenessRig) rankState() record.RankState {
+	r.t.Helper()
+	state, err := store.ReadOnly(r.t.Context(), r.w.pool, "read the liveness rig's rank state", func(ctx context.Context, tx pgx.Tx) (record.RankState, error) {
+		return record.NewStore().RankState(ctx, tx, livenessProject)
+	})
+	if err != nil {
+		r.t.Fatalf("read the rank state: %v", err)
+	}
+	return state
 }
 
 // quiet waits until neither loop has work left at the clock's moment: each is parked at its wait,
@@ -543,11 +576,11 @@ func TestAdmissionRefillsFreedSlotsFromItsDecisionWhenDispatchStopsAnswering(t *
 	}
 }
 
-// What the decision does not cover still waits for Dispatch: a root that arrives once Dispatch has
-// stopped answering has no place in the decision the line holds, so the line, which it may rank
-// first in, starts nothing for it or behind it, however long a slot stands free. Where Dispatch
-// serves no delivery-rank route, the line takes the order before the reader release instead
-// (record.LineBeforeRank) and starts the new root first.
+// Only a root the last decision does not rank waits for Dispatch: a root that arrives once Dispatch
+// has stopped answering has no place in that decision and waits for a read that never comes, while
+// the roots the decision ranks start as slots come free, though the new root ranks above them.
+// Where Dispatch serves no delivery-rank route, the line takes the order before the reader release
+// instead (record.LineBeforeRank) and starts the new root first.
 func TestARootTheDecisionDoesNotCoverWaitsForDispatch(t *testing.T) {
 	t.Parallel()
 	for _, noRoute := range []bool{false, true} {
@@ -566,19 +599,30 @@ func TestARootTheDecisionDoesNotCoverWaitsForDispatch(t *testing.T) {
 			if !noRoute {
 				r.board.silence()
 				r.logf("Dispatch stops answering")
-				// The new root waits: the rule's bound does not hold here, by design.
+				// The new root waits for a read that never comes, with a slot free once the roots
+				// the decision ranks have started: the rule's bound does not hold here, by design.
 				r.bound = 0
 			}
 			r.arrive(livenessKey(9), "r00")
 			r.runFor(10 * time.Second)
 			r.finish(livenessKey(1))
-			r.runFor(10 * time.Minute)
-			want := []string{livenessKey(9), livenessKey(2)}
-			if !noRoute {
-				want = []string{livenessKey(2)}
+			r.runFor(time.Minute)
+			if noRoute {
+				if holders := r.holders(); !slices.Equal(holders, []string{livenessKey(9), livenessKey(2)}) {
+					r.fail("holders a minute after %s finished = %v, want %s first in the order before the reader release, and %s",
+						livenessKey(1), holders, livenessKey(9), livenessKey(2))
+				}
+				return
 			}
-			if holders := r.holders(); !slices.Equal(holders, want) {
-				r.fail("holders ten minutes after %s finished = %v, want %v", livenessKey(1), holders, want)
+			if holders := r.holders(); !slices.Equal(holders, []string{livenessKey(2), livenessKey(3)}) {
+				r.fail("holders a minute after %s finished = %v, want %s and %s, which the decision ranks", livenessKey(1), holders, livenessKey(2), livenessKey(3))
+			}
+			r.finish(livenessKey(2))
+			r.finish(livenessKey(3))
+			r.runFor(10 * time.Minute)
+			if holders, waiting := r.holders(), r.waiting(); !slices.Equal(holders, []string{livenessKey(4)}) || !slices.Equal(waiting, []string{livenessKey(9)}) {
+				r.fail("holders ten minutes after the last ranked root started = %v and waiting %v, want %s holding and %s waiting for the read",
+					holders, waiting, livenessKey(4), livenessKey(9))
 			}
 		})
 	}
@@ -587,10 +631,10 @@ func TestARootTheDecisionDoesNotCoverWaitsForDispatch(t *testing.T) {
 // Seeded runs of edits of waiting and started roots that change no rank input, starts, finishes
 // that return a slot, new roots, moves of a waiting root's rank, and Dispatch answering each read
 // up to a seed's longest latency late, or, from a step on, never, in an order and at moments each
-// seed draws. Each run keeps the rig's rule (livenessRig.check). A new root and a rank move each
-// change the line's order, which waits for Dispatch's next read, so a run makes one only a bound
-// after the last, and none once Dispatch has stopped answering, where the line has no read to wait
-// for (TestARootTheDecisionDoesNotCoverWaitsForDispatch).
+// seed draws. Each run keeps the rig's rule (livenessRig.check). Once Dispatch has stopped
+// answering, a run makes no new root, which would wait for a read that never comes
+// (TestARootTheDecisionDoesNotCoverWaitsForDispatch), and Dispatch stops only a bound after the
+// last new root, which an answer has ranked by then.
 func TestAdmissionKeepsItsRuleThroughSeededEvents(t *testing.T) {
 	t.Parallel()
 	for seed := uint64(1); seed <= 8; seed++ {
@@ -635,16 +679,15 @@ func runSeededAdmission(t *testing.T, seed uint64, steps int) {
 	for range 3 + draw.IntN(4) {
 		arrive()
 	}
-	reordered := r.clock.Now()
+	arrived := r.clock.Now()
 	for step := range steps {
 		r.runFor(time.Duration(draw.Int64N(int64(15 * time.Second))))
 		silent := step >= silentFrom
 		if step == silentFrom {
-			r.runUntil(reordered.Add(r.bound))
+			r.runUntil(arrived.Add(r.bound))
 			r.board.silence()
 			r.logf("Dispatch stops answering")
 		}
-		mayReorder := !silent && r.clock.Now().Sub(reordered) >= r.bound
 		live := slices.Concat(r.waiting(), r.holders())
 		switch roll := draw.IntN(100); {
 		case roll < 40 && len(live) > 0:
@@ -652,17 +695,63 @@ func runSeededAdmission(t *testing.T, seed uint64, steps int) {
 		case roll < 65 && len(r.holders()) > 0:
 			holders := r.holders()
 			r.finish(holders[draw.IntN(len(holders))])
-		case roll < 80 && mayReorder:
+		case roll < 80 && !silent:
 			arrive()
-			reordered = r.clock.Now()
-		case roll < 90 && mayReorder && len(r.waiting()) > 0:
+			arrived = r.clock.Now()
+		case roll < 90 && len(r.waiting()) > 0:
 			waiting := r.waiting()
 			r.rerank(waiting[draw.IntN(len(waiting))], rank())
-			reordered = r.clock.Now()
 		}
 	}
 	r.runFor(r.bound)
 	if waiting, holders := r.waiting(), r.holders(); len(waiting) > 0 && len(holders) < capacity {
 		r.fail("%v wait with %d of %d slots held at the end of the run", waiting, len(holders), capacity)
+	}
+}
+
+// A stream of rank moves faster than Dispatch answers never empties the line: an answer read
+// before a move is kept as the last decision with a fresh read due, and admission starts from it,
+// while each move reorders the line at the next answer. Here Dispatch answers each read 30 s late,
+// a waiting root moves rank every 2 to 6 s, and a holder finishes and a new root arrives about
+// every half minute.
+func TestAdmissionStartsWhileRankMovesOutpaceDispatchsAnswers(t *testing.T) {
+	t.Parallel()
+	for seed := uint64(1); seed <= 4; seed++ {
+		t.Run(fmt.Sprintf("seed %d", seed), func(t *testing.T) {
+			t.Parallel()
+			const latency = 30 * time.Second
+			draw := rand.New(rand.NewPCG(seed, 2))
+			rank := func() string { return fmt.Sprintf("r%04d", draw.IntN(10000)) }
+			r := newLivenessRig(t, 2, latency, latency)
+			next := 0
+			arrive := func() {
+				next++
+				r.arrive(livenessKey(next), rank())
+			}
+			for range 8 {
+				arrive()
+			}
+			end := r.clock.Now().Add(10 * time.Minute)
+			due := func() time.Time { return r.clock.Now().Add(20*time.Second + time.Duration(draw.Int64N(int64(20*time.Second)))) }
+			finishAt, arriveAt, finished := due(), due(), 0
+			for r.clock.Now().Before(end) {
+				r.runFor(2*time.Second + time.Duration(draw.Int64N(int64(4*time.Second))))
+				if waiting := r.waiting(); len(waiting) > 0 {
+					r.rerank(waiting[draw.IntN(len(waiting))], rank())
+				}
+				if holders := r.holders(); len(holders) > 0 && !r.clock.Now().Before(finishAt) {
+					r.finish(holders[draw.IntN(len(holders))])
+					finishAt, finished = due(), finished+1
+				}
+				if !r.clock.Now().Before(arriveAt) {
+					arrive()
+					arriveAt = due()
+				}
+			}
+			r.runFor(r.bound)
+			if started := len(r.started); started < finished+2 {
+				r.fail("%d roots started over %d finishes, want each freed slot taken again", started, finished)
+			}
+		})
 	}
 }
