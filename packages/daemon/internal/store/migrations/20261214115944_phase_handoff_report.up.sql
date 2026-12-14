@@ -1,4 +1,4 @@
--- 20261214071833_phase_handoff_report.up.sql — the daemon writes a phase's handoff record itself,
+-- 20261214115944_phase_handoff_report.up.sql — the daemon writes a phase's handoff record itself,
 -- so a phases row keeps the report it wrote and the session it wrote it for, and no longer the
 -- record a role last named.
 --
@@ -26,7 +26,7 @@
 --
 -- begin;
 -- alter table phases add column if not exists last_handoff text not null default '', drop column if exists handoff_report, drop column if exists handoff_session;
--- delete from schema_version where version = 20261214071833;
+-- delete from schema_version where version = 20261214115944;
 -- commit;
 alter table phases
 	add column handoff_report text not null default '',

@@ -16,7 +16,7 @@ import (
 // task's own pull request, or on the one `pullRequest` names where the issue links it and the task
 // works the issue's links, or where a review assignment of the issue records it, and records the
 // review's id beside the claim, the claim's session, that head and the claim's entry
-// (record.SubmittedReview, migration `20261214070125_submitted_reviews`, which is no part of this
+// (record.SubmittedReview, migration `20261214115943_submitted_reviews`, which is no part of this
 // number). A retry of the same request posts no second review. Refusals: `400
 // REVIEW_EVENT_INVALID`, `400 REVIEW_BODY_REQUIRED`, `400 REVIEW_COMMENT_INVALID`, `403
 // REVIEW_ROLE_FORBIDDEN` (only the reviewer and a role whose step is of the type review submit

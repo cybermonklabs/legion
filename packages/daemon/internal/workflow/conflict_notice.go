@@ -13,14 +13,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// conflictAt is the phase pr's confirmed conflict is told and fenced at, s being the scope pr is
-// read on (pullRequestScopeIn): where s's task stands (TaskScope.standsAt) for that task's own pull
-// request, never the issue's phase, which names the least finished task of a plan of several; and
-// where the issue stands (record.StandsAt) for a pull request no task holds, a link of the issue
-// read on the scope of the task that merges, and for a run with no plan rows, whose one task the
-// issue's standing is.
-func conflictAt(s TaskScope, pr *record.PullRequest) phase.Phase {
-	if pr.Task != "" && pr.Task == s.walk.Task {
+// conflictAt is the phase a confirmed conflict of a pull request read on s (pullRequestScopeIn) is
+// told and fenced at: where s's task stands (TaskScope.standsAt), never the issue's phase, which
+// names the least finished task of a plan of several. That holds for the task's own pull request
+// and for a link of the issue, which is read on the scope of the task that merges, whose agent
+// works the issue's links (ofAgentTask). A run with no plan rows reads where the issue stands
+// (record.StandsAt), its one task's standing.
+func conflictAt(s TaskScope) phase.Phase {
+	if s.walk.Stored {
 		return s.standsAt()
 	}
 	return record.StandsAt(s.issue)
@@ -29,7 +29,7 @@ func conflictAt(s TaskScope, pr *record.PullRequest) phase.Phase {
 // conflictNoticePayload is the notice of pr's confirmed conflict: s's issue's generation and the
 // phase the conflict is told at (conflictAt).
 func conflictNoticePayload(s TaskScope, pr *record.PullRequest) record.ConflictDelivery {
-	return record.ConflictDelivery{Generation: s.issue.Generation, Phase: conflictAt(s, pr),
+	return record.ConflictDelivery{Generation: s.issue.Generation, Phase: conflictAt(s),
 		Repo: pr.Repo, Number: pr.Number, Head: pr.HeadSHA}
 }
 
@@ -48,7 +48,7 @@ func conflictNoticeOwed(s TaskScope, pr *record.PullRequest) bool {
 	if pr == nil || pr.State != record.PullRequestOpen || !record.InWorkflow(s.issue) || !classify.ConflictRound(*pr) {
 		return false
 	}
-	_, asked := record.OwedMergeForward(*pr, s.issue, nil, conflictAt(s, pr))
+	_, asked := record.OwedMergeForward(*pr, s.issue, nil, conflictAt(s))
 	return !asked
 }
 
@@ -75,7 +75,7 @@ func (e *Engine) tellConfirmedConflict(ctx context.Context, tx pgx.Tx, s TaskSco
 		return nil
 	}
 	state := conflictNoticeOf(pr, issue.Generation)
-	at := conflictAt(s, pr)
+	at := conflictAt(s)
 	if state != nil && state.Delivered {
 		return nil
 	}
@@ -154,7 +154,7 @@ func ConflictNoticeAt(ctx context.Context, records record.Store, tx pgx.Tx, key 
 			return nil, nil, err
 		}
 	}
-	if !record.InWorkflow(s.issue) || conflictAt(s, pr) != notice.Phase ||
+	if !record.InWorkflow(s.issue) || conflictAt(s) != notice.Phase ||
 		!conflictNoticeOwed(s, pr) || !matchesConflictNotice(pr, notice, token) {
 		return nil, nil, err
 	}
