@@ -1,6 +1,6 @@
 api-proof-subtract-operations: a source control of h-v-api-accounting (loadtest/envoyload/COUNTERS.md, "The thirty proof controls").
 Owning case: J2 (J2/compound_and_concurrent).
-Changed behavior: a compound AddConsumer subtracts its operation from the answers of its requests, the last counted CONSUMER.INFO answer (internal/bus/refusal_reads.go, AddConsumer; jsapi.go, subtractAnswer).
+Changed behavior: J2's compound AddConsumer, of the consumer jsapi-compound, subtracts its operation from the answers of its requests, the last counted CONSUMER.INFO answer (internal/bus/refusal_reads.go, AddConsumer; jsapi.go, subtractAnswer). Every other AddConsumer, the listener's own durables among them, keeps its answers, so each cut before J2's closing cut reconciles and the run reaches J2's exact delta.
 Required failing step: J2 lookup/create with concurrent native SDK work: exact delta
 The subtraction has no accounting report of its own, so the exact-delta step's fenced reconciliation of J2's valid closing cut sees one more CONSUMER.INFO answer report than counted answers.
 Expected clause: api-accounting.native-exact.
@@ -10,12 +10,10 @@ Applied with git apply from the repository root of a separate jj workspace of th
 diff --git a/packages/envoy/internal/bus/jsapi.go b/packages/envoy/internal/bus/jsapi.go
 --- a/packages/envoy/internal/bus/jsapi.go
 +++ b/packages/envoy/internal/bus/jsapi.go
-@@ -624,6 +624,24 @@
+@@ -624,6 +624,22 @@
  	observeAPIOperation(b, key)
  }
  
-+// subtractAnswer takes one answer of the family named off R: the last answer combination of that
-+// family with a count, which the control's compound operation subtracts itself from.
 +func (b *JetStreamAPIBank) subtractAnswer(familyName string) {
 +	family := slices.Index(jetStreamAPIFamilies, familyName)
 +	if b == nil || family < 0 || apiCountsOff(b) {
@@ -38,13 +36,15 @@ diff --git a/packages/envoy/internal/bus/jsapi.go b/packages/envoy/internal/bus/
 diff --git a/packages/envoy/internal/bus/refusal_reads.go b/packages/envoy/internal/bus/refusal_reads.go
 --- a/packages/envoy/internal/bus/refusal_reads.go
 +++ b/packages/envoy/internal/bus/refusal_reads.go
-@@ -230,6 +230,9 @@
+@@ -230,6 +230,11 @@
  // However many requests it sends, the call is one operation, counted with what it returns.
  func (r refusalReads) AddConsumer(stream string, cfg *nats.ConsumerConfig, opts ...nats.JSOpt) (*nats.ConsumerInfo, error) {
  	info, err := r.addConsumer(stream, cfg, opts...)
-+	// The control subtracts the compound operation from the answers of the requests it made, its
-+	// consumer's read first among them.
-+	r.operations.subtractAnswer("CONSUMER.INFO")
++	// Only J2's compound consumer: the listener's own durables run AddConsumer before J2, and a
++	// subtraction there would fail the earlier opening cuts instead of J2's exact delta.
++	if cfg != nil && cfg.Durable == "jsapi-compound" {
++		r.operations.subtractAnswer("CONSUMER.INFO")
++	}
  	return countedOperation(r.operations, CallerDurable, info, err)
  }
  

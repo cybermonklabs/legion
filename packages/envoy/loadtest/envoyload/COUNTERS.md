@@ -799,7 +799,7 @@ Every control is committed: `runs/controls/api-proof-<id>.yaml`, with `controls/
 
 | Control id | Owning case | Required failing assertion | Changed behavior | Files | Expected failing clause |
 | --- | --- | --- | --- | --- | --- |
-| `subtract-operations` | J2 | request and code delta | subtract one compound operation from request answers | `runs/controls/api-proof-subtract-operations.yaml`, `controls/api-proof-subtract-operations.patch` | `api-accounting.native-exact` |
+| `subtract-operations` | J2 | request and code delta | subtract J2's compound operation, of the consumer `jsapi-compound`, from request answers; every other consumer keeps its answers | `runs/controls/api-proof-subtract-operations.yaml`, `controls/api-proof-subtract-operations.patch` | `api-accounting.native-exact` |
 | `sdk-wrapper-caller` | J2 | source and caller delta | give SDK callbacks the wrapper's caller during concurrent work | `runs/controls/api-proof-sdk-wrapper-caller.yaml`, `controls/api-proof-sdk-wrapper-caller.patch` | `api-accounting.native-exact` |
 | `sdk-error-as-refusal` | J5 | SDK F must stay zero | count a native SDK local error as F, through the bank's reporting raw refusal counter | `runs/controls/api-proof-sdk-error-as-refusal.yaml`, `controls/api-proof-sdk-error-as-refusal.patch` | `api-accounting.native-exact` |
 | `validation-as-attempt` | J5 | validation A and F both zero | count pre-boundary raw validation as A | `runs/controls/api-proof-validation-as-attempt.yaml`, `controls/api-proof-validation-as-attempt.patch` | `api-accounting.native-exact` |
