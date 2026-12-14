@@ -126,7 +126,7 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 // takes no link of an issue that left the workflow; and a check opened then would open while that
 // pull request holds the close. The boot's fact takes those links first (takeBootLinks), and its
 // sweep then takes every merge held here and judges every issue in verifying, asking a read of
-// each, which opens its checks (sweepMerged, judgeEachVerifying). It is called once, before any
+// each, which opens its checks (sweepMerged, judgeEachOnChecks). It is called once, before any
 // fact applies; an engine never told it holds nothing.
 func (e *Engine) AwaitBoot(source, eventID string) {
 	e.bootSource, e.bootEvent = source, eventID
@@ -434,7 +434,7 @@ func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspe
 // merge a pull request of its set still holds (closeMerged). Then it reads again, completes the
 // merge snapshot of each issue in verifying whose snapshot is not complete (record.Merge.Complete)
 // from its merged row (completeSnapshotFromRow), since a release before could enter verifying with
-// none, and recovers eligible close and open-change judgments (judgeEachVerifying). A read whose
+// none, and recovers eligible close and open-change judgments (judgeEachOnChecks). A read whose
 // row a restart stopped runs again as the durable row it is. Recovery queues a read where none
 // waits and makes a waiting one due now. The read the boot asks of an issue whose snapshot its row
 // could not complete fills the fields that row lacks from GitHub (daemon's closeRead). Nothing is
@@ -499,5 +499,5 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 			return err
 		}
 	}
-	return e.judgeEachVerifying(ctx, tx, issues)
+	return e.judgeEachOnChecks(ctx, tx, issues)
 }

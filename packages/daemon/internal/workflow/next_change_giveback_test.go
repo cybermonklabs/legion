@@ -18,7 +18,7 @@ import (
 // done, returns out of its retro carrying the defect its implementer reported there. The owner
 // stops a, and a version that removes a and keeps b gives the defect back (record.DeleteTasks), so
 // no generation carries it. The change stands in implementing, and the controller's tick, the
-// change's next judge (judgeEachVerifying, judgeOpenChange), joins the defect to the change
+// change's next judge (judgeEachOnChecks, judgeOpenChange), joins the defect to the change
 // (joinReasons): the change's generation carries it, the owning architect's next-change notice
 // names it, and no second change starts. The change's merge then marks it merged. The fault it
 // catches is a given-back defect that the open change's judge leaves to the change after the merge

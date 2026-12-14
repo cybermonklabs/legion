@@ -2124,53 +2124,14 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	// (checkRoleFailedReason). A bound reassessment of the next change the issue works
 	// (record.ProductionCheck.Reassesses) takes this path beside that change's phase. An ordinary
 	// rerun takes the live-phase path below, and its earlier run's look ends at its own bound.
-	//
-	// The look a failure charges is the one the claim's pending task names (PendingLook), else the
-	// check the claim served (OpenedAt). A named look is charged alone, and only while it is the
-	// current look of its open check, which on an issue that runs again must be the reassessment:
-	// a delayed failure of an earlier look never charges a newer one. A pending task of no look (a
-	// phase's, an operator's or a resume) owns the failure on an issue that runs again, and on a
-	// verifying or done issue leaves the served check charged. With no pending task, a served
-	// reassessment owns the failure only while the claim works no phase step, since ServingCheck
-	// outlives the phase tasks that follow a look. On an issue working its next change, a failure
-	// naming a look it does not charge also holds no phase the claim took since.
 	running := record.RunsAgain(*issue)
 	named := fact.PendingLook != nil && fact.PendingLook.Look > 0
 	if !running || record.OnNextChange(*issue) {
-		check, err := e.checkNamedOrNewest(ctx, tx, issue.Key, fact.OpenedAt)
+		check, err := e.chargedCheck(ctx, tx, *issue, fact, running, named)
 		if err != nil {
 			return intake.Result{}, err
 		}
-		pending := fact.PendingLook
-		checking := check != nil && check.Open() && fact.Role == check.Role
-		if checking && (named || running) {
-			switch {
-			case named:
-				checking = pending.Look == check.Looks && check.NamedBy(pending.OpenedAt) && (!running || check.Reassesses(*issue))
-			case pending != nil || fact.OpenedAt.IsZero() || !check.Reassesses(*issue):
-				checking = false
-			default:
-				s, err := e.scopeOfRole(ctx, tx, *issue, fact.Role, fact.Claim)
-				if err != nil {
-					return intake.Result{}, err
-				}
-				works, err := record.WorksAt(ctx, e.store, tx, s.issue, record.StandsAt(s.issue), fact.Role)
-				if err == nil && works {
-					works, err = e.claimWorksOn(ctx, tx, s, fact.Role, fact.Claim)
-				}
-				if err != nil {
-					return intake.Result{}, err
-				}
-				checking = !works
-			}
-		}
-		if checking {
-			// Only the failure of the claim of the worker on the check role's step ends its look.
-			if checking, err = e.claimWorks(ctx, tx, *issue, fact.Role, fact.Claim); err != nil {
-				return intake.Result{}, err
-			}
-		}
-		if checking {
+		if check != nil {
 			lost := fmt.Sprintf("production check look %d lost its %s", check.Looks, check.Role)
 			if check.LookOpen {
 				err = e.endFailedLook(ctx, tx, check)
@@ -2189,7 +2150,9 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers || issue.Phase == phase.Done {
 		return intake.Result{}, err
 	}
-	// An ordinary rerun keeps the phase path below for an earlier run's look.
+	// On an issue working its next change, a failure naming a look it does not charge
+	// (chargedCheck) holds no phase the claim took since. An ordinary rerun keeps the phase path
+	// below for an earlier run's look.
 	if named && record.OnNextChange(*issue) {
 		look := fact.PendingLook
 		reason := fmt.Sprintf("the %s's claim failed while it held look %d of the production check opened at %s, which is not a current look this claim works on %s; the failure ends no look and holds no phase",
@@ -2290,6 +2253,54 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	}
 	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: from,
 		Failure: failure, Reason: deathReason(fact, failure != nil)})
+}
+
+// chargedCheck is the open production check whose look the failure of fact's claim charges
+// (claimFailed), nil where it charges none. The look a failure charges is the one the claim's
+// pending task names (PendingLook), else the check the claim served (OpenedAt). A named look is
+// charged alone, and only while it is the current look of its open check, which on an issue that
+// runs again must be the reassessment: a delayed failure of an earlier look never charges a newer
+// one. A pending task of no look (a phase's, an operator's or a resume) owns the failure on an
+// issue that runs again, and on a verifying or done issue leaves the served check charged. With no
+// pending task, a served reassessment owns the failure only while the claim works no phase step,
+// since ServingCheck outlives the phase tasks that follow a look. Only the failure of the claim of
+// the worker on the check role's step charges its look (claimWorks).
+func (e *Engine) chargedCheck(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.ClaimFailed, running, named bool) (*record.ProductionCheck, error) {
+	check, err := e.checkNamedOrNewest(ctx, tx, issue.Key, fact.OpenedAt)
+	if err != nil || check == nil || !check.Open() || fact.Role != check.Role {
+		return nil, err
+	}
+	charged := true
+	if named || running {
+		pending := fact.PendingLook
+		switch {
+		case named:
+			charged = pending.Look == check.Looks && check.NamedBy(pending.OpenedAt) && (!running || check.Reassesses(issue))
+		case pending != nil || fact.OpenedAt.IsZero() || !check.Reassesses(issue):
+			charged = false
+		default:
+			s, err := e.scopeOfRole(ctx, tx, issue, fact.Role, fact.Claim)
+			if err != nil {
+				return nil, err
+			}
+			works, err := record.WorksAt(ctx, e.store, tx, s.issue, record.StandsAt(s.issue), fact.Role)
+			if err == nil && works {
+				works, err = e.claimWorksOn(ctx, tx, s, fact.Role, fact.Claim)
+			}
+			if err != nil {
+				return nil, err
+			}
+			charged = !works
+		}
+	}
+	if !charged {
+		return nil, nil
+	}
+	works, err := e.claimWorks(ctx, tx, issue, fact.Role, fact.Claim)
+	if err != nil || !works {
+		return nil, err
+	}
+	return check, nil
 }
 
 // deathReason is what a worker-died notice says of how a claim ended: the whole reason on the two

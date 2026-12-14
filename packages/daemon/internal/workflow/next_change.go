@@ -530,25 +530,37 @@ func (e *Engine) followedMerge(issue record.Issue, pr *record.PullRequest) bool 
 		e.sameRepository(pr.Repo, issue.NextChangeFollowsRepo)
 }
 
-// changeUnresolved is why a reason the issue's open change carries is not resolved (D7, B08), ""
-// where each is: only a counted read of the issue's own generation decides (record.CloseWait.Unread:
-// a counted read exists, answered, began after the newest entry into verifying and holds the newest
-// merge for each check), so with none it answers "unread". A read begun before the change started is
-// of the generation the change replaced ("read_generation_differs"), so even a change whose every
-// reason was withdrawn still waits for a read of its own. A check's reason is resolved by that check
-// passing in that read (waitsInRead: a check with no result or an unknown answer has not passed, so
-// it resolves nothing), a reported defect or a request by a withdrawal that ended it, and a
-// production reason by a fresh production assessment at the retained merge and every check its
-// production look runs passing in that read, with at least one such check (productionChecksPass).
-// A results read is not a production assessment. A reason a read leaves unresolved answers
-// "unresolved_reason". The other terms of the close are not asked: the open change, the superseded
-// check and the check not yet opened hold nothing here.
-func changeUnresolved(issue record.Issue, view closeView) string {
+// changeCause is why an open next change stays open, as its stays-open log names it
+// (judgeOpenChange); changeResolved is none.
+type changeCause string
+
+const (
+	changeResolved         changeCause = ""
+	changeUnread           changeCause = "unread"
+	changeReadOfOtherRun   changeCause = "read_generation_differs"
+	changeReasonUnresolved changeCause = "unresolved_reason"
+	changeOpenedPR         changeCause = "opened_pr"
+)
+
+// changeUnresolved is why a reason the issue's open change carries is not resolved (D7, B08),
+// changeResolved where each is: only a counted read of the issue's own generation decides
+// (record.CloseWait.Unread: a counted read exists, answered, began after the newest entry into
+// verifying and holds the newest merge for each check), so with none it answers changeUnread. A
+// read begun before the change started is of the generation the change replaced
+// (changeReadOfOtherRun), so even a change whose every reason was withdrawn still waits for a read
+// of its own. A check's reason is resolved by that check passing in that read (waitsInRead: a check
+// with no result or an unknown answer has not passed, so it resolves nothing), a reported defect or
+// a request by a withdrawal that ended it, and a production reason by a fresh production assessment
+// at the retained merge and every check its production look runs passing in that read, with at
+// least one such check (productionChecksPass). A results read is not a production assessment. A
+// reason a read leaves unresolved answers changeReasonUnresolved. The other terms of the close are
+// not asked: the open change, the superseded check and the check not yet opened hold nothing here.
+func changeUnresolved(issue record.Issue, view closeView) changeCause {
 	if view.wait.Unread {
-		return "unread"
+		return changeUnread
 	}
 	if view.facts.Read.Generation != issue.Generation {
-		return "read_generation_differs"
+		return changeReadOfOtherRun
 	}
 	production := false
 	for _, defect := range view.facts.Defects {
@@ -559,20 +571,20 @@ func changeUnresolved(issue record.Issue, view closeView) string {
 		case record.DefectKindProduction:
 			production = true
 			if !productionRecovered(issue, defect, view.facts.Production, view.facts.Read.ReadAt) {
-				return "unresolved_reason"
+				return changeReasonUnresolved
 			}
 		case record.DefectKindCheck:
 			if waitsInRead(view, defect.Check) {
-				return "unresolved_reason"
+				return changeReasonUnresolved
 			}
 		default:
-			return "unresolved_reason"
+			return changeReasonUnresolved
 		}
 	}
 	if production && !productionChecksPass(view) {
-		return "unresolved_reason"
+		return changeReasonUnresolved
 	}
-	return ""
+	return changeResolved
 }
 
 // productionRecovered reads only the newest assessment bound to this carried failure.
@@ -801,19 +813,19 @@ func (e *Engine) judgeOpenChange(ctx context.Context, tx pgx.Tx, issue record.Is
 		return err
 	}
 	cause := changeUnresolved(issue, view)
-	if none && cause == "" {
+	if none && cause == changeResolved {
 		return e.endChange(ctx, tx, issue, withdrawn)
 	}
-	resolved := cause == ""
+	resolved := cause == changeResolved
 	if !none {
-		cause = "opened_pr"
+		cause = changeOpenedPR
 	}
 	read := view.facts.Read
 	var readGeneration uint64
 	if read != nil {
 		readGeneration = read.Generation
 	}
-	e.logOnCommit(ctx, "workflow: an open next change stays open", "issue", issue.Key, "cause", cause, "phase", issue.Phase,
+	e.logOnCommit(ctx, "workflow: an open next change stays open", "issue", issue.Key, "cause", string(cause), "phase", issue.Phase,
 		"generation", issue.Generation, "change", issue.NextChange, "no_own_pull_request", none, "resolved", resolved,
 		"unread", view.wait.Unread, "read", read != nil, "read_generation", readGeneration)
 	return e.storeWait(ctx, tx, issue, view, withdrawn)
@@ -852,109 +864,6 @@ func (e *Engine) mergerCompleted(ctx context.Context, tx pgx.Tx, key string) err
 	e.logOnCommit(ctx, "workflow: the merger's completion of the merged generation landed in verifying", "issue", issue.Key,
 		"generation", issue.Generation)
 	return e.judgeClose(ctx, tx, *issue)
-}
-
-// carryReturn is the carry of a return (D7) of task: a role returns its task for a cause that
-// stays, out of its retro or its merge, or a stopped task starts again at its first step
-// (startAtFirstStep), and each open defect reported in this generation that no change carries yet
-// is carried by this generation for task (record.Defect.CarriedTask), so the returned work takes it
-// and its merge starts no second change for it. It answers what the start task of that work names:
-// every defect the generation carries for task (carriedForTask), those an earlier return of the
-// task carried among them.
-func (e *Engine) carryReturn(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) ([]record.Defect, error) {
-	open, err := e.store.OpenDefects(ctx, tx, issue.Key)
-	if err != nil {
-		return nil, err
-	}
-	var ids []int64
-	for i, defect := range open {
-		if record.CarriedNow(defect, issue) || defect.Generation != issue.Generation || defect.Kind != record.DefectKindDefect {
-			continue
-		}
-		ids = append(ids, defect.ID)
-		open[i].CarriedBy, open[i].CarriedTask = issue.Generation, task
-	}
-	if len(ids) > 0 {
-		if err := e.store.CarryDefects(ctx, tx, issue.Key, issue.Generation, task, ids); err != nil {
-			return nil, err
-		}
-		e.logOnCommit(ctx, "workflow: a return carries the defects of its generation", "issue", issue.Key, "generation", issue.Generation,
-			"task", task, "defects", ids)
-	}
-	return carriedForTask(open, issue, task), nil
-}
-
-// carriedFor is each open reported defect the issue's generation carries for task (carriedForTask),
-// read from the record: what a start of task's first step names (startReady), so a stop or a later
-// version that clears the task's own start text loses none of it.
-func (e *Engine) carriedFor(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) ([]record.Defect, error) {
-	open, err := e.store.OpenDefects(ctx, tx, issue.Key)
-	if err != nil {
-		return nil, err
-	}
-	return carriedForTask(open, issue, task), nil
-}
-
-// carriedForTask is each of open, the issue's open defects oldest first, that is a reported defect
-// the issue's generation carries for task from a return (carryReturn). Every other carry names no
-// task (record.Store.CarryDefects), so a start of another task, or of task in another generation,
-// names none of what this generation's returns of task carried.
-func carriedForTask(open []record.Defect, issue record.Issue, task string) []record.Defect {
-	var carried []record.Defect
-	for _, defect := range open {
-		if defect.Open() && defect.Kind == record.DefectKindDefect && defect.CarriedBy == issue.Generation && defect.CarriedTask == task {
-			carried = append(carried, defect)
-		}
-	}
-	return carried
-}
-
-// withNamed is reason, the move's own words for the start task, followed by lead and a line for
-// each of carried (reasonLines), or reason alone where carried is empty.
-func withNamed(reason, lead string, carried []record.Defect) string {
-	if len(carried) == 0 {
-		return reason
-	}
-	named := lead + bulleted(reasonLines(carried))
-	if reason == "" {
-		return named
-	}
-	return sentence(reason) + " " + named
-}
-
-// withCarried is reason followed by what the start task says of the defects a return of its task
-// carries (carryReturn, carriedFor): each by id with what it says, which this generation's work
-// takes. The words reach the task alone: the move posts reason on the issue as it was
-// (moveReason), so no role's defect text is posted there.
-func withCarried(reason string, carried []record.Defect) string {
-	return withNamed(reason, "This return carries these defects of the change, which your work takes:", carried)
-}
-
-// carriedByChange is each open reason the next change of issue carries (Defect.CarriedBy is the
-// change's generation), of every kind, where trigger is the gate's opening of that change: its first
-// start task names them (withChangeReasons). Every other move names none, so it reads nothing.
-func (e *Engine) carriedByChange(ctx context.Context, tx pgx.Tx, trigger TriggerKind, issue record.Issue) ([]record.Defect, error) {
-	if trigger != TriggerGateOpened || !record.OnNextChange(issue) {
-		return nil, nil
-	}
-	open, err := e.store.OpenDefects(ctx, tx, issue.Key)
-	if err != nil {
-		return nil, err
-	}
-	var carried []record.Defect
-	for _, reason := range open {
-		if reason.CarriedBy == issue.Generation {
-			carried = append(carried, reason)
-		}
-	}
-	return carried, nil
-}
-
-// withChangeReasons is reason followed by what the first start task of a next change says of the
-// reasons the change carries (carriedByChange): each by id, kind and what it says, and a check's
-// by its block id, which the change's work takes (D7).
-func withChangeReasons(reason string, carried []record.Defect) string {
-	return withNamed(reason, "This next change carries these reasons, which its work takes:", carried)
 }
 
 // nextChangeStartAt is where the working copy of a start of issue's next change starts

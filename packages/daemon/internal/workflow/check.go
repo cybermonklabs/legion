@@ -75,6 +75,10 @@ func (e *Engine) openCheck(ctx context.Context, tx pgx.Tx, issue record.Issue, m
 	return e.openCheckWithSeq(ctx, tx, issue, merge, wake, 0, wakeMerge, merge.SHA)
 }
 
+// openCheckWithSeq is openCheck for an opening a recorded result asks (reassessAfterResult): seq,
+// the result's event sequence, is kept as the check's RelookSeq, so a redelivery of that result
+// opens no second look, and cause and detail are the first look's wake as startLook tells it.
+// openCheck opens with seq 0 and the merge as that wake.
 func (e *Engine) openCheckWithSeq(ctx context.Context, tx pgx.Tx, issue record.Issue, merge record.Merge, wake bool, seq int64, cause, detail string) error {
 	checks, err := e.store.ProductionChecksOfIssue(ctx, tx, issue.Key)
 	if err != nil {
@@ -128,7 +132,10 @@ func (e *Engine) openCheckWithSeq(ctx context.Context, tx pgx.Tx, issue record.I
 	return e.startLook(ctx, tx, issue, &check, cause, detail, false)
 }
 
-// closeOpenChecksBefore retires no claim the new run can use.
+// closeOpenChecksBefore closes as not run each open check of issue of a run before generation
+// (closeEarlierChecks), naming replacedBy, the merge commit that replaced them, "" for none: the
+// checks of the run the issue left, at its next change (StartNextChange). It retires no claim the
+// new run can use.
 func (e *Engine) closeOpenChecksBefore(ctx context.Context, tx pgx.Tx, issue string, generation uint64, replacedBy string) error {
 	checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, issue)
 	if err != nil {
@@ -137,7 +144,9 @@ func (e *Engine) closeOpenChecksBefore(ctx context.Context, tx pgx.Tx, issue str
 	return e.closeEarlierChecks(ctx, tx, checks, generation, replacedBy)
 }
 
-// A check of this generation stays open, so the checks of two merges of one run stand side by side.
+// closeEarlierChecks closes as not run each open check of checks that belongs to a run before
+// generation (ofRunBefore), naming replacedBy, the merge commit that replaced it, "" for none. A
+// check of this generation stays open, so the checks of two merges of one run stand side by side.
 func (e *Engine) closeEarlierChecks(ctx context.Context, tx pgx.Tx, checks []record.ProductionCheck, generation uint64, replacedBy string) error {
 	for _, check := range checks {
 		if check.Open() && ofRunBefore(check, generation) {
@@ -238,7 +247,11 @@ func ranAgain(issue record.Issue, check record.ProductionCheck) bool {
 	return ofRunBefore(check, issue.Generation)
 }
 
-// Ordinary checks of this generation stay open.
+// closeEarlierCheck closes as not run, naming the issue's merge commit, each open check of an
+// earlier run (ofRunBefore) and each assessment a corrective merge replaced
+// (record.ProductionCheck.ReplacedAssessment), when the issue's merge enters verifying (mergedEntry,
+// reenterVerifying). Ordinary checks of this generation stay open, so the checks of two merges of
+// one run stand side by side.
 func (e *Engine) closeEarlierCheck(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, issue.Key)
 	if err != nil {

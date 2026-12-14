@@ -112,6 +112,12 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err != nil {
 		return err
 	}
+	// No start below writes a carry of another ready task (carryReturn carries for the task it
+	// returns), so one read serves every task's list.
+	open, err := e.store.OpenDefects(ctx, tx, issue.Key)
+	if err != nil {
+		return err
+	}
 	written := issue
 	// readAgain reads the issue and the plan again after a write of a task that wrote the issue
 	// too, the hold of a start, so the next task reads both as written.
@@ -159,11 +165,7 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			startReason = row.StartReason
 			readmission = row.Readmission
 		}
-		own, err := e.carriedFor(ctx, tx, s.issue, id)
-		if err != nil {
-			return err
-		}
-		startReason = withChangeReasons(withCarried(startReason, own), carried)
+		startReason = withChangeReasons(withCarried(startReason, carriedForTask(open, s.issue, id)), carried)
 		if trigger != TriggerGateOpened {
 			pr, err := e.scopePullRequest(ctx, tx, s)
 			if err != nil {

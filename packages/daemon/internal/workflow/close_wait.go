@@ -65,11 +65,10 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err != nil {
 		return closeView{}, err
 	}
-	checks, err := e.store.ProductionChecksOf(ctx, tx, issue.Key, issue.Generation)
+	checks, err := e.assessedChecksOf(ctx, tx, issue)
 	if err != nil {
 		return closeView{}, err
 	}
-	checks = slices.DeleteFunc(checks, func(c record.ProductionCheck) bool { return c.ReplacedAssessment(issue) })
 	defects, err := e.store.OpenDefects(ctx, tx, issue.Key)
 	if err != nil {
 		return closeView{}, err
@@ -763,7 +762,7 @@ func (e *Engine) openCheckAtRead(ctx context.Context, tx pgx.Tx, issue record.Is
 // the store lacks each link Dispatch gained while no daemon of this release ran, so the hold of the
 // set (checkHeldBack) cannot name an open pull request of such a link, and a check opened then
 // would open while that pull request holds the close. The boot's sweep asks a read of each issue in
-// verifying (judgeEachVerifying), and that read opens the checks (openCheckAtRead).
+// verifying (judgeEachOnChecks), and that read opens the checks (openCheckAtRead).
 func (e *Engine) openChecksInVerifying(ctx context.Context, tx pgx.Tx, issue record.Issue, checks []record.ProductionCheck) error {
 	runs, _, err := e.mergesOfRun(ctx, tx, issue, "the opening in verifying")
 	if err != nil {
@@ -888,13 +887,13 @@ func (e *Engine) lookAfterNotRun(ctx context.Context, tx pgx.Tx, issue record.Is
 	}
 	if len(candidates) == 0 {
 		var err error
-		candidates, err = e.store.ProductionChecksOf(ctx, tx, issue.Key, issue.Generation)
+		candidates, err = e.assessedChecksOf(ctx, tx, issue)
 		if err != nil {
 			return err
 		}
 	}
 	reopens := func(c record.ProductionCheck) bool {
-		return !c.ReplacedAssessment(issue) && !c.Open() && c.Outcome == record.CheckNotRun && fact.Seq > c.RelookSeq
+		return !c.Open() && c.Outcome == record.CheckNotRun && fact.Seq > c.RelookSeq
 	}
 	// The no-candidate path reads and decodes no Verification document.
 	if !slices.ContainsFunc(candidates, reopens) {
@@ -1029,12 +1028,12 @@ func (e *Engine) lookAfterNotRunRead(ctx context.Context, tx pgx.Tx, issue recor
 			return nil
 		}
 	}
-	checks, err := e.store.ProductionChecksOf(ctx, tx, issue.Key, issue.Generation)
+	checks, err := e.assessedChecksOf(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
 	for _, check := range checks {
-		if check.ReplacedAssessment(issue) || check.Outcome != record.CheckNotRun || check.ClosedAt == nil || !read.ReadAt.After(*check.ClosedAt) || check.LastWakeKind == wakeRead {
+		if check.Outcome != record.CheckNotRun || check.ClosedAt == nil || !read.ReadAt.After(*check.ClosedAt) || check.LastWakeKind == wakeRead {
 			continue
 		}
 		check.ClosedAt, check.Outcome = nil, ""
@@ -1051,16 +1050,28 @@ func (e *Engine) productionCheckOfMerge(ctx context.Context, tx pgx.Tx, issue re
 	if issue.Generation == 0 {
 		return nil, nil
 	}
-	checks, err := e.store.ProductionChecksOf(ctx, tx, issue.Key, issue.Generation)
+	checks, err := e.assessedChecksOf(ctx, tx, issue)
 	if err != nil {
 		return nil, err
 	}
 	for i := range slices.Backward(checks) {
-		if !checks[i].ReplacedAssessment(issue) && checks[i].OfMerge(merge) {
+		if checks[i].OfMerge(merge) {
 			return &checks[i], nil
 		}
 	}
 	return nil, nil
+}
+
+// assessedChecksOf is each production check of issue's generation, oldest first, less each
+// assessment a corrective merge replaced (record.ProductionCheck.ReplacedAssessment): the close's
+// judgment, a reopened look and a result's selection must never read a replaced assessment's
+// outcome as the change's.
+func (e *Engine) assessedChecksOf(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]record.ProductionCheck, error) {
+	checks, err := e.store.ProductionChecksOf(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(checks, func(c record.ProductionCheck) bool { return c.ReplacedAssessment(issue) }), nil
 }
 
 // sameProductionHold matches a stored production term to its successor. A legacy term with no opening
@@ -1201,7 +1212,7 @@ func (e *Engine) judgeClose(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 // end the issue's work while that pull request is open. Until boot, the last stored wait keeps its
 // terms and pending withdrawals, and new withdrawals are retained without queuing a publication.
 // An older publication row therefore reads that wait, not an empty non-closed one. The boot's own
-// sweep judges the close again over the links the boot took (judgeEachVerifying).
+// sweep judges the close again over the links the boot took (judgeEachOnChecks).
 func (e *Engine) judgeCloseNoting(ctx context.Context, tx pgx.Tx, issue record.Issue, withdrawn []record.WaitWithdrawal) error {
 	if issue.Phase != phase.Verifying {
 		return nil
@@ -1485,10 +1496,12 @@ func (e *Engine) closeLingeringMember(ctx context.Context, tx pgx.Tx, s TaskScop
 	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "child-closed", Role: claim.RoleArchitect, Reason: fmt.Sprintf("%s is done", issue.Key)})
 }
 
-// judgeEachVerifying recovers close judgments and eligible open changes on the controller's
-// tick and at boot. Parked changes are excluded by checksJudged. The read is queued or made due
-// now before the stored read is judged under the existing freshness rules.
-func (e *Engine) judgeEachVerifying(ctx context.Context, tx pgx.Tx, issues []record.Issue) error {
+// judgeEachOnChecks judges, on the controller's tick and at boot, each of issues whose checks
+// decide what happens next (checksJudged): the close of an issue in verifying, and the open next
+// change of an issue working it in any phase but done, so a change whose last reason was withdrawn
+// or passed ends with no other event. A parked change is not judged. The read is queued or made
+// due now before the stored read is judged under the existing freshness rules.
+func (e *Engine) judgeEachOnChecks(ctx context.Context, tx pgx.Tx, issues []record.Issue) error {
 	for _, listed := range issues {
 		if !checksJudged(listed) {
 			continue
@@ -1518,7 +1531,7 @@ func (e *Engine) judgeEachVerifying(ctx context.Context, tx pgx.Tx, issues []rec
 
 // tellEachStanding tells the owning architect of each live issue of the project in verifying, once
 // each UTC day at the first controller tick of the day, each term that still holds its close
-// (D11, close-wait-standing): the turn's own read is queued by judgeEachVerifying, and its answer
+// (D11, close-wait-standing): the turn's own read is queued by judgeEachOnChecks, and its answer
 // opens a production check of the issue's generation where none stands (openCheckAtRead). An
 // issue that waits for nothing is not told, and a term that stands no more is not named.
 func (e *Engine) tellEachStanding(ctx context.Context, tx pgx.Tx, issues []record.Issue) error {

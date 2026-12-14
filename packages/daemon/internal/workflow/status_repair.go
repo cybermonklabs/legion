@@ -204,7 +204,7 @@ func (e *Engine) waitingSeedQueued(ctx context.Context, tx pgx.Tx, issue record.
 // lost status write back without a daemon restart. Its period is controller_wake_interval_seconds,
 // an hour by default, with the first tick a minute after the runtime starts. The same tick is the
 // backstop of every event that judges a merged issue's close (D15): verifying issues and eligible
-// open next changes have their checks read again and are judged (judgeEachVerifying). The read
+// open next changes have their checks read again and are judged (judgeEachOnChecks). The read
 // also reads their children from Dispatch. The tick's first run of each UTC day tells the owning
 // architect of each issue that still waits what holds its close (tellEachStanding), and the controller of each
 // request whose merge Legion cannot tell (tellEachMergeUnread). It returns the zero
@@ -231,7 +231,7 @@ func (e *Engine) statusRepairTick(ctx context.Context, tx pgx.Tx) (intake.Result
 	if err := e.correctStatuses(ctx, tx, issues, running, "tick"); err != nil {
 		return intake.Result{}, err
 	}
-	if err := e.judgeEachVerifying(ctx, tx, issues); err != nil {
+	if err := e.judgeEachOnChecks(ctx, tx, issues); err != nil {
 		return intake.Result{}, err
 	}
 	if err := e.tellEachStanding(ctx, tx, issues); err != nil {

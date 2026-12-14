@@ -2441,11 +2441,11 @@ func TestAChangeWithItsReasonWithdrawnEndsOnlyOnAReadOfItsGeneration(t *testing.
 	for _, tc := range []struct {
 		name string
 		read *record.CheckRead
-		want string
+		want changeCause
 	}{
-		{name: "no read", want: "unread"},
-		{name: "a read of the generation before the change", read: readOf(waitGeneration), want: "read_generation_differs"},
-		{name: "a read of an unknown generation", read: readOf(0), want: "read_generation_differs"},
+		{name: "no read", want: changeUnread},
+		{name: "a read of the generation before the change", read: readOf(waitGeneration), want: changeReadOfOtherRun},
+		{name: "a read of an unknown generation", read: readOf(0), want: changeReadOfOtherRun},
 		{name: "a read of the change's generation", read: readOf(changeGeneration)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
