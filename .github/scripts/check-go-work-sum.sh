@@ -9,16 +9,20 @@
 # A workspace download asks the checksum database only for a hash no committed file holds.
 # With every hash committed, the download needs only the module proxy.
 # This part does not cover downloads that do not read the root go.work.sum: go install
-# pkg@version outside a module (the go-licenses install in scripts/go-third-party-notices.sh), or
+# pkg@version outside a module (the go-licenses install in scripts/go-third-party-notices.sh),
 # module-mode downloads such as the listener image's go mod download, the GOWORK=off builds that
 # .github/scripts/build-envoy-command.sh runs in packages/envoy for the architecture-check and
-# spec-check actions, and the heldport wrapper image's build of packages/envoy/infra.
+# spec-check actions and the heldport wrapper image's build of packages/envoy/infra, and the
+# listener image's envoy-infra build, in a workspace of packages/envoy/infra and packages/envoy
+# alone that holds no go.work.sum (`go work init . ..` in packages/envoy/docker/Dockerfile).
 #
 # Why the go.mod files: Bazel builds and tests every Go target at the one resolution of the root
 # workspace (MODULE.bazel's go_deps reads go.work), but the builds that ship resolve from one
-# module's go.mod: the envoy server image (packages/envoy/docker/Dockerfile), the GOWORK=off
-# builds of build-envoy-command.sh, the heldport wrapper image's build of packages/envoy/infra,
-# and the worker image's go-modules stage, which drops packages/envoy/infra from its go.work. A
+# module's go.mod, or two: the envoy server image (packages/envoy/docker/Dockerfile), whose
+# envoy-infra build resolves from the go.mod files of packages/envoy/infra and packages/envoy in a
+# workspace of the two alone, the GOWORK=off builds of build-envoy-command.sh, the heldport wrapper
+# image's build of packages/envoy/infra, and the worker image's go-modules stage, which drops
+# packages/envoy/infra from its go.work. A
 # `go get` in one module raises that module's go.mod alone, and a new import can take
 # a package from a module that only another module's go.mod requires: Bazel would then test
 # versions that no shipped build links. go work sync writes into each module's go.mod the version
