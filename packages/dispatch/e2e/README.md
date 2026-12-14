@@ -329,6 +329,21 @@ going through before the stall and waiting during it, and `<dir>`'s library in
 its memory map. A server short of any of them fails the row, naming what it
 lacks.
 
+`DISPATCH_E2E_PG_DIAG`, a directory, makes the binaries provider start each
+stack's Postgres with what a run needs to say why a statement was slow: each
+statement of 100 ms or more, each lock wait past 50 ms (`log_lock_waits` at
+`deadlock_timeout=50ms`), every autovacuum and autoanalyze with its I/O time,
+and every checkpoint, stamped in UTC. Each stack's server writes that log into
+the directory as `postgres-<i>.log` rather than under the run's own directory,
+and a psql named `dispatch-e2e-pg-activity` samples `pg_stat_activity` there
+every 20 ms into `pg-activity-<i>.tsv` (its script is `pg-activity.sql`): each
+backend that is not idle and each server process that is not resting, with its
+wait event and, for a lock, the backends that block it, beside the sampler's
+own row, whose gaps are time the sampler got no CPU. The directory outlives the
+run, red or green. A run that sets it without `DISPATCH_E2E_PG_BIN` is refused.
+`e2e/acceptance/inbox-open-press.sh` sets it to `$OUT/postgres` with
+`PG_DIAG=1`.
+
 A run of more than one worker is one stack per worker, each with a Postgres, a
 file-store bucket, ports and, in a bus run, a bus of its own, so six variables
 that name one of those are refused before anything starts:

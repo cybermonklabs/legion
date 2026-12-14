@@ -13,7 +13,7 @@ It runs where Go, Bun, Playwright's Chromium and PostgreSQL 18 are installed, a 
 
 ```bash
 OUT=<directory> [MODE=gate|profile] [SAMPLES=20] [KINDS=<kind>,<kind>] \
-  [LAYOUTS=desktop,intermediate,phone] [SEED=production|small] \
+  [LAYOUTS=desktop,intermediate,phone] [SEED=production|small] [PG_DIAG=1] \
   [RUNNER_CLASS=<class>] [RUNNER_IMAGE=<image>] bash e2e/acceptance/inbox-open-press.sh
 OUT=<directory> MODE=production INBOX_REPAIR=<manifest> \
   bash e2e/acceptance/inbox-open-press.sh -- <reader arguments>
@@ -51,6 +51,7 @@ The modes:
 
 `SEED=small` writes small owners for a loop run.
 `RUNNER_CLASS` and `RUNNER_IMAGE` only name the runner in the report's head.
+`PG_DIAG=1` keeps, in `$OUT/postgres`, the stack's Postgres log with its lock waits past 50 ms, its statements of 100 ms or more, its autovacuums and its checkpoints, and a sample of its activity every 20 ms (`DISPATCH_E2E_PG_DIAG`, `e2e/README.md`), for a passing run too; no gate reads them.
 `e2e/acceptance/inbox-open-press-report.ts` reads the run (`e2e/inbox-open-press-record.ts` holds its shapes) and writes `$OUT/report.md` and `$OUT/report.json`;
 given the web build it also attributes a profile run's CPU time to the source.
 For each case, a layout and a kind, and each sequence, it holds:
