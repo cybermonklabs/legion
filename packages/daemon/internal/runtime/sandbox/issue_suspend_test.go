@@ -790,8 +790,8 @@ func TestARelaunchWaitsForTheControllerToFinishSuspendingItsSandbox(t *testing.T
 
 // A kept volume does not outlive its issue's time in the workflow. Each end that takes the issue
 // out of the workflow deletes the Sandbox that owns the kept volume, in the foreground, so garbage
-// collection takes the claim with it: the issue's suspension (SuspendIssue: a close, a tree's
-// linger, a production check's wait) waits the pod out first; the tree's cleanup (CleanupTree)
+// collection takes the claim with it: the issue's suspension (SuspendIssue: a close or a tree's
+// linger) waits the pod out first; the tree's cleanup (CleanupTree)
 // deletes each kept Sandbox of the tree; and the orphan sweep (ReconcileOrphans) deletes a kept
 // Sandbox of a tree that is not live. The API then holds no Sandbox of the name.
 func TestAKeptVolumeGoesWithItsIssuesSuspension(t *testing.T) {
