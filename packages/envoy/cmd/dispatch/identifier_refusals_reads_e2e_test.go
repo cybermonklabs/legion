@@ -228,27 +228,27 @@ var (
 	actRowWarningReads   = map[string]actRowReadCapture{}
 )
 
+// The W seeding runs on the harness's top-level test, so a subtest named outside the reads
+// family is one a -run selector of that family leaves out. Each W baseline is named under the
+// reads case it serves, and the legacy reader rows, which label-filter and unchanged-readers read
+// on the migrated database, are seeded on t itself.
 func actRowSeedReadBaselines(t *testing.T, w *identifierRoleStack) {
 	t.Helper()
-	t.Run("reads-warning-baseline", func(t *testing.T) {
-		inv := loadIdentifierInventory(t)
-		for _, entry := range inv.Entries {
-			if entry.Row != 2 || entry.Class != "reads" || entry.warningBuildMode() != "reads" {
-				continue
-			}
-			t.Run(entry.ID, func(t *testing.T) {
-				for _, form := range actRowReadCRForms(entry) {
-					t.Run(form, func(t *testing.T) {
-						capture := actRowObserveRead(t, w, entry, form)
-						actRowReadCapturesMu.Lock()
-						actRowWarningReads[entry.ID+"/"+form] = capture
-						actRowReadCapturesMu.Unlock()
-					})
-				}
+	inv := loadIdentifierInventory(t)
+	for _, entry := range inv.Entries {
+		if entry.Row != 2 || entry.Class != "reads" || entry.warningBuildMode() != "reads" {
+			continue
+		}
+		for _, form := range actRowReadCRForms(entry) {
+			t.Run("reads/"+entry.ID+"/"+form+"/w-baseline", func(t *testing.T) {
+				capture := actRowObserveRead(t, w, entry, form)
+				actRowReadCapturesMu.Lock()
+				actRowWarningReads[entry.ID+"/"+form] = capture
+				actRowReadCapturesMu.Unlock()
 			})
 		}
-		actRowSeedLegacyReaders(t, w)
-	})
+	}
+	actRowSeedLegacyReaders(t, w)
 }
 
 // The only form names no session, so on every route it reaches the token's own-session answer,
@@ -301,7 +301,7 @@ func actRowObserveRead(t *testing.T, stack *identifierRoleStack, entry identifie
 	parsed, parseErr := parseDispatchLogOutput([]byte(strings.Join(logs, "\n")))
 	if parseErr != nil {
 		t.Errorf("%s %s (%s): parse logs: %v", stack.Role, entry.ID, form, parseErr)
-	} else if stack.Role != "W" && stack.Role != "B" && len(parsed.Warnings) != 0 {
+	} else if stack.Input.Role != "W" && stack.Input.Role != "B" && len(parsed.Warnings) != 0 {
 		t.Errorf("%s %s (%s): read emitted %d identifier warnings, want 0 (Decision 1 removes read warnings)", stack.Role, entry.ID, form, len(parsed.Warnings))
 	}
 	cleanObs := identifierObservedAnswer{
@@ -335,11 +335,29 @@ func actRowObserveRead(t *testing.T, stack *identifierRoleStack, entry identifie
 	return capture
 }
 
+// actRowStartReadStacks starts B and H stacks that only the reads family writes to. A read that
+// lists every row its person or the deployment holds (agent tokens, project default assignees)
+// answers whatever each earlier family wrote there, and the families write different rows to the
+// B and H stacks they share; here each side holds only what the reads builders seed, in one order.
+func actRowStartReadStacks(t *testing.T, h *identifierRefusalsHarness) (base, head *identifierRoleStack) {
+	t.Helper()
+	start := func(input identifierRoleInput) *identifierRoleStack {
+		stack := startIdentifierRoleStack(t, input.Role+"-reads", input, h.Rig, "")
+		t.Cleanup(func() { stack.stop(t) })
+		return stack
+	}
+	if h.Inputs.Mode == idRefModeComplete {
+		base = start(h.Inputs.Base)
+	}
+	return base, start(h.Inputs.Head)
+}
+
 func actRowRunReads(t *testing.T, h *identifierRefusalsHarness) {
 	t.Helper()
-	stacks := []*identifierRoleStack{h.Head}
-	if h.Inputs.Mode == idRefModeComplete {
-		stacks = []*identifierRoleStack{h.Base, h.Head}
+	base, head := actRowStartReadStacks(t, h)
+	stacks := []*identifierRoleStack{head}
+	if base != nil {
+		stacks = []*identifierRoleStack{base, head}
 	}
 	for _, entry := range h.Inventory.Entries {
 		if entry.Row != 2 || entry.Class != "reads" {
@@ -351,10 +369,10 @@ func actRowRunReads(t *testing.T, h *identifierRefusalsHarness) {
 					var baseObs, headObs actRowReadCapture
 					for _, stack := range stacks {
 						obs := actRowObserveRead(t, stack, entry, form)
-						if stack == h.Base {
+						if stack == base {
 							baseObs = obs
 						}
-						if stack == h.Head {
+						if stack == head {
 							headObs = obs
 						}
 					}
@@ -372,18 +390,18 @@ func actRowRunReads(t *testing.T, h *identifierRefusalsHarness) {
 							}
 							built := identifierBuiltRequest{IDPaths: map[string]string{}, TimestampPaths: map[string]identifierTimestampBinding{}}
 							binder := newIdentifierIDBinder()
-							lRec := actRowGetCase(900002, h.Base)
-							rRec := actRowGetCase(900002, h.Head)
+							lRec := actRowGetCase(900002, base)
+							rRec := actRowGetCase(900002, head)
 							actRowBindCasePathIDs(lRec, rRec, binder)
 							if len(leftBody) > 0 && len(rightBody) > 0 {
 								if lRoot, lErr := decodeStrictJSON(leftBody); lErr == nil {
 									if rRoot, rErr := decodeStrictJSON(rightBody); rErr == nil {
 										actRowBindReadExplicit(context.Background(), entry, lRec, rRec,
-											actRowSnapshotKnownSeeds(h.Base), actRowSnapshotKnownSeeds(h.Head),
-											h.Base.Pool, h.Head.Pool, lRoot, rRoot, &built, binder)
+											actRowSnapshotKnownSeeds(base), actRowSnapshotKnownSeeds(head),
+											base.Pool, head.Pool, lRoot, rRoot, &built, binder)
 									}
 								}
-								actRowBindExplicit(t, entry, lRec, rRec, h.Base.Pool, h.Head.Pool, leftBody, rightBody, &built, binder)
+								actRowBindExplicit(t, entry, lRec, rRec, base.Pool, head.Pool, leftBody, rightBody, &built, binder)
 							}
 							res := compareIdentifierAnswers(leftObs, rightObs, identifierComparisonConfig{
 								Mode:           compareBToH,

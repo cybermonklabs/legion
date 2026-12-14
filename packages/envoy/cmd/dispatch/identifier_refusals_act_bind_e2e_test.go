@@ -481,11 +481,7 @@ func actRowBindAskRow(
 		if err != nil {
 			return row, false
 		}
-		var evID int64
-		if err := pool.QueryRow(ctx, `
-			SELECT id FROM events
-			WHERE issue_key = $1 AND type = 'ask.opened' AND payload->>'ask_id' = $2
-			ORDER BY id LIMIT 1`, rec.IssueKey, rec.AskID).Scan(&evID); err == nil {
+		if evID, ok := actRowAskIdentityEventID(ctx, pool, rec.AskID); ok {
 			row.openedEventID = &evID
 		}
 		return row, true
