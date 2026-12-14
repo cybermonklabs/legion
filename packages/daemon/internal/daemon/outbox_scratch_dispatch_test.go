@@ -856,10 +856,11 @@ func ownPortSocket(t *testing.T, what string) *os.File {
 // boot reads (scratchDispatchTemplate.build). How long the server takes to stop is no subject of
 // these tests, and Dispatch's own stop may take up to its stopGrace (30 s,
 // packages/envoy/cmd/dispatch's shutdown.go), so the wait sets no span of its own: it ends on the
-// exit, or testwait.Receive gives up its margin before the test binary's deadline and fails the
-// test by name, and the server is killed then, so no Dispatch outlives its test. It returns true
-// at once when d.command is nil: before a start set it, after a start whose server exited before
-// it was ready, and after a stop.
+// exit, or at replyContext's end, replySpare before the test binary's deadline, where it kills the
+// server, so no Dispatch outlives its test. It reports with Errorf and never stops the goroutine it
+// runs on, since a seam's act calls it on one of the daemon's (stepRecordsRig.onSignOffStatusWrite).
+// It returns true at once when d.command is nil: before a start set it, after a start whose server
+// exited before it was ready, and after a stop.
 func (d *scratchDispatch) stop() bool {
 	if d.command == nil {
 		return true
@@ -868,18 +869,18 @@ func (d *scratchDispatch) stop() bool {
 	d.command = nil
 	clean := true
 	_ = command.Process.Signal(os.Interrupt)
-	exited := false
-	defer func() {
-		if !exited {
-			_ = command.Process.Kill()
-			<-d.exited
-			d.t.Logf("scratch Dispatch's output, killed after it did not exit on SIGINT:\n%s", d.output.String())
+	giveUp, cancel := replyContext(d.t)
+	defer cancel()
+	select {
+	case err := <-d.exited:
+		if err != nil {
+			d.t.Errorf("scratch Dispatch stopped: %v\n%s", err, d.output.String())
+			clean = false
 		}
-	}()
-	err := testwait.Receive(d.t, "scratch Dispatch to exit after SIGINT", d.exited)
-	exited = true
-	if err != nil {
-		d.t.Errorf("scratch Dispatch stopped: %v\n%s", err, d.output.String())
+	case <-giveUp.Done():
+		_ = command.Process.Kill()
+		<-d.exited
+		d.t.Errorf("scratch Dispatch did not exit after SIGINT by %s before the test binary's deadline, and was killed:\n%s", replySpare, d.output.String())
 		clean = false
 	}
 	// At the test's end the socket is closed already, since ownPortSocket's cleanup runs before

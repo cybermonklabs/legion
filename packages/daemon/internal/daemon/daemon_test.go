@@ -1741,7 +1741,7 @@ func TestRigActivityRefusalMatchesTheWorkerClient(t *testing.T) {
 				_, _ = io.WriteString(w, tc.body)
 			}))
 			defer server.Close()
-			d := &daemon{client: server.Client(), base: server.URL}
+			d := &daemon{t: t, client: server.Client(), base: server.URL}
 			err := d.reportActivity("token", "session", "secret", claim.BackgroundWork{})
 			if (err == nil) != tc.ok {
 				t.Fatalf("reportActivity error = %v, want success %t", err, tc.ok)

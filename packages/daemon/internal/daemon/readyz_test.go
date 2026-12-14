@@ -33,11 +33,11 @@ import (
 // `claims` — a table the state projection reads (source.State's EveryClaimOfProjectTx) — and a
 // GET /legion/v1/state sent from a goroutine waits for that lock inside the transaction the route
 // holds that connection with. That request waits under replyContext, which sets it no span of its
-// own, so an answer before the readiness read is the daemon's and never the client giving up. The
-// test reads pg_locks on its own pool to see the daemon's one backend's lock request queued before
-// it asks, and again after, and checks that the state request is still unanswered, so the
-// connection was busy for the whole of the readiness read
-// (lockwaittest.Waiting, whose package comment says why not from the wait event). A route that
+// own, so until replySpare before the test binary's deadline an answer before the readiness read
+// is the daemon's and never the client giving up. The test reads pg_locks on its own pool to see
+// the daemon's one backend's lock request queued before it asks, and again after, and checks that
+// the state request is still unanswered, so the connection was busy for the whole of the readiness
+// read (lockwaittest.Waiting, whose package comment says why not from the wait event). A route that
 // touched the pool would wait there with everything else, and each readiness read carries a
 // context of its own that ends readyzBound after the read is sent (readyz), so such a regression
 // fails this test rather than hanging the package.
