@@ -124,10 +124,7 @@ func loneCRExternalLinkRefusal(links []model.ExternalLink) error {
 }
 
 func loneCRFixCheckRefusal(fixCheck *string) error {
-	if fixCheck == nil || !lonecr.HoldsALoneCR(*fixCheck) {
-		return nil
-	}
-	return newLoneCRFieldError(apicode.StepInput, "fix_check")
+	return nil
 }
 
 func loneCRArtifactNameRefusal(name string) error {
