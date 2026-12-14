@@ -448,9 +448,9 @@ func reviewPlace(mark record.EventMark) string {
 // root (handoverQueued) unless the root's status changed after the approval, which the issue's
 // Dispatch event log showed when the fact was prepared (intake.DispatchArtifact.StatusChangedSeq):
 // that refuses it (handoverRefused), since a person who approved and then parked the root again
-// keeps it parked. Every other fact is no handover (handoverNone). A root whose tree is live is no
-// handover, whatever Dispatch shows: the park's own event, when the daemon applies it, takes the
-// tree out (leave).
+// keeps it parked. Every other fact is no handover (the zero handoverDecision). A root whose tree
+// is live is no handover, whatever Dispatch shows: the park's own event, when the daemon applies
+// it, takes the tree out (leave).
 //
 // The controller prompt's tick procedure skips the approvals this queues. A change to which
 // approvals queue needs the same change in that procedure.
@@ -474,23 +474,21 @@ func (e *Engine) personHandover(ctx context.Context, tx pgx.Tx, fact intake.Disp
 }
 
 // handoverDecision is personHandover's decision: its outcome (kind) and the root's record. The
-// zero value is handoverNone.
+// zero value is no handover.
 type handoverDecision struct {
 	kind handoverKind
-	// root is the root's record, nil for a root the daemon does not record and for handoverNone.
+	// root is the root's record, nil for a root the daemon does not record and for no handover.
 	root *record.Issue
 }
 
 // handoverKind is which of three outcomes an artifact event comes to as a person's handover of
-// its parked root (personHandover).
+// its parked root (personHandover): the zero kind is no handover.
 type handoverKind int
 
 const (
-	// handoverNone is an event that is no person's handover.
-	handoverNone handoverKind = iota
 	// handoverQueued is a person's handover with no change of the root's status after it:
 	// dispatchArtifact queues the root's todo.
-	handoverQueued
+	handoverQueued handoverKind = iota + 1
 	// handoverRefused is such an approval after which the root's status changed: the root is not
 	// queued, and the controller is told (refuseHandover).
 	handoverRefused

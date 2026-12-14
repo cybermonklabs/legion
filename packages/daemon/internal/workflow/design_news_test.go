@@ -697,11 +697,6 @@ func firstLine(text string) string {
 	return line
 }
 
-func firstParagraph(text string) string {
-	first, _, _ := strings.Cut(text, "\n\n")
-	return first
-}
-
 // lastParagraph is the last paragraph of text.
 func lastParagraph(text string) string {
 	paragraphs := strings.Split(text, "\n\n")

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,14 +17,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -110,67 +107,6 @@ func (r *busRig) restart(between func()) {
 	r.boot()
 }
 
-// busArchitect is a root's architect as its agent holds it: the root, the session its
-// registration named and the capability secret the registration returned.
-type busArchitect struct {
-	root, session, secret string
-}
-
-// architectClaim records the claim of key's architect as a launch a previous daemon began and
-// never recorded, which the boot relaunches (registerArchitect then brings it to ready). It is
-// seeded before the boot, as admission_issues_live_test.go seeds its architects.
-func (r *busRig) architectClaim(key string) {
-	r.t.Helper()
-	token, err := claim.NewToken(r.project, key, claim.RoleArchitect)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	if _, err := r.st.AdmitClaim(context.Background(), supervise.Claim{
-		Token: token, Project: r.project, Tree: key, Issue: key, Role: claim.RoleArchitect,
-		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(r.t)),
-	}); err != nil {
-		r.t.Fatalf("record the architect's unfinished launch on %s: %v", key, err)
-	}
-	writePrompt(r.t, r.cfg, token)
-}
-
-// registerArchitect brings key's relaunched architect claim to ready, as its pane's shim and its
-// agent do: it waits for the launch, dials the worker stream with the launch's boot token,
-// registers the session and reports it ready.
-func (r *busRig) registerArchitect(key string) busArchitect {
-	t := r.t
-	t.Helper()
-	token, err := claim.NewToken(r.project, key, claim.RoleArchitect)
-	if err != nil {
-		t.Fatal(err)
-	}
-	testwait.Eventually(t, "the launch of "+string(token), func() bool {
-		return slices.ContainsFunc(r.rt.Calls(), func(call fake.Call) bool {
-			return (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == token
-		})
-	})
-	launch := lastLaunch(t, r.rt, token)
-	dialShim(t, r.built.address, launch.BootToken)
-	session := "ses_" + strings.ToLower(strings.ReplaceAll(key, "-", "_"))
-	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
-		BootToken: launch.BootToken, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl",
-		AgentID: session, PluginContract: api.DaemonAPIVersion(),
-	}, false)
-	if status != http.StatusOK {
-		t.Fatalf("register %s = %d %s, want 200", token, status, body)
-	}
-	var registered claim.RegisterResponse
-	if err := json.Unmarshal(body, &registered); err != nil {
-		t.Fatalf("decode the registration of %s: %v", token, err)
-	}
-	if status, body := r.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
-		ClaimToken: token, SessionID: session, Secret: registered.Secret, Generation: launch.Generation,
-	}, false); status != http.StatusNoContent {
-		t.Fatalf("ready %s = %d %s, want 204", token, status, body)
-	}
-	return busArchitect{root: key, session: session, secret: registered.Secret}
-}
-
 // seed runs body in one transaction against the daemon's own database.
 func (r *busRig) seed(what string, body func(ctx context.Context, tx pgx.Tx) error) {
 	r.t.Helper()
@@ -234,15 +170,6 @@ func (r *busRig) outboxCount(key string, kind record.OutboxKind) int {
 		r.t.Fatalf("count the %s rows of %s: %v", kind, key, err)
 	}
 	return n
-}
-
-// waitSeeded waits until the outbox holds no row of kind for any of keys: the seeds that their
-// registration and the boot queued have run.
-func (r *busRig) waitSeeded(kind record.OutboxKind, keys ...string) {
-	r.t.Helper()
-	for _, key := range keys {
-		testwait.Eventually(r.t, fmt.Sprintf("the %s rows of %s to run", kind, key), func() bool { return r.outboxCount(key, kind) == 0 })
-	}
 }
 
 // busEvent is one Dispatch event as Dispatch's feed stores it: its global id, its issue, its

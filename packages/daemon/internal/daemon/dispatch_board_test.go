@@ -102,15 +102,11 @@ type liveDispatch struct {
 	// rankRequests counts the delivery-rank requests the board has answered (rankReadCount).
 	rankRequests int
 	heldRank     chan struct{}
-	// held is each document whose reads (GET /api/v1/artifacts/{id}) wait until the test releases
-	// them (holdDocument), and heldWrites, while it is set, holds every status write the same way
+	// heldWrites, while it is set, holds every status write until the test releases it
 	// (holdWrites), so a row the outbox queued stays in the outbox until the test lets it go.
-	held       map[string]chan struct{}
 	heldWrites chan struct{}
-	// heldArrivals signals the first request that reaches each document's hold. readPaths, when
-	// set, counts GET requests as they arrive, including callers that give up while held.
-	heldArrivals map[string]chan struct{}
-	readPaths    map[string]int
+	// readPaths, when set, counts GET requests as they arrive (startCountingReads).
+	readPaths map[string]int
 	// parkedListing has a project listing filtered by status, the read of
 	// dispatch.Client.ParkedLabelled, answer every root the board holds handed to Legion at one of
 	// those statuses, whether or not the board lists (lists).
@@ -1471,45 +1467,6 @@ func (b *liveDispatch) logAfter(key string, req *http.Request, w http.ResponseWr
 	}
 }
 
-// holdDocument holds every read of artifact (GET /api/v1/artifacts/<artifact>) from now until the
-// returned release runs, which the test's end runs too.
-func (b *liveDispatch) holdDocument(artifact string) (release func()) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.held == nil {
-		b.held = map[string]chan struct{}{}
-		b.heldArrivals = map[string]chan struct{}{}
-	}
-	hold := make(chan struct{})
-	b.held[artifact] = hold
-	b.heldArrivals[artifact] = make(chan struct{})
-	var once sync.Once
-	release = func() {
-		once.Do(func() {
-			b.mu.Lock()
-			delete(b.held, artifact)
-			b.mu.Unlock()
-			close(hold)
-		})
-	}
-	b.t.Cleanup(release)
-	return release
-}
-
-// documentHeld is closed when a request reaches artifact's current hold.
-func (b *liveDispatch) documentHeld(artifact string) <-chan struct{} {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.heldArrivals[artifact]
-}
-
-// pathReads counts GET requests of path, including a held request the client later cancels.
-func (b *liveDispatch) pathReads(path string) int {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.readPaths[path]
-}
-
 // startCountingReads records subsequent GET requests until stopCountingReads.
 func (b *liveDispatch) startCountingReads() {
 	b.mu.Lock()
@@ -1559,23 +1516,13 @@ func (b *liveDispatch) holdSlot(slot *chan struct{}) (release func()) {
 	return release
 }
 
-// waitHeld counts GETs while counting is on and waits for held document reads, status writes and
-// delivery-rank reads. It returns false if the daemon hangs up first, answering that request 503.
+// waitHeld counts GETs while counting is on and waits for held status writes and delivery-rank
+// reads. It returns false if the daemon hangs up first, answering that request 503.
 func (b *liveDispatch) waitHeld(w http.ResponseWriter, req *http.Request) bool {
 	var hold chan struct{}
 	b.mu.Lock()
 	if req.Method == http.MethodGet && b.readPaths != nil {
 		b.readPaths[req.URL.Path]++
-	}
-	if document, ok := strings.CutPrefix(req.URL.Path, "/api/v1/artifacts/"); ok && req.Method == http.MethodGet && !strings.Contains(document, "/") {
-		hold = b.held[document]
-		if arrived := b.heldArrivals[document]; hold != nil && arrived != nil {
-			select {
-			case <-arrived:
-			default:
-				close(arrived)
-			}
-		}
 	}
 	if issue, ok := strings.CutPrefix(req.URL.Path, "/api/v1/issues/"); ok && req.Method == http.MethodPatch && !strings.Contains(issue, "/") {
 		hold = b.heldWrites
