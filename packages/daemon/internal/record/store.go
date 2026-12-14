@@ -1745,7 +1745,7 @@ func decodeDecision(column []byte) (*ReviewDecision, error) {
 // query that selects them names the table pull_requests with no alias, since pullRequestPlan and
 // pullRequestLinked refer to pull_requests.
 const pullRequestColumns = `issue, ` + pullRequestPlan + `, ` + pullRequestLinked + `, repo, number, branch, base, base_moved, head_sha,
-	head_updated_at, failing, cancelled, check_runs,
+	head_updated_at, draft, draft_at, failing, cancelled, check_runs,
 	generation, snapshot, statuses, pushes, head_moves, head_run, review_seen, review_seen_at, state,
 	checked_head, mergeability, merge_state, reviews_requested, head_checks, null_mergeable_reads, null_mergeable_since,
 	evidence_read_at, state_read_at,
@@ -2543,6 +2543,30 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		return fmt.Errorf("%s: %w", describe, err)
 	}
 	return nil
+}
+
+func (s *Postgres) SetPullRequestDraft(ctx context.Context, tx pgx.Tx, repo string, number int, draft bool, at time.Time) (bool, error) {
+	var observedAt *time.Time
+	if !at.IsZero() {
+		observedAt = &at
+	}
+	var issue string
+	var changed bool
+	err := tx.QueryRow(ctx, `with prior as (
+			select repo, number, draft from pull_requests where lower(repo) = lower($1) and number = $2 for update)
+		update pull_requests p set draft = $3, draft_at = coalesce($4::timestamptz, p.draft_at)
+		from prior where p.repo = prior.repo and p.number = prior.number
+			and ($4::timestamptz is null or p.draft_at is null or $4::timestamptz >= p.draft_at)
+			and (p.draft, p.draft_at) is distinct from ($3::boolean, coalesce($4::timestamptz, p.draft_at))
+		returning p.issue, prior.draft <> p.draft`, repo, number, draft, observedAt).Scan(&issue, &changed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("record GitHub's draft flag of %s#%d: %w", repo, number, err)
+	}
+	noteIssueWrite(ctx, issue)
+	return changed, nil
 }
 
 func (s *Postgres) SetStackedCheckWait(ctx context.Context, tx pgx.Tx, issue, branch, base string, after time.Time) error {
@@ -3807,7 +3831,7 @@ func notOpen(where string) string {
 // keeps its positive evidence (MergeHistoryOf).
 func (s *Postgres) clearPullRequests(ctx context.Context, tx pgx.Tx, selects, describe, key string, generation uint64, args ...any) error {
 	rows, err := tx.Query(ctx, `select issue, branch, state, number, head_sha, merge_sha, base, repo, merged_at, head_updated_at,
-		merged_into_issue_base, merged_as_own, `+pullRequestLinked+`,
+		merged_into_issue_base, merged_as_own, draft, draft_at, `+pullRequestLinked+`,
 		(select i.generation from issues i where i.key = pull_requests.issue),
 		(select i.repo from issues i where i.key = pull_requests.issue),
 		(select i.github_repo from issues i where i.key = pull_requests.issue),
@@ -3819,13 +3843,13 @@ func (s *Postgres) clearPullRequests(ctx context.Context, tx pgx.Tx, selects, de
 	var merged [][]clearedRow // each issue's merged rows, the issues in the read's order
 	for rows.Next() {
 		var (
-			row      clearedRow
-			mergedAt *time.Time
-			current  int64
+			row               clearedRow
+			mergedAt, draftAt *time.Time
+			current           int64
 		)
 		pr := &row.pr
 		if err := rows.Scan(&pr.Issue, &pr.Branch, &pr.State, &pr.Number, &pr.HeadSHA, &pr.MergeSHA, &pr.Base, &pr.Repo, &mergedAt,
-			&pr.HeadUpdatedAt, &pr.MergedIntoIssueBase, &pr.MergedAsOwn, &pr.Linked, &current, &row.issueRepo, &row.issueGitHubRepo,
+			&pr.HeadUpdatedAt, &pr.MergedIntoIssueBase, &pr.MergedAsOwn, &pr.Draft, &draftAt, &pr.Linked, &current, &row.issueRepo, &row.issueGitHubRepo,
 			&row.issueDefaultBranch); err != nil {
 			rows.Close()
 			return fmt.Errorf("%s: read the pull requests to delete: %w", describe, err)
@@ -3834,6 +3858,7 @@ func (s *Postgres) clearPullRequests(ctx context.Context, tx pgx.Tx, selects, de
 			continue
 		}
 		pr.MergedAt, row.generation = utcOrZero(mergedAt), uint64(current)
+		pr.DraftAt = utcOrZero(draftAt)
 		if pr.Issue == key {
 			row.generation = generation
 		}
@@ -4002,9 +4027,9 @@ func scanPullRequest(row scanner) (*pullRequestRow, error) {
 	var scanned pullRequestRow
 	pr := &scanned.PullRequest
 	var plan, failing, cancelled, checkRuns, statuses, pushes, moves, run, conflictRead, mergeForward, forwardRead, conflictNotice, reviewDecision []byte
-	var mergedAt *time.Time
+	var mergedAt, draftAt *time.Time
 	if err := row.Scan(&pr.Issue, &plan, &pr.Linked, &pr.Repo, &pr.Number, &pr.Branch, &pr.Base, &pr.BaseMoved, &pr.HeadSHA,
-		&pr.HeadUpdatedAt, &failing, &cancelled, &checkRuns, &pr.Generation, &pr.Snapshot, &statuses,
+		&pr.HeadUpdatedAt, &pr.Draft, &draftAt, &failing, &cancelled, &checkRuns, &pr.Generation, &pr.Snapshot, &statuses,
 		&pushes, &moves, &run, &pr.ReviewSeen.ID, &pr.ReviewSeen.SubmittedAt, &pr.State,
 		&pr.CheckedHead, &pr.Mergeability, &pr.MergeState, &pr.ReviewsRequested, &pr.HeadChecks, &pr.NullMergeableReads,
 		&pr.NullMergeableSince, &pr.EvidenceReadAt,
@@ -4015,6 +4040,7 @@ func scanPullRequest(row scanner) (*pullRequestRow, error) {
 	if mergedAt != nil {
 		pr.MergedAt = *mergedAt
 	}
+	pr.DraftAt = utcOrZero(draftAt)
 	var of struct {
 		GitHubRepo    string `json:"githubRepo"`
 		Repo          string `json:"repo"`

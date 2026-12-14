@@ -1295,6 +1295,13 @@ func pullRequestFact(repo, branch string, raw map[string]json.RawMessage) (Fact,
 	base, _ := rawString(raw, "base_ref")
 	body, _ := rawString(raw, "body")
 	updatedAt, _ := rawTimestamp(raw, "updated_at")
+	// The listener sends "true" or "false" for every pull_request action; an older one sends none.
+	var draft *bool
+	if action == "opened" || action == "reopened" || action == "synchronize" {
+		if flag, ok := rawString(raw, "draft"); ok && (flag == "true" || flag == "false") {
+			draft = new(flag == "true")
+		}
+	}
 	switch action {
 	case "opened", "reopened":
 		// A reopened pull request is open again, recorded as when it opened.
@@ -1303,7 +1310,7 @@ func pullRequestFact(repo, branch string, raw map[string]json.RawMessage) (Fact,
 		}
 		url, _ := rawString(raw, "url")
 		return PullRequestOpened{Repo: repo, Number: number, Branch: branch, HeadSHA: sha, Base: base, Body: body, URL: url, UpdatedAt: updatedAt,
-			Reopened: action == "reopened"}, nil
+			Reopened: action == "reopened", Draft: draft}, nil
 	case "synchronize":
 		if sha == "" {
 			return nil, nil
@@ -1311,7 +1318,7 @@ func pullRequestFact(repo, branch string, raw map[string]json.RawMessage) (Fact,
 		before, _ := rawString(raw, "before")
 		sender, _ := rawString(raw, "sender")
 		return PullRequestSynchronized{Repo: repo, Number: number, Branch: branch, Before: before, Sender: sender, HeadSHA: sha, Base: base, Body: body,
-			UpdatedAt: updatedAt}, nil
+			UpdatedAt: updatedAt, Draft: draft}, nil
 	case "closed":
 		merged, _ := rawString(raw, "merged")
 		if merged == "true" {
@@ -1336,6 +1343,8 @@ func pullRequestFact(repo, branch string, raw map[string]json.RawMessage) (Fact,
 			return nil, nil
 		}
 		return PullRequestReviewRequests{Repo: repo, Number: number, HeadSHA: sha}, nil
+	case "converted_to_draft", "ready_for_review":
+		return PullRequestDraft{Repo: repo, Number: number, HeadSHA: sha, Draft: action == "converted_to_draft", UpdatedAt: updatedAt}, nil
 	default:
 		return nil, nil
 	}
