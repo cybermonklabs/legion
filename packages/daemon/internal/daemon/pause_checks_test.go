@@ -744,8 +744,8 @@ func TestPauseKeepsThePods(t *testing.T) {
 	}
 
 	// Pod 5's issue is closed while the project is paused, and the close deletes its pod.
-	r.board.show(pods[4], "backlog")
-	r.applyFact("dispatch", "close-5", intake.DispatchIssue{Key: pods[4], Seq: 2, Type: "task", Status: "backlog", Title: pods[4],
+	r.board.show(pods[4], "icebox")
+	r.applyFact("dispatch", "close-5", intake.DispatchIssue{Key: pods[4], Seq: 2, Type: "task", Status: "icebox", Title: pods[4],
 		Rank: "U", HandedOver: true, ResolvedRepo: liveRepo})
 	testwait.Eventually(t, "the close of pod 5's issue to delete its pod", func() bool {
 		deleted, _ := r.rt.podReads()

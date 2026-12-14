@@ -264,7 +264,7 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 }
 
 // TestOpenIssueSuspensionInvariantKeepsTheExceptions enumerates every stop an open issue's claims
-// may take: the tree move that carries a child, the three statuses that take an issue out of the
+// may take: the tree move that carries a child, the statuses that take an issue out of the
 // workflow, the owner's stop of a task, and the idle release (INFRA-945). The stop of a task and
 // the release leave the issue in the workflow: the release brings its pod back at the next wake
 // for one of its roles, and the stopped task's issue stays held until a later version of its plan
@@ -282,7 +282,7 @@ func TestOpenIssueSuspensionInvariantKeepsTheExceptions(t *testing.T) {
 		}, false, turnEnds)
 	})
 
-	for _, status := range []string{"done", "backlog", "icebox"} {
+	for _, status := range []string{"done", "icebox"} {
 		t.Run("leave "+status, func(t *testing.T) {
 			ctx := context.Background()
 			pool := isolatedOutboxPool(t)

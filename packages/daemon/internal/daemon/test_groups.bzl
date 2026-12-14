@@ -1398,7 +1398,7 @@ GROUPS = [
         "TestAMessagePutsItsDocumentOnTheIssueOnceBeforeItPosts",
         "TestAMessageRowAPostTriedIsNoOpenWindow",
         "TestAModelHoldingANulIsNotKept",
-        "TestAMoveToBacklogReleasesTheClaimOfTheArchitectSessionAFreshSessionReplaced",
+        "TestAMoveToIceboxReleasesTheClaimOfTheArchitectSessionAFreshSessionReplaced",
         "TestANewFormReportOnAnotherProjectsLaneChangesNothing",
         "TestANewsOnlyStartOfAChildsArchitectWithNoClaimFinishesWhileItsTreeDoesNotRun",
         "TestANewsOnlyStartWakesAClaimAnIdleReleaseSuspended",

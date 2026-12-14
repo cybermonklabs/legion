@@ -125,12 +125,12 @@ func (r *todoMoveRig) moved(key, parent, status string) {
 	applyFact(r.t, r.pool, "dispatch", "ev-"+key+"-"+status+"-"+time.Now().Format(time.RFC3339Nano), fact, r.engine, r.admission)
 }
 
-// readmitRoot is a person's backlog and then todo on the tree's root: admission re-admits it at its
+// readmitRoot is a person's icebox and then todo on the tree's root: admission re-admits it at its
 // next generation, Dispatch's rank answers the waiting line's ask (drainFixtureRank), and the
 // promotion that answer lets queues its architect's start.
 func (r *todoMoveRig) readmitRoot() {
 	r.t.Helper()
-	r.moved(r.root.Key, "", "backlog")
+	r.moved(r.root.Key, "", "icebox")
 	r.moved(r.root.Key, "", "todo")
 	drainFixtureRank(r.t, r.pool, r.admission, r.runner.dispatch, r.engine, r.admission)
 }
