@@ -491,6 +491,7 @@ var wfRules = []string{
 	"work point whose owner is told", "notice carried ends its entry", "restart of the table",
 	"restart of a core", "work point sent to a core", "table event the runner does not send",
 	"event of an issue not held", "event of no part", "core effect passed",
+	"pull request event sent to a core",
 }
 
 func wfReached(seen map[string]bool) func(daemon.WorkflowState, daemon.WorkflowEvent, daemon.WorkflowState, []daemon.WorkflowEffect) {
@@ -520,6 +521,8 @@ func wfReached(seen map[string]bool) func(daemon.WorkflowState, daemon.WorkflowE
 				seen["restart of a core"] = true
 			case workflow.EventWorkPoint:
 				seen["work point sent to a core"] = true
+			case workflow.EventPullRequest:
+				seen["pull request event sent to a core"] = true
 			}
 			i, _ := slices.BinarySearchFunc(before.Issues, e.Issue, func(s workflow.State, k string) int {
 				return cmp.Compare(s.Issue, k)

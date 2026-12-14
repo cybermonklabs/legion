@@ -1570,6 +1570,7 @@ var stepRules = []string{
 	"stuck round told for GitHub's null mergeable", "stuck round told for review requests",
 	"stuck round told on a linked pull request", "reviewer's approval attests its inputs",
 	"merged-forward refusal while the head's own ask holds the reporter",
+	"null-mergeable stuck words naming a day after 1970-01-01",
 }
 
 func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow.State, []workflow.Effect) {
@@ -1673,6 +1674,12 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 		was, now := holds(before), holds(after)
 		if now["mergeable-null"] > was["mergeable-null"] {
 			seen["stuck round told for GitHub's null mergeable"] = true
+			// The words name NullMergeableSince as a date (rfc3339Milli in the copy): a date of
+			// 1970-01-01 alone tests no day, month or year arithmetic.
+			if slices.ContainsFunc(append([]workflow.PullRequest{before.PullRequest}, before.Linked...),
+				func(pr workflow.PullRequest) bool { return pr.NullMergeableSince >= 86_400_000 }) {
+				seen["null-mergeable stuck words naming a day after 1970-01-01"] = true
+			}
 		}
 		if now["review-requested"] > was["review-requested"] {
 			seen["stuck round told for review requests"] = true
