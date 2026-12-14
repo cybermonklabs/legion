@@ -24,11 +24,15 @@ export interface DocNode {
   readonly content?: readonly DocNode[];
 }
 
-/** A tree of gen-trees.ts's output, as far as the probe reads it. */
+/**
+ * A tree that gen-trees.ts, gen-u0085-trees.ts or gen-first-set.ts writes, as far as the probe
+ * reads it.
+ */
 export interface ProbeTree {
   readonly name: string;
   readonly block: Block;
   readonly doc: DocNode;
+  readonly params: { readonly shape: string };
 }
 
 /**

@@ -17,12 +17,13 @@
  * Prints, per writer and reader: the failing trees at each label (all, and without U+000B and
  * U+0085); the head's failures without U+000B and U+0085 by kind and by shape; how many of the
  * head's failures with U+000B or U+0085 the check excuses, and each it refuses, with its writing
- * and both readers' readings; and the head's failures outside the check's exceptions. Given a
- * base label, it also prints the trees that fail at the head and pass at the base (regressions)
- * and the reverse (fixed); how many of the regressions that hold U+000B or U+0085 keep their
- * text, and each that changes it; and, per writer, the trees that read back in both readers at
- * the base and not at the head. Writes <out>/failures-<head-label>.json, the head's failures
- * without U+000B and U+0085 per writer and reader.
+ * and both readers' readings; and the head's failures outside the check's exceptions. Per writer,
+ * it prints how many trees read back in both readers at each label, in all and per shape
+ * (params.shape). Given a base label, it also prints the trees that fail at the head and pass at
+ * the base (regressions) and the reverse (fixed); how many of the regressions that hold U+000B or
+ * U+0085 keep their text, and each that changes it; and, per writer, the trees that read back in
+ * both readers at the base and not at the head. Writes <out>/failures-<head-label>.json, the
+ * head's failures without U+000B and U+0085 per writer and reader.
  *
  * The check fails when, at the head, a writing reads back wrong outside the exceptions, or when a
  * tree that reads back in both readers at the base reads back wrong in either reader at the head.
@@ -348,6 +349,13 @@ function counts(names: readonly string[]): string {
 
 const range = trees.map((_, i) => i);
 const name = (i: number) => trees[i].name;
+// The trees of each shape (params.shape), in the order the shapes first appear.
+const shapeTrees = new Map<string, number[]>();
+for (const i of range) {
+  const of = shapeTrees.get(trees[i].params.shape);
+  if (of === undefined) shapeTrees.set(trees[i].params.shape, [i]);
+  else of.push(i);
+}
 const failures: { [pair: string]: string[] } = {};
 let outside = 0;
 let lost = 0;
@@ -410,9 +418,16 @@ for (const writer of WRITERS) {
     }
     outside += wrong.length;
   }
+  const both = (label: string, i: number) =>
+    (result.engine.get(label)?.[i] ?? false) && (result.go.get(label)?.[i] ?? false);
+  const exact = labels.map((label) => {
+    const read = (of: readonly number[]) =>
+      `${of.filter((i) => both(label, i)).length} of ${of.length}`;
+    const byShape = [...shapeTrees].map(([shape, of]) => `${shape} ${read(of)}`);
+    return `${label}: ${read(range)} (${byShape.join(", ")})`;
+  });
+  console.log(`${writer.padEnd(8)} trees that read back in both readers: ${exact.join("; ")}`);
   if (base !== undefined) {
-    const both = (label: string, i: number) =>
-      (result.engine.get(label)?.[i] ?? false) && (result.go.get(label)?.[i] ?? false);
     const worse = range.filter((i) => both(base, i) && !both(head, i));
     console.log(
       `${writer.padEnd(8)} reads back in both readers at ${base} and not at ${head}: ${worse.length}`
