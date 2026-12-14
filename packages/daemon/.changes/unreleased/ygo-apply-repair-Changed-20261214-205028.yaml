@@ -1,7 +1,7 @@
 kind: Changed
 body: >-
   A build of the daemon module with no workspace pins ygo at `sjawhar/ygo`
-  `v1.55.1-sami.14.0.20261214212431-5f067a21242b`, the version `packages/envoy/go.mod` pins, in
+  `v1.55.1-sami.14.0.20261214215607-63ea11182f5f`, the version `packages/envoy/go.mod` pins, in
   place of `cybermonklabs/ygo` `v1.55.1-legion.18`: the root go.work refuses two replacements of
   ygo that differ.
 time: 2026-12-14T20:50:28Z

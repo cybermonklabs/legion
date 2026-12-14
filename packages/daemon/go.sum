@@ -503,8 +503,8 @@ github.com/shopspring/decimal v1.6.0 h1:DcTwjCj4tJPLuGZYsR9W0hyX9pQwMIkdo26Ig1T9
 github.com/shopspring/decimal v1.6.0/go.mod h1:gawqmDU56v4yIKSwfBSFip1HdCCXN8/+DMd9qYNcwME=
 github.com/sirupsen/logrus v1.9.4 h1:TsZE7l11zFCLZnZ+teH4Umoq5BhEIfIzfRDZ1Uzql2w=
 github.com/sirupsen/logrus v1.9.4/go.mod h1:ftWc9WdOfJ0a92nsE2jF5u5ZwH8Bv2zdeOC42RjbV2g=
-github.com/sjawhar/ygo v1.55.1-sami.14.0.20261214212431-5f067a21242b h1:km6ei+a9CmolJTSKKJhQTzwP1uZJZmrJ1EB67i2w5lo=
-github.com/sjawhar/ygo v1.55.1-sami.14.0.20261214212431-5f067a21242b/go.mod h1:MQv4ObtKejASNAxlovlsK/qVeayLRx1W0HxVrqzQxT8=
+github.com/sjawhar/ygo v1.55.1-sami.14.0.20261214215607-63ea11182f5f h1:POH0HDT28HI0L9w+UcoQVAFEII63kObMuvbcEQWe+u4=
+github.com/sjawhar/ygo v1.55.1-sami.14.0.20261214215607-63ea11182f5f/go.mod h1:MQv4ObtKejASNAxlovlsK/qVeayLRx1W0HxVrqzQxT8=
 github.com/sorairolake/lzip-go v0.3.5 h1:ms5Xri9o1JBIWvOFAorYtUNik6HI3HgBTkISiqu0Cwg=
 github.com/sorairolake/lzip-go v0.3.5/go.mod h1:N0KYq5iWrMXI0ZEXKXaS9hCyOjZUQdBDEIbXfoUwbdk=
 github.com/sourcegraph/conc v0.3.0 h1:OQTbbt6P72L20UqAkXXuLOj79LfEanQ+YQFNpLA9ySo=

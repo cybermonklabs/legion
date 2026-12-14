@@ -262,7 +262,7 @@ replace github.com/sjawhar/envoy => ../envoy
 // daemon, but a build of the daemon module on its own (GOWORK=off) reads only this one. Keep it
 // equal to envoy's: the root go.work refuses conflicting replacements of ygo, and overriding in
 // go.work would leave this line stale under GOWORK=off.
-replace github.com/reearth/ygo => github.com/sjawhar/ygo v1.55.1-sami.14.0.20261214212431-5f067a21242b
+replace github.com/reearth/ygo => github.com/sjawhar/ygo v1.55.1-sami.14.0.20261214215607-63ea11182f5f
 
 // github.com/gorilla/websocket at the ygo fork's version, as the root go.work holds it, for a build
 // of this module with no workspace; its k8s.io/client-go requires a later one.
