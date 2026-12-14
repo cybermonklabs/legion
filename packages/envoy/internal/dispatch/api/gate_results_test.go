@@ -172,17 +172,30 @@ func TestTheGateAtAHeadReadsTheChecksOfItsBranches(t *testing.T) {
 // TestTheGateAtAHeadKeepsEachCheckToItsRepository asks the gate about a pull request of
 // acme/gadgets whose head is headCommit, the head of the issue's pull request 70 in acme/widgets.
 // p1 names that pull request's branch, so its subject is acme/widgets#70; c1 names acme/widgets as
-// its ci_repo. Neither is a check of the acme/gadgets pull request at the same commit. At
-// acme/widgets' own head each is required, and fails, since neither has a pass.
+// its ci_repo, also in the spellings Dispatch reads as acme/widgets (`.git`, capitals, spaces).
+// Neither is a check of the acme/gadgets pull request at the same commit. At acme/widgets' own
+// head each is required, and fails, since neither has a pass.
 func TestTheGateAtAHeadKeepsEachCheckToItsRepository(t *testing.T) {
 	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 	useTheNextReleasesManifest(t)
 	const partBranch = "legion/GATE-1-p1"
-	for _, row := range []struct{ check, verification string }{
-		{"p1", ":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\"" + partBranch + "\"}\nThe part passes at its own head.\n:::\n"},
-		{"c1", ":::check{#c1 surface=\"cli\" run=\"go test ./...\" " + ciRepoWidgets + "}\nThe widgets repository passes at its head.\n:::\n"},
+	ciRepoCheck := func(ciRepo string) string {
+		return ":::check{#c1 surface=\"cli\" run=\"go test ./...\" ci_repo=\"" + ciRepo + "\"}\nThe widgets repository passes at its head.\n:::\n"
+	}
+	for _, row := range []struct {
+		name, check, verification string
+		other                     []string
+	}{
+		{name: "a branch check", check: "p1", verification: ":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\"" + partBranch + "\"}\nThe part passes at its own head.\n:::\n"},
+		{name: "a ci_repo check", check: "c1", verification: ciRepoCheck("acme/widgets")},
+		{name: "a ci_repo check spelled with .git", check: "c1", verification: ciRepoCheck("acme/widgets.git")},
+		{name: "a ci_repo check spelled in capitals with .GIT", check: "c1", verification: ciRepoCheck("Acme/Widgets.GIT")},
+		{name: "a ci_repo check spelled with spaces around it", check: "c1", verification: ciRepoCheck(" acme/widgets ")},
+		// A blank ci_repo names no repository, so the ordinary read compares the check with every
+		// head, and the gate requires it at the other repository's pull request too.
+		{name: "a blank ci_repo", check: "c1", verification: ciRepoCheck(" "), other: []string{"c1"}},
 	} {
-		t.Run(row.check, func(t *testing.T) {
+		t.Run(row.name, func(t *testing.T) {
 			r := newGateRig(t, row.verification)
 			r.head(t, 70, partBranch, headCommit, nil)
 			own, err := r.gate.ResultsAt(t.Context(), r.issue, headCommit, r.repo, r.base)
@@ -190,8 +203,8 @@ func TestTheGateAtAHeadKeepsEachCheckToItsRepository(t *testing.T) {
 				t.Errorf("at acme/widgets#70's head the gate answers %+v (%v); want %s required and failing", own, err, row.check)
 			}
 			other, err := r.gate.ResultsAt(t.Context(), r.issue, headCommit, "acme/gadgets", r.base)
-			if err != nil || len(other.Failing) != 0 {
-				t.Errorf("at an acme/gadgets pull request's head, the same commit, the gate answers %+v (%v); want %s not required", other, err, row.check)
+			if err != nil || !slices.Equal(other.Failing, row.other) {
+				t.Errorf("at an acme/gadgets pull request's head, the same commit, the gate answers %+v (%v); want failing %v", other, err, row.other)
 			}
 		})
 	}

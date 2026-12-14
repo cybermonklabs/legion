@@ -65,16 +65,18 @@ func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base s
 	var live []displaymodel.CheckBlock
 	var issueRepo *string
 	if slices.ContainsFunc(body.Checks, func(check displaymodel.CheckBlock) bool { return len(check.Branches) > 0 }) {
-		read, _, err := g.s.readIssueChecks(ctx, issueKey, "", nil)
+		read, reader, err := g.s.readIssueChecks(ctx, issueKey, "", nil)
 		if err != nil {
 			return mergebot.IssueResults{}, err
 		}
-		live = read.Checks
-		resolved, answered := checkIssueRepository(ctx, g.s.deps.Store.Pool, issueKey)
+		if reader == nil {
+			return mergebot.IssueResults{}, fmt.Errorf("read the checks of %s: the ordinary read answered no comparison", issueKey)
+		}
+		resolved, answered := reader.repositoryOf(ctx, issueKey)
 		if !answered {
 			return mergebot.IssueResults{}, fmt.Errorf("read the repository of %s: the resolve did not answer", issueKey)
 		}
-		issueRepo = resolved
+		live, issueRepo = read.Checks, resolved
 	}
 	required, passed, err := g.acceptanceAt(ctx, issueKey, head, repo, base)
 	if err != nil {
@@ -150,8 +152,10 @@ func (g *GateReader) contentsToken(ctx context.Context, owner, name, repo string
 
 // gateResultsOf is the merge bot's results of checks, an issue's checks as readIssueChecks
 // answered them at head, the head of a pull request of repo: the block id of each before_merge
-// check whose pass does not stand there. A check that names a ci_repo other than repo is no check
-// of that pull request, as the ordinary read compares it only with heads in its ci_repo.
+// check whose pass does not stand there. A check whose ci_repo, read as the ordinary read reads it
+// (ciRepoScope, which takes ` acme/widgets ` and `acme/widgets.git` as acme/widgets), names a
+// repository other than repo is no check of that pull request, as that read compares it only with
+// heads in its ci_repo.
 //
 // live is the ordinary read of the same checks, nil where none names branches, and issueRepo the
 // repository the issue resolves to. With live, the gate decides each check as that read places
@@ -173,7 +177,7 @@ func gateResultsOf(atHead, live []displaymodel.CheckBlock, head, repo string, is
 		}
 	}
 	for _, check := range atHead {
-		if check.When != docs.CheckWhenBeforeMerge || check.CIRepo != "" && !strings.EqualFold(check.CIRepo, repo) {
+		if check.When != docs.CheckWhenBeforeMerge || ciRepoScope(check) != "" && ciRepoScope(check) != ciRepoScopeOf(repo) {
 			continue
 		}
 		stands := check.PassStands.Answer == model.PassStandsYes
