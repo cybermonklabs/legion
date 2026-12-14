@@ -1276,12 +1276,13 @@ type ShapeCopy = {
 };
 
 function sourceEndsInParagraph(node: SourceNode | undefined): boolean {
-  if (node?.type === "list" || node?.type === "listItem" || node?.type === "footnoteDefinition")
+  if (
+    node?.type === "list" ||
+    node?.type === "listItem" ||
+    node?.type === "blockquote" ||
+    node?.type === "footnoteDefinition"
+  )
     return sourceEndsInParagraph(node.children?.at(-1));
-  if (node?.type === "blockquote") {
-    const last = node.children?.at(-1);
-    return last?.type !== "footnoteDefinition" && sourceEndsInParagraph(last);
-  }
   return node?.type === "paragraph" && Boolean(node.children?.length);
 }
 
