@@ -397,7 +397,6 @@ func routeTodo(seq int64, requester claim.Role) intake.DispatchIssue {
 func reentered(readmitted string) changeMoveOutcome {
 	return changeMoveOutcome{generation: 3, phase: phase.Planning, status: "in_progress", shown: "todo", seq: 4, tree: ncwRoot, readmitted: readmitted,
 		queued: []string{
-			ncwChild + " design_gates_publish",
 			noticeRow(ncwChild, workflow.ChildReenteredNotice(ncwChild, ncwRoot)),
 			ncwChild + " issue_branch",
 			superviseRow(ncwChild, "start", claim.RoleArchitect, "", 3, false),
@@ -415,7 +414,6 @@ func reentered(readmitted string) changeMoveOutcome {
 func readmittedRoot(key string, seq int64, suspended ...string) changeMoveOutcome {
 	return changeMoveOutcome{generation: 3, changes: 1, phase: phase.Admitted, status: "in_progress", shown: "todo", seq: seq, tree: key,
 		readmitted: fmt.Sprintf("3@%d", seq), queued: append(suspended,
-			key+" design_gates_publish",
 			statusRow(key, record.OrdinaryStatusWrite("in_progress", "todo", "")),
 			key+" issue_branch",
 			superviseRow(key, "start", claim.RoleArchitect, "", 3, true),

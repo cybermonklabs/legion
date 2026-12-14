@@ -120,17 +120,16 @@ func competing(t *testing.T, pool *pgxpool.Pool, competitor string) {
 // slot released by any pass goes to that issue, and a slot granted again carries the pass's clock
 // rather than keptAdmittedAt: a kept slot is the same issue, index and grant time. The readings of
 // claimability are the outbox's own (record.Store.DueRows, through startsOf); nothing here launches
-// an agent.
+// an agent. The project requires no approval, so no implementation step waits for one.
 func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 	t.Parallel()
 	const competitor = "LEGION-300"
 
 	t.Run("the approved issue keeps its slot through its acceptance, retro and merge", func(t *testing.T) {
 		pool := migratedPool(t)
-		admission := quiet(t, 1)
+		admission := quietWithoutApproval(t, 1)
 		const approved = "LEGION-200"
 		kept := []record.Slot{slottedRoot(t, pool, approved, phase.Accepting, "needs_review", "B", 0)}
-		seedDesign(t, pool, approved, reviewedAt)
 		competing(t, pool, competitor)
 
 		tick(t, pool, admission, "pass-in-accepting")
@@ -167,7 +166,7 @@ func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 
 	t.Run("an architect's send-back starts the implementer on the slot the issue kept", func(t *testing.T) {
 		pool := migratedPool(t)
-		admission := quiet(t, 1)
+		admission := quietWithoutApproval(t, 1)
 		const sentBack = "LEGION-400"
 		kept := []record.Slot{slottedRoot(t, pool, sentBack, phase.Accepting, "needs_review", "B", 0)}
 		competing(t, pool, competitor)
@@ -195,7 +194,7 @@ func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 
 	t.Run("an unfinished prerequisite takes no slot from work past its review", func(t *testing.T) {
 		pool := migratedPool(t)
-		admission := quiet(t, 1)
+		admission := quietWithoutApproval(t, 1)
 		const merging, prerequisite = "LEGION-500", "LEGION-900"
 		kept := []record.Slot{slottedRoot(t, pool, merging, phase.Merging, "in_progress", "B", 0, prerequisite)}
 		seedMirror(t, pool, prerequisite, "in_progress")
@@ -214,11 +213,10 @@ func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 	// reading, under the full cap, beside the control that is not.
 	t.Run("work past its review that holds no slot is not stopped", func(t *testing.T) {
 		pool := migratedPool(t)
-		admission := quiet(t, 1)
+		admission := quietWithoutApproval(t, 1)
 		const holder, approved, merging = "LEGION-100", "LEGION-210", "LEGION-510"
 		kept := []record.Slot{slottedRoot(t, pool, holder, phase.Admitted, "in_progress", "A", 0)}
 		slotlessRoot(t, pool, approved, phase.Accepting, "needs_review", "D")
-		seedDesign(t, pool, approved, reviewedAt)
 		slotlessRoot(t, pool, merging, phase.Merging, "in_progress", "E")
 		competing(t, pool, competitor)
 
@@ -258,11 +256,10 @@ func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 	// the full cap, beside the control that is not.
 	t.Run("work that gave its slot back for a wait before its approval is not stopped past it", func(t *testing.T) {
 		pool := migratedPool(t)
-		admission := quiet(t, 1)
+		admission := quietWithoutApproval(t, 1)
 		const released, prerequisite, control = "LEGION-220", "LEGION-920", "LEGION-310"
 		slottedRoot(t, pool, released, phase.Reviewing, "needs_review", "B", 0, prerequisite)
 		seedMirror(t, pool, prerequisite, "in_progress")
-		seedDesign(t, pool, released, reviewedAt)
 		competing(t, pool, competitor)
 
 		tick(t, pool, admission, "pass-in-reviewing")

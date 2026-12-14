@@ -1239,13 +1239,6 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 			seedMirrorChild(t, pool, spChild, "in_progress", spParent)
 			seedMirrorChild(t, pool, "LEGION-302", "backlog", spChild)
 		}},
-		// The test of an open child is read whatever the tree's design gate stands at: here it is
-		// closed, its document's latest version 3 above the approved version 2.
-		{name: "a tree whose design gate is closed at a version above the approved one holds the start", status: "backlog",
-			seed: func(t *testing.T, pool *pgxpool.Pool) {
-				seedDesign(t, pool, spParent, reviewedAt)
-				seedMirrorChild(t, pool, spChild, "backlog", spParent)
-			}},
 	} {
 		t.Run(kind.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -1295,8 +1288,9 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		pwApplied(t, pool, admission, "dispatch", "released", intake.DispatchIssue{Key: spChild, ResolvedRepo: "acme/widgets", Seq: 1,
 			Type: "issue.updated", Status: "todo", Title: spChild, Parent: spParent, Rank: spChild, HandedOver: true})
 
-		if child := issue(t, pool, spChild); child.Tree != spParent || child.Phase != phase.Admitted {
-			t.Fatalf("the released child = tree %s, phase %s; want it recorded in %s's tree at admitted", child.Tree, child.Phase, spParent)
+		// The released child waits for no design of its root, so it starts on the slot the cap has.
+		if child := issue(t, pool, spChild); child.Tree != spParent || child.Phase != phase.Planning {
+			t.Fatalf("the released child = tree %s, phase %s; want it recorded in %s's tree, planning on the free slot", child.Tree, child.Phase, spParent)
 		}
 		const cause = "the admission pass stopped the implementer's implementing phase"
 		wait := pwHeld(t, pool, spParent, phase.Implementing, cause, spChild+" (todo)")
@@ -1932,7 +1926,9 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 
 	// A root handed over from another tree, carrying the slot it held there in implementing, waits
 	// in the line for its tree to be opened (record.QueuedRoot). The pass leaves it where it stands
-	// and its promotion opens its tree on the slot it carries and starts the phase it carries.
+	// and its promotion opens its tree on the slot it carries and starts the phase it carries. The
+	// promotion itself is read: a pass after it finds a parent with an open child whose start is
+	// written, and stops that start (TestAPromotedCarriedRootStartsItsPhaseWhileAMemberUnderItWaitsOnItsChild).
 	t.Run("a root handed over carrying its slot in implementing starts the phase it carries", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := pwAdmission(t, 2)
@@ -1940,7 +1936,10 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		takeSlot(t, pool, spParent)
 		seedMirrorChild(t, pool, spChild, "todo", spParent)
 
-		spPass(t, pool, admission)
+		spPassBeforeRank(t, pool, admission)
+		ask := rankAsk(t, admission)
+		answer := buildTestRank(t, pool, admission, ask, record.PriorityFirst)
+		applyTestRank(t, pool, admission, intake.RankDecisionRead{Ask: ask, Answer: &answer})
 
 		got := issue(t, pool, spParent)
 		if got.Phase != phase.Implementing || got.ChildrenWait != nil || got.HandedOverFrom != "" || !treeOpen(t, pool, spParent) {

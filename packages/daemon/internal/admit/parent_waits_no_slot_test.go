@@ -96,24 +96,32 @@ func pnBaseMergeTimes(t *testing.T, what, task string, want int) {
 // the parent's backstops through them, and a CI settlement reads the released claims it would wake
 // through them. Each call opens a store of its own on pool and builds a new engine and a new
 // admission, so a second call over the same pool is the daemon a restart builds. The facts apply
-// through this engine and the pass moves parents through it, as in the daemon.
+// through this engine and the pass moves parents through it, as in the daemon. The project
+// requires no approval (config.DesignGateOff), so no implementation step waits for one.
 func pnAdmission(t *testing.T, pool *pgxpool.Pool, cap int) *Admission {
+	t.Helper()
+	admission := quiet(t, cap)
+	admission.engine = pnEngine(t, pool, config.DesignGateOff.Steps())
+	return admission
+}
+
+// pnEngine is the workflow engine of pnAdmission under the approval of steps.
+func pnEngine(t *testing.T, pool *pgxpool.Pool, steps []record.DesignStep) *workflow.Engine {
 	t.Helper()
 	pods, err := claimStore(t, pool).PodRecordsOf(testProject)
 	if err != nil {
 		t.Fatalf("the pod records of %s: %v", testProject, err)
 	}
-	admission := quiet(t, cap)
-	admission.engine = workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }, Pods: pods}, nil)
-	return admission
+	return workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
+		Steps: steps, Clock: func() time.Time { return fixedNow }, Pods: pods}, nil)
 }
 
 // pnLingering is a workflow engine of the test project under a one-hour linger, as the daemon's
-// engine applies a person's or a hand-over's Dispatch event to a tree that lingers.
+// engine applies a person's or a hand-over's Dispatch event to a tree that lingers, under no
+// approval rule as pnAdmission's.
 func pnLingering() *workflow.Engine {
 	return workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }},
+		Steps: config.DesignGateOff.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }},
 		slog.New(slog.NewTextHandler(io.Discard, nil)))
 }
 
@@ -1168,9 +1176,10 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		}
 	})
 
-	t.Run("a parent in a tree whose design gate is closed at a newer version comes back without an approval", func(t *testing.T) {
-		pool, admission, _ := pnMovedParent(t, phase.Implementing, func(t *testing.T, pool *pgxpool.Pool) { seedDesign(t, pool, spParent, reviewedAt) },
-			"api", implemented, phase.Testing, "the implementer completed implementing")
+	t.Run("a parent in a project that requires approval comes back into testing without one", func(t *testing.T) {
+		pool, admission, _ := pnMovedParent(t, phase.Implementing, nil, "api", implemented, phase.Testing, "the implementer completed implementing")
+		// Approval holds an implementation step alone, so the return into testing waits for none.
+		admission.engine = pnEngine(t, pool, config.DesignGateRootIssues.Steps())
 
 		back := pnChildDone(t, pool, admission)
 		spPass(t, pool, admission)
@@ -1180,7 +1189,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		}
 		if starts := pwWorkerStarts(t, pool, spParent); len(starts) != 1 || starts[0].role != claim.RoleTester || !starts[0].claimable ||
 			!holdsSlot(t, pool, spParent) {
-			t.Fatalf("starts of %s = %+v, slots %v; want the tester's released by a slot, the closed gate holding nothing", spParent, starts, pnSlotted(t, pool))
+			t.Fatalf("starts of %s = %+v, slots %v; want the tester's released by a slot, no approval holding it", spParent, starts, pnSlotted(t, pool))
 		}
 		inTx(t, pool, func(tx pgx.Tx) {
 			given, err := record.NewStore().PlansGivenAt(context.Background(), tx, []record.Issue{issue(t, pool, spParent)})

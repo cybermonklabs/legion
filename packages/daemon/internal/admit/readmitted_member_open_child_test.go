@@ -24,8 +24,9 @@ const rmOpenChild = "LEGION-310"
 // brings its mid-phase members back (admit's startMidPhaseMembers, workflow's StartPromotedWorker),
 // and a member with an open Dispatch child under it gets no role back. It moves to
 // awaiting_children holding the start of the phase it stands in, whichever run brings it back —
-// the pass that finds the tree running once its design gate opened first, or the root's promotion
-// — with no start of any role of it, nothing that stops or wakes one, and no start of its step.
+// the pass that finds the tree running once its root gave the plan of its new generation first,
+// or the root's promotion — with no start of any role of it, nothing that stops or wakes one, and
+// no start of its step.
 // That holds for the implementing member, whose phase worker the return starts, and for the member
 // in accepting, whose role is an architect that no phase start brings back (workflow's
 // StopPromotedWorker). The control row is the same tree with no open child: its implementing
@@ -38,8 +39,8 @@ func TestAReadmittedMemberWithAnOpenChildComesBackWaitingOnIt(t *testing.T) {
 		name  string
 		first func(t *testing.T, pool *pgxpool.Pool, admission *Admission)
 	}{
-		{name: "the design gate opens first", first: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-			registerRootPlan(t, pool, admission, "root-gate")
+		{name: "the root's plan of its new generation comes first", first: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+			registerRootPlan(t, pool, admission, "root-plan")
 		}},
 		{name: "the promotion comes first", first: promoteRoot},
 	} {

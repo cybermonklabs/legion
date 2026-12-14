@@ -26,8 +26,10 @@ import (
 // generation, so the first act (a spec to write and children to file) is not what it owes (R3),
 // and a person's answer stands on the root, so "no message is coming" is false of it.
 //
-// Three waits are answered here: a question with no design gate rows, a question on a root whose
-// gate is registered and unanswered, and a gate wait answered by a person's changes request.
+// Three waits are answered here: a question on a root with no plan given, which resumes at
+// admitted; a question on a root whose design is complete, which resumes and starts its first
+// phase in the same pass; and an approval ask answered by a person's changes request of the root's
+// spec, a document the record holds as the root's (record.DesignApproval).
 func TestTheArchitectSweepResendsWhatALostResumeCarried(t *testing.T) {
 	t.Parallel()
 	const root = "LEGION-100"
@@ -37,17 +39,22 @@ func TestTheArchitectSweepResendsWhatALostResumeCarried(t *testing.T) {
 		name     string
 		waiting  record.Awaiting
 		designed bool
-		answer   intake.Fact
+		// cached binds artifact-root to the root as its spec, so a person's review of it is the
+		// root's.
+		cached bool
+		answer intake.Fact
+		// stands is where the answer leaves the root.
+		stands phase.Phase
 		// names is what the task sent again must say: the ask or the review the person answered.
 		names []string
 	}{
-		{name: "a question with no gate rows", waiting: record.Awaiting{Ask: "ask-q", Since: seqMark(10)},
-			answer: answeredBy("ask-q", 11), names: []string{"ask-q"}},
+		{name: "a question on a root with no plan given", waiting: record.Awaiting{Ask: "ask-q", Since: seqMark(10)},
+			answer: answeredBy("ask-q", 11), stands: phase.Admitted, names: []string{"ask-q"}},
 		{name: "a question with the design complete", waiting: record.Awaiting{Ask: "ask-q", Since: seqMark(10)},
 			designed: true,
-			answer:   answeredBy("ask-q", 11), names: []string{"ask-q"}},
+			answer:   answeredBy("ask-q", 11), stands: phase.Planning, names: []string{"ask-q"}},
 		{name: "a wait answered by a changes request", waiting: record.Awaiting{Ask: "ask-approval", Since: seqMark(10)},
-			answer: changes, names: []string{"version 4", "name the rollback path"}},
+			cached: true, answer: changes, stands: phase.Admitted, names: []string{"version 4", "name the rollback path"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -56,13 +63,16 @@ func TestTheArchitectSweepResendsWhatALostResumeCarried(t *testing.T) {
 			if tc.designed {
 				seedDesign(t, pool, root, reviewedAt)
 			}
+			if tc.cached {
+				seedApproval(t, pool, record.DesignApproval{Issue: root, ArtifactID: "artifact-root"})
+			}
 			putArchitectRow(t, pool, root, seededEntry, handedBackAt)
 			token := putWorkerClaim(t, pool, root, root, claim.RoleArchitect, 1, supervise.StateIdle, "")
 			markGivenEntry(t, pool, token, seededEntry)
 
 			applyFact(t, pool, admission, "answer", tc.answer)
-			if got := issue(t, pool, root); got.Phase != phase.Admitted || got.Awaiting != nil {
-				t.Fatalf("%s after the person's answer stands in %s waiting on %+v, want it resumed at admitted", root, got.Phase, got.Awaiting)
+			if got := issue(t, pool, root); got.Phase != tc.stands || got.Awaiting != nil {
+				t.Fatalf("%s after the person's answer stands in %s waiting on %+v, want it resumed into %s", root, got.Phase, got.Awaiting, tc.stands)
 			}
 			resumed := architectRow(t, pool, root)
 			for _, want := range tc.names {
@@ -96,9 +106,11 @@ func TestTheArchitectSweepResendsWhatALostResumeCarried(t *testing.T) {
 	}
 }
 
-// A person's approval that opens the design gate a root waits on resumes the root and, in the
-// same pass, promotes it past admitted to its first phase (admit's record.LineAnswered branch, then
-// the line's LineFirstPhase once the records are read again). The resume raised the architect's
+// A person's approval of the spec of a root whose design is complete answers the approval ask the
+// root waits on, resumes the root and, in the same pass, promotes it past admitted to its first
+// phase (admit's record.LineAnswered branch, then the line's LineFirstPhase once the records are
+// read again): the plan given completes the design, and the record holds the spec as the root's
+// (record.DesignApproval), so the approval is the root's. The resume raised the architect's
 // entry with its own text as the work and the wait it answers kept beside it, and queued the
 // architect's start carrying that entry (workflow.Engine.ResumeAwaitedRoot). When that start row
 // is lost, the root stands in planning, where a phase role owns the tree's work, and the entry its
@@ -116,6 +128,8 @@ func TestTheArchitectSweepResendsALostResumeOfARootTheAnswerPromotedPastAdmitted
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	awaitingRoot(t, pool, record.Awaiting{Ask: "ask-approval", Since: seqMark(10)})
+	seedDesign(t, pool, root, reviewedAt)
+	seedApproval(t, pool, record.DesignApproval{Issue: root, ArtifactID: "artifact-root"})
 	putArchitectRow(t, pool, root, seededEntry, handedBackAt)
 	token := putWorkerClaim(t, pool, root, root, claim.RoleArchitect, 1, supervise.StateIdle, "")
 	markGivenEntry(t, pool, token, seededEntry)
