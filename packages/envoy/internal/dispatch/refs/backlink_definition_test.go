@@ -944,6 +944,46 @@ func TestStartupRefreshRepairsTheCatalogRowStamp(t *testing.T) {
 	}
 }
 
+// TestAStoredReadThatFindsNoCountComputesNoCatalogGuard holds the stored read's guard to the reads
+// that find the issue's count row. With the definition's stamp made stale, any evaluation of the
+// guard falls through to backlink_count_fingerprint_of, which the read counts: before the fill the
+// read finds no count and calls it never, and once the fill stored the count the read calls it once
+// and answers the count, as every stored read did before.
+func TestAStoredReadThatFindsNoCountComputesNoCatalogGuard(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	newBacklinkSeed(t, database)
+	process := newBacklinkProcess(t, database, "backlink-guard-on-a-miss", thisBacklinkBuild())
+	definition := process.current(t)
+	staleStamp := func() {
+		t.Helper()
+		if _, err := database.Pool.Exec(context.Background(), `
+			update backlink_count_definitions set catalog_rows = 'stale' where id = $1
+		`, definition.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	staleStamp()
+	read, calls := storedBacklinkReadAndFingerprintCalls(t, database, "ACME-2", definition.ID)
+	if read.Stored {
+		t.Errorf("before the fill the read answers the stored count %d, want none", read.Count)
+	}
+	if calls != 0 {
+		t.Errorf("a read that found no stored count called backlink_count_fingerprint_of %d times, want 0", calls)
+	}
+
+	process.fill(t, database)
+	staleStamp()
+	read, calls = storedBacklinkReadAndFingerprintCalls(t, database, "ACME-2", definition.ID)
+	if q := baseBacklinkCount(t, database.Pool, "ACME-2", nil); !read.Stored || read.Count != q {
+		t.Errorf("after the fill the read answers %s, want the stored count Q(NULL) = %d", storedReadText(read), q)
+	}
+	if calls != 1 {
+		t.Errorf("a read that found the stored count called backlink_count_fingerprint_of %d times, want 1", calls)
+	}
+}
+
 // blockRefListedCall is a call of block_ref_listed in a statement, whose arguments may hold one
 // call of their own (block_pointer_targets).
 var blockRefListedCall = regexp.MustCompile(`block_ref_listed\((?:[^()]|\([^()]*\))*\)`)
