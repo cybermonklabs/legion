@@ -9303,12 +9303,12 @@ An out-of-memory kill that something on the volume causes keeps the volume, so o
 **A person's reset.**
 To give an issue a new volume, move the issue to `backlog`, and then, once `kubectl -n <namespace> get sandboxes -l 'legion.dev/project=<project>,legion.dev/issue=<KEY>'` lists no Sandbox, move it to `todo`.
 A `todo` that comes before the pause's suspension has deleted the Sandbox keeps the Sandbox and its volume.
-The pause first pushes each working copy's unpushed work to origin as `legion-saved/<KEY>/<copy>`, and its suspension then deletes the issue's Sandbox and its claim.
-After the move to `todo`, the issue's next launch makes a new Sandbox, its pod provisions on a new, empty volume, and its roles put the saved work back.
+The pause first pushes each working copy's unpushed work to origin as `legion-saved/<KEY>/<copy>`, and once every role has stopped, the pod's launcher reads the volume a last time; its suspension then deletes the issue's Sandbox and its claim.
+After the move to `todo`, the issue's next launch makes a new Sandbox, its pod provisions on a new, empty volume, and its launch puts the saved work back before its role starts.
 A root's pause gives only the root a new volume, so move each issue whose volume you reset.
-Where the save cannot be made, as when no role process runs in the pod, `issues.<KEY>.backlog.saveFailure` says why; then move the issue to `icebox`, and then to `todo`, instead.
-That suspension saves nothing, so it deletes all the work on the volume that no role pushed, and the issue runs over as a new generation; for a root, the two moves give every issue of its tree a new volume.
-Have each role push its work first.
+Where the volume holds work the pause could not push, as when no role process runs in the pod to push it, or a role made work after the save, `issues.<KEY>.backlog.saveFailure` names it and the Sandbox stays.
+Push that work, or move the issue to `todo` so its roles run and then to `backlog` again; the Sandbox goes once a read of the volume finds nothing that origin does not hold.
+Do not move the issue to `icebox` to force the reset: that suspension saves nothing, so it deletes all the work on the volume that no role pushed, and the issue runs over as a new generation.
 
 Never delete the claim by hand.
 Agent Sandbox then makes a new, empty claim under the live Sandbox.

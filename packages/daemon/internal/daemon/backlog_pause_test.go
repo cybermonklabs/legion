@@ -136,6 +136,51 @@ func TestABacklogMoveSavesTheChildsWorkStopsItsAgentsAndGivesBackItsSlot(t *test
 	}
 }
 
+// Work an agent makes in the turn it is in when the save runs is not on origin, so once every stop
+// has landed the pod's launcher reads the workspace again before the pod goes: a pod that holds
+// such work stays, the pause shows what it holds and the owner is told, and the pod goes once a
+// read finds nothing unsaved.
+func TestAPausedPodThatHoldsWorkMadeAfterTheSaveStays(t *testing.T) {
+	t.Parallel()
+	rig := newChildArchitectRig(t)
+	pods := &podEndingRuntime{Runtime: rig.rt}
+	rig.sup.deps.Runtime = pods
+	startedChild(t, rig)
+	planner := rig.boot(doorChild, claim.RolePlanner, "ses-child-planner")
+	rig.drain()
+	handleAll(t, planner, supervise.StreamTurnStart{Claim: planner.Claim().Token})
+	childToBacklog(rig)
+	rig.rt.ScriptWorkspaceWork(doorChild, runtime.WorkspaceWork{Head: "h", Commits: []string{"late1"}, Count: 1})
+	handleAll(t, planner, supervise.StreamTurnEnd{Claim: planner.Claim().Token})
+	due := func() {
+		if _, err := rig.pool.Exec(rig.ctx, `update outbox set next_at = now() where issue = $1`, doorChild); err != nil {
+			t.Fatal(err)
+		}
+		rig.drain()
+	}
+	due()
+
+	if ended := pods.endedPods(); len(ended) != 0 {
+		t.Fatalf("the pods %v ended while the paused pod holds work made after the save, want it kept", ended)
+	}
+	if got := readIssue(t, rig.pool, doorChild); got.Backlog == nil || !strings.Contains(got.Backlog.SaveFailure, "late1") {
+		t.Fatalf("the pause = %+v, want it to show the commit made after the save", got.Backlog)
+	}
+	told := append(rig.noticesTo(doorChild), rig.noticesTo(doorRoot)...)
+	if !slices.ContainsFunc(told, func(n record.Notice) bool { return n.Kind == record.BacklogSaveFailedNotice }) {
+		t.Fatalf("the notices published = %+v, want the owner told the pod holds unsaved work", told)
+	}
+
+	rig.rt.ScriptWorkspaceWork(doorChild, runtime.WorkspaceWork{})
+	due()
+	if ended := pods.endedPods(); !slices.Equal(ended, []string{doorChild}) {
+		t.Fatalf("the pods ended once the workspace read clean = %v, want the paused child's", ended)
+	}
+	if got := readIssue(t, rig.pool, doorChild); got.Backlog == nil || got.Backlog.SaveFailure != "" {
+		t.Fatalf("the pause after its pod went = %+v, want it with no failure", got.Backlog)
+	}
+}
+
 // (b) A save that fails keeps the pod, the agents and the slot, shows why and tells the owner once;
 // the next save that succeeds stops the agents and frees the slot.
 func TestAFailedBacklogSaveKeepsTheSlotAndShowsWhyUntilASaveSucceeds(t *testing.T) {
@@ -222,6 +267,7 @@ func TestAStartDuringTheSaveWaitsAndRunsOnceATodoEndsThePause(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	start.ID = 9001
 	if err := rig.runner.execute(rig.ctx, start); !routineWait(err) {
 		t.Fatalf("the start during the save = %v, want it waiting for the save", err)
 	}
@@ -234,6 +280,9 @@ func TestAStartDuringTheSaveWaitsAndRunsOnceATodoEndsThePause(t *testing.T) {
 	}
 	if err := rig.runner.execute(rig.ctx, start); err != nil {
 		t.Fatalf("the start after the todo = %v, want it run", err)
+	}
+	if got := rig.machine(doorChild, claim.RoleArchitect).Claim().LastStartRow; got != start.ID {
+		t.Fatalf("the architect's last start row after the todo = %d, want the start %d that waited", got, start.ID)
 	}
 }
 

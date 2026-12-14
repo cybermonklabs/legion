@@ -5,15 +5,28 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // shimWith runs a shim as taskPod.shim does, with env added to its environment.
 func (pod *taskPod) shimWith(t *testing.T, env ...string) *peer {
+	t.Helper()
+	_, daemon := pod.launch(t, nil, env...)
+	p := daemon.accept(t)
+	p.open(t)
+	return p
+}
+
+// launch starts a shim of the pod's issue with env added to its environment and change applied to
+// its configuration, and answers it with the daemon's side of its stream.
+func (pod *taskPod) launch(t *testing.T, change func(*shim.Config), env ...string) (*running, *stub) {
 	t.Helper()
 	path := socketPath(t)
 	daemon := listen(t, path)
@@ -21,10 +34,101 @@ func (pod *taskPod) shimWith(t *testing.T, env ...string) *peer {
 	cfg := config(t, path, child)
 	cfg.Env = append(append(fixtureenv.Isolated(pod.home), fakeOMPEnv+"=1", "FAKE_OMP_MARKER="+child.marker,
 		"FAKE_OMP_LOG="+child.log, "LEGION_WORKSPACE="+pod.issue, "LEGION_ISSUE=INFRA-1"), env...)
-	run(t, cfg, newClock())
+	if change != nil {
+		change(&cfg)
+	}
+	return run(t, cfg, newClock()), daemon
+}
+
+// savedAndLost is the pod's unsaved work saved, then its copies as a new pod's disk holds them. It
+// answers the task's working copy and the save's result.
+func (pod *taskPod) savedAndLost(t *testing.T) (task string, saved shimwire.WorkspaceWorkResult) {
+	t.Helper()
+	saving := pod.shimWith(t)
+	task = pod.unsavedWork(t, saving)
+	if saved = pod.save(t, saving); !saved.OK {
+		t.Fatalf("the save answered %#v", saved)
+	}
+	pod.freshCopies(t, task)
+	return task, saved
+}
+
+// A launch that cannot put the issue's own working copy back on its saved work ends before its
+// agent starts, so the daemon reads a failed launch and the role never works on a copy without its
+// work. The saved branch stays on origin.
+func TestARestoringLaunchThatCannotPutTheIssuesCopyBackFails(t *testing.T) {
+	testbin.RequireJJFilters(t)
+	pod := newTaskPod(t)
+	pod.savedAndLost(t)
+	if err := os.WriteFile(filepath.Join(pod.issue, "other.txt"), []byte("other\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	sh, _ := pod.launch(t, nil, shimwire.RestoreSavedWorkEnv+"=1")
+	testwait.Until(t, "the shim to end", func() (string, bool) { return "log: " + sh.log.String(), sh.exited() })
+	if sh.code != 1 || sh.failure == nil || !strings.Contains(sh.failure.Error(), "legion-saved/INFRA-1/infra-1") {
+		t.Fatalf("the launch ended %d, %v; want 1 with the restore's failure naming the saved branch", sh.code, sh.failure)
+	}
+	if refs := pod.savedRefs(t); !strings.Contains(refs, "refs/heads/legion-saved/INFRA-1/infra-1 ") {
+		t.Fatalf("the remote's saved refs after the failed launch are %q, want the issue's copy's kept", refs)
+	}
+}
+
+// The restore is the launch's alone: a shim whose stream to the daemon drops and comes back makes
+// and restores no working copy again, not even a task's copy its launch could not make, since the
+// agent may already work beside it. That copy waits for its adoption.
+func TestARestoringLaunchRestoresOnceWhateverItsReconnects(t *testing.T) {
+	testbin.RequireJJFilters(t)
+	pod := newTaskPod(t)
+	task, _ := pod.savedAndLost(t)
+	const branch = "refs/heads/legion/INFRA-1.d"
+	remote := func(args ...string) string {
+		return pod.git(t, filepath.Dir(pod.remote), append([]string{"--git-dir=" + pod.remote}, args...)...)
+	}
+	head := strings.TrimSpace(remote("rev-parse", branch))
+	remote("update-ref", "-d", branch)
+	sh, daemon := pod.launch(t, nil, shimwire.RestoreSavedWorkEnv+"=1")
 	p := daemon.accept(t)
 	p.open(t)
-	return p
+	remote("update-ref", branch, head)
+
+	_ = p.conn.Close()
+	sh.log.await(t, "reconnecting", 1)
+	p = daemon.accept(t)
+	p.expectHello(t)
+	p.send(t, shimwire.HelloAck{})
+	p.send(t, shimwire.GetState{ID: "probe"})
+	if raw := p.next(t).(shimwire.Response); raw.ID != "probe" {
+		t.Fatalf("the probe was answered as %#v", raw)
+	}
+	if _, err := os.Stat(filepath.Join(task, "task.txt")); err == nil {
+		t.Fatal("a reconnect made the task's copy again and restored it")
+	}
+	if refs := pod.savedRefs(t); !strings.Contains(refs, "refs/heads/legion-saved/INFRA-1/infra-1.d ") {
+		t.Fatalf("the remote's saved refs after a reconnect are %q, want the task copy's kept for its adoption", refs)
+	}
+}
+
+// The task copies a launch makes again share the launch's restore budget, so a large repository
+// cannot hold the agent past its registration deadline: a copy the budget does not reach is made
+// and put back at its adoption, and its saved branch waits on origin for it. The issue's own copy
+// is put back all the same.
+func TestARestoringLaunchLeavesATaskCopyPastItsBudgetToItsAdoption(t *testing.T) {
+	testbin.RequireJJFilters(t)
+	pod := newTaskPod(t)
+	task, _ := pod.savedAndLost(t)
+	_, daemon := pod.launch(t, func(cfg *shim.Config) { cfg.RestoreBudget = time.Nanosecond }, shimwire.RestoreSavedWorkEnv+"=1")
+	daemon.accept(t).open(t)
+
+	if _, err := os.Stat(filepath.Join(pod.issue, "committed.txt")); err != nil {
+		t.Fatalf("the issue's copy at launch lacks its saved commit: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(task, "task.txt")); err == nil {
+		t.Fatal("the task's copy was made again past the launch's restore budget")
+	}
+	if refs := pod.savedRefs(t); !strings.Contains(refs, "refs/heads/legion-saved/INFRA-1/infra-1.d ") {
+		t.Fatalf("the remote's saved refs are %q, want the task copy's kept for its adoption", refs)
+	}
 }
 
 // save sends one workspace-work frame that asks for the save, and answers the shim's result.

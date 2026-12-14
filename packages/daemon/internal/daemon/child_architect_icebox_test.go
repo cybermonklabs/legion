@@ -32,8 +32,6 @@ func TestAChildsArchitectIsSuspendedByTheOwnersIceboxAndItsRerunResumesItsSessio
 		t.Fatalf("the child's architect before the icebox = %+v, want it ready on the session it registered", before)
 	}
 
-	// The root's architect, whose claim the rig seeds on session ses-root-architect, writes icebox
-	// on the child in Dispatch, and the consumer delivers that write's event.
 	rig.dispatch.issue = childAt("icebox", 3)
 	rig.apply("owner-icebox", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "icebox",
 		Title: doorChild, Parent: doorRoot, Rank: "V", ActorSession: "ses-root-architect"})

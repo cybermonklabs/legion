@@ -347,6 +347,8 @@ type outboxNotices interface {
 type outboxTrees interface {
 	Pool() *store.Pool
 	IssueSuspension(ctx context.Context, project string, closing store.IssueClose, outOfWorkflow func(status string) bool) (bool, error)
+	IssueStopsLanded(ctx context.Context, project string, closing store.IssueClose) (bool, error)
+	ClearBacklogSaveFailure(ctx context.Context, issue string) error
 	IssueRelease(ctx context.Context, project string, release store.IssueReleased, outOfWorkflow func(status string) bool) (store.ReleaseDecision, error)
 	CommitIssueRelease(ctx context.Context, project string, release store.IssueReleased, outOfWorkflow func(status string) bool) (store.ReleaseDecision, error)
 	IssueReleaseStop(ctx context.Context, project, issue string, row int64) (store.ReleaseDecision, error)
@@ -5479,7 +5481,7 @@ func (r *outbox) stopWithoutMachine(ctx context.Context, row record.OutboxRow, t
 // its pod lock once the store authorizes the close (store.IssueSuspension), waits its pod out and deletes it
 // (runtime.IssueSuspender). A pod the runtime deleted, or found gone, once the store authorized
 // it, ends the pause's hold of that pod (podDeleted); a pod whose close the store did not refuse
-// ends (endPods).
+// ends (endPods). A backlog's pod is read a last time first (pausedPodHoldsWork).
 func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value record.IssueSuspend) error {
 	if r.supervisor == nil {
 		return errors.New("issue suspension executor has no claim supervisor")
@@ -5490,6 +5492,16 @@ func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value r
 	}
 	closing := store.IssueClose{Issue: row.Issue, Tree: value.Tree, IssueGeneration: value.Generation,
 		TreeGeneration: value.TreeGeneration, Row: row.ID, TurnStart: value.TurnStart}
+	issue, err := r.recordedIssue(ctx, row.Issue)
+	if err != nil {
+		return err
+	}
+	paused := issue != nil && issue.StoppedForBacklog()
+	if paused {
+		if err := r.pausedPodHoldsWork(ctx, *issue, closing); err != nil {
+			return err
+		}
+	}
 	// ended and authorized are the store's answer under the runtime's pod lock, read by two
 	// rules. A close the store refused finishes without acting and may leave the pod standing, so
 	// it turns both false. The pause's hold of the pod is the store's own record, so it ends only
@@ -5520,11 +5532,43 @@ func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value r
 		if err := r.podDeleted(ctx, row.Issue, "the issue's close, park, linger or production check deleted its pod"); err != nil {
 			return err
 		}
+		if paused {
+			if err := r.trees.ClearBacklogSaveFailure(ctx, row.Issue); err != nil {
+				return err
+			}
+		}
 	}
 	if ended {
 		r.endPods(ctx, row.Issue)
 	}
 	return nil
+}
+
+// pausedPodHoldsWork is a backlog's last read of its pod, once every stop of the issue has landed
+// and no agent can write again (store.IssueStopsLanded): the save ran while the agents still ran,
+// so work an agent made in its turn after the save is on the pod's disk alone. The pod's launcher
+// reads it (readIssueWorkspace). A pod that holds such work stays: the pause shows what it holds
+// and the owner is told (intake.BacklogSaveFailed), and the close waits for a read that finds
+// nothing, which a person's push of the work brings. A stop that has not landed is the close's
+// wait, and a reserved cleanup is the close's to decline.
+func (r *outbox) pausedPodHoldsWork(ctx context.Context, issue record.Issue, closing store.IssueClose) error {
+	landed, err := r.trees.IssueStopsLanded(ctx, r.project, closing)
+	if err != nil || !landed {
+		return err
+	}
+	work, err := r.readIssueWorkspace(ctx, issue.Key, record.IssueWorkspaceCheck{Launcher: true})
+	if err != nil {
+		return fmt.Errorf("read the paused pod of %s before its close: %w", issue.Key, err)
+	}
+	if !work.Changed && work.Count == 0 {
+		return nil
+	}
+	failure := "its pod holds work made after the save (" + declineReason(work) + ")"
+	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("backlog-pod-holds-work:%s:%d", issue.Key, r.now().UnixNano()),
+		intake.BacklogSaveFailed{Issue: issue.Key, Generation: issue.Generation, Failure: failure}, r.handlers...); err != nil {
+		return err
+	}
+	return routineWaiting{err: wait.Errorf("the close of %s waits: %s", issue.Key, failure)}
 }
 
 // podDeleted ends the hold a project's pause has on issue's pod once a row has deleted that pod

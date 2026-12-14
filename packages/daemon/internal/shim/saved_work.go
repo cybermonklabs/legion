@@ -1,6 +1,8 @@
 package shim
 
 import (
+	"cmp"
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -91,48 +93,63 @@ func (s *shim) restoreSaved(opened openedWorkspace, dir string) error {
 	return nil
 }
 
-// restoreAtLaunchBudget bounds the launch's restore, a fetch of the saved branches and a jj
-// import, which the agent's start waits on: a fetch that hangs must not hold the agent for good.
-const restoreAtLaunchBudget = 10 * time.Minute
+// restoreAtLaunchBudget bounds the restore of the issue's own working copy at launch, a fetch of
+// its saved branch and a jj edit, which the agent's start waits on.
+const restoreAtLaunchBudget = 2 * time.Minute
 
-// restoreAtLaunch puts each working copy back on its saved work before the agent starts
-// (restoreSaved): a role that resumes still holding its phase task is sent no adoption, and must
-// not work on a copy without its work. A task's copy that a save names is made again on its task's
-// branch as its adoption makes it (adoptionDir), then put back. A restore that fails here is
-// logged, and the next adoption of that copy asks it again and answers the daemon with the
-// failure.
-func (s *shim) restoreAtLaunch() {
-	if shimwire.EnvValue(s.cfg.Env, shimwire.RestoreSavedWorkEnv) != "1" {
-		return
+// DefaultRestoreBudget is Config.RestoreBudget's zero: with restoreAtLaunchBudget, it keeps a
+// restoring launch under the six minutes a daemon gives a launch to register by default
+// (worker_boot_timeout_seconds times worker_boot_registration_deadline_intervals), with the agent's
+// own start besides.
+const DefaultRestoreBudget = 3 * time.Minute
+
+// restoreAtLaunch puts each working copy back on its saved work before the shim says hello and
+// starts the agent (restoreSaved): a role that resumes still holding its phase task is sent no
+// adoption, and must not work on a copy without its work. It runs once for the launch, whatever
+// the stream's reconnects, and while the daemon still counts the launch as provisioning. The
+// issue's own copy failing to come back ends the launch with the restore's failure, which the
+// daemon reads as a failed launch; its saved branch stays on origin, and no save pushes over it
+// (workspace.SaveWork). A task's copy that a save names is made again on its task's branch as its
+// adoption makes it (adoptionDir), then put back, within Config.RestoreBudget, since a checkout's
+// time follows the repository's size; a copy the budget does not reach, or whose restore fails,
+// is left to its adoption, which asks again and answers the daemon with any failure.
+func (s *shim) restoreAtLaunch() error {
+	if shimwire.EnvValue(s.cfg.Env, shimwire.RestoreSavedWorkEnv) != "1" || shimwire.EnvValue(s.cfg.Env, "LEGION_WORKSPACE") == "" {
+		return nil
 	}
 	opened, done, err := s.openWorkspace("restore", s.cfg.Env, restoreAtLaunchBudget)
 	if err != nil {
-		s.log.Printf("[worker-shim] the restore of the saved work at launch did not run: %v", err)
-		return
+		return err
 	}
 	defer done()
 	if err := s.restoreSaved(opened, opened.dir); err != nil {
-		s.log.Printf("[worker-shim] %v; the next adoption asks again", err)
-		return
+		return err
 	}
 	git, err := exec.LookPath("git")
 	if err != nil {
 		s.log.Printf("[worker-shim] git is not on PATH (%s); the task copies' saved work waits for their adoptions", os.Getenv("PATH"))
-		return
+		return nil
 	}
 	issue := shimwire.EnvValue(s.cfg.Env, "LEGION_ISSUE")
 	runIn := func(at string, args ...string) (string, error) { return opened.runIn(at, nil, args...) }
 	copies, err := workspace.SavedCopies(runIn, opened.jj, git, opened.dir, issue)
 	if err != nil {
 		s.log.Printf("[worker-shim] list the saved working copies of %s: %v; their adoptions restore them", issue, err)
-		return
+		return nil
 	}
+	budget := cmp.Or(s.cfg.RestoreBudget, DefaultRestoreBudget)
+	tasks, cancel := context.WithTimeout(s.commands, budget)
+	defer cancel()
 	for _, copy := range copies {
 		slug, task := strings.CutPrefix(copy, strings.ToLower(issue)+".")
 		if !task {
 			continue
 		}
-		dir, err := s.adoptionDir(opened.ctx, restoreAtLaunchBudget, opened.jj, opened.dir, claim.TaskBranch(issue, slug))
+		if tasks.Err() != nil {
+			s.log.Printf("[worker-shim] the launch's restore budget of %s is spent; the saved working copy %s waits for its adoption", budget, copy)
+			continue
+		}
+		dir, err := s.adoptionDir(tasks, tasks, budget, opened.jj, opened.dir, claim.TaskBranch(issue, slug))
 		if err == nil {
 			err = s.restoreSaved(opened, dir)
 		}
@@ -140,4 +157,5 @@ func (s *shim) restoreAtLaunch() {
 			s.log.Printf("[worker-shim] restore the saved working copy %s: %v; its adoption asks again", copy, err)
 		}
 	}
+	return nil
 }

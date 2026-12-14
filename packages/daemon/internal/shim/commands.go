@@ -215,7 +215,7 @@ func (s *shim) runAdoption(request shimwire.AdoptWorkingCopy) error {
 	}
 	defer done()
 	jj := opened.jj
-	dir, err := s.adoptionDir(opened.ctx, budget, jj, opened.dir, request.Branch)
+	dir, err := s.adoptionDir(opened.ctx, s.commands, budget, jj, opened.dir, request.Branch)
 	if err != nil {
 		return err
 	}
@@ -247,12 +247,13 @@ func (s *shim) runAdoption(request shimwire.AdoptWorkingCopy) error {
 // or a stop of the shim cut short, which leaves a registered working copy with no file, is
 // finished by the next adoption. The wait for the clone's lock and each command before the
 // checkout hold the adoption's context and budget (ctx, budget); the checkout holds
-// workspace.CheckoutTimeout under the shim's command context (s.commands), which ends with the
-// shim, since a whole checkout outlives an adoption's budget. Such an adoption then fails at its
-// next command, as the daemon, which waits for the budget, has read it, and the next adoption
-// finds the working copy whole. Each task's working copy is warmed for CodeGraph as the issue's is
-// (warmCodegraphOf).
-func (s *shim) adoptionDir(ctx context.Context, budget time.Duration, jj, dir, branch string) (string, error) {
+// workspace.CheckoutTimeout under checkout, the shim's command context (s.commands) for an
+// adoption, which ends with the shim, since a whole checkout outlives an adoption's budget. Such
+// an adoption then fails at its next command, as the daemon, which waits for the budget, has read
+// it, and the next adoption finds the working copy whole. A launch's restore gives its own bounded
+// context instead (restoreAtLaunch). Each task's working copy is warmed for CodeGraph as the
+// issue's is (warmCodegraphOf).
+func (s *shim) adoptionDir(ctx, checkout context.Context, budget time.Duration, jj, dir, branch string) (string, error) {
 	if branch == "" {
 		return dir, nil
 	}
@@ -268,7 +269,7 @@ func (s *shim) adoptionDir(ctx context.Context, budget time.Duration, jj, dir, b
 		return "", fmt.Errorf("worker-shim: git is not on PATH (%s); no git to make the working copy of %s with", os.Getenv("PATH"), branch)
 	}
 	run := workspace.NewRunner(s.children.Starter(), budget, map[string]string{"git": git, "jj": jj})
-	task, err := workspace.ProvisionTask(ctx, s.commands, run, dir, branch, func(line string) { s.log.Printf("[worker-shim] %s", line) })
+	task, err := workspace.ProvisionTask(ctx, checkout, run, dir, branch, func(line string) { s.log.Printf("[worker-shim] %s", line) })
 	if err != nil {
 		return "", fmt.Errorf("worker-shim: make the working copy of %s: %w", branch, err)
 	}

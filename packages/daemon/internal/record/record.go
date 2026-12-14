@@ -4960,8 +4960,9 @@ type Store interface {
 	// at at, and clears the last failure; pushed says the save pushed work of generation, which
 	// Issue.SavedWorkGeneration then names. A pause that is no longer there records nothing.
 	BacklogSaved(ctx context.Context, tx pgx.Tx, issue string, generation uint64, pushed bool, at time.Time) error
-	// BacklogSaveFailed records why the save of issue's pause failed, and answers whether the
-	// pause held no failure before, which is the failure its owner is told of.
+	// BacklogSaveFailed records why issue's pause could not make its work safe — its save failed,
+	// or its pod holds work made after the save — and answers whether the pause held no failure
+	// before, which is the failure its owner is told of.
 	BacklogSaveFailed(ctx context.Context, tx pgx.Tx, issue, failure string) (bool, error)
 	// EndBacklogPause clears issue's pause: a todo returned it, or took it back before its save.
 	EndBacklogPause(ctx context.Context, tx pgx.Tx, issue string) error

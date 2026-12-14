@@ -691,14 +691,16 @@ List the saved branches from any clone of the issue's repository:
 git ls-remote origin 'refs/heads/legion-saved/<KEY>/*'
 ```
 
-`legion state --json` shows the pause as `issues.<KEY>.backlog`: `pausedAt` is the move, `savedAt` is when the save succeeded, after which the issue's agents stop and its pod goes, and `saveFailure` is why the last save failed.
+`legion state --json` shows the pause as `issues.<KEY>.backlog`: `pausedAt` is the move, `savedAt` is when the save succeeded, after which the issue's agents stop, and `saveFailure` is why its work is not yet safe on origin.
 While the save fails, the issue keeps its slot, its pod and its running agents, Legion tries the save again, and the issue's architect is told at the first failure.
-The save fails, for example, when no role process runs in the issue's pod to push with its credential, or when origin lacks work that no working copy reaches, such as a commit under a local bookmark alone.
+The save fails, for example, when the pod holds work and no role process runs there to push it with its credential, when origin lacks work that no working copy reaches, such as a commit under a local bookmark alone, or when a saved branch from an earlier pause holds work that was never put back, which the save does not push over.
+Once every agent has stopped, the pod's launcher reads the workspace a last time; work an agent made after the save keeps the pod, with `saveFailure` naming it, until a read finds nothing that origin does not hold.
 Push the work the failure names, or set the issue to `todo` so its roles run, then to `backlog` again.
 
 A `todo` before the save succeeded ends the pause at once, and a `todo` after it brings the issue back at the same generation.
-Once admission gives it a slot, the launches of its roles put each working copy back on its saved branch and then delete that branch from origin.
-A working copy that holds work of its own is not put back: the role's adoption of the working copy fails with a message that names the branch and how to put the work back by hand, and the branch stays on origin.
+Once admission gives it a slot, each launch of its roles puts the working copies back on their saved branches before the role starts, and then deletes those branches from origin.
+A launch that cannot put the issue's own working copy back fails, and the daemon counts and retries it as any failed launch; the branch stays on origin.
+A task's working copy that the launch's restore budget does not reach, or that holds work of its own, is put back at the role's adoption of it instead, which fails with a message naming the branch and how to put the work back by hand.
 A close of the issue while it is paused leaves its branches on origin.
 Delete each one once nobody needs its work:
 

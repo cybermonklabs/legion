@@ -204,6 +204,10 @@ type Config struct {
 	// `--stop-grace`; zero is DefaultStopGrace. Run keeps its wait for the warm-up (warmUpDrain)
 	// inside it.
 	StopGrace time.Duration
+	// RestoreBudget bounds how long a launch that asks for the restore spends making each saved
+	// task's working copy again before its agent starts (restoreAtLaunch); zero is
+	// DefaultRestoreBudget. A copy the budget does not reach is made and put back at its adoption.
+	RestoreBudget time.Duration
 	// Clock is the time the shim waits on; nil is the real one.
 	Clock Clock
 }
@@ -255,6 +259,9 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	defer s.drainCommands()
 	defer s.stop()
 	go s.watch(ctx)
+	if err := s.restoreAtLaunch(); err != nil {
+		return 1, err
+	}
 	return s.run()
 }
 
@@ -436,7 +443,6 @@ func (s *shim) connect() (acked bool, err error) {
 	}
 	// Spawned here, before the next line is read: the daemon's first RPC frame may share a read
 	// with the ack, and it must find a child to go to (cmdWorkerShimConnect's ack, worker-shim.ts).
-	s.restoreAtLaunch()
 	if !s.spawnOnce() {
 		// The shim is ending — told to stop before any child, or unable to start one — and
 		// finish settles its status; nothing is left to bridge.

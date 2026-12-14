@@ -123,6 +123,30 @@ func (s *Store) IssueSuspension(ctx context.Context, project string, close Issue
 	return act, nil
 }
 
+// IssueStopsLanded is whether every role stop of close's issue has landed and no stored claim of
+// it may still hold a process (issueStopFences), read without deciding the close: what a paused
+// issue's close needs before the pod's launcher reads its workspace a last time, since an agent
+// that still runs may still write. A reserved cleanup answers false with no error; a stop that has
+// not landed is a wait error, as it is to the close itself.
+func (s *Store) IssueStopsLanded(ctx context.Context, project string, close IssueClose) (bool, error) {
+	var landed bool
+	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		landed, err = issueStopFences(ctx, tx, project, close.Issue, close.Tree, "suspension", close.Row, close.IssueGeneration)
+		return err
+	})
+	return landed, err
+}
+
+// ClearBacklogSaveFailure clears the failure a paused issue's pause shows once its pod is gone:
+// nothing the pod held is left to keep it.
+func (s *Store) ClearBacklogSaveFailure(ctx context.Context, issue string) error {
+	if _, err := s.pool.Exec(ctx, `update issues set backlog_save_failure = '' where key = $1 and backlog_paused_at is not null`, issue); err != nil {
+		return fmt.Errorf("clear the backlog save failure of %s: %w", issue, err)
+	}
+	return nil
+}
+
 // issueStopFences are three checks a close's authorizer and a release's both make (a close's
 // last), in the order both make them and against the caller's own transaction: the tree's cleanup
 // reservation, the issue's own unfinished role stops, and a stored claim of the issue that may

@@ -130,11 +130,12 @@ func (e *Engine) backlogSaved(ctx context.Context, tx pgx.Tx, fact intake.Backlo
 		TreeGeneration: root.TreeRun()})
 }
 
-// backlogSaveFailed records why the save of a pause failed, and tells the issue's owner at the
-// first failure: the pod and the slot stay until a save succeeds.
+// backlogSaveFailed records why a pause's work is not safe — its save failed, or its pod holds
+// work made after the save — and tells the issue's owner at the first failure: the pod stays, and
+// so does the slot until a save succeeds.
 func (e *Engine) backlogSaveFailed(ctx context.Context, tx pgx.Tx, fact intake.BacklogSaveFailed) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
-	if err != nil || issue == nil || !issue.SavingForBacklog() || issue.Generation != fact.Generation {
+	if err != nil || issue == nil || issue.Backlog == nil || issue.Generation != fact.Generation {
 		return intake.Result{}, err
 	}
 	first, err := e.store.BacklogSaveFailed(ctx, tx, issue.Key, fact.Failure)
@@ -142,7 +143,7 @@ func (e *Engine) backlogSaveFailed(ctx context.Context, tx pgx.Tx, fact intake.B
 		return intake.Result{}, err
 	}
 	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: record.BacklogSaveFailedNotice, Role: claim.RoleArchitect,
-		Reason: fmt.Sprintf("%s is backlog, and its work could not be saved to origin: %s. Its pod and its slot stay, and the daemon tries the save again. "+
+		Reason: fmt.Sprintf("%s is backlog, and its work is not safe on origin: %s. Its pod stays, and the daemon tries again. "+
 			"Push the work it names, or ask a person to move %s to todo", issue.Key, fact.Failure, issue.Key)})
 }
 

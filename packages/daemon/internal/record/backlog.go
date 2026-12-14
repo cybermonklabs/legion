@@ -82,7 +82,7 @@ func (s *Postgres) BacklogSaved(ctx context.Context, tx pgx.Tx, issue string, ge
 func (s *Postgres) BacklogSaveFailed(ctx context.Context, tx pgx.Tx, issue, failure string) (bool, error) {
 	var before string
 	err := tx.QueryRow(ctx, `select backlog_save_failure from issues
-		where key = $1 and backlog_paused_at is not null and backlog_saved_at is null for update`, issue).Scan(&before)
+		where key = $1 and backlog_paused_at is not null for update`, issue).Scan(&before)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
