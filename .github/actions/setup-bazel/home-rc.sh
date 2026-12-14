@@ -39,6 +39,5 @@ CFG
   echo "common --repository_cache=/tmp/legion-bazel/repository-cache"
   echo "common --downloader_config=$config"
   echo "common --jobs=64"
-  echo "common --local_resources=cpu=HOST_CPUS"
 } > "$HOME/.bazelrc"
 echo "$config"
