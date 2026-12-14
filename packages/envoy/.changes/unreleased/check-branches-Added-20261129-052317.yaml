@@ -24,7 +24,8 @@ body: |-
   The merge bot's gate requires a check that names a `ci_repo` only at a pull request of that
   repository, and a check whose `ci_repo` is blank or not a repository at every pull request.
   On an issue whose checks name branches, it requires a check that names branches only
-  where the pull request's head, in its repository, is one of the check's subjects, and a check of
+  where the pull request's head, in its repository, is one of the check's subjects, and one whose
+  branches match no pull request at every pull request, where it fails; a check of
   the whole issue that is not yet due only at a head that is not a part's; a check whose ordinary
   answer is not known for `read_failed` fails there.
   Where the block schema lets a document write add or change `branches`, the write is refused

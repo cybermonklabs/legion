@@ -239,3 +239,57 @@ func TestTheGateRequiresACheckWhoseCIRepoIsNoRepositoryAtEveryHead(t *testing.T)
 		})
 	}
 }
+
+// TestTheGateFailsACheckTheReadCannotPlaceOrConfirm holds the gate to two answers of the ordinary
+// read. Where that read could not learn which pull requests carry a result's commit, it answers
+// the check unknown for read_failed, and the gate fails it, even where the read at head, or the
+// check's subject at head, holds a pass. Where a check's branches match no pull request, the read
+// places it at no head and answers no (no_pull_request_on_branches), and the gate fails it at
+// every pull request. The control is the branch check answered yes at its subject.
+func TestTheGateFailsACheckTheReadCannotPlaceOrConfirm(t *testing.T) {
+	t.Parallel()
+	branches := []string{"legion/GATE-1-p1"}
+	passingSubject := []model.PassStandsSubject{{Basis: model.CheckBasis{Kind: model.CheckBasisPullRequest, Commit: headCommit}, Answer: model.PassStandsYes}}
+	for _, row := range []struct {
+		name     string
+		branches []string
+		live     displaymodel.CheckPassStands
+		want     []string
+	}{
+		{"a check of the whole issue the read cannot confirm, passing at head", nil,
+			displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: model.PassStandsReasonReadFailed}, []string{"c1"}},
+		{"a branch check the read cannot confirm, whose subject at head passes", branches,
+			displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: model.PassStandsReasonReadFailed, Subjects: passingSubject}, []string{"c1"}},
+		{"a branch check whose branches match no pull request", branches,
+			displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: model.ReasonNoPullRequestOnBranches}, []string{"c1"}},
+		{"control: a branch check whose subject at head passes", branches,
+			displaymodel.CheckPassStands{Answer: model.PassStandsYes, Subjects: passingSubject}, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			atHead := displaymodel.CheckBlock{BlockID: "c1", When: docs.CheckWhenBeforeMerge, Branches: row.branches,
+				PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsYes}}
+			live := atHead
+			live.PassStands = row.live
+			widgets := "acme/widgets"
+			got := gateResultsOf([]displaymodel.CheckBlock{atHead}, []displaymodel.CheckBlock{live}, headCommit, widgets, &widgets)
+			if !slices.Equal(got.Failing, row.want) {
+				t.Errorf("the gate answers failing %v, want %v", got.Failing, row.want)
+			}
+		})
+	}
+}
+
+// TestTheGateRequiresABranchCheckThatMatchesNoPullRequest is the same rule on a served issue:
+// p1 names a branch no pull request is on, so the ordinary read answers it no
+// (no_pull_request_on_branches), and at pull request 70's head the gate fails it and the bot
+// does not read the pull request as ready.
+func TestTheGateRequiresABranchCheckThatMatchesNoPullRequest(t *testing.T) {
+	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
+	useTheNextReleasesManifest(t)
+	r := newGateRig(t, ":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\"legion/GATE-1-other\"}\nThe part passes at its own head.\n:::\n")
+	r.pass(t, "p1", headCommit)
+	if results, readiness := r.readinessAt(t, headCommit); readiness.Ready || !slices.Equal(results.Failing, []string{"p1"}) {
+		t.Errorf("at #70's head the gate answers %+v and the bot reads %+v; want p1 failing and the pull request not ready", results, readiness)
+	}
+}
