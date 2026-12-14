@@ -111,9 +111,10 @@ func rowsAsText(t *testing.T, store *Store, query string, args ...any) []string 
 }
 
 // lingerAndPromotionDeletedVersion is 20261214080226, which drops issues.linger_until and the
-// handovers table and carries no way back. The roll forward (20261117064152) and the legacy
-// reviewer runs (20261210084214) read them, so a rollback that re-arms the two starts below it,
-// and so does each fixture of such a rollback: it migrates through the version before it.
+// handovers table, and whose way back puts both back. The roll forward (20261117064152) and the
+// legacy reviewer runs (20261210084214) read them, so a rollback that re-arms the two runs that way
+// back first; each fixture of such a rollback starts below it instead: it migrates through the
+// version before it.
 const lingerAndPromotionDeletedVersion = 20261214080226
 
 // rollBackStore is a store migrated through every migration below lingerAndPromotionDeletedVersion,
