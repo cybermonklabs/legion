@@ -408,7 +408,9 @@ func (s *Store) RecordTreeReconciled(ctx context.Context, repo string, id uuid.U
 	return err
 }
 
-func (s *Store) RevokeTreeCheck(ctx context.Context, repo string, id uuid.UUID) error {
-	_, err := s.pool.Exec(ctx, `update merge_bot_tree_checks set conclusion='failure', state='done' where repo=$1 and id=$2`, repo, id)
+// RevokeTreeCheck marks a revoked check done and failed, which takes it off the unfinished-check
+// queue; settled also takes it off reconciliation.
+func (s *Store) RevokeTreeCheck(ctx context.Context, repo string, id uuid.UUID, settled bool) error {
+	_, err := s.pool.Exec(ctx, `update merge_bot_tree_checks set conclusion='failure', state='done', reconcile_active=reconcile_active and not $3 where repo=$1 and id=$2`, repo, id, settled)
 	return err
 }

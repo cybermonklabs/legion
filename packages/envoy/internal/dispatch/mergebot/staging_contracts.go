@@ -76,5 +76,6 @@ type TreeCheckStore interface {
 	PassedStagingFor(ctx context.Context, repo string, members []Member, at time.Time) (exact, prefix Staging, hasExact, hasPrefix bool, err error)
 	TreeChecksToReconcile(ctx context.Context, repo string, limit int) ([]TreeCheck, time.Time, error)
 	RecordTreeReconciled(ctx context.Context, repo string, id uuid.UUID, checks []int64, active bool) error
-	RevokeTreeCheck(ctx context.Context, repo string, id uuid.UUID) error
+	// RevokeTreeCheck finishes a revoked check; settled also ends its reconciliation.
+	RevokeTreeCheck(ctx context.Context, repo string, id uuid.UUID, settled bool) error
 }
