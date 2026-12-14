@@ -32,13 +32,24 @@ import (
 // and github.com and records each URL asked. The rewrites keep the URL's scheme, so the lines that
 // reach Bazel here are the job's own. The rest of the module graph (bazel_tools' dependencies)
 // resolves from the Bazel Central Registry over https, which the proxy does not see.
+//
+// Each archive's path is written once, and both its addresses are composed from it as the
+// rewrites compose them: .github/scripts/check-ci-tools.sh reads a whole release-asset address
+// under .github/ as an install, and these are addresses the stand-in answers, not fetches.
 const (
-	archiveURL  = "http://github.com/bazelbuild/rules_jvm_external/releases/download/6.3/rules_jvm_external-6.3.tar.gz"
-	mirrorURL   = "http://mirror.bazel.build/github.com/bazelbuild/rules_jvm_external/releases/download/6.3/rules_jvm_external-6.3.tar.gz"
-	olderURL    = "http://github.com/bazelbuild/rules_jvm_external/releases/download/6.2/rules_jvm_external-6.2.tar.gz"
-	olderMirror = "http://mirror.bazel.build/github.com/bazelbuild/rules_jvm_external/releases/download/6.2/rules_jvm_external-6.2.tar.gz"
-	otherURL    = "http://github.com/bazelbuild/rules_go/releases/download/v0.50.1/rules_go-v0.50.1.tar.gz"
-	otherMirror = "http://mirror.bazel.build/github.com/bazelbuild/rules_go/releases/download/v0.50.1/rules_go-v0.50.1.tar.gz"
+	archivePath = "bazelbuild/rules_jvm_external/releases/download/6.3/rules_jvm_external-6.3.tar.gz"
+	olderPath   = "bazelbuild/rules_jvm_external/releases/download/6.2/rules_jvm_external-6.2.tar.gz"
+	otherPath   = "bazelbuild/rules_go/releases/download/v0.50.1/rules_go-v0.50.1.tar.gz"
+
+	githubPrefix = "http://github.com/"
+	mirrorPrefix = "http://mirror.bazel.build/github.com/"
+
+	archiveURL  = githubPrefix + archivePath
+	mirrorURL   = mirrorPrefix + archivePath
+	olderURL    = githubPrefix + olderPath
+	olderMirror = mirrorPrefix + olderPath
+	otherURL    = githubPrefix + otherPath
+	otherMirror = mirrorPrefix + otherPath
 )
 
 type archive struct {
@@ -198,9 +209,12 @@ func write(t *testing.T, path, body string) {
 	}
 }
 
+// git runs in dir; downloader-config.test.sh takes every GIT_* variable out of the environment
+// first, since an inherited GIT_DIR would name another repository whatever the directory.
 func git(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=fixture", "-c", "user.email=fixture@example.com", "-c", "commit.gpgsign=false"}, args...)...)
+	cmd := exec.Command("git", append([]string{"-c", "user.name=fixture", "-c", "user.email=fixture@example.com", "-c", "commit.gpgsign=false"}, args...)...)
+	cmd.Dir = dir
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
@@ -224,6 +238,11 @@ func addModule(t *testing.T, registry, name, version, url, prefix string, a arch
 func readFile(path string) (string, bool) {
 	body, err := os.ReadFile(path)
 	return string(body), err == nil
+}
+
+// cachedBody is the repository cache's entry for the archive whose SHA-256 is sha, if it holds one.
+func cachedBody(caseDir, sha string) (string, bool) {
+	return readFile(filepath.Join(caseDir, "repository-cache", "content_addressable", "sha256", sha, "file"))
 }
 
 func TestTheJobsDownloaderConfigInBothWorkspaces(t *testing.T) {
@@ -279,7 +298,8 @@ func TestTheJobsDownloaderConfigInBothWorkspaces(t *testing.T) {
 	}
 	f.bazel = bazel
 
-	good := makeArchive(t, "rules_jvm_external-6.3", "the archive the registry's integrity names\n")
+	const goodMarker = "the archive the registry's integrity names\n"
+	good := makeArchive(t, "rules_jvm_external-6.3", goodMarker)
 	other := makeArchive(t, "rules_jvm_external-6.3", "other bytes under the same name\n")
 	older := makeArchive(t, "rules_jvm_external-6.2", "rules_jvm_external 6.2\n")
 	unrelated := makeArchive(t, "rules_go", "rules_go\n")
@@ -316,26 +336,23 @@ bazel_dep(name = "fixture_unrelated", version = "1.0")
 		t.Fatalf("the base worktree is at %s, want %s", got, base)
 	}
 
+	// Each case fetches fixture_rje, whose archive is the 6.3 URL the config rewrites.
 	cases := []struct {
 		name    string
 		routes  map[string]answer
-		repos   []string
 		fetched bool
 		asked   []string
 		output  []string
-		check   func(t *testing.T, caseDir string)
 	}{
 		{
 			name:    "the mirror serves the archive, and GitHub is not asked",
 			routes:  map[string]answer{mirrorURL: serve(good), archiveURL: refused},
-			repos:   []string{"fixture_rje"},
 			fetched: true,
 			asked:   []string{mirrorURL},
 		},
 		{
 			name:    "the mirror lacks the archive, and GitHub's URL serves it",
 			routes:  map[string]answer{mirrorURL: missing, archiveURL: serve(good)},
-			repos:   []string{"fixture_rje"},
 			fetched: true,
 			asked:   []string{mirrorURL, archiveURL},
 			output:  []string{"Download from " + mirrorURL + " failed"},
@@ -343,42 +360,40 @@ bazel_dep(name = "fixture_unrelated", version = "1.0")
 		{
 			name:   "neither URL serves the archive, and the fetch fails naming both",
 			routes: map[string]answer{mirrorURL: missing, archiveURL: refused},
-			repos:  []string{"fixture_rje"},
 			asked:  []string{mirrorURL, archiveURL},
 			output: []string{"Error downloading [" + mirrorURL + ", " + archiveURL + "]", "GET returned 618 jwt:jwt-not-provided"},
 		},
 		{
 			name:   "the mirror's other bytes fail the integrity, and GitHub serves nothing",
 			routes: map[string]answer{mirrorURL: serve(other), archiveURL: refused},
-			repos:  []string{"fixture_rje"},
 			asked:  []string{mirrorURL, archiveURL},
 			output: []string{"Checksum was " + other.integrity() + " but wanted " + good.integrity()},
 		},
 		{
 			name:    "the mirror's other bytes fail the integrity, and GitHub's URL serves the archive",
 			routes:  map[string]answer{mirrorURL: serve(other), archiveURL: serve(good)},
-			repos:   []string{"fixture_rje"},
 			fetched: true,
 			asked:   []string{mirrorURL, archiveURL},
 			output:  []string{"Checksum was " + other.integrity() + " but wanted " + good.integrity()},
 		},
-		{
-			name: "every other URL keeps its own source, though the mirror could serve it",
-			routes: map[string]answer{
-				olderURL: serve(older), olderMirror: serve(older),
-				otherURL: serve(unrelated), otherMirror: serve(unrelated),
-			},
-			repos:   []string{"fixture_rje_older", "fixture_unrelated"},
-			fetched: true,
-			asked:   []string{olderURL, otherURL},
-			check: func(t *testing.T, caseDir string) {
-				for repo, a := range map[string]archive{"fixture_rje_older": older, "fixture_unrelated": unrelated} {
-					if _, ok := readFile(filepath.Join(caseDir, "repository-cache", "content_addressable", "sha256", a.sha256, "file")); !ok {
-						t.Errorf("the repository cache holds no entry for %s's archive", repo)
-					}
-				}
-			},
-		},
+	}
+
+	// fetchIn fetches repos in workspace with the case's own caches, the proxy answering from
+	// routes, and requires that the options reached Bazel from the fixture home's ~/.bazelrc as
+	// home-rc.sh wrote it.
+	fetchIn := func(t *testing.T, workspace, caseDir string, routes map[string]answer, repos ...string) (string, error) {
+		t.Helper()
+		proxy.reset(routes)
+		out, err := f.fetch(workspace, caseDir, repos...)
+		for _, want := range []string{
+			"Reading rc options for 'fetch' from " + filepath.Join(f.home, ".bazelrc"),
+			"--downloader_config=" + f.config,
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("bazel fetch printed no %q:\n%s", want, out)
+			}
+		}
+		return out, err
 	}
 
 	for _, workspace := range []struct{ name, dir string }{{"the head checkout", head}, {"the detached base worktree", worktree}} {
@@ -395,60 +410,60 @@ bazel_dep(name = "fixture_unrelated", version = "1.0")
 			for i, c := range cases {
 				t.Run(c.name, func(t *testing.T) {
 					caseDir := filepath.Join(work, "cases", strconv.Itoa(i)+"-"+filepath.Base(workspace.dir))
-					proxy.reset(c.routes)
-					out, err := f.fetch(workspace.dir, caseDir, c.repos...)
-					// The options reached Bazel from the fixture home's ~/.bazelrc as home-rc.sh wrote it.
-					for _, want := range []string{
-						"Reading rc options for 'fetch' from " + filepath.Join(f.home, ".bazelrc"),
-						"--downloader_config=" + f.config,
-					} {
-						if !strings.Contains(out, want) {
-							t.Errorf("bazel fetch printed no %q:\n%s", want, out)
-						}
-					}
+					out, err := fetchIn(t, workspace.dir, caseDir, c.routes, "fixture_rje")
 					if c.fetched && err != nil {
 						t.Fatalf("bazel fetch failed: %v\n%s", err, out)
 					}
 					if !c.fetched && err == nil {
 						t.Fatalf("bazel fetch passed:\n%s", out)
 					}
-					asked, want := proxy.firstAsked(), slices.Clone(c.asked)
-					// Bazel fetches two repositories side by side, in no fixed order.
-					if len(c.repos) > 1 {
-						slices.Sort(asked)
-						slices.Sort(want)
-					}
-					if !slices.Equal(asked, want) {
-						t.Errorf("the proxy was asked %q, want %q\n%s", asked, want, out)
+					if asked := proxy.firstAsked(); !slices.Equal(asked, c.asked) {
+						t.Errorf("the proxy was asked %q, want %q\n%s", asked, c.asked, out)
 					}
 					for _, want := range c.output {
 						if !strings.Contains(out, want) {
 							t.Errorf("bazel fetch printed no %q:\n%s", want, out)
 						}
 					}
-					if slices.Contains(c.repos, "fixture_rje") {
-						marker, extracted := readFile(filepath.Join(caseDir, "output-base", "external", "fixture_rje+", "marker.txt"))
-						cached, inCache := readFile(filepath.Join(caseDir, "repository-cache", "content_addressable", "sha256", good.sha256, "file"))
-						_, otherCached := readFile(filepath.Join(caseDir, "repository-cache", "content_addressable", "sha256", other.sha256, "file"))
-						if otherCached {
-							t.Errorf("the repository cache holds the other bytes")
-						}
-						if c.fetched {
-							if marker != "the archive the registry's integrity names\n" {
-								t.Errorf("fixture_rje holds marker %q, not the archive's", marker)
-							}
-							if !inCache || cached != string(good.body) {
-								t.Errorf("the repository cache holds no entry of the archive's bytes under its digest")
-							}
-						} else if extracted || inCache {
-							t.Errorf("a failed fetch left the archive extracted (%t) or cached (%t)", extracted, inCache)
-						}
+					marker, extracted := readFile(filepath.Join(caseDir, "output-base", "external", "fixture_rje+", "marker.txt"))
+					cached, inCache := cachedBody(caseDir, good.sha256)
+					if _, otherCached := cachedBody(caseDir, other.sha256); otherCached {
+						t.Errorf("the repository cache holds the other bytes")
 					}
-					if c.check != nil {
-						c.check(t, caseDir)
+					if c.fetched {
+						if marker != goodMarker {
+							t.Errorf("fixture_rje holds marker %q, not the archive's", marker)
+						}
+						if !inCache || cached != string(good.body) {
+							t.Errorf("the repository cache holds no entry of the archive's bytes under its digest")
+						}
+					} else if extracted || inCache {
+						t.Errorf("a failed fetch left the archive extracted (%t) or cached (%t)", extracted, inCache)
 					}
 				})
 			}
+			t.Run("every other URL keeps its own source, though the mirror could serve it", func(t *testing.T) {
+				caseDir := filepath.Join(work, "cases", "other-"+filepath.Base(workspace.dir))
+				out, err := fetchIn(t, workspace.dir, caseDir, map[string]answer{
+					olderURL: serve(older), olderMirror: serve(older),
+					otherURL: serve(unrelated), otherMirror: serve(unrelated),
+				}, "fixture_rje_older", "fixture_unrelated")
+				if err != nil {
+					t.Fatalf("bazel fetch failed: %v\n%s", err, out)
+				}
+				// Bazel fetches the two repositories side by side, in no fixed order.
+				asked, want := proxy.firstAsked(), []string{olderURL, otherURL}
+				slices.Sort(asked)
+				slices.Sort(want)
+				if !slices.Equal(asked, want) {
+					t.Errorf("the proxy was asked %q, want %q\n%s", asked, want, out)
+				}
+				for repo, a := range map[string]archive{"fixture_rje_older": older, "fixture_unrelated": unrelated} {
+					if _, ok := cachedBody(caseDir, a.sha256); !ok {
+						t.Errorf("the repository cache holds no entry for %s's archive", repo)
+					}
+				}
+			})
 		})
 	}
 }

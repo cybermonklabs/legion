@@ -7,6 +7,7 @@ A proof whose row sets `omp` gets the Oh My Pi `.omp-pin` names, installed by `.
 None of them needs a secret, and none there may:
 No API key goes into this repository, and a smoke test which calls a model runs in the deployment repository on workload identity federation.
 The workflow refuses every other script by name with that row's `needs` text.
+A proof that needs the kernel's own `ptrace` and seccomp user notification, which a Legion issue pod's gVisor kernel lacks, runs here too: `prepush-strace-experiment.sh` and `prepush-strace-control.sh`, each `dispatch_only` and started at the branch with `gh workflow run e2e.yaml --ref <branch> -f script=<name>`.
 `.github/e2e-scripts.json` holds both lists, and a script in neither fails the run.
 
 A person or a role starts a proof two ways, and takes no devbox for either:
@@ -88,6 +89,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 - `PLAN_RATINGS_EVIDENCE_DIR`
 
 - `PLAN_ROLES_EVIDENCE_DIR`
+
+- `PREPUSH_STRACE_EVIDENCE_DIR`
 
 - `PRODUCTION_CHECK_LOOK_ID_EVIDENCE_DIR`
 

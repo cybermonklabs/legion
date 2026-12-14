@@ -1714,6 +1714,7 @@ go_test(
         "search_ask_test.go",
         "search_bar_test.go",
         "search_bench_test.go",
+        "search_bm25_access_test.go",
         "search_bm25_newest_test.go",
         "search_bm25_score_test.go",
         "search_bm25_test.go",

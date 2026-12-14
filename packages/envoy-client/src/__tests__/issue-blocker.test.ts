@@ -15,9 +15,9 @@ import { DISPATCH_ANSWER_LOST } from "../dispatch-http";
 // `dispatch issue blocker add|remove` and `dispatch issue-update`'s refusal of the blocked-by
 // flags it took, from the surface: the real CLI, through `runDispatchCli`, against one stand-in
 // Dispatch that records every request before it answers it, so a request the command should not
-// have sent is still on the record. The stand-in answers each PATCH with the answer `answer` holds,
-// or with the whole answer `reply` makes where a row sets one, and an unexpected request with a
-// 500.
+// have sent is still on the record. The stand-in answers each PATCH with the members `answer`
+// holds, laid over the route's least answer and held to the route's schema (routeAnswer), or with
+// the whole answer `reply` makes where a row sets one, and an unexpected request with a 500.
 
 interface Recorded {
   readonly method: string;
@@ -35,10 +35,7 @@ const ISSUE_ROUTE = "PATCH /api/v1/issues/{key}";
 /** ACME-1's own members, laid over the route's least answer. */
 const ISSUE = { key: "ACME-1", project: "ACME", number: 1, title: "Widget", status: "todo" };
 
-let answer: { members: Record<string, unknown>; beside: Record<string, unknown> } = {
-  members: {},
-  beside: {},
-};
+let answer: Record<string, unknown> = {};
 
 /** The whole answer to the next PATCH, in place of `answer`'s, for a row whose answer is no issue:
  *  a refusal, or a landing whose answer is gone. It passes the keyed layer as `answer`'s does. */
@@ -57,10 +54,7 @@ const server = Bun.serve({
       requests.push({ method: request.method, path: pathname, body });
       if (pathname === "/api/v1/issues/ACME-1" && request.method === "PATCH") {
         if (reply !== undefined) return reply();
-        const issue = {
-          ...routeAnswer(ISSUE_ROUTE, { ...ISSUE, ...answer.members }),
-          ...answer.beside,
-        };
+        const issue = routeAnswer(ISSUE_ROUTE, { ...ISSUE, ...answer });
         // Omit needs after the current route's defaults have been filled.
         if (older) delete issue.needs;
         return Response.json(issue);
@@ -76,7 +70,7 @@ afterAll(() => server.stop(true));
 let stateDir = "";
 beforeEach(() => {
   requests.length = 0;
-  answer = { members: {}, beside: {} };
+  answer = {};
   reply = undefined;
   older = false;
   stateDir = makeDirectory();
@@ -139,11 +133,9 @@ describe("issue-update takes no blocked-by flag", () => {
 describe("issue blocker add and remove", () => {
   test("add sends one PATCH of needs_add and the actor, and prints the list, the keys added and the keys it held", async () => {
     answer = {
-      members: {
-        needs: ["ACME-2", "ACME-3", "ACME-4"],
-        blocked_by: ["ACME-2", "ACME-3", "ACME-4"],
-      },
-      beside: { needs_change: { added: ["ACME-2"], removed: [] } },
+      needs: ["ACME-2", "ACME-3", "ACME-4"],
+      blocked_by: ["ACME-2", "ACME-3", "ACME-4"],
+      needs_change: { added: ["ACME-2"], removed: [] },
     };
 
     const { code, stdout } = await run([
@@ -165,8 +157,9 @@ describe("issue blocker add and remove", () => {
 
   test("remove sends one PATCH of needs_remove and the actor, and prints the list, the keys removed and the keys it did not hold", async () => {
     answer = {
-      members: { needs: ["ACME-2"], blocked_by: ["ACME-2"] },
-      beside: { needs_change: { added: [], removed: ["ACME-3"] } },
+      needs: ["ACME-2"],
+      blocked_by: ["ACME-2"],
+      needs_change: { added: [], removed: ["ACME-3"] },
     };
 
     const { code, stdout } = await run([
@@ -187,10 +180,7 @@ describe("issue blocker add and remove", () => {
   });
 
   test("a write that changes no link prints none changed, and a list left empty as none", async () => {
-    answer = {
-      members: { needs: [], blocked_by: [] },
-      beside: { needs_change: { added: [], removed: [] } },
-    };
+    answer = { needs: [], blocked_by: [], needs_change: { added: [], removed: [] } };
 
     const { code, stdout } = await run([...REMOVE, "--blocked-by", "ACME-2"]);
 
@@ -204,8 +194,9 @@ describe("issue blocker add and remove", () => {
   // command prints.
   test("the list is the answer's needs where it holds one", async () => {
     answer = {
-      members: { blocked_by: [] },
-      beside: { needs: ["ACME-2", "ACME-5"], needs_change: { added: ["ACME-5"], removed: [] } },
+      blocked_by: [],
+      needs: ["ACME-2", "ACME-5"],
+      needs_change: { added: ["ACME-5"], removed: [] },
     };
 
     const { code, stdout } = await run([...ADD, "--blocked-by", "ACME-5"]);
@@ -226,7 +217,7 @@ describe("against a Dispatch older than the blocker commands", () => {
     "%s exits 1, says the server is older and the links did not change",
     async (verb, argv, member) => {
       older = true;
-      answer = { members: { blocked_by: ["ACME-2"] }, beside: {} };
+      answer = { blocked_by: ["ACME-2"] };
 
       const { code, stdout } = await run(argv);
 

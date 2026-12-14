@@ -91,13 +91,13 @@ func newKeptLaneUnderClaim(t *testing.T, harness listenerDeliveryHarness, forwar
 		lane.forwards <- handed
 		return nil
 	})
-	lane.deps = &listenerDeps{
+	lane.deps = holdRouteBounds(&listenerDeps{
 		client:    harness.client,
 		registry:  harness.registry,
 		sessions:  harness.sessions,
 		delivery:  &cfg,
 		confirmed: newConfirmedRecord(t),
-	}
+	})
 	return lane
 }
 

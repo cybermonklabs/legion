@@ -19,12 +19,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // prepushRig is one case's destinations and the runner of its setup: its own git daemon, Q (a bare
@@ -392,12 +394,11 @@ func (r *prepushRig) push(t *testing.T, repo string, p prepushPush) prepushResul
 	}
 	trace := filepath.Join(res.dir, "trace")
 	if p.record {
-		strace, err := exec.LookPath("strace")
+		recorder, err := prepushRecorderPath()
 		if err != nil {
-			t.Fatalf("the recorder of this case is strace, and the test's PATH holds none: %v", err)
+			t.Fatal(err)
 		}
-		// -v prints each program's environment whole, beside its arguments.
-		argv = append([]string{strace, "-f", "-qq", "-v", "-e", "trace=execve", "-e", "signal=none", "-s", "65535", "-o", trace}, argv...)
+		argv = prepushRecorderArgs(recorder, trace, argv)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
@@ -483,6 +484,141 @@ func (r *prepushRig) push(t *testing.T, repo string, p prepushPush) prepushResul
 
 // prepushStarted is the step's first line, which holds the clock it started at and its bound.
 var prepushStarted = regexp.MustCompile(`prepush: started at ([0-9]+), bound ([0-9]+) s`)
+
+// A distribution's strace of the same version can lack the correction the push tests need.
+// PATH must not select it in place of the installer's build.
+func prepushRecorderPath() (string, error) {
+	recorder, set := os.LookupEnv(leakguard.PrepushStraceVar)
+	refused := func(why string) error {
+		return fmt.Errorf("%s %s. Run .github/actions/install-strace/install.sh <dir>. Set %[1]s to the absolute recorder path it prints", leakguard.PrepushStraceVar, why)
+	}
+	switch {
+	case !set:
+		return "", refused("is not set")
+	case !filepath.IsAbs(recorder):
+		return "", refused(fmt.Sprintf("is %q, not an absolute path", recorder))
+	}
+	info, err := os.Stat(recorder)
+	switch {
+	case err != nil:
+		return "", refused(fmt.Sprintf("names no file the test can read: %v", err))
+	case !info.Mode().IsRegular():
+		return "", refused(fmt.Sprintf("names %s, which is not a regular file", recorder))
+	case info.Mode()&0o111 == 0:
+		return "", refused(fmt.Sprintf("names %s, which is not executable", recorder))
+	}
+	return recorder, nil
+}
+
+func prepushRecorderArgs(recorder, trace string, cmd []string) []string {
+	// -v prints each program's environment whole, beside its arguments.
+	return append([]string{recorder, "-f", "-qq", "-v", "-e", "trace=execve", "-e", "signal=none", "-s", "65535", "-o", trace}, cmd...)
+}
+
+func TestPrepushRecorderRequiresAbsoluteTool(t *testing.T) {
+	// Not parallel: it sets environment variables and the working directory of the whole process
+	// (fixtureenv.Unset, t.Setenv, t.Chdir).
+	strace := func(dir string, mode os.FileMode) string {
+		t.Helper()
+		path := filepath.Join(dir, "strace")
+		if err := testexec.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), mode); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	onPath := t.TempDir()
+	strace(onPath, 0o755)
+	t.Setenv("PATH", onPath+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Chdir(onPath)
+	other := t.TempDir()
+	for _, tc := range []struct {
+		name, value string
+		unset       bool
+	}{
+		{name: "unset", unset: true},
+		{name: "empty", value: ""},
+		{name: "a bare name", value: "strace"},
+		{name: "a relative path", value: "./strace"},
+		{name: "a path to nothing", value: filepath.Join(other, "no-strace")},
+		{name: "a directory", value: other},
+		{name: "a file no one may execute", value: strace(other, 0o644)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.unset {
+				fixtureenv.Unset(t, leakguard.PrepushStraceVar)
+			} else {
+				t.Setenv(leakguard.PrepushStraceVar, tc.value)
+			}
+			const installer = ".github/actions/install-strace/install.sh"
+			recorder, err := prepushRecorderPath()
+			if err == nil || !strings.Contains(err.Error(), leakguard.PrepushStraceVar) || !strings.Contains(err.Error(), installer) {
+				t.Errorf("prepushRecorderPath() = %q, %v; want a refusal that names %s and %s", recorder, err, leakguard.PrepushStraceVar, installer)
+			}
+		})
+	}
+	explicit := strace(t.TempDir(), 0o755)
+	t.Setenv(leakguard.PrepushStraceVar, explicit)
+	if recorder, err := prepushRecorderPath(); recorder != explicit || err != nil {
+		t.Errorf("with %s=%s and another strace on PATH, prepushRecorderPath() = %q, %v; want %q", leakguard.PrepushStraceVar, explicit, recorder, err, explicit)
+	}
+
+	fixtureenv.Unset(t, leakguard.PrepushStraceVar)
+	root := t.TempDir()
+	r := &prepushRig{kit: &prepushKit{bin: filepath.Join(root, "bin"), git: fixturegit.CompiledGit(t)}, root: root, home: filepath.Join(root, "home")}
+	r.setup = fixturegit.Isolated(t, r.home)
+	repo := filepath.Join(root, "repo")
+	r.setup.Run(root, fixturegit.InitWorkTree(repo, "main")...)
+	if res := r.push(t, repo, prepushPush{args: []string{"/bin/sh", "-c", "echo pushed"}}); res.code != 0 || res.stdout != "pushed\n" {
+		t.Errorf("a push that records nothing, with %s unset, exited %d and printed %q; want exit 0 and %q", leakguard.PrepushStraceVar, res.code, res.stdout, "pushed\n")
+	}
+	t.Setenv(leakguard.PrepushStraceVar, explicit)
+	if value, ok := prepushLookup(r.environment(t, r.kit, t.TempDir(), prepushPush{record: true}), leakguard.PrepushStraceVar); ok {
+		t.Errorf("a recorded push's environment holds %s=%s, which only the test process reads", leakguard.PrepushStraceVar, value)
+	}
+}
+
+// This native smoke proves install/parser compatibility, not the stale-stop correction.
+func TestPushStepRecorderRecordsExecs(t *testing.T) {
+	t.Parallel()
+	recorder, err := prepushRecorderPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	trace := filepath.Join(dir, "trace")
+	// The `:` after printf keeps the shell from exec-ing printf as its last command, so printf is a
+	// child the recorder follows (-f).
+	const script = `/usr/bin/printf '%s\n' "$@"; :`
+	args := []string{"an argument with  two spaces", `a "double-quoted" one`, "it's single-quoted", `a back\slash`}
+	const marker, mark = "PREPUSH_RECORDER_MARK", "the shell's own mark"
+	argv := prepushRecorderArgs(recorder, trace, slices.Concat([]string{"/bin/sh", "-c", script, "sh"}, args))
+	command := exec.CommandContext(testwait.Context(t), argv[0], argv[1:]...)
+	command.Dir, command.Env = dir, []string{marker + "=" + mark}
+	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	command.Cancel = func() error { return syscall.Kill(-command.Process.Pid, syscall.SIGKILL) }
+	command.WaitDelay = time.Second
+	var stdout, stderr bytes.Buffer
+	command.Stdout, command.Stderr = &stdout, &stderr
+	if err := command.Run(); err != nil {
+		t.Fatalf("%q: %v\n%s", argv, err, &stderr)
+	}
+	if want := strings.Join(args, "\n") + "\n"; stdout.String() != want {
+		t.Errorf("the recorded shell printed %q, want %q", stdout.String(), want)
+	}
+	want := [][]string{
+		slices.Concat([]string{"/bin/sh", "/bin/sh", "-c", script, "sh"}, args),
+		slices.Concat([]string{"/usr/bin/printf", "/usr/bin/printf", `%s\n`}, args),
+	}
+	programs := programsOf(t, trace, dir)
+	if !slices.EqualFunc(programs, want, func(program prepushExec, argv []string) bool { return slices.Equal(program.argv, argv) }) {
+		t.Fatalf("the recorder logged the programs %q, want the argument vectors %q", programs, want)
+	}
+	for _, program := range programs {
+		if value, ok := prepushLookup(program.env, marker); !ok || value != mark {
+			t.Errorf("%q started with the environment %q, want %s=%s in it", program.argv[0], program.env, marker, mark)
+		}
+	}
+}
 
 // environment is the environment of a push of p through kit whose own directory is dir, which it
 // makes: the rig's home, a TMPDIR (dir/tmp) of the push's own, git's identity and no configuration
