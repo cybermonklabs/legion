@@ -109,6 +109,8 @@ test("a JSON test source is read value by value, and one that is not JSON fails 
   }
 });
 
+// The collector reads every inventory of the checkout, about five seconds alone, so the test takes
+// more than bun's default five-second timeout.
 test("inventories retain every address probe, attention projection and inherited refusal", () => {
   const scratch = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "parity-archive-test."));
   try {
@@ -173,7 +175,7 @@ test("inventories retain every address probe, attention projection and inherited
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
-});
+}, 60_000);
 
 test("generated inputs run the base generators after the head removes them", () => {
   const scratch = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "parity-generators-test."));
