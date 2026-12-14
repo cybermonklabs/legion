@@ -67,9 +67,9 @@ type Column struct {
 // queue does not hold, in a phase no column holds (`done`, and any phase a later daemon adds), is
 // on no card: the board shows the work in flight, and a phase Dispatch has never heard of is not
 // something it can place. Which phases share a column is the board's own choice, made here: `retro`
-// has a column of its own, as it has a word of its own in the spec's tables ("Phase words in
-// tables"), Merging holds the two phases those tables name merging, `merging` and `awaiting_merge`
-// (dispatch://INFRA-1077's b74df7a79b), `step` has a column of its own, since a step of a role the
+// has a column of its own, as it is a step of its own on the issue page's phase track, apart from
+// merging, Merging holds the two phases that both mean merging, `merging` and
+// `awaiting_merge`, `step` has a column of its own, since a step of a role the
 // deployment defines is of any type its settings name, which neither Testing nor Reviewing would
 // say, and stands after Reviewing, where a task of the default steps would put a step of its own,
 // though a plan can name one at any place, and `awaiting_children` has a column of its own: a
@@ -176,8 +176,7 @@ const (
 // column of its phase while it waits: it holds a slot of its own, or its phase is a working one
 // (WorkingColumns). A slot holder in `admitted` is a root whose architect runs at the design
 // gate. A parent in `awaiting_children` keeps its own column too: the daemon lists it as blocked
-// on its open children while one is open (dispatch://INFRA-3320, R11), but it waits on them and
-// not on a slot.
+// on its open children while one is open, but it waits on them and not on a slot.
 //
 // With no admission block read (QueuedUnread) the Queue holds the issues that are still
 // `admitted` and hold no slot, which are the issues waiting for one. The board draws them in
@@ -237,9 +236,8 @@ var ChildWork = map[string]bool{
 }
 
 // SlotUse is what the slot an issue holds of its own is used for, and "" for an issue that holds
-// no slot of its own. It is the one rule: the Legion tab worked this out itself until
-// dispatch://INFRA-979's contract moved it to the server. The board route writes the answer on
-// every card as `slot_use`, and the tab draws none of it yet.
+// no slot of its own. It is the one rule, worked out on the server rather than in the Legion tab.
+// The board route writes the answer on every card as `slot_use`, and the tab draws none of it yet.
 //
 // A worker in a turn (an architect's included) makes the slot working, since a turn is the work
 // the slot was given for. With no worker in a turn, a root waiting on a person holds it for the
@@ -347,8 +345,8 @@ type WaitingInput struct {
 // An issue waits when the daemon's line names it (WaitingPlace), when it is in the Queue column,
 // when it waits on a person, or when it is a parent in the column of `awaiting_children`. Such a
 // parent waits on its children and on no slot, so it is blocked, since it entered the phase, on
-// the open children the daemon lists it as blocked on (dispatch://INFRA-3320, R11); after its
-// last child closed no list names it, and it is blocked on none until the pass that returns it.
+// the open children the daemon lists it as blocked on; after its last child closed no list names
+// it, and it is blocked on none until the pass that returns it.
 // Of the others, a blocker link holds the ones it names; an issue the line names that is on a
 // column of its own has started its work and waits for a slot to come back; an issue whose wait
 // on a person no answer has ended waits for the person; and the rest are ready for the daemon to

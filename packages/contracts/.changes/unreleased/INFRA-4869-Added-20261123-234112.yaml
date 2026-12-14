@@ -9,7 +9,7 @@ body: |-
   `src/dispatch-api-live.ts` adds the kind `legion_issue` to `DeliveryLiveView`, as
   `{kind: "legion_issue", issue}`, and `LegionIssueResponse` to `DeliveryLiveBody`, the union of
   the bodies that the snapshot and the deltas of a delivery view carry. Dispatch never refuses a
-  `legion_issue` view for a project that names no daemon: its body says `configured` `false`.
+  `legion_issue` view for a project Dispatch reads no daemon of: its body says `configured` `false`.
 time: 2026-11-23T23:41:12Z
 custom:
     Issue: INFRA-4869

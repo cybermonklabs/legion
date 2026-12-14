@@ -3,17 +3,23 @@ package intake
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/legion/daemon/internal/testgolden"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -114,10 +120,10 @@ func TestTheRequestDurableTakesARequestAfterBoot(t *testing.T) {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
 	config := consumerInfo(t, stream, stateRequestConsumerName(spec.Project)).Config
-	if config.FilterSubject != stateRequestSubject(spec.Project) || len(config.FilterSubjects) != 0 || config.AckPolicy != jetstream.AckExplicitPolicy ||
+	if config.FilterSubject != subjectforms.LegionStateRequestedSubject(spec.Project) || len(config.FilterSubjects) != 0 || config.AckPolicy != jetstream.AckExplicitPolicy ||
 		config.AckWait != spec.AckWait || config.InactiveThreshold != time.Hour {
 		t.Fatalf("the request durable's configuration = filter %q %q, ack %v within %s, inactive after %s; want filter %q alone, explicit acknowledgement within %s, inactive after an hour",
-			config.FilterSubject, config.FilterSubjects, config.AckPolicy, config.AckWait, config.InactiveThreshold, stateRequestSubject(spec.Project), spec.AckWait)
+			config.FilterSubject, config.FilterSubjects, config.AckPolicy, config.AckWait, config.InactiveThreshold, subjectforms.LegionStateRequestedSubject(spec.Project), spec.AckWait)
 	}
 	answers := newRecordedAnswers()
 	consumers.AnswerStateRequests(answers)
@@ -125,16 +131,16 @@ func TestTheRequestDurableTakesARequestAfterBoot(t *testing.T) {
 
 	first := uuid.NewString()
 	requestedAt := time.Now().UTC().Truncate(time.Millisecond)
-	published := publishStateRequest(t, js, stateRequestSubject(spec.Project), "dispatch", spec.Project, first, requestedAt)
+	published := publishStateRequest(t, js, subjectforms.LegionStateRequestedSubject(spec.Project), "dispatch", spec.Project, first, requestedAt)
 	got := testwait.Receive(t, "the first request to reach the answer", answers.got)
-	if got.ID != first || got.Project != spec.Project || !got.RequestedAt.Equal(requestedAt) || got.Left <= 0 || got.Left > StateRequestMaxAge {
+	if got.ID != first || got.Project != spec.Project || !got.RequestedAt.Equal(requestedAt) || got.Left <= 0 || got.Left > subjectforms.LegionStateRequestMaxAge {
 		t.Fatalf("the answer was handed %+v, want request %s of %s published at %s, with time left within the request age", got, first, spec.Project, requestedAt)
 	}
 	assertAcknowledgedThrough(t, stream, stateRequestConsumerName(spec.Project), published)
 	stop()
 
 	second := uuid.NewString()
-	published = publishStateRequest(t, js, stateRequestSubject(spec.Project), "dispatch", spec.Project, second, time.Now())
+	published = publishStateRequest(t, js, subjectforms.LegionStateRequestedSubject(spec.Project), "dispatch", spec.Project, second, time.Now())
 	restartedJS, err := jetstream.New(testnats.Connect(t, js.Conn().ConnectedUrl()))
 	if err != nil {
 		t.Fatalf("open JetStream on the restarted daemon's connection: %v", err)
@@ -173,7 +179,7 @@ func TestTheDispatchDurableNeverTakesTheRequest(t *testing.T) {
 		}
 	}
 	for _, project := range []string{spec.Project, "OTHER", "ZETA"} {
-		publishStateRequest(t, js, stateRequestSubject(project), "dispatch", project, uuid.NewString(), time.Now())
+		publishStateRequest(t, js, subjectforms.LegionStateRequestedSubject(project), "dispatch", project, uuid.NewString(), time.Now())
 	}
 	const issueEvent = "notifications.dispatch.issue.CAPTURE-3.issue.updated"
 	publish(t, js, issueEvent, capturedIssueUpdatedEnvelope(t))
@@ -196,7 +202,7 @@ func TestOnlyTheRequestDurableTakesTheRequest(t *testing.T) {
 	if _, err := OpenConsumers(context.Background(), js, pool, spec); err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
-	request := stateRequestSubject(spec.Project)
+	request := subjectforms.LegionStateRequestedSubject(spec.Project)
 	const stateLane = "notifications.legion.capture.state"
 	const issueEvent = "notifications.dispatch.issue.CAPTURE-3.issue.updated"
 	const githubEvent = "notifications.github.sjawhar.legion.pr.42"
@@ -257,7 +263,7 @@ func TestTheRequestWaitsBehindNoIssueEvent(t *testing.T) {
 	testwait.Receive(t, "the Dispatch durable to read its first issue event back", reading)
 
 	id := uuid.NewString()
-	publishStateRequest(t, js, stateRequestSubject(spec.Project), "dispatch", spec.Project, id, time.Now())
+	publishStateRequest(t, js, subjectforms.LegionStateRequestedSubject(spec.Project), "dispatch", spec.Project, id, time.Now())
 	if got := testwait.Receive(t, "the request to reach the answer while the issue events wait", answers.got); got.ID != id {
 		t.Fatalf("the answer was handed %+v, want request %s", got, id)
 	}
@@ -292,8 +298,8 @@ func TestAStaleRequestIsDropped(t *testing.T) {
 	runConsumers(t, consumers)
 
 	stale, fresh := uuid.NewString(), uuid.NewString()
-	publishStateRequest(t, js, stateRequestSubject(spec.Project), "dispatch", spec.Project, stale, now.Add(-StateRequestMaxAge))
-	last := publishStateRequest(t, js, stateRequestSubject(spec.Project), "dispatch", spec.Project, fresh, now.Add(-StateRequestMaxAge+time.Second))
+	publishStateRequest(t, js, subjectforms.LegionStateRequestedSubject(spec.Project), "dispatch", spec.Project, stale, now.Add(-subjectforms.LegionStateRequestMaxAge))
+	last := publishStateRequest(t, js, subjectforms.LegionStateRequestedSubject(spec.Project), "dispatch", spec.Project, fresh, now.Add(-subjectforms.LegionStateRequestMaxAge+time.Second))
 	got := testwait.Receive(t, "the younger request to reach the answer", answers.got)
 	if got.ID != fresh || got.Left != time.Second {
 		t.Fatalf("the answer was handed %+v first, want request %s with one second left: the older one is dropped", got, fresh)
@@ -323,7 +329,7 @@ func TestARequestTheDaemonDoesNotServeIsAcknowledgedUnanswered(t *testing.T) {
 	consumers.AnswerStateRequests(answers)
 	runConsumers(t, consumers)
 
-	subject := stateRequestSubject(spec.Project)
+	subject := subjectforms.LegionStateRequestedSubject(spec.Project)
 	publishStateRequest(t, js, subject, "agent", spec.Project, uuid.NewString(), time.Now())
 	publishStateRequest(t, js, subject, "agent", spec.Project, uuid.NewString(), time.Now())
 	other := uuid.NewString()
@@ -348,60 +354,136 @@ func TestARequestTheDaemonDoesNotServeIsAcknowledgedUnanswered(t *testing.T) {
 	requireLogLine(t, logs, "level=WARN", "event_id=undecodable-request")
 }
 
-// The daemon's copies of the request's subject, its age and its member names are the contract's:
-// the subject builds every row the shared subject fixture holds for legionStateRequestedSubject,
-// the age is the fixture legion-state-snapshot.json's requestMaxAgeMs, which gen-go.ts writes from
-// LEGION_STATE_REQUEST_MAX_AGE_MS, and a request written from the daemon's own payload is the
-// golden state-snapshot-request.json, which packages/contracts/src/legion-api.test.ts parses
-// through legionStateRequest, a schema that refuses a member it does not name; the daemon's
-// decode reads that golden back to the same request.
+// A request delivered again after the loop handed it to the answer, as one whose acknowledgement
+// was lost comes back, is acknowledged and dropped with a line naming the project and the request,
+// and the answer is handed it once: a second answer under one id would read to Dispatch as two
+// answers to its request. A request with another id published after it is the fence: once the
+// answer has it, the one delivered again was handled.
+func TestARequestDeliveredAgainIsAnsweredOnce(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	js, stream := testJetStream(t)
+	logs := &lockedBuffer{}
+	spec := consumerSpec(logs)
+	consumers, err := OpenConsumers(context.Background(), js, pool, spec)
+	if err != nil {
+		t.Fatalf("OpenConsumers: %v", err)
+	}
+	answers := newRecordedAnswers()
+	consumers.AnswerStateRequests(answers)
+	runConsumers(t, consumers)
+
+	subject := subjectforms.LegionStateRequestedSubject(spec.Project)
+	again, fence := uuid.NewString(), uuid.NewString()
+	requestedAt := time.Now()
+	publishStateRequest(t, js, subject, "dispatch", spec.Project, again, requestedAt)
+	publishStateRequest(t, js, subject, "dispatch", spec.Project, again, requestedAt)
+	last := publishStateRequest(t, js, subject, "dispatch", spec.Project, fence, time.Now())
+	for _, want := range []string{again, fence} {
+		if got := testwait.Receive(t, "request "+want+" to reach the answer", answers.got); got.ID != want {
+			t.Fatalf("the answer was handed %+v, want request %s: a request delivered again reaches it once", got, want)
+		}
+	}
+	assertAcknowledgedThrough(t, stream, stateRequestConsumerName(spec.Project), last)
+	requireLogLine(t, logs, "level=INFO", "delivered again", "project="+spec.Project, "request="+again)
+}
+
+// cutOffDialer dials the server as nats.go's own dialer does, and refuses every dial while cut is
+// set, as a server the daemon is cut off from does.
+type cutOffDialer struct {
+	net.Dialer
+	cut atomic.Bool
+}
+
+func (d *cutOffDialer) Dial(network, address string) (net.Conn, error) {
+	if d.cut.Load() {
+		return nil, errors.New("the daemon is cut off from the server")
+	}
+	return d.Dialer.Dial(network, address)
+}
+
+// The request durable is made again where the server loses it while the daemon consumes it, and
+// a request published afterwards still reaches the answer, with no restart: deleted while a pull
+// waits on it, which nats.go reports as "consumer deleted" and ends its consumption on, and deleted
+// while the daemon is cut off from the server, as the server's inactive threshold deletes it, after
+// which the daemon's first pull meets no responder, which ends nothing. Each time the daemon logs
+// the remake at warn, naming the project, the durable and what its pull met, and the durable it
+// makes is the one the boot makes.
+func TestTheRequestDurableIsMadeAgainWhenTheServerLosesIt(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		cutOff bool
+		met    error
+	}{
+		{name: "deleted while a pull waits", met: jetstream.ErrConsumerDeleted},
+		{name: "deleted while the daemon is cut off", cutOff: true, met: nats.ErrNoResponders},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			js, stream := testJetStream(t)
+			dialer := &cutOffDialer{}
+			conn := testnats.Connect(t, js.Conn().ConnectedUrl(), nats.SetCustomDialer(dialer), nats.MaxReconnects(-1), nats.ReconnectWait(10*time.Millisecond))
+			daemonJS, err := jetstream.New(conn)
+			if err != nil {
+				t.Fatalf("open JetStream on the daemon's connection: %v", err)
+			}
+			logs := &lockedBuffer{}
+			spec := consumerSpec(logs)
+			consumers, err := OpenConsumers(context.Background(), daemonJS, pool, spec)
+			if err != nil {
+				t.Fatalf("OpenConsumers: %v", err)
+			}
+			answers := newRecordedAnswers()
+			consumers.AnswerStateRequests(answers)
+			runConsumers(t, consumers)
+			subject, name := subjectforms.LegionStateRequestedSubject(spec.Project), stateRequestConsumerName(spec.Project)
+			before := uuid.NewString()
+			publishStateRequest(t, js, subject, "dispatch", spec.Project, before, time.Now())
+			if got := testwait.Receive(t, "the request before the loss to reach the answer", answers.got); got.ID != before {
+				t.Fatalf("the answer was handed %+v, want request %s", got, before)
+			}
+			made := consumerInfo(t, stream, name).Config
+
+			if row.cutOff {
+				dialer.cut.Store(true)
+				conn.ForceReconnect()
+				testwait.Eventually(t, "the daemon's connection to be cut off", conn.IsReconnecting)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
+			defer cancel()
+			if err := stream.DeleteConsumer(ctx, name); err != nil {
+				t.Fatalf("delete %s: %v", name, err)
+			}
+			dialer.cut.Store(false)
+			remade := "intake: the snapshot request durable is gone from the server, and is made again"
+			testwait.Eventually(t, "the daemon to make the request durable again", func() bool {
+				return logLine(logs.String(), remade) != ""
+			})
+			requireLogLine(t, logs, "level=WARN", remade, "project="+spec.Project, "consumer="+name, row.met.Error())
+			if again := consumerInfo(t, stream, name).Config; again.FilterSubject != made.FilterSubject || again.AckPolicy != made.AckPolicy ||
+				again.AckWait != made.AckWait || again.InactiveThreshold != made.InactiveThreshold || again.DeliverPolicy != made.DeliverPolicy {
+				t.Fatalf("the durable made again = %+v, want the configuration the boot made, %+v", again, made)
+			}
+
+			after := uuid.NewString()
+			last := publishStateRequest(t, js, subject, "dispatch", spec.Project, after, time.Now())
+			if got := testwait.Receive(t, "the request after the loss to reach the answer", answers.got); got.ID != after {
+				t.Fatalf("the answer was handed %+v, want request %s", got, after)
+			}
+			assertAcknowledgedThrough(t, stream, name, last)
+		})
+	}
+}
+
+// A request written from the daemon's own payload is the golden state-snapshot-request.json, which
+// packages/contracts/src/legion-api.test.ts parses through legionStateRequest, a schema that
+// refuses a member it does not name, and the daemon's decode reads that golden back to the same
+// request. The request's subject and age the daemon reads from the contract itself
+// (subjectforms.LegionStateRequestedSubject, LegionStateRequestMaxAge).
 func TestTheSnapshotRequestIsTheContracts(t *testing.T) {
 	t.Parallel()
-	raw, err := os.ReadFile(contractsFixture("subject-project.json"))
-	if err != nil {
-		t.Fatalf("read the subject fixture: %v", err)
-	}
-	var subjects struct {
-		Builders []struct {
-			Fn   string   `json:"fn"`
-			Args []string `json:"args"`
-			Want string   `json:"want"`
-		} `json:"builders"`
-	}
-	if err := json.Unmarshal(raw, &subjects); err != nil {
-		t.Fatalf("decode the subject fixture: %v", err)
-	}
-	rows := 0
-	for _, row := range subjects.Builders {
-		if row.Fn != "legionStateRequestedSubject" {
-			continue
-		}
-		rows++
-		if len(row.Args) != 1 {
-			t.Fatalf("the fixture's legionStateRequestedSubject row takes %d arguments %q, want the one project key", len(row.Args), row.Args)
-		}
-		if got := stateRequestSubject(row.Args[0]); got != row.Want {
-			t.Errorf("stateRequestSubject(%q) = %q, want the contract's %q", row.Args[0], got, row.Want)
-		}
-	}
-	if rows == 0 {
-		t.Fatal("the subject fixture has no legionStateRequestedSubject row to hold stateRequestSubject to")
-	}
-
-	raw, err = os.ReadFile(contractsFixture("legion-state-snapshot.json"))
-	if err != nil {
-		t.Fatalf("read the snapshot fixture: %v", err)
-	}
-	var bounds struct {
-		RequestMaxAgeMs *int64 `json:"requestMaxAgeMs"`
-	}
-	if err := json.Unmarshal(raw, &bounds); err != nil {
-		t.Fatalf("decode the snapshot fixture: %v", err)
-	}
-	if bounds.RequestMaxAgeMs == nil || time.Duration(*bounds.RequestMaxAgeMs)*time.Millisecond != StateRequestMaxAge {
-		t.Fatalf("the snapshot fixture's requestMaxAgeMs = %v, want the daemon's StateRequestMaxAge, %s", bounds.RequestMaxAgeMs, StateRequestMaxAge)
-	}
-
 	request := stateRequestPayload{Project: "INFRA", RequestID: "5b0e8c1d-2f3a-4b6c-8d9e-0a1b2c3d4e5f", RequestedAt: time.Date(2026, 12, 11, 21, 4, 12, 0, time.UTC)}
 	path := contractsFixture(filepath.Join("daemon-api", stateRequestGoldenName))
 	testgolden.Check(t, path, request, *updateGolden, "go test ./internal/intake/ -run '^TestTheSnapshotRequestIsTheContracts$' -update")

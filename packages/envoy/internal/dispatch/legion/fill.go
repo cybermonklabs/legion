@@ -109,21 +109,26 @@ const (
 // or the cursor's own lane, or every state lane (stateSubject).
 //
 // Without a stored-message reader or an established source/store it answers fillUnavailable.
-// A null stream position starts at sequence 1 and skips the messages of the cursor's store until
-// one places the cursor's baseline (placement.go): a message of the cursor's run (placedCursorRun),
-// or a boot at the cursor's next sequence, of any run (placedStoreSequence, stateMessage.bootsNext).
-// What it skipped before a message of the cursor's run at or below its sequence is the baseline's
-// or older. A message of the cursor's store at or below its sequence, of another run, is late
-// (storeOrder): where the store's order shows its sequence went back after the baseline it stops at
-// a gap for the read's replay to record it; after a step down of the store's sequence that nothing
-// places, it is unplaced, and only the cursor's own message, of its run at exactly its sequence,
-// places it after that; otherwise it is a late publish the baseline holds and is skipped with no
-// WARN. What it skipped before any other placing message nothing places: where the cursor last
-// moved by a delivered message (lastMoveDelivered) those messages, the late ones among them, are
-// after the baseline, and it stops at a gap for the read's replay to record them; otherwise it logs
-// the unplaced ones (unplacedLine) and goes on. With nothing to place the baseline it stops at a
-// gap, and the read places it (replaySnapshot). The first message such a fill takes logs
-// positionLine.
+// A null stream position first reads back every message the stream holds on subject (survey), and
+// places the cursor's baseline among the project's messages (placeFill, placement.go) before it
+// takes any: it skips the messages of the cursor's store until one places the baseline, a message
+// of the cursor's run (placedCursorRun), or a boot at the cursor's next sequence, of any run
+// (placedStoreSequence, stateMessage.bootsNext). What is stored before the last message of the
+// cursor's run at or below its sequence is the baseline's or older, and places nothing. A message
+// of the cursor's store at or below its sequence, of another run, is late (storeOrder): where the
+// store's order shows its sequence went back after the baseline it stops at a gap for the read's
+// replay to record it; after a step down of the store's sequence that nothing places, it is
+// unplaced, unless the cursor's own message, of its run at exactly its sequence, comes after it;
+// otherwise it is a late publish the baseline holds and is skipped with no WARN. A boot at the
+// cursor's next sequence that the store's sequence steps down after is from before that restore,
+// and places nothing. What it skipped before any other placing message nothing places: where the
+// cursor last moved by a delivered message (lastMoveDelivered) those messages, the late ones among
+// them, are after the baseline, and it stops at a gap for the read's replay to record them;
+// otherwise it logs the unplaced ones (unplacedLine) and goes on. With nothing to place the
+// baseline it stops at a gap, and the read places it (replaySnapshot). The first message such a
+// fill takes gives the cursor its first stream position, after which no scan meets the messages
+// before it again: right after it is taken, the fill logs positionLine and the unplaced late
+// messages it passed (unplacedRestore).
 // A known position starts after cursor.streamSeq. A prior stopped position answers fillGap
 // without scanning. NextStoredMessage then reads each answer's sequence + 1 until ErrMsgNotFound.
 // It skips messages that are not state messages of the project (another
@@ -166,17 +171,37 @@ func (in *Intake) fill(ctx context.Context, msg *natsgo.Msg, project, subject st
 		stoppedEarly(fillGap)
 		return fillGap, nil
 	}
-	from := uint64(1)
+	from, through, next := uint64(1), uint64(0), uint64(1)
 	bootstrap := current.streamSeq == nil
-	anchored, retainedStore := !bootstrap, false
-	var lost, unordered unplaced
-	order, late := storeOrder{lastSeq: *current.lastSeq}, 0
-	placedBy := ""
-	if !bootstrap {
+	var place fillPlacement
+	var placed []retainedMessage
+	if bootstrap {
+		last, err := in.stored.LastStoredSequence(ctx, subject)
+		if err != nil {
+			if ctx.Err() != nil {
+				return fillUnavailable, ctx.Err()
+			}
+			in.logger().Warn(fillReadFailedLine, "project", project, "subject", subject, "error", err)
+			return fillUnavailable, fmt.Errorf("read the last retained state message of %s: %w", project, err)
+		}
+		scan, err := in.survey(ctx, msg, project, subject, 1, last, current)
+		if err != nil {
+			return fillUnavailable, err
+		}
+		if place, err = in.placeFill(ctx, project, identity, current, scan); err != nil {
+			return fillUnavailable, err
+		}
+		if place.stop {
+			in.stopAt(project, current)
+			return fillGap, nil
+		}
+		placed, through, next = scan.messages[place.start:], last, last+1
+	} else {
 		from = uint64(*current.streamSeq) + 1
+		next = from
 	}
-	next, through := from, uint64(0)
-	var taken, skipped int
+	taken, skipped := 0, place.skipped
+	named := false
 	progress := time.Now()
 	result := fillFilled
 	for {
@@ -184,98 +209,51 @@ func (in *Intake) fill(ctx context.Context, msg *natsgo.Msg, project, subject st
 			in.inProgress(msg)
 			progress = time.Now()
 		}
-		stored, err := in.stored.NextStoredMessage(ctx, subject, next)
-		if errors.Is(err, natsgo.ErrMsgNotFound) {
-			if !anchored && retainedStore {
-				in.stopAt(project, current)
-				return fillGap, nil
-			}
-			ended, more, err := in.fillEnd(ctx, project, identity, subject, next)
+		var stored bus.StoredMessage
+		var message stateMessage
+		if len(placed) > 0 {
+			m, held, err := in.full(ctx, project, placed[0])
 			if err != nil {
 				return fillUnavailable, err
 			}
-			if more {
-				continue
-			}
-			result = ended
-			break
-		}
-		if err != nil {
-			if ctx.Err() != nil {
-				return fillUnavailable, ctx.Err()
-			}
-			in.logger().Warn(fillReadFailedLine,
-				"project", project, "subject", subject, "seq", next, "error", err)
-			return fillUnavailable, fmt.Errorf("read retained state messages of %s: %w", project, err)
-		}
-		next, through = stored.Sequence+1, stored.Sequence
-		envelope, of, snapshot := payloadHead(stored.Data)
-		if of != project || snapshot {
-			skipped++
-			continue
-		}
-		message, err := decodeStateMessage(envelope, stored.Data)
-		if err != nil {
-			skipped++
-			continue
-		}
-		if bootstrap && !anchored && current.holdsStore(message.StateID) {
-			retainedStore = true
-			ofCursor := current.run != nil && message.Run == *current.run
-			switch order.judge(message, ofCursor, true) {
-			case lateRestored:
-				// The store's sequence went back after the baseline: the read's replay records it.
-				in.stopAt(project, current)
-				return fillGap, nil
-			case lateHeld:
-				late++
-				skipped++
-				continue
-			case lateUnordered:
-				unordered.add(stored.Sequence)
+			placed = placed[1:]
+			if !m.state || !held {
 				skipped++
 				continue
 			}
-			switch {
-			case ofCursor && message.Seq <= *current.lastSeq:
-				anchored, placedBy, lost = true, placedCursorRun, unplaced{}
-				if message.Seq == *current.lastSeq {
-					unordered = unplaced{}
+			stored, message = m.stored, m.message
+		} else {
+			var err error
+			stored, err = in.stored.NextStoredMessage(ctx, subject, next)
+			if errors.Is(err, natsgo.ErrMsgNotFound) {
+				ended, more, err := in.fillEnd(ctx, project, identity, subject, next)
+				if err != nil {
+					return fillUnavailable, err
 				}
-				skipped++
-				continue
-			case ofCursor || message.bootsNext(current):
-				if lost.count > 0 || late > 0 || unordered.count > 0 {
-					delivered, err := lastMoveDelivered(ctx, in.pool, project)
-					if err != nil {
-						return fillUnavailable, err
-					}
-					if delivered {
-						// The baseline came by delivery and has left the stream, so the messages
-						// skipped before this one were stored after it: the read's replay records them.
-						in.stopAt(project, current)
-						return fillGap, nil
-					}
-					if lost.count > 0 {
-						in.warnUnplaced(project, unplacedBefore, lost)
-					}
-					// The cursor's own message, if it comes later, places the unordered ones.
+				if more {
+					continue
 				}
-				anchored, placedBy = true, placedStoreSequence
-				if ofCursor {
-					placedBy = placedCursorRun
+				result = ended
+				break
+			}
+			if err != nil {
+				if ctx.Err() != nil {
+					return fillUnavailable, ctx.Err()
 				}
-			default:
-				lost.add(stored.Sequence)
+				in.logger().Warn(fillReadFailedLine,
+					"project", project, "subject", subject, "seq", next, "error", err)
+				return fillUnavailable, fmt.Errorf("read retained state messages of %s: %w", project, err)
+			}
+			next, through = stored.Sequence+1, stored.Sequence
+			envelope, of, snapshot := payloadHead(stored.Data)
+			if of != project || snapshot {
 				skipped++
 				continue
 			}
-		}
-		// The cursor's own message is its baseline: everything stored before it is the baseline's or
-		// older, an unordered message among them.
-		if bootstrap && unordered.count > 0 && current.holdsStore(message.StateID) && current.run != nil &&
-			message.Run == *current.run && message.Seq == *current.lastSeq {
-			unordered = unplaced{}
+			if message, err = decodeStateMessage(envelope, stored.Data); err != nil {
+				skipped++
+				continue
+			}
 		}
 		step, err := in.fillOne(ctx, project, identity, message, stored)
 		if err != nil {
@@ -287,7 +265,9 @@ func (in *Intake) fill(ctx context.Context, msg *natsgo.Msg, project, subject st
 		}
 		if step == fillTook {
 			if bootstrap && taken == 0 {
-				in.logPlaced(project, scanFill, placedBy)
+				in.logPlaced(project, scanFill, place.by)
+				in.warnUnplaced(project, unplacedRestore, place.unordered)
+				named = true
 			}
 			taken++
 			if subject == stateSubject {
@@ -304,16 +284,110 @@ func (in *Intake) fill(ctx context.Context, msg *natsgo.Msg, project, subject st
 		}
 		break
 	}
-	// Once the fill gave the cursor its position, no later read scans these again; until the stream's
-	// end or the fill's stop, the cursor's own message could still place them.
-	if bootstrap && anchored && (taken > 0 || result == fillFilled) && unordered.count > 0 {
-		in.warnUnplaced(project, unplacedRestore, unordered)
+	if bootstrap && !named && result == fillFilled {
+		in.warnUnplaced(project, unplacedRestore, place.unordered)
 	}
 	if taken+skipped+pastCap > 0 {
 		in.logger().Info(fillLine, "project", project, "subject", subject, "from", from, "through", through,
 			"taken", taken, "skipped", skipped, "pastCap", pastCap, "result", result.String())
 	}
 	return result, nil
+}
+
+// fillPlacement is where a fill of a cursor with no stream position begins to take messages, as
+// placeFill placed the cursor's baseline among the messages the fill read back: start, the place
+// of the first message it hands to fillOne, by, what placed the baseline (positionLine), skipped,
+// how many messages it passed before start, another project's among them, unordered, the late
+// messages after a restore it passed that nothing places (unplacedRestore), and stop, whether it
+// stops at a gap for the read's replay instead.
+type fillPlacement struct {
+	start     int
+	by        string
+	skipped   int
+	unordered unplaced
+	stop      bool
+}
+
+// placeFill places project's cursor current, which has no stream position and follows identity,
+// among the messages scan read back, by the rules fill names: a message of a store the cursor
+// drops is passed, as fillOne passes it; the first message of another store goes to fillOne, which
+// stops the fill at that boundary; a message of the cursor's run at or below its sequence places
+// the baseline at it, and the fill takes what follows it; nothing stored before the last such
+// message places the baseline; a message of the cursor's run above its sequence, or a boot at its
+// next sequence that no step down of the store follows, places the baseline before it, and the fill
+// takes it. It logs the unplaced messages before that place (unplacedBefore), and stops at a gap
+// where the cursor last moved by a delivered message instead, or where the store's order shows a
+// late message after a restore after the baseline (lateRestored), or where nothing places the
+// baseline among the cursor's store's messages.
+func (in *Intake) placeFill(ctx context.Context, project, identity string, current cursor, scan retained) (fillPlacement, error) {
+	place := fillPlacement{skipped: scan.others}
+	var lost unplaced
+	order, late, retainedStore := storeOrder{lastSeq: *current.lastSeq}, 0, false
+	for at, m := range scan.messages {
+		message := m.message
+		if !m.state || current.drops(message, identity) {
+			place.skipped++
+			continue
+		}
+		if !current.holdsStore(message.StateID) {
+			place.start = at
+			return place, nil
+		}
+		retainedStore = true
+		ofCursor := current.run != nil && message.Run == *current.run
+		switch order.judge(message, ofCursor, true) {
+		case lateRestored:
+			if at < scan.anchor {
+				place.skipped++
+				continue
+			}
+			// The store's sequence went back after the baseline: the read's replay records it.
+			place.stop = true
+			return place, nil
+		case lateHeld:
+			late++
+			place.skipped++
+			continue
+		case lateUnordered:
+			if at > scan.own {
+				place.unordered.add(m.stored.Sequence, at)
+			}
+			place.skipped++
+			continue
+		}
+		switch {
+		case ofCursor && message.Seq <= *current.lastSeq:
+			place.start, place.by = at+1, placedCursorRun
+			place.skipped++
+			return place, nil
+		case at < scan.anchor:
+			place.skipped++
+		case ofCursor || m.bootsNext && !scan.stepsDownAfter(at, message.StateID):
+			if lost.count > 0 || late > 0 || place.unordered.count > 0 {
+				delivered, err := lastMoveDelivered(ctx, in.pool, project)
+				if err != nil {
+					return place, err
+				}
+				if delivered {
+					// The baseline came by delivery and has left the stream, so the messages
+					// skipped before this one were stored after it: the read's replay records them.
+					place.stop = true
+					return place, nil
+				}
+				in.warnUnplaced(project, unplacedBefore, lost)
+			}
+			place.start, place.by = at, placedStoreSequence
+			if ofCursor {
+				place.by = placedCursorRun
+			}
+			return place, nil
+		default:
+			lost.add(m.stored.Sequence, at)
+			place.skipped++
+		}
+	}
+	place.start, place.stop = len(scan.messages), retainedStore
+	return place, nil
 }
 
 // fillOne judges message, a state message of project that a fill read back from the stream at
@@ -546,17 +620,24 @@ func (in *Intake) streamFloor(ctx context.Context) *int64 {
 // snapshot-baseline message is recorded, and a later old-baseline message there defers the cutover
 // until a later snapshot can order both.
 //
-// Past a known stream position every message is past the baseline. A cursor with no stream
-// position is placed as the scan goes (placement): the replay records nothing until a message
-// places the baseline behind it, skips what it met before as the baseline's or older where a
-// message of the cursor's run at or below its sequence placed it, and otherwise logs it as
-// unplaced (unplacedLine), which the snapshot then covers. A message of the snapshot's store, or
-// of the cursor's above its sequence, stored above the stream end read before the request
-// (wholeRead.floor) was stored after the read began, so after the baseline, and places it; a floor
-// that could not be read places nothing. A message of the cursor's store at or below its sequence,
-// of another run, is late (storeOrder): recorded where the scan shows the store's sequence went
-// back after the baseline, unplaced where Dispatch sees a restore it cannot place, and otherwise
-// the snapshot's already and skipped without a WARN. Each read of such a cursor logs positionLine.
+// The replay reads back the messages it scans before it records any (survey), and records from
+// what it read back. Past a known stream position every message is past the baseline. A cursor
+// with no stream position is placed as the scan goes (placement): the replay records nothing until
+// a message places the baseline behind it, skips what it met before as the baseline's or older
+// where a message of the cursor's run at or below its sequence placed it, and otherwise logs it as
+// unplaced (unplacedLine), which the snapshot then covers. Nothing stored before the last message
+// of the cursor's run at or below its sequence places the baseline (retained.anchor), whatever a
+// restore of the store left before it. A message of the snapshot's store, or of the cursor's above
+// its sequence, stored above the stream end read before the request (wholeRead.floor) was stored
+// after the read began, so after the baseline, and places it; a floor that could not be read
+// places nothing. A message of another run of the cursor's store above its sequence places it by
+// the store's sequence, unless the store's sequence steps down after it (retained.down). A message
+// of the cursor's store at or below its sequence, of another run, is late (storeOrder): recorded
+// where the scan shows the store's sequence went back after the baseline, unplaced where Dispatch
+// sees a restore it cannot place, and otherwise the snapshot's already and skipped without a WARN.
+// Each read of such a cursor logs positionLine, and names the late messages it passed unplaced
+// (unplacedRestore), right after its first commit, which gives the cursor a stream position past
+// which no later scan reads them, and at its end.
 func (in *Intake) replaySnapshot(ctx context.Context, owed owedRead, read *wholeRead) error {
 	if in.stored == nil {
 		return nil
@@ -598,36 +679,49 @@ func (in *Intake) replaySnapshot(ctx context.Context, owed owedRead, read *whole
 	if err != nil {
 		return fmt.Errorf("read the retained replay boundary of %s: %w", project, err)
 	}
-	place := placement{past: !legacy}
+	scan, err := in.survey(ctx, owed.message, project, subject, start, through, current)
+	if err != nil {
+		return err
+	}
+	place := placement{past: !legacy, baselineMet: scan.anchor >= 0}
 	for {
-		again, err := in.replayPass(ctx, owed, read, current, &place, subject, start, through)
+		again, err := in.replayPass(ctx, owed, read, current, &place, scan)
 		if err != nil || !again {
 			return err
 		}
 	}
 }
 
-// replayPass is one scan of replaySnapshot's from stream sequence next through through, and
-// reports whether the replay scans again from its start: placeByDelivery placed the baseline at
-// the start, after the scan had skipped every message it met.
+// replayPass is one pass of replaySnapshot's over the messages scan read back, and reports whether
+// the replay passes over them again: placeByDelivery placed the baseline at the start, after the
+// pass had skipped every message it met.
 func (in *Intake) replayPass(ctx context.Context, owed owedRead, read *wholeRead, current cursor, place *placement,
-	subject string, next, through uint64) (bool, error) {
+	scan retained) (bool, error) {
 	project := owed.source.Project
 	legacy := current.streamSeq == nil
 	snapshotRun := read.stateRun != nil && current.run != nil && current.holdsStore(*read.stateID) && *read.stateRun != *current.run
+	// committed names, once a replayed message gave a cursor with no stream position its first one,
+	// what placed it and the late messages passed unplaced so far: no later scan reads them again.
+	committed := func() {
+		if !legacy {
+			return
+		}
+		if !place.logged {
+			in.logPlaced(project, scanRead, place.by, "reasons", owed.joined)
+			place.logged = true
+		}
+		in.warnUnplaced(project, unplacedRestore, place.unordered)
+		place.unordered = unplaced{}
+	}
 	finish := func() (bool, error) {
 		if !place.past && (place.lost.count > 0 || place.late > 0 || place.unordered.count > 0) {
 			if again, err := in.placeByDelivery(ctx, project, place); err != nil || again {
 				return again, err
 			}
-			if place.lost.count > 0 {
-				in.warnUnplaced(project, unplacedOnly, place.lost)
-			}
+			in.warnUnplaced(project, unplacedOnly, place.lost)
 		}
-		if place.unordered.count > 0 {
-			in.warnUnplaced(project, unplacedRestore, place.unordered)
-		}
-		if legacy {
+		in.warnUnplaced(project, unplacedRestore, place.unordered)
+		if legacy && !place.logged {
 			by := place.by
 			switch {
 			case by != "":
@@ -641,38 +735,22 @@ func (in *Intake) replayPass(ctx context.Context, owed owedRead, read *wholeRead
 		return false, in.replayOne(ctx, project, read, nil, bus.StoredMessage{})
 	}
 	pastLive, first := false, true
-	// firstOfSnapshot is O5's restore: the project's first retained message is of the snapshot's run,
-	// so a late message of that run is recorded too. A snapshot of the cursor's store below its
-	// sequence shows the store's sequence went back.
+	// firstOfSnapshot is the project's first retained message being of the snapshot's run
+	// (placedSnapshotRun), after which a late message of that run is recorded too. A snapshot of
+	// the cursor's store below its sequence shows the store's sequence went back.
 	order := storeOrder{lastSeq: *current.lastSeq, restore: current.holdsStore(*read.stateID) && *read.stateSeq < *current.lastSeq}
 	firstOfSnapshot := false
 	lastCursor := *current.lastSeq
 	progress := time.Now()
-	for next <= through {
+	for at, m := range scan.messages {
 		if owed.message != nil && time.Since(progress) >= applyLastRetry {
 			in.inProgress(owed.message)
 			progress = time.Now()
 		}
-		stored, err := in.stored.NextStoredMessage(ctx, subject, next)
-		if errors.Is(err, natsgo.ErrMsgNotFound) {
-			return finish()
-		}
-		if err != nil {
-			in.logger().Warn(fillReadFailedLine, "project", project, "subject", subject, "seq", next, "error", err)
-			return false, fmt.Errorf("read retained state messages before recording %s's snapshot: %w", project, err)
-		}
-		if stored.Sequence > through {
-			return finish()
-		}
-		next = stored.Sequence + 1
-		envelope, of, snapshot := payloadHead(stored.Data)
-		if of != project || snapshot {
+		if !m.state {
 			continue
 		}
-		message, err := decodeStateMessage(envelope, stored.Data)
-		if err != nil {
-			continue
-		}
+		message, sequence := m.message, int64(m.stored.Sequence)
 		inCursorStore := current.holdsStore(message.StateID)
 		inSnapshotStore := message.StateID == *read.stateID
 		ofCursor := inCursorStore && current.run != nil && message.Run == *current.run
@@ -680,51 +758,51 @@ func (in *Intake) replayPass(ctx context.Context, owed owedRead, read *wholeRead
 		wasFirst := first
 		first = false
 		if wasFirst {
-			firstOfSnapshot = snapshotRun && ofSnapshot
+			firstOfSnapshot = snapshotRun && ofSnapshot && at > scan.anchor
 		}
 		restored := false
 		if legacy && inCursorStore {
-			// The cursor's own message is its baseline: everything stored before it is the
-			// baseline's or older, an unordered message among them.
-			if ofCursor && message.Seq == *current.lastSeq {
-				place.unordered = unplaced{}
-			}
-			switch verdict := order.judge(message, ofCursor, read.floor == nil || int64(stored.Sequence) <= *read.floor); {
+			switch verdict := order.judge(message, ofCursor, read.floor == nil || sequence <= *read.floor); {
 			case verdict == notLate:
 			// The baseline a delivery placed was stored before every retained message.
-			case verdict == lateRestored || place.by == placedDelivery:
+			case verdict == lateRestored || place.delivered:
 				restored = true
 			case firstOfSnapshot && ofSnapshot:
 			default:
-				if verdict == lateUnordered {
-					place.unordered.add(stored.Sequence)
-				} else if !place.past {
-					place.late++
+				// A late message after a restore that the cursor's own message comes after is the
+				// baseline's or older (retained.own).
+				switch {
+				case verdict == lateHeld:
+					if !place.past {
+						place.late++
+					}
+				case at > scan.own:
+					place.unordered.add(m.stored.Sequence, at)
 				}
 				// The snapshot holds it or covers it: the position may pass it, or its delivery would
 				// owe a read whose replay, past the position, records it.
 				if !pastLive {
-					read.replayFloor = max(read.replayFloor, int64(stored.Sequence))
+					read.replayFloor = max(read.replayFloor, sequence)
 				}
 				continue
 			}
 		}
 		afterFloor := !(inCursorStore && message.Seq <= *current.lastSeq) && (inCursorStore || inSnapshotStore) &&
-			read.floor != nil && int64(stored.Sequence) > *read.floor
+			read.floor != nil && sequence > *read.floor
 		if !place.past {
+			placing := at > scan.anchor && (restored || afterFloor ||
+				inCursorStore && message.Seq > *current.lastSeq && (ofCursor || !scan.stepsDownAfter(at, message.StateID)))
 			switch {
 			case ofCursor && message.Seq <= *current.lastSeq:
-				place.lost, place.baselineMet, place.by = unplaced{}, true, placedCursorRun
+				place.lost, place.by = unplaced{}, placedCursorRun
 				place.past = message.Seq == *current.lastSeq
 				continue
-			case restored || afterFloor || inCursorStore && message.Seq > *current.lastSeq:
+			case placing:
 				if place.lost.count > 0 || place.late > 0 || place.unordered.count > 0 {
 					if again, err := in.placeByDelivery(ctx, project, place); err != nil || again {
 						return again, err
 					}
-					if place.lost.count > 0 {
-						in.warnUnplaced(project, unplacedBefore, place.lost)
-					}
+					in.warnUnplaced(project, unplacedBefore, place.lost)
 					place.lost = unplaced{}
 				}
 				place.past = true
@@ -736,13 +814,13 @@ func (in *Intake) replayPass(ctx context.Context, owed owedRead, read *wholeRead
 						place.by = placedCursorRun
 					}
 				}
-			case wasFirst && snapshotRun && ofSnapshot:
+			case wasFirst && firstOfSnapshot:
 				place.past, place.by = true, placedSnapshotRun
 			}
 		}
 		if !place.past {
 			if inCursorStore || inSnapshotStore {
-				place.lost.add(stored.Sequence)
+				place.lost.add(m.stored.Sequence, at)
 			}
 			continue
 		}
@@ -750,8 +828,10 @@ func (in *Intake) replayPass(ctx context.Context, owed owedRead, read *wholeRead
 			continue
 		}
 		// A later message of the snapshot's store is past the snapshot, whatever its run, since the
-		// store counts its sequence across its runs: it is left to its delivery.
-		if inSnapshotStore && message.Seq > *read.stateSeq && (ofSnapshot || !ofCursor) {
+		// store counts its sequence across its runs: it is left to its delivery. A message of another
+		// run that the store's sequence steps down after is from before that restore, not past the
+		// snapshot: it is recorded in its order.
+		if inSnapshotStore && message.Seq > *read.stateSeq && (ofSnapshot || !ofCursor && !scan.stepsDownAfter(at, message.StateID)) {
 			if ofSnapshot && current.holdsStore(*read.stateID) &&
 				(read.stateRun == nil || current.run == nil || *read.stateRun == *current.run) {
 				return finish()
@@ -766,17 +846,31 @@ func (in *Intake) replayPass(ctx context.Context, owed owedRead, read *wholeRead
 			}
 			continue
 		}
-		if err := in.replayOne(ctx, project, read, &message, stored); err != nil {
+		recorded, held, err := in.full(ctx, project, m)
+		if err != nil {
 			return false, err
+		}
+		if held {
+			if err := in.replayOne(ctx, project, read, &recorded.message, recorded.stored); err != nil {
+				return false, err
+			}
+			committed()
 		}
 		if ofCursor && !message.More {
 			lastCursor = max(lastCursor, message.Seq)
 		}
-		read.replayFloor = max(read.replayFloor, int64(stored.Sequence))
+		read.replayFloor = max(read.replayFloor, sequence)
 	}
 	return finish()
 }
 
+// replayOne records message, which the replay of read places after the cursor's baseline, nil for
+// none, and completes the held parts the read covers, in one transaction that holds the project's
+// position. A message of the snapshot's run or of another run is taken with the cursor's baseline
+// kept until the snapshot's record (takeMessage's keep), while the stream position passes it: the
+// first such commit of a read also owes the read for retry, which no fill takes out (fillEnd), so
+// a stop before the record leaves a read that records the snapshot and moves the baseline, not a
+// position past messages the baseline does not hold.
 func (in *Intake) replayOne(ctx context.Context, project string, read *wholeRead, message *stateMessage, stored bus.StoredMessage) error {
 	tx, err := in.pool.Begin(ctx)
 	if err != nil {
@@ -790,7 +884,7 @@ func (in *Intake) replayOne(ctx context.Context, project string, read *wholeRead
 	if source.Identity() != read.source || !current.follows(read.source) || current.stateID == nil {
 		return nil
 	}
-	replayed := read.replaySeq
+	replayed, kept := read.replaySeq, false
 	take := func(message stateMessage, bytes int, held []part, subject string, sequence int64) error {
 		position := current
 		var keep *cursor
@@ -809,10 +903,11 @@ func (in *Intake) replayOne(ctx context.Context, project string, read *wholeRead
 		default:
 			return fmt.Errorf("no verified snapshot replay anchor for %s's retained run %s", project, message.Run)
 		}
-		_, err := takeMessage(ctx, tx, project, message, bytes, position, held, subject, sequence, keep)
+		moved, err := takeMessage(ctx, tx, project, message, bytes, position, held, subject, sequence, keep)
 		if err == nil && snapshotRun && !message.More && message.Seq > replayed {
 			replayed = message.Seq
 		}
+		kept = kept || moved && keep != nil
 		return err
 	}
 	held, err := heldParts(ctx, tx, project)
@@ -853,9 +948,14 @@ func (in *Intake) replayOne(ctx context.Context, project string, read *wholeRead
 			return err
 		}
 	}
+	if kept && !read.retryOwed {
+		if err := oweAgain(ctx, tx, project, read.source, []string{ReadReasonRetry}); err != nil {
+			return err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
-	read.replaySeq = replayed
+	read.replaySeq, read.retryOwed = replayed, read.retryOwed || kept
 	return nil
 }

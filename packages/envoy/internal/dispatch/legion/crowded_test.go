@@ -31,16 +31,16 @@ func lastSeqOf(t *testing.T, rig *intakeRig, project string) int64 {
 // they queue, with no read beyond it. INFRA's gap read at 12 is in flight, held by its daemon, which
 // serves 30. Near the end of that read's minute on the intake's clock, INFRA publishes 15 messages
 // at or below 30, 13 to 27, which wait on INFRA's runner behind the read, and then 31 to 33, past
-// the read's snapshot and past the cap of 16 messages waiting (stateMaxWaiting, read-rule-cases
-// row 8.1): each owes a gap read, the first of them holds it and goes back to the stream until the
-// minute ends, and the other two join it, are acknowledged and queue a fill of the cursor. So while
-// 31 holds the read, gone back once, INFRA holds 17 messages of the window: 16 waiting on its
-// runner, 12 to 27, and 31. The read succeeds at 30, and INFRA goes quiet. The fill then takes 31
-// to 33 from the stream, each as its own change, and takes the gap read out of what is owed; 31
-// comes back once the minute ends and finds nothing owed. INFRA-1's phase history is the starting
-// read's planning, the read's implementing, then testing, merging and reviewing, the cursor stands
-// at 33 owing nothing, and INFRA's daemon has served the starting read and the gap read at 30
-// alone. A read made for the messages past the cap would have recorded their last value alone.
+// the read's snapshot and past the cap of 16 messages waiting (stateMaxWaiting): each owes a gap
+// read, the first of them holds it and goes back to the stream until the minute ends, and the other
+// two join it, are acknowledged and queue a fill of the cursor. So while 31 holds the read, gone
+// back once, INFRA holds 17 messages of the window: 16 waiting on its runner, 12 to 27, and 31. The
+// read succeeds at 30, and INFRA goes quiet. The fill then takes 31 to 33 from the stream, each as
+// its own change, and takes the gap read out of what is owed; 31 comes back once the minute ends
+// and finds nothing owed. INFRA-1's phase history is the starting read's planning, the read's
+// implementing, then testing, merging and reviewing, the cursor stands at 33 owing nothing, and
+// INFRA's daemon has served the starting read and the gap read at 30 alone. A read made for the
+// messages past the cap would have recorded their last value alone.
 //
 // The test catches a cap other than 16. It reads the window while the first message past the cap
 // has gone back once. With a cap of 15 INFRA holds 16 messages then, and with a cap of 17, 18.
@@ -118,19 +118,20 @@ func TestAProjectPastTheCapDuringAGoodReadThatGoesQuietTakesItsMovesFromTheStrea
 	requireCaughtUp(t, rig.database, 33)
 }
 
-// TestMessagesPastTheCapOfAProjectWithNoCursorHoldOneMessageAndAreTakenOnTheRunner: row 8.1 for a
-// project whose setting was written while no settings wake reached the intake, so it has no cursor
-// yet. Its first message makes the starting read on the project's runner, and INFRA's daemon holds
-// the answer, a state at 30. While that read is held, near the end of its minute on the intake's
-// clock, INFRA publishes 15 more messages at or below 30, which wait on the runner behind it, and
-// then 31 to 33, past the read's snapshot and past the cap of stateMaxWaiting. Those make no read
-// beside the runner: the project is given a cursor that follows no daemon, which records the gap
-// read they owe, the first of them holds that read and the other two are acknowledged and queue a
-// fill of the cursor, so INFRA holds stateMaxWaiting+1 messages of the window. Once the starting
-// read lands, the fill takes 31 to 33 from the stream on the runner, each as its own change, and
-// takes the gap read out of what is owed: INFRA-1's phase history is the read's implementing, then
-// testing, merging and reviewing, and once every message is acknowledged and INFRA's runner has run
-// what was queued on it, INFRA's daemon has served the starting read alone.
+// TestMessagesPastTheCapOfAProjectWithNoCursorHoldOneMessageAndAreTakenOnTheRunner: the waiting
+// cap (stateMaxWaiting) of a project whose setting was written while no settings wake reached the
+// intake, so it has no cursor yet. Its first message makes the starting read on the project's
+// runner, and INFRA's daemon holds the answer, a state at 30. While that read is held, near the end
+// of its minute on the intake's clock, INFRA publishes 15 more messages at or below 30, which wait
+// on the runner behind it, and then 31 to 33, past the read's snapshot and past the cap of
+// stateMaxWaiting. Those make no read beside the runner: the project is given a cursor that follows
+// no daemon, which records the gap read they owe, the first of them holds that read and the other
+// two are acknowledged and queue a fill of the cursor, so INFRA holds stateMaxWaiting+1 messages of
+// the window. Once the starting read lands, the fill takes 31 to 33 from the stream on the runner,
+// each as its own change, and takes the gap read out of what is owed: INFRA-1's phase history is
+// the read's implementing, then testing, merging and reviewing, and once every message is
+// acknowledged and INFRA's runner has run what was queued on it, INFRA's daemon has served the
+// starting read alone.
 func TestMessagesPastTheCapOfAProjectWithNoCursorHoldOneMessageAndAreTakenOnTheRunner(t *testing.T) {
 	t.Parallel()
 	// left is what is left of the starting read's minute when the messages past the cap arrive.
@@ -679,10 +680,8 @@ func holdTwoMessages(t *testing.T, rig *intakeRig) (letFirst, letSecond func()) 
 // gap read and goes back to the stream once, the cursor names it as the read's holder, no read is
 // made beside the runner, and INFRA holds stateMaxWaiting+1 messages of the window.
 //
-// At a869784c takenOver started the counts again at 0, so the first message was counted in none:
-// 31 waited on the runner as its 17th message and 32 was the first past the cap, as one CI run of
-// TestMessagesPastTheCapOfAProjectWithNoCursorHoldOneMessageAndAreTakenOnTheRunner found
-// (dispatch://INFRA-3904/comment/47d7a6b4-9f56-485d-98fc-d2434980b987).
+// The test catches a takenOver that starts the counts again at 0, so the first message is counted
+// in none: 31 then waits on the runner as its 17th message and 32 is the first past the cap.
 func TestAMessageKeyedBeforeTheTakeOversCallbackRanCountsTowardTheCap(t *testing.T) {
 	t.Parallel()
 	rig := newIntakeRig(t)

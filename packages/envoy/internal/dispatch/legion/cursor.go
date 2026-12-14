@@ -1,6 +1,6 @@
 package legion
 
-// cursor.go holds the intake's cursor of one project (dispatch://INFRA-3931): the cursor type,
+// cursor.go holds the intake's cursor of one project: the cursor type,
 // which is legion_event_cursors' row, and what it says of a message and of a read (follows,
 // forgets, drops, finishesUnapplied, marks, holdsStore, heldBy, releases, skips and the rest); the
 // one read rule every call for a whole read decides by (cursor.readFor, readAnswer, owedRead), with
@@ -89,9 +89,8 @@ func readOf(source ReadSource, reason string) owedRead {
 
 // noGap reports whether every reason the read is made for is one made where no sequence gap stands
 // (noGapReason): a read a good answer leaves the cursor where it stands for (keepsCursor,
-// cursor.keeps), that a failed answer owes again for the same reasons (cursor.afterRead), and that
-// the intake cuts short where the messages behind it pile up on the project's runner
-// (Intake.readWhole, stateKeepWaiting).
+// cursor.keeps), and that the intake cuts short where the messages behind it pile up on the
+// project's runner (Intake.readWhole, stateKeepWaiting).
 func (o owedRead) noGap() bool {
 	if len(o.joined) == 0 {
 		return false
@@ -1023,13 +1022,15 @@ func lockCursor(ctx context.Context, tx pgx.Tx, project string) (source ReadSour
 // c's value, released_holders among them.
 //
 // Every read clears the reasons the cursor owed when it was decided (owed.clears). A failed one
-// whose every reason is one made where no sequence gap stands (owedRead.noGap) owes those reasons
-// again, in their order, and after them each reason that a message added while the read was in
-// flight (owedSince): the read after it is the same read, which keeps the cursor where it stands as
-// this one would have (keeps), so no move the stream holds past the cursor falls into a snapshot,
-// unless a message added a reason that calls for a catch-up. Every other failed read owes the read
-// for retry (ReadReasonRetry), and after it each reason that a message added while the read was in
-// flight. A good one clears only the reasons its stateSeq answers (read-rule-cases row 5.1).
+// whose every reason keeps the cursor where a good answer is ahead in the same store
+// (owedRead.keepsCursor: a reason made where no sequence gap stands, a store read or a refused
+// read) owes those reasons again, in their order, and after them each reason that a message added
+// while the read was in flight (owedSince): the read after it is the same read, which keeps the
+// cursor where it stands as this one would have (keeps), so no move the stream holds past the
+// cursor falls into a snapshot, unless a message added a reason that calls for a catch-up. Every
+// other failed read owes the read for retry (ReadReasonRetry), and after it each reason that a
+// message added while the read was in flight. A good one clears only the reasons its stateSeq
+// answers (read-rule-cases row 5.1).
 // readWhole empties the skipped record as the read begins, so each sequence the record holds is of
 // a message that judgeCrowded acknowledged unapplied past stateMaxWaiting while the read was in
 // flight:

@@ -11,23 +11,29 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/subjectforms"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/apifixture"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -149,10 +155,12 @@ func (r *snapshotRig) openStore() *store.Store {
 }
 
 // answer is a daemon's answer to snapshot requests that counts its stream budget in st and reads
-// its body from api, as answerStateRequests makes it, whose transfers end before st closes.
+// its body from api, as answerStateRequests makes it, whose transfers end before st closes. Its
+// state lane is an outbox over st that holds no state row, so no body waits for it.
 func (r *snapshotRig) answer(st *store.Store, api http.Handler) *stateSnapshots {
+	lane := &outbox{pool: st.Pool(), records: record.NewStore(), dispatchProject: "LEGION"}
 	s := &stateSnapshots{
-		project: "LEGION", topic: notify.StateTopic("legion"), run: snapshotTestRun, publisher: r.publisher, api: api,
+		project: "LEGION", topic: notify.StateTopic("legion"), run: snapshotTestRun, publisher: r.publisher, lane: lane.awaitStateLane, api: api,
 		stateID: func(context.Context) (string, error) { return snapshotTestStore, nil },
 		ledger:  st, now: r.clock.now, log: quietLogger(), bound: stateMessageBound, budget: stateSnapshotBudget,
 	}
@@ -162,7 +170,7 @@ func (r *snapshotRig) answer(st *store.Store, api http.Handler) *stateSnapshots 
 
 // request is a request of the rig's project Dispatch has just published.
 func (r *snapshotRig) request() intake.StateRequest {
-	return intake.StateRequest{Project: "LEGION", ID: uuid.NewString(), RequestedAt: r.clock.now(), Left: intake.StateRequestMaxAge}
+	return intake.StateRequest{Project: "LEGION", ID: uuid.NewString(), RequestedAt: r.clock.now(), Left: subjectforms.LegionStateRequestMaxAge}
 }
 
 // messagesOf is every message published so far that answers request, in order.
@@ -469,8 +477,8 @@ func TestASecondRequestWhileOneRunsIsAnsweredBusy(t *testing.T) {
 	testwait.Receive(t, "the first answer's read", held.asked)
 	s.Answer(t.Context(), second)
 	busy := r.messagesOf(second.ID)
-	if len(busy) != 1 || busy[0].Snapshot.Error != stateSnapshotBusy || busy[0].Snapshot.Part != nil || busy[0].StateID != snapshotTestStore {
-		t.Fatalf("the second request was answered %+v, want the one error %q", busy, stateSnapshotBusy)
+	if len(busy) != 1 || busy[0].Snapshot.Error != subjectforms.LegionStateSnapshotBusy || busy[0].Snapshot.Part != nil || busy[0].StateID != snapshotTestStore {
+		t.Fatalf("the second request was answered %+v, want the one error %q", busy, subjectforms.LegionStateSnapshotBusy)
 	}
 	close(held.release)
 	if messages := r.answered(s, first.ID); len(messages) != 2 || messages[1].Snapshot.Error != "" {
@@ -481,6 +489,165 @@ func TestASecondRequestWhileOneRunsIsAnsweredBusy(t *testing.T) {
 	if messages := r.answered(s, third.ID); len(messages) != 2 || messages[1].Snapshot.Error != "" {
 		t.Fatalf("the request after the first answer ended was answered %+v, want part 0 and its body part", messages)
 	}
+}
+
+// laneHeldPublisher is the listener as the daemon's outbox and its answer to snapshot requests both
+// publish through it (outboxPublisher, which keeps each publish it takes, in order): while held, it
+// refuses every message of the state lane's rows as a listener that cannot reach the bus does, and
+// takes the answer's messages.
+type laneHeldPublisher struct {
+	*outboxPublisher
+	held atomic.Bool
+}
+
+func (p *laneHeldPublisher) Publish(ctx context.Context, topic, message string, payload any, key string) (string, error) {
+	if p.held.Load() && !strings.HasPrefix(key, "legion-state-snapshot:") {
+		return "", errors.New(`publish notice to notifications.legion.legion.state: listener returned 503 Service Unavailable: {"error":"envoy: the message bus did not answer: nats: timeout"}`)
+	}
+	return p.outboxPublisher.Publish(ctx, topic, message, payload, key)
+}
+
+// laneRig is the daemon's answer to snapshot requests built as serve builds it
+// (answerStateRequests) over a stateRig's outbox, whose lane runs on clock: the outbox and the
+// answer publish through listener, the answer reads its body from the state route over the rig's
+// database, counts its stream budget there, and logs as JSON into answerLog. Its project's state
+// lane has published sequence 1, and holds sequences 2 and 3, the rows held, committed in two
+// transactions, sequence 2 refused once while listener is held.
+type laneRig struct {
+	*stateRig
+	listener  *laneHeldPublisher
+	clock     *heldClock
+	answer    *stateSnapshots
+	answerLog *syncBuffer
+	held      []int64
+}
+
+func newLaneRig(t *testing.T) *laneRig {
+	t.Helper()
+	r := &laneRig{stateRig: newStateRig(t), clock: &heldClock{}, answerLog: &syncBuffer{}}
+	r.listener = &laneHeldPublisher{outboxPublisher: r.publisher}
+	r.runner.notices, r.runner.now = r.listener, r.clock.Now
+	issue := stateIssue()
+	moveTo := func(at phase.Phase) stateWrite {
+		return func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+			issue.Phase = at
+			return records.PutIssue(ctx, tx, issue)
+		}
+	}
+	r.commit(t, r.records, moveTo(phase.Admitted))
+	r.drain(t)
+	r.listener.held.Store(true)
+	for _, at := range []phase.Phase{phase.Planning, phase.Implementing} {
+		r.held = append(r.held, r.commit(t, r.records, moveTo(at))...)
+	}
+	r.drain(t)
+	if rows := r.stateRows(t); len(rows) != 2 || rows[0].seq != 2 || rows[0].attempts != 1 || rows[1].seq != 3 {
+		t.Fatalf("the state rows after the held drain = %+v, want sequence 2 refused once and sequence 3 behind it", rows)
+	}
+	st, handler := r.stateHandler(t, source{runtime: "tmux", admissionCap: 1, startedAt: time.Now()})
+	w := &workflowRuntime{pool: r.pool, records: r.records, outbox: r.runner, consumers: &intake.Consumers{}, projectID: "legion",
+		dispatchProject: "LEGION", stateRun: stateTestRun, log: slog.New(slog.NewJSONHandler(r.answerLog, nil))}
+	w.answerStateRequests(handler, st)
+	r.answer = w.snapshots
+	t.Cleanup(r.answer.wait)
+	return r
+}
+
+// messagesOf is every message of the answer to request the publisher took, in order, with the
+// place each holds among all the publisher took.
+func (r *laneRig) messagesOf(t *testing.T, request string) (messages []publishedSnapshot, places []int) {
+	t.Helper()
+	for place, published := range r.listener.publishes() {
+		if !strings.HasPrefix(published.key, "legion-state-snapshot:"+request+":") {
+			continue
+		}
+		var message publishedSnapshot
+		if err := json.Unmarshal(published.payload.(json.RawMessage), &message); err != nil {
+			t.Fatalf("decode the published message %s: %v", published.payload, err)
+		}
+		messages, places = append(messages, message), append(places, place)
+	}
+	return messages, places
+}
+
+// publishedAt is the place among all the publisher took of the state message the outbox published
+// under key, -1 where it published none.
+func (r *laneRig) publishedAt(key string) int {
+	return slices.IndexFunc(r.listener.publishes(), func(published outboxPublish) bool { return published.key == key })
+}
+
+// The answer publishes its body parts only once the state lane has published every state row at
+// or below the body's sequence, `daemon.stateSeq`, so a body never reaches the stream ahead of the
+// moves it covers. With the lane holding sequences 2 and 3, a request is answered part 0, and the
+// answer logs that its body, at sequence 3, waits for the lane; once the lane publishes both rows
+// the body parts follow them. Where the lane does not catch up within the answer's transfer bound,
+// the answer is part 0 and one error naming the row the lane still holds, and no body part.
+func TestTheSnapshotsBodyWaitsForTheStateLane(t *testing.T) {
+	t.Parallel()
+	t.Run("the lane catches up", func(t *testing.T) {
+		t.Parallel()
+		r := newLaneRig(t)
+		request := intake.StateRequest{Project: "LEGION", ID: uuid.NewString(), RequestedAt: time.Now(), Left: subjectforms.LegionStateRequestMaxAge}
+		r.answer.Answer(t.Context(), request)
+		const waits = "legion state snapshot: the body waits for the state lane to publish its rows through the body's sequence"
+		reading := testwait.Until(t, "the answer to wait for the state lane or to publish its body", func() (string, bool) {
+			messages, _ := r.messagesOf(t, request.ID)
+			if len(messages) > 1 {
+				return fmt.Sprintf("the answer %+v", messages), true
+			}
+			return waits, len(loggedLines(t, r.answerLog.String(), waits)) > 0
+		})
+		if reading != waits {
+			t.Fatalf("while the state lane held sequences 2 and 3 unpublished, %s went out: a body at sequence 3 ahead of the moves it covers", reading)
+		}
+		line := loggedLines(t, r.answerLog.String(), waits)[0]
+		if line["level"] != "INFO" || line["project"] != "LEGION" || line["request"] != request.ID || line["seq"] != float64(3) || line["unpublished"] != float64(2) {
+			t.Fatalf("the wait's line = %v, want INFO naming LEGION, request %s, sequence 3 and the unpublished row at 2", line, request.ID)
+		}
+		if messages, _ := r.messagesOf(t, request.ID); len(messages) != 1 || messages[0].Snapshot.Part == nil || *messages[0].Snapshot.Part != 0 {
+			t.Fatalf("while the answer waits it has published %+v, want part 0 alone", messages)
+		}
+
+		r.listener.held.Store(false)
+		r.clock.advance(time.Minute)
+		r.drain(t)
+		testwait.Until(t, "the answer's last body part", func() ([]publishedSnapshot, bool) {
+			messages, _ := r.messagesOf(t, request.ID)
+			return messages, len(messages) > 1 && messages[len(messages)-1].final()
+		})
+		r.answer.wait()
+		messages, places := r.messagesOf(t, request.ID)
+		if messages[len(messages)-1].Snapshot.Error != "" {
+			t.Fatalf("the answer = %+v, want its body parts once the lane caught up", messages)
+		}
+		if _, _, seq := bodyOf(t, messages); seq != 3 {
+			t.Fatalf("the body parts carry sequence %d, want 3", seq)
+		}
+		for i, id := range r.held {
+			if at := r.publishedAt(record.OutboxKey(id)); at < 0 || at > places[1] {
+				t.Fatalf("the state message of sequence %d went out at place %d and the first body part at %d: want the message first", i+2, at, places[1])
+			}
+		}
+	})
+
+	t.Run("the lane does not catch up within the bound", func(t *testing.T) {
+		t.Parallel()
+		r := newLaneRig(t)
+		request := intake.StateRequest{Project: "LEGION", ID: uuid.NewString(), RequestedAt: time.Now(), Left: 2 * time.Second}
+		r.answer.Answer(t.Context(), request)
+		messages := testwait.Until(t, "the answer's last message", func() ([]publishedSnapshot, bool) {
+			messages, _ := r.messagesOf(t, request.ID)
+			return messages, len(messages) > 1 && messages[len(messages)-1].final()
+		})
+		r.answer.wait()
+		if len(messages) != 2 || messages[0].Snapshot.Part == nil || *messages[0].Snapshot.Part != 0 ||
+			!strings.Contains(messages[1].Snapshot.Error, "the state lane has not published state row 2, at or below sequence 3") {
+			t.Fatalf("the answer = %+v, want part 0 and one error naming the unpublished row 2, with no body part", messages)
+		}
+		if rows := r.stateRows(t); len(rows) != 2 {
+			t.Fatalf("the state rows after the answer = %+v, want sequences 2 and 3 still held", rows)
+		}
+	})
 }
 
 // switchingBody is a stand-in for the daemon's API whose answer a test changes between requests.
@@ -530,8 +697,8 @@ func TestAFailedSnapshotIsAnsweredWithItsReason(t *testing.T) {
 			s.Answer(t.Context(), request)
 			messages := r.answered(s, request.ID)
 			requireAccepted(t, messages, request.ID)
-			if len(messages) != 2 || messages[1].Snapshot.Error == "" || messages[1].Snapshot.Error == stateSnapshotBusy ||
-				messages[1].Snapshot.Error == stateSnapshotBudgetSpent || !strings.Contains(messages[1].Snapshot.Error, row.reason) {
+			if len(messages) != 2 || messages[1].Snapshot.Error == "" || messages[1].Snapshot.Error == subjectforms.LegionStateSnapshotBusy ||
+				messages[1].Snapshot.Error == subjectforms.LegionStateSnapshotBudget || !strings.Contains(messages[1].Snapshot.Error, row.reason) {
 				t.Fatalf("the answer = %+v, want part 0 and one error naming %q", messages, row.reason)
 			}
 		})
@@ -603,8 +770,8 @@ func requireBudgetAnswer(t *testing.T, r *snapshotRig, s *stateSnapshots, reques
 	t.Helper()
 	messages := r.answered(s, request.ID)
 	requireAccepted(t, messages, request.ID)
-	if len(messages) != 2 || messages[1].Snapshot.Error != stateSnapshotBudgetSpent || messages[1].Snapshot.Part != nil {
-		t.Fatalf("the answer = %+v, want part 0 and the error %q, with no body part", messages, stateSnapshotBudgetSpent)
+	if len(messages) != 2 || messages[1].Snapshot.Error != subjectforms.LegionStateSnapshotBudget || messages[1].Snapshot.Part != nil {
+		t.Fatalf("the answer = %+v, want part 0 and the error %q, with no body part", messages, subjectforms.LegionStateSnapshotBudget)
 	}
 }
 
@@ -678,7 +845,7 @@ func TestPartsOlderThanTheBudgetWindowLeaveTheCount(t *testing.T) {
 	r.snapshots.Answer(t.Context(), second)
 	requireBudgetAnswer(t, r, r.snapshots, second)
 
-	r.clock.set(counted.Add(stateSnapshotBudgetWindow + intake.StateRequestMaxAge + time.Second))
+	r.clock.set(counted.Add(stateSnapshotBudgetWindow + subjectforms.LegionStateRequestMaxAge + time.Second))
 	third := r.request()
 	r.snapshots.Answer(t.Context(), third)
 	requireBodyAnswer(t, r, r.snapshots, third, body)
@@ -693,33 +860,14 @@ type stateSnapshotGolden struct {
 	Messages []json.RawMessage `json:"messages"`
 }
 
-// The daemon's copies of the snapshot's error words and its messages' names are the contract's:
-// the words are fixtures/legion-state-snapshot.json's, which gen-go.ts writes from
-// LEGION_STATE_SNAPSHOT_BUSY and LEGION_STATE_SNAPSHOT_BUDGET, and the messages the daemon writes —
-// part 0, the body's parts, and an error of each kind — are the golden state-snapshot.json, which
-// packages/contracts/src/legion-api.test.ts parses through legionStateSnapshot, a schema that
-// refuses a member it does not name at every level. The golden's body is gzipped with no
-// compression, whose bytes no release of Go's deflate changes, and cut into two parts.
+// The messages the daemon writes — part 0, the body's parts, and an error of each kind, the two
+// words the contract names (subjectforms.LegionStateSnapshotBusy and LegionStateSnapshotBudget)
+// among them — are the golden state-snapshot.json, which packages/contracts/src/legion-api.test.ts
+// parses through legionStateSnapshot, a schema that refuses a member it does not name at every
+// level. The golden's body is gzipped with no compression, whose bytes no release of Go's deflate
+// changes, and cut into two parts.
 func TestTheStateSnapshotIsTheContracts(t *testing.T) {
 	t.Parallel()
-	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "legion-state-snapshot.json"))
-	if err != nil {
-		t.Fatalf("read the snapshot fixture: %v", err)
-	}
-	var fixture struct {
-		Errors struct {
-			Busy   string `json:"busy"`
-			Budget string `json:"budget"`
-		} `json:"errors"`
-	}
-	if err := json.Unmarshal(raw, &fixture); err != nil {
-		t.Fatalf("decode the snapshot fixture: %v", err)
-	}
-	if fixture.Errors.Busy != stateSnapshotBusy || fixture.Errors.Budget != stateSnapshotBudgetSpent {
-		t.Fatalf("the snapshot fixture's errors are busy %q and budget %q, want the daemon's %q and %q",
-			fixture.Errors.Busy, fixture.Errors.Budget, stateSnapshotBusy, stateSnapshotBudgetSpent)
-	}
-
 	at := time.Date(2026, 12, 11, 21, 4, 12, 345678000, time.UTC)
 	s := &stateSnapshots{project: "LEGION", run: snapshotTestRun, now: func() time.Time { return at }, bound: 1 << 30}
 	answer := snapshotAnswer{request: intake.StateRequest{Project: "LEGION", ID: "5b0e8c1d-2f3a-4b6c-8d9e-0a1b2c3d4e5f"}, stateID: snapshotTestStore}
@@ -753,7 +901,7 @@ func TestTheStateSnapshotIsTheContracts(t *testing.T) {
 	for _, part := range parts {
 		golden.Messages = append(golden.Messages, part)
 	}
-	for _, word := range []string{stateSnapshotBusy, stateSnapshotBudgetSpent, "the state route answered 500 Internal Server Error: the store is unreachable"} {
+	for _, word := range []string{subjectforms.LegionStateSnapshotBusy, subjectforms.LegionStateSnapshotBudget, "the state route answered 500 Internal Server Error: the store is unreachable"} {
 		refused, err := s.encode(answer, snapshotRefusal{RequestID: answer.request.ID, Error: word})
 		if err != nil {
 			t.Fatalf("encode the error %q: %v", word, err)

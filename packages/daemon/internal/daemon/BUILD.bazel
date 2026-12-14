@@ -1156,6 +1156,7 @@ go_test(
         "//packages/envoy/roleholder",
         "//packages/envoy/sessiontiming",
         "//packages/envoy/steprecord",
+        "//packages/envoy/subjectforms",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "//packages/envoy/testnatscallout",

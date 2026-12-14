@@ -1,14 +1,14 @@
 package legion
 
-// issue.go holds the one per-issue rule of what the Legion intake recorded (dispatch://INFRA-4869): how
+// issue.go holds the one per-issue rule of what the Legion intake recorded: how
 // an issue's newest observations read as its phase, its slot, what it waits on and the claims of
 // its roles (IssueState), and where the project's admission block puts it (AdmissionOf, and
 // Admission's Place, Blockers and BlockersOf). Two readers take an issue through it: the Legion
 // board, whose cards are every issue of the project (api/legion_board.go), and one issue's read,
 // GET /api/v1/issues/{key}/legion, which reads that issue alone (ReadIssue). One rule stated twice
 // is two rules, and a card that put an issue in one phase, or a role in a turn, while the issue's
-// own answer said another would be two answers about the same issue a page draws side by side (the
-// spec's R1: "the card and the answer agree on the phase, the roles in a turn and the slot").
+// own answer said another would be two answers about the same issue a page draws side by side.
+// With one rule, the card and the answer agree on the phase, the roles in a turn and the slot.
 
 import (
 	"bytes"
@@ -216,10 +216,9 @@ type IssueCurrent struct {
 	// newest one's, a `null` counting as a value. Where it is false, the phase is the first value
 	// Dispatch stored for the issue, so PhaseSince is when Dispatch first saw it there, not when it
 	// started; after planning, `null`, planning, the current planning is not the first value
-	// stored, so it is seen, and PhaseSince is when the issue came back (dispatch://INFRA-4869's
-	// plan, decision 5). The intake never writes two equal rows in a row (recordObservations and
-	// recordEvents), so "distinct" changes nothing for its rows; it keeps the answer right for rows
-	// another writer left that break that rule.
+	// stored, so it is seen, and PhaseSince is when the issue came back. The intake never writes
+	// two equal rows in a row (recordObservations and recordEvents), so "distinct" changes nothing
+	// for its rows; it keeps the answer right for rows another writer left that break that rule.
 	PhaseStartSeen bool
 	// Admission is the project's admission block as the newest read recorded it, nil while no read
 	// has recorded one: before the first read of a daemon, for a daemon that sends none, and for a

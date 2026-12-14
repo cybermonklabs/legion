@@ -1,6 +1,6 @@
 package legion
 
-// crowded.go holds the crowded key of a project's messages (dispatch://INFRA-3931): how many of a
+// crowded.go holds the crowded key of a project's messages: how many of a
 // project's messages wait on its runner and the count's two ends (waitingCounts, Intake.finished),
 // the message past stateMaxWaiting that runs on a key of its own beside the runner (crowdedKey,
 // judgeCrowded), what that message asks of the whole read in flight on the runner (readsNow,
@@ -21,10 +21,11 @@ import (
 // every message that waits holds one message of the durable's window (stateMaxAckPending) until it
 // is acknowledged, a message handed back with a delay included. So a project in a read holds
 // stateMaxWaiting messages that wait and one that holds the owed read, 17 of the 256, and at most
-// stateMaxReads projects are in a read at once, which stateMaxReads says leaves the window room for
-// the parts those reads wait for. A retained message past the cap is taken in order by the fill
-// a message past the cap queues, or the one its redelivery makes (Intake.fill). A failed stream
-// request is retried rather than treating unread messages as absent.
+// stateMaxReads reads wait for their state at once (Intake.takeRead), which stateMaxReads says
+// leaves the window room for the parts those reads wait for, and what else can take that room. A
+// retained message past the cap is taken in order by the fill a message past the cap queues, or the
+// one its redelivery makes (Intake.fill). A failed stream request is retried rather than treating
+// unread messages as absent.
 // A whole read made where no sequence gap stands is cut short once stateKeepWaiting of its
 // project's messages are keyed to its runner and unfinished, the message that made the read among
 // them (Intake.cutCrowded), so the messages behind such a read are applied as they arrive rather

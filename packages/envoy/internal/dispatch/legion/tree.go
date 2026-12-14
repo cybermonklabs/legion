@@ -1,7 +1,7 @@
 package legion
 
 // tree.go holds the one step every tree walk takes (TreeAbove) and the one rule that places an
-// issue in a tree (TreeChain and TreeRoot, dispatch://INFRA-1077). The Legion board and the four
+// issue in a tree (TreeChain and TreeRoot). The Legion board and the four
 // metrics both place an issue in a tree — the board to tell a root from a child and to count a
 // root's unstarted children, the metrics to scope a filing and a root's wait on its children —
 // and one rule stated twice is two rules: a board that puts an issue in one tree while the
@@ -15,18 +15,17 @@ package legion
 // Dispatch records, and whether the walk may climb through it from a child below.
 //
 // Tree is the daemon's own `tree` for the issue, which names its top issue outright: ReadCurrent's
-// Reported, empty where the newest good read named none, as no daemon before dispatch://INFRA-980
-// names one. It is a fact of the project and not of any window, so a population answers it for
-// every issue the daemon named one for, not for the issues one report happens to read.
+// Reported, empty where the newest good read named none, as a daemon without the field names
+// none. It is a fact of the project and not of any window, so a population answers it for every
+// issue the daemon named one for, not for the issues one report happens to read.
 //
 // Legion is one rule, the same for every reader, and IsLegionIssue is its code: an issue is a
 // Legion issue when the daemon reports it (ReadCurrent's Reported) or when it carries Legion phase
-// work, a worker event or a handoff (dispatch://INFRA-1077's spec, "The top issue of a tree"). A
-// population answers it for the issues it holds and false for the rest. It is not the rule that
-// picks which finished issues a metric counts, which needs phase work. An issue that left the
-// daemon's state is still a Legion issue, so a child of it still climbs through it. TreeChain is
-// the one walk that reads this field, and where the reading makes that walk stop is stated once,
-// in TreeChain's own words.
+// work, a worker event or a handoff. A population answers it for the issues it holds and false
+// for the rest. It is not the rule that picks which finished issues a metric counts, which needs
+// phase work. An issue that left the daemon's state is still a Legion issue, so a child of it
+// still climbs through it. TreeChain is the one walk that reads this field, and where the reading
+// makes that walk stop is stated once, in TreeChain's own words.
 //
 // Both halves are facts of the project and not of any window, so neither reader reads them for a
 // window: the daemon's half is ReadCurrent's, and the phase work the metrics' whole read of a

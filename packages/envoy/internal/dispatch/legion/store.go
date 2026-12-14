@@ -18,9 +18,9 @@ import (
 // Settings is one project's Legion setting: the address of the daemon Dispatch reads that project's
 // state from where the daemon answers no snapshot request over the bus (ReadSource). RetiredAt is
 // when the daemon's first good snapshot answer retired the address (recordWhole), nil for an
-// address still typed: a retired address is still the project's read source, and a reader tells
-// the two apart by it. It is no member of the routes' answer, whose readers decide what a retired
-// address answers.
+// address still typed (retiredAtColumn): a retired address is still the project's read source, and
+// a reader tells the two apart by it. It is no member of the routes' answer, whose readers decide
+// what a retired address answers.
 type Settings struct {
 	Project   string      `json:"project"`
 	StateURL  string      `json:"state_url"`
@@ -29,9 +29,18 @@ type Settings struct {
 	RetiredAt *time.Time  `json:"-"`
 }
 
+// retiredAtColumn is legion_settings.retired_at as every reader of the retirement reads it, its
+// columns unqualified: when a good snapshot read retired the address, and null for an address
+// still typed. A write of this release clears the column, but a write of the release before it,
+// which serves the same database while a release rolls and after a rollback, moves state_url and
+// updated_at alone, so a retirement counts only where no write of the setting came after it. Each
+// select of a setting or a read source reads the column through it, and retireAddress retires
+// where it is null.
+const retiredAtColumn = `case when retired_at >= updated_at then retired_at end`
+
 // settingsColumns is the legion_settings select list scanSettings reads, in scan order; every
 // query that returns a setting selects exactly this.
-const settingsColumns = `project, state_url, created_by, updated_at, retired_at`
+const settingsColumns = `project, state_url, created_by, updated_at, ` + retiredAtColumn
 
 // ErrNoSettings is "Dispatch reads no Legion daemon of this project" (ReadSourceOf): it has no
 // address, typed or retired, and no good snapshot read of its daemon has been recorded since it
@@ -132,7 +141,7 @@ func readSource(ctx context.Context, db store.Queryer, project string, locked bo
 	err = db.QueryRow(ctx, `
 		select s.state_url, s.retired_at
 		from projects p
-		left join lateral (select state_url, retired_at from legion_settings where project = p.key`+settingLock+`) s on true
+		left join lateral (select state_url, `+retiredAtColumn+` as retired_at from legion_settings where project = p.key`+settingLock+`) s on true
 		where p.key = $1
 	`, project).Scan(&stateURL, &source.RetiredAt)
 	switch {
@@ -164,7 +173,7 @@ func ReadSourceOf(ctx context.Context, db store.Queryer, project string) (ReadSo
 		select s.state_url, s.retired_at,
 			coalesce(s.state_url, '') = '' and exists (select from legion_event_cursors where project = p.key and `+SnapshotRecordedCursor+`)
 		from projects p
-		left join legion_settings s on s.project = p.key
+		left join lateral (select state_url, `+retiredAtColumn+` as retired_at from legion_settings where project = p.key) s on true
 		where p.key = $1
 	`, project).Scan(&stateURL, &source.RetiredAt, &recorded)
 	switch {
@@ -457,11 +466,15 @@ func settingWritten(ctx context.Context, tx pgx.Tx, project, before, stateURL st
 
 // retireAddress retires project's typed address inside tx (retired_at), the transaction of the good
 // snapshot read that retires it (recordWhole), which holds the project's read-source lock alone
-// (lockRecord), and reports whether it retired one: an address a read retired before is left as it
-// is. The row stays, so the address is still the project's identity and its read's fallback
-// (ReadSource).
+// (lockRecord), and reports whether it retired one: an address a read retired since the setting's
+// last write is left as it is (retiredAtColumn). The row stays, so the address is still the
+// project's identity and its read's fallback (ReadSource). The retirement is dated no earlier than
+// that write, so the address reads retired once it reports so: a write of this release that
+// committed while tx waited for the lock dated updated_at after tx's own now().
 func retireAddress(ctx context.Context, tx pgx.Tx, project string) (bool, error) {
-	tag, err := tx.Exec(ctx, `update legion_settings set retired_at = now() where project = $1 and retired_at is null`, project)
+	tag, err := tx.Exec(ctx, `
+		update legion_settings set retired_at = greatest(now(), updated_at) where project = $1 and `+retiredAtColumn+` is null
+	`, project)
 	if err != nil {
 		return false, fmt.Errorf("retire the typed Legion address of %s: %w", project, err)
 	}
@@ -817,9 +830,9 @@ type Current struct {
 //
 // Reported is the daemon's half of what makes an issue a Legion issue (TreeNode), which the Legion
 // board and the metrics both read here, so the two place an issue in one tree. The daemon reports
-// an issue that is in its state, or that Dispatch observed a phase of (dispatch://INFRA-1077's
-// spec, "The top issue of a tree"): an issue with a field whose newest row holds a value, which is
-// the newest good read carrying it or a state event giving it one, or with a `phase` row at all.
+// an issue that is in its state, or that Dispatch observed a phase of: an issue with a field whose
+// newest row holds a value, which is the newest good read carrying it or a state event giving it
+// one, or with a `phase` row at all.
 // Neither a whole read nor a state event writes a first `null`, so a field that has a row was once
 // given a value, and an issue that left the daemon's state keeps its `phase` row, written `null`
 // when it left: it stays a Legion issue, so a child of it climbs through it to the tree above,

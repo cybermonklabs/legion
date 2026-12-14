@@ -3,56 +3,43 @@ package intake
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/subjectforms"
+
+	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// This file holds the daemon's side of Dispatch's snapshot request: the subject Dispatch asks on
-// (stateRequestSubject), the durable that takes the project's requests (stateRequestConsumerConfig),
-// and the loop that reads each request and hands it to the daemon's answer
-// (Consumers.consumeStateRequests, StateRequests). A request is no fact: it applies nothing, moves
-// no Dispatch event position, writes no consumer_positions row and is never given up; the loop
-// acknowledges each one once it is handled.
-
-// stateRequestedSuffix ends the subject of a project's snapshot requests, under the project's
-// family of Dispatch's lane (projectTopicPrefix).
-const stateRequestedSuffix = ".legion_state.requested"
-
-// stateRequestSubject is the subject Dispatch publishes its snapshot requests for project on, the
-// Dispatch project key. It is this module's copy of the contracts' legionStateRequestedSubject
-// (packages/contracts/src/subject.ts), which the daemon cannot import from Envoy;
-// TestTheSnapshotRequestIsTheContracts holds it to the contract's subject fixture. No filter of the
-// Dispatch durable covers it (dispatchConsumerConfig), so only the request durable takes it.
-func stateRequestSubject(project string) string {
-	return projectTopicPrefix + project + stateRequestedSuffix
-}
-
-// StateRequestMaxAge is the age past which the daemon answers no snapshot request: the longest a
-// Dispatch read waits for its answer, from its publish of the request. It is this module's copy of
-// the contracts' LEGION_STATE_REQUEST_MAX_AGE_MS, which TestTheSnapshotRequestIsTheContracts holds
-// to fixtures/legion-state-snapshot.json. The age is measured from the request's requestedAt on
-// the daemon's clock (ConsumerSpec.Now). The daemon's answer also reads it as the latest a part
-// of an answer reaches the stream after it was counted.
-const StateRequestMaxAge = 70 * time.Second
+// This file holds the daemon's side of Dispatch's snapshot request: the durable that takes the
+// project's requests (stateRequestConsumerConfig), on the subject Dispatch asks on
+// (subjectforms.LegionStateRequestedSubject), and the loop that reads each request and hands it to
+// the daemon's answer (Consumers.consumeStateRequests, StateRequests). A request is no fact: it
+// applies nothing, moves no Dispatch event position, writes no consumer_positions row and is never
+// given up; the loop acknowledges each one once it is handled.
 
 // stateRequestInactive is how long the request durable stays on the stream with no daemon pulling
 // from it: the server deletes it after that, as after a rollback to a release that never consumes
-// it, since the daemon's grant creates, reads and acknowledges durables but deletes none.
+// it, since the daemon's grant creates, reads and acknowledges durables but deletes none. A daemon
+// cut off from the server that long finds it gone when it pulls again, and makes it again
+// (Consumers.keepStateRequests).
 const stateRequestInactive = time.Hour
 
 // stateRequestConsumerConfig is the request durable: Dispatch's snapshot requests for the daemon's
 // own project alone, acknowledged one by one, in the window of the other durables, and deleted by
-// the server once no daemon has pulled from it for stateRequestInactive.
+// the server once no daemon has pulled from it for stateRequestInactive. No filter of the Dispatch
+// durable covers its subject (dispatchConsumerConfig), so only this durable takes a request.
 func stateRequestConsumerConfig(spec ConsumerSpec) jetstream.ConsumerConfig {
 	return jetstream.ConsumerConfig{
 		Durable:           stateRequestConsumerName(spec.Project),
-		FilterSubject:     stateRequestSubject(spec.Project),
+		FilterSubject:     subjectforms.LegionStateRequestedSubject(spec.Project),
 		AckPolicy:         jetstream.AckExplicitPolicy,
 		AckWait:           spec.AckWait,
 		InactiveThreshold: stateRequestInactive,
@@ -60,10 +47,11 @@ func stateRequestConsumerConfig(spec ConsumerSpec) jetstream.ConsumerConfig {
 }
 
 // StateRequest is one snapshot request of the daemon's own project that the request durable
-// delivered, from Dispatch, younger than StateRequestMaxAge and not handed on before. ID is the
-// request's id, which every message of its answer names; RequestedAt is when Dispatch published
-// it; Left is how much longer Dispatch waits for the answer, read when the request was delivered:
-// StateRequestMaxAge less the request's age, positive, and at most StateRequestMaxAge.
+// delivered, from Dispatch, younger than the request age (subjectforms.LegionStateRequestMaxAge)
+// and not handed on before. ID is the request's id, which every message of its answer names;
+// RequestedAt is when Dispatch published it; Left is how much longer Dispatch waits for the answer,
+// read when the request was delivered: the request age less the request's age, positive, and at
+// most the request age.
 type StateRequest struct {
 	Project     string
 	ID          string
@@ -143,8 +131,9 @@ type stateRequestReader struct {
 // refuses it logs, each with the delivery's subject and sequences: an envelope or a payload that
 // does not decode, and a request of another project, at warn; an envelope whose source is not
 // `dispatch`, at warn at most once each foreignStateRequestLogEvery, naming how many it did not
-// log since; a request it handed on before, and one whose age reached StateRequestMaxAge, which
-// nobody waits for, at info.
+// log since; a request it handed on before, and one whose age reached the request age
+// (subjectforms.LegionStateRequestMaxAge), which nobody waits for, at info. The age is measured
+// from the request's requestedAt on the daemon's clock (ConsumerSpec.Now).
 func (r *stateRequestReader) read(message jetstream.Msg) (StateRequest, bool) {
 	logger := r.spec.Logger
 	var envelope envoyEnvelope
@@ -178,11 +167,11 @@ func (r *stateRequestReader) read(message jetstream.Msg) (StateRequest, bool) {
 		return StateRequest{}, false
 	}
 	age := r.spec.Now().Sub(payload.RequestedAt)
-	left := min(StateRequestMaxAge-age, StateRequestMaxAge)
+	left := min(subjectforms.LegionStateRequestMaxAge-age, subjectforms.LegionStateRequestMaxAge)
 	if left <= 0 {
 		logMessage(logger, slog.LevelInfo, "intake: a snapshot request older than the request age was dropped: no read waits for its answer", message,
 			"project", payload.Project, "request", payload.RequestID, "requestedAt", payload.RequestedAt.UTC().Format(time.RFC3339Nano),
-			"age", age.String(), "requestAge", StateRequestMaxAge.String())
+			"age", age.String(), "requestAge", subjectforms.LegionStateRequestMaxAge.String())
 		return StateRequest{}, false
 	}
 	if !r.answered.Add(payload.RequestID) {
@@ -194,17 +183,123 @@ func (r *stateRequestReader) read(message jetstream.Msg) (StateRequest, bool) {
 }
 
 // consumeStateRequests works through the request durable's deliveries one at a time, as
-// consumeConsumer works through a fact durable's, until ctx ends (consumeUntilDone): each request
-// read hands on (stateRequestReader.read) goes to answer, under a hold mark of its own, since the
-// loop runs beside the fact consumers (store.ForConcurrentWorker), and every delivery is
-// acknowledged once it is handled, whatever became of it. No delivery is naked or given up: a
-// request that could not be answered is one Dispatch reads again at its next request.
+// consumeConsumer works through a fact durable's, until ctx ends: each request read hands on
+// (stateRequestReader.read) goes to answer, under a hold mark of its own, since the loop runs
+// beside the fact consumers (store.ForConcurrentWorker), and every delivery is acknowledged once it
+// is handled, whatever became of it. No delivery is naked or given up: a request that could not be
+// answered is one Dispatch reads again at its next request.
+//
+// The server can lose the durable while the loop runs. Its inactive threshold deletes it once the
+// daemon has been cut off for stateRequestInactive, and a pull then meets no responder or misses
+// its heartbeats, neither of which ends nats.go's consumption; a delete while a pull waits answers
+// that pull "consumer deleted", which ends it. So the loop hears those errors (stateRequestsMissed)
+// and makes the durable again where it is gone (keepStateRequests), and pulls from it anew, rather
+// than answer no request until the daemon restarts. A consumption that ends for any other reason
+// while ctx runs is an error naming the durable, as consumeUntilDone's is.
 func (c *Consumers) consumeStateRequests(ctx context.Context, answer StateRequests) error {
 	reader := &stateRequestReader{spec: c.spec, answered: NewRecentKeys[string](stateRequestsKept)}
-	return consumeUntilDone(ctx, c.requests, func(message jetstream.Msg) {
+	handle := func(message jetstream.Msg) {
 		if request, ok := reader.read(message); ok {
 			answer.Answer(store.ForConcurrentWorker(ctx), request)
 		}
 		ackMessage(c.spec.Logger, message)
+	}
+	missed := make(chan error, 1)
+	heard := jetstream.ConsumeErrHandler(func(_ jetstream.ConsumeContext, err error) {
+		if stateRequestsMissed(err) {
+			select {
+			case missed <- err:
+			default:
+			}
+		}
 	})
+	consumer := c.requests
+	for {
+		consuming, err := consumer.Consume(handle, jetstream.PullMaxMessages(consumerFetchBatch), heard)
+		if err != nil {
+			return err
+		}
+		next, err := c.watchStateRequests(store.ForConcurrentWorker(ctx), consuming, missed)
+		consuming.Stop()
+		<-consuming.Closed()
+		if next == nil {
+			return err
+		}
+		consumer = next
+	}
+}
+
+// stateRequestsMissed is whether err, which nats.go reports of a pull of the request durable, can
+// mean the server no longer has the durable: a delete answered to a waiting pull, a pull no
+// responder took, or heartbeats that stopped coming.
+func stateRequestsMissed(err error) bool {
+	return errors.Is(err, jetstream.ErrConsumerDeleted) || errors.Is(err, nats.ErrNoResponders) || errors.Is(err, jetstream.ErrNoHeartbeat)
+}
+
+// watchStateRequests waits on consuming, a consumption of the request durable, for missed to hear
+// an error of its pulls (stateRequestsMissed), and then has the durable read or made again
+// (keepStateRequests). It answers the durable to pull from anew once the durable was made again or
+// consuming has ended, and goes on waiting where the durable is still there and consuming runs.
+// It answers nil and nil once ctx ends, and nil and an error naming the durable where consuming
+// ends with no such error heard.
+func (c *Consumers) watchStateRequests(ctx context.Context, consuming jetstream.ConsumeContext, missed <-chan error) (jetstream.Consumer, error) {
+	for {
+		var cause error
+		select {
+		case <-ctx.Done():
+			return nil, nil
+		case cause = <-missed:
+		case <-consuming.Closed():
+			select {
+			case cause = <-missed:
+			default:
+				if ctx.Err() != nil {
+					return nil, nil
+				}
+				return nil, fmt.Errorf("durable consumer %s stopped unexpectedly", stateRequestConsumerName(c.spec.Project))
+			}
+		}
+		consumer, remade, err := c.keepStateRequests(ctx, cause)
+		if err != nil {
+			return nil, nil
+		}
+		select {
+		case <-consuming.Closed():
+			return consumer, nil
+		default:
+			if remade {
+				return consumer, nil
+			}
+		}
+	}
+}
+
+// keepStateRequests is the request durable after its pulls met cause (stateRequestsMissed): the
+// one the server has, or, where the server has none, the durable made again as the boot makes it
+// (openConsumer, stateRequestConsumerConfig), logged at warn with the project, the durable and
+// cause, and remade true. A read or a make that fails is logged and tried again on the backoff
+// until ctx ends, which answers ctx's error.
+func (c *Consumers) keepStateRequests(ctx context.Context, cause error) (consumer jetstream.Consumer, remade bool, err error) {
+	name := stateRequestConsumerName(c.spec.Project)
+	for failures := 0; ; failures++ {
+		consumer, err = c.stream.Consumer(ctx, name)
+		if err == nil {
+			return consumer, false, nil
+		}
+		if errors.Is(err, jetstream.ErrConsumerNotFound) {
+			if consumer, err = openConsumer(ctx, c.js, c.stream, c.pool, c.spec, c.remade, stateRequestConsumerConfig(c.spec)); err == nil {
+				c.spec.Logger.Warn("intake: the snapshot request durable is gone from the server, and is made again",
+					"project", c.spec.Project, "consumer", name, "error", cause)
+				return consumer, true, nil
+			}
+		}
+		if ctx.Err() != nil {
+			return nil, false, ctx.Err()
+		}
+		c.spec.Logger.Warn("intake: the snapshot request durable could not be read or made again; trying again",
+			"project", c.spec.Project, "consumer", name, "attempt", failures+1, "error", err)
+		if err := backoff.Sleep(ctx, backoff.Wait(time.Second, failures)); err != nil {
+			return nil, false, err
+		}
+	}
 }

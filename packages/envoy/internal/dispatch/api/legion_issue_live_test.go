@@ -34,8 +34,8 @@ import (
 // its store; that service level is read on the machine's clock, which is a loaded machine's load
 // as much as the hub's work, so only the rows' twin in the timing lane holds it
 // (TestAnIssuesLegionLiveViewOnTheClock), and every run logs the reading. A view of an issue of a
-// project that names no daemon is never refused: its body says so (configured false) and still
-// moves with the issue's runs and with the setting.
+// project Dispatch reads no daemon of is never refused: its body says so (configured false) and
+// still moves with the issue's runs and with the setting.
 
 // legionIssueSubscription is a subscribe frame's view of one issue's Legion state.
 func legionIssueSubscription(key string) DeliveryLiveView {

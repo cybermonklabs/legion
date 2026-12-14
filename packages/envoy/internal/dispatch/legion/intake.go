@@ -1,7 +1,7 @@
 package legion
 
-// intake.go is Dispatch's intake of each Legion daemon's state events (dispatch://INFRA-3931, the
-// plan's D9). A daemon publishes one message per transaction it committed that moved what
+// intake.go is Dispatch's intake of each Legion daemon's state events. A daemon publishes one
+// message per transaction it committed that moved what
 // Dispatch observes, on notifications.legion.<token>.state: the project, the daemon's run, the
 // first and the last state sequence of the transaction, its commit time and its events (a change
 // of an issue's fields, the admission block, a boot). The intake takes them from one held durable
@@ -90,7 +90,7 @@ const stateSubject = contracts.LegionNoticeTopicPrefix + "*" + contracts.LegionS
 // project's owed read holds one message of the window for as long as stateMaxHolds states. A read
 // waits for its snapshot's parts through this same window, so at most stateMaxReads reads are in
 // flight at once, whatever the number of projects: they hold 136 messages of the window at the
-// most, and stateMaxReads says why the rest leaves room for their parts.
+// most, and stateMaxReads says what else can hold the rest while their parts wait.
 const (
 	stateAckWait       = 2 * time.Minute
 	stateMaxAckPending = 256
@@ -539,8 +539,7 @@ func (in *Intake) takenOver() {
 // made only once in the call.
 func (in *Intake) startingPoint(ctx context.Context, project string, wake, address bool) {
 	var pending *wholeRead
-	filled := false
-	readFilled := false
+	var fill fillGate
 	in.untilDone(ctx, nil, project, func(ctx context.Context) (outcome, error) {
 		source, current, found, err := in.position(ctx, project)
 		if err != nil || !found {
@@ -572,15 +571,14 @@ func (in *Intake) startingPoint(ctx context.Context, project string, wake, addre
 			return outcomeDone, err
 		}
 		read := answer.of(source)
-		if !read.noGap() && !filled && (!readFilled || read.forGap()) {
-			filled = true
+		if fill.beforeRead(read) {
+			fill.skip = true
 			subject := stateSubject
 			if current.streamSubject != nil {
 				subject = *current.streamSubject
 			}
 			result, err := in.fillInPlace(ctx, nil, project, subject, 0)
-			filled = result != fillFilled
-			readFilled = true
+			fill.made(result)
 			return outcomeAgain, err
 		}
 		recorded, err := in.readWhole(ctx, read, &pending)

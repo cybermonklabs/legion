@@ -968,8 +968,9 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Cons
 // consumerFetchBatch of them at a time (jetstream.PullMaxMessages), which is what leaves each
 // message's acknowledgement window to that message's own work; the constant says why. Once ctx
 // ends it stops the consumption, waits for it to close and answers nil; a consumption that closes
-// while ctx runs is an error naming the durable. Every durable's loop runs through it: the fact
-// durables' (consumeConsumer) and the request durable's (consumeStateRequests).
+// while ctx runs is an error naming the durable. Each fact durable's loop runs through it
+// (consumeConsumer); the request durable's loop pulls the same way and also makes its durable again
+// (consumeStateRequests).
 func consumeUntilDone(ctx context.Context, consumer jetstream.Consumer, handle jetstream.MessageHandler) error {
 	consuming, err := consumer.Consume(handle, jetstream.PullMaxMessages(consumerFetchBatch))
 	if err != nil {
@@ -1972,7 +1973,7 @@ func wakeConsumerName(project string) string {
 }
 
 // stateRequestConsumerName is the durable on Dispatch's snapshot requests for project
-// (stateRequestSubject), the fourth durable OpenConsumers opens.
+// (subjectforms.LegionStateRequestedSubject), the fourth durable OpenConsumers opens.
 func stateRequestConsumerName(project string) string {
 	return "legion-go-" + project + "-state-requests"
 }

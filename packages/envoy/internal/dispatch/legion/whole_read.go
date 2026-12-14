@@ -1,7 +1,7 @@
 package legion
 
-// whole_read.go holds the intake's whole read of a daemon's state (dispatch://INFRA-3931, the
-// plan's D9): the reasons a read is made, how soon the next one may be and why a read the daemon
+// whole_read.go holds the intake's whole read of a daemon's state: the reasons a read is made,
+// how soon the next one may be and why a read the daemon
 // answered fails all the same (ReadReason, ReadRetryAfter, the Err values); the read as it is
 // fetched and judged (wholeRead, Intake.fetchWhole, wholeRead.judge; the snapshot over the bus it
 // asks for first is in snapshot.go); its record and its log lines (finishWhole, recordWhole,
@@ -102,7 +102,9 @@ const (
 )
 
 // Why a whole read the daemon answered is a failed read all the same. Each leaves the read owed;
-// all but the first record the read's observations, since the state is the project's own.
+// all but the first record the read's observations, since the state is the project's own, except
+// for a cursor with no stream position, whose retained messages a failed read places nothing
+// against (Intake.replaySnapshot).
 var (
 	// ErrStateOfAnotherProject is a state whose daemon.project is not the setting's project.
 	ErrStateOfAnotherProject = errors.New("the daemon serves another project's state")
@@ -253,6 +255,8 @@ type wholeRead struct {
 	// The snapshot prefix needs its own counter while the durable cursor still identifies the
 	// old run/store; otherwise a retry can confuse restored low counters with old high ones.
 	replaySeq int64
+	// retryOwed is whether a replayed commit owed the read for retry (Intake.replayOne).
+	retryOwed bool
 	// replayFloor advances only over messages the replay recorded, or passed as late rows the
 	// snapshot holds. A moving read's cursor takes the later of it and floor, without changing the
 	// original observation on a record retry.
@@ -267,7 +271,8 @@ type wholeRead struct {
 	transport, request, unaccepted string
 	// late is the wait for the answer to the read's snapshot request where the intake cut the read
 	// short after that request may have reached the stream (fetchSnapshot), which goes on beside the
-	// project's runner (Intake.awaitLate), and nil for every other read.
+	// project's runner (Intake.awaitLate), and nil for every other read but one whose cut came after
+	// the address read in its place had answered, which readWhole records as any read.
 	late *snapshotWait
 }
 
@@ -352,10 +357,12 @@ func (read *wholeRead) judge(state State, err error, project string) {
 // through it, and the intake itself calls readWhole. Its intake is built as NewIntake builds one,
 // with every map, but for the durable and the bus client (newIntake), so its read reads setting's
 // address alone (fetchWhole), as the project's read source, typed or retired as setting says, and
-// reads no stream sequence: a good read it records leaves the cursor no stream position
-// (wholeRead.floor). Its record clears every reason the project's cursor owes as it begins, as the
-// record of a read the read rule makes does (owedRead.clears). It answers readWhole's error, or
-// the error of the cursor it could not read (position).
+// reads no stream sequence of its own: a good read it records sets the cursor's stream position
+// from a floor an earlier read kept (writeReadStart, wholeRead.floor), or keeps the one the cursor
+// had in the same store (cursor.afterRead), and leaves it none otherwise. Its record clears every
+// reason the project's cursor owes as it begins, as the record of a read the read rule makes does
+// (owedRead.clears). It answers readWhole's error, or the error of the cursor it could not read
+// (position).
 func ReadWhole(ctx context.Context, pool *store.Pool, setting Settings, reason string) error {
 	in := newIntake(pool, nil)
 	_, current, _, err := in.position(ctx, setting.Project)
@@ -378,7 +385,8 @@ func ReadWhole(ctx context.Context, pool *store.Pool, setting Settings, reason s
 // daemon.stateSeq, daemon.stateId and daemon.schemaVersion, which takes the cursor back too after a
 // database restore took the daemon's counter back, and to its daemon.stateRun where it serves one
 // (recordWhole). A read that fails, and one fetchWhole judges failed, records a failed legion_reads
-// row naming why, its observations where the state is the project's own, and leaves the read owed.
+// row naming why, its observations where the state is the project's own and the cursor has a
+// stream position (Intake.replaySnapshot), and leaves the read owed.
 // Each read it records is announced on StateChannel and logged at INFO with its reasons
 // (finishWhole, wholeReadLine).
 //
@@ -752,12 +760,16 @@ func recordWhole(ctx context.Context, pool *store.Pool, owed owedRead, read *who
 	if err := writeCursor(ctx, tx, project, next); err != nil {
 		return false, 0, false, fmt.Errorf("set where the Legion events of %s stand: %w", project, err)
 	}
-	if read.failure == nil && !kept && next.streamSeq != nil &&
-		(!current.holdsStore(*read.stateID) || (current.lastSeq != nil && *read.stateSeq < *current.lastSeq)) {
-		// The old-build rollback trigger cannot distinguish an explicit unchanged stream position
-		// from an old writer that omitted it. Restore the verified position under the same lock.
-		if _, err := tx.Exec(ctx, `update legion_event_cursors set stream_seq = $2, stream_subject = $3 where project = $1`,
-			project, next.streamSeq, next.streamSubject); err != nil {
+	if read.failure == nil && !kept && next.streamSeq != nil {
+		// The trigger that serves an earlier build (legion_event_cursors_stream_seq_stale) cannot
+		// tell this write's unchanged stream position from an earlier build's write that names none,
+		// and clears it where the write takes the cursor back or to another store. The read verified
+		// the position, so it writes it again under the same lock, in a statement the trigger does
+		// not run on, wherever the row does not hold it.
+		if _, err := tx.Exec(ctx, `
+			update legion_event_cursors set stream_seq = $2, stream_subject = $3
+			where project = $1 and (stream_seq, stream_subject) is distinct from ($2, $3)
+		`, project, next.streamSeq, next.streamSubject); err != nil {
 			return false, 0, false, err
 		}
 	}

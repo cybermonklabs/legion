@@ -43,33 +43,40 @@ body: |-
   message of the durable's window, and takes them in their order, each as its delivery would: before
   a message past the cursor's next sequence goes to the read rule, when a message past the cap of 16
   has been acknowledged unapplied, and before any read other than an address/schema-only read.
-  A legacy cursor with no stream position scans retained messages from the stream's start, and
-  records each one that something places after its baseline: a message of its run, a message of
-  its store above its sequence whatever the run (a boot at its next sequence among them), a message
+  A legacy cursor with no stream position reads back the retained messages from the stream's start
+  before it records any, and records each one that something places after its baseline: a message
+  of its run, a message of its store above its sequence whatever the run (a boot at its next
+  sequence among them) unless the store's sequence steps down after it, a message
   of the snapshot's store, or of its own above its sequence, stored after the least stream end that
   a read since its baseline last moved read before it asked the daemon (kept on the cursor as
   `read_floor`, so a read cut, stopped or failed before it recorded leaves it to the next), the
   project's first retained message where it is of the
   snapshot's run serving the cursor's store, or, where its last move came by a delivered message
   that has left the stream (its newest `legion_reads` row by id, of kind `events` or a good read,
-  is of kind `events` and under a week old), every retained message. A message of its store at or
-  below its sequence, of another run, is a late publish the baseline holds: it is recorded where a
+  is of kind `events` and under a week old), every retained message. Nothing stored before the last
+  retained message of its run at or below its sequence places the baseline, so the history a
+  restore of the store left in the stream is not recorded as new moves. A message of its store at
+  or below its sequence, of another run, is a late publish the baseline holds: it is recorded where a
   message of the store before it, at or above its sequence, shows the store's sequence went back
   after the baseline; it is unplaced and named on a WARN line where Dispatch sees a restore it
   cannot place (a step down of the store's sequence in the stream, or a snapshot of the store below
   the cursor's sequence) and the cursor's own message at its sequence does not follow it; and it
-  otherwise passes with no WARN. A message nothing places is
-  logged with its project, a reason and its stream range, and the snapshot covers it. Stream
+  otherwise passes with no WARN. Messages nothing places are logged with the project, a reason and
+  each stream range of them, one line per range, right after the commit that gives the cursor its
+  first stream position as well as at the scan's end, and the snapshot covers them. Stream
   failures retry without treating retained messages as absent. A good snapshot
   authorizes replay across missing intervals, including a restored run's lower counter or a
   replaced store: the old cursor's retained suffix and the snapshot's verified prefix, including
   fetch-time arrivals, are recorded separately in stored order before snapshot observations.
-  The old baseline remains identifiable until the snapshot commits. A message of another run of
+  The old baseline remains identifiable until the snapshot commits, and the first replayed commit
+  that keeps it owes the read for retry, so a stop before the snapshot's record leaves a read that
+  records it. A message of another run of
   the cursor's store after the cursor's baseline, or of another run of the snapshot's verified
   store, is recorded where the stream holds it, as its own change, without moving the baseline
   counter, so a replay never moves the stream position past a stored message it neither recorded,
   nor left to a later delivery, nor passed as a late row the snapshot holds. A message of the
-  snapshot's store above the snapshot's sequence, whatever its run, is left to its delivery, and
+  snapshot's store above the snapshot's sequence is left to its delivery, whatever its run, but for
+  one of another run that the store's sequence steps down after, which is recorded in its order; and
   replay scans every state lane where the snapshot is of another store. The snapshot's store is
   recorded even where the cursor marked it as no daemon of the project, a mark the good read
   clears; a store the cursor drops stays

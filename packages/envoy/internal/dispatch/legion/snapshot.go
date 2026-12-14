@@ -44,22 +44,30 @@ const (
 // stateMaxReads is how many whole reads the intake has in flight at once, every project's
 // together (Intake.takeRead); a read past them is a failed read at once, owed again as every
 // failed read is (ErrReadsInFlight, cursor.afterRead). It is what leaves the durable's window room
-// for the parts a read waits for. A read holds its project's runner from its request's publish
-// until its last part, its error, or the address read in its place, and the parts reach it through
-// the same durable, behind every message the stream holds before them. A project with a read in
-// flight holds at most stateMaxWaiting messages waiting on its runner and one message beside it
-// that holds the read after (judgeCrowded, inFlight): 17 of the window's stateMaxAckPending, 256.
-// A read made where no sequence gap stands is cut short once stateKeepWaiting of its project's
-// messages are keyed to its runner and unfinished, the message that made the read among them
-// (Intake.cutCrowded), and the crowded key still takes a message only at stateMaxWaiting, so the
-// bound is the same for it; the late wait for a cut read's answer holds no read in flight and no
-// message (Intake.awaitLate). So the reads in flight hold at most 8 × 17 = 136 messages of the
-// window, whatever the number of projects, and 120 are left. Of those, a project that owes a read
-// and has none in flight holds one message, the one that holds its read (cursor.readFor); every
-// other message is acknowledged once it is applied; and a part is acknowledged as soon as it is
-// handed to its read (deliverPart), so the parts need one free slot at a time. The parts of every
-// read in flight therefore reach it while fewer than 120 projects at once hold a message for a
-// read they owe.
+// for the parts a read waits for. A read is in flight from before its request's publish until its
+// fetch returns, at its last part, its error or the end of the address read in its place
+// (endRead), and holds its project's runner then and after, while it replays and records
+// (Intake.readWhole); the parts reach it through the same durable, behind every message the stream
+// holds before them. A project with a read in flight holds at most stateMaxWaiting messages
+// waiting on its runner and one message beside it that holds the read after (judgeCrowded,
+// inFlight): 17 of the window's stateMaxAckPending, 256. A read made where no sequence gap stands
+// is cut short once stateKeepWaiting of its project's messages are keyed to its runner and
+// unfinished, the message that made the read among them (Intake.cutCrowded), and the crowded key
+// still takes a message only at stateMaxWaiting, so the bound is the same for it; the late wait for
+// a cut read's answer holds no read in flight and no message (Intake.awaitLate). So the reads in
+// flight hold at most 8 × 17 = 136 messages of the window, whatever the number of projects, and
+// 120 are left; a part is acknowledged as soon as it is handed to its read (deliverPart), so the
+// parts need one free slot at a time, and no read in flight holds the slots its parts need.
+// The bound keeps none of those 120 free for the parts, though: every other message holds a slot
+// until it is acknowledged. A project that owes a read and has none in flight holds one, the
+// message that holds its read (cursor.readFor); a runner with messages and no read in flight holds
+// up to 17, as while it replays and records a read whose fetch has returned or while it fills
+// (Intake.fill), and more while the database holds its writes. None of these waits for a part, so
+// each ends and frees its slots, but meanwhile they can take the 120, and the parts then wait: 8
+// projects in a fetch and 8 replaying would hold 16 × 17 = 272 messages, past the window's 256. A
+// read whose part 0 waits past the accept bound reads the project's address in its place, or fails
+// where the project names none, and one whose last part waits past the transfer bound fails, owed
+// again as every failed read is.
 // With fewer than nine projects the bound refuses no read; past that, a take-over that reads every
 // project reads eight at once, and the reads past them fail and are owed.
 const stateMaxReads = 8
@@ -112,9 +120,10 @@ var (
 )
 
 // latePartLine is the log line of a message of a snapshot answer that no read waits for, at INFO,
-// once per project per dropLogEvery (reportEvery): a part that came after its read ended, that a
-// stopped intake left unacknowledged and the take-over delivered again, or a part of an answer to
-// a request this process never made. It is acknowledged, and nothing of it is recorded.
+// once per project per dropLogEvery (reportEvery): a part that came after its read ended, or once
+// its read had expired and read the address in its place (snapshotWait.expire), that a stopped
+// intake left unacknowledged and the take-over delivered again, or a part of an answer to a
+// request this process never made. It is acknowledged, and nothing of it is recorded.
 const latePartLine = "legion intake: a snapshot part no whole read waits for is acknowledged"
 
 // budgetLine is the log line of a read whose daemon answered budget (ErrSnapshotBudget), at WARN,
@@ -218,10 +227,11 @@ type snapshotHead struct {
 
 // snapshotWait is one read waiting for the answer to its snapshot request: the project read.
 // answered is closed at the answer's first message, ended once the answer is whole, refused or
-// given up on (end). Between them it holds, under mu, the run and the store of the answer's first
-// message, the first body part's head, which names the body's length as the read knows it, the
-// body part due next, the gzip of the pieces taken so far and, once ended, the failure, nil for an
-// answer taken whole.
+// given up on (end); a wait that expires with no message of the answer closes neither and takes no
+// message from then on (expire). Between them it holds, under mu, the run and the store of the
+// answer's first message, the first body part's head, which names the body's length as the read
+// knows it, the body part due next, the gzip of the pieces taken so far and, once ended, the
+// failure, nil for an answer taken whole.
 type snapshotWait struct {
 	project         string
 	answered, ended chan struct{}
@@ -241,9 +251,9 @@ func newSnapshotWait(project string) *snapshotWait {
 }
 
 // take hands w message, a message of the answer to w's request, or the reason the message did not
-// decode (undecodable), and reports whether w took it: false once w has ended, so the message is
-// one no read waits for (latePartLine). It runs on the project's snapshot key, which hands the
-// parts of one answer to it one at a time, in the stream's order.
+// decode (undecodable), and reports whether w took it: false once w has ended or expired, so the
+// message is one no read waits for (latePartLine). It runs on the project's snapshot key, which
+// hands the parts of one answer to it one at a time, in the stream's order.
 //
 // The answer's first message, whatever it is, ends the wait for an answer (answered). Part 0
 // accepts the request, and the body parts are then due in order from part 1; an error, first or
@@ -361,6 +371,22 @@ func (w *snapshotWait) giveUp(bound time.Duration) {
 	w.end(fmt.Errorf("%w: %w: %s did not come within %s of part 0", ErrUnavailable, ErrSnapshotIncomplete, due, bound))
 }
 
+// expire ends w's wait for an answer where no message of the answer has come once the accept bound
+// has passed (fetchSnapshot): w takes no message from then on, so each is one no read waits for
+// (latePartLine), and neither answered nor ended closes. It reports whether it expired w, and
+// false, w unchanged, where the answer's first message came first: take and expire decide under
+// w.mu, so a first message that reaches w as the bound passes is either taken, the read then
+// waiting for the answer's end, or one no read waits for.
+func (w *snapshotWait) expire() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.started {
+		return false
+	}
+	w.done = true
+	return true
+}
+
 // end ends w's answer with failure, nil for an answer taken whole, and lets go of the pieces of a
 // failed one. Runs under w.mu, once.
 func (w *snapshotWait) end(failure error) {
@@ -446,21 +472,27 @@ func answeredWith(word string) error {
 //
 // It registers the request's id, so its parts reach it (awaitSnapshot), and publishes the request
 // within the accept bound, which runs from the publish (publishRequest). It then waits, up to that
-// bound, for the answer's first message: none, or a publish the bus refused, reads the address in
-// its place. A publish whose acknowledgement did not come may have reached the stream
-// (errRequestUnacknowledged), so the read waits for an answer to it all the same. Once an answer has
-// come it waits up to the transfer bound for its end, and never reads the address: a daemon that
-// accepted is not one of an earlier release, so its error, a missing part or a slow transfer is
-// a failed read (snapshotWait.giveUp). An answer that is the error budget is logged with the
-// project and the reason (budgetLine). So a read waits the accept bound and then the transfer
-// bound, or RequestTimeout of the address read, at the most: 70 s. A ctx that ends answers its
-// error.
+// bound, for the answer's first message. Where none came, the wait takes no message from then on
+// (snapshotWait.expire), and the read reads the address in its place (unaccepted), as it does
+// where the bus refused the publish; the request is forgotten before the address is read, so an
+// answer that comes meanwhile is one no read waits for, acknowledged and logged as it comes
+// (deliverPart), none of its gzip held. A publish whose acknowledgement did not come may have
+// reached the stream (errRequestUnacknowledged), so the read waits for an answer to it all the
+// same. Once an answer has come it waits up to the transfer bound for its end, and never reads the
+// address: a daemon that accepted is not one of an earlier release, so its error, a missing part or
+// a slow transfer is a failed read (snapshotWait.giveUp). An answer that is the error budget is
+// logged with the project and the reason (budgetLine). So a read waits the accept bound and then
+// the transfer bound, or RequestTimeout of the address read, at the most: 70 s. A ctx that ends
+// answers its error.
 //
 // A ctx the intake cut short (readCut, Intake.cutCrowded) after the request may have reached the
 // stream, published or published with no acknowledgement, and before the answer's state was taken
-// leaves the request registered, its wait handed to read (wholeRead.late): the daemon serves the
-// answer whatever Dispatch does, and the late wait takes it (Intake.awaitLate). Every other return
-// forgets the request.
+// hands its wait to read (wholeRead.late), for the late wait beside the runner (Intake.awaitLate):
+// the daemon serves the answer whatever Dispatch does. A read cut before its wait expired leaves
+// the request registered, and the late wait takes the answer; one cut while the address is read
+// hands a wait that has expired and takes no answer, so the late wait ends as for a request no
+// daemon answered within the accept bound (Intake.unanswered). Every other return forgets the
+// request.
 func (in *Intake) fetchSnapshot(ctx context.Context, source ReadSource, started time.Time, read *wholeRead) (State, error) {
 	read.transport = transportSnapshot
 	if !in.takeRead() {
@@ -500,7 +532,9 @@ func (in *Intake) fetchSnapshot(ctx context.Context, source ReadSource, started 
 		if err := ctx.Err(); err != nil {
 			return State{}, err
 		}
-		return in.unaccepted(ctx, source, read, fmt.Errorf("no daemon accepted the request within %s", in.acceptBound))
+		if wait.expire() {
+			return in.unaccepted(ctx, source, read, fmt.Errorf("no daemon accepted the request within %s", in.acceptBound))
+		}
 	}
 	transfer := time.NewTimer(in.transferBound)
 	defer transfer.Stop()
@@ -521,8 +555,10 @@ func (in *Intake) fetchSnapshot(ctx context.Context, source ReadSource, started 
 
 // unaccepted is the state of a read whose request no daemon accepted, for why: the project's
 // address, typed or retired, read over HTTP (readAddress) where source names one, and otherwise
-// ErrSnapshotNotAccepted naming why.
+// ErrSnapshotNotAccepted naming why. It forgets the request first: no read waits for an answer to
+// it once the address is read in its place (fetchSnapshot).
 func (in *Intake) unaccepted(ctx context.Context, source ReadSource, read *wholeRead, why error) (State, error) {
+	in.forgetSnapshot(read.request)
 	if source.StateURL == "" {
 		return State{}, fmt.Errorf("%w: %w: %v", ErrUnavailable, ErrSnapshotNotAccepted, why)
 	}
@@ -574,10 +610,11 @@ func (in *Intake) publishRequest(ctx context.Context, project, request string, a
 
 // deliverPart takes one message of a snapshot answer on its project's snapshot key
 // (snapshotKey): it hands the message to the read that waits for its request (snapshotWait.take)
-// and acknowledges it. A message no read waits for, its read ended or never made by this process,
-// is acknowledged and logged once per project per dropLogEvery (latePartLine), and nothing of it
-// is recorded. One that does not decode and that no read takes is acknowledged and logged at
-// ERROR, as a state message that does not decode is (deliver).
+// and acknowledges it. A message no read waits for, its read ended, expired with no answer
+// (snapshotWait.expire) or never made by this process, is acknowledged and logged once per project
+// per dropLogEvery (latePartLine), and nothing of it is recorded. One that does not decode and that
+// no read takes is acknowledged and logged at ERROR, as a state message that does not decode is
+// (deliver).
 func (in *Intake) deliverPart(m delivery.HeldMessage) {
 	message, err := decodeSnapshotMessage(m.Envelope, m.Msg.Data)
 	part := message.Snapshot

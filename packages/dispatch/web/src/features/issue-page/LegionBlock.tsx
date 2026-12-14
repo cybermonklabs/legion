@@ -93,8 +93,9 @@ function PlacePart({ part }: { part: LegionPlacePart }): ReactNode {
  * its claim's word, the place and the wait, and the time of the daemon's newest read, or that it
  * failed, with no error text. It holds no list of runs or handoffs and has no fold control.
  *
- * It draws nothing while its first answer is out, and nothing for a project that names no daemon,
- * an issue the daemon does not record, and a `done` issue. A read of its own that failed draws its
+ * It draws nothing while its first answer is out, and nothing for a project Dispatch reads no
+ * daemon of (`configured` false: no address, and no good snapshot read of its daemon recorded), an
+ * issue the daemon does not record, and a `done` issue. A read of its own that failed draws its
  * heading, the panel's error line and Retry, and the block it held, if any, stays above them.
  * Retry subscribes the view again, and once that read lands with the line, hands the focus it held
  * to the heading.
@@ -203,9 +204,9 @@ export function LegionBlock({ issueKey }: { issueKey: string }): ReactNode {
  * Reads the issue's runs again when the runs' revision of its Legion read moves (the plan's D16):
  * a write of a run appends no issue event (`api/steps.go`), so its live view's `runs_revision` is
  * how an open page learns of one. It observes the one query the block observes, so the two hold
- * one subscription, and is drawn only while Details is open, for a project that names no daemon
- * as well, whose answer still carries the revision. The first revision it sees starts no read:
- * Details' opening reads the runs on its own.
+ * one subscription, and is drawn only while Details is open, for a project Dispatch reads no
+ * daemon of as well, whose answer still carries the revision. The first revision it sees starts no
+ * read: Details' opening reads the runs on its own.
  */
 export function LegionRunsFollower({ issueKey }: { issueKey: string }): null {
   const queryClient = useQueryClient();

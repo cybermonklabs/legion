@@ -228,8 +228,8 @@ func seedProject(t *testing.T, database *store.Store, project string) {
 // cursor's identity and the address a read falls back to where no daemon accepts the snapshot
 // request, as none does unless the test starts the rig's responder (answerSnapshots). A retired
 // address is read as a typed one is, but for the read a typed one calls for at its daemon's boot
-// and at each take-over (ReadReasonAddress), so the read rule's tests read their project as they
-// always have. A test of a typed address seeds it with seedTypedProject.
+// and at each take-over (ReadReasonAddress), so the reads a test of the read rule counts are the
+// rule's own. A test of a typed address seeds it with seedTypedProject.
 func seedLegionProject(t *testing.T, database *store.Store, project, daemonURL string) {
 	t.Helper()
 	seedTypedProject(t, database, project, daemonURL)

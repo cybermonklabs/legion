@@ -110,7 +110,8 @@ export function legionStateUrl(raw: string): { readonly url: string; readonly re
 }
 
 /** Each project's Legion daemon, one row per project that names one, and - for a signed-in
- *  person - the field that names one and the Remove that stops reading it.
+ *  person - the field that names one and the Remove that forgets it, after which the project's
+ *  next state change reads its daemon again over the bus.
  *
  *  Its form's groups, in this order: Project, Legion daemon state URL and Save Legion daemon,
  *  three columns from `sm` and one below it; each field shrinks with its column, and a URL longer
@@ -261,8 +262,9 @@ export function LegionDaemonsSection(): ReactNode {
         whose release does not answer that request: Dispatch then reads{" "}
         <code>/legion/v1/state</code> under it, the daemon&apos;s base URL with no path. The address
         leaves this list at the daemon&apos;s first good answer. Removing a project&apos;s daemon
-        forgets it; what was recorded stays, and the record starts again only once the daemon
-        answers over the bus.
+        forgets it, and what was recorded stays: its next state change asks the daemon for its whole
+        state again, and the record starts again at the daemon&apos;s first good answer. A daemon
+        whose release does not answer is read again only once an address is named here.
         {human ? "" : " Sign in to name one."}
       </p>
 

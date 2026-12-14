@@ -1052,8 +1052,7 @@ func LegionStateRequestedSubject(projectKey string) string {
 // which the daemon ignores a request when it reads it, the longest a Dispatch read waits for its
 // answer: the accept bound and then the transfer bound from part 0 to the last part. Generated
 // from LEGION_STATE_SNAPSHOT_ACCEPT_MS and LEGION_STATE_REQUEST_MAX_AGE_MS in packages/contracts;
-// fixtures/legion-state-snapshot.json carries the request age to the daemon's copy, and the daemon
-// keeps no accept bound.
+// the daemon reads both through subjectforms, the transfer bound as their difference.
 const LegionStateSnapshotAccept = 10000 * time.Millisecond
 const LegionStateRequestMaxAge = 70000 * time.Millisecond
 

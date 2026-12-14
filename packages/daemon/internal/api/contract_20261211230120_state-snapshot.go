@@ -20,21 +20,25 @@ package api
 // three shapes of `snapshot`, each naming the request by its `requestId`. Part 0,
 // `{requestId, part: 0}`, accepts the request before the daemon reads its state, and carries no
 // body. Parts 1 to `parts`, `{requestId, part, parts, bytes, seq, gzip}`, carry the body: `gzip` is
-// the standard base64 of one of `parts` consecutive pieces of the gzip of the observed body, so the
-// pieces decoded and joined in part order are that gzip; `bytes` is the length of the body before
-// compression, and `seq` the body's `daemon.stateSeq`, so every state event at or below it is in
-// the body and every event above it follows on the lane. An error, `{requestId, error}`, answers a
-// request the daemon does not serve in place of every part: `busy` while another snapshot of the
-// daemon is in flight, `budget` where the body parts would pass the stream budget below, and
-// otherwise the reason the snapshot failed, in words. No message of the answer carries the state
-// message's `firstSeq`, `seq` or `events` at its top.
+// the standard base64 of one of `parts` consecutive pieces of the gzip of the observed body, so
+// the pieces decoded and joined in part order are that gzip; `bytes` is the length of the body
+// before compression, and `seq` the body's `daemon.stateSeq`, so every state event at or below it
+// is in the body and every event above it follows on the lane. The daemon publishes the body parts
+// only once its state lane has published every state event at or below `seq`. An error,
+// `{requestId, error}`, ends the answer: alone where the daemon answers `busy` while another
+// snapshot of the daemon is in flight; after part 0 where the body parts would pass the stream
+// budget below (`budget`) or the snapshot failed before its first body part; and after the body
+// parts already published where a publish fails part-way. Every error but `busy` and `budget` is
+// the reason the snapshot failed, in words. No message of the answer carries the state message's
+// `firstSeq`, `seq` or `events` at its top.
 //
 // The bounds: Dispatch waits 10 s from the request's publish for part 0, the accept bound
 // (LEGION_STATE_SNAPSHOT_ACCEPT_MS), and then takes the daemon for one that does not answer
-// requests; it waits 60 s from part 0 for the last part, its transfer bound; the daemon ignores a
-// request older than 70 s when it reads it (LEGION_STATE_REQUEST_MAX_AGE_MS), since no Dispatch
-// read waits longer for its answer; a daemon serves one snapshot at a time; each part is one
-// message under the daemon's message bound (stateMessageBound, below the hub's 1 MiB);
+// requests; it waits 60 s from part 0 for the last part, its transfer bound, and the daemon
+// publishes no body part later than 60 s after part 0 nor after the request is 70 s old; the
+// daemon ignores a request older than 70 s when it reads it (LEGION_STATE_REQUEST_MAX_AGE_MS),
+// since no Dispatch read waits longer for its answer; a daemon serves one snapshot at a time; each
+// part is one message under the daemon's message bound (stateMessageBound, below the hub's 1 MiB);
 // the daemon publishes no more than 128 MiB of body parts for its project in any 72 hours, the
 // notification stream's message age, counted in its own store across its restarts; and Dispatch
 // refuses an answer whose `bytes` passes its response limit (64 MiB) before it collects a part.
@@ -53,10 +57,10 @@ package api
 // this entry publishes no snapshot for it; a snapshot part that such a Dispatch reads anyway, in a
 // rolling release or after a rollback, is refused by its state message decode, which finds no
 // sequences, logged and acknowledged, and the state events after it follow its cursor as before.
-// Both bounds are written once in packages/contracts, which generates them into Dispatch's Go, and
-// the request age and the two error words into `fixtures/legion-state-snapshot.json`, which the
-// daemon's copies are held to. The floor does not move: DaemonAPIFloor stays the
-// reviewer-own-clone entry (reviewerOwnCloneContract).
+// Both bounds and the two error words are written once in packages/contracts, which generates
+// them into Dispatch's Go, and the daemon reads them there through the Envoy module's public
+// `subjectforms` package. The floor does not move: DaemonAPIFloor stays the reviewer-own-clone
+// entry (reviewerOwnCloneContract).
 const stateSnapshotContract = 20261211230120
 
 func init() {

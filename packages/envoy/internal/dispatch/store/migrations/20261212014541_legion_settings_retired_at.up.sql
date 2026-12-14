@@ -7,8 +7,10 @@
 -- transaction (legion's recordWhole): retired_at is when. A retired address keeps its row: it is
 -- still the daemon the project's cursor follows (legion_event_cursors.state_url), so retiring it
 -- moves no cursor and resets nothing, and still the address a read falls back to where the daemon
--- was rolled back to a release that answers no snapshot request. A write of the setting
--- (legion.PutSettings) names an address again and clears the column, and a delete
+-- was rolled back to a release that answers no snapshot request. An address is retired only where
+-- retired_at is at or after updated_at (legion's retiredAtColumn), since a write of the setting
+-- names an address again: this release's write (legion.PutSettings) clears the column, and the
+-- release before it, which never names the column, moves updated_at past it. A delete
 -- (legion.DeleteSettings) deletes the row. retired_at is null for an address still typed, which is
 -- every row stored before this migration.
 --

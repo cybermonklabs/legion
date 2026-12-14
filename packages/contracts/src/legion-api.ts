@@ -2285,8 +2285,9 @@ export type LegionStateMessage = z.output<typeof legionStateMessage>;
  * the request's publish to the daemon's part 0 (`legionStateSnapshot`). A daemon of a release that
  * does not answer requests never publishes part 0, so this is how long each whole read of such a
  * daemon waits before Dispatch reads the project's address instead. `scripts/gen-go.ts` emits it
- * into Go as `contracts.LegionStateSnapshotAccept`; the daemon keeps no copy, since only Dispatch
- * waits on it. */
+ * into Go as `contracts.LegionStateSnapshotAccept`, which the daemon reads through the Envoy
+ * module's public `subjectforms` package to end its transfer at Dispatch's transfer bound, the
+ * request age less this. */
 export const LEGION_STATE_SNAPSHOT_ACCEPT_MS = 10_000;
 
 /** The age past which the daemon ignores a snapshot request: one whose `requestedAt` is older than
@@ -2294,22 +2295,21 @@ export const LEGION_STATE_SNAPSHOT_ACCEPT_MS = 10_000;
  * Dispatch read waits for its answer, the accept bound and then Dispatch's transfer bound
  * (`RequestTimeout`, 60 s from part 0 to the last part), so nobody waits for the answer to an older
  * request, such as one published while the daemon restarted, which reaches the new process after
- * its boot. `scripts/gen-go.ts` emits it into Go as `contracts.LegionStateRequestMaxAge`, and into
- * `fixtures/legion-state-snapshot.json` for the daemon's copy. */
+ * its boot. `scripts/gen-go.ts` emits it into Go as `contracts.LegionStateRequestMaxAge`, which the
+ * daemon reads through `subjectforms`. */
 export const LEGION_STATE_REQUEST_MAX_AGE_MS = 70_000;
 
 /** The error of a snapshot answer while another snapshot of the same daemon is in flight: a daemon
  * serves one snapshot at a time. `scripts/gen-go.ts` emits it into Go as
- * `contracts.LegionStateSnapshotBusy`, and into `fixtures/legion-state-snapshot.json` for the
- * daemon's copy. */
+ * `contracts.LegionStateSnapshotBusy`, which the daemon reads through `subjectforms`. */
 export const LEGION_STATE_SNAPSHOT_BUSY = "busy";
 
 /** The error of a snapshot answer whose body parts would take the bytes of the snapshot body parts
  * the daemon published for its project in the last 72 hours past its stream budget, which the
  * daemon alone holds and counts: it publishes no body part in place of that answer. Dispatch logs
  * the project and the reason, keeps the read owed, and reads no address for it.
- * `scripts/gen-go.ts` emits it into Go as `contracts.LegionStateSnapshotBudget`, and into
- * `fixtures/legion-state-snapshot.json` for the daemon's copy. */
+ * `scripts/gen-go.ts` emits it into Go as `contracts.LegionStateSnapshotBudget`, which the daemon
+ * reads through `subjectforms`. */
 export const LEGION_STATE_SNAPSHOT_BUDGET = "budget";
 
 /** The id of one snapshot request: a UUID Dispatch makes for it, which is also the event id of the
@@ -2346,7 +2346,9 @@ const legionStateSnapshotAccept = z.strictObject({
  * a multiple of 4 characters writes those pieces. `bytes` is the length of the body before
  * compression, which a reader can refuse before it collects a part, and `seq` the body's
  * `daemon.stateSeq`: every state event at or below it is in the body, and every event above it
- * follows on the state lane. Every body part carries the same `parts`, `bytes` and `seq`. */
+ * follows on the state lane. The daemon publishes the body parts only once its state lane has
+ * published every state event at or below `seq`. Every body part carries the same `parts`, `bytes`
+ * and `seq`. */
 const legionStateSnapshotBody = z
   .strictObject({
     requestId: legionStateRequestId,
@@ -2361,10 +2363,11 @@ const legionStateSnapshotBody = z
     message: "a body part is numbered from 1 to parts",
   });
 
-/** The one message that answers a request the daemon does not serve, in place of every part:
- * `error` is `LEGION_STATE_SNAPSHOT_BUSY` while another snapshot is in flight,
- * `LEGION_STATE_SNAPSHOT_BUDGET` where the body parts would pass the daemon's stream budget, and
- * otherwise the reason the snapshot failed, in words. */
+/** The message that ends an answer with an error: alone, where the daemon answers
+ * `LEGION_STATE_SNAPSHOT_BUSY` while another snapshot is in flight; after part 0, where the body
+ * parts would pass the daemon's stream budget (`LEGION_STATE_SNAPSHOT_BUDGET`) or the snapshot
+ * failed before its first body part; and after the body parts already published, where a publish
+ * fails part-way. Every `error` but those two words is the reason the snapshot failed, in words. */
 const legionStateSnapshotError = z.strictObject({
   requestId: legionStateRequestId,
   error: nonEmptyString,

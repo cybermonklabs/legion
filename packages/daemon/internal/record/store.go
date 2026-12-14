@@ -7515,6 +7515,24 @@ func (s *Postgres) StatePublication(ctx context.Context, tx pgx.Tx, project stri
 	return published, nil
 }
 
+// StateUnpublished is the lowest sequence of a committed state row of project still in the outbox,
+// one its state lane has neither published nor dropped (internal/daemon's stateEvents and
+// finishRefused delete a row once they have), and false where there is none. It reads the first
+// entry of outbox_state_seq_unique (issue, state_seq) for project, whose predicate its
+// `state_seq is not null` matches, so it reads one row however many are queued.
+func (s *Postgres) StateUnpublished(ctx context.Context, tx pgx.Tx, project string) (int64, bool, error) {
+	var seq int64
+	err := tx.QueryRow(ctx, `select state_seq from outbox where issue = $1 and state_seq is not null order by state_seq limit 1`,
+		project).Scan(&seq)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("read the lowest unpublished state row of %s: %w", project, err)
+	}
+	return seq, true, nil
+}
+
 // StateRowsAfter is every state row still in the outbox that committed in head's transaction
 // (OutboxRow.StateTx) with a sequence above head's, in sequence order: the rows the project's state
 // lane publishes after head, in head's message or, past the message bound, in the next ones

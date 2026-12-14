@@ -79,10 +79,23 @@ func (r *stateRig) seed(t *testing.T, write func(ctx context.Context, tx pgx.Tx,
 }
 
 // serveState serves GET /legion/v1/state over the rig's database through the daemon's own state
-// source (source), at stateURL: view, with the claim store it opens here, the rig's records,
-// project LEGION and its token legion, and the deployment and reports of a daemon that runs
-// nothing filled in. It answers the claim store, which the route reads the claims through.
+// source (stateHandler), at stateURL. It answers the claim store, which the route reads the claims
+// through.
 func (r *stateRig) serveState(t *testing.T, view source) *store.Store {
+	t.Helper()
+	st, handler := r.stateHandler(t, view)
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	r.stateURL, r.stateClient = server.URL, server.Client()
+	return st
+}
+
+// stateHandler is the daemon's API handler over the rig's database, serving GET /legion/v1/state
+// through the daemon's own state source (source): view, with the claim store it opens here, the
+// rig's records, project LEGION and its token legion, and the deployment and reports of a daemon
+// that runs nothing filled in. It answers the claim store, which the route reads the claims
+// through.
+func (r *stateRig) stateHandler(t *testing.T, view source) (*store.Store, http.Handler) {
 	t.Helper()
 	st, err := store.Open(context.Background(), r.pool.Config().ConnString())
 	if err != nil {
@@ -92,10 +105,7 @@ func (r *stateRig) serveState(t *testing.T, view source) *store.Store {
 	view.store, view.records, view.project, view.projectToken = st, r.records, "LEGION", "legion"
 	view.deployment = func([]sandbox.CacheStatus) capabilities.Deployment { return capabilities.Deployment{} }
 	view.reports = func() map[claim.Token]capabilities.Report { return nil }
-	server := httptest.NewServer(api.NewServer("127.0.0.1", 0, api.Options{State: &view, StateTransactions: st.Pool(), Log: quietLogger()}).Handler)
-	t.Cleanup(server.Close)
-	r.stateURL, r.stateClient = server.URL, server.Client()
-	return st
+	return st, api.NewServer("127.0.0.1", 0, api.Options{State: &view, StateTransactions: st.Pool(), Log: quietLogger()}).Handler
 }
 
 // getState is the body GET /legion/v1/state serves now (serveState), which a case expects served.

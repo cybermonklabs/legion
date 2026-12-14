@@ -13,12 +13,11 @@ import (
 // readers in packages/contracts/src/legion-api.ts); this names only the fields Dispatch observes
 // and lets encoding/json ignore every other one, which is what makes the decode loose:
 //
-//   - The route widens (dispatch://INFRA-980 is one such widening: `admission.active` listing
-//     every issue holding a slot, children included, `admission.waiting` ordered by tree root,
-//     `admission.blocked` naming a parent waiting for its children, an `admission.trees` of the
-//     live roots, a `tree` on each issue, and a higher DaemonAPIVersion). A reader that refused
-//     an unknown field would stop reading the day a daemon rolls onto a wider route, so nothing
-//     here uses a strict decode.
+//   - The route widens. One widening lists every issue holding a slot in `admission.active`,
+//     children included, orders `admission.waiting` by tree root, names a parent waiting for its
+//     children in `admission.blocked`, and adds `admission.trees` of the live roots, a `tree` on
+//     each issue and a higher DaemonAPIVersion. A reader that refused an unknown field would stop
+//     reading the day a daemon rolls onto a wider route, so nothing here uses a strict decode.
 //   - Nothing here takes a slot holder for a root: an issue's slot is read from that issue's own
 //     `slot`, never from `admission.active`, and the admission block below is recorded as the
 //     daemon sent it rather than read as a list of roots.
@@ -54,9 +53,9 @@ type Daemon struct {
 	// document that serves none stays apart from one that serves 0.
 	SchemaVersion *int64 `json:"schemaVersion,omitempty"`
 	// StateSeq is the sequence of the newest state event the daemon committed in the snapshot the
-	// document was read from (dispatch://INFRA-3931): every event at or below it is in the
-	// document and none above it is. A pointer, so a daemon that serves none (one without state
-	// events) and one that serves 0 (one that has committed no state event yet) stay apart.
+	// document was read from: every event at or below it is in the document and none above it is.
+	// A pointer, so a daemon that serves none (one without state events) and one that serves 0
+	// (one that has committed no state event yet) stay apart.
 	StateSeq *int64 `json:"stateSeq,omitempty"`
 	// StateID is the id of the store StateSeq is counted in, which the daemon made at the
 	// project's first state event and never changes, and which every state message carries as its
@@ -70,24 +69,24 @@ type Daemon struct {
 }
 
 // Admission is the admission block in the members Dispatch records. Every member is optional and
-// every other field of the block is ignored, so a daemon that grows one (dispatch://INFRA-980's
-// `trees`, which is read here the day a daemon sends it) is recorded, not refused.
+// every other field of the block is ignored, so a daemon that grows one (`trees`, which is read
+// here the day a daemon sends it) is recorded, not refused.
 type Admission struct {
 	// Cap is the deployment's admission cap, the slots the header counts against.
 	Cap *int `json:"cap,omitempty"`
 	// P0Holders is how many of the issues holding a slot are P0 and hold it outside the cap, the
-	// daemon's own count (dispatch://INFRA-5636), which the board's header copies and never
-	// counts itself. It is absent from the state of a daemon before that change and from the body
-	// a daemon serves a caller below that contract, so none stays none here rather than 0.
+	// daemon's own count, which the board's header copies and never counts itself. It is absent
+	// from the state of a daemon without the count and from the body a daemon serves a caller
+	// whose contract predates the count, so none stays none here rather than 0.
 	P0Holders *int `json:"p0Holders,omitempty"`
 	// Active is every issue holding a slot, which a daemon may widen to children as well as
-	// roots (dispatch://INFRA-980). The board counts the slots in use from it, and from each
-	// issue's own `slot` only where a daemon sends no `active`.
+	// roots. The board counts the slots in use from it, and from each issue's own `slot` only
+	// where a daemon sends no `active`.
 	Active []string `json:"active,omitempty"`
 	// Waiting is the waiting line in the daemon's own order, which the board's Queue column shows
 	// without re-sorting.
 	Waiting []string `json:"waiting,omitempty"`
-	// Trees is the live tree roots, where the daemon names them (dispatch://INFRA-980).
+	// Trees is the live tree roots, where the daemon names them.
 	Trees []string `json:"trees,omitempty"`
 	// Blocked is each issue a blocker link holds, with the issues it waits on.
 	Blocked []BlockedIssue `json:"blocked,omitempty"`
@@ -132,8 +131,8 @@ type Issue struct {
 	// StepRole is the role of the step the issue's task runs at PhaseStep, a role the deployment
 	// defines, and of a hold taken from it; absent elsewhere, and from every daemon before it.
 	StepRole string `json:"stepRole,omitempty"`
-	// Tree is the issue's tree root (dispatch://INFRA-980), absent from every daemon before it: a
-	// pointer so "the daemon sent no tree field" and "the daemon named a root" stay apart.
+	// Tree is the issue's tree root, absent from every daemon before it: a pointer so
+	// "the daemon sent no tree field" and "the daemon named a root" stay apart.
 	Tree *string `json:"tree,omitempty"`
 	// Slot is the admission slot the issue holds, absent while it holds none.
 	Slot *Slot `json:"slot,omitempty"`
@@ -170,9 +169,9 @@ const (
 	// metric 2 puts that step's hours on. It is observed on every issue, `null` where the issue
 	// runs no such step, so the role a step left is a change like a phase.
 	FieldStepRole = "step_role"
-	// FieldTree is the issue's tree root as the daemon named it (dispatch://INFRA-980). It is
-	// observed only for an issue carrying one: a daemon that sends none leaves the reader to the
-	// parent chain rather than to a guess.
+	// FieldTree is the issue's tree root as the daemon named it. It is observed only for an
+	// issue carrying one: a daemon that sends none leaves the reader to the parent chain
+	// rather than to a guess.
 	FieldTree = "tree"
 	// FieldAdmission is the daemon's whole admission block, observed once per read under
 	// AdmissionKey rather than on any issue: the waiting line's order, the blockers and the cap
@@ -194,10 +193,10 @@ const (
 // so the board and the metrics read PhaseAwaitingMerge in what the sampler observed of such an
 // earlier daemon. PhaseStep is the phase of a step whose role the deployment defines, of any type
 // its settings name, whose role the daemon reports as the issue's `stepRole`. PhaseAwaitingChildren
-// is a parent that an open Dispatch child of it holds (dispatch://INFRA-3320, R11): no worker of it
-// works, and it keeps no slot. PhaseVerifying is a merged issue whose close waits for the checks of
-// its Verification document: no worker of it works and it keeps no slot either, and unlike `done`
-// it is still in the workflow, so its hours are inside the work time.
+// is a parent that an open Dispatch child of it holds: no worker of it works, and it keeps no
+// slot. PhaseVerifying is a merged issue whose close waits for the checks of its Verification
+// document: no worker of it works and it keeps no slot either, and unlike `done` it is still in
+// the workflow, so its hours are inside the work time.
 const (
 	PhaseAdmitted         = "admitted"
 	PhaseAwaitingPerson   = "awaiting_person"

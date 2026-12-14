@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -1095,55 +1094,6 @@ func TestAMessageOfADroppedStorePastTheStreamPositionEndsWhileAStoreReadIsOwed(t
 	}
 }
 
-// TestALegacyCursorWhoseRunLeftTheStreamCatchesUpOnItsSuccessor: INFRA's cursor is a legacy one,
-// with no stream position, at 50 of the rig's run, and the stream holds none of that run's
-// messages, as after they aged past the stream's 72 hours. The daemon then restarted in the same
-// store as another run: its boot at 51 and its moves at 52 to 54 are retained. Dispatch records
-// each of those moves in order, INFRA-1 stands at its last phase, and the cursor catches up at 54
-// of the new run owing nothing.
-func TestALegacyCursorWhoseRunLeftTheStreamCatchesUpOnItsSuccessor(t *testing.T) {
-	t.Parallel()
-	rig := newIntakeRig(t)
-	daemon := newFakeDaemon(t, daemonState("INFRA", 50, planning("INFRA")))
-	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
-	rig.start()
-	rig.awaitStartingRead("INFRA")
-	rig.stop()
-	successor := func(seq int, event map[string]any) {
-		rig.publishMessage("INFRA", map[string]any{"project": "INFRA", "stateId": rigStateID, "run": otherRun,
-			"firstSeq": seq, "seq": seq, "at": time.Now().UTC(), "events": []map[string]any{event}})
-	}
-	successor(51, booted(51, stateSchema, 2))
-	phases := []string{`"planning"`}
-	for seq := 52; seq <= 54; seq++ {
-		phase := fmt.Sprintf("successor %d", seq)
-		successor(seq, change(seq, "INFRA-1", moved("phase", phase)))
-		phases = append(phases, strconv.Quote(phase))
-	}
-	if _, err := rig.database.Pool.Exec(t.Context(), `update legion_event_cursors
-		set stream_seq = null, stream_subject = null where project = 'INFRA'`); err != nil {
-		t.Fatal(err)
-	}
-	daemon.serves(daemonStateIn("INFRA", 54, inPhase("successor 54"), rigStateID, otherRun))
-	rig.clock.advance(ReadRetryAfter + time.Second)
-	rig.start()
-	if !rig.runUntil(func() bool { return lastSeqOf(t, rig, "INFRA") == 54 && rig.acknowledgedAll() },
-		2*ReadRetryAfter, 30*time.Second) {
-		t.Fatalf("the legacy cursor never caught up on the successor run: %s", cursorOf(t, rig.database, "INFRA"))
-	}
-	rig.drained("INFRA")
-	if got := history(t, rig.database, "INFRA", "INFRA-1", "phase"); !slices.Equal(got, phases) {
-		t.Errorf("INFRA-1's phase history is %v, want %v: each successor move its own change", got, phases)
-	}
-	if got := currentValues(t, rig.database, "INFRA")["INFRA-1/phase"]; got != `"successor 54"` {
-		t.Errorf("INFRA-1 stands at %s, want the successor's last phase", got)
-	}
-	if c := cursorOf(t, rig.database, "INFRA"); c.run == nil || *c.run != otherRun {
-		t.Errorf("INFRA's cursor is %s, want it on the successor run %s", c, otherRun)
-	}
-	requireCaughtUp(t, rig.database, 54)
-}
-
 type interceptedStoredMessages struct {
 	storedMessages
 	next func(context.Context, string, uint64) (bus.StoredMessage, error)
@@ -1195,8 +1145,9 @@ func TestATemporaryStoredMessageFailureRetriesWithoutReadingOverRetainedMoves(t 
 	requireCaughtUp(t, rig.database, 41)
 }
 
-// TestAGoodGapSnapshotReplaysRetainedMovesPastTheMissingSequence: 11 is absent, but 12 and13
-// are retained distinct transitions. Snapshot13 authorizes the hole, not merging those moves.
+// TestAGoodGapSnapshotReplaysRetainedMovesPastTheMissingSequence: the stream never holds 11, but
+// it holds 12 and 13, each a move of its own. The gap read's snapshot at 13 stands in for the
+// missing 11 alone: 12 and 13 are each recorded as their own change, not merged into the snapshot.
 func TestAGoodGapSnapshotReplaysRetainedMovesPastTheMissingSequence(t *testing.T) {
 	t.Parallel()
 	rig := newIntakeRig(t)
@@ -1210,13 +1161,14 @@ func TestAGoodGapSnapshotReplaysRetainedMovesPastTheMissingSequence(t *testing.T
 	want = append(want, rig.publishMoves(12, 13)...)
 	rig.settled()
 	if got := storedRows(t, rig.database, "INFRA"); !slices.Equal(got, want) {
-		t.Errorf("rows across missing11 = %v, want %v", got, want)
+		t.Errorf("rows across the missing 11 = %v, want %v", got, want)
 	}
 	requireCaughtUp(t, rig.database, 13)
 }
 
-// TestASnapshotReplaysMovesCommittedAfterItsPreReadFill: 14 and15 arrive while the daemon
-// holds its answer, after the pre-read fill stopped at missing11. All four moves stay distinct.
+// TestASnapshotReplaysMovesCommittedAfterItsPreReadFill: 14 and 15 reach the stream while the
+// daemon holds its answer to the gap read, after the fill before that read stopped at the missing
+// 11. Each of the four moves, 12 to 15, is recorded as its own change.
 func TestASnapshotReplaysMovesCommittedAfterItsPreReadFill(t *testing.T) {
 	t.Parallel()
 	rig := newIntakeRig(t)
@@ -1239,9 +1191,10 @@ func TestASnapshotReplaysMovesCommittedAfterItsPreReadFill(t *testing.T) {
 	requireCaughtUp(t, rig.database, 15)
 }
 
-// TestAGoodSnapshotRecordsSurvivingSplitPartsAcrossAMissingPart: the first committed part
-// remains held at11, its continuation12 is absent, and13 is a later transaction. Snapshot13
-// completes the authority to record11 before13, rather than deleting the surviving part.
+// TestAGoodSnapshotRecordsSurvivingSplitPartsAcrossAMissingPart: the first part of a transaction
+// the daemon split, at 11, is held; its second part, 12, never reaches the stream, and 13 is a later
+// transaction. The snapshot at 13 lets the read record the held part of 11 before 13, rather than
+// delete it.
 func TestAGoodSnapshotRecordsSurvivingSplitPartsAcrossAMissingPart(t *testing.T) {
 	t.Parallel()
 	rig := newIntakeRig(t)

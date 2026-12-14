@@ -21,18 +21,18 @@ import (
 )
 
 // The read of one issue's Legion state, GET /api/v1/issues/{key}/legion (dispatch://INFRA-4869):
-// whether the issue's project names a daemon, the issue's phase, when Dispatch stored it and
-// whether Dispatch saw it start, each role with a claim and its state, its slot, its place in the
-// daemon's waiting line, what admission.blocked names for it, what it waits on from a person (the
-// daemon's waitingOn under the API's names, dispatch://INFRA-4870's D3), the newest read of the
-// project's daemon, and the runs' revision the live view moves on. The rows read the route over
-// the wire, through dispatchRequest, and decode its body into the structs below rather than the
-// route's own type, so a row holds what a page reads. Each row states its answer as literal values
-// of its own seed, never as the shared per-issue function computes them, so removing the place,
-// the blockers, a role or a member of waiting_on from that function fails the rows that seed them
-// (a-c-read-route's negative control). Each case that is a state of a whole project (no admission
-// row, no read answered, no daemon named, a failed newest read, the full state) has a project of
-// its own, since no two of those hold of one project at one moment.
+// whether Dispatch reads a daemon of the issue's project, the issue's phase, when Dispatch stored
+// it and whether Dispatch saw it start, each role with a claim and its state, its slot, its place
+// in the daemon's waiting line, what admission.blocked names for it, what it waits on from a
+// person (the daemon's waitingOn under the API's names, dispatch://INFRA-4870's D3), the newest
+// read of the project's daemon, and the runs' revision the live view moves on. The rows read the
+// route over the wire, through dispatchRequest, and decode its body into the structs below rather
+// than the route's own type, so a row holds what a page reads. Each row states its answer as
+// literal values of its own seed, never as the shared per-issue function computes them, so
+// removing the place, the blockers, a role or a member of waiting_on from that function fails the
+// rows that seed them (a-c-read-route's negative control). Each case that is a state of a whole
+// project (no admission row, no read answered, no daemon named, a failed newest read, the full
+// state) has a project of its own, since no two of those hold of one project at one moment.
 
 // issueLegionKind is the live view kind of one issue's Legion state by the name a page sends it
 // under (the plan's decision 7). The tests write the wire's word, so they hold the name a page
@@ -40,10 +40,11 @@ import (
 const issueLegionKind = "legion_issue"
 
 // wireLegionIssue is GET /api/v1/issues/{key}/legion's answer as a page decodes it (the plan's
-// decision 1): the issue, its project, whether that project names a daemon, its state or null
-// where the daemon does not record it, the newest read of the project's daemon or null where none
-// was recorded, and the runs' revision. A project that names no daemon is configured false, with
-// a null state and a null read whatever an earlier daemon left, and still the runs' revision.
+// decision 1): the issue, its project, whether Dispatch reads a daemon of that project, its state
+// or null where the daemon does not record it, the newest read of the project's daemon or null
+// where none was recorded, and the runs' revision. A project Dispatch reads no daemon of is
+// configured false, with a null state and a null read whatever an earlier daemon left, and still
+// the runs' revision.
 type wireLegionIssue struct {
 	Issue        string                `json:"issue"`
 	Project      string                `json:"project"`
@@ -244,8 +245,8 @@ const (
 	waitThatNamesNoKind        = `{"ask":"d3c2b1a0-9e8f-4d6c-8b5a-0f1e2d3c4b5a","since":"2026-11-20T05:45:00Z"}`
 )
 
-// requireLegionConfigured requires key's answer to say whether its project names a daemon as want
-// does.
+// requireLegionConfigured requires key's answer to say whether Dispatch reads a daemon of its
+// project as want does.
 func requireLegionConfigured(t *testing.T, key string, answer wireLegionIssue, want bool) {
 	t.Helper()
 	if answer.Configured != want {

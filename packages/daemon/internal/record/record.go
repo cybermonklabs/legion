@@ -5144,6 +5144,9 @@ type Store interface {
 	// state row project's daemon committed, 0 while the project has none, and the store id the
 	// row was made with, empty while there is none.
 	StatePublication(ctx context.Context, tx pgx.Tx, project string) (StatePublication, error)
+	// StateUnpublished is the lowest sequence of a committed state row of project its state lane
+	// has neither published nor dropped, false where there is none.
+	StateUnpublished(ctx context.Context, tx pgx.Tx, project string) (int64, bool, error)
 	Handover(ctx context.Context, tx pgx.Tx, issue string) (*Handover, error)
 	PutHandover(ctx context.Context, tx pgx.Tx, handover Handover) error
 	CancelTreeHandovers(ctx context.Context, tx pgx.Tx, tree string, generation uint64) error

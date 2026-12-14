@@ -13,8 +13,8 @@ import (
 // daemon the sampler has never read holds no observation and, at first, no stored row, and its
 // issues still carry the phase work the event log holds. Every Legion number is read from the
 // stored facts, so the pass computes such a project as it computes one the sampler has read: one
-// row for each issue with Legion phase work. A project that names no daemon and holds neither an
-// observation nor a row is still no work of the loop.
+// row for each issue with Legion phase work. A project Dispatch reads no daemon of, which holds
+// neither an observation nor a row, is still no work of the loop.
 func TestAProjectNamingADaemonTheSamplerNeverReadGetsItsFacts(t *testing.T) {
 	run := newConsumer(t, 2)
 	ctx := t.Context()

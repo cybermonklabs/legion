@@ -401,6 +401,71 @@ func TestTheSnapshotWireTable(t *testing.T) {
 	rig.settled()
 }
 
+// TestAnAnswerThatComesWhileTheAddressIsReadIsOneNoReadWaitsFor: a read whose request no daemon
+// accepts within the accept bound reads the project's address in its place, and no read waits for
+// an answer to that request from then on. INFRA's address is typed, and its daemon answers no
+// snapshot request: the take-over's starting read publishes its request and, once the accept bound
+// has passed with no part 0, reads the address, which the test holds. The request is not
+// registered while the address is read. The daemon's answer then comes, part 0 and two body parts
+// of a snapshot at 30: each part is acknowledged, and they are logged once as parts no whole read
+// waits for, naming the request. Once the address answers, the read records the address's state,
+// a good read at 10 of transport address; nothing of the answer is recorded, the address stays
+// typed, and the request is still not registered.
+//
+// A request left registered through the address read would hand the answer to the read that reads
+// the address: its parts acknowledged with no line, so nothing says the daemon spent its budget on
+// them, and their gzip held until the address answers.
+func TestAnAnswerThatComesWhileTheAddressIsReadIsOneNoReadWaitsFor(t *testing.T) {
+	t.Parallel()
+	rig := newIntakeRig(t)
+	daemon := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
+	release := daemon.holds(t)
+	seedTypedProject(t, rig.database, "INFRA", daemon.URL)
+	daemons := rig.snapshotDaemons()
+	rig.start()
+	daemon.awaitServed(t, "INFRA's starting read to read its address once no daemon accepted its request", 1)
+	requests := daemons.requestsOf("INFRA")
+	if len(requests) != 1 {
+		t.Fatalf("INFRA's daemon was asked %d times, want the starting read's request alone", len(requests))
+	}
+	request := requests[0]
+	if rig.intake.snapshotWaitFor(request.id) != nil {
+		t.Errorf("INFRA's request %s is registered while the address is read in its place, want it forgotten", request.id)
+	}
+
+	body := daemonState("INFRA", 30, inPhase("implementing"))
+	rig.mustPublishSnapshot("INFRA", append([]map[string]any{partZero(request, rigRun)},
+		bodyMessages(request, rigRun, gzipPieces(t, strings.NewReader(body), 2), len(body), 30)...)...)
+	stored := rig.lastStreamSeq()
+	rig.waitFor(10*time.Second, func() bool { return ackedPast(rig, stored) },
+		func() string { return fmt.Sprintf("the answer's parts are not acknowledged: %+v", rig.consumerInfo()) })
+	rig.waitFor(10*time.Second, func() bool { return len(rig.logRecords(latePartLine)) > 0 }, func() string {
+		return fmt.Sprintf("the answer's parts are acknowledged, and none is logged as a part no whole read waits for (request %s)", request.id)
+	})
+	if late := rig.logRecords(latePartLine); len(late) != 1 || late[0]["project"] != "INFRA" || late[0]["request"] != request.id ||
+		late[0]["part"] != "part 0" {
+		t.Errorf("the answer's parts logged %v, want one line naming INFRA, the request %s and its part 0", late, request.id)
+	}
+
+	release()
+	requireWholeRead(t, rig.awaitWholeReadsOf("INFRA", 1)[0], ReadReasonStart, true)
+	if line := rig.wholeReadLinesOf("INFRA", 1)[0]; line["transport"] != transportAddress || line["request"] != request.id ||
+		line["stateSeq"] != float64(10) {
+		t.Errorf("the starting read's line = %v, want transport %s, the request %s and the address's 10", line, transportAddress, request.id)
+	}
+	rig.drained("INFRA")
+	requireLastSeq(t, rig.database, "INFRA", 10)
+	if phase := currentValues(t, rig.database, "INFRA")["INFRA-1/phase"]; phase != `"planning"` {
+		t.Errorf("INFRA-1's phase is %s, want the address's planning: nothing of the answer is recorded", phase)
+	}
+	if retiredAt(t, rig.database, "INFRA") != nil {
+		t.Errorf("INFRA's address is retired, want it typed: the read took the address's state")
+	}
+	if rig.intake.snapshotWaitFor(request.id) != nil {
+		t.Errorf("INFRA's request %s is registered once its read has returned, want it forgotten", request.id)
+	}
+}
+
 // TestABodyLengthItsGzipDoesNotCarryIsNotAllocated: the body length an answer's first body part
 // names is the publisher's word, and any user that may publish on a state lane can name
 // ResponseLimit over a gzip of a few bytes. A read takes an answer whose part 0 accepts and whose

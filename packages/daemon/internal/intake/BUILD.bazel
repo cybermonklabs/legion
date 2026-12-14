@@ -28,6 +28,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/alertline",
+        "//packages/daemon/internal/backoff",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/dispatch",
@@ -47,6 +48,7 @@ go_library(
         "//packages/envoy/subjectforms",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@org_golang_x_sync//errgroup",
     ],
@@ -139,8 +141,6 @@ go_test(
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
         "//packages/contracts:fixtures/approval-readers/events.json",  # keep
         "//packages/contracts:fixtures/daemon-api/state-snapshot-request.json",  # keep
-        "//packages/contracts:fixtures/legion-state-snapshot.json",  # keep
-        "//packages/contracts:fixtures/subject-project.json",  # keep
         "//packages/daemon/internal/dispatch:files_testdata_resolved_any",  # keep
         "//packages/daemon/internal/dispatch:testdata/reviews/prekind-artifact.json",  # keep
         "//packages/envoy:dispatch_listener_go_srcs",  # keep
@@ -184,6 +184,7 @@ go_test(
         "//packages/envoy/lockwaittest",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsversion",
+        "//packages/envoy/subjectforms",
         "//packages/envoy/testnatscallout",
         "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",

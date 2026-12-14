@@ -357,16 +357,15 @@ func requireBReadAMinuteAfterA(t *testing.T, rig *intakeRig, a, b *fakeDaemon, f
 }
 
 // TestTwoWritesOfTheSettingTenSecondsApartStartTheirReadsAMinuteApart: R3 starts the whole reads
-// of one project at least 60 seconds apart, whatever their reasons (read-rule-cases v11, rules 1
-// and 3). A minute after INFRA's take-over read, a write of INFRA's setting naming its daemon A
-// again keeps the cursor and owes the read of the address, which its wake makes at once. Ten
-// seconds later on the intake's clock, a write names a second daemon B. Its starting read is not
-// due, so the write's wake queues the starting point once more for the end of the minute
-// (startLater). B is not read before the intake's clock is a minute past the start of A's second
-// read; it is read then, with no message, and its read starts at least a minute after A's. At
-// d69f92b6, a starting read was always due, so B was read at its write's wake, ten seconds after
-// A. No timer recurs: the intake defers the one call of the second write's wake
-// (intakeClock.deferrals), and that call, which reads B, defers none.
+// of one project at least 60 seconds apart, whatever their reasons. A minute after INFRA's
+// take-over read, a write of INFRA's setting naming its daemon A again keeps the cursor and owes
+// the read of the address, which its wake makes at once. Ten seconds later on the intake's clock, a
+// write names a second daemon B. Its starting read is not due, so the write's wake queues the
+// starting point once more for the end of the minute (startLater). B is not read before the
+// intake's clock is a minute past the start of A's second read; it is read then, with no message,
+// and its read starts at least a minute after A's. A starting read that was always due would read B
+// at its write's wake, ten seconds after A. No timer recurs: the intake defers the one call of the
+// second write's wake (intakeClock.deferrals), and that call, which reads B, defers none.
 //
 // What a write's wake decided is read once the intake has handled the wake (wakeUp, awaitWakes)
 // and a barrier on INFRA's runner has run after the starting point the wake queued there (drained).

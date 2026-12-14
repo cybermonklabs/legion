@@ -131,7 +131,7 @@ func TestAStateOverTheOldCapIsReadWhole(t *testing.T) {
 }
 
 // TestTheStateReadIsBoundedByTheRequestTimeout: the window is the daemon's own bound on the read,
-// sixty seconds (dispatch://INFRA-3931's D9), and New gives it to every client it builds, so a
+// sixty seconds, and New gives it to every client it builds, so a
 // daemon that accepts a connection and never answers ends one whole read rather than holding its
 // project's runner for good. It is also a snapshot read's transfer bound, which follows the accept
 // bound: the two add to the request age past which the daemon drops a request
@@ -316,7 +316,7 @@ func TestANineMiBStateIsReadWhole(t *testing.T) {
 	}
 }
 
-// newFieldsState is a state document as a daemon on dispatch://INFRA-980 serves it: every issue
+// newFieldsState is a state document as a daemon on the wider route serves it: every issue
 // holding a slot in admission.active, children included; waiting ordered by tree root; a blocked
 // parent waiting for its children; a new admission.trees; a new per-issue tree; and a higher
 // contract version. Every one of those is a field this package names nowhere, except tree, which
@@ -351,16 +351,16 @@ const newFieldsState = `{
   "settings": {"concurrency": 4}
 }`
 
-// TestAStateWithTheNewAdmissionFieldsParses: the decode is loose, so a daemon that grows the route
-// under dispatch://INFRA-980 is still read. Nothing here assumes a slot holder is a root: INFRA-2
-// is a child of INFRA-1 and holds slot 1, and its slot is read from its own record.
+// TestAStateWithTheNewAdmissionFieldsParses: the decode is loose, so a daemon that widens the
+// route is still read. Nothing here assumes a slot holder is a root: INFRA-2 is a child of INFRA-1
+// and holds slot 1, and its slot is read from its own record.
 func TestAStateWithTheNewAdmissionFieldsParses(t *testing.T) {
 	t.Parallel()
 	server := stateServer(t, newFieldsState)
 
 	state, bytes, err := New(server.URL).State(t.Context())
 	if err != nil {
-		t.Fatalf("read a state carrying dispatch://INFRA-980's new fields: %v", err)
+		t.Fatalf("read a state carrying the wider route's new fields: %v", err)
 	}
 	if int64(bytes) != int64(len(newFieldsState)) {
 		t.Errorf("bytes = %d, want the %d the daemon sent", bytes, len(newFieldsState))
@@ -407,8 +407,8 @@ func TestAStateFromTodaysDaemonParses(t *testing.T) {
 // contract, which carries `admission.p0Holders` (the daemon's api.contractsFor; the daemon's own
 // row, TestACallerInNoPodStatingNoContractIsServedTheP0Holders, pins that side). The decode keeps
 // the number and the read's admission observation records it, which is what the board's header
-// copies (dispatch://INFRA-5636). A read that stated a contract below the P0 start's entry would
-// be served no number, and every board would give null.
+// copies. A read that stated a contract below the P0 start's entry would be served no number, and
+// every board would give null.
 func TestTheStateReadStatesNoContractAndKeepsP0Holders(t *testing.T) {
 	t.Parallel()
 	const body = `{"admission":{"cap":2,"p0Holders":3,"active":["ACME-1","ACME-2","ACME-3","ACME-4","ACME-5"]},

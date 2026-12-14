@@ -978,8 +978,8 @@ func TestTheBoardHeaderShowsAFailedWholeReadWhileTheReadIsOwed(t *testing.T) {
 	}
 }
 
-// TestTheLegionBoardOfAProjectWithNoDaemonIsRefused: a project that names no daemon has no board,
-// which is what shows no view.
+// TestTheLegionBoardOfAProjectWithNoDaemonIsRefused: a project Dispatch reads no daemon of, one
+// with no address that no good snapshot read recorded, has no board, which is what shows no view.
 func TestTheLegionBoardOfAProjectWithNoDaemonIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)

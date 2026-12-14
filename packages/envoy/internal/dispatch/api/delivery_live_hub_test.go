@@ -3864,8 +3864,9 @@ func TestALegionBoardsSnapshotAndDeltasLandOnItsGET(t *testing.T) {
 	}
 }
 
-// TestALegionBoardOfAProjectWithNoDaemonIsRefusedOnce: a view of a project that names no daemon is
-// told LEGION_NOT_CONFIGURED once and stays open, as a delivery view with no settings is.
+// TestALegionBoardOfAProjectWithNoDaemonIsRefusedOnce: a view of a project Dispatch reads no
+// daemon of is told LEGION_NOT_CONFIGURED once and stays open, as a delivery view with no
+// settings is.
 func TestALegionBoardOfAProjectWithNoDaemonIsRefusedOnce(t *testing.T) {
 	t.Parallel()
 	rig := newStillHubRig(t, nil)

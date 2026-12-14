@@ -1733,10 +1733,11 @@ func TestAGapTheStreamNoLongerHoldsMakesOneWholeRead(t *testing.T) {
 // daemon's clock can run ahead of Dispatch's. A whole read made after such events is the newer
 // state all the same, so each row it writes, a `null` for a field it no longer carries included,
 // lands after the field's newest row, and legion_current (what ReadCurrent answers) holds the
-// read's values rather than the older events'. Every row the read writes is at one moment, 1 µs
-// after the project's newest row, though some of its fields have older newest rows than others:
-// that one moment is how the metrics tell an issue a read dropped from a slot released (metrics'
-// slotSpans). The read's own legion_reads row keeps the read's time.
+// read's values rather than the older events'. The gap's read first records the retained message
+// past the gap, at its commit time. Every row its snapshot then writes is at one moment, 1 µs after
+// the project's newest row, that message's, though some of its fields have older newest rows than
+// others: that one moment is how the metrics tell an issue a read dropped from a slot released
+// (metrics' slotSpans). The read's own legion_reads row keeps the read's time.
 func TestAWholeReadAfterEventsAheadOfDispatchsClockIsTheNewestState(t *testing.T) {
 	t.Parallel()
 	rig := newIntakeRig(t)
@@ -1801,8 +1802,9 @@ func TestAWholeReadAfterEventsAheadOfDispatchsClockIsTheNewestState(t *testing.T
 	}
 	phaseAt := written["INFRA-1/phase"]
 	plannerAt, architectAt := written["INFRA-1/claim.planner"], written["INFRA-1/claim.architect"]
-	if !phaseAt.After(latest) || !plannerAt.After(phaseAt) || !architectAt.Equal(plannerAt) {
-		t.Errorf("recovery times = %v, want the retained phase after earlier events and both snapshot corrections together after it", written)
+	if committed := latest.Add(time.Second); !phaseAt.Equal(committed) || !plannerAt.Equal(phaseAt.Add(time.Microsecond)) || !architectAt.Equal(plannerAt) {
+		t.Errorf("recovery times = %v, want the retained phase at its message's commit time %s and both snapshot corrections together 1 µs after it",
+			written, committed.Format(time.RFC3339Nano))
 	}
 }
 
@@ -3135,8 +3137,9 @@ func TestAMessageTheDatabaseRefusesForGoodIsFinishedAndReadsItsProjectWhole(t *t
 	rig.publish("INFRA", change(11, "INFRA-1", moved("phase", "awaiting_person"),
 		moved("waitingOn", json.RawMessage(`{"kind":"ask","detail":"\ud800"}`))))
 	rig.publish("LINUX", change(21, "LINUX-1", moved("phase", "implementing")))
-	// The daemon still serves state11, so commit12 only after that read; a pre-read fill
-	// now consumes every event already published before fetching the daemon's state.
+	// The daemon still serves its state at 11, so 12 is published only after the refused message's
+	// read: before it fetches the daemon's state, the read takes every message the stream holds,
+	// and 12 would be among them, ahead of a state that lacks it.
 	rig.awaitWholeReadsOf("INFRA", 2)
 	rig.publish("INFRA", change(12, "INFRA-1", moved("phase", "implementing")))
 	rig.settled()

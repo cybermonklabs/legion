@@ -1,6 +1,6 @@
 package legion
 
-// state_message.go holds the state message of a daemon's state lane (dispatch://INFRA-3931): the
+// state_message.go holds the state message of a daemon's state lane: the
 // message and the events in it (stateMessage, stateEvent, stateChange), its decoding and the
 // checks that reject a message (decodeStateMessage, decodeEvents, changeObservation), what a
 // message says of the position it is judged on (standsAt, stateMessage.unfollowed, boots,

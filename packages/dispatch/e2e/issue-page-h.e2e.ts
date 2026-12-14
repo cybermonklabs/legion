@@ -2354,10 +2354,10 @@ const KIND_MARKUP = '<b data-wait-markup="kind">ask</b>';
 // it may draw and the members it draws as text, "Past review", "Not started", "Held" with no place
 // word with and without a slot, an answered wait's place in line, a phase with none of these, no
 // role in a turn, a failed read, "since before", the page's own read failing with its Retry, and
-// no block for a `done` issue and for a project that names no daemon. The row reads Details on
-// Conversation: Dashboard, the issue's first tab, holds a subscription of the issue's Legion state
-// of its own (`DashboardTab.tsx`), so there Details shut still holds one, and the page's own read
-// failing would never reach the block that opens again.
+// no block for a `done` issue and for a project Dispatch reads no daemon of. The row reads Details
+// on Conversation: Dashboard, the issue's first tab, holds a subscription of the issue's Legion
+// state of its own (`DashboardTab.tsx`), so there Details shut still holds one, and the page's own
+// read failing would never reach the block that opens again.
 test("the Legion block names the place, the wait and a failed read in each state", async ({
   browser,
 }) => {
@@ -2577,7 +2577,7 @@ test("the Legion block names the place, the wait and a failed read in each state
       thenATime(`${PHASE_WORDS.steps.planning} ${LEGION.since_before}`)
     );
 
-    // A project that names no daemon: its read answers, and no block is drawn.
+    // A project Dispatch reads no daemon of: its read answers, and no block is drawn.
     await gotoIssue(page, `/issues/${quiet}/conversation`);
     await openDetails(page);
     await expect

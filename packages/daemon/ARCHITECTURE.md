@@ -216,6 +216,22 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 - Role-lane delivery failures are liveness information for the daemon, not a worker's recovery task.
   Its outbox keeps and retries a notice when the listener reports `no_holder`, `holder_lapsed` or `delivery_failed`; the supervisor resumes a released claim on its next wake (`internal/daemon/notice_exceptions.go`, `internal/supervise`).
 
+## State lane and snapshot answers
+
+- The daemon publishes the state events of each committed transaction on its project's state lane, `notifications.legion.<token>.state`, in sequence order, through the outbox's one state lane (`record.LaneState`, `stateEvents` in `internal/daemon/outbox.go`).
+  A row the listener refuses for good is dropped and logged, and Dispatch's next whole read of the project covers the gap it leaves.
+
+- `internal/intake/state_requests.go` reads Dispatch's snapshot requests from a durable of their own, `legion-go-<project>-state-requests`, beside the fact durables, and hands each to the daemon's answer: a request is no fact and moves no event position.
+  The server deletes that durable after an hour in which no daemon pulled from it, and a daemon that finds it gone while it runs makes it again and logs it.
+
+- `internal/daemon/state_snapshot.go` answers a request with part 0 at once, and then with the body of `GET /legion/v1/state?view=observed`, read through the daemon's own API handler, gzipped and cut into parts under the state lane's message bound.
+  It publishes the body parts only once the state lane has published every state row at or below the body's `daemon.stateSeq` (`awaitStateLane` in `internal/daemon/outbox.go`), so no snapshot reaches the stream ahead of a move it covers, and it publishes none after Dispatch's transfer bound.
+  An error ends an answer the daemon does not serve or that fails.
+
+- The stream budget's ledger is the store's `state_snapshot_parts` table (`internal/store/state_snapshot_parts.go`): it counts the bytes of the body parts the daemon published for its project in the last 72 hours, across restarts, and an answer whose parts would take the count past 128 MiB is the error `budget`, with no body part.
+
+- The request's subject, the request age, Dispatch's accept bound and the two error words are written once in `packages/contracts`, and the daemon reads them through the Envoy module's public `subjectforms` package, which re-exports the generated contracts.
+
 ## Component notes
 
 The notes in `.dispatch/architecture/` at the repository root that describe this module:

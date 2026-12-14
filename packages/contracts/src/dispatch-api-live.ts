@@ -24,8 +24,9 @@ export type DeliveryLiveWindow =
  *  and `project` is all `GET /api/v1/projects/{key}/legion/board` reads. Its snapshot and deltas
  *  carry a `LegionBoardResponse`. A legion_issue view names one issue and nothing else, which is
  *  all `GET /api/v1/issues/{key}/legion` reads, and its snapshot and deltas carry a
- *  `LegionIssueResponse`. It is never refused for a project that names no daemon: its body says
- *  `configured` false. Its one refusal is `NOT_FOUND`, for a key Dispatch holds no issue of. */
+ *  `LegionIssueResponse`. It is never refused for a project Dispatch reads no daemon of (no address,
+ *  and no good snapshot read of its daemon recorded): its body says `configured` false. Its one
+ *  refusal is `NOT_FOUND`, for a key Dispatch holds no issue of. */
 export type DeliveryLiveView =
   | { readonly kind: "timeline"; readonly window: DeliveryLiveWindow; readonly query: string }
   | { readonly kind: "measures"; readonly window: DeliveryLiveWindow; readonly query: string }

@@ -579,7 +579,7 @@ func (h *deliveryHub) onNotify(g *hubGeneration, channel, payload string) {
 // announces every whole read, failed or not: the header and an issue's
 // read carry the read itself, so a view whose daemon stopped answering moves as surely as one
 // whose issues did. A setting's write moves every such view too: the board appears or is refused,
-// and an issue's view says whether the project names a daemon (configured).
+// and an issue's view says whether Dispatch reads a daemon of the project (configured).
 func (h *deliveryHub) dirtyLegionProject(g *hubGeneration, project string) {
 	now := h.clock.Now()
 	h.mu.Lock()

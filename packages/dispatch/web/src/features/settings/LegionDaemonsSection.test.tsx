@@ -138,12 +138,22 @@ test("a deployment where no project names a daemon says so", async () => {
 
 // The section says when Dispatch reads a daemon's whole state: to start the project's record or to
 // check it, and not on a timer (the Legion state intake, packages/envoy/cmd/dispatch/README.md).
-test("the section says Dispatch reads a daemon whole only to start or check its record", async () => {
+// It says what a Remove leaves as the server does it (`DELETE .../legion/daemon`,
+// packages/envoy/internal/dispatch/api/settings_legion.go): the project's next state change makes
+// a read over the bus, the record starts again at the daemon's first good answer, which a `busy`
+// or `budget` answer is not, and a daemon whose release answers no request needs an address named
+// again, whose read starts the record.
+test("the section says Dispatch reads a daemon whole only to start or check its record, and what a Remove leaves", async () => {
   const section = await renderSection(legionServer([]));
 
   expect(
     await section.findByText(
       /Dispatch reads the daemon's whole state only to start that record or to check what it recorded; it does not poll the daemon on a timer\./
+    )
+  ).toBeDefined();
+  expect(
+    section.getByText(
+      /Removing a project's daemon forgets it, and what was recorded stays: its next state change asks the daemon for its whole state again, and the record starts again at the daemon's first good answer\. A daemon whose release does not answer is read again only once an address is named here\./
     )
   ).toBeDefined();
 });

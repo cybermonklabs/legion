@@ -23,24 +23,43 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// read_rule_model_test.go is a seeded random test of the read rule of the Legion state intake
-// (dispatch://INFRA-3931, the spec's R3; the cases of the rule are the issue's document
-// read-rule-cases.md). Each seed draws one sequence of steps over the kinds of input the cases
-// name, runs it on the package's intake rig with real NATS and real Postgres, keeps a model of
-// each fake daemon's true state beside the rig, and checks four invariants of R3 as it goes and
-// once the inputs stop.
+// read_rule_model_test.go is a seeded random test of the read rule of the Legion state intake.
+// Each seed draws one sequence of steps over the kinds of input the rule's cases name, runs it on
+// the package's intake rig with real NATS and real Postgres, keeps a model of each fake daemon's
+// true state beside the rig, and checks four invariants of the rule as it goes and once the
+// inputs stop.
 
 // readRuleRow is one sequence the test runs: the seed its steps are drawn from, how many steps it
 // draws, whether it draws the compound steps of a held starting read too (heldStarts,
 // heldStartStep), from a second stream of the seed, and whether it draws the steps of the
 // project's read source (sources, sourceStep), from a third, so a row that leaves either off draws
-// the steps it drew before those steps were added.
+// the steps it drew before those steps were added. meets is each case of the read source the
+// sequence must meet, which fails it where it misses one (checkSourceCases).
 type readRuleRow struct {
 	seed       uint64
 	steps      int
 	heldStarts bool
 	sources    bool
+	meets      sourceCase
 }
+
+// sourceCase is a set of the cases of the read source a sequence meets (checkSourceCases), one bit
+// each: a seed meets them only by its draws, so a row names the ones its seed meets and the test
+// holds the seed to them.
+type sourceCase uint8
+
+const (
+	// snapshotRead is a good whole read that took its snapshot over the bus.
+	snapshotRead sourceCase = 1 << iota
+	// addressInPlace is a whole read no daemon accepted, which read the address in its place.
+	addressInPlace
+	// addressRetired is the retirement of an address a write typed (retiredLine).
+	addressRetired
+	// recordedDeleted is a delete of the setting while a snapshot recorded INFRA.
+	recordedDeleted
+	// recordedWritten is a write of the setting while a snapshot recorded INFRA.
+	recordedWritten
+)
 
 // readRuleRows is what the test runs with no variable set. Six rows are seeds that failed at
 // 7b1ad653, each cut to the fewest steps that still failed there and that pass with the rule as it
@@ -97,15 +116,20 @@ type readRuleRow struct {
 //
 // Seeds 2 and 3 (40 steps each, sources on) draw the read source's steps (sourceStep): the
 // project's daemon takes the release that answers the snapshot request or rolls back from it, each
-// with a boot, and the setting is deleted. Each meets a snapshot answer, a read no daemon accepts
-// that reads the address in its place, the retirement of an address a write typed, a delete of a
-// project recorded from a snapshot and a write onto one. Every other row leaves sources off, and
-// each seed a variable names turns them on.
+// with a boot, and the setting is deleted. Both meet a read no daemon accepts that reads the
+// address in its place, and seed 3 a good read of a snapshot, a delete of the setting while a
+// snapshot records the project and a write of the setting then. Each row names the cases its seed
+// meets (meets), and a seed that misses one fails. Which reads a seed's steps meet turns on the wall
+// clock too, since the intake's clock moves with it: neither seed meets the retirement of an
+// address a write typed on every run, so no row names it; TestABusAnswerRetiresTheAddressAndKeepsTheCursor
+// and TestABootOfAProjectWithATypedAddressReadsItOnce hold it. Every other row leaves sources off,
+// and each seed a variable names turns them on.
 var readRuleRows = []readRuleRow{
 	{seed: 7, steps: 5}, {seed: 18, steps: 7}, {seed: 36, steps: 24}, {seed: 29, steps: 25},
 	{seed: 12, steps: 27}, {seed: 5, steps: 40}, {seed: 8, steps: 40}, {seed: 37, steps: 40},
 	{seed: 1030, steps: 120}, {seed: 1, steps: 30, heldStarts: true},
-	{seed: 2, steps: 40, sources: true}, {seed: 3, steps: 40, sources: true},
+	{seed: 2, steps: 40, sources: true, meets: addressInPlace},
+	{seed: 3, steps: 40, sources: true, meets: snapshotRead | addressInPlace | recordedDeleted | recordedWritten},
 }
 
 // readRuleDefaultSteps is how many steps a seed named by LEGION_READ_RULE_SEED or
@@ -176,9 +200,8 @@ var readRuleInvariants = map[int]string{
 //     drawn from a second stream of the seed (heldStartStep), each one step in 16: a delete of the
 //     setting and a write of the same URL, twice, the second pair once the intake is idle after the
 //     first's wake, and a message of the setting's daemon, which then holds the starting read where
-//     the cursor follows no daemon and that read is not due (read-rule-cases state S0h); then a
-//     third write of the same URL (row 6.1b), or the intake's clock moving past the minute and a
-//     take-over (row 7.5);
+//     the cursor follows no daemon and that read is not due; then a third write of the same URL, or
+//     the intake's clock moving past the minute and a take-over;
 //   - where the row turns sources on, which every seed a variable names does, three steps of the
 //     project's read source drawn from a third stream of the seed (sourceStep), each one step in
 //     16: the project's daemon takes the release that answers the snapshot request, or rolls back
@@ -343,36 +366,41 @@ type modelDaemon struct {
 // steps off. addressed is whether INFRA has an address, typed or retired, which a delete takes and
 // a write gives; where it has none its source is the bus. answering is the daemon the rig's
 // responder answers INFRA's snapshot requests as (snapshotOfModel): the setting's daemon, the
-// project's daemon whether or not an address names it. valuesRead (the newest observation of
-// INFRA-1's phase checked), handBacks and lastRead (the newest whole read of INFRA checked, nil
-// before the first) are what checkValues, checkHandBacks and checkReadsApart carry from one step to
-// the next, so each reads only what the steps since added.
+// project's daemon whether or not an address names it. meets is the row's, and
+// snapshotDeletes and snapshotWrites count the deletes and the writes of INFRA's setting made while
+// a snapshot recorded the project (recordedFromSnapshot), which checkSourceCases reads. valuesRead
+// (the newest observation of INFRA-1's phase checked), handBacks and lastRead (the newest whole
+// read of INFRA checked, nil before the first) are what checkValues, checkHandBacks and
+// checkReadsApart carry from one step to the next, so each reads only what the steps since added.
 type readRuleModel struct {
 	t          *testing.T
 	rig        *intakeRig
 	random     *rand.Rand
 	heldRandom *rand.Rand
 	// sourceRandom, addressed and answering are the read source's (sourceStep).
-	sourceRandom *rand.Rand
-	addressed    bool
-	answering    atomic.Pointer[modelDaemon]
-	seed         uint64
-	total        int
-	steps        []string
-	took         []time.Duration
-	failed       bool
-	stores       []*modelStore
-	foreign      []*modelStore
-	daemons      []*modelDaemon
-	setting      *modelDaemon
-	old          *modelDaemon
-	behind       map[*modelStore]bool
-	values       map[string]*modelStore
-	commits      int
-	runs         int
-	valuesRead   int64
-	handBacks    handBackLog
-	lastRead     *readRuleRead
+	sourceRandom    *rand.Rand
+	addressed       bool
+	answering       atomic.Pointer[modelDaemon]
+	meets           sourceCase
+	snapshotDeletes int
+	snapshotWrites  int
+	seed            uint64
+	total           int
+	steps           []string
+	took            []time.Duration
+	failed          bool
+	stores          []*modelStore
+	foreign         []*modelStore
+	daemons         []*modelDaemon
+	setting         *modelDaemon
+	old             *modelDaemon
+	behind          map[*modelStore]bool
+	values          map[string]*modelStore
+	commits         int
+	runs            int
+	valuesRead      int64
+	handBacks       handBackLog
+	lastRead        *readRuleRead
 }
 
 // handBackLog is what checkHandBacks has read of the rig's log so far (read, in bytes, complete
@@ -397,7 +425,7 @@ func newReadRuleModel(t *testing.T, row readRuleRow) *readRuleModel {
 	seed := row.seed
 	m := &readRuleModel{
 		t: t, seed: seed, total: row.steps, random: rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15)),
-		behind: map[*modelStore]bool{}, values: map[string]*modelStore{}, addressed: true,
+		behind: map[*modelStore]bool{}, values: map[string]*modelStore{}, addressed: true, meets: row.meets,
 		handBacks: handBackLog{last: map[uint64]float64{}, lastAt: map[uint64]time.Time{}, ended: map[uint64]bool{}},
 	}
 	if row.heldStarts {
@@ -549,8 +577,12 @@ func (m *readRuleModel) publishMalformed(s *modelStore, events []map[string]any)
 // write writes INFRA's setting naming d's URL and signals the write's wake (intakeRig.wakeUp),
 // unless a wake is signalled already, which reads the settings as they stand once it is heard. The
 // rig counts the wake, so the rig is quiet only once the intake has handled it. INFRA has an address
-// from the write on, typed, and d is the daemon that answers its snapshot requests.
+// from the write on, typed, and d is the daemon that answers its snapshot requests. A write onto the
+// project while a snapshot records it counts in snapshotWrites.
 func (m *readRuleModel) write(d *modelDaemon) {
+	if m.recordedFromSnapshot() {
+		m.snapshotWrites++
+	}
 	if _, err := PutSettings(m.t.Context(), m.rig.database.Pool, "INFRA", d.fake.URL, model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
 		m.t.Fatalf("write INFRA's setting naming %s: %v", d.name, err)
 	}
@@ -561,6 +593,13 @@ func (m *readRuleModel) write(d *modelDaemon) {
 	d.named, m.setting, m.behind[d.store] = true, d, true
 	m.addressed = true
 	m.answering.Store(d)
+}
+
+// recordedFromSnapshot reports whether a snapshot records INFRA: its cursor follows the bus
+// (BusIdentity), with no address, and holds the store a good snapshot read gave it.
+func (m *readRuleModel) recordedFromSnapshot() bool {
+	c := cursorOf(m.t, m.rig.database, "INFRA")
+	return c.stateURL == BusIdentity && c.stateID != nil
 }
 
 // earlier is a daemon the setting named before that is not behind its URL now, nil for none.
@@ -1150,14 +1189,22 @@ func (m *readRuleModel) releaseStep(answers bool) {
 // deleteStep: a delete of INFRA's setting forgets the project's daemon (DeleteSettings), and signals
 // the write's wake: INFRA has no address from then on, and its source is the bus, which the
 // setting's daemon answers where its release answers the snapshot request. A delete of a project
-// with no address forgets the daemon a snapshot recorded, where one did.
+// with no address forgets the daemon a snapshot recorded, where one did, and counts in
+// snapshotDeletes.
 func (m *readRuleModel) deleteStep() {
+	recorded := m.recordedFromSnapshot()
+	if recorded {
+		m.snapshotDeletes++
+	}
 	deleted, err := DeleteSettings(m.t.Context(), m.rig.database.Pool, "INFRA")
 	if err != nil {
 		m.t.Fatalf("delete INFRA's setting: %v", err)
 	}
 	what := "an address"
-	if !m.addressed {
+	switch {
+	case recorded:
+		what = "no address, a snapshot recording it"
+	case !m.addressed:
 		what = "no address"
 	}
 	m.record("delete of INFRA's setting, which has %s: forgot %t; %s's daemon answers on the bus where its release answers", what, deleted, m.setting.name)
@@ -1237,7 +1284,8 @@ func (d *fakeDaemon) snapshot() (body string, status int, held chan struct{}, ok
 // and 4 hold over the whole sequence. Each wait for the ack floor moves the intake's clock on to each
 // deadline armed on it once the rig is quiet (runUntil), within readRuleSettle, and then
 // readRuleFloor after the take-over, of such moves and of real time: a message parked past those
-// moves is not brought back by them.
+// moves is not brought back by them. The sequence must have met each case of the read source its
+// row names (checkSourceCases).
 func (m *readRuleModel) finish() {
 	d, s := m.setting, m.setting.store
 	index := m.total
@@ -1282,13 +1330,59 @@ func (m *readRuleModel) finish() {
 	for _, line := range m.rig.logRecords(wholeReadLine) {
 		transports[fmt.Sprint(line["transport"])]++
 	}
-	m.t.Logf("seed %d: INFRA caught up %s after the inputs stopped, and the durable acknowledged its last message %s after that; %d whole reads (%d of a snapshot, %d of the address), %d retirements of a typed address, %d hand-backs, %d at the most of one message, %d released after %d",
+	met := m.sourceCasesMet()
+	m.t.Logf("seed %d: INFRA caught up %s after the inputs stopped, and the durable acknowledged its last message %s after that; %d whole reads (%d of a snapshot, %d good; %d of the address, %d where no daemon accepted the request), %d retirements of a typed address, %d deletes and %d writes of the setting while a snapshot recorded INFRA, %d hand-backs, %d at the most of one message, %d released after %d",
 		m.seed, caughtUp.Round(time.Millisecond), (time.Since(ended) - caughtUp).Round(time.Millisecond), len(m.reads(0)),
-		transports[transportSnapshot], transports[transportAddress], len(m.rig.logRecords(retiredLine)),
-		len(m.rig.logRecords(heldLine)), mostHandBacks, len(m.rig.logRecords(releasedLine)), stateMaxHolds)
+		transports[transportSnapshot], met[snapshotRead], transports[transportAddress], met[addressInPlace], met[addressRetired],
+		met[recordedDeleted], met[recordedWritten], len(m.rig.logRecords(heldLine)), mostHandBacks, len(m.rig.logRecords(releasedLine)), stateMaxHolds)
 	m.checkValues(index)
 	m.checkHandBacks(index)
 	m.checkReadsApart(index)
+	m.checkSourceCases(met)
+}
+
+// sourceCasesMet counts each case of the read source the sequence met (sourceCase): the good reads
+// that took their snapshot over the bus, the reads no daemon accepted that read the address in
+// their place (their line names why, unaccepted), the retirements of an address a write typed
+// (retiredLine), and the deletes and the writes of INFRA's setting while a snapshot recorded the
+// project (snapshotDeletes, snapshotWrites).
+func (m *readRuleModel) sourceCasesMet() map[sourceCase]int {
+	met := map[sourceCase]int{
+		addressRetired: len(m.rig.logRecords(retiredLine)), recordedDeleted: m.snapshotDeletes, recordedWritten: m.snapshotWrites,
+	}
+	for _, line := range m.rig.logRecords(wholeReadLine) {
+		switch {
+		case line["transport"] == transportSnapshot && line["ok"] == true:
+			met[snapshotRead]++
+		case line["transport"] == transportAddress && line["unaccepted"] != nil:
+			met[addressInPlace]++
+		}
+	}
+	return met
+}
+
+// checkSourceCases fails the sequence unless met (sourceCasesMet) holds each case of the read source
+// its row names (readRuleRow.meets).
+func (m *readRuleModel) checkSourceCases(met map[sourceCase]int) {
+	var missed []string
+	for _, one := range []struct {
+		is   sourceCase
+		what string
+	}{
+		{snapshotRead, "good read of a snapshot"},
+		{addressInPlace, "read that no daemon accepted and that read the address in its place"},
+		{addressRetired, "retirement of an address a write typed"},
+		{recordedDeleted, "delete of the setting while a snapshot recorded INFRA"},
+		{recordedWritten, "write of the setting while a snapshot recorded INFRA"},
+	} {
+		if m.meets&one.is != 0 && met[one.is] == 0 {
+			missed = append(missed, one.what)
+		}
+	}
+	if len(missed) > 0 {
+		m.t.Errorf("seed %d met no %s, which its row in readRuleRows says it meets: give the row a seed that does, or name only the cases it meets\n%s",
+			m.seed, strings.Join(missed, "; no "), m.stepList())
+	}
 }
 
 // awaitCaughtUp waits for INFRA's cursor to reach the setting's daemon's sequence and store, moving

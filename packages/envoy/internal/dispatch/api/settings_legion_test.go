@@ -221,14 +221,21 @@ func retireLegionAddress(t *testing.T, database *store.Store, project string) {
 
 // TestAGetOfARetiredAddressAnswersNull: once its daemon's first good snapshot answer retired a
 // project's typed address, the setting's GET answers null in both versions, as it answers a
-// project that names none, while a project whose address is still typed answers it.
+// project that names none, while a project whose address is still typed answers it. Two builds
+// serve one database while a release rolls, and the release before this one writes a setting by
+// moving its URL and updated_at alone, naming no retired_at: its write onto a retired address
+// types the address again, so the GET answers it.
 func TestAGetOfARetiredAddressAnswersNull(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
-	seedLegionProjects(t, handler, "INFRA", "CORE")
+	seedLegionProjects(t, handler, "INFRA", "CORE", "LINUX")
 	nameLegionDaemon(t, handler, "INFRA", "https://legion-infra.internal")
 	nameLegionDaemon(t, handler, "CORE", "https://legion-core.internal")
+	nameLegionDaemon(t, handler, "LINUX", "https://legion-linux.internal")
 	retireLegionAddress(t, database, "INFRA")
+	retireLegionAddress(t, database, "LINUX")
+	const earlierURL = "https://legion-linux-2.internal"
+	legionExec(t, database, `update legion_settings set state_url = $2, updated_at = now() where project = $1`, "LINUX", earlierURL)
 
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
 		if got := strings.TrimSpace(readLegionSetting(t, handler, prefix, "INFRA").Body.String()); got != "null" {
@@ -236,6 +243,9 @@ func TestAGetOfARetiredAddressAnswersNull(t *testing.T) {
 		}
 		if core := decodeBody[legionSettingResponse](t, readLegionSetting(t, handler, prefix, "CORE")); core.StateURL != "https://legion-core.internal" {
 			t.Errorf("GET %s/projects/CORE/legion/daemon of a typed address answered %+v, want it", prefix, core)
+		}
+		if linux := decodeBody[legionSettingResponse](t, readLegionSetting(t, handler, prefix, "LINUX")); linux.StateURL != earlierURL {
+			t.Errorf("GET %s/projects/LINUX/legion/daemon after an earlier release wrote %s onto its retired address answered %+v, want that address", prefix, earlierURL, linux)
 		}
 	}
 }

@@ -2547,10 +2547,11 @@ describe("the runs are read as their table says", () => {
     }
   });
 
-  // A project that names no daemon answers `configured` false: the block draws nothing, and the
-  // answer's runs' revision still reads the runs at once when it moves, a second and a half after
-  // Details opened, half a second before the catch-up's next read. Its first revision reads none.
-  test("D6: a project that names no daemon draws no block and still follows the revision", async () => {
+  // A project Dispatch reads no daemon of answers `configured` false: the block draws nothing, and
+  // the answer's runs' revision still reads the runs at once when it moves, a second and a half
+  // after Details opened, half a second before the catch-up's next read. Its first revision reads
+  // none.
+  test("D6: a project Dispatch reads no daemon of draws no block and still follows the revision", async () => {
     await onFakeClock(async () => {
       setSystemTime(NOON);
       const sockets = installFakeLiveSockets();
@@ -2594,7 +2595,7 @@ describe("the runs are read as their table says", () => {
         await tick(0);
         expect(
           screen.queryByRole("region", { name: CONTROL_LABELS.legion.heading }),
-          "a project that names no daemon drew the Legion block"
+          "a project Dispatch reads no daemon of drew the Legion block"
         ).toBeNull();
         expect(screen.queryByText(CONTROL_LABELS.legion.heading)).toBeNull();
 

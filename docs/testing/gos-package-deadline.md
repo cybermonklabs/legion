@@ -60,21 +60,31 @@ These waits pass a span of real time, and stay:
 
 - `TestABurstOfMessagesThatCallForReadsMakesOneReadAMinute`'s daemon answers each read 200 ms late in real time (`fakeDaemon.slows`).
 
+- A whole read's snapshot bounds are timers on the wall clock, not on the intake's clock (`fetchSnapshot`: `context.WithTimeout` for the accept bound, `time.NewTimer` for the transfer bound), so a read of a daemon that answers no snapshot request waits its accept bound out in real time before it reads the address, and a read whose answer begins and never ends waits its transfer bound out.
+  The rig's intakes take `rigAcceptBound`, 20 ms, and production's transfer bound, unless the test sets its own (`intakeRig.acceptBound`, `intakeRig.transferBound`).
+  A test whose daemon answers some requests and not others sets a longer accept bound, so an answer that comes begins within it on a loaded machine, and each read in it of a daemon that answers none waits that bound in real time:
+  3 s at the reads of a daemon that answers no request in `TestAMessageWhoseSnapshotNoDaemonAcceptsIsLoggedWithItsProjectAndReason`, `TestABootOfAProjectWithATypedAddressReadsItOnce`, `TestATakeOverReadsEachProjectWithATypedAddressOnce`, `TestABusAnswerRetiresTheAddressAndKeepsTheCursor` and `TestAnAddressReadThatStartsBehindAFullRunnerIsCutAsItRegisters` (`read_source_test.go`), and in `TestADeferredCrossBaselineSnapshotRetriesInOrderAndRetiresTheAddress` (`fill_test.go`);
+  3 s for each bound in `TestTheReadSourceStateTable`, whose rows S2, S5 and S9 wait the accept bound out and S6 the transfer bound;
+  300 ms (`short`) in `TestTheSnapshotWireTable`, whose rows of no part 0 and of a late part wait the accept bound out and whose row of no last part waits the transfer bound;
+  and `readRuleAcceptBound`, 1 s, at each read of a daemon that answers no request in a read rule seed that turns sources on.
+  A test that sets 20 s waits it out only where an answer it expects does not come, which fails the test.
+
 Every other bounded wait here whose end fails the test (`rig.waitFor`, the deadline of a `rig.runUntil` whose false the test fails on, a `testwait.Holds` before a check) ends at its condition, and its bound is the moment the test fails.
 
 A test that runs an intake holds a rig of its own:
 its own database (`storetest.Open`), its own NATS account (`testnats.URL`), its own fake daemons and its own intake, whose clock, logger (`Intake.log`) and client window (`Intake.stateOptions`, `rig.windowed`) are the rig's.
 A test of the client or of a whole read has a fake daemon or a database of its own, and the rest share nothing.
-So every top-level test but four calls `t.Parallel()` as its first statement, the read rule's seeds' parent among them, and so does each subtest that builds a rig, a database or a fake daemon of its own, each seed among them.
-The four that stay serial say why in a `// Not parallel:` comment on their first line:
+So every top-level test but seven calls `t.Parallel()` as its first statement, the read rule's seeds' parent among them, and so does each subtest that builds a rig, a database or a fake daemon of its own, each seed among them.
+Four of the seven stay serial and say why in a `// Not parallel:` comment on their first line:
 `TestTheWholeReadLineNamesTheSequenceUnderDispatchsOwnHandler` replaces the process's default logger (`logtest.SetDefault`) on purpose, to read the whole-read line as `cmd/dispatch`'s own text handler writes it, through `ReadWhole`, which builds an intake with no logger of its own;
 `TestABodyLengthItsGzipDoesNotCarryIsNotAllocated` reads the process's allocations (`runtime.ReadMemStats`, `TotalAlloc`), which a test running beside it would add to;
 and the two forced-order tests above, which only forced-order.sh builds (`-tags odatrace`), install the hooked server's process-wide hook (`testnats.Hook`).
 Nothing checks the marker here:
-a new test with neither the call nor the comment runs alone for no reason.
+a test with neither the call nor the comment runs alone for no reason.
+The other three of the seven are such tests: `TestAdmissionRankSurvivesBothRecordedPaths`, whose subtests each build a fake daemon and a database of their own and do not call `t.Parallel()` either, `TestAStateEventsStepRoleIsObservedAsAWholeReadObservesIt` and `TestSameLineComparesTheFieldsTheLineReads`.
 
 These tests assert a bound of a few seconds on wall time, and run beside the others too:
-`TestFifteenProjectsInSlowReadsLeaveTheWindowAMessageOfAnotherProject` (`usual`, 3 s), `TestASettingNamingAnotherDaemonFinishesTheOldDaemonsMessagesWithNoRead` (`readWindow` and a second, and `finishedWithin`, 3 s), `TestEachWriteOfAnotherDaemonEndsTheHoldOfTheMessageBeforeIt` (`readWindow` and a second), `TestASettingDeletedDuringAHoldDropsTheHeldMessage` (5 s) and `TestTheStateReadIsBoundedByTheRequestTimeout` (5 s).
+`TestReadsInFlightLeaveTheWindowRoomForTheirParts` (`usual`, 3 s), `TestASettingNamingAnotherDaemonFinishesTheOldDaemonsMessagesWithNoRead` (`readWindow` and a second, and `finishedWithin`, 3 s), `TestEachWriteOfAnotherDaemonEndsTheHoldOfTheMessageBeforeIt` (`readWindow` and a second), `TestASettingDeletedDuringAHoldDropsTheHeldMessage` (5 s) and `TestTheStateReadIsBoundedByTheRequestTimeout` (5 s).
 One that misses its bound under that load on a correct product runs alone, with a `// Not parallel:` comment that names the bound.
 
 CI's `envoy-go` unit step runs it with `-timeout 20m` (`.github/workflows/ci-job-envoy-go.yaml`),

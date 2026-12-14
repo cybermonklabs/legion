@@ -31,12 +31,11 @@ import (
 // quiet; the hand-back a take-over comes at is withheld (withhold), so the stop lands while the
 // message waits that hand-back out, drops it, and the take-over delivers the message again.
 //
-// At 88db4653 the take-over's own read of the owed project (takenOver, queueStartingPoints,
+// The test catches a take-over whose own read of the owed project (takenOver, queueStartingPoints,
 // startingPoint, due since the last read began RequestTimeout before) runs on the project's runner
-// ahead of the held message's redelivery. With a daemon that times out, that read adds one
+// ahead of the held message's redelivery: with a daemon that times out, that read adds one
 // RequestTimeout to the hold, so the floor is held 12 reads long, and each further take-over adds
-// one more. The tester measured the same on the real programs: two Dispatch processes, a daemon
-// that never answers and a SIGTERM after four hand-backs held the floor 12m12s from the publish.
+// one more.
 // R3 says a reason that arrives while a read is in flight or owed joins it, so the take-over's
 // reason joins the held message's read and makes no read of its own.
 func TestATakeOverDuringAHeldReadThatTimesOutKeepsTheFloorAboutElevenMinutes(t *testing.T) {

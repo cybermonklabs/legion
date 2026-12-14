@@ -1,5 +1,4 @@
-// Package legion keeps each Legion daemon's own state in Dispatch (dispatch://INFRA-1077,
-// dispatch://INFRA-3931).
+// Package legion keeps each Legion daemon's own state in Dispatch.
 //
 // A project needs no setting to name its daemon: a whole read asks the daemon for a snapshot over
 // the bus, and the project's legion_settings row, where it has one, is an address read only where
@@ -62,12 +61,11 @@ const stateView = "observed"
 // ResponseLimit is the most of a daemon's answer Dispatch reads: 64 MiB. A body over it is a
 // failed read (readBounded, and readBytes for the size its row records). The observed view
 // (stateView) measured 665,962 bytes of the INFRA daemon's state at 2026-11-20T20:35Z: 187 bytes
-// for each of its 3,273 issues and about 54 KB for the project. INFRA gains about 210 issues a day
-// (INFRA-1000 was created 2026-11-02T08:52Z, INFRA-4855 2026-11-20T20:21Z), so the view is about
-// 15 MB after a year and reaches the cap after about four and a half years. A daemon of an earlier
-// build serves its whole state, which measured 7,307,929 bytes at the same time and 4,055,424
-// bytes on 2026-11-12, about 0.4 MB more each day: it stays under the cap for about 150 days,
-// which covers a rollout of the daemon that serves the view.
+// for each of its 3,273 issues and about 54 KB for the project. INFRA gains about 210 issues a day,
+// so the view is about 15 MB after a year and reaches the cap after about four and a half years.
+// A daemon of an earlier build serves its whole state, which measured 7,307,929 bytes at the same
+// time and 4,055,424 bytes on 2026-11-12, about 0.4 MB more each day: it stays under the cap for
+// about 150 days, which covers a rollout of the daemon that serves the view.
 const ResponseLimit = 64 << 20
 
 // ErrUnavailable is every failed call to a daemon: it could not be reached, it answered something

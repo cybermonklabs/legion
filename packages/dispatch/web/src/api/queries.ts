@@ -719,9 +719,11 @@ export const nextOffsetPage = (last: {
   return read < last.total ? read : undefined;
 };
 
-/** One project's Legion daemon, or `null` for a project that names none — not a failure. Each
- *  project is its own entry: the Settings page's Legion section reads one entry per project
- *  (`useLegionDaemons`), since no route lists them. */
+/** One project's typed Legion daemon address, or `null` - not a failure - for a project with no
+ *  address (a project Dispatch records from its daemon's snapshot has none) and for one whose
+ *  address its daemon's first good snapshot answer retired. Each project is its own entry: the
+ *  Settings page's Legion section reads one entry per project (`useLegionDaemons`), since no route
+ *  lists them. */
 export const legionDaemonQuery = (project: string) =>
   queryOptions({
     queryKey: ["legion-daemon", project],

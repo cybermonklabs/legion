@@ -90,7 +90,7 @@ const shellHandlers: RequestHandler[] = [
   http.get("/api/v1/projects", () => Response.json([])),
   // The Settings page's daemon section reads every project's Legion daemon with no `enabled` guard
   // beyond the project being known (`useLegionDaemons`), so the read happens wherever that section
-  // is drawn. `null` is a project that names no daemon, not a failure (`legionDaemonQuery`'s own
+  // is drawn. `null` is a project with no typed address, not a failure (`legionDaemonQuery`'s own
   // doc), and that is what the page drew before MSW: an empty daemon list. Every row that asserts
   // on a daemon spies `api.getLegionDaemon` above MSW and never reaches this.
   http.get("/api/v1/projects/:key/legion/daemon", () => Response.json(null)),
