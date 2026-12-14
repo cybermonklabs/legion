@@ -394,6 +394,15 @@ func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string
 		st.tellEnded(ended)
 		return
 	}
+	if agentBusy(st.s, t, step, claim) {
+		ti, _ := taskIndex(st.s.Tasks, t.ID)
+		t.Wait = WaitAgent
+		st.s.Tasks = putTask(st.s.Tasks, ti, t)
+		st.emit(Effect{Kind: EffectAwaitAgent, Owe: Owe{Claim: claim, Role: step.Role, Task: t.ID, Place: t.At, Phase: step.Phase,
+			MovedBack: movedBack, Report: carried, Reason: reason}})
+		st.tellEnded(ended)
+		return
+	}
 	if row, stands := enteredRow(st.s, t, step); stands {
 		st.s.Rows = putRow(st.s.Rows, row)
 	}
@@ -414,6 +423,30 @@ func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string
 	st.owe(EffectOweTask, Owe{Claim: claim, Role: step.Role, Task: t.ID, Place: t.At, Phase: step.Phase, Entry: entry,
 		MovedBack: movedBack, Report: carried, Reason: reason})
 	st.tellEnded(ended)
+}
+
+// EffectAwaitAgent names the start a step's busy agent holds in place of owing it: Owe as owe_task's,
+// Entry 0, since no entry is raised (the engine's waitForAgent and KeepWaitedStart).
+const EffectAwaitAgent EffectKind = "await_agent"
+
+// agentBusy says whether the step of t at its place waits for its agent rather than starts (the
+// engine's waitForAgent): the step's claim works the step of another task, running there with no
+// wait, or another task already waits for that claim. A task with no plan rows, a merge and a step
+// its owner works reserve no agent (stepAgentsAt).
+func agentBusy(s State, t Task, step LineStep, claim string) bool {
+	if t.ID == "" || claim == "" || step.Phase == Merging || step.Owner {
+		return false
+	}
+	for _, u := range s.Tasks {
+		other, ok := stepAt(u, u.At)
+		if u.ID == t.ID || !ok || u.State != TaskRunning || other.Phase == Merging || other.Owner || claimOf(s, u, u.At) != claim {
+			continue
+		}
+		if u.Wait == "" || u.Wait == WaitAgent {
+			return true
+		}
+	}
+	return false
 }
 
 // takesMergeAtMove says whether a move into merging takes a merge already made (the engine's
