@@ -38,6 +38,7 @@ const (
 		"by itself once nothing holds it any longer: no issue beneath it is still in the workflow and not in verifying, " +
 		"no root that rests on its approval is still in the workflow, and no Dispatch child of it is open."
 	heldBeforeRetro   = "its retro"
+	heldBeforeMerge   = "its merge and its retro"
 	otherProjectChild = "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
 		"once it has the legion label, and its own architect or a person moves it."
 	childrenLeave     = otherProjectChild + " A child you released and a child you did not release leave by the same status write. " + endChildRule
@@ -64,7 +65,7 @@ func retroHoldTexts(code string) (holding, retro string, childRules bool) {
 func retroHeldWords(parent string, hold retroHold) string {
 	holding, retro, childRules := retroHoldTexts(hold.code)
 	words := fmt.Sprintf("%[1]s passed its last step, and Legion holds it before %[4]s while %[2]s. "+retro+" %[3]s",
-		parent, holding+": "+hold.names, heldParentRetroStarts, heldBeforeRetro)
+		parent, holding+": "+hold.names, heldParentRetroStarts, hold.before)
 	if childRules {
 		words += " " + endChildWords
 	}

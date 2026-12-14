@@ -50,6 +50,7 @@ go_test(
         "scope_test.go",
         "standing_test.go",
         "stop_test.go",
+        "wait_end_test.go",
         "workflowcore_test.go",
     ],
     # Its tests use the Postgres server LEGION_TEST_PG_DSN names, which the job runs: no input of
