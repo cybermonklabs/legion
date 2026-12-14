@@ -25,10 +25,11 @@ type agentInterruptInput struct {
 }
 
 type agentInterruptResponse struct {
-	TurnID    string                  `json:"turn_id"`
-	Outcome   agentstream.StopOutcome `json:"outcome" enum:"stopped,nothing_to_stop,cannot_stop"`
-	Withdrawn *[]string               `json:"withdrawn,omitempty"`
-	Reason    string                  `json:"reason,omitempty"`
+	TurnID              string                  `json:"turn_id"`
+	Outcome             agentstream.StopOutcome `json:"outcome" enum:"stopped,nothing_to_stop,cannot_stop"`
+	Withdrawn           *[]string               `json:"withdrawn,omitempty"`
+	InterruptUnanswered bool                    `json:"interrupt_unanswered,omitempty"`
+	Reason              string                  `json:"reason,omitempty"`
 }
 
 type agentInterruptNoAnswerResponse struct {
@@ -160,7 +161,7 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 	// the session withdrew), so the answer cannot name who the write reaches.
 	partialWriteRecipients(r.Context())
 	outcome = string(answer.Outcome)
-	response := agentInterruptResponse{TurnID: input.TurnID, Outcome: answer.Outcome, Reason: answer.Reason}
+	response := agentInterruptResponse{TurnID: input.TurnID, Outcome: answer.Outcome, InterruptUnanswered: answer.InterruptUnanswered, Reason: answer.Reason}
 	if answer.Outcome == agentstream.Stopped {
 		write, cancelWrite := clock.WithTimeout(ctx, s.keyedRunLimit())
 		defer cancelWrite()

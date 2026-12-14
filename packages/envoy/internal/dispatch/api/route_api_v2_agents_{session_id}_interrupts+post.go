@@ -14,7 +14,9 @@ var _ = declareRow(func(s *server) routeRow {
 		Method: http.MethodPost, Pattern: "/agents/{session_id}/interrupts", Auth: authAny,
 		Description: "Stop the turn named by turn_id under the same caller rules as sending the session a message. " +
 			"Answers 200 with the turn_id and outcome. A stopped answer includes withdrawn, the IDs of the messages " +
-			"whose withdrawals are recorded, possibly empty. A cannot_stop answer includes the session's reason. A " +
+			"whose withdrawals are recorded, possibly empty, and interrupt_unanswered, true, where the session " +
+			"says its host never answered the stop's interrupt, so the turn may still run: Dispatch passes it on " +
+			"from the session's answer for display. A cannot_stop answer includes the session's reason. A " +
 			"session with no responder, a timed-out answer or an invalid answer is 409 AGENT_NO_ANSWER with cause " +
 			"no_responder, timeout or unreadable, respectively: no_responder when no session listened, so nothing " +
 			"stopped, timeout when the session did not answer in time, and unreadable when it answered with a " +

@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  In a Legion pane, a Stop that the bridge answers stopped with interrupt_unanswered: true, because Claude Code never answered the stop's interrupt, keeps its withdrawals and passes the field on in its answer to Dispatch, so the live view says the turn may still be running in place of "The turn stopped.". An answer from a bridge that sends no such field is passed on as before.
+time: 2026-12-14T23:30:00Z
+custom:
+  Issue: pr7226

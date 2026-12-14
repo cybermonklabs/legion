@@ -403,6 +403,27 @@ test("a second stop of a turn gets the first's answer", async () => {
   }
 })
 
+// A stop whose interrupt Claude Code never answered keeps its withdrawals and says so. Control:
+// the same answer without the field.
+for (const unanswered of [true, false]) {
+  test(`a turn's stop ${unanswered ? "passes on an interrupt Claude Code never answered" : "whose interrupt was answered passes on no such field"}`, async () => {
+    const rig = await bridge()
+    try {
+      const pending = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
+      const extra = unanswered ? { interrupt_unanswered: true as const } : {}
+      ;(await rig.next(0)).answer({ ok: true, outcome: "stopped", withdrawn: [], ...extra })
+      expect(await pending).toEqual({
+        outcome: "stopped",
+        withdrawn: [],
+        withdrawn_attempts: [],
+        ...extra,
+      })
+    } finally {
+      rig.close()
+    }
+  })
+}
+
 test("Stop withdraws a person message still waiting for Dispatch acceptance", async () => {
   const acceptance = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()

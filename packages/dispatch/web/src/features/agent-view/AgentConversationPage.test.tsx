@@ -1155,6 +1155,25 @@ describe("Stop", () => {
     });
     expect(await screen.findByRole("button", { name: "Stop" })).toBeInTheDocument();
   });
+
+  // A Stop whose interrupt the session never answered withdrew what it names, but the turn may
+  // still run: the view never says it stopped. Control: the same answer without the field.
+  for (const unanswered of [true, false]) {
+    test(`S6: a Stop ${unanswered ? "whose interrupt was never answered says the turn may still be running" : "whose interrupt was answered says the turn stopped"}`, async () => {
+      mockInterrupt().mockResolvedValue({
+        ...STOPPED,
+        withdrawn: ["g", "h"],
+        ...(unanswered ? { interrupt_unanswered: true } : {}),
+      });
+      openStopView({ replay: [RUNNING_TURN] });
+      await userEvent.setup().click(stopButton());
+      expect((await screen.findByTestId("agent-stop-outcome")).textContent).toBe(
+        unanswered
+          ? "Stop sent. The session has not answered, so the turn may still be running."
+          : "The turn stopped."
+      );
+    });
+  }
 });
 
 async function nextRegistryRead(queryClient: QueryClient, agents: Agent[] | Error): Promise<void> {

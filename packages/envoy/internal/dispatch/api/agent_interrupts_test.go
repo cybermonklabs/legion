@@ -916,6 +916,45 @@ func TestAStopRecordsEachWithdrawnMessageOnItsAttemptToThisSession(t *testing.T)
 	}
 }
 
+// A stopped answer whose host never answered the interrupt keeps its withdrawals, and Dispatch
+// passes the field on for the live view. Control: an answer without it, as an older plugin
+// gives, has none.
+func TestAStopPassesOnAnInterruptTheHostNeverAnswered(t *testing.T) {
+	t.Parallel()
+	stream := agentstream.NewMemory()
+	handler, database, _ := newTestServer(t, testServerOptions{agentStream: stream, envoyURL: withdrawalListenerURL(t)})
+	message := sendWithdrawalMessage(t, handler, "", interruptTestSession)
+	body, err := json.Marshal(map[string]any{"v": 1, "outcome": "stopped", "withdrawn": []string{message.ID}, "interrupt_unanswered": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	type answer struct {
+		Outcome             agentstream.StopOutcome `json:"outcome"`
+		Withdrawn           *[]string               `json:"withdrawn"`
+		InterruptUnanswered *bool                   `json:"interrupt_unanswered"`
+	}
+	for _, prefix := range []string{"/api/v1", "/api/v2"} {
+		stream.SetInterrupt(interruptTestSession, body)
+		response := dispatchRequest(t, handler, http.MethodPost, prefix+interruptTestPath, agentInterruptInput{TurnID: "frozen"}, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: stop = %d %s, want 200", prefix, response.Code, response.Body)
+		}
+		got := decodeBody[answer](t, response)
+		if got.InterruptUnanswered == nil || !*got.InterruptUnanswered || got.Outcome != agentstream.Stopped ||
+			got.Withdrawn == nil || !slices.Equal(*got.Withdrawn, []string{message.ID}) {
+			t.Fatalf("%s: stop of a frozen turn = %s, want stopped, %s withdrawn and the interrupt unanswered", prefix, response.Body, message.ID)
+		}
+		setStopped(t, stream, interruptTestSession)
+		older := dispatchRequest(t, handler, http.MethodPost, prefix+interruptTestPath, agentInterruptInput{TurnID: "frozen"}, "alice")
+		if got := decodeBody[answer](t, older); older.Code != http.StatusOK || got.InterruptUnanswered != nil {
+			t.Fatalf("%s: an answer without the field = %d %s, want 200 with no interrupt_unanswered", prefix, older.Code, older.Body)
+		}
+	}
+	if events := withdrawalEvents(t, database); len(events) != 1 || events[0].Payload.TurnID != "frozen" {
+		t.Fatalf("withdrawal events = %+v, want the frozen turn's one", events)
+	}
+}
+
 // setStoppedAttempts has the session's stand-in answer the next Stop by withdrawing the i-th
 // message of ids at the i-th attempt of attempts (withdrawn_attempts), as the JSON a plugin sends:
 // each a whole number, or nil, the null of an attempt the session does not know.

@@ -92,7 +92,12 @@ const WATCH_RECONNECT_MS = 250
 const MAX_ANSWER_CHARS = 64 * 1024
 
 export type BridgeStopOutcome =
-  | { readonly outcome: "stopped"; readonly withdrawn: readonly string[] }
+  | {
+      readonly outcome: "stopped"
+      readonly withdrawn: readonly string[]
+      /** Claude Code never answered the stop's interrupt within its bound: the turn may still run. */
+      readonly interrupt_unanswered?: true
+    }
   | { readonly outcome: "nothing" | "not_taken" }
 
 export type BridgeTurn =
@@ -615,8 +620,18 @@ export function stopTurn(
       }
       const outcome = answer["outcome"]
       const withdrawn: unknown = answer["withdrawn"]
-      if (outcome === "stopped" && Array.isArray(withdrawn) && withdrawn.every(isId)) {
-        result.resolve({ outcome, withdrawn })
+      const unanswered = answer["interrupt_unanswered"]
+      if (
+        outcome === "stopped" &&
+        Array.isArray(withdrawn) &&
+        withdrawn.every(isId) &&
+        (unanswered === undefined || unanswered === true)
+      ) {
+        result.resolve(
+          unanswered === true
+            ? { outcome, withdrawn, interrupt_unanswered: true }
+            : { outcome, withdrawn },
+        )
       } else if ((outcome === "nothing" || outcome === "not_taken") && withdrawn === undefined) {
         result.resolve({ outcome })
       } else {

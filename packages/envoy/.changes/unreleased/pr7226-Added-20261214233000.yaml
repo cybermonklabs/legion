@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Dispatch's Stop route (POST /agents/{session_id}/interrupts) passes on interrupt_unanswered: true in a stopped answer where the session says its host never answered the stop's interrupt, so the turn may still run. The answer keeps its withdrawn list, and Dispatch records those withdrawals as before; the field is for display. Dispatch refuses as unreadable a stopped answer whose interrupt_unanswered is not true, and the field on nothing_to_stop or cannot_stop. A Dispatch built before the field reads it as an extension and ignores it, so deploy Dispatch before the plugin that sends it for the live view to show it.
+time: 2026-12-14T23:30:00Z
+custom:
+  Issue: pr7226
