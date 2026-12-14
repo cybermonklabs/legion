@@ -631,8 +631,9 @@ export interface PaneThread {
    *  block. */
   readonly alone: (host: ReactNode, fallback: boolean) => ReactNode;
   readonly blockId: string;
-  /** The thread itself; `placed` says whether it stands under its block. */
-  readonly body: (placed: boolean) => ReactNode;
+  /** The thread itself; `placed` says whether it stands under its block, and `fallback` whether
+   *  it stands alone in place of a document that cannot be opened or holds no such block. */
+  readonly body: (placed: boolean, fallback: boolean) => ReactNode;
   readonly markId: string | null;
 }
 
@@ -773,7 +774,8 @@ function earlyDecisionOf(
  * skeleton opens, and whose slot the document carries, the ask's answer or the thread.
  *
  * A comment thread is drawn at its press, before and whatever its document's reads do: alone,
- * as its fall-back draws it, in place of the skeleton (the early stage). A decision is drawn
+ * in place of the skeleton (the early stage), as its fall-back draws it but for the quote, the
+ * document's own words, which come with the document (`ThreadPane.tsx`). A decision is drawn
  * early once its block's readiness, its ask and its owner's closed state have all answered: the
  * block's header, its question and the footer the placed card would choose for the same facts,
  * all at once; until then it draws the skeleton, and a readiness read that fails leaves it to
@@ -1187,7 +1189,9 @@ function DocumentPaneBody({
       {thread !== undefined
         ? createPortal(
             <DocumentThreadPlacementContext value={placement}>
-              <InboxOpenPaintScope threadId={item}>{thread.body(underBlock)}</InboxOpenPaintScope>
+              <InboxOpenPaintScope threadId={item}>
+                {thread.body(underBlock, fallsBack)}
+              </InboxOpenPaintScope>
             </DocumentThreadPlacementContext>,
             host
           )

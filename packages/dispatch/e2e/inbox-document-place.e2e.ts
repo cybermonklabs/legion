@@ -198,9 +198,7 @@ test("an anchored thread draws its own content while its document is held, then 
     const early = earlyThread(pane, seeded.root.id);
     await expect(early).toContainText("How far back does a cold start replay?");
     await expect(early).toContainText("One hour, then it gives up.");
-    await expect(pane.locator("[data-inbox-pane-early] [data-inbox-thread-quote]")).toHaveText(
-      ANCHOR_QUOTE
-    );
+    await expect(pane.locator("[data-inbox-thread-quote]")).toHaveCount(0);
     await expect(pane.locator("[data-dispatch-thread-anchor]")).toHaveCount(0);
     expect(rooms()).toEqual([]);
 
@@ -208,6 +206,7 @@ test("an anchored thread draws its own content while its document is held, then 
     await expect(placedThread(pane, seeded.blockId, seeded.root.id)).toBeVisible();
     await expect(pane.locator("[data-inbox-pane-early]")).toHaveCount(0);
     await expect(pane.locator("[data-inbox-pane-fallback]")).toHaveCount(0);
+    await expect(pane.locator("[data-inbox-thread-quote]")).toHaveCount(0);
     expect(rooms()).toEqual([seeded.artifactId]);
   } finally {
     await alice.close();

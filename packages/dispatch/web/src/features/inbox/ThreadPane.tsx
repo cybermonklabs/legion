@@ -124,16 +124,17 @@ function ThreadBodyPane(pane: ThreadBodyProps): ReactNode {
  * thread's block, with the quote highlighted.
  *
  * The two shapes differ in what the block carries. A comment thread anchored to text of a
- * document, an issue's or a project's, is drawn at its press, alone with its quote while the
- * document is read and built (the early stage), and then inside the document column directly
- * below its block, through the node view's own slot (`thread`); a decision block's ask needs
- * none, because the block draws the question, its answer and its thread itself
- * (`AskBlockCard`).
+ * document, an issue's or a project's, is drawn at its press, alone while the document is read
+ * and built (the early stage), and then inside the document column directly below its block,
+ * through the node view's own slot (`thread`); a decision block's ask needs none, because the
+ * block draws the question, its answer and its thread itself (`AskBlockCard`).
  *
- * Under its block the thread draws no quote and opens at no unread message of its own: the
- * column is the document's, which places it, and an early stage the reader read keeps the turn
- * they read where it stood (`DocumentPane`). The early stage opens at its first unread message
- * as a thread the pane shows on its own does, the scroll made by the column's one owner of it.
+ * Neither stage draws the quote: it is the document's own words, which come with the document,
+ * highlighted where they stand. Under its block the thread opens at no unread message of its
+ * own: the column is the document's, which places it, and an early stage the reader read keeps
+ * the turn they read where it stood (`DocumentPane`). The early stage opens at its first unread
+ * message as a thread the pane shows on its own does, the scroll made by the column's one owner
+ * of it.
  *
  * It falls back to the thread alone, with its quote, when the document cannot be opened - and,
  * for a thread the column must place itself, when the document holds no such block: an orphaned
@@ -208,8 +209,8 @@ function ThreadDocumentBody({
                 </ThreadAlone>
               ),
               blockId: anchor.blockId,
-              body: (placed) => (
-                <ThreadBody openAtFirstUnread={!placed} quote={!placed} thread={thread} />
+              body: (placed, fallback) => (
+                <ThreadBody openAtFirstUnread={!placed} quote={fallback} thread={thread} />
               ),
               markId: anchor.markId,
             }

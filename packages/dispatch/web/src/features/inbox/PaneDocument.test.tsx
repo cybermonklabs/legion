@@ -276,7 +276,7 @@ const THREAD_READ = {
   replies: [comment("comment-2", "Agreed; keep the lease.", "comment-1")],
 };
 
-test("an anchored thread reads and draws its quote and replies before its document settles", async () => {
+test("an anchored thread reads and draws its replies, and no quote, before its document settles", async () => {
   jest.useFakeTimers();
   getArtifact.mockImplementation(() => new Promise(() => {}));
   getComment.mockResolvedValue(THREAD_READ);
@@ -287,9 +287,7 @@ test("an anchored thread reads and draws its quote and replies before its docume
     expect(getArtifact).not.toHaveBeenCalled();
     expect(screen.getByText("The retry budget needs another attempt.")).toBeVisible();
     expect(screen.getByText("Agreed; keep the lease.")).toBeVisible();
-    expect(view.container.querySelector("[data-inbox-thread-quote]")).toHaveTextContent(
-      "three attempts"
-    );
+    expect(view.container.querySelector("[data-inbox-thread-quote]")).toBeNull();
     await tick(DOCUMENT_SETTLE_MS * 2);
     expect(getArtifact).toHaveBeenCalledWith("artifact-1");
     expect(runtime.connections).toHaveLength(0);
@@ -344,7 +342,7 @@ function drawAnchoredBlock(inner: CreateEditor): CreateEditor {
   };
 }
 
-test("a successful document places the already drawn thread without replacing it", async () => {
+test("a successful document places the already drawn thread without replacing it, with no quote alone or under its block", async () => {
   const held = Promise.withResolvers<Artifact>();
   getArtifact.mockImplementation(() => held.promise);
   getComment.mockResolvedValue(THREAD_READ);
@@ -359,12 +357,16 @@ test("a successful document places the already drawn thread without replacing it
     const thread = turn.closest("[data-inbox-thread]");
     if (thread === null) throw new Error("the completed text stands in no thread");
     expect(thread.closest("[data-inbox-pane-early]")).not.toBeNull();
+    expect(thread).toHaveTextContent("The retry budget needs another attempt.");
+    // The quote is the document's own words, which the document brings, highlighted, as it places.
+    expect(view.container.querySelector("[data-inbox-thread-quote]")).toBeNull();
     await act(async () => held.resolve(spec("artifact-1")));
     await waitFor(() => expect(runtime.connections).toHaveLength(1));
     act(() => runtime.sync());
     await waitFor(() => expect(thread.closest("[data-dispatch-thread-slot]")).not.toBeNull());
     expect(screen.getByText("Agreed; keep the lease.")).toBe(turn);
     expect(view.container.querySelector("[data-inbox-pane-early]")).toBeNull();
+    expect(view.container.querySelector("[data-inbox-thread-quote]")).toBeNull();
     expect(view.container.querySelector("[data-inbox-placed]")).toHaveAttribute(
       "data-inbox-placed",
       "comment-1"
@@ -400,7 +402,7 @@ test("placement keeps the reply the reader started, its focus and its caret", as
   }
 });
 
-test("a document that cannot be read keeps the thread alone, with the reply the reader started", async () => {
+test("a document that cannot be read keeps the thread alone, with the reply the reader started, and then draws its quote", async () => {
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
   const held = Promise.withResolvers<Artifact>();
   getArtifact.mockImplementation(() => held.promise);
@@ -409,6 +411,7 @@ test("a document that cannot be read keeps the thread alone, with the reply the 
   try {
     const user = userEvent.setup();
     const box = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
+    expect(view.container.querySelector("[data-inbox-thread-quote]")).toBeNull();
     await user.click(box);
     await user.paste("Half a reply");
     await act(async () => {
@@ -486,9 +489,7 @@ test("holding j over five rows of five documents draws each row's thread and bui
       // Under the key's repeat, well inside the settle time.
       await tick(DOCUMENT_SETTLE_MS / 4);
       expect(screen.getByText(`The root of thread-${n}.`)).toBeVisible();
-      expect(view.container.querySelector("[data-inbox-thread-quote]")).toHaveTextContent(
-        `quote ${n}`
-      );
+      expect(view.container.querySelector("[data-inbox-thread-quote]")).toBeNull();
     }
     expect(getArtifact).not.toHaveBeenCalled();
     await tick(DOCUMENT_SETTLE_MS * 2);
@@ -561,12 +562,9 @@ test("a settled row reads its document once", async () => {
     expect(getArtifact).not.toHaveBeenCalled();
     await tick(DOCUMENT_SETTLE_MS);
     expect(getArtifact.mock.calls).toEqual([["artifact-1"]]);
-    // While the read is out, the pane shows the thread alone, with the text it is anchored to,
-    // and no skeleton.
+    // While the read is out, the pane shows the thread alone, and no skeleton.
     expect(screen.queryByRole("status", { name: "Opening CORE-1's document" })).toBeNull();
-    expect(
-      view.container.querySelector("[data-inbox-pane-early] [data-inbox-thread-quote]")
-    ).toHaveTextContent("three attempts");
+    expect(view.container.querySelector("[data-inbox-pane-early]")).not.toBeNull();
     await act(async () => {
       held.resolve(spec("artifact-1"));
       await held.promise;
