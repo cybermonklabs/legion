@@ -61,12 +61,16 @@ const levelTwoWorkGrowth = 6
 // standard-library scan and sort helpers. Each child opens the parent's settled database without
 // a document service or background workers. The setup-only count is subtracted from the count
 // of setup plus one judgment; no clock decides the result. The SQL count bounds database work.
-// Both sizes stand under the root before either is judged.
+// Both sizes stand under the root before either is judged. The race build counts no work, as the
+// walks of the list of terms do (raceEnabled): the plain run that api_norace_test makes of it does.
 // Through the request route, the broken document of 301 statements is refused, and the clean one
 // opens.
 func TestALevelTwoSizedDocumentIsJudgedInWorkInProportionToItsStatements(t *testing.T) {
 	t.Parallel()
-	binary := countedJudgmentBinary(t)
+	var binary string
+	if !raceEnabled {
+		binary = countedJudgmentBinary(t)
+	}
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
 	served := tree.deps.SpecForm
 	if !slices.Equal(served.roots, []string{tree.root}) ||
@@ -116,26 +120,30 @@ func TestALevelTwoSizedDocumentIsJudgedInWorkInProportionToItsStatements(t *test
 				t.Errorf("the judgment sent %d statements for %d statements and %d for %d, want the same count",
 					statements[large], large, statements[small], small)
 			}
-			work := map[int]uint64{}
-			for _, count := range sizes {
-				fixture := []string{
-					countedWalkDBEnv + "=" + tree.database.Pool.Config().ConnString(),
-					countedWalkRootsEnv + "=" + strings.Join(served.roots, ","),
-					countedJudgmentOriginsEnv + "=" + served.origins.Canonical(),
-					countedJudgmentArtifactEnv + "=" + issues[count].PrimaryArtifactID,
-					countedJudgmentVersionEnv + "=1",
-					countedJudgmentNameEnv + "=spec.md",
+			if raceEnabled {
+				t.Logf("the judgment sent %d statements at both sizes; the race build counts no work, the plain run does", statements[small])
+			} else {
+				work := map[int]uint64{}
+				for _, count := range sizes {
+					fixture := []string{
+						countedWalkDBEnv + "=" + tree.database.Pool.Config().ConnString(),
+						countedWalkRootsEnv + "=" + strings.Join(served.roots, ","),
+						countedJudgmentOriginsEnv + "=" + served.origins.Canonical(),
+						countedJudgmentArtifactEnv + "=" + issues[count].PrimaryArtifactID,
+						countedJudgmentVersionEnv + "=1",
+						countedJudgmentNameEnv + "=spec.md",
+					}
+					want := fmt.Sprintf("findings=%d statements=%d", findings[count], statements[count])
+					work[count] = countedJudgmentWork(t, binary, count, want, fixture)
 				}
-				want := fmt.Sprintf("findings=%d statements=%d", findings[count], statements[count])
-				work[count] = countedJudgmentWork(t, binary, count, want, fixture)
-			}
-			smallWork, largeWork := work[small], work[large]
-			grows := float64(largeWork) / float64(smallWork)
-			t.Logf("small=%d statements: work=%d SQL=%d; large=%d statements: work=%d SQL=%d; ratio=%.3f",
-				small, smallWork, statements[small], large, largeWork, statements[large], grows)
-			if grows >= levelTwoWorkGrowth {
-				t.Errorf("the work of the judgment grew %.3f times, from %d for %d statements to %d for %d, want less than %d times",
-					grows, smallWork, small, largeWork, large, levelTwoWorkGrowth)
+				smallWork, largeWork := work[small], work[large]
+				grows := float64(largeWork) / float64(smallWork)
+				t.Logf("small=%d statements: work=%d SQL=%d; large=%d statements: work=%d SQL=%d; ratio=%.3f",
+					small, smallWork, statements[small], large, largeWork, statements[large], grows)
+				if grows >= levelTwoWorkGrowth {
+					t.Errorf("the work of the judgment grew %.3f times, from %d for %d statements to %d for %d, want less than %d times",
+						grows, smallWork, small, largeWork, large, levelTwoWorkGrowth)
+				}
 			}
 			want := map[bool]int{true: http.StatusConflict, false: http.StatusCreated}[test.broken]
 			if response := requestFormApproval(t, tree.handler, issues[small].PrimaryArtifactID, nil); response.Code != want {
