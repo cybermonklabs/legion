@@ -1,0 +1,491 @@
+import Lean
+import Cores.Delivery.Frame
+
+/-!
+# `Delivery.C5Proofs`: the delivery core's part of contract C5, for the copy
+
+Every function of the copy only appends effects. `Ext (Allowed O e) st st'` says what one appended:
+each effect is allowed at the event `e` (an Open of `OpenShape`, a Close at a work outcome of an
+obligation in `O`, a Moot at a withdrawing event of an obligation in `O`, a `notice_carried` of the
+report `e`), the Opens among them name the next episodes one after another, and every obligation the
+core holds afterwards it held before or opened among them. One lemma for each function of the copy
+proves it from the lemmas of the functions it calls; the step's is the theorems' common part.
+-/
+
+namespace Delivery
+
+/-- What names an obligation. -/
+def oKey (o : Owed) : String × String × Int64 := (o.kind, o.subject, o.episode)
+
+/-- The obligation an Open names. -/
+def openKey (x : Effect) : String × String × Int64 := (x.«open».kind, x.«open».subject, x.«open».episode)
+
+/-- `x` is an effect the step that applies `e` may emit, where the core held the obligations `O`. -/
+def Allowed (O : List Owed) (e : Event) (x : Effect) : Prop :=
+  (x.kind = EffectOpen → OpenShape x.«open») ∧
+  (x.kind = EffectClose → CloseAt e x.close ∧
+    ∃ o ∈ O, o.kind = x.close.kind ∧ o.subject = x.close.subject ∧ o.episode = x.close.episode) ∧
+  (x.kind = EffectMoot → MootAt e x.moot ∧
+    ∃ o ∈ O, o.kind = x.moot.kind ∧ o.subject = x.moot.subject ∧ o.episode = x.moot.episode) ∧
+  (x.kind = EffectNoticeCarried → e.kind = EventNoticeShown ∧ x.noticeCarried.notice = e.noticeShown.notice ∧
+    x.noticeCarried.agent = e.noticeShown.agent ∧ x.noticeCarried.launch = e.noticeShown.launch)
+
+/-- An effect of none of the four obligation kinds is allowed at every event. -/
+theorem allowed_of_kind {O : List Owed} {e : Event} (x : Effect) (k : String) (hk : x.kind = k)
+    (hb : k ≠ "open" ∧ k ≠ "close" ∧ k ≠ "moot" ∧ k ≠ "notice_carried") : Allowed O e x := by
+  obtain ⟨h1, h2, h3, h4⟩ := hb
+  refine ⟨fun h => ?_, fun h => ?_, fun h => ?_, fun h => ?_⟩ <;> rw [hk] at h <;> contradiction
+
+theorem consecutive_append :
+    ∀ {n m k : Int64} {a b : List Int64}, Consecutive n a m → Consecutive m b k → Consecutive n (a ++ b) k
+  | n, m, k, [], b, h1, h2 => by simp only [Consecutive] at h1; subst h1; simpa using h2
+  | n, m, k, x :: xs, b, h1, h2 => by
+    simp only [Consecutive] at h1
+    exact ⟨h1.1, consecutive_append h1.2 h2⟩
+
+theorem opens_append (a b : List Effect) : opens (a ++ b) = opens a ++ opens b := by
+  simp [opens, List.filter_append]
+
+/-- `st'` appended to `st` only effects that `P` takes, whose Opens name the next episodes; every
+obligation it holds it held before or opened among them. -/
+def Ext (P : Effect → Prop) (st st' : St) : Prop :=
+  ∃ new, st'.effects = st.effects ++ new ∧ (∀ x ∈ new, P x) ∧
+    Consecutive st.s.lastEpisode ((opens new).map (·.«open».episode)) st'.s.lastEpisode ∧
+    ∀ o ∈ st'.s.owed, (∃ o' ∈ st.s.owed, oKey o' = oKey o) ∨ ∃ x ∈ opens new, openKey x = oKey o
+
+theorem Ext.refl {P : Effect → Prop} (st : St) : Ext P st st :=
+  ⟨[], by simp, by simp, rfl, fun o ho => Or.inl ⟨o, ho, rfl⟩⟩
+
+theorem Ext.trans {P : Effect → Prop} {a b c : St} (h1 : Ext P a b) (h2 : Ext P b c) : Ext P a c := by
+  obtain ⟨n1, e1, p1, c1, o1⟩ := h1
+  obtain ⟨n2, e2, p2, c2, o2⟩ := h2
+  refine ⟨n1 ++ n2, by rw [e2, e1, List.append_assoc], fun x hx => ?_, ?_, fun o ho => ?_⟩
+  · rcases List.mem_append.1 hx with hx | hx
+    · exact p1 x hx
+    · exact p2 x hx
+  · rw [opens_append, List.map_append]; exact consecutive_append c1 c2
+  · rcases o2 o ho with ⟨o', ho', hk⟩ | ⟨x, hx, hk⟩
+    · rcases o1 o' ho' with ⟨o'', ho'', hk'⟩ | ⟨x, hx, hk'⟩
+      · exact Or.inl ⟨o'', ho'', hk'.trans hk⟩
+      · exact Or.inr ⟨x, by rw [opens_append]; exact List.mem_append_left _ hx, hk'.trans hk⟩
+    · exact Or.inr ⟨x, by rw [opens_append]; exact List.mem_append_right _ hx, hk⟩
+
+/-- A write that appends no effect, keeps the last episode and holds no obligation it did not. -/
+theorem Ext.of_sub {P : Effect → Prop} {st st' : St} (he : st'.effects = st.effects)
+    (hl : st'.s.lastEpisode = st.s.lastEpisode) (ho : ∀ o ∈ st'.s.owed, o ∈ st.s.owed) : Ext P st st' :=
+  ⟨[], by simp [he], by simp, by simp [opens, Consecutive, hl], fun o h => Or.inl ⟨o, ho o h, rfl⟩⟩
+
+theorem Ext.of_same {P : Effect → Prop} {st st' : St} (he : st'.effects = st.effects)
+    (hl : st'.s.lastEpisode = st.s.lastEpisode) (ho : st'.s.owed = st.s.owed) : Ext P st st' :=
+  Ext.of_sub he hl (fun o h => ho ▸ h)
+
+theorem Ext.emit {P : Effect → Prop} (st : St) (x : Effect) (hk : x.kind ≠ EffectOpen)
+    (hp : P { x with id := st.s.lastEffect + 1 }) : Ext P st (st.emit x) := by
+  refine ⟨[{ x with id := st.s.lastEffect + 1 }], rfl, by simpa using hp, ?_, ?_⟩
+  · have : opens [{ x with id := st.s.lastEffect + 1 }] = [] := by simp [opens, hk]
+    simp [this, Consecutive]
+  · intro o ho; exact Or.inl ⟨o, ho, rfl⟩
+
+theorem Ext.emitAwaited {P : Effect → Prop} (st : St) (x : Effect) (hk : x.kind ≠ EffectOpen)
+    (hp : P { x with id := st.s.lastEffect + 1 }) : Ext P st (st.emitAwaited x).1 := by
+  refine ⟨[{ x with id := st.s.lastEffect + 1 }], rfl, by simpa using hp, ?_, ?_⟩
+  · have : opens [{ x with id := st.s.lastEffect + 1 }] = [] := by simp [opens, hk]
+    simp [this, Consecutive]
+  · intro o ho; exact Or.inl ⟨o, ho, rfl⟩
+
+/-! ## The primitives: each appends nothing, or an effect of none of the four kinds -/
+
+section
+variable {O : List Owed} {e : Event} (st : St)
+
+/-- An emitted effect of a kind that is none of the four obligation kinds. -/
+theorem St.emit_ext (x : Effect) (k : String) (hk : x.kind = k)
+    (hb : k ≠ "open" ∧ k ≠ "close" ∧ k ≠ "moot" ∧ k ≠ "notice_carried") :
+    Ext (Allowed O e) st (st.emit x) :=
+  Ext.emit st x (by rw [hk]; exact hb.1) (allowed_of_kind _ k hk hb)
+
+theorem St.emitAwaited_ext (x : Effect) (k : String) (hk : x.kind = k)
+    (hb : k ≠ "open" ∧ k ≠ "close" ∧ k ≠ "moot" ∧ k ≠ "notice_carried") :
+    Ext (Allowed O e) st (st.emitAwaited x).1 :=
+  Ext.emitAwaited st x (by rw [hk]; exact hb.1) (allowed_of_kind _ k hk hb)
+
+theorem St.setSessions_ext (xs : List Session) : Ext (Allowed O e) st (st.setSessions xs) :=
+  Ext.of_same rfl rfl rfl
+theorem St.setTasks_ext (us : List Task) : Ext (Allowed O e) st (st.setTasks us) := Ext.of_same rfl rfl rfl
+theorem St.setNotices_ext (ns : List Notice) : Ext (Allowed O e) st (st.setNotices ns) :=
+  Ext.of_same rfl rfl rfl
+theorem St.setPending_ext (ps : List Pending) : Ext (Allowed O e) st (st.setPending ps) :=
+  Ext.of_same rfl rfl rfl
+theorem St.onSession_ext (a : String) (f : Session → Session) : Ext (Allowed O e) st (st.onSession a f) :=
+  Ext.of_same rfl rfl rfl
+theorem St.onTask_ext (id : String) (f : Task → Task) : Ext (Allowed O e) st (st.onTask id f) :=
+  Ext.of_same rfl rfl rfl
+theorem St.onNotice_ext (id : String) (f : Notice → Notice) : Ext (Allowed O e) st (st.onNotice id f) :=
+  Ext.of_same rfl rfl rfl
+theorem St.onNoticeIdx_ext (i : Nat) (f : Notice → Notice) : Ext (Allowed O e) st (st.onNoticeIdx i f) :=
+  Ext.of_same rfl rfl rfl
+theorem St.addTask_ext (u : Task) : Ext (Allowed O e) st (st.addTask u) := Ext.of_same rfl rfl rfl
+theorem St.removeTask_ext (id : String) : Ext (Allowed O e) st (st.removeTask id) := Ext.of_same rfl rfl rfl
+theorem St.removeNotice_ext (id : String) : Ext (Allowed O e) st (st.removeNotice id) :=
+  Ext.of_same rfl rfl rfl
+theorem St.begin_ext (id : Core.EffectID) : Ext (Allowed O e) st (st.begin id) := Ext.of_same rfl rfl rfl
+
+theorem St.ensureSession_ext (a : String) : Ext (Allowed O e) st (st.ensureSession a) := by
+  unfold St.ensureSession; split
+  · exact Ext.refl _
+  · exact Ext.of_same rfl rfl rfl
+
+theorem St.takePending_ext (id : Core.EffectID) : Ext (Allowed O e) st (st.takePending id).1 := by
+  unfold St.takePending; split
+  · exact Ext.of_same rfl rfl rfl
+  · exact Ext.refl _
+
+theorem St.cancel_ext (id : Core.EffectID) : Ext (Allowed O e) st (st.cancel id).1 := by
+  unfold St.cancel; split
+  · exact Ext.refl _
+  · split
+    · exact Ext.of_same rfl rfl rfl
+    · exact Ext.of_same rfl rfl rfl
+
+theorem St.observe_ext (a : String) (obs : Obs) : Ext (Allowed O e) st (st.observe a obs).1 := by
+  unfold St.observe; split
+  · exact Ext.of_same rfl rfl rfl
+  · exact Ext.refl _
+
+theorem St.entry_ext (a role : String) (f : RoleEntry → RoleEntry) :
+    Ext (Allowed O e) st (st.entry a role f) := by
+  unfold St.entry; dsimp only; split
+  · exact Ext.of_same rfl rfl rfl
+  · exact Ext.of_same rfl rfl rfl
+
+theorem St.dropWithdrawn_ext (id : String) : Ext (Allowed O e) st (st.dropWithdrawn id).1 := by
+  unfold St.dropWithdrawn; split
+  · split
+    · exact Ext.of_same rfl rfl rfl
+    · exact Ext.refl _
+  · exact Ext.refl _
+
+theorem St.unneed_ext (n : Notice) : Ext (Allowed O e) st (st.unneed n) := by
+  unfold St.unneed; split
+  · exact Ext.refl _
+  · exact (Ext.of_same rfl rfl rfl).trans (St.emit_ext _ _ "no_need" rfl (by decide))
+
+theorem St.busy_ext (a task : String) (newer : Bool) : Ext (Allowed O e) st (st.busy a task newer) := by
+  unfold St.busy; dsimp only; split
+  · exact Ext.of_same rfl rfl rfl
+  · exact Ext.of_same rfl rfl rfl
+
+theorem St.chargePrompt_ext (a : String) : Ext (Allowed O e) st (st.chargePrompt a) := by
+  unfold St.chargePrompt; dsimp only
+  split
+  · exact Ext.of_same rfl rfl rfl
+  · split
+    · exact (Ext.of_same rfl rfl rfl).trans (St.emit_ext _ _ "fail" rfl (by decide))
+    · exact (Ext.of_same rfl rfl rfl).trans (St.emit_ext _ _ "replace" rfl (by decide))
+
+/-- An Open of the delivery core's shape is allowed at every event. -/
+theorem allowed_open {O : List Owed} {e : Event} (x : Effect) (hk : x.kind = "open")
+    (hs : OpenShape x.«open») : Allowed O e x := by
+  refine ⟨fun _ => hs, fun h => ?_, fun h => ?_, fun h => ?_⟩ <;> rw [hk] at h <;> contradiction
+
+/-- The next episode opened, its Open emitted and its obligation held, as `openDeliver` and
+`addNotice` write them. -/
+theorem Ext.open_owe (o : Core.Open) (ow : Owed) (hs : OpenShape o)
+    (hep : o.episode = st.s.lastEpisode + 1) (hk : oKey ow = (o.kind, o.subject, o.episode)) :
+    Ext (Allowed O e) st
+      (((st.setState { st.s with lastEpisode := st.s.lastEpisode + 1 }).emit (openEffect o)).owe ow) := by
+  refine ⟨[{ openEffect o with id := st.s.lastEffect + 1 }], rfl, ?_, ?_, ?_⟩
+  · intro x hx
+    simp only [List.mem_singleton] at hx
+    subst hx
+    exact allowed_open _ rfl hs
+  · have : opens [{ openEffect o with id := st.s.lastEffect + 1 }] = [{ openEffect o with id := st.s.lastEffect + 1 }] := by
+      simp [opens, openEffect, effect, EffectOpen]
+    rw [this]
+    exact ⟨hep, rfl⟩
+  · intro o' ho'
+    simp only [St.owe_eq, St.emit_eq, St.setState_eq] at ho'
+    rcases mem_insertBy_cases _ _ _ ho' with rfl | ho'
+    · exact Or.inr ⟨{ openEffect o with id := st.s.lastEffect + 1 },
+        by simp [opens, openEffect, effect, EffectOpen], hk.symm⟩
+    · exact Or.inl ⟨o', ho', rfl⟩
+
+/-- `openDeliver` opens the next episode under the deliver or the start bound. -/
+theorem St.openDeliver_ext (id : String) : Ext (Allowed O e) st (st.openDeliver id) := by
+  unfold St.openDeliver
+  split
+  · exact Ext.refl _
+  · dsimp only
+    split
+    · exact Ext.refl _
+    · exact Ext.open_owe _ _ _ ⟨rfl, Or.inl ⟨rfl, by split <;> simp⟩⟩ rfl rfl
+
+/-- `addNotice` opens the next episode of a new notice that tells no obligation. -/
+theorem St.addNotice_ext (id to issue cause : String) (telling : Bool) :
+    Ext (Allowed O e) st (st.addNotice id to issue cause telling) := by
+  unfold St.addNotice
+  split
+  · exact Ext.refl _
+  · dsimp only
+    split
+    · exact Ext.of_same rfl rfl rfl
+    · exact (Ext.of_same rfl rfl rfl).trans (Ext.open_owe _ _ _ ⟨rfl, Or.inr ⟨rfl, rfl⟩⟩ rfl rfl)
+
+theorem St.setState_ext (s : State) (hl : s.lastEpisode = st.s.lastEpisode) (ho : s.owed = st.s.owed) :
+    Ext (Allowed O e) st (st.setState s) := Ext.of_same rfl hl ho
+
+theorem allowed_close (x : Effect) (hk : x.kind = "close") (hc : CloseAt e x.close)
+    (ho : ∃ o ∈ O, o.kind = x.close.kind ∧ o.subject = x.close.subject ∧ o.episode = x.close.episode) :
+    Allowed O e x := by
+  refine ⟨fun h => ?_, fun _ => ⟨hc, ho⟩, fun h => ?_, fun h => ?_⟩ <;> rw [hk] at h <;> contradiction
+
+theorem allowed_moot (x : Effect) (hk : x.kind = "moot") (hm : MootAt e x.moot)
+    (ho : ∃ o ∈ O, o.kind = x.moot.kind ∧ o.subject = x.moot.subject ∧ o.episode = x.moot.episode) :
+    Allowed O e x := by
+  refine ⟨fun h => ?_, fun h => ?_, fun _ => ⟨hm, ho⟩, fun h => ?_⟩ <;> rw [hk] at h <;> contradiction
+
+theorem allowed_carried (x : Effect) (hk : x.kind = "notice_carried")
+    (hc : e.kind = EventNoticeShown ∧ x.noticeCarried.notice = e.noticeShown.notice ∧
+      x.noticeCarried.agent = e.noticeShown.agent ∧ x.noticeCarried.launch = e.noticeShown.launch) :
+    Allowed O e x := by
+  refine ⟨fun h => ?_, fun h => ?_, fun h => ?_, fun _ => hc⟩ <;> rw [hk] at h <;> contradiction
+
+/-- An emitted effect whose kind is none of the four obligation kinds. -/
+theorem St.emit_ext' (x : Effect)
+    (hb : x.kind ≠ "open" ∧ x.kind ≠ "close" ∧ x.kind ≠ "moot" ∧ x.kind ≠ "notice_carried") :
+    Ext (Allowed O e) st (st.emit x) := St.emit_ext st x _ rfl hb
+
+theorem St.emitAwaited_ext' (x : Effect)
+    (hb : x.kind ≠ "open" ∧ x.kind ≠ "close" ∧ x.kind ≠ "moot" ∧ x.kind ≠ "notice_carried") :
+    Ext (Allowed O e) st (st.emitAwaited x).1 := St.emitAwaited_ext st x _ rfl hb
+
+theorem St.endOwed_ext (p : Owed → Bool) (mk : Owed → Effect)
+    (hmk : ∀ o ∈ st.s.owed, p o = true → (mk o).kind ≠ EffectOpen ∧ Allowed O e (mk o)) :
+    Ext (Allowed O e) st (st.endOwed p mk) := by
+  unfold St.endOwed
+  dsimp only
+  have hfold : ∀ (L : List Owed) (st0 : St),
+      (∀ o ∈ L, p o = true → (mk o).kind ≠ EffectOpen ∧ Allowed O e (mk o)) →
+      Ext (Allowed O e) st0 (L.foldl (fun st o => if p o then st.emit (mk o) else st) st0) ∧
+      (L.foldl (fun st o => if p o then st.emit (mk o) else st) st0).s.owed = st0.s.owed := by
+    intro L
+    induction L with
+    | nil => intro st0 _; exact ⟨Ext.refl _, rfl⟩
+    | cons o os ih =>
+      intro st0 h
+      simp only [List.foldl_cons]
+      have h' := fun o' (ho' : o' ∈ os) => h o' (List.mem_cons_of_mem _ ho')
+      split
+      · rename_i hp
+        obtain ⟨h1, h2⟩ := ih (st0.emit (mk o)) h'
+        obtain ⟨hk, ha⟩ := h o (List.mem_cons_self ..) hp
+        exact ⟨(Ext.emit _ _ hk ha).trans h1, h2⟩
+      · exact ih _ h'
+  obtain ⟨h1, h2⟩ := hfold _ st hmk
+  refine h1.trans (Ext.of_sub rfl rfl fun o ho => ?_)
+  simp only [St.setOwed_eq, List.mem_filter] at ho
+  exact ho.1
+
+/-- `closeCarried` at a turn's start: a Close of each deliver obligation the task carries, which the
+core held. -/
+theorem St.closeCarried_ext (task : String) (hO : ∀ o ∈ st.s.owed, o ∈ O)
+    (he : e.kind = EventTurnStarted ∨ e.kind = EventPromptAnswer ∨ e.kind = EventPromptResult) :
+    Ext (Allowed O e) st (st.closeCarried task "started") := by
+  unfold St.closeCarried
+  refine St.endOwed_ext _ _ _ fun o ho hp => ⟨by show ("close" : String) ≠ "open"; decide, ?_⟩
+  have hk : o.kind = KindDeliver := by simp [carriedBy] at hp; exact hp.1
+  exact allowed_close _ rfl (Or.inl ⟨hk, rfl, he⟩) ⟨o, hO o ho, rfl, rfl, rfl⟩
+
+/-- `mootCarried` at a withdrawing event that names its cause `by_`. -/
+theorem St.mootCarried_ext (task by_ : String) (hO : ∀ o ∈ st.s.owed, o ∈ O)
+    (hm : ∀ o : Owed, o.kind = KindDeliver → MootAt e ⟨o.kind, o.subject, o.episode, by_⟩) :
+    Ext (Allowed O e) st (st.mootCarried task by_) := by
+  unfold St.mootCarried
+  refine St.endOwed_ext _ _ _ fun o ho hp => ⟨by show ("moot" : String) ≠ "open"; decide, ?_⟩
+  have hk : o.kind = KindDeliver := by simp [carriedBy] at hp; exact hp.1
+  exact allowed_moot _ rfl (hm o hk) ⟨o, hO o ho, rfl, rfl, rfl⟩
+
+theorem St.mootAgent_ext (a by_ : String) (hO : ∀ o ∈ st.s.owed, o ∈ O)
+    (hm : ∀ o : Owed, o.kind = KindDeliver → MootAt e ⟨o.kind, o.subject, o.episode, by_⟩) :
+    Ext (Allowed O e) st (st.mootAgent a by_) := by
+  unfold St.mootAgent
+  refine St.endOwed_ext _ _ _ fun o ho hp => ⟨by show ("moot" : String) ≠ "open"; decide, ?_⟩
+  have hk : o.kind = KindDeliver := by simp at hp; exact hp.1
+  exact allowed_moot _ rfl (hm o hk) ⟨o, hO o ho, rfl, rfl, rfl⟩
+
+theorem St.requeued_ext (id : String) : Ext (Allowed O e) st (st.requeued id) := by
+  unfold St.requeued
+  split
+  · exact Ext.refl _
+  · split
+    · exact Ext.refl _
+    · exact St.openDeliver_ext _ _
+
+theorem St.requeueOrDrop_ext (id : String) : Ext (Allowed O e) st (st.requeueOrDrop id) := by
+  unfold St.requeueOrDrop
+  dsimp only
+  split
+  · exact St.dropWithdrawn_ext _ _
+  · exact (St.dropWithdrawn_ext _ _).trans (St.requeued_ext _ _)
+/-- Proves that an effect constructor's kind is none of the four obligation kinds. -/
+macro "kinds" : tactic => `(tactic| (simp only [effect, renderEffect, prepareEffect, promptEffect,
+  askStateEffect, compactEffect, publishEffect, taskStartedEffect, taskEndedEffect, invalidateEffect,
+  noticeCarriedEffect, needEffect, noNeedEffect, replaceEffect, failEffect, progressEffect, workEffect,
+  waitEndedEffect, alarmEffect, EffectRender, EffectPrepare, EffectPrompt, EffectAskState, EffectCompact,
+  EffectPublish, EffectTaskStarted, EffectTaskEnded, EffectInvalidateWork, EffectAlarm, EffectNeed,
+  EffectNoNeed, EffectReplace, EffectFail, EffectProgress, EffectWork, EffectWaitEnded]) <;> decide)
+
+/-- The functions `ext_peel` peels, each by its lemma `<function>_ext` (an emit by `emit_ext'`).
+The lemmas of `confirm`, `closeCarried`, `mootCarried` and `mootAgent` leave their hypotheses as
+goals after the chain's. -/
+def peelable : List Lean.Name :=
+  [``St.requeueOrDrop, ``St.requeued, ``St.addNotice, ``St.openDeliver, ``St.chargePrompt, ``St.busy,
+   ``St.unneed, ``St.dropWithdrawn, ``St.entry, ``St.observe, ``St.cancel, ``St.takePending,
+   ``St.ensureSession, ``St.begin, ``St.removeNotice, ``St.removeTask, ``St.addTask, ``St.onSession,
+   ``St.onTask, ``St.onNotice, ``St.onNoticeIdx, ``St.setSessions, ``St.setTasks, ``St.setNotices,
+   ``St.setPending, ``St.setState, ``St.emit, ``St.emitAwaited, ``St.confirm, ``St.closeCarried,
+   ``St.mootCarried, ``St.mootAgent]
+
+open Lean Elab Tactic Meta in
+/-- Peels the outermost call of the chain on the right of an `Ext` goal: the goal `Ext P st (f X …)`
+becomes `Ext P st X`, and `Ext P X (f X …)` is closed by `f`'s lemma. It reads the call's head, so
+it never unfolds a function to match another. -/
+elab "ext_peel" : tactic => do
+  let g ← getMainGoal
+  let ty ← instantiateMVars (← g.getType)
+  let args := ty.getAppArgs
+  if args.size < 3 then throwError "ext_peel: not an Ext goal"
+  let st := args[args.size - 2]!
+  let t := args[args.size - 1]!.consumeMData.headBeta
+  if t == st then
+    evalTactic (← `(tactic| exact Ext.refl _))
+    return
+  if t.isAppOfArity ``Prod.fst 3 && t.appArg!.consumeMData.isAppOfArity ``Prod.mk 4 then
+    evalTactic (← `(tactic| dsimp only))
+    return
+  let call := if t.isAppOfArity ``Prod.fst 3 then t.appArg!.consumeMData.headBeta else t
+  let some h := call.getAppFn.constName? | throwError "ext_peel: no call in {call.ctorName}: {call}"
+  unless peelable.contains h do throwError "ext_peel: {h} is not peeled"
+  let some x := call.getAppArgs[0]? | throwError "ext_peel: no argument"
+  let xs ← Term.exprToSyntax x
+  let lem := mkIdent (if h == ``St.emit then ``St.emit_ext'
+    else if h == ``St.emitAwaited then ``St.emitAwaited_ext'
+    else Name.mkStr h.getPrefix (h.getString! ++ "_ext"))
+  evalTactic (← `(tactic| refine Ext.trans (b := $xs) ?_ ?_))
+  evalTactic (← `(tactic| rotate_left))
+  evalTactic (← `(tactic| apply $lem:ident))
+  if h == ``St.emit || h == ``St.emitAwaited then evalTactic (← `(tactic| kinds))
+  if h == ``St.setState then evalTactic (← `(tactic| (rfl; rfl)))
+  let gs ← getGoals
+  let isExt := fun (g : MVarId) => do return (← instantiateMVars (← g.getType)).isAppOf ``Ext
+  let exts ← gs.filterM isExt
+  let others ← gs.filterM fun g => do return !(← isExt g)
+  setGoals (exts ++ others)
+
+/-- `confirm` at a turn's start: the carried obligations close as started. -/
+theorem St.confirm_ext (id : String) (hO : ∀ o ∈ st.s.owed, o ∈ O)
+    (he : e.kind = EventTurnStarted ∨ e.kind = EventPromptAnswer ∨ e.kind = EventPromptResult) :
+    Ext (Allowed O e) st (st.confirm id) := by
+  unfold St.confirm
+  split
+  · exact Ext.refl _
+  · dsimp only
+    repeat' split
+    all_goals repeat ext_peel
+    all_goals first | exact hO | exact he
+
+theorem Ext.of_keys {P : Effect → Prop} {st st' : St} (he : st'.effects = st.effects)
+    (hl : st'.s.lastEpisode = st.s.lastEpisode) (ho : ∀ o ∈ st'.s.owed, ∃ o' ∈ st.s.owed, oKey o' = oKey o) :
+    Ext P st st' :=
+  ⟨[], by simp [he], by simp, by simp [opens, Consecutive, hl], fun o h => Or.inl (ho o h)⟩
+
+theorem foldl_ext_st {α : Type} {P : Effect → Prop} (g : St → α → St) (hg : ∀ st a, Ext P st (g st a)) :
+    ∀ (L : List α) (st : St), Ext P st (L.foldl g st)
+  | [], _ => Ext.refl _
+  | a :: as, st => (hg st a).trans (foldl_ext_st g hg as _)
+
+theorem foldl_ext_pair {α : Type} {P : Effect → Prop} (g : St × Bool → α → St × Bool)
+    (hg : ∀ acc a, Ext P acc.1 (g acc a).1) : ∀ (L : List α) (acc : St × Bool), Ext P acc.1 (L.foldl g acc).1
+  | [], _ => Ext.refl _
+  | a :: as, acc => (hg acc a).trans (foldl_ext_pair g hg as _)
+
+/-! ## The rows of the events -/
+
+theorem St.turnOutcome_ext (ev : TurnOutcome) : Ext (Allowed O e) st (st.turnOutcome ev) := by
+  unfold St.turnOutcome; dsimp only; repeat' split
+  all_goals repeat ext_peel
+
+theorem St.up_ext (ev : Up) : Ext (Allowed O e) st (st.up ev) := by
+  unfold St.up; dsimp only
+  repeat ext_peel
+
+theorem St.connected_ext (ev : Connected) : Ext (Allowed O e) st (st.connected ev) := by
+  unfold St.connected; repeat' split
+  all_goals repeat ext_peel
+
+theorem St.stepSeen_ext (ev : Turn) : Ext (Allowed O e) st (st.stepSeen ev) := by
+  unfold St.stepSeen; dsimp only; repeat' split
+  all_goals repeat ext_peel
+
+theorem St.activityReported_ext (ev : Background) : Ext (Allowed O e) st (st.activityReported ev) := by
+  unfold St.activityReported; repeat' split
+  all_goals repeat ext_peel
+
+theorem St.compactAsked_ext (ev : CompactAsked) : Ext (Allowed O e) st (st.compactAsked ev) := by
+  unfold St.compactAsked; dsimp only; repeat' split
+  all_goals repeat ext_peel
+
+theorem St.compactEnded_ext (id : Core.EffectID) (ok : Bool) : Ext (Allowed O e) st (st.compactEnded id ok) := by
+  unfold St.compactEnded; dsimp only; repeat' split
+  all_goals repeat ext_peel
+
+theorem St.agentState_ext (ev : AgentState) : Ext (Allowed O e) st (st.agentState ev) := by
+  unfold St.agentState; dsimp only; repeat' split
+  all_goals repeat ext_peel
+
+theorem St.restart_ext : Ext (Allowed O e) st st.restart := by
+  unfold St.restart; dsimp only
+  repeat ext_peel
+
+theorem St.published_ext (ev : Published) : Ext (Allowed O e) st (st.published ev) := by
+  unfold St.published; dsimp only; repeat' split
+  all_goals repeat ext_peel
+
+theorem St.turnEnded_ext (ev : Turn) : Ext (Allowed O e) st (st.turnEnded ev) := by
+  unfold St.turnEnded; dsimp only; repeat' split
+  all_goals repeat ext_peel
+
+theorem St.workPoint_ext (ev : WorkPoint) : Ext (Allowed O e) st (st.workPoint ev) := by
+  unfold St.workPoint; repeat' split
+  all_goals repeat ext_peel
+
+theorem St.prepared_ext (ev : Prepared) : Ext (Allowed O e) st (st.prepared ev) := by
+  unfold St.prepared; dsimp only; repeat' split
+  all_goals repeat ext_peel
+
+theorem St.lateRefusal_ext (ev : LateRefusal) : Ext (Allowed O e) st (st.lateRefusal ev) := by
+  unfold St.lateRefusal; dsimp only; repeat' split
+  all_goals repeat ext_peel
+/-! What the core holds is the same after each write that ends no obligation: the hypotheses of the
+lemmas of `confirm` and of the Moots carry over the writes before them. -/
+
+@[simp] theorem St.observe_owed (a : String) (obs : Obs) : (st.observe a obs).1.s.owed = st.s.owed := by
+  unfold St.observe; split <;> rfl
+@[simp] theorem St.takePending_owed (id : Core.EffectID) : (st.takePending id).1.s.owed = st.s.owed := by
+  unfold St.takePending; split <;> rfl
+@[simp] theorem St.cancel_owed (id : Core.EffectID) : (st.cancel id).1.s.owed = st.s.owed := by
+  unfold St.cancel; split
+  · rfl
+  · split <;> rfl
+@[simp] theorem St.dropWithdrawn_owed (id : String) : (st.dropWithdrawn id).1.s.owed = st.s.owed := by
+  unfold St.dropWithdrawn; split
+  · split <;> rfl
+  · rfl
+@[simp] theorem St.unneed_owed (n : Notice) : (st.unneed n).s.owed = st.s.owed := by
+  unfold St.unneed; split <;> rfl
+@[simp] theorem St.ensureSession_owed (a : String) : (st.ensureSession a).s.owed = st.s.owed := by
+  unfold St.ensureSession; split <;> rfl
+
+end
+
+end Delivery

@@ -56,11 +56,20 @@ its holds maps to a theorem here, to another core's copy, or to the decision tha
 | `anUnseenEndKeepsItsDoublingRetry` | `ladder` and `Task.providerErrors`. |
 | `aRetriedPublishIsStoredOnce` | `Attempt.n` and Envoy's dedupe key `<notice>#<attempt>`. |
 
+## Theorems
+
+| Theorem | Module | Fault that refutes it |
+| --- | --- | --- |
+| `send_not_held_by_other_claim` (L14) | `SendProofs.lean` | `Faults/L14.lean` (`refutes`, with `valid` on the unchanged copy) |
+| The core's part of C5 (`OpensOnce`, `CloseAtOutcome`, `MootAtWithdrawing`, `NoticeCarriedOnCarry`, `WorkPointKeeps` in `Spec.lean`) | `C5Proofs.lean`: the `Ext` relation and the lemmas of every primitive, `confirm` and the rows that end no obligation are proved; the rows that close or moot (`promptAnswer`, `promptResult`, `turnStarted`, `replayedStart`, `taskWithdrawn`, `rendered`, `facts`, `noticeWithdrawn`, `noticeShown`), `taskReady`, `down`, the expiry, the dispatch and the step's theorems are not yet | not yet |
+
+What `send_not_held_by_other_claim` does not show: it constrains the state after each step (one of the agent's tasks is past the queue), not that the step emitted the send effect itself; a copy that marked a task sent without emitting its effect would pass it, and the comparison with the Go is what rules that out.
+
 ## The stalls of the spec's tables
 
 | Row | Where it stands |
 | --- | --- |
-| L14, a task held behind another claim's turn or report | The rule is gone from the Go (`infra-3570/agents-w1`, `9b74e457`): the step holds no send for another claim. The planted fault `TestStepAgreesWithLean_PlantedFault` puts it back and the comparison names the first event that differs. `send_not_held_by_other_claim` over the copy is not written yet. |
+| L14, a task held behind another claim's turn or report | The rule is gone from the Go (`infra-3570/agents-w1`, `9b74e457`). `send_not_held_by_other_claim` (`SendProofs.lean`) holds for every state and `Limits`: after every step, an agent that may be sent to and holds a ready task has a send under way. Its rule fault `Faults/L14.lean` puts `adoptionHeld` back (a send held while another agent is in a turn or reports a background job) and refutes it on the witness sequence, while `valid` shows the unchanged copy sending there. The Go planted fault `TestStepAgreesWithLean_PlantedFault` still runs. |
 | L19, a notice whose obligation leaves the state with no outcome | Comes with p-messages (t-lean-messages). |
 | L32, a relaunched worker that stood ready with no task | Not reproduced: no record of the old Go reproducing it. |
 | L33, a delivery sent again after its confirmation | Reproduced on the old Go: the two tests of `c76a5b369ee9` (`TestAResultThatConfirmsTheTaskWhileItsResendAdoptsLeavesThatPromptUnsent`, `TestAnEarlierPromptsResultWhileTheResendAdoptsLeavesThatPromptUnsent`) fail at `dcea789ac993`, the commit before the fix. |
