@@ -413,9 +413,10 @@ func TestAnOwnerRowWaitEndsAtItsCallersDeadline(t *testing.T) {
 	s, owners := openFleetStore(t)
 	holdRowWith(t, s, owners.issueA, "for no key update")
 	const span = 700 * time.Millisecond
+	// The clock starts before the context, whose deadline then falls at least span after it.
+	started := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), span)
 	defer cancel()
-	started := time.Now()
 	err := WaitForOwnerRows(ctx, s.Pool, owners.issueA)
 	took := time.Since(started)
 	if !errors.Is(err, context.DeadlineExceeded) {
