@@ -1405,7 +1405,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         regained: undefined,
         slackRoleOwned: false,
         controllerProcess: false,
-        readControllerNotice: undefined,
       },
       injectedUserTurns: new Map(),
       bootstrappedSession: { file: undefined },

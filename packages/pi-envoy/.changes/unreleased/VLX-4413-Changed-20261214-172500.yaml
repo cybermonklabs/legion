@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  A Legion controller is told every message Envoy delivers to it, as it came, on the path every
+  other session takes: any GitHub event (a push to a branch it subscribed to among them), Envoy's
+  own notices, any Slack post, the daemon's messages (an alert among them), and any agent's message
+  or Dispatch event, whether or not it names the controller. The plugin no longer reads a daemon
+  notice back from the daemon (`POST /legion/v1/controller/notice`) to show in place of the message.
+  A person's targeted Dispatch request to the controller is still checked against the copy Dispatch
+  stored. A resumed controller keeps its stored branch push topics
+  (`notifications.github.<owner>.<repo>.push.branch.<branch>`) and still unregisters every other
+  stored GitHub topic. Plugin interface version 11: the role-claim bridge no longer carries
+  `readControllerNotice`, so the daemon's boot gate refuses this pi-envoy beside a pi-legion of an
+  earlier release.
+time: 2026-12-14T17:25:00Z
+custom:
+  Issue: VLX-4413
