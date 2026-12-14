@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `LEGION_HELD_REASONS` adds `tasks_stopped`, an issue whose tasks are each stopped, done or left,
+  which the daemon serves from API entry 20261214085204 (stopped-task-holds-nothing). The list keeps
+  `task_stopped`, and the `holdReason` enum keeps `task-stopped`, so that an older daemon's state
+  still parses; no daemon from that entry on serves either.
+time: 2026-12-14T13:39:29Z
+custom:
+    Issue: stopped-task-holds-nothing

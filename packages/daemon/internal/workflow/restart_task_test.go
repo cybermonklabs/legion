@@ -1014,3 +1014,49 @@ func TestALaterVersionStartsAStoppedTaskAgainAtItsPlace(t *testing.T) {
 		})
 	}
 }
+
+// A stop does not pause an issue; a move to backlog does, and a later version of the plan given
+// while the issue is in backlog starts nothing. Its owner stopped task a at the implementer's step
+// and a person moved the root to backlog, which leaves the task with its issue (left, its stop's
+// reason kept). Version 3, which changes a's text, is refused `409 TASK_DONE` (intake.FinishedTask)
+// and changes nothing: the root stays done at its generation, the task as it stood, and
+// no start, step record or status is queued.
+//
+// The fault it catches is a version judged on a task its issue's move out of the workflow left as
+// on a task still in it (its control: intake.FinishedTask answering nil for a left task, under which
+// the refusal is the lingering tree's, `409 TREE_LINGERING`, and nothing changes either).
+func TestALaterVersionGivenInBacklogStartsNothing(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stoppedAtImplementing(t, pool, engine)
+	apply := applyFacts(t, pool, engine)
+	backlog := personsTodo(root.Key)
+	backlog.Status = "backlog"
+	mustTake(t, "the person's move to backlog", apply("backlog", backlog))
+	task := taskOf(t, pool, engine, root.Key)
+	if task.State != record.TaskLeft || task.StoppedReason != stopsBy {
+		t.Fatalf("the premise: task a after the move to backlog is %s (%q), want left with its stop's reason %q", task.State, task.StoppedReason, stopsBy)
+	}
+	writes, statuses := len(stepWrites(t, pool, root.Key)), len(statusWrites(t, pool, root.Key))
+	mark := lastOutboxID(t, pool)
+
+	result := apply("version-3", restartVersion(t, root.Key, root.Generation))
+
+	if result.Refusal == nil || result.Refusal.Status != 409 || result.Refusal.Code != "TASK_DONE" {
+		t.Fatalf("version 3 on %s in backlog was answered %+v, want 409 TASK_DONE: its task left the workflow with its issue", root.Key, result.Refusal)
+	}
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Done || issue.Generation != root.Generation {
+		t.Fatalf("%s after version 3 stands in %s at generation %d, want done at %d: nothing of its run starts again",
+			root.Key, issue.Phase, issue.Generation, root.Generation)
+	}
+	if after := taskOf(t, pool, engine, root.Key); after.State != task.State || after.Place != task.Place || after.StoppedReason != task.StoppedReason {
+		t.Fatalf("task a after version 3 = %s at %+v (%q), want %s at %+v (%q) as it stood", after.State, after.Place, after.StoppedReason, task.State, task.Place, task.StoppedReason)
+	}
+	if starts := startsSince(t, pool, root.Key, mark); len(starts) != 0 {
+		t.Fatalf("version 3 queued the starts %+v on %s in backlog, want none", starts, root.Key)
+	}
+	if w, s := len(stepWrites(t, pool, root.Key)), len(statusWrites(t, pool, root.Key)); w != writes || s != statuses {
+		t.Fatalf("version 3 wrote %d step records and %d status writes on %s in backlog, want none", w-writes, s-statuses, root.Key)
+	}
+}

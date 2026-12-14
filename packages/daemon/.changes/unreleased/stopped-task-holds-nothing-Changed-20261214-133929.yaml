@@ -1,0 +1,20 @@
+kind: Changed
+body: |-
+  A stopped task no longer holds its issue. The owner's `stop_task`, a failed step with no earlier
+  step of the type implementation to take its work back, and a step whose role the deployment no
+  longer defines each stop the task where it stands, and the owner is told once. The issue's other
+  tasks go on, the issue stands where its tasks put it, and an issue whose tasks are each stopped,
+  done or left keeps no admission slot; its row of `admission.held` reads the new word
+  `tasks_stopped`. A stopped task starts again only at a later version of the plan that changes
+  it, at the step where it stopped or at the earliest step that version altered before it, never
+  at its first step only because it stopped; a person's todo starts it nothing. A retry or an
+  escalation that names a stopped task is refused `409 TASK_NOT_AT_PHASE`. The daemon API entry
+  20261214085204 (stopped-task-holds-nothing) records the word, and a caller below it reads such a
+  row as `unclassified`.
+
+  Migration 20261214120600 takes away each hold an earlier release wrote for a stopped task: the
+  issue goes back to the phase the stop held it from. It carries no way back: an earlier release
+  writes the hold again from the stopped task on its next write of the issue.
+time: 2026-12-14T13:39:29Z
+custom:
+    Issue: stopped-task-holds-nothing
