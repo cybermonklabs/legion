@@ -1272,6 +1272,9 @@ func issuePullRequest(set []record.PullRequest, merge *record.PullRequest) *reco
 	return merge
 }
 
+// roundPullRequest is issuePullRequest without the draft linked pull requests the issue's round
+// leaves out, as the workflow judges round membership (workflow's mergesInRound): merge stays,
+// draft or not, since the round exists to merge it.
 func roundPullRequest(set []record.PullRequest, merge *record.PullRequest) *record.PullRequest {
 	var newest *record.PullRequest
 	for at := range set {

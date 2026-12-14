@@ -489,7 +489,7 @@ func (e *Engine) acceptancePart(ctx context.Context, tx pgx.Tx, issue record.Iss
 	at := func(pr record.PullRequest) string {
 		named := prName(pr.Repo, pr.Number) + " at " + pr.HeadSHA
 		if pr.Linked {
-			named += " (" + linkedClause(!mergesInRound(pr.Draft, own != nil && e.samePullRequest(pr, *own))) + ")"
+			named += " (" + linkedClause(!mergesInRound(pr, e.roundsOwn(own, pr))) + ")"
 		}
 		return named
 	}
@@ -583,7 +583,8 @@ func linkedPart(issue record.Issue, pulls scopedPulls) string {
 func linkedNames(issue record.Issue, pulls scopedPulls) []string {
 	var named []string
 	for _, linked := range pulls.scoped {
-		outside := !mergesInRound(linked.Draft, false)
+		// scoped never holds the task's own pull request (issuePullRequests).
+		outside := !mergesInRound(linked, false)
 		clause := linkedClause(outside)
 		if issue.Phase == phase.Merging {
 			switch {
@@ -603,8 +604,8 @@ func linkedNames(issue record.Issue, pulls scopedPulls) []string {
 	return named
 }
 
-func linkedClause(draft bool) string {
-	if draft {
+func linkedClause(outside bool) string {
+	if outside {
 		return "linked on the issue; a draft on GitHub, so it does not merge in this round"
 	}
 	return "linked on the issue"

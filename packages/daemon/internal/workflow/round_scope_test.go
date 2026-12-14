@@ -174,11 +174,11 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 		draft := storedPullRequest(t, pool, second.Repo, second.Number)
 		decisionOf(t, pool, deployLink.Repo, deployLink.Number, "approved", reviewLinkedHead, "ready_for_review")
 		decisionOf(t, pool, second.Repo, second.Number, "", "", "ready_for_review")
-		if linked == nil || draft == nil || linked.Draft || !draft.Draft ||
+		if linked == nil || draft == nil || linked.Draft || !draft.Draft || linked.HeadSHA != reviewLinkedHead ||
 			linked.Mergeability != record.MergeabilityMergeable ||
 			linked.MergeState != record.MergeStateBlocked || linked.ReviewsRequested == nil ||
 			*linked.ReviewsRequested != 1 || linked.HeadChecks != record.HeadChecksConcluded {
-			t.Fatalf("after ready_for_review: ready linked %+v, draft %+v; want only L1's required-review gate holding", linked, draft)
+			t.Fatalf("after ready_for_review: ready linked %+v, draft %+v; want only L1's required-review gate holding at %s", linked, draft, reviewLinkedHead)
 		}
 		if d := linked.ReviewDecision; d == nil || d.ToldStuckHead != reviewLinkedHead || d.ToldStuckState != record.MergeStateBlocked ||
 			len(d.ToldStuck) != 1 || d.ToldStuck[0] != (record.StuckTold{Hold: record.StuckHoldReviewRequested}) {

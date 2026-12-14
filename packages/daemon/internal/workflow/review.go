@@ -1203,7 +1203,7 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 // decision 7); an excluded draft must not decide the round through another member's shared head.
 // Each pull request gets a decision of its own, so a told mark written on one later is no other's.
 func (e *Engine) decideEach(ctx context.Context, tx pgx.Tx, pulls *roundPulls, pr record.PullRequest, decision record.ReviewDecision) (bool, error) {
-	inRound := mergesInRound(pr.Draft, e.roundsOwn(pulls.own, pr))
+	inRound := mergesInRound(pr, e.roundsOwn(pulls.own, pr))
 	shares := func(other record.PullRequest) bool {
 		return e.samePullRequest(other, pr) || inRound && decision.Head != "" && other.HeadSHA == decision.Head
 	}
@@ -1492,10 +1492,11 @@ func stuckMergeStateReason(pr record.PullRequest, outcome classify.MergeOutcome)
 		pr.HeadSHA, prName(pr.Repo, pr.Number), pr.MergeState, held, headChecks(pr))
 }
 
-// mergesInRound keeps draft linked pull requests out because they do not merge in this round.
-// The task's own pull request is what the round exists to merge, so it always belongs, draft or not.
-func mergesInRound(draft, own bool) bool {
-	return !draft || own
+// mergesInRound says whether pr belongs to its task's review round. GitHub merges no draft, so a
+// draft linked pull request does not merge in this round. own says whether pr is the round's own
+// pull request (roundsOwn), which the round exists to merge, so it belongs draft or not.
+func mergesInRound(pr record.PullRequest, own bool) bool {
+	return !pr.Draft || own
 }
 
 // reviewRound judges the task's own pull request, draft or not, and each open linked pull request
@@ -1514,7 +1515,8 @@ func (e *Engine) reviewRound(issue record.Issue, row record.PhaseRow, pulls roun
 	}
 	for at := range pulls.others {
 		other := &pulls.others[at]
-		if !mergesInRound(other.Draft, false) {
+		// others never holds the task's own pull request (issuePullRequests, withPull).
+		if !mergesInRound(*other, false) {
 			continue
 		}
 		o := e.pullRound(issue, decisionRow(row, other.ReviewDecision), other, false)
@@ -2065,7 +2067,7 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 			return false, issue, err
 		}
 		own = e.roundsOwn(ownPR, *pr)
-		if !mergesInRound(pr.Draft, own) {
+		if !mergesInRound(*pr, own) {
 			return false, issue, nil
 		}
 		if !own {
