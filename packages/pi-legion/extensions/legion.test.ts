@@ -8220,10 +8220,12 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       }
     });
 
-    // A Slack topic subscribed by hand is registered with the listener, which restores it at every
-    // resume. The resumed controller drops one whose channel its list does not name before it
-    // restores anything, so it is never delivered; the session's other interests come back.
-    test("a resume unregisters a Slack topic an earlier session subscribed to by hand for a channel its list does not name, and never hears it", async () => {
+    // A Slack topic in the listener's stored row is restored at every resume. A resumed daemon
+    // controller retires one its ledger does not remember as its own subscription before it
+    // restores anything, so it is never delivered; the session's other interests come back. The
+    // resumed process here restores no ledger state, so the earlier process's subscription by hand
+    // is such a topic.
+    test("a resume unregisters a stored Slack topic its ledger does not remember, for a channel its list does not name, and never hears it", async () => {
       const old = mention("COLD00001");
       const kept = "notifications.dispatch.issue.LEGION-1.>";
       const first = await daemonController("ses_controller_slack_old", "");
@@ -8262,10 +8264,11 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     });
 
     // A Slack topic the listener restores is a plain interest, which outlives the controller
-    // role, so a resumed controller drops every one, a listed channel's team-qualified topic
-    // included, and registers its channels only through the topics its role owns: once another
-    // session takes the role, the old session registers no Slack topic at all.
-    test("a resume drops a listed channel's persisted Slack interest too, so losing the role leaves no Slack subscription", async () => {
+    // role, so a resumed daemon controller retires every one its ledger does not remember as its
+    // own, a listed channel's team-qualified topic included, and registers its channels only
+    // through the topics its role owns: once another session takes the role, the old session
+    // registers no Slack topic at all.
+    test("a resume retires a listed channel's stored Slack interest its ledger does not remember too, so losing the role leaves no Slack subscription", async () => {
       const persisted = "notifications.slack.T00000000.C00000000.mention";
       const first = await daemonController("ses_controller_slack_owned", "");
       await first.handlers.get("session_start")?.({}, first.context("ses_controller_slack_owned"));
@@ -8388,8 +8391,9 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
   });
 
   // Controllers no longer follow watched workflows; the daemon's alert route handles those
-  // runs. A resumed session still drops topics an older controller left in its stored interests
-  // before claiming, so an edge repository outage cannot refuse the role claim or notice lane.
+  // runs. A resumed session still retires the GitHub topics an older controller left in its stored
+  // interests and did not subscribe to itself, before claiming, so an edge repository outage cannot
+  // refuse the role claim or notice lane.
   describe("watched workflows", () => {
     const lane = "notifications.legion.omp.controller";
     const mention = slackMentionTopic("C00000000");

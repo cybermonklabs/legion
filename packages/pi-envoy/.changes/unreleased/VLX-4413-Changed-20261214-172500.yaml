@@ -1,10 +1,10 @@
 kind: Changed
 body: |-
-  A Legion controller is told every message Envoy delivers to it, as it came, on the path every
-  other session takes: any GitHub event (a push to a branch it subscribed to among them), Envoy's
-  own notices, any Slack post, the daemon's messages (an alert among them), and any agent's message
-  or Dispatch event, whether or not it names the controller. The plugin no longer reads a daemon
-  notice back from the daemon (`POST /legion/v1/controller/notice`) to show in place of the message.
+  A Legion controller is told every message Envoy delivers to it, a daemon message included, as it
+  came, on the path every other session takes: any GitHub event (a push to a branch it subscribed
+  to among them), Envoy's own notices, any Slack post, and any agent's message or Dispatch event,
+  whether or not it names the controller. The plugin no longer reads a daemon notice back from the
+  daemon (`POST /legion/v1/controller/notice`) to show in place of the message.
   A person's targeted Dispatch request to the controller is still checked against the copy Dispatch
   stored. A resumed controller keeps and follows every topic it subscribed to itself, as any other
   session does: a GitHub issue, workflow or branch push topic, and a Slack topic. It retires only

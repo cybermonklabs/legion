@@ -10908,14 +10908,14 @@ console.log(JSON.stringify(args));
     expect(left).not.toContain(mention);
   });
 
-  // A Legion controller is told every event Envoy delivers to it, as it came. A peer's message sent
-  // to the controller's session, a GitHub event, the daemon's wake, the daemon's alert and an
-  // agent's message on a topic not addressed to the controller, pushed in that order, are its first
-  // five cards in that order. An agent's message on its role topic is the next card. An agent's
-  // comment that mentions the controller is shown and refused to nobody, and a person's Dispatch
-  // message is shown too. A targeted frame the session cannot read is refused by name, as every
-  // session refuses it. The control is the first five frames to a session whose process is no
-  // controller, which is shown the same five cards.
+  // A Legion controller is told every message Envoy delivers to it, as it came, a daemon message
+  // included. A peer's message sent to the controller's session, a GitHub event, the daemon's
+  // wake, a message marked as an alert and an agent's message on a topic not addressed to the
+  // controller, pushed in that order, are its first five cards in that order. An agent's message
+  // on its role topic is the next card. An agent's comment that mentions the controller is shown
+  // and refused to nobody, and a person's Dispatch message is shown too. A targeted frame the
+  // session cannot read is refused by name, as every session refuses it. The control is the first
+  // five frames to a session whose process is no controller, which is shown the same five cards.
   const controllerFrames = {
     peer: JSON.stringify({
       event_id: "evt-peer",
@@ -10954,8 +10954,10 @@ console.log(JSON.stringify(args));
       ).trim(),
       trace_id: "trace-wake",
     }),
-    // The daemon's alert, as it publishes one to its controller for a legacy project whose alert
-    // route has no topic (contracts/fixtures/daemon-notice/controller-alert.json).
+    // A message marked as the daemon's alert
+    // (contracts/fixtures/daemon-notice/controller-alert.json). The daemon's outbox sends an alert
+    // to the alert route, not to the controller; one that Envoy delivers all the same is shown, as
+    // every message is.
     alert: JSON.stringify({
       event_id: "evt-alert",
       source: "agent",
@@ -11053,7 +11055,7 @@ console.log(JSON.stringify(args));
   for (const controller of [true, false]) {
     test(
       controller
-        ? "a controller process shows its session every frame as it came: a peer's message, a GitHub event, the daemon's wake and alert, a message addressed elsewhere, a message on its role topic, an agent's mention and a person's request, and refuses an unreadable targeted frame by name"
+        ? "a controller process shows its session every frame as it came: a peer's message, a GitHub event, the daemon's wake, a message marked as an alert, a message addressed elsewhere, a message on its role topic, an agent's mention and a person's request, and refuses an unreadable targeted frame by name"
         : "control: a process that is no controller shows its session the same five frames as it came",
       async () => {
         process.env.DISPATCH_URL = "http://dispatch.test";

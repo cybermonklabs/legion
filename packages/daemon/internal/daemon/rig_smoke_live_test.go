@@ -545,18 +545,18 @@ func (r *rig) smokeController(token claim.Token) {
 			now = current.Session
 			return true
 		}
-		cards = rigCards(current.SessionFile, `id: "`+key+`"`)
+		cards = rigCards(current.SessionFile, first)
 		return len(cards) > 0
 	}) {
-		r.fails("tick-delivery", "no Envoy card of the transcript of %s's session %s names the tick %s (event %s) within 10m", token, session, key, first)
+		r.fails("tick-delivery", "no Envoy card of the transcript of %s's session %s names the tick's event %s (outbox key %s) within 10m", token, session, first, key)
 	}
 	if moved {
-		r.fails("tick-delivery", "%s's claim names the session %q now, not %s, the session that held its role and was stored the tick %s, so its transcript is not that session's",
-			token, now, session, key)
+		r.fails("tick-delivery", "%s's claim names the session %q now, not %s, the session that held its role and was stored the tick's event %s, so its transcript is not that session's",
+			token, now, session, first)
 	}
 	if len(cards) != 1 {
-		r.fails("tick-delivery", "%d Envoy cards of the transcript of %s's session %s name the tick %s, want one:\n%s",
-			len(cards), token, session, key, strings.Join(cards, "\n---\n"))
+		r.fails("tick-delivery", "%d Envoy cards of the transcript of %s's session %s name the tick's event %s, want one:\n%s",
+			len(cards), token, session, first, strings.Join(cards, "\n---\n"))
 	}
 	r.note("the transcript of %s's session %s shows the tick once:\n%s", token, session, indentOutput(cards[0]))
 }
