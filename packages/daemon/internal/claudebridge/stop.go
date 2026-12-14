@@ -1,6 +1,7 @@
 package claudebridge
 
 import (
+	"cmp"
 	"slices"
 	"strconv"
 	"strings"
@@ -396,26 +397,52 @@ func (b *bridge) captured(p *turnStop) []delivery {
 
 // withdrawForStop removes only captured person deliveries, and, unless capturedAlone, the person
 // deliveries of p.taking, leaving everything else in order, and adds their Dispatch message ids to
-// p.withdrawn. A step of the bridge's that ended by itself, with no captured person delivery
-// queued or withdrawn, withdraws nothing: the next delivery starts its own turn.
+// p.withdrawn. A relay's notice of a Send whose line the bridge refused (noticeOf) is a delivery of
+// that Send. So is each Send refused unrecorded before the press that no later line of it has been
+// handed over since (refusedBefore): its client offers it again until the journal records, so the
+// stop withdraws it as one it holds queued. A step of the bridge's that ended by itself, with no
+// captured person delivery queued or withdrawn, withdraws nothing: the next delivery starts its
+// own turn.
 func (b *bridge) withdrawForStop(p *turnStop, capturedAlone bool) {
 	captured := b.captured(p)
-	person := func(d delivery) bool { return d.message != "" }
-	if len(p.taking) == 0 && len(captured) == 0 {
+	refused := b.refusedBefore(p)
+	sendOf := func(d delivery) (delivery, bool) {
+		if d.message != "" {
+			return d, true
+		}
+		if event, message, ok := b.noticeOf(d); ok {
+			return delivery{id: event, message: message}, true
+		}
+		return delivery{}, false
+	}
+	person := func(d delivery) bool {
+		_, ok := sendOf(d)
+		return ok
+	}
+	if len(p.taking) == 0 && len(captured) == 0 && len(refused) == 0 {
 		return
 	}
-	if !p.aborted && len(p.withdrawn) == 0 && !slices.ContainsFunc(captured, person) {
+	if !p.aborted && len(p.withdrawn) == 0 && !slices.ContainsFunc(captured, person) && len(refused) == 0 {
 		return
 	}
 	var reason string
-	withdraw := func(d delivery) bool {
-		if d.message == "" {
-			return false
-		}
+	withdrawal := func(send delivery) {
 		if reason == "" {
 			// Every request of p names its turn (requestStop), which may have ended since.
 			reason = "withdrawn by a stop of turn " + p.requests[0].turn
 		}
+		b.recordWithdrawal(send, reason)
+		// A redelivery that joined its delivery's wait (answeredNatively) names the same message.
+		if !slices.Contains(p.withdrawn, send.message) {
+			p.withdrawn = append(p.withdrawn, send.message)
+		}
+	}
+	withdraw := func(d delivery) bool {
+		send, ok := sendOf(d)
+		if !ok {
+			return false
+		}
+		withdrawal(send)
 		withdrawn := func(w delivery) {
 			w.refuse("withdrawn", reason)
 			b.retireHeld(w)
@@ -424,11 +451,6 @@ func (b *bridge) withdrawForStop(p *turnStop, capturedAlone bool) {
 		withdrawn(d)
 		b.settleWaiting(d.uuid, withdrawn)
 		delete(b.handed, d.uuid)
-		b.recordWithdrawal(d, reason)
-		// A redelivery that joined its delivery's wait (answeredNatively) names the same message.
-		if !slices.Contains(p.withdrawn, d.message) {
-			p.withdrawn = append(p.withdrawn, d.message)
-		}
 		return true
 	}
 	if !capturedAlone {
@@ -436,6 +458,27 @@ func (b *bridge) withdrawForStop(p *turnStop, capturedAlone bool) {
 	}
 	kept := len(slices.DeleteFunc(captured, withdraw))
 	b.queue = slices.Delete(b.queue, kept, len(captured))
+	for _, id := range refused {
+		r := b.refused[id]
+		r.unrecorded = false
+		b.refused[id] = r
+		b.log.Printf("stop %s withdraws Envoy delivery %s, which the bridge refused unrecorded: it is never written", p.requests[0].id, id)
+		b.retireHeld(delivery{id: r.attempt.ID, uuid: r.attempt.UUID})
+		withdrawal(delivery{id: r.attempt.ID, uuid: r.attempt.UUID, message: r.message})
+	}
+}
+
+// refusedBefore is the wire ids of the person's Sends refused unrecorded before p's press that no
+// later line of has been handed over (refused), in the order of their refusals.
+func (b *bridge) refusedBefore(p *turnStop) []string {
+	var ids []string
+	for id, r := range b.refused {
+		if r.unrecorded && r.seq < p.before {
+			ids = append(ids, id)
+		}
+	}
+	slices.SortFunc(ids, func(x, y string) int { return cmp.Compare(b.refused[x].seq, b.refused[y].seq) })
+	return ids
 }
 
 // recordWithdrawal keeps that a stop withdrew d, a person's Send, for reason: at once for the

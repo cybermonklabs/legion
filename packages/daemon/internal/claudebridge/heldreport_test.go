@@ -618,3 +618,60 @@ func TestHeldReporterOfAPaneWithoutDispatchIsANoOp(t *testing.T) {
 	}
 	requireNoRequest(t, requests, "an unconfigured reporter sends nothing")
 }
+
+// Withdrawal reads Dispatch's record of a message as the bridge's session, the route the message
+// lookup reads, and finds the attempt by the Envoy envelope a card carries: withdrawn where a
+// stop's answer named it (withdrawn_at), or where claude-envoy 7.3.0 failed it with its refusal of
+// a Send the bridge withdrew and Dispatch did not expire it itself. Any other attempt, another
+// envelope's or another session's, decides nothing, and a read Dispatch refuses or never answers
+// is no answer either way.
+func TestHeldWithdrawalIsDispatchsRecordOfTheCardsAttempt(t *testing.T) {
+	t.Parallel()
+	const refusal = `"error":"Claude Code did not run this message: the Legion bridge withdrew it (withdrawn by a stop of turn t). Send it again to run it."`
+	attempt := func(session, envelope, fields string) string {
+		return fmt.Sprintf(`{"attempt":1,"session_id":%q,"envelope_id":%q,"accepted_at":"2026-12-14T00:00:00Z","accepted_as":"user_turn",%s}`, session, envelope, fields)
+	}
+	for _, row := range []struct {
+		name       string
+		deliveries string
+		status     int
+		withdrawn  bool
+		unread     bool
+	}{
+		{name: "a stop's answer named it", deliveries: attempt("bridge-session", "card", `"state":"sent","withdrawn_at":"2026-12-14T00:00:01Z"`), withdrawn: true},
+		{name: "7.3.0 posted the bridge's withdrawal", deliveries: attempt("bridge-session", "card", `"state":"failed",`+refusal), withdrawn: true},
+		{name: "Dispatch expired it", deliveries: attempt("bridge-session", "card", `"state":"failed",`+refusal+`,"write_receipt_expired_at":"2026-12-14T00:00:02Z"`)},
+		{name: "another failure", deliveries: attempt("bridge-session", "card", `"state":"failed","error":"the session closed"`)},
+		{name: "nothing withdrew it", deliveries: attempt("bridge-session", "card", `"state":"sent"`)},
+		{name: "another envelope's withdrawal", deliveries: attempt("bridge-session", "other", `"state":"sent","withdrawn_at":"2026-12-14T00:00:01Z"`)},
+		{name: "another session's withdrawal", deliveries: attempt("other-session", "card", `"state":"sent","withdrawn_at":"2026-12-14T00:00:01Z"`)},
+		{name: "Dispatch refuses the read", status: http.StatusServiceUnavailable, unread: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			server, requests := heldDispatch(t, func(w http.ResponseWriter, r *http.Request) {
+				if row.status != 0 {
+					http.Error(w, `{"code":"UNAVAILABLE"}`, row.status)
+					return
+				}
+				_, _ = fmt.Fprintf(w, `{"id":"message","deliveries":[%s],"replies":[]}`, row.deliveries)
+			})
+			r := newTestHeldReporter(t, server, io.Discard, nil)
+			read := testwait.Receive(t, "the withdrawal's read", r.Withdrawal("message", "card"))
+			if read.Withdrawn != row.withdrawn || (read.Err != nil) != row.unread {
+				t.Fatalf("Withdrawal = %+v; want withdrawn %v, unread %v", read, row.withdrawn, row.unread)
+			}
+			wire := testwait.Receive(t, "the read", requests)
+			if wire.method != http.MethodGet || wire.path != "/api/v2/messages/message" || wire.query != "session=bridge-session" {
+				t.Fatalf("the read was %s %s?%s, want GET /api/v2/messages/message?session=bridge-session", wire.method, wire.path, wire.query)
+			}
+		})
+	}
+	t.Run("a pane that names no Dispatch", func(t *testing.T) {
+		t.Parallel()
+		read := testwait.Receive(t, "the withdrawal's read", NewHeldReporter(HeldReporterConfig{}).Withdrawal("message", "card"))
+		if read.Withdrawn || read.Err == nil {
+			t.Fatalf("Withdrawal = %+v, want no answer either way", read)
+		}
+	})
+}

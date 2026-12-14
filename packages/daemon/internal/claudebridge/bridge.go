@@ -119,6 +119,26 @@ type delivery struct {
 	// line is the exact frame a restart hands over again from its handover record (C1), nil for
 	// every delivery an inbox line brought.
 	line []byte
+	// card is the wire id of the claude-envoy 7.3.0 card this line of its Send's attempt answers
+	// (answeredAsCard), and "" for any other line: the card's own id, which a relay's notice of
+	// the card names (wireID). dispatchRead marks a card Dispatch's record shows not withdrawn
+	// (readCardWithdrawal).
+	card         string
+	dispatchRead bool
+	// owned marks a person's Send's own line of claude-envoy 7.3.0 whose client the bridge has
+	// answered already and which sends no other line of it: one refused while it was undecided
+	// (holdUndecided), or a frame of it a restart hands over once more (recoverAttempt). Where
+	// evidence decides Claude Code did not take it, the bridge hands it over once more (offerAgain).
+	owned bool
+}
+
+// wireID is the id d's client wrote its line under: the card's own, for a card answered as its
+// Send's attempt.
+func (d delivery) wireID() string {
+	if d.card != "" {
+		return d.card
+	}
+	return d.id
 }
 
 // bridge is Run's state. Everything but the readers, the native transcript's read (readNative),
@@ -182,6 +202,15 @@ type bridge struct {
 	// (indexJournal). A line or a claude-envoy 7.3.0 card of such a Send is answered withdrawn again
 	// and never handed over (answeredWithdrawn, answeredAsCard).
 	withdrawnSends map[string]string
+	// refused is each person's Send whose line or claude-envoy 7.3.0 card the bridge refused or
+	// answered withdrawn, by that line's wire id, which a relay's notice of the frame names
+	// (answeredNotice); after a restart, each the journal's withdrawn records name (indexJournal).
+	refused map[string]refusedSend
+	// cardReads is each claude-envoy 7.3.0 card of a Send the bridge holds no attempt of, by its
+	// wire id, held while Dispatch's record of the Send's withdrawal is read (readCardWithdrawal),
+	// and withdrawals the end of each read and of each wait before one.
+	cardReads   map[string]*cardRead
+	withdrawals chan cardReadEnd
 	// handed is the evidence of each frame with a native UUID the bridge wrote, until it is
 	// decided (evidence.go); lifecycleSeen is this Claude Code having reported a lifecycle state of
 	// one. pending is the deliveries whose step ended and whose read found no row, which wait for
@@ -393,7 +422,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	// interrupt a reader blocked on its pipe, and Run does not wait for those readers.
 	stop := make(chan struct{})
 	defer close(stop)
-	b.stop, b.expiries, b.journalDone = stop, make(chan frameExpiry), make(chan error)
+	b.stop, b.expiries, b.journalDone, b.withdrawals = stop, make(chan frameExpiry), make(chan error), make(chan cardReadEnd)
 	// The capture records in the journal and Claude Code's environment names it, so the journal
 	// is opened, and the capture started, before Claude Code starts. What the open decides
 	// (journalOpenEnded) waits for Claude Code to start, as every later open's does.
@@ -541,7 +570,10 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 			answerAll(b.queue, errClaudeExited)
 			answerAll(b.pending, errClaudeExited)
 			answerAll(b.undecided, errClaudeExited)
-			b.pending, b.undecided, b.handed = nil, nil, nil
+			for _, c := range b.cardReads {
+				answerAll(c.cards, errClaudeExited)
+			}
+			b.pending, b.undecided, b.handed, b.cardReads = nil, nil, nil, nil
 			b.taking, b.unechoed, b.covered, b.queue = nil, nil, 0, nil
 			b.oldestBoundKnown = false
 			b.dropStop("", errClaudeExited)
@@ -632,6 +664,8 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		case <-b.recoverRetry:
 			b.recoverRetry = nil
 			b.recoverJournal()
+		case end := <-b.withdrawals:
+			b.cardReadEnded(end)
 		case <-b.stopBound():
 			b.dropStop("not_taken", nil)
 		case snapshot := <-b.reading:
@@ -845,7 +879,9 @@ func (b *bridge) prompt(p shimwire.Prompt) {
 // Otherwise result, releaseStartup and stop paths determine later steps, turns or withdrawal.
 // The bridge acknowledges a delivery only when Claude Code takes it (echoed, or answerUnechoed
 // where its step ended without its echo). A line of a person's Send a stop withdrew, before a
-// restart or after one, is answered withdrawn and never queued (answeredWithdrawn).
+// restart or after one, is answered withdrawn and never queued (answeredWithdrawn), and so is a
+// relay's notice of a Send whose line the bridge refused and that it withdrew or still holds
+// (answeredNotice).
 //
 // Once a snapshot of the transcript is loaded, a delivery with a native UUID is reconciled first:
 // one the session's transcript records, or one of a UUID already waiting, is answered and never
@@ -877,7 +913,7 @@ func (b *bridge) prompt(p shimwire.Prompt) {
 // UUID stays refused with it, so the line is taken where a row of its own is and is otherwise
 // refused as that Send was, never written (expireQueue).
 func (b *bridge) deliver(d delivery) {
-	if b.answeredWithdrawn(d) || b.recovered && b.answeredFromJournal(&d) {
+	if b.answeredWithdrawn(d) || b.answeredNotice(d) || b.recovered && b.answeredFromJournal(&d) {
 		return
 	}
 	if d.derived {
@@ -957,12 +993,13 @@ func (b *bridge) sendQueued() {
 // the end of the turn begun for it, ends the turn the frame would have been a step of. A native
 // UUID it writes stays offered for the bridge's life, whatever later answers the delivery. The
 // delivery's wait for the first read, if it had one, is over (readBound). A line of a Send a stop
-// withdrew is answered withdrawn instead (answeredWithdrawn), and a card of a Send whose attempt
-// the bridge now holds is answered from that attempt (answeredAsCard): one queued before the first
-// recovery, or while the Send's frame was being recorded, is never handed over. Where nothing
-// sendable is left after such lines, orElse ends the turn running, if one is.
+// withdrew is answered withdrawn instead (answeredWithdrawn), so is a relay's notice of a Send the
+// bridge withdrew or holds (answeredNotice), and a card of a Send whose attempt the bridge now
+// holds is answered from that attempt (answeredAsCard): one queued before the first recovery, or
+// while the Send's frame was being recorded, is never handed over. Where nothing sendable is left
+// after such lines, orElse ends the turn running, if one is.
 func (b *bridge) sendNext(orElse func()) {
-	for len(b.queue) > 0 && (b.answeredWithdrawn(b.queue[0]) || b.answeredAsCard(b.queue[0])) {
+	for len(b.queue) > 0 && (b.answeredWithdrawn(b.queue[0]) || b.answeredNotice(b.queue[0]) || b.answeredAsCard(b.queue[0])) {
 		b.queue[0] = delivery{}
 		b.queue = b.queue[1:]
 	}
@@ -1033,13 +1070,17 @@ func (b *bridge) endTurnWithout(orElse func()) {
 }
 
 // handTo writes d's frame, line, to Claude Code as the step of the turn running; written, where
-// set, runs once the line's write ended.
+// set, runs once the line's write ended. A Send refused unrecorded under d's wire id is so no more.
 func (b *bridge) handTo(d delivery, line []byte, written func()) {
 	b.taking = append(b.taking, d)
 	b.handOver(d)
 	if d.uuid != "" {
 		b.offered[d.uuid] = struct{}{}
 		b.handedOver(d)
+		if r, ok := b.refused[d.id]; ok && r.unrecorded && r.attempt.UUID == d.uuid {
+			r.unrecorded = false
+			b.refused[d.id] = r
+		}
 	}
 	b.stepping, b.stepInitialized = true, false
 	b.toClaude.putThen(line, "", written)
@@ -1047,17 +1088,28 @@ func (b *bridge) handTo(d delivery, line []byte, written func()) {
 
 // holdUnrecorded answers d, a frame no record holds, which is not handed over, and answers
 // whether the bridge keeps it to hand over once a record can be written: a marked person's Send
-// is refused, which counts toward its client's give-up, and never written; a marked agent's
-// message is answered frame_unrecorded and kept, owed no other answer; an unmarked line is kept
-// with its request pending, the compatibility route of a client that knows no new code.
+// is refused frame_unrecorded, which tells its client the bridge could not record it, and is not
+// kept, so it is written only once its client offers it again; its own attempt is reported held
+// record_unsaved, and a stop withdraws it until a later offer of it is handed over (refused). A
+// marked agent's message is answered frame_unrecorded and kept, owed no other answer; an unmarked
+// line is kept with its request pending, the compatibility route of a client that knows no new
+// code.
 func (b *bridge) holdUnrecorded(d *delivery, err error) bool {
 	why := recordUnrecorded("this frame before handing it to Claude Code", err)
 	switch {
 	case d.receipts && d.message != "":
 		b.log.Printf("Envoy delivery %s is refused unwritten: %s", d.id, why)
-		refusal := errors.New(why + "; it was not handed over")
-		d.respond(refusal)
-		b.settleWaiting(d.uuid, func(w delivery) { w.respond(refusal) })
+		reason := why + "; it was not handed over"
+		d.refuse(codeFrameUnrecorded, reason)
+		b.settleWaiting(d.uuid, func(w delivery) {
+			if w.receipts {
+				w.refuse(codeFrameUnrecorded, reason)
+				return
+			}
+			w.respond(errors.New(reason))
+		})
+		b.refusedLine(*d, true)
+		b.hold(*d, HeldRecordUnsaved)
 		return false
 	case d.receipts:
 		b.log.Printf("Envoy delivery %s is held unwritten: %s", d.id, why)

@@ -196,8 +196,9 @@ func TestDispatchSendWrittenNativeUUIDSuppressesAReplayCardAfterRestart(t *testi
 // carries neither the UUID nor the message: after a restart its redelivery of a Send whose attempt
 // it recorded as handled is the card alone, which names the Send only in its envelope's header. A
 // card of a Send whose attempt the restart holds is answered from that attempt, by the card's own
-// id, and never handed to Claude Code: pending while the attempt is undecided, taken once it is
-// decided taken, and nothing recorded under the card's own identity.
+// id, and never handed to Claude Code: refused plainly while the attempt is undecided, so that
+// client's later deliveries go on, taken once it is decided taken, and nothing recorded under the
+// card's own identity.
 func TestAReleasedCardOfARecoveredSendIsAnsweredFromItsAttempt(t *testing.T) {
 	line, err := userLine(releasedCardBody, nil, releasedCardMessage)
 	if err != nil {
@@ -216,7 +217,7 @@ func TestAReleasedCardOfARecoveredSendIsAnsweredFromItsAttempt(t *testing.T) {
 		inbox := r.dialInbox()
 		inbox.writeLine(card)
 		r.cardNotHandedOver(releasedCardEvent, releasedCardMessage)
-		inbox.noAnswer()
+		inbox.plainlyRefused(releasedCardEvent)
 		r.quiet()
 		r.journalNamesNoCard(releasedCardEvent)
 		seed := r.journal()

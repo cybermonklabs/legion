@@ -50,6 +50,9 @@ type HeldAttempt struct {
 // attempt hold only after its positive take is durable. Other settlements retire the bridge's
 // local count; Dispatch clears their attempt holds in its settlement transaction. A session
 // count of zero clears no attempt hold. After restart the bridge reports its journal's state.
+//
+// It is also the bridge's one reader of Dispatch's record of a Send's withdrawal (Withdrawal),
+// with the same credential.
 type HeldReporter interface {
 	// Attempt reports a's hold, or clears it with HeldNone.
 	Attempt(a HeldAttempt, reason HeldReason)
@@ -63,11 +66,23 @@ type HeldReporter interface {
 	// restart, to the one attempt this session accepted that Dispatch shows held, and to none
 	// where the record shows none or several.
 	Message(message string, reason HeldReason)
+	// Withdrawal reads Dispatch's record of message and answers, once, on the channel it
+	// returns, whether that record shows withdrawn the attempt of this session whose Envoy
+	// envelope is envelope (withdrawnHere), or why it could not be read. It returns at once; the
+	// read runs apart, within heldReportTimeout.
+	Withdrawal(message, envelope string) <-chan WithdrawalRead
 	// Close ends every attempt's and message's report in flight, drops those queued and sends
 	// nothing after; the session's count in flight or queued, the newest the bridge asked for,
 	// it gives until heldCloseTimeout on the clock to be sent first. It returns once nothing of
 	// the reporter's runs.
 	Close()
+}
+
+// WithdrawalRead is what Withdrawal read: Withdrawn where Dispatch's record shows the attempt
+// withdrawn, and Err where the record could not be read, which says nothing either way.
+type WithdrawalRead struct {
+	Withdrawn bool
+	Err       error
 }
 
 // HeldReporterConfig is where held reports go: Dispatch, the bridge's own Claude Code session
@@ -235,6 +250,40 @@ func (r *heldReports) Message(message string, reason HeldReason) {
 	}
 }
 
+// errNoHeldDispatch is Withdrawal's answer from a reporter of a pane that names no Dispatch, and
+// errHeldClosed its answer once the reporter is closed.
+var (
+	errNoHeldDispatch = errors.New("this pane names no Dispatch to read")
+	errHeldClosed     = errors.New("the bridge's reader of Dispatch is closed")
+)
+
+func (r *heldReports) Withdrawal(message, envelope string) <-chan WithdrawalRead {
+	answer := make(chan WithdrawalRead, 1)
+	if r == nil {
+		answer <- WithdrawalRead{Err: errNoHeldDispatch}
+		return answer
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		answer <- WithdrawalRead{Err: errHeldClosed}
+		return answer
+	}
+	r.running++
+	go func() {
+		defer r.done()
+		deliveries, err := r.readDeliveries(message, "withdrawal")
+		read := WithdrawalRead{Err: err}
+		for _, d := range deliveries {
+			if d.withdrawnHere(r.session, envelope) {
+				read.Withdrawn = true
+			}
+		}
+		answer <- read
+	}()
+	return answer
+}
+
 func (r *heldReports) Close() {
 	if r == nil {
 		return
@@ -343,7 +392,8 @@ func (r *heldReports) done() {
 // waiting that is not.
 func (r *heldReports) resolve(message string) {
 	defer r.done()
-	deliveries, read := r.readDeliveries(message)
+	deliveries, err := r.readDeliveries(message, "message")
+	read := err == nil
 	r.mu.Lock()
 	held := r.messages[message]
 	if r.closed || held == nil {
@@ -403,14 +453,17 @@ type heldThreadMessage struct {
 }
 
 type heldDelivery struct {
-	Attempt      int     `json:"attempt"`
-	SessionID    string  `json:"session_id"`
-	State        string  `json:"state"`
-	AcceptedAt   *string `json:"accepted_at"`
-	ReplyID      *string `json:"reply_id"`
-	WithdrawnAt  *string `json:"withdrawn_at"`
-	WriteReceipt *string `json:"write_receipt"`
-	HeldReason   *string `json:"held_reason"`
+	Attempt               int     `json:"attempt"`
+	SessionID             string  `json:"session_id"`
+	EnvelopeID            *string `json:"envelope_id"`
+	State                 string  `json:"state"`
+	Error                 *string `json:"error"`
+	AcceptedAt            *string `json:"accepted_at"`
+	ReplyID               *string `json:"reply_id"`
+	WithdrawnAt           *string `json:"withdrawn_at"`
+	WriteReceipt          *string `json:"write_receipt"`
+	WriteReceiptExpiredAt *string `json:"write_receipt_expired_at"`
+	HeldReason            *string `json:"held_reason"`
 }
 
 // holds is whether d is an attempt this session accepted that nothing settled, as Dispatch's
@@ -434,23 +487,40 @@ func (d heldDelivery) heldHere(session string) bool {
 	return d.SessionID == session && d.Attempt >= 1 && d.AcceptedAt != nil && d.HeldReason != nil
 }
 
-// readDeliveries is every delivery attempt of message in Dispatch's record of its thread, and
-// whether the record could be read.
-func (r *heldReports) readDeliveries(message string) ([]heldDelivery, bool) {
+// legacyWithdrawalRefusal opens the reply claude-envoy 7.3.0 posts for a Send the bridge answered
+// withdrawn that no stopped answer of its own named (bridgeWithdrew, src/envoy-channel-server.ts).
+const legacyWithdrawalRefusal = "Claude Code did not run this message: the Legion bridge withdrew it"
+
+// withdrawnHere is whether d is the attempt of this session whose Envoy envelope is envelope, and
+// Dispatch's record shows it withdrawn: a stop's answer named it (withdrawn_at), or claude-envoy
+// 7.3.0 failed it with its refusal of a Send the bridge withdrew, which a failed attempt carries
+// as the host's own outcome only where Dispatch did not expire it itself (write_receipt_expired_at,
+// packages/envoy/internal/dispatch/model).
+func (d heldDelivery) withdrawnHere(session, envelope string) bool {
+	if d.SessionID != session || d.EnvelopeID == nil || *d.EnvelopeID != envelope {
+		return false
+	}
+	return d.WithdrawnAt != nil || d.State == "failed" && d.WriteReceiptExpiredAt == nil && d.Error != nil &&
+		strings.HasPrefix(*d.Error, legacyWithdrawalRefusal)
+}
+
+// readDeliveries is every delivery attempt of message in Dispatch's record of its thread, or why
+// the record could not be read, which it logs once for route and each kind of failure.
+func (r *heldReports) readDeliveries(message, route string) ([]heldDelivery, error) {
 	target := r.base + "/api/v2/messages/" + url.PathEscape(message) + "?session=" + url.QueryEscape(r.session)
 	status, answer, err := r.call(r.ctx, http.MethodGet, target, nil, heldThreadBytes)
 	switch {
 	case err != nil:
-		r.logOnce("message", failureKind(err), "could not read which attempt of message %s this session holds: %v", message, err)
-		return nil, false
+		r.logOnce(route, failureKind(err), "could not read Dispatch's record of message %s: %v", message, err)
+		return nil, err
 	case status/100 != 2:
-		r.logOnce("message", refusalKind(status, answer), "Dispatch refused the read of message %s: %d %s", message, status, strings.TrimSpace(string(answer)))
-		return nil, false
+		r.logOnce(route, refusalKind(status, answer), "Dispatch refused the read of message %s: %d %s", message, status, strings.TrimSpace(string(answer)))
+		return nil, fmt.Errorf("Dispatch refused the read of message %s: %d", message, status)
 	}
 	var thread heldThread
 	if err := json.Unmarshal(answer, &thread); err != nil {
-		r.logOnce("message", "decode", "could not read Dispatch's answer for message %s: %v", message, err)
-		return nil, false
+		r.logOnce(route, "decode", "could not read Dispatch's answer for message %s: %v", message, err)
+		return nil, fmt.Errorf("read Dispatch's answer for message %s: %w", message, err)
 	}
 	var deliveries []heldDelivery
 	for _, m := range append([]heldThreadMessage{thread.heldThreadMessage}, thread.Replies...) {
@@ -458,7 +528,7 @@ func (r *heldReports) readDeliveries(message string) ([]heldDelivery, bool) {
 			deliveries = append(deliveries, m.Deliveries...)
 		}
 	}
-	return deliveries, true
+	return deliveries, nil
 }
 
 // heldThreadBytes bounds the read of a message's thread, which carries the text and attempts of

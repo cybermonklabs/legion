@@ -956,6 +956,13 @@ func TestAStopIsAnsweredFromAHeldResultAndWithdrawsTheQueuedSends(t *testing.T) 
 // syncs free and no store.
 func (r *rig) restarted() *rig {
 	r.t.Helper()
+	return r.restartedWith(nil)
+}
+
+// restartedWith is restarted with prepare, where set, readying the Claude configuration directory
+// of the restarted bridge, the restored transcript among it, before Run starts.
+func (r *rig) restartedWith(prepare func(config string)) *rig {
+	r.t.Helper()
 	r.end()
 	data, err := os.ReadFile(JournalPath(filepath.Dir(r.record), sessionID))
 	if err != nil {
@@ -968,6 +975,9 @@ func (r *rig) restarted() *rig {
 		}
 		if err := os.WriteFile(path, data, 0o600); err != nil {
 			r.t.Fatal(err)
+		}
+		if prepare != nil {
+			prepare(config)
 		}
 	}, "-p", "--resume", sessionID)
 }

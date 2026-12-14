@@ -1048,3 +1048,65 @@ func TestAStopWhileASendsRecordWaitsWithdrawsTheSend(t *testing.T) {
 		})
 	}
 }
+
+// A person's Send that comes while the journal cannot record is refused frame_unrecorded, unkept,
+// each time the plugin offers it, and the plugin goes on offering it. A stop then withdraws it as
+// it withdraws a Send it holds queued: the stop's answer names it, the journal records the
+// withdrawal once it records again, and each later offer of it is answered withdrawn and never
+// written, before a restart and after one. So does a relay's notice of it that the bridge holds
+// queued, which a relay that gave the frame up after its third refusal sends: the stop withdraws
+// it too, and Claude Code never reads it.
+func TestAStopWithdrawsASendRefusedUnrecorded(t *testing.T) {
+	for _, notice := range []bool{false, true} {
+		t.Run(map[bool]string{false: "offered again", true: "with the relay's notice queued"}[notice], func(t *testing.T) {
+			files, clock := &journalFiles{}, &stopClock{}
+			files.holdSyncs(t)
+			r := journalRig(t, files, clock, readAhead, nil, "-p", "--resume", sessionID)
+			opening := heldSync(t, files, "the journal's open")
+			files.mu.Lock()
+			files.failSync, files.hold = errors.New("the store stopped"), false
+			files.mu.Unlock()
+			opening.free()
+			r.logged("the journal cannot be opened")
+			turn := r.beginStopPrompt(toolStop)
+			inbox := r.dialInbox()
+			send, _ := guardedSend(t, "send", "dispatch-send", 1, "say must not run")
+			for range 3 {
+				inbox.writeLine(send)
+				inbox.refusedAs("send", codeFrameUnrecorded)
+			}
+			noticeLine := map[string]any{"id": releasedNoticeID, "uuid": releasedNoticeID, "take_receipts": true,
+				"content": releasedNotice("send", "say must not run", "this frame was not handed over")}
+			if notice {
+				relay := r.dialInbox()
+				relay.writeLine(noticeLine)
+				relay.refusedAs(releasedNoticeID, codeFrameUnrecorded)
+			}
+			stop := r.requestStop("stop", turn)
+			r.waitInterrupts(1)
+			r.release("stop-result")
+			stop.stopAnswer("stop", "stopped", "dispatch-send")
+			r.endPrompt("prompt", true)
+			clock.raise(rereadDelay)
+			r.waitFor("the journal to hold the withdrawal", func() bool { return len(r.journalOf(JournalWithdrawn)) > 0 })
+			withdrawn := "withdrawn by a stop of turn " + turn
+			inbox.writeLine(send)
+			inbox.deliveryAnswer("send", withdrawn, "withdrawn")
+			if testwait.Holds(time.Second, 5*time.Millisecond, func() bool { return strings.Contains(claudeRead(r.recorded()), "must not run") }) {
+				t.Fatalf("Claude Code read the withdrawn Send or its notice once the journal recorded again:\n%s", claudeRead(r.recorded()))
+			}
+			again := r.restarted()
+			sent := again.dialInbox()
+			sent.writeLine(send)
+			sent.deliveryAnswer("send", withdrawn, "withdrawn")
+			if notice {
+				sent.writeLine(noticeLine)
+				sent.deliveryAnswer(releasedNoticeID, withdrawn, "withdrawn")
+			}
+			again.quiet()
+			if read := claudeRead(again.recorded()); strings.Contains(read, "must not run") {
+				t.Fatalf("after the restart Claude Code read the withdrawn Send or its notice:\n%s", read)
+			}
+		})
+	}
+}

@@ -462,6 +462,36 @@ func legacyCardMessage(id, content string) (string, bool) {
 	return "", false
 }
 
+// noticeHeader opens the notice an Envoy relay writes once it gives a frame up, after the frame's
+// third failed delivery: claude-envoy 7.3.0's and the current plugin's alike lay it out in TOON
+// with its notice and the frame's event id first (failureNoticeFields, encode5 in
+// dist/envoy-channel.js; packages/envoy-client/src/delivery-ledger.ts).
+const noticeHeader = "envoy:\n  notice: message not shown\n  event_id: "
+
+// noticeEvent is the Envoy event id that d, a relay's notice that a frame was not shown, names,
+// and whether d is such a notice: a line with no message and no blocks whose content opens with
+// noticeHeader and the event id, quoted where it reads as a number, on a line of its own. Nothing
+// after that line is read: the notice's summary that follows is the sender's own words.
+func noticeEvent(d delivery) (string, bool) {
+	if d.message != "" || len(d.blocks) > 0 {
+		return "", false
+	}
+	rest, ok := strings.CutPrefix(d.content, noticeHeader)
+	if !ok {
+		return "", false
+	}
+	event, _, ok := strings.Cut(rest, "\n")
+	if !ok {
+		return "", false
+	}
+	if quoted, ok := strings.CutPrefix(event, `"`); ok {
+		if event, ok = strings.CutSuffix(quoted, `"`); !ok {
+			return "", false
+		}
+	}
+	return event, event != ""
+}
+
 // cardLines is what is left to read of a card's content, a line at a time.
 type cardLines struct{ rest string }
 

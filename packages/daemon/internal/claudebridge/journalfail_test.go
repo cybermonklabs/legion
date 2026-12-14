@@ -2,14 +2,16 @@ package claudebridge
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
 // B, the journal cannot be written: no frame with a native UUID is handed over without a durable
-// record. A marked person's Send gets the existing generic refusal and is never written; a marked
-// agent's frame is answered frame_unrecorded, held, answered so again on resubmission, handed over
-// once the journal records again and settled on the receipts connection; an unmarked line stays
-// pending, today's answer, until its frame is recorded and taken.
+// record. A marked person's Send is refused frame_unrecorded, which tells the plugin the bridge
+// could not record it, and is not kept: it is never written until the plugin offers it again; a
+// marked agent's frame is answered frame_unrecorded, held, answered so again on resubmission,
+// handed over once the journal records again and settled on the receipts connection; an unmarked
+// line stays pending, today's answer, until its frame is recorded and taken.
 func TestAnUnwritableJournalKeepsFramesUntilItCanRecordThem(t *testing.T) {
 	for _, row := range []struct {
 		name    string
@@ -42,8 +44,10 @@ func TestAnUnwritableJournalKeepsFramesUntilItCanRecordThem(t *testing.T) {
 			inbox.writeLine(line)
 			switch row.initial {
 			case "refused":
-				if got := inbox.answer(); got.ID != "send" || got.OK || got.Code != "" || got.Error == "" {
-					t.Fatalf("an unwritten Send got %+v, want the existing generic refusal", got)
+				var got stopWireAnswer
+				inbox.readLine(&got)
+				if got.ID != "send" || got.OK || got.Code != codeFrameUnrecorded || !strings.HasSuffix(got.Error, "; it was not handed over") {
+					t.Fatalf("an unwritten Send got %+v, want refused %s, saying it was not handed over", got, codeFrameUnrecorded)
 				}
 			case codeFrameUnrecorded:
 				inbox.refusedAs("send", codeFrameUnrecorded)

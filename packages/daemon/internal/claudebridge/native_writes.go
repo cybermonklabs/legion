@@ -512,9 +512,11 @@ func (b *bridge) expireQueue() {
 // wrote it is unknown. Where it never wrote one, it waited for a read to load the snapshot
 // (expireQueue), and the answer says the bridge never wrote it. Each names why no read decided
 // it, and the newest read's failure where that failed (readFailure). This retires d's local held
-// count without clearing its unresolved Dispatch attempt.
+// count without clearing its unresolved Dispatch attempt, and keeps a person's Send's refusal
+// (refused).
 func (b *bridge) refuseUnread(d delivery) {
 	b.retireHeld(d)
+	b.refusedLine(d, false)
 	_, wrote := b.offered[d.uuid]
 	var why error
 	if wrote {

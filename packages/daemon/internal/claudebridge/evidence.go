@@ -326,9 +326,13 @@ func (b *bridge) undecide(uuid, why string) {
 }
 
 // holdUndecided keeps d, a delivery of an undecided frame, owned, and records its undecided mark:
-// a marked line is answered so, once the mark is durable or the journal fails it, and an
-// unmarked line's request stays pending, owed the answer later evidence gives. The mark is durable
-// before any late settled or refused line of it (Journal.Receipts).
+// a marked line is answered so, once the mark is durable or the journal fails it. A line of a
+// person's Send that names no UUID of its own and reads no receipts codes, claude-envoy 7.3.0's,
+// is refused plainly at once (refuseHeld), never left pending, since that client writes none of
+// its later deliveries while one waits, and the Send is reported held: it stays owned, and later
+// evidence takes it, or hands it over once more where it decides Claude Code did not take it
+// (offerAgain). Any other unmarked line's request stays pending, owed the answer later evidence
+// gives. The mark is durable before any late settled or refused line of it (Journal.Receipts).
 func (b *bridge) holdUndecided(d delivery) {
 	answer := d
 	answered := false
@@ -339,8 +343,18 @@ func (b *bridge) holdUndecided(d delivery) {
 		answered = true
 		answer.refuse(codeUndecided, "whether Claude Code took this delivery is not known yet; it is not written again, and this answer claims no take, no refusal and no write")
 	}
-	if d.receipts {
+	switch {
+	case d.receipts:
 		d.answer = nil
+	case d.card != "":
+		// A card waiting on the frame (answeredAsCard) waits no more: the frame's own line keeps
+		// its obligation.
+		b.refuseHeld(d)
+		return
+	case d.derived && d.message != "" && d.answer != nil:
+		b.refuseHeld(d)
+		d.answer, d.owned = nil, true
+		b.hold(d, HeldBehindUndecided)
 	}
 	b.undecided = append(b.undecided, d)
 	if d.uuid == "" {
@@ -357,8 +371,9 @@ func (b *bridge) holdUndecided(d delivery) {
 
 // answerNotTaken answers d not taken: a pending request with errNotTaken, and a marked delivery
 // whose answer was given already with a refused line, the attempt's next refusal, once it is
-// durable (Journal.Receipts). This retires d's local held count; Dispatch clears the attempt only
-// when it records the outcome. Output after its frame is not its own.
+// durable (Journal.Receipts). A line the bridge owns (delivery.owned), whose client sends no other
+// line of it, is handed over once more (offerAgain). This retires d's local held count; Dispatch
+// clears the attempt only when it records the outcome. Output after its frame is not its own.
 func (b *bridge) answerNotTaken(d delivery) {
 	b.retireHeld(d)
 	b.notTaken(d)
@@ -367,8 +382,19 @@ func (b *bridge) answerNotTaken(d delivery) {
 		return
 	}
 	if !d.receipts {
+		if d.owned {
+			b.offerAgain(d)
+		}
 		return
 	}
+	s := b.attemptOf(d)
+	s.refused++
+	b.record(&journalOp{records: []JournalRecord{{Kind: JournalRefused, ID: d.id, UUID: d.uuid, Count: s.refused}},
+		durable: func() {}, unwritable: keepTrying})
+}
+
+// attemptOf is what the bridge holds of d's attempt, made where it holds nothing yet.
+func (b *bridge) attemptOf(d delivery) *attemptState {
 	a := JournalAttempt{ID: d.id, UUID: d.uuid}
 	if b.attempts == nil {
 		b.attempts = make(map[JournalAttempt]*attemptState)
@@ -378,9 +404,28 @@ func (b *bridge) answerNotTaken(d delivery) {
 		s = &attemptState{}
 		b.attempts[a] = s
 	}
+	return s
+}
+
+// offerAgain queues d, the own line of a person's Send that evidence decided Claude Code did not
+// take, to be handed over once more: its client settled the line at its refusal and sends no
+// other, so only the bridge can still deliver it. Each such non-take counts toward its give-up as
+// a refused line does, and at the third the bridge gives it up.
+func (b *bridge) offerAgain(d delivery) {
+	s := b.attemptOf(d)
 	s.refused++
 	b.record(&journalOp{records: []JournalRecord{{Kind: JournalRefused, ID: d.id, UUID: d.uuid, Count: s.refused}},
 		durable: func() {}, unwritable: keepTrying})
+	switch {
+	case s.refused >= 3:
+		b.log.Printf("Envoy delivery %s is not taken a third time: it is given up", d.id)
+	case slices.ContainsFunc(b.queue, func(q delivery) bool { return q.uuid == d.uuid }):
+	default:
+		b.log.Printf("Envoy delivery %s, whose line the bridge answered already, is not taken: the bridge hands it over once more", d.id)
+		d.seq, d.readBound = b.arrivals, nil
+		b.arrivals++
+		b.queue = append(b.queue, d)
+	}
 }
 
 // answerTaken answers d taken once its take record is durable. While the record cannot be

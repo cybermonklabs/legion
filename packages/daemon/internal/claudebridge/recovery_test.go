@@ -2,17 +2,26 @@ package claudebridge
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"log"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // earlierHandover is the journal of an earlier bridge of the session that handed the marked Send
@@ -600,8 +609,10 @@ func TestAReleasedCardNamesItsMessageOnlyInItsEnvelopesHeader(t *testing.T) {
 
 // A plugin that restarts while the bridge runs gets Envoy's redelivery of a Send it recorded as
 // handled, and claude-envoy 7.3.0 writes it as the card. The card is answered from the Send's live
-// attempt by its own id and never handed to Claude Code: pending while the frame waits for evidence
-// or is undecided, and taken once the attempt is taken.
+// attempt by its own id and never handed to Claude Code: pending while the frame waits for
+// evidence, and taken once the attempt is taken. While the frame is undecided the card is refused
+// plainly, since an unanswered card holds back every later delivery of that client; the Send's
+// attempt is decided as before.
 func TestAReleasedCardOfALiveSendIsAnsweredFromItsAttempt(t *testing.T) {
 	for _, state := range []string{"awaiting evidence", "taken", "undecided"} {
 		t.Run(state, func(t *testing.T) {
@@ -638,11 +649,14 @@ func TestAReleasedCardOfALiveSendIsAnsweredFromItsAttempt(t *testing.T) {
 				r.release("take")
 				r.stepEnds()
 			case "undecided":
-				second.noAnswer()
+				second.plainlyRefused(releasedCardEvent)
 				r.release("late")
+				r.logged("Envoy delivery " + releasedCardMessage + " is taken")
 			}
-			if got := second.answer(); got != (InboxAnswer{ID: releasedCardEvent, OK: true}) {
-				t.Fatalf("the card got %+v, want taken by its own id once its Send is taken", got)
+			if state != "undecided" {
+				if got := second.answer(); got != (InboxAnswer{ID: releasedCardEvent, OK: true}) {
+					t.Fatalf("the card got %+v, want taken by its own id once its Send is taken", got)
+				}
 			}
 			r.quiet()
 			if n, m := r.writes(releasedCardMessage), userWritesIn(r.recorded()); n != 1 || m != 1 {
@@ -927,5 +941,544 @@ func TestASendItsCardWaitsOnIsHandedOverOnceTheFirstReadEnds(t *testing.T) {
 	}
 	if got := cards.answer(); got != (InboxAnswer{ID: releasedCardEvent, OK: true}) {
 		t.Fatalf("the card got %+v, want taken by its own id with its Send", got)
+	}
+}
+
+// releasedNoticeID is the id claude-envoy 7.3.0's notifier gives the line of a notice, a random
+// UUID of its own; releasedLaterMessage is a Send that comes after the one a row holds; and
+// releasedUndecidedScript is a Send the fake Claude Code leaves queued at its step's end and runs,
+// echoing it, once the row releases "start" and then "end".
+const (
+	releasedNoticeID        = "6a8f0e0e-6c1f-4a43-9d2e-0d6f1b1c7a10"
+	releasedLaterMessage    = "4b1f9a3e-2c7d-4e8a-9f60-7d3c2b1a0e59"
+	releasedUndecidedScript = "script queued,init,assistant,result:none:1,gate:start,started,init,echo,gate:end,result:self:1,completed"
+)
+
+// releasedNotice is the content of the notice claude-envoy 7.3.0's relay writes after the third
+// failed delivery of the frame of Envoy event event (failureNoticeFields, encode5 in
+// dist/envoy-channel.js): summary is the sender's words and refusal the third delivery's refusal.
+func releasedNotice(event, summary, refusal string) string {
+	return "envoy:\n" +
+		"  notice: message not shown\n" +
+		"  event_id: " + event + "\n" +
+		"  from: dispatch\n" +
+		"  summary: " + strconv.Quote(summary) + "\n" +
+		"  published_at: \"2026-12-14T07:47:17Z\"\n" +
+		"  error: " + strconv.Quote(refusal) + "\n" +
+		"  detail: \"This session could not be shown this message, so it is not coming back on its own. Read it with the `dispatch read` command on the issue or ask it concerns.\""
+}
+
+// releasedNoticeLine is the inbox line claude-envoy 7.3.0 writes a notice on: an id of its own, and
+// no UUID, message or blocks (createInboxNotifier, src/legion-inbox.ts).
+func releasedNoticeLine(id, content string) map[string]any {
+	return map[string]any{"id": id, "content": content}
+}
+
+// claudeRead is every line the bridge wrote to the fake Claude Code, as its record holds them.
+func claudeRead(recorded string) string {
+	var lines []string
+	for _, line := range strings.Split(recorded, "\n") {
+		if in, ok := strings.CutPrefix(line, "in "); ok {
+			lines = append(lines, in)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// releasedFrame is the record's line of the exact frame the bridge writes Claude Code for content
+// under uuid.
+func releasedFrame(t *testing.T, content, uuid string) string {
+	t.Helper()
+	line, err := userLine(content, nil, uuid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return "in " + string(bytes.TrimRight(line, "\n"))
+}
+
+// answerWithin is the inbox's next answer where one comes within d, and whether one came.
+func (c *inboxClient) answerWithin(d time.Duration) (stopWireAnswer, bool) {
+	c.t.Helper()
+	if err := c.conn.SetReadDeadline(time.Now().Add(d)); err != nil {
+		c.t.Fatal(err)
+	}
+	line, err := c.answers.ReadBytes('\n')
+	var timeout net.Error
+	if errors.As(err, &timeout) && timeout.Timeout() && len(line) == 0 {
+		return stopWireAnswer{}, false
+	}
+	if err != nil {
+		c.t.Fatalf("inbox read %q: %v", line, err)
+	}
+	var got stopWireAnswer
+	if err := json.Unmarshal(line, &got); err != nil {
+		c.t.Fatalf("inbox answered %q: %v", line, err)
+	}
+	return got, true
+}
+
+// plainlyRefused reads the inbox's next answer, which must refuse delivery id with a reason and no
+// code, and answers the reason: claude-envoy 7.3.0 counts such a refusal as a failed delivery and
+// goes on to its next (src/legion-inbox.ts). It waits a few seconds: 7.3.0 writes none of its
+// later deliveries while it waits for this answer.
+func (c *inboxClient) plainlyRefused(id string) string {
+	c.t.Helper()
+	got, ok := c.answerWithin(5 * time.Second)
+	if !ok {
+		c.t.Fatalf("delivery %s got no answer: claude-envoy 7.3.0 writes none of its later deliveries while it waits for one", id)
+	}
+	if got.ID != id || got.OK || got.Code != "" || got.Error == "" || got.Outcome != "" || got.Withdrawn != nil {
+		c.t.Fatalf("delivery answer %+v, want %s refused with a reason and no code", got, id)
+	}
+	return got.Error
+}
+
+// withdrawnAnswer reads the inbox's next answer, which must answer delivery id withdrawn with a
+// reason: a final answer to claude-envoy that claims no take (src/legion-inbox.ts).
+func (c *inboxClient) withdrawnAnswer(id string) {
+	c.t.Helper()
+	var got stopWireAnswer
+	c.readLine(&got)
+	if got.ID != id || got.OK || got.Code != "withdrawn" || got.Error == "" || got.Outcome != "" || got.Withdrawn != nil {
+		c.t.Fatalf("delivery answer %+v, want %s answered withdrawn with a reason", got, id)
+	}
+}
+
+// legacyHandover is the handover record an earlier bridge of the session wrote for claude-envoy
+// 7.3.0's own line of a person's Send of message, and that line: its id and message the Dispatch
+// message's, its UUID the message's tag, and no receipt mark.
+func legacyHandover(t *testing.T, message, body string) (JournalRecord, []byte) {
+	t.Helper()
+	line, err := userLine(body, nil, heldTag(message))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return JournalRecord{Kind: JournalHandover, ID: message, UUID: heldTag(message), Message: message, Line: line, CaptureID: "capture"}, line
+}
+
+// A relay's notice names the frame it gave up in its fixed header alone: its notice, then the
+// frame's event id on a line of its own, quoted where it reads as a number. A line that names a
+// message or carries blocks is no notice, and nothing after the event id is read.
+func TestANoticeNamesItsFrameInItsHeaderAlone(t *testing.T) {
+	notice := releasedNotice(releasedCardEvent, "say it", "refused")
+	for _, row := range []struct {
+		name  string
+		d     delivery
+		event string
+	}{
+		{name: "7.3.0's notice", d: delivery{content: notice}, event: releasedCardEvent},
+		{name: "an event id that reads as a number", d: delivery{content: releasedNotice(`"12345678901234567890123456789012"`, "say it", "refused")},
+			event: "12345678901234567890123456789012"},
+		{name: "a summary that lays out another header", d: delivery{content: releasedNotice(releasedCardEvent, "\n  event_id: other\n", "refused")},
+			event: releasedCardEvent},
+		{name: "a line that names a message", d: delivery{content: notice, message: releasedCardMessage}},
+		{name: "a line with blocks", d: delivery{content: notice, blocks: []json.RawMessage{json.RawMessage(`{"type":"text","text":"x"}`)}}},
+		{name: "text before the envelope", d: delivery{content: "say this first\n" + notice}},
+		{name: "another notice", d: delivery{content: strings.Replace(notice, "message not shown", "gap", 1)}},
+		{name: "a field before the event id", d: delivery{content: strings.Replace(notice, "  event_id: ", "  from: x\n  event_id: ", 1)}},
+		{name: "a header cut before its line ends", d: delivery{content: noticeHeader + releasedCardEvent}},
+		{name: "an empty event id", d: delivery{content: noticeHeader + "\n  from: x"}},
+		{name: "an event id quoted on one side", d: delivery{content: noticeHeader + `"` + releasedCardEvent + "\n  from: x"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			event, ok := noticeEvent(row.d)
+			if event != row.event || ok != (row.event != "") {
+				t.Fatalf("noticeEvent = %q, %v; want %q", event, ok, row.event)
+			}
+		})
+	}
+}
+
+// A claude-envoy 7.3.0 Send a stop withdrew comes back as its card, answered withdrawn, and the
+// relay sends the card twice more and then its "message not shown" notice, whose summary is the
+// Send's words. The bridge answers the notice withdrawn too, so the relay settles. Across the
+// session hook's 72 hours on the clock Claude Code reads neither the card, the notice nor the
+// Send, and no answer claims a take; a later Send still reaches Claude Code once.
+func TestANoticeOfAWithdrawnSendNeverReachesClaudeCode(t *testing.T) {
+	clock := &stopClock{}
+	r := newRigOn(t, clock, "--resume", sessionID)
+	turn := r.beginStopPrompt(toolStop)
+	chain := r.dialInbox()
+	chain.writeLine(releasedSendLine(releasedCardMessage, "say the stopped Send"))
+	r.logged("Envoy delivery " + releasedCardMessage + " waits")
+	stop := r.requestStop("stop", turn)
+	r.waitInterrupts(1)
+	r.release("stop-result")
+	stop.stopAnswer("stop", "stopped", releasedCardMessage)
+	withdrawn := "withdrawn by a stop of turn " + turn
+	chain.deliveryAnswer(releasedCardMessage, withdrawn, "withdrawn")
+	r.endPrompt("prompt", true)
+	card := releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedCardMessage, "say the stopped Send"))
+	for range 3 {
+		chain.writeLine(card)
+		chain.deliveryAnswer(releasedCardEvent, withdrawn, "withdrawn")
+	}
+	refusal := "the Legion inbox withdrew " + releasedCardEvent + ", which carries no person's message: " + withdrawn
+	chain.writeLine(releasedNoticeLine(releasedNoticeID, releasedNotice(releasedCardEvent, "say the stopped Send", refusal)))
+	chain.deliveryAnswer(releasedNoticeID, withdrawn, "withdrawn")
+	chain.writeLine(releasedSendLine(releasedLaterMessage, "say the later Send"))
+	r.stepEnds()
+	if got := chain.answer(); got != (InboxAnswer{ID: releasedLaterMessage, OK: true}) {
+		t.Fatalf("the later Send got %+v, want taken", got)
+	}
+	clock.raise(72 * time.Hour)
+	r.quiet()
+	read := claudeRead(r.recorded())
+	if strings.Contains(read, "the stopped Send") || strings.Contains(read, "message not shown") ||
+		r.writes(heldTag(releasedCardEvent)) != 0 || r.writes(releasedNoticeID) != 0 {
+		t.Fatalf("Claude Code read the withdrawn Send, its card or its notice:\n%s", read)
+	}
+	if n := r.writes(releasedLaterMessage); n != 1 || !strings.Contains(r.recorded(), releasedFrame(t, "say the later Send", releasedLaterMessage)) {
+		t.Fatalf("Claude Code read the later Send %d times, want its exact frame once:\n%s", n, read)
+	}
+}
+
+// advanceClock is a Config.Clock on which time passes only as a row advances it, and each timer
+// fires once the clock reaches the end it was asked for, as on the wall clock, whatever other
+// timers run beside it. A row reads a bound against it as the time the clock shows when a fact
+// came.
+type advanceClock struct {
+	mu     sync.Mutex
+	now    time.Duration
+	timers []advanceTimer
+}
+
+type advanceTimer struct {
+	at    time.Duration
+	fires chan time.Time
+}
+
+func (c *advanceClock) After(d time.Duration) <-chan time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	timer := advanceTimer{at: c.now + d, fires: make(chan time.Time, 1)}
+	c.timers = append(c.timers, timer)
+	c.fireDue()
+	return timer.fires
+}
+
+// advance moves the clock on by d and fires every timer whose end it reaches.
+func (c *advanceClock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now += d
+	c.fireDue()
+}
+
+// fireDue fires each timer whose end the clock has reached. The caller holds c.mu.
+func (c *advanceClock) fireDue() {
+	waiting := c.timers[:0]
+	for _, timer := range c.timers {
+		if timer.at > c.now {
+			waiting = append(waiting, timer)
+			continue
+		}
+		timer.fires <- time.Unix(0, 0).Add(timer.at)
+	}
+	clear(c.timers[len(waiting):])
+	c.timers = waiting
+}
+
+// undecidedReleasedSend starts a fresh session reporting to held on clock, and hands claude-envoy
+// 7.3.0's line of a person's Send to Claude Code, which leaves it queued at its step's end with no
+// result naming it, so 30 s on the clock later the evidence rule leaves it undecided. It answers
+// the rig and the one connection 7.3.0 writes its deliveries on, one at a time, once the bridge
+// has refused that line, with the clock 30 s past the step's end: 7.3.0 knows no undecided
+// answer, and while its line waits for an answer it writes no later delivery.
+func undecidedReleasedSend(t *testing.T, held *fakeHeld, clock *advanceClock) (*rig, *inboxClient) {
+	t.Helper()
+	r := startRigWith(t, readAhead, clock, func(cfg *Config) { cfg.Held = held }, "-p", "--session-id", sessionID)
+	chain := r.dialInbox()
+	chain.writeLine(releasedSendLine(releasedCardMessage, releasedUndecidedScript))
+	r.stepEnds()
+	r.logged("Envoy delivery " + releasedCardMessage + " waits for the native transcript: its step ended without its echo")
+	chain.noAnswer()
+	clock.advance(unreadBound)
+	r.logged("Envoy delivery " + releasedCardMessage + " is undecided")
+	chain.plainlyRefused(releasedCardMessage)
+	return r, chain
+}
+
+// While a claude-envoy 7.3.0 Send is undecided, the bridge refuses its own line plainly, keeping
+// its obligation, so 7.3.0's one chain of deliveries moves on: a later Send reaches the bridge and
+// is reported waiting behind the undecided one, with the undecided one held, while the clock still
+// shows the 30 s since the undecided Send's step ended. Once evidence decides it, the undecided
+// Send is taken, never written again, and the later one follows: Claude Code reads each exact
+// frame once.
+func TestAnUndecidedReleasedSendIsRefusedSoTheSendBehindItReachesTheBridge(t *testing.T) {
+	held, clock := &fakeHeld{}, &advanceClock{}
+	r, chain := undecidedReleasedSend(t, held, clock)
+	chain.writeLine(releasedSendLine(releasedLaterMessage, "say the later Send"))
+	r.logged("Envoy delivery " + releasedLaterMessage + " waits behind an input Claude Code has not decided")
+	r.reported(held, heldCall{method: "Message", message: releasedCardMessage, reason: HeldBehindUndecided})
+	r.reported(held, heldCall{method: "Message", message: releasedLaterMessage, reason: HeldBehindUndecided})
+	r.reported(held, heldCall{method: "Session", count: 2, reason: HeldBehindUndecided})
+	r.release("start")
+	r.release("end")
+	if got := chain.answer(); got != (InboxAnswer{ID: releasedLaterMessage, OK: true}) {
+		t.Fatalf("the later Send got %+v, want taken", got)
+	}
+	r.reported(held, heldCall{method: "Message", message: releasedCardMessage, reason: HeldNone})
+	r.reported(held, heldCall{method: "Message", message: releasedLaterMessage, reason: HeldNone})
+	r.reported(held, heldCall{method: "Session", count: 0, reason: HeldNone})
+	recorded := r.recorded()
+	if r.writes(releasedCardMessage) != 1 || !strings.Contains(recorded, releasedFrame(t, releasedUndecidedScript, releasedCardMessage)) ||
+		r.writes(releasedLaterMessage) != 1 || !strings.Contains(recorded, releasedFrame(t, "say the later Send", releasedLaterMessage)) {
+		t.Fatalf("want each Send's exact frame once:\n%s", claudeRead(recorded))
+	}
+	if refused := r.journalHolds(JournalRefused, releasedCardMessage); refused != nil {
+		t.Fatalf("the refusal of the undecided Send's line counted toward its give-up: %+v", refused)
+	}
+}
+
+// The card of an undecided claude-envoy 7.3.0 Send is refused plainly too, each of the times the
+// relay sends it, and its notice, whose summary is the Send's words, is answered withdrawn and never
+// handed over: the bridge still owes the Send, so handing the notice over would show Claude Code
+// the Send twice. Once evidence decides the Send it is taken, and Claude Code has read its words
+// once. The card's refusals count nothing toward the Send's give-up.
+func TestANoticeOfAnUndecidedReleasedSendIsSettledAndTheSendArrivesOnce(t *testing.T) {
+	held, clock := &fakeHeld{}, &advanceClock{}
+	r, chain := undecidedReleasedSend(t, held, clock)
+	card := releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedCardMessage, releasedUndecidedScript))
+	var reason string
+	for range 2 {
+		chain.writeLine(card)
+		reason = chain.plainlyRefused(releasedCardEvent)
+	}
+	refusal := "the Legion inbox refused delivery " + releasedCardEvent + ": " + reason
+	chain.writeLine(releasedNoticeLine(releasedNoticeID, releasedNotice(releasedCardEvent, releasedUndecidedScript, refusal)))
+	r.release("start")
+	r.release("end")
+	r.reported(held, heldCall{method: "Message", message: releasedCardMessage, reason: HeldNone})
+	words := func() int { return strings.Count(claudeRead(r.recorded()), "gate:start,started") }
+	if testwait.Holds(time.Second, 5*time.Millisecond, func() bool { return words() > 1 }) || words() != 1 {
+		t.Fatalf("Claude Code read the Send's words %d times, want once:\n%s", words(), claudeRead(r.recorded()))
+	}
+	chain.withdrawnAnswer(releasedNoticeID)
+	if r.writes(releasedCardMessage) != 1 || r.writes(heldTag(releasedCardEvent)) != 0 || r.writes(releasedNoticeID) != 0 {
+		t.Fatalf("want the Send's frame once and neither its card nor its notice:\n%s", claudeRead(r.recorded()))
+	}
+	r.journalNamesNoCard(releasedCardEvent)
+	if refused := r.journalHolds(JournalRefused, releasedCardMessage); refused != nil {
+		t.Fatalf("the card's refusals counted toward its Send's give-up: %+v", refused)
+	}
+}
+
+// After a restart, claude-envoy 7.3.0's card of a Send the restart left undecided, kept owed or
+// handed over once more is refused plainly, each of the three times the relay sends it, never
+// pending and never handed over; its notice is answered withdrawn. 7.3.0's chain moves on, so a
+// later Send reaches the bridge, and Claude Code once where the transcript can be read, while the
+// earlier Send stays reported held.
+// The earlier Send is decided as its evidence says: handed over once more it is taken, its exact
+// frame read once; left undecided or owed it is never handed over, and a later restart whose
+// transcript holds it decides it taken and answers the card so. None of the card's refusals counts
+// toward the Send's give-up.
+func TestAReleasedCardOfAnUndecidedOwedOrReplayedSendIsRefused(t *testing.T) {
+	start := JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture"}
+	unreadable := func(config string) {
+		if err := os.MkdirAll(filepath.Join(config, "projects", "unreadable", sessionID+".jsonl"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const script = "script queued,started,init,gate:take,echo,completed,result:self:1"
+	for _, row := range []struct {
+		name     string
+		witness  bool
+		prepare  func(config string)
+		reason   HeldReason
+		replayed bool
+		unread   bool
+	}{
+		{name: "undecided", reason: HeldBehindUndecided},
+		{name: "owed", witness: true, prepare: unreadable, reason: HeldBehindUndecided, unread: true},
+		{name: "replayed", witness: true, reason: HeldRecordUnsaved, replayed: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			handover, line := legacyHandover(t, releasedCardMessage, script)
+			seed := []JournalRecord{handover}
+			if row.witness {
+				seed = []JournalRecord{start, handover}
+			}
+			held := &fakeHeld{}
+			r := heldRig(t, held, &journalFiles{}, nil, seed, row.prepare)
+			r.reported(held, heldCall{method: "Message", message: releasedCardMessage, reason: row.reason})
+			r.reported(held, heldCall{method: "Session", count: 1, reason: row.reason})
+			if row.replayed {
+				r.waitFor("the restart to hand the Send over once more", func() bool { return r.writes(releasedCardMessage) == 1 })
+			}
+			chain := r.dialInbox()
+			card := releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedCardMessage, script))
+			var reason string
+			for range 3 {
+				chain.writeLine(card)
+				reason = chain.plainlyRefused(releasedCardEvent)
+			}
+			refusal := "the Legion inbox refused delivery " + releasedCardEvent + ": " + reason
+			chain.writeLine(releasedNoticeLine(releasedNoticeID, releasedNotice(releasedCardEvent, script, refusal)))
+			chain.withdrawnAnswer(releasedNoticeID)
+			chain.writeLine(releasedSendLine(releasedLaterMessage, "say the later Send"))
+			if row.unread {
+				// The read that left the earlier Send owed fails for the later one too, which waits
+				// in the queue for a read that succeeds.
+				r.logged("Envoy delivery " + releasedLaterMessage + " waits")
+			} else {
+				if row.replayed {
+					r.release("take")
+				}
+				r.stepEnds()
+				if got := chain.answer(); got != (InboxAnswer{ID: releasedLaterMessage, OK: true}) {
+					t.Fatalf("the later Send got %+v, want taken", got)
+				}
+			}
+			r.quiet()
+			recorded := r.recorded()
+			want := map[bool]int{true: 1, false: 0}[row.replayed]
+			if n := r.writes(releasedCardMessage); n != want || row.replayed && !strings.Contains(recorded, "in "+string(bytes.TrimRight(line, "\n"))) {
+				t.Fatalf("Claude Code read the earlier Send %d times, want its exact frame %d times:\n%s", n, want, claudeRead(recorded))
+			}
+			if !row.unread && (r.writes(releasedLaterMessage) != 1 || !strings.Contains(recorded, releasedFrame(t, "say the later Send", releasedLaterMessage))) {
+				t.Fatalf("want the later Send's exact frame once:\n%s", claudeRead(recorded))
+			}
+			if read := claudeRead(recorded); r.writes(heldTag(releasedCardEvent)) != 0 || r.writes(releasedNoticeID) != 0 || strings.Contains(read, "message not shown") {
+				t.Fatalf("Claude Code read the card or its notice:\n%s", read)
+			}
+			r.journalNamesNoCard(releasedCardEvent)
+			if refused := r.journalHolds(JournalRefused, releasedCardMessage); refused != nil {
+				t.Fatalf("the card's refusals counted toward its Send's give-up: %+v", refused)
+			}
+			if row.replayed {
+				return
+			}
+			again := r.restartedWith(func(config string) {
+				writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"), nativeRow(releasedCardMessage))
+			})
+			cards := again.dialInbox()
+			cards.writeLine(card)
+			if got := cards.answer(); got != (InboxAnswer{ID: releasedCardEvent, OK: true}) {
+				t.Fatalf("after a restart whose transcript holds the Send, its card got %+v, want taken", got)
+			}
+			again.quiet()
+			if n := userWritesIn(again.recorded()); n != 0 {
+				t.Fatalf("after the restart Claude Code read %d user messages, want none:\n%s", n, again.recorded())
+			}
+		})
+	}
+}
+
+// releasedDispatch serves Dispatch's record of message releasedCardMessage to the session's
+// bridge: its one attempt, whose envelope is card releasedCardEvent's, with the fields record
+// holds, or a refusal of the read while record holds none. It takes every held report.
+func releasedDispatch(t *testing.T, record *atomic.Pointer[string]) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodPost {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if req.URL.Path != "/api/v2/messages/"+releasedCardMessage || req.URL.Query().Get("session") != sessionID {
+			t.Errorf("the bridge read %s, want the record of message %s for session %s", req.URL, releasedCardMessage, sessionID)
+			http.Error(w, `{"code":"NOT_FOUND"}`, http.StatusNotFound)
+			return
+		}
+		fields := record.Load()
+		if fields == nil {
+			http.Error(w, `{"code":"UNAVAILABLE"}`, http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"id":%q,"deliveries":[{"attempt":1,"session_id":%q,"envelope_id":%q,"accepted_at":"2026-12-14T07:47:18Z","accepted_as":"user_turn"%s}],"replies":[]}`,
+			releasedCardMessage, sessionID, releasedCardEvent, *fields)
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+// A claude-envoy 7.3.0 card of a Send the bridge holds no attempt of, as after a bridge that
+// withdrew the Send died before the journal's store recorded the withdrawal, is answered from
+// Dispatch's own record of that Send before it is handed over: the attempt the card's envelope
+// names. Where a stop's answer named it, or 7.3.0 posted the bridge's withdrawal because none did,
+// the card is answered withdrawn, each time it comes, and so is its notice: Claude Code reads
+// none of them. While Dispatch cannot be read the card is held, unanswered, and read again on the
+// clock; once Dispatch answers, the card is answered withdrawn, or, where nothing withdrew it,
+// handed over once. A card refused while Dispatch could not be read would be lost: the relay
+// writes its notice after the third refusal and never sends the card again.
+func TestAReleasedCardOfASendTheBridgeHoldsNoAttemptOfIsDecidedFromDispatchsRecord(t *testing.T) {
+	const (
+		body          = "say the card's Send"
+		stopAnswered  = `,"state":"sent","withdrawn_at":"2026-12-14T07:47:20Z"`
+		postedRefusal = `,"state":"failed","error":"Claude Code did not run this message: the Legion bridge withdrew it (withdrawn by a stop of turn t). Send it again to run it."`
+		notWithdrawn  = `,"state":"sent"`
+	)
+	for _, row := range []struct {
+		name       string
+		unreadable bool
+		record     string
+		withdrawn  bool
+	}{
+		{name: "a stop's answer named it", record: stopAnswered, withdrawn: true},
+		{name: "7.3.0 posted the bridge's withdrawal", record: postedRefusal, withdrawn: true},
+		{name: "unreadable, then withdrawn", unreadable: true, record: stopAnswered, withdrawn: true},
+		{name: "unreadable, then not withdrawn", unreadable: true, record: notWithdrawn},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var record atomic.Pointer[string]
+			if !row.unreadable {
+				record.Store(&row.record)
+			}
+			server := releasedDispatch(t, &record)
+			clock := &stopClock{}
+			r := startRigWith(t, readAhead, clock, func(cfg *Config) {
+				cfg.Held = NewHeldReporter(HeldReporterConfig{DispatchURL: server.URL, SessionID: sessionID, HTTP: server.Client(), Clock: clock})
+			}, "-p", "--session-id", sessionID)
+			content := releasedCard(releasedCardEvent, releasedCardMessage, body)
+			card := releasedCardLine(releasedCardEvent, content)
+			chain := r.dialInbox()
+			chain.writeLine(card)
+			if row.unreadable {
+				if got, answered := chain.answerWithin(500 * time.Millisecond); answered {
+					// 7.3.0's relay sends a refused card again, and after its third failure writes
+					// the notice and never sends the card again.
+					for failures := 1; ; failures++ {
+						if got.OK || got.Code == "withdrawn" {
+							t.Fatalf("while Dispatch could not be read the card got %+v, want it held", got)
+						}
+						if failures == 3 {
+							break
+						}
+						chain.writeLine(card)
+						got, _ = chain.answerWithin(5 * time.Second)
+					}
+					chain.writeLine(releasedNoticeLine(releasedNoticeID, releasedNotice(releasedCardEvent, body, got.Error)))
+				} else {
+					r.logged("Envoy delivery " + releasedCardEvent + " is held")
+				}
+				record.Store(&row.record)
+				clock.raise(rereadDelay)
+			}
+			if !row.withdrawn {
+				if !testwait.Holds(5*time.Second, 5*time.Millisecond, func() bool { return r.writes(heldTag(releasedCardEvent)) == 1 }) {
+					t.Fatalf("the card's Send never reached Claude Code once Dispatch showed it not withdrawn: it is lost:\n%s\nthe bridge logged:\n%s", claudeRead(r.recorded()), r.log)
+				}
+				r.stepEnds()
+				if got := chain.answer(); got != (InboxAnswer{ID: releasedCardEvent, OK: true}) {
+					t.Fatalf("the card got %+v, want taken once handed over", got)
+				}
+				r.quiet()
+				if n := r.writes(heldTag(releasedCardEvent)); n != 1 || !strings.Contains(r.recorded(), releasedFrame(t, content, heldTag(releasedCardEvent))) {
+					t.Fatalf("Claude Code read the card %d times, want its exact frame once:\n%s", n, claudeRead(r.recorded()))
+				}
+				return
+			}
+			chain.withdrawnAnswer(releasedCardEvent)
+			for range 2 {
+				chain.writeLine(card)
+				chain.withdrawnAnswer(releasedCardEvent)
+			}
+			chain.writeLine(releasedNoticeLine(releasedNoticeID, releasedNotice(releasedCardEvent, body, "the Legion inbox withdrew "+releasedCardEvent)))
+			chain.withdrawnAnswer(releasedNoticeID)
+			r.quiet()
+			if read := claudeRead(r.recorded()); strings.Contains(read, body) || strings.Contains(read, "message not shown") {
+				t.Fatalf("Claude Code read the withdrawn Send's card or notice:\n%s", read)
+			}
+		})
 	}
 }

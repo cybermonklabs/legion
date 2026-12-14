@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -697,5 +699,37 @@ func TestAHookDroppedFoldIsNotTakenOnlyForItsCommandUUID(t *testing.T) {
 				t.Fatalf("the bridge wrote the fold %d times, want once", n)
 			}
 		})
+	}
+}
+
+// A claude-envoy 7.3.0 Send's own line the bridge refused while it was undecided, or a frame of it
+// a restart handed over once more, is the bridge's own to deliver: that client sends no other
+// line of it. Where evidence decides Claude Code did not take it, the bridge queues it to hand over
+// once more, each such non-take counting toward its give-up, and gives it up at the third. A line
+// its client still waits on is answered not taken as before, and nothing else is queued.
+func TestAnOwnedSendClaudeCodeDidNotTakeIsHandedOverOnceMore(t *testing.T) {
+	b := &bridge{log: log.New(io.Discard, "", 0), offered: map[string]struct{}{}, claimed: map[string]struct{}{}}
+	withTestJournal(t, b)
+	owned := delivery{id: releasedCardMessage, uuid: releasedCardMessage, message: releasedCardMessage, content: "say it", derived: true, owned: true}
+	for refusals := 1; refusals <= 3; refusals++ {
+		b.answerNotTaken(owned)
+		settleJournal(t, b)
+		queued := slices.ContainsFunc(b.queue, func(q delivery) bool { return q.uuid == owned.uuid && q.owned && q.content == owned.content })
+		if queued != (refusals < 3) {
+			t.Fatalf("after non-take %d the owned Send is queued: %v, want %v", refusals, queued, refusals < 3)
+		}
+		if s := b.attempts[JournalAttempt{ID: owned.id, UUID: owned.uuid}]; s == nil || s.refused != refusals {
+			t.Fatalf("after non-take %d the attempt holds %+v, want that many refusals", refusals, s)
+		}
+		b.queue = nil
+	}
+	answer := make(chan InboxAnswer, 1)
+	b.answerNotTaken(delivery{id: "waiting", uuid: otherUUID, message: "dispatch-waiting", derived: true, answer: answer})
+	if got := <-answer; got != notTaken("waiting") {
+		t.Fatalf("a line its client waits on got %+v, want not taken", got)
+	}
+	b.answerNotTaken(delivery{id: "card", uuid: exactUUID, message: "dispatch-card", card: releasedCardEvent})
+	if len(b.queue) != 0 {
+		t.Fatalf("the bridge queued %+v, want nothing but an owned Send", b.queue)
 	}
 }
