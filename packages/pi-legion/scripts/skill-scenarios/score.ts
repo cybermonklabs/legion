@@ -1683,8 +1683,6 @@ function ledgerOf(runDir: string, session: string): LedgerLine[] {
     );
   return parsed(file, LedgerLine);
 }
-/** The ledger's name of a `dispatch` command's tool: the spec the command runs, and for a command
- *  no spec defines, its name with `_` for each `-` and blank. */
 const toolOf = (call: DispatchCall) =>
   toolForCommand(call.command) ?? `dispatch_${call.command.replace(/[- ]/g, "_")}`;
 /** Each `dispatch` command of a transcript's tool calls, in order (operations): its name as the

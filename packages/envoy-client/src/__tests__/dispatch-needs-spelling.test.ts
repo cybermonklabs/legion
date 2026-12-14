@@ -98,7 +98,6 @@ async function run(argv: readonly string[]) {
 const CREATE = ["issue", "--project", "DSP", "--title", "A waiting issue", "--force"];
 const LINKS = ["--blocked-by", "DSP-2", "--blocked-by", "OTHER-3"];
 
-/** Requires the run's one write to send the two keys in equal needs and blocked_by lists. */
 function requireEqualLists() {
   const writes = requests.filter(({ method }) => method === "POST" || method === "PATCH");
   expect(writes).toHaveLength(1);

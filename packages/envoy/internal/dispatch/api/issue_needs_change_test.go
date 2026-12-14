@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // A needs_add adds each key the issue does not hold and keeps every link it holds. The answer
@@ -305,7 +304,7 @@ func TestNeedsChangesOfOneIssueAtOnceEachKeepTheirChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	testcleanup.Add(t, func() { _ = gate.Rollback(context.Background()) })
+	defer gate.Rollback(context.Background())
 	if err := lockProjectIssueDependencies(ctx, gate, "CORE"); err != nil {
 		t.Fatal(err)
 	}
