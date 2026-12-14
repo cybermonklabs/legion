@@ -90,7 +90,7 @@ const windowSteps = 50
 // calls batch with more runs until a window lasts windowSteps steps of resolution, then divides
 // that window's time by its runs. A window shorter than that is discarded, never averaged in.
 func Measure(batch func(runs int) (time.Duration, error)) (time.Duration, error) {
-	return measure(windowSteps*resolution(), batch)
+	return measure(resolution(), batch)
 }
 
 // MeasureThread is Measure on the thread clock (OnThread): prepare builds the input of runs runs
@@ -98,26 +98,15 @@ func Measure(batch func(runs int) (time.Duration, error)) (time.Duration, error)
 // MeasureThread times window on its thread and calls prepare with more runs until a window lasts
 // windowSteps steps of the thread clock's resolution, then divides that window's time by its runs.
 func MeasureThread(prepare func(runs int) (window func())) time.Duration {
-	took, _ := measure(windowSteps*threadResolution(), func(runs int) (time.Duration, error) { // OnThread has no error to report
+	took, _ := measure(threadResolution(), func(runs int) (time.Duration, error) { // OnThread has no error to report
 		return OnThread(prepare(runs)), nil
 	})
 	return took
 }
 
-// MeasureThreadFor is MeasureThread whose window also lasts at least floor. A window must span the
-// measured work's garbage-collector cadence, or a collection lands in it or misses it by chance;
-// windowSteps steps of a coarse clock make a window that long, but on a clock that steps in
-// nanoseconds a window shrinks to one call.
-func MeasureThreadFor(floor time.Duration, prepare func(runs int) (window func())) time.Duration {
-	took, _ := measure(max(windowSteps*threadResolution(), floor), func(runs int) (time.Duration, error) { // OnThread has no error to report
-		return OnThread(prepare(runs)), nil
-	})
-	return took
-}
-
-// measure is Measure, MeasureThread and MeasureThreadFor: it calls batch with more runs until a
-// window lasts want.
-func measure(want time.Duration, batch func(runs int) (time.Duration, error)) (time.Duration, error) {
+// measure is Measure and MeasureThread, on a clock whose resolution is resolution.
+func measure(resolution time.Duration, batch func(runs int) (time.Duration, error)) (time.Duration, error) {
+	want := windowSteps * resolution
 	for runs := 1; ; {
 		took, err := batch(runs)
 		if err != nil {

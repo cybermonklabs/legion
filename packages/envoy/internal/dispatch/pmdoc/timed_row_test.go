@@ -172,13 +172,6 @@ const engineCostGrowth = 2.5
 // each side is its work.
 const engineCostSamples = 3
 
-// engineCostWindow is the least CPU time each window of an engine cost measurement lasts. A
-// window must span the collector's cadence, so that each side of a doubling carries its mean
-// share of collections; a fine clock alone does not make it do so, since there a window shrinks to
-// one call, and the least of a few calls at the smaller size can miss a collection that every call
-// at the larger size holds. gVisor's 10 ms clock steps already make windows this long.
-const engineCostWindow = 500 * time.Millisecond
-
 // engineCostRows holds each engine cost row's leaves, which its child finds by shape and
 // operation. Each leaf's operation calls the editor's engine through the server's adapter.
 var engineCostRows = map[string]func() []countedShape{
@@ -357,16 +350,15 @@ func engineCostSeries(t *testing.T, leaf countedShape, control bool) string {
 
 // engineCPU is the thread CPU time of size/step runs of the leaf's operation on its input of size
 // units, one run where step is size, and the elapsed time of the same runs in the window
-// cputest.MeasureThreadFor kept, which lasts at least engineCostWindow. It answers the refusal of
-// the operation's own bound where one run met it. Where the operation reads, each measured call
-// must have made an engine read.
+// cputest.MeasureThread kept. It answers the refusal of the operation's own bound where one run
+// met it. Where the operation reads, each measured call must have made an engine read.
 func engineCPU(t *testing.T, leaf countedShape, size, step int, reads bool) (time.Duration, time.Duration, error) {
 	t.Helper()
 	var capped error
 	executed := 0
 	var elapsed time.Duration
 	before := engineReads(t)
-	cpu := cputest.MeasureThreadFor(engineCostWindow, func(runs int) func() {
+	cpu := cputest.MeasureThread(func(runs int) func() {
 		var calls []func() countedResult
 		for range runs * (size / step) {
 			_, _, call := leaf.prepare(t, size)
