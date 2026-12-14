@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-    The daemon reads outbox payloads with unknown fields unless they are marked critical, and preserves unknown fields when it updates a stored payload.
-time: 2026-12-11T04:16:13Z
-custom:
-    Issue: INFRA-8410
