@@ -21,50 +21,64 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// branchPodRuntime is the fake runtime whose issue pod records its maker's contract, the pod's
-// uid by recorded's key (runtime.IssuePodTaskBranches), read against this daemon's contracts as
-// the Sandbox runtime reads it (sandboxContracts, sandbox.Contracts.BelowTaskBranch): a pod
-// recorded below the task-branch adoption entry, or recording none, has a shim that cannot adopt a
-// task's branch. A pod recorded does not name, as the one a launch builds, was made by this
-// daemon. It reads no image.
-type branchPodRuntime struct {
+// workingCopyPodRuntime is the fake runtime whose issue pod records its maker's contract, the pod's
+// uid by recorded's key (runtime.IssuePodWorkingCopy), read against this daemon's contracts as the
+// Sandbox runtime reads it (sandboxContracts, sandbox.Contracts.BelowWorkingCopy): a pod recorded
+// below the working-copy-command entry, or recording none, has a `legion` that cannot run `legion
+// working-copy`. A pod recorded does not name, as the one a launch builds, was made by this daemon.
+// It reads no image.
+type workingCopyPodRuntime struct {
 	*fake.Runtime
 	recorded map[string]sandbox.PodContract
 }
 
-func (r *branchPodRuntime) PodLacksTaskBranch(issue string) (string, bool) {
+func (r *workingCopyPodRuntime) PodLacksWorkingCopy(issue string) (string, bool) {
 	pod, _ := r.IssuePod(issue)
 	made, named := r.recorded[pod]
-	if !named || !sandboxContracts().BelowTaskBranch(made) {
+	if !named || !sandboxContracts().BelowWorkingCopy(made) {
 		return "", false
 	}
 	return pod, true
 }
 
-// A start of a step of a task on its own branch waits on its row, with no claim, no spawn and no
-// adoption, while the issue's live pod records a maker below the task-branch adoption entry or
-// none, and starts once that pod is replaced; where the pod records the entry, the same row starts
-// the step at once. After replacement, the test checks that the task adopts its own branch once.
-func TestAStepOfASecondTaskWaitsForAPodOfAnEarlierImage(t *testing.T) {
+// A start whose role runs `legion working-copy` waits on its row, with no claim, no spawn and no
+// resume, while the issue's live pod records a maker below the working-copy-command entry or none,
+// and starts once that pod is replaced; where the pod records the entry, the same row starts at
+// once. Two starts run that command: a step of a task on its own branch, and a next change's task
+// that names a start at the issue's branch and no branch of its own.
+func TestAStartThatRunsTheWorkingCopyCommandWaitsForAPodBelowItsEntry(t *testing.T) {
 	t.Parallel()
-	entry := api.DaemonAPITaskBranchAdoption()
-	for _, tc := range []struct {
-		name  string
-		made  sandbox.PodContract
-		waits bool
+	entry := api.DaemonAPIWorkingCopyCommand()
+	for _, start := range []struct {
+		name    string
+		branch  string
+		startAt *record.StartAt
 	}{
-		{"a pod recorded below the task-branch adoption entry", sandbox.PodContract{Recorded: strconv.Itoa(entry - 1), Present: true}, true},
-		{"a pod that records no maker", sandbox.PodContract{}, true},
-		{"a pod recorded at the task-branch adoption entry", sandbox.PodContract{Recorded: strconv.Itoa(entry), Present: true}, false},
+		{name: "a step of a task on its own branch", branch: "legion/LEGION-208.b"},
+		{name: "a next change's task that names a start at the issue's branch",
+			startAt: &record.StartAt{Bookmark: claim.IssueBranch(taskBranchIssue.Key), Base: "main", MergedHead: strings.Repeat("d", 40)}},
 	} {
-		t.Run(tc.name, func(t *testing.T) { startTaskBranchInPodMadeAt(t, tc.made, tc.waits) })
+		for _, tc := range []struct {
+			name  string
+			made  sandbox.PodContract
+			waits bool
+		}{
+			{"a pod recorded below the working-copy-command entry", sandbox.PodContract{Recorded: strconv.Itoa(entry - 1), Present: true}, true},
+			{"a pod that records no maker", sandbox.PodContract{}, true},
+			{"a pod recorded at the working-copy-command entry", sandbox.PodContract{Recorded: strconv.Itoa(entry), Present: true}, false},
+		} {
+			t.Run(start.name+", "+tc.name, func(t *testing.T) {
+				t.Parallel()
+				startInPodMadeAt(t, tc.made, tc.waits, start.branch, start.startAt)
+			})
+		}
 	}
 }
 
-// startTaskBranchInPodMadeAt starts a task on its own branch in a pod made at made, replacing the
-// pod first when waits is true. It checks that the started task adopts its own branch exactly once
-// after replacement, or at once when the pod already supports adoption.
-func startTaskBranchInPodMadeAt(t *testing.T, made sandbox.PodContract, waits bool) {
+// startInPodMadeAt runs the implementer's start, on branch ("" for the issue's own) and naming
+// startAt (nil for none), in a pod made at made, replacing the pod first when waits is true, and
+// checks that the started claim holds the task with its branch and its start at the branch.
+func startInPodMadeAt(t *testing.T, made sandbox.PodContract, waits bool, branch string, startAt *record.StartAt) {
 	t.Helper()
 	ctx := t.Context()
 	pool := isolatedOutboxPool(t)
@@ -72,21 +86,17 @@ func startTaskBranchInPodMadeAt(t *testing.T, made sandbox.PodContract, waits bo
 	issue := taskBranchIssue
 	putOutboxIssue(t, pool, records, issue)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.Identity = func(_ context.Context, role claim.Role, _ string) (runtime.GitIdentity, error) {
-		return runtime.GitIdentity{Name: "legion-" + string(role) + "[bot]", Email: string(role) + "@example.invalid"}, nil
-	}
 	sup.store = outboxTreeStore(t, pool, issue.Key)
 	rt.ScriptIssuePod(issue.Key, "pod-1")
-	sup.deps.Runtime = &branchPodRuntime{Runtime: rt, recorded: map[string]sandbox.PodContract{"pod-1": made}}
+	sup.deps.Runtime = &workingCopyPodRuntime{Runtime: rt, recorded: map[string]sandbox.PodContract{"pod-1": made}}
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
 		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: claim.IssueBranch(issue.Key)}, nil
 		}},
 	}
-	const branch = "legion/LEGION-208.b"
 	start := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer,
-		Task: "Implement it.", Generation: issue.Generation, Phase: phase.Implementing, Branch: branch}, time.Now())
+		Task: "Implement it.", Generation: issue.Generation, Phase: phase.Implementing, Branch: branch, StartAt: startAt}, time.Now())
 	start.ID = 41
 	token, err := claim.NewToken("legion", issue.Key, claim.RoleImplementer)
 	if err != nil {
@@ -100,41 +110,31 @@ func startTaskBranchInPodMadeAt(t *testing.T, made sandbox.PodContract, waits bo
 		const begins = "the start waits for its issue's pod: "
 		if !errors.Is(err, wait.ErrWaiting) || !errors.Is(err, runtime.ErrAwaitsPodUpdate) || !strings.HasPrefix(err.Error(), begins) ||
 			!strings.Contains(err.Error(), "pod-1") || !strings.Contains(err.Error(), branch) {
-			t.Fatalf("start in a pod recorded at %+v = %v, want a wait that is runtime.ErrAwaitsPodUpdate, begins %q and names pod-1 and %s", made, err, begins, branch)
+			t.Fatalf("start in a pod recorded at %+v = %v, want a wait that is runtime.ErrAwaitsPodUpdate, begins %q and names pod-1 and %q", made, err, begins, branch)
 		}
 		if _, found := sup.Machine(token); found {
 			t.Error("the start created a claim before the pod was replaced")
 		}
-		if n := len(rt.CallsOf("Spawn")) + len(rt.CallsOf("Resume")) + len(rt.CallsOf("AdoptWorkingCopy")); n != 0 {
-			t.Errorf("the runtime made %d spawns, resumes or adoptions before replacement, want none", n)
+		if n := len(rt.CallsOf("Spawn")) + len(rt.CallsOf("Resume")); n != 0 {
+			t.Errorf("the runtime made %d spawns or resumes before replacement, want none", n)
 		}
 		if err := rt.ReplaceIssuePod(ctx, issue.Key, "pod-1", func(context.Context) error { return nil }); err != nil {
 			t.Fatalf("replace the pod: %v", err)
 		}
 	}
 	if err := runner.execute(ctx, start); err != nil {
-		t.Fatalf("start in a pod whose shim adopts a task's branch: %v", err)
+		t.Fatalf("start in a pod whose `legion` runs `legion working-copy`: %v", err)
 	}
 	machine, found := sup.Machine(token)
 	if !found {
-		t.Fatal("the start made no claim in a pod whose shim adopts a task's branch")
+		t.Fatal("the start made no claim in a pod whose `legion` runs `legion working-copy`")
 	}
-	testwait.Eventually(t, "the task's delivery", func() bool {
+	want := supervise.StartAt{}
+	if startAt != nil {
+		want = supervise.StartAt{StartAt: runtime.StartAt{Bookmark: startAt.Bookmark, Base: startAt.Base, MergedHead: startAt.MergedHead}}
+	}
+	testwait.Eventually(t, "the claim to hold the task with its branch and its start at the branch", func() bool {
 		pending := machine.Claim().Pending
-		return pending != nil && pending.Branch == branch
+		return pending != nil && pending.Branch == branch && pending.StartAt == want
 	})
-	machine.Wait()
-	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
-	launch := machine.Claim().Generation
-	handleAll(t, machine,
-		supervise.StreamHello{Claim: token, Generation: launch},
-		supervise.RequestRegister{Claim: token, Generation: launch, Session: "ses-implementer",
-			SessionFile: "/sessions/implementer.jsonl", PluginContract: sup.deps.PluginContract},
-		supervise.RequestReady{Claim: token, Generation: launch, Session: "ses-implementer"})
-	testwait.Eventually(t, "the task's working-copy adoption", func() bool {
-		return len(rt.CallsOf("AdoptWorkingCopy")) != 0
-	})
-	if adoptions := rt.CallsOf("AdoptWorkingCopy"); len(adoptions) != 1 || adoptions[0].Branch != branch {
-		t.Fatalf("the started task's adoptions = %+v, want one adoption of %s", adoptions, branch)
-	}
 }

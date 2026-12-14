@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -68,6 +69,62 @@ func TestAReadyWorkersPhaseTaskReachesItsAgentAtOnceWhateverTheIssuesOtherAgents
 			}
 		})
 	}
+}
+
+// A task's delivery changes no working copy, so the daemon's whole wire to the agent, up to the
+// task's prompt, is the negotiation and the question of whether the agent is in a turn
+// (promptWithin refuses any other frame), whatever runtime and App identity the daemon is wired
+// with, while the tester is in a turn: a phase task of the implementer, and the first task of a
+// next change, whose start row names the start of the issue's working copy at its branch. The
+// turn of that task, which Oh My Pi starts once it acknowledged the prompt, raises the issue's mark
+// that a role read its generation's start at the branch (record.Issue.BranchStartedGeneration),
+// which shows the delivery carried the start.
+func TestATaskDeliverySendsTheAgentNothingButItsPrompt(t *testing.T) {
+	t.Parallel()
+	t.Run("a phase task while the tester is in a turn", func(t *testing.T) {
+		t.Parallel()
+		r, issue := newTaskDeliveryRig(t, supervise.StateReady)
+		r.boot()
+		implementer := r.dialShim(pauseRigBootToken(r.token(issue, claim.RoleImplementer)))
+		const task = "Resume the existing phase work."
+		if prompt := promptWithin(t, implementer, 5*time.Second); !strings.HasSuffix(prompt.Message, task) {
+			t.Fatalf("the implementer was prompted %q, want its phase task, ending %q", prompt.Message, task)
+		}
+	})
+	t.Run("a next change's first task", func(t *testing.T) {
+		t.Parallel()
+		r, issue := newTaskDeliveryRig(t, supervise.StateIdle)
+		const task = "Implement the next change."
+		r.enqueue(issue, record.SuperviseRequest{Op: "start", Tree: issue, Role: claim.RoleImplementer, Generation: 1,
+			Phase: phase.Implementing, Entry: 1, Task: task,
+			StartAt: &record.StartAt{Bookmark: claim.IssueBranch(issue), Base: "main", MergedHead: strings.Repeat("4", 40)}})
+		r.boot()
+		implementer := r.dialShim(pauseRigBootToken(r.token(issue, claim.RoleImplementer)))
+		prompt := promptWithin(t, implementer, 5*time.Second)
+		if !strings.HasSuffix(prompt.Message, task) {
+			t.Fatalf("the implementer was prompted %q, want the next change's task, ending %q", prompt.Message, task)
+		}
+		implementer.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
+		implementer.send(shimwire.AgentStart{})
+		r.eventually("the turn of the next change's task to raise the issue's branch-start mark to generation 1", func() bool {
+			recorded := r.recordOf(issue)
+			return recorded != nil && recorded.BranchStartedGeneration == 1
+		})
+	})
+}
+
+// newTaskDeliveryRig is a pause rig, not booted yet, over an issue in implementing whose tester is
+// in a turn, whose architect is idle and whose implementer runs in implementer's state.
+func newTaskDeliveryRig(t *testing.T, implementer supervise.ClaimState) (*pauseDaemonRig, string) {
+	t.Helper()
+	r := newPauseDaemonRig(t, nil)
+	issue := r.issue(1)
+	now := r.clock.Now().UTC()
+	tester := r.running(issue, claim.RoleTester, supervise.StateWorking)
+	tester.Pending = &supervise.Delivery{ID: "outbox:7", Task: "Answer the architect.", QueuedAt: now, DeliveredAt: now, ConfirmedAt: now}
+	r.seed(r.root(issue, phase.Implementing), r.running(issue, claim.RoleImplementer, implementer), tester,
+		r.running(issue, claim.RoleArchitect, supervise.StateIdle))
+	return r, issue
 }
 
 // promptWithin is the prompt the daemon sends sh's agent within d, answering each negotiation and

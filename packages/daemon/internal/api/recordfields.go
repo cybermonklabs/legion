@@ -316,7 +316,7 @@ var IssueRecordFields = []RecordFieldDecision{
 	{Field: "NextChangeStart", Column: ColumnWithheld,
 		Reason: "the merge of the issue's own repository the newest next change starts its branch from, its number, base and final head, read before that change's clear deleted the run's rows: it is the daemon's own record of where it moves the branch (record.IssueBranchOf) and starts the working copy, and a reader acts on the work on the branch and never on the merge it started from"},
 	{Field: "BranchStartedGeneration", Column: ColumnWithheld,
-		Reason: "the mark of the newest generation whose start of the working copy at the issue's branch has run, which every start of a phase worker on a next change reads to name that branch until the mark stands at the issue's generation: it is the daemon's own record of a start it has made, and a reader acts on the work on the branch and never on the mark"},
+		Reason: "the mark of the newest generation a task of which carried the start of the working copy at the issue's branch to its role, which every start of a phase worker on a next change reads to name that branch until the mark stands at the issue's generation: it is the daemon's own record of a command it has sent, and a reader acts on the work on the branch and never on the mark"},
 	{Field: "NextChanges", Column: ColumnAgents, Keys: []string{"closeWait.nextChanges"},
 		Reason: "the count of the next changes the issue has started, which a reader of a waiting issue reads beside what the close waits for, and which the notice sent at each multiple of the review round cap names too"},
 	{Field: "MergerCompletionOwed", Column: ColumnWithheld,

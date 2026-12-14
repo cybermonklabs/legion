@@ -289,7 +289,7 @@ func TestADeliverysFailedSendsRoundTripAndItsConfirmationClearsThem(t *testing.T
 	failing := supervise.Delivery{
 		ID: "delivery-1", Task: "implement the plan", Phase: phase.Implementing, Generation: 4, QueuedAt: at(1),
 		SendFailures: 4, LastSendFailureAt: at(5),
-		LastSendError: "worker-stream: legion-LEGION-209-implementer refused adopt-working-copy: " +
+		LastSendError: "worker-stream: legion-LEGION-209-implementer refused workspace-work: " +
 			"the git lock /legion/workspaces/acme/widgets/legion-209/.git/index.lock was last written 31m ago",
 	}
 	if err := store.PutDelivery(ctx, c.Token, failing); err != nil {
@@ -328,7 +328,7 @@ func TestADeliverysFailedSendsRoundTripAndItsConfirmationClearsThem(t *testing.T
 // text fit: the NUL is stored as U+FFFD, and every other character as it was written.
 //
 // Pinned here against the real server. A write of this text once failed, and that failure
-// returned before the refused adoption was charged, so the send was re-sent with no bound
+// returned before the refused send was charged, so the send was re-sent with no bound
 // (INFRA-1480). The raw text is taken now and reads back whole, with U+FFFD where the NUL was, so
 // the diagnosis an operator reads survives a restart.
 func TestADeliverysSendErrorWithANULRoundTripsWithAReplacementCharacter(t *testing.T) {
@@ -339,8 +339,8 @@ func TestADeliverysSendErrorWithANULRoundTripsWithAReplacementCharacter(t *testi
 	if err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
-	const raw = "worker-stream: legion-LEGION-209-implementer refused adopt-working-copy: " +
-		"Command failed (exit 1): jj metaedit: the git lock " +
+	const raw = "worker-stream: legion-LEGION-209-implementer refused workspace-work: " +
+		"Command failed (exit 1): jj log: the git lock " +
 		"/legion/workspaces/acme/widgets/legion-209/.git/index.lock\x00 was last written 31m ago"
 	stored := strings.ReplaceAll(raw, "\x00", "\uFFFD")
 	d := supervise.Delivery{
@@ -422,12 +422,12 @@ func TestADeliveryCarriesTheFactThatItNamesItsReviewRound(t *testing.T) {
 	}
 }
 
-// Where a task of a next change written before the generation's start at the branch ran starts the
-// working copy (supervise.Delivery.StartAt) reaches the store with the delivery and comes back from
-// it: before the start, with what the start answered, and with the mark that the architect was told
-// of a refusal. A restart between the queue and the send reads the start back and makes it first. A
-// task that starts nothing reads back with none, also over a delivery that had one.
-func TestADeliveryKeepsItsStartAtBranchThroughARestart(t *testing.T) {
+// Where a task of a next change written before the generation's start at the branch was sent
+// starts the working copy (supervise.Delivery.StartAt) reaches the store with the delivery and
+// comes back from it, so a restart between the queue and the send reads the start back and the
+// send names it. A task that starts nothing reads back with none, also over a delivery that had
+// one.
+func TestADeliveryKeepsItsStartAtItsBranchThroughARestart(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := migratedStore(t)
@@ -435,21 +435,18 @@ func TestADeliveryKeepsItsStartAtBranchThroughARestart(t *testing.T) {
 	if err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
-	branch := runtime.StartAt{Bookmark: "legion/LEGION-213", Base: "main"}
-	started := runtime.StartedAt{Moved: true, From: strings.Repeat("a", 40), At: strings.Repeat("b", 40), BehindBase: true}
+	branch := runtime.StartAt{Bookmark: "legion/LEGION-213", Base: "main", MergedHead: strings.Repeat("a", 40)}
 	queued := at(1)
 	for _, put := range []supervise.Delivery{
 		{ID: "outbox:7", Task: "Implement the next change.", Phase: phase.Implementing, QueuedAt: queued, StartAt: supervise.StartAt{StartAt: branch}},
-		{ID: "outbox:7", Task: "Implement the next change.", Phase: phase.Implementing, QueuedAt: queued, StartAt: supervise.StartAt{StartAt: branch, Told: true}},
-		{ID: "outbox:7", Task: "Implement the next change.", Phase: phase.Implementing, QueuedAt: queued, StartAt: supervise.StartAt{StartAt: branch, Started: &started, Told: true}},
+		{ID: "outbox:9", Task: "Implement the next change.", Phase: phase.Implementing, QueuedAt: queued, StartAt: supervise.StartAt{StartAt: branch, Carried: true}},
 		{ID: "outbox:8", Task: "Continue. Phase: implementing.", Phase: phase.Implementing, QueuedAt: queued},
 	} {
 		if err := store.PutDelivery(ctx, c.Token, put); err != nil {
 			t.Fatalf("put the delivery %s: %v", put.ID, err)
 		}
 		got := onlyClaim(t, store).Pending
-		if got == nil || got.ID != put.ID || got.StartAt.StartAt != put.StartAt.StartAt || got.StartAt.Told != put.StartAt.Told ||
-			(got.StartAt.Started == nil) != (put.StartAt.Started == nil) || got.StartAt.Started != nil && *got.StartAt.Started != *put.StartAt.Started {
+		if got == nil || got.ID != put.ID || got.StartAt != put.StartAt {
 			t.Fatalf("the delivery read back = %+v, want %s with the start %+v", got, put.ID, put.StartAt)
 		}
 	}

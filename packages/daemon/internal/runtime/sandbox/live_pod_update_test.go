@@ -99,7 +99,7 @@ func (r *liveRig) checkPodUpdate() error {
 		name, contractAnnotation, belowTheFloorRecord, short(old.Sandbox.PodUID))
 
 	var drifted runtime.DriftReasons
-	if err := r.poll(liveAdoptTimeout, "the runtime to read the record of "+name, func() (bool, error) {
+	if err := r.poll(liveSlowCommandTimeout, "the runtime to read the record of "+name, func() (bool, error) {
 		var err error
 		drifted, err = r.rt.PodDrift(r.ctx, runtime.Known{Claim: first.token, Locator: first.loc})
 		return len(drifted) > 0, err
@@ -257,8 +257,8 @@ func (r *liveRig) answerUpdate(c *liveClaim, dir workspace.Workspace) (string, e
 		"cd " + shellQuote(dir.Dir),
 		"mkdir -p .legion-e2e",
 		"printf '%s\\n' " + shellQuote(work) + " >" + shellQuote(".legion-e2e/"+string(c.role)+".txt"),
-		// The author is the one the shim adopts a working copy with (AdoptWorkingCopy), which the
-		// agent's own environment does not carry.
+		// The author is the role's App identity (r.identity), which the pod's stub agent's own
+		// environment does not carry.
 		"JJ_USER=" + shellQuote(r.identity.Name) + " JJ_EMAIL=" + shellQuote(r.identity.Email) +
 			" jj commit -m " + shellQuote(runCommitMessage(dir.Bookmark)) + " >/dev/null",
 		"head=$(jj log -r @- --no-graph -T commit_id --ignore-working-copy)",
@@ -492,7 +492,7 @@ func (r *liveRig) checkPodUpdateFleet() error {
 
 	for _, round := range rounds {
 		first := round.workers[0]
-		if err := r.poll(liveAdoptTimeout, "the runtime to read the record of "+round.sandbox, func() (bool, error) {
+		if err := r.poll(liveSlowCommandTimeout, "the runtime to read the record of "+round.sandbox, func() (bool, error) {
 			drifted, err := r.rt.PodDrift(r.ctx, runtime.Known{Claim: first.token, Locator: first.loc})
 			return len(drifted) > 0, err
 		}); err != nil {

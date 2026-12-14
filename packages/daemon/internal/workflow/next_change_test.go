@@ -369,10 +369,10 @@ func TestAComputedFailStartsTheNextChangeOfAChild(t *testing.T) {
 // The operator's retry of the next change's first worker, while that worker's start still waits in
 // the outbox behind the branch row, writes its start in that start's place (record.Store.EnqueueStart).
 // The one start that stands carries the retry's task, still comes after the branch row, and still
-// moves the working copy to the branch first (record.StartAt): the start it replaced never ran, so
-// no start at the branch has run in the change's generation, and the worker would work on whatever
+// names the branch first (record.StartAt): the start it replaced never ran, so no task has
+// carried the start at the branch in the change's generation, and the worker would work on whatever
 // working copy it held. The retry names that place itself (started reads the issue's mark of the
-// generation whose start at the branch ran, record.Issue.BranchStartedGeneration), and the row it
+// generation a task of which carried the start at the branch, record.Issue.BranchStartedGeneration), and the row it
 // is written over would hand it on in any case (record.Store.EnqueueStart, whose own test is
 // record's TestAStartThatReplacesAnOwedStartKeepsItsStartAtTheBranch).
 func TestARetryWhileTheFirstStartWaitsKeepsItsStartAtTheBranch(t *testing.T) {

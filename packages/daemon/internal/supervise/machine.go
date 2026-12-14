@@ -1527,11 +1527,6 @@ type Deps struct {
 	// no hello's key (helloKey). It reads the pod token the shim's hello carried, so it does
 	// nothing without Secrets.
 	Registrar Registrar
-	// Identity is the git identity a role's commits carry on issue: its App's bot, minted for the
-	// owner of the repository the issue works. A phase task hands it to the agent's working copy
-	// before the task (adopts). nil, for a daemon with no workflow or no GitHub Apps, adopts
-	// nothing.
-	Identity func(ctx context.Context, role claim.Role, issue string) (runtime.GitIdentity, error)
 	// ReviewHead is the head of the reviewer's pull request as the daemon's record holds it now, ""
 	// where it records none (internal/daemon's workflowRuntime.reviewHead): the head a reviewer's
 	// task is for. A reviewer's launch is given the head its spec names
@@ -1735,39 +1730,25 @@ type Deps struct {
 	// rest, so without it a root whose wait was held by an untaken task would wait for the next
 	// tick. Nil tells no one. It is called inside the machine's decision, so it returns at once.
 	TaskConfirmed func(c Claim)
-	// StartAtRefused is told of each task whose start of the working copy at its issue's branch the
-	// shim refused (Delivery.StartAt, runtime.ErrStartAtRefused), with the shim's words: the daemon
-	// tells the owning architect (`next-change-workspace`), and a person or the architect resolves
-	// the branch by the refusal's ways out. The task waits, charged nothing. It answers nil only once
-	// its notice is durable, and the machine marks the task told on that answer alone (StartAt.Told,
-	// tellStartRefused), so a telling that failed is made again at the task's next refusal. The
-	// hook tells each task once (the daemon's startAtRefused), since the mark reaches the store only
-	// with the delivery's next write: a machine built again over the stored row after the store
-	// refused that write asks for the telling again. It is called inside the machine's decision
-	// under the claim-write deadline (Machine.write), which PauseStopped reaches through writeClaim
-	// and this hook, which writes no claim row, directly. Nil tells no one.
-	StartAtRefused func(ctx context.Context, c Claim, d Delivery, reason string) error
-	// BranchStarted reads whether the issue's mark that its start of the working copy at its branch
-	// ran stands at d's generation (Delivery.StartAt, the daemon's issues.branch_started_generation),
-	// and MarkBranchStarted raises that mark to d's generation, answering nil only once the mark is
-	// durable. Every phase worker's task of a next change written before the mark stands names the
-	// branch, so more than one task of a generation can carry a start, and every role of the issue
-	// works the one working copy: the send that runs the generation's start moves it, and the turn
-	// of that send's worker then works in it.
+	// BranchStarted reads whether the issue's mark that a turn of a task of d's generation, whose
+	// prompt carried the command that starts the working copy at its branch, began stands
+	// (Delivery.StartAt, the daemon's issues.branch_started_generation), and MarkBranchStarted
+	// raises that mark to d's generation, answering nil only once the mark is durable. Every phase
+	// worker's task of a next change written before the mark stands names the branch, so more than
+	// one task of a generation can carry a start, and every role of the issue works the one working
+	// copy: the role that read the command starts it, and the roles after it work in it.
 	//
-	// So a send that still owes its start reads the mark before the start, and starts nothing
-	// where the mark stands at its task's generation: another task of the generation started the
-	// working copy, and a worker may have worked in it since, which a second start would move. A
-	// send whose task's start ran, at this send or an earlier one, writes the mark after the start
-	// and before the adoption and the prompt, so the mark stands before any worker of the
-	// generation begins the turn of its task
-	// (dispatch://INFRA-5580/comment/44680798-8ac2-48b6-bef3-bc1da6807a5d). Each such send writes
-	// it, so the write only raises the mark: one made again of a mark that stands changes nothing.
-	// A read or a write that fails is the send's failure (runtime.ErrBranchStartMarkUnavailable):
-	// no prompt goes, a start the send ran is kept all the same (keepStarted), and the task's next
-	// send reads or writes again before its prompt. Both run on the send's own goroutine, each under
-	// the claim-write bound (Machine.bounded), and write no claim row. Nil reads no mark and writes
-	// none: every start a task owes is made, as before the mark.
+	// So a send of such a task reads the mark before its prompt, and carries no command where the
+	// mark stands at its task's generation: another role read it, and may have worked in the copy
+	// since. The mark is raised where a turn of a task whose acknowledged prompt carried the
+	// command begins (raiseBranchStart), never at the prompt: Oh My Pi can acknowledge a prompt and
+	// run no turn of it. The write only raises the mark: one made again of a mark that stands
+	// changes nothing. A read that fails is the send's failure
+	// (runtime.ErrBranchStartMarkUnavailable): no prompt goes, and the task's next send reads
+	// again; it runs on the send's own goroutine. A write that fails is logged and fails nothing;
+	// it runs in the decision of the turn's start. Both run under the claim-write bound
+	// (Machine.bounded) and write no claim row. Nil reads no mark and writes none: every such task
+	// carries the command.
 	BranchStarted     func(ctx context.Context, c Claim, d Delivery) (bool, error)
 	MarkBranchStarted func(ctx context.Context, c Claim, d Delivery) error
 	// LaunchStarted reports the actual process start, before the write that records its locator.
@@ -2423,7 +2404,7 @@ type Machine struct {
 	turnRepoint *runtime.Observation
 	// busyTurn is the claim recorded working after the agent says it is in a prompt, preparing
 	// or running a turn, without an agent_start (recordAgentTurn). The report can come from a
-	// busy response or the pre-adoption streaming check. It arms the sweep's question
+	// busy response or the agent's answer about a restored task in doubt. It arms the sweep's question
 	// whether the turn is over (askTurnOver), as askFirst does for a restored claim, and an answer
 	// of "streaming" leaves it armed: the record is the daemon's own reading of a refusal, and the
 	// turn it stands for may send no frame this daemon ever reads, so only the agent's word that
@@ -3670,7 +3651,7 @@ func (c Claim) ServingEntry(role claim.Role) int64 {
 // It answers ServingRun and ServingEntry, with one fallback. A claim that has retired no run
 // (ServingGeneration 0) and holds a task its agent neither confirmed nor was marked as reading is
 // working that held task, or waiting for it: that is exactly the state a busy refusal, a late
-// refusal, a lost prompt, a failed adoption or a send that failed before any turn leaves behind,
+// refusal, a lost prompt or a send that failed before any turn leaves behind,
 // while the agent goes on and does the phase's work in a turn of its own or waits for its first
 // task. So the run and the entry are taken from the task the claim holds, which names the
 // generation and the phase itself, where that task is of the issue's run and phase (HoldsTaskOf):
@@ -4328,9 +4309,10 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 			return false, nil
 		}
 	case PromptAcked:
-		return m.fenceOutcome(ctx, "PromptAcked", ev.Generation, ev.DeliveryID, ev.Started)
+		m.keepCarried(ctx, ev)
+		return m.fenceOutcome(ctx, "PromptAcked", ev.Generation, ev.DeliveryID)
 	case PromptRefused:
-		return m.fenceOutcome(ctx, "PromptRefused", ev.Generation, ev.DeliveryID, ev.Started)
+		return m.fenceOutcome(ctx, "PromptRefused", ev.Generation, ev.DeliveryID)
 	case Timer:
 		a, ok := m.timers[ev.Kind]
 		if !ok || a.seq != ev.Seq || ev.Generation != m.claim.Generation || a.deliveryID != ev.DeliveryID ||
@@ -4427,10 +4409,7 @@ func timesADelivery(kind TimerKind) bool {
 // marks, so a mark that a release older than the column left standing on a later delivery of the
 // claim (docs/kubernetes.md) never drops the acknowledgement whose copy clears it (copyTurnNews,
 // Delivery.credit).
-//
-// An outcome that passes keeps what its send's start of the working copy answered (keepStarted),
-// whatever outcome: the working copy moved whether or not the prompt went.
-func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uint64, deliveryID string, started *runtime.StartedAt) (bool, error) {
+func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uint64, deliveryID string) (bool, error) {
 	own := m.send != nil && m.send.id == deliveryID && m.send.generation == generation
 	resulted := own && m.send.resulted
 	if own {
@@ -4439,7 +4418,6 @@ func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uin
 	p := m.claim.Pending
 	ran := p != nil && p.ID == deliveryID && !p.ConfirmedAt.IsZero() && p.Ran
 	if !resulted && !ran && generation == m.claim.Generation && pendingID(p) == deliveryID {
-		m.keepStarted(started)
 		return true, nil
 	}
 	if own {
@@ -4457,19 +4435,22 @@ func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uin
 	return false, nil
 }
 
-// keepStarted keeps on the pending delivery what the runtime answered when the send whose outcome
-// passed the fence started the working copy at the issue's branch (Delivery.StartAt), so a later
-// send of the task moves nothing again and still says what moved (Delivery.message). It reaches the
-// store with the outcome's own write of the delivery, or with settle's (unsaved). An answer is kept
-// once: a start already answered keeps its first answer, which is the one that moved.
-func (m *Machine) keepStarted(started *runtime.StartedAt) {
+// keepCarried marks the pending task carried (StartAt.Carried) where an acknowledged prompt
+// carried the start command, whatever the fence then does with the acknowledgement and whatever
+// relaunch came between: the pending task is the one the prompt carried, under its id or the one a
+// take-back or a relaunch gave it, and every later send of it carries the command again. A task
+// that replaced it while its send was in flight is marked too, and carries the command a second
+// time, which moves nothing in a working copy already at the branch (workspace.StartAtBranch).
+// Where a turn already confirmed the task, the send still in flight, the issue's mark is raised
+// here (raiseBranchStart). The flag reaches the store with the delivery's next write (unsaved).
+func (m *Machine) keepCarried(ctx context.Context, ev PromptAcked) {
 	p := m.claim.Pending
-	if started == nil || p == nil || !p.StartAt.owed() {
+	if !ev.CarriedStart || p == nil || !p.StartAt.Set() || p.StartAt.Carried {
 		return
 	}
-	answer := *started
-	p.StartAt.Started = &answer
+	p.StartAt.Carried = true
 	m.unsaved = true
+	m.raiseBranchStart(ctx)
 }
 
 // fenceRequest is the fence on an agent's own request: it must come from the claim's current
@@ -7447,8 +7428,7 @@ func (m *Machine) forgetSend() {
 // (repair); PutDelivery is an upsert of one row; RetireDelivery treats ErrNoSuchDelivery after a
 // landed first try as a completed delete, while owing any later claim write; MarkDeliveryRan sets
 // a mark the first try may have set, and folds a copy whose second fold changes nothing;
-// HoldSessions inserts on conflict do nothing; StartAtRefused tells each task once
-// (Deps.StartAtRefused). A new caller of write must
+// HoldSessions inserts on conflict do nothing. A new caller of write must
 // have such a reason too. The one bounded write that has none is the exception to the retry and
 // does not come here: ReleaseHolds answers the names it freed, so ReleaseNames makes it once under
 // bounded. A second cut is owed as every write the database did not take is (claimWriteFailed,
@@ -7461,7 +7441,7 @@ func (m *Machine) forgetSend() {
 // stands (Machine.refusal) each call answers it and reaches no store, and the decision ends by
 // building the machine again over the claim's row (settleRefusal). A claim write comes here through
 // writeClaim, which also holds it back in the window after that row's read (withheld);
-// HoldSessions and StartAtRefused, which write no claim row, come here directly.
+// HoldSessions, which writes no claim row, comes here directly.
 func (m *Machine) write(ctx context.Context, call func(context.Context) error) error {
 	if err := m.refused(); err != nil {
 		return err

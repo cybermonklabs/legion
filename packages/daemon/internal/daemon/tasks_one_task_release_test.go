@@ -32,7 +32,7 @@ var defaultStepsAtTesting = leftIssue{source: record.PlanSourceDefault, task: st
 // names legion/<KEY> and the issue's own working copy, which every role is given (issuesCopy). No
 // name is given in plan_branches: it holds the one row the upgrade wrote, the issue's branch given
 // as to a plan of one task, and no other. No task_branch row is queued after the upgrade (queued),
-// and no adoption names a branch (onTheIssuesCopy, which also holds each step's task to the issue's
+// and no task names a `legion working-copy` (onTheIssuesCopy, which also holds each step's task to the issue's
 // working copy and finds no working copy of a task in the pod). The issue then goes on to done.
 //
 // Its control (the check's first): record.PlanTask.BranchOf answers legion/<KEY>.default for a task

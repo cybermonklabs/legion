@@ -1649,7 +1649,7 @@ func (d *daemon) request(method, path string, body any, operator bool) (int, []b
 // reportActivity posts the activity a worker's plugin reports at the end of each turn. It
 // returns an error if encoding or transport fails or if the daemon answers with anything but
 // 204 or the retired-claim refusal the real client accepts. Posting before agent_end lets the
-// daemon use the report without holding a task that adopts the shared working copy.
+// daemon read the report as the turn ends.
 func (d *daemon) reportActivity(token claim.Token, session, secret string, background claim.BackgroundWork) error {
 	encoded, err := json.Marshal(claim.ActivityRequest{
 		ClaimToken: token,

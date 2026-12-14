@@ -113,8 +113,7 @@ func TestRunDoesNotReportACommandItsCallerStoppedAsTimedOut(t *testing.T) {
 // it, while the command still has 900 ms to exit under load; a run that read a timeout from the
 // deadline having passed would report jj's own exit 3 as a timeout. In the second the command
 // exits 0 well inside its budget; a run that took exec.ErrWaitDelay for a failure would report
-// that success as an error. (Ported with RunCommand's own semantics from the shim's
-// runAdoptionCommand, which the adoption now reaches through RunCommand.)
+// that success as an error.
 func TestRunCommandReportsTheCommandsOwnExitWhenAChildHoldsItsPipesPastIt(t *testing.T) {
 	t.Parallel()
 	for name, testCase := range map[string]struct {
