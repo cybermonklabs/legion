@@ -495,13 +495,8 @@ func connectBrowser(t *testing.T, serverURL, artifactID, login string) *docstest
 // update, under the copy's own lock, which the browser's reader applies the room's updates under.
 // ygo applies the update to the room in its own transaction, under the room's lock - the path every
 // browser edit takes. It returns once the room's update observer has run for that update -
-// queueUpdateClass counted its durable append - whether or not the append has reached storage. The
-// signal is an observer this helper registers on the room after the service's own: ygo fires a
-// transaction's update observers in the order they were registered, on the goroutine that
-// committed (reearth/ygo crdt/doc.go, the onUpdate snapshot loop), so this one runs after the
-// service's has finished with the same update. It reads the update its own commit carries, not the
-// room's state vector: another commit's observers can run after the browser's commit has landed
-// and before the room's observer has counted it, and the state vector would end the wait there.
+// creditContentChange credited it and queueUpdateClass counted its durable append - whether or not
+// the append has reached storage (observeBrowserUpdate).
 func editAsBrowser(t *testing.T, service *Service, artifactID string, browser *docstest.Peer, markdown string) {
 	t.Helper()
 	recorded, unsubscribe := sendAsBrowser(t, service, artifactID, browser, markdown)
@@ -514,8 +509,37 @@ func editAsBrowser(t *testing.T, service *Service, artifactID string, browser *d
 // what removes that observer.
 func sendAsBrowser(t *testing.T, service *Service, artifactID string, browser *docstest.Peer, markdown string) (<-chan struct{}, func()) {
 	t.Helper()
-	// These take the copy's lock themselves, so they are read before the transaction that holds it.
+	// This takes the copy's lock itself, so it is read before the transaction that holds it.
 	fragment := browser.Doc.GetXmlFragment(fragmentName)
+	recorded, unsubscribe := observeBrowserUpdate(t, service, artifactID, browser)
+	var changeErr error
+	if _, err := browser.Send(func(txn *crdt.Transaction) {
+		current, err := treeOfTransaction(txn, fragment)
+		if err != nil {
+			changeErr = fmt.Errorf("read the browser's copy of the document: %w", err)
+			return
+		}
+		target, err := parseReplacing(current, markdown)
+		if err != nil {
+			changeErr = fmt.Errorf("parse the browser's edit: %w", err)
+			return
+		}
+		changeErr = pmdoc.Update(txn, fragment, target)
+	}); err != nil || changeErr != nil {
+		unsubscribe()
+		t.Fatalf("send the browser's edit: %v %v", err, changeErr)
+	}
+	return recorded, unsubscribe
+}
+
+// ygo runs a commit's update observers in registration order, on the goroutine that committed
+// (reearth/ygo crdt/doc.go, the onUpdate snapshot loop), so this observer runs after the
+// service's for the same commit. It reads the update its own commit carries, not the room's
+// state vector: another commit's observers can run after the browser's commit has landed and
+// before the room's observer has counted it, and the state vector would end the wait there. Read
+// the browser's clock before the edit's transaction: that transaction holds the copy's lock.
+func observeBrowserUpdate(t *testing.T, service *Service, artifactID string, browser *docstest.Peer) (<-chan struct{}, func()) {
+	t.Helper()
 	client := browser.Doc.ClientID()
 	sentFrom := browser.Doc.StateVector().Clock(client)
 	room := service.srv.GetDoc(artifactID)
@@ -534,23 +558,6 @@ func sendAsBrowser(t *testing.T, service *Service, artifactID string, browser *d
 			once.Do(func() { close(recorded) })
 		}
 	})
-	var changeErr error
-	if _, err := browser.Send(func(txn *crdt.Transaction) {
-		current, err := treeOfTransaction(txn, fragment)
-		if err != nil {
-			changeErr = fmt.Errorf("read the browser's copy of the document: %w", err)
-			return
-		}
-		target, err := parseReplacing(current, markdown)
-		if err != nil {
-			changeErr = fmt.Errorf("parse the browser's edit: %w", err)
-			return
-		}
-		changeErr = pmdoc.Update(txn, fragment, target)
-	}); err != nil || changeErr != nil {
-		unsubscribe()
-		t.Fatalf("send the browser's edit: %v %v", err, changeErr)
-	}
 	return recorded, unsubscribe
 }
 

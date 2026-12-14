@@ -1197,15 +1197,10 @@ func TestAVersionWrittenOnAFleetOfOneBuildHoldsNoneOfTheEightOnABlockWithNoAskRo
 	if _, err := issue.database.Pool.Exec(ctx, `delete from server_processes where commit in ('the-release-before', 'this-release')`); err != nil {
 		t.Fatalf("leave a fleet of one build: %v", err)
 	}
-	typeOver(t, alice, "Spec", retitled)
-	// The room renders the keystroke before its update observer has counted it for the store:
-	// ygo fires observers once the commit has released the document. The room takes alice's
-	// messages one at a time, applying each and running its observers before it reads the next,
-	// so its answer to her next message is what the wait for the room's appends needs first.
-	requireRoomAnswers(t, alice, "the spec's room after alice's keystroke")
-	if markdown := residentRoomMarkdown(t, issue.service, issue.spec); !strings.Contains(markdown, retitled) {
-		t.Fatalf("the spec's room reads %q, without alice's keystroke", markdown)
-	}
+	typeOverRecorded(t, issue.service, issue.spec, alice, "Spec", retitled)
+	waitFor(t, roomWait(t), "the spec's room to take alice's keystroke", func() bool {
+		return strings.Contains(residentRoomMarkdown(t, issue.service, issue.spec), retitled)
+	})
 	waitForLandedAppends(t, issue.service, issue.spec)
 
 	before := latestVersionNumber(t, issue.service, issue.spec)
