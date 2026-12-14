@@ -11,8 +11,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -76,7 +76,7 @@ func TestTheAdmissionBlockALingerDeadlineChangesIsPublishedAtTheDeadline(t *test
 	r.admission.UseLingerWake(w.lingerWake.arm)
 	running, stop := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
-	go func() { w.wakeAtLingerDeadlines(store.ForConcurrentWorker(running)); close(stopped) }()
+	go func() { w.wakeAtLingerDeadlines(pg.ForConcurrentWorker(running)); close(stopped) }()
 	t.Cleanup(func() { stop(); <-stopped })
 
 	// A tree a person parked while it ran: its root left the workflow at backlog, its linger armed

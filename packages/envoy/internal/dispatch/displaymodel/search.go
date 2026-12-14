@@ -83,17 +83,18 @@ type SearchResult struct {
 // SearchResponse is one page of the fused search result list.
 type SearchResponse struct {
 	Results []SearchResult `json:"results"`
-	// Total counts every match of every kind. Reachable is how many of them the pages can return,
-	// since each kind lists only its best contracts.SearchKindDepth; an offset at or past it
-	// returns no results.
-	Total     int   `json:"total"`
-	Reachable int   `json:"reachable"`
-	Limit     int   `json:"limit"`
-	Offset    int   `json:"offset"`
-	TookMS    int64 `json:"took_ms"`
-	// Degraded names why search returned keyword-only results: "embedder_unavailable"
-	// when no query embedding could be obtained, or "meaning_timeout" when the meaning
-	// statement timed out. Empty for a normal answer, including an explicit keyword search.
+	// Total counts the matching items up to contracts.SearchTotalCap and adds reachable hits
+	// omitted by that count. A search at a past time counts without a cap. Reachable is the
+	// number of hits the pages can return.
+	Total       int   `json:"total"`
+	Reachable   int   `json:"reachable"`
+	TotalCapped bool  `json:"total_capped,omitempty"`
+	Limit       int   `json:"limit"`
+	Offset      int   `json:"offset"`
+	TookMS      int64 `json:"took_ms"`
+	// Degraded names why search returned keyword-only results: "embedder_unavailable" when
+	// no query embedding came back or no meaning slot came free, or "meaning_timeout" when
+	// the meaning statement timed out. Empty for a normal or explicitly keyword-only answer.
 	Degraded string `json:"degraded,omitempty"`
 	// Query is how the words were read and Filters what the search narrowed every leg by: the
 	// route answers both on every path, so a caller never has to guess which of its chips the

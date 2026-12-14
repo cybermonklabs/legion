@@ -297,7 +297,7 @@ func blocked(t *testing.T, behind supervise.Store, token claim.Token) *claimWrit
 	pool := store.NewPool(raw)
 	t.Cleanup(pool.Close)
 	return &claimWriteFault{Store: behind, token: token, fault: func(ctx context.Context) error {
-		return store.Transact(store.ForConcurrentWorker(ctx), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return store.Transact(pg.ForConcurrentWorker(ctx), pool, func(ctx context.Context, tx pgx.Tx) error {
 			_, err := tx.Exec(ctx, "select 1")
 			return err
 		})

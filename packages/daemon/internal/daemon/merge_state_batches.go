@@ -11,8 +11,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -320,7 +320,7 @@ func (w *workflowRuntime) readBaseMergeStates(ctx context.Context) {
 			return
 		}
 		for _, key := range keys {
-			go w.baseLadder(store.ForConcurrentWorker(ctx), key)
+			go w.baseLadder(pg.ForConcurrentWorker(ctx), key)
 		}
 	}
 }

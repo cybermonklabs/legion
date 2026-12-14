@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -159,7 +160,7 @@ func Drain(t testing.TB, pool store.TxPool, handlers ...intake.Handler) {
 		if !ok {
 			continue
 		}
-		if err := DrainAdmission(store.ForConcurrentWorker(t.Context()), pool, a, handlers...); err != nil {
+		if err := DrainAdmission(pg.ForConcurrentWorker(t.Context()), pool, a, handlers...); err != nil {
 			t.Fatal(err)
 		}
 	}

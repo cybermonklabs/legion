@@ -354,13 +354,14 @@ with Docker, Bun, and Go installed:
    packages/envoy/scripts/dev-postgres.sh
    ```
 
-   It runs a container named `dispatch-pg` on `127.0.0.1:55432` from a pinned image, pgvector on
-   PostgreSQL 18 (Dispatch's migrations need its `vector` extension, and 18 is the version
-   Dispatch's tests and dev databases run), and starts or reuses that container when it is already
-   there. The migrations also need `btree_gin`, a contrib extension that PostgreSQL includes, and a
-   migration creates each of the two extensions. A `dispatch-pg` made from another image or
-   PostgreSQL major is refused, with the commands that dump its databases and restore them into a
-   new container on the right one.
+   It runs a container named `dispatch-pg` on `127.0.0.1:55432` from a pinned image, pgvector on PostgreSQL 18 with `pg_textsearch` 1.5.1 preloaded.
+   PostgreSQL 18 is the version Dispatch's tests and dev databases run.
+   It starts or reuses that container when it is already there.
+   Dispatch's migrations need `vector`, `btree_gin` (a contrib extension that PostgreSQL includes) and `pg_textsearch`.
+   A migration creates each of the three extensions.
+   A server must load `pg_textsearch` in `shared_preload_libraries`, or its migration fails and the boot says so.
+   On Cloud SQL, the database flag `cloudsql.enable_pg_textsearch` loads it, which restarts the instance.
+   A `dispatch-pg` made from another image or PostgreSQL major is refused, with the commands that dump its databases and restore them into a new container on the right one.
 
 2. Build the web app:
 

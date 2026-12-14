@@ -759,7 +759,7 @@ func (s *server) noRoute(w http.ResponseWriter, r *http.Request) {
 // while it holds one — the state route's projection reading past its own transaction, say — is
 // refused at that call (poolguard.ErrNestedAcquire) instead of waiting for a connection only its own
 // transaction can give back. A request handled on a goroutine of its own, outliving the request
-// or running beside it, takes a mark of its own (store.ForConcurrentWorker) rather than this one.
+// or running beside it, takes a mark of its own (pg.ForConcurrentWorker) rather than this one.
 func trackTransactions(handler http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		handler.ServeHTTP(w, r.WithContext(poolguard.WithTransactionTracking(r.Context())))

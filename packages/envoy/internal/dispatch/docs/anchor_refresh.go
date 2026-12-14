@@ -173,7 +173,7 @@ func (s *Service) refreshAnchors(ctx context.Context, tx pgx.Tx, artifactID stri
 		}
 		refreshed := mark.anchor
 		if hit, ok := found[mark.markRef()]; ok {
-			refreshed.Quote = hit.Quote
+			refreshed.Quote = anchorQuote(hit.Quote)
 			refreshed.Orphaned = false
 		} else {
 			refreshed.Orphaned = true

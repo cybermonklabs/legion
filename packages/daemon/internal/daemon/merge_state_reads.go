@@ -10,8 +10,8 @@ import (
 
 	legionclock "github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -202,7 +202,7 @@ func (w *workflowRuntime) readMergeStates(ctx context.Context) {
 		w.mergeStateMu.Unlock()
 		for _, read := range reads {
 			if follow, start := started[read]; start {
-				go w.mergeStateLadder(store.ForConcurrentWorker(ctx), read, follow)
+				go w.mergeStateLadder(pg.ForConcurrentWorker(ctx), read, follow)
 			}
 		}
 	}

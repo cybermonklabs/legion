@@ -439,7 +439,7 @@ func (p *projectPause) writeResumeClock(token claim.Token, issue string, role cl
 			<-before
 		}
 		bounded := func(ctx context.Context) error {
-			ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(ctx), readyReleaseTimeout)
+			ctx, cancel := context.WithTimeout(pg.ForConcurrentWorker(ctx), readyReleaseTimeout)
 			defer cancel()
 			return write(ctx)
 		}

@@ -33,7 +33,7 @@ import {
   type Standin,
   withStandin,
 } from "./daemon-standin-harness";
-import { worldIssueKey } from "./rig-world";
+import { WORLD_PROJECT, worldIssueKey } from "./rig-world";
 
 // Each row starts a Bun process, and the rows of a phase worker ask daemon-pane.go for the role's
 // phase, which `go run` compiles: those get a bound of their own, as daemon-pane.test.ts's do.
@@ -105,6 +105,65 @@ test("a controller route the stand-in does not serve answers 404 and is logged",
     expect(lineOf(standin, route)).toMatchObject({ status: 404 });
   });
 });
+
+// Catches: a record read whose path holds a `%` that two hex digits do not follow, or escapes that
+// name bytes that are no UTF-8, answered with Bun's 500 (decodeURIComponent's URIError), where the
+// daemon's net/http server refuses the first 400 in plain text before any route sees it and reads
+// the second as a key it holds no record of; or either left out of the log. The control: the
+// claim's own issue, its key written with an escape, is its record.
+// An escaped literal route segment also reaches that record, not the raw-path fallback.
+test("a record read whose path net/http cannot unescape is answered 400 as net/http answers it, and logged", async () => {
+  await withStandin(
+    freshDir(),
+    [PROJECT, worldIssueKey(7), "architect", ...REPO, "accepting"],
+    async (standin) => {
+      const malformed = await fetch(`${standin.url}/legion/v1/issues/%zz/record`);
+      const notUtf8 = await fetch(`${standin.url}/legion/v1/issues/%ff/record`);
+      const notUtf8Body = LegionErrorResponse.parse(await notUtf8.json());
+      const escaped = await fetch(
+        `${standin.url}/legion/v1/issues/${WORLD_PROJECT.key}%2D7/record`
+      );
+      const escapedRoute = await fetch(
+        `${standin.url}/legion/v1/%69ssues/${worldIssueKey(7)}/record`
+      );
+      expect(escapedRoute.status).toBe(200);
+      const slash = await fetch(`${standin.url}/legion/v1/issues/${WORLD_PROJECT.key}%2F7/record`);
+      const slashBody = LegionErrorResponse.parse(await slash.json());
+      expect([slash.status, slashBody.code, slashBody.error]).toEqual([
+        404,
+        "RECORD_NOT_FOUND",
+        `The daemon has no record for ${WORLD_PROJECT.key}/7`,
+      ]);
+      expect([
+        [malformed.status, malformed.headers.get("content-type"), await malformed.text()],
+        [notUtf8.status, notUtf8Body.code, notUtf8Body.error],
+        [escaped.status, LegionIssueRecordResponse.parse(await escaped.json()).key],
+        [escapedRoute.status, LegionIssueRecordResponse.parse(await escapedRoute.json()).key],
+      ]).toEqual([
+        [400, "text/plain; charset=utf-8", "400 Bad Request"],
+        [404, "RECORD_NOT_FOUND", "The daemon has no record for \ufffd"],
+        [200, worldIssueKey(7)],
+        [200, worldIssueKey(7)],
+      ]);
+      expect(lineOf(standin, "/legion/v1/issues/%zz/record")).toMatchObject({ status: 400 });
+      expect(lineOf(standin, "/legion/v1/issues/%ff/record")).toMatchObject({ status: 404 });
+    }
+  );
+});
+
+for (const key of ["__proto__", "constructor"]) {
+  test(`an inherited object member ${key} is no daemon record`, async () => {
+    await withStandin(
+      freshDir(),
+      [PROJECT, worldIssueKey(7), "architect", ...REPO, "accepting"],
+      async (standin) => {
+        const response = await fetch(`${standin.url}/legion/v1/issues/${key}/record`);
+        expect(response.status).toBe(404);
+        expect(LegionErrorResponse.parse(await response.json()).code).toBe("RECORD_NOT_FOUND");
+      }
+    );
+  });
+}
 
 // Catches: a sign-off or a move back answered 404, logged without the body the scorer reads
 // (score.ts's acceptance clause names W from it), or a body that does not parse answered 200 or
@@ -279,7 +338,7 @@ test("the state lists the world's issues with their tree", async () => {
       const answered = await fetch(`${standin.url}/legion/v1/state`);
       expect(answered.status).toBe(200);
       const state = LegionStateResponse.parse(await answered.json());
-      const issues = state.issues ?? {};
+      const { issues } = state;
       expect(Object.keys(issues).sort()).toEqual([worldIssueKey(1), worldIssueKey(2)]);
       for (const key of [worldIssueKey(1), worldIssueKey(2)]) {
         expect(issues[key]).toMatchObject({
@@ -340,6 +399,59 @@ test("an --issues file that gives the claim's issue another phase or tree is ref
   expect(tree.stderr).toContain(worldIssueKey(1));
   expect(tree.stderr).toContain(worldIssueKey(7));
 });
+
+/** A file of the command line the stand-in cannot read or decode: the option that names it (or
+ *  `boot token file`), the text the file holds (none: the file is missing), and the words that name
+ *  it after the claim. */
+const UNREADABLE: readonly {
+  readonly what: string;
+  readonly option: string;
+  readonly text?: string;
+  readonly args: (file: string) => string[];
+}[] = [
+  { what: "a missing --roles file", option: "--roles", args: (file) => ["--roles", file] },
+  {
+    what: "a --roles file of malformed JSON",
+    option: "--roles",
+    text: "[{",
+    args: (file) => ["--roles", file],
+  },
+  {
+    what: "a --roles file whose role has a type no step has",
+    option: "--roles",
+    text: JSON.stringify([
+      { name: "security-reviewer", type: "audit", promptFile: "/roles/security-reviewer.md" },
+    ]),
+    args: (file) => ["--roles", file],
+  },
+  { what: "a missing --issues file", option: "--issues", args: (file) => ["--issues", file] },
+  { what: "a missing --label checkout", option: "--label", args: (file) => ["--label", file] },
+  {
+    what: "a missing --dispatch token file",
+    option: "--dispatch",
+    args: (file) => ["--dispatch", "http://127.0.0.1:9", file],
+  },
+  { what: "a missing boot token file", option: "boot token file", args: () => [] },
+];
+
+// Catches: a file of the command line that the stand-in cannot read or decode thrown out of it
+// (exit 1, a stack trace) in place of the refusal every such file gets: exit 2, naming the option
+// and the file, before it listens.
+for (const row of UNREADABLE)
+  test(`${row.what} is refused with exit 2 before the stand-in listens, naming "${row.option}" and the file`, () => {
+    const dir = freshDir();
+    const file = path.join(dir, "input");
+    if (row.text !== undefined) writeFileSync(file, row.text);
+    const result = refused(
+      dir,
+      [PROJECT, worldIssueKey(7), "architect", ...REPO, "implementing", ...row.args(file)],
+      row.option === "boot token file" ? file : undefined
+    );
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain(row.option);
+    expect(result.stderr).toContain(file);
+    expect(existsSync(path.join(dir, "daemon.log"))).toBe(false);
+  });
 
 // Catches: tasks/stop, release_children (its route is POST /legion/v1/waves/release) or
 // gates/register answered 404, answered with something other than {}, or logged without its body,
@@ -506,8 +618,8 @@ test.skipIf(skipGo)(
       const state = LegionStateResponse.parse(
         await (await fetch(`${standin.url}/legion/v1/state`)).json()
       );
-      expect(Object.keys(state.issues ?? {})).toEqual([worldIssueKey(5)]);
-      expect(state.issues?.[worldIssueKey(5)]).toMatchObject({
+      expect(Object.keys(state.issues)).toEqual([worldIssueKey(5)]);
+      expect(state.issues[worldIssueKey(5)]).toMatchObject({
         tree: worldIssueKey(5),
         phase: "testing",
         repo: REPOSITORY,
