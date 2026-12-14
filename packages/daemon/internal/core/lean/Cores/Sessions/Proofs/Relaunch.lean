@@ -14,7 +14,8 @@ namespace Sessions
 every other agent stays; the one session it starts is the agent's. -/
 theorem Ctx.grant_spec (c : Ctx) (k : String) (hnd : (c.s.agents.map (·.key)).Nodup) :
     SR c (c.grant k) ∧
-    (∀ x ∈ (c.grant k).out, x.kind = EffectStartSession → x ∈ c.out ∨ x.startSession.agent = k) ∧
+    (∀ x ∈ (c.grant k).out, x.kind = EffectStartSession → x ∈ c.out ∨
+      (x.startSession.agent = k ∧ ∀ a ∈ c.s.agents, a.key = k → x.startSession.issue = a.issue)) ∧
     Rel2 (fun a a' => a.key ≠ k → a' = a) c.s.agents (c.grant k).s.agents := by
   unfold Ctx.grant
   split
@@ -70,17 +71,19 @@ theorem Ctx.grant_spec (c : Ctx) (k : String) (hnd : (c.s.agents.map (·.key)).N
     simp only [Ctx.emit_eq]
     try dsimp only
     have hstart : ∀ (d : Ctx) (E : Effect), d.out = c1.out ++ [E] → E.startSession.agent = k →
-        ∀ x ∈ d.out, x.kind = EffectStartSession → x ∈ c.out ∨ x.startSession.agent = k := by
-      intro d E hd hE x hx _
+        E.startSession.issue = a0.issue →
+        ∀ x ∈ d.out, x.kind = EffectStartSession → x ∈ c.out ∨
+          (x.startSession.agent = k ∧ ∀ a ∈ c.s.agents, a.key = k → x.startSession.issue = a.issue) := by
+      intro d E hd hE hI x hx _
       rw [hd, List.mem_append, List.mem_singleton] at hx
       rcases hx with hx | rfl
       · exact .inl hx
-      · exact .inr hE
+      · exact .inr ⟨hE, fun a ha hka => by rw [huniq a ha hka]; exact hI⟩
     split
     · refine ⟨SR.setS (SR.modAgent (SR.emit_ hc1 _) _ _ (by intro a; exact ⟨rfl, rfl, rfl, rfl, by simp⟩)) _
-        (by rfl) (by rfl) (by rfl), hstart _ _ rfl hk6, hut _ _ hu1⟩
+        (by rfl) (by rfl) (by rfl), hstart _ _ rfl hk6 hrw.2.2.1, hut _ _ hu1⟩
     · refine ⟨SR.modAgent (SR.emit_ hc1 _) _ _ (by intro a; exact ⟨rfl, rfl, rfl, rfl, by simp⟩),
-        hstart _ _ rfl hk6, hut _ _ hu1⟩
+        hstart _ _ rfl hk6 hrw.2.2.1, hut _ _ hu1⟩
 
 theorem wanted_congr {s s' : State} (h1 : s'.issues = s.issues) (h2 : s'.paused = s.paused) (a : Agent) :
     s'.wanted a = s.wanted a := by
@@ -232,7 +235,9 @@ theorem agentFold_WW : ∀ (ks : List String) (c : Ctx), (c.s.agents.map (·.key
 
 /-! ## The line grants wanted agents -/
 
-def SV (c : Ctx) : Prop := ∀ x ∈ c.out, x.kind = EffectStartSession → c.s.startedWanted x.startSession.agent
+/-- Each session started so far is of an agent that is wanted and of the session's issue. -/
+def SV (c : Ctx) : Prop := ∀ x ∈ c.out, x.kind = EffectStartSession →
+  ∃ a ∈ c.s.agents, a.key = x.startSession.agent ∧ a.issue = x.startSession.issue ∧ c.s.wanted a = true
 
 theorem SV.of_SR {c d : Ctx} (hv : SV c) (h : SR c d) (hq : sq d = sq c) : SV d := by
   intro x hx hk
@@ -240,9 +245,9 @@ theorem SV.of_SR {c d : Ctx} (hv : SV c) (h : SR c d) (hq : sq d = sq c) : SV d 
     have : x ∈ d.out.filter isStart := List.mem_filter.2 ⟨hx, by simp [isStart, hk]⟩
     rw [show d.out.filter isStart = c.out.filter isStart from hq] at this
     exact (List.mem_filter.1 this).1
-  obtain ⟨a, ha, hka, hwa⟩ := hv x hx' hk
-  obtain ⟨a', ha', hk', hw'⟩ := h.wanted ha hwa
-  exact ⟨a', ha', hk'.trans hka, hw'⟩
+  obtain ⟨a, ha, hka, hia, hwa⟩ := hv x hx' hk
+  obtain ⟨a', ha', hk', hi', hw'⟩ := h.wanted ha hwa
+  exact ⟨a', ha', hk'.trans hka, hi'.trans hia, hw'⟩
 
 theorem mem_sortBy {α : Type} {lt : α → α → Bool} : ∀ {l : List α} {y : α}, y ∈ sortBy lt l ↔ y ∈ l
   | [], _ => by simp [sortBy]
@@ -288,11 +293,11 @@ theorem LI.grant {c d : Ctx} {k : String} {rem : List String} (h : LI c (d, fals
   refine ⟨hsr.trans hg, by rw [keys_of_SR hg]; exact hnd, ?_, hrn.2, ?_⟩
   · intro x hx hk
     rcases hst x hx hk with hx | hx
-    · obtain ⟨b, hb, hkb, hwb⟩ := hsv x hx hk
-      obtain ⟨b', hb', hk', hw'⟩ := hg.wanted hb hwb
-      exact ⟨b', hb', hk'.trans hkb, hw'⟩
-    · obtain ⟨a', ha', hk', hw'⟩ := hg.wanted ha hwa
-      exact ⟨a', ha', hk'.trans (hka.trans hx.symm), hw'⟩
+    · obtain ⟨b, hb, hkb, hib, hwb⟩ := hsv x hx hk
+      obtain ⟨b', hb', hk', hi', hw'⟩ := hg.wanted hb hwb
+      exact ⟨b', hb', hk'.trans hkb, hi'.trans hib, hw'⟩
+    · obtain ⟨a', ha', hk', hi', hw'⟩ := hg.wanted ha hwa
+      exact ⟨a', ha', hk'.trans (hka.trans hx.1.symm), hi'.trans (hx.2 a ha hka).symm, hw'⟩
   · intro k' hk'
     obtain ⟨b, hb, hkb, hpb, hwb⟩ := hrem k' (List.mem_cons_of_mem _ hk')
     obtain ⟨b', hb', hbb⟩ := hot.mem_left hb

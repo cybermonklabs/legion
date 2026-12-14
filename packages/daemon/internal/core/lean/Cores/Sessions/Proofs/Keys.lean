@@ -6,6 +6,9 @@ import Cores.Sessions.Proofs.Holds
 
 namespace Sessions
 
+theorem if_neg' {α : Sort _} {p : Prop} [Decidable p] (h : ¬p) {a b : α} : (if p then a else b) = b := by
+  simp [h]
+
 theorem ND.putNew (c : Ctx) (A : Agent) (hnone : ¬ ((c.s.agent? A.key).isSome = true)) (hnd : ND c) :
     ND (c.setS { c.s with agents := putBy (·.key) A c.s.agents }) := by
   have hnot : ∀ x ∈ c.s.agents, x.key ≠ A.key := by
@@ -16,7 +19,7 @@ theorem ND.putNew (c : Ctx) (A : Agent) (hnone : ¬ ((c.s.agent? A.key).isSome =
     simpa [State.agent?] using this
   show ((putBy (·.key) A c.s.agents).map (·.key)).Nodup
   unfold putBy
-  rw [if_neg (by simpa using hnot)]
+  rw [if_neg' (by simpa using hnot)]
   refine nodup_insertBy ?_ hnd
   intro hk
   obtain ⟨x, hx, hxk⟩ := List.mem_map.1 hk
@@ -118,6 +121,7 @@ def stepC (l : Limits) (s : State) (e : Event) : Ctx :=
 theorem step_def (l : Limits) (s : State) (e : Event) : step l s e = ((stepC l s e).s, (stepC l s e).out) := rfl
 
 theorem step_fst (l : Limits) (s : State) (e : Event) : (step l s e).1 = (stepC l s e).s := by rw [step_def]
+theorem step_snd (l : Limits) (s : State) (e : Event) : (step l s e).2 = (stepC l s e).out := by rw [step_def]
 
 theorem nd_stepC (l : Limits) (s : State) (e : Event) (hnd : (s.agents.map (·.key)).Nodup) : ND (stepC l s e) := by
   have hnd0 : ND (startC l s e) := nd_c0 l s e hnd
