@@ -182,7 +182,10 @@ func loneCRCheckFollowerOrSubscriber(r *http.Request, caller model.Actor, human 
 		return loneCRCheckActQuery(r, caller)
 	}
 	if credentialProvesSession(caller) {
-		if actorNamesWriter(supplied) && (supplied.Kind != "session" || strings.TrimSpace(supplied.ID) != caller.ID) {
+		// A session actor whose id trims to nothing names no other writer: sessionOrPersonActor
+		// reads the request as the caller's act and refuses its lone CR in actSessionFromBody, after
+		// the key is claimed, unless this check refuses it first.
+		if actorNamesWriter(supplied) && (supplied.Kind != "session" || namesAnotherSession(supplied.ID, caller.ID)) {
 			return nil
 		}
 		if caller.ID == sessionID {
@@ -200,6 +203,12 @@ func loneCRCheckFollowerOrSubscriber(r *http.Request, caller model.Actor, human 
 		return loneCRCheckActBody(r, caller, supplied)
 	}
 	return nil
+}
+
+// namesAnotherSession reports whether a session actor's id names a session other than caller's.
+func namesAnotherSession(id, caller string) bool {
+	named := strings.TrimSpace(id)
+	return named != "" && named != caller
 }
 
 func loneCRCheckRewordAsk(r *http.Request, caller model.Actor, human bool, supplied *model.Actor) error {

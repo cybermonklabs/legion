@@ -141,6 +141,29 @@ func (rig *keyedRefusalRig) key() string {
 	return "lone-cr-" + uuid.NewString()
 }
 
+// onlyFormOfASessionActor reports whether entry's session actor id has a control form whose whole
+// value is one lone CR, which trims to nothing, answered by entry's own refusal.
+func onlyFormOfASessionActor(entry identifierEntry) bool {
+	if entry.Field != "actor.id" || entry.Control == nil || entry.Control.Form == "only" || !slices.Contains(entry.Control.Forms, "only") {
+		return false
+	}
+	_, answeredElsewhere := entry.AnsweredBy["only"]
+	return !answeredElsewhere
+}
+
+// freshKeyOnly sends entry's form whose session actor id is one lone CR alone under a fresh key
+// and holds its answer to the refusal before the claim: a check that reads the trimmed, empty id as
+// another writer lets the key be claimed and stores the handler's later refusal.
+func (rig *keyedRefusalRig) freshKeyOnly(t *testing.T, entry identifierEntry, base keyedRefusalBase) {
+	t.Helper()
+	route := rig.route(t, entry.Method, entry.Pattern)
+	refused := rig.prepared(t, entry, entry, base(t, rig, entry), "\r")
+	before := rig.quiet(t)
+	response, work := rig.sendWatched(t, route, refused, rig.key())
+	requireNewRefusal(t, entry.named()+" (only)", response, work, entry.Status, entry.Code, nil)
+	assertUnchanged(t, "the refused "+entry.named()+" (only)", before, rig.quiet(t))
+}
+
 // quiet waits until no write a request left running is still running and no document owes a
 // settlement, and answers the database's fingerprint then.
 func (rig *keyedRefusalRig) quiet(t *testing.T) map[string]string {
@@ -446,6 +469,9 @@ func (rig *keyedRefusalRig) freshKeys(t *testing.T, inventory identifierInventor
 				t.Fatalf("no request is built for %s, so its refusal is not held to its key's boundary", entry.named())
 			}
 			rig.freshKey(t, entry, expectedRefusal(t, entry, byID), base)
+			if onlyFormOfASessionActor(entry) {
+				t.Run("only", func(t *testing.T) { rig.freshKeyOnly(t, entry, base) })
+			}
 		})
 	}
 	t.Logf("%d keyed refusals no credential of their branch reaches send no request: %s", len(unreachable), strings.Join(unreachable, ", "))
