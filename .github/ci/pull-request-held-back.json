@@ -27,9 +27,6 @@
   },
   "dispatch-two-builds": null,
   "envoy-smoke": null,
-  "envoy-go-build": {
-    "envoy-go-build": null
-  },
   "dispatch-ui": {
     "dispatch-ui": null
   },
