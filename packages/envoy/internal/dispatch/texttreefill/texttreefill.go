@@ -811,8 +811,9 @@ func storeTexts(ctx context.Context, table texttrees.Table, texts []texttrees.Mo
 // versions as well: no other build is recorded, as on the first release that records builds; or
 // the most recently started other build is one recordUnknownBuilds recorded with no version, a
 // release that does not record itself, as after a rollback to one. It keeps them too while the
-// newest fleet-wide announcement names a build of unknown version: a rollback to that build
-// writes no new announcement when the latest already names it, even after another build boots.
+// newest fleet-wide announcement of another build names a build of unknown version: a rollback
+// writes no new announcement when the latest already names it, and this build's own later
+// announcement must not make that predecessor known.
 // The same fallback holds while a process of an unknown build is in the fleet ($3, as in
 // recordUnknownBuildsQuery), even one that started before the build that served last. A read that
 // misses a deleted tree parses and stores it again. The bound never rises above this build's version.
@@ -834,6 +835,7 @@ const retainBoundQuery = `
 	  case when (
 	    select b.version is null from server_build_announcements a
 	    left join text_tree_builds b on b.build_commit = a.commit
+	    where a.commit <> $2
 	    order by a.seq desc limit 1)
 	  then fallback.version end)
 	  from fallback`
