@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -274,6 +275,10 @@ type harness struct {
 	// handoffs is the Dispatch a completion route's harness writes handoff records to
 	// (newHandoffHarness), which keeps each record it wrote; nil for a harness serving no completion.
 	handoffs *statusRecorder
+	// completions is the workflow core's runner the harness's server applies a completion through
+	// (Options.Completions), which a test that applies a completion itself applies it through too
+	// (applyCompletion); nil for a harness whose server has none.
+	completions workflowcore.CompletionRunner
 	// serverLog is every line the server's own logger wrote (Options.Log), as text.
 	serverLog *lockedLog
 }
@@ -395,10 +400,29 @@ func newHarnessIn(t *testing.T, relaunchable bool, deployment plan.Deployment) *
 	return h
 }
 
-// serveWith installs a server whose rank asks the harness also answers.
+// serveWith installs a server whose rank asks the harness also answers, and whose completion
+// runner a test applies its own completions through (applyCompletion).
 func (h *harness) serveWith(options Options) {
 	h.rankHandlers = options.Handlers
+	h.completions = options.Completions
 	h.handler = NewServer("127.0.0.1", 8437, options).Handler
+}
+
+// workflowCompletions is the workflow core's runner over engine's writes and records on h's store,
+// as the daemon wires it into Options.Completions.
+func workflowCompletions(h *harness, records record.Store, engine workflowcore.Engine) workflowcore.CompletionRunner {
+	return workflowcore.Runner(h.store.Pool(), workflowcore.New(records, engine))
+}
+
+// applyCompletion applies fact under key as the completion route applies it (answerCompletion):
+// through h's completion runner (workflowcore.Completion), then handlers, in one fact.
+func (h *harness) applyCompletion(key string, fact intake.HandoffComplete, handlers ...intake.Handler) (intake.Result, error) {
+	h.t.Helper()
+	if h.completions == nil {
+		h.t.Fatal("the harness's server has no completion runner to apply a completion through")
+	}
+	return intake.ApplyFact(context.Background(), h.store.Pool(), "api", key, fact,
+		append([]intake.Handler{workflowcore.Completion(h.completions, key)}, handlers...)...)
 }
 
 // request sends one request through the server's own handler. A nil body sends none; a string is
