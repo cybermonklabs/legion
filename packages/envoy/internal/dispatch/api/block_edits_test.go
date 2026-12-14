@@ -185,25 +185,27 @@ func TestDocumentEditsBesideAnUnstampedBrowserBlockAreAccepted(t *testing.T) {
 	}
 }
 
-// An old block-HTML refusal excuses that block, not a new mismatch in a separate task item.
+// An old block-HTML refusal excuses that block, not a new mismatch in a separate paragraph: text
+// deleted after a hard break leaves the paragraph ending in the break, which reads back as a
+// literal backslash.
 func TestDocumentEditsBesideOldBlockHTMLStillRefuseANewMisread(t *testing.T) {
 	t.Parallel()
 	for _, conditional := range []bool{false, true} {
 		t.Run(fmt.Sprintf("conditional=%v", conditional), func(t *testing.T) {
 			documentService, handler, _ := browserDocumentService(t)
-			issue := createInteractionIssue(t, handler, "TEST", "Old refusal and new mismatch", "Intro.\n\nfoo <div>x</div> bar\n\n- [ ] Done\n")
+			issue := createInteractionIssue(t, handler, "TEST", "Old refusal and new mismatch", "Intro.\n\nfoo <div>x</div> bar\n\nLine\\\nxyz\n")
 			replaceTextAsABrowserDoes(t, documentService, issue.PrimaryArtifactID, "foo ", "")
 			before, token, err := documentService.TextWithToken(context.Background(), issue.PrimaryArtifactID)
 			if err != nil {
 				t.Fatal(err)
 			}
-			body := map[string]any{"ops": []map[string]any{{"op": "replace", "find": "Done", "with": ""}}}
+			body := map[string]any{"ops": []map[string]any{{"op": "delete", "find": "xyz"}}}
 			if conditional {
 				body["precondition"] = map[string]any{"document": token}
 			}
-			emptied := editDocument(t, handler, issue.PrimaryArtifactID, body)
-			requireRefusal(t, "emptying a task beside old block HTML", emptied, "INVALID_OP",
-				`the markdown the document would be stored as reads back otherwise (a paragraph reads back holding "", not "")`)
+			broken := editDocument(t, handler, issue.PrimaryArtifactID, body)
+			requireRefusal(t, "deleting the text after a hard break beside old block HTML", broken, "INVALID_OP",
+				`the markdown the document would be stored as reads back otherwise (a paragraph reads back holding \"Line\\\\\", not \"Line\\n\")`)
 			if after := documentMarkdown(t, handler, issue.PrimaryArtifactID); after != before {
 				t.Fatalf("the refused edit left %q, want %q", after, before)
 			}
@@ -212,15 +214,16 @@ func TestDocumentEditsBesideOldBlockHTMLStillRefuseANewMisread(t *testing.T) {
 }
 
 // An old block-HTML refusal inside a list excuses only the textblock the parser refuses alone:
-// every other part of the list is judged, on both edit paths. Emptying a task item of that list is
-// refused as reading back otherwise, deleting the lead of a third item's inline HTML is refused as
-// a new unreadable block, and an edit that leaves the list reading back as written is stored.
+// every other part of the list is judged, on both edit paths. Deleting the text after a hard break
+// in an item of that list is refused as reading back otherwise, deleting the lead of a third item's
+// inline HTML is refused as a new unreadable block, and an edit that leaves the list reading back as
+// written is stored, renaming the task item or emptying it.
 func TestDocumentEditsInsideAListHoldingOldBlockHTMLAreJudged(t *testing.T) {
 	t.Parallel()
 	for _, conditional := range []bool{false, true} {
 		t.Run(fmt.Sprintf("conditional=%v", conditional), func(t *testing.T) {
 			documentService, handler, _ := browserDocumentService(t)
-			issue := createInteractionIssue(t, handler, "TEST", "Old refusal inside a list", "Intro.\n\n- foo <div>x</div> bar\n- [ ] Done\n- baz <p>y</p> end\n")
+			issue := createInteractionIssue(t, handler, "TEST", "Old refusal inside a list", "Intro.\n\n- foo <div>x</div> bar\n- [ ] Done\n- Line\\\n  xyz\n- baz <p>y</p> end\n")
 			replaceTextAsABrowserDoes(t, documentService, issue.PrimaryArtifactID, "foo ", "")
 			before, token, err := documentService.TextWithToken(context.Background(), issue.PrimaryArtifactID)
 			if err != nil {
@@ -240,9 +243,9 @@ func TestDocumentEditsInsideAListHoldingOldBlockHTMLAreJudged(t *testing.T) {
 				what, message string
 				op            map[string]any
 			}{
-				{"emptying a task in the list holding old block HTML",
-					`the markdown the document would be stored as reads back otherwise (a paragraph reads back holding "", not "")`,
-					map[string]any{"op": "replace", "find": "Done", "with": ""}},
+				{"deleting the text after a hard break in the list holding old block HTML",
+					"the markdown the document would be stored as reads back otherwise (a bullet list reads back with spread true, not false)",
+					map[string]any{"op": "delete", "find": "xyz"}},
 				{"block HTML in another item of that list",
 					"the markdown the document would be stored as cannot be read back: outside Proof schema: block HTML is not accepted by Proof",
 					map[string]any{"op": "delete", "find": "baz "}},
@@ -258,19 +261,26 @@ func TestDocumentEditsInsideAListHoldingOldBlockHTMLAreJudged(t *testing.T) {
 			if stored := documentMarkdown(t, handler, issue.PrimaryArtifactID); stored != strings.Replace(before, "Done", "Finished", 1) {
 				t.Fatalf("the rename stored %q, want only the task renamed in %q", stored, before)
 			}
+			emptied := editDocument(t, handler, issue.PrimaryArtifactID, map[string]any{"ops": []map[string]any{{"op": "replace", "find": "Finished", "with": ""}}})
+			if emptied.Code != http.StatusOK {
+				t.Fatalf("emptying the task in the list holding old block HTML: status=%d body=%s, want 200", emptied.Code, emptied.Body.String())
+			}
+			if stored := documentMarkdown(t, handler, issue.PrimaryArtifactID); stored != strings.Replace(before, "- [ ] Done", "- [ ] <!-- -->", 1) {
+				t.Fatalf("emptying the task stored %q, want only the task emptied in %q", stored, before)
+			}
 		})
 	}
 }
 
 // A code language refused by the parser is removed only from the temporary placeholder, so it
-// cannot keep a whole list unjudged and hide a new mismatch in its task item.
-func TestDocumentEditsBesideARefusedCodeLanguageStillJudgeTheTask(t *testing.T) {
+// cannot keep a whole list unjudged and hide a new mismatch in another of its items.
+func TestDocumentEditsBesideARefusedCodeLanguageStillJudgeTheList(t *testing.T) {
 	t.Parallel()
 	for _, language := range []string{`a\*`, "a&#42;"} {
 		for _, conditional := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/conditional=%v", language, conditional), func(t *testing.T) {
 				documentService, handler, _ := browserDocumentService(t)
-				issue := createInteractionIssue(t, handler, "TEST", "Refused code language", "Intro.\n\n- [ ] Done\n- Code:\n\n  ```go\n  value\n  ```\n")
+				issue := createInteractionIssue(t, handler, "TEST", "Refused code language", "Intro.\n\n- [ ] Done\n- Line\\\n  xyz\n- Code:\n\n  ```go\n  value\n  ```\n")
 				peer := connectBrowserPeer(t, documentService, issue.PrimaryArtifactID)
 				testcleanup.Add(t, peer.close)
 				peer.edit(t, func(tree *pmdoc.Node) error {
@@ -296,23 +306,30 @@ func TestDocumentEditsBesideARefusedCodeLanguageStillJudgeTheTask(t *testing.T) 
 				if _, err := pmdoc.ParseForWrite(before, nil); err == nil || !strings.Contains(err.Error(), "a code block whose language holds a backslash escape or a character reference") {
 					t.Fatalf("the browser's text %q returned %v, want its refused code language", before, err)
 				}
-				edit := func(with string) *httptest.ResponseRecorder {
-					body := map[string]any{"ops": []map[string]any{{"op": "replace", "find": "Done", "with": with}}}
+				edit := func(op map[string]any) *httptest.ResponseRecorder {
+					body := map[string]any{"ops": []map[string]any{op}}
 					if conditional {
 						body["precondition"] = map[string]any{"document": token}
 					}
 					return editDocument(t, handler, issue.PrimaryArtifactID, body)
 				}
-				requireRefusal(t, "emptying a task beside a refused code language", edit(""), "INVALID_OP",
-					`the markdown the document would be stored as reads back otherwise (a paragraph reads back holding "", not "")`)
+				requireRefusal(t, "deleting the text after a hard break beside a refused code language", edit(map[string]any{"op": "delete", "find": "xyz"}), "INVALID_OP",
+					"the markdown the document would be stored as reads back otherwise (a bullet list reads back with spread true, not false)")
 				if after := documentMarkdown(t, handler, issue.PrimaryArtifactID); after != before {
-					t.Fatalf("the refused task edit left %q, want %q", after, before)
+					t.Fatalf("the refused edit left %q, want %q", after, before)
 				}
-				if renamed := edit("Finished"); renamed.Code != http.StatusOK {
+				if renamed := edit(map[string]any{"op": "replace", "find": "Done", "with": "Finished"}); renamed.Code != http.StatusOK {
 					t.Fatalf("renaming a task beside a refused code language: status=%d body=%s, want 200", renamed.Code, renamed.Body.String())
 				}
 				if stored := documentMarkdown(t, handler, issue.PrimaryArtifactID); stored != strings.Replace(before, "Done", "Finished", 1) {
 					t.Fatalf("the accepted edit stored %q, want only the task renamed", stored)
+				}
+				emptied := editDocument(t, handler, issue.PrimaryArtifactID, map[string]any{"ops": []map[string]any{{"op": "replace", "find": "Finished", "with": ""}}})
+				if emptied.Code != http.StatusOK {
+					t.Fatalf("emptying a task beside a refused code language: status=%d body=%s, want 200", emptied.Code, emptied.Body.String())
+				}
+				if stored := documentMarkdown(t, handler, issue.PrimaryArtifactID); stored != strings.Replace(before, "- [ ] Done", "- [ ] <!-- -->", 1) {
+					t.Fatalf("emptying the task stored %q, want only the task emptied", stored)
 				}
 			})
 		}
@@ -505,15 +522,14 @@ func TestDocumentEditsEmptyingAContainersParagraphIsTaken(t *testing.T) {
 	}
 }
 
-// A list item whose first paragraph is empty is written with its next block on the marker's line,
-// so a rule there is written `***`: `- ---` would be a thematic break at the list's level, and the
-// item and the list around it would be lost, here and in the browser editor. An edit that empties
-// a task item's first paragraph beside another block is taken, checked or not, the item written as
-// the plain item: the same list with the emptied item's box removed. The room's live tree holds
-// that plain item too, so a browser holds the list items the stored text reads back as, and every
-// other item, under the emptied one or beside it, keeps the box it had before the edit. An edit
-// that empties a task item holding no other block is still refused as reading back otherwise, and
-// the document is stored as it was.
+// A plain list item whose first paragraph is empty is written with its next block on the marker's
+// line, so a rule there is written `***`: `- ---` would be a thematic break at the list's level,
+// and the item and the list around it would be lost, here and in the browser editor. An edit that
+// empties a task item's first paragraph is taken, checked or not, with a block after it or none:
+// the item keeps its box and is written with an empty comment on its marker's line, which reads
+// back as the task. The room's live tree holds the same task, so a browser holds the list items
+// the stored text reads back as, and every other item, under the emptied one or beside it, keeps
+// the box it had before the edit.
 func TestDocumentEditsEmptyingAListItemsFirstParagraphKeepsTheItem(t *testing.T) {
 	t.Parallel()
 	documentService, handler, _ := browserDocumentService(t)
@@ -524,11 +540,12 @@ func TestDocumentEditsEmptyingAListItemsFirstParagraphKeepsTheItem(t *testing.T)
 	}{
 		{"a rule after it", "- Body.\n\n  ***\n- two\n", "", "- ***\n- two\n", []string{"", "two"}},
 		{"a rule an edit does not touch", "- ***\n\nBody.\n", "x", "- ***\n\nx\n", []string{""}},
-		{"a task over a sublist", "- [ ] Body.\n  - sub\n", "", "- - sub\n", []string{"", "sub"}},
-		{"a task over a code block", "- [ ] Body.\n\n  ```\n  code\n  ```\n", "", "- ```\n  code\n  ```\n", []string{""}},
-		{"a checked task over a sublist", "- [x] Body.\n  - [ ] sub\n", "", "- - [ ] sub\n", []string{"", "[ ] sub"}},
-		{"a task over a checked sublist beside a checked task", "- [ ] Body.\n  - [x] sub\n- [x] Sibling\n", "", "- - [x] sub\n- [x] Sibling\n",
-			[]string{"", "[x] sub", "[x] Sibling"}},
+		{"a task over a sublist", "- [ ] Body.\n  - sub\n", "", "- [ ] <!-- -->\n  - sub\n", []string{"[ ] ", "sub"}},
+		{"a task over a code block", "- [ ] Body.\n\n  ```\n  code\n  ```\n", "", "- [ ] <!-- -->\n\n  ```\n  code\n  ```\n", []string{"[ ] "}},
+		{"a checked task over a sublist", "- [x] Body.\n  - [ ] sub\n", "", "- [x] <!-- -->\n  - [ ] sub\n", []string{"[x] ", "[ ] sub"}},
+		{"a task over a checked sublist beside a checked task", "- [ ] Body.\n  - [x] sub\n- [x] Sibling\n", "", "- [ ] <!-- -->\n  - [x] sub\n- [x] Sibling\n",
+			[]string{"[ ] ", "[x] sub", "[x] Sibling"}},
+		{"a task holding no other block", "- [ ] Body.\n- [x] two\n", "", "- [ ] <!-- -->\n- [x] two\n", []string{"[ ] ", "[x] two"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			issue := createInteractionIssue(t, handler, "L"+string(rune('A'+index)), test.name, test.spec)
@@ -565,22 +582,12 @@ func TestDocumentEditsEmptyingAListItemsFirstParagraphKeepsTheItem(t *testing.T)
 			}
 		})
 	}
-	issue := createInteractionIssue(t, handler, "LZ", "a task holding no other block", "- [ ] Body.\n- [x] two\n")
-	before := documentMarkdown(t, handler, issue.PrimaryArtifactID)
-	emptied := editDocument(t, handler, issue.PrimaryArtifactID, map[string]any{
-		"ops": []map[string]any{{"op": "replace", "find": "Body.", "with": ""}},
-	})
-	requireRefusal(t, "emptying a task holding no other block", emptied, "INVALID_OP",
-		`the markdown the document would be stored as reads back otherwise (a paragraph reads back holding "", not "")`)
-	if after := documentMarkdown(t, handler, issue.PrimaryArtifactID); after != before {
-		t.Fatalf("the refused edit left %q, want %q", after, before)
-	}
 }
 
 // A task item a browser emptied above a list of its own keeps the box the browser left on it when
-// an edit changes another item of its list. The edit changes the list's document-level block but
-// not that item, whose read-back its stored text already had, its box and an empty comment, so the
-// edit is taken and the room's live tree keeps the item as the browser holds it.
+// an edit changes another item of its list. Its stored text reads back as the item, its box and an
+// empty comment, so the edit is taken and the room's live tree keeps the item as the browser holds
+// it.
 func TestDocumentEditsOfAnItemBesideAnEmptiedTaskKeepItsBox(t *testing.T) {
 	t.Parallel()
 	documentService, handler, _ := browserDocumentService(t)
@@ -615,6 +622,48 @@ func TestDocumentEditsOfAnItemBesideAnEmptiedTaskKeepItsBox(t *testing.T) {
 	}
 	if items, want := listItemBoxes(live), []string{"[ ] ", "sub", "[x] Changed."}; !slices.Equal(items, want) {
 		t.Errorf("the live tree holds the list items %q, want %q", items, want)
+	}
+}
+
+// An agent ticking a sub-task inside a checked task a browser emptied above its sublist changes
+// that task's item too, and the task keeps its box: in the room's tree, in the stored text and in
+// the text the document reads as.
+func TestTickingASubTaskOfAnEmptiedCheckedTaskKeepsItsBox(t *testing.T) {
+	t.Parallel()
+	documentService, handler, _ := browserDocumentService(t)
+	issue := createInteractionIssue(t, handler, "LT", "a sub-task of an emptied checked task", "- [x] Task\n  - [ ] sub\n")
+	peer := connectBrowserPeer(t, documentService, issue.PrimaryArtifactID)
+	testcleanup.Add(t, peer.close)
+	peer.edit(t, func(tree *pmdoc.Node) error {
+		if !replaceInTextRun(tree, "Task", "") {
+			return fmt.Errorf("no text run of the browser peer's document holds %q", "Task")
+		}
+		return nil
+	})
+	peer.barrier(t)
+	if stored, want := documentMarkdown(t, handler, issue.PrimaryArtifactID), "- [x] <!-- -->\n  - [ ] sub\n"; stored != want {
+		t.Fatalf("after the browser emptied the task the document reads %q, want %q", stored, want)
+	}
+	response := editDocument(t, handler, issue.PrimaryArtifactID, map[string]any{
+		"ops": []map[string]any{{"op": "replace", "find": "sub", "with": "[x] sub"}},
+	})
+	if response.Code != http.StatusOK {
+		t.Fatalf("ticking the sub-task: status=%d body=%s, want 200", response.Code, response.Body.String())
+	}
+	if stored, want := documentMarkdown(t, handler, issue.PrimaryArtifactID), "- [x] <!-- -->\n  - [x] sub\n"; stored != want {
+		t.Fatalf("the tick stored %q, want %q", stored, want)
+	}
+	peer.barrier(t)
+	live, err := pmdoc.Read(peer.doc.GetXmlFragment("prosemirror"))
+	if err != nil {
+		t.Fatalf("read the browser peer's tree: %v", err)
+	}
+	if items, want := listItemBoxes(live), []string{"[x] ", "[x] sub"}; !slices.Equal(items, want) {
+		t.Errorf("the live tree holds the list items %q, want %q", items, want)
+	}
+	markdown, err := documentService.Text(context.Background(), issue.PrimaryArtifactID)
+	if err != nil || markdown != "- [x] <!-- -->\n  - [x] sub\n" {
+		t.Errorf("the document's Markdown reads %q, %v, want the task with its box over the ticked sub-task", markdown, err)
 	}
 }
 
@@ -984,23 +1033,24 @@ func checkAccept(t *testing.T, handler http.Handler, documentService *docs.Servi
 // are written with different markers, so they read back as two lists wherever an accept leaves
 // them: a list written beside one, text that joins away what stood between two, or blocks an
 // accept writes where a callout it rewrites or consumes stood. A task item emptied of its text
-// reads back as a plain item, so emptying one is refused, naming that and advising rejecting. What
-// the document already reads back otherwise is not the accept's: a task item read back as plain,
-// a paragraph ending in a hard break that reads back with a literal backslash. Text elsewhere, or
-// beside it in the same block, is stored, and a second task item emptied is still refused.
+// keeps its box and is written with an empty comment, which reads back as the task, so emptying
+// one is taken, beside a task a browser emptied too. What the document already reads back
+// otherwise is not the accept's: a paragraph ending in a hard break that reads back with a literal
+// backslash. Text elsewhere, or beside it in the same block, is stored.
 func TestAcceptingASuggestionIsJudgedByTheDocumentItStores(t *testing.T) {
 	t.Parallel()
 	documentService, handler, _ := browserDocumentService(t)
-	const (
-		callout = ":::callout{#c1 kind=\"note\" title=\"T\"}\nBody.\n:::"
-		task    = `leaves blocks the document reads back otherwise (a paragraph reads back holding "", not ""); reject the suggestion`
-	)
+	const callout = ":::callout{#c1 kind=\"note\" title=\"T\"}\nBody.\n:::"
 	unchecked := createInteractionIssue(t, handler, "LR", "an edit emptying a task item", "- [ ] Done\n\nBody.\n")
 	emptied := editDocument(t, handler, unchecked.PrimaryArtifactID, map[string]any{
 		"ops": []map[string]any{{"op": "replace", "find": "Done", "with": ""}},
 	})
-	requireRefusal(t, "empty Done", emptied, "INVALID_OP",
-		`the markdown the document would be stored as reads back otherwise (a paragraph reads back holding "", not "")`)
+	if emptied.Code != http.StatusOK {
+		t.Fatalf("empty Done: status=%d body=%s, want 200", emptied.Code, emptied.Body.String())
+	}
+	if stored, want := documentMarkdown(t, handler, unchecked.PrimaryArtifactID), "- [ ] <!-- -->\n\nBody.\n"; stored != want {
+		t.Fatalf("empty Done stored %q, want %q", stored, want)
+	}
 	for index, test := range []acceptCase{
 		{name: "a list before a list", spec: "Intro.\n\nBody.\n\n- y\n", quote: "Body.", with: "- x", want: "Intro.\n\n- x\n\n* y\n"},
 		{name: "a list after a list", spec: "Intro.\n\n- y\n\nBody.\n", quote: "Body.", with: "- x", want: "Intro.\n\n- y\n\n* x\n"},
@@ -1010,14 +1060,12 @@ func TestAcceptingASuggestionIsJudgedByTheDocumentItStores(t *testing.T) {
 		{name: "text joining a list item to the paragraph before a list", spec: "- y\n- Body.\n\nAfter here.\n\n- z\n", quote: "Body. After", with: "x", want: "- y\n- x here.\n\n* z\n"},
 		{name: "a list beside a callout's rewrite, before a list", spec: "- y\n\n" + callout + "\n", quote: "Body.", with: "- x\n\n" + callout, want: "- y\n\n* x\n\n" + callout + "\n"},
 		{name: "a list consuming a callout beside a list", spec: "Intro.\n\n" + callout + "\n\n- After here.\n", quote: "Body. After", with: "- a", want: "Intro.\n\n- a\n\n* &#32;here.\n"},
-		{name: "nothing in a task item", spec: "- [ ] Body.\n- [x] two\n", quote: "Body.", says: task},
-		{name: "nothing in a task item, in a document already reading another back otherwise", spec: "- [ ] Done\n\nIntro.\n\n- [ ] Body.\n", quote: "Body.", emptied: "Done", says: task},
-		{name: "text in a document already reading a task item back otherwise", spec: "- [ ] Done\n\nBody.\n", quote: "Body.", emptied: "Done", with: "Changed.", want: "- [ ] <!-- -->\n\nChanged.\n"},
-		// A block that already reads back otherwise the same way is not the accept's, though the
-		// accept changes it: text beside a stale break in it is stored, a new break is refused.
-		{name: "text beside a task item already read back otherwise, in its list", spec: "- [ ] Gone.\n- [x] Body.\n\nAfter.\n", quote: "Body.", emptied: "Gone.", with: "Changed.", want: "- [ ] <!-- -->\n- [x] Changed.\n\nAfter.\n"},
-		{name: "nothing in a task item, in a list already reading another back otherwise", spec: "- [ ] Gone.\n- [x] Body.\n", quote: "Body.", emptied: "Gone.", says: task},
-		{name: "two paragraphs in a task item, in a list already reading another back otherwise", spec: "- [ ] Gone.\n- [x] Body.\n\nAfter.\n", quote: "Body.", emptied: "Gone.", with: "two\n\nparas", want: "- [ ] <!-- -->\n- [x] two\n\n  paras\n\nAfter.\n"},
+		{name: "nothing in a task item", spec: "- [ ] Body.\n- [x] two\n", quote: "Body.", want: "- [ ] <!-- -->\n- [x] two\n"},
+		{name: "nothing in a task item, in a document holding another a browser emptied", spec: "- [ ] Done\n\nIntro.\n\n- [ ] Body.\n", quote: "Body.", emptied: "Done", want: "- [ ] <!-- -->\n\nIntro.\n\n- [ ] <!-- -->\n"},
+		{name: "text in a document holding a task item a browser emptied", spec: "- [ ] Done\n\nBody.\n", quote: "Body.", emptied: "Done", with: "Changed.", want: "- [ ] <!-- -->\n\nChanged.\n"},
+		{name: "text beside a task item a browser emptied, in its list", spec: "- [ ] Gone.\n- [x] Body.\n\nAfter.\n", quote: "Body.", emptied: "Gone.", with: "Changed.", want: "- [ ] <!-- -->\n- [x] Changed.\n\nAfter.\n"},
+		{name: "nothing in a task item, in a list holding another a browser emptied", spec: "- [ ] Gone.\n- [x] Body.\n", quote: "Body.", emptied: "Gone.", want: "- [ ] <!-- -->\n- [x] <!-- -->\n"},
+		{name: "two paragraphs in a task item, in a list holding another a browser emptied", spec: "- [ ] Gone.\n- [x] Body.\n\nAfter.\n", quote: "Body.", emptied: "Gone.", with: "two\n\nparas", want: "- [ ] <!-- -->\n- [x] two\n\n  paras\n\nAfter.\n"},
 		{name: "text from code into the paragraph after it", spec: "Intro.\n\n```\nabc\n```\n\nNext here.\n", quote: "abc Next", with: "x", want: "Intro.\n\n```\nx here.\n```\n"},
 		{name: "text from a list item's code into the next item", spec: "- ```\n  abc\n  ```\n- Next\n", quote: "abc Next", with: "x", want: "- ```\n  x\n  ```\n"},
 		{name: "text ending in a break from code through the whole next paragraph", spec: "Intro.\n\n```\nabc\n```\n\nNext here.\n", quote: "abc Next here.", with: "x\n", want: "Intro.\n\n```\nx\n```\n"},
@@ -1031,7 +1079,7 @@ func TestAcceptingASuggestionIsJudgedByTheDocumentItStores(t *testing.T) {
 		{name: "text from code into a table cell", spec: "Intro.\n\n```\nabc\n```\n\n| Next | b |\n| :--- | :--- |\n| c | d |\n", quote: "abc Next", with: "X", want: "Intro.\n\n```\nX\n```\n\n|  | b |\n| :--- | :--- |\n| c | d |\n"},
 		{name: "text from a paragraph into a table cell", spec: "Intro abc\n\n| Next | b |\n| :--- | :--- |\n| c | d |\n", quote: "abc Next", with: "x", want: "Intro x\n\n|  | b |\n| :--- | :--- |\n| c | d |\n"},
 		{name: "text from code in a callout into a table after the callout", spec: ":::callout{#c1 kind=\"note\" title=\"T\"}\n```\nabc\n```\n:::\n\n| Next | b |\n| :--- | :--- |\n| x | y |\n", quote: "abc Next", with: "x", want: ":::callout{#c1 kind=\"note\" title=\"T\"}\n```\nx\n```\n:::\n\n|  | b |\n| :--- | :--- |\n| x | y |\n"},
-		{name: "text from code emptying the next task item ahead of its nested list", spec: "```\nabc\n```\n\n- [ ] Next\n  - child\n", quote: "abc Next", with: "x", says: task},
+		{name: "text from code emptying the next task item ahead of its nested list", spec: "```\nabc\n```\n\n- [ ] Next\n  - child\n", quote: "abc Next", with: "x", want: "```\nx\n```\n\n- [ ] <!-- -->\n  - child\n"},
 		{name: "text from one table through the next table's header row", spec: "| AAA | BBB |\n| :--- | :--- |\n| CCC | DDD |\n\n| EEE | FFF |\n| :--- | :--- |\n| GGG | HHH |\n", quote: "DDD EEE FFF", with: "x", says: "leaves text the document reads back as another block where it lands"},
 		{name: "text from one table's cell into the next table's body", spec: "| AAA | BBB |\n| :--- | :--- |\n| CCC | DDD |\n\n| EEE | FFF |\n| :--- | :--- |\n| GGG | HHH |\n", quote: "DD EEE FFF GG", with: "x", says: "leaves text the document reads back as another block where it lands"},
 		{name: "text from one one-column table into the next", spec: "| AA |\n| :--- |\n| BB |\n\n| CC |\n| :--- |\n| DD |\n", quote: "BB CC", with: "x", says: "leaves text the document reads back as another block where it lands"},

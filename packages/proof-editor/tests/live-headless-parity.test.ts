@@ -1392,3 +1392,68 @@ for (const [name, markdown, checked, opening, written] of [
     );
   });
 }
+
+const oneItemList = (item: object) => ({
+  type: "doc",
+  content: [{ type: "bullet_list", attrs: { spread: false }, content: [item] }],
+});
+
+// Every other text that opens an item, with a box or white space but no empty comment after it, or
+// inside a mark's span, is written by the live editor with the bytes it wrote before.
+for (const [name, doc, written] of [
+  [
+    "a plain item whose text opens with a box before strong words",
+    oneItemList({
+      type: "list_item",
+      attrs: { spread: false },
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "[x] " },
+            { type: "text", text: "b", marks: [{ type: "strong" }] },
+          ],
+        },
+      ],
+    }),
+    "* [x] **b**\n",
+  ],
+  [
+    "a task whose first paragraph holds only spaces",
+    oneItemList({
+      type: "list_item",
+      attrs: { checked: false, spread: false },
+      content: [{ type: "paragraph", content: [{ type: "text", text: "  " }] }],
+    }),
+    "*   [ ] \n",
+  ],
+  [
+    "a box inside an authored span opening an item's second paragraph",
+    oneItemList({
+      type: "list_item",
+      attrs: { spread: false },
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "a" }] },
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "[x] ", marks: [{ type: "proofAuthored", attrs: { by: "human:alice" } }] },
+            { type: "text", text: "b" },
+          ],
+        },
+      ],
+    }),
+    '* a\n\n  <span data-proof="authored" data-by="human:alice">\\[x]</span> b\n',
+  ],
+] as const) {
+  test(`the live editor writes ${name} as it wrote it before`, async () => {
+    await withMarksEditor(
+      "",
+      ({ handle }) => {
+        handle.setDocumentJSON(doc as never);
+        expect(handle.getMarkdown()).toBe(written);
+      },
+      { blockSchema: serverBlockSchema }
+    );
+  });
+}

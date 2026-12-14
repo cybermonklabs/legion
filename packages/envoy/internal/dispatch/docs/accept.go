@@ -107,12 +107,12 @@ func refuseAcceptBy(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBl
 }
 
 // refuseMisreadAccept refuses an accept whose document reads back otherwise where it did not
-// before (pmdoc.NewMisread), its attributes and text as well as its blocks, such as a task item
-// emptied to `- [ ]`, which reads back as a plain item. A block that already read back otherwise
-// the same way before the accept, the one it changed included, is not the accept's. The checks
-// before it read one block at a time; this one reads the blocks beside each other. The refusal
-// names what reads back and advises rejecting. An error reading the document back that is no
-// refusal, a panic (pmdoc.ErrPanic) among them, is pmdoc's bug, and is its error.
+// before (pmdoc.NewMisread), its attributes and text as well as its blocks, such as a paragraph
+// left ending in a hard break, which reads back with a literal backslash. A block that already
+// read back otherwise the same way before the accept, the one it changed included, is not the
+// accept's. The checks before it read one block at a time; this one reads the blocks beside each
+// other. The refusal names what reads back and advises rejecting. An error reading the document
+// back that is no refusal, a panic (pmdoc.ErrPanic) among them, is pmdoc's bug, and is its error.
 func refuseMisreadAccept(before, after *pmdoc.Node, with string) error {
 	misread, err := pmdoc.NewMisread(before, after)
 	if err != nil {

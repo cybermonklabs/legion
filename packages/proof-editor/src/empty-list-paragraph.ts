@@ -284,15 +284,17 @@ export const nonInterruptingSublistJoin: NonNullable<RemarkStringifyOptions["joi
 
 /**
  * The live editor's `text` handler: Milkdown's, which writes a text that ends in white space as it
- * is (`@milkdown/core`'s remark handlers), except for the first text of a list item's first
- * paragraph that opens with white space or with a box (`[ ]`, `[x]` or `[X]` and white space),
- * which it writes with remark's escapes and character references, as the headless engine writes
- * every text.
- * Written as it is, a box there reads back as a task's, so a plain item holding the text `[x] `
- * before inline HTML reads back as a task, and a space there stands before the box remark's task
- * writer puts after the marker (`*  [x] <!-- -->`), which moves the item's content past its
- * indentation and the blocks after it out of the item.
+ * is (`@milkdown/core`'s remark handlers), except for a text that opens a list item's first
+ * paragraph, as that paragraph's own first child, is white space or a box (`[ ]`, `[x]` or `[X]`)
+ * and white space, and stands right before the empty comment `<!-- -->`. That text it writes with
+ * remark's escapes and character references, as the headless engine writes every text.
+ * Written as it is, the box reads back as a task's, so a plain item holding the text `[x] ` before
+ * the comment reads back as a task, and the white space stands before the box remark's task writer
+ * puts after the marker (`*  [x] <!-- -->`), which moves the item's content past its indentation
+ * and the blocks after it out of the item.
  * The headless engine writes the first `* \[x] <!-- -->` and the second `* [x] &#x20;<!-- -->`.
+ * Every other text, inside a mark's span or before anything but that comment, is written as
+ * Milkdown writes it.
  * `./lib` installs it over `milkdownText`.
  */
 export function liveItemOpeningText(milkdownText: Handle | undefined): Handle {
@@ -301,13 +303,16 @@ export function liveItemOpeningText(milkdownText: Handle | undefined): Handle {
   }
   return (node, parent, state, info) => {
     const { stack, indexStack } = state;
-    const opensItem =
+    const next = parent?.type === "paragraph" ? parent.children[1] : undefined;
+    const opensItemBeforeComment =
       stack.at(-3) === "listItem" &&
       stack.at(-2) === "paragraph" &&
       stack.at(-1) === "phrasing" &&
       indexStack.at(-2) === 0 &&
-      indexStack.at(-1) === 0;
-    if (opensItem && /^(?:[ \t]|\[[ xX]\][ \t])/.test(node.value)) {
+      indexStack.at(-1) === 0 &&
+      next?.type === "html" &&
+      next.value === EMPTY_TASK_COMMENT;
+    if (opensItemBeforeComment && /^(?:\[[ xX]\])?[ \t]+$/.test(node.value)) {
       return state.safe(node.value, { ...info, encode: [] });
     }
     return milkdownText(node, parent, state, info);

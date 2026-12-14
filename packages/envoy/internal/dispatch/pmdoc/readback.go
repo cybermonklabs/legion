@@ -612,10 +612,9 @@ func resync(written, back []*Node, i, j int, ignore skip) (int, int, bool) {
 }
 
 // attributeDrift is the attributes doc's blocks read back with other values where they read back
-// holding the same blocks and text - but a task item's checked, which is its own item's: a task
-// item emptied of its text is written as a plain empty item and reads back with checked none, and
-// NewMisread tells a stale one from a new one by its block id, so the attribute drifting would hide
-// every other task item emptied.
+// holding the same blocks and text - but a task item's checked, which is its own item's: NewMisread
+// tells a stale difference of a task's box from a new one by its block id, so the attribute
+// drifting would hide every other task item reading back otherwise.
 func attributeDrift(doc, back *Node) map[string]bool {
 	drift := map[string]bool{}
 	pairs, _ := alignBlocks(doc, back, skip{all: true})

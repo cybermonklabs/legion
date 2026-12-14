@@ -116,9 +116,8 @@ func TestIssueProgressFollowsReplaceThatTicksAnItem(t *testing.T) {
 	waitForArtifactVersion(t, handler, issue.PrimaryArtifactID, 3)
 	wantCount(t, "tasks after the untick", progressOf(t, handler, issue.Key).Tasks, 0, 2)
 
-	// A box with no text behind it would tick the item and empty it, and the item's first
-	// paragraph would read back holding the empty comment it is written with; it is refused before
-	// anything is written.
+	// A box with no text behind it would tick the item and empty it of its words; it is refused
+	// before anything is written.
 	for _, with := range []string{"[x] ", "[ ]\t", "[x]   "} {
 		refused := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 			"ops":   []map[string]string{{"op": "replace", "find": "write it again", "with": with}},

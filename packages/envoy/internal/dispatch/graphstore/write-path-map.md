@@ -672,7 +672,7 @@ One line for each pull request after `ed6ae0de`, but #4193 (judged above), that 
 - #7483 — `api/messages.go`, `asof/shadows{,_posts}.go`, `model/model.go`, `store/store.go`, `store/storetest/{send_request_key_column,storetest}.go`, migrations `20261204090404` (text replaced) and `20261206082611`: W26, W137.
 - #7500 — `store/migrations/20261203165018_question_map_revisions.up.sql` (text replaced) and the nine migrations `20261203165019`–`20261203165027`, `store/store.go`, `store/storetest/*`: W68, W99.
 - #7707 — `docs/node_version_source.go`, `pmdoc/*`: reads stored version blocks at their byte ranges; no write.
-- #7474 — `api/artifact_rebuild.go`, the test-hook route, `docs/{accept,api,testhooks}.go`, `pmdoc/{render,tasks}.go`: W38; the renderer stores a task item emptied over a block as the plain item.
+- #7474 — `api/artifact_rebuild.go`, the test-hook route, `docs/{accept,api,testhooks}.go`, `pmdoc/{render,tasks}.go`: W38; the renderer then stored a task item emptied over a block as the plain item.
 
 ## Files judged at `5f38fc74`
 
