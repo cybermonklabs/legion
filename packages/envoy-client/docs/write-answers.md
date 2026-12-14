@@ -262,6 +262,10 @@ A session's `dispatch` command prints what the model reads, and the README ("The
   Read the issue's messages for the reason, then close with a reason that points at it.
   The close's own `PATCH` is the command's write, so its landing exits 0.
 
+- A landing of the `PATCH` of `dispatch issue blocker add` or `dispatch issue blocker remove`: the command fails, exits 1, and prints the line with what it means.
+  A Dispatch older than the command ignores the `PATCH`'s `needs_add` or `needs_remove` and changes no link, so only the answer's `needs_change` tells whether the links changed.
+  The outcome is unknown, so read the issue's links with `dispatch read --issue <KEY>`.
+
 - Dispatch's refusal: the command prints `<CODE>: <message>`, and exits 1.
 
 - A gateway's answer or a redirect: the command prints `HTTP_<status>: ` and the message, and exits 1.
