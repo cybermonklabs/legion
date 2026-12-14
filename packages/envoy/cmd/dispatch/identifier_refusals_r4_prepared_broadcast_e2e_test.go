@@ -309,7 +309,7 @@ func r4PreparedLeaseRewound(cfg *r4ComparisonConfig, table, rowKey string) {
 		cfg.TableTimestamps = map[string]identifierTimestampBinding{}
 	}
 	cfg.TableTimestamps[fmt.Sprintf("table:%s[%s].leased_at", table, rowKey)] = identifierTimestampBinding{
-		SourceColumn: "lease rewind", LeftExpected: r4PreparedClaimedAt, RightExpected: r4PreparedClaimedAt,
+		SourceColumn: "lease rewind", LeftExpected: r4PreparedClaimedAt, RightExpected: r4PreparedClaimedAt, Preexisting: true,
 	}
 }
 
@@ -395,6 +395,19 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, version, na
 					t.Errorf("%s broadcast-title/%s %s: the empty-title exclusion does not name the exact session id", role.Name, name, prefix)
 				}
 			case name == "new-recovery":
+				// The replay reads every recipient's attempt as it stands, so it waits until each
+				// copy the send owed has settled with an envelope or an error on this program.
+				broadcastID, _ := r4PreparedDecodeMember(answer.body, "id").(string)
+				r4PreparedPoll(t, role.Name+" broadcast "+prefix+" first sends settled", r4PreparedWait, func() (string, bool) {
+					var owed int
+					if err := s.Pool.QueryRow(context.Background(), `
+						select count(*) from messages m where m.broadcast_id = $1 and not exists (
+							select 1 from message_deliveries d
+							where d.message_id = m.id and (d.envelope_id is not null or d.error is not null))`, broadcastID).Scan(&owed); err != nil {
+						return err.Error(), false
+					}
+					return fmt.Sprintf("owed=%d", owed), owed == 0
+				})
 				if _, err := s.Pool.Exec(context.Background(), `update request_keys set status=null,headers=null,response=null,leased_at=$2 where idempotency_key=$1`, key, r4PreparedClaimedAt); err != nil {
 					t.Fatal(err)
 				}

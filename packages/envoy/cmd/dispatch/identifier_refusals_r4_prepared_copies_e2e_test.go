@@ -355,6 +355,9 @@ type r4PreparedHistoryVariant struct {
 	resumeCommentID     string
 	storedResumeError   string
 	storedResumeReceipt []string
+	// slot, when set, is the lone-CR session id the stored diagnostics of an id-slot variant name
+	// in place of sessionID, the clean unregistered id B wrote them for.
+	slot string
 }
 
 type r4PreparedHistoryFixture struct {
@@ -417,9 +420,12 @@ func r4PreparedHistory(t *testing.T, h *identifierRefusalsHarness) *r4PreparedHi
 	}); edited.status != http.StatusOK {
 		t.Fatalf("B write the historical issue's document: status=%d code=%s", edited.status, edited.code())
 	}
-	// id-slot is an attempt to a session the listener holds no record of, whose id holds the lone
-	// CR: B's diagnostics name it in their identifier slot ("no live session <id>"), not a title.
-	for _, v := range []struct{ name, title, sessionID string }{
+	// id-slot is an attempt to a session the listener holds no record of. B refuses a lone-CR id
+	// in the message route (400 MESSAGE_INPUT, an existing check) and quotes one in a mention's
+	// route error, so no B write stores a raw lone CR in a diagnostic's identifier slot: B writes
+	// for the clean id, and its stored diagnostics are then given the lone-CR id, as bytes an
+	// older writer left.
+	for _, v := range []struct{ name, title, slot string }{
 		{"lone-cr", "R4P17HISTA\rR4P17HISTB", ""},
 		{"crlf", "R4P17HCRLF\r\nX", ""},
 		{"lf", "R4P17HLF\nX", ""},
@@ -427,7 +433,7 @@ func r4PreparedHistory(t *testing.T, h *identifierRefusalsHarness) *r4PreparedHi
 		{"id-slot", "", "r4p17-hist-id\rslot"},
 	} {
 		variant := &r4PreparedHistoryVariant{
-			name: v.name, title: v.title, sessionID: cmp.Or(v.sessionID, "r4p17-hist-"+v.name), idemKey: "r4p17-msg-" + v.name,
+			name: v.name, title: v.title, sessionID: "r4p17-hist-" + v.name, idemKey: "r4p17-msg-" + v.name, slot: v.slot,
 			storedEvents: map[int64]string{}, storedCommentEvents: map[int64]string{},
 		}
 		if v.title != "" {
@@ -488,10 +494,19 @@ func r4PreparedHistory(t *testing.T, h *identifierRefusalsHarness) *r4PreparedHi
 			variant.storedMessageError, variant.storedCommentError, variant.storedResumeError = *messageError, *commentError, *resumeError
 			return "", true
 		})
-		carried := variant.title
+		if variant.slot != "" {
+			r4PreparedSeedIDSlot(t, base, variant)
+			if err := base.Pool.QueryRow(ctx, `select error from message_deliveries where message_id = $1 and attempt = 1`, variant.messageID).Scan(&variant.storedMessageError); err != nil {
+				t.Fatal(err)
+			}
+			if err := base.Pool.QueryRow(ctx, `select coalesce(resolve_error, error) from comment_deliveries where comment_id = $1 and attempt = 1`, variant.commentID).Scan(&variant.storedCommentError); err != nil {
+				t.Fatal(err)
+			}
+		}
+		carried := cmp.Or(variant.title, variant.slot)
 		stored := []string{variant.storedMessageError, variant.storedCommentError, variant.storedResumeError}
-		if variant.title == "" {
-			carried, stored = variant.sessionID, stored[:1]
+		if variant.slot != "" {
+			stored = stored[:2]
 		}
 		for _, value := range stored {
 			if !strings.Contains(value, carried) {
@@ -540,6 +555,35 @@ func r4PreparedHistory(t *testing.T, h *identifierRefusalsHarness) *r4PreparedHi
 	r4PreparedHistoryFixtures[h] = fixture
 	ready = true
 	return fixture
+}
+
+// r4PreparedSeedIDSlot gives variant's stored diagnostics its lone-CR id in place of the clean id
+// B wrote them for: the message attempt's error, the comment attempt's diagnostics, their
+// delivery events and the kept answer. The resumed comment keeps B's clean diagnostic, since H
+// resolves that owed attempt again for the clean target.
+func r4PreparedSeedIDSlot(t *testing.T, s *r4PreparedStack, variant *r4PreparedHistoryVariant) {
+	t.Helper()
+	ctx := context.Background()
+	encoded, err := json.Marshal(variant.slot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slotJSON := strings.Trim(string(encoded), `"`)
+	for _, statement := range []struct {
+		sql  string
+		args []any
+	}{
+		{`update message_deliveries set error = replace(error, $1, $2) where message_id = $3`, []any{variant.sessionID, variant.slot, variant.messageID}},
+		{`update comment_deliveries set resolve_error = replace(resolve_error, $1, $2), error = replace(error, $1, $2) where comment_id = $3`, []any{variant.sessionID, variant.slot, variant.commentID}},
+		{`update events set payload = replace(payload::text, $1, $2)::jsonb
+			where type in ('message.delivery', 'comment.delivery') and (payload::text like '%' || $3 || '%' or payload::text like '%' || $4 || '%')`,
+			[]any{variant.sessionID, slotJSON, variant.messageID, variant.commentID}},
+		{`update request_keys set response = convert_to(replace(convert_from(response, 'UTF8'), $1, $2), 'UTF8') where idempotency_key = $3`, []any{variant.sessionID, slotJSON, variant.idemKey}},
+	} {
+		if _, err := s.Pool.Exec(ctx, statement.sql, statement.args...); err != nil {
+			t.Fatalf("seed the %s identifier-slot diagnostic: %v", variant.name, err)
+		}
+	}
 }
 
 // r4PreparedHistoryReadCases are the historical cases whose reads B can make on the same

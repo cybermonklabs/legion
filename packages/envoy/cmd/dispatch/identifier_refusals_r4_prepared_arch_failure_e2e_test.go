@@ -463,6 +463,22 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 	var wToB r4ComparisonConfig
 	if wObs != nil {
 		wToB = r4PreparedArchFailWToB(name, bObs)
+		if name == "plural-preferred" {
+			// WB-3 compares W's bare array with B's value member, so the times each program stamped
+			// pair at those locations, not at the two bodies' own paths.
+			wBody, wErr := decodeStrictJSON(wObs.Answers["sync"].Body)
+			bValue := r4PreparedDecodeMember(bObs.Answers["sync"].Body, "value")
+			if wErr != nil || bValue == nil {
+				t.Fatalf("architecture-failure/plural-preferred: W array or B value undecodable (err=%v)", wErr)
+			}
+			wToB.IDBinder = newIdentifierIDBinder()
+			answerCfg := wToB.AnswerConfigs["sync"]
+			answerCfg.IDPaths, answerCfg.TimestampPaths = map[string]string{}, map[string]identifierTimestampBinding{}
+			if err := r4PreparedBindGenerated(wToB.IDBinder, "$", wBody, bValue, answerCfg.IDPaths, answerCfg.TimestampPaths); err != nil {
+				t.Errorf("architecture-failure/plural-preferred: W-to-B generated values do not pair: %v", err)
+			}
+			wToB.AnswerConfigs["sync"] = answerCfg
+		}
 	}
 	r4PreparedCompare(t, "architecture-failure/"+name, wObs, nil, baseline, hObs, wToB, bToH)
 }

@@ -377,6 +377,8 @@ func r4PreparedObserveReferenceHead(t *testing.T, obs *r4Observation, s *r4Prepa
 		t.Fatalf("%s comment naming the component status=%d code=%s", s.Role, commented.status, commented.code())
 	}
 	from := "dispatch://" + issueKey + "/comment/" + r4PreparedFindID(t, commented.body)
+	r4PreparedObserveRows(t, obs, "reference_comment", []string{"issue_key"}, s, `
+		select row_to_json(r)::text from (select issue_key, id::text as id from comments where issue_key = $1) r`, issueKey)
 	var head string
 	r4PreparedPoll(t, s.Role+" mention edge from the comment to the component", r4PreparedWait, func() (string, bool) {
 		refs := r4PreparedObserveCall(t, obs, "references", s, http.MethodGet, "/api/v1/references?from="+url.QueryEscape(from))
@@ -586,5 +588,109 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 		// pattern, with the events B's own events table holds.
 		wToB.AnswerConfigs = map[string]identifierComparisonConfig{"sync-1": {CompatRules: []identifierCompatibilityRule{wb1FreshObjectWriteRecipients(want)}}}
 	}
-	r4PreparedCompare(t, "architecture-title/"+name, wObs, nil, baseline, hObs, wToB, r4ComparisonConfig{Permitted: permitted})
+	bToH := r4ComparisonConfig{Permitted: permitted}
+	if err := r4PreparedArchTitleDeclare(&bToH, baseline, hObs); err != nil {
+		t.Errorf("architecture-title/%s: B-to-H generated values do not pair: %v", name, err)
+	}
+	if wObs != nil {
+		if err := r4PreparedArchTitleDeclare(&wToB, wObs, bObs); err != nil {
+			t.Errorf("architecture-title/%s: W-to-B generated values do not pair: %v", name, err)
+		}
+	}
+	r4PreparedCompare(t, "architecture-title/"+name, wObs, nil, baseline, hObs, wToB, bToH)
+}
+
+// r4PreparedArchTitleTimelineDays is the window GET /api/v2/delivery/timeline answers when the
+// read names none: seven days ending at the read.
+const r4PreparedArchTitleTimelineDays = 7
+
+// r4PreparedArchTitleDeclare declares the values each program generated that the generic binder
+// cannot pair whole: the reference comment's id inside the reference answer's refs, which each
+// side must hold as its own stored comment id with every other byte equal, and the timeline
+// window's from, which must be its own to less the default window on each side.
+func r4PreparedArchTitleDeclare(cfg *r4ComparisonConfig, left, right *r4Observation) error {
+	if cfg.IDBinder == nil {
+		cfg.IDBinder = newIdentifierIDBinder()
+	}
+	if cfg.AnswerConfigs == nil {
+		cfg.AnswerConfigs = map[string]identifierComparisonConfig{}
+	}
+	commentOf := func(obs *r4Observation) string {
+		rows := obs.Tables["reference_comment"]
+		if len(rows) != 1 {
+			return ""
+		}
+		id, _ := rows[0].Columns["id"].(string)
+		return id
+	}
+	if leftComment, rightComment := commentOf(left), commentOf(right); leftComment != "" && rightComment != "" && leftComment != rightComment {
+		lb, lerr := decodeStrictJSON(left.Answers["references"].Body)
+		rb, rerr := decodeStrictJSON(right.Answers["references"].Body)
+		if lerr == nil && rerr == nil {
+			answerCfg := cfg.AnswerConfigs["references"]
+			if answerCfg.IDPaths == nil {
+				answerCfg.IDPaths = map[string]string{}
+			}
+			var walk func(path string, l, r any) error
+			walk = func(path string, l, r any) error {
+				switch lv := l.(type) {
+				case string:
+					rv, ok := r.(string)
+					if !ok || !strings.Contains(lv, leftComment) || rv != strings.ReplaceAll(lv, leftComment, rightComment) {
+						return nil
+					}
+					answerCfg.IDPaths[path] = "stored reference comment id"
+					return cfg.IDBinder.BindPair(lv, rv, "stored reference comment id")
+				case map[string]any:
+					rv, _ := r.(map[string]any)
+					for key, member := range lv {
+						if err := walk(path+"."+key, member, rv[key]); err != nil {
+							return err
+						}
+					}
+				case []any:
+					rv, _ := r.([]any)
+					for index := range min(len(lv), len(rv)) {
+						if err := walk(fmt.Sprintf("%s[%d]", path, index), lv[index], rv[index]); err != nil {
+							return err
+						}
+					}
+				}
+				return nil
+			}
+			if err := walk("$", lb, rb); err != nil {
+				return err
+			}
+			cfg.AnswerConfigs["references"] = answerCfg
+		}
+	}
+	windowFrom := func(obs *r4Observation, member string) (time.Time, bool) {
+		var body map[string]any
+		if json.Unmarshal(obs.Answers["timeline"].Body, &body) != nil {
+			return time.Time{}, false
+		}
+		window := body
+		for _, key := range strings.Split(member, ".") {
+			window, _ = window[key].(map[string]any)
+		}
+		to, _ := window["to"].(string)
+		at, err := time.Parse(time.RFC3339Nano, to)
+		return at.AddDate(0, 0, -r4PreparedArchTitleTimelineDays), err == nil
+	}
+	for _, member := range []string{"window", "measures.window"} {
+		leftFrom, lok := windowFrom(left, member)
+		rightFrom, rok := windowFrom(right, member)
+		if !lok || !rok {
+			continue
+		}
+		answerCfg := cfg.AnswerConfigs["timeline"]
+		if answerCfg.TimestampPaths == nil {
+			answerCfg.TimestampPaths = map[string]identifierTimestampBinding{}
+		}
+		answerCfg.TimestampPaths["$."+member+".from"] = identifierTimestampBinding{
+			SourceColumn: "window to less the default window", LeftExpected: leftFrom, RightExpected: rightFrom, Preexisting: true,
+		}
+		cfg.AnswerConfigs["timeline"] = answerCfg
+	}
+	return nil
 }

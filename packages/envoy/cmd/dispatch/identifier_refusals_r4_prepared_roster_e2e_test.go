@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -20,6 +19,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 )
 
 func init() {
@@ -271,33 +273,70 @@ func (r *r4PreparedRosterRun) claim(s *r4PreparedStack, label, sessionID, role s
 	r4PreparedEvidence(r.t, []string{"D24"}, fmt.Sprintf("role=%s native role claim %s status=%d code=%s", r.obs.Role, label, ans.status, ans.code()))
 }
 
-// machineID starts the role's native listener with a machine id that holds a lone CR and records
-// whether its configuration refuses it: the listener names every roster row's machine_id itself,
-// so this is the only way such an id could reach Dispatch.
-func (r *r4PreparedRosterRun) machineID(s *r4PreparedStack, binary string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+// r4PreparedRosterMachineID is the machine id of a second native listener a roster case starts on
+// the stack's NATS: the listener names every row it registers with its own machine id, so only a
+// listener configured with such an id can put a lone CR in a roster row's machine_id.
+const r4PreparedRosterMachineID = "idref-r4\rmachine"
+
+// machineListener starts the role's native listener with r4PreparedRosterMachineID on the stack's
+// NATS, records whether it comes up or exits, and when it comes up registers a session through it,
+// so the stack's own listener lists that row with the lone-CR machine id.
+func (r *r4PreparedRosterRun) machineListener(s *r4PreparedStack, binary string) {
+	r.t.Helper()
+	bustest.ProvisionURL(r.t, s.NATSURL, 1)
+	held := cmdtest.HoldPort(r.t)
 	home := r.t.TempDir()
-	cmd := exec.CommandContext(ctx, binary)
+	cmd := exec.Command(binary)
 	cmd.Dir = home
 	cmd.Env = []string{
-		"HOME=" + home, "ENVOY_MACHINE_ID=idref-r4\rmachine", "ENVOY_CONSUMER_NAMES=fixed",
-		"NATS_URLS=" + s.NATSURL, "ENVOY_API_TOKEN=" + idRefListenerAPIToken, "ENVOY_LISTEN_HOST=127.0.0.1", "PORT=0",
+		"HOME=" + home, "PORT=" + strconv.Itoa(held.Port), "ENVOY_LISTEN_HOST=127.0.0.1",
+		"ENVOY_MACHINE_ID=" + r4PreparedRosterMachineID, "NATS_URLS=" + s.NATSURL,
+		"ENVOY_API_TOKEN=" + idRefListenerAPIToken, "ENVOY_OIDC_ISSUER=" + s.harness.Rig.issuerURL,
+		"ENVOY_OIDC_AUDIENCE=" + idRefListenerAudience, "ENVOY_DISPATCH_PRINCIPAL=" + idRefDispatchPrincipal,
+		"ENVOY_UNPLACEABLE_RETRY_WINDOW=0s", "ENVOY_CONSUMER_NAMES=fixed",
 	}
-	output, err := cmd.CombinedOutput()
-	exit := 0
-	var exitErr *exec.ExitError
-	switch {
-	case errors.As(err, &exitErr):
-		exit = exitErr.ExitCode()
-	case err != nil:
-		r.t.Fatalf("%s start listener with a lone-CR machine id: %v", r.obs.Role, err)
-	}
-	r4PreparedObserveRow(r.obs, "admission", "machine-id", map[string]any{
-		"exit": json.Number(strconv.Itoa(exit)), "timed_out": ctx.Err() != nil,
-		"names_setting": bytes.Contains(output, []byte("ENVOY_MACHINE_ID")),
+	held.Pass(cmd, "ENVOY_LISTEN_FD")
+	proc := &nativeListenerProcess{Process: cmdtest.Start(r.t, "envoy-listener-r4-machine-"+r.obs.Role, cmd), port: held.Port}
+	client := &http.Client{Timeout: 2 * time.Second}
+	state, exit := "", 0
+	r4PreparedPoll(r.t, r.obs.Role+" lone-CR machine-id listener starting or exiting", r4PreparedWait, func() (string, bool) {
+		select {
+		case <-proc.Exited:
+			state, exit = "exited", proc.Cmd.ProcessState.ExitCode()
+			return "", true
+		default:
+		}
+		resp, err := client.Get(proc.url("/healthz"))
+		if err != nil {
+			return err.Error(), false
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		hz, err := parseNativeListenerHealthz(body)
+		if resp.StatusCode == http.StatusOK && err == nil && hz.Status == "healthy" && hz.SessionCacheReady {
+			state = "healthy"
+			return "", true
+		}
+		return fmt.Sprintf("healthz status=%d", resp.StatusCode), false
 	})
-	r4PreparedEvidence(r.t, []string{"D24"}, fmt.Sprintf("role=%s native listener with lone-CR machine id exit=%d timed_out=%t", r.obs.Role, exit, ctx.Err() != nil))
+	r4PreparedObserveRow(r.obs, "admission", "machine-id-listener", map[string]any{"state": state, "exit": json.Number(strconv.Itoa(exit))})
+	r4PreparedEvidence(r.t, []string{"D24"}, fmt.Sprintf("role=%s native listener with lone-CR machine id state=%s exit=%d", r.obs.Role, state, exit))
+	if state != "healthy" {
+		return
+	}
+	r.t.Cleanup(func() { proc.Terminate(r.t) })
+	const sessionID = "r4p-roster-exact-machine"
+	body := map[string]any{
+		"session_id": sessionID, "dir": "/work/" + sessionID, "host": "r4-host", "title": "R4 " + sessionID,
+		"topics": []string{"notifications.agent." + sessionID}, "capabilities": []string{"aside"},
+		"delivery": map[string]bool{"consumer": true},
+	}
+	ans := doHTTPRequest(r.t, s.DirectHTTP, http.MethodPost, proc.url("/v1/interests/subscribe"), "",
+		http.Header{"Authorization": {"Bearer " + idRefListenerAPIToken}}, r4PreparedJSON(r.t, body))
+	r4PreparedObserveRow(r.obs, "admission", "register:"+sessionID, r4PreparedRosterAdmission(ans.status, ans.body))
+	if ans.status == http.StatusOK {
+		r.admitted = append(r.admitted, sessionID)
+	}
 }
 
 func (r *r4PreparedRosterRun) read(step string, s *r4PreparedStack, path string) httpAnswer {
@@ -413,7 +452,31 @@ func r4PreparedRoster(t *testing.T, h *identifierRefusalsHarness, name string) {
 			}
 		}
 	}
-	r4PreparedCompare(t, "roster/"+name, wObs, nil, bObs, hObs, wToB, bToH)
+	// W predates GET /api/v2/agents/states (route_api_v2_agents_states+get.go is not in W's tree), so
+	// its 404 there is an absent older feature: W meets the rest of B's observation.
+	var wBase *r4Observation
+	if wObs != nil && bObs != nil {
+		wObs, wBase = r4PreparedRosterWithout(wObs, "|states"), r4PreparedRosterWithout(bObs, "|states")
+	}
+	r4PreparedCompare(t, "roster/"+name, wObs, wBase, bObs, hObs, wToB, bToH)
+}
+
+// r4PreparedRosterWithout is obs without the answers and probes whose names hold suffix.
+func r4PreparedRosterWithout(obs *r4Observation, suffix string) *r4Observation {
+	out := *obs
+	out.Answers = map[string]identifierObservedAnswer{}
+	for name, answer := range obs.Answers {
+		if !strings.HasSuffix(name, suffix) {
+			out.Answers[name] = answer
+		}
+	}
+	out.Probes = map[string]int64{}
+	for name, count := range obs.Probes {
+		if !strings.Contains(name, suffix+"|") {
+			out.Probes[name] = count
+		}
+	}
+	return &out
 }
 
 // r4PreparedRosterPrepares reports whether a location is a copy P15 prepares: a roster the
@@ -588,7 +651,7 @@ func r4PreparedRosterObserve(t *testing.T, h *identifierRefusalsHarness, role, w
 	run.claim(a, "clean", "r4p-roster-plain", "r4-roster-role")
 	run.claim(a, "lone-cr", "r4p-roster-plain", "r4-roster\rrole")
 	if name == "exact-members" {
-		run.machineID(a, writer.Input.ListenerBin)
+		run.machineListener(a, writer.Input.ListenerBin)
 	}
 	ctx := context.Background()
 
@@ -753,7 +816,8 @@ func r4PreparedRosterObserve(t *testing.T, h *identifierRefusalsHarness, role, w
 func r4PreparedRosterCheckModels(t *testing.T, name string, w, b, h *r4Observation) {
 	t.Helper()
 	for answerName, hAnswer := range h.Answers {
-		if !strings.HasSuffix(answerName, "|v1") || hAnswer.Status != http.StatusOK {
+		// The subscribers list is not an agents list; the machine pages never read it.
+		if !strings.HasSuffix(answerName, "|v1") || strings.HasPrefix(answerName, "subscribers") || hAnswer.Status != http.StatusOK {
 			continue
 		}
 		base := hAnswer.Body
