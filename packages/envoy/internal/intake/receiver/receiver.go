@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -58,11 +59,18 @@ const (
 	TooLarge Reason = "too_large"
 	// Method is a 405 with Allow: POST: any method but POST.
 	Method Reason = "method"
+	// HeadersTooLarge is a 431: a request line and headers above the public server's bound
+	// (maxRequestHeaderBytes) or above net/http's 500 header values, which net/http answers before
+	// any handler runs (Server).
+	HeadersTooLarge Reason = "headers_too_large"
 )
+
+// NoRoute is the route label of a refusal whose request line names neither route's path.
+const NoRoute delivery.Route = "none"
 
 // Reasons is every reason the receiver refuses for, which every test of a refusal walks.
 func Reasons() []Reason {
-	return []Reason{FullStore, StoreTimeout, StoreError, NoRoom, BadSignature, BadRequest, TooLarge, Method}
+	return []Reason{FullStore, StoreTimeout, StoreError, NoRoom, BadSignature, BadRequest, TooLarge, Method, HeadersTooLarge}
 }
 
 // The receiver's metrics.
@@ -415,9 +423,7 @@ func (r *Receiver) count(route delivery.Route, hook, outcome string) {
 }
 
 func (r *Receiver) refused(w http.ResponseWriter, route delivery.Route, sender, hook string, reason Reason, err error) {
-	r.count(route, hook, "refused")
-	r.refusals.Inc([2]string{"route", string(route)}, [2]string{"hook", hook}, [2]string{"reason", string(reason)})
-	r.config.Logger.Warn(RefusedLine, "sender_id", sender, "route", route, "hook", hook, "reason", reason, "error", err)
+	r.record(route, sender, hook, reason, err)
 	status := http.StatusServiceUnavailable
 	switch reason {
 	case Method:
@@ -432,4 +438,19 @@ func (r *Receiver) refused(w http.ResponseWriter, route delivery.Route, sender, 
 		w.Header().Set("Retry-After", "1")
 	}
 	http.Error(w, "intake refused: "+string(reason), status)
+}
+
+// RefusedHeaders records net/http's 431 for a request line and headers above the public server's
+// bound (maxRequestHeaderBytes) or above net/http's 500 header values, which it answers before any
+// handler runs (Server): a refusal like each other, under the route its request line names,
+// NoRoute for any other path, and the hook "unverified".
+func (r *Receiver) RefusedHeaders(route delivery.Route) {
+	r.record(route, "", UnverifiedHook, HeadersTooLarge, fmt.Errorf("net/http refused its request line and headers: above %d bytes or 500 values", maxRequestHeaderBytes))
+}
+
+// record counts a refusal and writes its line.
+func (r *Receiver) record(route delivery.Route, sender, hook string, reason Reason, err error) {
+	r.count(route, hook, "refused")
+	r.refusals.Inc([2]string{"route", string(route)}, [2]string{"hook", hook}, [2]string{"reason", string(reason)})
+	r.config.Logger.Warn(RefusedLine, "sender_id", sender, "route", route, "hook", hook, "reason", reason, "error", err)
 }

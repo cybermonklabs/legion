@@ -9,15 +9,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/intake/receiver"
 	"github.com/stretchr/testify/require"
 )
 
 func TestTheReceiverBoundsTheRequestFromItsFirstByte(t *testing.T) {
 	// Not parallel: it distinguishes a 300 ms first-byte deadline from 500 ms at the handler.
-	server, address := openReceiverServer(t)
+	server, address := openReceiverServer(t, clock.Real())
 	served := newRouteRig(t, func(c *receiver.Config) { c.GitHubBound = 300 * time.Millisecond })
-	server.Ready(served.handler, func() bool { return true }, nil)
+	server.Ready(served.handler, served.receiver.RefusedHeaders, func() bool { return true }, nil)
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()

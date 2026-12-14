@@ -147,7 +147,7 @@ func open(parent context.Context, values receiver.Values, server *receiver.Serve
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	server.Ready(served.Handler(), conn.IsConnected, func() error {
+	server.Ready(served.Handler(), served.RefusedHeaders, conn.IsConnected, func() error {
 		closed := conn.StatusChanged(nats.CLOSED)
 		defer conn.RemoveStatusListener(closed)
 		if conn.IsClosed() {
