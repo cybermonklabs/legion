@@ -442,6 +442,8 @@ filegroup(
     srcs = [
         "lib/exec-env.sh",
         "lib/nats-host.sh",
+        "lib/pg-url.sh",
+        "lib/rig-banner.sh",
     ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
