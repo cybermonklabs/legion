@@ -1059,10 +1059,12 @@ export function createLegionTool(deps: {
         "Shared keys do not reuse sessions across roles. Unkeyed steps have agents of their own. " +
         "Each `needs` names another task's block as dispatch://<KEY>/artifact/plan-md#b-<id>. A task starts after each need " +
         "passes its own steps, from their joined work. That pass is not an attestation permitting merge. Independent tasks " +
-        "run at one time. Each task that no other task needs ends its work by itself: it runs its own retro, then its own merge " +
-        "where it has a pull request, and the issue's close waits for the last of them. A task another task needs merges with " +
-        "the task that needs it. If a task that ends by itself has no implementation step, its owner performs its retro with " +
-        "handoff_complete, plan_rating and plan_reason. A task with no explicit steps runs the project's default steps. Give the plan before the issue's " +
+        "run at one time. Each task that no other task needs ends its work by itself, merging where it has a pull request; " +
+        "the issue's close waits for the last of them. A run has one retro: its first eligible merge opens it beside the merger, " +
+        "or, if the last task has no pull request and no retro opened, beside the move to verifying. Later tasks open no " +
+        "second retro. If the task opening the retro has no implementation step, its owner performs it with " +
+        "handoff_complete, plan_rating and plan_reason. A task another task needs merges with the task that needs it. " +
+        "A task with no explicit steps runs the project's default steps. Give the plan before the issue's " +
         "work starts: a root's before its design gate opens, a child's before set_child_todo sets it todo. A later version that changes only " +
         "the text of a running task is taken: the task goes on at its step, and every later start of it reads the new text. The answer is the " +
         "plan Legion took, each task with its steps and its needs, and the tasks the version added. A task that runs carries `running`, a list of one entry: the act it stands at " +
@@ -1111,10 +1113,9 @@ export function createLegionTool(deps: {
         "sign-off of an issue you no longer own (ISSUE_NOT_OWNED, or ISSUE_OUTSIDE_TREE once it left your tree), one of a run of the " +
         "issue or of accepting that ended before Legion applied it (SIGNOFF_STALE_GENERATION, SIGNOFF_STALE_ENTRY: read the issue and " +
         "its evidence again), one in every other phase (SIGNOFF_OUTSIDE_ACCEPTING) and one on an issue in awaiting_children " +
-        "(WAITING_ON_CHILDREN, naming its open Dispatch children and the start it holds: no phase of a parent starts while an open " +
-        "child stands under it, and the parent goes back by itself once none is, to that start, a held test, review or acceptance " +
-        "as the first step after the implementer's that its task runs, testing on the default steps, unless its pull request merged " +
-        "during the wait); it also refuses it while an issue beneath it is still in the workflow and not in verifying " +
+        "(WAITING_ON_CHILDREN, naming its open Dispatch children and the start it holds). An open child can hold the parent's " +
+        "first start or a later start, but does not stop a phase already under way. The parent returns once its wait ends. " +
+        "It also refuses sign-off while an issue beneath it is still in the workflow and not in verifying " +
         "(SIGNOFF_CHILD_IN_WORKFLOW, naming each one), since a parent is accepted only once no issue beneath it is still in the " +
         "workflow and not in verifying. Parent acceptance requires its own qualifying evidence, with a tested base commit " +
         "proven to contain every needed child's merge. Follow the architect prompt's acceptance procedure for insufficient " +
@@ -1150,7 +1151,8 @@ export function createLegionTool(deps: {
         "when you are a child's architect (ISSUE_NOT_OWNED), the tree root (CHILD_REQUIRED), a done child (CHILD_DONE: " +
         "rerun_child runs a done child again), a child under a done ancestor (PARENT_CLOSED: a person or the controller " +
         "reopens that ancestor first), a child whose parent the daemon has not recorded in the tree (PARENT_NOT_RECORDED: " +
-        "call set_child_todo on that parent first, then on the child), and a child of another Dispatch project " +
+        "call set_child_todo on that parent first, then on the child), a child recorded in another tree that cannot be adopted " +
+        "(CHILD_IN_OTHER_TREE), a recorded root that cannot join your tree (CHILD_NOT_ADOPTABLE, naming why), and a child of another Dispatch project " +
         "(ISSUE_OF_ANOTHER_PROJECT, naming both projects). A child that moved in Dispatch after the daemon read it is refused " +
         "(ISSUE_CHANGED): read the child again and call set_child_todo again. " +
         "rerun_child (issue) runs a child out of the workflow at done again; it is refused for a running child " +

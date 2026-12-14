@@ -143,9 +143,7 @@ Apps' installations on it, its name and default branch, and Dispatch's webhook A
   A reason that reads `the <role> App's installation on <owner>/<repo> could not be read: …` is
   GitHub not answering, not a missing App: the daemon reads it again on the same backoff. An issue
   handed to Legion on such a repository has nothing said on it, and the daemon recovers it from
-  Dispatch's listing once GitHub answers, with nothing to move. A `child-release-stalled` notice
-  that names such a repository says which parent to release first: the recovery records no child
-  under a parent that is not `todo`.
+  Dispatch's listing once GitHub answers, with nothing to move.
 - **A launch on an issue that names no repository.** `<KEY> names no repository: set the
   repository of <KEY>, or the default repository of project <PROJECT>, in Dispatch`. A claim an
   operator starts on an issue the workflow does not record works the repository Dispatch resolves

@@ -2285,11 +2285,11 @@ legion merge-history-report --config <legion.yaml> --project <PROJECT> --repo <o
 Each issue is in one class, which the command derives from the rows at each run, and which no row stores:
 
 - `ANSWERED`: a row proves the merge.
-  It is the issue's merge snapshot, its pull request row in state `merged` into a base that is not another issue's branch, or a production check of a pull request other than 0 that the record does not hold as another issue's or as a merge into another issue's branch.
-  A merge into another issue's branch is not the issue's merge.
+  It is the issue's merge snapshot, its merged pull request row whose base is not another issue's branch, its task's own merge into an ancestor issue's branch, or a production check of a pull request other than 0 that the record does not hold as another issue's or as a merge into another issue's branch.
+  A merge into another issue's branch that is not an own merge into an ancestor is not the issue's merge.
 
 - `PARTIAL`: rows name the issue, and none proves a merge.
-  They are a pull request row that did not merge or that merged into another issue's branch, a clock that a clear kept, a production check of pull request 0, or a production check of another issue's pull request, such as the merge that carried a stacked change to the default branch.
+  They are a pull request row that did not merge or that merged into another issue's branch without counting as its own merge, a clock that a clear kept, a production check of pull request 0, or a production check of another issue's pull request, such as the merge that carried a stacked change to the default branch.
   Where the record keeps neither the pull request's row nor its clock, it cannot tell whose pull request a check names, and the check counts as `ANSWERED`.
 
 - `NONE`: no row bears on the merge.
@@ -2353,6 +2353,11 @@ the release before it reads `max(version)` uncast, so a deployment that skips it
 A daemon of a release before migration `0058_catch_up_cursor` that runs on a database a later release has migrated applies Dispatch's events without moving any issue's catch-up cursor (`issues.caught_up_seq`).
 Before a later release starts on that database again, every cursor has to be null, or its boot catch-up replays the events the earlier daemon already applied;
 the way back of `0058_catch_up_cursor`, the last paragraph of its header, sets them so, and a catch-up from a null cursor replays nothing and sets the cursor to the issue's latest event on Dispatch (the header says why).
+
+Before a project moves to the release that deletes linger and child promotion, its Dispatch must serve with `DISPATCH_PARENT_STATUS_RULE=on`.
+Without that rule, a closed root can leave open children that `set_child_todo` and `rerun_child` refuse with `PARENT_CLOSED`.
+Enable the rule in the project-wide deployment change.
+Its one-time boot repair reopens each necessary ancestor in place and keeps parent links, so it strands no child.
 
 ### The ways back a rollback runs
 
@@ -10086,13 +10091,13 @@ Four gates hold the project's work:
 - no task leaves for a role but the controller, so a task that a claim holds stays with that claim, the retry of a turn that a provider refused included (`sendPending`, `internal/supervise/delivery.go`);
 
 - no outbox row that launches a role, hands it a task or a message, or starts or ends a production check's look is claimable (`pauseHolds`, `internal/record/outbox.go`).
-  These are the `supervise` rows whose op is `start`, and the rows of the kinds `notice`, `phase_ended`, `hook_prompt`, `cap_prompt` (a kept prompt to an agent of a task, the review round cap's among them), `role_message`, `update_ask`, `merge_forward`, `merge_queue_removal`, `check_wake`, `check_look` and `check_bound`.
+  These are the `supervise` rows whose op is `start`, and the rows of the kinds `notice`, `hook_prompt`, `cap_prompt` (a kept prompt to an agent of a task, the review round cap's among them), `role_message`, `update_ask`, `merge_forward`, `merge_queue_removal`, `check_wake`, `check_look` and `check_bound`.
   A held row takes no lease, so it keeps its place and spends no retry.
 
 **What still runs.**
 The pause never stops the controller, and it holds none of the controller's tasks, notices or ticks: the controller is the session that resumes the project and answers people meanwhile.
 Under `controller: operator` the daemon holds no controller claim, so nothing of this changes there.
-Every outbox row outside the list above runs as before: a stop (a `supervise` row of any other op, `issue_suspend`, `issue_release`), the take-back of a stopped phase's task (a `supervise` row whose op is `retire_task`), a write to Dispatch (a status, a message, the published gate steps), every other row the list does not name, the Dispatch reads `pending_basis_seed` and `reparent_seed` among them, and each row of another project on the same database.
+Every outbox row outside the list above runs as before: a stop (a `supervise` row of any other op, `issue_suspend`, `issue_release`), a write to Dispatch (a status, a message, the published gate steps), every other row the list does not name, the Dispatch reads `pending_basis_seed` and `reparent_seed` among them, and each row of another project on the same database.
 The reconcile of a tree's news of its approved design (`design_changes`) is such a row: it reads Dispatch and records what changed, and it tells a role only by a news-only start, a `start` row that waits with the other held rows.
 The entry sweep's backstop for that news queues no reconcile while the project is paused, and its first tick after the resume queues one for each tree still owed news (`queueOwedDesignNews`, `internal/daemon/design_news.go`).
 The workflow still records what happens.

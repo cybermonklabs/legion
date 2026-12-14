@@ -2363,8 +2363,8 @@ What the two processes share, and what each keeps to itself:
 - The parent status fix runs once per database, at boot, before the server listens.
   With `DISPATCH_PARENT_STATUS_RULE=on`, the boot runs it after every caller of the lease pool has reserved its connection, and before it starts the events outbox, any background loop or the HTTP listener (`api.RunParentStatusFixAtBoot`, `cmd/dispatch/startup_application.go`).
   So the process takes no write, and no loop writes, until the fix ends.
-  One process takes the lease `parent-status-fix` and runs the fix: it unlinks each open issue from its `done` parent, then moves each not-started ancestor of an issue in work to `in_progress`, the highest first.
-  Each change is one write through the `PATCH`'s write core with the rule on, as Dispatch's system actor (`parent-status-rule`), with a comment on the issue it changes.
+  One process takes the lease `parent-status-fix` and runs the fix: it reopens each necessary ancestor in place and keeps every parent link. A `done` ancestor of an open issue is reopened — to `in_progress` where an in-work issue sits under it, else to `backlog` — and a not-started ancestor of an in-work issue is moved to `in_progress`, the highest first. It unlinks no issue, closes none and promotes none to a root; an issue with no open issue under it keeps `done`.
+  Each change is one write through the `PATCH`'s write core with the rule on, as Dispatch's system actor (`parent-status-rule`), with a comment on the issue it changes, and a reopen of a `done` issue also clears `closed_at`.
   That process then writes the record of the fix, the one row of `parent_status_fix` (Database migrations, below).
   A process that finds the lease held waits for the record: it reads the record again every second, logs `msg="dispatch: the boot waits for the parent status fix, which another process runs under its lease"` at INFO every 15 seconds, and serves only once the record is there.
   A boot that finds the record runs nothing, also after the setting was off for a time, so turning the setting off and on again runs no second fix.
@@ -5352,7 +5352,7 @@ it drops the trigger, its function and `issue_role_session_holders`, leaves `iss
 Migration `20261120131444_parent_status_fix` creates `parent_status_fix`, the record that the one-time parent status fix ran on this database (Running more than one process, above).
 It holds one row at most: `id` is always true, which its primary key and its check hold it to.
 `ran_at` is when the fix wrote the row, by the database's clock.
-`unlinked` counts the issues that the fix unlinked from a `done` parent, and `moved` counts the issues that it moved to `in_progress`.
+The fix unlinks no issue, so `unlinked` is always 0, and `moved` counts the ancestors the fix reopened or moved to `in_progress`.
 With `DISPATCH_PARENT_STATUS_RULE` on, the process that runs the fix writes the row after the fix's last change commits, and every process serves only once the row is there (`api.RunParentStatusFixAtBoot`).
 A boot that finds the row runs no fix, also after the setting was off for a time.
 A new table: nothing existing is read, locked or rewritten, and the previous release neither reads nor writes it.

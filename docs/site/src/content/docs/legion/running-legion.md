@@ -231,10 +231,10 @@ attempts. Here is what those reads apply and what still needs a webhook or a sep
   A merged answer ends that reader without a head follow, mergeability fact or review read.
   The merge-queue read and the read of linked pull requests also record merges.
   The task's start and handoff reads still apply no close without merging; that close needs its webhook.
-  A merge into a non-default branch that the daemon records as the head of another Legion
-  issue's pull request in the same project and repository closes nothing and tells the
-  architect above a child, or the root's own architect, `pr-merged-into-base`. A merge into
-  any other branch moves an issue waiting on it in `merging` to `verifying` once no other pull
+  A task's own merge into an ancestor issue's branch counts as its merge; its production check
+  waits for that branch's merge. A merge into another issue's branch that is not an ancestor
+  closes nothing and tells the architect above a child, or the root's own architect,
+  `pr-merged-into-base`. A merge into any other branch moves an issue waiting on it in `merging` to `verifying` once no other pull
   request of the issue holds its close, where its close waits for its checks and for the issues
   beneath it ([the close](/legion/legion/concepts/#the-close)), and tells the architect
   `pr-merged` if the issue is not yet waiting on the merge, or `pr-holds-close` for each pull
@@ -245,8 +245,8 @@ attempts. Here is what those reads apply and what still needs a webhook or a sep
   the task's branch on GitHub again, judges the wait of the merge again, and tells
   `pr-closed-unmerged` only where that read finds none open that holds the close and no merge
   moves the issue on.
-  The merge of the pull request of the task that merges closes each other task's open pull
-  request, with the comment `Merged in #<n>.`. A close of such a pull request after that merge
+  The merge of the pull request of the task that merges closes the open pull requests of the
+  tasks it needs, with the comment `Merged in #<n>.`. A close of such a pull request after that merge
   tells the architect nothing and reads no branch, since the work it holds merged.
   The daemon records whether the base is another issue's branch when it records the merge, so
   a later run of the base issue does not change that decision.
