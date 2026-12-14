@@ -721,6 +721,9 @@ type receiptState struct {
 	words        map[string]float64
 	unattributed []string
 	tapProblems  []string
+	// tapReason is the one reason every open set and value the taps' loss leaves incomplete
+	// shares, "" where the taps are complete: a run has thousands of relay ends.
+	tapReason string
 }
 
 // newReceiptState reads the receipts of in.
@@ -801,6 +804,7 @@ func newReceiptState(in ReceiptsInput) *receiptState {
 	if n := in.Taps.SequenceGaps; n > 0 {
 		st.tapProblems = append(st.tapProblems, fmt.Sprintf("%d gaps in the consumer sequences the delivery tap took", n))
 	}
+	st.tapReason = tapIncompleteReason(st.tapProblems)
 	return st
 }
 
@@ -860,18 +864,27 @@ func (st *receiptState) openSet(kind, instance string, relay *string, at time.Ti
 		o.Completed += completed
 	}
 	o.Lower, o.Upper = float64(o.OpenForCertain), float64(o.OpenForCertain+o.Unsure)
-	o.Verdict, o.Reason = judgeOpenSet(o, st.tapProblems)
+	o.Verdict, o.Reason = judgeOpenSet(o, st.tapReason)
 	return o
 }
 
-// judgeOpenSet is o's verdict from its values: incomplete where the taps lost a message, else its
-// program value held to its bounds, each end within 1%.
-func judgeOpenSet(o OpenSet, tapProblems []string) (RowVerdict, string) {
-	if len(tapProblems) > 0 {
-		return RowIncomplete, "the taps are incomplete: " + strings.Join(tapProblems, "; ")
+// judgeOpenSet is o's verdict from its values: incomplete, for tapReason, where the taps lost a
+// message, else its program value held to its bounds, each end within 1%.
+func judgeOpenSet(o OpenSet, tapReason string) (RowVerdict, string) {
+	if tapReason != "" {
+		return RowIncomplete, tapReason
 	}
 	j := JudgeSeries(SeriesEvidence{Class: ClassOpenGaugeBound, Program: o.ProgramValue, Lower: new(o.Lower), Upper: new(o.Upper)})
 	return j.Verdict, j.Reason
+}
+
+// tapIncompleteReason is the reason the taps' problems leave a value incomplete, "" where there
+// is none.
+func tapIncompleteReason(problems []string) string {
+	if len(problems) == 0 {
+		return ""
+	}
+	return "the taps are incomplete: " + strings.Join(problems, "; ")
 }
 
 // endOpenSets is the open set of each relay's end record that keep takes, each relay a kill ended
@@ -909,8 +922,8 @@ type joinedAck struct {
 // joinSessionAcks joins each acknowledgement to the delivery whose acknowledgement subject it
 // answers, and to the relay of its session live, among records, in the delivery's listener at the
 // delivery's time. An acknowledgement with no pulled delivery seen, or no relay live then, is a
-// loss of the taps' record (ErrTapIncomplete), named in the error beside the acknowledgements that
-// joined.
+// loss of the taps' record (ErrTapIncomplete): the error beside the acknowledgements that joined
+// names the first eight and counts the rest.
 func joinSessionAcks(acks []ReceiptAck, deliveries []PulledDelivery, records []RelayRecord) ([]joinedAck, error) {
 	return joinAcks(acks, deliveries, buildRelays(records, nil))
 }
@@ -936,7 +949,7 @@ func joinAcks(acks []ReceiptAck, deliveries []PulledDelivery, relays relayIndex)
 		}
 		joined = append(joined, joinedAck{ReceiptAck: a, Instance: d.Listener.InstanceID, RelayID: rel.id()})
 	}
-	return joined, errors.Join(problems...)
+	return joined, firstProblems(problems)
 }
 
 // receiptShareControl is a planted control whose fault shows only once a share of the receipts
@@ -1045,8 +1058,7 @@ func BuildReceipts(in ReceiptsInput) ReceiptsComparison {
 		o := st.openSet(openAtScrape, "", nil, in.FinalScrapeAt, st.liveRelays("", in.FinalScrapeAt), nil)
 		gauge.Lower, gauge.Upper = new(o.Lower), new(o.Upper)
 	}
-	if len(st.tapProblems) > 0 {
-		why := "the taps are incomplete: " + strings.Join(st.tapProblems, "; ")
+	if why := st.tapReason; why != "" {
 		incompleteValue(harness[openEndSeries], why)
 		incompleteValue(&gauge, why)
 	}
@@ -1450,10 +1462,10 @@ func readForgetCase(rec *ComparisonRecord) ClauseVerdict {
 	for _, p := range fc.Problems {
 		parts = append(parts, ClauseVerdict{ID: id, Status: ClauseFail, Detail: p})
 	}
-	ended := false
+	ended, tapReason := false, tapIncompleteReason(r.Tap.Problems)
 	for _, o := range fc.OpenSets {
 		ended = ended || o.Kind == openAtRelayEnd
-		verdict, reason := judgeOpenSet(o, r.Tap.Problems)
+		verdict, reason := judgeOpenSet(o, tapReason)
 		status, _ := rowStatus(verdict)
 		parts = append(parts, ClauseVerdict{ID: id, Status: status, Detail: fmt.Sprintf("the %s at %s: %s", o.Kind, o.At.Format(time.RFC3339Nano), reason)})
 	}

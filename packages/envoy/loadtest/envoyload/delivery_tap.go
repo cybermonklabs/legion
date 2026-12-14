@@ -74,7 +74,7 @@ func ObservePulledDeliveries(lifetimes *ProgramLifetimes, replies []ReplyObserva
 		}
 	}
 	if len(problems) > 0 {
-		return nil, fmt.Errorf("envoyload: the delivery tap: %w", errors.Join(problems...))
+		return nil, fmt.Errorf("envoyload: the delivery tap: %w", firstProblems(problems))
 	}
 	listeners := map[string]ProgramLifetime{}
 	for _, g := range lifetimes.Generations() {
@@ -118,9 +118,20 @@ func ObservePulledDeliveries(lifetimes *ProgramLifetimes, replies []ReplyObserva
 		problems = consumerSequenceGaps(deliveries)
 	}
 	if len(problems) > 0 {
-		return nil, fmt.Errorf("envoyload: the delivery tap: %w", errors.Join(problems...))
+		return nil, fmt.Errorf("envoyload: the delivery tap: %w", firstProblems(problems))
 	}
 	return deliveries, nil
+}
+
+// firstProblems joins the first eight of problems and counts the rest. A tap that misses part of
+// a run's thousands of messages fails each the same way, and every record that cites the joined
+// error keeps its own copy of it.
+func firstProblems(problems []error) error {
+	const most = 8
+	if len(problems) <= most {
+		return errors.Join(problems...)
+	}
+	return errors.Join(append(slices.Clip(problems[:most]), fmt.Errorf("and %d more", len(problems)-most))...)
 }
 
 // consumerSequenceGaps finds each consumer generation whose deliveries the tap did not take whole

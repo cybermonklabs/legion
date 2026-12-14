@@ -117,6 +117,12 @@ func TestTheDeliveryTapGivesEachPulledDeliveryItsListenerAndGeneration(t *testin
 		if _, err := ObservePulledDeliveries(lifetimes, untimed, advisories, time.Second); !errors.Is(err, ErrDeliveryUnplaced) || !strings.Contains(err.Error(), "no time it was taken") {
 			t.Errorf("%s: the deliveries with no time were placed with %v, want each refused", row.dir, err)
 		}
+		// Thousands of refusals name the first few and count the rest, so the error each record
+		// cites stays one size however many deliveries the tap could not place.
+		if _, err := ObservePulledDeliveries(lifetimes, slices.Repeat(untimed, 50), advisories, time.Second); !errors.Is(err, ErrDeliveryUnplaced) ||
+			strings.Count(err.Error(), "no time it was taken") != 8 || !strings.Contains(err.Error(), fmt.Sprintf("and %d more", 50*len(deliveries)-8)) {
+			t.Errorf("%s: %d deliveries with no time were placed with %v, want the first 8 named and the rest counted", row.dir, 50*len(deliveries), err)
+		}
 		// A delivery the tap missed leaves a hole in its consumer's sequences: on servers 1 and 2,
 		// capture_maxdeliver's second delivery (consumer sequence 2) without its first.
 		if len(deliveries) == 4 {

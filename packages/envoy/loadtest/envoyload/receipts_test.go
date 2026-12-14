@@ -947,6 +947,11 @@ func TestTheAckTapJoinsEachSessionAckToItsRelay(t *testing.T) {
 	if _, err := joinSessionAcks(in.Acks, unseen, in.Records); !errors.Is(err, ErrTapIncomplete) || !strings.Contains(err.Error(), "s-cap-ack-done") {
 		t.Errorf("an acknowledgement with no pulled delivery seen joins with %v, want it incomplete and named", err)
 	}
+	many := slices.Repeat(in.Acks, 50)
+	if _, err := joinSessionAcks(many, nil, in.Records); !errors.Is(err, ErrTapIncomplete) ||
+		strings.Count(err.Error(), "joins no pulled delivery") != 8 || !strings.Contains(err.Error(), fmt.Sprintf("and %d more", len(many)-8)) {
+		t.Errorf("%d acknowledgements with no pulled delivery join with %v, want the first 8 named and the rest counted", len(many), err)
+	}
 }
 
 // TestOpenReceiptsLieBetweenTheirSets holds the state table "Open receipts" (H10, "Open
