@@ -4,8 +4,8 @@ usage: python3 mutate.py <copy> no-owning-notice|no-owning-mode
 
 no-owning-notice takes the owning-the-work message out of the daemon's workflow: the line of
 designApproved that adds it to the design-approved notice's reason
-(packages/daemon/internal/workflow/gate.go), and the line of resumeTaskFor that adds it to the resume
-task (packages/daemon/internal/workflow/awaiting_reconcile.go).
+(packages/daemon/internal/workflow/approval.go), and the line of resumeTaskFor that adds it to the
+resume task (packages/daemon/internal/workflow/awaiting_reconcile.go).
 
 no-owning-mode takes the owning-the-work mode out of the architect's role texts
 (packages/daemon/internal/prompts/roles/): from architect.md the paragraph that says the architect
@@ -62,7 +62,7 @@ def drop_sentences(text):
 
 MUTATIONS = {
     "no-owning-notice": [
-        (f"{WORKFLOW}/gate.go", lambda t: drop_lines(t, r"^\s*notice\.Reason = strings\.TrimSpace\(notice\.Reason \+ \" \" \+ ownsTheWork\)")),
+        (f"{WORKFLOW}/approval.go", lambda t: drop_lines(t, r"^\s*notice\.Reason = strings\.TrimSpace\(notice\.Reason \+ \" \" \+ ownsTheWork\)")),
         (f"{WORKFLOW}/awaiting_reconcile.go", lambda t: drop_lines(t, r"^\s*task \+= \" \" \+ ownsTheWork")),
     ],
     "no-owning-mode": [

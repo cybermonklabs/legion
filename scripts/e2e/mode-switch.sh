@@ -9,11 +9,12 @@
 # The daemon runs on the rig (packages/daemon/internal/daemon/RIG.md),
 # with a scratch Dispatch whose person signs in through dev-oidc-issuer. The driver,
 # TestTheArchitectIsToldWhenItOwnsTheWorkLive (packages/daemon/internal/daemon/mode_switch_live_test.go),
-# registers one root's spec gate and has the person approve that version, and keeps the
-# design-approved notice the root's architect receives; has a second root wait on the person and
-# the person approve, and keeps the resume task that stands for the notice; and keeps the composed
-# prompt of the child architect the daemon launches under the first root. The architects' acts are
-# the driver's script on the stand-in in every run, since every text the run keeps is the daemon's.
+# has one root's architect give its plan and the person approve that root's spec, and keeps the
+# design-approved notice the root's architect receives; has a second root's architect, which gives
+# no plan, ask the person a question so the root waits on them, and the person approve its spec,
+# and keeps the resume task that stands for the notice; and keeps the composed prompt of the child
+# architect the daemon launches under the first root. The architects' acts are the driver's script
+# on the stand-in in every run, since every text the run keeps is the daemon's.
 # No model reads a kept text: design-approved-notice.txt (and design-approved-notice.json, as the
 # listener stored it), resume-task.txt and child-architect-prompt.md in the evidence directory are
 # for the person or agent who runs the check to read.

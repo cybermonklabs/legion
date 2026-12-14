@@ -19,9 +19,9 @@ Its person signs in through `dev-oidc-issuer`, and every act of theirs carries t
 
 The run keeps each text whole:
 
-- `design-approved-notice.txt`, the notice's reason, and `design-approved-notice.json`, the envelope as the listener stored it, after the person approves the first root's registered spec.
+- `design-approved-notice.txt`, the notice's reason, and `design-approved-notice.json`, the envelope as the listener stored it, after the first root's architect gives its plan and the person approves that root's spec.
 
-- `resume-task.txt`, the task that stands for the notice after a person approves the second root's spec while that root waits on them.
+- `resume-task.txt`, the task that stands for the notice after a person approves the second root's spec while that root, whose architect gave no plan and asked them a question, waits on them.
 
 - `child-architect-prompt.md`, the child architect's composed prompt after the first root releases it.
 

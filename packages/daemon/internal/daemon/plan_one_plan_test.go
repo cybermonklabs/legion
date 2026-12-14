@@ -27,8 +27,9 @@ import (
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-// defaultText is Legion's text of the task default, where its owner gave none.
-const defaultText = "The project's default steps."
+// firstText is the text of the block default in version 1 of plan.md, which an issue's owner gives
+// to complete the issue's design (givesDefault).
+const firstText = "Owner text zero"
 
 // elementTexts are the texts of the planner's task blocks t1, t2 and t3 (plannerTasks). No start
 // task of the task they stand under holds any of them.
@@ -226,19 +227,26 @@ func (r *ownerStepsRig) holdsPlan(after, artifact, owner string, want plannersPl
 	}
 }
 
-// openGateAt is a person approving the walk's issue's spec at version and its architect
-// registering that version (register_gate), which opens the issue's gate. The issue's first step
-// must then be first.
-func (r *ownerStepsRig) openGateAt(version int, first phase.Phase) {
+// givesDefault is the owner of the walk's issue giving version 1 of plan.md, whose one block,
+// default, names no steps and holds firstText (register_plan), which completes the issue's design,
+// and the start of the issue's first step (openGate), which must be first. It answers plan.md's id.
+func (r *ownerStepsRig) givesDefault(first phase.Phase) string {
 	r.t.Helper()
-	spec := r.specs[r.key]
-	r.person(http.MethodPost, "/api/v1/artifacts/"+spec+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
-	status, body := r.d.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
-		"grantId": r.worker(claim.RoleArchitect).grant(), "issue": r.key, "artifactId": spec, "version": version}, false)
-	if status != http.StatusOK {
-		r.t.Fatalf("register_gate of %s's spec version %d = %d %s, want 200", r.key, version, status, body)
+	doc := r.document("plan.md", textPlan("default", "", firstText))
+	if status, body := r.registerPlan(doc, 1); status != http.StatusOK {
+		r.t.Fatalf("register_plan of %s's plan.md version 1 = %d %s, want 200", r.key, status, body)
 	}
-	r.waitPhase(first)
+	r.openGate(first)
+	return doc
+}
+
+// replace is a write of markdown as plan.md over the document doc, which Dispatch must store as
+// version want of doc.
+func (r *ownerStepsRig) replace(doc, markdown string, want int) {
+	r.t.Helper()
+	if written := r.upload("plan.md", markdown, r.live(doc).Token); written.id != doc || written.version != want {
+		r.t.Fatalf("the write of plan.md over %s stored %+v, want version %d of %s", doc, written, want, doc)
+	}
 }
 
 // threeRequirements is a spec part marking three requirements, r1, r2 and r3.
@@ -246,21 +254,16 @@ const threeRequirements = "\n:::requirement{#r1}\nThe reader reads the input.\n:
 	":::requirement{#r2}\nThe writer writes the output.\n:::\n\n" +
 	":::requirement{#r3}\nThe reader and the writer run as one.\n:::\n"
 
-// plannerTasks is a planner's plan.md on issue key of the default steps: a heading and three task
-// blocks t1, t2 and t3. Each serves one requirement of the spec (threeRequirements), and the
-// second needs the first and the third the second. Where text is not empty, the plan opens with
-// the block default, whose text is text, and each block that under names stands under default by
-// parent. Where text is empty, the plan holds no default and each block stands at the top.
+// plannerTasks is a planner's plan.md on issue key of the default steps: a heading, the block
+// default, whose text is text, and three task blocks t1, t2 and t3. Each serves one requirement of
+// the spec (threeRequirements), and the second needs the first and the third the second. Each
+// block that under names stands under default by parent, and every other block stands at the top.
 func plannerTasks(key, text string, under ...string) string {
 	spec := "dispatch://" + key + "/spec#b-"
 	document := "dispatch://" + key + "/artifact/plan-md#b-"
-	markdown := "# Plan\n\n"
-	if text != "" {
-		markdown += textPlan("default", "", text) + "\n"
-	}
 	block := func(id, needs, serves, body string) string {
 		attributes := "#" + id
-		if text != "" && slices.Contains(under, id) {
+		if slices.Contains(under, id) {
 			attributes += ` parent="` + document + `default"`
 		}
 		if needs != "" {
@@ -268,7 +271,7 @@ func plannerTasks(key, text string, under ...string) string {
 		}
 		return ":::plan_task{" + attributes + ` serves="` + spec + serves + "\"}\n" + body + "\n:::\n"
 	}
-	return markdown + block("t1", "", "r1", "Build the reader.") + "\n" +
+	return "# Plan\n\n" + textPlan("default", "", text) + "\n" + block("t1", "", "r1", "Build the reader.") + "\n" +
 		block("t2", "t1", "r2", "Build the writer. Write each record once.") + "\n" +
 		block("t3", "t2", "r3", "Join the two.")
 }
@@ -364,37 +367,39 @@ func (r *ownerStepsRig) standsAsItWas(after, task, before string) {
 
 // The one plan of an issue, through the whole daemon over a real Dispatch of this tree. Five
 // issues are walked. C, D, E and F run on a project whose default steps start with the planner,
-// and G on one whose default steps name no planner.
+// and G on one whose default steps name no planner. Each issue's owner gives version 1 of its
+// plan.md before its first step, which completes its design.
 //
-// Issue C runs the project's default steps. Its planner writes plan.md with the block default and
-// three task blocks under it by parent. The three have needs and serves, and a comment is anchored
-// on t2. The plan review approves that version. While the implementer works, the owner gives a
-// version that changes only the text of default, and while the tester works a second one. Each
-// answer is 200 and names default, the one task, running at its step. The task keeps its state,
-// its place and its counts, and the daemon stores no other task and starts no other step. The
-// planner's part of plan.md reads as the planner left it: the same blocks, ids, texts, serves,
-// needs and tokens, the comment anchored, the approval of version 1, and one plan task for each
-// requirement. The planner then writes a version that changes t2, and the owner gives it. It
-// changes no task. The planner writes a newer version that takes t3's parent away, which Legion
-// refuses, and the owner gives the version before it again. Legion reads each parent at that
-// version and finds the one task default. Each later start task holds the owner's newest text and
-// no planner's text.
+// Issue C runs the project's default steps. Its owner gives plan.md with the one block default,
+// which names no steps, and its planner writes version 2 with default and three task blocks under
+// it by parent. The three have needs and serves, and a comment is anchored on t2. The plan review
+// approves version 2. While the implementer works, the owner gives a version that changes only the
+// text of default, and while the tester works a second one. Each answer is 200 and names default,
+// the one task, running at its step. The task keeps its state, its place and its counts, and the
+// daemon stores no other task and starts no other step. The planner's part of plan.md reads as the
+// planner left it: the same blocks, ids, texts, serves, needs and tokens, the comment anchored, the
+// approval of version 2, and one plan task for each requirement. The planner then writes a version
+// that changes t2, and the owner gives it. It changes no task. The planner writes a newer version
+// that takes t3's parent away, which Legion refuses, and the owner gives the version before it
+// again. Legion reads each parent at that version and finds the one task default. Each later start
+// task holds the owner's newest text and no planner's text.
 //
 // Issue D runs an owner's plan whose task a names the planner as a step. The planner writes two
 // task blocks under a. While the implementer works, the owner gives a version that changes only
 // a's text. The answer is 200, task a goes on at its step, and the planner's blocks stay as they
 // were.
 //
-// Issue E runs the default steps, and its planner's three blocks stand at the top of plan.md with
-// no block default. The owner's version adds default and gives each block the parent default. The
-// answer is 200, the three blocks keep their ids, and Legion carries out the one task default.
+// Issue E runs the default steps. Its owner gives plan.md with the one block default, and its
+// planner writes version 2, which keeps default and adds its three blocks at the top of plan.md.
+// The owner's version 3 gives each block the parent default. The answer is 200, the three blocks
+// keep their ids, and Legion carries out the one task default.
 //
 // Issue F is as E, but the owner's version leaves t1 at the top. Legion refuses it, each reason
 // naming default and t1 and neither block under default, and records nothing.
 //
-// Issue G runs default steps that name no planner and has no plan.md. While the implementer works,
-// the owner writes plan.md with the one block default and gives it. The answer is 200, and the
-// reviewer's start task holds the owner's text.
+// Issue G runs default steps that name no planner. Its owner gives plan.md with the one block
+// default, and while the implementer works it gives version 2, which changes only the text of
+// default. The answer is 200, and the reviewer's start task holds the owner's new text.
 func TestOnePlanHoldsTheOwnersTextAndThePlannersBlocks(t *testing.T) {
 	t.Parallel()
 	t.Run("default steps with a planner", func(t *testing.T) {
@@ -410,7 +415,7 @@ func TestOnePlanHoldsTheOwnersTextAndThePlannersBlocks(t *testing.T) {
 	t.Run("default steps with no planner", func(t *testing.T) {
 		r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1,
 			config.Project{DefaultSteps: []planwords.Step{{Role: "implementer"}, {Role: "reviewer"}}})
-		r.ownerWritesThePlan()
+		r.ownerChangesTheText()
 	})
 }
 
@@ -420,43 +425,43 @@ func (r *ownerStepsRig) ownersTextOverThePlannersBlocks() {
 	t.Helper()
 	const cOne, cTwo = "Owner text one", "Owner text two"
 	r.editPlan(r.specs[r.key], map[string]any{"op": "insert", "after": "end", "markdown": threeRequirements}, 2)
-	r.openGateAt(2, phase.Planning)
+	doc := r.givesDefault(phase.Planning)
 	planner := r.worker(claim.RolePlanner)
-	holdsOwnersText(t, "planner", takeText(planner), defaultText, cOne)
-	doc := r.upload("plan.md", plannerTasks(r.key, defaultText, "t1", "t2", "t3"), "").id
+	holdsOwnersText(t, "planner", takeText(planner), firstText, cOne)
+	r.replace(doc, plannerTasks(r.key, firstText, "t1", "t2", "t3"), 2)
 	r.person(http.MethodPost, "/api/v1/issues/"+r.key+"/comments", map[string]any{
 		"body": "The writer needs the reader's format.", "anchor": map[string]any{"artifact": doc, "quote": "Build the writer."}}, http.StatusCreated, nil)
-	r.planReview(doc, 1)
+	r.planReview(doc, 2)
 	approved := r.readPlan(doc, "default")
 	if !slices.Equal(approved.tasks, []string{"t1", "t2", "t3"}) || len(approved.comments) != 1 || !strings.HasSuffix(approved.comments[0], "orphaned false") ||
-		!maps.Equal(approved.served, map[string]int{"r1": 1, "r2": 1, "r3": 1}) || approved.approved != 1 {
-		t.Fatalf("the planner's approved plan.md reads %+v, want t1, t2 and t3, one anchored comment, one plan task for each requirement and the review's approval of version 1", approved)
+		!maps.Equal(approved.served, map[string]int{"r1": 1, "r2": 1, "r3": 1}) || approved.approved != 2 {
+		t.Fatalf("the planner's approved plan.md reads %+v, want t1, t2 and t3, one anchored comment, one plan task for each requirement and the review's approval of version 2", approved)
 	}
 	r.finish(planner, "plan", api.HandoffCompleteRequest{Summary: "planned"}, phase.Implementing)
 	implementer := r.worker(claim.RoleImplementer)
-	holdsOwnersText(t, "implementer", takeText(implementer), defaultText, cOne)
+	holdsOwnersText(t, "implementer", takeText(implementer), firstText, cOne)
 
 	before := r.taskRow("default")
-	r.editPlan(doc, map[string]any{"op": "replace", "find": defaultText, "with": cOne}, 2)
-	r.takesOne(doc, 2, "default", stepAt(2, claim.RoleImplementer))
-	r.standsAsItWas("the owner's first version", "default", before)
-	r.holdsPlan("the owner's first version", doc, "default", approved)
+	r.editPlan(doc, map[string]any{"op": "replace", "find": firstText, "with": cOne}, 3)
+	r.takesOne(doc, 3, "default", stepAt(2, claim.RoleImplementer))
+	r.standsAsItWas("the owner's version 3", "default", before)
+	r.holdsPlan("the owner's version 3", doc, "default", approved)
 	if !r.github.opened(r.number) {
 		r.github.open("legion/"+r.key, r.number)
 	}
 	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Testing)
 	tester := r.worker(claim.RoleTester)
-	holdsOwnersText(t, "tester", takeText(tester), cOne, append([]string{defaultText}, elementTexts...)...)
+	holdsOwnersText(t, "tester", takeText(tester), cOne, append([]string{firstText}, elementTexts...)...)
 
 	before = r.taskRow("default")
-	r.editPlan(doc, map[string]any{"op": "replace", "find": cOne, "with": cTwo}, 3)
-	r.takesOne(doc, 3, "default", stepAt(3, claim.RoleTester))
-	r.standsAsItWas("the owner's second version", "default", before)
-	r.holdsPlan("the owner's second version", doc, "default", approved)
-
-	// The planner's version 4 changes t2, and the owner gives it.
-	r.editPlan(doc, map[string]any{"op": "replace", "find": "Write each record once.", "with": "Write each record once, and log it."}, 4)
+	r.editPlan(doc, map[string]any{"op": "replace", "find": cOne, "with": cTwo}, 4)
 	r.takesOne(doc, 4, "default", stepAt(3, claim.RoleTester))
+	r.standsAsItWas("the owner's version 4", "default", before)
+	r.holdsPlan("the owner's version 4", doc, "default", approved)
+
+	// The planner's version 5 changes t2, and the owner gives it.
+	r.editPlan(doc, map[string]any{"op": "replace", "find": "Write each record once.", "with": "Write each record once, and log it."}, 5)
+	r.takesOne(doc, 5, "default", stepAt(3, claim.RoleTester))
 	r.standsAsItWas("the version that changes t2", "default", before)
 	changed := r.readPlan(doc, "default")
 	if !slices.Equal(changed.tasks, approved.tasks) || changed.blocks["t1"] != approved.blocks["t1"] || changed.blocks["t3"] != approved.blocks["t3"] ||
@@ -465,17 +470,17 @@ func (r *ownerStepsRig) ownersTextOverThePlannersBlocks() {
 		t.Fatalf("after the version that changes t2 the planner's part of plan.md reads\n%+v\nwant t2's new text, and t1, t3, the comment, the served requirements and the approval as approved\n%+v", changed, approved)
 	}
 
-	// The planner's version 5 takes t3's parent away, so t3 stands at the top and Legion refuses
-	// it. The owner gives version 4 again, whose t3 stands under default.
+	// The planner's version 6 takes t3's parent away, so t3 stands at the top and Legion refuses
+	// it. The owner gives version 5 again, whose t3 stands under default.
 	r.editPlan(doc, map[string]any{"op": "retype", "block": "t3", "type": planwords.TaskBlockType, "attributes": map[string]any{
-		"needs": []string{"dispatch://" + r.key + "/artifact/plan-md#b-t2"}, "serves": []string{"dispatch://" + r.key + "/spec#b-r3"}}}, 5)
-	if refusal := r.refused(doc, 5); !slices.ContainsFunc(refusal.Reasons, func(reason api.PlanReason) bool { return strings.Contains(reason.Reason, "t3") }) {
-		t.Fatalf("Legion refuses version 5 with %+v, want a reason naming t3, the block at the top", refusal.Reasons)
+		"needs": []string{"dispatch://" + r.key + "/artifact/plan-md#b-t2"}, "serves": []string{"dispatch://" + r.key + "/spec#b-r3"}}}, 6)
+	if refusal := r.refused(doc, 6); !slices.ContainsFunc(refusal.Reasons, func(reason api.PlanReason) bool { return strings.Contains(reason.Reason, "t3") }) {
+		t.Fatalf("Legion refuses version 6 with %+v, want a reason naming t3, the block at the top", refusal.Reasons)
 	}
-	r.takesOne(doc, 4, "default", stepAt(3, claim.RoleTester))
-	r.standsAsItWas("version 4 given again", "default", before)
+	r.takesOne(doc, 5, "default", stepAt(3, claim.RoleTester))
+	r.standsAsItWas("version 5 given again", "default", before)
 	r.finish(tester, "test", api.HandoffCompleteRequest{Summary: "the criteria read pass", Verdict: "pass", Commit: stepRecordsHead}, phase.Reviewing)
-	holdsOwnersText(t, "reviewer", takeText(r.worker(claim.RoleReviewer)), cTwo, append([]string{cOne, defaultText}, elementTexts...)...)
+	holdsOwnersText(t, "reviewer", takeText(r.worker(claim.RoleReviewer)), cTwo, append([]string{cOne, firstText}, elementTexts...)...)
 }
 
 // ownersPlanOverThePlannersBlocks is issue D (TestOnePlanHoldsTheOwnersTextAndThePlannersBlocks).
@@ -507,19 +512,20 @@ func (r *ownerStepsRig) ownersPlanOverThePlannersBlocks() {
 }
 
 // plannerAtTheTop walks the walk's issue on the default steps to its implementer. Its spec marks
-// three requirements, and its planner writes plan.md with its three task blocks at the top and no
-// block default (plannerTasks), which the plan review approves. It answers the plan's id.
+// three requirements, its owner gives plan.md with the one block default (givesDefault), and its
+// planner writes version 2, which keeps default and adds its three task blocks at the top
+// (plannerTasks), which the plan review approves. It answers the plan's id.
 func (r *ownerStepsRig) plannerAtTheTop() string {
 	r.t.Helper()
 	r.editPlan(r.specs[r.key], map[string]any{"op": "insert", "after": "end", "markdown": threeRequirements}, 2)
-	r.openGateAt(2, phase.Planning)
+	doc := r.givesDefault(phase.Planning)
 	planner := r.worker(claim.RolePlanner)
 	takeText(planner)
-	written := r.upload("plan.md", plannerTasks(r.key, ""), "")
-	r.planReview(written.id, written.version)
+	r.replace(doc, plannerTasks(r.key, firstText), 2)
+	r.planReview(doc, 2)
 	r.finish(planner, "plan", api.HandoffCompleteRequest{Summary: "planned"}, phase.Implementing)
-	holdsOwnersText(r.t, "implementer", takeText(r.worker(claim.RoleImplementer)), defaultText)
-	return written.id
+	holdsOwnersText(r.t, "implementer", takeText(r.worker(claim.RoleImplementer)), firstText)
+	return doc
 }
 
 // ownerPlacesThePlannersBlocks is issue E (TestOnePlanHoldsTheOwnersTextAndThePlannersBlocks).
@@ -528,11 +534,8 @@ func (r *ownerStepsRig) ownerPlacesThePlannersBlocks() {
 	t.Helper()
 	doc := r.plannerAtTheTop()
 	before := r.taskRow("default")
-	given := r.upload("plan.md", plannerTasks(r.key, "Owner text five", "t1", "t2", "t3"), r.live(doc).Token)
-	if given.id != doc || given.version != 2 {
-		t.Fatalf("the owner's version of plan.md stored %+v, want version 2 of %s", given, doc)
-	}
-	r.takesOne(doc, 2, "default", stepAt(2, claim.RoleImplementer))
+	r.replace(doc, plannerTasks(r.key, "Owner text five", "t1", "t2", "t3"), 3)
+	r.takesOne(doc, 3, "default", stepAt(2, claim.RoleImplementer))
 	r.standsAsItWas("the owner's version that places the planner's blocks", "default", before)
 	ids, renderings := taskRenderings(t, r.live(doc))
 	if !slices.Equal(ids, []string{"default", "t1", "t2", "t3"}) {
@@ -568,21 +571,21 @@ func (r *ownerStepsRig) ownerLeavesABlockAtTheTop() {
 	r.standsAsItWas("the refused version", "default", before)
 }
 
-// ownerWritesThePlan is issue G (TestOnePlanHoldsTheOwnersTextAndThePlannersBlocks).
-func (r *ownerStepsRig) ownerWritesThePlan() {
+// ownerChangesTheText is issue G (TestOnePlanHoldsTheOwnersTextAndThePlannersBlocks).
+func (r *ownerStepsRig) ownerChangesTheText() {
 	t := r.t
 	t.Helper()
 	const gText = "Owner text seven"
-	r.openGate(phase.Implementing)
+	doc := r.givesDefault(phase.Implementing)
 	implementer := r.worker(claim.RoleImplementer)
-	holdsOwnersText(t, "implementer", takeText(implementer), defaultText, gText)
+	holdsOwnersText(t, "implementer", takeText(implementer), firstText, gText)
 	before := r.taskRow("default")
-	doc := r.document("plan.md", textPlan("default", "", gText))
-	r.takesOne(doc, 1, "default", stepAt(1, claim.RoleImplementer))
-	r.standsAsItWas("the owner's plan.md", "default", before)
+	r.editPlan(doc, map[string]any{"op": "replace", "find": firstText, "with": gText}, 2)
+	r.takesOne(doc, 2, "default", stepAt(1, claim.RoleImplementer))
+	r.standsAsItWas("the owner's version 2", "default", before)
 	if !r.github.opened(r.number) {
 		r.github.open("legion/"+r.key, r.number)
 	}
 	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Reviewing)
-	holdsOwnersText(t, "reviewer", takeText(r.worker(claim.RoleReviewer)), gText, defaultText)
+	holdsOwnersText(t, "reviewer", takeText(r.worker(claim.RoleReviewer)), gText, firstText)
 }

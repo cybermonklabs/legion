@@ -236,8 +236,8 @@ type rigDaemon struct {
 // stepRecordsHead, on a Dispatch of the test's own whose App reads the rig's GitHub stand-in. The
 // test makes the project, its default repository and the delivery settings in that Dispatch. The
 // person files the issue with its spec, approves the spec and adds the Verification document before
-// writing the issue's status. The daemon starts over the fake runtime with its gate on that spec
-// (start).
+// writing the issue's status. The daemon starts over the fake runtime once the person approves the
+// Verification document too, with the record's cache of both approved (start).
 func newRigDaemon(t *testing.T, steps []string) *rigDaemon {
 	t.Helper()
 	return newFakeRigDaemon(t, rigDaemonWorld{
@@ -340,15 +340,15 @@ func rigDaemonOver(t *testing.T, proof liveProof, dispatch *scratchDispatch, sta
 
 // start seeds the daemon's store with the issue as Dispatch handed it to Legion, once the person
 // has approved its Verification document too (approveVerification), with the record's cache of
-// spec, which the person approved in that Dispatch (seedAt). It publishes GitHub's opened event
-// for the pull request rigDaemonOver opened in the stand-in. It boots the daemon over o, puts the
-// recording handler in front of the daemon's HTTP API, and registers the tree's architect, a fake
-// claimant, at the boot's relaunch.
+// spec and of that Verification document, which the person approved in that Dispatch (seedAt). It
+// publishes GitHub's opened event for the pull request rigDaemonOver opened in the stand-in. It
+// boots the daemon over o, puts the recording handler in front of the daemon's HTTP API, and
+// registers the tree's architect, a fake claimant, at the boot's relaunch.
 func (r *rigDaemon) start(o overrides, handed createdIssue, spec string) {
 	t := r.t
 	t.Helper()
-	handed = r.approveVerification(handed)
-	r.seedAt(handed.Rank, handed.LastSeq, spec)
+	handed, verification := r.approveVerification(handed)
+	r.seedAt(handed.Rank, handed.LastSeq, spec, verification)
 	r.onTodaysLine(true)
 	opened := r.publishPull(r.number, "opened")
 	t.Logf("GitHub opened pull request #%d of %s from %s at %s: envelope %s", r.number, r.githubRepository, claim.IssueBranch(r.key), r.world.head, opened)
@@ -357,11 +357,11 @@ func (r *rigDaemon) start(o overrides, handed createdIssue, spec string) {
 }
 
 // approveVerification has the person approve handed's Verification document, where it has one,
-// and answers handed as Dispatch holds it after, so the seed's sequence covers that approval. A
-// root's implementation waits for a person's approval of each document its project requires
-// (record.RequiredSteps), and a project that names spec requires the root's Verification document
-// as well once the root has one.
-func (r *rigDaemon) approveVerification(handed createdIssue) createdIssue {
+// and answers handed as Dispatch holds it after, so the seed's sequence covers that approval, and
+// the document's id ("" for none). A root's implementation waits for a person's approval of each
+// document its project requires (record.RequiredSteps), and a project that names spec requires the
+// root's Verification document as well once the root has one.
+func (r *rigDaemon) approveVerification(handed createdIssue) (createdIssue, string) {
 	r.t.Helper()
 	var issue struct {
 		createdIssue
@@ -369,11 +369,11 @@ func (r *rigDaemon) approveVerification(handed createdIssue) createdIssue {
 	}
 	r.person(http.MethodGet, "/api/v1/issues/"+handed.Key, nil, http.StatusOK, &issue)
 	if issue.VerificationArtifactID == "" {
-		return handed
+		return handed, ""
 	}
 	r.person(http.MethodPost, "/api/v1/artifacts/"+issue.VerificationArtifactID+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
 	r.person(http.MethodGet, "/api/v1/issues/"+handed.Key, nil, http.StatusOK, &issue)
-	return issue.createdIssue
+	return issue.createdIssue, issue.VerificationArtifactID
 }
 
 // rigAppTokens gives each App a bot email, as appauth.botIdentity does for real leases.
@@ -470,16 +470,16 @@ func (r *rigDaemon) wantStackedMerge(commit string) {
 
 // seedAt records the issue as stepRecordsRig.seed does: a root handed to Legion at admitted,
 // whose tree root holds a plan of the project's default steps, which completes the tree's design
-// (rootDesign), the record's cache of spec, which the person approved at version 1 in the rig's
-// Dispatch, and its lifecycle under the workflow. Its pull request is open and clean at the
-// world's head, in the same repository as the issue. The world's base pull request (basePull),
-// another issue's, is recorded as the world gives it, before the issue's own, and its issue with
-// it where the seed holds no row of that issue: a sibling a rebuilt case names by its key alone,
-// which stands done in a tree of its own, handed to no one, so the boot starts no work for it and
-// it holds up no tree of the world. Its architect's claim is a launch a previous daemon began and
-// never recorded, which the boot relaunches. It writes no role prompt of its own (writePrompt),
-// so each launch carries the label's own prompt.
-func (r *rigDaemon) seedAt(rank string, seq int64, spec string) {
+// (rootDesign), the record's cache of spec and of its Verification document, verification ("" for
+// none), which the person approved at version 1 in the rig's Dispatch, and its lifecycle under the
+// workflow. Its pull request is open and clean at the world's head, in the same repository as the
+// issue. The world's base pull request (basePull), another issue's, is recorded as the world gives
+// it, before the issue's own, and its issue with it where the seed holds no row of that issue: a
+// sibling a rebuilt case names by its key alone, which stands done in a tree of its own, handed to
+// no one, so the boot starts no work for it and it holds up no tree of the world. Its architect's
+// claim is a launch a previous daemon began and never recorded, which the boot relaunches. It
+// writes no role prompt of its own (writePrompt), so each launch carries the label's own prompt.
+func (r *rigDaemon) seedAt(rank string, seq int64, spec, verification string) {
 	t := r.t
 	t.Helper()
 	ctx := context.Background()
@@ -529,6 +529,12 @@ func (r *rigDaemon) seedAt(rank string, seq int64, spec string) {
 			Issue: r.key, Step: record.DesignStepSpec, ArtifactID: spec, ApprovedVersion: &approved, ApprovedMark: record.EventMark{Seq: seq},
 		}); err != nil {
 			return err
+		}
+		if verification != "" {
+			if err := r.records.PutApproval(ctx, tx, record.DesignApproval{Issue: r.key, Step: record.DesignStepCriteria,
+				ArtifactID: verification, ApprovedVersion: &approved, ApprovedMark: record.EventMark{Seq: seq}}); err != nil {
+				return err
+			}
 		}
 		if err := r.rootDesign(ctx, tx); err != nil {
 			return err

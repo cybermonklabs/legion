@@ -2,11 +2,11 @@
 // (owner_steps_live_test.go): the walk's rig of the step records (stepRecordsRig) over issues that
 // stand at admitted with no plan and no pull request, so nothing of an issue starts before its
 // owner, the architect of its tree, gives its plan (givePlan), which completes its design; where the
-// project requires approval, a person approves its spec (firstStep) so that its implementation may
-// start. Each fact of GitHub reaches the booted daemon through its own reads and its own intake,
-// never through a write to its store: the pull request is listed by GitHub's API from the
-// implementer's completion on (the daemon's read of the branch applies the opened), a review is a
-// person's on the stream, and the merge is GitHub's envelope on the stream.
+// project requires approval, a person approves its design documents (approveDesign) so that its
+// implementation may start. Each fact of GitHub reaches the booted daemon through its own reads and
+// its own intake, never through a write to its store: the pull request is listed by GitHub's API
+// from the implementer's completion on (the daemon's read of the branch applies the opened), a
+// review is a person's on the stream, and the merge is GitHub's envelope on the stream.
 package daemon
 
 import (
@@ -231,10 +231,9 @@ func (r *ownerStepsRig) openGate(first phase.Phase) {
 
 // firstStep starts the walk's issue's first step: its owner gives it a plan of one task that names
 // no steps where its generation holds no plan yet (givePlan), since a root's design is complete once
-// its plan is given, and a person approves its spec at version 1 on Dispatch where the project
-// requires approval (`gates.design` names a document), which an implementation step waits for.
-// The waiting line then starts the issue's first step. It answers the phase the issue stands in
-// once it has left admitted.
+// its plan is given, and a person approves each design document the project requires approval of
+// (approveDesign), which an implementation step waits for. The waiting line then starts the
+// issue's first step. It answers the phase the issue stands in once it has left admitted.
 func (r *ownerStepsRig) firstStep() phase.Phase {
 	r.t.Helper()
 	var given bool
@@ -245,15 +244,39 @@ func (r *ownerStepsRig) firstStep() phase.Phase {
 	if !given {
 		r.givePlan()
 	}
-	if len(r.cfg.Gates.Steps()) > 0 {
-		r.person(http.MethodPost, "/api/v1/artifacts/"+r.specs[r.key]+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
-	}
+	r.approveDesign()
 	var stands string
 	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, r.key+" to leave admitted once its plan was given", func() bool {
 		stands = string(r.d.state().Issues[r.key].Phase)
 		return stands != "" && stands != string(phase.Admitted)
 	})
 	return phase.Phase(stands)
+}
+
+// approveDesign is a person approving, at its newest version, each design document of the walk's
+// issue that the project requires approval of (record.RequiredSteps over `gates.design`): its spec,
+// and its Verification document where the issue has one. A project that requires no approval has
+// none approved.
+func (r *ownerStepsRig) approveDesign() {
+	r.t.Helper()
+	var detail struct {
+		PrimaryArtifactID      string `json:"primary_artifact_id"`
+		VerificationArtifactID string `json:"verification_artifact_id"`
+	}
+	r.person(http.MethodGet, "/api/v1/issues/"+r.key, nil, http.StatusOK, &detail)
+	documents := map[record.DesignStep]string{record.DesignStepSpec: detail.PrimaryArtifactID}
+	rows := map[record.DesignStep]record.DesignApproval{}
+	if detail.VerificationArtifactID != "" {
+		documents[record.DesignStepCriteria] = detail.VerificationArtifactID
+		rows[record.DesignStepCriteria] = record.DesignApproval{Issue: r.key, Step: record.DesignStepCriteria, ArtifactID: detail.VerificationArtifactID}
+	}
+	for _, step := range record.RequiredSteps(r.cfg.Gates.Steps(), rows) {
+		document := documents[step]
+		if document == "" {
+			r.t.Fatalf("%s holds no document of the %s step, which the project requires approval of", r.key, step)
+		}
+		r.person(http.MethodPost, "/api/v1/artifacts/"+document+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
+	}
 }
 
 // stepPhase is the phase a step of a plan runs as, which a step word names by its role.

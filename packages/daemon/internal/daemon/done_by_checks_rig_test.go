@@ -114,7 +114,8 @@ type doneByChecksOptions struct {
 // its Verification document ("" for none), each other document it holds from its creation, by
 // name, its pull request's number and head, open on legion/<KEY> from the boot on, and whether it
 // stands at its review when the daemon boots, as the release before left it there. A root that
-// does not stands at admitted with its gate approved, so its planning starts at the boot.
+// does not stands at admitted with its plan given and its design documents approved, so its
+// planning starts at the boot.
 // mergedAs, where it names a commit, is the merge GitHub made of the pull request before the boot,
 // and mergedBase the base the store's merged row of it names ("" for none) (mergedBeforeTheBoot).
 type doneByChecksIssueSpec struct {
@@ -297,21 +298,28 @@ func (r *doneByChecksRig) registerController() {
 	t.Logf("the project's controller is registered as %s (claim %s) and holds its role at the listener", session, registered.ClaimToken)
 }
 
-// madeIssue is an issue of the run as Dispatch made it (makeIssue), with the id of its spec, which
-// the person approved and which the seed opens its gate on (stepRecordsRig.seed).
+// madeIssue is an issue of the run as Dispatch made it (makeIssue), with the id of its spec and of
+// its Verification document ("" for none), each of which the person approved and the seed records
+// approved in the daemon's cache (seedIssue).
 type madeIssue struct {
 	createdIssue
-	spec string
+	spec         string
+	verification string
 }
 
 // makeIssue makes issue in Dispatch with its spec, which the person approves (approvedIssue), its
-// documents, its Verification document, and its status and the legion label. The documents are
+// documents, its Verification document, which the person approves too, since a root's
+// Verification document is a design document its implementation waits on beside its spec
+// (record.RequiredSteps), and its status and the legion label. The documents and the approval are
 // written before the status, so the sequence the daemon is seeded with (createdIssue.LastSeq) is
 // past their events. It adds the issue to the run's issues and answers it as Dispatch made it.
 func (r *doneByChecksRig) makeIssue(issue doneByChecksIssueSpec) madeIssue {
 	r.t.Helper()
 	created, spec := r.approvedIssue(issue.title)
-	r.documents(created.Key, issue)
+	verification := r.documents(created.Key, issue)
+	if verification != "" {
+		r.person(http.MethodPost, "/api/v1/artifacts/"+verification+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
+	}
 	status := "in_progress"
 	if issue.reviewing {
 		status = "needs_review"
@@ -321,12 +329,13 @@ func (r *doneByChecksRig) makeIssue(issue doneByChecksIssueSpec) madeIssue {
 	// release before the retro beside the merge, so its run walks that release's line: its sign-off
 	// moves it into retro, before its merge (walkIssue.retroBefore).
 	r.issues = append(r.issues, walkIssue{key: created.Key, title: issue.title, number: issue.number, retroBefore: issue.reviewing})
-	return madeIssue{createdIssue: created, spec: spec}
+	return madeIssue{createdIssue: created, spec: spec, verification: verification}
 }
 
 // documents writes the documents issue names on key in Dispatch as the run's person, in the order
-// of their names, and then its Verification document.
-func (r *doneByChecksRig) documents(key string, issue doneByChecksIssueSpec) {
+// of their names, and then its Verification document, and answers the Verification document's id,
+// "" for none.
+func (r *doneByChecksRig) documents(key string, issue doneByChecksIssueSpec) string {
 	r.t.Helper()
 	names := make([]string, 0, len(issue.documents))
 	for name := range issue.documents {
@@ -336,19 +345,30 @@ func (r *doneByChecksRig) documents(key string, issue doneByChecksIssueSpec) {
 	for _, name := range names {
 		r.person(http.MethodPost, "/api/v1/issues/"+key+"/artifacts", map[string]string{"name": name, "content": issue.documents[name]}, http.StatusCreated, nil)
 	}
-	if issue.verification != "" {
-		r.person(http.MethodPost, "/api/v1/issues/"+key+"/artifacts",
-			map[string]string{"name": "verification.md", "content": issue.verification}, http.StatusCreated, nil)
+	if issue.verification == "" {
+		return ""
 	}
+	var uploaded struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+	}
+	r.person(http.MethodPost, "/api/v1/issues/"+key+"/artifacts",
+		map[string]string{"name": "verification.md", "content": issue.verification}, http.StatusCreated, &uploaded)
+	if uploaded.Artifact.ID == "" {
+		r.t.Fatalf("Dispatch answered the upload of %s's Verification document with no document id", key)
+	}
+	return uploaded.Artifact.ID
 }
 
 // seedIssue seeds the walk's issue, a root Dispatch made as created, in the daemon's store as
-// issue says, as newStepRecordsRigWith seeds a walk (seed): its gate approved and its architect's
-// launch unfinished, on its pull request open at its head. A root at its review stands in reviewing
-// at generation 1 with every column of this release at its default, as the migration leaves a row
-// of the release before, and its reviewer's launch is one that release began and never recorded,
-// which the boot relaunches as it relaunches the architect's: the boot starts no role of a phase
-// the record already stands in. Every other root stands at admitted.
+// issue says, as newStepRecordsRigWith seeds a walk (seed): its plan given, its spec and its
+// Verification document approved in the record's cache, as the person approved each, and its
+// architect's launch unfinished, on its pull request open at its head. A root at its review stands
+// in reviewing at generation 1 with every column of this release at its default, as the migration
+// leaves a row of the release before, and its reviewer's launch is one that release began and never
+// recorded, which the boot relaunches as it relaunches the architect's: the boot starts no role of a
+// phase the record already stands in. Every other root stands at admitted.
 func (r *doneByChecksRig) seedIssue(issue doneByChecksIssueSpec, created madeIssue) {
 	t := r.t
 	t.Helper()
@@ -357,6 +377,13 @@ func (r *doneByChecksRig) seedIssue(issue doneByChecksIssueSpec, created madeIss
 	pull.HeadSHA = issue.head
 	r.seed(created.Rank, created.LastSeq, created.spec)
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if created.verification != "" {
+			approved := 1
+			if err := r.records.PutApproval(ctx, tx, record.DesignApproval{Issue: r.key, Step: record.DesignStepCriteria,
+				ArtifactID: created.verification, ApprovedVersion: &approved, ApprovedMark: record.EventMark{Seq: created.LastSeq}}); err != nil {
+				return err
+			}
+		}
 		if issue.reviewing {
 			seeded, err := r.records.Issue(ctx, tx, r.key)
 			if err != nil || seeded == nil {
@@ -387,9 +414,9 @@ func (r *doneByChecksRig) seedIssue(issue doneByChecksIssueSpec, created madeIss
 // childFiled files child in Dispatch under the walk's issue, as a person files one: a todo issue
 // of the project with the legion label and its documents. The daemon takes it in, admits it under
 // the root — a root in verifying is not accepted, so no child of it is held (D10) — and starts its
-// first phase, which the gate of root issues does not hold (config.DesignGateRootIssues). Once it
-// stands in planning, GitHub opens its pull request on its own branch at its head and the rig
-// publishes the opened event. It adds the child to the run's issues and answers its key.
+// first phase, which waits for no design and no approval of its root. Once it stands in planning,
+// GitHub opens its pull request on its own branch at its head and the rig publishes the opened
+// event. It adds the child to the run's issues and answers its key.
 func (r *doneByChecksRig) childFiled(child doneByChecksIssueSpec) string {
 	t := r.t
 	t.Helper()
@@ -1897,11 +1924,13 @@ func (g *doneByChecksGitHub) updateRefsMove(ref, before, after string, force boo
 }
 
 // seedProductionRepair records an admitted repair left by an earlier daemon, before this rig
-// boots: a production failure of the predecessor, carried by change 2, and a waiting default task.
-// The gate awaits registration, so admission starts no step until the test registers it.
+// boots: a production failure of the predecessor, carried by change 2. With designed, change 2
+// holds the project's default steps as its plan, a waiting default task, which completes its
+// design, so admission starts its first step at the boot; without it, change 2 holds no plan, and
+// the repair waits at admitted for its owner's plan.
 // The predecessor's merged row is cleared as StartNextChange clears it, but its merge stays.
 // Dispatch learns that merge before boot, while the daemon has no consumer.
-func (r *doneByChecksRig) seedProductionRepair() record.Defect {
+func (r *doneByChecksRig) seedProductionRepair(designed bool) record.Defect {
 	t := r.t
 	t.Helper()
 	r.publishPull(doneByChecksPull, "closed")
@@ -1939,20 +1968,19 @@ func (r *doneByChecksRig) seedProductionRepair() record.Defect {
 		if err = r.records.DeletePullRequest(ctx, tx, liveRepo, doneByChecksPull); err != nil {
 			return err
 		}
-		if _, err = tx.Exec(ctx, "delete from design_gates where issue = $1", r.key); err != nil {
-			return err
-		}
-		version := record.PlanVersion{Issue: r.key, Generation: 2, Source: record.PlanSourceDefault, GivenAt: now}
-		task := record.PlanTask{Issue: r.key, Generation: 2, Task: "default", BlockText: "Repair the widget cache in the repository.",
-			State: record.TaskWaiting, StepsByDefault: true}
-		defaults := (config.Project{}).RunsByDefault()
-		steps := make([]record.PlanStep, len(defaults))
-		for at, step := range defaults {
-			steps[at] = record.PlanStep{Issue: r.key, Generation: 2, Task: "default", Position: at + 1,
-				Role: step.Role, AgentKey: step.Key, Type: record.BuiltinDeployment.Roles[step.Role].Type}
-		}
-		if err = r.records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
-			return err
+		if designed {
+			version := record.PlanVersion{Issue: r.key, Generation: 2, Source: record.PlanSourceDefault, GivenAt: now}
+			task := record.PlanTask{Issue: r.key, Generation: 2, Task: "default", BlockText: "Repair the widget cache in the repository.",
+				State: record.TaskWaiting, StepsByDefault: true}
+			defaults := (config.Project{}).RunsByDefault()
+			steps := make([]record.PlanStep, len(defaults))
+			for at, step := range defaults {
+				steps[at] = record.PlanStep{Issue: r.key, Generation: 2, Task: "default", Position: at + 1,
+					Role: step.Role, AgentKey: step.Key, Type: record.BuiltinDeployment.Roles[step.Role].Type}
+			}
+			if err = r.records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
+				return err
+			}
 		}
 		failure.ID, err = r.records.PutDefect(ctx, tx, failure)
 		if err != nil {

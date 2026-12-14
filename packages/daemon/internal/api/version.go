@@ -2955,14 +2955,15 @@ const DaemonAPIFirstFloor = 293
 // `ready: false` and an absent `ready` are ignored, since false meant at 85 what a completion
 // means now, and `ready: true` is refused 400 `READY_RETIRED`, since at 85 it armed the daemon's
 // merge and no daemon at 86 or later merges. No other field an older plugin sends is missing
-// from today's request types. Two request-side refusals of an older plugin stand with no code,
-// because accepting would change what the call means: `gates/register` requires `step` only where
-// a deployment gates two or more design steps, which a plugin from 46 to 54 cannot name, and
-// `phase/backward` refuses `to: awaiting_merge`, which names no phase since 86. The records under
-// `packages/contracts/fixtures/daemon-api/request-shapes.json` hold the field paths of every
-// request a plugin sends, from this contract on, and a later request type that no longer reads a
-// recorded field is red unless requests.go's `AcceptedByName` declares it, with the contract it
-// left at and what ignoring it means. `ready` is that table's first row.
+// from today's request types. A request-side refusal of an older plugin stands with no code,
+// because accepting would change what the call means: `phase/backward` refuses
+// `to: awaiting_merge`, which names no phase since 86. A second stood until
+// approvalTransitionContract removed its route: `gates/register` required `step` only where a
+// deployment gated two or more design steps, which a plugin from 46 to 54 cannot name. The
+// records under `packages/contracts/fixtures/daemon-api/request-shapes.json` hold the field paths
+// of every request a plugin sends, from this contract on, and a later request type that no longer
+// reads a recorded field is red unless requests.go's `AcceptedByName` declares it, with the
+// contract it left at and what ignoring it means. `ready` is that table's first row.
 //
 // The state's `contract.caller` is written for every caller from this contract on. A caller at
 // the daemon's own contract is told DaemonAPIVersion, the contract whose shape it gets; before
@@ -3552,9 +3553,10 @@ const DaemonAPIFirstFloor = 293
 // `returnTo` to a daemon below 219 would have the completion refused, and a daemon below 219 has
 // neither route; the bump is why the two never meet (`api.OwnerPlanContract`).
 // Every architect request of one issue — register_plan, stop_task, sign_off,
-// request_backward_move, retry_or_escalate, close_root and register_gate — names on its fact the
-// claim of the architect and the issue's generation its route read, and sign_off and
-// request_backward_move the run of accepting it read too (`record.Store.OpenStep`). The workflow
+// request_backward_move, retry_or_escalate, close_root and register_gate, whose route
+// approvalTransitionContract removed — names on its fact the claim of the architect and the
+// issue's generation its route read, and sign_off and request_backward_move the run of accepting
+// it read too (`record.Store.OpenStep`). The workflow
 // judges each again under the fact lock (`intake.ArchitectRequest`, workflow's `requestRefusal`),
 // since an adoption, a new run, a re-parent or a new run of accepting can commit between the
 // route's read and the fact, and answers, with nothing changed and the fact unspent:

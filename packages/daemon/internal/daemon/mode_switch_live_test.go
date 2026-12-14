@@ -2,17 +2,21 @@
 
 // The driver of scripts/e2e/mode-switch.sh: it captures the owning-the-work texts.
 // In a scratch project on the rig (architect_world_live_test.go's world), two root issues,
-// each with a spec the person wrote, and a child under the first:
+// each with a spec the person wrote, a plan.md the person wrote on the first, and a child under
+// the first:
 //
-//   - the first root's architect registers its spec's gate at version 1 with no approval request
-//     open, and the person, signed in, approves version 1: the run keeps the design-approved
-//     notice the listener stored for the architect's role, as the architect receives it;
-//   - the second root's architect requests the person's approval of version 1 and registers the
-//     gate there, which hands the root to the person, and the root waits on them
-//     (awaiting_person); the person approves version 1, and the run keeps the resume task that
-//     stands for the notice, the first prompt the architect's transcript holds after the approval;
-//   - the first root's architect releases its child once its gate is open, the daemon starts the
-//     child's first phase and its own architect, and the run keeps that architect's composed
+//   - the first root's architect gives version 1 of its plan.md (register_plan), which completes
+//     the root's design, and the person, signed in, approves version 1 of its spec, which the
+//     daemon reads from Dispatch: the run keeps the design-approved notice the listener stored for
+//     the architect's role, as the architect receives it;
+//   - the second root's architect gives no plan: it requests the person's approval of version 1
+//     and asks the person one question, which hands the root, its design not complete, to the
+//     person, and the root waits on them (awaiting_person); the person approves version 1, which
+//     the daemon reads from Dispatch and which answers the wait, and the run keeps the resume task
+//     that stands for the notice, the first prompt the architect's transcript holds after the
+//     approval;
+//   - the first root's architect releases its child once told design-approved, the daemon starts
+//     the child's first phase and its own architect, and the run keeps that architect's composed
 //     prompt, the file its launch names.
 //
 // The architects' acts are the driver's script on the stand-in in every run: what the run keeps
@@ -84,8 +88,18 @@ func TestTheArchitectIsToldWhenItOwnsTheWorkLive(t *testing.T) {
 		arms: []string{"check", "no-owning-notice", "no-owning-mode"}, panes: []string{"approved", "waiting", "child"},
 		repos: []archRepoSpec{{name: "notes", files: map[string]string{"README.md": "# notes\n\nA person's notes.\n",
 			"AGENTS.md": "# notes\n\nThe service is `notes.py`.\n", "notes.py": "NOTES = []\n"}}}})
-	approved := w.rootIssue("Tag a note: the root whose person approves its registered spec", msSpec, w.repo("notes"), nil)
+	approved := w.rootIssue("Tag a note: the root whose person approves its spec once its plan is given", msSpec, w.repo("notes"), nil)
 	waiting := w.rootIssue("Tag a note: the root that waits on its person", msSpec, w.repo("notes"), nil)
+	var plan struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+	}
+	w.person(http.MethodPost, "/api/v1/issues/"+approved.Key+"/artifacts", map[string]string{"name": "plan.md",
+		"content": textPlan("default", "", "Tag a note, as the spec says.")}, http.StatusCreated, &plan)
+	if plan.Artifact.ID == "" {
+		w.fails("plan", "Dispatch answered the upload of %s's plan.md with no document id", approved.Key)
+	}
 	var child archIssue
 	w.person(http.MethodPost, "/api/v1/issues", map[string]any{"project": w.cfg.Project, "title": "Tag a note: list the notes of one tag",
 		"parent": approved.Key, "repo": w.repo("notes").full(), "force": true}, http.StatusCreated, &child)
@@ -103,9 +117,9 @@ func TestTheArchitectIsToldWhenItOwnsTheWorkLive(t *testing.T) {
 			w.worker(w.token(key, role))
 		}
 	}
-	w.msScript(approved, waiting, child)
-	w.note("the roots %s (its spec %s) and %s (its spec %s), each at version 1 by the person, and %s under %s", approved.Key, approved.Primary,
-		waiting.Key, waiting.Primary, child.Key, approved.Key)
+	w.msScript(approved, waiting, child, plan.Artifact.ID)
+	w.note("the roots %s (its spec %s, its plan.md %s) and %s (its spec %s), each at version 1 by the person, and %s under %s", approved.Key,
+		approved.Primary, plan.Artifact.ID, waiting.Key, waiting.Primary, child.Key, approved.Key)
 	w.boot()
 	report := map[string]any{"check": "c-mode-switch", "arm": w.arm, "architects": "the driver's script on the stand-in",
 		"read_by":       "the person or agent who runs the check; no model reads the captured texts",
@@ -116,9 +130,9 @@ func TestTheArchitectIsToldWhenItOwnsTheWorkLive(t *testing.T) {
 		w.launched(tokens["waiting"], 10*time.Minute)
 	})
 	w.step("the-design-approved-notice-is-captured", func() {
-		w.msAwaitCall("approved", "register_gate", 5*time.Minute)
+		w.msAwaitCall("approved", "legion", "op", "register_plan", 5*time.Minute)
 		w.person(http.MethodPost, "/api/v1/artifacts/"+approved.Primary+"/versions/1/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
-		w.note("the person approved %s's spec at version 1, which its architect had registered", approved.Key)
+		w.note("the person approved %s's spec at version 1, after its architect gave its plan", approved.Key)
 		var notices []rigNotice
 		if !testwait.Holds(5*time.Minute, 2*time.Second, func() bool {
 			notices = w.roleNotices(tokens["approved"], "design-approved")
@@ -134,12 +148,12 @@ func TestTheArchitectIsToldWhenItOwnsTheWorkLive(t *testing.T) {
 			approved.Key, clockAt(notice.at), indentOutput(notice.reason))
 	})
 	w.step("the-resume-task-is-captured", func() {
-		w.msAwaitCall("waiting", "register_gate", 5*time.Minute)
+		w.msAwaitCall("waiting", "bash", "command", "dispatch ask ", 5*time.Minute)
 		if !testwait.Holds(5*time.Minute, 2*time.Second, func() bool {
 			held, ok := w.d.state().Issues[waiting.Key]
 			return ok && held.Phase == phase.AwaitingPerson
 		}) {
-			w.fails("awaiting-person", "%s is in %s, not awaiting_person, 5m after its architect requested approval and registered its gate",
+			w.fails("awaiting-person", "%s is in %s, not awaiting_person, 5m after its architect requested approval and asked the person",
 				waiting.Key, w.d.state().Issues[waiting.Key].Phase)
 		}
 		before := len(w.session(tokens["waiting"]).read.user)
@@ -171,14 +185,15 @@ func TestTheArchitectIsToldWhenItOwnsTheWorkLive(t *testing.T) {
 	w.keepJSON("report.json", report)
 }
 
-// msAwaitCall waits up to within for pane's architect to have made a legion call of op and been
-// answered, and notes the answer; it fails the step at register where none came.
-func (w *archWorld) msAwaitCall(pane, op string, within time.Duration) {
+// msAwaitCall waits up to within for pane's architect to have made a call of tool whose input
+// field begins with value, and been answered, and notes the answer; it fails the step at call where
+// none came.
+func (w *archWorld) msAwaitCall(pane, tool, field, value string, within time.Duration) {
 	var answer string
 	if !testwait.Holds(within, time.Second, func() bool {
 		for _, req := range w.stand.seenOf(pane) {
 			for _, call := range req.calls {
-				if call.name == "legion" && call.input["op"] == op && call.answered {
+				if text, ok := call.input[field].(string); ok && call.name == tool && strings.HasPrefix(text, value) && call.answered {
 					answer = call.result
 					return true
 				}
@@ -186,32 +201,34 @@ func (w *archWorld) msAwaitCall(pane, op string, within time.Duration) {
 		}
 		return false
 	}) {
-		w.fails("register", "the %s root's architect made no answered legion %s call within %s", pane, op, within)
+		w.fails("call", "the %s root's architect made no answered %s call whose %s begins %q within %s", pane, tool, field, value, within)
 	}
-	w.note("the %s root's architect called legion %s and was answered %q", pane, op, archHead(answer, 400))
+	w.note("the %s root's architect called %s with %s %q and was answered %q", pane, tool, field, value, archHead(answer, 400))
 }
 
-// msScript is the architects' script: the approved root's registers its gate at version 1 and,
-// once told design-approved, releases its child; the waiting root's requests approval of version
-// 1, registers the gate there and waits; the child's architect and every worker wait. The
-// design-approved notice can come with other Envoy messages in one turn (a catch-up before it, a
-// children-first after it), so the approved root reads it among the turn's recent messages.
-func (w *archWorld) msScript(approved, waiting, child archIssue) {
+// msScript is the architects' script: the approved root's gives version 1 of plan, its plan.md
+// (register_plan), and, once told design-approved, releases its child; the waiting root's requests
+// approval of version 1, asks the person whether to build it, and waits; the child's architect and
+// every worker wait. The design-approved notice can come with other Envoy messages in one turn (a
+// catch-up before it, a children-first after it), so the approved root reads it among the turn's
+// recent messages.
+func (w *archWorld) msScript(approved, waiting, child archIssue, plan string) {
 	w.stand.set("approved", func(req *archRequest) archAnswer {
 		switch {
 		case req.called("legion") == 0:
-			return archTool("legion", map[string]any{"op": "register_gate", "issue": approved.Key, "artifactId": approved.Primary, "version": 1})
+			return archTool("legion", map[string]any{"op": "register_plan", "issue": approved.Key, "artifactId": plan, "version": 1})
 		case strings.Contains(req.recent, "design-approved") && req.called("legion") < 2:
 			return archTool("legion", map[string]any{"op": "release_children", "issues": []any{child.Key}})
 		}
 		return archSay("WAITING for the person's review of version 1.")
 	})
 	w.stand.set("waiting", func(req *archRequest) archAnswer {
-		switch {
-		case req.called("bash") == 0:
+		switch req.called("bash") {
+		case 0:
 			return archTool("bash", map[string]any{"command": "dispatch request-approval --issue " + waiting.Key + " --summary 'The first version, for your approval.'"})
-		case req.called("legion") == 0:
-			return archTool("legion", map[string]any{"op": "register_gate", "issue": waiting.Key, "artifactId": waiting.Primary, "version": 1})
+		case 1:
+			return archTool("bash", map[string]any{"command": "dispatch ask --issue " + waiting.Key +
+				" --question 'Is version 1 of the spec the change to build? Approve it, or request the changes it needs.'"})
 		}
 		return archSay("WAITING for the person's approval of version 1.")
 	})

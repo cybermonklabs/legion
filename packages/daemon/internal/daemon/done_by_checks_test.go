@@ -1241,9 +1241,10 @@ func productionOf(issue api.Issue) *api.CloseWaitProductionView {
 
 // A fresh generation-2 read passes a before_merge check outside the production look's set while
 // its after_merge check still has no result, so the production repair stays open. The admitted
-// case awaits gate registration; the held case stops its planner's task through the owner's route.
-// Both keep the production failure and unfinished task at the read, then ordinary gate
-// registration or the owner's replan starts the repair on its own new PR.
+// case awaits its owner's plan, which completes its design; the held case's plan of the default
+// steps completed its design before the boot, and the owner stops its planner's task. Both keep the
+// production failure and the repair's unworked plan at the read, then the owner's plan or the
+// owner's replan starts the repair on its own new PR.
 func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T) {
 	t.Parallel()
 	for _, scenario := range []struct {
@@ -1257,7 +1258,6 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 			t.Parallel()
 			var holdReads atomic.Bool
 			holdReads.Store(true)
-			var spec string
 			var failure record.Defect
 			r := newDoneByChecksRigWith(t, doneByChecksOptions{production: claim.RoleTester,
 				tune: func(o *overrides) {
@@ -1266,21 +1266,23 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 						return row.Kind == record.OutboxKindCloseRead && holdReads.Load()
 					}
 				},
-				beforeBoot: func(r *doneByChecksRig, made []madeIssue) {
-					spec = made[0].spec
-					failure = r.seedProductionRepair()
+				beforeBoot: func(r *doneByChecksRig, _ []madeIssue) {
+					failure = r.seedProductionRepair(scenario.held)
 				},
 				issues: []doneByChecksIssueSpec{{title: doneByChecksTitle, verification: doneByChecksBothChecks,
 					number: doneByChecksPull, head: stepRecordsHead, mergedAs: doneByChecksMergeCommit, mergedBase: "main"}},
 			})
 			owner := &ownerStepsRig{stepRecordsRig: r.stepRecordsRig}
-			registerGate := func() {
-				status, body := r.d.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
-					"grantId": r.worker(claim.RoleArchitect).grant(), "issue": r.key, "artifactId": spec, "version": 1}, false)
-				if status != http.StatusOK {
-					t.Fatalf("register the repair's approved gate = %d %s, want 200", status, body)
+			repairTask := func() *record.PlanTask {
+				stored := owner.storedPlan(r.key, 2)
+				if stored == nil {
+					return nil
 				}
-				r.awaitIssue(r.key, "ordinary admission after gate registration", inPhase(phase.Planning))
+				task, ok := stored.TaskOf("default")
+				if !ok {
+					t.Fatal("the repair's plan holds no default task")
+				}
+				return &task
 			}
 			readFailure := func() record.Defect {
 				var got *record.Defect
@@ -1297,7 +1299,7 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 			}
 			r.worker(claim.RoleTester)
 			if scenario.held {
-				registerGate()
+				r.awaitIssue(r.key, "ordinary admission of the designed repair at the boot", inPhase(phase.Planning))
 				planner := r.worker(claim.RolePlanner)
 				r.taskOf(planner)
 				stopTheTask(r.stepRecordsRig)
@@ -1308,21 +1310,18 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 				})
 				owner.holds(r.key, record.HoldTaskStopped)
 			} else {
-				r.awaitIssue(r.key, "the repair awaiting its gate registration", inPhase(phase.Admitted))
+				r.awaitIssue(r.key, "the repair awaiting its owner's plan", inPhase(phase.Admitted))
 			}
 			before := r.issueRow(r.key)
-			taskBefore, ok := owner.storedPlan(r.key, 2).TaskOf("default")
-			if !ok {
-				t.Fatal("the repair's plan holds no default task")
+			taskBefore := repairTask()
+			switch {
+			case scenario.held && (taskBefore == nil || taskBefore.State != record.TaskStopped):
+				t.Fatalf("the held repair's task before the read = %+v, want its default task stopped", taskBefore)
+			case !scenario.held && taskBefore != nil:
+				t.Fatalf("the admitted repair holds the task %+v before the read, want no plan at generation 2: its owner has given none", *taskBefore)
 			}
-			wantState := record.TaskWaiting
-			if scenario.held {
-				wantState = record.TaskStopped
-			}
-			if before.Generation != 2 || before.NextChange != 2 || taskBefore.State != wantState ||
-				!reflect.DeepEqual(readFailure(), failure) {
-				t.Fatalf("the repair before the read = %+v, task %+v, failure %+v; want change 2 with its unfinished task and original production failure",
-					before, taskBefore, readFailure())
+			if before.Generation != 2 || before.NextChange != 2 || !reflect.DeepEqual(readFailure(), failure) {
+				t.Fatalf("the repair before the read = %+v, failure %+v; want change 2 with its original production failure", before, readFailure())
 			}
 			if before.Merge.Number != doneByChecksPull || before.Merge.SHA != doneByChecksMergeCommit ||
 				before.NextChangeFollows != doneByChecksPull || before.NextChangeFollowsRepo != liveRepo {
@@ -1361,10 +1360,7 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 				t.Fatalf("the applied read was for generation %d, want the repair's generation 2", read.generation)
 			}
 			after := r.issueRow(r.key)
-			taskAfter, ok := owner.storedPlan(r.key, 2).TaskOf("default")
-			if !ok {
-				t.Fatal("the repair's plan holds no default task")
-			}
+			taskAfter := repairTask()
 			if after.Generation != before.Generation || after.NextChange != before.NextChange || after.NextChanges != before.NextChanges ||
 				after.Phase != before.Phase || after.Status != before.Status || !reflect.DeepEqual(taskAfter, taskBefore) {
 				t.Fatalf("the check read completed or moved the unperformed production repair: before generation %d change %d phase %s task %+v; after generation %d change %d phase %s task %+v",
@@ -1396,7 +1392,7 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 				// forced execution stands in for the owner's decision.
 				owner.givePlan("implementer", "tester")
 			} else {
-				registerGate()
+				owner.givePlan()
 				r.walkPlanning()
 			}
 			r.awaitIssue(r.key, "the repair's ordinary start of implementation", inPhase(phase.Implementing))
