@@ -158,8 +158,11 @@ export interface PhaseHookAnswer {
 }
 
 export interface PhaseHookEndpoint {
-  /** Answers one hook call, with the record written before the answer. */
-  readonly handle: (input: unknown) => Promise<PhaseHookAnswer>
+  /** Answers one hook call, with the record written before the answer. `signal` is the MCP
+   * request's own (`extra.signal`), which Claude Code's client aborts with
+   * `notifications/cancelled` when it cancels the hook: a `Stop` cancelled so settles nothing, or
+   * gives back the reminder it counted. */
+  readonly handle: (input: unknown, signal?: AbortSignal) => Promise<PhaseHookAnswer>
   /** The operator's Stop is not a Claude Code hook. Only a confirmed stop ends the turn here. */
   readonly bridgeStopSettled: (outcome: BridgeStopOutcome["outcome"]) => void
   /** The `legion` tool's `ready_for_update` returned without throwing: the worker has pushed
@@ -483,9 +486,10 @@ const CONFIRM_BOUND_MS = 10_000
  * turn's `Stop` hooks before it lands: on 2.1.310 a turn whose model answered at once reached its
  * `Stop` 59 ms after its prompt's hook, and the row landed 43 ms after that `Stop` began. A row
  * found before the settle applies before it; one later than the bound still applies where its
- * hook was (`PendingPrompt`). The bound sits inside the `Stop` hook's 30 s timeout beside the
- * daemon's two 3 s calls (`scripts/build.ts`); `StopFailure` does not wait. */
-const TURN_END_ROW_WAIT_MS = 3_000
+ * hook was (`PendingPrompt`). The turn's result, and the next message the bridge delivers, wait
+ * for the `Stop` hook, so the bound is short, and a session whose rows have stopped arriving
+ * pays it once (`rowsLate`). `StopFailure` does not wait. */
+const TURN_END_ROW_WAIT_MS = 1_000
 const TURN_END_ROW_LOOK_MS = 25
 
 export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint {
@@ -668,6 +672,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     const kept = [...pending.keys()]
     const earlier = kept.slice(0, kept.indexOf(prompt.promptId))
     pending.delete(prompt.promptId)
+    rowsLate = false
     const fresh = frames.filter((frame) => !counted.has(frame))
     for (const frame of fresh) rememberBounded(counted, frame, COUNTED_FRAMES_MAX)
     if (fresh.length > 0 && !prompt.markerSetAfter) clearMarker()
@@ -713,15 +718,28 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
    * likely not be read within the bound either, and a session whose reads keep failing would
    * otherwise end every turn the whole bound late; the prompt stays pending all the same. */
   let turnPrompt: string | undefined
-  const reconcileStop = async (): Promise<void> => {
+  /** Whether a `Stop` waited out its bound on a transcript that read without the row: later
+   * `Stop`s of this process read once and wait for no row, until a row confirms a prompt again. */
+  let rowsLate = false
+  const reconcileStop = async (signal: AbortSignal | undefined): Promise<void> => {
     const awaited = turnPrompt
     turnPrompt = undefined
     const giveUpAt = Date.now() + TURN_END_ROW_WAIT_MS
-    if (!(await reconcile("this turn's end"))) return
-    while (awaited !== undefined && pending.has(awaited) && Date.now() < giveUpAt) {
+    if (!(await reconcile("this turn's end")) || rowsLate) return
+    while (awaited !== undefined && pending.has(awaited) && signal?.aborted !== true) {
+      if (Date.now() >= giveUpAt) {
+        rowsLate = true
+        return
+      }
       await delay(TURN_END_ROW_LOOK_MS)
       if (!(await reconcile("this turn's end"))) return
     }
+  }
+
+  /** A `Stop` Claude Code cancelled: logged, and answered with nothing, which no model reads. */
+  const cancelledStop = (what: string): PhaseHookAnswer => {
+    deps.log.debug(`legion: Claude Code cancelled this Stop hook; ${what}`)
+    return {}
   }
 
   let looking: ReturnType<typeof setTimeout> | undefined
@@ -930,7 +948,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
       dropTimer()
       clearTimeout(looking)
     },
-    handle: async (input) => {
+    handle: async (input, signal) => {
       const parsed = hookArguments.safeParse(input)
       // An event this endpoint does not know, or none at all, is the model calling the tool
       // itself: it is refused, and no state moves, so it cannot zero its own count.
@@ -952,7 +970,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
         const holder = deps.claim()
         keepPrompt(event.promptId, holder !== undefined && holder.role !== "architect")
       } else if (event.event === "Stop") {
-        await reconcileStop()
+        await reconcileStop(signal)
       } else if (event.event === "StopFailure") {
         turnPrompt = undefined
         await reconcile("this turn's end")
@@ -966,6 +984,9 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
       if (claim === undefined || claim.role === "architect") return {}
       switch (event.event) {
         case "Stop": {
+          // Read afresh after each await: Claude Code may cancel the hook while it runs.
+          const cancelled = (): boolean => signal?.aborted === true
+          if (cancelled()) return cancelledStop("it settles nothing")
           // `stop_hook_active` arrives as "true" once this hook has already continued the turn. It
           // decides nothing: the count is what bounds a run of reminders. `background_tasks` does
           // decide: a turn that ends with a background task of the worker's own still running is
@@ -986,10 +1007,31 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
             lastAssistantText: event.lastAssistantMessage ?? "",
             backgroundWork,
           })
+          // A reminder this hook counted but can no longer block with goes the way of any dropped
+          // continuation: uncounted, and brought by the timer instead.
+          let dropped = false
+          const dropIfCancelled = (): boolean => {
+            if (dropped || reminded === undefined || !cancelled()) return false
+            dropped = true
+            return reminder.continuationDropped()
+          }
+          dropIfCancelled()
           // After the settle, so the report carries the wake that settle armed. The daemon
           // releases no claim whose last report is older than its last turn, so it goes at every
           // settle, whatever it says.
           await sendActivity(claim, backgroundWork, reportActivityWithin)
+          // Cancelled while the report ran: the timer that now brings the reminder is reported
+          // too, as a timer that clears the wake is.
+          if (dropIfCancelled()) {
+            void sendActivity(claim, backgroundWork, reportActivityBetweenTurns)
+          }
+          if (cancelled()) {
+            return cancelledStop(
+              reminded === undefined
+                ? "its settle stands, with no reminder to give back"
+                : "its reminder comes from the timer",
+            )
+          }
           return reminded === undefined ? {} : { decision: "block", reason: reminded }
         }
         case "StopFailure": {

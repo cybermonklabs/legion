@@ -423,6 +423,54 @@ test("a StopFailure reads the transcript once and waits for no row, where a Stop
   }
 })
 
+test("after a Stop waited out its bound on a transcript that read, later Stops read once and wait for no row, until a row confirms a prompt again", async () => {
+  /** Every read of the transcript, in order: each is answered by the case, or at once with no row
+   *  while `atOnce` holds. */
+  const reads: ((frames: ReadonlyMap<string, readonly string[]>) => void)[] = []
+  let atOnce = false
+  const frames = () => {
+    const { promise, resolve } = Promise.withResolvers<ReadonlyMap<string, readonly string[]>>()
+    reads.push(resolve)
+    if (atOnce) resolve(new Map())
+    return promise
+  }
+  const at = await files({ record: AT_ZERO })
+  const { endpoint } = server(at, { claim: implementer, frames })
+  try {
+    await prompt(endpoint, "prompt-1")
+    // The look that follows each hook reads first, and is left unanswered: no later look runs.
+    await until("the look after the first hook", () => reads.length === 1)
+    atOnce = true
+    await endpoint.handle({ event: "Stop", lastAssistantMessage: "Started." })
+    atOnce = false
+
+    await prompt(endpoint, "prompt-2")
+    const lookAfterSecond = reads.length
+    await until("the look after the second hook", () => reads.length === lookAfterSecond + 1)
+    const second = endpoint.handle({ event: "Stop", lastAssistantMessage: "Carried on." })
+    await until("the second Stop's read", () => reads.length === lookAfterSecond + 2)
+    reads[lookAfterSecond + 1]?.(new Map())
+    await second
+    expect(reads).toHaveLength(lookAfterSecond + 2)
+
+    // A row confirms a prompt again, and the next Stop waits for its own prompt's row once more.
+    reads[lookAfterSecond]?.(new Map([["prompt-2", [FRAME_B]]]))
+    await confirmed(at, "prompt-2")
+    await prompt(endpoint, "prompt-3")
+    const lookAfterThird = reads.length
+    await until("the look after the third hook", () => reads.length === lookAfterThird + 1)
+    const third = endpoint.handle({ event: "Stop", lastAssistantMessage: "Done." })
+    await until("the third Stop's read", () => reads.length === lookAfterThird + 2)
+    reads[lookAfterThird + 1]?.(new Map())
+    await until("the third Stop reading again", () => reads.length === lookAfterThird + 3)
+    reads[lookAfterThird + 2]?.(new Map([["prompt-3", [FRAME_A]]]))
+    await third
+    expect(await raw(at)).not.toHaveProperty("pendingPrompts")
+  } finally {
+    endpoint.stop()
+  }
+})
+
 test("a Stop whose transcript read fails stops waiting at that read and settles", async () => {
   const reads: { reject: (error: Error) => void }[] = []
   const frames = () => {

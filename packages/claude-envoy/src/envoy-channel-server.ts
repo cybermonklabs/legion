@@ -4502,7 +4502,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: toolDefinitions }))
   server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
     if (phaseHook !== undefined && request.params.name === PHASE_HOOK_TOOL_NAME) {
-      return mcpResult(await phaseHook.handle(request.params.arguments))
+      return mcpResult(await phaseHook.handle(request.params.arguments, extra.signal))
     }
     if (daemon !== undefined && request.params.name === LEGION_TOOL_NAME) {
       const legionRuntime: LegionToolRuntime = {

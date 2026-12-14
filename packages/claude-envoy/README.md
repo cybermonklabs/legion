@@ -815,12 +815,15 @@ the implementer's Legion plugin alone), and a per-claim
   counted counts for nothing, and a submission of nothing but the server's own reminders starts no
   count: each reminder's inbox line frame is recorded before the line is handed over. A prompt
   whose hook ran in a process that died before its row moves nothing, and the replay, which Claude
-  Code runs under a new `prompt_id`, is confirmed once. A `Stop` waits up to 3 s for the row of
-  the prompt that started its turn, since Claude Code can run the hook before that row lands, and
-  stops waiting at a transcript read that fails; `StopFailure` does not wait. An interrupt is not
-  held by it: Claude Code cancels a running `Stop` hook and ends the turn at once, and runs no
-  `Stop` hook for a turn interrupted during its model call. A row that lands later still applies
-  where its prompt's hook was:
+  Code runs under a new `prompt_id`, is confirmed once. A `Stop` waits up to 1 s for the row of
+  the prompt that started its turn, since Claude Code can run the hook before that row lands; it
+  stops waiting at a transcript read that fails, and once a wait ran out on a transcript that read,
+  later `Stop`s of the server read once and wait for no row until a row confirms a prompt again, so
+  a session whose rows never show pays the second at most once. `StopFailure` does not wait. An
+  interrupt is not held by it: Claude Code cancels a running `Stop` hook and ends the turn at once,
+  and runs no `Stop` hook for a turn interrupted during its model call. Its cancellation reaches
+  the server, and a cancelled `Stop` settles nothing, or gives back the reminder it counted, which
+  the timer then brings. A row that lands later still applies where its prompt's hook was:
   the count is the reminders counted since that hook, and the marker goes only if it was left
   before the hook, so a `ready_for_update` answered after the prompt keeps its marker. A confirmed
   prompt drops every prompt kept before it, since its later reset supersedes theirs. These rules

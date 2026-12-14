@@ -192,10 +192,10 @@ const LEGION_HOOKS: readonly {
       backgroundTasks: "${background_tasks}",
     },
     // The `Stop` answer waits for the transcript row of the prompt that started its turn, bounded
-    // at 3 s (TURN_END_ROW_WAIT_MS, src/legion-phase-hook.ts), and then on two daemon calls, each
+    // at 1 s (TURN_END_ROW_WAIT_MS, src/legion-phase-hook.ts), and then on two daemon calls, each
     // bounded at 3 s: the reminder's owed check (OWED_READ_BOUND_MS,
     // packages/pi-shared/src/phase-reminder.ts) and the activity report (ACTIVITY_REPORT_BOUND_MS,
-    // packages/pi-shared/src/session-activity.ts), at most 9 s together. The others answer from
+    // packages/pi-shared/src/session-activity.ts), at most 7 s together. The others answer from
     // memory and the state file; `StopFailure` adds one transcript read, and waits for no row.
     timeout: 30,
   },

@@ -996,6 +996,70 @@ test("a ready_for_update answer blocks no Stop: the answering turn ends, and not
   }
 })
 
+// Claude Code cancels a running `Stop` hook when an interrupt ends the turn, and the MCP client
+// then sends `notifications/cancelled` for the hook's tool call, which aborts the call's signal on
+// the server (`extra.signal`). A reminder the cancelled hook would block with never reaches the
+// model.
+test("a Stop hook Claude Code cancelled before it settled settles nothing", async () => {
+  const { endpoint, record, asked, reports, close } = await harness({
+    record: recorded("active", 0),
+    claim: implementer,
+  })
+  try {
+    const cancelled = new AbortController()
+    cancelled.abort()
+    expect(
+      await endpoint.handle({ event: "Stop", lastAssistantMessage: "Pushed." }, cancelled.signal),
+    ).toEqual({})
+    expect(asked).toEqual([])
+    expect(reports).toEqual([])
+    expect(await record()).toEqual({ state: "active", count: 0, reported: false })
+  } finally {
+    await close()
+  }
+})
+
+test("a Stop hook cancelled after its reminder was counted uncounts it, and the timer brings the reminder instead", async () => {
+  const daemon = Promise.withResolvers<Response>()
+  const reportStarted = Promise.withResolvers<void>()
+  const { endpoint, record, inbox, close } = await harness({
+    record: recorded("active", 0),
+    claim: implementer,
+    activity: () => {
+      reportStarted.resolve()
+      return daemon.promise
+    },
+  })
+  try {
+    const cancelled = new AbortController()
+    const answered = endpoint.handle(
+      { event: "Stop", lastAssistantMessage: "Pushed." },
+      cancelled.signal,
+    )
+    // The settle counted the reminder it would block with, and the report after it is running.
+    await reportStarted.promise
+    expect(await record()).toEqual({
+      state: "active",
+      count: 1,
+      reported: false,
+      lastMessage: "Pushed.",
+    })
+    cancelled.abort()
+    daemon.resolve(new Response(null, { status: 204 }))
+    expect(await answered).toEqual({})
+    await waitFor(async () => inbox.length === 1, "the timer's reminder in place of the block")
+    expect(inbox).toEqual([REMINDER])
+    expect(await record()).toEqual({
+      state: "active",
+      count: 1,
+      reported: false,
+      lastMessage: "Pushed.",
+    })
+  } finally {
+    await close()
+  }
+})
+
 test("the submission of this endpoint's own reminder does not reset its count", async () => {
   const { endpoint, record, inbox, inboxFrames, submit, close } = await harness({
     record: recorded("active", 1),
