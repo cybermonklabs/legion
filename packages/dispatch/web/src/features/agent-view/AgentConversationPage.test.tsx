@@ -4957,6 +4957,40 @@ test("Send carries a message that opens with indented code with its indent, and 
   );
 });
 
+// The session's host runs a `/` command or a `!` shell command only from the start of the body,
+// so a message that opens with one after whitespace goes trimmed, and still acts as that command.
+test("Send carries a command or a shell command that opens after whitespace without the whitespace", async () => {
+  const user = userEvent.setup();
+  const createAgentMessage = acceptSends();
+  renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+  });
+  const input = await modeSettled("steer");
+
+  await type(user, input, " /compact");
+  await user.click(sendButton());
+  await type(user, input, " !ls");
+  await user.click(sendButton());
+  await waitFor(() =>
+    expect(sentAttempts(createAgentMessage)).toEqual([
+      [
+        SESSION,
+        { body: "/compact", delivery: "steer" },
+        keyedAttempt,
+        DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
+      ],
+      [
+        SESSION,
+        { body: "!ls", delivery: "steer" },
+        keyedAttempt,
+        DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
+      ],
+    ])
+  );
+});
+
 // An empty box is the one thing that refuses Send, and Send says so: on its title, as its
 // accessible description, and on a line in the composer a reader without a pointer can see. It
 // stays focusable (aria-disabled, not disabled), and neither a click nor Enter sends. With text

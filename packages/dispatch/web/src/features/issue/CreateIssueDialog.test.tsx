@@ -164,6 +164,37 @@ test("preselects the route's project, submits title and spec, and opens the crea
   }
 });
 
+// The spec is Markdown, so Create sends it as the reader wrote it: a trim would read the opening
+// indented code as a paragraph and nest the indented list's second item under its first. A spec
+// of whitespace alone is no spec.
+test("Create sends the spec as written, and no spec for whitespace alone", async () => {
+  for (const [spec, sent] of [
+    ["\n    code\n1) b  \n", { spec: "\n    code\n1) b  \n" }],
+    ["   - a\n   - b", { spec: "   - a\n   - b" }],
+    [" \n\t\n ", {}],
+  ] as const) {
+    const calls: CreateIssueInput[] = [];
+    const view = renderDialog(userEvent.setup(), async (input) => {
+      calls.push(input);
+      return issue(input, "CORE-4");
+    });
+    try {
+      await projectPicked();
+      await view.user.click(screen.getByRole("textbox", { name: "Title" }));
+      await view.user.paste("Keep the spec");
+      await view.user.click(screen.getByRole("textbox", { name: /Spec/ }));
+      await view.user.paste(spec);
+      await view.user.click(screen.getByRole("button", { name: "Create" }));
+      await waitFor(() =>
+        expect(screen.getByTestId("current-route").textContent).toBe("/issues/CORE-4")
+      );
+      expect(calls).toEqual([{ project: "CORE", title: "Keep the spec", ...sent }]);
+    } finally {
+      view.unmount();
+    }
+  }
+});
+
 // A 5xx is no verdict: the write is tried again under its key on its own. Dispatch's refusal is
 // one, so the dialog keeps the draft, says why, and Retry asks again.
 test("a refused create keeps the dialog and draft, shows the server message, and retries", async () => {

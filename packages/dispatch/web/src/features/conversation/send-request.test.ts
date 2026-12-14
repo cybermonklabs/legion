@@ -11,8 +11,10 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendExpiredError, SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
 import { type ComposerSend, composerSend } from "./held-sends";
 import {
+  checkKeptEdit,
   KeptEditNotHeldError,
   KeptEditUncheckedError,
+  readsAs,
   requestFor,
   type SentEdit,
   type SentRequest,
@@ -400,5 +402,93 @@ test("a reply under an ask names the ask by ask_id and no reply_to, and a reply 
     ]);
   } finally {
     createComment.mockRestore();
+  }
+});
+
+/** CODE opens with indented code and LIST with a list indented under nothing: a trim of either
+ *  changes how Markdown reads it. */
+const CODE = "\n    code\n1) b  \n";
+const LIST = "   - a\n   - b";
+
+// A save sends the edit as the reader wrote it, whitespace at its ends included: a trim would
+// read CODE's code as a paragraph and nest LIST's second item under its first.
+test("a save of an edit sends its text as written", async () => {
+  const saveCommentBody = spyOn(api, "saveCommentBody").mockResolvedValue(undefined);
+  try {
+    for (const body of [CODE, LIST]) {
+      const sent: SentRequest = {
+        ...refused,
+        draft: { body, replacement: "" },
+        edit: heldTo('"4"'),
+        owner: { issueKey: "CORE-1", kind: "issue" },
+        pickedDelivery: undefined,
+      };
+      await sendAttempt(sent)({ key: sent.sendKey });
+    }
+    expect(saveCommentBody.mock.calls.map(([request]) => request)).toEqual([
+      commentBodyRequest("comment-1", { body: CODE }, '"4"'),
+      commentBodyRequest("comment-1", { body: LIST }, '"4"'),
+    ]);
+  } finally {
+    saveCommentBody.mockRestore();
+  }
+});
+
+// An ask's question is Markdown, so it goes as the reader wrote it, as a comment does.
+test("an ask's question goes as written", async () => {
+  const createAsk = spyOn(api, "createAsk").mockResolvedValue(undefined as never);
+  try {
+    for (const body of [CODE, LIST]) {
+      await sendAttempt({
+        ...refused,
+        draft: { body, replacement: "" },
+        kind: "ask",
+        owner: { issueKey: "CORE-1", kind: "issue" },
+        pickedDelivery: undefined,
+      })({ key: "send-ask" });
+    }
+    expect(createAsk.mock.calls.map(([issueKey, input]) => [issueKey, input.question])).toEqual([
+      ["CORE-1", CODE],
+      ["CORE-1", LIST],
+    ]);
+  } finally {
+    createAsk.mockRestore();
+  }
+});
+
+// A save stores the edit as written, each CR LF read as LF, so a comment holds the edit only
+// where the two are that one text: an edit that adds an indent or a line feed at an end would
+// store another text, and is not dropped as already saved.
+test("a comment reads as an edit only where the two are the same text with line feeds alone", () => {
+  expect({
+    asWritten: readsAs(CODE, CODE),
+    crlf: readsAs("Alpha\r\n\r\nBeta", "Alpha\n\nBeta"),
+    indented: readsAs("new", "    new"),
+    lineFeedAtEnd: readsAs("new", "new\n"),
+  }).toEqual({ asWritten: true, crlf: true, indented: false, lineFeedAtEnd: false });
+});
+
+// The older build that kept an edit saved it trimmed, so the comment holds that edit where it
+// is the edit trimmed, and any other body is not it.
+test("an older build's kept edit is held where the comment is that edit trimmed, and refused where it is another body", async () => {
+  const answer = (body: string) => ({
+    answer: { blocks: [], body, id: "comment-1", indexed: false },
+    etag: '"4"',
+  });
+  const getCommentBody = spyOn(api, "getCommentBody");
+  const checked = (body: string) => {
+    getCommentBody.mockResolvedValueOnce(answer(body));
+    return checkKeptEdit("comment-1", "    new\n")().then(
+      (made) => ({ made }),
+      (error: unknown) => ({ notHeld: error instanceof KeptEditNotHeldError })
+    );
+  };
+  try {
+    expect({ held: await checked("new"), other: await checked("old") }).toEqual({
+      held: { made: answer("new").answer },
+      other: { notHeld: true },
+    });
+  } finally {
+    getCommentBody.mockRestore();
   }
 });

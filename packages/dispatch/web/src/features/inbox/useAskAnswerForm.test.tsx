@@ -1150,6 +1150,25 @@ for (const outcome of ["refused", "stopped"] as const) {
   });
 }
 
+// A question back goes as the reader wrote it, so the indented code it opens with stays code; a
+// box of whitespace alone sends nothing.
+test("a question back from b goes as written, and whitespace alone sends nothing", async () => {
+  const open = answeredAsk({ answer: null, state: "open" });
+  const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+  const client = signedInClient();
+  const page = render(keyedPage(client, open));
+  try {
+    await askBackWithB("Ship", " \n\t\n ");
+    await userEvent.setup().clear(screen.getByLabelText(ASK_FORM_WORDS.your_answer));
+    await askBackWithB("Ship", "\n    code\n1) b  \n");
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    expect(posted.mock.calls[0]?.[1]).toEqual({ ask_id: open.id, body: "\n    code\n1) b  \n" });
+  } finally {
+    act(() => writesOf(client).clear());
+    page.unmount();
+  }
+});
+
 test("discarding a kept question back from b releases the hold on Answer", async () => {
   answerDraftsSignedIn("alice");
   const open = answeredAsk({ answer: null, state: "open" });
@@ -1561,6 +1580,32 @@ for (const { name, ask, pick, box, selected } of [
     }
   });
 }
+
+// An approval's answer is the ask's answer, which the ask keeps as sent, so the reason of a
+// Request changes goes as the reader wrote it: the indented code it opens with stays code.
+test("an approval's reason goes as written", async () => {
+  const open = openApproval();
+  const answerAsk = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
+  const client = signedInClient();
+  const { view } = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />, client);
+  try {
+    const user = userEvent.setup();
+    const card = within(view.container);
+    await user.click(await card.findByRole("radio", { name: /^Request changes/ }));
+    await user.click(card.getByLabelText(ASK_FORM_WORDS.reason_required));
+    await user.paste("\n    code\n1) b  \n");
+    await user.click(card.getByRole("button", { name: ASK_FORM_WORDS.answer }));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    expect(answerAsk.mock.calls[0]?.[1]).toEqual({
+      expected_edited_at: null,
+      selected: ["Request changes"],
+      text: "\n    code\n1) b  \n",
+    });
+  } finally {
+    writesOf(client).clear();
+    view.unmount();
+  }
+});
 
 /** Picks `picks` on a card drawn for `open` and writes `words` in its box, then leaves without
  *  sending: the card unmounts and the pick and the words stay the ask's draft. */

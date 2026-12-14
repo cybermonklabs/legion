@@ -344,3 +344,21 @@ test("a save carries the ids followed from the read its If-Match names, and none
     ],
   });
 });
+
+// Save sends the edit as written, so the ids it carries start where their blocks' words start in
+// that text, behind the indented code and the blank line the reader put before them: a trim
+// would leave the spans offsets into no body sent, and the server would give the words new ids.
+test("a save carries ids at offsets into the edit as written, whitespace before its words included", () => {
+  const pasted = edit(
+    spansOf(twoBlocks, ["b1", "Alpha"], ["b2", "Beta"]),
+    twoBlocks,
+    { end: 0, start: 0 },
+    "\n    code\n1) b  \n\n",
+    "insertFromPaste"
+  );
+  expect(pasted.value).toBe("\n    code\n1) b  \n\nAlpha\n\nBeta");
+  expect(editBlocks('"4"', { etag: '"4"', ...pasted }, pasted.value)).toEqual([
+    { from: 18, id: "b1" },
+    { from: 25, id: "b2" },
+  ]);
+});
