@@ -132,6 +132,19 @@ func (m *closedMonitor) waiting(app string) bool {
 	return false
 }
 
+// sampledBuild reports whether the latest sample shows app's backend in index's closed-set build
+// with its progress row.
+func (m *closedMonitor) sampledBuild(app, index string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, b := range m.last.Sessions {
+		if b.App == app && b.Build && b.Progress != "" && strings.Contains(strings.ToLower(b.query), index) {
+			return true
+		}
+	}
+	return false
+}
+
 // finish takes one more sample and answers every sample taken.
 func (m *closedMonitor) finish(t *testing.T) []closedSnapshot {
 	t.Helper()
