@@ -1843,8 +1843,8 @@ func (r *lookIDLive) taskEndsWithItsLook() {
 	}
 	r.part(8, "a done child set back to todo under its live tree while the late turn of look 1's task runs reports look 1 from that session after the turn, then passes it from its new run's testing turn", r.childRunsAgain)
 	r.part(9, "a root reopened inside its tree's linger, its check open after a pending report, merges the next pull request of its new run", r.rootMergesAgain)
-	r.part(10, "first half: a re-entered child, its check open after a pending report, moves to backlog before any merge of its new run", r.childParked)
-	r.part(10, "second half: a root reopened inside its tree's linger, its check open after a pending report, moves to backlog before any merge of its new run", r.rootParked)
+	r.part(10, "first half: a re-entered child, its check open after a pending report, moves to icebox before any merge of its new run", r.childParked)
+	r.part(10, "second half: a root reopened inside its tree's linger, its check open after a pending report, moves to icebox before any merge of its new run", r.rootParked)
 	if !r.base {
 		r.partNamed("fresh session", "the tester's claim gets a fresh session after look 1 ended", r.freshSessionReady)
 	}
@@ -2436,7 +2436,7 @@ func (r *lookIDLive) rootMergesAgain() {
 
 // childParked is the first half of part 10: the child of part 8, its check open after a pending
 // report, and a twin child set back to todo the same way with no open check, each moved to
-// backlog before any merge of its new run (parked).
+// icebox before any merge of its new run (parked).
 func (r *lookIDLive) childParked() {
 	var twin string
 	f, tester, _ := r.firstLook("task ends with its look part 10, a child", func(f *lookIDFixture) {
@@ -2451,7 +2451,7 @@ func (r *lookIDLive) childParked() {
 }
 
 // rootParked is the second half of part 10: the root of part 7, its check open after a pending
-// report, and a twin root reopened inside its linger with no open check, each moved to backlog
+// report, and a twin root reopened inside its linger with no open check, each moved to icebox
 // before any merge of its new run (parked).
 func (r *lookIDLive) rootParked() {
 	var twin string
@@ -2467,12 +2467,12 @@ func (r *lookIDLive) rootParked() {
 }
 
 // parked is part 10's move and what each half passes on, for a checked issue that ran again with
-// its check open (who: child or root): a person moves it to backlog before any merge of its new
+// its check open (who: child or root): a person moves it to icebox before any merge of its new
 // run. The store shows the check closed as not_run at the move; a wake row of the check made due
 // then starts no look; the issue_close and suspension rows the move queues are the rows the same
 // move of twin, with no open check, queues, since the leave queues them in the close's own
 // transaction (sameRowsAsTheTwin); and the close writes no Dispatch status on the issue, whose
-// status stays backlog.
+// status stays icebox.
 func (r *lookIDLive) parked(f *lookIDFixture, who, twin string) {
 	r.t.Helper()
 	// The status the issue's new run writes over the person's todo is queued in a fact's
@@ -2491,29 +2491,29 @@ func (r *lookIDLive) parked(f *lookIDFixture, who, twin string) {
 	}
 	writes := len(f.board.statusWritesOf(f.key))
 	movedAt := time.Now()
-	moved := f.move(f.key, "backlog")
+	moved := f.move(f.key, "icebox")
 	f.awaitMoved(moved)
 	closed := f.check()
 	switch {
 	case closed.Open():
-		r.fails(who+" closed-at-move", "the check is open after the move to backlog at %s, at look %d (look open: %t); want it closed as not_run at the move",
+		r.fails(who+" closed-at-move", "the check is open after the move to icebox at %s, at look %d (look open: %t); want it closed as not_run at the move",
 			movedAt.UTC().Format(time.RFC3339Nano), closed.Looks, closed.LookOpen)
 	case closed.ClosedAt == nil || closed.ClosedAt.Before(movedAt):
-		r.fails(who+" closed-at-move", "the check closed as %s at %v, before the move to backlog at %s; want it open until the move and closed as not_run at it",
+		r.fails(who+" closed-at-move", "the check closed as %s at %v, before the move to icebox at %s; want it open until the move and closed as not_run at it",
 			closed.Outcome, closed.ClosedAt, movedAt.UTC().Format(time.RFC3339Nano))
 	case closed.Outcome != record.CheckNotRun:
 		r.fails(who+" closed-at-move", "the check closed at the move as %s, want %s", closed.Outcome, record.CheckNotRun)
 	}
-	r.note("the person's move of %s to backlog closed its check as %s", f.key, closed.Outcome)
+	r.note("the person's move of %s to icebox closed its check as %s", f.key, closed.Outcome)
 	f.wakeStartsNoLook(who + " wake-starts-none")
-	twinMoved := f.move(twin, "backlog")
+	twinMoved := f.move(twin, "icebox")
 	f.awaitMoved(twinMoved)
 	r.sameRowsAsTheTwin(f, who+" rows", moved, twinMoved, twin)
 	time.Sleep(liveSettle)
-	if got, status := len(f.board.statusWritesOf(f.key)), f.board.statusOf(f.key); got != writes || status != "backlog" {
-		r.fails(who+" status", "the daemon wrote %d Dispatch statuses on %s after the move, which stands at %s on the board; want none, and backlog", got-writes, f.key, status)
+	if got, status := len(f.board.statusWritesOf(f.key)), f.board.statusOf(f.key); got != writes || status != "icebox" {
+		r.fails(who+" status", "the daemon wrote %d Dispatch statuses on %s after the move, which stands at %s on the board; want none, and icebox", got-writes, f.key, status)
 	}
-	r.note("the daemon wrote no Dispatch status on %s, which stays backlog", f.key)
+	r.note("the daemon wrote no Dispatch status on %s, which stays icebox", f.key)
 }
 
 // freshSessionReady is the part no check numbers: look 1's task reaches the tester, which answers

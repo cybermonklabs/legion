@@ -1011,8 +1011,8 @@ func TestABasisOnAnotherProjectIsReadAtTheTick(t *testing.T) {
 
 // A seed the tick queued for a step and that has not run yet, as one waits out its backoff while
 // Dispatch is down, is the read the next tick would queue: that tick queues no second one for the
-// step, so the steps' rows do not pile up on the roots' lanes. A root out of the workflow, here on
-// the backlog, and a root whose tree lingers run nothing a seed could open or tell, and get none.
+// step, so the steps' rows do not pile up on the roots' lanes. A root out of the workflow, here in
+// icebox, and a root whose tree lingers run nothing a seed could open or tell, and get none.
 func TestTheTickQueuesOneSeedForEachStepOfAnotherProjectsBasis(t *testing.T) {
 	t.Parallel()
 	rig := newBasisSeedRig(t)

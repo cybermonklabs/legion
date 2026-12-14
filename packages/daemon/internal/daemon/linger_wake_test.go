@@ -80,7 +80,7 @@ func TestTheAdmissionBlockALingerDeadlineChangesIsPublishedAtTheDeadline(t *test
 	go func() { w.wakeAtLingerDeadlines(store.ForConcurrentWorker(running)); close(stopped) }()
 	t.Cleanup(func() { stop(); <-stopped })
 
-	// A tree a person parked while it ran: its root left the workflow at backlog, its linger armed
+	// A tree a person parked while it ran: its root left the workflow at icebox, its linger armed
 	// (the workflow's beginLinger puts the root at done), and its member waits in it.
 	until := time.Now().Add(4 * time.Second).UTC().Truncate(time.Microsecond)
 	r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
