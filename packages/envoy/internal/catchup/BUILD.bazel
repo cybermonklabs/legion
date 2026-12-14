@@ -23,6 +23,7 @@ go_library(
         "queue.go",
         "read.go",
         "reader.go",
+        "record_index.go",
         "replay.go",
         "retirements.go",
         "scope.go",
@@ -76,6 +77,7 @@ go_test(
         "predecessors_live_test.go",
         "queue_live_test.go",
         "read_live_test.go",
+        "record_index_test.go",
         "records_live_test.go",
         "registration_watermark_live_test.go",
         "retention_live_test.go",
@@ -93,6 +95,9 @@ go_test(
         "//packages/envoy/scripts:files_fixtures_github_any",  # keep
     ],
     embed = [":catchup"],
+    # Its tests run one after another for longer than CI's 600 s test timeout; five shards keep the
+    # slowest shard, the one holding the thousand-cycle collection test, near 60% of it.
+    shard_count = 5,
     # Under --config=natslive its live tests start an in-process NATS cluster and dial it.
     tags = [
         "no-sandbox",

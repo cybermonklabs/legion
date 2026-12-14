@@ -708,7 +708,7 @@ func (b *barrier) bothReplicas() bool {
 }
 
 // No registration names another context to replace or retire: a context's registration whose
-// scope hashes to another context of the session is refused scope_mismatch and stores nothing on
+// scope hashes to another context of the session is refused authority_mismatch and stores nothing on
 // either subject, and a registration whose body names another context in fields of no request
 // registers its own subject's context alone, leaving the other registered as it was.
 func TestARegistrationCannotNameAnotherContext(t *testing.T) {
@@ -780,7 +780,7 @@ func TestANarrowerContextCannotRetireAWiderContext(t *testing.T) {
 }
 
 // The service recomputes the context id from the scope, read_only and projects a registration
-// supplies, and refuses each that does not hash to the request subject's context scope_mismatch,
+// supplies, and refuses each that does not hash to the request subject's context authority_mismatch,
 // with no write; the supplied scope that does hash to it registers.
 func TestASuppliedScopeThatDoesNotHashToCtxIsRefused(t *testing.T) {
 	r := newRig(t, rigConfig{})
@@ -809,7 +809,7 @@ func TestASuppliedScopeThatDoesNotHashToCtxIsRefused(t *testing.T) {
 // Each refusal of a registration names its cause and stores nothing: a topic of the CI lane, of
 // Envoy's own families or of the daemon's agent-input family restricted_lane, another session's
 // direct subject or a wildcard reaching one private_subject, each naming the topic; a scope that
-// does not hash to the context scope_mismatch; a registration past the cap too_many_contexts; a
+// does not hash to the context authority_mismatch; a registration past the cap too_many_contexts; a
 // session whose verified current profile is legacy transfer_pending, and one whose history read
 // fails unavailable, each with its retry.
 func TestEachRegistrationRefusalNamesItsCause(t *testing.T) {

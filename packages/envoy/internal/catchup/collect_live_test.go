@@ -32,6 +32,25 @@ func (c *collectionClock) now() time.Time { return time.Now().Add(time.Duration(
 
 func (c *collectionClock) advance(d time.Duration) { c.offset.Add(int64(d)) }
 
+// passClock is time.Now, held at one instant while a collection pass runs. A scaled hour is too
+// short for a pass's real duration to count as scaled time.
+type passClock struct{ held atomic.Pointer[time.Time] }
+
+func (c *passClock) now() time.Time {
+	if held := c.held.Load(); held != nil {
+		return *held
+	}
+	return time.Now()
+}
+
+func (c *passClock) hold() time.Time {
+	at := time.Now()
+	c.held.Store(&at)
+	return at
+}
+
+func (c *passClock) release() { c.held.Store(nil) }
+
 func collectionTopic(t *testing.T, cid, topic string) string {
 	t.Helper()
 	digest, err := native.TopicDigest(topic)
@@ -843,7 +862,8 @@ func TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations(t *testin
 func TestCollectionKeepsItsBoundsAcrossA150HourOwnerOutage(t *testing.T) {
 	const hour = 300 * time.Millisecond
 	r := newRig(t, rigConfig{})
-	a := r.start("a", 0, replicaConfig{})
+	clock := &passClock{}
+	a := r.start("a", 0, replicaConfig{now: clock.now})
 	c := r.contextOf(1, rigSession, 0)
 	c.registered()
 	collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{Refresh: 48 * hour, Delete: 72 * hour, MarkerTTL: "20s"})
@@ -872,8 +892,10 @@ func TestCollectionKeepsItsBoundsAcrossA150HourOwnerOutage(t *testing.T) {
 			}
 			collectionPart(c, listenerwire.CatchupVerbRegister, native.ContextPartRequest{Change: newChangeID(), Items: []native.ContextPartItem{{Kind: native.ContextPartStagedAuthorityPart, Bytes: parts[0]}}})
 		}
+		// The pass and the observations after it judge this hour at the instant the pass began.
+		now := clock.hold()
 		collectionPass(t, collector)
-		now := time.Now()
+		clock.release()
 		head := r.writer.Head(c.sid, c.ctx)
 		ckey, _ := native.ContextCkey(c.sid, c.ctx)
 		status, err := (&bus.Client{Conn: r.operator}).StreamStatus(testnats.Context(t), catchuptest.ContextRecordsStream, "$KV."+native.ContextRecordsBucket+"."+ckey+".>")
@@ -1809,6 +1831,7 @@ func TestTheFencedWritesStayWithinTheStoredHeaderAndChargeBounds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	r.writer.Landed(c.sid, c.ctx, marker.Sequence)
 	sourced, err := (&bus.Client{Conn: r.operator}).LastBySubject(testnats.Context(t), bus.Stream, subject)
 	if err != nil || headerValueOf(sourced.Header, "KV-Operation") != "DEL" {
 		t.Fatalf("the head subject's newest record = %+v, %v; want the deletion marker's", sourced, err)

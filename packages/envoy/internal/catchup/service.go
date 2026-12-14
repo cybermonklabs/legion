@@ -118,6 +118,13 @@ type Service struct {
 	// scope (originVisibility): visibilityFreshness, or a test's window
 	// (hooks.visibilityFreshness).
 	visibilityFreshness time.Duration
+	// unansweredGrace is how long after its attempt ended an unanswered ordinary write that no
+	// read-back finds may still be stored (resolveWrites): unansweredWriteGrace, or a test's
+	// window (hooks.unansweredGrace).
+	unansweredGrace time.Duration
+	// recordIndex makes each search for a change id read only the head records stored since the
+	// subject's previous search.
+	recordIndex *recordIndex
 	// readers holds one token for each request this replica runs, and for the one pull that waits
 	// for a request while a reader is free: at most maxReaders. The queue's consumption puts one in
 	// before each pull (bus.WithSlots) and takes it back once that request's outcome is sent, and a
@@ -188,9 +195,9 @@ func New(cfg Config) (*Service, error) {
 	}
 	retentionTTL := cfg.hooks.retentionTTL
 	if retentionTTL == 0 {
-		ttl, err := time.ParseDuration(native.FanoutCopyTTL)
+		ttl, err := serviceboot.ParseDuration("native.FanoutCopyTTL", native.FanoutCopyTTL, 0)
 		if err != nil {
-			return nil, fmt.Errorf("read a session copy's TTL %q: %w", native.FanoutCopyTTL, err)
+			return nil, fmt.Errorf("read a session copy's TTL: %w", err)
 		}
 		retentionTTL = ttl
 	}
@@ -206,7 +213,9 @@ func New(cfg Config) (*Service, error) {
 		chain:               cfg.Chain,
 		retentionTTL:        retentionTTL,
 		visibilityFreshness: cmp.Or(cfg.hooks.visibilityFreshness, visibilityFreshness),
+		unansweredGrace:     cmp.Or(cfg.hooks.unansweredGrace, unansweredWriteGrace),
 		readers:             make(chan struct{}, maxReaders),
+		recordIndex:         newRecordIndex(),
 		health:              listenerwire.Health{Status: listenerwire.HealthStarting, Error: "the catch-up service has not started"},
 	}
 	s.registry.NewGaugeFunc("envoy_catchup_requests_in_flight", "Catch-up requests whose handler runs now.", s.inFlight.Load)

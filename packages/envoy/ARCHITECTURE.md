@@ -133,7 +133,7 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
   Reload hints use `contracts.IssueReloadHints`; it reads old-form follows through `CanonicalTopic` and old-only issue filters through `LegacyIssueFilter` before classifying their issue-subject matches.
 
 - The Legion daemon (`packages/daemon`) is a Go module of its own, and Go's internal rule bars it from `internal/`.
-  A package it needs sits at this module's root instead, as `listenerwire`, `steprecord`, `subjectforms` and `cipherclient` do; `cipherclient` re-exports the token client of `internal/cipherclient` for that reason alone.
+  A package it needs sits at this module's root instead, as `listenerwire`, `steprecord`, `subjectforms` and `cipherclient` do; `cipherclient` re-exports, for that reason alone, the token client of `internal/cipherclient` and its readers of the broker's secret-request refusals (`LifetimeBound`, `GrantNeverEnds` and `SuccessorNotLater`, with their error types and codes).
 
 ## Component notes
 

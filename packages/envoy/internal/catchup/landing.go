@@ -150,7 +150,7 @@ func (s *Service) sync(ctx context.Context) (uint64, error) {
 		attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
 		revision, err := s.store.PutKey(attempt, native.ContextRecordsBucket, native.ContextSyncKey, body)
 		cancel()
-		settle(write, err)
+		s.settleOrdinary(write, err, ordinaryWrite{key: native.ContextSyncKey, after: last, body: body}, revision)
 		if errors.Is(err, bus.ErrUnacknowledged) && ctx.Err() == nil {
 			continue
 		}
@@ -259,7 +259,9 @@ func (s *Service) writeHead(ctx context.Context, h head, value listenerwire.Catc
 	} else {
 		revision, err = s.store.UpdateKey(attempt, native.ContextRecordsBucket, key, body, h.revision)
 	}
-	settle(write, err)
+	if class == softlimit.Ordinary {
+		s.settleOrdinary(write, err, ordinaryWrite{key: key, after: h.revision, conditional: true, body: body}, revision)
+	}
 	if errors.Is(err, bus.ErrWrongLastSequence) {
 		return 0, errHeadMoved
 	}

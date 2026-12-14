@@ -43,12 +43,18 @@ type Hooks struct {
 	// NoticePublishing is called once a dead-letter record that names a notice is durable, before
 	// its notice is published, with the dead-letter subject.
 	NoticePublishing func(ctx context.Context, subject string)
+	// AdmissionReading is called when the admission of ENVOY_NOTIFICATIONS reads the stream's
+	// stored bytes, after the reading's instant is taken and before the read.
+	AdmissionReading func(ctx context.Context)
 	// RetentionTTL is the session copy TTL the retention rule reads, zero for 72 hours.
 	RetentionTTL time.Duration
 	// VisibilityFreshness is how long before the newest message of ENVOY_NOTIFICATIONS a pass
 	// record may have been stored for the visibility it names to decide a scope, zero for 60
 	// seconds.
 	VisibilityFreshness time.Duration
+	// UnansweredGrace is how long after its attempt ended an unanswered ordinary write that no
+	// read-back finds may still be stored, zero for 30 seconds.
+	UnansweredGrace time.Duration
 }
 
 // SetHooks gives cfg the hooks h, which the service New makes of cfg calls.
@@ -65,9 +71,25 @@ func SetHooks(cfg *Config, h Hooks) {
 		readHears:           h.ReadHears,
 		recordWriting:       h.RecordWriting,
 		noticePublishing:    h.NoticePublishing,
+		admissionReading:    h.AdmissionReading,
 		retentionTTL:        h.RetentionTTL,
 		visibilityFreshness: h.VisibilityFreshness,
+		unansweredGrace:     h.UnansweredGrace,
 	}
+}
+
+// AdmissionReadForTest takes one reading of ENVOY_NOTIFICATIONS's stored bytes through s's admission,
+// as an admit whose reading is missing or old does, and answers the bytes of s's ordinary writes that
+// no reading reflects after it.
+func AdmissionReadForTest(ctx context.Context, s *Service) (uint64, error) {
+	records, err := s.records()
+	if err != nil {
+		return 0, err
+	}
+	if err := s.readAdmission(ctx, records); err != nil {
+		return 0, err
+	}
+	return records.admission.Unreflected(), nil
 }
 
 // ScopePermits is the scope decision the service makes of a copy or a stored subject of
