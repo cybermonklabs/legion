@@ -145,3 +145,46 @@ func TestLandingFailureRevokesBeforeRollback(t *testing.T) {
 		t.Fatalf("rollback could not journal its dequeue: %v", err)
 	}
 }
+
+func TestMergeBotGroupCheckARevokedHeadCheckLeavesReconciliationOnlyWhenItNeverClaimedAPost(t *testing.T) {
+	for _, claimed := range []bool{false, true} {
+		t.Run(map[bool]string{false: "never_claimed", true: "claimed_post_listed_late"}[claimed], func(t *testing.T) {
+			h := newTreeHarness(t)
+			staging := h.authority(treeMembers())
+			id := uuid.Must(uuid.NewV7())
+			c := mergebot.TreeCheck{Repo: treeRepo, ID: id, Kind: mergebot.TreeKindHead, Number: 8338, HeadSHA: memberHead, Staging: staging, State: mergebot.TreePostIntended, Verdict: mergebot.TreeHeadTested}
+			if claimed {
+				c.State, c.Claimant = mergebot.TreePostSending, uuid.Must(uuid.NewV7())
+				h.gh.checkRuns[501] = githubapp.CheckRun{ID: 501, Name: "merge-bot", HeadSHA: memberHead, ExternalID: id.String(), Status: "completed", Conclusion: "success"}
+				h.gh.hidden[501] = true
+			}
+			if ok, err := h.st.StartTreeCheck(t.Context(), c); !ok || err != nil {
+				t.Fatal(ok, err)
+			}
+			if ok, err := h.st.DiscardStaging(t.Context(), treeRepo, staging, "not_ready"); !ok || err != nil {
+				t.Fatal(ok, err)
+			}
+			h.step()
+			delete(h.gh.hidden, 501)
+			h.step()
+			h.step()
+			want := 0
+			if claimed {
+				want = 1
+				if run := h.gh.checkRuns[501]; run.Conclusion != "failure" {
+					t.Fatalf("the run GitHub listed after the revocation kept %q", run.Conclusion)
+				}
+			}
+			if len(h.w.posts) != 0 || len(h.w.completions) != want {
+				t.Fatalf("posts=%d completions=%v, want no post and %d failure completion", len(h.w.posts), h.w.completions, want)
+			}
+			reconciled, _, err := h.st.TreeChecksToReconcile(t.Context(), treeRepo, 10)
+			if err != nil || len(reconciled) != want {
+				t.Fatalf("reconciliation picks %+v %v, want %d: a check that claimed a post stays visited", reconciled, err, want)
+			}
+			if unfinished, _, err := h.st.UnfinishedTreeChecks(t.Context(), treeRepo, 10); err != nil || len(unfinished) != 0 {
+				t.Fatalf("the revoked check is still unfinished: %+v %v", unfinished, err)
+			}
+		})
+	}
+}

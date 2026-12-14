@@ -517,6 +517,9 @@ func (b *treePass) retireTreeCheck(ctx context.Context, c TreeCheck) error {
 	return b.TreeChecks.RecordTreeReconciled(ctx, c.Repo, c.ID, c.CheckRuns, false)
 }
 
+// A run that already reads failure needs no second write. A post that GitHub accepted but whose
+// answer was lost makes a run that GitHub can list only later, so a check that ever claimed a post
+// stays under reconciliation while its head is open; a check that never claimed one made no run.
 func (b *treePass) revokeTreeCheck(ctx context.Context, c TreeCheck) error {
 	runs, err := b.TreeGitHub.TreeCheckRuns(ctx, c.Repo, c.HeadSHA, "merge-bot", c.ID.String())
 	if err != nil {
@@ -526,16 +529,21 @@ func (b *treePass) revokeTreeCheck(ctx context.Context, c TreeCheck) error {
 	if c.CheckRun != 0 {
 		ids = append(ids, c.CheckRun)
 	}
+	failed := make(map[int64]bool, len(runs))
 	for _, run := range runs {
 		ids = append(ids, run.ID)
+		failed[run.ID] = run.Status == "completed" && run.Conclusion == "failure"
 	}
 	slices.Sort(ids)
 	for _, id := range slices.Compact(ids) {
+		if failed[id] {
+			continue
+		}
 		if err := b.Writes.CompleteCheck(ctx, c.Repo, id, "failure", "staging discarded", "staging discarded"); err != nil {
 			return err
 		}
 	}
-	return b.TreeChecks.RevokeTreeCheck(ctx, c.Repo, c.ID)
+	return b.TreeChecks.RevokeTreeCheck(ctx, c.Repo, c.ID, c.SendingAt.IsZero())
 }
 
 func (b *treePass) reconcileTreeCheck(ctx context.Context, c TreeCheck) error {

@@ -315,12 +315,28 @@ func TestDiscardingLandingRevokesItsHeadCheck(t *testing.T) {
 	if len(h.w.posts) != 1 || h.w.posts[0].HeadSHA != memberHead || h.w.posts[0].Conclusion != "success" {
 		t.Fatalf("missing passing head check: %+v", h.w.posts)
 	}
-	h.exec(`update merge_bot_stagings set verdict='not_ready', ended_at=now() where repo=$1 and id=$2`, treeRepo, id)
-	h.step()
+	// A second run of the same intent, which GitHub lists only after the first was revoked: a
+	// post whose answer was lost.
+	first := h.gh.checkRuns[501]
+	h.gh.checkRuns[502] = githubapp.CheckRun{ID: 502, Name: first.Name, HeadSHA: first.HeadSHA, ExternalID: first.ExternalID, Status: "completed", Conclusion: "success"}
+	h.gh.hidden[502] = true
+	if ok, err := h.st.DiscardStaging(t.Context(), treeRepo, id, "not_ready"); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	for range 3 {
+		h.step()
+	}
+	delete(h.gh.hidden, 502)
+	for range 3 {
+		h.step()
+	}
 	for _, run := range h.gh.checkRuns {
 		if run.HeadSHA == memberHead && run.Conclusion == "success" {
 			t.Fatalf("discarded staging still has a successful head check: %+v", run)
 		}
+	}
+	if len(h.w.completions) != 2 || h.w.completions[0] != "failure" || h.w.completions[1] != "failure" {
+		t.Fatalf("completions of runs 501 and 502 = %v, want one failure each", h.w.completions)
 	}
 }
 
