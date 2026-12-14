@@ -4,8 +4,10 @@
 # recorded parent is in the tree, an architect's set_child_todo (POST /legion/v1/children/todo)
 # adopts it from todo, from backlog and from the state INFRA-214 reached before it answers, a todo
 # root under an unreleased child of the tree (one its architect has not set todo) waits in no line,
-# past a root of its own parked on its chain too, and a child recorded in another tree, the child
-# of a root held under an unreleased child among them, is refused by name.
+# past a root of its own parked on its chain too; set_child_todo of such a root or of its child
+# alone is refused by name (PARENT_NOT_RECORDED) until the architect sets each unrecorded parent
+# above it todo, after which it joins the tree; and a child recorded in another live tree is
+# refused by name.
 # The tree's root keeps its phase and its slot while a child of it is open, since an open child
 # stops no phase under way, so the child the sweep adopts, like each child set_child_todo adopts,
 # waits for a slot of its own.
