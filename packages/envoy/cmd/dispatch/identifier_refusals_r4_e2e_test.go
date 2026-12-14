@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -135,6 +136,7 @@ func r4NativeRunMainControlFamily(t *testing.T, h *identifierRefusalsHarness) {
 	for id, b := range idRefEntryBuilders {
 		builders[id] = b
 	}
+	githubEntries := maps.Clone(idRefGitHubEntries)
 	idRefRegistryMu.Unlock()
 
 	ids := make([]string, 0, len(builders))
@@ -150,6 +152,17 @@ func r4NativeRunMainControlFamily(t *testing.T, h *identifierRefusalsHarness) {
 			continue
 		}
 		t.Run(id, func(t *testing.T) {
+			// B is served as refusal-build serves it: an App entry stack for a route that reads the
+			// repository through the GitHub App (base serves none and answers 409 SOURCE_ACCESS), and
+			// the hook stack for a test hook whose answer needs the in-memory agent relay (base is
+			// NATS-backed and answers 503 STREAM_UNAVAILABLE).
+			stack := base
+			switch {
+			case githubEntries[id]:
+				stack = h.startGitHubEntryStack(t, id, h.Inputs.Base, entry.TestHook)
+			case entry.TestHook:
+				stack = h.ensureHookStack(t, "B")
+			}
 			for _, form := range reg.Forms {
 				spec, err := classifyIdentifierForm(entry, h.ByID, form)
 				if err != nil {
@@ -158,7 +171,7 @@ func r4NativeRunMainControlFamily(t *testing.T, h *identifierRefusalsHarness) {
 				t.Run(form, func(t *testing.T) {
 					caseStart := time.Now()
 					env := &identifierCaseEnv{
-						Stack:   base,
+						Stack:   stack,
 						Project: idRefProjectKey,
 						Form:    form,
 						Seq:     h.caseCounter.Add(1),
@@ -169,9 +182,10 @@ func r4NativeRunMainControlFamily(t *testing.T, h *identifierRefusalsHarness) {
 					}
 					var before identifierEffectSnapshot
 					if spec.Class == formClassCompat {
-						before = captureEffectSnapshot(t, context.Background(), base.Pool, base.Probes, req.ExtraTables)
+						stack.quiesce(t, "B before "+id+"/"+form)
+						before = captureEffectSnapshot(t, context.Background(), stack.Pool, stack.Probes, req.ExtraTables)
 					}
-					ans, _, logLines := base.sendBuilt(t, req)
+					ans, _, logLines := stack.sendBuilt(t, req)
 					logs, err := parseDispatchLogOutput([]byte(strings.Join(logLines, "\n")))
 					if err != nil {
 						t.Fatalf("parse B main-control logs: %v", err)
@@ -189,7 +203,11 @@ func r4NativeRunMainControlFamily(t *testing.T, h *identifierRefusalsHarness) {
 							t.Fatalf("B main-control %s %s (%s, compat): status=%d, want %d (body_sha256=%s)",
 								req.Method, req.Path, form, ans.status, spec.Compat.Status, sha256HexString(string(ans.body))[:12])
 						}
-						if spec.Compat.Code != "" {
+						if strings.EqualFold(req.Method, http.MethodHead) {
+							if len(ans.body) != 0 {
+								t.Fatalf("B main-control %s (%s, compat): HEAD response carried %d body bytes, want 0", id, form, len(ans.body))
+							}
+						} else if spec.Compat.Code != "" {
 							rb, err := parseRefusalBody(ans.body)
 							if err != nil {
 								t.Fatalf("B main-control %s (%s): compat refusal body invalid: %v", id, form, err)
@@ -198,7 +216,7 @@ func r4NativeRunMainControlFamily(t *testing.T, h *identifierRefusalsHarness) {
 								t.Fatalf("B main-control %s (%s): compat code=%q, want %q", id, form, rb.Code, spec.Compat.Code)
 							}
 						}
-						after := captureEffectSnapshot(t, context.Background(), base.Pool, base.Probes, req.ExtraTables)
+						after := captureEffectSnapshot(t, context.Background(), stack.Pool, stack.Probes, req.ExtraTables)
 						assertCompatEffectSnapshot(t, "B "+id+"/"+form, before, after, *spec.Compat, req.IdempotencyKey)
 					case formClassOrdinary:
 						if ans.status != spec.WarningStatus {
