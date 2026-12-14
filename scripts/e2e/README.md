@@ -71,6 +71,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [role-profile-kind.sh](docs/role-profile-kind.md)
 
+## [claude-plugin-layout-kind.sh](docs/claude-plugin-layout-kind.md)
+
 ## [automatic-upgrade-kind.sh](docs/automatic-upgrade-kind.md)
 
 ## [tar-pin.sh](docs/tar-pin.md)
@@ -81,9 +83,13 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-openapi-document.sh](docs/dispatch-openapi-document.md)
 
+## [markdown-writers-keep-lists.sh](docs/markdown-writers-keep-lists.md)
+
 ## [dispatch-two-builds.sh](docs/dispatch-two-builds.md)
 
 ## [dispatch-search-two-builds.sh](docs/dispatch-search-two-builds.md)
+
+## [whole-text-input-production.sh](docs/whole-text-input-production.md)
 
 ## [version-line-feeds-reads.sh](docs/version-line-feeds-reads.md)
 
@@ -96,6 +102,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [dispatch-github-verified.sh](docs/dispatch-github-verified.md)
 
 ## [verification-results.sh](docs/verification-results.md)
+
+## [results-many-heads.sh](docs/results-many-heads.md)
 
 ## [typed-block-parity.sh](docs/typed-block-parity.md)
 
@@ -153,6 +161,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [parent-waits.sh](docs/parent-waits.md)
 
+## [held-merge-close.sh](docs/held-merge-close.md)
+
 ## [approved-version-news.sh](docs/approved-version-news.md)
 
 ### [Part one](docs/approved-version-news.md#part-one)
@@ -172,6 +182,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [issue-create-clients.sh](docs/issue-create-clients.md)
 
 ## [step-records.sh](docs/step-records.md)
+
+## [plan-roles.sh](docs/plan-roles.md)
 
 ## [step-records-read.sh](docs/step-records-read.md)
 
@@ -210,6 +222,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [roles.sh](docs/roles.md)
 
 ## [plan-pointer-drive.sh](docs/plan-pointer-drive.md)
+
+## [composed-workflows.sh](docs/composed-workflows.md)
 
 ## [envoy-session-delivery.sh](docs/envoy-session-delivery.md)
 
@@ -322,6 +336,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [lib/h2-settings.ts](docs/lib/h2-settings.md)
 
 ## [lib/dispatch-live-events.ts](docs/lib/dispatch-live-events.md)
+
+## [lib/dispatch-results-rig.ts](docs/lib/dispatch-results-rig.md)
 
 ## [lib/dispatch-keyed-comment.ts](docs/lib/dispatch-keyed-comment.md)
 

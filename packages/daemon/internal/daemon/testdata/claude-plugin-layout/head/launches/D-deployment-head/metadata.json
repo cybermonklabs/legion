@@ -1,0 +1,30 @@
+{
+  "generation": "1",
+  "session": "13176bad-8203-4fd3-a0b0-c8237f6ef52d",
+  "env": {
+    "LEGION_ROLE": "checker",
+    "LEGION_GENERATION": "1",
+    "LEGION_CLAUDE_SESSION_ID": "13176bad-8203-4fd3-a0b0-c8237f6ef52d",
+    "CLAUDE_CONFIG_DIR": "/legion/scratch/state/checker/claude",
+    "XDG_STATE_HOME": "/legion/scratch/state/checker",
+    "LEGION_STALL_RESUME_MS": "7200000",
+    "LEGION_STALL_REMINDER_MS": "7200000",
+    "LEGION_STALL_WAITING_MS": "7200000",
+    "ANTHROPIC_BASE_URL": "http://172.19.0.4:43809",
+    "ANTHROPIC_MODEL": "claude-model",
+    "DISABLE_AUTOUPDATER": "1",
+    "DISABLE_TELEMETRY": "1",
+    "DISABLE_ERROR_REPORTING": "1"
+  },
+  "realClaude": "/legion/scratch/state/checker/legion-claude-code/g1/node_modules/@anthropic-ai/claude-code-linux-x64/claude.real",
+  "realClaudeBytes": 291638640,
+  "realClaudeMode": 33261,
+  "addedArgv": [
+    "--debug",
+    "--debug-file",
+    "/legion/scratch/claude-plugin-layout/checker/g1/debug.log"
+  ],
+  "debugLog": "/legion/scratch/claude-plugin-layout/checker/g1/debug.log",
+  "debugBoundary": "generation-local-explicit-file",
+  "startedAt": "2026-12-13T16:21:54.156Z"
+}

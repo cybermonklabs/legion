@@ -86,15 +86,7 @@ jobs:
         run: go vet -tags e2e ./...
         working-directory: packages/daemon
 
-      # The x86_64 leg alone; the test binaries are compiled, never run. The race build's one
-      # host-go reader is daemon-go's forced-order targets: the host `go test -tags odatrace -race
-      # ./internal/testnats/` that forced-order.sh runs takes from it the race standard library,
-      # the packages it shares with these five and their vet facts, and compiles the rest
-      # (nats-server, from a hooked copy in a directory of its own, and what imports it) itself. A
-      # fill of only what that `go test` shares leaves no vet facts (the reader then vetted 258
-      # packages, 9.1 s of CPU, in the pod), and the download it saves is not measured, so the
-      # fill stays the five packages' race build. The race units themselves are Bazel runs
-      # (--config=race), whose objects Bazel's caches hold.
+      # x64 test binaries are compiled, never run; forced-order host-go builds reuse their objects.
       - name: Build what daemon-go builds of the daemon module
         if: runner.arch == 'X64'
         run: |
@@ -184,7 +176,7 @@ jobs:
           KEY: ${{ steps.go-notices.outputs.cache-primary-key }}-${{ github.sha }}
         run: echo "go-notices-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
 
-  # go-envoy: listener and natsd on both legs, paired checkers on their x64 reader's leg.
+  # go-envoy: listener, natsd and fixturebuckets on both legs, paired checkers on their x64 reader's leg.
   # why: .github/ci-notes/ci-caches.md#what-the-go-envoy-fill-builds-and-why-it-runs-no-vet
   envoy:
     if: (inputs.only || 'all') == 'all'
@@ -226,9 +218,9 @@ jobs:
       - name: Mark the restored build cache's entries unused until the go-envoy build uses them
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-working-set"
 
-      # The two binaries envoy-e2e-local and envoy-session-stall build.
-      - name: Build the listener and natsd of the envoy module
-        run: go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd
+      # The three binaries envoy-e2e-local and envoy-session-stall build.
+      - name: Build the listener, natsd and fixturebuckets of the envoy module
+        run: go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets
         working-directory: packages/envoy
 
       # Module-mode checker inputs, through the reader's helper so its build settings match.
@@ -316,8 +308,8 @@ jobs:
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-test-working-set"
 
       # The envoy job's build of the same name, so this entry holds those objects too.
-      - name: Build the listener and natsd of the envoy module
-        run: go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd
+      - name: Build the listener, natsd and fixturebuckets of the envoy module
+        run: go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets
         working-directory: packages/envoy
 
       # Build and start envoy's test binaries, running no test and needing no Postgres or image.
@@ -902,17 +894,15 @@ jobs:
     # which only that branch's runs read. No bazel dispatch: it fills the Bazel caches alone.
     if: github.ref == 'refs/heads/main' && inputs.only != 'bazel'
     runs-on: ubuntu-24.04
-    # One build of a release on a miss: 107 s at the median, 118 s at the 90th percentile, in
-    # dispatch-two-builds (2026-11-22), and 84 s for the base release (job 149133679547 of run
-    # 48539021097). Three misses at most per run: about 320 s by those times, which no run measured.
     timeout-minutes: 30
     outputs:
-      # The key of each build's entry, which dispatch-builds-superseded keeps.
+      # The keys dispatch-builds-superseded keeps.
       previous: ${{ steps.dispatch-previous.outputs.cache-primary-key }}
       first-rollout: ${{ steps.dispatch-first-rollout.outputs.cache-primary-key }}
       base: ${{ steps.dispatch-base.outputs.cache-primary-key }}
+      retry-rollback: ${{ steps.dispatch-retry-rollback.outputs.cache-primary-key }}
     steps:
-      # The whole history and the tags: build-dispatch-build.sh resolves the release from them.
+      # build-dispatch-build.sh resolves the release from the history and tags.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -927,12 +917,38 @@ jobs:
 
       - uses: ./.github/actions/setup-bun
 
-      # dispatch-two-builds' step of this name, so the commit in the key is the one it restores.
+      # dispatch-two-builds' step of this name.
       - name: Resolve the previous build's commit
         id: previous
         run: |
           commit=$(packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve)
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+      - name: Read the rollback build's pin
+        run: .github/scripts/dispatch-build-pin.sh RETRY_ROLLBACK_COMMIT >> "$GITHUB_ENV"
+
+      - id: dispatch-retry-rollback
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/dispatch-previous
+          key: dispatch-previous-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ env.RETRY_ROLLBACK_COMMIT }}
+          lookup-only: true
+
+      - name: Build the keyed-write rollback build
+        if: steps.dispatch-retry-rollback.outputs.cache-hit != 'true'
+        run: packages/envoy/scripts/build-dispatch-build.sh --commit "$RETRY_ROLLBACK_COMMIT" --out "$RUNNER_TEMP/dispatch-previous"
+
+      - if: steps.dispatch-retry-rollback.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/dispatch-previous
+          key: ${{ steps.dispatch-retry-rollback.outputs.cache-primary-key }}
+
+      - name: Move the rollback build aside
+        if: steps.dispatch-retry-rollback.outputs.cache-hit != 'true'
+        run: mv "$RUNNER_TEMP/dispatch-previous" "$RUNNER_TEMP/dispatch-retry-rollback"
 
       - id: dispatch-previous
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -956,9 +972,7 @@ jobs:
             ${{ runner.temp }}/dispatch-previous
           key: ${{ steps.dispatch-previous.outputs.cache-primary-key }}
 
-      # The pin, read out of dispatch-two-builds' env, where that job's resolve step also checks
-      # that the release's tag names it.
-      - name: Read the first-rollout build's commit from dispatch-two-builds' pin
+      - name: Read the first-rollout build's pin
         id: first-rollout
         run: .github/scripts/dispatch-build-pin.sh FIRST_ROLLOUT_COMMIT commit >> "$GITHUB_OUTPUT"
 
@@ -984,7 +998,7 @@ jobs:
             ${{ runner.temp }}/dispatch-first-rollout
           key: ${{ steps.dispatch-first-rollout.outputs.cache-primary-key }}
 
-      - name: Read the base release's commit from dispatch-two-builds' pin
+      - name: Read the base release's pin
         run: .github/scripts/dispatch-build-pin.sh BASE_COMMIT >> "$GITHUB_ENV"
 
       - id: dispatch-base
@@ -1035,6 +1049,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           KEEP: ${{ needs.dispatch-builds.outputs[matrix.build] }}
+          ROLLBACK_KEEP: ${{ needs.dispatch-builds.outputs.retry-rollback }}
           REF: ${{ github.ref }}
           SHA: ${{ github.sha }}
         run: .github/scripts/cache-superseded.sh build
@@ -1099,8 +1114,8 @@ jobs:
           echo "platforms=$(bazel/cache-fill.sh platforms)" >> "$GITHUB_OUTPUT"
 
   # One shared repository cache per OS and architecture, analysed with --nobuild over //... and
-  # every configuration a job on that platform runs, then kept to what this fill used and saved
-  # under this commit (bazel/cache-fill.sh says how).
+  # every configuration a job on that platform runs, and the module graph bazel-diff reads, then
+  # kept to what this fill used and saved under this commit (bazel/cache-fill.sh says how).
   # why: .github/ci-notes/ci-caches.md#the-bazel-caches
   bazel-repository:
     needs: bazel-units

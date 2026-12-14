@@ -2083,6 +2083,8 @@ packages/dispatch/e2e/acceptance/README.md	no
 packages/dispatch/e2e/stub/README.md	no
 docs/rollbacks/20261205174728_release_cyber_policy_holds.md	no
 docs/rollbacks/20261204085751_cap_prompt.md	no
+docs/rollbacks/20261205150814_plan_roles.md	no
+docs/rollbacks/20261205150818_merge_forward_own.md	no
 docs/rollbacks/20261202161332_published_controller_notices.md	no
 docs/rollbacks/20261205230000_launch_profile.md	no
 docs/testing/test-the-remedy-a-refusal-gives.md	no
@@ -2101,3 +2103,4 @@ packages/daemon/internal/daemon/testdata/admission-load/README.md	no
 packages/envoy/cmd/listener/testdata/README.md	no
 packages/envoy/internal/bus/testdata/acks/README.md	no
 packages/envoy/loadtest/cmd/webhook-corpus/README.md	no
+packages/envoy/scripts/count-filters/README.md	no
