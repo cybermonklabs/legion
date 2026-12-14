@@ -29,7 +29,8 @@ So a note set that the action accepts is a note set that the server accepts, exc
 - **The kind of each `depends_on` edge.**
   `depends_on` maps the component id of each target to the kind of the edge as a flow mapping on one line: `depends_on: {contracts: build, envoy-listener: runtime}`.
   The kind is `build` or `runtime`, in lower case.
-  An edge whose source imports the target is `build`, also where a runtime relation joins the two components.
+  `notes.DependencyKind` in this repository's `packages/envoy/internal/dispatch/architecture/notes/parse.go` says what each kind means.
+  Neither the command nor the server checks the kind against the code.
   `depends_on: {}`, a null `depends_on` (`depends_on:` or `~`), and a note without `depends_on` have no edge.
   The command refuses the set when an edge has no kind or another kind, and when `depends_on` is a list, the form without kinds.
   Each of these problems names the note and the edge.
