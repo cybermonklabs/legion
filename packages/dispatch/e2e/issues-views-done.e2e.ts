@@ -1700,7 +1700,7 @@ test("the list route names the sort it applied, Done draws nothing of an unsorte
  *  the table mounts only the rows near its view. Each drawn row names its place by `data-index` and
  *  `aria-rowindex`, and the table its line count by `aria-rowcount`. */
 async function tableCohort(box: Locator): Promise<string[]> {
-  const read = () =>
+  const drawnWindow = () =>
     box.evaluate((node) => ({
       end: node.scrollHeight - node.clientHeight,
       lines: Number(node.querySelector("table")?.getAttribute("aria-rowcount")),
@@ -1719,7 +1719,7 @@ async function tableCohort(box: Locator): Promise<string[]> {
       node.scrollTop = top;
     }, target);
     await settledScrollTop(box);
-    const drawn = await settledValue("the issues table's drawn rows", read);
+    const drawn = await settledValue("the issues table's drawn rows", drawnWindow);
     for (const { index, key, place } of drawn.rows) {
       const rows = drawn.lines - (place - index - 1);
       if (
