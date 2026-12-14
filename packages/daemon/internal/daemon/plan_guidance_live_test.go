@@ -187,7 +187,8 @@ func (g *planGuidanceLive) settingsServeTheKey() (string, error) {
 
 // checkConfigNamesIt: `legion config check`, built from this checkout, on a legion.yaml
 // that names the run's guidance file as the deployment does, exits 0 and prints the line that
-// names the file and who carries it.
+// names the file and who carries it. The check's PATH leads with the state directory's launcher
+// directory, as `legion config check` requires of the daemon's own PATH.
 func (g *planGuidanceLive) checkConfigNamesIt() (string, error) {
 	t := g.t
 	t.Helper()

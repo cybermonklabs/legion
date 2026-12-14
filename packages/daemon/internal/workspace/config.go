@@ -292,8 +292,11 @@ type execRunner struct {
 	// (os.Environ, read at each command).
 	environ []string
 	// enter, when set, is given each child's process attributes once its process group is set
-	// (procgroup.Configure), so the child starts in the namespaces it names (NewRunnerEntering).
+	// (procgroup.ConfigureOn), so the child starts in the namespaces it names (NewRunnerEntering).
 	enter func(*syscall.SysProcAttr)
+	// graceNow is the clock each command's stop reads its grace from (procgroup.ConfigureOn), or
+	// nil for the wall clock. Only a test sets it, to hold the grace.
+	graceNow func() time.Time
 }
 
 // NewRunner returns the production process runner, which starts each command with start
@@ -394,12 +397,16 @@ func (r execRunner) Run(ctx context.Context, command Command) (Result, error) {
 	// A command that reaches a remote over https can have git spawn git-remote-https, a helper
 	// holding the same stdout/stderr pipes: exec.CommandContext alone only kills the direct child
 	// when bounded expires, and that helper, now reparented, can keep the pipe open forever,
-	// leaving Wait (and so Run) never returning. procgroup.Configure's Setpgid plus Cancel stops
+	// leaving Wait (and so Run) never returning. procgroup.ConfigureOn's Setpgid plus Cancel stops
 	// the whole process group instead, helper and all: SIGTERM to the group, a grace in which a
 	// git that handles it removes the lock files it holds, then SIGKILL to whatever of the group
 	// outlived the grace. After that, Wait normally returns an ordinary *exec.ExitError for the
 	// signaled process.
-	killed := procgroup.Configure(child)
+	graceNow := r.graceNow
+	if graceNow == nil {
+		graceNow = time.Now
+	}
+	killed := procgroup.ConfigureOn(child, graceNow)
 	if r.enter != nil {
 		r.enter(child.SysProcAttr)
 	}

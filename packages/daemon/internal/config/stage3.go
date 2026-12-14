@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -1020,6 +1021,32 @@ func resolveDispatchTokenBroker(file fileConfig, configDir string, cfg *Config) 
 	if file.DispatchTokenTransitionFile != nil {
 		cfg.DispatchTokenTransitionFile = underConfig(*file.DispatchTokenTransitionFile, configDir)
 	}
+	return nil
+}
+
+// resolveControllerOnlyExchange settles `controller_only_exchange` into its effective value,
+// refusing each misuse with a message that names the keys. resolve runs it after
+// resolveDispatchTokenBroker, since beside the global broker every role already trades its own
+// credential: the setting is then taken, and changes nothing. Without the broker no issue pod
+// carries the exchange identity, so none can trade for a listener credential, and the Envoy
+// bearer's file stays required.
+func resolveControllerOnlyExchange(file fileConfig, cfg *Config) error {
+	if file.ControllerOnlyExchange == nil || !*file.ControllerOnlyExchange {
+		return nil
+	}
+	switch k := file.Kubernetes; {
+	case k == nil:
+		return errors.New("controller_only_exchange is not used when runtime is tmux: a tmux daemon launches no controller pod to carry the exchange identity; remove controller_only_exchange")
+	case k.Pod.ControllerServiceAccount == "":
+		return errors.New("controller_only_exchange needs runtime.kubernetes.pod.controller_service_account: the broker tells the controller's trade from an issue pod's by the ServiceAccount each pod runs as, and without that key the controller's pod runs as the issue pods' own")
+	case k.Pod.ControllerServiceAccount == cmp.Or(k.Pod.ServiceAccount, defaultServiceAccount):
+		return errors.New("controller_only_exchange needs runtime.kubernetes.pod.controller_service_account to differ from runtime.kubernetes.pod.service_account, the account the issue pods run as (the namespace's default while it is unset): the broker tells the controller's trade from an issue pod's by the ServiceAccount each pod runs as, so one account would put the controller and the issue pods on one broker entry")
+	case k.AgentSecrets == nil || k.AgentSecrets.ExchangeAudience == "":
+		return errors.New("controller_only_exchange needs runtime.kubernetes.agent_secrets.exchange_audience: the setting gives that audience's projected token to the controller's pod alone and names no audience of its own")
+	case file.EnvoyTokenFile == nil && !cfg.DispatchTokenBroker:
+		return errors.New("controller_only_exchange needs envoy_token_file unless dispatch_token_broker is true: the setting gives runtime.kubernetes.agent_secrets.exchange_audience's identity to the controller's pod alone, so every issue pod receives the Envoy bearer")
+	}
+	cfg.ControllerOnlyExchange = !cfg.DispatchTokenBroker
 	return nil
 }
 

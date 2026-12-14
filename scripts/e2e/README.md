@@ -57,6 +57,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [controller-sweep-kind.sh](docs/controller-sweep-kind.md)
 
+## [controller-exchange.sh](docs/controller-exchange.md)
+
 ## [share-volumes-kind.sh](docs/share-volumes-kind.md)
 
 ## [shared-clone-kind.sh](docs/shared-clone-kind.md)
@@ -77,13 +79,15 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [tar-pin.sh](docs/tar-pin.md)
 
+## [prepush-strace-experiment.sh](docs/prepush-strace-experiment.md)
+
+## [prepush-strace-control.sh](docs/prepush-strace-control.md)
+
 ## [dispatch-claimant-delivery.sh](docs/dispatch-claimant-delivery.md)
 
 ## [dispatch-served-addresses.sh](docs/dispatch-served-addresses.md)
 
 ## [dispatch-openapi-document.sh](docs/dispatch-openapi-document.md)
-
-## [markdown-writers-keep-lists.sh](docs/markdown-writers-keep-lists.md)
 
 ## [dispatch-two-builds.sh](docs/dispatch-two-builds.md)
 
@@ -266,6 +270,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 ## [lib/report-port.sh](docs/lib/report-port.md)
 
 ## [lib/subreaper.sh and lib/subreaper.py](docs/lib/subreaper.md)
+
+## [lib/prepush-strace/](docs/prepush-strace-helpers.md)
 
 ## [lib/built-from.sh](docs/lib/built-from.md)
 

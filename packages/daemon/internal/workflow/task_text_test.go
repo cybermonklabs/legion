@@ -431,6 +431,60 @@ func TestATaskNamesTheNewReportOfAStepThatRanAgain(t *testing.T) {
 	})
 }
 
+// Each earlier report is the row of its own task and step: the reviewer of task a, at a start and a
+// resume, names task a's two checker steps once each, and neither task b's newer checker report nor a
+// checker row of no step. A report is left out of a start only where that start's own standing names
+// it (Standing.reports): task a's linter fails at step 3 and returns the task to step 2, and the
+// returned start, whose standing names the reports before step 2 alone, still names the linter's
+// report.
+func TestEarlierDeploymentReportsKeepTheirTaskAndStep(t *testing.T) {
+	t.Parallel()
+	issue := record.Issue{Key: "LEGION-208", Title: "root", Phase: phase.Reviewing,
+		Running: []record.RunningStep{
+			{Task: "b", Place: stepPlace(3), Role: claim.RoleReviewer, Phase: phase.Reviewing},
+			{Task: "a", Place: stepPlace(3), Role: claim.RoleReviewer, Phase: phase.Reviewing},
+		}}
+	steps := []record.PlanStep{
+		{Task: "a", Position: 1, Role: "checker", Type: plan.TypeTesting},
+		{Task: "a", Position: 2, Role: "checker", Type: plan.TypeTesting},
+		{Task: "a", Position: 3, Role: "reviewer", Type: plan.TypeReview},
+	}
+	w := Walk{Stored: true, Task: "a", Text: "Check both parts.", Steps: steps,
+		Line: []phase.Phase{phase.Step, phase.Step, phase.Reviewing}, State: record.TaskRunning, Place: stepPlace(3)}
+	rows := []record.PhaseRow{
+		{Role: "checker", StepTask: "b", StepPlace: 1, Entry: 40, Verdict: "fail", Summary: "Another task's report."},
+		{Role: "checker", StepTask: "a", StepPlace: 2, Entry: 30, Verdict: "pass", Summary: "The second check passed."},
+		{Role: "checker", StepTask: "a", StepPlace: 1, Entry: 20, Verdict: "pass", Summary: "The first check passed."},
+		{Role: "checker", Entry: 10, Verdict: "fail", Summary: "The legacy role report."},
+	}
+	at, err := standingText(issue, nil, w, rows, planTold{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, text string }{
+		{"start", task(issue, at, rows[1], "")},
+		{"resume", resumeText(issue, at)},
+	} {
+		for _, report := range []string{
+			" Step 1 (checker) reported: pass. The first check passed.",
+			" Step 2 (checker) reported: pass. The second check passed.",
+		} {
+			if count := strings.Count(tc.text, report); count != 1 {
+				t.Fatalf("the reviewer's %s carries report %q %d times, want once: %q", tc.name, report, count, tc.text)
+			}
+		}
+		lacks(t, "reviewer's "+tc.name, tc.text, "Another task's report.", "The legacy role report.", "reported: fail.")
+	}
+
+	returned := w
+	returned.Place = stepPlace(2)
+	failed := record.PhaseRow{Role: "linter", StepTask: "a", StepPlace: 3, Verdict: "fail", Summary: "The linter found a gap."}
+	report := startReport(issue, failed, priorReportsOf(returned))
+	if want := " Step 3 (linter) reported: fail. The linter found a gap."; strings.Count(report, want) != 1 {
+		t.Fatalf("the returned checker's report = %q, want it to name %q once: the standing of task a at step 2 names no later step's report", report, want)
+	}
+}
+
 // wordsPlan is textPlan of tasks, each task's steps as words gives them, as an owner writes them in
 // `steps` (plan.ParseSteps), each step of the type its role has among Legion's own roles
 // (planSteps on record.BuiltinDeployment.Roles).
