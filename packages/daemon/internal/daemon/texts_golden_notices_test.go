@@ -421,6 +421,9 @@ func (b *goldenBuild) notices(r goldenRendering) {
 	leftWant := func(pairs ...any) map[string]string {
 		want := goldenWant(append(pairs, "open_pull_requests", left.OpenPullRequests, "open_pull_requests#", len(left.OpenPullRequests),
 			"under_not_done#", len(left.UnderNotDone))...)
+		for i, pr := range left.OpenPullRequests {
+			want[fmt.Sprintf("open_pull_requests[%d]", i)] = pr
+		}
 		for i, issue := range left.UnderNotDone {
 			want[fmt.Sprintf("under_not_done[%d].key", i)] = issue.Key
 			want[fmt.Sprintf("under_not_done[%d].status", i)] = issue.Status
@@ -1248,7 +1251,7 @@ func (b *goldenBuild) roleMessages(r goldenRendering) {
 			Reasons: ask.Reasons, EndsAt: ask.EndsAt})
 		b.published(r, texts.UpdateAsk, "drift", reader, issue, row.Record(issue), texts.UrgencyOf(texts.UpdateAsk, reader, texts.Variant{}),
 			goldenWant("issue", issue, "round", round, "pod", pod, "images", texts.ShortDigest(drift[0].Image), "settings#", 30,
-				"ends_at", endsAt))
+				"ends_at", endsAt, "push_to", claim.IssueBranch(issue)))
 	}
 	// The reviewer receives the same preservation facts as every role.
 	{
@@ -1257,7 +1260,7 @@ func (b *goldenBuild) roleMessages(r goldenRendering) {
 		ask := supervise.UpdateTask(issue, round, pod, goldenDrift(r)[:1], "", endsAt)
 		row := queuedPayload(b.t, issue, record.UpdateAsk{Role: claim.RoleReviewer, Claim: r.token(b.t, issue, claim.RoleReviewer), Round: round, Pod: pod, Images: ask.Images, EndsAt: ask.EndsAt})
 		b.published(r, texts.UpdateAsk, "reviewer", claim.RoleReviewer, issue, row.Record(issue), texts.UrgencyOf(texts.UpdateAsk, claim.RoleReviewer, texts.Variant{}),
-			goldenWant("issue", issue, "round", round, "pod", pod, "images", ask.Images, "ends_at", endsAt))
+			goldenWant("issue", issue, "round", round, "pod", pod, "images", ask.Images, "ends_at", endsAt, "push_to", claim.IssueBranch(issue)))
 	}
 
 	// update-ask over a repository correction (podupdate.go's repositoryDriftKey): the drift's one

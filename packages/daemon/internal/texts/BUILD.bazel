@@ -1,3 +1,5 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
 # keep
 filegroup(
     name = "word_boundary_cases",
@@ -5,5 +7,59 @@ filegroup(
     visibility = [
         "//packages/claude-envoy:__pkg__",
         "//packages/envoy-client:__pkg__",
+    ],
+)
+
+go_library(
+    name = "texts",
+    srcs = [
+        "doc.go",
+        "entry.go",
+        "kinds.go",
+        "records.go",
+        "records_close.go",
+        "records_controller.go",
+        "records_gate.go",
+        "records_notice.go",
+        "records_pod.go",
+        "records_role.go",
+        "records_start.go",
+        "records_task.go",
+        "render.go",
+        "rules.go",
+        "toon.go",
+        "urgency.go",
+        "words.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/texts",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/phase",
+    ],
+)
+
+go_test(
+    name = "texts_test",
+    srcs = [
+        "kinds_test.go",
+        "records_test.go",
+        "render_test.go",
+        "rules_test.go",
+        "title_line_separators_test.go",
+        "toon_test.go",
+        "update_ask_named_service_test.go",
+        "update_ask_r2_test.go",
+        "update_ask_steps_test.go",
+        "update_stalled_reasons_test.go",
+        "words_joined_prose_test.go",
+        "words_joined_test.go",
+        "words_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":texts"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/phase",
     ],
 )

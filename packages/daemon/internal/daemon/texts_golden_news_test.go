@@ -121,10 +121,11 @@ func (b *goldenBuild) designNews(r goldenRendering) {
 	}
 	// The root architect's summary: its own pairs, one of ask blocks alone, then every member in
 	// each state, one held in accepting by its own architect and one by the architect of the issue
-	// above it.
+	// above it. Each member's role is the one the daemon's send gives it (memberDraft.told,
+	// record.Issue.WorkerAt): its phase's role, as none of these members runs a step.
 	members := func(n int) []workflow.NewsMember {
 		owed := []workflow.NewsChange{specChanges(specTo - 1)}
-		return []workflow.NewsMember{
+		list := []workflow.NewsMember{
 			{Issue: tree, Phase: phase.AwaitingPerson, State: workflow.NewsAwaitingPerson},
 			{Issue: r.key(n + 1), Phase: phase.Implementing, State: workflow.NewsSentNow, Items: owed},
 			{Issue: r.key(n + 2), Phase: phase.Testing, State: workflow.NewsWaitsForTask, Items: owed},
@@ -143,6 +144,10 @@ func (b *goldenBuild) designNews(r goldenRendering) {
 			{Issue: r.key(n + 15), Phase: phase.Implementing, State: workflow.NewsSentNow, Opening: true},
 			{Issue: r.key(n + 16), Phase: phase.Testing, State: workflow.NewsAtNextStart, Items: owed, Opening: true, Unnamed: r.n},
 		}
+		for i := range list {
+			list[i].Role = phase.RoleFor(list[i].Phase)
+		}
+		return list
 	}
 	{
 		decisions := change(record.DesignStepCriteria, checksArtifact, checksFrom, checksTo)

@@ -12,6 +12,7 @@ go_library(
         "//packages/daemon/internal/notify/publishfixture",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/record",
+        "//packages/daemon/internal/texts",
     ],
 )
 

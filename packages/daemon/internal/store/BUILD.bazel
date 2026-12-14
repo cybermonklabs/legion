@@ -104,6 +104,7 @@ go_test(
         "//packages/daemon/internal/testrollback",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/textcheck/claimwalk",
+        "//packages/daemon/internal/texts",
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/wait",
         "//packages/envoy/lockwaittest",

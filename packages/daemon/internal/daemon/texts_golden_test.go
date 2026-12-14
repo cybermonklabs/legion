@@ -222,8 +222,9 @@ func goldenProblems(s *goldenSample) []string {
 	if s.Form != entry.Form {
 		problems = append(problems, fmt.Sprintf("form %s, but the list gives %s", s.Form, entry.Form))
 	}
-	if !slices.Contains(entry.Readers, s.Reader) {
-		problems = append(problems, fmt.Sprintf("reader %s is none of the kind's readers %v", s.Reader, entry.Readers))
+	if !entry.Reads(s.Reader) {
+		problems = append(problems, fmt.Sprintf("reader %s is none of the kind's readers %v, and the list admits a deployment- or plan-defined role for it: %t",
+			s.Reader, entry.Readers, entry.DeploymentReaders))
 	}
 	fields, more := goldenFieldsOf(s, entry)
 	problems = append(problems, more...)

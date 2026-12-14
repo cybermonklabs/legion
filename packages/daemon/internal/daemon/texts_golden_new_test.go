@@ -501,7 +501,7 @@ func (b *goldenBuild) neutralKinds(r goldenRendering) {
 	head := r.sha("neutral/head")
 	a, z := "a-"+r.words("neutral/first", 12), "z-"+r.words("neutral/second", 12)
 	failed, skipped, status := r.words("neutral/failed", 16), r.words("neutral/skipped", 16), r.words("neutral/status", 16)
-	pr := record.PullRequest{Repo: r.repo, Number: 500 + r.n, HeadSHA: head, CheckedHead: head, MergeState: record.MergeStateBlocked,
+	pr := record.PullRequest{Repo: r.repo, Number: 500 + r.n, HeadSHA: head, CheckedHead: head, MergeState: record.MergeStateBlocked, Failing: []string{failed},
 		CheckRuns: []record.AttemptRun{
 			{Name: a, ID: 1, Head: head, Conclusion: record.RunSucceeded, GitHubConclusion: "neutral"},
 			{Name: z, ID: 2, Head: head, Conclusion: record.RunSucceeded, GitHubConclusion: "neutral"},
@@ -526,9 +526,10 @@ func (b *goldenBuild) neutralKinds(r goldenRendering) {
 	b.roleMessage(r, "named-neutral", claim.RoleReviewer, issue.Key, workflow.CISettledMessage(issue.Key, pr, phase.Reviewing),
 		texts.UrgencyOf(texts.CISettled, claim.RoleReviewer, texts.Variant{Phase: phase.Reviewing}), settled)
 	wake := workflow.SettlementWake(issue.Key, phase.Reviewing, r.repo, intake.PullRequestChecks{
-		Repo: r.repo, Number: pr.Number, HeadSHA: head, CheckRuns: pr.CheckRuns, Statuses: pr.Statuses})
+		Repo: r.repo, Number: pr.Number, HeadSHA: head, CheckRuns: pr.CheckRuns, Failing: pr.Failing, Statuses: pr.Statuses})
+	wake.StoppedBy = []string{texts.StoppedByRelease, texts.StoppedByPause}[r.n-1]
 	wakeWant := want()
-	wakeWant["wake"], wakeWant["phase"] = pods.WakeChecks, string(phase.Reviewing)
+	wakeWant["wake"], wakeWant["phase"], wakeWant["stopped_by"] = pods.WakeChecks, string(phase.Reviewing), wake.StoppedBy
 	b.task(r, "named-neutral", claim.RoleReviewer, issue.Key, wake, wakeWant)
 	stuck := workflow.ReviewStuckNotice(issue.Key, pr, texts.CauseMergeState, texts.StuckByMergeState, "", "", "")
 	stuckWant := want()

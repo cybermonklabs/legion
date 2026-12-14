@@ -940,38 +940,39 @@ var goldenKept = []goldenKeptOf{
 		values: func(map[string]string) map[string]string {
 			return map[string]string{"background_work": "finish_or_stop_then_push"}
 		}},
-	{kind: texts.UpdateAsk, variants: []string{"drift"}, what: "the rest of the role's steps in their order: put a scratch file needed as evidence on Dispatch before the answer, end the turn after it, " +
-		"and, where background work ends after the answer, push what it made and answer again with the same round",
-		keptBy: "dispatch://INFRA-3686's R8 (a step that it has the text give stays as a field) and dispatch://INFRA-4203's R2, its steps 3 and 5 and its rule for late background work",
-		keys:   []string{"evidence", "then", "late_background_work"},
+	{kind: texts.UpdateAsk, variants: []string{"drift"}, what: "the rest of the role's steps in their order: put code and scripts on the issue's branch and logs and evidence files in the storage the deployment names, " +
+		"linked from Dispatch, before the answer, end the turn after it, and, where background work ends after the answer, push what it made and answer again with the same round",
+		keptBy: "dispatch://INFRA-3686's R8 (a step that it has the text give stays as a field), dispatch://INFRA-4203's R2, its steps 3 and 5 and its rule for late background work, " +
+			"and main's ask (supervise/table.go:UpdateTask, its steps 3 and 5 and the paragraph after them)",
+		keys: []string{"evidence", "then", "late_background_work"},
 		values: func(map[string]string) map[string]string {
-			return map[string]string{"evidence": "scratch_files_on_dispatch", "then": "end_turn", "late_background_work": "push_and_answer_again"}
+			return map[string]string{"evidence": "code_on_branch_evidence_in_storage", "then": "end_turn", "late_background_work": "push_and_answer_again"}
 		}},
-	// The reviewer creates no commit and pushes nothing, so an earlier release's ask to it (supervise/table.go:
-	// UpdateTask and createsNoCommit: "1. You create no commit, so you push nothing.")
-	// gives no push instruction and asks no commit or push of what its background work made.
-	{kind: texts.UpdateAsk, variants: []string{"reviewer"}, what: "the round's id, the moment the round ends, that every role's answer brings it forward only when no turn or background work runs and no answer delays it, " +
-		"that only the role's own push keeps its work, and what goes with the pod, with no push instruction to a role that creates no commit",
-		keptBy: "dispatch://INFRA-2981's R4, as dispatch://INFRA-4203's R1 and R3 change it, and an earlier release's ask to the reviewer (supervise/table.go:createsNoCommit)",
-		keys: []string{"round", "ends_at", "answer", "every_answer_brings_it_forward", "no_answer_delays_it", "kept_by_push_only",
+	// Main's ask (supervise/table.go:UpdateTask: "One round sends the same preservation instructions to every role.")
+	// gives the reviewer the push instruction and every step the drift's rows keep, with their values.
+	{kind: texts.UpdateAsk, variants: []string{"reviewer"}, what: "the round's id, the push instruction, the moment the round ends, that every role's answer brings it forward only when no turn or background work runs and no answer delays it, " +
+		"that only the role's own push keeps its work, and what goes with the pod, as every role is told",
+		keptBy: "dispatch://INFRA-2981's R4, as dispatch://INFRA-4203's R1 and R3 change it, and main's ask, the same to every role (supervise/table.go:UpdateTask)",
+		keys: []string{"round", "push_to", "ends_at", "answer", "every_answer_brings_it_forward", "no_answer_delays_it", "kept_by_push_only",
 			"goes_with_pod", "restart", "next_task_held"},
 		values: func(want map[string]string) map[string]string {
-			return map[string]string{"round": want["round"], "ends_at": want["ends_at"], "answer": "ready_for_update",
+			return map[string]string{"round": want["round"], "push_to": want["push_to"], "ends_at": want["ends_at"], "answer": "ready_for_update",
 				"every_answer_brings_it_forward": "when_no_turn_or_background_work", "no_answer_delays_it": "true", "kept_by_push_only": "true",
 				"goes_with_pod": "turn,subagents,background_jobs,named_services,unpushed_work,test_database,caches", "restart": "same_session", "next_task_held": "true"}
 		}},
-	{kind: texts.UpdateAsk, variants: []string{"reviewer"}, what: "the step of the reviewer's background work before it answers: let each subagent and each background job finish, or stop one that cannot end before the round ends, with no commit or push",
-		keptBy: "dispatch://INFRA-3686's R8 (a step that it has the text give stays as a field), dispatch://INFRA-4203's R2, its step 2, and an earlier release's ask to the reviewer (supervise/table.go:createsNoCommit)",
+	{kind: texts.UpdateAsk, variants: []string{"reviewer"}, what: "the step of the reviewer's background work before it answers: let each subagent and each background job finish, or stop one that cannot end before the round ends, and commit and push what it made",
+		keptBy: "dispatch://INFRA-3686's R8 (a step that it has the text give stays as a field), dispatch://INFRA-4203's R2, its step 2, and main's ask, the same to every role (supervise/table.go:UpdateTask, its step 2)",
 		keys:   []string{"background_work"},
 		values: func(map[string]string) map[string]string {
-			return map[string]string{"background_work": "finish_or_stop"}
+			return map[string]string{"background_work": "finish_or_stop_then_push"}
 		}},
-	{kind: texts.UpdateAsk, variants: []string{"reviewer"}, what: "the rest of the reviewer's steps in their order: put a scratch file needed as evidence on Dispatch before the answer, end the turn after it, " +
-		"and, where background work ends after the answer, answer again with the same round",
-		keptBy: "dispatch://INFRA-3686's R8 (a step that it has the text give stays as a field), dispatch://INFRA-4203's R2, its steps 3 and 5 and its rule for late background work, and an earlier release's ask to the reviewer (supervise/table.go:createsNoCommit)",
-		keys:   []string{"evidence", "then", "late_background_work"},
+	{kind: texts.UpdateAsk, variants: []string{"reviewer"}, what: "the rest of the reviewer's steps in their order: put code and scripts on the issue's branch and logs and evidence files in the storage the deployment names, " +
+		"linked from Dispatch, before the answer, end the turn after it, and, where background work ends after the answer, push what it made and answer again with the same round",
+		keptBy: "dispatch://INFRA-3686's R8 (a step that it has the text give stays as a field), dispatch://INFRA-4203's R2, its steps 3 and 5 and its rule for late background work, " +
+			"and main's ask, the same to every role (supervise/table.go:UpdateTask, its steps 3 and 5 and the paragraph after them)",
+		keys: []string{"evidence", "then", "late_background_work"},
 		values: func(map[string]string) map[string]string {
-			return map[string]string{"evidence": "scratch_files_on_dispatch", "then": "end_turn", "late_background_work": "answer_again"}
+			return map[string]string{"evidence": "code_on_branch_evidence_in_storage", "then": "end_turn", "late_background_work": "push_and_answer_again"}
 		}},
 	{kind: texts.UpdateAsk, what: "that a named service the role started is in no report and holds nothing, in a field of its own beside goes_with_pod, which says that it goes with the pod",
 		keptBy: "dispatch://INFRA-3686's R8 (a fact that it has the text give stays as a field) and dispatch://INFRA-4203's R2, the second of the four things its steps say",

@@ -357,6 +357,7 @@ go_test(
         "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
+        "//packages/daemon/internal/texts",
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workspace",
