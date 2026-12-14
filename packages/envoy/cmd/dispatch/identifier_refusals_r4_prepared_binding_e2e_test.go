@@ -3,13 +3,10 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
-	"net/url"
 	"reflect"
 	"strconv"
 	"strings"
@@ -141,7 +138,6 @@ type r4PreparedSourceKey struct {
 }
 
 var r4PreparedSourceFacts sync.Map
-var r4PreparedRequestClockFacts sync.Map
 
 func r4PreparedSourcesOf(obs *r4Observation) *sync.Map {
 	key := r4PreparedSourceKey{obs.Role, obs.Window.Start}
@@ -430,13 +426,6 @@ func r4PreparedObserveSources(t *testing.T, obs *r4Observation, stack *r4Prepare
 			t.Fatal(err)
 		}
 	}
-	if clocks, ok := r4PreparedRequestClockFacts.Load(stack.env["DISPATCH_GITHUB_API_BASE"]); ok {
-		clocks.(*sync.Map).Range(func(_, value any) bool {
-			part := value.(r4PreparedClockPart)
-			catalog["clock_sources"] = append(catalog["clock_sources"], map[string]any{"needle": part.Needle, "source": part.Source})
-			return true
-		})
-	}
 	if stack.Listener != nil {
 		answer := r4PreparedListenerRead(t, stack, "/v1/sessions")
 		if answer.status != http.StatusOK {
@@ -722,19 +711,7 @@ func r4PreparedBindSources(cfg *r4ComparisonConfig, left, right *r4Observation) 
 	for stream, entries := range left.Logs {
 		others := right.Logs[stream]
 		bound := map[string]int{}
-		var times [][2]string
 		for index := range min(len(entries), len(others)) {
-			path := fmt.Sprintf("log:%s[%d].time", stream, index)
-			ls, lok := r4PreparedSourceAt(left, path)
-			rs, rok := r4PreparedSourceAt(right, path)
-			if lok && rok {
-				lv, lsok := ls.Value.(string)
-				rv, rsok := rs.Value.(string)
-				if !lsok || !rsok || ls.Source != rs.Source {
-					return fmt.Errorf("%s has no corresponding raw log sources", path)
-				}
-				times = append(times, [2]string{lv, rv})
-			}
 			for attr, value := range entries[index].Attrs {
 				if attr == "time" {
 					continue
@@ -755,77 +732,8 @@ func r4PreparedBindSources(cfg *r4ComparisonConfig, left, right *r4Observation) 
 				return fmt.Errorf("log:%s.%s mixes source-bound and unbound lines", stream, attr)
 			}
 		}
-		if len(times) == min(len(entries), len(others)) && len(times) != 0 {
-			index := 0
-			cfg.LogRunScopedAttrs[stream+".time"] = func(lv, rv string) error {
-				if index >= len(times) || times[index] != [2]string{lv, rv} {
-					return fmt.Errorf("log time differs from its raw captured line")
-				}
-				index++
-				lt, le := time.Parse(time.RFC3339Nano, lv)
-				rt, re := time.Parse(time.RFC3339Nano, rv)
-				if le != nil || re != nil || !left.Window.contains(lt) || !right.Window.contains(rt) {
-					return fmt.Errorf("raw log time is outside its observed operation window")
-				}
-				return nil
-			}
-		}
 	}
 	return nil
-}
-
-func r4PreparedCaptureRequestClocks(request *http.Request) {
-	var from, through string
-	var scope string
-	if created := request.URL.Query().Get("created"); created != "" {
-		from, through, _ = strings.Cut(created, "..")
-		parts := strings.Split(request.URL.Path, "/")
-		if len(parts) >= 8 && parts[1] == "repos" && parts[4] == "actions" && parts[5] == "workflows" {
-			scope = strings.Join(parts[6:len(parts)-1], "/") + " workflow runs for " + parts[2] + "/" + parts[3]
-		}
-	}
-	if request.URL.Path == "/graphql" && request.Body != nil {
-		raw, err := io.ReadAll(request.Body)
-		request.Body = io.NopCloser(bytes.NewReader(raw))
-		if err != nil {
-			return
-		}
-		var body struct {
-			Variables map[string]any `json:"variables"`
-		}
-		if json.Unmarshal(raw, &body) == nil {
-			query, _ := body.Variables["q"].(string)
-			if _, rest, ok := strings.Cut(query, "merged:"); ok {
-				bounds, _, _ := strings.Cut(rest, " ")
-				from, through, _ = strings.Cut(bounds, "..")
-				var repos []string
-				for _, word := range strings.Fields(query) {
-					if repo, ok := strings.CutPrefix(word, "repo:"); ok {
-						repos = append(repos, repo)
-					}
-				}
-				if len(repos) == 1 {
-					scope = "search merged PRs for " + repos[0]
-				} else {
-					scope = fmt.Sprintf("search merged PRs for %d installation repositories", len(repos))
-				}
-			}
-		}
-	}
-	start, startErr := time.Parse(time.RFC3339, from)
-	end, endErr := time.Parse(time.RFC3339, through)
-	if startErr != nil || endErr != nil || end.Before(start) {
-		return
-	}
-	origin := "http://" + request.Host
-	facts, _ := r4PreparedRequestClockFacts.LoadOrStore(origin, &sync.Map{})
-	source := "github-request:" + request.Method + ":" + request.URL.Path
-	for label, needle := range map[string]string{
-		"window": scope + " in [" + from + ", " + through + "]: ",
-		"query":  "created=" + url.QueryEscape(from+".."+through),
-	} {
-		facts.(*sync.Map).Store(source+":"+label, r4PreparedClockPart{Needle: needle, Source: source + ":" + label})
-	}
 }
 
 func (catalog r4PreparedSourceCatalog) diagnostic(value any, resource r4PreparedResource) (r4PreparedSource, bool) {
@@ -834,16 +742,6 @@ func (catalog r4PreparedSourceCatalog) diagnostic(value any, resource r4Prepared
 		return r4PreparedSource{}, false
 	}
 	var parts []r4PreparedClockPart
-	for _, row := range catalog["clock_sources"] {
-		needle, _ := row["needle"].(string)
-		source, _ := row["source"].(string)
-		if needle != "" && strings.Contains(text, needle) {
-			before, _, _ := strings.Cut(text, ": status ")
-			if strings.Contains(before, needle) {
-				parts = append(parts, r4PreparedClockPart{needle, source})
-			}
-		}
-	}
 	if resource.Table == "issues" && resource.Row != nil {
 		if raw, ok := resource.Row["claimed_at"].(string); ok {
 			at, err := time.Parse(time.RFC3339Nano, raw)

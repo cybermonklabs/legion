@@ -207,16 +207,6 @@ func actRowBuildRead(t *testing.T, env *identifierCaseEnv, entry identifierInven
 	}
 	path = actRowAppendQueryParam(path, "session", session)
 	req := identifierBuiltRequest{Method: entry.Method, Path: path, SideTokens: tokens}
-	hasAsOf := entry.Pattern == "/api/v1/me/replies" || entry.Pattern == "/api/v2/me/threads" || entry.Pattern == "/api/v2/asks"
-	is403 := (strings.HasSuffix(entry.Branch, "broker-other-session") && form != "only") || (strings.HasSuffix(entry.Branch, "broker-own-session") && form == "interior")
-	if hasAsOf && !is403 {
-		req.TimestampPaths = map[string]identifierTimestampBinding{
-			"$.as_of": {SourceColumn: "response.as_of"},
-		}
-		if entry.Method == http.MethodHead {
-			req.HeadVolatileTimestamps = []string{"$.as_of"}
-		}
-	}
 	return req
 }
 

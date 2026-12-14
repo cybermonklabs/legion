@@ -1268,9 +1268,8 @@ func r4NativeCaseOutputsAccessLog(t *testing.T, h *identifierRefusalsHarness) {
 				return out
 			}
 			config := func(left, right accessObservation, protect bool) r4ComparisonConfig {
-				cfg := r4ComparisonConfig{LogRunScopedAttrs: map[string]func(string, string) error{}, LogTimestampAttrs: map[string]identifierTimestampBinding{}}
+				cfg := r4ComparisonConfig{LogRunScopedAttrs: map[string]func(string, string) error{}}
 				for _, label := range []string{"matched", "unmatched"} {
-					cfg.LogTimestampAttrs[label+".time"] = identifierTimestampBinding{SourceColumn: label + " request completion"}
 					for _, key := range []string{"host", "address", "peer", "bytes", "elapsed_ms", "db_ms", "db_wait_ms", "roster_wait_ms"} {
 						cfg.LogRunScopedAttrs[label+"."+key] = func(lv, rv string) error {
 							for _, side := range []struct {

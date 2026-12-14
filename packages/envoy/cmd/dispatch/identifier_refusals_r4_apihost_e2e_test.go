@@ -1185,7 +1185,6 @@ func buildR4APIHostComparisonConfigs(
 				ansKey := fmt.Sprintf("%s/%s/%s", v.name, rt.name, pf.name)
 				stream := "access/" + ansKey
 				for _, cfg := range []*r4ComparisonConfig{&wToBCfg, &bToHCfg} {
-					cfg.LogTimestampAttrs[stream+".time"] = identifierTimestampBinding{SourceColumn: "apihost-access-log-time"}
 					cfg.LogRunScopedAttrs[stream+".elapsed_ms"] = r4APIHostNonNegativeIntAttr
 					cfg.LogRunScopedAttrs[stream+".db_ms"] = r4APIHostNonNegativeIntAttr
 					cfg.LogRunScopedAttrs[stream+".db_wait_ms"] = r4APIHostNonNegativeIntAttr

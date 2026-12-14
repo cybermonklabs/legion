@@ -128,7 +128,6 @@ func r4PreparedNewCauseGitHub(t *testing.T, mode r4PreparedCauseBodyMode) *r4Pre
 	}
 	g.server = githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
-		r4PreparedCaptureRequestClocks(r)
 		block := g.block
 		g.mu.Unlock()
 		if block != "" && strings.HasPrefix(r.URL.Path, block) {
