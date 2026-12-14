@@ -31,8 +31,10 @@
 -- legion_tree_fence then refuses, besides what 20261212140121_tree_fence refuses:
 --
 --   - under an exclusive fence, a write of a row of a tree whose project's barrier the operation
---     does not hold: SQLSTATE LGT04, with that project as the error's detail, and treelock.Next
---     runs the operation again holding that barrier too;
+--     does not hold, or of a row of an issue that no row records whose key names such a project
+--     (a shared fact of that project writes it under the issue's key): SQLSTATE LGT04, with that
+--     project as the error's detail, and treelock.Next runs the operation again holding that
+--     barrier too;
 --   - a write of a design_gates row that changes what the step rests on (rests_on, basis_issue,
 --     basis_pending_ask or basis_artifact_id), unless the transaction holds each ancestor's key,
 --     old and new: the ancestor's tree key, or its issue key where it is not recorded (LGT01), or
@@ -244,14 +246,17 @@ begin
     end;
     if projects is not null then
       -- A row of no tree (the controller's claim, its tree '', and what opens or binds it) is of no
-      -- project's tree: the exclusive operation's own project barrier covers it.
-      if tree is not null and tree <> '' then
-        project := legion_tree_project(tree);
-        if not (project = any(projects)) then
-          raise exception using errcode = 'LGT04', detail = project, message = format(
-            'legion tree fence: %s on %s writes tree %s of project %s, whose barrier the exclusive operation does not hold (%s)',
-            tg_op, tg_table_name, tree, project, fence);
-        end if;
+      -- project's tree: the exclusive operation's own project barrier covers it. A row of an issue
+      -- that no row records is of the project its key names, whose shared facts hold that issue's
+      -- key (issue/<key>) to write it.
+      project := case
+        when tree is not null and tree <> '' then legion_tree_project(tree)
+        when tree is null and tg_argv[0] = 'issue' and strpos(rec->>tg_argv[1], '-') > 0 then legion_tree_project(rec->>tg_argv[1])
+      end;
+      if project is not null and not (project = any(projects)) then
+        raise exception using errcode = 'LGT04', detail = project, message = format(
+          'legion tree fence: %s on %s writes %s of project %s, whose barrier the exclusive operation does not hold (%s)',
+          tg_op, tg_table_name, coalesce('tree ' || nullif(tree, ''), 'issue ' || (rec->>tg_argv[1])), project, fence);
       end if;
       continue;
     end if;
