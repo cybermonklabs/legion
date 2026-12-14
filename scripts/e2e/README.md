@@ -89,6 +89,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-next-vector-set.sh](docs/dispatch-next-vector-set.md)
 
+## [whole-text-input-production.sh](docs/whole-text-input-production.md)
+
 ## [version-line-feeds-reads.sh](docs/version-line-feeds-reads.md)
 
 ## [leading-mark-reads.sh](docs/leading-mark-reads.md)
@@ -218,6 +220,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [roles.sh](docs/roles.md)
 
 ## [plan-pointer-drive.sh](docs/plan-pointer-drive.md)
+
+## [composed-workflows.sh](docs/composed-workflows.md)
 
 ## [envoy-session-delivery.sh](docs/envoy-session-delivery.md)
 

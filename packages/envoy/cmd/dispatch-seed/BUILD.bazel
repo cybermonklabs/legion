@@ -71,6 +71,7 @@ go_test(
         "keyword_fill_test.go",
         "next_set_test.go",
         "refusal_test.go",
+        "report_test.go",
         "seed_shapes_test.go",
         "seed_test.go",
         "seeded_times_test.go",

@@ -70,6 +70,20 @@ func main() {
 	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
 }
 
+// minScale and maxScale are the smallest and the largest --scale run takes. minScale is the
+// scale the command's tests seed under each profile (TestRunSeedsATinyScaleUnderEachProfile),
+// where each profile seeds two issues, neither of them with a parent. At 0.000075 and below the
+// default profile seeds a single issue: newSizes rounds its 20,000 issues times the scale to the
+// nearest row and holds the count at one (scaled), and the hub's first blocked_by link that
+// blockedByLinks plans names the issue after the hub, which is not there. At 0.00003
+// writeIssueLinks indexes past the end of the issues and the run panics after it has committed
+// the projects, their architecture and that one issue. run refuses a scale outside the two
+// before Seed connects, so such a run writes no row.
+const (
+	minScale float64 = 0.0001
+	maxScale float64 = 1000
+)
+
 // run reports what the seed wrote, or what search coverage would count after a seed. Refusals
 // go to stderr with a non-zero status.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
@@ -80,7 +94,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags.SetOutput(io.Discard)
 	databaseURL := flags.String("database-url", "", "the Postgres URL of the database to fill (required)")
 	profile := flags.String("profile", "", "use expert-press instead of the default measurement corpus")
-	scale := flags.Float64("scale", 1, "multiplier on the selected corpus; 0.01 seeds about 200 issues in the default corpus")
+	scale := flags.Float64("scale", 1, fmt.Sprintf("multiplier on the selected corpus, from %g to %g; 0.01 seeds about 200 issues in the default corpus", minScale, maxScale))
 	noMigrate := flags.Bool("no-migrate", false, "do not migrate the database or build its search indexes; use it as somebody else migrated it")
 	plan := flags.Bool("plan", false, "print searchable item counts as JSON without a database")
 	nextSize := flags.Int("next-set-size", 0, "the size of a next vector set of the new store to write beside the embeddings store's, 1 to 2000; 0 writes none")
@@ -127,8 +141,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "dispatch-seed: --next-set-filled must be a share from 0 to 1, not %v\n", *nextFilled)
 		return 2
 	}
-	if !(*scale > 0) || *scale > 1000 {
-		fmt.Fprintf(stderr, "dispatch-seed: --scale must be above 0 and at most 1000, not %v\n", *scale)
+	// The negated comparison also refuses NaN, for which every comparison is false.
+	if !(*scale >= minScale) || *scale > maxScale {
+		fmt.Fprintf(stderr, "dispatch-seed: --scale must be at least %g and at most %g, not %v\n", minScale, maxScale, *scale)
 		return 2
 	}
 	corpus, err := profileSizes(*profile, *scale)

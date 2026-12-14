@@ -168,8 +168,8 @@ var vectorSetReaders = map[string]map[string]string{
 		"writeNextSet": "the embeddings store's set, whose rows the seed's next set copies, and that next set of the new store alone, of embedding_set_rows under its id: its rows and vectors counted, and the counts its move records",
 	},
 	"cmd/dispatch-seed/report.go": {
-		"reportDistributions": "the embeddings store's set alone, of every model: the seed report's rows that hold a vector and owners with an embedded window, kind by kind",
-		"reportSubjects":      "the embeddings store's set alone: the statement the seed report prints for reading the subjects' query vector",
+		"distributionReadings": "the embeddings store's set alone, of every model: the seed report's rows that hold a vector and owners with an embedded window, kind by kind",
+		"reportSubjects":       "the embeddings store's set alone: the statement the seed report prints for reading the subjects' query vector",
 	},
 	"internal/dispatch/api/search_vector_sets.go": {
 		"meaningSetFrom": "the one set each meaning statement of search and of the related-item check is rendered for (searchKinds.statementsOf, searchAsOfMeaningQuery, relatedMeaningStatementsOf): the embeddings store's, in main's words, at the query embedder's identity (`e.model = $11`, the cross-project leg's `$3`), or one set of the new store, of embedding_set_rows under its id; the issue, document, comment, ask and message arms, the own-window legs' counts and nearest-window reads of the documents and comments the keyword arms keep, the as-of windows walk and the cross-project leg all name the store through it",
