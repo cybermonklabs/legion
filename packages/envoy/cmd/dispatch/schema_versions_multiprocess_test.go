@@ -32,14 +32,18 @@ import (
 
 const (
 	taskMetadataWriter  = `{"kind": "system", "id": "block-schema-plan-task-size-skills-docs"}`
-	sizeCreatableWriter = `{"kind": "system", "id": "block-schema-plan-task-size-creatable-18"}`
+	sizeCreatableWriter = `{"kind": "system", "id": "block-schema-plan-task-size-creatable-19"}`
 )
+
+// taskIssueWriter is the writer of the type migration after taskMetadataWriter's, which adds
+// plan_task's issue at schema 17.
+const taskIssueWriter = `{"kind": "system", "id": "block-schema-plan-task-issue"}`
 
 // requireTreeSchemaVersions checks the versions this tree's own declarations name: the decision
 // group (decision, reading, their attributes and choices, and ask's shaped), read from 12 and
 // created from 15, plan_task's skills and docs, read and created from 16, and its size, read from
 // 16. Elements this tree does not declare, such as plan_role or check's ci_repo, belong to other
-// changes, and their versions are not counted, nor is size's creatable_since, 18, the version of
+// changes, and their versions are not counted, nor is size's creatable_since, 19, the version of
 // the raise that creates check's branches and size with them; a fourth distinct version among this
 // tree's own declarations fails.
 func requireTreeSchemaVersions(t *testing.T, schema pmdoc.BlockSchema) {
@@ -75,7 +79,7 @@ func requireTreeSchemaVersions(t *testing.T, schema pmdoc.BlockSchema) {
 		t.Fatal("the schema does not declare ask.shaped")
 	}
 	add(shaped.Since, shaped.CreatableSince)
-	for name, creates := range map[string]int{"size": 18, "skills": 16, "docs": 16} {
+	for name, creates := range map[string]int{"size": 19, "skills": 16, "docs": 16} {
 		attr, declared := types["plan_task"].Attributes.Lookup(name)
 		if !declared {
 			t.Fatalf("the schema does not declare plan_task.%s", name)
@@ -114,6 +118,9 @@ func requireTreeSchemaVersions(t *testing.T, schema pmdoc.BlockSchema) {
 // but restores just the schema nodes to 15 before either server starts. That
 // models processes that have not installed a committed type migration yet;
 // neither process's boot reruns a migration already recorded in the ledger.
+// It removes what the issue migration wrote as well, since its attribute node,
+// read from 17, is one a store at 15 or 16 cannot hold: the install refuses an
+// element whose since is above the store's version.
 func schemaBeforeTaskMetadata(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -122,13 +129,13 @@ func schemaBeforeTaskMetadata(t *testing.T, database *store.Store) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	for _, writer := range []string{taskMetadataWriter, sizeCreatableWriter} {
+	for _, writer := range []string{taskIssueWriter, taskMetadataWriter, sizeCreatableWriter} {
 		if _, err := tx.Exec(ctx, `delete from graph_tuples where who = $1::jsonb`, writer); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if _, err := tx.Exec(ctx, `delete from graph_nodes where made_by = $1::jsonb`, taskMetadataWriter); err != nil {
-		t.Fatal(err)
+		if _, err := tx.Exec(ctx, `delete from graph_nodes where made_by = $1::jsonb`, writer); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for _, version := range []int{versionFifteenTypeMigration, askWaitsOnPersonMigration} {
 		text, err := store.MigrationText(version)
@@ -469,8 +476,8 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 		t.Fatalf("before the bump new page is %s, want readonly", scope)
 	}
 	hold.hold()
-	// The migration that writes the task's metadata, and the one after it that moves size's
-	// creatable_since to 18, commit together, so each process installs the file's schema at once.
+	// The migration that writes the task's metadata, and the later one that moves size's
+	// creatable_since to 19, commit together, so each process installs both in one schema at 16.
 	tx, err := pair.database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)

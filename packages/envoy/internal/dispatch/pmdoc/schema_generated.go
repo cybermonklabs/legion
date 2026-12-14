@@ -148,7 +148,9 @@ const (
 // `m`. The document's room takes a browser's Yjs update unchecked, though, so a page of an earlier
 // build may set or change a value, and the server stores each as its count followed by one `m` too.
 // A stored document may hold the `m` form. JSON and Yjs store the number, and each API read of a
-// block's attributes gives it as a JSON number.
+// block's attributes gives it as a JSON number. An `issue` attribute names exactly one issue as
+// canonical `dispatch://<KEY>`, without a path, pin, query or fragment. It may name another issue;
+// writing it creates no execution assignment.
 type BlockAttributeKind string
 
 const (
@@ -161,4 +163,5 @@ const (
 	BlockAttributeTimestamp  BlockAttributeKind = "timestamp"
 	BlockAttributeAsk        BlockAttributeKind = "ask"
 	BlockAttributeMinutes    BlockAttributeKind = "minutes"
+	BlockAttributeIssue      BlockAttributeKind = "issue"
 )

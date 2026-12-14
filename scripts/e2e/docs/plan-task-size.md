@@ -16,7 +16,7 @@ The project uses `config.Project{}`, with no experiment override.
 
 - `LEGION_E2E_SIZE_READER_BINARY`: the absolute path of the ordinary Dispatch build, from the source as it is.
 
-- `LEGION_E2E_SIZE_WRITER_BINARY`: the absolute path of the candidate writer: Dispatch built from the same source, with only the embedded manifest's `version` raised to `size.creatable_since`, 18.
+- `LEGION_E2E_SIZE_WRITER_BINARY`: the absolute path of the candidate writer: Dispatch built from the same source, with only the embedded manifest's `version` raised to `size.creatable_since`, 19.
 
 - `LEGION_E2E_SIZE_DISPATCH_CLI`: an optional absolute path of an executable `dispatch` command of the pi-envoy release Legion's pods run when the check runs, such as a wrapper that runs that release's `dist/dispatch.js` with bun.
   The driver runs it as an omp session's shell runs the CLI (`cliShell`, `internal/daemon/handoff_records_live_test.go`): its home, configuration, state and `TMPDIR` under a directory of its own, `DISPATCH_HOST=omp`, a session of its own, and `DISPATCH_URL` and `DISPATCH_TOKEN` naming the candidate's Dispatch and its agent token.
@@ -44,7 +44,7 @@ So build the driver from a tree whose daemon holds that decoder (cybermonklabs/l
 
 Build outside the shared issue pod.
 Keep the source manifest unchanged and use a local Go overlay, following `packages/envoy/cmd/dispatch/older_build_test.go`.
-The overlay raises only the manifest's `version`, to `size.creatable_since` (18), the version that creates `size`.
+The overlay raises only the manifest's `version`, to `size.creatable_since` (19), the version that creates `size`.
 The version-16 build comes from a worktree of `6cece6d2631c`, fetched first where the checkout is shallow.
 For example, from the repository root, with `TMPDIR` already set and `jq` available:
 
@@ -73,9 +73,9 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
 To read the document with the deployed command too, add `LEGION_E2E_SIZE_DISPATCH_CLI=<wrapper>` to the run, where `<wrapper>` is an executable script holding `exec bun <the release's dist/dispatch.js> "$@"`.
 
 The driver first boots the version-16 build on an empty disposable store, which that build migrates, and stores plans through its document API.
-It then stops that process and starts the ordinary build on the same database, whose migrations run forward, at its own schema version, 16; from then on every read and write goes through this source's builds.
-Later it stops that process, raises the disposable store's block-type versions to 18 and starts the candidate on the same database.
-It asserts that the candidate actually serves 18: an embedded-only raise is insufficient because `pmdoc.Install` reads the store schema.
+It then stops that process and starts the ordinary build on the same database, whose migrations run forward, at its own schema version, 17; from then on every read and write goes through this source's builds.
+Later it stops that process, raises the disposable store's block-type versions to 19 and starts the candidate on the same database.
+It asserts that the candidate actually serves 19: an embedded-only raise is insufficient because `pmdoc.Install` reads the store schema.
 No creation bypass, test-only production setting or mutation control is part of the driver.
 
 ## Observations
@@ -83,7 +83,7 @@ No creation bypass, test-only production setting or mutation control is part of 
 `c-size-document` starts at the version-16 build, which stores four plans on one issue: `stored-plan.md`, whose task `a` holds `size="90m"` and task `b` none, in one version; `stored-zero.md` and `stored-big.md`, whose task `a` holds `size="0m"` and `size="10001m"`, each in a document and a second numbered version; and `stored-anchored.md`, a copy of `stored-plan.md`, in one version.
 The driver reads each stored version's row and requires each task's opening line as it was written, the size in that build's unit form among them.
 
-The ordinary build's schema has `plan_task.size` of kind `minutes`, with no default, `since` 16 and `creatable_since` 18, above the version the build serves.
+The ordinary build's schema has `plan_task.size` of kind `minutes`, with no default, `since` 16 and `creatable_since` 19, above the version the build serves.
 It refuses an edit that adds `size="90"` to a task that holds none, and the creation of a document that holds one, saying it reads the attribute but cannot write it yet; the edited document and the issue's documents stay as they were.
 
 Each stored plan but the copy, `stored-plan.md` first, reads its sizes as the JSON numbers they count, 90, 0 and 10001, with `b` holding none: through the live document's text read with `blocks=true`, `GET /api/v1/artifacts/{id}/blocks` and `/api/v2`'s document read with `include=text,blocks`, and, for each stored version, `GET /api/v1/artifacts/{id}/versions/{n}?blocks=true`, `/api/v2`'s version read with `include=blocks` and the daemon's plan read, which holds the decimal text of each count.
@@ -110,7 +110,7 @@ An upload over an open anchor writes its target into a copy of the document firs
 Two whole-document uploads of `stored-anchored.md`, from the token of its live text holding the comment, repeat `a`'s size as `90m` and then as `90`, each giving `b`, a paragraph outside the quote, new text.
 Each is taken; its version, the live text and `/api/v2`'s read hold `b`'s new text and `a` with `size="90m"`, every read and the daemon's plan read give 90, and the comment still reads open, anchored on its quote and not orphaned.
 The update of a typed block's attribute by the head's own browser editor is not the driver's: the editor refuses it itself, which two tests of `packages/proof-editor/tests/manifest-schema.test.ts` hold.
-In "task skills and docs are created at 16, size is read from 16 and created from 18, and a version-15 editor knows none of them", its editor at this manifest throws on `setBlockAttributes("task", { size: 90 })` for a task that holds no size; in "an editor of this manifest refuses a change of a size a task holds as a build of 16 stored it, and keeps that size", it throws on `setBlockAttributes("task", { size: 45 })` for a task that holds the stored `size="90m"`, which keeps 90.
+In "task skills and docs are created at 16, size is read from 16 and created from 19, and a version-15 editor knows none of them", its editor at this manifest throws on `setBlockAttributes("task", { size: 90 })` for a task that holds no size; in "an editor of this manifest refuses a change of a size a task holds as a build of 16 stored it, and keeps that size", it throws on `setBlockAttributes("task", { size: 45 })` for a task that holds the stored `size="90m"`, which keeps 90.
 
 The candidate creates `size="90"`, changes it to 45, removes it, and writes 120, 1 and 10000 through the edit route, one version each.
 Each version is read as the live text with its token and version (`GET /api/v1/artifacts/{id}/text?blocks=true`), as `/api/v2`'s document read with `include=text,blocks`, as `GET /api/v1/artifacts/{id}/blocks`, as the stored version (`GET /api/v1/artifacts/{id}/versions/{n}?blocks=true`), as the stored version rows, and as the daemon client's typed plan read.
@@ -157,7 +157,7 @@ The other control `c-size-document` names, which restores `main`'s two sentences
 - Return size in the API as a string: let `BlockAttributeValue.MarshalJSON` in `packages/envoy/internal/dispatch/model/model.go` write every value as the JSON string `Value` holds, the count its producer gave (`Minutes`) aside.
   The first JSON-number assertion, in the read of `stored-plan.md`, must fail.
 
-- Make size creatable at the size pull request's version, 16: set `creatable_since` of `plan_task.size` to 16 in `packages/envoy/internal/dispatch/pmdoc/schema/blocks.json` and in `packages/envoy/internal/dispatch/store/migrations/20261212000635_graph_supertags_plan_task_size_creatable_18.up.sql`, both the node's attributes and its tuple, since the server installs the schema from the store's nodes.
+- Make size creatable from the version that first reads it, 16: set `creatable_since` of `plan_task.size` to 16 in `packages/envoy/internal/dispatch/pmdoc/schema/blocks.json` and in `packages/envoy/internal/dispatch/store/migrations/20261212000635_graph_supertags_plan_task_size_creatable_19.up.sql`, both the node's attributes and its tuple, since the server installs the schema from the store's nodes.
   The ordinary build's refusal of the edit that adds `size="90"` must fail.
 
 - Put back the request for a size: add to `packages/daemon/internal/prompts/roles/architect.md` the request for a `size` that `6cece6d2631c`'s texts held, with its `size="2h"` example.

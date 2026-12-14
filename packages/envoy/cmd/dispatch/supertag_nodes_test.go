@@ -296,8 +296,8 @@ const (
 
 // TestThePlanTaskSizeCreatableMoveInstallsFromTheStore migrates the release before, whose store
 // creates plan_task's size from 16 as 20261210181500 wrote it, then applies the migration that
-// moves its creatable_since to 18, and compares the block schema with blocks.json, which reads
-// size from 16 and creates it from 18. The store of the release before is the control: it builds a
+// moves its creatable_since to 19, and compares the block schema with blocks.json, which reads
+// size from 16 and creates it from 19. The store of the release before is the control: it builds a
 // schema that creates size from 16, and without the migration schemaDrift reports plan_task/size.
 func TestThePlanTaskSizeCreatableMoveInstallsFromTheStore(t *testing.T) {
 	t.Parallel()

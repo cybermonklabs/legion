@@ -255,9 +255,9 @@ test("an HTML paste drops each element the editor cannot create yet and keeps it
 
 /** The version from which an editor creates a task's size: the version that creates check's
  *  branches, above this manifest's. */
-const sizeCreatableSince = 18;
+const sizeCreatableSince = 19;
 
-test("task skills and docs are created at 16, size is read from 16 and created from 18, and a version-15 editor knows none of them", async () => {
+test("task skills and docs are created at 16, size is read from 16 and created from 19, and a version-15 editor knows none of them", async () => {
   const task = manifest.types.find((type) => type.name === "plan_task");
   if (task === undefined) throw new Error("the manifest declares no plan_task");
   for (const name of ["skills", "docs"]) {

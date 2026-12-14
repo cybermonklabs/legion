@@ -4,7 +4,7 @@ body: |-
   names, and `docs`, a list of repository paths, which it creates; and `size`, the task's
   estimate, a whole number of minutes written as a base-10 integer (`size="90"`), held as the
   number and given by each API read of a block's attributes as a JSON number. A build of 16
-  or 17 reads `size` and creates none: `size` is created from 18, the version that creates
+  through 18 reads `size` and creates none: `size` is created from 19, the version that creates
   `check.branches`. An omitted size stays absent.
   A plan an earlier build of 16 stored with a size written as its total minutes and `m`
   (`size="90m"`), any whole count from 0, still reads with that count until the raise that
@@ -25,12 +25,12 @@ body: |-
   After a rollback to 15, a page loaded at 16 stays read-only until it is reloaded, and a
   reload does not lift 15's refusal of a document holding content it does not read
   (`409 DOC_NEWER_CONTENT`).
-  `plan_role` and `check.ci_repo` remain readable and cannot be created until 17.
+  `plan_role` and `check.ci_repo` remain readable and cannot be created until 18.
   Migration `20261210181500_graph_supertags_plan_task_size_skills_docs` adds the
   attribute nodes and tuples, raises all eight block supertags to version 16 and
   preserves their other fields, including `ask.waits_on_person`; migration
-  `20261212000635_graph_supertags_plan_task_size_creatable_18` then moves the
-  `creatable_since` of `size` from 16 to 18 and changes nothing else.
+  `20261212000635_graph_supertags_plan_task_size_creatable_19` then moves the
+  `creatable_since` of `size` from 16 to 19 and changes nothing else.
 time: 2026-12-10T18:15:00Z
 custom:
     Issue: pr8725
