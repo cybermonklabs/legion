@@ -729,12 +729,10 @@ tools:
   # bazel-remote, the cache server .github/actions/setup-bazel starts in each job that uses the
   # remote cache, on 127.0.0.1. Its remote-cache.sh runs it reading and writing the bucket, with 16
   # uploaders, and Bazel writes to it (--remote_upload_local_results). A version bump re-checks
-  # `.github/actions/setup-bazel/remote-cache.sh#drain_counts`,
-  # `.github/actions/setup-bazel/remote-cache.sh#drain_hits` and
-  # `.github/actions/setup-bazel/remote-cache.sh#drain_downloads` against the new version's log
-  # lines and its object keys (ac/, and cas/ in uncompressed storage mode or cas.v2/ in zstd), which
-  # all three read, and its cas.v2/ and ac.v2/<first two digits>/<hash>-* directory layout, which
-  # drain_hits and drain_downloads read.
+  # `.github/actions/setup-bazel/remote-cache.sh#drain_counts` and
+  # `.github/actions/setup-bazel/remote-cache.sh#drain_hits` against the new version's log lines,
+  # which both read, and its ac.v2/<first two digits>/<hash>-* directory layout, which drain_hits
+  # reads.
   # The release ships bare binaries, no archive. The digest is the one GitHub records for this
   # release asset.
   - name: bazel-remote
