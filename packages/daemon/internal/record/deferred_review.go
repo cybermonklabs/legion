@@ -16,8 +16,9 @@ import (
 // of the issue, which names the least finished task of a plan of several: the workflow reads each
 // row's task where that task stands (workflow's expireDeferredReviews), and clears the wait of a
 // task outside reviewing or of an issue outside the workflow. The row of a task held or stopped at
-// the issue's generation is left out, its wait kept: the release of the hold puts the task back
-// where it stood, at its review where the wait is of that review, and the entry sweep's gate
+// the issue's generation is left out, its wait kept until the task runs again: the release of a
+// hold puts the task back at its review, where the wait is of that review, and the expiry that
+// reads a task started again at another step clears it. So the entry sweep's gate
 // (HasDeferredReviewRows) runs no sweep for a wait no sweep can end while the hold stands.
 var dueReviewRows = builtSQL(` from (select distinct on (issue, step_task) * from phases
 	where issue in (select member.key from issues member
