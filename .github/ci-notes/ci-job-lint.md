@@ -6,19 +6,25 @@ A value's own arithmetic stays beside the value.
 
 ## Which steps run in the pool, and in which group
 
-lint queues its twenty-nine independent check commands through the harness pool, longest first,
+lint queues its six independent check commands through the harness pool, longest first,
 each multi-line script an exported shell function as in envoy-go-build, in two groups.
-Twenty-four are queued after checkout, Setup Bun, `bun install`, the bun.lock check, the base step,
-the base-commit fetch and setup-bazel: the install gives them node_modules; the bun.lock check rewrites
-bun.lock, which check-playwright-version.sh and the tree-wide scans read; on a merge group the base
+Three are queued after checkout, Setup Bun, `bun install`, the base step, the base-commit fetch
+and setup-bazel: the install gives them node_modules; on a merge group the base
 step finds main's commit under the group and fetches it; the fetch step fetches each base commit
 the daemon API contract check, ShellCheck and the quality report compare with that the checkout
 lacks; and setup-bazel puts bazel on the PATH. The two fetch steps are the job's only fetches with a depth, and they run one after the other, so
-no pooled command fetches with a depth. Five are queued after setup-go and the `go-notices` restore,
+no pooled command fetches with a depth. Three are queued after setup-go and the `go-notices` restore,
 since every command that runs `go` takes the PATH and cache they leave. The daemon API contract
 check and ShellCheck share one pooled command: the contract check runs only while `JOB_STATUS` is
 `success`, then ShellCheck whatever the contract check did, and the command fails when either
 failed.
+
+lint-fast queues its twenty-two commands the same way, in two groups.
+Twenty-one are queued after checkout, Setup Bun, `bun install` and the bun.lock check: the install
+gives them node_modules, and the bun.lock check rewrites bun.lock, which
+check-playwright-version.sh and the tree-wide scans read.
+gofmt is queued after setup-go, since it takes the PATH setup-go leaves.
+Its wait comes before "Keep the bun test reports", since the worker tar test runs in its pool.
 
 The steps that ask Bazel about the tree are two of those commands, and each runs its checks one
 after another.
@@ -50,8 +56,24 @@ The boundary step, the quality report's build and the report's worktree step com
 report runs in a second pool of its own (`$RUNNER_TEMP/harness-pool/quality`, `--minutes 15`) with
 its own `continue-on-error` wait after the job pool's wait, so it overlaps the required checks
 without entering their verdict.
-Both waits come after them, before the quality-report upload and check-run post, and before
-"Keep the bun test reports".
+Both waits come after them, before the quality-report upload and check-run post.
+
+## Which checks run on a pull request
+
+A job whose pull-request time at the 90th percentile exceeds 10 minutes runs in the merge group only, and a faster job runs on both (dispatch://INFRA-6469, R4).
+`lint` is above that line, so `.github/ci/pull-request-held-back.json` holds it back and its own `if:` skips a pull request.
+The measure: the last 200 runs of `ci.yaml` on a pull request created before 2026-12-11, when `lint` still ran on every pull request (created 2026-12-10 21:42Z to 23:59Z).
+144 of them had a `lint / lint` job that a runner held, and 129 of those ended in success or failure; the other 15 were cancelled by a newer push.
+Each job's time is its `completed_at` less its `started_at`.
+Over those 129, by nearest rank, the median is 11.2 minutes and the 90th percentile 13.3 minutes, and 71% took more than 10.
+
+With `lint` in the merge group only, a fault one of its checks finds fails a merge group and every pull request in it, and the group is built again.
+So the checks that end in seconds and read the checkout alone run in lint-fast, which has no `if:` of its own and runs on the pull request and in the merge group.
+Each check is in one of the two jobs, so a merge group runs each of them once.
+Two of them failed merge groups after the hold: the tree half of `.github/scripts/check-ci-images.sh` refused a Postgres image no row named (group 71, run 49239033676), and `.github/scripts/check-ci-tools.sh` refused release URLs no row named (group 72, run 49263173890).
+In the harness pool of 11 green pull-request runs of `lint` on 2026-12-10, each command lint-fast runs took at most 25 seconds: the slowest were the image build inputs check (21 s at the median, 25 s at most), the names census (17 s, 18 s), the worker tar test (14 s, 15 s) and gofmt (7 s, 22 s).
+
+These stay in `lint`, each for a reason of its own: the daemon API contract check and ShellCheck, which compare with a base commit (41 s at the median, 310 s at most); the image trigger check, the test inventory, the Gazelle diff and the inventory cases, which load Bazel's graph (the image trigger check alone 169 s at the median); Biome over the whole tree (41 s, 104 s); the release notices and the release-path check, which read Go's module cache (the notices 261 s, 918 s); the boundary step (179 s); the quality report; and the citation check, until a change that deletes it lands.
 
 ## Why the quality report reads a worktree of HEAD
 
@@ -129,14 +151,14 @@ Whether the lock is still what the compile command would write today is settled 
 The two commands are compared with each run of whitespace read as one space.
 uv indents the command it records in the lock's header with spaces of its own (`#    uv pip compile`), and requirements.in's comment indents it with others.
 
-The step runs in the lint job, which runs on every change (ci-ok's `always_run` class), so the check runs on every pull request and merge group, and no Bazel unit selects it.
+The step runs in the lint-fast job, which runs on every pull request and merge group (its caller, `lint`, is in ci-ok's `always_run` class, and the job has no `if:` of its own), and no Bazel unit selects it.
 On a change that touches neither file it costs two file reads.
 The harness `.github/scripts/check-azure-cli-lock.test.sh` holds each refusal, and its target `//.github/scripts:check_azure_cli_lock_test` runs in the test job's unit.
 It runs the check with every proxy and package index pointed at a closed port and with stand-ins for uv, pip, pip3, curl and wget first on `PATH`: none of them is called.
 
 ## The full-tree Gazelle check
 
-Lint runs `bazel run --config=ci //:gazelle -- -mode=diff` once, over every Go package, on both pull requests and merge groups.
+Lint runs `bazel run --config=ci //:gazelle -- -mode=diff` once, over every Go package, in the merge group and the daily run; the `lint` job skips a pull request ([which checks run on a pull request](#which-checks-run-on-a-pull-request)).
 It does not filter packages by the changed paths and does not write into the checkout.
 A difference or a failed Gazelle command fails lint and therefore ci-ok.
 The fix is `bazel run //:gazelle` from the repository root, followed by committing the BUILD.bazel files it writes.

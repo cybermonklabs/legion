@@ -1,9 +1,11 @@
 name: CI job lint
 
-# The steps of `.github/workflows/ci.yaml#lint` job, in a file of its own, and the private-name check of the
-# repository in a job beside it (private-names, below).
+# The steps of `.github/workflows/ci.yaml#lint` job, in a file of its own, and two jobs beside it:
+# lint-fast, which runs the checks of lint that end in seconds, and the private-name check of the
+# repository (private-names, below).
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
-# `if:` that decides whether the call runs; the `lint` job's own `if:` skips it on a pull request.
+# `if:` that decides whether the call runs; the `lint` job's own `if:` skips it on a pull request,
+# and lint-fast runs there (its comment says why).
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap.
 # On pull requests, a workflow edit requests its configured populations whole before measured
@@ -11,21 +13,20 @@ name: CI job lint
 # An edit of ci.yaml requests every eligible configured population before that placement.
 # Merge groups request the full required eligible population; native fallbacks run whole.
 #
-# The lint job's independent checks run through .github/scripts/harness-pool.sh: each of their
+# The independent checks of lint and of lint-fast run through .github/scripts/harness-pool.sh: each of their
 # steps queues its command and returns, the commands run beside each other, no more at once than
 # the runner has cores, and the step "Wait for the script harnesses and judge them" before the
 # uploads and the ci-ok report is their verdict, with each command's log, exit status and wall and
 # CPU seconds in its log and the job summary
 # (.github/ci-notes/ci-job-lint.md#which-steps-run-in-the-pool-and-in-which-group).
-# Three groups of steps stay synchronous. Before the first command is queued: the checkout,
-# Setup Bun and the install (which give the checks node_modules), the bun.lock check (its bun
-# install --lockfile-only rewrites bun.lock, which check-playwright-version.sh and the tree-wide
-# scans read), on a merge group the step that finds main's commit under the group and fetches
+# In lint, three groups of steps stay synchronous. Before the first command is queued: the
+# checkout, Setup Bun and the install (which give the checks node_modules), on a merge group the
+# step that finds main's commit under the group and fetches
 # it, the step that fetches each base commit the daemon API contract check, ShellCheck and
 # the quality report compare with that the checkout lacks, and setup-bazel, which puts bazel on
 # the PATH the Bazel commands take. Those two fetches are the job's only fetches
 # with a depth, which write the checkout's shallow file under a lock, so no second such fetch may
-# run beside either; after them none of those three fetches a commit. Before the four commands
+# run beside either; after them none of those three fetches a commit. Before the three commands
 # that run go: setup-go and the go-notices restore, since each pooled command takes the PATH the
 # steps before it left, and no go command may write the module cache while the restore extracts
 # into it. After every pooled command is queued, and running while they do: the citation check,
@@ -115,19 +116,6 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile --ignore-scripts
 
-      # The frozen install above does not refuse a workspace `version` the lockfile does not hold.
-      # --lockfile-only writes the lockfile the manifests imply and installs nothing, so a
-      # difference here is what a reader's own `bun install` would write. A plain step, which ends
-      # before the pool's first command starts: it rewrites bun.lock, which
-      # check-playwright-version.sh and the tree-wide scans below read.
-      - name: Check bun.lock agrees with the workspace manifests
-        run: |
-          bun install --lockfile-only --ignore-scripts
-          if ! git diff --exit-code bun.lock; then
-            echo "::error file=bun.lock::bun.lock disagrees with the workspace manifests; run bun install and commit bun.lock, and after a forward merge of main take one side's bun.lock whole before installing"
-            exit 1
-          fi
-
       # A merge group's base is main's commit under the group, which edited-migrations-base.sh
       # finds and fetches, and not the event's base_sha, the head of the group ahead. It is found
       # once here, so the daemon API contract check and ShellCheck measure the group from one
@@ -135,7 +123,7 @@ jobs:
       # base step's is. It stays a plain step before the fetch step below and before either pool:
       # its fetches have a depth, and two fetches with a depth into one .git at once fail on
       # .git/shallow.lock. The condition tests `github.event_name`, as ShellCheck's does, and holds
-      # `!cancelled()` as ShellCheck's does, so an earlier failed step (the bun.lock check) does
+      # `!cancelled()` as ShellCheck's does, so an earlier failed step (the install) does
       # not skip it and ShellCheck, which still runs then, has its base from here.
       - name: Find main's commit under this merge group
         id: base
@@ -281,129 +269,8 @@ jobs:
       - name: Check the whole tree with Biome
         run: .github/scripts/harness-pool.sh start check-biome-tree .github/scripts/check-biome-tree.sh
 
-      # After the install, which is what lets each build resolve its packages: it builds every
-      # Bun build an image stage runs, with `bun build --metafile` or the build script's own report
-      # of what it read, and holds each file read to the COPY lines above that stage's build. Here
-      # because the image builds run only when a change reaches their inputs (the worker image's in
-      # a merge group alone) and after the merge, and this job runs on every change.
-      - name: Check each image stage copies every file its Bun builds read
-        run: .github/scripts/harness-pool.sh start check-image-build-inputs .github/scripts/check-image-build-inputs.sh
-
-      # The test runs the worker image's tar sources under packages/daemon/docker/tar:
-      # apply-patches.sh's header check and its application of Ubuntu's series, and tar-check.sh's
-      # ELF and jail checks. It runs here, on every change, and only here: the test job's bun test
-      # of scripts/e2e/lib leaves this file out.
-      - name: Test the worker image's tar patch applier and tar-check.sh
-        run: .github/scripts/harness-pool.sh start worker-tar-test .github/scripts/bun_test_run.py scripts-e2e-lib-worker-tar bun test scripts/e2e/lib/worker-tar.test.ts
-
-      # The names census of the Dispatch web package, whose group is
-      # packages/dispatch/web/scripts/census/groups/names.ts: no production file of its web/src
-      # imports from a __tests__ directory, no file outside packages/dispatch imports its browser
-      # test harness by a relative path rather than through @legion/dispatch-e2e, the harness
-      # imports no source of packages/cipher-client by one, no tracked file but
-      # packages/envoy/docker/Dockerfile names the package's old name, and no other package.json
-      # stands under packages/dispatch. A file anywhere in the repository can break the second and
-      # the fourth, so the census runs here, in a job that runs on every change. After the
-      # install: it parses imports with the workspace's typescript. It reads the tracked files with
-      # git ls-files and git grep from the working tree, so the checkout's depth is enough.
-      - name: Check the names census of the Dispatch web package
-        run: ../../.github/scripts/harness-pool.sh start census-names bun run census:structure --group names
-        working-directory: packages/dispatch
-
-      # The AST half of the editor import rule, which Biome does not see: the whole-tree Biome check
-      # holds `noRestrictedImports` over web/src, and at Biome 2.5.15 that rule reads no
-      # `import("yjs").Doc` type and passes a CommonJS `require("yjs")`, so this check refuses those
-      # and every other import of the editor stack outside features/doc/editor.ts, as
-      # packages/dispatch's `bun run lint` does.
-      - name: Refuse an editor library imported in the dashboard outside its editor widget module
-        run: .github/scripts/harness-pool.sh start check-editor-imports bun packages/dispatch/web/scripts/check-editor-imports.ts
-
-      # This job runs on every change, so the pin check runs on every change rather than only on
-      # one that touches a package.
-      - name: Check every Bun install reads .bun-version
-        run: .github/scripts/harness-pool.sh start check-bun-version .github/scripts/check-bun-version.sh
-
-      # This job runs on every change too, and the gate reads only the tree: bun.lock, the
-      # browser image's Dockerfile and that image's row.
-      - name: Check the browser image's Playwright is the one bun.lock resolves
-        run: .github/scripts/harness-pool.sh start check-playwright-version .github/scripts/check-playwright-version.sh
-
-      - name: Check frozen Bun installs copy every workspace manifest
-        run: .github/scripts/harness-pool.sh start check-bun-workspace-manifests .github/scripts/check-bun-workspace-manifests.sh
-
-      - name: Check every manifest names the one exact zod
-        run: .github/scripts/harness-pool.sh start check-zod-version .github/scripts/check-zod-version.sh
-
-      - name: Check the saved gh help is the worker image's gh
-        run: .github/scripts/harness-pool.sh start check-gh-version .github/scripts/check-gh-version.sh
-
-      - name: Check the gitleaks the release lane fetches is the one the daemon links
-        run: .github/scripts/harness-pool.sh start check-gitleaks-version .github/scripts/check-gitleaks-version.sh
-
-      # why: .github/ci-notes/ci-job-lint.md#why-the-azure-cli-lock-check-reads-two-files-on-every-change
-      - name: Check the Azure CLI lock pins requirements.in's versions and records its compile command
-        run: .github/scripts/harness-pool.sh start --minutes 1 check-azure-cli-lock .github/scripts/check-azure-cli-lock.sh
-
-      - name: Check every image a CI job fetches is a row of .github/ci-images.yaml
-        run: .github/scripts/harness-pool.sh start check-ci-images-tree .github/scripts/check-ci-images.sh tree
-
-      - name: Check every tool asset of .github/ci-tools.yaml agrees with its pin
-        run: .github/scripts/harness-pool.sh start check-ci-tools .github/scripts/check-ci-tools.sh
-
-      - name: Check every remote action is pinned to a commit SHA, every setup-go step reads Go from go.dev, and every buildx step skips the builder's teardown
-        run: .github/scripts/harness-pool.sh start check-action-pins .github/scripts/check-action-pins.sh
-
-      - name: Check no current file names the pre-split Oh My Pi plugin
-        run: .github/scripts/harness-pool.sh start check-plugin-names .github/scripts/check-plugin-names.sh
-
-      # A marker of a thing kept for one release can be added or moved in any file, so the check
-      # that holds every marker to packages/dispatch/e2e/acceptance/root-deletes.txt runs here, on
-      # every change. It reads text alone, so no Go test compiles for it.
-      - name: Check every thing kept for one release is listed and marked
-        run: .github/scripts/harness-pool.sh start check-kept-for-one-release .github/scripts/check-kept-for-one-release.sh
-
-      # Biome's own rule refuses the `fireEvent` import under packages/dispatch/web/src, and a file
-      # that needs it keeps one `biome-ignore` naming that file's reasons. The rule reads imports,
-      # so it says nothing about a call added to a file whose exemption is already in place, which
-      # is what a forward merge of main brings: no conflict, no lint error, no type error. This
-      # check asks each call for its own reason instead.
-      - name: Check every fireEvent call of the Dispatch suite carries its own reason
-        run: .github/scripts/harness-pool.sh start check-fireevent-reasons .github/scripts/check-fireevent-reasons.sh
-
-      # The other half of the same rule, for where a reader is. A surface that reads
-      # `window.scrollY` is right only while the page is the box that scrolls, and one that writes
-      # a scroll leaves no record for the landing correction to tell the page's own place-keeping
-      # from the reader, so both go through web/src/features/doc/readers-place.ts. Nothing in the
-      # type system says so: each is one plain line every element offers.
-      - name: Check every reading of a reader's place and every scroll write goes through one module
-        run: .github/scripts/harness-pool.sh start check-readers-place .github/scripts/check-readers-place.sh
-
-      - name: Check the release workflows keep credentials out of jobs that run dependency code
-        run: .github/scripts/harness-pool.sh start check-release-credentials .github/scripts/check-release-credentials.sh
-
-      # Every package whose fragments a release renders is a line of .github/changelog-packages,
-      # which this check reads: a fragment of any other package is rendered nowhere and nothing
-      # would report it, so it is refused here, on every pull request. This step's shell reads the
-      # list when it queues the check, and nothing writes the file.
-      - name: Check every changelog fragment belongs to a listed package
-        run: |
-          # shellcheck disable=SC2046 # the file is the package list, split on purpose
-          .github/scripts/harness-pool.sh start changelog-fold-orphans .github/scripts/release-push.sh fold-orphans $(<.github/changelog-packages)
-
-      - name: Check every tracked path has a quality class
-        if: ${{ !cancelled() }}
-        run: |
-          pooled_quality_class_census() {
-            unclassified=$(git ls-files ':(attr:!quality-class)' ':(attr:-quality-class)' ':(attr:quality-class)')
-            [ -z "$unclassified" ] || { echo "::error file=.gitattributes::these tracked paths have no quality-class value; give each a line in .gitattributes (tools/quality/internal/census/classes.go lists the classes):"; printf '%s\n' "$unclassified"; exit 1; }
-            nested=$(git ls-files ':(glob)**/.gitattributes' | grep -vx '.gitattributes' || true)
-            [ -z "$nested" ] || { echo "::error file=.gitattributes::the census lives in the root .gitattributes alone; move these files' lines there:"; printf '%s\n' "$nested"; exit 1; }
-          }
-          export -f pooled_quality_class_census
-          .github/scripts/harness-pool.sh start quality-class-census bash -e -c pooled_quality_class_census
-
-      # No setup-go cache: gofmt needs none, nor does the citation check's go run of its scanner,
-      # which compiles only standard-library packages (4 s from an empty build cache, measured on
+      # No setup-go cache: the citation check's go run of its scanner needs none, since it
+      # compiles only standard-library packages (4 s from an empty build cache, measured on
       # a development machine), and the notices step below keeps its own (go-notices, the restore
       # right after this step), keyed on the Go version this installs, which the release-path
       # check reads too. A plain step, as the restore is: each pooled command below that runs go
@@ -492,24 +359,6 @@ jobs:
       - name: Check the legion release's version paths cover every package the binary links
         if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
         run: .github/scripts/harness-pool.sh start check-legion-release-paths .github/scripts/check-legion-release-paths.sh
-
-      # The skill-scenario rig's standalone Go files belong to no module: daemon-pane.go and its
-      # testdata test run through an overlay in packages/daemon, dispatch-blocks*.go through one
-      # in packages/envoy, and label-features.go with `go run`. Format them here with the daemon
-      # and the citation check's standalone Go scanner, .github/scripts/ci_citations_code.go.
-      # The tools module (tools/), which no other job formats, is formatted here too.
-      - name: Check the Go daemon's formatting
-        run: |
-          pooled_gofmt() {
-            unformatted=$(gofmt -l packages/daemon packages/pi-legion/scripts/skill-scenarios/*.go packages/pi-legion/scripts/skill-scenarios/testdata/daemon-pane_test.go .github/scripts/ci_citations_code.go tools)
-            if [ -n "$unformatted" ]; then
-              echo "::error::gofmt -l lists files that are not gofmt-formatted; run gofmt -w on them:"
-              echo "$unformatted"
-              exit 1
-            fi
-          }
-          export -f pooled_gofmt
-          .github/scripts/harness-pool.sh start gofmt bash -e -c pooled_gofmt
 
       # Every Go package's BUILD.bazel is the one Gazelle writes, then the inventory cases over this
       # head's workflows and graph: every job an output selects has its units, each modelled job's
@@ -714,14 +563,6 @@ jobs:
           case $CONCLUSION in success) TITLE='Report only';; neutral) TITLE='A tool did not read some changed files';; *) CONCLUSION=failure TITLE='A tool could not read its input, a path has no class, or the report did not finish';; esac
           CONCLUSION=$CONCLUSION TITLE=$TITLE .github/scripts/post-check-run.sh
 
-      # After the job pool's wait: the worker tar test runs in the pool, and writes its report when
-      # it ends.
-      - name: Keep the bun test reports
-        if: always()
-        uses: ./.github/actions/bun-test-reports-upload
-        with:
-          check-run-id: ${{ job.check_run_id }}
-
       # When each pooled command wrote each line of its log: the pool stamps every line of every
       # command's log with the time it was written, and this keeps that record for 90 days, the
       # repository's default (.github/actions/harness-times-upload, docs/testing.md), with the
@@ -732,6 +573,237 @@ jobs:
       # change what a check decides: a failed upload is a red mark on this step alone, the job and
       # its ci-ok report keep the commands' verdict, and the reader reports the lost record as
       # UNKNOWN.
+      - name: Upload the harness case times
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/harness-times-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
+
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: lint
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}
+
+  # The checks of lint that end in seconds and read the checkout alone, in a job of their own that
+  # runs on every event the caller runs on, a pull request among them. `lint` takes more than 10
+  # minutes at the 90th percentile of its pull-request runs, so it skips a pull request
+  # (.github/ci/pull-request-held-back.json) and runs in the merge group; without this job, a fault
+  # one of these checks finds would first fail a merge group, and so every pull request in it.
+  # Each check runs in one of the two jobs, so a merge group runs each of them once.
+  # why: .github/ci-notes/ci-job-lint.md#which-checks-run-on-a-pull-request
+  # Its checks run through .github/scripts/harness-pool.sh, as lint's do. The checkout, Setup Bun,
+  # the install and the bun.lock check run before the first command is queued, and setup-go after
+  # the commands that run no go and before gofmt, the one command that runs go.
+  lint-fast:
+    runs-on: ubuntu-24.04-arm
+    # R4's line for a job that runs on a pull request (the note above): a run past 10 minutes is a
+    # job that no longer belongs on one. Its steps took under 3 minutes in all, each at its
+    # slowest, in lint's pull-request runs.
+    timeout-minutes: 10
+    env:
+      JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: ./.github/actions/setup-bun
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+
+      # The frozen install above does not refuse a workspace `version` the lockfile does not hold.
+      # --lockfile-only writes the lockfile the manifests imply and installs nothing, so a
+      # difference here is what a reader's own `bun install` would write. A plain step, which ends
+      # before the pool's first command starts: it rewrites bun.lock, which
+      # check-playwright-version.sh and the tree-wide scans below read.
+      - name: Check bun.lock agrees with the workspace manifests
+        run: |
+          bun install --lockfile-only --ignore-scripts
+          if ! git diff --exit-code bun.lock; then
+            echo "::error file=bun.lock::bun.lock disagrees with the workspace manifests; run bun install and commit bun.lock, and after a forward merge of main take one side's bun.lock whole before installing"
+            exit 1
+          fi
+
+      # After the install, which is what lets each build resolve its packages: it builds every
+      # Bun build an image stage runs, with `bun build --metafile` or the build script's own report
+      # of what it read, and holds each file read to the COPY lines above that stage's build. Here
+      # because the image builds run only when a change reaches their inputs (the worker image's in
+      # a merge group alone) and after the merge, and this job runs on every change.
+      - name: Check each image stage copies every file its Bun builds read
+        run: .github/scripts/harness-pool.sh start check-image-build-inputs .github/scripts/check-image-build-inputs.sh
+
+      # The test runs the worker image's tar sources under packages/daemon/docker/tar:
+      # apply-patches.sh's header check and its application of Ubuntu's series, and tar-check.sh's
+      # ELF and jail checks. It runs here, on every change, and only here: the test job's bun test
+      # of scripts/e2e/lib leaves this file out.
+      - name: Test the worker image's tar patch applier and tar-check.sh
+        run: .github/scripts/harness-pool.sh start worker-tar-test .github/scripts/bun_test_run.py scripts-e2e-lib-worker-tar bun test scripts/e2e/lib/worker-tar.test.ts
+
+      # The names census of the Dispatch web package, whose group is
+      # packages/dispatch/web/scripts/census/groups/names.ts: no production file of its web/src
+      # imports from a __tests__ directory, no file outside packages/dispatch imports its browser
+      # test harness by a relative path rather than through @legion/dispatch-e2e, the harness
+      # imports no source of packages/cipher-client by one, no tracked file but
+      # packages/envoy/docker/Dockerfile names the package's old name, and no other package.json
+      # stands under packages/dispatch. A file anywhere in the repository can break the second and
+      # the fourth, so the census runs here, in a job that runs on every change. After the
+      # install: it parses imports with the workspace's typescript. It reads the tracked files with
+      # git ls-files and git grep from the working tree, so the checkout's depth is enough.
+      - name: Check the names census of the Dispatch web package
+        run: ../../.github/scripts/harness-pool.sh start census-names bun run census:structure --group names
+        working-directory: packages/dispatch
+
+      # The AST half of the editor import rule, which Biome does not see: the whole-tree Biome check
+      # holds `noRestrictedImports` over web/src, and at Biome 2.5.15 that rule reads no
+      # `import("yjs").Doc` type and passes a CommonJS `require("yjs")`, so this check refuses those
+      # and every other import of the editor stack outside features/doc/editor.ts, as
+      # packages/dispatch's `bun run lint` does.
+      - name: Refuse an editor library imported in the dashboard outside its editor widget module
+        run: .github/scripts/harness-pool.sh start check-editor-imports bun packages/dispatch/web/scripts/check-editor-imports.ts
+
+      # This job runs on every change, so the pin check runs on every change rather than only on
+      # one that touches a package.
+      - name: Check every Bun install reads .bun-version
+        run: .github/scripts/harness-pool.sh start check-bun-version .github/scripts/check-bun-version.sh
+
+      # This job runs on every change too, and the gate reads only the tree: bun.lock, the
+      # browser image's Dockerfile and that image's row.
+      - name: Check the browser image's Playwright is the one bun.lock resolves
+        run: .github/scripts/harness-pool.sh start check-playwright-version .github/scripts/check-playwright-version.sh
+
+      - name: Check frozen Bun installs copy every workspace manifest
+        run: .github/scripts/harness-pool.sh start check-bun-workspace-manifests .github/scripts/check-bun-workspace-manifests.sh
+
+      - name: Check every manifest names the one exact zod
+        run: .github/scripts/harness-pool.sh start check-zod-version .github/scripts/check-zod-version.sh
+
+      - name: Check the saved gh help is the worker image's gh
+        run: .github/scripts/harness-pool.sh start check-gh-version .github/scripts/check-gh-version.sh
+
+      - name: Check the gitleaks the release lane fetches is the one the daemon links
+        run: .github/scripts/harness-pool.sh start check-gitleaks-version .github/scripts/check-gitleaks-version.sh
+
+      # why: .github/ci-notes/ci-job-lint.md#why-the-azure-cli-lock-check-reads-two-files-on-every-change
+      - name: Check the Azure CLI lock pins requirements.in's versions and records its compile command
+        run: .github/scripts/harness-pool.sh start --minutes 1 check-azure-cli-lock .github/scripts/check-azure-cli-lock.sh
+
+      - name: Check every image a CI job fetches is a row of .github/ci-images.yaml
+        run: .github/scripts/harness-pool.sh start check-ci-images-tree .github/scripts/check-ci-images.sh tree
+
+      - name: Check every tool asset of .github/ci-tools.yaml agrees with its pin
+        run: .github/scripts/harness-pool.sh start check-ci-tools .github/scripts/check-ci-tools.sh
+
+      - name: Check every remote action is pinned to a commit SHA, every setup-go step reads Go from go.dev, and every buildx step skips the builder's teardown
+        run: .github/scripts/harness-pool.sh start check-action-pins .github/scripts/check-action-pins.sh
+
+      - name: Check no current file names the pre-split Oh My Pi plugin
+        run: .github/scripts/harness-pool.sh start check-plugin-names .github/scripts/check-plugin-names.sh
+
+      # A marker of a thing kept for one release can be added or moved in any file, so the check
+      # that holds every marker to packages/dispatch/e2e/acceptance/root-deletes.txt runs here, on
+      # every change. It reads text alone, so no Go test compiles for it.
+      - name: Check every thing kept for one release is listed and marked
+        run: .github/scripts/harness-pool.sh start check-kept-for-one-release .github/scripts/check-kept-for-one-release.sh
+
+      # Biome's own rule refuses the `fireEvent` import under packages/dispatch/web/src, and a file
+      # that needs it keeps one `biome-ignore` naming that file's reasons. The rule reads imports,
+      # so it says nothing about a call added to a file whose exemption is already in place, which
+      # is what a forward merge of main brings: no conflict, no lint error, no type error. This
+      # check asks each call for its own reason instead.
+      - name: Check every fireEvent call of the Dispatch suite carries its own reason
+        run: .github/scripts/harness-pool.sh start check-fireevent-reasons .github/scripts/check-fireevent-reasons.sh
+
+      # The other half of the same rule, for where a reader is. A surface that reads
+      # `window.scrollY` is right only while the page is the box that scrolls, and one that writes
+      # a scroll leaves no record for the landing correction to tell the page's own place-keeping
+      # from the reader, so both go through web/src/features/doc/readers-place.ts. Nothing in the
+      # type system says so: each is one plain line every element offers.
+      - name: Check every reading of a reader's place and every scroll write goes through one module
+        run: .github/scripts/harness-pool.sh start check-readers-place .github/scripts/check-readers-place.sh
+
+      - name: Check the release workflows keep credentials out of jobs that run dependency code
+        run: .github/scripts/harness-pool.sh start check-release-credentials .github/scripts/check-release-credentials.sh
+
+      # Every package whose fragments a release renders is a line of .github/changelog-packages,
+      # which this check reads: a fragment of any other package is rendered nowhere and nothing
+      # would report it, so it is refused here, on every pull request. This step's shell reads the
+      # list when it queues the check, and nothing writes the file.
+      - name: Check every changelog fragment belongs to a listed package
+        run: |
+          # shellcheck disable=SC2046 # the file is the package list, split on purpose
+          .github/scripts/harness-pool.sh start changelog-fold-orphans .github/scripts/release-push.sh fold-orphans $(<.github/changelog-packages)
+
+      - name: Check every tracked path has a quality class
+        if: ${{ !cancelled() }}
+        run: |
+          pooled_quality_class_census() {
+            unclassified=$(git ls-files ':(attr:!quality-class)' ':(attr:-quality-class)' ':(attr:quality-class)')
+            [ -z "$unclassified" ] || { echo "::error file=.gitattributes::these tracked paths have no quality-class value; give each a line in .gitattributes (tools/quality/internal/census/classes.go lists the classes):"; printf '%s\n' "$unclassified"; exit 1; }
+            nested=$(git ls-files ':(glob)**/.gitattributes' | grep -vx '.gitattributes' || true)
+            [ -z "$nested" ] || { echo "::error file=.gitattributes::the census lives in the root .gitattributes alone; move these files' lines there:"; printf '%s\n' "$nested"; exit 1; }
+          }
+          export -f pooled_quality_class_census
+          .github/scripts/harness-pool.sh start quality-class-census bash -e -c pooled_quality_class_census
+
+      # No setup-go cache: gofmt needs none. A plain step, after the commands that run no go are
+      # queued: gofmt, queued after it, takes the PATH it leaves.
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/daemon/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+
+      # The skill-scenario rig's standalone Go files belong to no module: daemon-pane.go and its
+      # testdata test run through an overlay in packages/daemon, dispatch-blocks*.go through one
+      # in packages/envoy, and label-features.go with `go run`. Format them here with the daemon
+      # and the citation check's standalone Go scanner, .github/scripts/ci_citations_code.go.
+      # The tools module (tools/), which no other job formats, is formatted here too.
+      - name: Check the Go daemon's formatting
+        run: |
+          pooled_gofmt() {
+            unformatted=$(gofmt -l packages/daemon packages/pi-legion/scripts/skill-scenarios/*.go packages/pi-legion/scripts/skill-scenarios/testdata/daemon-pane_test.go .github/scripts/ci_citations_code.go tools)
+            if [ -n "$unformatted" ]; then
+              echo "::error::gofmt -l lists files that are not gofmt-formatted; run gofmt -w on them:"
+              echo "$unformatted"
+              exit 1
+            fi
+          }
+          export -f pooled_gofmt
+          .github/scripts/harness-pool.sh start gofmt bash -e -c pooled_gofmt
+
+      # The verdict on the commands the steps above queued, as lint's wait is: it fails naming each
+      # command that failed. `!cancelled()` and `exec`, for the reason lint's wait gives.
+      - id: harness-wait
+        name: Wait for the script harnesses and judge them
+        if: ${{ !cancelled() }}
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          args=()
+          if [[ $JOB_STATUS != success ]]; then args+=(--allow-none); fi
+          exec .github/scripts/harness-pool.sh wait "${args[@]}"
+      # A job cancelled, or past its timeout, before the step above began: name each command it
+      # queued as it is, with its log so far, rather than lose them with the job.
+      - name: Name the script harnesses a cancelled job left
+        if: cancelled() && steps.harness-wait.outcome == 'skipped'
+        run: .github/scripts/harness-pool.sh wait --allow-none --now
+
+      # After the job pool's wait: the worker tar test runs in the pool, and writes its report when
+      # it ends.
+      - name: Keep the bun test reports
+        if: always()
+        uses: ./.github/actions/bun-test-reports-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
+
+      # When each pooled command wrote each line of its log, as lint keeps it.
       - name: Upload the harness case times
         if: always()
         continue-on-error: true
