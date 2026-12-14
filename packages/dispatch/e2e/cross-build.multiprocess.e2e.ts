@@ -35,7 +35,7 @@ import {
 import { measureBrowserLoad } from "./browser-consumption";
 import { expectBuildlessPageRefused } from "./cross-build-live";
 import { seedDeliveryFixture } from "./delivery-seed";
-import { connectedDot, documentEditor, openSpec, placeCaretIn, typeAtEnd } from "./editor";
+import { connectedDot, deleteEditorText, documentEditor, openSpec, typeAtEnd } from "./editor";
 import { expectTimeout } from "./expect-timeout";
 import { firstRolloutCommit, firstRolloutRefusal, type LiveFleet } from "./first-rollout";
 import {
@@ -1824,9 +1824,9 @@ test("a list item whose empty first paragraph stands before words keeps both par
     const page = await throughB.newPage();
     await openSpec(page, deleted.key, "Gone");
     const editor = documentEditor(page);
-    await placeCaretIn(editor, "before", "Gone");
-    await page.keyboard.press("Shift+End");
-    await page.keyboard.press("Backspace");
+    // A drag over the words, not Shift+End: the previous build's page can draw the task's two
+    // paragraphs on one line, where End reaches past `After`.
+    await deleteEditorText(page, "Gone");
     await expect
       .poll(() => editorTree(editor), `the deletion on ${builds.b}'s page`)
       .toEqual(deletedOnThePreviousBuild);

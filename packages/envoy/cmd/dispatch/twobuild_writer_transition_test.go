@@ -498,7 +498,7 @@ func writerTransitionEnv() map[string]string {
 	return env
 }
 
-func newWriterTransitionRun(t *testing.T, file writerTransitionFile) *writerTransitionRun {
+func writerTransitionNewRun(t *testing.T, file writerTransitionFile) *writerTransitionRun {
 	started := time.Now()
 	builds := newTwoBuilds(t)
 	run := &writerTransitionRun{t: t, file: file, builds: builds, started: started, copies: map[string][]writerTransitionCopy{},
@@ -772,7 +772,8 @@ func (run *writerTransitionRun) seed(input *writerTransitionInput, build, route 
 }
 
 // settle waits until no document of docs owes a settlement, which a room edit owes once the
-// settle delay has passed since it.
+// settle delay has passed since it. A settled document's version then reads as the tree after its
+// edit, so the version tree held while the edit had made none is dropped.
 func (run *writerTransitionRun) settle(docs []*writerTransitionDocument) {
 	deadline := time.Now().Add(writerTransitionSettleDelay + 2*time.Minute)
 	for _, doc := range docs {
@@ -783,6 +784,7 @@ func (run *writerTransitionRun) settle(docs []*writerTransitionDocument) {
 			}
 			time.Sleep(50 * time.Millisecond)
 		}
+		doc.want.version = nil
 	}
 }
 
@@ -807,7 +809,9 @@ func writerTransitionBlocksTree(markdown string, blocks []model.ArtifactBlock) (
 	doc := &pmdoc.Node{Type: "doc"}
 	end := -1
 	for _, block := range sorted {
-		if block.From < end {
+		// A block that starts inside the last block kept, or ends where it ends, is held by it: an
+		// empty node at the end of a list item has an empty range at the end of its list's range.
+		if block.From < end || block.To <= end {
 			continue
 		}
 		if block.From < 0 || block.To > len(markdown) || block.To < block.From {
@@ -1172,6 +1176,26 @@ func (run *writerTransitionRun) submit(input *writerTransitionInput, copy writer
 	return written
 }
 
+// writerTransitionRespelled opens the CLI's refusal of inline text the store would spell
+// otherwise (envoy-client's stored-spelling.ts), which the CLI makes before it writes anything.
+const writerTransitionRespelled = "Dispatch stores this text under another spelling"
+
+// refusal records a CLI write that exited nonzero. With nothing stored, the existing refusal of a
+// text the store would spell otherwise is recorded and neither passes nor fails, since it is
+// neither a preservation pass nor an effect of either build; any other refusal fails, and so does
+// a refusal that stored the document anyway.
+func (run *writerTransitionRun) refusal(doc *writerTransitionDocument, build string, invocation cliRun, stored bool, detail string) {
+	cell := writerTransitionCell{phase: doc.phase, route: doc.route, input: doc.input.Name, group: doc.group, copy: doc.copy, mode: "once", build: build, read: "response",
+		outcome: "refused: " + invocation.String(), detail: detail}
+	switch {
+	case stored:
+		cell.outcome = "refused, and stored the document anyway: " + invocation.String()
+	case strings.Contains(invocation.stdout, writerTransitionRespelled):
+		cell.evidence = true
+	}
+	run.cell(cell)
+}
+
 // inline runs `dispatch artifact --content` of copy with cli against build. Its cells are of one
 // of three classes: the existing refusal of a text the store would spell otherwise, with nothing
 // stored, which is recorded and neither passes nor fails; any other refusal, which fails; and an
@@ -1181,19 +1205,7 @@ func (run *writerTransitionRun) inline(doc *writerTransitionDocument, cli cliBui
 	id, stored := run.artifactNamed(run.issue, doc.name)
 	detail := fmt.Sprintf("client %s, server %s, route inline-cli, text %q, response %s, stored %t", cli.name, run.buildName(build), copy.text, invocation, stored)
 	if invocation.code != 0 {
-		cell := writerTransitionCell{phase: run.phase, route: doc.route, input: doc.input.Name, group: doc.group, copy: doc.copy, mode: "once", build: build, read: "response",
-			outcome: "refused: " + invocation.String(), detail: detail}
-		switch {
-		case stored:
-			cell.outcome = "refused, and stored the document anyway: " + invocation.String()
-		case copy.group == "previous-writings" || slices.ContainsFunc(copy.names, func(name string) bool {
-			return strings.HasPrefix(name, "current-") && !strings.Contains(name, "-text") && !strings.Contains(name, "-download")
-		}):
-			cell.evidence = true
-		default:
-			cell.outcome = "a canonical inline write was refused: " + invocation.String()
-		}
-		run.cell(cell)
+		run.refusal(doc, build, invocation, stored, detail)
 		return nil
 	}
 	if !stored {
@@ -1241,20 +1253,43 @@ func (run *writerTransitionRun) pending(doc *writerTransitionDocument, build str
 	}
 }
 
+// roomCeiling is the last update the room of id holds: the latest of its stored updates and the
+// ceiling a compaction folded them under.
+func (run *writerTransitionRun) roomCeiling(id string) (int64, error) {
+	var ceiling int64
+	err := run.builds.database.Pool.QueryRow(context.Background(), `select greatest(
+		coalesce((select max(version) from doc_updates where artifact_id = $1), 0),
+		coalesce((select ceiling from doc_checkpoints where artifact_id = $1), 0))`, id).Scan(&ceiling)
+	return ceiling, err
+}
+
 // writtenUnlessUnchanged holds doc to the written tree where a whole write over it changed its
-// text. A whole write whose text renders as the document already does stores a version of the
-// same markdown and leaves the room's tree as it was (docs' ReplaceText), so its items count as
-// not written.
-func (run *writerTransitionRun) writtenUnlessUnchanged(doc *writerTransitionDocument, before string) {
-	_, after, err := run.latestVersion(doc.id)
+// room. A whole write whose text the build renders as it renders the room's tree leaves the room
+// as it was and appends no update to it (docs' ReplaceText), so its items count as not written;
+// the room's update ceiling, taken before the write as before, tells the two apart.
+func (run *writerTransitionRun) writtenUnlessUnchanged(doc *writerTransitionDocument, before int64) {
+	after, err := run.roomCeiling(doc.id)
 	switch {
 	case err != nil:
-		run.add(doc, "once", doc.writer, "version", "not observed: "+err.Error(), "")
+		run.add(doc, "once", doc.writer, "room", "not observed: "+err.Error(), "")
 	case after != before:
 		doc.want = writerTransitionWritten(doc.input, nil, nil)
 	default:
-		run.add(doc, "once", doc.writer, "response", "", "the build answered the write as unchanged: its version holds the same markdown")
+		run.add(doc, "once", doc.writer, "response", "", "the build answered the write as unchanged: its room took no update")
 	}
+}
+
+// restoreMissing names the first of builds that serves no restore route, which came with
+// b91375c6: a build's router answers a path no route serves with a 404 that says "no route for",
+// where a build serving the route answers a document id no document holds otherwise.
+func (run *writerTransitionRun) restoreMissing(builds ...string) string {
+	for _, build := range builds {
+		answer, err := writerTransitionRequest(run.process(build), http.MethodPost, "/api/v1/artifacts/"+uuid.NewString()+"/restores", "", asUser(dispatchTestLogin))
+		if err == nil && answer.status == http.StatusNotFound && strings.Contains(string(answer.body), "no route for ") {
+			return build
+		}
+	}
+	return ""
 }
 
 func (run *writerTransitionRun) seededFor(input *writerTransitionInput, control, build string) *writerTransitionDocument {
@@ -1291,7 +1326,7 @@ func (run *writerTransitionRun) controls(input *writerTransitionInput, build str
 				run.add(doc, "once", build, "response", "not observed: no "+copyName+" copy", "")
 				continue
 			}
-			_, before, err := run.latestVersion(doc.id)
+			before, err := run.roomCeiling(doc.id)
 			if err != nil {
 				run.t.Fatal(err)
 			}
@@ -1357,13 +1392,13 @@ func (run *writerTransitionRun) controls(input *writerTransitionInput, build str
 			if !found {
 				continue
 			}
-			_, before, err := run.latestVersion(doc.id)
+			before, err := run.roomCeiling(doc.id)
 			if err != nil {
 				run.t.Fatal(err)
 			}
 			invocation := run.builds.currentCLI(run.t).run(run.t, run.process(build), run.t.TempDir(), "artifact", "--issue", run.issue, "--name", doc.name, "--content", text, "--force")
 			if invocation.code != 0 {
-				run.add(doc, "once", build, "response", "refused: "+invocation.String(), strconv.Quote(text))
+				run.refusal(doc, build, invocation, false, strconv.Quote(text))
 				continue
 			}
 			run.add(doc, "once", build, "response", "", fmt.Sprintf("current CLI --force against the %s: %q", run.buildName(build), text))
@@ -1371,6 +1406,11 @@ func (run *writerTransitionRun) controls(input *writerTransitionInput, build str
 			run.writtenUnlessUnchanged(doc, before)
 		case "restore":
 			if len(readers) < 2 {
+				continue
+			}
+			if missing := run.restoreMissing(build, other); missing != "" {
+				run.cell(writerTransitionCell{phase: run.phase, route: control, input: input.Name, copy: doc.copy, mode: "once", build: build, read: "response",
+					skip: "the " + run.buildName(missing) + " serves no restore route (POST /api/v1/artifacts/{id}/restores), which came with b91375c6"})
 				continue
 			}
 			paragraph := writerTransitionParagraph("Written before the delete.")
@@ -1403,11 +1443,6 @@ func (run *writerTransitionRun) controls(input *writerTransitionInput, build str
 				continue
 			}
 			answer, err := writerTransitionRequest(run.process(build), http.MethodPost, "/api/v1/artifacts/"+doc.id+"/restores", "", user)
-			if err == nil && answer.status == http.StatusNotFound && strings.Contains(string(answer.body), "no route") {
-				run.cell(writerTransitionCell{phase: run.phase, route: control, input: input.Name, copy: doc.copy, mode: "once", build: build, read: "response",
-					skip: "the " + run.buildName(build) + " serves no restore route (POST /api/v1/artifacts/{id}/restores), which came with b91375c6"})
-				continue
-			}
 			if err != nil || answer.status != http.StatusOK {
 				run.add(doc, "once", build, "response", fmt.Sprintf("refused: %v %s", err, answer), "")
 				continue
@@ -1785,19 +1820,20 @@ func (run *writerTransitionRun) writes(targets, readers, controls []string, oldC
 			}
 			doc := run.document(input, "old-cli", "", "earlier-version-download-to-"+build, build)
 			invocation := run.builds.previousCLI().run(run.t, run.process(build), run.t.TempDir(), "artifact", "--issue", run.issue, "--name", doc.name, "--content", text)
-			if id, stored := run.artifactNamed(run.issue, doc.name); invocation.code == 0 && stored {
+			id, stored := run.artifactNamed(run.issue, doc.name)
+			switch {
+			case invocation.code != 0:
+				run.refusal(doc, build, invocation, stored, strconv.Quote(text))
+			case !stored:
+				run.add(doc, "once", build, "response", "the command exited 0 and stored no document", strconv.Quote(text))
+			default:
 				doc.id = id
 				run.add(doc, "once", build, "response", "", fmt.Sprintf("the earlier build's CLI against the %s: %q", run.buildName(build), text))
 				settling = append(settling, doc)
-			} else {
-				run.add(doc, "once", build, "response", fmt.Sprintf("refused (stored %t): %s", stored, invocation), strconv.Quote(text))
 			}
 		}
 	}
 	run.settle(settling)
-	for _, doc := range settling {
-		doc.want.version = nil
-	}
 	run.readAll(settling, readers, writerTransitionServed)
 	run.t.Logf("writer transition: %s's writes to %v took %s; the row has run %s", run.phase, targets, time.Since(started).Round(time.Second), time.Since(run.started).Round(time.Second))
 	return append(written, settling...)
@@ -1839,7 +1875,7 @@ func (run *writerTransitionRun) seedPages(build string) []*writerTransitionDocum
 func TestAWriterChangeCrossesWhileBothBuildsServe(t *testing.T) {
 	file := writerTransitionLoad(t)
 	t.Run("comparison-holds-an-empty-first-paragraph", func(t *testing.T) { writerTransitionComparison(t, file) })
-	run := newWriterTransitionRun(t, file)
+	run := writerTransitionNewRun(t, file)
 	defer run.report()
 	both := []string{"earlier", "current"}
 	var slots []writerTransitionSlot
@@ -1907,7 +1943,7 @@ func TestAWriterChangeCrossesWhileBothBuildsServe(t *testing.T) {
 // a page or a client of either build holds through every route, and reads back.
 func TestAWriterChangeCrossesACutover(t *testing.T) {
 	file := writerTransitionLoad(t)
-	run := newWriterTransitionRun(t, file)
+	run := writerTransitionNewRun(t, file)
 	defer run.report()
 	earlierControls := []string{"unchanged-reupload", "genuine-deletion-by-room-update", "genuine-deletion-by-doc-edit"}
 	cutoverControls := []string{"unchanged-reupload", "old-page-append", "genuine-deletion-by-room-update", "genuine-deletion-by-doc-edit"}
