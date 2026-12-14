@@ -155,11 +155,11 @@ func TestGitHubHandlerRefusesADeclaredOversizeBodyUnread(t *testing.T) {
 // answered 401.
 //
 // The burst runs in a testing/synctest bubble. A request waits for room at most its room wait
-// (githubRoomWait), and on a loaded machine the requests ahead of the last ones can take longer
-// than that to be read and refused, one past the budget at a time, so the last ones were answered
-// 503. The bubble's clock moves only while every goroutine in it is durably blocked, so a room wait
-// ends only when no request can go on: a burst that drains is answered 401 on any machine, and
-// one whose requests wait on each other is answered 503 at their room wait, which fails here.
+// (githubRoomWait), and the requests ahead of the last ones are read and refused one past the
+// budget at a time, which on a loaded machine takes longer than that on the wall clock. The
+// bubble's clock moves only while every goroutine in it is durably blocked, so a room wait runs
+// out only when no request can go on: a burst that drains is answered 401 on any machine, and one
+// whose requests wait on each other is answered 503 at their room wait, which fails here.
 func TestGitHubHandlerBoundsTheBodyBytesItHoldsInABurst(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const requests = 16
@@ -184,7 +184,7 @@ func TestGitHubHandlerBoundsTheBodyBytesItHoldsInABurst(t *testing.T) {
 		t.Logf("the budget held at most %d MiB", most>>20)
 		for i, code := range codes {
 			if code != http.StatusUnauthorized {
-				t.Fatalf("request %d: status = %d, want 401 once its turn came; a 503 waited its whole room wait, which passes in the bubble only while no request can go on", i, code)
+				t.Fatalf("request %d: status = %d, want 401 once its turn came (a 503 is a request that waited its whole room wait, which runs out in the bubble only when no request can go on)", i, code)
 			}
 		}
 	})
