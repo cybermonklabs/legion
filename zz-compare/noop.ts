@@ -2721,8 +2721,9 @@ function runEnd(reading: BoxReading, lines: readonly string[], top: number): num
  *  through items with words that cannot interrupt it, as `2. C` under an empty `1.`, where the
  *  box's run stops. The places are the empty marker's line or O6 and O7's emptied line, each
  *  affected unit, the block just before each in its holder, and each one's holder as it stands
- *  before the key, so a lift counts the holder its item leaves, not the one it enters (table v40
- *  line 37, plan v243). */
+ *  before the key, so a lift's place is the holder its item leaves, not the one it enters (table
+ *  v40 line 37, plan v243). A lift's destination, the holder of the item its lifted item goes
+ *  beside, is no place, but the box's run that holds it holds the empty marker's new place. */
 function relevantRuns(
   model: KeyModel,
   operation: NewlineDecision["operation"],
@@ -2746,6 +2747,10 @@ function relevantRuns(
   runs.push(runBefore(reading, item));
   const holder = reading.items[item.parent];
   if (holder !== undefined) runs.push(runBefore(reading, holder));
+  if (operation === "O4" || operation === "O5") {
+    const destination = reading.units.find((unit) => unit.id === reading.units.find((each) => each.node === holder?.node)?.container);
+    if (destination !== undefined) runs.push(runBefore(reading, destination));
+  }
   const container = reading.units.find((unit) => unit.node === item.node)?.container;
   const previous = reading.items.findLast((each) => each.endLine < item.startLine &&
     reading.units.find((unit) => unit.node === each.node)?.container === container);

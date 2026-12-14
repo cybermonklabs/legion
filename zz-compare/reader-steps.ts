@@ -11,12 +11,17 @@ const CONVERSATION = "packages/dispatch/web/src/features/conversation";
 const KEY = "textarea-list-newline.ts";
 const INTENT = "textarea-list-newline-intent.ts";
 const OBSERVER = "__readerCensus";
+// The own-line form (table v40 line 54) is the plain form written with the new marker on a line of
+// its own, and its blank-line forms take their names after `OWN_LINE`, so each counts as the form
+// it is.
 const FORM_PATHS: Readonly<Record<string, string>> = {
   "the plain form": "form1",
+  "the own-line form": "form1",
   "a blank line before the empty marker's line": "form2",
   "a blank line before the difference-(2) run": "form3",
   "both blank lines": "form4",
 };
+const OWN_LINE = "the own-line form with ";
 const PATHS = ["form1", "form2", "form3", "form4", "X1", "X2", "X3", "X4", "browser-owned", "unlisted"] as const;
 type CensusPath = (typeof PATHS)[number];
 type Compiler = typeof TypeScript;
@@ -268,25 +273,33 @@ function instrument(source: CopySource): boolean {
     return true;
   }
   if (basename(source.path) !== INTENT) return false;
-  const checked = source.fn("checkedNewline", 2);
+  const checked = source.fn("checkedNewline", 3);
   source.seam(checked, "const { intent } = plan;", "before-derived intent");
   source.enter(checked, "intent(plan.intent)");
+  const literals = (node: Node): string[] =>
+    source.ts.isStringLiteral(node)
+      ? [node.text]
+      : source.ts.isConditionalExpression(node)
+        ? [...literals(node.whenTrue), ...literals(node.whenFalse)]
+        : [];
   const names = [checked, source.fn("blankForms", 2)].flatMap((fn) =>
     source.nodes(fn.body).flatMap((node) =>
-      source.ts.isPropertyAssignment(node) && node.name.getText(source.file) === "name" && source.ts.isStringLiteral(node.initializer)
-        ? [node.initializer.text]
-        : []
+      source.ts.isPropertyAssignment(node) && node.name.getText(source.file) === "name" ? literals(node.initializer) : []
     )
   );
   if (JSON.stringify([...names].sort()) !== JSON.stringify(Object.keys(FORM_PATHS).sort())) {
     throw new SetupError(`${source.path}: form names changed: ${JSON.stringify(names)}`);
   }
+  source.one(
+    source.nodes(checked.body).filter((node) => source.ts.isTemplateExpression(node) && node.head.text === OWN_LINE),
+    "checkedNewline: the own-line blank-line form names"
+  );
   source.markReturn(
     source.seam(
       checked,
       `if (failure === undefined) {
-        const joined = joinEdits(text, edits[0].start, edits[edits.length - 1].end, edits);
-        return { caret: at, end: joined.end, start: joined.start, text: joined.replacement };
+        const joined = joinEdits(text, made[0].start, made[made.length - 1].end, made);
+        return { caret: left, end: joined.end, start: joined.start, text: joined.replacement };
       }`,
       "first passing named form"
     ),
@@ -323,7 +336,8 @@ export function intent(value: unknown) { trace.intent = value; }
 export function note(path: string, details?: unknown) { trace.events.push({ path, details }); }
 export function form(name: string, failed: unknown) {
   const paths: Record<string, string> = ${JSON.stringify(FORM_PATHS)};
-  note(paths[name] ?? "unlisted", { failed, name });
+  const own = ${JSON.stringify(OWN_LINE)};
+  note(paths[name.startsWith(own) ? name.slice(own.length) : name] ?? "unlisted", { failed, name });
 }
 `;
 
