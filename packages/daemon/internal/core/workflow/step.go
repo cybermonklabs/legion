@@ -32,11 +32,12 @@ func Recorded(s State, r Report) bool {
 	return ok && a.Report == r.Body || !ok && r.Write != WriteKeyReused && r.Write != WriteFailed && recoversByReceipt(s, r)
 }
 
-// stepping is one step under way: the state it writes and the effects it has emitted, each with the
-// id it minted from the state.
+// stepping is one step under way: the state it writes, the effects it has emitted, each with the id
+// it minted from the state, and the time of its event.
 type stepping struct {
 	s       State
 	effects []Effect
+	at      core.Time
 }
 
 func (st *stepping) emit(e Effect) core.EffectID {
@@ -61,7 +62,7 @@ func (st *stepping) spend(r Report) {
 }
 
 func report(s State, at core.Time, r Report) (State, []Effect) {
-	st := &stepping{s: s}
+	st := &stepping{s: s, at: at}
 	if a, ok := appliedOf(s.Applied, r.Key); ok {
 		if a.Report == r.Body {
 			return s, nil
@@ -101,8 +102,8 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	row := rowAt(s.Rows, t.ID, place, r.Role)
 	entry, ran := entryRun(s.Runs, t.ID, place, r.Role)
 	worker := entry.Claim
-	if step, ok := stepAt(t, place); ok && !ran {
-		worker = step.Claim
+	if _, ok := stepAt(t, place); ok && !ran {
+		worker = claimOf(s, t, place)
 	}
 	if t.ID != "" && worker != "" && r.Claim != "" && r.Claim != worker {
 		return st.refuse(409, "HANDOFF_NOT_THE_STEPS_WORKER", notTheStepsWorkerWords(r.Claim, r.Role, s.Issue, worker))
@@ -266,27 +267,27 @@ func endingOf(s State, t Task, stands Phase, row Row, entry Run) (Notice, StepRe
 }
 
 // moveOn moves the task at index ti to its next place and enters it, or finishes the task past its
-// last place, tells the owner the step it left finished (ended), and ends that step's run passed
+// last place, telling the owner the step it left finished (ended), and ends that step's run passed
 // (worked).
 func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRecord) {
 	t := st.s.Tasks[ti]
 	if t.At+1 > int64(len(t.Line)) {
 		t.State = TaskDone
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
+		st.tellEnded(ended)
 	} else {
 		t.At++
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
-		st.enter(t, false, carried)
+		st.enter(t, false, carried, ended)
 	}
-	st.emit(Effect{Kind: EffectNotice, Notice: ended})
 	worked.Result = ResultPassed
 	st.emit(Effect{Kind: EffectEndStep, Step: worked})
 }
 
 // returnWork sends the work of the task at index ti back to returnTo, or where it names none to the
-// first step before it that implements, tells the owner the step it left finished (ended), and ends
-// that step's run failed, returning to the place it sends the work to (worked); with neither place
-// the task stops and its owner is told that instead, the run ending failed, returning nowhere.
+// first step before it that implements, telling the owner the step it left finished (ended), and
+// ends that step's run failed, returning to the place it sends the work to (worked); with neither
+// place the task stops and its owner is told that instead, the run ending failed, returning nowhere.
 func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, ended Notice, worked StepRecord) {
 	t := st.s.Tasks[ti]
 	target := returnTo
@@ -308,30 +309,44 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, ended No
 	}
 	t.At, t.Pass = target, t.Pass+1
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
-	st.enter(t, true, carried)
-	st.emit(Effect{Kind: EffectNotice, Notice: ended})
+	st.enter(t, true, carried, ended)
 	st.emit(Effect{Kind: EffectEndStep, Step: worked})
 }
 
-// enter starts t's step at the place it stands at: a new entry of its role, given, its row's last
-// completion cleared, an older entry's task still owed there withdrawn, and its task owed with the
-// report it follows. The owner's acceptance raises no entry and is owed no task: its run is kept,
-// and the phase-finished notice of the move hands the architect the acceptance.
-func (st *stepping) enter(t Task, movedBack bool, carried Handoff) {
+// enter starts t's step at the place it stands at, where the move holds no start there (holdsStart):
+// a new entry of its role, given, its row's last completion cleared, an older entry's task still
+// owed there withdrawn, its task owed with the report it follows, and the owner told of the step
+// the move ended (ended). The owner's acceptance raises no entry and is owed no task: its run is
+// kept, and the phase-finished notice of the move hands the architect the acceptance.
+func (st *stepping) enter(t Task, movedBack bool, carried Handoff, ended Notice) {
+	if st.holdsStart(t, movedBack, carried, ended) {
+		return
+	}
 	step := t.Line[t.At-1]
+	claim := claimOf(st.s, t, t.At)
 	if step.Phase == Accepting {
-		st.s.Runs = putRun(st.s.Runs, Run{Task: t.ID, Place: t.At, Role: step.Role, Claim: step.Claim})
+		st.s.Runs = putRun(st.s.Runs, Run{Task: t.ID, Place: t.At, Role: step.Role, Claim: claim})
+		st.tellEnded(ended)
 		return
 	}
 	entry := highestEntry(st.s.Runs, step.Role) + 1
-	st.s.Runs = putRun(st.s.Runs, Run{Task: t.ID, Place: t.At, Role: step.Role, Claim: step.Claim, Entry: entry, MovedBack: movedBack, Given: true})
+	st.s.Runs = putRun(st.s.Runs, Run{Task: t.ID, Place: t.At, Role: step.Role, Claim: claim, Entry: entry, MovedBack: movedBack, Given: true})
 	if row, ok := rowOf(st.s.Rows, t.ID, t.At, step.Role); ok {
 		st.s.Rows = putRow(st.s.Rows, Row{Task: row.Task, Place: row.Place, Role: row.Role, Claim: row.Claim,
 			ReviewedHead: row.ReviewedHead, Reviews: row.Reviews})
 	}
 	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, MootEntrySuperseded)
-	st.owe(EffectOweTask, Owe{Claim: step.Claim, Role: step.Role, Task: t.ID, Place: t.At, Phase: step.Phase, Entry: entry,
+	st.owe(EffectOweTask, Owe{Claim: claim, Role: step.Role, Task: t.ID, Place: t.At, Phase: step.Phase, Entry: entry,
 		MovedBack: movedBack, Report: carried})
+	st.tellEnded(ended)
+}
+
+// tellEnded tells the owner of the step a move ended, where the move ended one: a task an
+// attester's failure returns ends no step of its own.
+func (st *stepping) tellEnded(ended Notice) {
+	if ended.Kind != "" {
+		st.emit(Effect{Kind: EffectNotice, Notice: ended})
+	}
 }
 
 // owe owes o's task, opens its obligation, whose episode is the owe effect's id, and keeps it in Owed
@@ -418,8 +433,10 @@ func standing(t Task) Phase {
 			return step.Phase
 		}
 		return Admitted
-	case TaskStopped:
+	case TaskStopped, TaskHeldForChildren:
 		return Held
+	case TaskAwaitingChildren:
+		return AwaitingChildren
 	case TaskVerifying:
 		return Verifying
 	}
@@ -427,7 +444,7 @@ func standing(t Task) Phase {
 }
 
 func stoodAt(t Task) Phase {
-	if step, ok := stepAt(t, t.At); ok && t.State == TaskStopped {
+	if step, ok := stepAt(t, t.At); ok && (t.State == TaskStopped || t.State == TaskHeldForChildren) {
 		return step.Phase
 	}
 	return standing(t)
@@ -442,12 +459,13 @@ func runsAt(tasks []Task, p Phase, role string) bool {
 	return false
 }
 
-// workingRoles is the role of each running task's step standing at p, and t's stopped step's where
-// t stopped there: a stopped step is no running step, yet a report of it meets its stop.
+// workingRoles is the role of each running task's step standing at p, a parent's retro step held for
+// its children among them, and t's stopped step's where t stopped there: a stopped step is no running
+// step, yet a report of it meets its stop.
 func workingRoles(tasks []Task, t Task, p Phase) []string {
 	var roles []string
 	for _, u := range tasks {
-		if step, ok := stepAt(u, u.At); ok && u.State == TaskRunning && step.Phase == p {
+		if step, ok := stepAt(u, u.At); ok && (u.State == TaskRunning || u.State == TaskHeldForChildren) && step.Phase == p {
 			roles = append(roles, step.Role)
 		}
 	}
@@ -526,7 +544,7 @@ func returnRefusal(issue string, t Task, site int64, reported Phase, n int64) st
 }
 
 func ranUnreported(row Row, entry Run, claim string) bool {
-	return claim != "" && row.Completed == 0 && entry.Given
+	return claim != "" && row.Completed == 0 && entry.Given && !entry.BeforeWait
 }
 
 func leftItsPhase(s State, t Task, row Row, entry Run, r Report) bool {

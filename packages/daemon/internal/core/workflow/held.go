@@ -10,7 +10,7 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 	if !p.Own {
 		return s, nil
 	}
-	st := &stepping{s: s}
+	st := &stepping{s: s, at: at}
 	st.s.PullRequest = p.PullRequest
 	ti, found := taskIndex(s.Tasks, p.Task)
 	if !found || standing(s.Tasks[ti]) != Implementing {

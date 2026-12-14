@@ -81,6 +81,13 @@ type State struct {
 	PlanRoles   []string
 
 	OutOfWorkflow bool
+
+	OwnArchitect     string
+	ChildrenWait     ChildrenWait
+	ChildrenWaitedAt core.Time
+	OpenChildren     []OpenChild
+	Beneath          []string
+	Resting          []RestingRoot
 }
 
 type PullRequest struct {
@@ -103,6 +110,8 @@ type Task struct {
 	State         TaskState
 	StoppedReason string
 	Pass          int64
+	OwnersRetro   bool
+	RetroHeldTold []string
 }
 
 type LineStep struct {
@@ -122,6 +131,7 @@ type Run struct {
 	Given     bool
 
 	ReviewType bool
+	BeforeWait bool
 }
 
 type Row struct {
