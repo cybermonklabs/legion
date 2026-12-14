@@ -544,9 +544,9 @@ func TestProjectShowsLaunchUncertainClaimsWithoutALocator(t *testing.T) {
 }
 
 // A worker's view shows the handoff of its current phase as its completion left it: the Dispatch
-// handoff record a file-backed phase's completion named, with its version, and the commit a
-// completion reported; a worker whose phase has not completed shows neither.
-func TestProjectShowsTheHandoffRecordAWorkerNamed(t *testing.T) {
+// handoff record the daemon wrote of a file-backed phase's report, with its version, and the
+// commit a completion reported; a worker whose phase has not completed shows neither.
+func TestProjectShowsTheHandoffRecordOfAWorkersCompletion(t *testing.T) {
 	const record1 = "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"
 	tester, implementer, reviewer := realToken("LEGION-208", claim.RoleTester), realToken("LEGION-208", claim.RoleImplementer), realToken("LEGION-208", claim.RoleReviewer)
 	store := projectionStore{
@@ -554,7 +554,7 @@ func TestProjectShowsTheHandoffRecordAWorkerNamed(t *testing.T) {
 		phases: map[string][]record.PhaseRow{"LEGION-208": {
 			{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, HandoffCommit: "head", HandoffRecord: "implement-record", HandoffVersion: 2, Rounds: 1},
 			{Issue: "LEGION-208", Role: claim.RoleTester, Claim: tester, HandoffRecord: record1, HandoffVersion: 3},
-			{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewer, LastHandoff: "review-record"},
+			{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewer},
 		}},
 	}
 	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Claims: []supervise.Claim{
@@ -573,7 +573,7 @@ func TestProjectShowsTheHandoffRecordAWorkerNamed(t *testing.T) {
 		t.Fatalf("the implementer's handoff = record %+v, commit %q; want %+v at head", got, workers[claim.RoleImplementer].HandoffCommit, want)
 	}
 	if got := workers[claim.RoleReviewer]; got.HandoffRecord != nil || got.HandoffCommit != "" {
-		t.Fatalf("the reviewer mid-round shows handoff %+v, commit %q; want none: the record it named last round is not this round's", got.HandoffRecord, got.HandoffCommit)
+		t.Fatalf("the reviewer mid-round shows handoff %+v, commit %q; want none", got.HandoffRecord, got.HandoffCommit)
 	}
 }
 

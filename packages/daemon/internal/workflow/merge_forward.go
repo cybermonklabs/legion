@@ -1540,8 +1540,7 @@ func (f mergedForwardFence) Message() string {
 	}
 	again := "complete again at that head"
 	if word, _, ok := phase.Handoff(f.Reported); ok {
-		again = fmt.Sprintf("write this phase's handoff again with `dispatch handoff-write --issue %s --phase %s --body-file <file>`, its `head` set to that head, and complete again naming it",
-			f.Issue, word)
+		again = fmt.Sprintf("complete again with this phase's %s report, its `head` set to that head", word)
 	}
 	var next string
 	switch {

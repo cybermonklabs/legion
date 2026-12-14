@@ -306,7 +306,7 @@ func (d *outboxDispatch) ProjectEvent(_ context.Context, project string, id int6
 func (d *outboxDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return d.approval, d.approvalErr
 }
-func (d *outboxDispatch) Handoff(context.Context, string) (dispatch.Handoff, error) {
+func (d *outboxDispatch) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
 	return dispatch.Handoff{}, nil
 }
 func (d *outboxDispatch) WebhookAppInstalled(context.Context, string) (bool, error) { return true, nil }

@@ -174,7 +174,7 @@ func seedReviewerSession(t *testing.T, pool *store.Pool, project, issue, session
 // handoff, no review recorded as deciding it. Its row names the claim its completion carried, the
 // claim the daemon starts the reviewer under (captureReviewClaim).
 func completedReviewer(handoff string) record.PhaseRow {
-	return record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleReviewer, Claim: captureReviewClaim, HandoffRecord: handoff, HandoffVersion: 1, LastHandoff: handoff,
+	return record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleReviewer, Claim: captureReviewClaim, HandoffRecord: handoff, HandoffVersion: 1,
 		Summary: "reviewed", CompletedAt: time.Date(2026, 10, 8, 22, 16, 6, 0, time.UTC)}
 }
 

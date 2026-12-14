@@ -322,11 +322,21 @@ func reviewedPartOf(head string) string {
 // handoffPartOf is the sentence, with its leading space, that a task names the handoff record of
 // word at version on issue with, filled in from the one copy of it that handoff_line_extract.txt
 // holds, read as TestTheHandoffLineExtractIsTheSentenceTheTaskWrites reads it (handoffSentence),
-// which holds it equal to what task writes. So a test of a whole task reads the line from that
-// copy and keeps no copy of its own.
+// which holds it equal to what task writes. The record is the one word's writer reported, of a
+// completion that carried no session and no report, as the facts these tests apply carry none. So
+// a test of a whole task reads the line from that copy and keeps no copy of its own.
 func handoffPartOf(t *testing.T, issue, word string, version int) string {
 	t.Helper()
-	filled := strings.NewReplacer("{word}", word, "{version}", strconv.Itoa(version), "{issue}", issue)
+	var writer claim.Role
+	for _, p := range phase.All {
+		if written, role, ok := phase.Handoff(p); ok && written == word {
+			writer = role
+		}
+	}
+	if writer == "" {
+		t.Fatalf("no phase ends with a %s handoff", word)
+	}
+	filled := strings.NewReplacer("{word}", word, "{version}", strconv.Itoa(version), "{issue}", issue, "{role}", string(writer), "{session}", "", "{report}", "")
 	return " " + filled.Replace(handoffSentence(t))
 }
 

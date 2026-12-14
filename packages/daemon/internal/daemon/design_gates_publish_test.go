@@ -126,7 +126,7 @@ func (d *gatePublishDispatch) ProjectEvent(_ context.Context, project string, id
 func (d *gatePublishDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
 }
-func (d *gatePublishDispatch) Handoff(context.Context, string) (dispatch.Handoff, error) {
+func (d *gatePublishDispatch) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
 	return dispatch.Handoff{}, nil
 }
 func (d *gatePublishDispatch) WebhookAppInstalled(context.Context, string) (bool, error) {

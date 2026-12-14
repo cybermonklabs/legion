@@ -40,24 +40,17 @@ func reportedOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, ro
 }
 
 // assertLateReport fails unless result is the 409 code whose message is want, and the issue, its
-// task and the outbox stand as before, and the role's row as before but for LastHandoff, which
-// holds handoff where the report named one, so the next run of the step cannot complete on it.
-func assertLateReport(t *testing.T, pool *pgxpool.Pool, engine *Engine, role claim.Role, result intake.Result, code, want, handoff string, before reported) {
+// task, the outbox and the role's row stand as before: a refused late report writes nothing,
+// whatever handoff record it names.
+func assertLateReport(t *testing.T, pool *pgxpool.Pool, engine *Engine, role claim.Role, result intake.Result, code, want, _ string, before reported) {
 	t.Helper()
 	if result.Refusal == nil || result.Refusal.Status != 409 || result.Refusal.Code != code || result.Refusal.Message != want {
 		t.Fatalf("the late report = %+v, want 409 %s %q", result.Refusal, code, want)
 	}
-	expected := before
-	if handoff != "" {
-		expected.row.LastHandoff = handoff
-	}
-	if after := reportedOf(t, pool, engine, before.issue.Key, role, before.task != nil); !reflect.DeepEqual(after, expected) {
-		t.Fatalf("the refused late report changed %s:\n want %+v\n got  %+v", before.issue.Key, expected, after)
+	if after := reportedOf(t, pool, engine, before.issue.Key, role, before.task != nil); !reflect.DeepEqual(after, before) {
+		t.Fatalf("the refused late report changed %s:\n want %+v\n got  %+v", before.issue.Key, before, after)
 	}
 }
-
-// The tail every refusal of a late report ends with where the report names a handoff record.
-const usedTail = " Its handoff record counts as used, so the next run of this step writes a handoff of its own."
 
 // For an issue with plan rows, the first report of a run an event ended is taken: it moves
 // nothing, and the next run of the step cannot complete on its handoff record (HANDOFF_NOT_NEW).
@@ -88,7 +81,7 @@ func TestALateReportIsTakenAfterAnEventAndRefusedAfterAStop(t *testing.T) {
 			t.Fatalf("the reviewer's first report after the changes request = %+v, want it taken", result.Refusal)
 		}
 		assertWalksAt(t, pool, engine, root.Key, phase.Implementing, implementing)
-		if row := roleRowOf(t, pool, engine, root.Key, claim.RoleReviewer); row.HandoffRecord != "review-1" || row.LastHandoff != "review-1" {
+		if row := roleRowOf(t, pool, engine, root.Key, claim.RoleReviewer); row.HandoffRecord != "review-1" {
 			t.Fatalf("the reviewer's row = %+v, want the taken report recorded on it", row)
 		}
 
@@ -136,13 +129,13 @@ func TestALateReportIsTakenAfterAnEventAndRefusedAfterAStop(t *testing.T) {
 		if held := issueOf(t, pool, engine, root.Key); held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, stopped) {
 			t.Fatalf("the taken report moved %s to %s with hold %+v, want it held %+v still", root.Key, held.Phase, held.Hold, stopped)
 		}
-		if row := roleRowOf(t, pool, engine, root.Key, claim.RoleReviewer); row.HandoffRecord != "review-1" || row.LastHandoff != "review-1" {
+		if row := roleRowOf(t, pool, engine, root.Key, claim.RoleReviewer); row.HandoffRecord != "review-1" {
 			t.Fatalf("the reviewer's row = %+v, want the taken report recorded on it", row)
 		}
 
 		before := reportedOf(t, pool, engine, root.Key, claim.RoleImplementer, true)
 		assertLateReport(t, pool, engine, claim.RoleImplementer, apply("late-implementer", reportOf(claim.RoleImplementer, implementer, "implement-2")), "TASK_STOPPED",
-			"task a of LEGION-208 was stopped by its owner. Step 1 (implementer) has ended. This report moved nothing. dispatch steps --issue LEGION-208 shows how that run ended."+usedTail,
+			"task a of LEGION-208 was stopped by its owner. Step 1 (implementer) has ended. This report moved nothing. dispatch steps --issue LEGION-208 shows how that run ended.",
 			"implement-2", before)
 	})
 
@@ -160,7 +153,7 @@ func TestALateReportIsTakenAfterAnEventAndRefusedAfterAStop(t *testing.T) {
 		assertLateReport(t, pool, engine, claim.RoleTester, apply("late-bare", reportOf(claim.RoleTester, tester, "")), "TASK_STOPPED", stopped, "", before)
 
 		before = reportedOf(t, pool, engine, root.Key, claim.RoleTester, true)
-		assertLateReport(t, pool, engine, claim.RoleTester, apply("late", reportOf(claim.RoleTester, tester, "test-1")), "TASK_STOPPED", stopped+usedTail, "test-1", before)
+		assertLateReport(t, pool, engine, claim.RoleTester, apply("late", reportOf(claim.RoleTester, tester, "test-1")), "TASK_STOPPED", stopped, "test-1", before)
 	})
 
 	t.Run("a failed step with no step to return to stopped the task", func(t *testing.T) {
@@ -188,7 +181,7 @@ func TestALateReportIsTakenAfterAnEventAndRefusedAfterAStop(t *testing.T) {
 		result := applyFacts(t, pool, engine)("late", reportOf(claim.RoleReviewer, reviewer, "review-1"))
 
 		assertLateReport(t, pool, engine, claim.RoleReviewer, result, "TASK_STOPPED",
-			"task a of LEGION-208 was stopped: step 3 (reviewer) failed and no earlier step of the type implementation can take the work. Step 3 (reviewer) has ended. This report moved nothing. dispatch steps --issue LEGION-208 shows how that run ended."+usedTail,
+			"task a of LEGION-208 was stopped: step 3 (reviewer) failed and no earlier step of the type implementation can take the work. Step 3 (reviewer) has ended. This report moved nothing. dispatch steps --issue LEGION-208 shows how that run ended.",
 			"review-1", before)
 	})
 
@@ -295,8 +288,8 @@ func TestALateReportOfTheRetroOrTheMergeAfterAStopIsNotCurrent(t *testing.T) {
 			if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.Place != tc.place {
 				t.Fatalf("task a after the stop is %s at %+v, want stopped at %+v", task.State, task.Place, tc.place)
 			}
-			if row := roleRowOf(t, pool, engine, root.Key, claim.RoleImplementer); row.LastHandoff != "implement-1" {
-				t.Fatalf("the implementer's row after its completion = %+v, want implement-1 kept as its last handoff", row)
+			if row := roleRowOf(t, pool, engine, root.Key, claim.RoleImplementer); row.HandoffRecord != "implement-1" {
+				t.Fatalf("the implementer's row after its completion = %+v, want implement-1 recorded as its handoff", row)
 			}
 			before := reportedOf(t, pool, engine, root.Key, tc.role, true)
 

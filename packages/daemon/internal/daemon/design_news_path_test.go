@@ -290,7 +290,7 @@ func (r *newsPathRig) completeThroughTheRoute(machine *supervise.Machine, verdic
 		r.t.Fatalf("mint the grant %s completes with: %v", held.Token, err)
 	}
 	body, err := json.Marshal(api.HandoffCompleteRequest{GrantID: grant.ID, Summary: "the work is done", Verdict: verdict,
-		HandoffID: handoffs.write(held.Issue, word, held.Session), HandoffVersion: 1})
+		Report: handoffs.report(word, held.Session)})
 	if err != nil {
 		r.t.Fatal(err)
 	}

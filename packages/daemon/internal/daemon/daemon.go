@@ -4532,6 +4532,9 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	// of an issue's status to coordinate with, and the server takes a set of its own.
 	var acceptance api.AcceptanceJudge
 	var issueLocks *issuelock.Locks
+	// The workflow's engine queues the task of the entry a phase is on to a claim whose completion
+	// the route refuses as of a stale entry; a daemon without one leaves it the nil interface.
+	var staleEntry api.StaleEntrySender
 	// The working copy a completion's remedy names is the one the engine's task text names
 	// (workflow.Engine.WorkingCopyArg); a daemon without a workflow names the issue's for every
 	// branch.
@@ -4554,7 +4557,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		}
 		giveUps = replays
 		stateRun = workflow.stateRun
-		acceptance, issueLocks = workflow.engine, workflow.issueLocks
+		acceptance, issueLocks, staleEntry = workflow.engine, workflow.issueLocks, workflow.engine
 		workingCopyArg = workflow.engine.WorkingCopyArg
 	}
 	// Under `controller: daemon` the keeper launches and keeps the project's controller, and takes
@@ -4635,6 +4638,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		StatusWriteRead:         p.statusWriteRead,
 		AfterSignOffStatusWrite: p.afterSignOffStatusWrite,
 		Acceptance:              acceptance,
+		StaleEntry:              staleEntry,
 		IssueLocks:              issueLocks,
 		Pause:                   pauses,
 		P0BoundConfigured:       cfg.AdmissionP0Bound,

@@ -116,7 +116,7 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 			req := retroReportBy(implementer.grant(t))
 			req.Commit = tc.commit
 			if tc.handoff {
-				req.HandoffID, req.HandoffVersion = handoffID, 1
+				req.Report = handoffID
 			}
 			completion(t, h.complete(req))
 			want := intake.RetroReport{Issue: key, Claim: implementer.token, Generation: run,

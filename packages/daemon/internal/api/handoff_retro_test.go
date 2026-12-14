@@ -372,7 +372,7 @@ func TestAnUnratedCompletionAfterItsRetrosReportIsAPhaseCompletion(t *testing.T)
 		}
 
 		rated := retroReportBy(implementer.grant(t))
-		rated.Commit, rated.HandoffID, rated.HandoffVersion = headSHA, handoffID, 1
+		rated.Commit = headSHA
 		completion(t, h.complete(rated))
 		want := intake.RetroReport{Issue: key, Claim: implementer.token, Generation: run,
 			PlanRating: record.PlanRating{Rating: retroRating, Reason: retroReason}}

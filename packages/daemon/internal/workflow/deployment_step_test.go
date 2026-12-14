@@ -1037,7 +1037,7 @@ func TestALateCompletionBeforeADeploymentStepIsTakenAndMovesNothing(t *testing.T
 	if result.Refusal != nil {
 		t.Fatalf("the reviewer's late completion = %+v, want it taken", result.Refusal)
 	}
-	if row := roleRowOf(t, pool, engine, root.Key, claim.RoleReviewer); row.HandoffRecord != "review-1" || row.LastHandoff != "review-1" {
+	if row := roleRowOf(t, pool, engine, root.Key, claim.RoleReviewer); row.HandoffRecord != "review-1" {
 		t.Fatalf("the reviewer's row = %+v, want the taken report recorded on it", row)
 	}
 	if got := stepRoleOf(t, pool, engine, root.Key); got != "checker" {

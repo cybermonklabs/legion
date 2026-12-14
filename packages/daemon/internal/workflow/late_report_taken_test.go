@@ -119,7 +119,7 @@ func assertFirstReportTaken(t *testing.T, pool *pgxpool.Pool, engine *Engine, ke
 	if after := startCounts(t, pool, key); !reflect.DeepEqual(after, starts) {
 		t.Fatalf("the starts after the completion = %v, before %v; want no start: the completion moves nothing", after, starts)
 	}
-	if row := roleRowOf(t, pool, engine, key, claim.RoleReviewer); row.HandoffRecord != "review-1" || row.LastHandoff != "review-1" {
+	if row := roleRowOf(t, pool, engine, key, claim.RoleReviewer); row.HandoffRecord != "review-1" {
 		t.Fatalf("the reviewer's row = %+v, want its completion's handoff review-1 recorded on it", row)
 	}
 	if got := reportsAt(t, pool, key, reviewed); len(got) != 1 || got[0] != task+":review-1" {

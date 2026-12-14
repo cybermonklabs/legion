@@ -120,7 +120,6 @@ func TestAStoppedStepsLateReportNeedsItsStartedRun(t *testing.T) {
 			want := "HANDOFF_NOT_CURRENT_PHASE"
 			if started {
 				want = "TASK_STOPPED"
-				before.row.LastHandoff = "test-late-1"
 			}
 			if result.Refusal == nil || result.Refusal.Status != 409 || result.Refusal.Code != want {
 				t.Fatalf("result = %+v, want 409 %s", result.Refusal, want)
