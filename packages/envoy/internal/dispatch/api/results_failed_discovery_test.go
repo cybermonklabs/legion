@@ -101,8 +101,8 @@ var (
 // not test the read of the repository's default branch, stores that default branch first
 // (discoveryRig.storesDefaultBranch), so one pass reads what its read owes. A read owes the walk of
 // a result's commit on a branch only where no discovery in that repository failed for it, and a
-// discovery no pass has answered yet fails (onNamedBranch), so the rows with known merges in their
-// own and a linked repository read until no read is owed (readOnceOwedReadsLand). The rows whose checks a
+// discovery no pass has answered yet fails (onNamedBranch), so the control row with known merges in
+// its own and a linked repository reads after a second pass, once the first left that walk owed. The rows whose checks a
 // document writes only under the next release's manifest, checks CI proves and checks a `ci_repo`
 // scopes, are TestAFailedDiscoveryLeavesAScopedCheckNotKnown's, which the test hooks build alone
 // holds.
@@ -372,13 +372,16 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 						rig.github.answer(pullsKey(parityRepo, unheadedCommit), discoveryBadGateway)
 					}
 
-					// The read owes the walk of main for the own merge commit only once k1's discovery
-					// in the own repository has answered, so with no fault the pass that answers it
-					// leaves that walk to the next one.
-					var read issueResults
-					readOnceOwedReadsLand(t, rig.served, func() {
-						read = rig.readStored(t, caller, "the read of d1's results in both repositories")
-					})
+					read, _ := rig.read(t, caller, "the read of d1's results in both repositories")
+					if !row.fault {
+						// The read owes the walk of main for the own merge commit only once k1's
+						// discovery in the own repository has answered, so the pass that answers it
+						// leaves the own result unknown and that walk owed, and the next pass reads it.
+						rig.wantStands(t, read, "d1", ownPass, notKnownResult)
+						requireOwedSet(t, "the read after the pass that answers k1's discovery", rig.stack.rig.database, rig.issue,
+							owedRead{kind: "commit_on_branch", repo: parityRepo, ref: "main", sha: mergeCommit})
+						read, _ = rig.read(t, caller, "the read after the pass that walks main for the own merge commit")
+					}
 					wantComparedWith(t, read, "d1", "branch main", "branch main of "+parityLinkedRepo)
 					rig.wantStands(t, read, "d1", ownPass, row.own)
 					rig.wantStands(t, read, "d1", linkedPass, model.CommitAtBasis+" branch main of "+parityLinkedRepo)
