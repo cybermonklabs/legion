@@ -279,11 +279,12 @@ func TestOneReturnCarriesBothReports(t *testing.T) {
 // The owner's acceptance starts only when the tester passed and the reviewer approved one head,
 // the pull request's, and the acceptance's task names that head with both reports. A tester's
 // pass of another head than the approved one moves nothing: the tester starts again on the
-// approved head, and the join moves on once its pass of that head comes. A pass whose handoff
-// record names no head is of the head its run started at, the implementer's handoff commit: it
-// joins an approval of that head, and once the pull request's head has moved it is a pass of the
-// head the pull request left, so the tester starts again on the head the reviewer approved
-// (TestAJoinedReportWithNoCommitIsOfTheHeadItsRunStartedAt follows that run).
+// approved head, and the join moves on once its pass of that head comes. Either order of the two
+// reports is read alike: an approval of one head and a later pass of another moves nothing either.
+// A pass whose handoff record names no head is of the head its run started at, the implementer's
+// handoff commit: it joins an approval of that head, and once the pull request's head has moved
+// it is a pass of the head the pull request left, so the tester starts again on the head the
+// reviewer approved (TestAJoinedReportWithNoCommitIsOfTheHeadItsRunStartedAt follows that run).
 func TestAcceptanceStartsOnTheJointPass(t *testing.T) {
 	t.Parallel()
 	t.Run("a pass and an approval of one head", func(t *testing.T) {
@@ -292,6 +293,12 @@ func TestAcceptanceStartsOnTheJointPass(t *testing.T) {
 		reviewerDecides(t, pool, engine, "approved", headOne, "ship it")
 		if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Testing {
 			t.Fatalf("%s after the approval alone stands in %s, want testing", root.Key, got.Phase)
+		}
+		if notices := noticesOf(t, pool, root.Key, record.OwnerStepNotice); len(notices) != 0 {
+			t.Fatalf("the owner-step notices after the approval alone = %+v, want none: the acceptance has not started", notices)
+		}
+		if got := runningRoles(t, pool, engine, root.Key, phase.Testing); !slices.Equal(got, []claim.Role{claim.RoleTester}) {
+			t.Fatalf("the running steps of %s after the approval alone = %v, want the tester alone", root.Key, got)
 		}
 		testerReports(t, pool, engine, root.Key, "pass", headOne, "test-1", 0)
 		assertAcceptingOn(t, pool, engine, root.Key, headOne)
@@ -343,6 +350,61 @@ func TestAcceptanceStartsOnTheJointPass(t *testing.T) {
 		starts := roleStartsOf(t, pool, root.Key, claim.RoleTester)
 		if len(starts) == 0 || !strings.Contains(starts[len(starts)-1].Task, "runs again on "+headTwo) {
 			t.Fatalf("the tester's starts = %+v, want the last to start it again on %s", starts, headTwo)
+		}
+
+		testerReports(t, pool, engine, root.Key, "pass", headTwo, "test-2", 0)
+		assertAcceptingOn(t, pool, engine, root.Key, headTwo)
+	})
+
+	t.Run("an approval of one head, and then a pass of another", func(t *testing.T) {
+		pool, engine, root := joinRoot(t)
+		implementerPasses(t, pool, engine, root.Key, headOne, "implement-1")
+		reviewerDecides(t, pool, engine, "approved", headOne, "ship it")
+		if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Testing {
+			t.Fatalf("%s after the approval alone stands in %s, want testing", root.Key, got.Phase)
+		}
+		testerReports(t, pool, engine, root.Key, "pass", headTwo, "test-1", 0)
+
+		if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Testing {
+			t.Fatalf("%s after an approval of %s and then a pass of %s stands in %s, want testing: no joint pass of two heads", root.Key, headOne, headTwo, got.Phase)
+		}
+		if notices := noticesOf(t, pool, root.Key, record.OwnerStepNotice); len(notices) != 0 {
+			t.Fatalf("the owner-step notices = %+v, want none: the acceptance has not started", notices)
+		}
+		starts := roleStartsOf(t, pool, root.Key, claim.RoleTester)
+		if len(starts) == 0 || !strings.Contains(starts[len(starts)-1].Task, "runs again on "+headOne) {
+			t.Fatalf("the tester's starts = %+v, want the last to start it again on %s", starts, headOne)
+		}
+		if got := runningRoles(t, pool, engine, root.Key, phase.Testing); !slices.Equal(got, []claim.Role{claim.RoleTester}) {
+			t.Fatalf("the running steps of %s = %v, want the tester alone, on the approved head", root.Key, got)
+		}
+
+		testerReports(t, pool, engine, root.Key, "pass", headOne, "test-2", 0)
+		assertAcceptingOn(t, pool, engine, root.Key, headOne)
+	})
+
+	t.Run("an approval of the moved head, and then a pass of the head the pull request left", func(t *testing.T) {
+		pool, engine, root := joinRoot(t)
+		implementerPasses(t, pool, engine, root.Key, headOne, "implement-1")
+		seedPR(t, pool, joinPullRequest(root.Key, headTwo))
+		reviewerDecides(t, pool, engine, "approved", headTwo, "ship it")
+		if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Testing {
+			t.Fatalf("%s after the approval alone stands in %s, want testing", root.Key, got.Phase)
+		}
+		testerReports(t, pool, engine, root.Key, "pass", headOne, "test-1", 0)
+
+		if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Testing {
+			t.Fatalf("%s after an approval of %s and then a pass of %s stands in %s, want testing: no joint pass of two heads", root.Key, headTwo, headOne, got.Phase)
+		}
+		if notices := noticesOf(t, pool, root.Key, record.OwnerStepNotice); len(notices) != 0 {
+			t.Fatalf("the owner-step notices = %+v, want none: the acceptance has not started", notices)
+		}
+		starts := roleStartsOf(t, pool, root.Key, claim.RoleTester)
+		if len(starts) == 0 || !strings.Contains(starts[len(starts)-1].Task, "runs again on "+headTwo) {
+			t.Fatalf("the tester's starts = %+v, want the last to start it again on %s", starts, headTwo)
+		}
+		if got := runningRoles(t, pool, engine, root.Key, phase.Testing); !slices.Equal(got, []claim.Role{claim.RoleTester}) {
+			t.Fatalf("the running steps of %s = %v, want the tester alone, on the pull request's head", root.Key, got)
 		}
 
 		testerReports(t, pool, engine, root.Key, "pass", headTwo, "test-2", 0)
