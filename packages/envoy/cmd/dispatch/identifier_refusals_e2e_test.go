@@ -2008,23 +2008,35 @@ func (s *identifierRoleStack) ensureListenerSession(t *testing.T, sessionID stri
 // quiesce waits up to 20s for background outbox publishing and delivery retries on this stack to
 // settle before taking an effect snapshot or cross-build comparison read, and then for every reap
 // the listener's session reaper owes within identifierSessionReapLead (awaitSessionReaps), settling
-// the rest again after such a wait. No columns are excluded from table fingerprints; if background
-// work stays busy past the deadline, the case fails naming exactly what remained busy.
+// the rest again after such a wait. It waits out a listener_ready report due within
+// identifierCaseReadyLead. No columns are excluded from table fingerprints; if background work
+// stays busy past the deadline, the case fails naming exactly what remained busy.
 func (s *identifierRoleStack) quiesce(t *testing.T, label string) {
 	t.Helper()
 	identifierInventoryPhase(t, "")
 	if s == nil || s.Pool == nil || s.stopped {
 		return
 	}
-	if err := s.quiesceResult(context.Background(), label, false); err != nil {
+	if err := s.quiesceResult(context.Background(), label, false, identifierCaseReadyLead); err != nil {
 		t.Fatal(err)
 	}
 	if s.awaitSessionReaps(t, label) {
-		if err := s.quiesceResult(context.Background(), label, false); err != nil {
+		if err := s.quiesceResult(context.Background(), label, false, identifierCaseReadyLead); err != nil {
 			t.Fatal(err)
 		}
 	}
 }
+
+// identifierCaptureReadyLead is how near the listener's next listener_ready report may be due when
+// an inventory capture opens its window (beginInventoryEffectCapture): a nearer one is waited out,
+// so none lands among the broker cache wait, the request and the settle that follow it.
+const identifierCaptureReadyLead = 20 * time.Second
+
+// identifierCaseReadyLead is that lead for a case's own settle (quiesce). The case's window holds
+// the rest of quiesce, its before snapshot and then the inventory capture of its request, which
+// waits out a report due within identifierCaptureReadyLead of its own start: a report this settle
+// let stand would be waited out there, inside the case's window.
+const identifierCaseReadyLead = identifierCaptureReadyLead + 10*time.Second
 
 // identifierSessionReapLead bounds what follows a wait for the session reaper before a case's
 // second snapshot: the settle that runs again after the wait (quiesce, a listener_ready heartbeat it
@@ -2324,7 +2336,9 @@ func TestIdentifierOwedReapsBoundsEachSessionFromItsOwnRead(t *testing.T) {
 	}
 }
 
-func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, strict bool) error {
+// quiesceResult waits for the stack's background writers to settle, and for a listener_ready
+// report due within readyLead; a readyLead of 0 waits for none.
+func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, strict bool, readyLead time.Duration) error {
 	if s == nil || s.Pool == nil || s.stopped {
 		return fmt.Errorf("quiesce unavailable stack")
 	}
@@ -2485,7 +2499,7 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 				busy = append(busy, fmt.Sprintf("listener durable %s(pending=%d ack_pending=%d)", info.Name, info.NumPending, info.NumAckPending))
 			}
 		}
-		if s.Listener != nil && !s.natsDisabled {
+		if s.Listener != nil && !s.natsDisabled && readyLead > 0 {
 			s.listenerReadyMu.Lock()
 			if count, at := latestListenerReadyLog(s.Listener.Output.String()); count > s.listenerReadyCount {
 				s.listenerReadyCount = count
@@ -2500,7 +2514,7 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 			s.listenerReadyMu.Unlock()
 			if !readyAt.IsZero() {
 				nextReady := readyAt.Add(idRefListenerReadyInterval)
-				if until := time.Until(nextReady); until <= 20*time.Second {
+				if until := time.Until(nextReady); until <= readyLead {
 					if readyDeadline := nextReady.Add(15 * time.Second); readyDeadline.After(deadline) {
 						deadline = readyDeadline
 					}
@@ -4266,7 +4280,7 @@ const identifierWakeSettle = 300 * time.Millisecond
 func (s *identifierRoleStack) beginInventoryEffectCapture(tables []string, introspects bool) identifierInventoryEffectCapture {
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
-	if err := s.quiesceResult(ctx, "inventory before request", true); err != nil {
+	if err := s.quiesceResult(ctx, "inventory before request", true, identifierCaptureReadyLead); err != nil {
 		return identifierInventoryEffectCapture{failure: identifierFailedEffects("before-quiesce", err)}
 	}
 	if introspects && s.Probes != nil && s.Probes.BrokerFront != nil {
@@ -4291,7 +4305,8 @@ func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventory
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
-	if err := s.quiesceResult(ctx, "inventory after request", true); err != nil {
+	// Inside the window a wait for the next listener_ready report could only bring it in.
+	if err := s.quiesceResult(ctx, "inventory after request", true, 0); err != nil {
 		return identifierFailedEffects("after-quiesce", err)
 	}
 	if err := s.settleListenerWakes(ctx); err != nil {
