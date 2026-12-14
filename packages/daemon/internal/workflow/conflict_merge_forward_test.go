@@ -673,7 +673,7 @@ func TestAClaimThatAlsoWorksTheAskedRolesStepIsNeverHeldForItsOwnMerge(t *testin
 		{name: "the planner's own claim"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pool := plannerStartedWhileTheSecondMergeIsAsked(t)
+			pool := plannerHeldWhileTheSecondMergeIsAsked(t)
 			if tc.one {
 				// The implementer's run ended at its move on, so its worker is its own claim; the
 				// planner's open run names that same claim, so one claim works both steps.
