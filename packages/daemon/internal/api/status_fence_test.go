@@ -409,29 +409,29 @@ func queuedRoot(t *testing.T, h *harness, handlers []intake.Handler, key string)
 }
 
 // rerunHarness is statusHarness with statusChild out of the workflow by its owning architect's
-// backlog, which the record took: phase done, Dispatch status backlog, at sequence 5. It answers
+// icebox, which the record took: phase done, Dispatch status icebox, at sequence 5. It answers
 // the tree's architect and the child's record as it stands before the rerun.
 func rerunHarness(t *testing.T) (*harness, *statusRecorder, liveClaim, record.Issue) {
 	t.Helper()
 	h, handlers, statuses := statusHarness(t)
 	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
-	ownersBacklog(t, h, handlers, statuses, architect, statusChild)
+	ownersIcebox(t, h, handlers, statuses, architect, statusChild)
 	return h, statuses, architect, *recordedChild(t, h, statusChild)
 }
 
-// rerun_child reads the child from Dispatch in its request. A person's icebox that Dispatch shows
+// rerun_child reads the child from Dispatch in its request. A person's triage that Dispatch shows
 // and the record has not taken yet stops the rerun: the reading shows another status than the
 // record's, so the route answers 409 ISSUE_CHANGED naming both statuses and writes nothing. The
 // answer sends the architect to the child in Dispatch (dispatch read), and not to read_record,
 // which withholds the record's Dispatch status.
 func TestRerunChildOverAMoveTheRecordHasNotTakenIsRefusedIssueChanged(t *testing.T) {
 	h, statuses, architect, before := rerunHarness(t)
-	statuses.moved(statusChild, "icebox")
+	statuses.moved(statusChild, "triage")
 
 	recorder := h.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": architect.grant(t), "issue": statusChild}, nil)
 	text := refused(t, recorder, http.StatusConflict, "ISSUE_CHANGED")
-	if !strings.Contains(text, statusChild) || !strings.Contains(text, "backlog") || !strings.Contains(text, "icebox") {
-		t.Errorf("the ISSUE_CHANGED answer says %q, want it to name %s, the record's backlog and Dispatch's icebox", text, statusChild)
+	if !strings.Contains(text, statusChild) || !strings.Contains(text, "icebox") || !strings.Contains(text, "triage") {
+		t.Errorf("the ISSUE_CHANGED answer says %q, want it to name %s, the record's icebox and Dispatch's triage", text, statusChild)
 	}
 	if !strings.Contains(text, "dispatch read --issue "+statusChild) || strings.Contains(text, "read_record") {
 		t.Errorf("the ISSUE_CHANGED answer says %q, want it to send the architect to dispatch read --issue %s and never to read_record", text, statusChild)
@@ -439,27 +439,27 @@ func TestRerunChildOverAMoveTheRecordHasNotTakenIsRefusedIssueChanged(t *testing
 	if len(statuses.writes) != 0 {
 		t.Errorf("Dispatch took the writes %#v, want none", statuses.writes)
 	}
-	if got := statuses.issues[statusChild]; got.Status != "icebox" || got.LastSeq != 6 {
-		t.Errorf("Dispatch shows %s %s at %d, want the person's icebox at 6", statusChild, got.Status, got.LastSeq)
+	if got := statuses.issues[statusChild]; got.Status != "triage" || got.LastSeq != 6 {
+		t.Errorf("Dispatch shows %s %s at %d, want the person's triage at 6", statusChild, got.Status, got.LastSeq)
 	}
 	if got := recordedChild(t, h, statusChild); got == nil || !reflect.DeepEqual(*got, before) {
 		t.Errorf("the child's record = %#v, want it as before the rerun, %#v", got, before)
 	}
 }
 
-// rerun_child writes at the sequence of its own reading of the child, so a person's icebox that
+// rerun_child writes at the sequence of its own reading of the child, so a person's triage that
 // lands after that reading is kept: Dispatch refuses the write, the route answers 409 ISSUE_CHANGED
 // naming the child, and the record takes nothing from the refused write.
 func TestRerunChildOverAMoveAfterItsReadIsRefusedIssueChanged(t *testing.T) {
 	h, statuses, architect, before := rerunHarness(t)
-	statuses.before = map[string]func(){statusChild: func() { statuses.moved(statusChild, "icebox") }}
+	statuses.before = map[string]func(){statusChild: func() { statuses.moved(statusChild, "triage") }}
 
 	recorder := h.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": architect.grant(t), "issue": statusChild}, nil)
 	if text := refused(t, recorder, http.StatusConflict, "ISSUE_CHANGED"); !strings.Contains(text, statusChild) {
 		t.Errorf("the ISSUE_CHANGED answer says %q, want it to name %s", text, statusChild)
 	}
-	if got := statuses.issues[statusChild]; got.Status != "icebox" || got.LastSeq != 6 {
-		t.Errorf("Dispatch shows %s %s at %d, want the person's icebox at 6 kept", statusChild, got.Status, got.LastSeq)
+	if got := statuses.issues[statusChild]; got.Status != "triage" || got.LastSeq != 6 {
+		t.Errorf("Dispatch shows %s %s at %d, want the person's triage at 6 kept", statusChild, got.Status, got.LastSeq)
 	}
 	if len(statuses.writes) != 0 {
 		t.Errorf("Dispatch took the writes %#v, want none", statuses.writes)

@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `legionIssue` gains the optional `backlog` (`legionBacklog`: `pausedAt`, `savedAt`,
+  `saveFailure`), the pause a move to backlog made of the issue (daemon contract entry
+  20261214094821 backlog-pause). The rule for ending a child in `end-child-rule.json` now says an
+  architect restarts a child with icebox, then rerun_child, and writes no backlog.
+time: 2026-12-14T12:19:52Z
+custom:
+    Issue: INFRA-3570

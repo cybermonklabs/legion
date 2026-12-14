@@ -380,6 +380,39 @@ func TestEveryLineKindOfAnInheritedP0IssueTakesItsSlotAtAFullCap(t *testing.T) {
 				t.Fatalf("the starts of %s = %#v, want its implementer's task claimable on the slot it took", member, startsOf(t, pool, member))
 			}
 		}},
+		{kind: record.LineReturnedFromBacklog, name: "returning from backlog", run: func(t *testing.T, k p0Kind) {
+			const root, member = "LEGION-100", "LEGION-101"
+			pool := migratedPool(t)
+			admission := quiet(t, 2)
+			p0Tree(t, pool, root, "A", record.P1, true)
+			matrixMember(t, pool, root, member, "A1", phase.Implementing, "in_progress", k.shape)
+			takeSlot(t, pool, member)
+			// Each event carries the member's priorities, which its observation records.
+			moved := func(seq int64, status string) intake.DispatchIssue {
+				return intake.DispatchIssue{Key: member, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: status,
+					Title: member, Parent: root, Rank: "A1", Priority: k.own, Resolved: k.resolved}
+			}
+			apply(t, pool, admission, "member-backlog", moved(3, "backlog"), admission.engine)
+			if _, err := applyRankedFact(t, context.Background(), pool, "outbox", "member-saved", intake.BacklogSaved{Issue: member, Generation: 1},
+				admission.engine, admission); err != nil {
+				t.Fatalf("apply the save of %s's pause: %v", member, err)
+			}
+			if holdsSlot(t, pool, member) {
+				t.Fatalf("%s holds its row once its pause is saved, want it given back: a row it kept would prove nothing", member)
+			}
+			p0Holder(t, pool, "LEGION-1", "B", record.P1)
+			p0Holder(t, pool, "LEGION-2", "C", record.P3)
+			// No pass follows the todo here, so the member's place is read before the pass that promotes it.
+			applyUnsettled(t, pool, "dispatch", "member-todo", moved(4, "todo"), admission.engine, admission)
+			assertStandsAs(t, pool, member, record.LineReturnedFromBacklog, record.PartReturned, false)
+
+			tick(t, pool, admission, "tick")
+
+			assertRowHolders(t, pool, "LEGION-1", "LEGION-2", member)
+			if got := issue(t, pool, member); got.Backlog != nil || got.Generation != 1 || got.Status != "in_progress" {
+				t.Fatalf("%s after its promotion = %#v, want its pause ended at generation 1, in_progress", member, got)
+			}
+		}},
 		{kind: record.LineWaitingOnIssue, name: "waiting_on_issue", run: func(t *testing.T, k p0Kind) {
 			const waiter, other, blocker = "LEGION-10", "LEGION-11", "LEGION-90"
 			pool := migratedPool(t)

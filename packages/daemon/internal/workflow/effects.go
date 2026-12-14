@@ -397,13 +397,14 @@ func namingReviewRun(task string, role claim.Role, at phase.Phase, stored *recor
 // the issue already shows (implementing back to planning, both in_progress; accepting back to
 // reviewing; merging back to retro) or has none, still posts its reason, as a message of its own:
 // carried only on a status row, the reason would reach no issue, which would then show nothing of
-// the move at all. A status that reads as out of the workflow is the daemon's own close — the
-// done a merge writes — and it goes as a close row, fenced on the run it ends
-// (record.CloseStatusWrite): the ordinary rule drops a row whose issue has left the workflow, which
-// is every close, so a close judged by it would be lost on its first ISSUE_CHANGED and leave the
-// issue open in Dispatch for good.
+// the move at all. So does a move of an issue a move to backlog paused, which keeps the status
+// Dispatch shows until its pause ends (putStanding). A status that reads as out of the workflow is
+// the daemon's own close — the done a merge writes — and it goes as a close row, fenced on the run
+// it ends (record.CloseStatusWrite): the ordinary rule drops a row whose issue has left the
+// workflow, which is every close, so a close judged by it would be lost on its first
+// ISSUE_CHANGED and leave the issue open in Dispatch for good.
 func (e *Engine) status(ctx context.Context, tx pgx.Tx, issue record.Issue, status, reason string) error {
-	if status == "" || issue.Status == status {
+	if status == "" || issue.Status == status || issue.Backlog != nil {
 		if reason == "" {
 			return nil
 		}

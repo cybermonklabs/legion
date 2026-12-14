@@ -901,8 +901,8 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 
 	// The children the return names: a parent waits on three children, and a fourth is filed and
 	// released under it during the wait, which the next pass adds to the wait's children. The first
-	// reaches done with its pull request merged, the second moves to icebox, the third moves to the
-	// backlog by its owning architect's status write (its record leaving the workflow), and the
+	// reaches done with its pull request merged, the second moves to icebox, the third moves to
+	// icebox by its owning architect's status write (its record leaving the workflow), and the
 	// fourth reaches done with its pull request merged. The testing task the return starts names the
 	// first and the fourth, each with its pull request, and neither of the others, and it carries the
 	// Handoff line of the implementer's last handoff, which roles/tester.md tells the tester to read.
@@ -918,7 +918,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		pwPullRequest(t, pool, spParent, record.PullRequestOpen)
 		seedMirrorChild(t, pool, spChild, "todo", spParent)
 		seedMirrorChild(t, pool, iceboxed, "todo", spParent)
-		// The child its architect moves to the backlog is a released one, which the daemon records in the tree.
+		// The child its architect moves to icebox is a released one, which the daemon records in the tree.
 		putIssue(t, pool, record.Issue{Key: parked, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 			Project: testProject, Title: parked, Tree: spParent, Parent: record.ParentOf(spParent), Phase: phase.Admitted, Generation: 1,
 			Status: "todo", DispatchStatus: "todo", Rank: parked, HandedOver: true, LastDispatchSeq: 1})
@@ -940,10 +940,10 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		spMirror(t, pool, iceboxed, "icebox", spParent, 2)
 		putIssue(t, pool, record.Issue{Key: parked, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 			Project: testProject, Title: parked, Tree: spParent, Parent: record.ParentOf(spParent), Phase: phase.Done, Generation: 1,
-			Status: "backlog", DispatchStatus: "backlog", Rank: parked, HandedOver: true, LastDispatchSeq: 2})
-		// The child on the backlog had opened a pull request, which did not merge.
+			Status: "icebox", DispatchStatus: "icebox", Rank: parked, HandedOver: true, LastDispatchSeq: 2})
+		// The child in icebox had opened a pull request, which did not merge.
 		seedPullRequest(t, pool, parked, 53, record.PullRequestOpen)
-		spMirror(t, pool, parked, "backlog", spParent, 2)
+		spMirror(t, pool, parked, "icebox", spParent, 2)
 		pnChildMerged(t, pool, late, spParent, 54)
 		// Before the pass that takes it back, the wait holds all four children.
 		got := issue(t, pool, spParent)

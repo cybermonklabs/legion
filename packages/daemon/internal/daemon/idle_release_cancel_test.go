@@ -481,7 +481,7 @@ func TestACancelOfAnIssueThatLeftTheWorkflowLetsItsCloseDeleteTheSandbox(t *test
 		parked.Do(func() {
 			if _, err := intake.ApplyFact(ctx, rig.pool, "dispatch", "park", intake.DispatchIssue{
 				Key: rig.issue.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-				Status: "backlog", Title: rig.issue.Title, Rank: rig.issue.Rank}, engine); err != nil {
+				Status: "icebox", Title: rig.issue.Title, Rank: rig.issue.Rank}, engine); err != nil {
 				t.Errorf("park the root: %v", err)
 			}
 		})

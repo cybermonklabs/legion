@@ -249,7 +249,7 @@ func TestAnOrphansClaimsLeaveTheirOldTreeAndStartInTheirOwn(t *testing.T) {
 }
 
 // A root that leaves admission's waiting line before a slot opens its tree (labelled and todo, then
-// set to backlog) lingers like any root, and its linger's expiry queues a close row per role. Its
+// set to icebox) lingers like any root, and its linger's expiry queues a close row per role. Its
 // tree never had a lifecycle, so it holds nothing a cleanup releases: each close reserves nothing
 // and finishes at the ordinary fences, with no claim to close. Before, the reservation refused the
 // absent lifecycle, and every close row retried on its backoff forever, logged as a failure each
@@ -278,14 +278,14 @@ func TestANeverOpenedTreesLingerClosesFinishWithoutRetrying(t *testing.T) {
 	runner := &outbox{
 		dispatchProject: "LEGION",
 		pool:            pool, records: records, supervisor: sup, trees: st, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "backlog"}}, handlers: []intake.Handler{engine, admission},
+		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "icebox"}}, handlers: []intake.Handler{engine, admission},
 		now: func() time.Time { return time.Now().Add(time.Hour) }, log: slog.New(slog.NewJSONHandler(&logs, nil)),
 		acts: outboxActs{},
 	}
 
-	// A person moves the waiting root to backlog: it leaves the line and lingers.
-	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "backlog", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "backlog", Title: root.Title, Rank: root.Rank, HandedOver: true}, engine, admission); err != nil {
-		t.Fatalf("apply the backlog: %v", err)
+	// A person moves the waiting root to icebox: it leaves the line and lingers.
+	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "icebox", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "icebox", Title: root.Title, Rank: root.Rank, HandedOver: true}, engine, admission); err != nil {
+		t.Fatalf("apply the icebox: %v", err)
 	}
 	rows := func() (closes, all int) {
 		t.Helper()

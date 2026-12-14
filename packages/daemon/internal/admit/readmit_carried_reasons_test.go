@@ -17,7 +17,7 @@ import (
 )
 
 // The tests of a reason that a re-admission left carried (record.CarriedNow), each reached through
-// the doors that re-admit an issue, so admission's readmit runs: a person's backlog and todo of a
+// the doors that re-admit an issue, so admission's readmit runs: a person's icebox and todo of a
 // root whose work never merged, and the hand-over of a child whose tree closed while its next change
 // was open. Each re-admission raises the issue's generation past the change that carried the reason,
 // and that change never merged it.
@@ -171,7 +171,7 @@ func rcChanged(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 // A defect a re-admission left carried starts the next change after the re-run's merge. The
 // implementer reports a defect in the root's retro, and the retro's return carries it by the
 // generation (workflow's carryReturn). A person then moves the root, whose work never merged, to
-// backlog and back to todo, and the re-admission runs it again at the next generation with the
+// icebox and back to todo, and the re-admission runs it again at the next generation with the
 // defect still carried by the generation it ended: readmit writes no defect. The re-run merges, and
 // the first read after the merge starts the next change carrying the defect, since a carry of a
 // generation that never merged it ends nothing. Read as carried while `carried_by` was set at all,
@@ -201,9 +201,9 @@ func TestADefectAReadmissionLeftCarriedStartsTheNextChange(t *testing.T) {
 		t.Fatalf("the retro's return = %+v, want it taken", result.Refusal)
 	}
 
-	apply(t, pool, admission, "rc-backlog", rcMove(rcRoot, "", "backlog", 2, true), admission.engine)
-	if got := issue(t, pool, rcRoot); !got.Lingers() || got.Status != "backlog" {
-		t.Fatalf("%s after a person's backlog stands in %s with status %s, lingering %t; want it lingering in backlog", rcRoot, got.Phase, got.Status,
+	apply(t, pool, admission, "rc-icebox", rcMove(rcRoot, "", "icebox", 2, true), admission.engine)
+	if got := issue(t, pool, rcRoot); !got.Lingers() || got.Status != "icebox" {
+		t.Fatalf("%s after a person's icebox stands in %s with status %s, lingering %t; want it lingering in icebox", rcRoot, got.Phase, got.Status,
 			got.Lingers())
 	}
 	apply(t, pool, admission, "rc-todo", rcMove(rcRoot, "", "todo", 3, true), admission.engine)
@@ -264,7 +264,7 @@ func TestACheckReasonAReadmissionLeftCarriedIsNoReasonAgain(t *testing.T) {
 		t.Fatalf("the reasons of %s = %+v, want c-after's fail by result-1, carried by its change 2", rcChild, rows)
 	}
 
-	apply(t, pool, admission, "rc-root-backlog", rcMove(rcRoot, "", "backlog", 2, true), admission.engine)
+	apply(t, pool, admission, "rc-root-icebox", rcMove(rcRoot, "", "icebox", 2, true), admission.engine)
 	apply(t, pool, admission, "rc-root-done", rcMove(rcRoot, "", record.DoneStatus, 3, true), admission.engine)
 	rcApply(t, pool, admission, "rc-linger", intake.LingerExpired{Issue: rcRoot, Generation: 1})
 	apply(t, pool, admission, "rc-child-handed-over", rcMove(rcChild, rcRoot, "todo", 10, false), admission.engine)

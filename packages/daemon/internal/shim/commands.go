@@ -115,10 +115,13 @@ func (s *shim) drainCommands() {
 // its role works in (openWorkspace): the workspace, the jj of PATH, and runIn, which runs one
 // command in the directory it is given with the shim's own environment and within the request's
 // budget, with stdin fed to it, and answers its trimmed standard output (workspace.RunCommand).
+// ctx is the request's command context, bounded by its budget, for work beside the commands runIn
+// runs (workspace.ProvisionTask of a task's working copy at a restoring launch).
 type openedWorkspace struct {
 	dir   string
 	jj    string
 	runIn func(dir string, stdin []byte, args ...string) (string, error)
+	ctx   context.Context
 }
 
 // openWorkspace starts the request a shim answers in its role's workspace, the read
@@ -144,5 +147,5 @@ func (s *shim) openWorkspace(budget time.Duration) (opened openedWorkspace, done
 	runIn := func(at string, stdin []byte, args ...string) (string, error) {
 		return workspace.RunCommand(ctx, start, budget, started, s.cfg.Env, at, stdin, args)
 	}
-	return openedWorkspace{dir: dir, jj: jj, runIn: runIn}, cancel, nil
+	return openedWorkspace{dir: dir, jj: jj, runIn: runIn, ctx: ctx}, cancel, nil
 }

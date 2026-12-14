@@ -431,7 +431,7 @@ func (r *retroLive) backlogThenClosed() {
 	file := r.d.claim(implementer.token).SessionFile
 	r.person(c, "backlog", r.tree, false)
 	r.waitStatus(c, "backlog")
-	r.until("the implementer of "+c+" suspended with its session kept by the park", retroWait, func() bool {
+	r.until("the implementer of "+c+" suspended with its session kept by the pause", retroWait, func() bool {
 		held := r.d.claim(implementer.token)
 		return held.State == string(supervise.StateSuspended) && held.SuspendedBy == string(supervise.SuspendedByDaemon)
 	})

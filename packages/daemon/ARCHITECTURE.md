@@ -121,7 +121,8 @@ The packages, by what they do, with paths under `internal/` unless a path says o
   A role requests a phase move through `handoff_complete`, `request_backward_move` or its architect's `sign_off`; the workflow also acts on the named GitHub review and merge events (`internal/workflow/engine.go`).
 
 - `sessionStatusWrite` in `internal/workflow/engine.go` sets back a tree session's lifecycle-status write and an outside session's write on a running root.
-  An owning architect may end or park a child it owns; a person's move or the daemon's own status write can take a running tree out of the workflow.
+  An owning architect may end a child it owns with `done`, `icebox` or `triage`, but its `backlog` is set back like any session's, since only a person or the project controller pauses work.
+  A person's move or the daemon's own status write (the controller's `set_status`, an operator's `legion issue status`) can pause an issue with `backlog` or take a running tree out of the workflow.
 
 - The API requires an architect grant for `release_children`, `rerun_child`, `sign_off` and `close_root`, so a sub-owner cannot take them.
   `release_children` and `rerun_child` reach only issues below that architect's own issue (`internal/api/architect.go`).
@@ -247,6 +248,19 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 - Idle release checks that no unpushed work remains, then ends every role process while keeping its session, phase and pending task (`internal/daemon/idle.go`).
   It deletes the pod, disk and Sandbox unless the microVM configuration keeps the volume; durable work therefore belongs in pushed commits or Dispatch, not on an unkept pod's disk.
   The next wake for a released role resumes its claim and brings its pod back (`internal/supervise`, `Claim.Released`).
+
+- A move to `backlog` of an issue whose run started, one that holds its slot or has stood in a phase of its run, pauses it and keeps its generation, phase, plan, tasks, steps and claims (`pausesOnBacklog` and `pauseForBacklog`, `internal/workflow/backlog.go`; `record.Issue.Backlog`).
+  A `backlog` of an issue that never started, or of a root whose tree the operator holds, leaves as `icebox` does.
+  A save row (`record.IssueWorkspaceCheck.Save`) first pushes each working copy's unpushed work to origin as `legion-saved/<KEY>/<copy>` through a running role's shim, since only a role holds the git credential (`workspace.SaveWork`, `internal/workspace/saved.go`); a runtime whose workspace outlives every stop, tmux, saves nothing.
+  Where no role process runs in the pod, the pod's launcher reads the workspace instead, and a workspace that holds nothing unsaved counts as saved; a save never pushes over a saved branch whose work no restore put back.
+  Once the save succeeds, every claim of the issue is suspended for the daemon with its session kept; while it fails, the issue keeps its pod and its slot, and `Backlog.SaveFailure` says why.
+  The `issue_suspend` row releases the pod only once every stop has landed and the pod's launcher has read the workspace a last time (`pausedPodHoldsWork`, `internal/daemon/outbox.go`): work an agent made after the save keeps the pod, and `Backlog.SaveFailure` names it.
+  The slot comes back only with that close, which records it (`intake.BacklogReleased`, `Backlog.ReleasedAt`): until then the issue keeps its slot (`record.Issue.PauseHoldsSlot`), and a `todo` that comes meanwhile resumes it at once on that slot, with no second admission.
+  A person's decision on an ask of a root whose agents the pause stopped is kept for its architect and relayed to the controller, as for a parked tree (`relayParkedDecision`, `record.Issue.StoppedForBacklog`).
+  A root's pause stops the root's own claims alone.
+  While the pause stands, nothing starts the issue's agents and no status of its phase is written (`putStanding`, `Engine.status`, the status repair and the outbox's starts): a start waits while the save runs, and a production check's look waits out the whole pause.
+  A `todo` after the save puts the issue in admission's line (`record.LineReturnedFromBacklog`), whose promotion ends the pause (`Engine.ResumeFromBacklog`) and starts each claim on its session at the same generation.
+  Each role's launch puts the working copies back on the saved branches before its shim says hello, once for the launch, and deletes them (`restoreAtLaunch`, `internal/shim/saved_work.go`; `workspace.RestoreSaved`): a launch that cannot put the issue's own copy back fails, and a task's copy past the launch's restore budget is put back by the role's `legion working-copy` of that task (`cmd/legion/working_copy.go`).
 
 - Before an update round suspends a pod, each member durably records the replacement operation, old incarnation and pod UID on its claim (`Claim.PodReplacement`, `internal/store/claim_pod_replacement_hold.go`).
   Shutdown can report a turn's end before the runtime observes displacement; the preparation prevents that end from retiring the task the resumed session still needs.

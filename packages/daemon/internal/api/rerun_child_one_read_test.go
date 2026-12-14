@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"reflect"
 	"slices"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // countingRecords counts what a route reads of the records: the issues it reads one at a time
@@ -66,7 +69,7 @@ func TestRerunChildJudgesTheTreeFromOneRead(t *testing.T) {
 				Record: counting, Handlers: handlers, Dispatch: statuses,
 			}).Handler
 			rootArchitect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
-			ownersBacklog(t, h, handlers, statuses, rootArchitect, statusChild)
+			ownersIcebox(t, h, handlers, statuses, rootArchitect, statusChild)
 			parent := statusChild
 			h.recordIssue(record.Issue{Key: underChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: statusRoot, Parent: &parent,
 				Project: testDispatchProject, Title: "under the child", Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog",
@@ -90,27 +93,27 @@ func TestRerunChildJudgesTheTreeFromOneRead(t *testing.T) {
 
 // rerun_child on a child the record still holds in the workflow is refused CHILD_RUNNING, and the
 // refusal says what the architect does next (dispatch://INFRA-3178/spec R1). The restart of a
-// running child is the owning architect's backlog, then rerun_child, and the daemon takes that
-// backlog from its Dispatch event, which the event consumer can deliver late. So the refusal reads
+// running child is the owning architect's icebox, then rerun_child, and the daemon takes that
+// icebox from its Dispatch event, which the event consumer can deliver late. So the refusal reads
 // the child from Dispatch once. Where Dispatch already shows a status that takes the child out of
 // the workflow, the architect wrote its move and the daemon has not taken it yet, so the architect
 // calls again once read_record shows the child at phase done. That reason also says which writes
-// the daemon sets back, and that the architect writes backlog first when dispatch read no longer
-// shows its move. Where Dispatch shows the child running, the architect writes backlog first. A
-// failed read gives that second reason, and the refusal stands rather than failing 502. A rerun
-// the record takes writes todo at the sequence of its own reading of the child. No reason names an
-// operation the daemon no longer serves.
-func TestRerunChildBeforeTheDaemonTookTheBacklogSaysToWait(t *testing.T) {
+// the daemon sets back, an architect's backlog among them, and that the architect writes icebox
+// first when dispatch read no longer shows its move. Where Dispatch shows the child running, the
+// architect writes icebox first. A failed read gives that second reason, and the refusal stands
+// rather than failing 502. A rerun the record takes writes todo at the sequence of its own reading
+// of the child. No reason names an operation the daemon no longer serves.
+func TestRerunChildBeforeTheDaemonTookTheIceboxSaysToWait(t *testing.T) {
 	wait := func(status string) string {
 		return "Dispatch shows " + status + " for LEGION-209, but the daemon has not taken that move yet. The record still shows LEGION-209 in phase planning. " +
 			"Call rerun_child again when read_record shows LEGION-209 at phase done. " +
 			"If dispatch read --issue LEGION-209 no longer shows " + status + ", the daemon set the move back. " +
-			"In that case, write backlog on LEGION-209 first (dispatch issue-update --issue LEGION-209 --status backlog). " +
-			"The daemon sets back a phase worker's write and a write by an architect that does not own LEGION-209. " +
+			"In that case, write icebox on LEGION-209 first (dispatch issue-update --issue LEGION-209 --status icebox). " +
+			"The daemon sets back a phase worker's write, a write by an architect that does not own LEGION-209 and an architect's backlog. " +
 			"It also sets back a write of the status that Dispatch already showed."
 	}
-	const restart = "LEGION-209 is in phase planning, so rerun_child cannot run it again now. The restart of a running child is backlog, then rerun_child. " +
-		"Write backlog on LEGION-209 first (dispatch issue-update --issue LEGION-209 --status backlog). Then call rerun_child again when read_record shows LEGION-209 at phase done."
+	const restart = "LEGION-209 is in phase planning, so rerun_child cannot run it again now. The restart of a running child is icebox, then rerun_child. " +
+		"Write icebox on LEGION-209 first (dispatch issue-update --issue LEGION-209 --status icebox). Then call rerun_child again when read_record shows LEGION-209 at phase done."
 	for _, tc := range []struct {
 		name string
 		// shows is the status Dispatch shows for the child, "" for a read that fails.
@@ -154,16 +157,16 @@ func TestRerunChildBeforeTheDaemonTookTheBacklogSaysToWait(t *testing.T) {
 	t.Run("a rerun the record takes", func(t *testing.T) {
 		h, handlers, statuses := statusHarness(t)
 		architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
-		backlog := intake.DispatchIssue{Key: statusChild, Seq: 5, Type: "issue.updated", Status: "backlog", Title: "the child", Parent: statusRoot, Rank: "B",
+		icebox := intake.DispatchIssue{Key: statusChild, Seq: 5, Type: "issue.updated", Status: "icebox", Title: "the child", Parent: statusRoot, Rank: "B",
 			ResolvedRepo: "acme/widgets"}
-		if _, err := intake.ApplyFact(context.Background(), h.store.Pool(), "dispatch", "person-backlog", backlog, handlers...); err != nil {
-			t.Fatalf("apply a person's backlog of the child: %v", err)
+		if _, err := intake.ApplyFact(context.Background(), h.store.Pool(), "dispatch", "person-icebox", icebox, handlers...); err != nil {
+			t.Fatalf("apply a person's icebox of the child: %v", err)
 		}
 		shown := statuses.issues[statusChild]
-		shown.Status, shown.LastSeq = "backlog", 5
+		shown.Status, shown.LastSeq = "icebox", 5
 		statuses.issues[statusChild] = shown
 		if child := recordedChild(t, h, statusChild); child == nil || child.Phase != phase.Done {
-			t.Fatalf("the child after a person's backlog = %#v, want it at phase done: this case proves nothing", child)
+			t.Fatalf("the child after a person's icebox = %#v, want it at phase done: this case proves nothing", child)
 		}
 		recorder := h.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": architect.grant(t), "issue": statusChild}, nil)
 		if recorder.Code != http.StatusOK {
@@ -173,4 +176,50 @@ func TestRerunChildBeforeTheDaemonTookTheBacklogSaysToWait(t *testing.T) {
 			t.Fatalf("Dispatch writes = %v, want %v", statuses.writes, want)
 		}
 	})
+}
+
+// rerun_child on a child that a move to backlog paused (record.Issue.Backlog) is refused
+// CHILD_RUNNING with a reason that names the pause. Only a person or the project controller pauses
+// work, and their todo brings the child back where it stands, with the work the pause saved, where
+// a rerun would start it over. The refusal reads nothing from Dispatch, writes nothing there and
+// leaves the record as it was.
+func TestRerunChildOnAPausedChildNamesThePause(t *testing.T) {
+	h, _, statuses := statusHarness(t)
+	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
+	setIssue(t, h, statusChild, func(issue *record.Issue) {
+		issue.Status, issue.DispatchStatus, issue.LastDispatchSeq = "backlog", "backlog", 5
+	})
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		records, at := record.NewStore(), time.Now()
+		if err := records.PauseForBacklog(ctx, tx, statusChild, at); err != nil {
+			return err
+		}
+		return records.BacklogSaved(ctx, tx, statusChild, 1, []string{"c1"}, at)
+	}); err != nil {
+		t.Fatalf("pause %s for backlog: %v", statusChild, err)
+	}
+	shown := statuses.issues[statusChild]
+	shown.Status, shown.LastSeq = "backlog", 5
+	statuses.issues[statusChild] = shown
+	before := recordedChild(t, h, statusChild)
+	if before == nil || before.Backlog == nil || before.Backlog.SavedAt == nil || before.Phase != phase.Planning {
+		t.Fatalf("the child = %#v, want it paused for backlog and saved, in planning: this case proves nothing", before)
+	}
+	statuses.reads = nil
+
+	recorder := h.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": architect.grant(t), "issue": statusChild}, nil)
+	const want = "LEGION-209 is paused in backlog by a person or the project controller, in phase planning, so rerun_child cannot run it again. " +
+		"A todo from a person or the controller brings it back where it stands, with its work."
+	if reason := refused(t, recorder, http.StatusConflict, "CHILD_RUNNING"); reason != want {
+		t.Fatalf("the CHILD_RUNNING refusal says %q, want %q", reason, want)
+	}
+	if len(statuses.reads) != 0 {
+		t.Fatalf("the refusal read %v from Dispatch, want nothing", statuses.reads)
+	}
+	if len(statuses.writes) != 0 {
+		t.Fatalf("the refused rerun wrote %v to Dispatch, want nothing", statuses.writes)
+	}
+	if after := recordedChild(t, h, statusChild); !reflect.DeepEqual(after, before) {
+		t.Fatalf("the child after the refused rerun = %#v, want it as before, %#v", after, before)
+	}
 }

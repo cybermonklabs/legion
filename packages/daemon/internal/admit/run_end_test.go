@@ -84,7 +84,7 @@ func appliedFactKinds(t *testing.T) []string {
 	// Add a new handled kind to its scan's list; remove a deliberately dropped one from that list.
 	baselines := map[string]string{
 		"../workflow/engine.go": `
-			BackwardMove BasePush BasisChangesRead CatchUpApplied CheckBound CheckLookEnded CheckReport
+			BacklogReleased BacklogSaveFailed BacklogSaved BackwardMove BasePush BasisChangesRead CatchUpApplied CheckBound CheckLookEnded CheckReport
 			CheckWakeDue ClaimFailed ClaimLaunched ClaimReady ClaimWriteRefused CloseChecksRead CloseRoot
 			ConflictConfirmDone ControllerMemoryGuardKill ControllerTick CutoverMergerRepair DaemonBooted
 			DefectReport DefectWithdrawal DispatchApprovalMoved DispatchArtifact DispatchAskClosed
@@ -256,7 +256,7 @@ func TestTheEndOfARunReadsNoOtherIssuesRuns(t *testing.T) {
 		counter := &statementCounter{}
 		counted := countedPool(t, pool, counter)
 		if _, err := intake.ApplyFact(context.Background(), counted, "dispatch", "park-planning", intake.DispatchIssue{Key: planning, ResolvedRepo: "acme/widgets", Seq: 4,
-			Type: "issue.updated", Status: "backlog", Title: planning, Parent: finishedRoot, Rank: "B", HandedOver: true}, engine); err != nil {
+			Type: "issue.updated", Status: "icebox", Title: planning, Parent: finishedRoot, Rank: "B", HandedOver: true}, engine); err != nil {
 			t.Fatalf("park %s: %v", planning, err)
 		}
 		measured := cost{counter.sent.Load(), counter.rows.Load()}
@@ -278,7 +278,7 @@ func TestTheEndOfARunReadsNoOtherIssuesRuns(t *testing.T) {
 // tree lingers.
 func parkFinishingTree(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler) {
 	t.Helper()
-	apply(t, pool, admission, "root-parked", intake.DispatchIssue{Key: finishedRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "backlog", Title: finishedRoot, Rank: "A", HandedOver: true}, engine)
+	apply(t, pool, admission, "root-parked", intake.DispatchIssue{Key: finishedRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "icebox", Title: finishedRoot, Rank: "A", HandedOver: true}, engine)
 }
 
 // wayOut is a way out of a step that neither the workflow nor admission knows: a handler of its
@@ -348,8 +348,8 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 	}
 	moves := map[string][]row{
 		"DispatchIssue": {
-			{name: "a person parks a child", arrange: none, fact: issueFact(planning, "backlog"), leaves: planning},
-			{name: "a person parks the root, and its tree lingers", arrange: none, fact: issueFact(finishedRoot, "backlog"), leaves: finishedRoot},
+			{name: "a person parks a child", arrange: none, fact: issueFact(planning, "icebox"), leaves: planning},
+			{name: "a person parks the root, and its tree lingers", arrange: none, fact: issueFact(finishedRoot, "icebox"), leaves: finishedRoot},
 			{name: "a person sets a running child back to todo", arrange: none, fact: issueFact(planning, "todo"), leaves: planning},
 			{name: "a person reopens the closed root, and the tree is promoted again", arrange: closed, fact: issueFact(finishedRoot, "todo")},
 		},
@@ -513,6 +513,9 @@ func zeroFact(t *testing.T, kind string) intake.Fact {
 		// tree holds, so each moves nothing: a wait's news and due time are read by the issue and
 		// the wait they name, which the store refuses to read empty (record.RunOfWait).
 		intake.WaitDeclared{}, intake.WaitNews{Issue: planning, ID: "no-such-wait"}, intake.WaitDue{Issue: planning, ID: "no-such-wait"},
+		// The save of a pause, its failure and its release, which name no issue here, so each moves
+		// nothing.
+		intake.BacklogSaved{}, intake.BacklogSaveFailed{}, intake.BacklogReleased{},
 	} {
 		if name := factName(fact); name == kind {
 			return fact

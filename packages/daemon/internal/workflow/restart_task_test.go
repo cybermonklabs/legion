@@ -141,7 +141,7 @@ func TestATodoReleasesAHoldAndStartsNoStoppedTask(t *testing.T) {
 	})
 
 	// A task done, or left the workflow with its issue, after its owner stopped it: a person's move
-	// of the root to done, or to backlog, ends the stopped task with its run where it stands
+	// of the root to done, or to icebox, ends the stopped task with its run where it stands
 	// (leave, leaveState), and a left task keeps its stop's reason (record.Store.MoveTask). A
 	// person's todo after it has nothing of that task to start: it is refused nothing, the root
 	// stays done at its generation (a closed root's re-admission is admission's, a stub here), the
@@ -153,7 +153,7 @@ func TestATodoReleasesAHoldAndStartsNoStoppedTask(t *testing.T) {
 		reason       string
 	}{
 		{"a task that is done", "done", record.TaskDone, ""},
-		{"a task that left the workflow with its issue", "backlog", record.TaskLeft, stopsBy},
+		{"a task that left the workflow with its issue", "icebox", record.TaskLeft, stopsBy},
 	} {
 		t.Run(tc.name+" starts nothing at a todo", func(t *testing.T) {
 			pool := migratedPool(t)

@@ -107,6 +107,7 @@ var runtimeOwned = func() map[string]bool {
 		// Owned in every pod so a spec or operator pod env cannot point tests at another server.
 		launcher.TestPGVariable:          true,
 		runtime.SessionExclusiveVariable: true,
+		shimwire.RestoreSavedWorkEnv:     true,
 	}
 	// Keep the published Git environment names reserved even when a launch no longer emits them.
 	// The shared configuration and the optional recorded-object reader own their inputs.

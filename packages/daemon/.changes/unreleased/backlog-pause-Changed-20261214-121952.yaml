@@ -1,0 +1,18 @@
+kind: Changed
+body: |-
+  A move to `backlog` of an issue in the workflow, by a person or the project controller, now
+  pauses it, root and child alike. Legion saves each working copy's unpushed commits and edits to
+  origin under the branch `legion-saved/<KEY>/<working copy>`, through a role's shim, then stops
+  the issue's agents with their sessions kept, releases its pod and gives back its admission slot.
+  A save that fails keeps the slot and the pod, shows why in the state (`issues.<KEY>.backlog`,
+  contract entry 20261214094821 backlog-pause) and tells the owner once, and runs again. A `todo`
+  brings the issue back at the same generation, plan, step and sessions once admission gives it a
+  slot, and each working copy comes back at its saved state. Nothing else starts a paused issue: a
+  project resume, a boot, a plan version, a message and the status repair start none of its agents
+  and write none of its phase's statuses. A root's backlog no longer lingers its tree. The owning
+  architect's backlog on its child is set back: an architect restarts a child with icebox, then
+  rerun_child. Store migration 20261214120200_backlog_pause adds the pause's columns; its way back
+  is in its header.
+time: 2026-12-14T12:19:52Z
+custom:
+    Issue: INFRA-3570

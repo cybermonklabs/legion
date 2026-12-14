@@ -1059,7 +1059,14 @@ func carriesRun(p phase.Phase) bool {
 // a step handler's (putScope) and the aggregate write of the workflow and of admission
 // (WriteIssue). No caller hands it a phase of its own: each moves a task or sets the issue's own
 // states, and the function reads those.
+//
+// An issue a move to backlog paused keeps the status Dispatch shows, backlog or the todo that
+// brought it back, whatever a move of its tasks writes: a phase's status would put it back in the
+// workflow, and so start its agents, without a person's todo or an admission (record.BacklogPause).
 func (e *Engine) putStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, at phase.Phase, hold *record.Hold) (record.Issue, error) {
+	if issue.Backlog != nil {
+		issue.Status = issue.DispatchStatus
+	}
 	if err := e.store.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: at, Hold: hold}); err != nil {
 		return record.Issue{}, err
 	}

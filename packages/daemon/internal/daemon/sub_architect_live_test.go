@@ -14,7 +14,7 @@
 // because its launches ran out, the architect above it is told, and the child's notices go there too.
 // The child's next phase start retries the claim in the same session with fresh budgets after the
 // driver advances the daemon's clock by one hour.
-// A child's architect is suspended with the child when the root's architect writes backlog on it,
+// A child's architect is suspended with the child when the root's architect writes icebox on it,
 // and the child's rerun resumes that session.
 // scripts/e2e/sub-architect.sh builds this driver with `-tags e2e` and owns the nats-server and
 // the PostgreSQL it runs against, through the run lib/live-daemon-proof.sh makes around every
@@ -292,7 +292,7 @@ func (r *subArchitectLive) grandchildStep() {
 // 403 ISSUE_NOT_OWNED, in a message naming the issue and C, with nothing written to Dispatch. C's
 // architect then writes backlog on S and on T in Dispatch itself. The daemon sets each write back:
 // it writes the issue's own status to Dispatch again, and the issue stays in its phase. C's
-// architect's backlog on G, under its own issue, stands: the daemon takes it as it takes a
+// architect's icebox on G, under its own issue, stands: the daemon takes it as it takes a
 // person's move, and G leaves the workflow with its slot freed.
 func (r *subArchitectLive) ownershipStep() {
 	t := r.t
@@ -327,10 +327,10 @@ func (r *subArchitectLive) ownershipStep() {
 		r.note("read back: the stand-in took the daemon's PATCH of %s back to %s, and %s is still %s", key, before.Status, key, before.Phase)
 	}
 	g := r.grandchild
-	r.sessionWrite(r.childArchitect, g, "backlog")
-	r.note("drove %s's architect's own write of %s to backlog: an issue.updated envelope, actor %s", r.child, g, r.childArchitect.session)
-	got := r.waitFor(g+" out of the workflow in backlog", g, func(got api.Issue) bool {
-		return got.Phase == phase.Done && got.Status == "backlog" && got.Slot == nil
+	r.sessionWrite(r.childArchitect, g, "icebox")
+	r.note("drove %s's architect's own write of %s to icebox: an issue.updated envelope, actor %s", r.child, g, r.childArchitect.session)
+	got := r.waitFor(g+" out of the workflow in icebox", g, func(got api.Issue) bool {
+		return got.Phase == phase.Done && got.Status == "icebox" && got.Slot == nil
 	})
 	r.note("read back: after that write's event %s is %s, status %s, with no slot", g, got.Phase, got.Status)
 }
@@ -493,7 +493,7 @@ func (r *subArchitectLive) failureStep() {
 	r.catchUpOnItsOwnTopicAlone(c)
 }
 
-// rerun: T's architect writes backlog on D in Dispatch, and D's architect is suspended by the
+// rerun: T's architect writes icebox on D in Dispatch, and D's architect is suspended by the
 // daemon with its session kept; T's architect then reruns D, whose next run resumes that
 // architect's session rather than spawning a fresh one, and its ready is told D at its new
 // generation.
@@ -504,10 +504,10 @@ func (r *subArchitectLive) rerunStep() {
 	before := r.d.claim(architect)
 	started := r.issue(d)
 	mark := len(r.rt.Calls())
-	r.sessionWrite(r.root, d, "backlog")
-	r.note("drove %s's architect's own write of %s to backlog: an issue.updated envelope, actor %s", r.tree, d, r.root.session)
-	r.waitFor(d+" out of the workflow in backlog", d, func(got api.Issue) bool {
-		return got.Phase == phase.Done && got.Status == "backlog" && got.Slot == nil
+	r.sessionWrite(r.root, d, "icebox")
+	r.note("drove %s's architect's own write of %s to icebox: an issue.updated envelope, actor %s", r.tree, d, r.root.session)
+	r.waitFor(d+" out of the workflow in icebox", d, func(got api.Issue) bool {
+		return got.Phase == phase.Done && got.Status == "icebox" && got.Slot == nil
 	})
 	r.waitClaim(architect, "suspended by the daemon", func(held api.OperatorClaim) bool {
 		return held.State == string(supervise.StateSuspended) && held.SuspendedBy == string(supervise.SuspendedByDaemon)
@@ -516,7 +516,7 @@ func (r *subArchitectLive) rerunStep() {
 	r.todoArchitect.end()
 	suspended := r.d.claim(architect)
 	if suspended.Session != before.Session || suspended.SessionFile != before.SessionFile {
-		t.Fatalf("%s after the backlog = %+v, want its session %s kept", architect, suspended, before.Session)
+		t.Fatalf("%s after the icebox = %+v, want its session %s kept", architect, suspended, before.Session)
 	}
 	suspends := 0
 	for _, call := range r.rt.Calls()[mark:] {
@@ -525,7 +525,7 @@ func (r *subArchitectLive) rerunStep() {
 		}
 	}
 	if suspends != 1 {
-		t.Fatalf("the backlog suspended %s's process %d times, want once", architect, suspends)
+		t.Fatalf("the icebox suspended %s's process %d times, want once", architect, suspends)
 	}
 	r.note("read back: %s is done; %s is %s by %s with its session %s kept, its process suspended once", d, architect, suspended.State, suspended.SuspendedBy, suspended.Session)
 

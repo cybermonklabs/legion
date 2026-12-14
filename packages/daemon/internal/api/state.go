@@ -917,6 +917,15 @@ type Issue struct {
 	// that lingers, and a reader of the two cannot tell which. The controller's texts turn on
 	// that difference.
 	LingerUntil *time.Time `json:"lingerUntil,omitempty"`
+	// Backlog is the pause a person's or the project controller's move to backlog made of the
+	// issue (record.Issue.Backlog), absent where none stands. Its pausedAt is the move. Its savedAt
+	// is when every working copy's unpushed work was on origin, its agents stopped and its pod and
+	// slot given back; absent while the save has still to succeed, during which its agents run,
+	// and saveFailure says why its work is not yet safe on origin. The issue keeps its slot until
+	// the close of its pod finds nothing unsaved. A todo ends the pause at once on the slot it
+	// still holds, or once admission gives it one. Absent from every issue of the body the
+	// route serves a caller below backlogPauseContract (shapeIssue, withoutBacklog).
+	Backlog *BacklogView `json:"backlog,omitempty"`
 	// Ancestry is the keys of a labelled root's Dispatch parent chain, from its parent upward
 	// (record.Issue.Ancestry), and is absent for every issue the record holds none for — a root
 	// that ran as a tree of its own, and every member of a tree. It is what a root held under an
@@ -1402,6 +1411,29 @@ func ClaimLeftViewOf(left *record.ClaimLeft) *ClaimLeftView {
 		return nil
 	}
 	return &ClaimLeftView{Holder: left.Holder, Reason: left.Reason, At: left.At.UTC()}
+}
+
+// BacklogView is an issue's pause by a move to backlog as the state shows it (Issue.Backlog,
+// record.BacklogPause): PausedAt, the move; SavedAt, when its save succeeded, absent before; and
+// SaveFailure, why its work is not yet safe on origin — the last save failed, or its pod holds
+// work made after the save — absent before either and once the pod is gone.
+type BacklogView struct {
+	PausedAt    time.Time  `json:"pausedAt"`
+	SavedAt     *time.Time `json:"savedAt,omitempty"`
+	SaveFailure string     `json:"saveFailure,omitempty"`
+}
+
+// BacklogViewOf is pause as the state shows it, its times in UTC; nil for no pause.
+func BacklogViewOf(pause *record.BacklogPause) *BacklogView {
+	if pause == nil {
+		return nil
+	}
+	view := &BacklogView{PausedAt: pause.At.UTC(), SaveFailure: pause.SaveFailure}
+	if pause.SavedAt != nil {
+		saved := pause.SavedAt.UTC()
+		view.SavedAt = &saved
+	}
+	return view
 }
 
 // AssignmentView is one experiment's answer for an issue as the state shows it
