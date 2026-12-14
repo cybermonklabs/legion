@@ -87,6 +87,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-search-two-builds.sh](docs/dispatch-search-two-builds.md)
 
+## [dispatch-doc-links.sh](docs/dispatch-doc-links.md)
+
 ## [whole-text-input-production.sh](docs/whole-text-input-production.md)
 
 ## [version-line-feeds-reads.sh](docs/version-line-feeds-reads.md)

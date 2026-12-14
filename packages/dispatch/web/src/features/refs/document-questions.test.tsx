@@ -191,6 +191,42 @@ test("two texts of one source read the question map once", async () => {
   }
 });
 
+// An ask block's ask names the document its block stands on (`block_artifact`), the first
+// document the server scopes an ask's text to (`refs.ScopeOf`), so a `#id` in its text reads that
+// document's map, under the key every text of the document reads it by, and never the ask's own:
+// a document whose ask blocks write `#id`s costs that document's one read, not one each.
+test("a `#id` in the text of an ask whose document the page holds reads that document's map alone", async () => {
+  const getReferenceQuestions = spyQuestions({
+    document: "doc-1",
+    questions: [{ ask: "ask-2", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-2" }],
+  });
+  const blocks: TextSource[] = ["ask-1", "ask-3"].map((id) => ({
+    document: "doc-1",
+    id,
+    issue: "CORE-1",
+    kind: "ask",
+  }));
+  const view = render(
+    withQueries(
+      blocks.map((source) => (
+        <MarkdownBody key={source.id} markdown="Or as #q2 says." source={source} />
+      ))
+    )
+  );
+
+  try {
+    await waitFor(() =>
+      expect(linked(view.container)).toEqual([
+        "dispatch://CORE-1/ask/ask-2",
+        "dispatch://CORE-1/ask/ask-2",
+      ])
+    );
+    expect(getReferenceQuestions.mock.calls).toEqual([["artifact", "doc-1"]]);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a body that writes no `#id` reads no question map", async () => {
   const getReferenceQuestions = spyQuestions({ document: "doc-1", questions: [] });
   const view = render(

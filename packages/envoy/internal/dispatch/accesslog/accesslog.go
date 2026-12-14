@@ -692,6 +692,32 @@ func NoteInboxQuoted(ctx context.Context, n int) {
 	rec.mu.Unlock()
 }
 
+// Part is a writer that records one part of a request's answer apart from the request's own
+// writer, on a goroutine of its own: a member of a read of several records (api's readAnswer). It
+// says whether the request it is a part of was closed by its client (ClientClosed of that request's
+// writer), and marks nothing, since a part runs beside other parts and the request's handler marks
+// the request itself once every part is done.
+type Part interface {
+	RequestClosedByClient() bool
+}
+
+// ClientClosed reports whether the client of the request w answers closed it, as
+// MarkClosedByClient reads it, and marks nothing, so it may be called on any goroutine: it follows
+// each layer's Unwrap to the request's recorder and reads the request's own context. A writer this
+// package did not wrap, or one that hides what it wraps, reports false.
+func ClientClosed(w http.ResponseWriter) bool {
+	for {
+		switch layer := w.(type) {
+		case *recorder:
+			return errors.Is(layer.request.Err(), context.Canceled)
+		case interface{ Unwrap() http.ResponseWriter }:
+			w = layer.Unwrap()
+		default:
+			return false
+		}
+	}
+}
+
 // MarkClosedByClient reports whether the client of the request that w answers closed it before
 // its answer, and when it did, gives the request's line StatusClientClosed in place of the status
 // the request is answered with, whether that status was written before the close or after it.
@@ -705,8 +731,10 @@ func NoteInboxQuoted(ctx context.Context, n int) {
 // readFor), and Dispatch shuts down without closing a connection under a request (cmd/dispatch's
 // shutdown). A cancel that Dispatch makes - a handler's own context, the server's lifetime -
 // leaves it live. w is the writer a handler was given: the walk follows each layer's Unwrap, as
-// http.ResponseController does, and a writer this package did not wrap, or one that hides what it
-// wraps (api.keyedAnswer, whose answer a key keeps), reports false.
+// http.ResponseController does. A Part answers for the request it is a part of and marks nothing:
+// the request's own handler marks it, on its goroutine, once its parts are done. A writer this
+// package did not wrap, or one that hides what it wraps (api.keyedAnswer, whose answer a key
+// keeps), reports false.
 func MarkClosedByClient(w http.ResponseWriter) bool {
 	for {
 		switch layer := w.(type) {
@@ -716,6 +744,8 @@ func MarkClosedByClient(w http.ResponseWriter) bool {
 			}
 			layer.closedByClient = true
 			return true
+		case Part:
+			return layer.RequestClosedByClient()
 		case interface{ Unwrap() http.ResponseWriter }:
 			w = layer.Unwrap()
 		default:
@@ -732,22 +762,67 @@ const closedByClientMessage = "dispatch: request closed by its client"
 // client closed it before the answer (a page that navigated away, a closed tab, a search the bar
 // replaced): err is context.Canceled and the client ended the request (MarkClosedByClient). When
 // it did, the request's line says StatusClientClosed and one debug line stands in for the warning
-// or error line a failure writes. The caller still answers the request as it answers any other
-// failure, so a client that only half-closed its side and still reads gets the error rather than
-// an empty 200 that would read as success (net/http ends the request's context on that half-close
-// too). Any other failure that reaches a request its client also ended, as a dependency's answer
-// can land together with the close, is that failure and reports false; so does a cancel the client
-// did not cause - a handler's own context, the server's lifetime - which leaves the request's
-// context live, and a writer that hides the request's (api.keyedAnswer). The debug line carries no
-// part of err: its chain carries whatever the request wrapped it in, the caller's own identity
-// among it, and the request line already names the route and the caller (CodeQL
-// go/clear-text-logging).
+// or error line a failure writes; for a Part, the line is its request's, which that request's
+// handler marks. The caller still answers the request as it answers any other failure, so a client
+// that only half-closed its side and still reads gets the error rather than an empty 200 that
+// would read as success (net/http ends the request's context on that half-close too). Any other
+// failure that reaches a request its client also ended, as a dependency's answer can land together
+// with the close, is that failure and reports false; so does a cancel the client did not cause - a
+// handler's own context, the server's lifetime - which leaves the request's context live, and a
+// writer that hides the request's (api.keyedAnswer). The debug line carries no part of err: its
+// chain carries whatever the request wrapped it in, the caller's own identity among it, and the
+// request line already names the route and the caller (CodeQL go/clear-text-logging).
 func ClosedByClient(w http.ResponseWriter, err error) bool {
 	if !errors.Is(err, context.Canceled) || !MarkClosedByClient(w) {
 		return false
 	}
 	slog.Debug(closedByClientMessage)
 	return true
+}
+
+// Member writes the line of one member of a read of several single reads (api's
+// listReferenceReads) whose single read answered a server fault (5xx), beside the line of the
+// request it is a member of, which reads 200: the route and status that single read's own line
+// would read had it been sent alone, so a reader of the log's statuses still sees the fault. r is
+// that request, whose line names it as member_of and whose caller, host, address, peer and user
+// agent the member's line repeats. route is the single read's registered pattern and path its
+// escaped path, with no query; written is the member's answer in bytes, and elapsed its own time.
+// The member's store time stays on the request's line, which counted it, so this line carries none.
+// A member that answered below 500 writes no line, and nor does a member of a request its client
+// closed, whose own line reads StatusClientClosed for them all.
+func Member(r *http.Request, route, path string, status int, elapsed time.Duration, written int) {
+	if status < http.StatusInternalServerError {
+		return
+	}
+	kind, id, credential, enclosing := KindAnonymous, "", "", ""
+	if rec, _ := r.Context().Value(callerKey{}).(*recorder); rec != nil {
+		if errors.Is(rec.request.Err(), context.Canceled) {
+			return
+		}
+		rec.mu.Lock()
+		kind, id, credential = rec.kind, rec.id, rec.credential
+		rec.mu.Unlock()
+		enclosing = rec.route
+	}
+	attrs := []any{
+		"method", http.MethodGet,
+		"route", route,
+		"path", Clip(path),
+		"caller_kind", kind,
+		"caller", Clip(id),
+		"host", Clip(r.Host),
+		"address", Clip(auth.ForwardedAddress(r)),
+		"peer", peerAddress(r),
+		"user_agent", Clip(r.UserAgent()),
+		"status", status,
+		"elapsed_ms", elapsed.Milliseconds(),
+		"bytes", written,
+		"member_of", enclosing,
+	}
+	if credential != "" {
+		attrs = append(attrs, "credential", credential)
+	}
+	slog.Info(Message, attrs...)
 }
 
 func (rec *recorder) write(r *http.Request, address string, elapsed time.Duration, aborted bool) {
