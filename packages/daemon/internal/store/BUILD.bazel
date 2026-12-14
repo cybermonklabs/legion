@@ -39,6 +39,7 @@ go_library(
         "volume_notices.go",
         "wake.go",
         "wake_take.go",
+        "worker_events.go",
         "workspace_no_reader_notice.go",
         "workspace_release.go",
     ],

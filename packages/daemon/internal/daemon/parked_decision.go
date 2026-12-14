@@ -324,25 +324,26 @@ func (r *outbox) toldKept(ctx context.Context, root, key string) error {
 // (readNoticeTree, workflow.KeptApprovalWithheld): it marks key under
 // record.KeptApprovalWithheldSource in a transaction of its own, which commits before the publish,
 // so the settle of every row of that key leaves the approval's row KEPT (settleTold). The mark
-// cannot wait for the answer: each attempt of the row, and each re-held copy under the same key,
-// writes the text again from the gates as they stand then, and the listener answers a repeat of a
-// key from the forward it stored for the first attempt that reached it, so the text the architect
-// read can be an earlier attempt's than the one the daemon saw answered — an attempt whose answer
-// was lost, or one an older listener answered `receipt_timeout` after it forwarded it. Written
-// before each publish, the mark stands for every attempt that withheld the approval, whatever
-// answer came back. A key already told (record.KeptToldSource) is marked no more: every attempt up
-// to that telling was published while the key was not told, so the mark already stands for each
-// of them that withheld the approval; a later publish under the key is answered from the forward
-// the listener stored, or dropped by a session that holds a forward under it, and the settle after
-// the telling may have forgotten the approval's row already. Where an attempt that withheld the
-// approval never reached the session and a later one named it, the approval is told a second
-// time. One case loses it: a listener of a release before the confirmed publish route can answer
-// a publish 200 and report later, on its role lane, that its forward failed (rehold). Where that
-// 200 was for a text that named the approval, its telling marked the key told and its settle
-// forgot the approval's row; the copy rehold queues under the same key is then the text the
-// architect reads, and where the copy's text withholds the approval, no mark can keep a row that
-// is already gone, and no later start or ready names that approval. A failure returns an error
-// before anything is published, so the row retries.
+// cannot wait for the answer: each re-held copy under the same key writes the text again from the
+// gates as they stand then (a row's later attempts send the text of its first, firstPublish), and
+// the listener answers a repeat of a key from the forward it stored for the first publish that
+// reached it, so the text the architect read can be an earlier row's than the one the daemon saw
+// answered — one an older listener answered `receipt_timeout` after it forwarded it — and the
+// answer to the publish whose text it read can be lost. Written before the first publish of each
+// row, the mark stands for every text that withheld the approval, whatever answer came back. A key
+// already told (record.KeptToldSource) is marked no more: every publish up to that telling was made
+// while the key was not told, so the mark already stands for each of them that withheld the
+// approval; a later publish under the key is answered from the forward the listener stored, or
+// dropped by a session that holds a forward under it, and the settle after the telling may have
+// forgotten the approval's row already. Where a text that withheld the approval never reached the
+// session and a later copy's named it, the approval is told a second time. One case loses it: a
+// listener of a release before the confirmed publish route can answer a publish 200 and report
+// later, on its role lane, that its forward failed (rehold). Where that 200 was for a text that
+// named the approval, its telling marked the key told and its settle forgot the approval's row; the
+// copy rehold queues under the same key is then the text the architect reads, and where the copy's
+// text withholds the approval, no mark can keep a row that is already gone, and no later start or
+// ready names that approval. A failure returns an error before anything is published, so the row
+// retries.
 func (r *outbox) withheldKept(ctx context.Context, root, key string) error {
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		told, err := r.records.Processed(ctx, tx, record.KeptToldSource, key)

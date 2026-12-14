@@ -98,6 +98,7 @@ const (
 	OutboxKindStateChange    OutboxKind = stateevent.KindChange
 	OutboxKindStateAdmission OutboxKind = stateevent.KindAdmission
 	OutboxKindStateBoot      OutboxKind = stateevent.KindBoot
+	OutboxKindWorkerEvent    OutboxKind = "worker_event"
 	// OutboxKindStepRecord writes one start or one end of a step of the issue onto Dispatch's
 	// record of that step, or the rating a retro gave the plan onto the retro's record
 	// (StepRecord).
@@ -213,6 +214,7 @@ const (
 	LaneDocuments   OutboxLane = "documents"
 	LaneRecord      OutboxLane = "record"
 	LaneState       OutboxLane = "state"
+	LaneWorker      OutboxLane = "worker"
 )
 
 // laneKinds is each lane's kinds in the order LaneKinds lists them. Every OutboxKind is in exactly
@@ -227,6 +229,7 @@ var laneKinds = map[OutboxLane][]OutboxKind{
 	LaneDocuments:   {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead, OutboxKindForwardMergeRead},
 	LaneRecord:      {OutboxKindStepRecord, OutboxKindPlanRecord},
 	LaneState:       {OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot},
+	LaneWorker:      {OutboxKindWorkerEvent},
 }
 
 // LaneOf is the lane that runs kind.
@@ -3890,6 +3893,12 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
 		payload = value
+	case OutboxKindWorkerEvent:
+		value := WorkerEvent{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
 	case OutboxKindIssueBranch:
 		value := IssueBranch{}
 		if err := decoder.Decode(&value); err != nil {
@@ -4447,6 +4456,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 	case StateBoot:
 		if err := stateevent.Boot(value).Validate(); err != nil {
+			return err
+		}
+	case WorkerEvent:
+		if err := value.validate(); err != nil {
 			return err
 		}
 	case CheckWakeDue:
