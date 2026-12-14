@@ -17,6 +17,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { LegionPlanRegisterRequest } from "@legion/contracts/legion-api";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { spawnWithin, type Wait } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
@@ -58,6 +59,9 @@ import {
   WorldRequest,
 } from "./scored-runs-contracts";
 import { RIG_STEP, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
+
+// These rows run several sessions; a bare bun test otherwise gives them only 5 seconds.
+const OWNER_SESSION_ROW_GUARD_MS = 300_000;
 
 // Parser builds and waits for their lock happen at module load, outside any row's guard.
 const parser = repositoryParser();
@@ -1185,111 +1189,119 @@ describe("owner_cases_session", () => {
   // bytes differ between the arms' sessions of one record, or a planning part that ends at nothing.
   // The control for the generation: in owner_cases_session, `--generation` taken off the owner's
   // claim, which the stand-in records at 1.
-  test("the owner's session launches the case's claim on the replay's Dispatch and gh, from its catch-up record, with the guidance for arms h and d alone", () => {
-    const guidance = path.join(fresh("guidance"), "guidance.md");
-    writeFileSync(guidance, "# Plan guidance\n");
-    for (const arm of ["h", "n", "d", "e"]) {
-      const { result, R, replay, read } = session(arm, guidance);
-      expect({ arm, code: result.code, stderr: result.stderr }).toEqual({
-        arm,
-        code: 0,
-        stderr: "",
-      });
-      // The daemon stand-in: the owner's claim, at its phase and generation in the record, on the
-      // replay's Dispatch with no token file, with the record's issues; it listened, and its record
-      // of the owner's issue states that generation.
-      expect(read("started")).toBe(
-        `daemon bun ${scenarios}/daemon-standin.ts 0 ${R}/daemon.log ${R}/secrets/boot infra INFRA-5535 architect cybermonklabs/legion main planning --tree INFRA-4896 --issues ${R}/texts/issues.json --label ${root} --dispatch http://127.0.0.1:9 --dispatch-writes ${replay}/run/dispatch-writes.jsonl --generation 2\n`
-      );
-      expect(read("logs/daemon.log")).toMatch(/^listening on http:\/\/127\.0\.0\.1:\d+$/m);
-      expect(JSON.parse(read("owner-record"))).toMatchObject({ key: "INFRA-5535", generation: 2 });
-      expect(JSON.parse(read("texts/issues.json"))).toEqual(
-        CATCH_UP.issues.map(({ key, tree, phase, status }) => ({ key, tree, phase, status }))
-      );
-      // The world the label's entry walks: the record's, at the owner's moment.
-      expect(WorldRequest.parse(JSON.parse(read("texts/world-request.json")))).toEqual({
-        project: "INFRA",
-        repository: "cybermonklabs/legion",
-        defaultBranch: "main",
-        workspace: path.join(replay, "checkout"),
-        issues: CATCH_UP.issues,
-        gates: [],
-        subject: "INFRA-5535",
-        plan: null,
-        earlier: [],
-        pullRequest: null,
-        moment: "owner",
-        role: "architect",
-        generation: 2,
-      });
-      const port = read("logs/daemon.log").match(/127\.0\.0\.1:(\d+)/)?.[1];
-      const request = JSON.parse(read("texts/launch-request.json"));
-      expect(request).toMatchObject({
-        project: "INFRA",
-        claim: { tree: "INFRA-4896", issue: "INFRA-5535", role: "architect" },
-        workspace: path.join(replay, "checkout"),
-        daemonUrl: `http://127.0.0.1:${port}`,
-        ghPath: path.join(replay, "bin/gh"),
-        repository: "cybermonklabs/legion",
-        defaultBranch: "main",
-        notices: [{ issue: "INFRA-5535", kind: "catch-up", row: 4 }],
-      });
-      expect(request.path.startsWith(`${replay}/bin:${R}/bin:`)).toBe(true);
-      expect({ arm, guidance: request.planGuidanceFile }).toEqual({
-        arm,
-        guidance: arm === "h" || arm === "d" ? guidance : undefined,
-      });
-      const vars = pane(path.join(R, "pane-at-launch"));
-      // Oh My Pi runs unconfined in the case's checkout, so the pane names the run's own TMPDIR
-      // and the checkout, not the confined view's /tmp and $R/cwd.
-      expect({
-        DISPATCH_URL: vars.DISPATCH_URL,
-        DISPATCH_TOKEN: vars.DISPATCH_TOKEN,
-        DISPATCH_TOKEN_FILE: vars.DISPATCH_TOKEN_FILE,
-        LEGION_ISSUE: vars.LEGION_ISSUE,
-        SKILL_SCENARIO_RUN: vars.SKILL_SCENARIO_RUN,
-        PATH: vars.PATH?.split(":")[0],
-        TMPDIR: vars.TMPDIR,
-        PWD: vars.PWD,
-      }).toEqual({
-        DISPATCH_URL: "http://127.0.0.1:9",
-        DISPATCH_TOKEN: "local",
-        DISPATCH_TOKEN_FILE: undefined,
-        LEGION_ISSUE: "INFRA-5535",
-        SKILL_SCENARIO_RUN: path.join(replay, "run"),
-        PATH: path.join(replay, "bin"),
-        TMPDIR: path.join(R, "tmp"),
-        PWD: path.join(replay, "checkout"),
-      });
-      expect(read("system-prompt.md")).toBe("the composed prompt\n");
-      expect(read("task.txt")).toBe(CATCH_UP_TASK);
-      const asked = arm === "h" || arm === "n";
-      expect(existsSync(path.join(R, "questions.txt"))).toBe(asked);
-      if (asked) expect(read("questions.txt")).toBe(`${QUESTION}\n`);
-      expect(read("rpc-args").split("\n")).toEqual([
-        path.join(replay, "checkout"),
-        REPLAY_SESSION,
-        "1500",
-        "--",
-        ...(asked ? [`${R}/questions.txt`] : []),
-        "",
-      ]);
-      // The planning part ends at the plan writes of the case, as the label launches no
-      // sub-owner.
-      expect(read("part-check").split("\n")).toEqual([
-        "bun",
-        `${scenarios}/acts-made.ts`,
-        path.join(replay, "run"),
-        "infra6680",
-        "",
-      ]);
-      // The owner's texts in the checkout are the label's own when the owner starts: here the
-      // owner's role text, which the rebuilt roles keep among the owner's prompt parts.
-      expect(read("owner-text-at-launch").trim()).toBe(
-        sha256(path.join(root, "packages/daemon/internal/prompts/roles/architect.md"))
-      );
-    }
-  });
+  test(
+    "the owner's session launches the case's claim on the replay's Dispatch and gh, from its catch-up record, with the guidance for arms h and d alone",
+    () => {
+      useRowGuard(OWNER_SESSION_ROW_GUARD_MS);
+      const guidance = path.join(fresh("guidance"), "guidance.md");
+      writeFileSync(guidance, "# Plan guidance\n");
+      for (const arm of ["h", "n", "d", "e"]) {
+        const { result, R, replay, read } = session(arm, guidance);
+        expect({ arm, code: result.code, stderr: result.stderr }).toEqual({
+          arm,
+          code: 0,
+          stderr: "",
+        });
+        // The daemon stand-in: the owner's claim, at its phase and generation in the record, on the
+        // replay's Dispatch with no token file, with the record's issues; it listened, and its record
+        // of the owner's issue states that generation.
+        expect(read("started")).toBe(
+          `daemon bun ${scenarios}/daemon-standin.ts 0 ${R}/daemon.log ${R}/secrets/boot infra INFRA-5535 architect cybermonklabs/legion main planning --tree INFRA-4896 --issues ${R}/texts/issues.json --label ${root} --dispatch http://127.0.0.1:9 --dispatch-writes ${replay}/run/dispatch-writes.jsonl --generation 2\n`
+        );
+        expect(read("logs/daemon.log")).toMatch(/^listening on http:\/\/127\.0\.0\.1:\d+$/m);
+        expect(JSON.parse(read("owner-record"))).toMatchObject({
+          key: "INFRA-5535",
+          generation: 2,
+        });
+        expect(JSON.parse(read("texts/issues.json"))).toEqual(
+          CATCH_UP.issues.map(({ key, tree, phase, status }) => ({ key, tree, phase, status }))
+        );
+        // The world the label's entry walks: the record's, at the owner's moment.
+        expect(WorldRequest.parse(JSON.parse(read("texts/world-request.json")))).toEqual({
+          project: "INFRA",
+          repository: "cybermonklabs/legion",
+          defaultBranch: "main",
+          workspace: path.join(replay, "checkout"),
+          issues: CATCH_UP.issues,
+          gates: [],
+          subject: "INFRA-5535",
+          plan: null,
+          earlier: [],
+          pullRequest: null,
+          moment: "owner",
+          role: "architect",
+          generation: 2,
+        });
+        const port = read("logs/daemon.log").match(/127\.0\.0\.1:(\d+)/)?.[1];
+        const request = JSON.parse(read("texts/launch-request.json"));
+        expect(request).toMatchObject({
+          project: "INFRA",
+          claim: { tree: "INFRA-4896", issue: "INFRA-5535", role: "architect" },
+          workspace: path.join(replay, "checkout"),
+          daemonUrl: `http://127.0.0.1:${port}`,
+          ghPath: path.join(replay, "bin/gh"),
+          repository: "cybermonklabs/legion",
+          defaultBranch: "main",
+          notices: [{ issue: "INFRA-5535", kind: "catch-up", row: 4 }],
+        });
+        expect(request.path.startsWith(`${replay}/bin:${R}/bin:`)).toBe(true);
+        expect({ arm, guidance: request.planGuidanceFile }).toEqual({
+          arm,
+          guidance: arm === "h" || arm === "d" ? guidance : undefined,
+        });
+        const vars = pane(path.join(R, "pane-at-launch"));
+        // Oh My Pi runs unconfined in the case's checkout, so the pane names the run's own TMPDIR
+        // and the checkout, not the confined view's /tmp and $R/cwd.
+        expect({
+          DISPATCH_URL: vars.DISPATCH_URL,
+          DISPATCH_TOKEN: vars.DISPATCH_TOKEN,
+          DISPATCH_TOKEN_FILE: vars.DISPATCH_TOKEN_FILE,
+          LEGION_ISSUE: vars.LEGION_ISSUE,
+          SKILL_SCENARIO_RUN: vars.SKILL_SCENARIO_RUN,
+          PATH: vars.PATH?.split(":")[0],
+          TMPDIR: vars.TMPDIR,
+          PWD: vars.PWD,
+        }).toEqual({
+          DISPATCH_URL: "http://127.0.0.1:9",
+          DISPATCH_TOKEN: "local",
+          DISPATCH_TOKEN_FILE: undefined,
+          LEGION_ISSUE: "INFRA-5535",
+          SKILL_SCENARIO_RUN: path.join(replay, "run"),
+          PATH: path.join(replay, "bin"),
+          TMPDIR: path.join(R, "tmp"),
+          PWD: path.join(replay, "checkout"),
+        });
+        expect(read("system-prompt.md")).toBe("the composed prompt\n");
+        expect(read("task.txt")).toBe(CATCH_UP_TASK);
+        const asked = arm === "h" || arm === "n";
+        expect(existsSync(path.join(R, "questions.txt"))).toBe(asked);
+        if (asked) expect(read("questions.txt")).toBe(`${QUESTION}\n`);
+        expect(read("rpc-args").split("\n")).toEqual([
+          path.join(replay, "checkout"),
+          REPLAY_SESSION,
+          "1500",
+          "--",
+          ...(asked ? [`${R}/questions.txt`] : []),
+          "",
+        ]);
+        // The planning part ends at the plan writes of the case, as the label launches no
+        // sub-owner.
+        expect(read("part-check").split("\n")).toEqual([
+          "bun",
+          `${scenarios}/acts-made.ts`,
+          path.join(replay, "run"),
+          "infra6680",
+          "",
+        ]);
+        // The owner's texts in the checkout are the label's own when the owner starts: here the
+        // owner's role text, which the rebuilt roles keep among the owner's prompt parts.
+        expect(read("owner-text-at-launch").trim()).toBe(
+          sha256(path.join(root, "packages/daemon/internal/prompts/roles/architect.md"))
+        );
+      }
+    },
+    OWNER_SESSION_ROW_GUARD_MS
+  );
 
   // Catches: the owner's planning part ended at an act read from the run label's feature record,
   // in place of the one owner-cases-run.ts hands the session from the record that starts the
@@ -1616,36 +1628,43 @@ describe("owner_cases_session", () => {
   // Catches: a case of B3 whose roles the owner's launch does not take in one of its arms, or
   // takes in a shape the label's launch could not read as `roles`; or a run of another case that
   // gives its launch a `roles` field.
-  test("the owner's launch of a case of B3 takes the roles of its roles file in arms h and r, and a launch with no roles file names none", () => {
-    const guidance = path.join(fresh("guidance"), "guidance.md");
-    writeFileSync(guidance, "# Plan guidance\n");
-    const roles: LaunchRole[] = [
-      {
-        name: "security-reviewer",
-        type: "review",
-        promptFile: "/work/runs/r/roles/security-reviewer.md",
-      },
-    ];
-    const file = path.join(fresh("roles"), "roles.json");
-    writeFileSync(file, `${JSON.stringify(roles)}\n`);
-    for (const arm of ["h", "r"]) {
-      const { result, read } = session(arm, guidance, { SKILL_SCENARIOS_REPLAY_ROLES: file });
-      expect({ arm, code: result.code, stderr: result.stderr }).toEqual({
-        arm,
-        code: 0,
-        stderr: "",
-      });
-      const request = OwnerCasesLaunchRequest.parse(JSON.parse(read("texts/launch-request.json")));
-      expect({ arm, roles: request.roles, guidance: request.planGuidanceFile }).toEqual({
-        arm,
-        roles,
-        guidance,
-      });
-    }
-    const none = session("h", guidance);
-    expect(none.result.code).toBe(0);
-    expect(JSON.parse(none.read("texts/launch-request.json"))).not.toHaveProperty("roles");
-  });
+  test(
+    "the owner's launch of a case of B3 takes the roles of its roles file in arms h and r, and a launch with no roles file names none",
+    () => {
+      useRowGuard(OWNER_SESSION_ROW_GUARD_MS);
+      const guidance = path.join(fresh("guidance"), "guidance.md");
+      writeFileSync(guidance, "# Plan guidance\n");
+      const roles: LaunchRole[] = [
+        {
+          name: "security-reviewer",
+          type: "review",
+          promptFile: "/work/runs/r/roles/security-reviewer.md",
+        },
+      ];
+      const file = path.join(fresh("roles"), "roles.json");
+      writeFileSync(file, `${JSON.stringify(roles)}\n`);
+      for (const arm of ["h", "r"]) {
+        const { result, read } = session(arm, guidance, { SKILL_SCENARIOS_REPLAY_ROLES: file });
+        expect({ arm, code: result.code, stderr: result.stderr }).toEqual({
+          arm,
+          code: 0,
+          stderr: "",
+        });
+        const request = OwnerCasesLaunchRequest.parse(
+          JSON.parse(read("texts/launch-request.json"))
+        );
+        expect({ arm, roles: request.roles, guidance: request.planGuidanceFile }).toEqual({
+          arm,
+          roles,
+          guidance,
+        });
+      }
+      const none = session("h", guidance);
+      expect(none.result.code).toBe(0);
+      expect(JSON.parse(none.read("texts/launch-request.json"))).not.toHaveProperty("roles");
+    },
+    OWNER_SESSION_ROW_GUARD_MS
+  );
 
   // Catches: an owner whose checkout of the case's commit still holds a text its arm leaves out,
   // as arm D's plans-read lines in the architect's plan reference, so the control is no control:

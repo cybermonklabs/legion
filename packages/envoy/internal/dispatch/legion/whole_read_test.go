@@ -159,6 +159,14 @@ func (d *fakeDaemon) slows(delay time.Duration) {
 // on the intake's clock and fails at its end, as a read of a daemon that never answers does; the
 // intake records it as a failed read, as it records a read the window ended (fetchWhole). A nil
 // stall ends the stalls.
+//
+// A read that stalls ends at its stall, and a read the daemon answers ends at its answer, so no
+// read of such a test is one the intake's client window need end, and a window shorter than the
+// production one (windowed) ends a read by wall time alone. A loopback read on a loaded machine
+// can take longer than 200 ms: a 200 ms window ended a good starting read there, and ended a
+// stalled read before the daemon took it, so that read moved no clock and was never served
+// (requireReadsServed). A test whose reads must each be good or end at their stall keeps the
+// production window, RequestTimeout, which none of its reads reaches.
 func (d *fakeDaemon) stalls(stall func()) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
