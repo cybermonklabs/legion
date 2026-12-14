@@ -4,10 +4,11 @@
 // for the phase the role left (dispatch://INFRA-3146): a finished implementer that completes
 // again with its report while the issue is in testing, with the tester's commit as the commit the
 // shared workspace stands on, is answered by the daemon and not by the tool's push checks, which a
-// phase the role left runs none of: `409 HANDOFF_NOT_CURRENT_PHASE` in one request, at the head
-// its report names, with no second record written; a finished tester that completes again is
-// refused the same in one request; and a reviewer whose own approval moved the issue to
-// accepting before it completed has its completion taken, and the daemon writes its review record.
+// phase the role left runs none of: `409 HANDOFF_ALREADY_RECORDED`, the answer of every retry of
+// a completion taken (contract 20261214173032), in one request, at the head its report names,
+// with no second record written; a finished tester that completes again is answered the same in
+// one request; and a reviewer whose own approval moved the issue to accepting before it
+// completed has its completion taken, and the daemon writes its review record.
 // scripts/e2e/late-completion.sh builds this driver with `-tags e2e`, starts the nats-server it
 // runs against and takes the PostgreSQL its caller names (LEGION_TEST_PG_DSN); its `--claude`
 // opt-in runs TestLateCompletionsThroughTheRealClaudeLegionToolLive the same way. CI's
@@ -247,7 +248,7 @@ func (r *lateCompletionLive) proveLateCompletions() {
 	r.step("step3-the-tester-pane-completes-testing-through-the-real-tool-naming-its-own-test-record", r.testerCompletes)
 	r.step("step4-the-finished-tester-calls-handoff-complete-again-and-one-request-reaches-the-daemon", r.finishedTesterRepeats)
 	r.step("step5-the-reviewer-pane-completes-after-its-own-approval-moved-the-issue-to-accepting", r.reviewerCompletesLate)
-	r.step("step6-each-repeat-is-refused-not-current-phase-in-one-request-and-the-late-completion-is-taken-naming-the-review-record", r.eachAnswerIsTheBranchs)
+	r.step("step6-each-repeat-is-answered-already-recorded-in-one-request-and-the-late-completion-is-taken-naming-the-review-record", r.eachAnswerIsTheBranchs)
 	r.step("step7-the-merger-completes-after-the-merge-in-verifying", r.mergerCompletesLate)
 }
 
@@ -710,20 +711,20 @@ func (r *lateCompletionLive) reviewerCompletesLate() {
 }
 
 // Step 6. The three late answers are this branch's. Each finished role's repeat made one request
-// at the head its report names and was refused `409 HANDOFF_NOT_CURRENT_PHASE`, the refusal the
-// tool passes to the agent, naming no record since the daemon wrote none for it: the
-// implementer's carried the implementer's head and not the tester's commit its workspace stands
-// on, so the tool ran none of its push checks and the daemon answered it. The reviewer's late
-// completion is taken and names the review record the daemon wrote, which GET /legion/v1/state
-// shows on the reviewer's phases row. Every mismatch is named in one failure, so a negative
-// control's run reads every answer.
+// at the head its report names and was answered `409 HANDOFF_ALREADY_RECORDED`, the answer of
+// every retry of a completion taken, which the tool passes to the agent, naming no record since
+// the daemon wrote none for it: the implementer's carried the implementer's head and not the
+// tester's commit its workspace stands on, so the tool ran none of its push checks and the daemon
+// answered it. The reviewer's late completion is taken and names the review record the daemon
+// wrote, which GET /legion/v1/state shows on the reviewer's phases row. Every mismatch is named in
+// one failure, so a negative control's run reads every answer.
 func (r *lateCompletionLive) eachAnswerIsTheBranchs() {
 	t := r.t
 	var wrong []string
-	if problem := refusedNotCurrent("the finished implementer's repeat", r.implementerRepeat, r.head); problem != "" {
+	if problem := answeredAsTaken("the finished implementer's repeat", r.implementerRepeat, r.head); problem != "" {
 		wrong = append(wrong, problem)
 	}
-	if problem := refusedNotCurrent("the finished tester's repeat", r.testerRepeat, r.head); problem != "" {
+	if problem := answeredAsTaken("the finished tester's repeat", r.testerRepeat, r.head); problem != "" {
 		wrong = append(wrong, problem)
 	}
 	late := r.late.lines[0].Attrs
@@ -742,26 +743,26 @@ func (r *lateCompletionLive) eachAnswerIsTheBranchs() {
 	if len(wrong) > 0 {
 		t.Fatal(strings.Join(wrong, "; "))
 	}
-	r.note("the finished implementer's repeat: 409 HANDOFF_NOT_CURRENT_PHASE at its head %s, not the tester's commit %s its workspace stands on, in one request, no record written beside implement version %d",
+	r.note("the finished implementer's repeat: 409 HANDOFF_ALREADY_RECORDED at its head %s, not the tester's commit %s its workspace stands on, in one request, no record written beside implement version %d",
 		r.head, r.testerCommit, r.implementRecord.Version)
-	r.note("the finished tester's repeat: 409 HANDOFF_NOT_CURRENT_PHASE, in one request, no record written beside test version %d", r.testRecord.Version)
+	r.note("the finished tester's repeat: 409 HANDOFF_ALREADY_RECORDED, in one request, no record written beside test version %d", r.testRecord.Version)
 	r.note("the reviewer's late completion: 200, naming its own review record %s (version %d), in one request", r.reviewRecord.ID, r.reviewRecord.Version)
 	r.note("read back: GET /legion/v1/state shows the reviewer's handoffRecord %s version %d", held.ID, held.Version)
 }
 
-// refusedNotCurrent says how what, a finished role's repeat, was answered other than this branch
-// answers it: one request at head, refused 409 HANDOFF_NOT_CURRENT_PHASE with no record written,
+// answeredAsTaken says how what, a finished role's repeat, was answered other than this branch
+// answers it: one request at head, answered 409 HANDOFF_ALREADY_RECORDED with no record written,
 // with that code in the tool's answer. It is "" for a repeat answered so.
-func refusedNotCurrent(what string, answer lateAnswer, head string) string {
+func answeredAsTaken(what string, answer lateAnswer, head string) string {
 	if len(answer.lines) != 1 {
-		return fmt.Sprintf("%s made %d requests to the daemon, and its tool answered %q; want one request, refused 409 HANDOFF_NOT_CURRENT_PHASE at commit %s",
+		return fmt.Sprintf("%s made %d requests to the daemon, and its tool answered %q; want one request, answered 409 HANDOFF_ALREADY_RECORDED at commit %s",
 			what, len(answer.lines), answer.result.text, head)
 	}
 	got := answer.lines[0].Attrs
-	if got["status"] != float64(http.StatusConflict) || got["code"] != "HANDOFF_NOT_CURRENT_PHASE" ||
+	if got["status"] != float64(http.StatusConflict) || got["code"] != "HANDOFF_ALREADY_RECORDED" ||
 		got["handoffId"] != "" || got["handoffVersion"] != float64(0) || got["commit"] != head ||
-		!answer.result.isError || !strings.Contains(answer.result.text, "409 HANDOFF_NOT_CURRENT_PHASE") {
-		return fmt.Sprintf("%s was answered %v %v naming record %q version %v at commit %q, and its tool answered %q; want 409 HANDOFF_NOT_CURRENT_PHASE naming no record at commit %s",
+		!answer.result.isError || !strings.Contains(answer.result.text, "409 HANDOFF_ALREADY_RECORDED") {
+		return fmt.Sprintf("%s was answered %v %v naming record %q version %v at commit %q, and its tool answered %q; want 409 HANDOFF_ALREADY_RECORDED naming no record at commit %s",
 			what, got["status"], got["code"], got["handoffId"], got["handoffVersion"], got["commit"], answer.result.text, head)
 	}
 	return ""

@@ -173,7 +173,7 @@ func (Core) Effect(f workflow.Effect) corerun.Effect {
 	case workflow.EffectStop, workflow.EffectNotice, workflow.EffectEndStep, workflow.EffectReportStep, workflow.EffectRateRetro,
 		workflow.EffectJudgeClose, workflow.EffectReadMergeState, workflow.EffectAwaitChildren, workflow.EffectPost,
 		workflow.EffectRoleMessage, workflow.EffectTell, workflow.EffectLateReview, workflow.EffectReadInputs, workflow.EffectJoin,
-		workflow.EffectTakeMerge:
+		workflow.EffectTakeMerge, workflow.EffectAwaitAgent:
 		view.Carry = true
 	case workflow.EffectOpen:
 		view.Keep = true
