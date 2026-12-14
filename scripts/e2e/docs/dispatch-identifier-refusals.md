@@ -68,8 +68,8 @@ Focused one-entry development loop (explicitly non-proof; builds `W` from `--sec
 
 ```sh
 bash "$REMOTE" --ref <sha> --second-ref 6cece6d2631cdcae657df24b08c873a9acc6e08d \
-  --namespace builds-linux --project linux \
-  --sh 'bun install --frozen-lockfile && IDENTIFIER_REFUSALS_GO_TEST_RUN="^TestIdentifierRefusalsLive$/(warning-build|refusal-build)/issue-labels-create-v1/" LEGION_TEST_PG_DSN="$DISPATCH_TEST_DATABASE_URL" bash scripts/e2e/dispatch-identifier-refusals.sh' \
+  --namespace builds-linux --project linux --artifacts /work/evidence \
+  --sh 'bun install --frozen-lockfile && IDENTIFIER_REFUSALS_GO_TEST_RUN="^TestIdentifierRefusalsLive$/(warning-build|refusal-build)/issue-labels-create-v1/" IDENTIFIER_REFUSALS_EVIDENCE_DIR=/work/evidence LEGION_TEST_PG_DSN="$DISPATCH_TEST_DATABASE_URL" bash scripts/e2e/dispatch-identifier-refusals.sh' \
   --out "$TMPDIR/process/live-labels.log"
 ```
 
@@ -270,6 +270,11 @@ For the removed-builder control, run every shard and the union: each record hold
 - `EXPECTED_TESTED_MAIN` — complete mode only: the 40-hex tested main the proof chose before its first shard.
   The wrapper fails before any build unless the tested main (`BASE_COMMIT`, or the first parent of a `--pr-base` merge) is that commit, and records it in `manifest.json` as `expected_tested_main`.
 
+- `IDENTIFIER_REFUSALS_EVIDENCE_DIR` — the directory that keeps the run's record: `manifest.json`, `go-test.log`, the shard record, the copied difference inventory and the private answers ([Private answers](#private-answers)).
+  Complete mode and a shard require it; the wrapper sets `IDENTIFIER_REFUSALS_PRIVATE_ANSWERS` to `<evidence>/private-answers` whenever it is set, and refuses that directory where it already holds files.
+
+- `IDENTIFIER_REFUSALS_PRIVATE_ANSWERS` — the private answer store's directory, which only the wrapper sets; it refuses a value its caller sets.
+
 - `IDENTIFIER_REFUSALS_UNION` — a directory holding every shard's evidence directory, record or `artifacts.tar.gz`; the wrapper then builds nothing, needs no `LEGION_TEST_PG_DSN`, and runs the union check (default `go test -timeout 30m`).
 
 - `IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY` — an absolute directory that is absent or empty, where every `W`-to-`B` comparison records each unexplained difference and every case records whether it was compared.
@@ -288,13 +293,16 @@ HEAD absent while GET carries `Content-Length`, or the reverse, fails, and cross
 
 A case that snapshots storage before and after its request (`captureEffectSnapshot`, and the inventory's capture of `W`'s and `B`'s request) reads its compared set row by row: the default tables (`issues`, `near_copy_checks`, `events`, `graph_tuples`, `graph_nodes`, `request_keys`, `request_key_steps` and `message_send_request_keys`) and the tables its builder names (`ExtraTables`; an act-row entry's are its inventory `effects` that name a table).
 A Define entry's `effects` name `word_questions`, the row `store.RecordDefineUse` writes in the request's own transaction, so `H`'s no-effect assertion, the inventory's capture and its `W`-to-`B` comparison each read the word row; the `B`-to-`H` comparison compares answers alone.
-In the `W`-to-`B` comparison the word row binds as every row a request writes binds: its `id` as the row's own identity, its `text_key` through the `definitions.id` pair the case binds, its `written_at` to each side's capture window, and its `day` to the UTC days that window spans.
+In the `W`-to-`B` comparison the word row binds as every row a request writes binds: its `id` as the row's own identity, its `text_key` through the `definitions.id` pair the case binds, and its `written_at` to each side's capture window by the clock rule.
+Its `day`, which `store.RecordDefineUse` writes as the UTC date of `written_at`, must be the UTC date of the same row's `written_at` on each side, whether or not the two days are equal.
+Row pairing reads a `day` that is its own row's date as that rule and any other `day` as written, so a word row whose `day` is one off its `written_at` pairs with no row, while two rows written on either side of a UTC midnight still pair.
 Each snapshot also fingerprints every other table of schema `public` (the table guard, `identifierTableGuard`): the rows it holds and the MD5 of each row version's `ctid` and `xmin` in `ctid` order, in one statement that scans each table once, after one read of the catalog.
 An insert, a delete and an update each change a fingerprint, an update that writes every value as it was among them; VACUUM and freezing change none.
 Every assertion that diffs two snapshots (`identifierSnapshotTableDiffs`, `r4PreparedClaimEffects`) and the inventory's capture fail the case naming each table outside the compared set that changed, was created or was dropped between them, and a table an assertion allows to change is still guarded where it is outside the compared set.
 No table is left out: a write that background work makes inside the window, such as a hold's renewal in `duty_holds`, a heartbeat in `server_processes` or a leased timer's pass in `duty_passes`, fails the case as the request's own would.
 With `IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY` set, each finding is also recorded in `differences.jsonl` ([Difference inventory records](#difference-inventory-records)).
 An R4 case that reads only the rows it names after its request takes no snapshot before it, so the guard does not hold its window.
+An R4 case's answer that carries the rows its request window changed compares them under the case's own R4 table permissions, as the case's tables are compared, so a permitted R4 change in a window row passes only where a permission of that table names it.
 `TestIdentifierTableGuardNamesEachUnlistedTableThatChanged` holds the guard to a real database.
 
 ## Synthetic evidence output format
@@ -330,7 +338,11 @@ HTTP records retain method, decoded and escaped path, request URI, raw and decod
 NATS records retain the stored message's stream, sequence, time, subject, parsed headers and exact Data.
 Headers are parsed boundary values, not original wire framing.
 The agent-stream stop probe compares its counter, not frame values.
-It reuses only the answer comparison's already verified ID and timestamp bindings, adds no R4 permission or effect exemption, and records every other value difference.
+Each call log's calls pair one to one before they are compared: a notification with the other side's notification of the same subject, its tokens written through the bound pairs, in stream order within the subject, and any other call with the call at its place in its log.
+A call the other side's log has no partner for, a call past the other side's last call among them, is a difference of its own, at `effect:<log>-calls-left[<i>]` or `effect:<log>-calls-right[<i>]`.
+A value binds only through the answer comparison's already verified ID and timestamp bindings, the clock rule, or a recomputation from its own side's inputs, each held to its own side whether or not the two values differ: a keyed write's `request_digest` from the request its side sent, where the two requests differ only by bound pairs; its stored `ETag` from the answer it stored, by the case's `DeriveETag`; a call's `Content-Length` from its own body; `artifact_versions.doc_update_row` from the `xmin` of its side's head `doc_updates` row, read beside the row; `near_copy_checks.build_commit` from its stack's build, and `read_ms` as whole milliseconds within its own request's operation window; a time inside a Yjs update by the clock rule, as inside a nested JSON text.
+A notification's `source_event_id` and `trace_id` bind as draws of its envelope only where its `event_id` binds from a delivery row, each has `id.New`'s form and no other call or row of its side holds it, and a blob call's `Amz-Sdk-Invocation-Id` binds one to one per paired operation where it is a UUID under the call's valid signature and only one operation's attempts carry it.
+It adds no R4 permission or effect exemption, and records every other value difference.
 Table storage is compared through row columns, not digest equality.
 Stored `request_keys.response` and JSON payloads retain exact raw bytes beside their semantic JSON view.
 The raw comparison permits only canonical scalar substitutions explained by already verified ID and timestamp bindings; whitespace, escape spelling, object ordering and trailing bytes otherwise remain exact.
@@ -367,6 +379,17 @@ An uncompared area is never evidence of no difference, even when the answers com
   A run stopped before its last cleanup has no summary; both JSONL files keep every record written before the stop.
 
 No record prints a compared value other than an exact literal, and the comparator self-test (`TestIdentifierComparisonsRejectUnexplainedValues/difference-inventory-records-without-protected-values`) runs the layered scanner over every record file.
+
+## Private answers
+
+`IDENTIFIER_REFUSALS_PRIVATE_ANSWERS=<absolute dir>` keeps every comparison's answers byte for byte, in every mode, apart from the difference inventory, whose records keep digests alone and whose switch turns on collection.
+The wrapper sets it to `<IDENTIFIER_REFUSALS_EVIDENCE_DIR>/private-answers` whenever the evidence directory is set, and complete mode refuses to run without one.
+Each comparison `compareIdentifierAnswers`, `compareR4WToB`, `compareR4BToH` or `compareR4Triple` makes writes `private-answers-<sha256(case id)[:16]>-<mode>-<n>.json`, mode `0600`, where `<mode>` is `w-to-b`, `b-to-h` or `w-to-h` and `<n>` counts the case's comparisons of that mode.
+The case is the one the difference inventory attributes the comparison to, so a `w-to-b` file's `case_id` and `comparison` are those of its `differences.jsonl` records and of its `private-request-effects-<case-hash>-<n>.json` file.
+A file holds `case_id`, `mode`, `comparison`, `comparator` (`answers` or `r4-observations`), and for `left` and `right` the side's `role` and its `answers` by name (`answer`, or each R4 answer's own name): `method`, `status`, every header with each name's values in order, `transfer_encoding`, the `body` bytes in base64, so a lone CR, a line feed and a byte that is not UTF-8 survive, `window`, `build_commit`, the request the side sent (`sent`) where the harness kept it, and a `HEAD`'s `paired_get` in the same form.
+A comparison whose answers the store cannot write differs (`kind=private-answers`), so a run never lacks the record of a comparison it made.
+The files hold fixture values and synthetic credentials, and stay in the evidence directory, never in a public record.
+`TestIdentifierComparisonsRejectUnexplainedValues/difference-inventory-records-without-protected-values/private-answers-keep-every-comparison's-answers-byte-for-byte` reads them back.
 
 ## Recovery exercise
 
