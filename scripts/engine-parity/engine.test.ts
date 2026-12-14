@@ -31,3 +31,16 @@ test("ids the host mints take the run's counter, and a written id stays", async 
   expect(ids[0]).toEqual(["engine-minted-000001", "engine-minted-000002", "written-id"]);
   expect(ids[1]).toEqual(ids[0]);
 });
+
+test("the parity writer names the actual caller whose frozen bytes it writes", async () => {
+  for (const [kind, caller, markdown] of [
+    ["host", "server", "[section:alpha](h2:abc)\n"],
+    ["headless", "browser", "[section\\:alpha](h2\\:abc)\n"],
+  ] as const) {
+    const engine = await createParityEngine(resolve(import.meta.dir, "../.."), kind);
+    expect(engine.writerCaller).toBe(caller);
+    const read = engine.read("[section:alpha](h2:abc)\n", strict);
+    if (!("doc" in read)) throw new Error(JSON.stringify(read));
+    expect(engine.write(read.doc)).toEqual({ markdown });
+  }
+});
