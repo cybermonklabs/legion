@@ -25,6 +25,15 @@ type serverCommentsState struct {
 	// just before the try's bound begins, so a test may block in it to hold the start of a lookup
 	// (TestAListenerThatAnswersNoLookupDelaysARoutedCommentByOneTimeoutAtMost does).
 	mentionLookupBound func(target string) time.Duration
+	// commentListBounds replaces what one transaction or statement of a kept comment list's update
+	// reads at most (updateBounds); zero bounds, which every server the deployment builds holds,
+	// keep their defaults. Only a test sets it, so a list of a few comments reads in slices.
+	commentListBounds commentListUpdateBounds
+	// afterCommentListSnapshot runs in a kept comment list's update once its snapshot's
+	// transaction has committed and before it reads the slices left to it (readCommentListUpdate);
+	// nil, which every server the deployment builds leaves it, runs nothing. Only a test sets it,
+	// to write the list between the snapshot and the slices.
+	afterCommentListSnapshot func()
 	// mentions sends comment mentions after their comment's response (comment_mention_sender.go),
 	// on every server register mounts.
 	mentions *mentionSender

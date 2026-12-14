@@ -296,14 +296,28 @@ func lockReplyParentMessage(ctx context.Context, tx pgx.Tx, id string) error {
 	})
 }
 
+// replyBlockSlice is the most replies, or blocks, one statement reads for hydrateCommentReplyBlocks
+// (refs.ReplyBlocksWithin). Among 400,000 other comments and blocks, analyzed, and with every
+// buffer of the database emptied first, a statement of 250 replies' own rows touched at most 731
+// pages and one of 250 blocks 2,072 - about 8 a block, however many replies name it - 1.4 s at the
+// 0.687 ms per page read Cloud SQL took in production, under the 2.5 s a transaction may stay open
+// after a failover, where one statement that read 1,500 replies each with the block it names
+// touched 6,068, 4.2 s.
+const replyBlockSlice = 250
+
 // hydrateCommentReplyBlocks sets each comment's ReplyBlock, the block of its parent it answers
 // (null when it names none, or names one who may not see), in one query per kind of item the
-// named blocks belong to: a reply under an ask names a part of that ask, every other reply a
-// block of the comment it answers (replyBlockOwner), so a page of either costs one query and a
-// page of both two. A comment that already carries its block is left alone: its writer read that
-// block before its row was written, and its insert may still be queued, where this read would
-// find nothing (namedBlock.replyBlock).
+// named blocks belong to while they number replyBlockSlice or fewer, and otherwise in statements
+// of replyBlockSlice replies or blocks that read each block once (hydrateCommentReplyBlocksWithin):
+// a reply under an ask names a part of that ask, every other reply a block of the comment it
+// answers (replyBlockOwner). A comment that already carries its block is left alone: its writer
+// read that block before its row was written, and its insert may still be queued, where this read
+// would find nothing (namedBlock.replyBlock).
 func hydrateCommentReplyBlocks(ctx context.Context, q queryer, who model.Actor, comments ...*model.Comment) error {
+	return hydrateCommentReplyBlocksWithin(ctx, q, who, replyBlockSlice, comments...)
+}
+
+func hydrateCommentReplyBlocksWithin(ctx context.Context, q queryer, who model.Actor, slice int, comments ...*model.Comment) error {
 	ids := map[refs.ItemKind][]string{}
 	for _, comment := range comments {
 		if comment.RepliesToBlock != nil && comment.ReplyBlock == nil {
@@ -313,7 +327,7 @@ func hydrateCommentReplyBlocks(ctx context.Context, q queryer, who model.Actor, 
 	}
 	blocks := make(map[string]*model.ReplyBlock, len(ids))
 	for owner, owned := range ids {
-		found, err := refs.ReplyBlocks(ctx, q, who, owner, owned)
+		found, err := refs.ReplyBlocksWithin(ctx, q, who, owner, owned, slice)
 		if err != nil {
 			return err
 		}

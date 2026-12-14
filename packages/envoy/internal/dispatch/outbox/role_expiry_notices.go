@@ -191,6 +191,11 @@ func (r *keptStreamRead) refresh(ctx context.Context, reader KeptLaneReader, for
 // event whose delivery to the role a notice reopens or ends, and the post whose attempts it
 // settles, not a door. The notice's own attempt decides nothing (recordExpiry).
 //
+// A delivery's settle takes its post's owner lock first, as every writer of the post's attempts
+// does, and an outbox event's record may append the event's role.undelivered record on the
+// event's owner, so the transaction holds that owner from before it begins (keptPostHold,
+// eventOwnerHold), and waits for another writer of the owner outside it.
+//
 // A Dispatch of an earlier release reads the notice of a delivery's copy as one whose source event
 // id is not a number, and passes it over with that one Error line, its cursor moved past it; it
 // reads the notice's forward_unconfirmed as a member it does not know, and ignores it.
@@ -228,7 +233,21 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored
 			refusal = errors.New(reason)
 		}
 	}
-	return inHolderTransaction(ctx, deps, instance, func(tx pgx.Tx) ([]model.Event, error) {
+	hold := store.HoldOwners()
+	var eventOwners []model.Event
+	if refusal == nil {
+		var err error
+		switch kind {
+		case bus.KeptCopyDispatchDelivery:
+			hold, err = keptPostHold(ctx, deps, post)
+		case bus.KeptCopyOutbox:
+			hold, eventOwners, err = eventOwnerHold(ctx, deps, eventID)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return inHolderTransaction(ctx, deps, instance, hold, func(tx pgx.Tx) ([]model.Event, error) {
 		var appended []model.Event
 		if refusal == nil {
 			switch kind {
@@ -242,6 +261,9 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored
 				}
 				appended = receipts
 			case bus.KeptCopyOutbox:
+				if err := deps.Broker.LockOwners(ctx, tx, eventOwners...); err != nil {
+					return nil, err
+				}
 				routed, err := routedToRole(ctx, tx, eventID, notice.Role)
 				if err != nil {
 					return nil, err
@@ -385,6 +407,28 @@ func keptMessageAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 			})
 		},
 	}, true, nil
+}
+
+// keptPostHold is the hold of a kept delivery's settle (settleKeptDelivery): the owner of post,
+// whose lock the settle takes first, read on the pool before its transaction begins. A post never
+// moves to another owner; a post the store does not hold, and a direct message, hold nothing.
+func keptPostHold(ctx context.Context, deps Deps, post listenerwire.DispatchPost) (store.HoldStep, error) {
+	statement := `select issue_key, artifact_id::text from comments where id = $1`
+	if post.Kind != listenerwire.DispatchPostComment {
+		statement = `select issue_key, null::text from messages where id = $1`
+	}
+	var issueKey, artifactID *string
+	err := deps.Store.Pool.QueryRow(ctx, statement, post.ID).Scan(&issueKey, &artifactID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return store.HoldOwners(), nil
+	}
+	if err != nil {
+		return store.HoldStep{}, err
+	}
+	if owner := store.OwnerOf(issueKey, artifactID); owner != nil {
+		return store.HoldOwners(*owner), nil
+	}
+	return store.HoldOwners(), nil
 }
 
 // settleKeptDelivery records, in tx, that the copy notice names ended, and settles the attempts of

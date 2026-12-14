@@ -681,6 +681,11 @@ func (r *holdRun) free() {
 // roll the transaction back without releasing those keys and admitting a later operation first.
 // attempt may commit itself (including a committed partial result with an error); otherwise a
 // successful attempt is committed here. Only ErrRowsBusy retries a rolled-back attempt.
+//
+// Where steps hold owners, each attempt's transaction is a held one to its owner calls, as a
+// BeginHolding transaction is: beside an earlier build, under a context the pool tracks, the call
+// only tries the owners' rows and answers a HoldRowsBusy, which ends RunHolding with every key
+// given back, for its caller to wait for those rows outside it (RetryHeld).
 func (p *Pool) RunHolding(ctx context.Context, options pgx.TxOptions, steps []HoldStep, attempt func(pgx.Tx) error) error {
 	if err := p.guard(ctx); err != nil {
 		return err
@@ -694,9 +699,15 @@ func (p *Pool) RunHolding(ctx context.Context, options pgx.TxOptions, steps []Ho
 	}
 	run := &holdRun{conn: conn, release: hold(ctx)}
 	defer run.free()
-	keys, _, err := run.resolve(ctx, steps)
+	keys, ownersOf, err := run.resolve(ctx, steps)
 	if err != nil {
 		return err
+	}
+	run.owners = map[string]bool{}
+	for index, step := range steps {
+		for _, owner := range ownersOf[index] {
+			run.owners[owner.LockKey()] = step.shared
+		}
 	}
 	name, _ := ctx.Value(holdNameKey{}).(string)
 	for index, step := range steps {
@@ -775,7 +786,11 @@ func (r *holdRun) rowAttempt(ctx context.Context, options pgx.TxOptions, steps [
 		return err
 	}
 	before, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
-	tx := &trackedTx{Tx: raw, beforeCommit: before, tracker: trackerOf(ctx)}
+	tracker := trackerOf(ctx)
+	if tracker != nil && len(r.owners) > 0 {
+		tracker.owners.Store(&heldOwners{shared: r.owners, claimed: make(map[string]bool, len(r.owners))})
+	}
+	tx := &trackedTx{Tx: raw, beforeCommit: before, tracker: tracker}
 	defer func() {
 		rollback, cancel := duty.LeaseCall()
 		defer cancel()

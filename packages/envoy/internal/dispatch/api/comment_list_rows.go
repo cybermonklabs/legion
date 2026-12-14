@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"compress/flate"
 	"compress/gzip"
 	"container/list"
@@ -353,38 +354,111 @@ func (s *server) buildCommentList(ctx context.Context, owner owner, filter strin
 	return newCommentList(basis.commentListStamp, basis.createdAt, rows, nil), nil
 }
 
-// updateCommentList builds owner's list from kept: it reads, in one snapshot, the comments marked
-// past kept's watermark with their mentions and delivery attempts, and the block each row that
-// answers one names, and keeps every other row as kept holds it. The snapshot is what makes the
-// answer one the whole build could have given: a row that no mark past the watermark names had no
-// write after it, so kept holds it as the snapshot does, and a write of two rows is read whole or
-// not at all. That holds only where the history the snapshot reads continues the one kept was read
-// at (commentList.continuedBy); where it does not, the list is built whole and kept at the stamp
-// the snapshot read.
+// commentListUpdateBounds is what one transaction or statement of a kept list's update reads at
+// most (updateCommentList): replies or the blocks they name, the rows of comments marked past the
+// kept watermark with their mentions and attempts, and the marks themselves. A server holds zero
+// bounds, which mean replyBlockSlice, commentListFreshSlice and commentListMarksBound; only a
+// test sets others (server.commentListBounds), so a list of a few comments reads in several
+// slices.
+type commentListUpdateBounds struct {
+	replies, fresh, marks int
+}
+
+// commentListFreshSlice is the most comments marked past a kept list's watermark whose rows,
+// mentions and attempts one statement of its update reads. With every buffer of the database
+// emptied first, the read of one marked comment's row and its side tables touched 20 pages, so 25
+// come to at most about 500, 0.34 s at the 0.687 ms per page read Cloud SQL took in production.
+const commentListFreshSlice = 25
+
+// commentListMarksBound is the most marks past a kept list's watermark its update reads; a list
+// with more is built whole (buildCommentList), which reads every comment once rather than each
+// changed one apart. The update's first statement reads the marks three times, a page each at
+// worst, so 150 come to about 450 pages; with that statement's catalog reads (about 80) and a
+// slice of marked rows (about 500), the snapshot's transaction reads at most about 1,030 pages,
+// 0.71 s at 0.687 ms a page. A snapshot that also reads the blocks its replies name holds no more
+// marks than one slice of rows (about 75 pages) and the blocks of at most replyBlockSlice replies,
+// at most about 2,800 pages (731 for the replies' rows and 2,072 for 250 blocks, as one statement
+// of each read them cold), so it reads at most about 3,450 pages, 2.4 s.
+const commentListMarksBound = 150
+
+// commentListUpdateAttempts is how many times updateCommentList reads a kept list's changes before
+// it builds the list whole: an attempt a write of the list overtakes between its snapshot and its
+// last slice reads them again.
+const commentListUpdateAttempts = 3
+
+func (s *server) updateBounds() commentListUpdateBounds {
+	return commentListUpdateBounds{
+		replies: cmp.Or(s.commentListBounds.replies, replyBlockSlice),
+		fresh:   cmp.Or(s.commentListBounds.fresh, commentListFreshSlice),
+		marks:   cmp.Or(s.commentListBounds.marks, commentListMarksBound),
+	}
+}
+
+// updateCommentList builds owner's list from kept: it reads the comments marked past kept's
+// watermark with their mentions and delivery attempts, and the block each row that answers one
+// names, and keeps every other row as kept holds it. The answer has to be one the whole build
+// could have given at the stamp the new list is kept at: a row that no mark past the watermark
+// names had no write after it, so kept holds it as the stamp's state does, and a write of two
+// rows is read whole or not at all. That holds only where the history read continues the one kept
+// was read at (commentList.continuedBy); where it does not, or where more comments are marked
+// than an update reads, the list is built whole and kept at the stamp read.
+//
+// A read that size bounds is made in one snapshot, a repeatable-read transaction that reads the
+// stamp, the marks, the marked rows and the blocks their replies name. A larger read keeps that
+// transaction to the stamp, the marks and one slice of marked rows, and reads the rest after it
+// commits, each statement its own transaction: the other marked rows a slice a statement, and the
+// blocks every reply names (hydrateCommentReplyBlocksWithin), each block in one statement, then
+// the stamp again. The same stamp says no write of the list landed between the snapshot and that
+// read - every write of a row the list reads raises the watermark in its own transaction, and the
+// watermark only rises - so every later statement read the rows the snapshot read, and the answer
+// is the snapshot's. What else a block shows - its own text, an ask's part, its removal - no stamp
+// covers; every build reads it again whenever it reads, so the answer holds each block as one
+// read found it. Another stamp means a write overtook the read, which then starts again from kept
+// (readCommentListUpdate), commentListUpdateAttempts times at most before the list is built whole
+// at the last stamp read, whose rows are no older than it.
 func (s *server) updateCommentList(ctx context.Context, kept *commentList, owner owner, filter string, trees bool) (*commentList, error) {
 	column, value, err := commentOwnerColumn(owner)
 	if err != nil {
 		return nil, err
 	}
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	var stamp commentListStamp
+	for range commentListUpdateAttempts {
+		var list *commentList
+		if list, stamp, err = s.readCommentListUpdate(ctx, kept, owner, column, value, filter, trees); err != nil || list != nil {
+			return list, err
+		}
+	}
+	return s.buildCommentList(ctx, owner, filter, trees, commentListBasis{commentListStamp: stamp, createdAt: kept.createdAt})
+}
+
+// readCommentListUpdate is one attempt of updateCommentList: the list built from kept, and the
+// stamp it is kept at; or no list and the stamp its last read found, where a write of the list
+// overtook its slices.
+func (s *server) readCommentListUpdate(
+	ctx context.Context, kept *commentList, owner owner, column, value, filter string, trees bool,
+) (*commentList, commentListStamp, error) {
+	bounds := s.updateBounds()
+	pool := s.deps.Store.Pool
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		return nil, err
+		return nil, commentListStamp{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var now commentListStamp
 	var marked commentListMarkColumns
 	if err := tx.QueryRow(ctx, `
-		select `+commentListStampSQL+`, `+commentListMarksSQL(column, "m.seq > $2")+`
+		select `+commentListStampSQL+`, `+commentListMarksSQL(column, "m.seq > $2", "$3")+`
 		from (values (1)) as one(x) left join (select seq, xmin from comment_watermarks where `+column+` = $1) w on true
-	`, value, kept.watermark).Scan(&now.watermark, &now.raisedBy, &now.epoch, &now.storage,
+	`, value, kept.watermark, bounds.marks+1).Scan(&now.watermark, &now.raisedBy, &now.epoch, &now.storage,
 		&marked.comments, &marked.seqs, &marked.xmins); err != nil {
-		return nil, fmt.Errorf("read the comments marked past the kept list: %w", err)
+		return nil, commentListStamp{}, fmt.Errorf("read the comments marked past the kept list: %w", err)
 	}
 	now.settle()
 	markedMarks := marked.marks()
-	if !kept.continuedBy(now, markedMarks) {
+	if len(markedMarks) > bounds.marks || !kept.continuedBy(now, markedMarks) {
 		_ = tx.Rollback(ctx)
-		return s.buildCommentList(ctx, owner, filter, trees, commentListBasis{commentListStamp: now, createdAt: kept.createdAt})
+		list, err := s.buildCommentList(ctx, owner, filter, trees, commentListBasis{commentListStamp: now, createdAt: kept.createdAt})
+		return list, now, err
 	}
 	ids := make([]string, len(markedMarks))
 	changed := make(map[string]bool, len(markedMarks))
@@ -392,13 +466,14 @@ func (s *server) updateCommentList(ctx context.Context, kept *commentList, owner
 		ids[index] = uuid.UUID(mark.comment).String()
 		changed[ids[index]] = true
 	}
+	snapshotIDs := ids[:min(len(ids), bounds.fresh)]
 	var fresh []model.Comment
-	if len(ids) > 0 {
-		if fresh, err = readOwnerCommentsAmong(ctx, tx, owner, filter, ids); err != nil {
-			return nil, fmt.Errorf("read the marked comments: %w", err)
+	if len(snapshotIDs) > 0 {
+		if fresh, err = readOwnerCommentsAmong(ctx, tx, owner, filter, snapshotIDs); err != nil {
+			return nil, commentListStamp{}, fmt.Errorf("read the marked comments: %w", err)
 		}
 		if err := hydrateCommentSides(ctx, tx, fresh); err != nil {
-			return nil, err
+			return nil, commentListStamp{}, err
 		}
 	}
 	// Every comment whose block is read again: the fresh ones, and each kept row that answers a
@@ -411,19 +486,54 @@ func (s *server) updateCommentList(ctx context.Context, kept *commentList, owner
 		}
 	}
 	asked := make([]model.Comment, len(again))
-	replies := make([]*model.Comment, 0, len(fresh)+len(again))
-	for index := range fresh {
-		replies = append(replies, &fresh[index])
-	}
 	for index, row := range again {
 		asked[index] = model.Comment{ID: row.id, RepliesToBlock: &row.repliesToBlock}
-		replies = append(replies, &asked[index])
 	}
-	if err := hydrateCommentReplyBlocks(ctx, tx, everyReader, replies...); err != nil {
-		return nil, err
+	replies := blockReplies(fresh, asked)
+	sliced := len(snapshotIDs) < len(ids) || len(replies) > bounds.replies
+	if !sliced {
+		if err := hydrateCommentReplyBlocksWithin(ctx, tx, everyReader, bounds.replies, replies...); err != nil {
+			return nil, commentListStamp{}, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return nil, err
+		return nil, commentListStamp{}, err
+	}
+	if sliced {
+		if s.afterCommentListSnapshot != nil {
+			s.afterCommentListSnapshot()
+		}
+		var later []model.Comment
+		for slice := range slices.Chunk(ids[len(snapshotIDs):], bounds.fresh) {
+			read, err := readOwnerCommentsAmong(ctx, pool, owner, filter, slice)
+			if err != nil {
+				return nil, commentListStamp{}, fmt.Errorf("read the marked comments: %w", err)
+			}
+			if err := hydrateCommentSides(ctx, pool, read); err != nil {
+				return nil, commentListStamp{}, err
+			}
+			later = append(later, read...)
+		}
+		if err := hydrateCommentReplyBlocksWithin(ctx, pool, everyReader, bounds.replies, slices.Concat(replies, blockReplies(later, nil))...); err != nil {
+			return nil, commentListStamp{}, err
+		}
+		var final commentListStamp
+		if err := pool.QueryRow(ctx, `
+			select `+commentListStampSQL+`
+			from (values (1)) as one(x) left join (select seq, xmin from comment_watermarks where `+column+` = $1) w on true
+		`, value).Scan(&final.watermark, &final.raisedBy, &final.epoch, &final.storage); err != nil {
+			return nil, commentListStamp{}, fmt.Errorf("read the comment list's watermark again: %w", err)
+		}
+		final.settle()
+		if final != now {
+			return nil, final, nil
+		}
+		if len(later) > 0 {
+			fresh = append(fresh, later...)
+			slices.SortFunc(fresh, func(a, b model.Comment) int {
+				return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), strings.Compare(a.ID, b.ID))
+			})
+		}
 	}
 	// One read of display trees for the fresh rows and the blocks read again, as one whole build
 	// reads them.
@@ -436,13 +546,13 @@ func (s *server) updateCommentList(ctx context.Context, kept *commentList, owner
 	reader.resolve()
 	freshRows, err := newCommentListRows(fresh, reads)
 	if err != nil {
-		return nil, err
+		return nil, commentListStamp{}, err
 	}
 	rebuilt := make(map[*commentListRow]*commentListRow, len(again))
 	for index, row := range again {
 		block, err := json.Marshal(blocks[index])
 		if err != nil {
-			return nil, fmt.Errorf("encode the list answer: %w", err)
+			return nil, commentListStamp{}, fmt.Errorf("encode the list answer: %w", err)
 		}
 		if !bytes.Equal(row.encoded[row.blockAt:len(row.encoded)-1], block) {
 			rebuilt[row] = row.withBlock(block)
@@ -464,7 +574,22 @@ func (s *server) updateCommentList(ctx context.Context, kept *commentList, owner
 		rows = append(rows, row)
 	}
 	rows = append(rows, freshRows[next:]...)
-	return newCommentList(now, kept.createdAt, rows, kept.pieces), nil
+	return newCommentList(now, kept.createdAt, rows, kept.pieces), now, nil
+}
+
+// blockReplies points into fresh and asked rather than copying them, so the read of their blocks
+// (hydrateCommentReplyBlocksWithin) sets each ReplyBlock on the comment the rows are built from.
+func blockReplies(fresh, asked []model.Comment) []*model.Comment {
+	replies := make([]*model.Comment, 0, len(fresh)+len(asked))
+	for index := range fresh {
+		if fresh[index].RepliesToBlock != nil {
+			replies = append(replies, &fresh[index])
+		}
+	}
+	for index := range asked {
+		replies = append(replies, &asked[index])
+	}
+	return replies
 }
 
 // continuedBy says whether now, a stamp read in an update's snapshot, continues the history l was
@@ -487,9 +612,10 @@ func (l *commentList) continuedBy(now commentListStamp, marked []commentListMark
 }
 
 // commentListMarksSQL is three array subqueries over the marks of the owner whose column is $1 that
-// where admits, each by comment: their comments, their values and their transactions.
-func commentListMarksSQL(column, where string) string {
-	from := ` from comment_list_marks m where m.` + column + ` = $1 and ` + where + ` order by m.comment_id)`
+// where admits, the first limit of them in the order of their values, which the list's index of
+// its marks by value reads in: their comments, their values and their transactions.
+func commentListMarksSQL(column, where, limit string) string {
+	from := ` from comment_list_marks m where m.` + column + ` = $1 and ` + where + ` order by m.seq limit ` + limit + `)`
 	return `array(select m.comment_id` + from + `, array(select m.seq` + from + `, array(select m.xmin` + from
 }
 
@@ -500,7 +626,7 @@ type commentListMarkColumns struct {
 	xmins    []uint32
 }
 
-// marks is the columns as one mark a comment, by comment, and never nil.
+// marks is the columns as one mark a comment, in the order they were read, and never nil.
 func (c commentListMarkColumns) marks() []commentListMark {
 	marks := make([]commentListMark, len(c.comments))
 	for index := range marks {

@@ -86,12 +86,14 @@ func TestEveryNodeKindAnswersAVisibilityPredicate(t *testing.T) {
 			strings.Join(problems, "\n  "), resolved, declared)
 	}
 
-	// The document BlockLinks reads is written before any read runs: the reads share the
-	// seeded database, and none of them writes to it. Every read runs opted in to result nodes
-	// (WithResultNodes), so the result loader sends the statement the census holds to the
-	// registry; a read that has not opted in sends none for a result.
+	// The document BlockLinks reads and the replies ReplyBlocksWithin reads are written before
+	// any read runs: the reads share the seeded database, and none of them writes to it. Every
+	// read runs opted in to result nodes (WithResultNodes), so the result loader sends the
+	// statement the census holds to the registry; a read that has not opted in sends none for a
+	// result.
 	linked := seedBlockLink(t, ctx, database)
-	families := graphReads(WithResultNodes(ctx), database, linked)
+	replies := seedReplyBlock(t, ctx, database)
+	families := graphReads(WithResultNodes(ctx), database, linked, replies)
 	// Each family of reads runs in a subtest of its own, on a recorder of its own, beside the
 	// other families and beside the parse of the package's source (storeReads). The group
 	// returns once every one of them has, and each hands what it read to the checks after it.
@@ -446,9 +448,10 @@ func (family graphReadFamily) record(t *testing.T, database *store.Store) []grap
 // queryer that records their statements (graphReadFamily.record), so the test reads what
 // Postgres was asked rather than a copy of it. A read whose answer depends on the kind it is
 // asked for is called once for each kind it answers, and each call is held to the registry on
-// its own, so none of them can bind no predicate. linked is the document seedBlockLink wrote.
-// No read writes, so the families share the database.
-func graphReads(ctx context.Context, database *store.Store, linked string) []graphReadFamily {
+// its own, so none of them can bind no predicate. linked is the document seedBlockLink wrote, and
+// replies are the two replies seedReplyBlock wrote. No read writes, so the families share the
+// database.
+func graphReads(ctx context.Context, database *store.Store, linked string, replies []string) []graphReadFamily {
 	who := model.Actor{Kind: "user", ID: "alice"}
 	var families []graphReadFamily
 	family := func(name string, calls func(recorder *recordingQueryer, record recordCall)) {
@@ -676,6 +679,16 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 			})
 		}
 	})
+	family("ReplyBlocksWithin", func(recorder *recordingQueryer, record recordCall) {
+		record("ReplyBlocksWithin", "ReplyBlocksWithin of two replies within its slice", func() error {
+			_, err := ReplyBlocksWithin(ctx, recorder, who, ItemComment, replies, len(replies))
+			return err
+		})
+		record("ReplyBlocksWithin", "ReplyBlocksWithin of two replies past its slice", func() error {
+			_, err := ReplyBlocksWithin(ctx, recorder, who, ItemComment, replies, 1)
+			return err
+		})
+	})
 	family("CurrentItemBlock", func(recorder *recordingQueryer, record recordCall) {
 		for _, kind := range []ItemKind{ItemComment, ItemAsk, ItemMessage} {
 			record("CurrentItemBlock", "CurrentItemBlock of kind "+string(kind), func() error {
@@ -740,6 +753,44 @@ func seedBlockLink(t *testing.T, ctx context.Context, database *store.Store) str
 		t.Fatalf("commit the block link seed: %v", err)
 	}
 	return artifact
+}
+
+// seedReplyBlock writes a comment with one block and two replies that name it, and answers the
+// replies' ids. Past its slice ReplyBlocksWithin reads the replies' own rows in a statement that
+// binds no predicate, and the blocks they name in one that binds the block predicate: with no
+// reply that names a block it never sends the second, and the census would read only the first.
+func seedReplyBlock(t *testing.T, ctx context.Context, database *store.Store) []string {
+	t.Helper()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the reply block seed: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	createReferenceProject(t, tx, "REPLY")
+	createReferenceIssue(t, tx, "REPLY-1", "REPLY")
+	parent := createReferenceComment(t, tx, "REPLY-1")
+	node := "comment/" + parent + "#b1"
+	if _, err := tx.Exec(ctx, `
+		insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt,
+		                            made_at, changed_revision, changed_at)
+		values ($1::uuid, 'b1', $2, 0, 'paragraph', 'sha', 'The block both replies name.', now(), 1, now())
+	`, parent, node); err != nil {
+		t.Fatalf("index the parent's block: %v", err)
+	}
+	replies := make([]string, 2)
+	for index := range replies {
+		if err := tx.QueryRow(ctx, `
+			insert into comments (issue_key, author, body, reply_to, replies_to_block)
+			values ('REPLY-1', '{"kind":"user","id":"alice"}', 'A reply.', $1::uuid, $2)
+			returning id::text
+		`, parent, node).Scan(&replies[index]); err != nil {
+			t.Fatalf("write a reply to the block: %v", err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the reply block seed: %v", err)
+	}
+	return replies
 }
 
 // writerSigned names each exported read of the store whose model.Actor is the writer that signs

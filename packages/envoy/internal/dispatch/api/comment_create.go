@@ -373,7 +373,7 @@ func (s *server) replayComment(w http.ResponseWriter, r *http.Request, point com
 				comment: comment, created: created, mention: mention, actor: comment.Author, attempt: 1,
 				takeover: s.newTakeoverRetry(),
 			}
-			claimed, mine, err := s.claimQueuedMention(sending, item.key())
+			claimed, mine, err := s.claimQueuedMention(sending, comment, item.key())
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return

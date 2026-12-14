@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -281,6 +282,136 @@ func ReplyBlocks(ctx context.Context, q store.Queryer, who model.Actor, kind Ite
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the blocks %s replies name: %w", kind, err)
+	}
+	return blocks, nil
+}
+
+// ReplyBlocksWithin is ReplyBlocks in statements that each read at most slice replies or slice
+// blocks: ReplyBlocks' one statement where replyIDs number slice or fewer, and otherwise the
+// replies' own columns - the block each names, its owner and what it quotes - slice replies a
+// statement, the documents those owners are once each, and the blocks the replies name slice
+// blocks a statement, each block once. A block's text, its removal and its post's marks change in
+// writes of their own - an ask's edit, the block index's repair - so two statements that each
+// read a block could show two of its states in one answer; read once, every reply of a block
+// shows the one. A reply's own columns are its own row's, whatever statement reads them.
+func ReplyBlocksWithin(ctx context.Context, q store.Queryer, who model.Actor, kind ItemKind, replyIDs []string, slice int) (map[string]*model.ReplyBlock, error) {
+	if len(replyIDs) <= slice {
+		return ReplyBlocks(ctx, q, who, kind, replyIDs)
+	}
+	tables, err := kind.tables()
+	if err != nil {
+		return nil, fmt.Errorf("read reply blocks of %s: not an item kind", kind)
+	}
+	repliesKind := repliesFrom(kind)
+	replies, _ := repliesKind.tables()
+	artifact := `r.artifact_id::text`
+	if repliesKind == ItemMessage {
+		artifact = `null::text`
+	}
+	type replyRead struct {
+		id, node                    string
+		issueKey, artifactID, quote *string
+		occurrence                  *int
+	}
+	var read []replyRead
+	var nodes, artifacts []string
+	named, documents := map[string]bool{}, map[string]bool{}
+	for chunk := range slices.Chunk(replyIDs, slice) {
+		rows, err := q.Query(ctx, `
+			select r.id::text, r.replies_to_block, r.issue_key, `+artifact+`, r.replies_to_quote, r.replies_to_occurrence
+			from `+replies.items+` r
+			where r.id = any($1::uuid[]) and r.replies_to_block is not null`, chunk)
+		if err != nil {
+			return nil, fmt.Errorf("read the blocks %s replies name: %w", kind, err)
+		}
+		chunkRead, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (replyRead, error) {
+			var reply replyRead
+			err := row.Scan(&reply.id, &reply.node, &reply.issueKey, &reply.artifactID, &reply.quote, &reply.occurrence)
+			return reply, err
+		})
+		if err != nil {
+			return nil, fmt.Errorf("read the blocks %s replies name: %w", kind, err)
+		}
+		for _, reply := range chunkRead {
+			if !named[reply.node] {
+				named[reply.node] = true
+				nodes = append(nodes, reply.node)
+			}
+			if reply.issueKey == nil && reply.artifactID != nil && !documents[*reply.artifactID] {
+				documents[*reply.artifactID] = true
+				artifacts = append(artifacts, *reply.artifactID)
+			}
+		}
+		read = append(read, chunkRead...)
+	}
+	addresses := make(map[string][2]string, len(artifacts))
+	if len(artifacts) > 0 {
+		rows, err := q.Query(ctx, `select id::text, coalesce(project_key, ''), coalesce(slug, '') from artifacts where id = any($1::uuid[])`, artifacts)
+		if err != nil {
+			return nil, fmt.Errorf("read the documents %s replies are on: %w", kind, err)
+		}
+		for rows.Next() {
+			var id string
+			var address [2]string
+			if err := rows.Scan(&id, &address[0], &address[1]); err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("read the documents %s replies are on: %w", kind, err)
+			}
+			addresses[id] = address
+		}
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("read the documents %s replies are on: %w", kind, err)
+		}
+	}
+	type blockRead struct {
+		block  model.ReplyBlock
+		itemID string
+	}
+	byNode := make(map[string]blockRead, len(nodes))
+	for chunk := range slices.Chunk(nodes, slice) {
+		rows, err := q.Query(ctx, `
+			select b.node_id, b.block_id, b.excerpt, b.position is null, b.`+tables.item+`::text, `+kind.postMarkColumns("post")+`
+			from `+tables.blocks+` b
+			join `+tables.items+` post on post.id = b.`+tables.item+`
+			where b.node_id = any($1::text[])
+			  and `+VisibleKind(string(kind), "b."+tables.item+"::text", "$2"), chunk, VisibilityArg(who))
+		if err != nil {
+			return nil, fmt.Errorf("read the blocks %s replies name: %w", kind, err)
+		}
+		for rows.Next() {
+			var found blockRead
+			var marks postMarks
+			if err := rows.Scan(append([]any{&found.block.Node, &found.block.BlockID, &found.block.Text, &found.block.Removed, &found.itemID}, marks.targets()...)...); err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("scan the block a %s reply names: %w", kind, err)
+			}
+			if found.block.DeletedAt, found.block.DeletedBy, err = marks.deleted(); err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("the %s block %s: %w", kind, found.block.Node, err)
+			}
+			found.block.EditedAt = marks.editedAt
+			byNode[found.block.Node] = found
+		}
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("read the blocks %s replies name: %w", kind, err)
+		}
+	}
+	blocks := make(map[string]*model.ReplyBlock, len(read))
+	for _, reply := range read {
+		found, ok := byNode[reply.node]
+		if !ok {
+			continue
+		}
+		block := found.block
+		if block.DeletedAt == nil {
+			block.Quote, block.Occurrence = reply.quote, reply.occurrence
+		}
+		var address [2]string
+		if reply.issueKey == nil && reply.artifactID != nil {
+			address = addresses[*reply.artifactID]
+		}
+		block.Ref = BlockRef(itemRef(string(kind), reply.issueKey, address[0], address[1], found.itemID), block.BlockID)
+		blocks[reply.id] = &block
 	}
 	return blocks, nil
 }
