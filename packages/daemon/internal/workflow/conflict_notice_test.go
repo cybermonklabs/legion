@@ -412,7 +412,7 @@ func conflictAtTheCheckersStep(t *testing.T) (*pgxpool.Pool, record.PullRequest,
 func checkersPass(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	t.Helper()
 	const key = "LEGION-208"
-	result := applyFacts(t, pool, engine)("the checker's pass", intake.HandoffComplete{Generation: 1, Issue: key, Role: conflictChecker,
+	result := complete(t, pool, engine, "the checker's pass", intake.HandoffComplete{Generation: 1, Issue: key, Role: conflictChecker,
 		Claim: wakeTokenOf(t, key, conflictChecker), Summary: "checked", Verdict: "pass", Commit: conflictHead})
 	if result.Refusal != nil {
 		t.Fatalf("the checker's pass was refused: %+v", result.Refusal)

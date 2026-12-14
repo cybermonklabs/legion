@@ -63,12 +63,12 @@ func reviewAt(t *testing.T, pool *pgxpool.Pool, id int64, state, head string, at
 
 // backToReviewing takes LEGION-208 from implementing through testing into reviewing again, as the
 // implementer's and the tester's completions of round n do.
-func backToReviewing(t *testing.T, apply func(string, intake.Fact) intake.Result, round int) {
+func backToReviewing(t *testing.T, pool *pgxpool.Pool, engine *Engine, round int) {
 	t.Helper()
 	n := strconv.Itoa(round)
-	apply("implementer-"+n, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleImplementer),
+	complete(t, pool, engine, "implementer-"+n, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleImplementer),
 		Summary: "fixed", Commit: "round-" + n, HandoffRecord: "implement-" + n, HandoffVersion: round})
-	apply("tester-"+n, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleTester),
+	complete(t, pool, engine, "tester-"+n, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleTester),
 		Summary: "tested", Verdict: "pass", HandoffRecord: "test-" + n, HandoffVersion: round})
 }
 
@@ -79,7 +79,8 @@ func TestADecidingReviewRecordsTheCommitItRead(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedReviewOf(t, pool, headOne, "green")
-	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	apply := applyFacts(t, pool, engine)
 	apply("request-changes", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
 	if got := issuePhase(t, pool); got != phase.Implementing {
 		t.Fatalf("after the request for changes the issue is in %s, want implementing", got)
@@ -88,7 +89,7 @@ func TestADecidingReviewRecordsTheCommitItRead(t *testing.T) {
 		t.Fatalf("the reviewer's row reads the reviewed commit %q, want %s, the head its record names", got, headOne)
 	}
 
-	backToReviewing(t, apply, 2)
+	backToReviewing(t, pool, engine, 2)
 	if got := issuePhase(t, pool); got != phase.Reviewing {
 		t.Fatalf("after the tester passed round 2 the issue is in %s, want reviewing", got)
 	}
@@ -123,7 +124,7 @@ func decidedAtHeadOne(t *testing.T, pool *pgxpool.Pool, engine *Engine, state st
 	if state != "changes_requested" {
 		return
 	}
-	backToReviewing(t, applyFacts(t, pool, engine), 2)
+	backToReviewing(t, pool, engine, 2)
 	task := reviewerEntry(t, pool).Entry.Task
 	readsReviewingTask(t, "round 2", task, 2)
 	if !strings.Contains(task, reviewedPartOf(headOne)) || strings.Contains(task, headEarlier) {
@@ -203,7 +204,7 @@ func TestAReviewThatDecidesNothingKeepsTheCommitAnEarlierReviewRecorded(t *testi
 			apply := applyFacts(t, pool, engine)
 			apply("request-changes", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
 			mergesForward(t, pool, engine, headOne, headTwo, reviewTestedAt.Add(time.Hour))
-			backToReviewing(t, apply, 2)
+			backToReviewing(t, pool, engine, 2)
 			if got := issuePhase(t, pool); got != phase.Reviewing {
 				t.Fatalf("after the tester passed round 2 the issue is in %s, want reviewing", got)
 			}
@@ -233,9 +234,10 @@ func TestAPersonsReviewDoesNotMoveTheReviewersCommit(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedReviewOf(t, pool, headOne, "green")
-	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	apply := applyFacts(t, pool, engine)
 	apply("reviewer-requests-changes", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
-	backToReviewing(t, apply, 2)
+	backToReviewing(t, pool, engine, 2)
 	if got := issuePhase(t, pool); got != phase.Reviewing {
 		t.Fatalf("after the tester passed round 2 the issue is in %s, want reviewing", got)
 	}
@@ -253,7 +255,7 @@ func TestAPersonsReviewDoesNotMoveTheReviewersCommit(t *testing.T) {
 		t.Fatalf("the reviewer's row reads the reviewed commit %q, want %s: the person's review is no review the reviewer read", row.ReviewedHead, headOne)
 	}
 
-	backToReviewing(t, apply, 3)
+	backToReviewing(t, pool, engine, 3)
 	if got := issuePhase(t, pool); got != phase.Reviewing {
 		t.Fatalf("after the tester passed round 3 the issue is in %s, want reviewing", got)
 	}
@@ -329,7 +331,7 @@ func entersRoundOne(t *testing.T, pool *pgxpool.Pool) (*Engine, func(string, int
 	t.Helper()
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	apply := applyFacts(t, pool, engine)
-	apply("round-one-tester", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleTester),
+	complete(t, pool, engine, "round-one-tester", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleTester),
 		Summary: "tested", Verdict: "pass", HandoffRecord: "test-1", HandoffVersion: 1})
 	if got := issuePhase(t, pool); got != phase.Reviewing {
 		t.Fatalf("after the tester passed round 1 the issue is in %s, want reviewing", got)
@@ -339,10 +341,10 @@ func entersRoundOne(t *testing.T, pool *pgxpool.Pool) (*Engine, func(string, int
 
 // reviewedTwice is LEGION-208 in its second review round, after the reviewer requested changes
 // at headOne in its first.
-func reviewedTwice(t *testing.T, apply func(string, intake.Fact) intake.Result, pool *pgxpool.Pool) {
+func reviewedTwice(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	t.Helper()
-	apply("request-changes", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
-	backToReviewing(t, apply, 2)
+	applyFacts(t, pool, engine)("request-changes", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
+	backToReviewing(t, pool, engine, 2)
 	if got := issuePhase(t, pool); got != phase.Reviewing {
 		t.Fatalf("after the tester passed round 2 the issue is in %s, want reviewing", got)
 	}
@@ -355,7 +357,7 @@ func reviewedTwice(t *testing.T, apply func(string, intake.Fact) intake.Result, 
 func reviewRoundTwo(t *testing.T) (*pgxpool.Pool, *Engine, func(string, intake.Fact) intake.Result) {
 	t.Helper()
 	pool, engine, apply := reviewRoundOne(t)
-	reviewedTwice(t, apply, pool)
+	reviewedTwice(t, pool, engine)
 	return pool, engine, apply
 }
 
@@ -393,7 +395,7 @@ func onlyReviewerStart(t *testing.T, pool *pgxpool.Pool) record.SuperviseRequest
 // its own commit).
 func TestALaterReviewRoundIsToldTheCommitTheReviewBeforeItRead(t *testing.T) {
 	t.Parallel()
-	pool, _, apply := reviewRoundOne(t)
+	pool, engine, _ := reviewRoundOne(t)
 	first := reviewerEntry(t, pool)
 	readsReviewingTask(t, "round 1", first.Entry.Task, 1)
 	if !endsNamingNoCommit(first.Entry.Task, first.Entry.Entry) {
@@ -402,7 +404,7 @@ func TestALaterReviewRoundIsToldTheCommitTheReviewBeforeItRead(t *testing.T) {
 
 	// The reviewer requests changes at headOne; the implementer completes at a new commit and the
 	// tester passes it.
-	reviewedTwice(t, apply, pool)
+	reviewedTwice(t, pool, engine)
 	second := reviewerEntry(t, pool)
 	if second.Entry.Entry <= first.Entry.Entry {
 		t.Fatalf("round 2's reviewer run is on entry %d, want one above round 1's %d: round 2 started", second.Entry.Entry, first.Entry.Entry)
@@ -445,7 +447,7 @@ func TestALaterRoundNamesTheCommitOfTheReviewersNewestDecidingReview(t *testing.
 	if got := recordedHead(t, pool); got != headTwo {
 		t.Fatalf("after the implementer's push the record holds the head %s, want %s", got, headTwo)
 	}
-	backToReviewing(t, apply, 2)
+	backToReviewing(t, pool, engine, 2)
 	second := reviewerEntry(t, pool).Entry.Task
 	readsReviewingTask(t, "round 2", second, 2)
 	if !strings.Contains(second, reviewedPartOf(headOne)) {
@@ -459,7 +461,7 @@ func TestALaterRoundNamesTheCommitOfTheReviewersNewestDecidingReview(t *testing.
 	if got := reviewerRow(t, pool).ReviewedHead; got != headTwo {
 		t.Fatalf("after round 2's review the reviewer's row reads the reviewed commit %q, want %s, the head that newer review read", got, headTwo)
 	}
-	backToReviewing(t, apply, 3)
+	backToReviewing(t, pool, engine, 3)
 	third := reviewerEntry(t, pool).Entry.Task
 	readsReviewingTask(t, "round 3", third, 3)
 	if !strings.Contains(third, reviewedPartOf(headTwo)) || strings.Contains(third, headOne) {
@@ -474,14 +476,14 @@ func TestALaterRoundNamesTheCommitOfTheReviewersNewestDecidingReview(t *testing.
 // range from a head the reviewer never read.
 func TestALaterRoundNamesTheHeadTheReviewsFooterNamesAndNotItsCommitID(t *testing.T) {
 	t.Parallel()
-	pool, _, apply := reviewRoundOne(t)
+	pool, engine, apply := reviewRoundOne(t)
 	review := reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt)
 	review.CommitID = headTwo
 	apply("request-changes", review)
 	if got := issuePhase(t, pool); got != phase.Implementing {
 		t.Fatalf("after round 1's request for changes the issue is in %s, want implementing", got)
 	}
-	backToReviewing(t, apply, 2)
+	backToReviewing(t, pool, engine, 2)
 	second := reviewerEntry(t, pool).Entry.Task
 	readsReviewingTask(t, "round 2", second, 2)
 	if !strings.Contains(second, reviewedPartOf(headOne)) || strings.Contains(second, headTwo) {
@@ -507,7 +509,7 @@ func TestTheReviewedCommitSurvivesEachWayBackIntoReviewing(t *testing.T) {
 		if result := apply("move-back", rootsMoveBack(t, pool, engine, "LEGION-208", phase.Implementing, "the API needs another shape")); result.Refusal != nil {
 			t.Fatalf("the architect's move back was refused: %+v", result.Refusal)
 		}
-		backToReviewing(t, apply, 2)
+		backToReviewing(t, pool, engine, 2)
 		task := reviewerEntry(t, pool).Entry.Task
 		readsReviewingTask(t, "round 2", task, 2)
 		if !strings.Contains(task, reviewedPartOf(headOne)) {
@@ -524,7 +526,7 @@ func TestTheReviewedCommitSurvivesEachWayBackIntoReviewing(t *testing.T) {
 			t.Fatalf("after the reviewer's move back the issue is in %s, want implementing", got)
 		}
 		mergesForward(t, pool, engine, headOne, headTwo, reviewTestedAt.Add(2*time.Hour))
-		backToReviewing(t, apply, 3)
+		backToReviewing(t, pool, engine, 3)
 		task := reviewerEntry(t, pool).Entry.Task
 		readsReviewingTask(t, "round 3", task, 3)
 		if !strings.Contains(task, reviewedPartOf(headOne)) {
@@ -622,14 +624,14 @@ func reviewedChild(t *testing.T) (*pgxpool.Pool, *Engine, func(string, intake.Fa
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: parent,
 		Parent: &parent, Project: "LEGION", Title: "child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", LastDispatchSeq: 1}, phase.Testing)
 	engine, apply := entersRoundOne(t, pool)
-	reviewedTwice(t, apply, pool)
+	reviewedTwice(t, pool, engine)
 	return pool, engine, apply
 }
 
 // testsIntoReviewing walks LEGION-208, admitted at a new generation, into its first review round
 // of that generation on the tester's pass at handoff version 9. The phases before it are seeded:
 // what is under test is the reviewer's start, which reads the rows the generation's clear left.
-func testsIntoReviewing(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact) intake.Result) {
+func testsIntoReviewing(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	t.Helper()
 	issue := issueRecord(t, pool, "LEGION-208")
 	if issue.Generation != 2 || issue.Phase != phase.Admitted {
@@ -637,7 +639,7 @@ func testsIntoReviewing(t *testing.T, pool *pgxpool.Pool, apply func(string, int
 	}
 	issue.Status = "testing"
 	seedAt(t, pool, *issue, phase.Testing)
-	apply("generation-2-tester", intake.HandoffComplete{Generation: 2, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim",
+	complete(t, pool, engine, "generation-2-tester", intake.HandoffComplete{Generation: 2, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim",
 		Summary: "tested", Verdict: "pass", HandoffRecord: "test-9", HandoffVersion: 9})
 	if got := issuePhase(t, pool); got != phase.Reviewing {
 		t.Fatalf("after the tester passed generation 2 the issue is in %s, want reviewing", got)
@@ -666,7 +668,7 @@ func TestAGenerationThatClearsItsRowsNamesNoCommit(t *testing.T) {
 		}
 	})
 	t.Run("the rerun of the child", func(t *testing.T) {
-		pool, engine, apply := reviewedChild(t)
+		pool, engine, _ := reviewedChild(t)
 		before := reviewerEntry(t, pool)
 		child := issueRecord(t, pool, "LEGION-208")
 		fact := RecordedFact(*child)
@@ -674,7 +676,7 @@ func TestAGenerationThatClearsItsRowsNamesNoCommit(t *testing.T) {
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 			return engine.ReenterChild(ctx, tx, *child, fact)
 		})
-		testsIntoReviewing(t, pool, apply)
+		testsIntoReviewing(t, pool, engine)
 		after := reviewerEntry(t, pool)
 		if after.Entry.Entry <= before.Entry.Entry {
 			t.Fatalf("the rerun's reviewer is on entry %d, want one above %d: its first round started", after.Entry.Entry, before.Entry.Entry)
@@ -685,7 +687,7 @@ func TestAGenerationThatClearsItsRowsNamesNoCommit(t *testing.T) {
 		}
 	})
 	t.Run("an adoption into another tree", func(t *testing.T) {
-		pool, engine, apply := reviewedChild(t)
+		pool, engine, _ := reviewedChild(t)
 		before := reviewerEntry(t, pool)
 		root := liveRootOf(t, pool, "LEGION-300", 1)
 		member := issueRecord(t, pool, "LEGION-208")
@@ -696,7 +698,7 @@ func TestAGenerationThatClearsItsRowsNamesNoCommit(t *testing.T) {
 		if got := issueRecord(t, pool, "LEGION-208").Tree; got != "LEGION-300" {
 			t.Fatalf("the adopted issue stands in tree %s, want LEGION-300", got)
 		}
-		testsIntoReviewing(t, pool, apply)
+		testsIntoReviewing(t, pool, engine)
 		after := reviewerEntry(t, pool)
 		if after.Entry.Entry <= before.Entry.Entry {
 			t.Fatalf("the adopted reviewer is on entry %d, want one above %d: its first round started", after.Entry.Entry, before.Entry.Entry)
@@ -722,7 +724,7 @@ func TestALaterReviewRoundWithItsRecordRemovedIsToldNoCommit(t *testing.T) {
 		{name: "the record removed", removed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pool, _, apply := reviewRoundOne(t)
+			pool, engine, apply := reviewRoundOne(t)
 			first := reviewerEntry(t, pool)
 			apply("request-changes", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
 			if tc.removed {
@@ -730,7 +732,7 @@ func TestALaterReviewRoundWithItsRecordRemovedIsToldNoCommit(t *testing.T) {
 					t.Fatalf("remove the reviewed commit: %v", err)
 				}
 			}
-			backToReviewing(t, apply, 2)
+			backToReviewing(t, pool, engine, 2)
 			second := reviewerEntry(t, pool)
 			if second.Entry.Entry <= first.Entry.Entry {
 				t.Fatalf("round 2's reviewer run is on entry %d, want one above round 1's %d: round 2 started", second.Entry.Entry, first.Entry.Entry)

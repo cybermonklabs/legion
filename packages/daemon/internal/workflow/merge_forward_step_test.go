@@ -158,12 +158,12 @@ func TestAMergeForwardAtAStepOfADeploymentRoleTellsThatRole(t *testing.T) {
 				t.Fatalf("after the merge landed the issue is in %s, want it still in %s", got, tc.at)
 			}
 
-			complete := intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: tc.worker, Claim: claim.Token(string(tc.worker) + "-claim"),
+			done := intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: tc.worker, Claim: claim.Token(string(tc.worker) + "-claim"),
 				Summary: "checked", Verdict: "pass", Commit: conflictHead}
 			if tc.at == phase.Testing {
-				complete.HandoffRecord, complete.HandoffVersion = "handoff-1", 1
+				done.HandoffRecord, done.HandoffVersion = "handoff-1", 1
 			}
-			result := applyFacts(t, pool, readsAfter(4*time.Minute))("at the replaced head", complete)
+			result := complete(t, pool, readsAfter(4*time.Minute), "at the replaced head", done)
 			if code := refusalCode(result); code != "HANDOFF_HEAD_MERGED_FORWARD" {
 				t.Fatalf("the %s's completion at %s, the head the merge replaced, was answered %q (%+v), want HANDOFF_HEAD_MERGED_FORWARD",
 					tc.worker, conflictHead, code, result.Refusal)
