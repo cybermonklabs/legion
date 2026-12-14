@@ -25,7 +25,7 @@
 --   - `issues` (here): after insert with a non-null `parent_key`, and after update of `parent_key`
 --     when `old.parent_key is distinct from new.parent_key`, recompute every priority for the moved
 --     issue's subtree. An event append's update of `issues` does not name `parent_key`, so the
---     membership insert/parent triggers do not fire; the later issues_priority_members_pair trigger still follows event appends.
+--     membership insert/parent triggers do not fire.
 --   - `priority_tuples` (20261203101733): after insert of an `advances` fact
 --     (`from_kind = 'issue'`, `kind = 'advances'`, `to_kind = 'priority'`), recompute that
 --     priority for the stating issue's subtree.
@@ -92,6 +92,7 @@
 -- replaces: 20261203101732_priority_members.up.sql sha256:f82b80ad2566e8c65e4ade35025b7d8a9f7e49d68f1bb2cd07bab7e1f788a945
 -- replaces: 20261203101732_priority_members.up.sql sha256:d6eeb60f58d415a5f99ae468f78badd16ade9fb4d47ca74f7cbdfd5455526833
 -- replaces: 20261203101732_priority_members.up.sql sha256:d4847b8f5adf9c9fdd16fc485838deeda4cdd34613f86f2f684f3fda9c7c564b
+-- replaces: 20261203101732_priority_members.up.sql sha256:86e11f1ab9bc2b5b2d3c7110b2a92da24a12eccd735c2af0f242d408cdd53762
 
 set local lock_timeout = '500ms';
 

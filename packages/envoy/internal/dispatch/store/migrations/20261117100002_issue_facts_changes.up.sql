@@ -32,8 +32,7 @@
 -- An update that moves the row's repo also logs an issue_filings change for the issue's filing, if
 -- it has one, naming its filing day before and after, as that table's own trigger logs a change of
 -- the filing (20261117100019). It was written for day rows that cut a filing by the repository
--- its issue resolves to, on the day it was filed, which can be another day than its close day;
--- no such rows are stored, and legion/metrics cuts a filing by the filed issue's tree (InCut).
+-- its issue resolves to, on the day it was filed, which can be another day than its close day.
 -- The function reads issue_filings, which a later
 -- migration creates (20261117100007); a plpgsql body names a table only when it runs, and no row
 -- of issue_facts is written before that migration.
@@ -54,6 +53,7 @@
 -- replaces: 20261117100002_issue_facts_changes.up.sql sha256:25e821abbd14f03f150712120f06716c7c45b4bfc85583fc89c5ce44ee14fc32
 -- replaces: 20261117100002_issue_facts_changes.up.sql sha256:36c02f3182f5f48dca91e71c243e6182d4276cf5f45d94f5740b82ccf813a57c
 -- replaces: 20261117100002_issue_facts_changes.up.sql sha256:c711e03abf55c7457238ec6311f87ff88368c8ffc738c8ad662528f4942bb896
+-- replaces: 20261117100002_issue_facts_changes.up.sql sha256:8cf39bc2ea0e138fc919693a7585b3d8de78b485cc30ae8afce858b1a1a8e2c2
 create function issue_facts_changed() returns trigger language plpgsql as $$
 declare
   ignored constant text[] := array['updated_at'];

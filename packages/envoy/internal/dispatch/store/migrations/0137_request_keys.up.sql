@@ -58,13 +58,12 @@
 -- replaces: 0137_request_keys.up.sql sha256:f045836a12bbdefb4188ea2e2ade0d173fda60e4f0445a893bbc19ed4d055ad0
 -- replaces: 0137_request_keys.up.sql sha256:5195c7defd6a5a8fc5bbf293699381038bdecead9ecc2c5dcbe4d00d8c9d3319
 -- replaces: 0137_request_keys.up.sql sha256:3b22f31fd08eebcacb9cfac56bac2f6c39658e6d248f7afbb4d6668822abb1bf
+-- replaces: 0137_request_keys.up.sql sha256:e3f2de4fd26bc475abf418e40371508b926247c934c179f0218f2b30ba4ab998
 --
 -- It follows `0129_document_edit_notices`, `0130_comments_written_version`,
 -- `0131_asks_written_version`, `0132_component_facts`, `0133_comments_written_version_backfill`,
 -- `0134_asks_written_version_backfill`, `0135_server_processes` and `0136_dashboard_assets`, which
 -- already use the preceding migration numbers.
---
--- `0141_drop_broadcast_idempotency_keys` is the later migration that drops the old table.
 create table request_keys (
   login text not null,
   idempotency_key text not null,
