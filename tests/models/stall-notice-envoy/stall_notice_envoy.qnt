@@ -563,7 +563,7 @@ module stall_notice_envoy {
     val heads = fresh.filter(pair => pair._2 == s and subs.get(i)).map(pair => pair._1)
     all {
       stream' = stream.set(i, stream.get(i).union(fresh)),
-      inbox' = inbox.set(i, inbox.get(i).union(heads)),
+      inbox' = if (h >= 0 and subs.get(i)) inbox.set(i, inbox.get(i).union(Set(h))) else inbox,
       rec' = rec.set(i, if (crash) { ...x, prepared: prepared } else { ...x, pending: -1, prepared: Set(),
         reached: x.reached.union(prepared.filter(pair => pair._1 == x.standing).map(pair => pair._2)),
         history: x.history.union(prepared) }),

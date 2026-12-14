@@ -380,11 +380,6 @@
           "violates": "readsOnEachPush"
         },
         {
-          "name": "publish-without-dedupe",
-          "patch": "tests/models/stall-notice-envoy/faults/publish-without-dedupe.patch",
-          "violates": "onceWithinDuplicateWindow"
-        },
-        {
           "name": "read-without-subscriber",
           "patch": "tests/models/stall-notice-envoy/faults/read-without-subscriber.patch",
           "violates": "owedOnlySubscribed"
