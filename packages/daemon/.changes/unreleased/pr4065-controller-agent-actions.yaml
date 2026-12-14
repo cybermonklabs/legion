@@ -1,10 +1,12 @@
 kind: Added
 body: |-
-  The daemon serves the controller `POST /legion/v1/agents/stop` and `retry`, alongside
-  `fresh_session` and `compact`, for an agent named by issue and role. These actions require the
-  controller's grant and are refused for the controller's own agent. While the project is paused,
-  `agents/retry`, `fresh_session` and `compact` are refused `409 PROJECT_PAUSED`, and
-  `agents/stop` still runs. The refusal names what lifts the pause: the controller's `resume`
+  The daemon serves the controller the stop and retry of an agent named by its issue and role,
+  `POST /legion/v1/agents/stop` and `/legion/v1/agents/retry`, beside the `claims/fresh-session`
+  and `claims/compact` it had. Each is behind the controller's grant, refused `403
+  CONTROLLER_REQUIRED` for any other grant, an architect's included; the stop and retry are refused
+  for the controller's own agent. While the project is paused, `agents/retry`, `claims/fresh-session`
+  and `claims/compact` answer `409 PROJECT_PAUSED` and change nothing, while `agents/stop` still
+  runs. Every `PROJECT_PAUSED` sentence names what lifts the pause: the controller's `resume`
   operation, which names no issue, or the operator's `legion project resume`.
 time: 2026-11-20T16:00:00.000000000Z
 custom:
