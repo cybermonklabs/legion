@@ -4,7 +4,7 @@ import { writeFile } from "node:fs/promises";
 import { setTimeout as pause } from "node:timers/promises";
 import type { LiveServerFrame } from "../web/src/api/types";
 import { DWELL_MS } from "../web/src/features/shell/useDwell";
-import type { Json } from "./acceptance/inbox-thread-parity-compare";
+import { anchoredOpenDifferences, type Json } from "./acceptance/inbox-thread-parity-compare";
 import {
   placedRecord,
   pressRecords,
@@ -36,11 +36,14 @@ import {
   seedThreadParity,
 } from "./inbox-thread-parity-seed";
 import {
+  anchoredOpenGeometry,
   enableOpenMarks,
   expandThread,
   expectNoCandidateFailures,
   normalizedJson,
+  openPlacedThread,
   openThreadStages,
+  PARITY_BUILD,
   placedThreadSurface,
   readAskMenu,
   showReplyBox,
@@ -221,6 +224,51 @@ for (const kind of PARITY_KINDS) {
       await writeParity(info, records);
     }
   });
+}
+
+/** The Inbox's three layouts: the column beside the list from 1280 px (`READING_PANE_QUERY`), the
+ *  reading view in place of the list below that, and a phone's below 768 px
+ *  (`PHONE_VIEWPORT_QUERY`). */
+const ANCHORED_LAYOUTS = [
+  { layout: "desktop", viewport: { width: 1280, height: 720 } },
+  { layout: "intermediate", viewport: { width: 1024, height: 768 } },
+  { layout: "phone", viewport: { width: 390, height: 844 } },
+] as const;
+
+for (const kind of ["spec-comment", "document-comment"] as const) {
+  for (const { layout, viewport } of ANCHORED_LAYOUTS) {
+    // SLOW(>=2s): the thread fixtures are seeded, and the thread opens in a long document whose placement settles before it is measured.
+    test(`${kind}: at ${layout} width the open shows the first unread reply and the comment's mark before the reader acts`, async ({
+      page,
+      context,
+    }, info) => {
+      const seed = await seedThreadParity(context, baseUrl);
+      const thread = seed.threads[kind];
+      const markId = (await getComment(thread.id)).comment.anchor?.mark_id;
+      if (markId === undefined || markId === null)
+        throw new Error(`the ${kind} fixture's comment draws no mark`);
+      const key = `${kind}/anchored-open/${layout}`;
+      const records: StagedParityRecord[] = [];
+      try {
+        await page.setViewportSize(viewport);
+        await holdReadMarks(page);
+        await page.goto("/?assignee=everyone");
+        const placed = await openPlacedThread(page, seed, thread);
+        const geometry = await anchoredOpenGeometry(page, seed, thread, markId, layout);
+        records.push({
+          key,
+          anchoredOpen: geometry,
+          ...(placed.failure === undefined ? {} : { failure: placed.failure }),
+        });
+        expectNoCandidateFailures(records);
+        // The base has no unread placement, so its rectangles are recorded and not held to it.
+        if (PARITY_BUILD === "candidate")
+          expect(anchoredOpenDifferences(geometry, key)).toEqual([]);
+      } finally {
+        await writeParity(info, records);
+      }
+    });
+  }
 }
 
 for (const kind of [

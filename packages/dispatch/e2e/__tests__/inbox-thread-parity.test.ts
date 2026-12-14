@@ -4,7 +4,9 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Window } from "happy-dom";
 import {
+  type AnchoredOpenGeometry,
   aliasConversationDrawn,
+  anchoredOpenDifferences,
   browserRequestTiming,
   type CalibrationPair,
   type ConversationReadSetup,
@@ -1830,5 +1832,89 @@ describe("equal refetch-interval state at common delivery", () => {
 
   test("treats one recent side as unready even when the other is idle", () => {
     expect(refetchIntervalWaitMs([null, 9_250], 10_000, 1_000)).toBe(250);
+  });
+});
+
+describe("an anchored thread's placed open", () => {
+  // A desktop column 489 px tall, the thread's root and first unread reply below the comment's
+  // mark in the document, as the spec-comment fixture's open draws them.
+  const placed = (change: Partial<AnchoredOpenGeometry> = {}): AnchoredOpenGeometry => ({
+    layout: "desktop",
+    viewport: { width: 1280, height: 720 },
+    scroller: { top: 205, bottom: 694 },
+    mark: { top: 240, bottom: 262 },
+    root: { top: 385, bottom: 470 },
+    firstUnread: { id: "spec-comment/under-deleted", top: 585, bottom: 750 },
+    ...change,
+  });
+  const snapshot = (anchoredOpen: AnchoredOpenGeometry): ParitySnapshot => ({
+    schema: 1,
+    fixture: "inbox-thread-parity-1",
+    records: [{ key: "spec-comment/anchored-open/desktop", anchoredOpen }],
+    updates: [],
+  });
+
+  test("passes an open with the first unread reply's start and the mark in the column", () => {
+    expect(anchoredOpenDifferences(placed(), "open")).toEqual([]);
+  });
+
+  test("fails an open that puts the first unread reply at the top and the mark above the column where both fit", () => {
+    const failures = anchoredOpenDifferences(
+      placed({
+        mark: { top: -156, bottom: -134 },
+        root: { top: -11, bottom: 74 },
+        firstUnread: { id: "spec-comment/under-deleted", top: 206, bottom: 371 },
+      }),
+      "open"
+    );
+    expect(failures).toHaveLength(1);
+    expect(failures[0]).toContain("the comment's mark at -156..-134 is out of the column 205..694");
+  });
+
+  test("lets the reply win where the mark and the reply's start cannot be in the column together", () => {
+    expect(
+      anchoredOpenDifferences(
+        placed({
+          mark: { top: -400, bottom: -378 },
+          firstUnread: { id: "spec-comment/under-deleted", top: 206, bottom: 371 },
+        }),
+        "open"
+      )
+    ).toEqual([]);
+  });
+
+  test("fails an open whose first unread reply starts outside the column, and one missing a mark or a reply", () => {
+    expect(
+      anchoredOpenDifferences(
+        placed({ firstUnread: { id: "spec-comment/under-deleted", top: 694, bottom: 860 } }),
+        "open"
+      )[0]
+    ).toContain("starts at 694, outside the column 205..694");
+    expect(anchoredOpenDifferences(placed({ mark: null }), "open")).toEqual([
+      "open (desktop, 1280x720): the comment's mark is not drawn",
+    ]);
+    expect(anchoredOpenDifferences(placed({ firstUnread: null }), "open")).toEqual([
+      "open (desktop, 1280x720): no unread reply is drawn",
+    ]);
+    expect(anchoredOpenDifferences(undefined, "open")).toEqual([
+      "open: no anchored open was measured",
+    ]);
+  });
+
+  test("holds a candidate's open to the rule rather than to the base's offset", () => {
+    const base = snapshot(placed({ mark: { top: 400, bottom: 422 } }));
+    expect(compareParity(base, snapshot(placed()))).toEqual([]);
+    expect(compareParity(base, structuredClone(base), "base")).toEqual([]);
+    const failures = compareParity(
+      base,
+      snapshot(
+        placed({
+          mark: { top: -156, bottom: -134 },
+          firstUnread: { id: "spec-comment/under-deleted", top: 206, bottom: 371 },
+        })
+      )
+    );
+    expect(failures).toHaveLength(1);
+    expect(failures[0]).toContain("spec-comment/anchored-open/desktop (desktop, 1280x720)");
   });
 });

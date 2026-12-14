@@ -13,7 +13,7 @@ It runs where Go, Bun, Playwright's Chromium and PostgreSQL 18 are installed, a 
 
 ```bash
 OUT=<directory> [MODE=gate|profile] [SAMPLES=20] [KINDS=<kind>,<kind>] \
-  [LAYOUTS=desktop,intermediate,phone] [SEED=production|small] \
+  [LAYOUTS=desktop,intermediate,phone] [SEED=production|small] [PG_DIAG=1] \
   [RUNNER_CLASS=<class>] [RUNNER_IMAGE=<image>] bash e2e/acceptance/inbox-open-press.sh
 OUT=<directory> MODE=production INBOX_REPAIR=<manifest> \
   bash e2e/acceptance/inbox-open-press.sh -- <reader arguments>
@@ -51,6 +51,7 @@ The modes:
 
 `SEED=small` writes small owners for a loop run.
 `RUNNER_CLASS` and `RUNNER_IMAGE` only name the runner in the report's head.
+`PG_DIAG=1` keeps, in `$OUT/postgres`, the stack's Postgres log with its lock waits past 50 ms, its statements of 100 ms or more, its autovacuums and its checkpoints, and a sample of its activity every 20 ms (`DISPATCH_E2E_PG_DIAG`, `e2e/README.md`), for a passing run too; no gate reads them.
 `e2e/acceptance/inbox-open-press-report.ts` reads the run (`e2e/inbox-open-press-record.ts` holds its shapes) and writes `$OUT/report.md` and `$OUT/report.json`;
 given the web build it also attributes a profile run's CPU time to the source.
 For each case, a layout and a kind, and each sequence, it holds:
@@ -126,6 +127,12 @@ An unanchored document comment has no block to place and uses the completed thre
 The 30-second instrument bound on waiting for placement is not a product placement deadline.
 The candidate's missing or over-bound completed-result mark, or a placement still unsettled at that bound, is recorded as an explicit candidate failure, never as a missing capture.
 A base whose result never settles supplies no expected result and fails its recording.
+
+The `<kind>: at <layout> width the open shows the first unread reply and the comment's mark before the reader acts` rows open the `spec-comment` and `document-comment` threads at three widths: `desktop` (1280 x 720, the column beside the list), `intermediate` (1024 x 768, the reading view in place of the list) and `phone` (390 x 844).
+Each waits for placement to settle under the rule above, with no action after the row's press, then records `<kind>/anchored-open/<layout>`: the top and bottom of the pane's scroller, of the comment's mark (the spans the document draws for the comment's `anchor.mark_id`), of the root and of the first reply drawn unread.
+`anchoredOpenDifferences` holds a candidate to the placed stage's rule: the first unread reply's start is inside the column, and wherever the mark and that start fit in the column together, the mark is in view too, within 1 px.
+The base's own offset is no oracle for it; a base recording keeps the rectangles, and the snapshot comparison applies the rule to the candidate's.
+The control is a real candidate that leaves the mark out of view where both fit: the head with its placement of the mark undone (`pane-placement.ts`, `readers-place.ts` and the placement in `PaneDocument.tsx` as they stood before it) must fail `spec-comment: at desktop width …` with `the comment's mark … is out of the column …, where it and the first unread reply's start fit together`.
 
 `TIMING_MARK.inboxOpen` is emitted by `rumMark` through the RUM SDK's `DD_RUM.addAction`, not through `performance.mark`.
 The harness configures the same RUM fixture in both builds and answers its intake batches without sending them outside the test.
@@ -401,9 +408,16 @@ No verdict reads it: it shows whether the Inbox-open paint renewal ran on an upd
 With `DISPATCH_E2E_THREAD_PAINT_TRACE=1`, the selected-conversation retention row traces each side's browser from its draft step until its first measured update completes, or until the row fails, and attaches `retention-trace-selected.json.gz` and `retention-trace-control.json.gz`.
 Each reply-pair update is traced the same way, from before its write until its measurement ends, as `<update>-trace-selected.json.gz` and `<update>-trace-control.json.gz`.
 Chromium stops recording when its 64 MiB trace buffer fills.
+The traces include V8's sampled JavaScript stacks (`disabled-by-default-v8.cpu_profiler`).
 Each reply-pair update also attaches `<update>-read-timing.json`: for every API read either page starts after the release, Playwright's request timing, the page's own Resource Timing phases (`fetchStart`, `connectStart`, `connectEnd`, `requestStart`, `responseStart`, `responseEnd`, matched by URL and start), the proxy's attribution, the `X-Dispatch-E2E-Process` pin, and how many of the page's fetches were open when the app called it, together with the reads still open when recording began.
 A wait before `requestStart` is the browser's own queue (six connections per origin over HTTP/1.1); a wait after it is the proxy's or the server's.
-No verdict reads the traces or the read timing: they show why a native frame command got no answer, or where a later read spent its time.
+With either `DISPATCH_E2E_THREAD_PAINT_TRACE=1` or `DISPATCH_E2E_THREAD_PAINT_CENSUS=1`, so that a run can keep them without the trace's load, each reply-pair update also attaches `<update>-scroll-census.json` and `<update>-react-commits.json`, and the row copies each build's scripts (`assets/*.js`) and hidden source maps (`source-maps/*.js.map`, where the build's `hiddenSourceMaps` writes them beside `assets/`) into `source-maps/a/` and `source-maps/b/` of its output, so script positions can be named offline.
+The scroll census is recorded on both pages from just before the witness's install until the measurement ends.
+It holds the pane scroller's position and top turn at the install, at every witness read (one per commanded frame) and at the end, every scroll event inside the pane with the turn then at its top, and every `scrollIntoView`, `scrollTo`, `scroll`, `scrollBy` or `scrollTop` write on an element inside the pane with its caller's stack; when the measurement fails, it also holds each side's last witness state.
+The React commit census is recorded on both pages from before the write until the measurement ends, through a React DevTools hook installed before navigation, which production React calls at every commit.
+For each commit it lists the components that rendered or mounted, with their key and id-like props; a component is named by its minified name and the start of its function's source, which the copied source maps name.
+These records, and the trace's sampled stacks, add work to both pages, so a recorded run's timings are evidence of where time goes, not a result.
+No verdict reads the traces, the read timing or the censuses: they show why a native frame command got no answer, where a later read spent its time, what moved the pane and what rendered.
 
 For the old-client rows, `dispatch-e2e-page=b` takes each page and asset from the frozen base, and `dispatch-e2e-api=a` takes its API, sockets and `/auth` from the candidate.
 The spec checks those assignments in the proxy's request and socket records.

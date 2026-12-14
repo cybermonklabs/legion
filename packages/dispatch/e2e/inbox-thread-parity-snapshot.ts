@@ -18,6 +18,7 @@ import { chromium } from "@playwright/test";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 import { PRESS_LIMIT_MS, TIMING_MARK } from "../web/src/lib/timing-contract";
 import type {
+  AnchoredOpenGeometry,
   ConversationInteraction,
   ConversationObservation,
   ConversationReadActivity,
@@ -67,6 +68,7 @@ import { inboxList, inboxPane, inboxRow, selectedRow, selectRow } from "./inbox-
 import type { PairReceiptReading } from "./inbox-thread-pair-observations";
 import type { ParitySeed, ParityThread } from "./inbox-thread-parity-seed";
 import { THREAD_SESSION } from "./inbox-threads";
+import { hasReadingPane } from "./reading-pane";
 import { settledState } from "./settled";
 import { expect } from "./test";
 
@@ -533,6 +535,99 @@ export async function placedThreadSurface(page: Page): Promise<StageCapture> {
     detail: `not settled within ${PLACEMENT_WAIT_MS} ms: ${settled.waiting}`,
   };
   return settled.last === null ? { failure } : { failure, surface: settled.last };
+}
+
+/**
+ * Opens `thread` by a press on its row at the page's width and answers its result once its
+ * placement settles (`placedThreadSurface`), with no completed-result mark, so a layout below the
+ * column's width, where no row is selected by itself, opens it too. From the column's width the
+ * selection is first moved off the row, as `openThreadStages` moves it.
+ */
+export async function openPlacedThread(
+  page: Page,
+  seed: ParitySeed,
+  thread: ParityThread
+): Promise<StageCapture> {
+  if (hasReadingPane(page)) {
+    await expect(selectedRow(page)).toHaveCount(1);
+    // The automatic selection has landed; which row it holds decides only whether to move it first.
+    if ((await selectedRow(page).getAttribute("data-inbox-row")) === thread.row) {
+      // Any settled listed row other than the target serves to leave the selection on.
+      const other = await inboxList(page)
+        .locator(`[data-inbox-row]:not([data-inbox-row="${thread.row}"])`)
+        .first()
+        .getAttribute("data-inbox-row");
+      if (other === null) throw new Error("the Inbox lists no other row to leave the selection on");
+      await selectRow(page, other);
+    }
+  }
+  await watchThreadSurface(page, seed, threadSelector(thread), {
+    row: thread.row,
+    marks: false,
+    document:
+      thread.kind === "document-comment" || thread.kind === "spec-comment" ? "thread" : null,
+  });
+  await selectRow(page, thread.row);
+  return placedThreadSurface(page);
+}
+
+/** Measures where an anchored thread's open stands (`AnchoredOpenGeometry`), read in one frame:
+ *  the pane's scroller, the comment's mark (the spans the document draws for `markId`), the root
+ *  and the first reply drawn unread, each by its rectangle's top and bottom. */
+export async function anchoredOpenGeometry(
+  page: Page,
+  seed: ParitySeed,
+  thread: ParityThread,
+  markId: string,
+  layout: AnchoredOpenGeometry["layout"]
+): Promise<AnchoredOpenGeometry> {
+  const viewport = page.viewportSize();
+  if (viewport === null) throw new Error("the page has no viewport to measure in");
+  // The open's placement has settled and no action has followed, so one frame is the state measured.
+  const measured = await page.evaluate(
+    ({ markId, root, selector }) => {
+      const edges = (rects: DOMRect[]) =>
+        rects.length === 0
+          ? null
+          : {
+              top: Math.round(Math.min(...rects.map((rect) => rect.top)) * 10) / 10,
+              bottom: Math.round(Math.max(...rects.map((rect) => rect.bottom)) * 10) / 10,
+            };
+      const drawn = (element: Element) => {
+        const rect = element.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0 ? [rect] : [];
+      };
+      const pane = document.querySelector('[data-testid="inbox-pane"]');
+      const scroller = pane?.querySelector("[data-inbox-pane-scroller]");
+      const bodies = [...(pane?.querySelectorAll(selector) ?? [])];
+      const turns = [...(pane?.querySelectorAll("[data-inbox-thread-turn]") ?? [])].filter(
+        (turn) => bodies.some((body) => body.contains(turn)) && drawn(turn).length > 0
+      );
+      const rootTurn = turns.find((turn) => turn.getAttribute("data-inbox-thread-turn") === root);
+      const unread = turns.find((turn) => turn.hasAttribute("data-inbox-thread-unread"));
+      const unreadEdges = unread === undefined ? null : edges(drawn(unread));
+      return {
+        scroller: scroller === null || scroller === undefined ? null : edges(drawn(scroller)),
+        mark: edges(
+          [...(pane?.querySelectorAll(`[data-id="${CSS.escape(markId)}"]`) ?? [])].flatMap(drawn)
+        ),
+        root: rootTurn === undefined ? null : edges(drawn(rootTurn)),
+        firstUnread:
+          unreadEdges === null || unread === undefined
+            ? null
+            : { ...unreadEdges, id: unread.getAttribute("data-inbox-thread-turn") ?? "" },
+      };
+    },
+    { markId, root: thread.id, selector: threadSelector(thread) }
+  );
+  const firstUnread =
+    measured.firstUnread === null
+      ? null
+      : {
+          ...measured.firstUnread,
+          id: seed.aliases[measured.firstUnread.id] ?? measured.firstUnread.id,
+        };
+  return { layout, viewport, ...measured, firstUnread };
 }
 
 /** Run at the end of a row, so a candidate failure the row recorded also fails the row. */
@@ -1764,6 +1859,8 @@ const TRACE_CATEGORIES = [
   "input",
   "blink.user_timing",
   "renderer.scheduler",
+  // Sampled JavaScript stacks, which the build's source maps name by function and file.
+  "disabled-by-default-v8.cpu_profiler",
 ];
 // Chromium stops recording when its buffer fills, so a stalled renderer cannot grow a trace past
 // what an artifact set and the Job reading it hold; the read limit only guards a larger stream.
