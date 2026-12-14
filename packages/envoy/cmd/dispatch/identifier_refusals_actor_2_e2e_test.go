@@ -871,11 +871,11 @@ var actorRowRemovalStates = []string{"cold", "listener-answered", "pending-remov
 // accepted on: W has no admission arm for this credential and Verification v8 grants the row no
 // replacement control, so a warning write reaching its stored check is a defect. For a lone-CR
 // form it logs once the case has run what the stack did, as flags and counts that carry no
-// protected value: the removal's status and refusal code, which on W and B is the baseline the
-// missing accepted control leaves; the removal state the request ran in and the states it did
-// not; each listener call's method, whether its path holds a CR, and its status; the DELETE,
-// warning and error log lines; each subscription event and whether its actor is the one sent;
-// the request-key rows, and the row of the case's own key where the request was keyed.
+// protected value: the removal's status and refusal code, which for a control form on W and B is
+// the baseline the missing accepted control leaves; the removal state the request ran in and the
+// states it did not; each listener call's method, whether its path holds a CR, and its status;
+// the DELETE, warning and error log lines; each subscription event and whether its actor is the
+// one sent; the request-key rows, and the row of the case's own key where the request was keyed.
 func (c *actorRowCase) ownSessionRemoval(r actorRowReq, target, pathSession string) identifierBuiltRequest {
 	id := c.entry.ID
 	r.stored = func(t *testing.T, stack *identifierRoleStack, ans httpAnswer) {
@@ -886,7 +886,7 @@ func (c *actorRowCase) ownSessionRemoval(r actorRowReq, target, pathSession stri
 	if !c.isLoneCRForm() {
 		return built
 	}
-	t, stack, form, wantActor, key := c.t, c.stack, c.form, c.actorID, built.IdempotencyKey
+	t, stack, form, wantActor, key, control := c.t, c.stack, c.form, c.actorID, built.IdempotencyKey, c.isControlForm()
 	// No harness hook hands a builder W's not-applicable answer or B's control answer, so the
 	// removal's answer is read off the stack's client for the length of the case.
 	client := stack.DirectHTTP
@@ -910,7 +910,7 @@ func (c *actorRowCase) ownSessionRemoval(r actorRowReq, target, pathSession stri
 	t.Cleanup(func() {
 		client.Transport = prevTransport
 		baseline := ""
-		if stack.Role == "W" || stack.Role == "B" {
+		if control && (stack.Role == "W" || stack.Role == "B") {
 			baseline = " baseline=missing-accepted-control"
 		}
 		t.Logf("capture %s %s/%s answer: seen=%v status=%d code=%q%s", stack.Role, id, form, tee.seen, tee.status, tee.code, baseline)
