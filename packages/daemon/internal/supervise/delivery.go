@@ -368,66 +368,47 @@ type Delivery struct {
 	// promptResulted), so a send refused before then records nothing, and a task the issue
 	// has left is dropped before it. A task of no step's agent — an operator's own, a resume — carries "".
 	Agent plan.AgentID
-	// StartAt is where this task starts the working copy every role of its issue shares before it
-	// is sent: a task of a next change written before the generation's start at the branch ran,
-	// whose start row names the issue's branch and the base the branch moved to
-	// (RequestDeliver.StartAt). Its send asks the runtime to start the working copy there
-	// (Runtime.StartAtBranch) before the adoption and the prompt, under the adoption's hold
-	// (sendPending), and keeps what the runtime answered (StartAt.Started), so a later send of the
-	// task moves nothing again and still says what moved (message). The issue's mark of the
-	// generation's start brackets it (Deps.BranchStarted, Deps.MarkBranchStarted): a send reads
-	// the mark before the start and starts nothing where another task of the generation already
-	// started the working copy, and writes the mark after the start and before the adoption and
-	// the prompt (startSend). The zero value is a task that starts nothing: every other task. It
-	// is the delivery's own column (pending_task_deliveries.start_at), so a restart between the
-	// queue and the send still starts the working copy first.
+	// StartAt is where the role this task goes to starts the working copy every role of its issue
+	// shares, before it changes a file: a task of a next change written before the generation's
+	// start at the branch ran, whose start row names the issue's branch and the base the branch
+	// moved to (RequestDeliver.StartAt). The send carries the command the role runs for it
+	// (workingCopyLine), and changes no working copy itself (amendment R39). The issue's mark of
+	// the generation's start decides which task carries it (Deps.BranchStarted,
+	// Deps.MarkBranchStarted): a send reads the mark before the prompt and carries nothing where
+	// another task of the generation already carried it, and raises the mark once its prompt has
+	// gone (startSend). The zero value is a task that starts nothing: every other task. It is the
+	// delivery's own column (pending_task_deliveries.start_at), so a restart between the queue and
+	// the send still carries the command.
 	StartAt StartAt
 }
 
-// StartAt is a task's start of the working copy at its issue's branch (Delivery.StartAt): the
-// branch and its base (runtime.StartAt), what the runtime answered once the start ran (Started,
-// nil before it has), and whether the owning architect was told that the shim refused it (Told),
-// which a task's start tells once. A Bookmark of "" is no start. Each change of it is a new value
-// with a new Started, so a copy of a delivery never shares a change it did not make.
+// StartAt is where a task's role starts the working copy it shares, at its issue's branch
+// (Delivery.StartAt): the branch and its base (runtime.StartAt). A Bookmark of "" is no start.
 type StartAt struct {
 	runtime.StartAt
-	Started *runtime.StartedAt `json:"started,omitempty"`
-	Told    bool               `json:"told,omitempty"`
 }
 
 // Set is whether s names a start at all.
 func (s StartAt) Set() bool { return s.Bookmark != "" }
 
-// owed is whether a send of the task must still start the working copy: a start the runtime has
-// not answered yet.
-func (s StartAt) owed() bool { return s.Set() && s.Started == nil }
-
-// note is what the task is sent behind once its start ran (startedNote), "" before.
-func (s StartAt) note() string {
-	if s.Started == nil {
+// workingCopyLine is the line a task opens with where its role makes or starts its working copy
+// before it changes a file, and "" for a task that needs neither: the one command the role runs,
+// `legion working-copy` (cmd/legion's working-copy). start says whether the task starts the issue's
+// own working copy at the branch of a next change, which the issue's mark decides at the send
+// (startSend); a task on a branch of its own (Delivery.Branch) carries the command that makes that
+// branch's working copy beside the issue's, at every send, since the copy may not be there yet.
+// A task of no phase carries neither: it hands its role no work in a working copy.
+func workingCopyLine(d Delivery, start bool) string {
+	switch {
+	case d.Phase == "":
 		return ""
+	case start:
+		return fmt.Sprintf("Start your working copy at this change's branch before you change a file: `legion working-copy --branch %s --base %s --merged-head %s`.\n\n",
+			d.StartAt.Bookmark, d.StartAt.Base, d.StartAt.MergedHead)
+	case d.Branch != "":
+		return fmt.Sprintf("Make this task's working copy before you change a file: `legion working-copy --branch %s`.\n\n", d.Branch)
 	}
-	return startedNote(s.StartAt, *s.Started)
-}
-
-// startedNote is the sentences a task starts with once the runtime started its working copy at
-// the branch at names: that the working copy moved, from which commit to which, and, where
-// origin's base holds commits the branch does not, that the role merges the base forward first.
-// A start that moved nothing and finds the branch level with its base says nothing.
-func startedNote(at runtime.StartAt, started runtime.StartedAt) string {
-	var sentences []string
-	if started.Moved {
-		sentences = append(sentences, fmt.Sprintf("Legion moved your working copy from commit %s to %s, the head of %s after the merge.",
-			started.From, started.At, at.Bookmark))
-	}
-	if started.BehindBase {
-		sentences = append(sentences, fmt.Sprintf("Branch %s on origin holds commits that %s does not hold.", at.Base, at.Bookmark),
-			fmt.Sprintf("Merge %s into %s before you start this task.", at.Base, at.Bookmark))
-	}
-	if len(sentences) == 0 {
-		return ""
-	}
-	return strings.Join(sentences, " ") + "\n\n"
+	return ""
 }
 
 // BranchOf is the GitHub branch this delivery works on, for the issue keyed issue: d.Branch when
@@ -584,10 +565,11 @@ type sentences struct{ abandoned, ended bool }
 // sentence last of all (ProviderErrorNote), so the agent reads what the provider did and then the
 // task; each of these says something the others do not.
 //
-// In front of all of them goes what the start of the working copy at the issue's branch did, once
-// it ran (Delivery.StartAt, startedNote): the agent reads where its working copy stands now before
-// what became of its earlier work. The send that ran the start puts the same sentences in front of
-// the prompt it composed before the start (startSend), so every send of the task carries them.
+// In front of all of them goes the command the role runs to make this task's working copy
+// (workingCopyLine), where the task works a branch of its own: the role reads what to make before
+// what became of its earlier work. The command that starts the issue's own working copy at the
+// branch of a next change goes in the same place, put there by the send that decides it carries
+// one (startSend).
 //
 // The daemon's own delivery of a relaunch's record (Delivery.Relaunch, queueRelaunch) has no task:
 // its text is the record's sentence alone (RelaunchSentence), composed from the record as it
@@ -668,7 +650,7 @@ func (d Delivery) message(c Claim) (string, sentences) {
 	if d.ProviderErrorNote != "" {
 		prefix += d.ProviderErrorNote + "\n\n"
 	}
-	return d.StartAt.note() + prefix + text, carried
+	return workingCopyLine(d, false) + prefix + text, carried
 }
 
 // HashBootToken is the one hash a boot token is stored and looked up by. A launch mints the token
