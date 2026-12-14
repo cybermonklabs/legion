@@ -32,7 +32,9 @@ func startHoldListener(t *testing.T, uri, machine, instance string, held bool) *
 }
 
 // sessionPutter writes a session's entry naming a machine through the test's own session registry,
-// as a registration through that machine's listener writes it, with no consumer call.
+// as a registration through that machine's listener writes it, with no consumer call. It opens the
+// session bucket, so the test's first listener must have started, which provisions the server
+// (listenertest.Provision).
 func sessionPutter(t *testing.T, publisher *bus.Client) func(sessionID, machine, epoch string) {
 	t.Helper()
 	registrar, err := session.OpenSessionRegistry(t.Context(), publisher.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)))
@@ -160,8 +162,8 @@ func TestEveryNewRelayIdentityHonorsAnArmedStartHold(t *testing.T) {
 		unarmed  = "ses_start_hold_unarmed"
 	)
 	publisher := connectPublisher(t, uri)
-	put := sessionPutter(t, publisher)
 	a := startHoldListener(t, uri, machine, instance, true)
+	put := sessionPutter(t, publisher)
 	control := a.Control
 	standIns := map[string]*listenertest.StandIn{}
 	for _, sessionID := range []string{gained, ending, absent, finished, replaced, unarmed} {
@@ -392,8 +394,8 @@ func TestTheObservationStartHoldPersistsUntilRelayShutdown(t *testing.T) {
 	const machine, oldInstance, newInstance = "start-hold-persists", "start-hold-persists-old", "start-hold-persists-new"
 	const held, late = "ses_start_hold_persists", "ses_start_hold_persists_late"
 	publisher := connectPublisher(t, uri)
-	put := sessionPutter(t, publisher)
 	old := startHoldListener(t, uri, machine, oldInstance, false)
+	put := sessionPutter(t, publisher)
 	heldIn := listenertest.StartStandIn(t, testnats.Connect(t, uri), held, listenertest.Done)
 	listenertest.StartStandIn(t, testnats.Connect(t, uri), late, listenertest.Done)
 	oldProcess, _ := awaitLogRecords(t, old, relayEventBind, nil, 1)[0]["process_id"].(string)
