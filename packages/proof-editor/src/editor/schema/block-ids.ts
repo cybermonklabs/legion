@@ -19,6 +19,7 @@
  * and a document loaded from the server carries whatever ids the server gave it.
  * The headless engine stamps everything `parseMarkdown` produces (`withBlockIds`).
  */
+import { uuidV4 } from "@legion/contracts/ids";
 import type { Ctx } from "@milkdown/kit/ctx";
 import type {
   DOMOutputSpec,
@@ -48,7 +49,6 @@ import {
 import { codeBlockSchemaExt } from "proof-sdk-upstream/src/editor/schema/code-block-ext";
 import { frontmatterSchema } from "proof-sdk-upstream/src/editor/schema/frontmatter";
 import { withDomAttributes } from "./dom-attributes";
-import { uuidV4 } from "./uuid";
 
 export const BLOCK_ID_ATTR = "blockId";
 export const BLOCK_ID_DOM_ATTR = "data-block-id";
