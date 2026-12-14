@@ -149,6 +149,7 @@ function recordingReply(): {
   return {
     reply: async (target, result) => {
       replies.push({ target, result })
+      return undefined
     },
     replies,
   }
@@ -1170,6 +1171,7 @@ test("a returned command frame after a restart records the take of Codex's refus
       },
       reply: async (target, result, from) => {
         posted.push({ recipient: from, messageId: target.id, result })
+        return undefined
       },
       stderr: (line) => {
         stderr.push(line)

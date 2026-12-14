@@ -131,6 +131,13 @@ func playScript(spec string, msg fakeClaudeInput, emit func(any), released func(
 			}
 		case "waitinterrupt":
 			input, err := read()
+			// A stop cancels a frame Claude Code has reported no state of before its interrupt; a
+			// script that waits for the interrupt answers such a cancel false, and runs on.
+			for err == nil && input.Type == "control_request" && input.Request.Subtype == "cancel_async_message" {
+				emit(map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success",
+					"request_id": input.RequestID, "response": map[string]any{"cancelled": false}}})
+				input, err = read()
+			}
 			if err != nil || !input.isInterrupt() {
 				return false
 			}
@@ -1167,7 +1174,9 @@ func TestAStopWhileAFrameWithNoStateIsUndecidedIsAnsweredAsBefore(t *testing.T) 
 	r.reported(held, heldCall{method: "Attempt", attempt: gAttempt, reason: HeldBehindUndecided})
 	g.undecidedAnswer("g")
 	stop := r.requestStop("stop", turn)
-	r.waitInterrupts(1)
+	// The stop cancels the frame, which Claude Code reports nothing of, before its interrupt; the
+	// frozen Claude Code reads that cancel first, and answers it false once thawed.
+	r.waitFor("Claude Code to read the stop's cancel", func() bool { return strings.Contains(r.recorded(), "cancel_async_message") })
 	clock.advance(turnStopTimeout)
 	stop.stopAnswer("stop", "not_taken")
 	g.noAnswer()
@@ -1314,28 +1323,32 @@ func TestAMarkedLineBehindAFrameWithNoStateIsAnsweredUndecidedAndHandedOverOnce(
 
 // A stop of the frame's turn withdraws the person's Sends G and H, held behind it and answered
 // undecided, as it withdraws any person's Send it captured queued: its answer names both, and
-// neither reaches Claude Code. Their client holds each until a settled or refused line, so once
-// the withdrawn record of each is durable, after the stop's answer, the receipts connection gets
-// one refused line of each, its first refusal, with the withdrawal's reason: claude-envoy ends a
-// hold on such a line (legion-inbox.ts, receiptLine), and its next offer of the Send is answered
-// withdrawn. The agent's message A is no Send a stop withdraws, and is handed over once the turn
-// ends. Acknowledged, no line is sent again, by this bridge or the next.
+// neither reaches Claude Code. The journal holds their saved frames, so the stop answers only once
+// their withdrawn records are durable (DR3 1); then the receipts connection gets one refused line
+// of each, its first refusal, with the withdrawal's reason, since their client holds each until a
+// settled or refused line: claude-envoy ends a hold on such a line (legion-inbox.ts, receiptLine),
+// and its next offer of the Send is answered withdrawn. The agent's message A is no Send a stop
+// withdraws, and is handed over once the turn ends. Acknowledged, no line is sent again, by this
+// bridge or the next.
 func TestAStopEndsTheHoldOfMarkedSendsHeldBehindAFrameWithNoState(t *testing.T) {
 	held, clock, files := &fakeHeld{}, &advanceClock{}, &journalFiles{}
 	c := heldBehindFrozen(t, held, clock, files)
 	receipts := c.r.receiptClient("receipts")
 	stop := c.r.requestStop("stop", c.turn)
-	c.r.waitInterrupts(1)
+	// The stop cancels the frame, which Claude Code reports nothing of, before its interrupt; the
+	// frozen Claude Code reads that cancel first, answers it false once thawed, and runs the frame.
+	c.r.waitFor("Claude Code to read the stop's cancel", func() bool { return strings.Contains(c.r.recorded(), "cancel_async_message") })
 	files.holdSyncs(t)
 	c.r.release("thaw")
 	gUUID, hUUID := c.g["uuid"].(string), c.h["uuid"].(string)
 	withdrawn := heldSyncOf(t, c.r, files, JournalWithdrawn, gUUID)
-	stop.stopAnswer("stop", "stopped", "dispatch-g", "dispatch-h")
+	stop.noAnswer()
 	reason := "withdrawn by a stop of turn " + c.turn
 	receipts.receipt(JournalAckSettled, "frozen", dispatchUUID, 0)
 	receipts.noAnswer()
 	withdrawn.free()
 	freeHeldSyncs(files)
+	stop.stopAnswer("stop", "stopped", "dispatch-g", "dispatch-h")
 	for _, line := range []JournalAttempt{{ID: "g", UUID: gUUID}, {ID: "h", UUID: hUUID}} {
 		if got := receipts.receipt(JournalAckRefused, line.ID, line.UUID, 1); got.Error != reason {
 			t.Fatalf("the refused line of %s says %q, want the withdrawal's reason %q", line.ID, got.Error, reason)

@@ -1,0 +1,625 @@
+package claudebridge
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+// The frames of the stop-and-cancel rows: E starts the bridge's turn, F is handed over as its next
+// step, G waits in the bridge's queue at the stop, and N comes after it. No two share the prefix
+// that makes UUIDs attempts of one message (heldAttemptOf).
+const (
+	cancelE = "1e1e1e1e-1e1e-4e1e-8e1e-1e1e1e1e1e1e"
+	cancelF = "2f2f2f2f-2f2f-4f2f-8f2f-2f2f2f2f2f2f"
+	cancelG = "3a3a3a3a-3a3a-4a3a-8a3a-3a3a3a3a3a3a"
+	cancelN = "4b4b4b4b-4b4b-4b4b-8b4b-4b4b4b4b4b4b"
+)
+
+// playCancelScript plays a turn as playScript does, with three steps more about msg, the frame it
+// read: cancel:<true|false|hold> reads the next input, which must be a cancel_async_message naming
+// msg's UUID, and answers it as Claude Code 2.1.310 and 2.1.311 do, true with that frame's
+// cancelled state written first, false alone, or holds it unanswered; answercancel answers the
+// cancel held so, true; and aborted[:self] writes the result of a turn an interrupt aborted, which
+// lists no input, or msg's alone (stop run 20261214T190555Z-18a14f8f0078-2321).
+func playCancelScript(spec string, msg fakeClaudeInput, emit func(any), released func(string), read func() (fakeClaudeInput, error)) bool {
+	held := ""
+	answer := func(id string, cancelled bool) {
+		if cancelled {
+			emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "cancelled"})
+		}
+		emit(map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success", "request_id": id,
+			"response": map[string]any{"cancelled": cancelled}}})
+	}
+	for _, step := range strings.Split(spec, ",") {
+		name, arg, _ := strings.Cut(step, ":")
+		switch name {
+		case "cancel":
+			input, err := read()
+			if err != nil || input.Type != "control_request" || input.Request.Subtype != "cancel_async_message" || input.Request.MessageUUID != msg.UUID {
+				_ = fakeRecord(fmt.Sprintf("expected a cancel_async_message of %s, read %+v (%v)", msg.UUID, input, err))
+				return false
+			}
+			switch arg {
+			case "hold":
+				held = input.RequestID
+			case "true", "false":
+				answer(input.RequestID, arg == "true")
+			default:
+				return false
+			}
+		case "answercancel":
+			answer(held, true)
+		case "aborted":
+			line := map[string]any{"type": "result", "subtype": "error_during_execution", "is_error": true,
+				"terminal_reason": "aborted_streaming", "num_turns": 2}
+			if arg == "self" {
+				line["user_message_uuids"] = []string{msg.UUID}
+			}
+			emit(line)
+		default:
+			if !playScript(step, msg, emit, released, read) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// cancelRig runs a bridge over the fake Claude Code on clock, with configure, where set, changing
+// its Config.
+func cancelRig(t *testing.T, clock Clock, configure func(*Config)) *rig {
+	t.Helper()
+	return startRigWith(t, readAhead, clock, configure, "-p", "--resume", sessionID)
+}
+
+// queueBehindOwnTurn starts the bridge's turn with E and has f handed over as that turn's next
+// step; f's script tells what Claude Code does with it, and has a line:F-queued step. It answers
+// the turns watch, the bridge's turn, and f's connection once the bridge has read up to that step.
+func queueBehindOwnTurn(t *testing.T, r *rig, f map[string]any) (*inboxClient, string, *inboxClient) {
+	t.Helper()
+	w := r.idleWatch()
+	e := r.dialInbox()
+	e.writeLine(marked("e", cancelE, "script queued,started,init,echo,assistant,gate:e-result,result:self:1,completed"))
+	turn := w.turnState("watch", true)
+	fc := r.dialInbox()
+	fc.writeLine(f)
+	r.logged(fmt.Sprintf("Envoy delivery %s waits for the next step", f["id"]))
+	r.release("e-result")
+	if got := e.answer(); got != (InboxAnswer{ID: "e", OK: true}) {
+		t.Fatalf("E got %+v, want taken", got)
+	}
+	r.logged(notJSONLogged("F-queued"))
+	return w, turn, fc
+}
+
+// cancelledBeforeInterrupt fails t unless Claude Code read a cancel_async_message naming uuid
+// before the stop's interrupt.
+func cancelledBeforeInterrupt(t *testing.T, r *rig, uuid string) {
+	t.Helper()
+	recorded := r.recorded()
+	cancel := strings.Index(recorded, `"message_uuid":"`+uuid+`"`)
+	interrupt := strings.Index(recorded, `"subtype":"interrupt"`)
+	if cancel < 0 || interrupt < 0 || cancel > interrupt {
+		t.Fatalf("Claude Code read the stop's interrupt with no cancel_async_message of %s before it:\n%s", uuid, claudeRead(recorded))
+	}
+}
+
+// noCancel fails t where Claude Code read any cancel_async_message.
+func noCancel(t *testing.T, r *rig) {
+	t.Helper()
+	if read := claudeRead(r.recorded()); strings.Contains(read, "cancel_async_message") {
+		t.Fatalf("Claude Code read a cancel_async_message:\n%s", read)
+	}
+}
+
+// runsNext delivers N, which must start a turn at once, with no wait behind F, and be taken.
+func runsNext(t *testing.T, r *rig) {
+	t.Helper()
+	n := r.dialInbox()
+	n.writeLine(marked("n", cancelN, sendScript))
+	if got := n.answer(); got != (InboxAnswer{ID: "n", OK: true}) {
+		t.Fatalf("N got %+v, want taken", got)
+	}
+	if !strings.Contains(r.log.String(), "Envoy delivery n starts a turn") {
+		t.Fatalf("N did not start a turn at once; the bridge logged:\n%s", r.log)
+	}
+}
+
+// A Send F the bridge handed over, which Claude Code holds queued behind a turn of its own, as run
+// 20261214T190555Z-18a14f8f0078-2321 recorded it: the stop writes cancel_async_message for F
+// before its interrupt, Claude Code removes F unrun, and the stop withdraws F and names it beside
+// G, which it captured. F's line is answered withdrawn once, the journal holds F withdrawn, F is
+// never written again, and N, which comes after the stop, starts a turn at once: nothing holds it
+// behind F.
+func TestAStopCancelsASendClaudeCodeHoldsQueued(t *testing.T) {
+	const script = "cancelscript queued,init,line:F-queued,cancel:true,waitinterrupt,aborted"
+	for _, row := range []struct {
+		name         string
+		f, g         map[string]any
+		fUUID        string
+		fID, gID     string
+		fMsg, gMsg   string
+		gWrittenUUID string
+	}{
+		{name: "marked lines", f: marked("f", cancelF, script), g: marked("g", cancelG, "say must not run"),
+			fUUID: cancelF, fID: "f", gID: "g", fMsg: "dispatch-f", gMsg: "dispatch-g", gWrittenUUID: cancelG},
+		{name: "claude-envoy 7.3.0 lines", f: releasedSendLine(releasedCardMessage, script), g: releasedSendLine("dispatch-g", "say must not run"),
+			fUUID: heldTag(releasedCardMessage), fID: releasedCardMessage, gID: "dispatch-g", fMsg: releasedCardMessage, gMsg: "dispatch-g",
+			gWrittenUUID: heldTag("dispatch-g")},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := cancelRig(t, &stopClock{}, nil)
+			w, turn, fc := queueBehindOwnTurn(t, r, row.f)
+			g := r.dialInbox()
+			g.writeLine(row.g)
+			r.logged("Envoy delivery " + row.gID + " waits for the next step")
+			stop := r.requestStop("stop", turn)
+			r.waitInterrupts(1)
+			cancelledBeforeInterrupt(t, r, row.fUUID)
+			stop.stopAnswerNaming("stop", "stopped", row.fMsg, row.gMsg)
+			withdrawn := "withdrawn by a stop of turn " + turn
+			fc.deliveryAnswer(row.fID, withdrawn, "withdrawn")
+			g.deliveryAnswer(row.gID, withdrawn, "withdrawn")
+			if r.journalHolds(JournalWithdrawn, row.fUUID) == nil {
+				t.Fatalf("the journal holds no withdrawal of F:\n%+v", r.journal())
+			}
+			w.turnState("watch", false)
+			runsNext(t, r)
+			if f, g := r.writes(row.fUUID), r.writes(row.gWrittenUUID); f != 1 || g != 0 {
+				t.Fatalf("the bridge wrote F %d times and G %d times, want once and never:\n%s", f, g, claudeRead(r.recorded()))
+			}
+		})
+	}
+}
+
+// Claude Code answers the cancel false, as it does for an input it has taken off its queue for a
+// turn but not yet reported started: F stays the stop's until Claude Code reports it started, and
+// then its own evidence decides it. The stop names only G, F runs after the stopped turn, its echo
+// takes it, and N waits behind F until F's turn ends.
+func TestASendClaudeCodeStartsAfterTheStopsCancelStaysWithItsEvidence(t *testing.T) {
+	r := cancelRig(t, &stopClock{}, nil)
+	_, turn, fc := queueBehindOwnTurn(t, r, marked("f", cancelF,
+		"cancelscript queued,init,line:F-queued,cancel:false,waitinterrupt,aborted,started,init,echo,assistant,gate:f-result,result:self:1,completed"))
+	g := r.dialInbox()
+	g.writeLine(marked("g", cancelG, "say must not run"))
+	r.logged("Envoy delivery g waits for the next step")
+	stop := r.requestStop("stop", turn)
+	r.waitInterrupts(1)
+	cancelledBeforeInterrupt(t, r, cancelF)
+	stop.stopAnswer("stop", "stopped", "dispatch-g")
+	g.deliveryAnswer("g", "withdrawn by a stop of turn "+turn, "withdrawn")
+	if got := fc.answer(); got != (InboxAnswer{ID: "f", OK: true}) {
+		t.Fatalf("F got %+v, want taken by its echo", got)
+	}
+	n := r.dialInbox()
+	n.writeLine(marked("n", cancelN, sendScript))
+	r.logged("Envoy delivery n waits")
+	n.noAnswer()
+	if got := r.writes(cancelN); got != 0 {
+		t.Fatalf("the bridge wrote N before F's turn ended:\n%s", claudeRead(r.recorded()))
+	}
+	r.release("f-result")
+	if got := n.answer(); got != (InboxAnswer{ID: "n", OK: true}) {
+		t.Fatalf("N got %+v, want taken", got)
+	}
+	writtenInOrder(t, r, cancelF, cancelN)
+}
+
+// Claude Code answers the cancel only after the stop's bound: the stop is answered then, naming G
+// alone, and F holds N. G, which the stop captured, waits behind F once the stopped turn ends with
+// F unstarted, so its line is answered undecided, and its withdrawal reaches its client as a
+// refused line on the receipts connection. The late answer that Claude Code removed F still
+// withdraws F: its line is answered withdrawn, a claude-envoy 7.3.0 Send's withdrawal is posted to
+// Dispatch, since no stop's answer named it, and N then starts a turn at once.
+func TestACancelAnsweredAfterTheStopsBoundStillWithdrawsTheSend(t *testing.T) {
+	const script = "cancelscript queued,init,line:F-queued,cancel:hold,waitinterrupt,aborted,gate:late-cancel,answercancel"
+	for _, legacy := range []bool{false, true} {
+		t.Run(map[bool]string{false: "marked line", true: "claude-envoy 7.3.0 line"}[legacy], func(t *testing.T) {
+			held, clock := &fakeHeld{}, &stopClock{}
+			r := cancelRig(t, clock, func(cfg *Config) { cfg.Held = held })
+			f, fUUID, fID := marked("f", cancelF, script), cancelF, "f"
+			if legacy {
+				f, fUUID, fID = releasedSendLine(releasedCardMessage, script), heldTag(releasedCardMessage), releasedCardMessage
+			}
+			_, turn, fc := queueBehindOwnTurn(t, r, f)
+			receipts := r.receiptClient("receipts")
+			g := r.dialInbox()
+			g.writeLine(marked("g", cancelG, "say must not run"))
+			r.logged("Envoy delivery g waits for the next step")
+			stop := r.requestStop("stop", turn)
+			r.waitInterrupts(1)
+			cancelledBeforeInterrupt(t, r, fUUID)
+			r.logged("waits for what Claude Code does with the frames it cancelled")
+			g.undecidedAnswer("g")
+			stop.noAnswer()
+			clock.raise(turnStopTimeout)
+			stop.stopAnswer("stop", "stopped", "dispatch-g")
+			withdrawn := "withdrawn by a stop of turn " + turn
+			if got := receipts.receipt(JournalAckRefused, "g", cancelG, 1); got.Error != withdrawn {
+				t.Fatalf("G's refused line says %q, want the withdrawal's reason %q", got.Error, withdrawn)
+			}
+			fc.noAnswer()
+			r.release("late-cancel")
+			fc.deliveryAnswer(fID, withdrawn, "withdrawn")
+			if legacy {
+				r.reported(held, heldCall{method: "WithdrawalReply", message: releasedCardMessage, why: withdrawn})
+			}
+			runsNext(t, r)
+			if n := r.writes(fUUID); n != 1 {
+				t.Fatalf("the bridge wrote F %d times, want once:\n%s", n, claudeRead(r.recorded()))
+			}
+			if !legacy && slices.ContainsFunc(held.taken(), func(c heldCall) bool { return c.method == "WithdrawalReply" }) {
+				t.Fatalf("the bridge posted a withdrawal of a marked line, whose plugin keeps its own:\n%s", heldCallsString(held.taken()))
+			}
+		})
+	}
+}
+
+// F, a person's Send Claude Code removed at the stop's cancel, whose withdrawal record is not
+// durable within the stop's bound: the stop is answered without F, and F stays owned, in no queue,
+// with N, which comes after, held behind it. Once the journal holds the withdrawal, whether its
+// sync completes late or fails once and the journal records it again, F is withdrawn, unnamed: its
+// line is answered withdrawn, and a claude-envoy 7.3.0 Send's withdrawal, which no stop's answer
+// told Dispatch, is posted to it, while a marked line's plugin posts its own. F is never written
+// again, and N then runs (DR3 1).
+func TestACancelledSendWhoseRecordMissesTheStopsBoundIsWithdrawnLater(t *testing.T) {
+	const script = "cancelscript queued,init,line:F-queued,cancel:true,waitinterrupt,aborted"
+	for _, legacy := range []bool{false, true} {
+		for _, late := range []bool{true, false} {
+			name := map[bool]string{false: "marked line", true: "claude-envoy 7.3.0 line"}[legacy] + ", " +
+				map[bool]string{false: "the sync fails once", true: "the sync completes late"}[late]
+			t.Run(name, func(t *testing.T) {
+				held, files, clock := &fakeHeld{}, &journalFiles{}, &stopClock{}
+				files.holdSyncs(t)
+				holding(files, false)
+				r := heldRig(t, held, files, clock, nil, nil)
+				f, fUUID, fID, _ := cancelledSend(legacy, script)
+				_, turn, fc := queueBehindOwnTurn(t, r, f)
+				holding(files, true)
+				stop := r.requestStop("stop", turn)
+				r.waitInterrupts(1)
+				cancelledBeforeInterrupt(t, r, fUUID)
+				withdrawal := heldSyncOf(t, r, files, JournalWithdrawn, fUUID)
+				stop.noAnswer()
+				clock.raise(turnStopTimeout)
+				stop.stopAnswer("stop", "stopped")
+				fc.noAnswer()
+				n := r.dialInbox()
+				n.writeLine(marked("n", cancelN, sendScript))
+				r.logged("Envoy delivery n waits")
+				n.noAnswer()
+				files.mu.Lock()
+				files.hold = false
+				if !late {
+					files.failSync = errors.New("the disk refused the sync")
+				}
+				files.mu.Unlock()
+				withdrawal.free()
+				freeHeldSyncs(files)
+				if !late {
+					r.logged("the journal cannot record its withdrawal")
+					fc.noAnswer()
+					clock.raise(turnStopTimeout + rereadDelay)
+				}
+				withdrawn := "withdrawn by a stop of turn " + turn
+				fc.deliveryAnswer(fID, withdrawn, "withdrawn")
+				if legacy {
+					r.reported(held, heldCall{method: "WithdrawalReply", message: releasedCardMessage, why: withdrawn})
+				}
+				if got := n.answer(); got != (InboxAnswer{ID: "n", OK: true}) {
+					t.Fatalf("N got %+v, want taken once F's withdrawal was durable", got)
+				}
+				if n := r.writes(fUUID); n != 1 {
+					t.Fatalf("the bridge wrote F %d times, want once:\n%s", n, claudeRead(r.recorded()))
+				}
+				if !legacy && slices.ContainsFunc(held.taken(), func(c heldCall) bool { return c.method == "WithdrawalReply" }) {
+					t.Fatalf("the bridge posted a withdrawal of a marked line, whose plugin keeps its own:\n%s", heldCallsString(held.taken()))
+				}
+			})
+		}
+	}
+}
+
+// DR3 (1): the stop names F, a person's Send Claude Code removed at its cancel, and answers F's
+// line, only once the journal holds F's withdrawal durable, for a marked line and for claude-envoy
+// 7.3.0's alike; its target of F is durable before that. Killed while the withdrawal's sync waits,
+// the bridge has answered neither, and the restart, finding the stop's target of F, does not hand F
+// over. Killed once the record is durable, the stop has named F, and the restart does not hand F
+// over either. A stop that named F first would claim a withdrawal a crash can lose.
+func TestAStopNamesACancelledSendOnlyOnceItsWithdrawalIsDurable(t *testing.T) {
+	const script = "cancelscript queued,init,line:F-queued,cancel:true,waitinterrupt,aborted"
+	for _, legacy := range []bool{false, true} {
+		for _, durable := range []bool{false, true} {
+			name := map[bool]string{false: "marked line", true: "claude-envoy 7.3.0 line"}[legacy] + ", " +
+				map[bool]string{false: "killed before the record is durable", true: "killed once it is durable"}[durable]
+			t.Run(name, func(t *testing.T) {
+				files := &journalFiles{}
+				files.holdSyncs(t)
+				holding(files, false)
+				r := heldRig(t, &fakeHeld{}, files, &stopClock{}, nil, nil)
+				f, fUUID, fID, fMessage := cancelledSend(legacy, script)
+				_, turn, fc := queueBehindOwnTurn(t, r, f)
+				holding(files, true)
+				stop := r.requestStop("stop", turn)
+				r.waitInterrupts(1)
+				cancelledBeforeInterrupt(t, r, fUUID)
+				withdrawal := heldSyncOf(t, r, files, JournalWithdrawn, fUUID)
+				if r.journalHolds(JournalStopTarget, fUUID) == nil {
+					t.Fatalf("the journal holds no target of F while its withdrawal waits:\n%+v", r.journal())
+				}
+				stop.noAnswer()
+				fc.noAnswer()
+				var cut []journalHeld
+				if durable {
+					holding(files, false)
+					withdrawal.free()
+					stop.stopAnswer("stop", "stopped", fMessage)
+					fc.deliveryAnswer(fID, "withdrawn by a stop of turn "+turn, "withdrawn")
+				} else {
+					cut = append(cut, withdrawal)
+				}
+				again := r.crashed(files, nil, nil, cut...)
+				restartDecides(t, again, fUUID)
+			})
+		}
+	}
+}
+
+// (B) A stop pressed while Claude Code runs F's own turn, before the model answers: Claude Code
+// answers the interrupt, echoes F, which takes it, and ends the turn aborted, as
+// testdata/interrupt-at-init.jsonl records, so nothing of the turn reaches the capture or the
+// journal's output. The stop holds its target of F durable before its answer, so a restart whose
+// restored transcript holds nothing of F, as after a crash that lost Claude Code's unflushed row,
+// does not hand F over again, though the capture witnessed no model response after F.
+func TestARestartDoesNotReplayASendWhoseTurnAStopInterrupted(t *testing.T) {
+	files := &journalFiles{}
+	r := cancelRig(t, &stopClock{}, func(cfg *Config) { cfg.journalFile = files.open })
+	w := r.idleWatch()
+	fc := r.dialInbox()
+	fc.writeLine(marked("f", cancelF, "cancelscript queued,started,init,line:F-started,waitinterrupt,echo,aborted:self"))
+	turn := w.turnState("watch", true)
+	r.logged(notJSONLogged("F-started"))
+	stop := r.requestStop("stop", turn)
+	r.waitInterrupts(1)
+	stop.stopAnswer("stop", "stopped")
+	if got := fc.answer(); got != (InboxAnswer{ID: "f", OK: true}) {
+		t.Fatalf("F got %+v, want taken by its echo", got)
+	}
+	noCancel(t, r)
+	journal := r.journal()
+	restartDecides(t, r.crashed(files, nil, nil), cancelF)
+	if !slices.ContainsFunc(journal, func(record JournalRecord) bool { return record.Kind == JournalStopTarget && record.UUID == cancelF }) {
+		t.Fatalf("the stop answered with no target of F in the journal:\n%+v", journal)
+	}
+}
+
+// (C) A stopped step's frame that Claude Code wrote without its echo, which the transcript's read
+// after the stop's result finds: the stop answers it taken only once its take record is durable,
+// as every taken answer is, so no restart can find it owed with no take. The stop itself is
+// answered meanwhile.
+func TestAStopsTakeFromTheTranscriptWaitsForItsRecord(t *testing.T) {
+	files := &journalFiles{}
+	files.holdSyncs(t)
+	holding(files, false)
+	r := journalRig(t, files, &stopClock{}, readAhead, nil, "-p", "--resume", sessionID)
+	w := r.idleWatch()
+	fc := r.dialInbox()
+	fc.writeLine(InboxDelivery{ID: "f", UUID: cancelF, Message: "dispatch-f", Content: "cancelscript init,row,line:F-row,waitinterrupt,aborted"})
+	turn := w.turnState("watch", true)
+	r.logged(notJSONLogged("F-row"))
+	holding(files, true)
+	stop := r.requestStop("stop", turn)
+	r.waitInterrupts(1)
+	take := heldSyncWithin(t, r, files, JournalTake, cancelF)
+	r.logged("Envoy delivery f is in the native transcript, so Claude Code took it before stop stop")
+	stop.stopAnswer("stop", "stopped")
+	fc.noAnswer()
+	take.free()
+	if got := fc.answer(); got != (InboxAnswer{ID: "f", OK: true}) {
+		t.Fatalf("F got %+v, want taken once its take record was durable", got)
+	}
+}
+
+// (C) The same outside a stop: a Claude Code that reports no lifecycle states ends F's step without
+// its echo, and the transcript's read after that end finds F's row. F is answered taken only once
+// its take record is durable.
+func TestATakeFromTheTranscriptWaitsForItsRecord(t *testing.T) {
+	files := &journalFiles{}
+	files.holdSyncs(t)
+	r := journalRig(t, files, nil, readAhead, nil, "-p", "--resume", sessionID)
+	journalStarts(t, files)
+	inbox := r.dialInbox()
+	inbox.writeLine(InboxDelivery{ID: "f", UUID: cancelF, Message: "dispatch-f", Content: "script init,row,assistant,result:other:1"})
+	take := heldSyncWithin(t, r, files, JournalTake, cancelF)
+	r.logged("Envoy delivery f is in the native transcript, so Claude Code took it")
+	inbox.noAnswer()
+	take.free()
+	if got := inbox.answer(); got != (InboxAnswer{ID: "f", OK: true}) {
+		t.Fatalf("F got %+v, want taken once its take record was durable", got)
+	}
+}
+
+// cancelledSend is the line of a person's Send F with script, a marked line or, where legacy,
+// claude-envoy 7.3.0's: the line, the UUID the bridge writes F under, the line's wire id, and F's
+// Dispatch message.
+func cancelledSend(legacy bool, script string) (map[string]any, string, string, string) {
+	if legacy {
+		return releasedSendLine(releasedCardMessage, script), heldTag(releasedCardMessage), releasedCardMessage, releasedCardMessage
+	}
+	return marked("f", cancelF, script), cancelF, "f", "dispatch-f"
+}
+
+// holding sets whether files holds each later sync.
+func holding(files *journalFiles, hold bool) {
+	files.mu.Lock()
+	files.hold = hold
+	files.mu.Unlock()
+}
+
+// heldSyncWithin frees each sync files holds until one whose batch leaves the journal holding a
+// record of kind for uuid, and answers that one, held; it fails t where none comes within five
+// seconds, so a head that never writes the record fails at once rather than at the deadline.
+func heldSyncWithin(t *testing.T, r *rig, files *journalFiles, kind JournalKind, uuid string) journalHeld {
+	t.Helper()
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case h := <-files.held:
+			if r.journalHolds(kind, uuid) != nil {
+				return h
+			}
+			h.free()
+		case <-deadline:
+			t.Fatalf("waited 5s for a sync of a %s record of %s; the bridge logged:\n%s", kind, uuid, r.log)
+		}
+	}
+}
+
+// restartDecides fails t unless the restarted bridge again decides the attempt uuid and never
+// writes it to Claude Code.
+func restartDecides(t *testing.T, again *rig, uuid string) {
+	t.Helper()
+	within(t, again, "the restart to decide attempt "+uuid, func() bool {
+		return strings.Contains(again.log.String(), "the restart") && strings.Contains(again.log.String(), "attempt "+uuid)
+	})
+	again.quiet()
+	if n := again.writes(uuid); n != 0 {
+		t.Fatalf("after the restart the bridge wrote %s %d times, want never; it logged:\n%s\nClaude Code read:\n%s", uuid, n, again.log, claudeRead(again.recorded()))
+	}
+}
+
+// An agent's message is no person's Send, which alone a stop withdraws: the stop writes no cancel
+// for it, and Claude Code runs it after the stopped turn.
+func TestAStopCancelsNoAgentsMessage(t *testing.T) {
+	r := cancelRig(t, &stopClock{}, nil)
+	_, turn, ac := queueBehindOwnTurn(t, r, map[string]any{"id": "agent", "uuid": cancelF,
+		"content": "cancelscript queued,init,line:F-queued,waitinterrupt,aborted,started,init,echo,assistant,result:self:1,completed"})
+	stop := r.requestStop("stop", turn)
+	r.waitInterrupts(1)
+	stop.stopAnswer("stop", "stopped")
+	if got := ac.answer(); got != (InboxAnswer{ID: "agent", OK: true}) {
+		t.Fatalf("the agent's message got %+v, want taken", got)
+	}
+	noCancel(t, r)
+}
+
+// F's step ended while Claude Code held F queued, and a result that named another input followed:
+// a final state of F would leave F undecided at once. After the stop's cancel, F's cancelled state,
+// which Claude Code writes before its answer, is F's drop: F's line gets one answer, withdrawn,
+// never undecided first, and the stop names F.
+func TestACancelledStateAfterTheStopsCancelWithdrawsTheSend(t *testing.T) {
+	r := cancelRig(t, &stopClock{}, nil)
+	w, _, fc := queueBehindOwnTurn(t, r, marked("f", cancelF,
+		"cancelscript queued,init,line:F-queued,assistant,result:other:1,init,line:own-turn,cancel:true,waitinterrupt,aborted"))
+	w.turnState("watch", false)
+	turn := w.turnState("watch", true)
+	r.logged(notJSONLogged("own-turn"))
+	stop := r.requestStop("stop", turn)
+	r.waitInterrupts(1)
+	cancelledBeforeInterrupt(t, r, cancelF)
+	stop.stopAnswer("stop", "stopped", "dispatch-f")
+	fc.deliveryAnswer("f", "withdrawn by a stop of turn "+turn, "withdrawn")
+	fc.noAnswer()
+	runsNext(t, r)
+}
+
+// The stop's cancel reaches Claude Code before Claude Code has queued F's line, as run
+// 20261214T190555Z-18a14f8f0078-2321 recorded for a cancel written before the line: Claude Code
+// answers false, marks F's uuid, then queues F and drops it unrun at its dispatch, reporting F
+// cancelled with no started state. The bridge writes no second cancel: that cancelled state, after
+// the stop's own cancel was answered false, is F's drop, so the stop withdraws F and ends the step,
+// which no turn of Claude Code's ran on, naming F and G. F never runs, the journal holds the stop's
+// target of F and its withdrawal, and a restart does not hand F over again.
+func TestAStopWhoseCancelPrecedesTheQueuedLineStillWithdrawsTheSend(t *testing.T) {
+	files := &journalFiles{}
+	r := cancelRig(t, &stopClock{}, func(cfg *Config) { cfg.journalFile = files.open })
+	_, turn, fc := queueBehindOwnTurn(t, r, marked("f", cancelF,
+		"cancelscript line:F-queued,cancel:false,waitinterrupt,queued,cancelled"))
+	g := r.dialInbox()
+	g.writeLine(marked("g", cancelG, "say must not run"))
+	r.logged("Envoy delivery g waits for the next step")
+	stop := r.requestStop("stop", turn)
+	r.waitInterrupts(1)
+	cancelledBeforeInterrupt(t, r, cancelF)
+	stop.stopAnswerNaming("stop", "stopped", "dispatch-f", "dispatch-g")
+	if n := strings.Count(r.recorded(), `"message_uuid":"`+cancelF+`"`); n != 1 {
+		t.Fatalf("Claude Code read %d cancels of F, want the stop's one:\n%s", n, claudeRead(r.recorded()))
+	}
+	withdrawn := "withdrawn by a stop of turn " + turn
+	fc.deliveryAnswer("f", withdrawn, "withdrawn")
+	g.deliveryAnswer("g", withdrawn, "withdrawn")
+	if r.journalHolds(JournalStopTarget, cancelF) == nil || r.journalHolds(JournalWithdrawn, cancelF) == nil {
+		t.Fatalf("the journal holds no target or no withdrawal of F:\n%+v", r.journal())
+	}
+	runsNext(t, r)
+	if n := r.writes(cancelF); n != 1 {
+		t.Fatalf("the bridge wrote F %d times, want once:\n%s", n, claudeRead(r.recorded()))
+	}
+	restartDecides(t, r.crashed(files, nil, nil), cancelF)
+}
+
+// A stop targeted F, whose cancel Claude Code answered false before queuing F's line, and the
+// bridge ended before Claude Code did anything more with F: the journal holds only the stop's
+// target of F, durable before the stop's answer would be, and the restart does not hand F over
+// again, though nothing of F's turn survives.
+func TestARestartDoesNotHandOverAFrameAStopTargeted(t *testing.T) {
+	files := &journalFiles{}
+	r := cancelRig(t, &stopClock{}, func(cfg *Config) { cfg.journalFile = files.open })
+	_, turn, _ := queueBehindOwnTurn(t, r, marked("f", cancelF, "cancelscript line:F-queued,cancel:false,waitinterrupt"))
+	stop := r.requestStop("stop", turn)
+	r.waitInterrupts(1)
+	r.logged("stop stop holds its target " + cancelF + " durable")
+	stop.noAnswer()
+	restartDecides(t, r.crashed(files, nil, nil), cancelF)
+}
+
+// within fails t unless holds comes true within five seconds, a bound far past the milliseconds
+// the bridge takes, so a head that never does it fails at once rather than at the binary's deadline.
+func within(t *testing.T, r *rig, what string, holds func() bool) {
+	t.Helper()
+	if !testwait.Holds(5*time.Second, 5*time.Millisecond, holds) {
+		t.Fatalf("waited 5s for %s; the bridge logged:\n%s\nClaude Code read:\n%s", what, r.log, claudeRead(r.recorded()))
+	}
+}
+
+// A frame Claude Code reports started is a running turn: the stop writes no cancel for it, its
+// interrupt aborts F's own turn, and F is taken by its echo, not withdrawn.
+func TestAStopCancelsNoStartedFrame(t *testing.T) {
+	r := cancelRig(t, &stopClock{}, nil)
+	_, turn, fc := queueBehindOwnTurn(t, r, marked("f", cancelF,
+		"cancelscript queued,started,init,line:F-queued,waitinterrupt,echo,aborted:self,cancelled"))
+	stop := r.requestStop("stop", turn)
+	r.waitInterrupts(1)
+	stop.stopAnswer("stop", "stopped")
+	if got := fc.answer(); got != (InboxAnswer{ID: "f", OK: true}) {
+		t.Fatalf("F got %+v, want taken by its echo", got)
+	}
+	noCancel(t, r)
+	if testwaitAnswer(fc) {
+		t.Fatal("F got a second answer")
+	}
+}
+
+// testwaitAnswer is whether c gets another answer within a short while.
+func testwaitAnswer(c *inboxClient) bool {
+	_, answered := c.answerWithin(300 * time.Millisecond)
+	return answered
+}
+
+// stopAnswerNaming is stopAnswer for a stop that names several Sends: their withdrawals take
+// effect in the order their records' syncs complete, which no test fixes.
+func (c *inboxClient) stopAnswerNaming(id, outcome string, withdrawn ...string) {
+	c.t.Helper()
+	var got stopWireAnswer
+	c.readLine(&got)
+	if got.ID != id || !got.OK || got.Error != "" || got.Code != "" || got.Outcome != outcome || got.Withdrawn == nil ||
+		!slices.Equal(slices.Sorted(slices.Values(got.Withdrawn)), slices.Sorted(slices.Values(withdrawn))) {
+		c.t.Fatalf("stop answer %+v, want %s ok %s, withdrawn %q in any order", got, id, outcome, withdrawn)
+	}
+}

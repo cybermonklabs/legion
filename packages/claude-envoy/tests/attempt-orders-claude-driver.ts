@@ -383,7 +383,7 @@ export async function postReplyThrough(
   result: DeliveryReplyArgs,
   sessionId: string,
   acceptingSessionId: string | undefined,
-): Promise<void> {
+): Promise<undefined> {
   const { command_outcome, ...ordinary } = result
   const sent = command_outcome !== undefined && sessionId !== acceptingSessionId ? ordinary : result
   const { followUp, ...body } = sent
@@ -398,6 +398,7 @@ export async function postReplyThrough(
     },
     followUp === undefined ? {} : { followUp },
   )
+  return undefined
 }
 
 /** Whether a turn state's write chain (`UserTurnState.idle`) has settled: a chain seen for the
@@ -592,7 +593,7 @@ export class ClaudeOrderDriver implements HostDriver {
       result: DeliveryReplyArgs,
       sessionId: string,
       acceptingSessionId: string | undefined,
-    ): Promise<void> => postReplyThrough(client(), target, result, sessionId, acceptingSessionId)
+    ): Promise<undefined> => postReplyThrough(client(), target, result, sessionId, acceptingSessionId)
     const router = createUserTurnRouter({
       dispatch: (ms) => Promise.resolve(client(ms)),
       effortPicked: () => undefined,

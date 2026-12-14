@@ -743,6 +743,7 @@ async function commandRouterOn(link: ModLink, dir: string, body: string, staleCo
       }) as unknown as DispatchClient,
     reply: async (_delivery, result, sessionId) => {
       replies.push({ result, sessionId })
+      return undefined
     },
     effortPicked: () => undefined,
     refreshSettings: () => undefined,

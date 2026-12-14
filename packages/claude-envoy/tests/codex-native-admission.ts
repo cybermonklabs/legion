@@ -386,6 +386,7 @@ function nativeRouter(options: {
     reply: async (_delivery, result) => {
       if (options.reply === undefined) throw new Error("no refusal")
       await options.reply(result)
+      return undefined
     },
     warn: options.warn,
   })

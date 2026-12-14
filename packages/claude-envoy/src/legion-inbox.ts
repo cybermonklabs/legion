@@ -165,9 +165,13 @@ export interface InboxReceiptsHost {
   /** The holds the session's saved turn state lists, which a restarted plugin waits on. */
   readonly saved: readonly InboxHold[]
   save(holds: readonly InboxHold[]): void
-  /** Takes the bridge's `settled` line of a hold `saved` listed that no frame of this process
-   *  holds, so no `ChannelHold.decided` reports it: the bridge's durable take of that line. */
+  /** Takes the bridge's `settled` line of a hold no frame of this process holds, so no
+   *  `ChannelHold.decided` reports it: one `saved` listed, or a watch of a person's Send answered
+   *  `transcript_unread`. It is the bridge's durable take of that line. */
   settled(hold: InboxHold): void
+  /** Takes the bridge's `refused` line of such a hold, with its reason: evidence decided Claude
+   *  Code did not take that line. */
+  refused(hold: InboxHold, reason: string): void
 }
 
 export interface InboxReceipts {
@@ -285,7 +289,11 @@ export interface InboxNotifierOptions {
  * with `InboxGiveUpError`. A new bridge may hold no `frame_unrecorded` frame at all, so each is
  * written again, byte for byte, whenever a receipts connection opens; a bridge that holds it
  * answers from what it holds and hands nothing over twice. A person's Send answered
- * `frame_unrecorded` is held by neither side: it rejects with `InboxUnrecordedSendError`.
+ * `frame_unrecorded` is held by neither side: it rejects with `InboxUnrecordedSendError`. A
+ * person's Send answered `transcript_unread` rejects with `InboxLegacyConflictError` too, and is
+ * watched: a hold with no `ChannelHold`, saved as any hold is, whose later `settled` or `refused`
+ * line, sent once the bridge's later evidence decides its attempt, goes to the host's `settled` or
+ * `refused`. A bridge that sends no such line leaves the watch, and its receipts connection, open.
  */
 export function createInboxNotifier(
   socketPath: string,
@@ -308,7 +316,8 @@ export function createInboxNotifier(
   interface Hold {
     readonly id: string
     readonly uuid: string
-    /** Undefined for a hold restored from the saved turn state, whose answer no frame here read. */
+    /** Undefined for a hold no frame here holds: one restored from the saved turn state, or a
+     *  watch of a person's Send answered `transcript_unread`. */
     code: InboxHoldCode | undefined
     /** The exact line of a `frame_unrecorded` frame, which `resubmit` writes again. */
     line: string | undefined
@@ -334,7 +343,6 @@ export function createInboxNotifier(
       else decision.reject(error)
     }
     save()
-    if (error === undefined && hold.code === undefined) host?.settled([hold.id, hold.uuid])
     queueMicrotask(() => {
       if (holds.size > 0) return
       clearTimeout(reconnect)
@@ -403,7 +411,9 @@ export function createInboxNotifier(
     )
     const hold = holds.get(key)
     if (line.kind === "settled") {
-      if (hold !== undefined) end(hold)
+      if (hold === undefined) return
+      end(hold)
+      if (hold.code === undefined) host?.settled([id, uuid])
       return
     }
     const counted = `${key}\n${line.count}`
@@ -411,6 +421,11 @@ export function createInboxNotifier(
     rememberBounded(refusals, counted, REFUSALS_REMEMBERED)
     if (hold === undefined) return
     const reason = line.error ?? "the bridge gave no reason"
+    if (hold.code === undefined) {
+      end(hold, new Error(`the Legion inbox refused delivery ${id}: ${reason}`))
+      host?.refused([id, uuid], reason)
+      return
+    }
     if (line.count >= GIVE_UP_REFUSAL) end(hold, new InboxGiveUpError(id, reason))
     else if (hold.code !== "frame_unrecorded") {
       end(hold, new Error(`the Legion inbox refused delivery ${id}: ${reason}`))
@@ -467,6 +482,16 @@ export function createInboxNotifier(
     held.decisions.push(decision)
     openReceipts()
     return { outcome: "held", code, decided: decision.promise }
+  }
+
+  /** Watches `id`'s line, a person's Send the bridge answered `transcript_unread`, for the
+   *  `settled` or `refused` line its later evidence sends. */
+  const watch = (id: string, uuid: string): void => {
+    const key = holdKey(id, uuid)
+    if (holds.has(key)) return
+    holds.set(key, { id, uuid, code: undefined, line: undefined, decisions: [] })
+    save()
+    openReceipts()
   }
 
   return {
@@ -528,8 +553,10 @@ export function createInboxNotifier(
           const person = notification.messageId !== undefined
           const code =
             takesReceipts && answer["ok"] === false ? holdCode(answer["code"], person) : undefined
-          if (code === undefined) settle.reject(refusal(id, answer, line, takesReceipts && person))
-          else settle.resolve(hold(id, uuid, code, text))
+          if (code === undefined) {
+            if (takesReceipts && person && answer["code"] === "transcript_unread") watch(id, uuid)
+            settle.reject(refusal(id, answer, line, takesReceipts && person))
+          } else settle.resolve(hold(id, uuid, code, text))
         },
         failed: settle.reject,
       })

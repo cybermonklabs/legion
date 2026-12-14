@@ -1227,14 +1227,14 @@ func TestALegacySendWithdrawnDurablyIsNeverHandedOverAfterACrash(t *testing.T) {
 }
 
 // F's withdrawn record not durable within the stop's bound: the stop is answered at its bound,
-// stopped and naming nothing, and F's line has no answer. Where the record's sync then fails, F
-// keeps its place and reaches Claude Code once, its exact frame, once the journal records again.
-// Where the sync completes late, the journal holds F withdrawn, so F is withdrawn then, though the
-// stop's answer did not name it, and never reaches Claude Code: claude-envoy 7.3.0 reports a
-// withdrawal its stop's answer did not name to Dispatch itself.
+// stopped and naming nothing, and F's line has no answer. F stays owned, and is never put back in
+// the queue (DR3 1): whether the record's sync completes late, or fails once and the journal
+// records it again, the journal then holds F withdrawn, so F is withdrawn, though the stop's
+// answer did not name it, and never reaches Claude Code: claude-envoy 7.3.0 reports a withdrawal
+// its stop's answer did not name to Dispatch itself.
 func TestALegacySendWhoseRecordMissesTheStopsBoundIsNotNamed(t *testing.T) {
 	for _, late := range []bool{false, true} {
-		t.Run(map[bool]string{false: "the sync fails", true: "the sync completes late"}[late], func(t *testing.T) {
+		t.Run(map[bool]string{false: "the sync fails once", true: "the sync completes late"}[late], func(t *testing.T) {
 			files, clock := &journalFiles{}, &stopClock{}
 			r, stop, chain, withdrawal, reason := stoppedLegacySend(t, files, clock, nil)
 			clock.raise(turnStopTimeout)
@@ -1248,23 +1248,15 @@ func TestALegacySendWhoseRecordMissesTheStopsBoundIsNotNamed(t *testing.T) {
 			}
 			files.mu.Unlock()
 			withdrawal.free()
-			if late {
-				chain.deliveryAnswer(releasedCardMessage, reason, "withdrawn")
-				r.quiet()
-				if n := r.writes(releasedCardMessage); n != 0 {
-					t.Fatalf("Claude Code read F %d times, which the journal holds withdrawn", n)
-				}
-				return
+			if !late {
+				r.logged("the journal cannot record")
+				chain.noAnswer()
+				clock.raise(turnStopTimeout + rereadDelay)
 			}
-			r.logged("the journal cannot record")
-			clock.raise(turnStopTimeout + rereadDelay)
-			r.stepEnds()
-			if got := chain.answer(); got != (InboxAnswer{ID: releasedCardMessage, OK: true}) {
-				t.Fatalf("F, which the stop did not withdraw, got %+v, want taken", got)
-			}
+			chain.deliveryAnswer(releasedCardMessage, reason, "withdrawn")
 			r.quiet()
-			if n := r.writes(releasedCardMessage); n != 1 || !strings.Contains(r.recorded(), releasedFrame(t, "say the stopped Send", releasedCardMessage)) {
-				t.Fatalf("Claude Code read F %d times, want its exact frame once:\n%s", n, claudeRead(r.recorded()))
+			if n := r.writes(releasedCardMessage); n != 0 {
+				t.Fatalf("Claude Code read F %d times, which the journal holds withdrawn:\n%s", n, claudeRead(r.recorded()))
 			}
 		})
 	}

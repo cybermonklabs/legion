@@ -1644,6 +1644,7 @@ async function commandDelivery(
       }) as unknown as DispatchClient,
     reply: async (_, result) => {
       posts.push(result)
+      return undefined
     },
     effortPicked: () => undefined,
     refreshSettings: () => undefined,

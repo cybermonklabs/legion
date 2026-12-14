@@ -295,7 +295,7 @@ func (b *bridge) recoverJournal() {
 		return
 	}
 	b.recovered = true
-	b.restoreHeld()
+	restored := b.restoreHeld()
 	if len(open) > 0 {
 		read, err := b.cfg.readForRecovery()
 		for _, a := range open {
@@ -304,6 +304,11 @@ func (b *bridge) recoverJournal() {
 		b.recheckQueue()
 	}
 	b.reportRecovered()
+	// Held only once the restart has reported every attempt it decided, so no count it reports
+	// leaves out an input it has still to report.
+	for _, d := range restored {
+		b.hold(d, HeldAwaitingTake)
+	}
 	b.startQueued()
 }
 
@@ -311,9 +316,13 @@ func (b *bridge) recoverJournal() {
 // behind input Claude Code had not decided (JournalHeld) and neither handed over nor withdrew. Its
 // line was answered, refused or undecided, so its client sends no other line of it, and only the
 // bridge still delivers it. The hold behind that input lasts until the next start, and this Claude
-// Code holds none of it, so each is handed over once, its exact frame, and held until its take is
-// durable (hold); a marked one keeps its mark, so that take sends its settled line.
-func (b *bridge) restoreHeld() {
+// Code holds none of it, so each is handed over once, its exact frame, also where the input it
+// waited behind stays owed after a failed read: a later restart may then hand that input over
+// after it, since no wait on evidence alone is unbounded. It answers those frames, which the
+// restart holds awaiting their take (HeldAwaitingTake), out of the session's count, since each
+// waits behind no input this Claude Code leaves undecided, until its take is durable (hold); a
+// marked one keeps its mark, so that take sends its settled line.
+func (b *bridge) restoreHeld() []delivery {
 	var saved []*JournalRecord
 	for _, s := range b.attempts {
 		if h := s.held; h != nil && s.handover == nil {
@@ -323,14 +332,13 @@ func (b *bridge) restoreHeld() {
 		}
 	}
 	if len(saved) == 0 {
-		return
+		return nil
 	}
 	slices.SortFunc(saved, func(x, y *JournalRecord) int { return cmp.Compare(x.Seq, y.Seq) })
 	restored := make([]delivery, 0, len(saved))
 	for _, h := range saved {
 		d := delivery{id: h.ID, uuid: h.UUID, legacy: h.LegacyUUID, derived: !h.ReceiptRequired, message: h.Message, line: h.Line, receipts: h.ReceiptRequired, owned: true}
 		b.log.Printf("the restart hands Envoy delivery %s over once: an earlier bridge saved its frame behind an input Claude Code had not decided", d.id)
-		b.hold(d, HeldBehindUndecided)
 		restored = append(restored, d)
 	}
 	b.queue = slices.Insert(b.queue, 0, restored...)
@@ -339,6 +347,7 @@ func (b *bridge) restoreHeld() {
 	if b.native == nil && b.reading == nil {
 		b.readNative()
 	}
+	return restored
 }
 
 // recoverAttempt decides one attempt (C1 to C4) on its newest handover.

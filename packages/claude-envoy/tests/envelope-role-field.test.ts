@@ -55,6 +55,7 @@ test("createChannelDelivery (envoy-channel-server.ts enqueue: renderInbound, the
       notifier,
       reply: async (target) => {
         replies.push(target)
+        return undefined
       },
       stderr: (line) => void process.stderr.write(line),
     })

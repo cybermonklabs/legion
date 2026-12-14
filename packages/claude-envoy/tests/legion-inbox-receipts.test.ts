@@ -101,17 +101,19 @@ function held(outcome: ChannelNotificationOutcome): ChannelHold {
   return outcome
 }
 
-/** A receipts host that records each list of holds the notifier saves, and each saved hold it
- *  reports settled. */
+/** A receipts host that records each list of holds the notifier saves, and each hold no frame
+ *  holds that it reports settled or refused. */
 function recordingHost(saved: readonly InboxHold[] = []) {
   const saves: (readonly InboxHold[])[] = []
   const settles: InboxHold[] = []
+  const refusals: [InboxHold, string][] = []
   const host: InboxReceiptsHost = {
     saved,
     save: (holds) => saves.push(holds),
     settled: (hold) => settles.push(hold),
+    refused: (hold, reason) => refusals.push([hold, reason]),
   }
-  return { host, saves, settles }
+  return { host, saves, settles, refusals }
 }
 
 const SEND = { messageId: "33333333-3333-4333-8333-333333333333", attempt: 1 }

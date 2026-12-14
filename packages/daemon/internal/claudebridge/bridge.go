@@ -270,6 +270,10 @@ type bridge struct {
 	pendingStop     *turnStop
 	interrupts      uint64
 	watches         map[*turnWatch]struct{}
+	// cancels counts the cancel_async_message requests stops wrote, and cancelling holds each one
+	// Claude Code has not answered, by request id (writeCancel, cancelAnswered).
+	cancels    uint64
+	cancelling map[string]cancelRequest
 	// refusal is what the provider said when it failed the newest completed step of the turn
 	// running (providerFailed), and "" when that step had no provider failure. Each step's result
 	// replaces it, and each turn begins with it empty (beginRun); only the value it holds when the
@@ -1270,6 +1274,9 @@ func (b *bridge) fromClaude(line []byte) {
 		Response struct {
 			RequestID string `json:"request_id"`
 			Subtype   string `json:"subtype"`
+			// Body is the answer's own response object, read raw: only a cancel's is read
+			// (cancelAnswered), and an answer of another shape must cost nothing else of the line.
+			Body json.RawMessage `json:"response"`
 		} `json:"response"`
 	}
 	if err := json.Unmarshal(line, &head); err != nil {
@@ -1296,7 +1303,7 @@ func (b *bridge) fromClaude(line []byte) {
 		b.writeClaude(map[string]any{"type": "control_response", "response": map[string]string{
 			"subtype": "error", "request_id": head.RequestID, "error": "the Legion Claude Code bridge serves no control request"}})
 	case "control_response":
-		b.controlResponse(head.Response.RequestID, head.Response.Subtype)
+		b.controlResponse(head.Response.RequestID, head.Response.Subtype, head.Response.Body)
 	case "result":
 		inputs := readResultInputs(head.UserMessageUUIDs, head.NumTurns, head.Errors)
 		b.result(resultLine{

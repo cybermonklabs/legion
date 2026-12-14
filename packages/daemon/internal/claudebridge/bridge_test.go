@@ -370,6 +370,11 @@ func fakeClaude() int {
 				}
 			case "interrupt":
 				fakeClaudeReply(write, stopFixture("interrupt-idle.jsonl")[0], msg.RequestID)
+			case "cancel_async_message":
+				// Claude Code's answer to a cancel of an input it holds in no queue: the fake reads
+				// one between turns only for a frame its script already took or ran.
+				emit(map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success",
+					"request_id": msg.RequestID, "response": map[string]any{"cancelled": false}}})
 			default:
 				return 3
 			}
@@ -398,6 +403,12 @@ func fakeClaude() int {
 		}
 		if spec, ok := strings.CutPrefix(body, "script "); ok {
 			if !playScript(spec, msg, emit, released, read) {
+				return 3
+			}
+			continue
+		}
+		if spec, ok := strings.CutPrefix(body, "cancelscript "); ok {
+			if !playCancelScript(spec, msg, emit, released, read) {
 				return 3
 			}
 			continue
@@ -599,7 +610,8 @@ type fakeClaudeInput struct {
 	Message   json.RawMessage `json:"message"`
 	UUID      string          `json:"uuid"`
 	Request   struct {
-		Subtype string `json:"subtype"`
+		Subtype     string `json:"subtype"`
+		MessageUUID string `json:"message_uuid"`
 	} `json:"request"`
 	Response struct {
 		Subtype   string `json:"subtype"`
@@ -656,6 +668,19 @@ func playStopFixture(record *os.File, file string, message json.RawMessage, read
 		lines = append(command[1:], lines[1:]...) // the command's answer is the first interrupt's
 	}
 	isControl := func(line []byte) bool { return bytes.Contains(line, []byte(`"type":"control_response"`)) }
+	// A stop cancels a frame Claude Code has reported no state of before its interrupt; the
+	// recordings run the frame's turn, and Claude Code answers a cancel of such a frame false.
+	readInterrupt := func() (fakeClaudeInput, error) {
+		for {
+			msg, err := read()
+			if err != nil || msg.Type != "control_request" || msg.Request.Subtype != "cancel_async_message" {
+				return msg, err
+			}
+			raw, _ := json.Marshal(map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success",
+				"request_id": msg.RequestID, "response": map[string]any{"cancelled": false}}})
+			write(raw)
+		}
+	}
 	var requestID string
 	for i, line := range lines {
 		switch {
@@ -664,7 +689,7 @@ func playStopFixture(record *os.File, file string, message json.RawMessage, read
 				if os.Getenv("FAKE_CLAUDE_STOP_BURST") != "" {
 					burst()
 				}
-				msg, err := read()
+				msg, err := readInterrupt()
 				if err != nil || !msg.isInterrupt() {
 					fmt.Fprintf(record, "expected interrupt, read %+v (%v)\n", msg, err)
 					return false
@@ -682,7 +707,7 @@ func playStopFixture(record *os.File, file string, message json.RawMessage, read
 			}
 		case bytes.Contains(line, []byte(`"type":"result"`)) && i >= len(lines)-2:
 			if i+1 < len(lines) && isControl(lines[i+1]) {
-				msg, err := read()
+				msg, err := readInterrupt()
 				if err != nil || !msg.isInterrupt() {
 					fmt.Fprintf(record, "expected second interrupt, read %+v (%v)\n", msg, err)
 					return false

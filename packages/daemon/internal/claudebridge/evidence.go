@@ -63,6 +63,12 @@ type handedFrame struct {
 	// (readStepUndecided).
 	readAtStepEnd bool
 	bound         <-chan time.Time
+	// stop is the stop that cancelled it before Claude Code started it (targetTurn), until Claude
+	// Code drops it unrun, which withdraws it, starts it or reports another final state; cancel is
+	// the request id of that stop's cancel of it while Claude Code has not answered, which the stop
+	// waits for (awaitsTarget).
+	stop   *turnStop
+	cancel string
 }
 
 // resultInputs is what a result line says of the inputs of its turn: listed is whether it carries
@@ -105,6 +111,21 @@ func (b *bridge) frameLifecycle(uuid, state string) {
 		return
 	}
 	b.lifecycleSeen = true
+	if p := h.stop; p != nil {
+		switch state {
+		case "cancelled":
+			// Claude Code drops a frame it never started with this state at a stop's cancel, or,
+			// where that cancel came before it queued the line and was answered false, at the
+			// line's dispatch, which the cancel's pending mark stops: positive evidence that the
+			// frame never ran (stop run 20261214T190555Z-18a14f8f0078-2321, cancel-before-line).
+			b.withdrawCancelled(p, uuid)
+			return
+		case "queued":
+		default:
+			h.stop = nil
+			defer b.resumeStop(p)
+		}
+	}
 	if !h.stepEnded && h.state != state {
 		// While its step is open, a new state ends the bound it had: a queued state starts its
 		// queued-only wait anew (paceQueued), a started frame is a running turn, which has no
@@ -422,14 +443,15 @@ func (b *bridge) readStepUndecided(reads uint64) {
 	}
 }
 
-// holdUndecided keeps d, a delivery of an undecided frame, owned, and records its undecided mark:
-// a marked line is answered so, once the mark is durable or the journal fails it. A line of a
-// person's Send that names no UUID of its own and reads no receipts codes, claude-envoy 7.3.0's,
-// is refused plainly at once (refuseHeld), never left pending, since that client writes none of
-// its later deliveries while one waits, and the Send is reported held: it stays owned, and later
-// evidence takes it, or hands it over once more where it decides Claude Code did not take it
-// (offerAgain). Any other unmarked line's request stays pending, owed the answer later evidence
-// gives. The mark is durable before any late settled or refused line of it (Journal.Receipts).
+// holdUndecided keeps d, a delivery of an undecided frame, owned, records its undecided mark, and
+// reports it held as the undecided input itself (hold; a card's delivery excepted, whose frame's
+// own line holds it): a marked line is answered so, once the mark is durable or the journal fails
+// it. A line of a person's Send that names no UUID of its own and reads no receipts codes,
+// claude-envoy 7.3.0's, is refused plainly at once (refuseHeld), never left pending, since that
+// client writes none of its later deliveries while one waits: it stays owned, and later evidence
+// takes it, or hands it over once more where it decides Claude Code did not take it (offerAgain).
+// Any other unmarked line's request stays pending, owed the answer later evidence gives. The mark
+// is durable before any late settled or refused line of it (Journal.Receipts).
 func (b *bridge) holdUndecided(d delivery) {
 	answer := d
 	answered := false

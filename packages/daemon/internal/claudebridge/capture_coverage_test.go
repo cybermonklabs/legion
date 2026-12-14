@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"math/big"
 	"net"
 	"net/http"
@@ -336,7 +337,7 @@ func coverageCases() []coverageCase {
 				map[string]any{"type": "prompt", "prompt": "COVERAGE_PROMPT_HOOK: decide whether to allow this prompt. $ARGUMENTS", "timeout": 30}}}}}},
 			respond: func(run *coverageRun, req *coverageRequest, w http.ResponseWriter) {
 				if strings.Contains(req.text, "COVERAGE_PROMPT_HOOK") {
-					coverageAnswer(w, req, textBlock(`{"ok": true}`), "end_turn", 100)
+					coverageAnswer(w, req, textBlock(`{"ok": true, "reason": "COVERAGE_ALLOWED"}`), "end_turn", 100)
 					return
 				}
 				coverageAnswer(w, req, textBlock("COVERAGE_ACK"), "end_turn", 100)
@@ -574,6 +575,9 @@ exec `+shellprefix.Literal(binary)+` "$@"
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A rewrite drops the responses of a settled delivery; with none during the case, the
+	// journal holds a response of each request the capture answered, which check counts.
+	cfg.rewriteEvery = math.MaxInt32
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	cfg.Stdin, cfg.Stdout, cfg.Log = inR, outW, run.log
@@ -787,10 +791,14 @@ func (run *coverageRun) check(version string, c coverageCase) {
 		t.Errorf("the capture's start names version %q; want %q", start.ClaudeVersion, version)
 	}
 	j := journalOpen(t, JournalOptions{Path: filepath.Join(t.TempDir(), "copy.jsonl")})
-	journalAppend(t, j, *start)
+	journalAppend(t, j, JournalRecord{Kind: JournalCaptureStart, CaptureID: start.CaptureID, ClaudeVersion: start.ClaudeVersion, Reason: start.Reason})
 	bar := j.captureCoverageBar(start.CaptureID)
 	if c.closed == "" && bar != "" || c.closed != "" && !strings.Contains(bar, c.closed) {
 		t.Errorf("recovery reads %q from the capture's start; want %q", bar, c.closed)
+	}
+	t.Logf("capture %s: version %q, setting %q; recovery reads %q", start.CaptureID, start.ClaudeVersion, start.Reason, bar)
+	if c.closed != "" {
+		return
 	}
 	run.mu.Lock()
 	requests, egress := slices.Clone(run.requests), slices.Clone(run.egress)
@@ -834,8 +842,10 @@ func (run *coverageRun) check(version string, c coverageCase) {
 		}
 	}
 	for _, req := range requests {
-		t.Logf("request %s model=%s stream=%t", req.path, req.model, req.stream)
+		t.Logf("request %s model=%s stream=%t credential=%t", req.path, req.model, req.stream, req.credential)
 	}
+	t.Logf("the provider answered %d requests, the journal holds responses of %d, the egress witness read %d requests: %q",
+		len(requests), len(answered), len(egress), egress)
 }
 
 func coverageRecords(raw []byte) []JournalRecord {
