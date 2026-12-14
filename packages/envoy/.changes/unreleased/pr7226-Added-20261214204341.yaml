@@ -3,11 +3,12 @@ body: |-
   A session's error reply to a delivery attempt can carry reason transcript_unread: whether the
   session has the message cannot be told. Dispatch then keeps the attempt's state, its pending
   receipt and expiry deadline, and its held report, stores the reason as reply_reason and answers
-  it, and the accept, recover, written and held-report answers read the attempt answered, so the
-  plugin hands nothing over again. A later written receipt, reply, host refusal or withdrawal
-  still decides the attempt. A reason on anything but an error reply without a command outcome is
-  400 INVALID_MESSAGE. A migration adds the nullable reply_reason column with a not-valid check,
-  rewriting no row. The agent card and the live view add the reply's words, with no "Failed:"
+  it, and the accept and recover answers read the attempt answered, so the plugin hands nothing
+  over again. The written and held-report answers, the gone deadline and a later reply, host
+  refusal or withdrawal treat the attempt as unsettled, as before. A reason on anything but an
+  error reply without a command outcome is 400 INVALID_MESSAGE. A migration adds the nullable
+  reply_reason column with a not-valid check, rewriting no row. The agent card and the live view
+  add the reply's words, with no "Failed:"
   headline and no Retry, under the undecided input's held line where it is held so and under
   the waiting line otherwise, above a gone session and Dispatch's own expiry and below every
   decided outcome. The not-yet-known words and the undecided input's held line now say that

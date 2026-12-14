@@ -139,8 +139,9 @@ const acceptDirect = `coalesce((
 type acceptedDelivery struct {
 	model.MessageDelivery
 	Body string `json:"body"`
-	// Answered is a stored reply, host failure or explicit withdrawal, or an error reply that gave
-	// its reason (deliveryAnswered); recovery must not inject it again.
+	// Answered is a stored reply, host failure or explicit withdrawal, and on the accept route's
+	// answers an error reply that gave its reason too (acceptAnswered); recovery must not inject it
+	// again.
 	Answered bool `json:"answered,omitempty"`
 }
 
@@ -381,7 +382,7 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 			return
 		}
 		WriteJSON(w, http.StatusOK, acceptedDelivery{
-			MessageDelivery: accepted, Body: message.Body, Answered: deliveryAnswered(accepted),
+			MessageDelivery: accepted, Body: message.Body, Answered: acceptAnswered(accepted),
 		})
 		return
 	case taken != nil:
@@ -447,8 +448,17 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 	}
 	s.publish(ctx, appended)
 	WriteJSON(w, http.StatusOK, acceptedDelivery{
-		MessageDelivery: accepted, Body: message.Body, Answered: deliveryAnswered(accepted),
+		MessageDelivery: accepted, Body: message.Body, Answered: acceptAnswered(accepted),
 	})
+}
+
+// acceptAnswered is the answered flag of the accept route's answers, a recovery's and the v2
+// state write's among them: a settled attempt, and one whose session's error reply gave its
+// reason. That reply decides no delivery and leaves the attempt to the deadline, a later reply and
+// a host refusal as it stands (messageDeliverySettled), but the session has answered it, so a
+// plugin's accept and recovery leave it as they leave a failed one and hand nothing over again.
+func acceptAnswered(attempt model.MessageDelivery) bool {
+	return messageDeliverySettled(attempt) || attempt.ReplyReason != nil
 }
 
 // pendingMessageDelivery is the attempt one targeted send owns: committed as pending under

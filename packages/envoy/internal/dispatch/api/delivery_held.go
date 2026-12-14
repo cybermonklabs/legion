@@ -125,7 +125,7 @@ func (s *server) recordDeliveryHeld(w http.ResponseWriter, r *http.Request) {
 		reason = input.Reason
 	}
 	if deref(reason) == deref(attempt.HeldReason) {
-		WriteJSON(w, http.StatusOK, acceptedDelivery{MessageDelivery: attempt, Body: message.Body, Answered: deliveryAnswered(attempt)})
+		WriteJSON(w, http.StatusOK, acceptedDelivery{MessageDelivery: attempt, Body: message.Body, Answered: messageDeliverySettled(attempt)})
 		return
 	}
 	attempt, err = scanMessageDelivery(tx.QueryRow(ctx, `update message_deliveries
@@ -152,7 +152,7 @@ func (s *server) recordDeliveryHeld(w http.ResponseWriter, r *http.Request) {
 	if event.ID != 0 {
 		s.publish(ctx, event)
 	}
-	WriteJSON(w, http.StatusOK, acceptedDelivery{MessageDelivery: attempt, Body: message.Body, Answered: deliveryAnswered(attempt)})
+	WriteJSON(w, http.StatusOK, acceptedDelivery{MessageDelivery: attempt, Body: message.Body, Answered: messageDeliverySettled(attempt)})
 }
 
 func (s *server) recordSessionHeld(w http.ResponseWriter, r *http.Request) {

@@ -125,6 +125,38 @@ func TestAnErrorReplyWithoutAReasonStillSettlesFailedAndClearsTheHold(t *testing
 	}
 }
 
+// After a transcript_unread reply, the accept route's answers - a repeated accept and a recovery -
+// read the attempt answered, as they read a failed one, so a plugin hands nothing over again. The
+// held-report and written routes answer as they did before reasons: the attempt is not settled.
+func TestOnlyTheAcceptRouteAnswersACodedAttemptAnswered(t *testing.T) {
+	t.Parallel()
+	world := newWriteReceiptWorld(t)
+	world.accept(t, "required")
+	reportAttemptHeld(t, world, 1, "undecided_input")
+	if code, answer := postAttemptReply(t, world, "v1", map[string]any{"error": cannotTellReply, "reason": "transcript_unread"}); code != http.StatusOK {
+		t.Fatalf("transcript_unread reply: %d %+v", code, answer)
+	}
+	if again := world.accept(t, "required"); !again.Answered {
+		t.Fatalf("a repeated accept answered %+v, want answered", again)
+	}
+	if recovered := world.accept(t, "recover"); !recovered.Answered {
+		t.Fatalf("a recovery answered %+v, want answered", recovered)
+	}
+	held := bearerRequest(t, world.handler, http.MethodPost, fmt.Sprintf("/api/v1/messages/%s/deliveries/1/held-reports", world.message.ID), map[string]any{
+		"actor": map[string]any{"kind": "session", "id": "s1"}, "held": true, "reason": "record_unsaved",
+	})
+	if held.Code != http.StatusOK || decodeBody[acceptedDelivery](t, held).Answered {
+		t.Fatalf("a held report answered %d %s, want 200 not answered", held.Code, held.Body.String())
+	}
+	if got := world.read(t); deref(got.HeldReason) != "record_unsaved" {
+		t.Fatalf("the coded attempt's hold took no report: %+v", got)
+	}
+	written := world.accept(t, "written")
+	if written.Answered || deref(written.WriteReceipt) != "written" {
+		t.Fatalf("the write receipt answered %+v, want it written and not answered", written)
+	}
+}
+
 // A decided outcome comes after a transcript_unread reply as it would without it: the written
 // receipt clears the hold and keeps the reply's reason beside it, which the view ranks below the
 // receipt; Dispatch's own expiry keeps both the reason and the hold.
@@ -152,8 +184,11 @@ func TestATranscriptUnreadReplyStaysBesideALaterReceiptOrExpiry(t *testing.T) {
 		if code, answer := postAttemptReply(t, world, "v1", map[string]any{"error": cannotTellReply, "reason": "transcript_unread"}); code != http.StatusOK {
 			t.Fatalf("transcript_unread reply: %d %+v", code, answer)
 		}
-		row := world.due(t)
-		if err := world.server.reconcileWriteReceipt(t.Context(), row); err != nil {
+		// The deadline pass selects the attempt by its own predicate (pendingWriteReceiptSQL), which
+		// a coded reply leaves unsettled, and finds its session gone.
+		world.due(t)
+		world.listener.Store(0)
+		if _, err := world.server.writeReceiptPass(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 		if got := world.read(t); got.State != model.DeliveryStateFailed || got.WriteReceiptExpiredAt == nil ||
