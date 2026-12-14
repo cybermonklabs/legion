@@ -75,8 +75,6 @@ func OrderAnswers(ctx context.Context, pool *store.Pool, prefix string) ([]Order
 	return answers, nil
 }
 
-// judgeOrderAnswer decodes an order ask's options, stored answer and answering actor into answer,
-// and judges who answered.
 func judgeOrderAnswer(answer *OrderAnswer, options, stored, actor []byte) {
 	var labels []model.AskOption
 	var given *model.AskAnswer

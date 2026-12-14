@@ -33,7 +33,6 @@ type removalTimelineEvent struct {
 	} `json:"actor"`
 }
 
-// actor is the login of the event's actor, "" where the timeline names none.
 func (e removalTimelineEvent) actor() string {
 	if e.Actor == nil {
 		return ""
