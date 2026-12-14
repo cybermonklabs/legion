@@ -2083,12 +2083,12 @@ label_input_refused "$owner_required" --owner "" --project acme
 label_input_refused "$project_required" --owner alice
 LEGION_PROJECT="" label_input_refused "$project_required" --owner alice
 LEGION_PROJECT=acme label_input_refused "$project_required" --owner alice --project ""
-for bad in Alice Sami.J alice@example.com 1alice -alice al.ice "$(printf 'a%.0s' {1..64})"; do
+for bad in Alice alice@example.com 1alice -alice al.ice "$(printf 'a%.0s' {1..64})"; do
   label_input_refused "--owner $bad breaks the rule of a label value: $label_rule" --owner "$bad" --project acme
 done
 label_input_refused "--project Acme breaks the rule of a label value: $label_rule" --owner alice --project Acme
 LEGION_PROJECT=acme.corp label_input_refused "LEGION_PROJECT=acme.corp breaks the rule of a label value: $label_rule" --owner alice
-for bad in alice- alice_ sjawhar-; do
+for bad in alice- alice_; do
   label_input_refused "--owner $bad breaks the rule of a label value: $label_rule" --owner "$bad" --project acme
 done
 label_input_refused "--project acme- breaks the rule of a label value: $label_rule" --owner alice --project acme-
@@ -3937,7 +3937,7 @@ pass "db-size and redeploy refuse a run whose state.json a cluster.sh from befor
     [[ $refusal == *"still holds __OWNER__ __PROJECT__ once filled"* ]] ||
       fail "render's refusal of $m with no owner and no project does not name both placeholders: $refusal"
     for key in OWNER PROJECT; do
-      for bad in "" Alice Sami.J alice@example.com 1alice al.ice alice- alice_ sjawhar- "$(printf 'a%.0s' {1..64})"; do
+      for bad in "" Alice alice@example.com 1alice al.ice alice- alice_ "$(printf 'a%.0s' {1..64})"; do
         refusal=$( (render_manifest "$MANIFESTS/$m" "${values[@]}" "$key=$bad") 2>&1) &&
           fail "render accepted $m with $key '$bad', which breaks the rule of a label value"
         [[ $refusal == *"$key value '$bad' is not a valid label_rule"* ]] ||
@@ -4101,7 +4101,7 @@ for missing in owner project; do
   done
 done
 for key in owner project; do
-  for bad in Sami.J sjawhar-; do
+  for bad in Alice.B bob-; do
     jq --arg key "$key" --arg bad "$bad" '.[$key] = $bad' <<<"$labels_kept" >"$labels_state"
     labels_before=$(cat -- "$labels_state")
     for sub in step open-docs; do

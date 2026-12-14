@@ -150,15 +150,7 @@ for (const harness of harnesses) {
       });
     }
 
-    for (const value of [
-      "",
-      "Sami.J",
-      "sjawhar-",
-      "alice_",
-      "1alice",
-      "alice.one",
-      "a".repeat(64),
-    ]) {
+    for (const value of ["", "Alice.B", "bob-", "alice_", "1alice", "alice.one", "a".repeat(64)]) {
       for (const key of ["owner", "project"]) {
         host.test(`refuses --label ${key}=${value} without rewriting or cluster access`, () => {
           const labels =

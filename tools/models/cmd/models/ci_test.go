@@ -188,7 +188,7 @@ func TestJobRequiresOwnerAndProjectLabels(t *testing.T) {
 
 func TestJobRefusesInvalidOwnerAndProjectLabels(t *testing.T) {
 	for _, input := range []string{"owner", "project", "LEGION_PROJECT"} {
-		for _, value := range []string{"Sami.J", "sjawhar-", "alice_", "0alice", "alice/acme", " alice", "alice\n", strings.Repeat("a", 64)} {
+		for _, value := range []string{"Alice.B", "bob-", "alice_", "0alice", "alice/acme", " alice", "alice\n", strings.Repeat("a", 64)} {
 			t.Run(input+"/"+value, func(t *testing.T) {
 				t.Setenv("LEGION_PROJECT", "acme")
 				args := []string{"job", "lock", "--depth", "ci", "--stage", "exhaustive", "--image", buildjob.Image, "--label", "owner=alice"}
@@ -214,7 +214,7 @@ func TestJobProjectLabelPrecedence(t *testing.T) {
 	}{
 		{"environment fallback", "alice", "other", "other", nil},
 		{"explicit overrides environment", "alice", "other", "acme", []string{"acme"}},
-		{"explicit overrides invalid environment", "alice", "Sami.J", "acme", []string{"acme"}},
+		{"explicit overrides invalid environment", "alice", "Alice.B", "acme", []string{"acme"}},
 		{"last explicit value wins", "alice", "other", "acme", []string{"first", "acme"}},
 		{"single character", "a", "", "b", []string{"b"}},
 		{"internal separators", "alice_team-1", "", "acme_project-2", []string{"acme_project-2"}},
