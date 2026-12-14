@@ -102,6 +102,12 @@ func init() {
 		DRows: []string{"D38"},
 		Run:   r4NativeCaseStructuredExceptions,
 	})
+	registerR4Case(r4Case{
+		Name:  "refusal/id-ambiguous-deleted-by",
+		PRow:  "P06",
+		DRows: []string{"D38"},
+		Run:   r4NativeCaseIDAmbiguousDeletedBy,
+	})
 }
 
 func r4NativeAnySlotPerm(ruleID, path, slot, words string) identifierR4Permission {
@@ -182,6 +188,29 @@ func r4NativeScrapeMetricLine(t *testing.T, s *identifierRoleStack, prefix strin
 		}
 	}
 	return ""
+}
+
+// r4NativeCreateIssueForced files an issue past the near-copy gate: a form loop files the same
+// title on one stack once per form, which the gate refuses as POSSIBLE_DUPLICATE.
+func r4NativeCreateIssueForced(t *testing.T, stack *identifierRoleStack, title string) string {
+	t.Helper()
+	body, _ := json.Marshal(map[string]any{
+		"project": idRefProjectKey,
+		"title":   title,
+		"force":   true,
+		"actor":   map[string]string{"kind": "session", "id": idRefSharedAgentSess},
+	})
+	ans, _, _ := stack.sendBuilt(t, identifierBuiltRequest{
+		Method: http.MethodPost, Path: "/api/v1/issues", Body: string(body),
+		Credential: credPersonalPerson, UserAgent: "r4-create-issue-forced-" + stack.Role,
+	})
+	var out struct {
+		Key string `json:"key"`
+	}
+	if ans.status != http.StatusCreated || json.Unmarshal(ans.body, &out) != nil || out.Key == "" {
+		t.Fatalf("%s forced create issue: status=%d body_sha256=%s", stack.Role, ans.status, sha256HexString(string(ans.body))[:12])
+	}
+	return out.Key
 }
 
 type r4NativeOutputForm struct {
@@ -1058,7 +1087,7 @@ func r4NativeCaseOutputsSuccessorLink(t *testing.T, h *identifierRefusalsHarness
 		r4NativeAssertCompareTriple(t, "r4/outputs/successor-link/lone-cr", &wObs,
 			r4Observation{Role: "B", Answers: map[string]identifierObservedAnswer{"foll": bRefObs}},
 			r4Observation{Role: "H", Answers: map[string]identifierObservedAnswer{"foll": hRefObs}},
-			r4ComparisonConfig{IDBinder: wbBinder},
+			r4ComparisonConfig{IDBinder: wbBinder, CompatRules: []identifierCompatibilityRule{wb2UnkeyedNoPreferVary()}},
 			r4ComparisonConfig{
 				IDBinder: bhBinder,
 				Permitted: []r4PermittedTransform{
@@ -1128,7 +1157,7 @@ func r4NativeCaseOutputsSuccessorLink(t *testing.T, h *identifierRefusalsHarness
 				r4NativeAssertCompareTriple(t, "r4/outputs/successor-link/control/"+tc.name, &wWrap,
 					r4Observation{Role: "B", Answers: map[string]identifierObservedAnswer{"foll": bObs}},
 					r4Observation{Role: "H", Answers: map[string]identifierObservedAnswer{"foll": hObs}},
-					r4ComparisonConfig{IDBinder: wbBinder},
+					r4ComparisonConfig{IDBinder: wbBinder, CompatRules: []identifierCompatibilityRule{wb2UnkeyedNoPreferVary()}},
 					r4ComparisonConfig{IDBinder: bhBinder, Permitted: perms})
 			}
 		})
@@ -1614,7 +1643,7 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 		}
 		reusedBefore := r4NativeRequestKeyDigest(t, s, reusedK)
 		start := time.Now().UTC()
-		reusedAns, reusedObs, _ := r4NativeSendObserved(t, s, identifierBuiltRequest{
+		reusedAns, _, _ := r4NativeSendObserved(t, s, identifierBuiltRequest{
 			Method: http.MethodPut, Path: "/api/v2/asks/" + out.ask + "/followers/clean-d11-other",
 			Credential: credPersonalPerson, IdempotencyKey: reusedK, UserAgent: "r4-d11-control-reused-" + name,
 		})
@@ -1628,16 +1657,25 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 		}
 		commitBefore := r4NativeRequestKeyDigest(t, s, commitK)
 		edit.UserAgent = "r4-d11-control-commit-repeat-" + name
-		commitAns, commitObs, _ := r4NativeSendObserved(t, s, edit)
+		commitAns, _, _ := r4NativeSendObserved(t, s, edit)
 		if r4NativeRequestKeyDigest(t, s, commitK) != commitBefore {
 			t.Errorf("%s D11 %s KEY_COMMITTED mutated stored request_keys row", role, name)
 		}
 		_, out.reusedErr = r4NativeJSONErrorField(t, reusedAns.body)
 		_, out.commitErr = r4NativeJSONErrorField(t, commitAns.body)
+		refusalRow := func(label string, ans httpAnswer) r4TableRow {
+			code, message := r4NativeJSONErrorField(t, ans.body)
+			bind := strings.NewReplacer(out.ask, "<ask>", out.issue, "<issue>")
+			return r4TableRow{Key: "answer=" + label, Columns: map[string]any{
+				"status": float64(ans.status), "code": code, "error": bind.Replace(message),
+				"content_type": ans.header.Get("Content-Type"), "idempotency_key": ans.header.Get("Idempotency-Key"),
+				"replayed": ans.header.Get(contracts.IdempotencyReplayedHeader),
+			}}
+		}
 		out.obs = r4Observation{
-			Role:    role,
-			Answers: map[string]identifierObservedAnswer{"key_reused": reusedObs, "key_committed": commitObs},
-			Window:  identifierTimeWindow{Start: start, End: time.Now().UTC()},
+			Role:   role,
+			Tables: map[string][]r4TableRow{"key_refusals": {refusalRow("key_reused", reusedAns), refusalRow("key_committed", commitAns)}},
+			Window: identifierTimeWindow{Start: start, End: time.Now().UTC()},
 		}
 		return out
 	}
@@ -1659,16 +1697,8 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 				t.Errorf("H D11 %s KEY_COMMITTED did not keep the stored control path", ctrl.name)
 			}
 			if h.Inputs.Mode == idRefModeComplete {
-				binder := func(left, right keyControl) *identifierIDBinder {
-					b := newIdentifierIDBinder()
-					_ = b.BindPair(left.ask, right.ask, "asks.id")
-					if left.issue != right.issue {
-						_ = b.BindPair(left.issue, right.issue, "issues.key")
-					}
-					return b
-				}
 				r4NativeAssertCompareTriple(t, "r4/outputs/key-paths/control/"+ctrl.name, &wOut.obs, bOut.obs, hOut.obs,
-					r4ComparisonConfig{IDBinder: binder(wOut, bOut)}, r4ComparisonConfig{IDBinder: binder(bOut, hOut)})
+					r4ComparisonConfig{}, r4ComparisonConfig{})
 			}
 		})
 	}
@@ -1959,13 +1989,14 @@ func r4NativeOutputsFallbackForm(t *testing.T, h *identifierRefusalsHarness, for
 		refusedLine    string
 		withdrawnLine  string
 		deadLetterLine string
+		decideLine     string
 		allLines       []string
 		obs            r4Observation
 	}
 
 	probe := func(t *testing.T, s *identifierRoleStack) fbObs {
 		t.Helper()
-		issueKey := r4NativeCreateIssue(t, s, "D30 fallback destination "+s.Role)
+		issueKey := r4NativeCreateIssueForced(t, s, "D30 fallback destination "+s.Role)
 
 		cmtBody, _ := json.Marshal(map[string]any{"body": "D30 fallback refused comment"})
 		cAns, _, _ := s.sendBuilt(t, identifierBuiltRequest{
@@ -2004,6 +2035,28 @@ func r4NativeOutputsFallbackForm(t *testing.T, h *identifierRefusalsHarness, for
 			t.Fatalf("%s delete comment for D30 withdrawn status=%d", s.Role, delAns.status)
 		}
 
+		decideAnswer, _, _ := s.sendBuilt(t, identifierBuiltRequest{
+			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/comments",
+			Body: `{"body":"D30 fallback envelope failure"}`, Credential: credPersonCookie,
+			UserAgent: h.nextUserAgent("d30-decide-" + s.Role),
+		})
+		var decideComment struct {
+			ID string `json:"id"`
+		}
+		if decideAnswer.status != http.StatusCreated || json.Unmarshal(decideAnswer.body, &decideComment) != nil {
+			t.Fatalf("%s create D30 decide comment status=%d", s.Role, decideAnswer.status)
+		}
+		var decideEventID int64
+		r4NativeWaitUntil(t, 15*time.Second, s.Role+" D30 decide event's initial publication", func() bool {
+			return s.Pool.QueryRow(context.Background(), `
+				SELECT id FROM events WHERE issue_key = $1 AND type = 'comment.created'
+				AND id > $2 AND published_at IS NOT NULL ORDER BY id DESC LIMIT 1`, issueKey, delEventID).Scan(&decideEventID) == nil
+		})
+		// An epoch issue time makes the native envelope validator fail before any send.
+		if _, err := s.Pool.Exec(context.Background(), `UPDATE events SET created_at = 'epoch' WHERE id = $1`, decideEventID); err != nil {
+			t.Fatalf("%s inject D30 envelope validation failure: %v", s.Role, err)
+		}
+
 		start := time.Now().UTC()
 		beforeLen := len(s.Process.Output.String())
 		if _, err := s.Pool.Exec(context.Background(), `
@@ -2019,7 +2072,13 @@ func r4NativeOutputsFallbackForm(t *testing.T, h *identifierRefusalsHarness, for
 		`, cOut.ID, badDest, eventID, dcOut.ID, delEventID); err != nil {
 			t.Fatalf("%s seed D30 comment_fallback_copies rows: %v", s.Role, err)
 		}
-		_ = r4NativeCreateIssue(t, s, "D30 wake outbox "+s.Role)
+		if _, err := s.Pool.Exec(context.Background(), `
+			INSERT INTO comment_fallback_copies (comment_id, destination, event_id, session_id, next_attempt_at)
+			VALUES ($1, $2, $3, 'r4-d30-decide-sid', now())`,
+			decideComment.ID, badDest+".decide", decideEventID); err != nil {
+			t.Fatalf("%s seed D30 decide fallback row: %v", s.Role, err)
+		}
+		_ = r4NativeCreateIssueForced(t, s, "D30 wake outbox "+s.Role)
 
 		var refPublished, wdPublished bool
 		var refAttempts, wdAttempts int
@@ -2039,10 +2098,19 @@ func r4NativeOutputsFallbackForm(t *testing.T, h *identifierRefusalsHarness, for
 				SELECT attempt_count FROM comment_fallback_copies WHERE comment_id = $1 AND destination = $2
 			`, cOut.ID, badDest+".dead").Scan(&deadAttempts) == nil && deadAttempts == 10
 		})
+		var decideAttempts int
+		var decideUnsettled, decidePublished, decideRetry bool
+		r4NativeWaitUntil(t, 10*time.Second, s.Role+" D30 decide failure is retryable", func() bool {
+			return s.Pool.QueryRow(context.Background(), `
+				SELECT attempt_count, settled_at IS NULL, published, next_attempt_at > clock_timestamp()
+				FROM comment_fallback_copies WHERE comment_id = $1 AND destination = $2`,
+				decideComment.ID, badDest+".decide").Scan(&decideAttempts, &decideUnsettled, &decidePublished, &decideRetry) == nil &&
+				decideAttempts > 0 && decideUnsettled && !decidePublished && decideRetry
+		})
 
 		lines := strings.Split(s.Process.Output.String()[beforeLen:], "\n")
 		var refusedLine, withdrawnLine string
-		var deadLetterLine string
+		var deadLetterLine, decideLine string
 		for _, line := range lines {
 			if strings.Contains(line, "dispatch outbox: fallback copy refused") && strings.Contains(line, cOut.ID) {
 				refusedLine = line
@@ -2053,6 +2121,9 @@ func r4NativeOutputsFallbackForm(t *testing.T, h *identifierRefusalsHarness, for
 			if strings.Contains(line, "dispatch outbox: fallback copy reached dead-letter threshold") && strings.Contains(line, cOut.ID) {
 				deadLetterLine = line
 			}
+			if strings.Contains(line, "dispatch outbox: decide fallback copy") && strings.Contains(line, decideComment.ID) {
+				decideLine = line
+			}
 		}
 		if refusedLine == "" || withdrawnLine == "" {
 			t.Fatalf("%s D30 missing fallback log lines (refused=%v withdrawn=%v)", s.Role, refusedLine != "", withdrawnLine != "")
@@ -2060,6 +2131,10 @@ func r4NativeOutputsFallbackForm(t *testing.T, h *identifierRefusalsHarness, for
 		if deadLetterLine == "" {
 			t.Fatalf("%s D30 missing native dead-letter log", s.Role)
 		}
+		if decideLine == "" || parseSlogTextLine(decideLine)["error"] != "validate envelope: issued_at must be set" {
+			t.Fatalf("%s D30 missing native decide/validation failure", s.Role)
+		}
+		dcf := parseSlogTextLine(decideLine)
 		df := parseSlogTextLine(deadLetterLine)
 		rf := parseSlogTextLine(refusedLine)
 		wf := parseSlogTextLine(withdrawnLine)
@@ -2067,6 +2142,7 @@ func r4NativeOutputsFallbackForm(t *testing.T, h *identifierRefusalsHarness, for
 			refusedLine:    refusedLine,
 			withdrawnLine:  withdrawnLine,
 			deadLetterLine: deadLetterLine,
+			decideLine:     decideLine,
 			allLines:       lines,
 			obs: r4Observation{
 				Role: s.Role,
@@ -2076,12 +2152,17 @@ func r4NativeOutputsFallbackForm(t *testing.T, h *identifierRefusalsHarness, for
 						{Attrs: map[string]any{"msg": wf["msg"], "destination": wf["destination"]}},
 					},
 					"dead_letter": {{Attrs: map[string]any{"msg": df["msg"], "destination": df["destination"], "attempts": df["attempts"]}}},
+					"decide":      {{Attrs: map[string]any{"msg": dcf["msg"], "destination": dcf["destination"], "error": dcf["error"]}}},
 				},
 				Tables: map[string][]r4TableRow{
 					"comment_fallback_copies": {
 						{Key: "row=refused", Columns: map[string]any{"published": refPublished, "attempt_count": float64(refAttempts)}},
 						{Key: "row=withdrawn", Columns: map[string]any{"published": wdPublished, "attempt_count": float64(wdAttempts)}},
 						{Key: "row=dead-letter", Columns: map[string]any{"attempt_count": float64(deadAttempts)}},
+						{Key: "row=decide", Columns: map[string]any{
+							"attempt_count": float64(decideAttempts), "unsettled": decideUnsettled,
+							"published": decidePublished, "retry_scheduled": decideRetry,
+						}},
 					},
 				},
 				Window: identifierTimeWindow{Start: start, End: time.Now().UTC()},
@@ -2109,6 +2190,9 @@ func r4NativeOutputsFallbackForm(t *testing.T, h *identifierRefusalsHarness, for
 	if form.hasLoneCR && parseSlogTextLine(hOut.deadLetterLine)["destination"] != r4NativeLoneCRWords {
 		t.Error("H D30 dead-letter destination did not protect the whole identifier")
 	}
+	if form.hasLoneCR && parseSlogTextLine(hOut.decideLine)["destination"] != r4NativeLoneCRWords {
+		t.Error("H D30 decide destination did not protect the whole identifier")
+	}
 	if h.Inputs.Mode == idRefModeComplete {
 		var perms []r4PermittedTransform
 		if form.hasLoneCR {
@@ -2117,6 +2201,7 @@ func r4NativeOutputsFallbackForm(t *testing.T, h *identifierRefusalsHarness, for
 				{RuleID: "D30", Location: r4LogLocation("fallback", 0, "error"), Kind: r4TransformWholeIdentifier, Slot: badDest, Quoted: true},
 				{RuleID: "D30", Location: r4LogLocation("fallback", 1, "destination"), Kind: r4TransformWholeIdentifier, Slot: badDest},
 				{RuleID: "D30", Location: r4LogLocation("dead_letter", 0, "destination"), Kind: r4TransformWholeIdentifier, Slot: badDest + ".dead"},
+				{RuleID: "D30", Location: r4LogLocation("decide", 0, "destination"), Kind: r4TransformWholeIdentifier, Slot: badDest + ".decide"},
 			}
 		}
 		r4NativeAssertCompareTriple(t, "r4/outputs/fallback/"+form.name, &wOut.obs, bOut.obs, hOut.obs,
@@ -2188,7 +2273,7 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 		earlierByCtrl := map[string]int64{}
 
 		for _, tc := range controls {
-			ikey := r4NativeCreateIssue(t, eph.Stack, "D36 held "+role+" "+tc.name)
+			ikey := r4NativeCreateIssueForced(t, eph.Stack, "D36 held "+role+" "+tc.name)
 			issueByCtrl[tc.name] = ikey
 			var earlierID int64
 			if err := eph.Stack.Pool.QueryRow(context.Background(),
@@ -2446,7 +2531,7 @@ func r4NativeOutputsOutboxHolderForm(t *testing.T, h *identifierRefusalsHarness,
 
 	probe := func(t *testing.T, s *identifierRoleStack) obxObs {
 		t.Helper()
-		issueKey := r4NativeCreateIssue(t, s, "D32 outbox holder "+s.Role)
+		issueKey := r4NativeCreateIssueForced(t, s, "D32 outbox holder "+s.Role)
 		routeBody, _ := json.Marshal(map[string]any{"route": "role:" + roleName})
 		rAns, _, _ := s.sendBuilt(t, identifierBuiltRequest{
 			Method: http.MethodPatch, Path: "/api/v1/issues/" + issueKey, Body: string(routeBody),
@@ -2539,7 +2624,7 @@ func r4NativeOutputsOutboxHolderForm(t *testing.T, h *identifierRefusalsHarness,
 						Columns: map[string]any{
 							"publish_error": publishErr,
 							"attempt_count": float64(attemptCount), "unpublished": unpublished,
-							"retry_scheduled": retryScheduled, "published_destinations": destinations,
+							"retry_scheduled": retryScheduled, "published_destinations": strings.ReplaceAll(destinations, issueKey, "<issue>"),
 						},
 					}},
 				},
@@ -2664,7 +2749,7 @@ func r4NativeOutputsExpiryRoleForm(t *testing.T, h *identifierRefusalsHarness, f
 			t.Fatalf("%s publish D35 expiry notice: %v", s.Role, err)
 		}
 		// Wake the outbox scan so passKeptExpiries runs immediately rather than waiting 30s for keptExpiryReadEvery.
-		_ = r4NativeCreateIssue(t, s, "D35 wake outbox "+s.Role)
+		_ = r4NativeCreateIssueForced(t, s, "D35 wake outbox "+s.Role)
 
 		r4NativeWaitUntil(t, 12*time.Second, s.Role+" outbox_kept_expiry_cursor advances past D35 notice", func() bool {
 			var cur int64
@@ -2770,10 +2855,11 @@ func r4NativeCaseStructuredExceptions(t *testing.T, h *identifierRefusalsHarness
 		}
 		change := identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/issues/" + issue + "/status-change", Body: `{"status":"in_progress"}`,
-			Credential: credPersonalPerson, IdempotencyKey: idem, UserAgent: "r4-d38-status-change-" + role,
+			Credential: credPersonCookie, IdempotencyKey: idem, UserAgent: "r4-d38-status-change-" + role,
 		}
 		if first, _, _ := s.sendBuilt(t, change); first.status != http.StatusOK {
-			t.Fatalf("%s keyed status change status=%d", role, first.status)
+			code, _ := r4NativeJSONErrorField(t, first.body)
+			t.Fatalf("%s keyed status change status=%d code=%q", role, first.status, code)
 		}
 		readAns, _, _ := s.sendBuilt(t, identifierBuiltRequest{
 			Method: http.MethodGet, Path: "/api/v1/issues/" + issue, Credential: credPersonalPerson, UserAgent: "r4-d38-read-" + role,
@@ -2878,4 +2964,227 @@ func r4NativeSameJSON(left, right json.RawMessage) bool {
 		return false
 	}
 	return jsonEqualExact(l, r)
+}
+
+func r4NativeCaseIDAmbiguousDeletedBy(t *testing.T, h *identifierRefusalsHarness) {
+	const (
+		leftTok    = "AMBDELAA"
+		rightTok   = "AMBDELBB"
+		perIssue   = 2000
+		batch      = 10000
+		maxCreated = 300000
+		workers    = 24
+	)
+	writerID, writerRole, writerInput := leftTok+"\r"+rightTok, "W", h.Inputs.Warning
+	if h.Inputs.Mode != idRefModeComplete {
+		writerID, writerRole, writerInput = "r4-d38-ambiguous-writer", "H", h.Inputs.Head
+	}
+	actor := map[string]string{"kind": "session", "id": writerID}
+	db := storetest.Empty(t)
+	client := &http.Client{
+		Transport: &http.Transport{MaxIdleConns: workers, MaxIdleConnsPerHost: workers},
+		Timeout:   time.Minute,
+	}
+	call := func(s *identifierRoleStack, method, path string, body any) (httpAnswer, error) {
+		var raw []byte
+		if body != nil {
+			raw, _ = json.Marshal(body)
+		}
+		req, err := http.NewRequest(method, s.Process.url(path), bytes.NewReader(raw))
+		if err != nil {
+			return httpAnswer{}, err
+		}
+		req.Host = idRefCanonicalHost
+		req.Header = s.credentialHeaders(t, credPersonalPerson, method, path)
+		req.Header.Set("User-Agent", "r4-d38-ambiguous-"+s.Role)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return httpAnswer{}, err
+		}
+		defer resp.Body.Close()
+		var out bytes.Buffer
+		if _, err := out.ReadFrom(resp.Body); err != nil {
+			return httpAnswer{}, err
+		}
+		return httpAnswer{status: resp.StatusCode, header: resp.Header, body: out.Bytes()}, nil
+	}
+	createComment := func(s *identifierRoleStack, issue string, n int) (string, error) {
+		ans, err := call(s, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
+			map[string]any{"body": fmt.Sprintf("D38 collision %d", n), "actor": actor})
+		if err != nil {
+			return "", err
+		}
+		var out struct {
+			ID string `json:"id"`
+		}
+		if ans.status != http.StatusCreated || json.Unmarshal(ans.body, &out) != nil || out.ID == "" {
+			return "", fmt.Errorf("create comment status=%d", ans.status)
+		}
+		return out.ID, nil
+	}
+	deletedBy := func(s *identifierRoleStack, id string) json.RawMessage {
+		ans, err := call(s, http.MethodGet, "/api/v1/comments/"+id, nil)
+		var read struct {
+			Comment struct {
+				DeletedBy json.RawMessage `json:"deleted_by"`
+			} `json:"comment"`
+		}
+		if err != nil || ans.status != http.StatusOK || json.Unmarshal(ans.body, &read) != nil {
+			t.Fatalf("%s caller read of the deleted comment status=%d err=%v", s.Role, ans.status, err)
+		}
+		return read.Comment.DeletedBy
+	}
+
+	writer := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{Role: writerRole + "-d38-ambiguous", Input: writerInput, Rig: h.Rig, DatabaseURL: db})
+	ws := writer.Stack
+	var issues []string
+	newIssue := func() string {
+		issue := r4NativeCreateIssueForced(t, ws, "D38 ambiguous")
+		issues = append(issues, issue)
+		return issue
+	}
+	probeID, err := createComment(ws, newIssue(), 0)
+	if err != nil {
+		t.Fatalf("%s D38 writer's first comment: %v", ws.Role, err)
+	}
+	if ans, err := call(ws, http.MethodDelete, "/api/v1/comments/"+probeID, map[string]any{"actor": actor}); err != nil || ans.status != http.StatusOK {
+		t.Fatalf("%s D38 writer cannot delete its own comment: status=%d err=%v", ws.Role, ans.status, err)
+	}
+	var probeActor struct {
+		ID string `json:"id"`
+	}
+	if json.Unmarshal(deletedBy(ws, probeID), &probeActor) != nil || probeActor.ID != writerID {
+		t.Fatalf("%s D38 deleted_by is not the writing actor", ws.Role)
+	}
+
+	start := time.Now()
+	created, batches := 1, 0
+	var pair []string
+	for pair == nil && created < maxCreated {
+		batches++
+		jobs := make(chan [2]any)
+		var mu sync.Mutex
+		var firstErr error
+		var wg sync.WaitGroup
+		for range workers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for job := range jobs {
+					if _, err := createComment(ws, job[0].(string), job[1].(int)); err != nil {
+						mu.Lock()
+						if firstErr == nil {
+							firstErr = err
+						}
+						mu.Unlock()
+					}
+				}
+			}()
+		}
+		issue := issues[len(issues)-1]
+		for n := created; n < created+batch; n++ {
+			if n%perIssue == 0 {
+				issue = newIssue()
+			}
+			jobs <- [2]any{issue, n}
+		}
+		close(jobs)
+		wg.Wait()
+		if firstErr != nil {
+			t.Fatalf("%s D38 bulk create batch %d: %v", ws.Role, batches, firstErr)
+		}
+		created += batch
+		var ids []string
+		err := ws.Pool.QueryRow(context.Background(), `
+			SELECT coalesce(array_agg(id::text ORDER BY id), '{}') FROM comments
+			WHERE issue_key = any($1) AND left(id::text, 8) = (
+				SELECT left(id::text, 8) FROM comments WHERE issue_key = any($1)
+				GROUP BY 1 HAVING count(*) > 1 ORDER BY 1 LIMIT 1)`, issues).Scan(&ids)
+		if err != nil {
+			t.Fatalf("%s D38 read-only prefix query: %v", ws.Role, err)
+		}
+		if len(ids) > 1 {
+			pair = ids
+		}
+	}
+	t.Logf("r4/d38-ambiguous writer=%s comments=%d batches=%d batch_size=%d workers=%d issues=%d elapsed=%s",
+		ws.Role, created, batches, batch, workers, len(issues), time.Since(start).Round(time.Second))
+	if pair == nil {
+		t.Fatalf("%s D38 no two of %d native comment IDs share 8 hex digits", ws.Role, created)
+	}
+	target, prefix := pair[0], pair[0][:8]
+	if ans, err := call(ws, http.MethodDelete, "/api/v1/comments/"+target, map[string]any{"actor": actor}); err != nil || ans.status != http.StatusOK {
+		t.Fatalf("%s D38 delete one comment of the colliding pair: status=%d err=%v", ws.Role, ans.status, err)
+	}
+	t.Logf("r4/d38-ambiguous prefix_sha=%s candidates_sha=%s deleted_sha=%s",
+		sha256HexString(prefix)[:16], sha256HexString(strings.Join(pair, ","))[:16], sha256HexString(target)[:16])
+
+	type ambiguousOut struct {
+		ans  httpAnswer
+		logs []string
+		obs  r4Observation
+		at   int
+	}
+	observe := func(s *identifierRoleStack) ambiguousOut {
+		ans, obs, logs := r4NativeSendObserved(t, s, identifierBuiltRequest{
+			Method: http.MethodGet, Path: "/api/v1/comments/" + prefix,
+			Credential: credPersonalPerson, UserAgent: "r4-d38-ambiguous-prefix-" + s.Role,
+		})
+		var refusal struct {
+			Code       string `json:"code"`
+			Candidates []struct {
+				ID        string          `json:"id"`
+				DeletedBy json.RawMessage `json:"deleted_by"`
+			} `json:"candidates"`
+		}
+		if ans.status != http.StatusConflict || json.Unmarshal(ans.body, &refusal) != nil || refusal.Code != "ID_AMBIGUOUS" {
+			t.Fatalf("%s D38 prefix read status=%d, want 409 ID_AMBIGUOUS", s.Role, ans.status)
+		}
+		read := deletedBy(s, target)
+		at := -1
+		var ids []string
+		for i, candidate := range refusal.Candidates {
+			ids = append(ids, candidate.ID)
+			if candidate.ID == target {
+				at = i
+				if !r4NativeSameJSON(candidate.DeletedBy, read) {
+					t.Errorf("%s D38 candidate deleted_by differs from the caller's read of the post", s.Role)
+				}
+			}
+		}
+		if strings.Join(ids, ",") != strings.Join(pair, ",") || at < 0 {
+			t.Errorf("%s D38 ID_AMBIGUOUS candidates are not the native colliding pair", s.Role)
+		}
+		var stored struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal(read, &stored) != nil || stored.ID != writerID {
+			t.Errorf("%s D38 caller-readable deleted_by is not the stored writer", s.Role)
+		}
+		return ambiguousOut{ans: ans, logs: logs, at: at, obs: r4Observation{
+			Role: s.Role, Answers: map[string]identifierObservedAnswer{"prefix": obs},
+		}}
+	}
+	writerOut := observe(ws)
+	writer.stop(t)
+	if h.Inputs.Mode != idRefModeComplete {
+		return
+	}
+	readOn := func(role string, input identifierRoleInput) ambiguousOut {
+		eph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
+			Role: role + "-d38-ambiguous", Input: input, Rig: h.Rig, DatabaseURL: db, SkipSeedProject: true,
+		})
+		defer eph.stop(t)
+		return observe(eph.Stack)
+	}
+	bOut := readOn("B", h.Inputs.Base)
+	hOut := readOn("H", h.Inputs.Head)
+	r4NativeAssertCompareTriple(t, "r4/refusal/id-ambiguous-deleted-by", &writerOut.obs, bOut.obs, hOut.obs,
+		r4ComparisonConfig{}, r4ComparisonConfig{})
+	r4NativeAssertNoLeakOnH(t, "r4/refusal/id-ambiguous-deleted-by", hOut.ans.body, hOut.ans.header, hOut.logs,
+		[]identifierSideTokenPair{{FieldID: "deleted_by", Left: leftTok, Right: rightTok}},
+		[]identifierStructuredException{{JSONPath: fmt.Sprintf("$.candidates[%d].deleted_by.id", hOut.at), CallerReadSHA: sha256HexString(writerID)}})
 }

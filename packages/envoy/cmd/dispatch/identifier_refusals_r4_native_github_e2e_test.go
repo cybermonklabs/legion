@@ -3,12 +3,17 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,6 +21,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	gws "github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -66,6 +74,7 @@ type r4NativeGitHubStandIn struct {
 	calls  atomic.Int64
 	repo   string
 	perms  map[string]string
+	trace  []r4NativeGitHubExchange
 }
 
 func r4NativeStartGitHubStandIn(t *testing.T, repo string) *r4NativeGitHubStandIn {
@@ -75,6 +84,22 @@ func r4NativeStartGitHubStandIn(t *testing.T, repo string) *r4NativeGitHubStandI
 		perms: map[string]string{"contents": "read", "actions": "read", "pull_requests": "read"},
 	}
 	gh.URL = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		requestBody, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read stand-in request: %v", err)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(requestBody))
+		recording := &r4NativeGitHubResponse{ResponseWriter: w}
+		w = recording
+		defer func() {
+			gh.mu.Lock()
+			defer gh.mu.Unlock()
+			gh.trace = append(gh.trace, r4NativeGitHubExchange{
+				method: r.Method, target: r.URL.RequestURI(), headers: r.Header.Clone(),
+				request: bytes.Clone(requestBody), status: recording.status, body: bytes.Clone(recording.body.Bytes()),
+			})
+		}()
 		gh.calls.Add(1)
 		gh.mu.Lock()
 		fn := gh.custom
@@ -148,6 +173,252 @@ func (gh *r4NativeGitHubStandIn) SetHandler(fn func(w http.ResponseWriter, r *ht
 	gh.mu.Lock()
 	gh.custom = fn
 	gh.mu.Unlock()
+}
+
+type r4NativeGitHubExchange struct {
+	method, target string
+	headers        http.Header
+	request        []byte
+	status         int
+	body           []byte
+}
+
+type r4NativeGitHubResponse struct {
+	http.ResponseWriter
+	status int
+	body   bytes.Buffer
+}
+
+func (w *r4NativeGitHubResponse) WriteHeader(status int) {
+	w.status = status
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *r4NativeGitHubResponse) Write(body []byte) (int, error) {
+	if w.status == 0 {
+		w.WriteHeader(http.StatusOK)
+	}
+	_, _ = w.body.Write(body)
+	return w.ResponseWriter.Write(body)
+}
+
+func (w *r4NativeGitHubResponse) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	hijacker, ok := w.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, fmt.Errorf("stand-in connection cannot be hijacked")
+	}
+	return hijacker.Hijack()
+}
+
+func (gh *r4NativeGitHubStandIn) exchanges() []r4NativeGitHubExchange {
+	gh.mu.Lock()
+	defer gh.mu.Unlock()
+	return slices.Clone(gh.trace)
+}
+
+func r4NativeGitHubWireRows(t *testing.T, gh *r4NativeGitHubStandIn, start, end time.Time, selectCall func(r4NativeGitHubExchange) bool) []r4TableRow {
+	t.Helper()
+	seen := map[string]bool{}
+	var rows []r4TableRow
+	for _, call := range gh.exchanges() {
+		if !selectCall(call) {
+			continue
+		}
+		headers := call.headers.Clone()
+		auth := headers.Get("Authorization")
+		switch {
+		case strings.HasPrefix(auth, "Bearer ghs_r4_"):
+			n, err := strconv.ParseInt(strings.TrimPrefix(auth, "Bearer ghs_r4_"), 10, 64)
+			if err != nil || n < 1 || n > gh.mints.Load() {
+				t.Error("GitHub request used a token the stand-in did not mint")
+			}
+			headers.Set("Authorization", "<minted-installation-token>")
+		case strings.HasPrefix(auth, "Bearer ") && strings.Count(auth, ".") == 2:
+			headers.Set("Authorization", "<signed-app-jwt>")
+		default:
+			t.Error("GitHub request has no fixture-bound authorization")
+		}
+		var decoded struct {
+			Message string `json:"message"`
+		}
+		isJSON := json.Unmarshal(call.body, &decoded) == nil
+		names := make([]string, 0, len(headers))
+		for name := range headers {
+			names = append(names, name)
+		}
+		slices.Sort(names)
+		stable := map[string][]string{}
+		for _, name := range []string{"Accept", "Authorization", "Content-Type", "If-None-Match", "User-Agent", "X-Github-Api-Version"} {
+			if values, ok := headers[name]; ok {
+				stable[name] = values
+			}
+		}
+		stableJSON, _ := json.Marshal(stable)
+		columns := map[string]any{
+			"method": call.method, "target": r4NativeBindGitHubRunScoped(call.target, gh.URL, start, end),
+			"header_names": strings.Join(names, ","), "headers": string(stableJSON),
+			"request_sha256": sha256HexString(string(call.request)),
+			"status":         float64(call.status), "response_sha256": sha256HexString(string(call.body)),
+			"json": isJSON, "message_sha256": sha256HexString(decoded.Message),
+		}
+		raw, _ := json.Marshal(columns)
+		key := sha256HexString(string(raw))
+		if !seen[key] {
+			seen[key] = true
+			rows = append(rows, r4TableRow{Key: key, Columns: columns})
+		}
+	}
+	slices.SortFunc(rows, func(a, b r4TableRow) int { return strings.Compare(a.Key, b.Key) })
+	if len(rows) == 0 {
+		t.Fatal("no selected native GitHub exchanges were observed")
+	}
+	return rows
+}
+
+func r4NativeGitHubLiveError(t *testing.T, s *identifierRoleStack) string {
+	t.Helper()
+	header := s.credentialHeaders(t, credPersonalPerson, http.MethodGet, "/ws/live")
+	header.Set("Host", idRefCanonicalHost)
+	target := "ws" + strings.TrimPrefix(s.Process.url("/ws/live"), "http") + "?" + contracts.LiveSocketWebBuildParam + "=dev"
+	conn, response, err := gws.DefaultDialer.Dial(target, header)
+	if err != nil {
+		status := 0
+		if response != nil {
+			status = response.StatusCode
+		}
+		t.Fatalf("%s open delivery live socket: status=%d error=%v", s.Role, status, err)
+	}
+	defer conn.Close()
+	if err := conn.WriteJSON(map[string]any{"type": "subscribe", "sub": "r4-delivery", "view": map[string]any{
+		"kind": "timeline", "window": map[string]int{"preset": 7}, "query": "",
+	}}); err != nil {
+		t.Fatalf("%s subscribe delivery live socket: %v", s.Role, err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(15 * time.Second))
+	for {
+		var frame struct {
+			Type      string `json:"type"`
+			Freshness struct {
+				LastError *string `json:"last_error"`
+			} `json:"freshness"`
+		}
+		if err := conn.ReadJSON(&frame); err != nil {
+			t.Fatalf("%s read delivery live freshness: %v", s.Role, err)
+		}
+		if frame.Type == "freshness" && frame.Freshness.LastError != nil && *frame.Freshness.LastError != "" {
+			return *frame.Freshness.LastError
+		}
+	}
+}
+
+type r4NativeFreshnessListener struct {
+	conn *pgxpool.Conn
+}
+
+func r4NativeListenFreshness(t *testing.T, s *identifierRoleStack) *r4NativeFreshnessListener {
+	t.Helper()
+	conn, err := s.Pool.Acquire(context.Background())
+	if err != nil {
+		t.Fatalf("%s acquire freshness listener: %v", s.Role, err)
+	}
+	if _, err := conn.Exec(context.Background(), "LISTEN delivery_freshness"); err != nil {
+		conn.Release()
+		t.Fatalf("%s listen delivery_freshness: %v", s.Role, err)
+	}
+	return &r4NativeFreshnessListener{conn: conn}
+}
+
+func (l *r4NativeFreshnessListener) lastError(t *testing.T, role string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	for {
+		note, err := l.conn.Conn().WaitForNotification(ctx)
+		if err != nil {
+			t.Fatalf("%s wait for delivery_freshness last_error: %v", role, err)
+		}
+		var payload struct {
+			LastError *string `json:"last_error"`
+		}
+		if json.Unmarshal([]byte(note.Payload), &payload) == nil && payload.LastError != nil && *payload.LastError != "" {
+			return *payload.LastError
+		}
+	}
+}
+
+func (l *r4NativeFreshnessListener) close() {
+	_, _ = l.conn.Exec(context.Background(), "UNLISTEN *")
+	l.conn.Release()
+}
+
+// r4NativeBoundedWords are the words a bounded request view may keep beside its method, the path
+// words and numbers: the page-fetch producer's own fixed wording, which carries no target, cause
+// text or body.
+var r4NativeBoundedWords = map[string]bool{"page": true, "after": true, "attempts": true, "decode": true, "status": true}
+
+var r4NativeNumberRE = regexp.MustCompile(`\d+`)
+
+func r4NativeCheckBoundedView(b, h string) error {
+	if r4NativeHoldsLoneCR(h) || !strings.Contains(h, http.MethodGet+" "+r4NativeLoneCRPathWords) {
+		return fmt.Errorf("bounded request view is not the method followed by the path words")
+	}
+	allowed := map[string]bool{http.MethodGet: true}
+	for _, word := range strings.Fields(r4NativeLoneCRPathWords) {
+		allowed[word] = true
+	}
+	bNumbers := map[string]bool{}
+	for _, n := range r4NativeNumberRE.FindAllString(b, -1) {
+		bNumbers[n] = true
+	}
+	for _, token := range strings.FieldsFunc(h, func(r rune) bool { return strings.ContainsRune(" :()[],;", r) }) {
+		switch {
+		case allowed[token] || r4NativeBoundedWords[token]:
+		case r4NativeNumberRE.MatchString(token) && r4NativeNumberRE.FindString(token) == token:
+			if !bNumbers[token] {
+				return fmt.Errorf("bounded request view holds a number the source error did not")
+			}
+		default:
+			return fmt.Errorf("bounded request view holds text beyond method, path words and status or limit numbers")
+		}
+	}
+	if m := regexp.MustCompile(`status (\d{3})`).FindStringSubmatch(b); m != nil && !strings.Contains(h, m[1]) {
+		return fmt.Errorf("bounded request view dropped the source status")
+	}
+	return nil
+}
+
+// r4NativeWorkflowViewCheck permits on H only the workflow-scope path slot and, after the scope's
+// window, the bounded request view of the failure B rendered whole; windowCap failures are not
+// request failures and keep every byte but the slot.
+func r4NativeWorkflowViewCheck(wfPath, repo string, windowCap bool) func(left, right any) error {
+	scopeB := wfPath + " workflow runs for " + repo
+	scopeH := r4NativeLoneCRPathWords + " workflow runs for " + repo
+	return func(left, right any) error {
+		b, bok := left.(string)
+		h, hok := right.(string)
+		if !bok || !hok {
+			return fmt.Errorf("workflow diagnostic copy is not text on both sides")
+		}
+		at := strings.Index(b, scopeB)
+		if at < 0 {
+			return r4NativeCheckBoundedView(b, h)
+		}
+		if !strings.HasPrefix(h, b[:at]+scopeH) {
+			return fmt.Errorf("workflow scope differs from B outside its path slot")
+		}
+		bRest, hRest := b[at+len(scopeB):], h[at+len(scopeH):]
+		if windowCap {
+			if hRest != bRest {
+				return fmt.Errorf("window-cap diagnostic differs from B outside its path slot")
+			}
+			return nil
+		}
+		window := strings.Index(bRest, "]: ")
+		if window < 0 || !strings.HasPrefix(hRest, bRest[:window+3]) {
+			return fmt.Errorf("workflow scope window differs from B")
+		}
+		return r4NativeCheckBoundedView(bRest[window+3:], hRest[window+3:])
+	}
 }
 
 func r4NativePutDeliverySettings(t *testing.T, s *identifierRoleStack, deployRepo, deployWF, prWF string) httpAnswer {
@@ -316,13 +587,18 @@ func r4NativeCaseGitHubWorkflowAllFailures(t *testing.T, h *identifierRefusalsHa
 		lastErr      string
 		cause        string
 		timelineErr  string
+		notified     string
+		liveErr      string
+		healthzCause string
 		settingsBody []byte
 		healthzAns   httpAnswer
 		allLogs      []string
+		obs          r4Observation
 	}
 
 	driveMode := func(t *testing.T, role string, input identifierRoleInput, mode wfMode) wfObs {
 		t.Helper()
+		start := time.Now()
 		gh := r4NativeStartGitHubStandIn(t, repo)
 		eph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
 			Role:            role + "-d14-" + mode.name,
@@ -338,10 +614,14 @@ func r4NativeCaseGitHubWorkflowAllFailures(t *testing.T, h *identifierRefusalsHa
 		if ans := r4NativePutDeliverySettings(t, eph.Stack, repo, wfClean, prClean); ans.status != http.StatusOK {
 			t.Fatalf("%s %s put clean delivery_settings status=%d", role, mode.name, ans.status)
 		}
-		// Rewrite the stored workflow selector in place so both B and H (and production mode without W) exercise a legacy lone-CR workflow path.
+		listener := r4NativeListenFreshness(t, eph.Stack)
+		defer listener.close()
+		// No route stores a lone-CR workflow path on H, so a legacy one is seeded under every role.
 		col := "deploy_workflow_path"
+		step := "reconcile deploy workflow runs"
 		if mode.unsafePRChecks {
 			col = "pr_checks_workflow_path"
+			step = "reconcile PR-checks workflow runs"
 		}
 		gh.SetHandler(mode.handler)
 		if _, err := eph.Stack.Pool.Exec(context.Background(),
@@ -370,6 +650,7 @@ func r4NativeCaseGitHubWorkflowAllFailures(t *testing.T, h *identifierRefusalsHa
 			})
 			cause = *cPtr
 		}
+		notified := listener.lastError(t, role)
 
 		setAns, _, setLogs := eph.Stack.sendBuilt(t, identifierBuiltRequest{
 			Method: http.MethodGet, Path: "/api/v1/settings/delivery",
@@ -377,6 +658,15 @@ func r4NativeCaseGitHubWorkflowAllFailures(t *testing.T, h *identifierRefusalsHa
 		})
 		if setAns.status != http.StatusOK {
 			t.Fatalf("%s %s GET /api/v1/settings/delivery status=%d, want 200", role, mode.name, setAns.status)
+		}
+		var settingsRead struct {
+			DeployRepo       string  `json:"deploy_repo"`
+			DeployWorkflow   string  `json:"deploy_workflow_path"`
+			PRChecksWorkflow string  `json:"pr_checks_workflow_path"`
+			LastError        *string `json:"last_error"`
+		}
+		if err := json.Unmarshal(setAns.body, &settingsRead); err != nil || settingsRead.LastError == nil {
+			t.Fatalf("%s %s decode settings response: %v", role, mode.name, err)
 		}
 
 		now := time.Now().UTC()
@@ -394,23 +684,85 @@ func r4NativeCaseGitHubWorkflowAllFailures(t *testing.T, h *identifierRefusalsHa
 		if tlAns.status != http.StatusOK || json.Unmarshal(tlAns.body, &tlResp) != nil || tlResp.Freshness.LastError == nil || *tlResp.Freshness.LastError == "" {
 			t.Fatalf("%s %s GET /api/v1/delivery/timeline missing freshness.last_error (status=%d)", role, mode.name, tlAns.status)
 		}
+		liveErr := r4NativeGitHubLiveError(t, eph.Stack)
 
 		hzAns := doHTTPRequest(t, eph.Stack.DirectHTTP, http.MethodGet, eph.Stack.Process.url("/healthz"), "", http.Header{}, "")
-		allLogs := append(setLogs, strings.Split(eph.Stack.Process.Output.String(), "\n")...)
+		var hz struct {
+			GitHub *struct {
+				DeliveryReconcile struct {
+					State string  `json:"state"`
+					Cause *string `json:"cause"`
+				} `json:"delivery_reconcile"`
+			} `json:"github"`
+		}
+		if err := json.Unmarshal(hzAns.body, &hz); err != nil || hz.GitHub == nil {
+			t.Fatalf("%s %s decode /healthz github member: %v", role, mode.name, err)
+		}
+		var healthzCause string
+		if hz.GitHub.DeliveryReconcile.Cause != nil {
+			healthzCause = *hz.GitHub.DeliveryReconcile.Cause
+		}
+		output := strings.Split(eph.Stack.Process.Output.String(), "\n")
+		var logErr string
+		for _, line := range output {
+			if strings.Contains(line, `msg="dispatch delivery: `+step+`"`) {
+				logErr = parseSlogTextLine(line)["error"]
+				break
+			}
+		}
+		if logErr == "" {
+			t.Fatalf("%s %s reconcile log line for %q not written", role, mode.name, step)
+		}
+		end := time.Now()
+		bind := func(s string) string { return r4NativeBindGitHubRunScoped(s, gh.URL, start, end) }
+		copies := []r4TableRow{
+			{Key: "copy=settings_response", Columns: map[string]any{"text": bind(*settingsRead.LastError)}},
+			{Key: "copy=timeline", Columns: map[string]any{"text": bind(*tlResp.Freshness.LastError)}},
+			{Key: "copy=notification", Columns: map[string]any{"text": bind(notified)}},
+			{Key: "copy=live_frame", Columns: map[string]any{"text": bind(liveErr)}},
+			{Key: "copy=reconcile_log", Columns: map[string]any{"text": bind(logErr)}},
+		}
+		if mode.wantCause {
+			copies = append(copies,
+				r4TableRow{Key: "copy=cause", Columns: map[string]any{"text": bind(cause)}},
+				r4TableRow{Key: "copy=healthz_cause", Columns: map[string]any{"text": bind(healthzCause)}})
+		}
+		first := true
+		wire := r4NativeGitHubWireRows(t, gh, start, end, func(call r4NativeGitHubExchange) bool {
+			selected := first && strings.Contains(call.target, leftTok)
+			first = first && !selected
+			return selected
+		})
 		return wfObs{
 			lastErr:      lastErr,
 			cause:        cause,
 			timelineErr:  *tlResp.Freshness.LastError,
+			notified:     notified,
+			liveErr:      liveErr,
+			healthzCause: healthzCause,
 			settingsBody: setAns.body,
 			healthzAns:   hzAns,
-			allLogs:      allLogs,
+			allLogs:      append(setLogs, output...),
+			obs: r4Observation{
+				Role: role,
+				Tables: map[string][]r4TableRow{
+					"delivery_settings": {{Key: "singleton", Columns: map[string]any{
+						"deploy_repo": settingsRead.DeployRepo, "deploy_workflow_path": settingsRead.DeployWorkflow,
+						"pr_checks_workflow_path": settingsRead.PRChecksWorkflow, "last_error": bind(lastErr),
+					}}},
+					"diagnostics":       copies,
+					"github_read_state": {{Key: "read=delivery_reconcile", Columns: map[string]any{"healthz_state": hz.GitHub.DeliveryReconcile.State}}},
+					"github_wire":       wire,
+				},
+			},
 		}
 	}
 
 	for _, mode := range modes {
 		t.Run(mode.name, func(t *testing.T) {
-			var bObs wfObs
+			var wObs, bObs wfObs
 			if h.Inputs.Mode == idRefModeComplete {
+				wObs = driveMode(t, "W", h.Inputs.Warning, mode)
 				bObs = driveMode(t, "B", h.Inputs.Base, mode)
 				if !strings.Contains(bObs.lastErr, leftTok) && !strings.Contains(bObs.lastErr, rightTok) {
 					t.Errorf("B %s: expected baseline last_error to name raw/escaped lone-CR workflow path", mode.name)
@@ -429,12 +781,22 @@ func r4NativeCaseGitHubWorkflowAllFailures(t *testing.T, h *identifierRefusalsHa
 			if hObs.timelineErr != hObs.lastErr {
 				t.Errorf("H %s: timeline freshness.last_error does not match delivery_settings.last_error", mode.name)
 			}
+			notifiedWant := hObs.lastErr
+			if runes := []rune(notifiedWant); len(runes) > 1000 {
+				notifiedWant = string(runes[:1000])
+			}
+			if hObs.notified != notifiedWant || hObs.liveErr != notifiedWant {
+				t.Errorf("H %s: notification or live-frame last_error is not the stored value's first 1000 characters", mode.name)
+			}
 			if mode.wantCause {
 				if strings.Contains(hObs.cause, leftTok) || strings.Contains(hObs.cause, rightTok) || r4NativeHoldsLoneCR(hObs.cause) {
 					t.Errorf("H %s: github_read_attempts.cause leaked lone-CR workflow path token", mode.name)
 				}
 				if !strings.Contains(hObs.cause, r4NativeLoneCRPathWords) {
 					t.Errorf("H %s: github_read_attempts.cause missing LoneCRPathWords", mode.name)
+				}
+				if hObs.healthzCause != hObs.cause {
+					t.Errorf("H %s: /healthz delivery_reconcile cause differs from github_read_attempts.cause", mode.name)
 				}
 			}
 
@@ -463,6 +825,15 @@ func r4NativeCaseGitHubWorkflowAllFailures(t *testing.T, h *identifierRefusalsHa
 			if settingsRead.LastError == nil || *settingsRead.LastError != hObs.lastErr {
 				t.Errorf("H %s: settings GET last_error does not match stored delivery_settings.last_error", mode.name)
 			}
+			if h.Inputs.Mode == idRefModeComplete {
+				check := r4NativeWorkflowViewCheck(wfCR, repo, mode.name == "window-result-cap")
+				perms := []r4TablePermission{{RuleID: "D14", Location: r4TableLocation("delivery_settings", "singleton", "last_error"), Check: check}}
+				for _, row := range bObs.obs.Tables["diagnostics"] {
+					perms = append(perms, r4TablePermission{RuleID: "D14", Location: r4TableLocation("diagnostics", row.Key, "text"), Check: check})
+				}
+				r4NativeAssertCompareTriple(t, "r4/github/workflow/"+mode.name, &wObs.obs, bObs.obs, hObs.obs,
+					r4ComparisonConfig{}, r4ComparisonConfig{TablePermissions: perms})
+			}
 
 			tokens := []identifierSideTokenPair{{FieldID: "workflow_path", Left: leftTok, Right: rightTok}}
 			r4NativeAssertNoLeakOnH(t, "r4/github/workflow/"+mode.name+"/healthz", hObs.healthzAns.body, hObs.healthzAns.header, hObs.allLogs, tokens, nil)
@@ -480,8 +851,14 @@ func r4NativeCaseGitHubWorkflowBackfill(t *testing.T, h *identifierRefusalsHarne
 		prClean  = ".github/workflows/pr-checks.yml"
 	)
 
-	drive := func(t *testing.T, role string, input identifierRoleInput) (warnLine, scope string, allLogs []string) {
+	type bfObs struct {
+		warnLine string
+		allLogs  []string
+		obs      r4Observation
+	}
+	drive := func(t *testing.T, role string, input identifierRoleInput) bfObs {
 		t.Helper()
+		start := time.Now()
 		gh := r4NativeStartGitHubStandIn(t, repo)
 		var wfCalls atomic.Int64
 		eph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
@@ -517,6 +894,7 @@ func r4NativeCaseGitHubWorkflowBackfill(t *testing.T, h *identifierRefusalsHarne
 			t.Fatalf("%s seed lone-CR deploy_workflow_path for backfill: %v", role, err)
 		}
 
+		var warnLine string
 		r4NativeWaitUntil(t, 25*time.Second, role+" backfill window warning logged", func() bool {
 			for _, line := range strings.Split(eph.Stack.Process.Output.String(), "\n") {
 				if strings.Contains(line, "dispatch delivery: backfill runs: window") {
@@ -527,34 +905,83 @@ func r4NativeCaseGitHubWorkflowBackfill(t *testing.T, h *identifierRefusalsHarne
 			return false
 		})
 
-		var lastErr *string
+		var lastErr, cause *string
 		_ = eph.Stack.Pool.QueryRow(context.Background(), `SELECT last_error FROM delivery_settings WHERE singleton`).Scan(&lastErr)
 		if lastErr != nil && *lastErr != "" {
 			t.Errorf("%s backfill unexpectedly populated delivery_settings.last_error", role)
 		}
+		_ = eph.Stack.Pool.QueryRow(context.Background(), `SELECT cause FROM github_read_attempts WHERE read = 'delivery_reconcile'`).Scan(&cause)
 
+		var step, scope string
+		var through time.Time
 		r4NativeWaitUntil(t, 10*time.Second, role+" delivery_reconcile_progress.scope recorded", func() bool {
 			err := eph.Stack.Pool.QueryRow(context.Background(),
-				`SELECT scope FROM delivery_reconcile_progress WHERE step LIKE '%deploy%' LIMIT 1`).Scan(&scope)
+				`SELECT step, scope, through FROM delivery_reconcile_progress WHERE step = 'backfill/runs/deploy' AND scope = $1`,
+				repo+" "+wfCR).Scan(&step, &scope, &through)
 			return err == nil && scope != ""
 		})
 		if !strings.Contains(scope, wfCR) {
 			t.Errorf("%s backfill delivery_reconcile_progress.scope did not retain exact workflow path", role)
 		}
-		return warnLine, scope, strings.Split(eph.Stack.Process.Output.String(), "\n")
-	}
-
-	if h.Inputs.Mode == idRefModeComplete {
-		_, bScope, _ := drive(t, "B", h.Inputs.Base)
-		if !strings.Contains(bScope, wfCR) {
-			t.Errorf("B backfill delivery_reconcile_progress.scope missing exact workflow path")
+		var exactMatches int
+		if err := eph.Stack.Pool.QueryRow(context.Background(),
+			`SELECT count(*) FROM delivery_reconcile_progress WHERE step = $1 AND scope = $2`, step, scope).Scan(&exactMatches); err != nil {
+			t.Fatalf("%s exact progress lookup: %v", role, err)
+		}
+		warn := parseSlogTextLine(warnLine)
+		if warn["window_start"] != through.UTC().Format(time.RFC3339) {
+			t.Errorf("%s backfill window_start is not the recorded progress", role)
+		}
+		end := time.Now()
+		bind := func(s string) string { return r4NativeBindGitHubRunScoped(s, gh.URL, start, end) }
+		calls := 0
+		wire := r4NativeGitHubWireRows(t, gh, start, end, func(call r4NativeGitHubExchange) bool {
+			if strings.Contains(call.target, leftTok) {
+				calls++
+				return calls == 2
+			}
+			return false
+		})
+		lines := strings.Split(eph.Stack.Process.Output.String(), "\n")
+		return bfObs{
+			warnLine: warnLine,
+			allLogs:  lines,
+			obs: r4Observation{
+				Role: role,
+				Tables: map[string][]r4TableRow{
+					"backfill_log": {{Key: "line=window", Columns: map[string]any{
+						"msg": warn["msg"], "step": warn["step"], "error": bind(warn["error"]),
+						"window_start": bind(warn["window_start"]), "window_end": bind(warn["window_end"]),
+					}}},
+					"delivery_reconcile_progress": {{Key: "step=" + step, Columns: map[string]any{
+						"scope": scope, "exact_matches": float64(exactMatches),
+					}}},
+					"freshness": {{Key: "singleton", Columns: map[string]any{
+						"last_error": r4NativeNullableText(lastErr), "cause": r4NativeNullableText(cause),
+					}}},
+					"github_wire": wire,
+				},
+			},
 		}
 	}
-	hWarn, _, hLogs := drive(t, "H", h.Inputs.Head)
-	if !strings.Contains(hWarn, r4NativeLoneCRPathWords) {
+
+	var wOut, bOut bfObs
+	if h.Inputs.Mode == idRefModeComplete {
+		wOut = drive(t, "W", h.Inputs.Warning)
+		bOut = drive(t, "B", h.Inputs.Base)
+	}
+	hOut := drive(t, "H", h.Inputs.Head)
+	if !strings.Contains(hOut.warnLine, r4NativeLoneCRPathWords) {
 		t.Errorf("H backfill window WARN line missing LoneCRPathWords")
 	}
-	r4NativeAssertNoLeakOnH(t, "r4/github/workflow/backfill", nil, nil, hLogs,
+	if h.Inputs.Mode == idRefModeComplete {
+		r4NativeAssertCompareTriple(t, "r4/github/workflow/backfill", &wOut.obs, bOut.obs, hOut.obs,
+			r4ComparisonConfig{}, r4ComparisonConfig{TablePermissions: []r4TablePermission{{
+				RuleID: "D14", Location: r4TableLocation("backfill_log", "line=window", "error"),
+				Check: r4NativeWorkflowViewCheck(wfCR, repo, false),
+			}}})
+	}
+	r4NativeAssertNoLeakOnH(t, "r4/github/workflow/backfill", nil, nil, hOut.allLogs,
 		[]identifierSideTokenPair{{FieldID: "deploy_workflow_path", Left: leftTok, Right: rightTok}}, nil)
 }
 
@@ -830,7 +1257,7 @@ func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefus
 		},
 	}
 
-	observe := func(t *testing.T, role string, input identifierRoleInput, tc contribCase) (lastErr, cause string) {
+	observe := func(t *testing.T, role string, input identifierRoleInput, tc contribCase) (lastErr, cause string, wire []r4TableRow) {
 		t.Helper()
 		start := time.Now()
 		gh := r4NativeStartGitHubStandIn(t, repo)
@@ -867,22 +1294,25 @@ func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefus
 		})
 		cause = *cPtr
 		end := time.Now()
-		return r4NativeBindGitHubRunScoped(lastErr, gh.URL, start, end), r4NativeBindGitHubRunScoped(cause, gh.URL, start, end)
+		wire = r4NativeGitHubWireRows(t, gh, start, end, func(call r4NativeGitHubExchange) bool { return call.status >= http.StatusBadRequest })
+		return r4NativeBindGitHubRunScoped(lastErr, gh.URL, start, end), r4NativeBindGitHubRunScoped(cause, gh.URL, start, end), wire
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var wLastErr, wCause, bLastErr, bCause string
+			var wWire, bWire []r4TableRow
 			if h.Inputs.Mode == idRefModeComplete {
-				wLastErr, wCause = observe(t, "W", h.Inputs.Warning, tc)
-				bLastErr, bCause = observe(t, "B", h.Inputs.Base, tc)
+				wLastErr, wCause, wWire = observe(t, "W", h.Inputs.Warning, tc)
+				bLastErr, bCause, bWire = observe(t, "B", h.Inputs.Base, tc)
 			}
-			hLastErr, hCause := observe(t, "H", h.Inputs.Head, tc)
+			hLastErr, hCause, hWire := observe(t, "H", h.Inputs.Head, tc)
 			wObs := r4Observation{
 				Role: "W",
 				Tables: map[string][]r4TableRow{
 					"delivery_settings":    {{Key: "singleton=true", Columns: map[string]any{"last_error": wLastErr}}},
 					"github_read_attempts": {{Key: "read=delivery_reconcile", Columns: map[string]any{"cause": wCause}}},
+					"github_wire":          wWire,
 				},
 			}
 			if tc.wantSub != "" && !strings.Contains(hLastErr, tc.wantSub) {
@@ -912,6 +1342,7 @@ func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefus
 						Tables: map[string][]r4TableRow{
 							"delivery_settings":    {{Key: "singleton=true", Columns: map[string]any{"last_error": bLastErr}}},
 							"github_read_attempts": {{Key: "read=delivery_reconcile", Columns: map[string]any{"cause": bCause}}},
+							"github_wire":          bWire,
 						},
 					}
 					hObs := r4Observation{
@@ -919,6 +1350,7 @@ func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefus
 						Tables: map[string][]r4TableRow{
 							"delivery_settings":    {{Key: "singleton=true", Columns: map[string]any{"last_error": hLastErr}}},
 							"github_read_attempts": {{Key: "read=delivery_reconcile", Columns: map[string]any{"cause": hCause}}},
+							"github_wire":          hWire,
 						},
 					}
 					r4NativeAssertCompareTriple(t, "r4/github/response/"+tc.name, &wObs, bObs, hObs,
@@ -936,6 +1368,7 @@ func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefus
 					Tables: map[string][]r4TableRow{
 						"delivery_settings":    {{Key: "singleton=true", Columns: map[string]any{"last_error": bLastErr}}},
 						"github_read_attempts": {{Key: "read=delivery_reconcile", Columns: map[string]any{"cause": bCause}}},
+						"github_wire":          bWire,
 					},
 				}
 				hObs := r4Observation{
@@ -943,6 +1376,7 @@ func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefus
 					Tables: map[string][]r4TableRow{
 						"delivery_settings":    {{Key: "singleton=true", Columns: map[string]any{"last_error": hLastErr}}},
 						"github_read_attempts": {{Key: "read=delivery_reconcile", Columns: map[string]any{"cause": hCause}}},
+						"github_wire":          hWire,
 					},
 				}
 				r4NativeAssertCompareTriple(t, "r4/github/response/"+tc.name, &wObs, bObs, hObs, r4ComparisonConfig{}, r4ComparisonConfig{})
@@ -995,26 +1429,38 @@ func r4NativeCaseGitHubNamedVsUnlisted(t *testing.T, h *identifierRefusalsHarnes
 		repo    = "acme/r4unlisted"
 		deployW = ".github/workflows/deploy.yml"
 		prW     = ".github/workflows/pr-checks.yml"
-		bodyTxt = "UNLISTAA\rUNLISTBB"
 	)
-
-	type bothObs struct {
-		unlistedAns httpAnswer
-		unlistedObs identifierObservedAnswer
-		namedLast   string
-		namedCause  string
+	forms := []struct {
+		name      string
+		message   string
+		separator string
+		hasLoneCR bool
+	}{
+		{"lone-cr", "UNLISTAA", "\r", true},
+		{"ordinary", "UNLORDAA-clean-UNLORDBB", " ", false},
+		{"lf", "UNLLFAA", "\n", false},
+		{"crlf", "UNLCLAA", "\r\n", false},
+		{"mixed", "UNLMXAA", "\r \r\n", true},
+		{"literal", `UNLBSAA\\rUNLBSBB`, " ", false},
 	}
 
-	observeBoth := func(t *testing.T, role string, input identifierRoleInput) bothObs {
+	type bothObs struct {
+		namedLast  string
+		namedCause string
+		obs        r4Observation
+	}
+
+	observeBoth := func(t *testing.T, role string, input identifierRoleInput, body string) bothObs {
 		t.Helper()
 		start := time.Now()
 		gh := r4NativeStartGitHubStandIn(t, repo)
-		var failInstall atomic.Bool
+		var failInstall, failMint atomic.Bool
 		gh.SetHandler(func(w http.ResponseWriter, r *http.Request) bool {
-			if failInstall.Load() && strings.HasSuffix(r.URL.Path, "/installation") {
+			if (failInstall.Load() && strings.HasSuffix(r.URL.Path, "/installation")) ||
+				(failMint.Load() && r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/access_tokens")) {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusInternalServerError)
-				_, _ = io.WriteString(w, `{"message":"`+bodyTxt+`"}`)
+				_, _ = io.WriteString(w, body)
 				return true
 			}
 			return false
@@ -1029,6 +1475,14 @@ func r4NativeCaseGitHubNamedVsUnlisted(t *testing.T, h *identifierRefusalsHarnes
 			},
 		})
 		defer eph.stop(t)
+		unlistedRow := func(consumer string, ans httpAnswer) r4TableRow {
+			code, message := r4NativeJSONErrorField(t, ans.body)
+			return r4TableRow{Key: "consumer=" + consumer, Columns: map[string]any{
+				"status": float64(ans.status), "code": code,
+				"error":        strings.ReplaceAll(message, gh.URL, "http://github-stand-in"),
+				"content_type": ans.header.Get("Content-Type"),
+			}}
+		}
 
 		failInstall.Store(true)
 		putBody, _ := json.Marshal(map[string]any{
@@ -1039,24 +1493,19 @@ func r4NativeCaseGitHubNamedVsUnlisted(t *testing.T, h *identifierRefusalsHarnes
 			"population_authors":      []string{"alice"},
 			"actor":                   map[string]string{"kind": "session", "id": idRefSharedAgentSess},
 		})
-		unlistedAns, unlistedObs, _ := r4NativeSendObserved(t, eph.Stack, identifierBuiltRequest{
+		checkSource, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
 			Method: http.MethodPut, Path: "/api/v1/settings/delivery", Body: string(putBody),
 			Credential: credPersonalPerson, UserAgent: h.nextUserAgent("d15-unlisted-" + role),
 		})
+		if checkSource.status < 400 {
+			t.Fatalf("%s unlisted CheckSource expected a refusal, got %d", role, checkSource.status)
+		}
 
 		failInstall.Store(false)
 		if okAns := r4NativePutDeliverySettings(t, eph.Stack, repo, deployW, prW); okAns.status != http.StatusOK {
 			t.Fatalf("%s configure clean settings status=%d", role, okAns.status)
 		}
-		gh.SetHandler(func(w http.ResponseWriter, r *http.Request) bool {
-			if strings.HasSuffix(r.URL.Path, "/access_tokens") {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusInternalServerError)
-				_, _ = io.WriteString(w, `{"message":"`+bodyTxt+`"}`)
-				return true
-			}
-			return false
-		})
+		failMint.Store(true)
 		var lastErr string
 		r4NativeWaitUntil(t, 20*time.Second, role+" named consumer last_error", func() bool {
 			var le *string
@@ -1072,37 +1521,57 @@ func r4NativeCaseGitHubNamedVsUnlisted(t *testing.T, h *identifierRefusalsHarnes
 			err := eph.Stack.Pool.QueryRow(context.Background(), `SELECT cause FROM github_read_attempts WHERE read = 'delivery_reconcile'`).Scan(&cPtr)
 			return err == nil && cPtr != nil && *cPtr != ""
 		})
+		proxy, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
+			Method: http.MethodGet, Path: "/api/github/rest/repos/" + repo + "/pulls/1",
+			Credential: credPersonalPerson, UserAgent: h.nextUserAgent("d15-proxy-" + role),
+		})
+		if proxy.status != http.StatusBadGateway {
+			t.Errorf("%s unlisted GitHub proxy token failure status=%d, want 502", role, proxy.status)
+		}
 		end := time.Now()
+		bind := func(s string) string { return r4NativeBindGitHubRunScoped(s, gh.URL, start, end) }
+		namedLast, namedCause := bind(lastErr), bind(*cPtr)
 		return bothObs{
-			unlistedAns: unlistedAns,
-			unlistedObs: unlistedObs,
-			namedLast:   r4NativeBindGitHubRunScoped(lastErr, gh.URL, start, end),
-			namedCause:  r4NativeBindGitHubRunScoped(*cPtr, gh.URL, start, end),
+			namedLast:  namedLast,
+			namedCause: namedCause,
+			obs: r4Observation{
+				Role: role,
+				Tables: map[string][]r4TableRow{
+					"unlisted": {unlistedRow("check-source", checkSource), unlistedRow("github-proxy", proxy)},
+					"named":    {{Key: "read=delivery_reconcile", Columns: map[string]any{"last_error": namedLast, "cause": namedCause}}},
+					"github_wire": r4NativeGitHubWireRows(t, gh, start, end, func(call r4NativeGitHubExchange) bool {
+						return call.status == http.StatusInternalServerError
+					}),
+				},
+			},
 		}
 	}
 
-	var bOut bothObs
-	if h.Inputs.Mode == idRefModeComplete {
-		bOut = observeBoth(t, "B", h.Inputs.Base)
-	}
-	hOut := observeBoth(t, "H", h.Inputs.Head)
-
-	if hOut.unlistedAns.status < 400 {
-		t.Fatalf("H unlisted CheckSource expected error status, got %d", hOut.unlistedAns.status)
-	}
-	if r4NativeHoldsLoneCR(hOut.namedLast) || r4NativeHoldsLoneCR(hOut.namedCause) {
-		t.Errorf("H named delivery_reconcile consumer leaked raw lone CR")
-	}
-	if h.Inputs.Mode == idRefModeComplete {
-		if hOut.unlistedAns.status != bOut.unlistedAns.status {
-			t.Errorf("H unlisted CheckSource status=%d differs from B=%d", hOut.unlistedAns.status, bOut.unlistedAns.status)
-		}
-		if r4NativeLoneCRLineFeeds(bOut.namedLast) != hOut.namedLast {
-			t.Errorf("H named consumer last_error differs from exact lone-CR-to-LF transform of B")
-		}
-		if r4NativeLoneCRLineFeeds(bOut.namedCause) != hOut.namedCause {
-			t.Errorf("H named consumer cause differs from exact lone-CR-to-LF transform of B")
-		}
+	for _, form := range forms {
+		t.Run(form.name, func(t *testing.T) {
+			body := `{"message":"` + form.message + `",` + form.separator + `"errors":[]}`
+			var wOut, bOut bothObs
+			if h.Inputs.Mode == idRefModeComplete {
+				wOut = observeBoth(t, "W", h.Inputs.Warning, body)
+				bOut = observeBoth(t, "B", h.Inputs.Base, body)
+			}
+			hOut := observeBoth(t, "H", h.Inputs.Head, body)
+			if r4NativeHoldsLoneCR(hOut.namedLast) || r4NativeHoldsLoneCR(hOut.namedCause) {
+				t.Errorf("H %s named delivery_reconcile consumer kept a raw lone CR", form.name)
+			}
+			if h.Inputs.Mode != idRefModeComplete {
+				return
+			}
+			var perms []r4PermittedTransform
+			if form.hasLoneCR {
+				perms = []r4PermittedTransform{
+					{RuleID: "D15", Location: r4TableLocation("named", "read=delivery_reconcile", "last_error"), Kind: r4TransformLoneCRToLF},
+					{RuleID: "D15", Location: r4TableLocation("named", "read=delivery_reconcile", "cause"), Kind: r4TransformLoneCRToLF},
+				}
+			}
+			r4NativeAssertCompareTriple(t, "r4/github/named-vs-unlisted-shared-error/"+form.name, &wOut.obs, bOut.obs, hOut.obs,
+				r4ComparisonConfig{}, r4ComparisonConfig{Permitted: perms})
+		})
 	}
 }
 
@@ -1130,7 +1599,7 @@ func r4NativeCaseGitHubPermanentJobs(t *testing.T, h *identifierRefusalsHarness)
 		{name: "literal", runID: 8106, bodyText: `PERMBSAA\rPERMBSBB`, hasLoneCR: false},
 	}
 
-	observe := func(t *testing.T, role string, input identifierRoleInput, tc permCase) (reason string, lastErr, cause *string, jobCalls int64) {
+	observe := func(t *testing.T, role string, input identifierRoleInput, tc permCase) (reason string, lastErr, cause *string, jobCalls int64, unlisted map[string]any) {
 		t.Helper()
 		gh := r4NativeStartGitHubStandIn(t, repo)
 		eph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
@@ -1197,7 +1666,24 @@ func r4NativeCaseGitHubPermanentJobs(t *testing.T, h *identifierRefusalsHarness)
 
 		_ = eph.Stack.Pool.QueryRow(context.Background(), `SELECT last_error FROM delivery_settings WHERE singleton`).Scan(&lastErr)
 		_ = eph.Stack.Pool.QueryRow(context.Background(), `SELECT cause FROM github_read_attempts WHERE read = 'delivery_reconcile'`).Scan(&cause)
-		return reason, lastErr, cause, jobsHit.Load()
+		jobCalls = jobsHit.Load()
+
+		gh.SetHandler(func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Method == http.MethodGet && r.URL.Path == "/repos/"+repo {
+				w.Header().Set("Content-Type", "text/plain")
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_, _ = io.WriteString(w, tc.bodyText)
+				return true
+			}
+			return false
+		})
+		checkSource := r4NativePutDeliverySettings(t, eph.Stack, repo, deployW, prW)
+		code, message := r4NativeJSONErrorField(t, checkSource.body)
+		unlisted = map[string]any{
+			"status": float64(checkSource.status), "code": code,
+			"error": strings.ReplaceAll(message, gh.URL, "http://github-stand-in"),
+		}
+		return reason, lastErr, cause, jobCalls, unlisted
 	}
 
 	for _, tc := range cases {
@@ -1205,12 +1691,13 @@ func r4NativeCaseGitHubPermanentJobs(t *testing.T, h *identifierRefusalsHarness)
 			var wReason, bReason string
 			var wLastErr, wCause, bLastErr, bCause *string
 			var wCalls, bCalls int64
+			var wUnlisted, bUnlisted map[string]any
 			if h.Inputs.Mode == idRefModeComplete {
-				wReason, wLastErr, wCause, wCalls = observe(t, "W", h.Inputs.Warning, tc)
-				bReason, bLastErr, bCause, bCalls = observe(t, "B", h.Inputs.Base, tc)
+				wReason, wLastErr, wCause, wCalls, wUnlisted = observe(t, "W", h.Inputs.Warning, tc)
+				bReason, bLastErr, bCause, bCalls, bUnlisted = observe(t, "B", h.Inputs.Base, tc)
 			}
-			hReason, hLastErr, hCause, hCalls := observe(t, "H", h.Inputs.Head, tc)
-			observation := func(role, reason string, lastErr, cause *string, calls int64) r4Observation {
+			hReason, hLastErr, hCause, hCalls, hUnlisted := observe(t, "H", h.Inputs.Head, tc)
+			observation := func(role, reason string, lastErr, cause *string, calls int64, unlisted map[string]any) r4Observation {
 				return r4Observation{
 					Role: role,
 					Tables: map[string][]r4TableRow{
@@ -1218,13 +1705,17 @@ func r4NativeCaseGitHubPermanentJobs(t *testing.T, h *identifierRefusalsHarness)
 						"nil_return": {{Key: "read=delivery_reconcile", Columns: map[string]any{
 							"last_error": r4NativeNullableText(lastErr), "cause": r4NativeNullableText(cause),
 						}}},
+						"unlisted_default_renderer": {{Key: "consumer=check-source", Columns: unlisted}},
 					},
 					Probes: map[string]int64{"jobs_requests": calls},
 				}
 			}
-			wObs := observation("W", wReason, wLastErr, wCause, wCalls)
-			bObs := observation("B", bReason, bLastErr, bCause, bCalls)
-			hObs := observation("H", hReason, hLastErr, hCause, hCalls)
+			wObs := observation("W", wReason, wLastErr, wCause, wCalls, wUnlisted)
+			bObs := observation("B", bReason, bLastErr, bCause, bCalls, bUnlisted)
+			hObs := observation("H", hReason, hLastErr, hCause, hCalls, hUnlisted)
+			if hUnlisted["status"] == float64(http.StatusOK) || !strings.Contains(hUnlisted["error"].(string), "422") {
+				t.Errorf("H %s: unlisted CheckSource did not answer the 422 through its default renderer", tc.name)
+			}
 			if hLastErr != nil && *hLastErr != "" {
 				t.Errorf("H %s: permanent jobs 404 must not populate delivery_settings.last_error", tc.name)
 			}
