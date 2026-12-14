@@ -187,12 +187,35 @@ const (
 	pageCursorHole = "il_page_cursor"
 )
 
+// issueListRestrictedReader is the person c-v2-tenfold's mix reads its changed_after forms as a
+// second time (person:person-10): a restricted member whom the Tenfold seed lists on one small
+// project alone (writeRestrictedReader), so that a request in its identity header reads as a
+// reader who sees that project and no other. Its number is past the corpus's people, person-0 to
+// person-9, whom issuelistseed writes as full members before the reader's row, which would keep
+// the reader a full member, and past the seven the stack's writes and lines act as (routePeople),
+// whose writes would meet a restricted member's refusals. A person's request keeps the restricted
+// row as the seed wrote it (store.PgPeopleStore.Record).
+const issueListRestrictedReader = "person-10"
+
+// restrictedReaderProject is the one project the restricted reader sees: the last of c's projects
+// that holds an issue, which is the smallest such, since the corpus lists its projects largest
+// first. A project of none would answer its changed_after reads nothing ever. It is the zero
+// ProjectSize where no project holds an issue.
+func restrictedReaderProject(c issuelistseed.Corpus) issuelistseed.ProjectSize {
+	for _, p := range slices.Backward(c.Projects) {
+		if p.Issues > 0 {
+			return p
+		}
+	}
+	return issuelistseed.ProjectSize{}
+}
+
 // issueListPlaceholders are the placeholders of the issue list's mixes, in the order the refusal of
 // an unknown placeholder lists them. Each takes its value from the corpus loadgen
 // seed-issue-lists wrote (issueListValues), {il_changed_after} from its line's cursor and
 // {il_page_offset} and {il_page_cursor} from its line's pager.
 var issueListPlaceholders = []string{
-	"il_big_project", "il_project_2243", "il_project_108", "il_project_12_to_49", "il_one_issue_project",
+	"il_big_project", "il_project_2243", "il_project_108", "il_project_12_to_49", "il_one_issue_project", "il_restricted_project",
 	"il_subtree_869", "il_subtree_869_project", "il_largest_subtree", "il_largest_subtree_project", "il_parent_20", "il_leaf",
 	largestPriorityHole, "il_open_priority", "il_keys_100", changedAfterHole, "il_after_every_update",
 	"il_updated_from", "il_updated_to", "il_closed_from", "il_closed_to", pageOffsetHole, pageCursorHole,
@@ -201,7 +224,8 @@ var issueListPlaceholders = []string{
 // issueListValues are the values the issue list's placeholders take from corpus, each URL-escaped
 // for a query: {il_big_project} the largest project (7,558 issues in Production, 75,580 in
 // Tenfold); {il_project_2243}, {il_project_108}, {il_project_12_to_49} and {il_one_issue_project}
-// the projects of 2,243, 108, 12 to 49 issues and one issue; {il_subtree_869} the root of the
+// the projects of 2,243, 108, 12 to 49 issues and one issue; {il_restricted_project} the one
+// project the restricted reader sees (restrictedReaderProject); {il_subtree_869} the root of the
 // 869-issue subtree and {il_subtree_869_project} its project; {il_largest_subtree} the root of the
 // largest subtree (Production's 869 issues, Tenfold's 8,690) and {il_largest_subtree_project} its
 // project; {il_parent_20} an issue with 20 children; {il_leaf} an issue with none;
@@ -242,6 +266,7 @@ func issueListValues(c issuelistseed.Corpus) map[string]string {
 		"il_project_108":             c.ProjectOf108,
 		"il_project_12_to_49":        c.ProjectOf12To49,
 		"il_one_issue_project":       c.OneIssueProject,
+		"il_restricted_project":      restrictedReaderProject(c).Key,
 		"il_subtree_869":             c.Subtree869,
 		"il_subtree_869_project":     projectOf(c.Subtree869),
 		"il_largest_subtree":         c.LargestSubtree,

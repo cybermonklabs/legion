@@ -1,7 +1,7 @@
 # The route mix of dispatch://INFRA-7548's /api/v2 issue list at ten times the data (R7,
 # c-v2-tenfold): one line for each form c-v2-tenfold names, GET /api/v2/issues and
 # GET /api/v2/projects/{key}/issues on the largest project, each with no filter and with each
-# filter it takes, each line's weight its rate a second, so a step run with --requests 33, the sum
+# filter it takes, each line's weight its rate a second, so a step run with --requests 35, the sum
 # of every weight here, drives each form at its rate. Each line's caller is the form's name, which
 # its requests carry as the User-Agent loadgen-issue-list/<form>, so the access-log judge joins
 # Dispatch's lines to the forms without reading a query. The Job's v2-explain mode
@@ -14,12 +14,19 @@
 # requests of GET /api/v2/issues and 3 of GET /api/v2/projects/{key}/issues in the 24 hours from
 # 2026-11-30T04:00Z (the plan's "The rates of the load", which routes-INFRA-7548.txt's rates come
 # from) is 0.034 and 0.0003 a second. GET /api/v2/projects/{key}/issues takes no ref=, so ref
-# reads GET /api/v2/issues alone: 17 forms of GET /api/v2/issues and 16 of the project's.
+# reads GET /api/v2/issues alone: 17 forms of GET /api/v2/issues and 16 of the project's. The
+# changed_after forms run once more, at 1 a second each, as a reader who sees one small project
+# alone, as c-v2-tenfold asks, so the report gives their rows for that reader apart from those for
+# a reader who sees every project: GET /api/v2/issues, and the project's route on the project that
+# reader sees, since the route answers 404 PROJECT_NOT_FOUND to a reader who may not see its project.
 #
 # Each form is read at limit=250, as the deployed readers page it, with identity encoding (no
 # Accept-Encoding) and a person's own token, as the scripts read it; the pinned listing reads as
 # person-0, who pins the corpus's issues (its pinned_by, which loadgen run holds the line to), as
 # routes-INFRA-7548.txt's pinned form reads, since a token line's person is drawn for each request.
+# The reader who sees one small project is person-10 in the identity header, the restricted
+# member that loadgen seed-issue-lists -profile tenfold lists on that project and no other
+# (writeRestrictedReader), for whom it mints no token.
 # Each form pages through its whole answer, one page a request at the form's rate, and then from
 # its first page again (issuelist.go, formPager): by offset ({il_page_offset}: 0, 250, 500, ...,
 # until a page holds fewer than 250 issues or the offset reaches its total), and the changed_after
@@ -30,11 +37,12 @@
 #   <weight> <form> <identity: person|person:<login>|agent|token> GET <path template> <identity|gzip> [trees]
 # The {il_...} placeholders are the issue list's corpus (issue-list-corpus.json, which loadgen
 # seed-issue-lists -profile tenfold writes): {il_big_project} its project of 75,580 issues,
-# {il_largest_subtree} the root of its subtree of 8,690 issues, {il_parent_20} an issue with 20
-# children, {il_leaf} an issue with none, {il_largest_priority} the priority of the largest list,
-# {il_updated_from} to {il_updated_to} and {il_closed_from} to {il_closed_to} the windows of the
-# newest tenth of the updates and of the closes, and {il_keys_100} its 100 keys as repeated key=
-# pairs; {il_page_offset} and {il_page_cursor} are each line's own next page.
+# {il_restricted_project} the one project person-10 sees, the last of its projects that holds an
+# issue, {il_largest_subtree} the root of its subtree of 8,690 issues, {il_parent_20} an issue with
+# 20 children, {il_leaf} an issue with none, {il_largest_priority} the priority of the largest
+# list, {il_updated_from} to {il_updated_to} and {il_closed_from} to {il_closed_to} the windows of
+# the newest tenth of the updates and of the closes, and {il_keys_100} its 100 keys as repeated
+# key= pairs; {il_page_offset} and {il_page_cursor} are each line's own next page.
 
 # GET /api/v2/issues: 17.0
 1 v2-plain token GET /api/v2/issues?limit=250&offset={il_page_offset} identity
@@ -72,3 +80,7 @@
 1 v2-project-ancestor token GET /api/v2/projects/{il_big_project}/issues?ancestor={il_largest_subtree}&limit=250&offset={il_page_offset} identity
 1 v2-project-changed-after token GET /api/v2/projects/{il_big_project}/issues?changed_after={il_page_cursor}&limit=250 identity
 1 v2-project-keys token GET /api/v2/projects/{il_big_project}/issues?{il_keys_100}&limit=250&offset={il_page_offset} identity
+
+# The changed_after forms as person-10, who sees {il_restricted_project} alone: 2.0
+1 v2-restricted-changed-after person:person-10 GET /api/v2/issues?changed_after={il_page_cursor}&limit=250 identity
+1 v2-project-restricted-changed-after person:person-10 GET /api/v2/projects/{il_restricted_project}/issues?changed_after={il_page_cursor}&limit=250 identity

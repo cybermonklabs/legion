@@ -28,6 +28,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
 )
@@ -131,7 +133,7 @@ var issueListFixedPeople = map[string]string{"v1-pinned": issuelistseed.Login(0)
 // issues person-0 pins.
 func testIssueListCorpus() issuelistseed.Corpus {
 	c := issuelistseed.Corpus{
-		Profile: "production", Projects: []issuelistseed.ProjectSize{{Key: "P01", Issues: 7558}},
+		Profile: "production", Projects: []issuelistseed.ProjectSize{{Key: "P01", Issues: 7558}, {Key: "P24", Issues: 1, Open: 1}, {Key: "P25"}},
 		LargestProject: "P01", ProjectOf2243: "P04", ProjectOf108: "P07", ProjectOf12To49: "P08", OneIssueProject: "P23",
 		Subtree869: "P02-17", LargestSubtree: "P01-2", ParentOf20: "P03-5", Leaf: "P01-7000",
 		Priorities:       []issuelistseed.PriorityList{{ID: "priority-01", Issues: 3865, Open: 1086}},
@@ -353,13 +355,19 @@ var issueListV2TenfoldFilters = []struct{ name, query string }{
 // c-v2-tenfold's forms: GET /api/v2/issues and GET /api/v2/projects/{il_big_project}/issues, each
 // with no filter and with each filter c-v2-tenfold names (issueListV2TenfoldFilters), each at
 // limit=250 and 1 a second, in identity encoding with no trees header, read with a person's token
-// but for the pinned forms, which read as the corpus's pinner (person:person-0); each form pages
-// through its whole answer, by offset= ({il_page_offset}, a pager from offset 0) and the
+// but for the pinned forms, which read as the corpus's pinner (person:person-0); and the
+// changed_after forms a second time as the restricted reader (person:person-10,
+// issueListRestrictedReader), who sees one small project alone, on GET /api/v2/issues and on that
+// project's GET /api/v2/projects/{il_restricted_project}/issues, each at 1 a second too. Each form
+// pages through its whole answer, by offset= ({il_page_offset}, a pager from offset 0) and the
 // changed_after forms by their cursor ({il_page_cursor}, a pager from the corpus's cursor); the mix
 // holds nothing else, and every issue-list mix's checks hold it (checkIssueListMix).
 func TestTheV2TenfoldMixNamesEveryFormAtOneASecond(t *testing.T) {
 	mix := checkIssueListMix(t, issueListV2TenfoldMixName)
-	want := map[string]string{}
+	want := map[string]string{
+		"v2-restricted-changed-after":         "/api/v2/issues?changed_after={il_page_cursor}&limit=250",
+		"v2-project-restricted-changed-after": "/api/v2/projects/{il_restricted_project}/issues?changed_after={il_page_cursor}&limit=250",
+	}
 	for _, f := range issueListV2TenfoldFilters {
 		query := "limit=250&offset={il_page_offset}"
 		if f.name == "changed-after" {
@@ -382,8 +390,11 @@ func TestTheV2TenfoldMixNamesEveryFormAtOneASecond(t *testing.T) {
 		}
 		delete(want, rt.Caller)
 		ident, person := identityToken, ""
-		if strings.Contains(template, "pinned=true") {
+		switch {
+		case strings.Contains(template, "pinned=true"):
 			ident, person = identityPerson, issuelistseed.Login(0)
+		case strings.Contains(rt.Caller, "-restricted-"):
+			ident, person = identityPerson, issueListRestrictedReader
 		}
 		if rt.Template != template || rt.Identity != ident || rt.person != person || rt.Weight != 1 {
 			t.Errorf("%s is %s as %s (the fixed person %q) at %g a second, want %s as %s (%q) at 1", rt.Caller, rt.Template, rt.Identity, rt.person, rt.Weight, template, ident, person)
@@ -401,6 +412,31 @@ func TestTheV2TenfoldMixNamesEveryFormAtOneASecond(t *testing.T) {
 	}
 	for name := range want {
 		t.Errorf("the mix holds no line of the form %s", name)
+	}
+}
+
+// TestTheRestrictedReadersProjectIsTheLastThatHoldsAnIssue: the one project the restricted reader
+// sees (restrictedReaderProject), {il_restricted_project} in a mix, is the last of the corpus's
+// projects that holds an issue, the smallest such, since the corpus lists its projects largest
+// first, and not a project with none, whose changed_after reads would answer nothing ever. A corpus
+// none of whose projects holds an issue gives none, and a line that reads it is refused, naming
+// it.
+func TestTheRestrictedReadersProjectIsTheLastThatHoldsAnIssue(t *testing.T) {
+	corpus := testIssueListCorpus()
+	corpus.Projects = []issuelistseed.ProjectSize{{Key: "P01", Issues: 75580, Open: 20000}, {Key: "P23", Issues: 9, Open: 3}, {Key: "P24", Issues: 9, Open: 2}, {Key: "P25"}}
+	if got := restrictedReaderProject(corpus); got != corpus.Projects[2] {
+		t.Errorf("the restricted reader's project is %+v, want P24's %+v", got, corpus.Projects[2])
+	}
+	if got := issueListValues(corpus)["il_restricted_project"]; got != "P24" {
+		t.Errorf("{il_restricted_project} renders %q, want P24", got)
+	}
+	corpus.Projects = []issuelistseed.ProjectSize{{Key: "P25"}}
+	if got := restrictedReaderProject(corpus); got != (issuelistseed.ProjectSize{}) {
+		t.Errorf("a corpus with no issue gives the restricted reader %+v, want no project", got)
+	}
+	mix := mustMix(t, "1 v2-project-restricted-changed-after person:"+issueListRestrictedReader+" GET /api/v2/projects/{il_restricted_project}/issues?changed_after={il_page_cursor}&limit=250 identity\n")
+	if err := bindIssueList(corpus, "corpus.json", mix); err == nil || !strings.Contains(err.Error(), "{il_restricted_project}") {
+		t.Errorf("a corpus with no issue was bound with %v, want a refusal naming {il_restricted_project}", err)
 	}
 }
 
@@ -656,9 +692,10 @@ func v2TenfoldCountValues(t *testing.T, corpus issuelistseed.Corpus) map[string]
 // TestTheV2TenfoldCountsHoldOneStatementForEachForm holds routes-INFRA-7548-v2-tenfold.counts.sql to
 // its mix: one statement for each form of routes-INFRA-7548-v2-tenfold.txt, which names its row as
 // the form, and no other but the two checks of the readers, a private project and a restricted
-// member; no psql variable but those v2_totals sets; a null row for each changed_after form and
-// for no other; and each form of the project's route held to its project, which no form of
-// GET /api/v2/issues is.
+// member other than the restricted reader (issueListRestrictedReader, whom the check names); no
+// psql variable but those v2_totals sets; a null row for each changed_after form and for no other,
+// the restricted reader's among them; and each form of the project's route held to its project,
+// which no form of GET /api/v2/issues is.
 func TestTheV2TenfoldCountsHoldOneStatementForEachForm(t *testing.T) {
 	mix, err := loadRouteMix(issueListV2TenfoldMixName)
 	if err != nil {
@@ -674,6 +711,9 @@ func TestTheV2TenfoldCountsHoldOneStatementForEachForm(t *testing.T) {
 		}
 		if strings.HasPrefix(s.name, "check:") {
 			checks = append(checks, s.name)
+			if s.name == "check:restricted-people" && !strings.Contains(s.text, "email <> '"+issueListRestrictedReader+"'") {
+				t.Errorf("%s does not leave out the restricted reader %s: %s", s.name, issueListRestrictedReader, s.text)
+			}
 			continue
 		}
 		forms[s.name]++
@@ -702,8 +742,10 @@ func TestTheV2TenfoldCountsHoldOneStatementForEachForm(t *testing.T) {
 
 // TestTheV2TenfoldCountsCountWhatTheFormsKeep runs routes-INFRA-7548-v2-tenfold.counts.sql on
 // Production's corpus (issuelistseed.Production) in a database of its own, with nothing started,
-// its variables as v2_totals sets them (v2TenfoldCountValues): each statement runs and answers its
-// row, both checks of the readers 0, the changed_after forms null and every other form a count.
+// beside the restricted reader as the Tenfold seed writes it (writeRestrictedReader), its variables
+// as v2_totals sets them (v2TenfoldCountValues): each statement runs and answers its row, both
+// checks of the readers 0, the changed_after forms null and every other form a count; a second
+// restricted member makes the check of the restricted people 1.
 // Three forms' counts equal a count made another way, and so do four more that the corpus counted
 // as its layout made them: the plain list's and the project's, the corpus's own sizes as its layout
 // counted them in Go; status=in_progress's, the issues whose newest event that carries a status
@@ -723,6 +765,9 @@ func TestTheV2TenfoldCountsCountWhatTheFormsKeep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := writeRestrictedReader(ctx, db.Pool, corpus); err != nil {
+		t.Fatal(err)
+	}
 	values := v2TenfoldCountValues(t, corpus)
 	// run runs statement s with the variables of values, and answers the row it names and its total.
 	run := func(s countStatement, values map[string]string) (string, *int64) {
@@ -738,12 +783,15 @@ func TestTheV2TenfoldCountsCountWhatTheFormsKeep(t *testing.T) {
 		return row, total
 	}
 	got := map[string]*int64{}
-	var routeStatus countStatement
+	var routeStatus, restrictedPeople countStatement
 	for _, s := range readCountStatements(t) {
 		row, total := run(s, values)
 		got[row] = total
-		if row == "v2-route-status" {
+		switch row {
+		case "v2-route-status":
 			routeStatus = s
+		case "check:restricted-people":
+			restrictedPeople = s
 		}
 		switch {
 		case strings.HasPrefix(row, "check:") && (total == nil || *total != 0):
@@ -847,6 +895,16 @@ func TestTheV2TenfoldCountsCountWhatTheFormsKeep(t *testing.T) {
 	}
 	if routed("") == 0 || routed("session:") == 0 || routed("session:") == routed("") {
 		t.Errorf("the corpus's open routed issues are %d, %d of them to a session: the roster's three cases do not differ", routed(""), routed("session:"))
+	}
+	if _, err := db.Pool.Exec(ctx, `insert into people (email, member_kind) values ('person-11', 'restricted')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, n := run(restrictedPeople, values); n == nil || *n != 1 {
+		got := "null"
+		if n != nil {
+			got = strconv.FormatInt(*n, 10)
+		}
+		t.Errorf("check:restricted-people with person-11 restricted beside the restricted reader answers %s, want 1", got)
 	}
 }
 
@@ -1480,6 +1538,75 @@ func TestTheIssueListSeedWritesProductionsShape(t *testing.T) {
 		t.Errorf("the /api/v1 list of %s answers %d bytes an issue (%d in all), want 1,100 to 1,350", corpus.LargestProject, perIssue, res.bytes)
 	}
 	t.Logf("the /api/v1 list of %s: %d bytes, %d an issue", corpus.LargestProject, res.bytes, res.bytes/int64(len(items)))
+}
+
+// TestTheRestrictedReaderSeesItsOneProjectAlone writes the restricted reader (writeRestrictedReader)
+// in a database of its own over three public projects, P01 of 100 issues, P02 of 5 and P03 of
+// none, which a full member, person-0, sees all of, and resolves each person as Dispatch resolves
+// a request in its identity header (access.Resolve of a person and no agent): the reader is a
+// restricted member who sees P02, the smallest project that holds an issue, and no other, while
+// person-0 still sees all three. A reader whose people row is a full member's already, and one
+// whom P01's list names already, each sees more than its project, and is refused, naming what it
+// sees, with nothing written.
+func TestTheRestrictedReaderSeesItsOneProjectAlone(t *testing.T) {
+	ctx := context.Background()
+	db := storetest.Open(t)
+	write := func(statement string) {
+		t.Helper()
+		if _, err := db.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	write(`insert into people (email) values ('person-0')`)
+	write(`insert into projects (key, name, default_assignee) values ('P01', 'P01', 'person-0'), ('P02', 'P02', 'person-0'), ('P03', 'P03', 'person-0')`)
+	corpus := issuelistseed.Corpus{Projects: []issuelistseed.ProjectSize{{Key: "P01", Issues: 100}, {Key: "P02", Issues: 5}, {Key: "P03"}}}
+	sees := func(login string) model.Viewer {
+		t.Helper()
+		viewer, err := access.Resolve(ctx, db.Pool, model.Actor{Kind: "user", ID: login, Credential: &model.Credential{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return viewer
+	}
+	written := func() int {
+		t.Helper()
+		var n int
+		if err := db.Pool.QueryRow(ctx, `select count(*) from project_access where principal = $1`, issueListRestrictedReader).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	for _, c := range []struct{ what, before, undo, sees string }{
+		{"a full member's row", `insert into people (email) values ('` + issueListRestrictedReader + `')`,
+			`delete from people where email = '` + issueListRestrictedReader + `'`, "P01, P02, P03"},
+		{"P01's list", `insert into project_access (project_key, principal_kind, principal, added_by) values ('P01', 'person', '` + issueListRestrictedReader + `', '{"kind": "user", "id": "person-0"}')`,
+			`delete from project_access where principal = '` + issueListRestrictedReader + `'`, "P01, P02"},
+	} {
+		write(c.before)
+		listed := written()
+		if _, err := writeRestrictedReader(ctx, db.Pool, corpus); err == nil || !strings.Contains(err.Error(), "sees "+c.sees+",") {
+			t.Errorf("the restricted reader beside %s was written with %v, want a refusal naming %s", c.what, err, c.sees)
+		}
+		if got := written(); got != listed {
+			t.Errorf("the refused write beside %s left %d rows of the reader's on access lists, want %d", c.what, got, listed)
+		}
+		write(c.undo)
+	}
+
+	project, err := writeRestrictedReader(ctx, db.Pool, corpus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if project != corpus.Projects[1] {
+		t.Errorf("the restricted reader was given %+v, want P02's %+v", project, corpus.Projects[1])
+	}
+	if reader := sees(issueListRestrictedReader); !reader.Restricted || !slices.Equal(reader.Sees, []string{"P02"}) {
+		t.Errorf("%s resolves as restricted %t seeing %v, want a restricted member seeing P02 alone", issueListRestrictedReader, reader.Restricted, reader.Sees)
+	}
+	if full := sees("person-0"); full.Restricted || !slices.Equal(full.Sees, []string{"P01", "P02", "P03"}) {
+		t.Errorf("person-0 resolves as restricted %t seeing %v, want a full member seeing every project", full.Restricted, full.Sees)
+	}
 }
 
 // TestTheV2TotalsCompareEachPagesTotalWithItsFormsCount holds the totals after c-v2-tenfold's

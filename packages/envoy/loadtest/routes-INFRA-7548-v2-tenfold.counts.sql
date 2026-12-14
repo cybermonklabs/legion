@@ -38,11 +38,14 @@
 --   key, ref               the issues named: the 100 keys, and the one issue a native key names.
 -- A project's form keeps those of its issues alone; the chains it reads cross projects.
 --
--- The reader may read every issue. The corpus has no private project, and the people who read it,
--- the personal tokens of person-0 to person-6 and person-0 for the pins, are full members, who then
--- see every project (internal/dispatch/access): so no statement holds an access rule, and the two
--- checks make a database that gains a private project or a restricted member fail the run rather
--- than miscount it.
+-- The reader of every form but the restricted reader's two may read every issue. The corpus has
+-- no private project, and the people who read those forms, the personal tokens of person-0 to
+-- person-6 and person-0 for the pins, are full members, who then see every project
+-- (internal/dispatch/access): so no statement holds an access rule, and the two checks make a
+-- database that gains a private project or a restricted member fail the run rather than miscount
+-- it. The restricted reader, person-10 (issuelist.go, issueListRestrictedReader), is the one
+-- restricted member the check leaves out: loadgen seed-issue-lists lists it on one small project
+-- alone, and its forms are changed_after's, whose rows are null and count nothing.
 --
 -- The psql variables, which v2_totals sets from issue-list-corpus.json, each as the load client's
 -- placeholder renders it (issuelist.go, issueListValues) before its URL escape: big_project
@@ -55,7 +58,8 @@
 
 select 'check:private-projects' as form, count(*) as total from projects where visibility <> 'public';
 
-select 'check:restricted-people' as form, count(*) as total from people where member_kind <> 'full';
+select 'check:restricted-people' as form, count(*) as total from people
+where member_kind <> 'full' and email <> 'person-10';
 
 -- GET /api/v2/issues
 
@@ -244,3 +248,9 @@ select 'v2-project-changed-after' as form, null::bigint as total;
 
 select 'v2-project-keys' as form, count(*) as total from issues i
 where i.project_key = :'big_project' and i.key = any(:'keys'::text[]);
+
+-- The changed_after forms as the restricted reader
+
+select 'v2-restricted-changed-after' as form, null::bigint as total;
+
+select 'v2-project-restricted-changed-after' as form, null::bigint as total;

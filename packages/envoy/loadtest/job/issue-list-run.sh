@@ -108,12 +108,14 @@
 #   v2-tenfold    c-v2-tenfold, R7's run of the /api/v2 list at ten times the data, at
 #                 ISSUE_LIST_SIDE's commit in load's Job shape: v2-explain's setup and seed
 #                 (routes-INFRA-7548-v2-tenfold.txt over the Tenfold corpus), no EXPLAIN, and
-#                 load's step at the mix's 33 requests a second (each form at 1 a second, the plain
+#                 load's step at the mix's 35 requests a second (each form at 1 a second, the plain
 #                 forms too, as the mix's header says), load's sessions, writes and 5-minute
 #                 warm-up, and a 30-minute window. Each form pages through its whole answer at
 #                 limit 250, a page a request in its own slots, and then from its first page again
 #                 (loadtest/issuelist.go, formPager): by offset, as the deployed readers page it,
-#                 and the changed_after forms by changed_through to changed_complete. Beside the
+#                 and the changed_after forms by changed_through to changed_complete, once with a
+#                 person's token, a reader who sees every project, and once as the restricted
+#                 reader person-10, whom the seed lists on one small project alone. Beside the
 #                 step, a reader in the background reads, at the window's start and at its end,
 #                 the share of the heap pages of issues that are all-visible (relallvisible over
 #                 relpages of pg_class, each read just after an analyze (skip_locked) of issues,
@@ -136,10 +138,11 @@
 #                 them), and psql runs loadtest/routes-INFRA-7548-v2-tenfold.counts.sql, each form's
 #                 count by SQL, with its variables from the corpus and from that roster, which
 #                 route_status=no_holder's count takes; the run fails on its checks of the readers
-#                 (a private project, a restricted member). Each form is then read one request at a
-#                 time as the load client sends it, the route_status forms first, after which the
-#                 roster is read again and must not have moved: by offset at up to 20 pages spread
-#                 evenly over the pages of its count, the first and the last among them, and a
+#                 (a private project, a restricted member other than the restricted reader). Each
+#                 form is then read one request at a time as the load client sends it, the
+#                 route_status forms first, after which the roster is read again and must not have
+#                 moved: by offset at up to 20 pages spread evenly over the pages of its count, the
+#                 first and the last among them, and a
 #                 changed_after form along its whole chain from the corpus's cursor; loadgen
 #                 issue-list-totals then holds each page's total to its form's count (null for
 #                 changed_after). It writes report.md (the judge's report, then the totals' table)
@@ -415,7 +418,7 @@ render_mode() {
       # grows, so the commit grows faster than the square of the issues (3.6 and then 5.4 times
       # each doubling), about 1 to 1.25 h at 163,710 issues, extrapolated. Then the stack's own
       # seed, references, tokens and seed-finish, about 9.5 min of load-head-3's 675 s
-      # (seed.log); and the EXPLAIN of 33 forms and their last pages, about 15 min (load-head-3's
+      # (seed.log); and the EXPLAIN of 35 forms and their last pages, about 16 min (load-head-3's
       # of 27 forms took 2.2 min, each statement here about ten times slower). 4.5 h holds two such
       # runs, the first and one rerun, with the node's start and the clone, under the class's
       # 43,200 s.
@@ -1694,7 +1697,7 @@ v2_total_pages=20
 v2_chain_pages=2000
 
 # v2_totals_how: how the totals read what they give, which report.md and v2-tenfold.json print.
-v2_totals_how="How: after the window, stack.sh start-dispatch starts Dispatch again, which the step stopped, on the step's database as the window's writes left it, with no write running, so no total moves while it is read; NATS and the listener keep running, with the sessions the window's load registered. The listener's roster is read (GET /v1/sessions?include=unresponsive): the sessions it lists live or unresponsive, and the roles they hold, as Dispatch judges a route by them. psql runs loadtest/routes-INFRA-7548-v2-tenfold.counts.sql, with its variables from the corpus as the load client renders its placeholders and from that roster, which counts by SQL the issues each form's filters keep; each is one the reader may read, since its checks find no private project and no restricted member. Each form is read one request at a time as the load client sends it (its identity, encoding and User-Agent), the route_status forms first, after which the roster is read again and must not have moved: a form paged by offset at up to $v2_total_pages pages spread evenly over the pages of its count, the first and the last among them, and a changed_after form along its whole chain of changed_through from the corpus's cursor to changed_complete. A page is equal when it answered 200 with its form's count as its total (null for changed_after), and a form passes when every page it read is equal."
+v2_totals_how="How: after the window, stack.sh start-dispatch starts Dispatch again, which the step stopped, on the step's database as the window's writes left it, with no write running, so no total moves while it is read; NATS and the listener keep running, with the sessions the window's load registered. The listener's roster is read (GET /v1/sessions?include=unresponsive): the sessions it lists live or unresponsive, and the roles they hold, as Dispatch judges a route by them. psql runs loadtest/routes-INFRA-7548-v2-tenfold.counts.sql, with its variables from the corpus as the load client renders its placeholders and from that roster, which counts by SQL the issues each form's filters keep; each is one the reader may read, since its checks find no private project and no restricted member but the restricted reader person-10, whose forms are changed_after's and count nothing. Each form is read one request at a time as the load client sends it (its identity, encoding and User-Agent), the route_status forms first, after which the roster is read again and must not have moved: a form paged by offset at up to $v2_total_pages pages spread evenly over the pages of its count, the first and the last among them, and a changed_after form along its whole chain of changed_through from the corpus's cursor to changed_complete. A page is equal when it answered 200 with its form's count as its total (null for changed_after), and a form passes when every page it read is equal."
 
 # v2_count_vars: into count_vars, psql's -v NAME=VALUE for each variable of the counts file: from
 # the corpus the seed wrote (issue-list-corpus.json), each as the load client's placeholder renders

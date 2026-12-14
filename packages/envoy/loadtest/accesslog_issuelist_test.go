@@ -950,13 +950,13 @@ func TestTheV2FormsJudgeHoldsEachFormToTheReadLimits(t *testing.T) {
 				t.Errorf("the report gives the size classes' shares:\n%s", text)
 			}
 			if c.fail == "" {
-				if verdict != nil || !strings.Contains(text, "PASS: every one of 38 rows of the /api/v2 issue list meets the read limits") {
+				if verdict != nil || !strings.Contains(text, "PASS: every one of 40 rows of the /api/v2 issue list meets the read limits") {
 					t.Fatalf("the control's verdict is %v:\n%s", verdict, text)
 				}
 				return
 			}
-			if verdict == nil || verdict.Error() != "1 of 38 rows of the /api/v2 issue list fail the read limits" || !strings.Contains(text, "FAIL: "+c.fail) {
-				t.Fatalf("the verdict is %v, want 1 of 38 rows failed and the row's FAIL naming %q:\n%s", verdict, c.fail, text)
+			if verdict == nil || verdict.Error() != "1 of 40 rows of the /api/v2 issue list fail the read limits" || !strings.Contains(text, "FAIL: "+c.fail) {
+				t.Fatalf("the verdict is %v, want 1 of 40 rows failed and the row's FAIL naming %q:\n%s", verdict, c.fail, text)
 			}
 		})
 	}
@@ -1023,11 +1023,11 @@ func TestTheV2FormsJudgeJudgesTheWindowsLastFiveMinutesAlone(t *testing.T) {
 		verdict     string
 	}{
 		{"slow in its last 5 minutes alone", "v2-plain", nil, []int{400, 400}, false, "", "p95 400 ms is over 300 ms",
-			"1 of 38 rows of the /api/v2 issue list fail the read limits over " + spanWords},
+			"1 of 40 rows of the /api/v2 issue list fail the read limits over " + spanWords},
 		{"slow before its last 5 minutes alone", "v2-open", slices.Repeat([]int{400}, 6), nil, false, "p95 400 ms is over 300 ms", "",
-			"1 of 38 rows of the /api/v2 issue list fail the read limits over the whole window"},
+			"1 of 40 rows of the /api/v2 issue list fail the read limits over the whole window"},
 		{"no request in its last 5 minutes", "v2-project-ancestor", nil, nil, true, "", unmeasured,
-			"1 of 38 rows of the /api/v2 issue list fail the read limits over " + spanWords},
+			"1 of 40 rows of the /api/v2 issue list fail the read limits over " + spanWords},
 		{"the control within both", "v2-changed-after", nil, nil, false, "", "", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -1090,7 +1090,7 @@ func TestTheV2FormsJudgeJudgesTheWindowsLastFiveMinutesAlone(t *testing.T) {
 				t.Errorf("the form %s's line is %q, want its whole window's verdict %q and then its last 5 minutes' %q", c.form, row, verdictCell(c.whole), verdictCell(c.last))
 			}
 			if c.verdict == "" {
-				if verdict != nil || !strings.Contains(text, "PASS: every one of 38 rows of the /api/v2 issue list meets the read limits over the whole window, and over "+spanWords+", judged alone") {
+				if verdict != nil || !strings.Contains(text, "PASS: every one of 40 rows of the /api/v2 issue list meets the read limits over the whole window, and over "+spanWords+", judged alone") {
 					t.Fatalf("the control's verdict is %v:\n%s", verdict, text)
 				}
 				return

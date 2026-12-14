@@ -11,9 +11,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
 )
@@ -193,12 +195,60 @@ func seedIssueLists(ctx context.Context, db issueListDB, profile issuelistseed.P
 	return corpus, counts, err
 }
 
+// writeRestrictedReader makes issueListRestrictedReader the restricted reader of corpus, in one
+// transaction on the database db reaches: a people row of a restricted member, and that person on
+// the access list of restrictedReaderProject's project, the row access.AddPrincipal inserts but
+// with no project.access_changed event, as cmd/dispatch-seed writes its restricted reader.
+// Every project of the corpus is public, and a restricted member sees a public project only by its
+// owner or its access list (store.PersonSeesProjectSQL), so the reader sees that project alone.
+// It reads what the reader sees as Dispatch resolves a request in its identity header, a person
+// with no agent and no list of projects (access.VisibleProjectsSQL, which access.Resolve runs), and
+// refuses, writing nothing, unless that is the one project, naming what the reader sees. It
+// answers the project.
+func writeRestrictedReader(ctx context.Context, db issueListDB, corpus issuelistseed.Corpus) (issuelistseed.ProjectSize, error) {
+	project := restrictedReaderProject(corpus)
+	if project.Key == "" {
+		return project, errors.New("no project of the issue list's corpus holds an issue, so the restricted reader has none to see")
+	}
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		return project, fmt.Errorf("write the restricted reader %s: %w", issueListRestrictedReader, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	at := issuelistseed.Epoch.Add(-48 * time.Hour)
+	if _, err := tx.Exec(ctx, `
+		insert into people (email, signed_in_at, member_kind) values ($1, $2, 'restricted')
+		on conflict (email) do nothing`, issueListRestrictedReader, at); err != nil {
+		return project, fmt.Errorf("write the restricted reader %s: %w", issueListRestrictedReader, err)
+	}
+	if _, err := tx.Exec(ctx, `
+		insert into project_access (project_key, principal_kind, principal, added_by, added_at)
+		values ($1, 'person', $2, jsonb_build_object('kind', 'user', 'id', $3::text), $4)`,
+		project.Key, issueListRestrictedReader, issuelistseed.Login(0), at); err != nil {
+		return project, fmt.Errorf("list the restricted reader %s on %s: %w", issueListRestrictedReader, project.Key, err)
+	}
+	var sees []string
+	var restricted, private, listed bool
+	if err := tx.QueryRow(ctx, access.VisibleProjectsSQL(), issueListRestrictedReader, false, false, []string(nil)).
+		Scan(&sees, &restricted, &private, &listed); err != nil {
+		return project, fmt.Errorf("read what the restricted reader %s sees: %w", issueListRestrictedReader, err)
+	}
+	if !slices.Equal(sees, []string{project.Key}) {
+		return project, fmt.Errorf("the restricted reader %s sees %s, want %s alone", issueListRestrictedReader, strings.Join(sees, ", "), project.Key)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return project, fmt.Errorf("write the restricted reader %s: %w", issueListRestrictedReader, err)
+	}
+	return project, nil
+}
+
 // runSeedIssueLists is `loadgen seed-issue-lists`, which `stack.sh seed --corpus issue-lists` runs
 // first on the database the seed builds, once the selected Dispatch build's boot has migrated it
 // and while that Dispatch serves it: the issue list's corpus (issuelistseed.Seed at the profile
 // -profile names, issuelistseed.Production by default, the one body the issue list's tests seed
 // too), over a direct connection to Postgres, kept in $LOADTEST_ROOT/issue-list-corpus.json, and
-// then the counts it reads back by SQL.
+// then the counts it reads back by SQL; at Tenfold, which c-v2-tenfold reads, the restricted reader
+// too (writeRestrictedReader), whose project it prints.
 func runSeedIssueLists(args []string) error {
 	fs := flag.NewFlagSet("seed-issue-lists", flag.ExitOnError)
 	var ef endpointFlags
@@ -240,6 +290,13 @@ func runSeedIssueLists(args []string) error {
 	}
 	for _, line := range counts.lines(corpus) {
 		fmt.Printf("seed-issue-lists: %s\n", line)
+	}
+	if profile == issuelistseed.Tenfold {
+		project, err := writeRestrictedReader(ctx, conn, corpus)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("seed-issue-lists: the restricted reader %s sees %s alone (%d issues, %d open)\n", issueListRestrictedReader, project.Key, project.Issues, project.Open)
 	}
 	fmt.Printf("seed-issue-lists: the corpus in %s\n", *corpusOut)
 	return nil
