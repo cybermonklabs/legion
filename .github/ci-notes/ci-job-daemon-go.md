@@ -220,9 +220,11 @@ detector:
 - **The race jobs stay held.** Each keeps its own `github.event_name != 'pull_request'` guard and
   its whole-job entry in the held-back file, so ci-ok still names them as not run at a pull
   request's head. The pull-request jobs are no hold, and their gates read their own units.
-- **A target added to a race unit is added to its pull-request unit.** Rule 3 of
-  `.github/scripts/go_name_lists.py` counts no pull-request unit as the plain run of a test that
-  only a plain build runs, since no merge group runs it.
+- **A target added to a race unit is added to its pull-request unit.**
+  `//tools/bazelci/configurations:configurations_test`, run by `ci-filters`, refuses a missing
+  target or an empty pair of lists. Rule 3 of `.github/scripts/go_name_lists.py` also counts no
+  pull-request unit as the plain run of a test that only a plain build runs, since no merge group
+  runs it.
 - **The jobs use their race twins' setup.** Shared steps, services and script bodies use YAML
   aliases, so the plain run has the same services, tools and images.
 - **internal/daemon's parallel test limit is 12.** Its `TestMain` defaults to 4. On the shared

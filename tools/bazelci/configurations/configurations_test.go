@@ -2,8 +2,10 @@ package configurations
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -226,5 +228,138 @@ func TestReadRefusesADeclaredFieldItCannotHonour(t *testing.T) {
 		if _, err := Read(path, workflow); err == nil {
 			t.Fatalf("accepted unexecutable declaration: %+v", c)
 		}
+	}
+}
+
+// exactTargets refuses patterns that need Bazel expansion or filtering: this parity check is
+// valid only while the daemon configurations name individual targets explicitly.
+func exactTargets(c Configuration) (map[string]bool, error) {
+	targets := make(map[string]bool)
+	for _, set := range c.PatternSets {
+		if set.TargetTag != "" {
+			return nil, fmt.Errorf("%s uses target tag %q", c.Name, set.TargetTag)
+		}
+		for _, pattern := range set.Patterns {
+			pkg, target, ok := strings.Cut(pattern, ":")
+			if !ok || !strings.HasPrefix(pkg, "//") || len(pkg) == 2 || target == "" ||
+				strings.Contains(pkg, "...") || strings.ContainsAny(pkg, "*:") ||
+				strings.Contains(target, "...") || strings.ContainsAny(target, "/*:") ||
+				target == "all" || target == "all-targets" {
+				return nil, fmt.Errorf("%s has non-explicit target %q", c.Name, pattern)
+			}
+			targets[pattern] = true
+		}
+	}
+	if len(targets) == 0 {
+		return nil, fmt.Errorf("%s has no targets", c.Name)
+	}
+	return targets, nil
+}
+
+func daemonTargetParity(pr, race Configuration) error {
+	prTargets, err := exactTargets(pr)
+	if err != nil {
+		return err
+	}
+	raceTargets, err := exactTargets(race)
+	if err != nil {
+		return err
+	}
+	var onlyPR, onlyRace []string
+	for target := range prTargets {
+		if !raceTargets[target] {
+			onlyPR = append(onlyPR, target)
+		}
+	}
+	for target := range raceTargets {
+		if !prTargets[target] {
+			onlyRace = append(onlyRace, target)
+		}
+	}
+	sort.Strings(onlyPR)
+	sort.Strings(onlyRace)
+	if len(onlyPR) != 0 || len(onlyRace) != 0 {
+		return fmt.Errorf("target mismatch: only in %s: %v; only in %s: %v", pr.Name, onlyPR, race.Name, onlyRace)
+	}
+	return nil
+}
+
+func TestDaemonPRTargetsMatchRaceTargets(t *testing.T) {
+	catalog, err := Read(filepath.Join(live, ".github/ci/configurations.json"), filepath.Join(live, ".github/workflows/ci.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	configs := make(map[string]Configuration)
+	for _, c := range catalog.Configurations {
+		configs[c.Name] = c
+	}
+	for _, pair := range []struct{ pr, race string }{
+		{"daemon-go-pr-daemon", "daemon-go-race-daemon"},
+		{"daemon-go-pr-rest", "daemon-go-race"},
+	} {
+		t.Run(pair.pr, func(t *testing.T) {
+			pr, ok := configs[pair.pr]
+			if !ok {
+				t.Fatalf("missing configuration %s", pair.pr)
+			}
+			race, ok := configs[pair.race]
+			if !ok {
+				t.Fatalf("missing configuration %s", pair.race)
+			}
+			if err := daemonTargetParity(pr, race); err != nil {
+				t.Fatal(err)
+			}
+
+			// Remove an actual catalog target from each side in turn. A passing control
+			// must identify the missing target and the side that still contains it.
+			for _, removePR := range []bool{true, false} {
+				editedPR, editedRace := pr, race
+				edited := &editedRace
+				remaining := pr.Name
+				if removePR {
+					edited, remaining = &editedPR, race.Name
+				}
+				patterns := edited.Patterns()
+				removed := patterns[0]
+				edited.PatternSets = []PatternSet{{Patterns: append([]string(nil), patterns[1:]...)}}
+				err := daemonTargetParity(editedPR, editedRace)
+				want := fmt.Sprintf("only in %s: [%s]", remaining, removed)
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Fatalf("removing %s from %s: got %v, want %q", removed, edited.Name, err, want)
+				}
+				t.Logf("planted mismatch caught: %v", err)
+			}
+
+			for _, empty := range []struct {
+				name     string
+				pr, race Configuration
+			}{
+				{"empty PR", Configuration{Name: pr.Name}, race},
+				{"empty race", pr, Configuration{Name: race.Name}},
+				{"both empty", Configuration{Name: pr.Name}, Configuration{Name: race.Name}},
+			} {
+				t.Run(empty.name, func(t *testing.T) {
+					if err := daemonTargetParity(empty.pr, empty.race); err == nil || !strings.Contains(err.Error(), "has no targets") {
+						t.Fatalf("empty target set: got %v", err)
+					}
+				})
+			}
+			for _, pattern := range []string{"//packages/daemon/...", "//packages/daemon:all", "-//packages/daemon:daemon_test"} {
+				t.Run("reject "+pattern, func(t *testing.T) {
+					edited := pr
+					edited.PatternSets = []PatternSet{{Patterns: []string{pattern}}}
+					if err := daemonTargetParity(edited, race); err == nil || !strings.Contains(err.Error(), "non-explicit target") {
+						t.Fatalf("pattern %q: got %v", pattern, err)
+					}
+				})
+			}
+			t.Run("reject target tag", func(t *testing.T) {
+				edited := pr
+				edited.PatternSets = []PatternSet{{Patterns: pr.Patterns(), TargetTag: "filtered"}}
+				if err := daemonTargetParity(edited, race); err == nil || !strings.Contains(err.Error(), "uses target tag") {
+					t.Fatalf("filtered target set: got %v", err)
+				}
+			})
+		})
 	}
 }

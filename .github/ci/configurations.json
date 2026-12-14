@@ -91,6 +91,7 @@
             "//.github/scripts:check_workflow_files",
             "//.github/scripts:actionlint",
             "//.github/scripts:testcontainers_links",
+            "//tools/bazelci/configurations:configurations_test",
             "//.github/ci/jobs:ci-filters_steps"
           ]
         }
@@ -2083,6 +2084,7 @@
             "//packages/daemon/internal/textcheck:textcheck_claims_walk_test",
             "//packages/daemon/internal/textcheck:textcheck_repository_walk_test",
             "//tools/...",
+            "-//tools/bazelci/configurations:configurations_test",
             "//packages/envoy/internal/dispatch/api:api_source_guards_test",
             "//packages/envoy/internal/dispatch/api:api_repository_walk_test",
             "//packages/daemon/internal/supervise:supervise_table_pins_test",

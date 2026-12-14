@@ -937,6 +937,38 @@ check "holds both race jobs whole, and no job of the pull-request units" \
   "$(is "$(jq -c '.outputs.held_back | fromjson | .["daemon-go"]' <<<"$placed")" '{"daemon-go-race-legs":null,"daemon-go-race-rest":null}')"
 check "admits no plain leg the change did not reach" \
   "$(is "$(jq -c '.outputs.pull_request_legs | fromjson | .["daemon-go"]' <<<"$placed")" null)"
+# Drive the called workflow's actual job and step conditions with the placement reader's output.
+# The planner subsequently removes held entries from bazel_units; their job guards are checked
+# here as well, so even this raw output cannot start a race job.
+projected_jobs=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" "$placed" <<'PY'
+import json, pathlib, sys, yaml
+sys.path.insert(0, sys.argv[1])
+from workflow_expressions import Evaluator, interpolate, resolved_matrix, runs
+document = yaml.safe_load((pathlib.Path(sys.argv[1]).parent / "workflows/ci-job-daemon-go.yaml").read_text())
+outputs = json.loads(sys.argv[2])["outputs"]
+context = {"github": {"event_name": "pull_request", "run_attempt": "1"},
+           "inputs": {"ci-ok-changes": json.dumps({"result": "success", "outputs": outputs})}}
+actual = []
+for name in ("daemon-go-legs", "daemon-go-race-legs", "daemon-go-race-rest", "daemon-go-pr-legs", "daemon-go-pr-rest"):
+    job = document["jobs"][name]
+    if not runs(job, Evaluator(context), name):
+        continue
+    matrix = (job.get("strategy") or {}).get("matrix")
+    rows, unresolved = resolved_matrix(matrix, Evaluator(context)) if matrix else ([{}], False)
+    if unresolved:
+        raise ValueError(f"{name}: matrix unresolved")
+    for row in rows:
+        ctx = {**context, "matrix": row}
+        for step in job["steps"]:
+            if step.get("uses") == "./.github/actions/bazel-test" and runs(step, Evaluator(ctx), name):
+                args = step.get("with") or {}
+                actual.append([name, args.get("job"), args.get("unit"),
+                               interpolate(args.get("leg", "1"), Evaluator(ctx))])
+print(json.dumps(actual, separators=(",", ":")))
+PY
+)
+check "the actual projection admits only the PR test steps with their intended units and legs" \
+  "$(is "$projected_jobs" '[["daemon-go-pr-legs","daemon-go","pr-daemon",1],["daemon-go-pr-legs","daemon-go","pr-daemon",2],["daemon-go-pr-legs","daemon-go","pr-daemon",3],["daemon-go-pr-rest","daemon-go","pr-rest","1"]]')"
 # The control: the same reach without the pull-request units, as the planner gave it before they
 # existed, leaves daemon-go nothing to run on the pull request.
 placed=$(place '{"daemon-go":{"race-daemon":[1,2,3],"race":[1]}}')
