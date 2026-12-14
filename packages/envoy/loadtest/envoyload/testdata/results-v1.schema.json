@@ -1739,15 +1739,28 @@
       }
     },
     "plant_gap_event": {
-      "$comment": "Side B's plant_gap: its subject, the 20 sequences it stored, the census floor that passed them, each delete's answer, the stream's first sequence after them, the resume point, the session, its registration's answer with its gap and consumer start, each heartbeat's answer, the first message's sequence, its frame's Envoy-Gap, and the gap notices the session's client counts.",
+      "$comment": "Side B's plant_gap: its subject, the 20 sequences it stored, the census floor that passed them, each delete's answer, each wake report a listener stored as it started that the setup deleted below them, the stream's first sequence after them, the resume point, the session, its registration's answer with its gap and consumer start, each heartbeat's answer, the first message's sequence, its frame's Envoy-Gap, and the gap notices the session's client counts.",
       "allOf": [{ "$ref": "#/$defs/event_common" }],
       "type": "object",
-      "required": ["subject", "sequences", "census_floor", "deletes", "first_seq_after", "resume", "session_id", "answer", "heartbeats", "first_message_seq", "first_frame_gap", "gap_notices"],
+      "required": ["subject", "sequences", "census_floor", "deletes", "wake_deletes", "first_seq_after", "resume", "session_id", "answer", "heartbeats", "first_message_seq", "first_frame_gap", "gap_notices"],
       "properties": {
         "subject": { "type": "string", "minLength": 1 },
         "sequences": { "type": "array", "items": { "$ref": "#/$defs/count" } },
         "census_floor": { "$ref": "#/$defs/nullable_count" },
         "deletes": { "type": "array", "items": { "$ref": "#/$defs/maker_api_answer" } },
+        "wake_deletes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["seq", "subject", "stored_at", "answer"],
+            "properties": {
+              "seq": { "$ref": "#/$defs/count" },
+              "subject": { "type": "string", "minLength": 1 },
+              "stored_at": { "$ref": "#/$defs/time" },
+              "answer": { "$ref": "#/$defs/maker_api_answer" }
+            }
+          }
+        },
         "first_seq_after": { "$ref": "#/$defs/nullable_count" },
         "resume": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/maker_resume_point" }] },
         "session_id": { "type": ["string", "null"] },

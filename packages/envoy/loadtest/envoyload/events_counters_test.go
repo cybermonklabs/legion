@@ -1357,8 +1357,9 @@ func TestPlantGapRegistersBelowTheStreamsFirstSequence(t *testing.T) {
 // plant_gap event of that run refuses, naming the setup hook. In a run that names plant_gap it
 // stores its 20 messages, waits for the census floor to pass them, deletes them and adds what it
 // did to its entry of the setup section, and the run's plant_gap event finds that setup by the
-// run's harness connection. Where the stream held a message before the setup, the setup fails,
-// naming that first stored message.
+// run's harness connection. The wake reports the listeners stored as they started, before any
+// setup hook can run, it deletes too, naming each. Where the stream held any other message before
+// the setup, the setup fails, naming that first stored message.
 func TestPlantGapsSetupHookRunsOnlyInARunThatNamesIt(t *testing.T) {
 	t.Parallel()
 	hooks, err := setupHooksOf(nil)
@@ -1472,6 +1473,28 @@ func TestPlantGapsSetupHookRunsOnlyInARunThatNamesIt(t *testing.T) {
 		}
 		if d := detail(t, s); d.FirstMessage == nil || d.FirstMessage.Seq != 1 || d.FirstMessage.Subject != "notifications.team.earlier" {
 			t.Fatalf("the setup's evidence is %+v, want the first stored message, 1 on notifications.team.earlier", d)
+		}
+	})
+	t.Run("it deletes the wake reports the listeners stored as they started, and passes", func(t *testing.T) {
+		t.Parallel()
+		conn, js := notifications(t)
+		ctx := testwait.Context(t)
+		for range 2 {
+			if _, err := js.Publish(ctx, bus.LegionWakeTopic, []byte(`{"kind":"listener_ready"}`)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		s := &SetupContext{Run: plantGapSetupRun(), JetStream: js, Conn: conn}
+		if err := hook(ctx, s); err != nil {
+			t.Fatal(err)
+		}
+		if got := state(t, js); got.Msgs != 0 || got.FirstSeq != 23 {
+			t.Fatalf("the stream holds %d messages from %d after the setup, want none, from 23", got.Msgs, got.FirstSeq)
+		}
+		d := detail(t, s)
+		if len(d.WakeDeletes) != 2 || d.WakeDeletes[0].Seq != 1 || d.WakeDeletes[1].Seq != 2 || d.WakeDeletes[0].Subject != bus.LegionWakeTopic ||
+			slices.ContainsFunc(d.WakeDeletes, func(w plantGapWakeDelete) bool { return w.Answer.Error != "" }) || d.FirstSeqAfter == nil || *d.FirstSeqAfter != 23 || d.FirstMessage != nil {
+			t.Fatalf("the setup's evidence is %+v, want the wake reports at 1 and 2 deleted and the first sequence 23", d)
 		}
 	})
 }

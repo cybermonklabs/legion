@@ -1303,13 +1303,14 @@ func awaitCensusFloor(ctx context.Context, e *EventContext, stream plantGapStrea
 }
 
 // plantGapSetupRecord is what plant_gap's setup did: the sequences of the 20 messages it stored,
-// the census floor that passed them, each delete's answer, the stream's identity and first
-// sequence after them, the message the stream held first where that sequence did not lie above
-// the 20, and the error that ended it, nil where it did all of it.
+// the census floor that passed them, each delete's answer, each wake report it deleted below them,
+// the stream's identity and first sequence after them, the message the stream held first where
+// that sequence did not lie above the 20, and the error that ended it, nil where it did all of it.
 type plantGapSetupRecord struct {
 	sequences     []uint64
 	floor         *uint64
 	deletes       []APIAnswer
+	wakeDeletes   []plantGapWakeDelete
 	streamID      string
 	firstSeqAfter *uint64
 	firstMessage  *StoredMessage
@@ -1328,12 +1329,22 @@ type plantGapFirstMessage struct {
 	StoredAt time.Time `json:"stored_at"`
 }
 
+// plantGapWakeDelete is a wake report plant_gap's setup deleted below its 20 messages, with its
+// delete's answer.
+type plantGapWakeDelete struct {
+	Seq      uint64    `json:"seq"`
+	Subject  string    `json:"subject"`
+	StoredAt time.Time `json:"stored_at"`
+	Answer   APIAnswer `json:"answer"`
+}
+
 // plantGapSetupDetail is the detail of plant_gap's setup's evidence.
 type plantGapSetupDetail struct {
 	Subject       string                `json:"subject"`
 	Sequences     []uint64              `json:"sequences"`
 	CensusFloor   *uint64               `json:"census_floor"`
 	Deletes       []APIAnswer           `json:"deletes"`
+	WakeDeletes   []plantGapWakeDelete  `json:"wake_deletes"`
 	StreamID      string                `json:"stream_id"`
 	FirstSeqAfter *uint64               `json:"first_seq_after"`
 	FirstMessage  *plantGapFirstMessage `json:"first_message"`
@@ -1342,7 +1353,7 @@ type plantGapSetupDetail struct {
 // detail is the setup's evidence detail.
 func (s *plantGapSetupRecord) detail() plantGapSetupDetail {
 	d := plantGapSetupDetail{Subject: plantGapSubject, Sequences: nonNilSlice(s.sequences), CensusFloor: s.floor, Deletes: s.deletes,
-		StreamID: s.streamID, FirstSeqAfter: s.firstSeqAfter}
+		WakeDeletes: nonNilSlice(s.wakeDeletes), StreamID: s.streamID, FirstSeqAfter: s.firstSeqAfter}
 	if m := s.firstMessage; m != nil {
 		d.FirstMessage = &plantGapFirstMessage{Seq: m.StreamSeq, Subject: m.Subject, StoredAt: m.StoredAt}
 	}
@@ -1389,9 +1400,10 @@ func plantGapSetupOn(ctx context.Context, s *SetupContext, stream plantGapStream
 
 // plantGapSetUp does plant_gap's setup into setup: it stores 20 messages on a subject of its own,
 // waits until the census floor passes the twentieth, deletes each and reads the stream's first
-// sequence, which must lie above them, so that they were the stream's first messages. Where it does
-// not, the stream held a message before the setup, and the failure names the message it holds
-// first.
+// sequence, which must lie above them, so that they were the stream's first messages. Each listener
+// stores a wake report as it starts (bus.IsLegionWakeSubject), before any setup hook can run, so
+// a wake report the stream holds first is deleted too. Where any other message lies first, the
+// stream held it before the setup, and the failure names it.
 func plantGapSetUp(ctx context.Context, e *EventContext, stream plantGapStream, setup *plantGapSetupRecord) error {
 	stored, err := stream.Publish(ctx, plantGapSubject, plantGapMessages)
 	for _, m := range stored {
@@ -1419,21 +1431,33 @@ func plantGapSetUp(ctx context.Context, e *EventContext, stream plantGapStream, 
 			return fmt.Errorf("plant_gap: delete %d: %w", seq, err)
 		}
 	}
-	state, err := stream.StreamState(ctx)
-	if err != nil {
-		return err
-	}
-	setup.streamID, setup.firstSeqAfter = state.StreamID, new(state.FirstSeq)
-	if state.FirstSeq <= last {
+	for {
+		state, err := stream.StreamState(ctx)
+		if err != nil {
+			return err
+		}
+		setup.streamID, setup.firstSeqAfter = state.StreamID, new(state.FirstSeq)
+		if state.FirstSeq > last {
+			return nil
+		}
 		failure := fmt.Errorf("plant_gap: the stream's first sequence is %d after the deletes, not above the 20 it stored (%d to %d)", state.FirstSeq, setup.sequences[0], last)
 		first, err := stream.StoredAt(ctx, state.FirstSeq)
 		if err != nil {
 			return fmt.Errorf("%w; its message at %d does not read: %w", failure, state.FirstSeq, err)
 		}
-		setup.firstMessage = &first
-		return fmt.Errorf("%w: the stream held a message before the setup, its first stored message %d on %s, stored at %s", failure, first.StreamSeq, first.Subject, first.StoredAt.Format(time.RFC3339Nano))
+		if !bus.IsLegionWakeSubject(first.Subject) {
+			setup.firstMessage = &first
+			return fmt.Errorf("%w: the stream held a message before the setup, its first stored message %d on %s, stored at %s", failure, first.StreamSeq, first.Subject, first.StoredAt.Format(time.RFC3339Nano))
+		}
+		answer, err := stream.DeleteMessage(ctx, first.StreamSeq)
+		setup.wakeDeletes = append(setup.wakeDeletes, plantGapWakeDelete{Seq: first.StreamSeq, Subject: first.Subject, StoredAt: first.StoredAt, Answer: answer})
+		if err == nil && answer.Error != "" {
+			err = errors.New(answer.Error)
+		}
+		if err != nil {
+			return fmt.Errorf("plant_gap: delete the wake report at %d: %w", first.StreamSeq, err)
+		}
 	}
-	return nil
 }
 
 // setupStream is plant_gap's stream on a setup hook's JetStream client, the harness's own, which
@@ -1511,7 +1535,7 @@ func makePlantGap(ctx context.Context, e *EventContext, event ScheduledEvent) (r
 	defer func() { record, err = finishEvent(e, record, err) }()
 	heartbeats := []RegistrationTranscript{}
 	record.Fields["subject"], record.Fields["sequences"], record.Fields["census_floor"] = plantGapSubject, []uint64{}, nil
-	record.Fields["deletes"], record.Fields["first_seq_after"], record.Fields["resume"], record.Fields["session_id"] = []APIAnswer{}, nil, nil, nil
+	record.Fields["deletes"], record.Fields["wake_deletes"], record.Fields["first_seq_after"], record.Fields["resume"], record.Fields["session_id"] = []APIAnswer{}, []plantGapWakeDelete{}, nil, nil, nil
 	record.Fields["answer"], record.Fields["heartbeats"], record.Fields["first_message_seq"], record.Fields["first_frame_gap"] = nil, heartbeats, nil, nil
 	record.Fields["gap_notices"] = 0
 	own := map[string]bool{}
@@ -1530,6 +1554,7 @@ func makePlantGap(ctx context.Context, e *EventContext, event ScheduledEvent) (r
 	}
 	setup := kept.(*plantGapSetupRecord)
 	record.Fields["sequences"], record.Fields["deletes"] = nonNilSlice(setup.sequences), setup.deletes
+	record.Fields["wake_deletes"] = nonNilSlice(setup.wakeDeletes)
 	if setup.floor != nil {
 		record.Fields["census_floor"] = setup.floor
 	}
