@@ -150,6 +150,14 @@ func TestAnInflightGuardedAppendReadsARefusalOnlyAfterTheRoomLock(t *testing.T) 
 	if err := service.srv.CloseRoom(room, true); err != nil {
 		t.Fatal(err)
 	}
+	// The forced close ends both pages' connections, and the last departure can run the
+	// settlement P left owed at once (settleLastPeer), which loads the document again and can
+	// store a repair as a new row. The two loads below read the store one after the other, so the
+	// first process stops before the restart, as a restarting process does: Shutdown returns once
+	// every settlement of that process has ended, so none commits between the two reads.
+	if err := service.Shutdown(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
 	restarted := newTestServiceOn(t, storetest.SecondProcess(t, database))
 	restarted.settle = time.Hour
 	if err := restarted.warmLiveDocument(ctx, room); err != nil {
@@ -161,8 +169,12 @@ func TestAnInflightGuardedAppendReadsARefusalOnlyAfterTheRoomLock(t *testing.T) 
 		t.Fatal(err)
 	}
 	requireGuardedClient(t, checked.Update, f.client, f.clock, false)
+	rows := storedRows(t, database, room)
+	if head := rows[len(rows)-1].version; uint64(checked.Version) != uint64(head) {
+		t.Fatalf("the checked load read through version %d and the raw load through %d", checked.Version, head)
+	}
 	var parts [][]byte
-	for _, row := range storedRows(t, database, room) {
+	for _, row := range rows {
 		parts = append(parts, row.update)
 	}
 	raw, err := mergeUpdates(parts)
