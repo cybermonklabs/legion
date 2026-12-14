@@ -1,5 +1,5 @@
 {
-  "about": "Configured target populations and their unchanged dedicated source executors. Patterns are authoritative here; matrix coordinates retain source leg identity.",
+  "about" : "Configured target populations and their unchanged dedicated source executors. Patterns are authoritative here; matrix coordinates retain source leg identity.",
   "configurations": [
     {
       "name": "broker-client",
