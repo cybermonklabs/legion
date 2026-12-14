@@ -27,11 +27,9 @@ description: >-
   `bazel --bazelrc="$RUNNER_TEMP/runtime.bazelrc" test --config=ci` reads, which no step writes
   yet. Connection addresses never identify a service, and these keys grant no cache eligibility.
 
-  In a job that builds or tests, it allows unprivileged user namespaces and writes to ~/.bazelrc
-  that Bazel runs its sandboxed actions under linux-sandbox, so an action tagged block-network
-  reaches no network, with the host's sockets blocked and the sandbox named in each test's key;
-  it fails where the job gets no user namespace, a container job's included, rather than let
-  Bazel fall back to processwrapper-sandbox.
+  In a job that builds or tests, it allows unprivileged user namespaces, so that the
+  linux-sandbox `.bazelrc` pins under `--config=ci` registers, and fails where the job gets no
+  user namespace, a container job's included, rather than leave Bazel to refuse later.
 
   In a job that builds or tests (`restore-cache` is not 'false'), it
   reads and writes the remote cache in S3 when its three cache inputs (`cache-bucket`,
@@ -172,23 +170,13 @@ runs:
         echo "common --repository_cache=/tmp/legion-bazel/repository-cache" > "$HOME/.bazelrc"
         echo "setup-bazel: bazelisk $(ci_tools_field "$bazelisk_row" version) as bazel, Bazel $version from its row, repository cache under /tmp/legion-bazel"
 
-    # A job that builds or tests runs Bazel's sandboxed actions under linux-sandbox, which gives an
-    # action tagged block-network, every target with services among them, a network namespace of
-    # its own. Bazel registers linux-sandbox only where the job gets unprivileged user namespaces,
-    # which Ubuntu 24.04's AppArmor refuses until the sysctl below (a container job reaches the
-    # host's sysctl only when its container is privileged), and otherwise runs those actions under
-    # processwrapper-sandbox, where block-network blocks nothing. So the step fails where it cannot
-    # get a user namespace, bare runner and container alike, and pins the strategies, so that Bazel
-    # refuses to start rather than fall back.
-    # The sandbox shows the host's file system read-only, and a read-only mount does not stop a
-    # connect() on a socket, so the step also blocks the host's sockets that reach past the network
-    # namespace: Docker's, the system bus, systemd-resolved's and Postgres's. It blocks them by path,
-    # not with a tmpfs over /run: /etc/resolv.conf links into /run, and the tests tagged
-    # requires-network that run in the sandbox resolve names through it.
-    # The sandbox is a test input (LEGION_TEST_SANDBOX), since a test's result can depend on it.
-    # why: .github/ci-notes/ci-caches.md#the-sandbox
+    # Under --config=ci, .bazelrc runs every sandboxed action under linux-sandbox and makes Bazel
+    # refuse to start where linux-sandbox is not registered (.github/ci-notes/ci-caches.md#the-sandbox).
+    # Bazel registers it only where the job gets unprivileged user namespaces, which Ubuntu 24.04's
+    # AppArmor refuses until the sysctl below (a container job reaches the host's sysctl only when its
+    # container is privileged), so the step fails first, and says why, where it cannot get one.
     - if: inputs.restore-cache != 'false'
-      name: Run sandboxed actions under linux-sandbox
+      name: Allow linux-sandbox's user namespaces
       shell: bash
       run: |
         set -euo pipefail
@@ -197,25 +185,17 @@ runs:
           echo "::error::setup-bazel: this job gets no unprivileged user namespace, so Bazel cannot run linux-sandbox and block-network would block nothing" >&2
           exit 1
         fi
-        {
-          echo "build --spawn_strategy=worker,linux-sandbox,local"
-          echo "test --test_env=LEGION_TEST_SANDBOX=linux-sandbox"
-          for socket in /run/docker.sock /run/dbus/system_bus_socket /run/systemd/resolve/io.systemd.Resolve /run/postgresql; do
-            if [ -e "$socket" ]; then
-              echo "build --sandbox_block_path=$socket"
-            fi
-          done
-          # linux-sandbox mounts all but an action's own directories read-only. A test that runs
-          # go writes the build and module caches export-go-env passes it (.bazelrc's GOCACHE and
-          # GOMODCACHE); those writes reach no result, since go keys each entry by its inputs.
-          for cache in "${GOCACHE:-}" "${GOMODCACHE:-}"; do
-            if [ -n "$cache" ]; then
-              mkdir -p "$cache"
-              echo "build --sandbox_writable_path=$cache"
-            fi
-          done
-        } >> "$HOME/.bazelrc"
-        echo "setup-bazel: sandboxed actions run under linux-sandbox"
+        # linux-sandbox mounts all but an action's own directories read-only. A test that runs go
+        # writes the build and module caches export-go-env passes it (.bazelrc's GOCACHE and
+        # GOMODCACHE, which are in each test's key); those writes reach no result, since go keys
+        # each entry by its inputs.
+        for cache in "${GOCACHE:-}" "${GOMODCACHE:-}"; do
+          if [ -n "$cache" ]; then
+            mkdir -p "$cache"
+            echo "build --sandbox_writable_path=$cache" >> "$HOME/.bazelrc"
+          fi
+        done
+        echo "setup-bazel: user namespaces allowed for linux-sandbox"
 
     # The shared repository cache for this OS and architecture (.github/workflows/ci-caches.yaml's
     # bazel-repository job saves it under this key). At the exact commit a fill saved (a branch

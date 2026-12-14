@@ -1024,15 +1024,16 @@ A reused result keeps its undeclared outputs: on a local hit and on a disk-cache
 
 ### The sandbox
 
-Each job that builds or tests through `.github/actions/setup-bazel` runs Bazel's sandboxed actions under linux-sandbox.
-The action allows unprivileged user namespaces, which Ubuntu 24.04's AppArmor refuses until `kernel.apparmor_restrict_unprivileged_userns=0`, and writes `build --spawn_strategy=worker,linux-sandbox,local` to `~/.bazelrc`.
+Every CI command that runs actions passes `--config=ci`, and under it `.bazelrc` runs Bazel's sandboxed actions under linux-sandbox (`build:ci --spawn_strategy=worker,linux-sandbox,local`).
+`.github/actions/setup-bazel` allows the unprivileged user namespaces it needs, which Ubuntu 24.04's AppArmor refuses until `kernel.apparmor_restrict_unprivileged_userns=0`.
 linux-sandbox gives each action namespaces of its own, and an action tagged `block-network` a network namespace whose one interface is its own loopback.
 Such an action reaches no address outside the runner, nor a server a job runs on the runner's loopback, such as the job's Postgres on 127.0.0.1:5432, and each port its own servers take is free whatever else runs on the runner.
 An action tagged `no-sandbox` or `local` runs under `local`.
-linux-sandbox mounts all but an action's own directories read-only, so where `export-go-env` exports `GOCACHE` and `GOMODCACHE`, which `.bazelrc` passes to the tests, the action also writes `--sandbox_writable_path` for each: a test that runs `go` writes those caches, as it did under processwrapper-sandbox, and go keys each entry by its inputs, so no write reaches a result.
-A read-only mount stops no `connect()` on a socket, so the action also writes `--sandbox_block_path` for each host socket that reaches past the network namespace and exists on the runner: Docker's (`/run/docker.sock`, which `/var/run/docker.sock` names too), the system bus, systemd-resolved's and Postgres's directory.
+linux-sandbox mounts all but an action's own directories read-only, so where `export-go-env` exports `GOCACHE` and `GOMODCACHE`, which `.bazelrc` passes to the tests, `setup-bazel` writes `--sandbox_writable_path` for each to `~/.bazelrc`: a test that runs `go` writes those caches, as it did under processwrapper-sandbox, and go keys each entry by its inputs, so no write reaches a result.
+A read-only mount stops no `connect()` on a socket, so `.bazelrc` also blocks each host socket that reaches past the network namespace, whether or not the runner has it yet (`--sandbox_block_path` accepts a path that does not exist): Docker's (`/run/docker.sock`, which `/var/run/docker.sock` names too), the system bus, systemd-resolved's and Postgres's directory.
 It blocks them by path rather than hide `/run` under a tmpfs, since `/etc/resolv.conf` links into `/run` and the tests tagged `requires-network` that run in the sandbox resolve names through it.
-The sandbox is a test input: the action writes `test --test_env=LEGION_TEST_SANDBOX=linux-sandbox`, so a result made under another sandbox, where a test can pass that fails under linux-sandbox, is never served to a run under it.
+The sandbox is a test input: `.bazelrc` passes `test:ci --test_env=LEGION_TEST_SANDBOX=linux-sandbox`, so a result made under another sandbox, where a test can pass that fails under linux-sandbox, is never served to a run under it.
+These lines are the checkout's `.bazelrc`, not `setup-bazel`'s `~/.bazelrc`, so a change to them is a change to the tree; the writable caches stay in `~/.bazelrc`, since their paths are the job's, and the values they take are each test's `GOCACHE` and `GOMODCACHE`.
 
 Bazel registers linux-sandbox only where it can make those namespaces.
 With no strategy named, it then runs sandboxed actions under processwrapper-sandbox, which ignores `block-network`, and says nothing.

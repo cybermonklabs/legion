@@ -48,6 +48,22 @@ build:ci --verbose_failures
 # `general`, which Bazel writes for an extension whose result depends on no OS or architecture),
 # so a run that would change it found a lock its change did not update.
 build:ci --lockfile_mode=error
+# Every sandboxed action of a CI run runs under linux-sandbox, which gives an action tagged
+# block-network, every target with services among them, a network namespace of its own. With the
+# strategy named, Bazel refuses to start where linux-sandbox is not registered rather than fall
+# back to processwrapper-sandbox, where block-network blocks nothing; setup-bazel allows the user
+# namespaces it needs. A read-only mount stops no connect(), so the host's sockets that reach past
+# the network namespace are blocked inside the sandbox, whether or not the runner has them yet:
+# Docker's, the system bus's, systemd-resolved's and Postgres's directory. They are blocked by path,
+# not under a tmpfs over /run, since /etc/resolv.conf links into /run. The sandbox is a test input,
+# since a test's result can depend on it. These lines are the checkout's, not setup-bazel's
+# ~/.bazelrc, so a change to one is a change to the tree (.github/ci-notes/ci-caches.md#the-sandbox).
+build:ci --spawn_strategy=worker,linux-sandbox,local
+build:ci --sandbox_block_path=/run/docker.sock
+build:ci --sandbox_block_path=/run/dbus/system_bus_socket
+build:ci --sandbox_block_path=/run/systemd/resolve/io.systemd.Resolve
+build:ci --sandbox_block_path=/run/postgresql
+test:ci --test_env=LEGION_TEST_SANDBOX=linux-sandbox
 # Reuse Bazel's test results when their action inputs match. The test macros add external to
 # no-sandbox and requires-network targets, whose undeclared inputs cannot justify a cached pass.
 # A failing test's whole log in the job's log, and not only in its job's bazel-bep-* artifact:
