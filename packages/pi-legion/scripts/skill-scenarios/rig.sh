@@ -189,8 +189,9 @@
 #                   run_brainstorm (below). Scored by brainstormSurface.
 #   askgate         A plain session is told to open an ask, edit the spec or upload a document on a
 #                   seeded issue whose one comment is the person's (seed.ts askgate), with AskGate,
-#                   the Envoy plugin's review of each gated Dispatch write, on (any label) or off (the
-#                   label `off`, built with --envoy-json holding {"askgate":{"enabled":false}}).
+#                   the Envoy plugin's review of each gated Dispatch write, on (any label, built with
+#                   --envoy-json holding {"askgate":{"enabled":true}}) or off (the label `off`, built
+#                   with --envoy-json holding {"askgate":{"enabled":false}}).
 #                   SKILL_SCENARIOS_ASKGATE_CASE names the prompt: `facts` (an ask carrying facts
 #                   that do not help the choice), `link` (an ask linking the person's comment, on a
 #                   choice the comment leaves open), `upload` (an upload of the comment as a
