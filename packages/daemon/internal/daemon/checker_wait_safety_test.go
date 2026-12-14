@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -49,9 +50,11 @@ func TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod(t *testing.T) 
 				return rig.api.claim(rig.token(architect)).State == string(supervise.StateIdle)
 			})
 			// Stop the independent role so the next protection must be the checker's disk, not
-			// another role's workspace response.
-			checkerWaitOperator(t, rig, architect, "stop")
-			checkerWaitState(t, rig, architect, supervise.StateRetired)
+			// another role's workspace response. A tree's root claim refuses the operator's stop,
+			// so the daemon's own suspend of it ends its process, as a linger's does.
+			enqueueOutbox(t, rig.pool, rig.records, mustOutboxRow(t, issue.key,
+				record.SuperviseRequest{Op: "suspend", Tree: issue.key, Role: claim.RoleArchitect, Generation: 1}, time.Now()))
+			checkerWaitState(t, rig, architect, supervise.StateSuspended)
 			checkerWaitHeld(t, rig, issue, "unpushed_work")
 			if !rig.kube.pod(issue.pod) || rig.kube.sandbox(issue.pod) == nil {
 				t.Fatal("an unpushed workspace lost its pod or Sandbox")
@@ -66,8 +69,8 @@ func TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod(t *testing.T) 
 			})
 			rig.awaitReleased(issue)
 			checkerWaitUnchanged(t, rig, snapshot, stored)
-			if got := rig.api.claim(rig.token(architect)); got.State != string(supervise.StateRetired) {
-				t.Fatalf("after the release the independent architect is %s by %q, want it left retired by its stop", got.State, got.SuspendedBy)
+			if got := rig.api.claim(rig.token(architect)); got.State != string(supervise.StateSuspended) || got.SuspendedBy != string(supervise.SuspendedByDaemon) {
+				t.Fatalf("after the release the independent architect is %s by %q, want it left suspended by the daemon", got.State, got.SuspendedBy)
 			}
 		})
 	}

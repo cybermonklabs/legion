@@ -1234,9 +1234,9 @@ func (l *roleProfileLeg) captureFresh() {
 			l.deliver(c, sub)
 			l.awaitFirst(c, sub, mark)
 		}
-		l.suspend(c, sub)
+		l.stopClaim(c, sub)
 		if !l.reads("root-architect") {
-			l.suspend(c, controller)
+			l.stopClaim(c, controller)
 		}
 	})
 	if l.spec.readsSkills {
@@ -1257,7 +1257,7 @@ func (l *roleProfileLeg) captureFresh() {
 		r.check(name+"-the-controller-hears-another-session-as-its-profile-says", func(c *roleProfileCheck) { l.switchMessage(c, controller, root) })
 	}
 	r.check(name+"-each-phase-worker-sends-its-first-request", func(c *roleProfileCheck) {
-		l.suspend(c, root)
+		c.note("the root architect runs on beside the phase workers: a tree's root claim refuses the operator's stop")
 		for _, slug := range []string{"planner", "implementer", "tester", "reviewer", "merger", "retro"} {
 			if !l.reads(slug) {
 				continue
@@ -1268,9 +1268,9 @@ func (l *roleProfileLeg) captureFresh() {
 			if slug == "reviewer" && w.first() != nil && w.first().toolUse != "" {
 				l.awaitCount(c, w, 2)
 			}
-			l.suspend(c, w)
+			l.stopClaim(c, w)
 		}
-		l.suspend(c, controller)
+		l.stopClaim(c, controller)
 	})
 	if l.spec.loadSkill {
 		r.check(name+"-the-reviewer-loads-the-structure-audit-through-its-own-tool", l.reviewerLoad)
@@ -1412,16 +1412,16 @@ func (l *roleProfileLeg) deliver(c *roleProfileCheck, w *roleProfileClaim) {
 	l.operator(c, w, "deliver", api.DeliverRequest{Task: "Role profile proof " + randomSuffix(l.run.t) + ": end your turn."})
 }
 
-// suspend ends c's process through the operator's API and waits, bounded, for the daemon to list
-// it suspended, so the next launch runs alone.
-func (l *roleProfileLeg) suspend(c *roleProfileCheck, w *roleProfileClaim) {
-	if !l.operator(c, w, "suspend", nil) {
+// stopClaim ends c's process through the operator's API and waits, bounded, for the daemon to list
+// it retired, so the next launch runs alone.
+func (l *roleProfileLeg) stopClaim(c *roleProfileCheck, w *roleProfileClaim) {
+	if !l.operator(c, w, "stop", nil) {
 		return
 	}
 	deadline := time.Now().Add(3 * time.Minute)
 	for time.Now().Before(deadline) {
 		state, _ := l.listed(w.token)["state"].(string)
-		if state == string(supervise.StateSuspended) || state == string(supervise.StateFailed) || state == "" {
+		if state == string(supervise.StateRetired) || state == string(supervise.StateFailed) || state == "" {
 			if state != "" {
 				l.releaseCapturedIssue(w)
 			}
@@ -1429,7 +1429,7 @@ func (l *roleProfileLeg) suspend(c *roleProfileCheck, w *roleProfileClaim) {
 		}
 		time.Sleep(time.Second)
 	}
-	c.note("%s was not listed suspended within 3m of the operator's suspend; the next launch runs beside it", w.token)
+	c.note("%s was not listed retired within 3m of the operator's stop; the next launch runs beside it", w.token)
 }
 
 // releaseCapturedIssue keeps a shared issue Sandbox until every selected role on it has finished

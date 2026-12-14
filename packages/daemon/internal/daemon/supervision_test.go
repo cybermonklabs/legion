@@ -1176,7 +1176,7 @@ func TestRunReconcilesOrphansWhileItRuns(t *testing.T) {
 }
 
 // The orphan sweep is told of every claim that is not retired, each with its locator or none. A
-// suspended claim, a tree's root whose agent exited, and a failed claim keep their tokens in the
+// tree's root whose agent exited, which leaves it suspended, and a failed claim keep their tokens in the
 // known set with no locator; a retired claim leaves it. A runtime that deletes what no known claim owns — a sandbox's
 // Sandboxes, each issue's volume with them — therefore never deletes a claim that can still resume.
 func TestRunKnowsEverySuspendedClaimToTheOrphanSweep(t *testing.T) {
@@ -1197,18 +1197,11 @@ func TestRunKnowsEverySuspendedClaimToTheOrphanSweep(t *testing.T) {
 	}
 	project, _ := claim.ProjectToken(cfg.Project)
 	failed, _ := claim.NewToken(project, "LEGION-4", claim.RolePlanner)
-	worker := architect()
-	worker.Issue, worker.Role = "LEGION-2", claim.RoleImplementer
-	suspended := d.spawn(worker)
 	reviewer := architect()
 	reviewer.Issue, reviewer.Role = "LEGION-3", claim.RoleReviewer
 	retired := d.spawn(reviewer)
 	secret := readyClaim(t, d, rt, root)
-	readyClaim(t, d, rt, suspended)
 
-	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(suspended)+"/suspend", nil, true); status != http.StatusOK {
-		t.Fatalf("suspend = %d; body %s", status, body)
-	}
 	if status, body := d.request(http.MethodPost, "/legion/v1/claims/exit", claim.ExitRequest{
 		ClaimToken: root, SessionID: "ses_" + string(root), Secret: secret, Generation: 1, Reason: "the tree waits on review",
 	}, false); status != http.StatusNoContent {
@@ -1218,7 +1211,7 @@ func TestRunKnowsEverySuspendedClaimToTheOrphanSweep(t *testing.T) {
 		t.Fatalf("stop = %d; body %s", status, body)
 	}
 	for token, want := range map[claim.Token]supervise.ClaimState{
-		root: supervise.StateSuspended, suspended: supervise.StateSuspended, failed: supervise.StateFailed,
+		root: supervise.StateSuspended, failed: supervise.StateFailed,
 		retired: supervise.StateRetired,
 	} {
 		if c := d.claim(token); c.State != string(want) || c.Locator != nil {
@@ -1227,17 +1220,16 @@ func TestRunKnowsEverySuspendedClaimToTheOrphanSweep(t *testing.T) {
 	}
 	sweeps := len(rt.CallsOf("ReconcileOrphans"))
 
-	testwait.Eventually(t, "a sweep that knows the suspended and failed claims and not the retired one", func() bool {
+	testwait.Eventually(t, "a sweep that knows the suspended root and the failed claim and not the retired one", func() bool {
 		for _, call := range rt.CallsOf("ReconcileOrphans")[sweeps:] {
 			locators := map[claim.Token]*runtime.Locator{}
 			for _, known := range call.Known {
 				locators[known.Claim] = known.Locator
 			}
 			rootLocator, rootKnown := locators[root]
-			suspendedLocator, suspendedKnown := locators[suspended]
 			failedLocator, failedKnown := locators[failed]
 			_, retiredKnown := locators[retired]
-			if rootKnown && rootLocator == nil && suspendedKnown && suspendedLocator == nil &&
+			if rootKnown && rootLocator == nil &&
 				failedKnown && failedLocator == nil && !retiredKnown {
 				return true
 			}

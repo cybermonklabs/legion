@@ -803,17 +803,8 @@ func (r *idleWakeRig) launch(issue idleRigIssue) {
 		}
 	}()
 	token := r.token(issue)
-	var nudged time.Time
 	idleRigEventually(r.t, "the pod of "+issue.key+" running its role, registered and ready", func() bool {
-		state := r.api.claim(token)
-		if idleRigWorking(state.State) && r.agents.role(issue.key, string(issue.role)).Registered > 0 {
-			return true
-		}
-		if state.State == string(supervise.StateSuspended) && time.Since(nudged) > 3*time.Second {
-			nudged = time.Now()
-			r.api.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/resume", nil, true)
-		}
-		return false
+		return idleRigWorking(r.api.claim(token).State) && r.agents.role(issue.key, string(issue.role)).Registered > 0
 	})
 }
 

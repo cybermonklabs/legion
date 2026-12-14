@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -116,9 +117,10 @@ func owedRoundKeepsPod(t *testing.T, earlierHold bool) {
 	if state := record.Workers[claim.RoleReviewer].Claim.State; state != string(supervise.StateSuspended) {
 		t.Fatalf("record route reviewer state = %q before the owed launch, want suspended", state)
 	}
-	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(second.Token)+"/resume", nil, true)
-	if status != http.StatusAccepted {
-		t.Fatalf("resume of owed reviewer = %d %s, want 202", status, body)
+	// The operator's delivery resumes a suspended claim, which launches the owed reviewer.
+	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(second.Token)+"/deliver", api.DeliverRequest{Task: "Review the change."}, true)
+	if status/100 != 2 {
+		t.Fatalf("delivery to the owed reviewer = %d %s, want it taken", status, body)
 	}
 	r.awaitLaunch(second.Token, 1)
 	record = pauseProofRecord(t, r, issue, claim.RoleReviewer)

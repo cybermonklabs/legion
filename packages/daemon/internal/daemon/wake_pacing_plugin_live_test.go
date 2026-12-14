@@ -799,12 +799,12 @@ func wakePluginStaleRegistration(r *rig, observer *wakePluginHTTP, token claim.T
 	mark, boundary, before := r.daemon.count(), time.Now(), len(panesOf())
 	armOld()
 	route := "/legion/v1/operator/claims/" + string(token)
-	if status, body := r.d.request(http.MethodPost, route+"/suspend", nil, true); status != http.StatusOK && status != http.StatusAccepted {
-		r.fails("operator-suspend", "%d %s", status, body)
+	if status, body := r.d.request(http.MethodPost, route+"/stop", nil, true); status != http.StatusOK && status != http.StatusAccepted {
+		r.fails("operator-stop", "%d %s", status, body)
 	}
-	wakePluginAwait(r, "old-process-suspended", paneReady, func() bool { return !pane.running() && r.claim(token).State == "suspended" })
-	if status, body := r.d.request(http.MethodPost, route+"/resume", nil, true); status != http.StatusOK && status != http.StatusAccepted {
-		r.fails("operator-resume", "%d %s", status, body)
+	wakePluginAwait(r, "old-process-stopped", paneReady, func() bool { return !pane.running() && r.claim(token).State == "retired" })
+	if status, body := r.d.request(http.MethodPost, route+"/retry", nil, true); status != http.StatusOK && status != http.StatusAccepted {
+		r.fails("operator-retry", "%d %s", status, body)
 	}
 	var refused wakePluginHTTPCall
 	wakePluginAwait(r, "old-plugin-registration-answered-409", paneReady, func() bool {

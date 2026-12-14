@@ -1527,9 +1527,9 @@ var leftPaths = []leftPath{
 	{"startFresh, for a session no store holds any more (SessionLossGone)", func(r *leftRig) (claim.Token, string) {
 		token := r.implementing("ses-gone")
 		r.dispatch.takes(leftRoot, "ses-gone")
-		r.operator(token, "suspend", nil, http.StatusOK, http.StatusAccepted)
+		r.operator(token, "stop", nil, http.StatusOK, http.StatusAccepted)
 		r.rt.ScriptResume(fake.SpawnResult{Err: fmt.Errorf("resume ses-gone: %w", runtime.ErrSessionFileMissing)})
-		r.operator(token, "resume", nil, http.StatusOK, http.StatusAccepted)
+		r.operator(token, "retry", nil, http.StatusOK, http.StatusAccepted)
 		return token, "ses-gone"
 	}},
 	{"startFresh, for a session the pod's launcher could not look up by its id (SessionLossNotResumedByID)", func(r *leftRig) (claim.Token, string) {

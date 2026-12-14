@@ -643,26 +643,27 @@ func (r *exitingSuspend) Suspend(ctx context.Context, loc runtime.Locator) error
 	return r.Runtime.Suspend(ctx, loc)
 }
 
-// An operator's suspension whose shutdown frame went out before the daemon was told to stop, and
-// whose process exits a moment later, inside the API's drain, is recorded: the operator is answered
-// and the store holds the claim suspended. Cut short at the signal, it would leave the claim stored
+// An operator's stop whose shutdown frame went out before the daemon was told to stop, and whose
+// process exits a moment later, inside the API's drain, is recorded: the operator is answered and
+// the store holds the claim retired. Cut short at the signal, it would leave the claim stored
 // live, which the next boot finds dead and relaunches, undoing the operator's request (LEGION-650).
-// The clean stop of its session that the suspension sends in the drain reaches the listener, and
-// the stop waits for it.
-func TestRunRecordsAnOperatorSuspensionWhoseProcessExitsWithinTheDrain(t *testing.T) {
+// The clean stop of its session that the stop sends in the drain reaches the listener, and the
+// daemon's stop waits for it.
+func TestRunRecordsAnOperatorStopWhoseProcessExitsWithinTheDrain(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
 	envoy := drainListener(t, &cfg)
 	rt := &exitingSuspend{Runtime: fake.NewRuntime(), stopping: make(chan claim.Token, 4), exit: make(chan struct{})}
 	logs := &syncBuffer{}
 	d := startDaemonLogging(t, cfg, fakeRuntime(rt, &built{}), slog.New(slog.NewJSONHandler(logs, nil)))
-	token := d.spawn(api.SpawnRequest{Tree: "LEGION-9", Issue: "LEGION-9", Role: claim.RoleArchitect, Prompt: "Reply ready and wait."})
+	d.spawn(api.SpawnRequest{Tree: "LEGION-9", Issue: "LEGION-9", Role: claim.RoleArchitect, Prompt: "Reply ready and wait."})
+	token := d.spawn(api.SpawnRequest{Tree: "LEGION-9", Issue: "LEGION-11", Role: claim.RoleImplementer, Prompt: "Reply ready and wait."})
 	readyClaim(t, d, rt.Runtime, token)
-	answered := operatorRequest(d, http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/suspend", nil)
+	answered := operatorRequest(d, http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil)
 	select {
 	case <-rt.stopping:
 	case <-time.After(10 * time.Second):
-		t.Fatalf("the operator's suspension never reached the runtime; log:\n%s", logs)
+		t.Fatalf("the operator's stop never reached the runtime; log:\n%s", logs)
 	}
 
 	bootSwept(t, logs)
@@ -687,26 +688,26 @@ func TestRunRecordsAnOperatorSuspensionWhoseProcessExitsWithinTheDrain(t *testin
 	stopLog := logs.String()[mark:]
 
 	if status := <-answered; status != http.StatusOK {
-		t.Errorf("the operator's suspension was answered %d, want 200; the stop logged:\n%s", status, stopLog)
+		t.Errorf("the operator's stop was answered %d, want 200; the stop logged:\n%s", status, stopLog)
 	}
-	if c := storedClaim(t, cfg, token); c.State != supervise.StateSuspended || c.Locator != nil {
-		t.Errorf("the store holds %s with locator %+v, want suspended with none; the stop logged:\n%s", c.State, c.Locator, stopLog)
+	if c := storedClaim(t, cfg, token); c.State != supervise.StateRetired || c.Locator != nil {
+		t.Errorf("the store holds %s with locator %+v, want retired with none; the stop logged:\n%s", c.State, c.Locator, stopLog)
 	}
 	neededNoBudget(t, stopLog)
 	quietStop(t, stopLog)
 	stoppedSessionOf(t, envoy, token, stopLog)
 }
 
-// A suspension that returned before the daemon was told to stop, its clean stop still waiting on
-// the listener's registry read when the halt ends the machines' context, still has that stop
-// land: the read is answered after the halt, the delete reaches the listener naming the stopped
-// process's client instance and the moment its stop returned, and run returns only after it. The
-// suspension here is an operator's; the one this matters for is an idle release, which the
-// workflow's outbox decides on serve's context, so a release whose runtime stop returned just
-// before the halt is in this same place, and its released claim is the one a message's wake acts
-// on. Cut short at the halt, the stop would leave the registration standing and a message to the
-// role stored with no wake raised (sessionStop.send).
-func TestRunWaitsForTheCleanStopOfASuspensionDecidedBeforeTheHalt(t *testing.T) {
+// A stop that returned before the daemon was told to stop, its clean stop of the session still
+// waiting on the listener's registry read when the halt ends the machines' context, still has
+// that clean stop land: the read is answered after the halt, the delete reaches the listener
+// naming the stopped process's client instance and the moment its stop returned, and run returns
+// only after it. The stop here is an operator's; the one this matters for is an idle release,
+// which the workflow's outbox decides on serve's context, so a release whose runtime stop
+// returned just before the halt is in this same place, and its released claim is the one a
+// message's wake acts on. Cut short at the halt, the clean stop would leave the registration
+// standing and a message to the role stored with no wake raised (sessionStop.send).
+func TestRunWaitsForTheCleanStopOfAStopDecidedBeforeTheHalt(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
 	envoy := drainListener(t, &cfg)
@@ -727,18 +728,19 @@ func TestRunWaitsForTheCleanStopOfASuspensionDecidedBeforeTheHalt(t *testing.T) 
 	logs := &syncBuffer{}
 	d := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))
 	supervising := <-machines
-	token := d.spawn(api.SpawnRequest{Tree: "LEGION-9", Issue: "LEGION-9", Role: claim.RoleArchitect, Prompt: "Reply ready and wait."})
+	d.spawn(api.SpawnRequest{Tree: "LEGION-9", Issue: "LEGION-9", Role: claim.RoleArchitect, Prompt: "Reply ready and wait."})
+	token := d.spawn(api.SpawnRequest{Tree: "LEGION-9", Issue: "LEGION-11", Role: claim.RoleImplementer, Prompt: "Reply ready and wait."})
 	readyClaim(t, d, rt, token)
 
 	asked := time.Now()
-	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/suspend", nil, true); status != http.StatusOK {
-		t.Fatalf("the operator's suspension = %d; body %s", status, body)
+	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil, true); status != http.StatusOK {
+		t.Fatalf("the operator's stop = %d; body %s", status, body)
 	}
-	suspended := time.Now()
+	stopped := time.Now()
 	select {
 	case <-envoy.arrived:
 	case <-time.After(10 * time.Second):
-		t.Fatalf("the suspension's clean stop never reached the listener; log:\n%s", logs)
+		t.Fatalf("the stop's clean stop of the session never reached the listener; log:\n%s", logs)
 	}
 
 	d.stopped.Store(true)
@@ -785,9 +787,9 @@ func TestRunWaitsForTheCleanStopOfASuspensionDecidedBeforeTheHalt(t *testing.T) 
 		t.Errorf("the delete named client instance %q, want the one the registry answered, inst_suspended", got)
 	}
 	if moment, err := strconv.ParseInt(conditions.Get("if_not_registered_after"), 10, 64); err != nil ||
-		moment < asked.UnixMilli() || moment > suspended.UnixMilli() {
-		t.Errorf("the delete named the moment %q, want the moment the suspension's stop returned, between %d and %d",
-			conditions.Get("if_not_registered_after"), asked.UnixMilli(), suspended.UnixMilli())
+		moment < asked.UnixMilli() || moment > stopped.UnixMilli() {
+		t.Errorf("the delete named the moment %q, want the moment the stop returned, between %d and %d",
+			conditions.Get("if_not_registered_after"), asked.UnixMilli(), stopped.UnixMilli())
 	}
 	stoppedSessionOf(t, envoy, token, stopLog)
 }
@@ -831,7 +833,7 @@ func awaitLog(t *testing.T, log *syncBuffer, want string, bound time.Duration, w
 }
 
 // A shim whose claim no API route is deciding loses its connection the moment the daemon's stop
-// begins, while a route's suspension holds the API's drain open, and no hello of its is answered
+// begins, while a route's stop of another claim holds the API's drain open, and no hello of its is answered
 // until the daemon has gone. What its agent says meanwhile waits in the shim's backlog and is the
 // first thing the next daemon reads: a connection held open through the drain would hand it to a
 // daemon that no longer acts on it, and a late refusal lost that way leaves a task retired unread.
@@ -845,9 +847,10 @@ func TestAFrameAShimWritesDuringTheDrainWaitsInItsBacklogForTheNextDaemon(t *tes
 	rec := &built{}
 	logs := &syncBuffer{}
 	d := startDaemonLogging(t, cfg, fakeRuntime(rt, rec), slog.New(slog.NewJSONHandler(logs, nil)))
-	suspended := d.spawn(api.SpawnRequest{Tree: "LEGION-9", Issue: "LEGION-9", Role: claim.RoleArchitect, Prompt: "Reply ready and wait."})
-	readyClaim(t, d, rt.Runtime, suspended)
-	decided := dialShim(t, rec.address, lastLaunch(t, rt.Runtime, suspended).BootToken)
+	d.spawn(api.SpawnRequest{Tree: "LEGION-9", Issue: "LEGION-9", Role: claim.RoleArchitect, Prompt: "Reply ready and wait."})
+	stopped := d.spawn(api.SpawnRequest{Tree: "LEGION-9", Issue: "LEGION-11", Role: claim.RoleImplementer, Prompt: "Reply ready and wait."})
+	readyClaim(t, d, rt.Runtime, stopped)
+	decided := dialShim(t, rec.address, lastLaunch(t, rt.Runtime, stopped).BootToken)
 	other := d.spawn(api.SpawnRequest{Tree: "LEGION-10", Issue: "LEGION-10", Role: claim.RoleArchitect, Prompt: "Reply ready and wait."})
 	otherToken := lastLaunch(t, rt.Runtime, other).BootToken
 	say := filepath.Join(t.TempDir(), "say")
@@ -856,11 +859,11 @@ func TestAFrameAShimWritesDuringTheDrainWaitsInItsBacklogForTheNextDaemon(t *tes
 	testwait.Eventually(t, "the other claim's shim to connect", func() bool {
 		return d.claim(other).State == string(supervise.StateShimConnected)
 	})
-	answered := operatorRequest(d, http.MethodPost, "/legion/v1/operator/claims/"+string(suspended)+"/suspend", nil)
+	answered := operatorRequest(d, http.MethodPost, "/legion/v1/operator/claims/"+string(stopped)+"/stop", nil)
 	select {
 	case <-rt.stopping:
 	case <-time.After(10 * time.Second):
-		t.Fatalf("the operator's suspension never reached the runtime; log:\n%s", logs)
+		t.Fatalf("the operator's stop never reached the runtime; log:\n%s", logs)
 	}
 
 	bootSwept(t, logs)
@@ -877,7 +880,7 @@ func TestAFrameAShimWritesDuringTheDrainWaitsInItsBacklogForTheNextDaemon(t *tes
 		t.Fatal(err)
 	}
 	if _, err := decided.lines.ReadBytes('\n'); !errors.Is(err, os.ErrDeadlineExceeded) {
-		t.Errorf("the connection of the claim a route is suspending ended in the drain (%v); its shutdown frame goes over it", err)
+		t.Errorf("the connection of the claim a route is stopping ended in the drain (%v); its shutdown frame goes over it", err)
 	}
 	if err := os.WriteFile(say, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -893,10 +896,10 @@ func TestAFrameAShimWritesDuringTheDrainWaitsInItsBacklogForTheNextDaemon(t *tes
 		t.Fatalf("run had not returned %s after its context was cancelled; it logged:\n%s", stopBound(stopBudget), logs.String()[mark:])
 	}
 	if status := <-answered; status != http.StatusOK {
-		t.Errorf("the operator's suspension was answered %d, want 200", status)
+		t.Errorf("the operator's stop was answered %d, want 200", status)
 	}
 	quietStop(t, logs.String()[mark:])
-	stoppedSessionOf(t, envoy, suspended, logs.String()[mark:])
+	stoppedSessionOf(t, envoy, stopped, logs.String()[mark:])
 
 	// The next daemon, standing on the same socket: the shim's hello, then its backlog.
 	next, err := net.Listen("unix", strings.TrimPrefix(rec.address, "unix://"))

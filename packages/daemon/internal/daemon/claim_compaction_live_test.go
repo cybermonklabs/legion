@@ -821,24 +821,8 @@ func (r *claimCompactionLive) everyRefusalGetsItsMessage() {
 	r.note("the operator's door answers the controller's own token %d %s: this deployment launches no controller claim, and the "+
 		"controller's own door cannot name the role at all", status, strings.TrimSpace(string(body)))
 
-	// A suspended, a stopped and a failed claim: each runs no Oh My Pi session, so each is told
-	// what starts it again instead. For the stopped and the failed claim that is the fresh session,
-	// through both doors. The suspended claim is the operator's own suspension (`legion claims
-	// suspend`), which the controller may not get past: the controller's door names the operator's
-	// resume and no fresh session, since its fresh_session of that agent is refused
-	// SUSPENDED_BY_OPERATOR (api's holdSentences; TestTheControllersCompactionIsNotRefusedTheOperatorsSuspension),
-	// while the operator's door names the fresh session.
-	implementer := r.token(r.notice, claim.RoleImplementer)
-	r.note("%s", r.legionClaims("suspend", "--claim", string(implementer)))
-	r.await(string(implementer)+" to be suspended", 2*time.Minute, func() bool {
-		return r.claim(implementer).State == string(supervise.StateSuspended)
-	})
-	r.refusedThroughEachDoor("a worker the operator suspended", compactDoors, implementer, r.notice, claim.RoleImplementer,
-		http.StatusConflict, "CLAIM_NOT_RUNNING",
-		[]string{string(supervise.StateSuspended), compactNamesFreshSession},
-		[]string{string(supervise.StateSuspended), "`legion claims resume --claim " + string(implementer) + "`"},
-		"fresh_session")
-
+	// A stopped and a failed claim: each runs no Oh My Pi session, so each is told what starts it
+	// again instead, the fresh session, through both doors.
 	// The ladder's planner is finished with: its kept task is answered first, so step 7 can read
 	// what its issue's phase owes a fresh session rather than the task the ladder held.
 	planner := r.token(r.ladder, claim.RolePlanner)
