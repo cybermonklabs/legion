@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
+	"github.com/sjawhar/envoy/internal/dispatch/sourcetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -2637,12 +2638,24 @@ func TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 	}
 	t.Run("group_I_plain_index_conditions", func(t *testing.T) {
 		columns := plainIndexColumns(t, database.Store)
+		sources := sourcetest.ModuleSources(t)
+		constants, err := sourcetest.StringConstants(sources)
+		if err != nil {
+			t.Fatalf("read string constants for owner repair index proof: %v", err)
+		}
+		provedRepair := provedOwnerIndexReads(t, sources, constants)
 		found := map[string]string{}
 		for _, condition := range plainIndexConditionSites(t, columns) {
 			found[condition.key] = condition.text
 			disposition, ok := plainIndexConditions[condition.key]
 			if !ok {
 				t.Errorf("%s (line %d: %q) applies an operator that is not leakproof to an indexed column of a table with a policy, and plainIndexConditions does not hold it", condition.key, condition.line, condition.text)
+				continue
+			}
+			if disposition.form == indexFormOwnerRead {
+				if !ownerReadIndexSite(condition.key, condition.literal, provedRepair) {
+					t.Errorf("%s is recorded as an owner read (indexFormOwnerRead), and neither ownerReadRules nor the canonical owner-repair proof holds it", condition.key)
+				}
 				continue
 			}
 			requireIndexKept(t, database, "", sensitiveIndex{}, condition.key, disposition.form, disposition.explain, "")
@@ -4192,6 +4205,175 @@ func ownerReadAt(at string) bool {
 	return false
 }
 
+// ownerReadIndexSite reports whether a Group-I condition site at ("<pkg>/<file> <decl> #<ordinal>")
+// is either directly listed in ownerReadRules or matches one of the finite (site, literal)
+// declarations independently proved by provedOwnerIndexReads.
+func ownerReadIndexSite(at, literal string, provedRepair map[provedLookupRepairRead]bool) bool {
+	if ownerReadAt(at) {
+		return true
+	}
+	if literal == "" || len(provedRepair) == 0 {
+		return false
+	}
+	base := at
+	if cut := strings.LastIndex(base, " #"); cut > 0 {
+		base = base[:cut]
+	}
+	return provedRepair[provedLookupRepairRead{site: base, expression: literal}]
+}
+
+func TestTheOwnerRepairIndexAssociationsFollowTheCanonicalProof(t *testing.T) {
+	t.Parallel()
+	sources := sourcetest.ModuleSources(t)
+	constants, err := sourcetest.StringConstants(sources)
+	if err != nil {
+		t.Fatalf("read string constants: %v", err)
+	}
+	proved := provedOwnerIndexReads(t, sources, constants)
+	if len(proved) == 0 {
+		t.Fatal("canonical owner-repair proof produced no proved index associations")
+	}
+	var repairSource sourcetest.Source
+	for _, source := range sources {
+		if lookupRepairPath(source.Path) == lookupRepairDirectory+"/project_repair.go" {
+			repairSource = source
+			break
+		}
+	}
+	if repairSource.File == nil {
+		t.Fatal("missing graphstore/project_repair.go source")
+	}
+	literalsByKey := map[string]string{}
+	for _, decl := range repairSource.File.Decls {
+		for _, unit := range declarationUnits(decl) {
+			ordinal := 0
+			for _, cond := range groupIConditions(unit.node) {
+				ordinal++
+				text, unquoteErr := strconv.Unquote(cond.literal.Value)
+				if unquoteErr != nil {
+					t.Fatalf("unquote %s: %v", unit.name, unquoteErr)
+				}
+				literalsByKey[fmt.Sprintf("graphstore/project_repair.go %s #%d", unit.name, ordinal)] = text
+			}
+		}
+	}
+	eightKeys := []string{
+		"graphstore/project_repair.go const tupleProjectRepairRows #1",
+		"graphstore/project_repair.go const tupleProjectRepairRows #2",
+		"graphstore/project_repair.go const tupleProjectRepairRows #3",
+		"graphstore/project_repair.go const tupleProjectRepairRows #4",
+		"graphstore/project_repair.go scopedGraphNodesLock #1",
+		"graphstore/project_repair.go scopedGraphNodesLock #2",
+		"graphstore/project_repair.go const blockNodeProjectRepairRows #1",
+		"graphstore/project_repair.go const blockNodeProjectRepairRows #2",
+	}
+	for _, key := range eightKeys {
+		lit := literalsByKey[key]
+		if lit == "" {
+			t.Fatalf("missing literal for %s", key)
+		}
+		if ownerReadAt(key) {
+			t.Errorf("direct ownerReadAt unexpectedly accepted %s", key)
+		}
+		if ownerReadIndexSite(key, lit, nil) {
+			t.Errorf("ownerReadIndexSite accepted %s with nil proof", key)
+		}
+		if !ownerReadIndexSite(key, lit, proved) {
+			t.Errorf("ownerReadIndexSite rejected proved %s", key)
+		}
+		if ownerReadIndexSite(key, lit+" -- altered", proved) {
+			t.Errorf("ownerReadIndexSite accepted altered expression at %s", key)
+		}
+	}
+	if ownerReadIndexSite("graphstore/project_repair.go scopedGraphNodeInsertSource #1", "select 1", proved) {
+		t.Error("ownerReadIndexSite accepted non-repair sibling helper scopedGraphNodeInsertSource")
+	}
+	parseControl := func(t *testing.T, relPath, body string) sourcetest.Source {
+		t.Helper()
+		fset := token.NewFileSet()
+		file, parseErr := parser.ParseFile(fset, sourcetest.ModuleRoot+"/"+relPath, body, 0)
+		if parseErr != nil {
+			t.Fatalf("parse control %s: %v", relPath, parseErr)
+		}
+		return sourcetest.Source{Path: sourcetest.ModuleRoot + "/" + relPath, File: file, Positions: fset}
+	}
+	// Reaching control: an inventoried ownerReadRules function (FillScopes) keeps its valid forced-owner
+	// repair section AND also queues a sibling repair outside QueueSwitchedToOwner.
+	t.Run("inventoried_FillScopes_with_request_sibling_fails_proof", func(t *testing.T) {
+		src := parseControl(t, lookupRepairDirectory+"/scope.go", `package graphstore
+import "github.com/sjawhar/envoy/internal/dispatch/store"
+func FillScopes(b *store.WriteBatch) {
+	b.Queue("request-role sibling", blockNodeProjectRepair("select kind, id from graph_nodes"))
+	store.QueueSwitchedToOwner(b, func(b *store.WriteBatch) {
+		b.Queue("owner repair", blockNodeProjectRepair("select kind, id from graph_nodes"))
+		b.Queue("owner tuple repair", tupleProjectRepair("select kind, id from graph_nodes"))
+	})
+}`)
+		problems := lookupRepairSourceProblems(t, []sourcetest.Source{src}, false)
+		if !slices.ContainsFunc(problems, func(p string) bool { return strings.Contains(p, "outside QueueSwitchedToOwner") }) {
+			t.Fatalf("request-role sibling inside FillScopes was not rejected: %v", problems)
+		}
+	})
+	// Reaching control: inventoried queueScopedGraphNodesLock queues scopedGraphNodesLock outside
+	// QueueSwitchedToOwner or on the outer batch instead of the callback's switched batch.
+	for _, tc := range []struct {
+		name, body, want string
+	}{
+		{"lock_outside_QueueSwitchedToOwner", `package graphstore
+import "github.com/sjawhar/envoy/internal/dispatch/store"
+func queueScopedGraphNodesLock(b *store.WriteBatch, owners, candidates string, arguments func() ([]any, error)) {
+	b.QueueBuilt("request sibling lock", scopedGraphNodesLock(owners, candidates), arguments)
+}`, "outside QueueSwitchedToOwner"},
+		{"lock_queued_on_outer_batch", `package graphstore
+import "github.com/sjawhar/envoy/internal/dispatch/store"
+func queueScopedGraphNodesLock(outer *store.WriteBatch, owners, candidates string, arguments func() ([]any, error)) {
+	store.QueueSwitchedToOwner(outer, func(inner *store.WriteBatch) {
+		outer.QueueBuilt("wrong batch", scopedGraphNodesLock(owners, candidates), arguments)
+	})
+}`, "outside QueueSwitchedToOwner"},
+		{"lock_non_parameter_input", `package graphstore
+import "github.com/sjawhar/envoy/internal/dispatch/store"
+func queueScopedGraphNodesLock(b *store.WriteBatch, owners, candidates string, arguments func() ([]any, error)) {
+	store.QueueSwitchedToOwner(b, func(b *store.WriteBatch) {
+		b.QueueBuilt("wrong inputs", scopedGraphNodesLock("select 1", candidates), arguments)
+	})
+}`, "owners/candidates"},
+		{"lock_escaped_reference", `package graphstore
+func other() any { return scopedGraphNodesLock }`, "unreviewed reference"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := parseControl(t, lookupRepairDirectory+"/project_repair.go", tc.body)
+			problems := lookupRepairSourceProblems(t, []sourcetest.Source{src}, false)
+			if !slices.ContainsFunc(problems, func(p string) bool { return strings.Contains(p, tc.want) }) {
+				t.Fatalf("control %s: got %v, want %q", tc.name, problems, tc.want)
+			}
+		})
+	}
+	t.Run("lock_helper_non_literal_scope_argument", func(t *testing.T) {
+		src := parseControl(t, lookupRepairDirectory+"/scope.go", `package graphstore
+import "github.com/sjawhar/envoy/internal/dispatch/store"
+func FillScopes(b *store.WriteBatch, dynamic string) {
+	queueScopedGraphNodesLock(b, dynamic, "select 1", nil)
+}`)
+		problems := lookupRepairSourceProblems(t, []sourcetest.Source{src}, false)
+		if !slices.ContainsFunc(problems, func(p string) bool { return strings.Contains(p, "unresolved lock scope expression") }) {
+			t.Fatalf("non-literal owners argument was not rejected: %v", problems)
+		}
+	})
+	t.Run("scoped_request_role_WriteArms_caller_rejected", func(t *testing.T) {
+		src := parseControl(t, "internal/dispatch/asks/followers.go", `package asks
+import "github.com/sjawhar/envoy/internal/dispatch/graphstore"
+func queueFollow() { _, _, _ = graphstore.WriteArms(1, nil, nil, nil) }`)
+		reviews := maps.Clone(projectArmReviews)
+		scoped := reviews["asks.queueFollow"]
+		scoped.project, scoped.owner = true, false
+		reviews["asks.queueFollow"] = scoped
+		if problems := armCallProblemsWith(src, nil, reviews); len(problems) == 0 {
+			t.Fatal("scoped request-role WriteArms caller was not rejected by armCallProblems")
+		}
+	})
+}
+
 // setLocalRole sets the role of tx, a transaction the request store began under a viewer
 // (storetest.Request, whose begin sends the request role and every setting of the viewer, as each
 // transaction of a request begins), to role, local to the transaction: "none", the login that
@@ -5237,8 +5419,8 @@ func concatenatedOperands(expr ast.Expr) []ast.Expr {
 
 // plainIndexCondition site is one statement of group I the search found.
 type plainIndexConditionSite struct {
-	key, text string
-	line      int
+	key, text, literal string
+	line               int
 }
 
 // plainIndexConditionSites is every statement of group I in the request packages' non-test files:
@@ -5267,10 +5449,12 @@ func plainIndexConditionSites(t *testing.T, columns map[string]bool) []plainInde
 							continue
 						}
 						counts++
+						literalText, _ := strconv.Unquote(condition.literal.Value)
 						sites = append(sites, plainIndexConditionSite{
-							key:  fmt.Sprintf("%s/%s %s #%d", pkg, name, unit.name, counts),
-							text: strings.TrimSpace(condition.match[0]),
-							line: fset.Position(condition.literal.Pos()).Line,
+							key:     fmt.Sprintf("%s/%s %s #%d", pkg, name, unit.name, counts),
+							text:    strings.TrimSpace(condition.match[0]),
+							literal: literalText,
+							line:    fset.Position(condition.literal.Pos()).Line,
 						})
 					}
 				}

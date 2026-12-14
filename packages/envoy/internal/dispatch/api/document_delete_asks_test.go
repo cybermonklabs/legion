@@ -1119,8 +1119,8 @@ func TestDocumentMarkRepairsAForeignHiddenAskAtomically(t *testing.T) {
 		}
 	}
 	makeRLSPrivate(t, database, deps.Events, "PRIV")
-	// The server holds settlement debounce past the run to keep the malformed document unsettled,
-	// so only in-flight work and transactions can drain here; doc_settlements_pending stays populated.
+	// The server holds settlement debounce past the run to keep the malformed covered document
+	// pending; waiting for every settlement would wait for it.
 	awaitQuietDatabase(t, database, false)
 	before := documentMutationState(t, database, document.ID)
 	if _, err := database.Pool.Exec(t.Context(), `

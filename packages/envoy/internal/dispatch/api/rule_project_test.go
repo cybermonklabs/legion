@@ -1270,6 +1270,10 @@ var projectArmReviews = map[string]projectArmReview{
 }
 
 func armCallProblems(source sourcetest.Source, seen map[string]bool) []string {
+	return armCallProblemsWith(source, seen, projectArmReviews)
+}
+
+func armCallProblemsWith(source sourcetest.Source, seen map[string]bool, reviews map[string]projectArmReview) []string {
 	var p []string
 	var parents []ast.Node
 	ast.Inspect(source.File, func(node ast.Node) bool {
@@ -1318,7 +1322,7 @@ func armCallProblems(source sourcetest.Source, seen map[string]bool) []string {
 			if seen != nil {
 				seen[key] = true
 			}
-			review, listed := projectArmReviews[key]
+			review, listed := reviews[key]
 			if !listed {
 				p = append(p, source.Path+" "+key+": unreviewed "+call+" caller: state the node kinds and the statement's role")
 			} else if review.project && !review.owner {
@@ -1397,9 +1401,10 @@ var lookupRepairBuilderTables = map[string]string{
 }
 
 var lookupRepairConsumerFiles = map[string]string{
-	"queueTupleProjectRepair": "project_repair.go",
-	"FillScopes":              "scope.go",
-	"writeArms":               "arms.go",
+	"queueTupleProjectRepair":   "project_repair.go",
+	"queueScopedGraphNodesLock": "project_repair.go",
+	"FillScopes":                "scope.go",
+	"writeArms":                 "arms.go",
 }
 
 func lookupRepairPath(path string) string {
@@ -1477,6 +1482,72 @@ func lookupRepairBuilderShape(fn *ast.FuncDecl, rows string) bool {
 	return leftOK && rightOK && left == "with scoped as materialized (" && right == ")"
 }
 
+func lookupRepairStringParameter(fields *ast.FieldList, reference ast.Expr, want string) bool {
+	use, ok := reference.(*ast.Ident)
+	if !ok || fields == nil || use.Name != want {
+		return false
+	}
+	for _, field := range fields.List {
+		if !lookupRepairIdent(field.Type, "string") {
+			continue
+		}
+		for _, id := range field.Names {
+			if id.Name == want && id.Obj != nil && id.Obj == use.Obj {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func lookupRepairLockBuilderShape(fn *ast.FuncDecl) ([]string, bool) {
+	if fn.Body == nil || len(fn.Body.List) != 1 || fn.Type.Params == nil {
+		return nil, false
+	}
+	var params []string
+	for _, field := range fn.Type.Params.List {
+		if !lookupRepairIdent(field.Type, "string") {
+			return nil, false
+		}
+		for _, id := range field.Names {
+			params = append(params, id.Name)
+		}
+	}
+	if !slices.Equal(params, []string{"owners", "candidates"}) {
+		return nil, false
+	}
+	returned, ok := fn.Body.List[0].(*ast.ReturnStmt)
+	if !ok || len(returned.Results) != 1 {
+		return nil, false
+	}
+	var parts []ast.Expr
+	var split func(ast.Expr)
+	split = func(expression ast.Expr) {
+		if add, ok := expression.(*ast.BinaryExpr); ok && add.Op == token.ADD {
+			split(add.X)
+			split(add.Y)
+		} else {
+			parts = append(parts, expression)
+		}
+	}
+	split(returned.Results[0])
+	if len(parts) != 5 || !lookupRepairIdent(parts[1], "owners") || !lookupRepairIdent(parts[3], "candidates") {
+		return nil, false
+	}
+	var literals []string
+	for _, index := range []int{0, 2, 4} {
+		lit, ok := parts[index].(*ast.BasicLit)
+		if !ok || lit.Kind != token.STRING {
+			return nil, false
+		}
+		text, err := strconv.Unquote(lit.Value)
+		if err != nil {
+			return nil, false
+		}
+		literals = append(literals, text)
+	}
+	return literals, true
+}
 func lookupRepairScopeTest(call *ast.CallExpr) bool {
 	if !lookupRepairCall(call, "slices", "ContainsFunc") || len(call.Args) != 2 || !lookupRepairIdent(call.Args[0], "nodes") {
 		return false
@@ -1604,6 +1675,8 @@ func lookupRepairSourceProblems(t *testing.T, sources []sourcetest.Source, compl
 		"tupleProjectRepair":         {"project_repair.go queueTupleProjectRepair", "scope.go FillScopes", "arms.go writeArms"},
 		"blockNodeProjectRepair":     {"project_repair.go queueTupleProjectRepair", "scope.go FillScopes", "arms.go writeArms"},
 		"markedProjectNodes":         {"project_repair.go queueTupleProjectRepair"},
+		"scopedGraphNodesLock":       {"project_repair.go queueScopedGraphNodesLock"},
+		"queueScopedGraphNodesLock":  {"scope.go FillScopes"},
 		"writeArms":                  {"arms.go WriteArms", "arms.go WriteArmsUncaused"},
 	}
 	names := map[string]bool{}
@@ -1662,6 +1735,11 @@ func lookupRepairSourceProblems(t *testing.T, sources []sourcetest.Source, compl
 					problems = append(problems, site+": unresolved repair builder")
 				}
 			}
+			if fn.Name.Name == "scopedGraphNodesLock" {
+				if _, ok := lookupRepairLockBuilderShape(fn); !ok {
+					problems = append(problems, site+": unresolved lock builder")
+				}
+			}
 			scopeTests := 0
 			var parents []ast.Node
 			ast.Inspect(fn.Body, func(node ast.Node) bool {
@@ -1709,7 +1787,8 @@ func lookupRepairSourceProblems(t *testing.T, sources []sourcetest.Source, compl
 				}
 				if id, ok := node.(*ast.Ident); ok && names[lookupRepairDirectory+" "+id.Name] {
 					seen[id.Name+" "+site]++
-					if _, builder := lookupRepairBuilderTables[id.Name]; builder || id.Name == "writeArms" {
+					if _, builder := lookupRepairBuilderTables[id.Name]; builder || id.Name == "writeArms" ||
+						id.Name == "scopedGraphNodesLock" || id.Name == "queueScopedGraphNodesLock" {
 						call, direct := parents[len(parents)-1].(*ast.CallExpr)
 						if !direct || call.Fun != id {
 							problems = append(problems, site+": unresolved repair function reference")
@@ -1717,6 +1796,29 @@ func lookupRepairSourceProblems(t *testing.T, sources []sourcetest.Source, compl
 					}
 				}
 				if call, ok := node.(*ast.CallExpr); ok {
+					if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "scopedGraphNodesLock" {
+						if len(call.Args) != 2 {
+							problems = append(problems, site+": unresolved lock scope")
+						} else if !lookupRepairStringParameter(fn.Type.Params, call.Args[0], "owners") ||
+							!lookupRepairStringParameter(fn.Type.Params, call.Args[1], "candidates") {
+							problems = append(problems, site+": unresolved lock owners/candidates inputs")
+						}
+						if !lookupRepairForcedQueue(fn, call, parents) {
+							problems = append(problems, site+": lock queued outside QueueSwitchedToOwner on its batch")
+						}
+					}
+					if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "queueScopedGraphNodesLock" {
+						if len(call.Args) != 4 {
+							problems = append(problems, site+": unresolved lock helper arguments")
+						} else {
+							for _, argIndex := range []int{1, 2} {
+								lit, ok := call.Args[argIndex].(*ast.BasicLit)
+								if !ok || lit.Kind != token.STRING {
+									problems = append(problems, site+": unresolved lock scope expression")
+								}
+							}
+						}
+					}
 					if id, ok := call.Fun.(*ast.Ident); ok && lookupRepairBuilderTables[id.Name] != "" {
 						switch {
 						case len(call.Args) != 1:
@@ -2277,6 +2379,47 @@ func checkLookupRepairConsumers(t *testing.T, sources []sourcetest.Source, const
 		}
 	}
 	return proved
+}
+
+// provedOwnerIndexReads returns the finite set of proved (site, literal) associations for
+// graphstore/project_repair.go's owner-only repair constants and lock renderer after the full
+// canonical consumer, sink, arm-role and forced-owner proof succeeds.
+func provedOwnerIndexReads(t *testing.T, sources []sourcetest.Source, constants map[string]string) map[provedLookupRepairRead]bool {
+	t.Helper()
+	proved := checkLookupRepairConsumers(t, sources, constants)
+	if t.Failed() || len(proved) == 0 {
+		return nil
+	}
+	out := map[provedLookupRepairRead]bool{}
+	for _, name := range []string{"tupleProjectRepairRows", "blockNodeProjectRepairRows"} {
+		sourceSite := lookupRepairDirectory + "/project_repair.go " + name
+		indexSite := "graphstore/project_repair.go const " + name
+		for entry := range proved {
+			if entry.site == sourceSite {
+				out[provedLookupRepairRead{site: indexSite, expression: entry.expression}] = true
+			}
+		}
+	}
+	for _, source := range sources {
+		if lookupRepairPath(source.Path) != lookupRepairDirectory+"/project_repair.go" {
+			continue
+		}
+		for _, decl := range source.File.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Name.Name != "scopedGraphNodesLock" {
+				continue
+			}
+			literals, ok := lookupRepairLockBuilderShape(fn)
+			if !ok {
+				t.Errorf("%s: unresolved scopedGraphNodesLock shape", source.Path)
+				return nil
+			}
+			for _, literal := range literals {
+				out[provedLookupRepairRead{site: "graphstore/project_repair.go scopedGraphNodesLock", expression: literal}] = true
+			}
+		}
+	}
+	return out
 }
 
 func lookupRepairControls(t *testing.T, runs []lookupRepairRun) {
