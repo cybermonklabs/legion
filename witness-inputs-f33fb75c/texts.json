@@ -1,0 +1,238 @@
+[
+ [
+  "top",
+  "    code\n- -\n\n  text\n"
+ ],
+ [
+  "top-ordered-inner",
+  "    code\n- 2.\n\n  text\n"
+ ],
+ [
+  "quote",
+  ">     code\n> - -\n>\n>   text\n"
+ ],
+ [
+  "bullet-item",
+  "- a\n\n      code\n  - -\n\n    text\n"
+ ],
+ [
+  "ordered-item",
+  "1. a\n\n       code\n   - -\n\n     text\n"
+ ],
+ [
+  "ordered-item-quote",
+  "1. a\n\n       code\n   > - -\n   >\n   >   text\n"
+ ],
+ [
+  "footnote",
+  "x[^f]\n\n[^f]: a\n\n        code\n    - -\n\n      text\n"
+ ],
+ [
+  "typed",
+  ":::callout{kind=\"note\" title=\"T\"}\n    code\n- -\n\n  text\n:::\n"
+ ],
+ [
+  "typed-in-quote",
+  "> :::callout{kind=\"note\" title=\"T\"}\n>     code\n> - -\n>\n>   text\n> :::\n"
+ ],
+ [
+  "upstream-2",
+  "    code\n\n2. word\n"
+ ],
+ [
+  "upstream-blank",
+  "    code\n-\n  word\n"
+ ],
+ [
+  "top-nocode",
+  "- -\n\n  text\n"
+ ],
+ [
+  "top-ordered-inner-nocode",
+  "- 2.\n\n  text\n"
+ ],
+ [
+  "quote-nocode",
+  "> - -\n>\n>   text\n"
+ ],
+ [
+  "bullet-item-nocode",
+  "- a\n\n  - -\n\n    text\n"
+ ],
+ [
+  "ordered-item-nocode",
+  "1. a\n\n   - -\n\n     text\n"
+ ],
+ [
+  "footnote-nocode",
+  "x[^f]\n\n[^f]: a\n\n    - -\n\n      text\n"
+ ],
+ [
+  "typed-nocode",
+  ":::callout{kind=\"note\" title=\"T\"}\n- -\n\n  text\n:::\n"
+ ],
+ [
+  "typed-in-quote-nocode",
+  "> :::callout{kind=\"note\" title=\"T\"}\n> - -\n>\n>   text\n> :::\n"
+ ],
+ [
+  "written-with-blank-after-fence",
+  "```\ncode\n```\n\n*\n  *\n\n  text\n"
+ ],
+ [
+  "written-with-blank",
+  "*\n  *\n\n  text\n"
+ ],
+ [
+  "tight-top",
+  "```\ncode\n```\n\n*\n  *\n  text\n"
+ ],
+ [
+  "blank-top",
+  "```\ncode\n```\n\n*\n  *\n\n  text\n"
+ ],
+ [
+  "tight-nofence-top",
+  "*\n  *\n  text\n"
+ ],
+ [
+  "blank-nofence-top",
+  "*\n  *\n\n  text\n"
+ ],
+ [
+  "tight-top-ordered-inner",
+  "```\ncode\n```\n\n*\n  2.\n  text\n"
+ ],
+ [
+  "blank-top-ordered-inner",
+  "```\ncode\n```\n\n*\n  2.\n\n  text\n"
+ ],
+ [
+  "tight-nofence-top-ordered-inner",
+  "*\n  2.\n  text\n"
+ ],
+ [
+  "blank-nofence-top-ordered-inner",
+  "*\n  2.\n\n  text\n"
+ ],
+ [
+  "tight-quote",
+  "> ```\n> code\n> ```\n>\n> *\n>   *\n>   text\n"
+ ],
+ [
+  "blank-quote",
+  "> ```\n> code\n> ```\n>\n> *\n>   *\n>\n>   text\n"
+ ],
+ [
+  "tight-nofence-quote",
+  "> *\n>   *\n>   text\n"
+ ],
+ [
+  "blank-nofence-quote",
+  "> *\n>   *\n>\n>   text\n"
+ ],
+ [
+  "tight-bullet-item",
+  "* a\n\n  ```\n  code\n  ```\n\n  *\n    *\n    text\n"
+ ],
+ [
+  "blank-bullet-item",
+  "* a\n\n  ```\n  code\n  ```\n\n  *\n    *\n\n    text\n"
+ ],
+ [
+  "tight-nofence-bullet-item",
+  "* a\n\n  *\n    *\n    text\n"
+ ],
+ [
+  "blank-nofence-bullet-item",
+  "* a\n\n  *\n    *\n\n    text\n"
+ ],
+ [
+  "tight-ordered-item",
+  "1. a\n\n   ```\n   code\n   ```\n\n   *\n     *\n     text\n"
+ ],
+ [
+  "blank-ordered-item",
+  "1. a\n\n   ```\n   code\n   ```\n\n   *\n     *\n\n     text\n"
+ ],
+ [
+  "tight-nofence-ordered-item",
+  "1. a\n\n   *\n     *\n     text\n"
+ ],
+ [
+  "blank-nofence-ordered-item",
+  "1. a\n\n   *\n     *\n\n     text\n"
+ ],
+ [
+  "tight-ordered-item-quote",
+  "1. a\n\n   ```\n   code\n   ```\n\n   > *\n   >   *\n   >   text\n"
+ ],
+ [
+  "blank-ordered-item-quote",
+  "1. a\n\n   ```\n   code\n   ```\n\n   > *\n   >   *\n   >\n   >   text\n"
+ ],
+ [
+  "tight-nofence-ordered-item-quote",
+  "1. a\n\n   > *\n   >   *\n   >   text\n"
+ ],
+ [
+  "blank-nofence-ordered-item-quote",
+  "1. a\n\n   > *\n   >   *\n   >\n   >   text\n"
+ ],
+ [
+  "tight-footnote",
+  "x[^f]\n\n[^f]: a\n\n    ```\n    code\n    ```\n\n    *\n      *\n      text\n"
+ ],
+ [
+  "blank-footnote",
+  "x[^f]\n\n[^f]: a\n\n    ```\n    code\n    ```\n\n    *\n      *\n\n      text\n"
+ ],
+ [
+  "tight-nofence-footnote",
+  "x[^f]\n\n[^f]: a\n\n    *\n      *\n      text\n"
+ ],
+ [
+  "blank-nofence-footnote",
+  "x[^f]\n\n[^f]: a\n\n    *\n      *\n\n      text\n"
+ ],
+ [
+  "tight-typed",
+  ":::callout{kind=\"note\" title=\"T\"}\n```\ncode\n```\n\n*\n  *\n  text\n:::\n"
+ ],
+ [
+  "blank-typed",
+  ":::callout{kind=\"note\" title=\"T\"}\n```\ncode\n```\n\n*\n  *\n\n  text\n:::\n"
+ ],
+ [
+  "tight-nofence-typed",
+  ":::callout{kind=\"note\" title=\"T\"}\n*\n  *\n  text\n:::\n"
+ ],
+ [
+  "blank-nofence-typed",
+  ":::callout{kind=\"note\" title=\"T\"}\n*\n  *\n\n  text\n:::\n"
+ ],
+ [
+  "tight-typed-in-quote",
+  "> :::callout{kind=\"note\" title=\"T\"}\n> ```\n> code\n> ```\n>\n> *\n>   *\n>   text\n> :::\n"
+ ],
+ [
+  "blank-typed-in-quote",
+  "> :::callout{kind=\"note\" title=\"T\"}\n> ```\n> code\n> ```\n>\n> *\n>   *\n>\n>   text\n> :::\n"
+ ],
+ [
+  "tight-nofence-typed-in-quote",
+  "> :::callout{kind=\"note\" title=\"T\"}\n> *\n>   *\n>   text\n> :::\n"
+ ],
+ [
+  "blank-nofence-typed-in-quote",
+  "> :::callout{kind=\"note\" title=\"T\"}\n> *\n>   *\n>\n>   text\n> :::\n"
+ ],
+ [
+  "code-quote-opened-earlier",
+  "    code\n>\n> - -\n>\n>   text\n"
+ ],
+ [
+  "ordered-item-quote-nocode",
+  "1. a\n\n   > - -\n   >\n   >   text\n"
+ ]
+]

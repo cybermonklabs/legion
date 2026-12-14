@@ -1,0 +1,2 @@
+witness-assemble: wrote 59 inputs to /work/out/witness-inputs.json
+witness-assemble: by design, 12 seeds hold a fixed id <name>-<n> on each typed block and no other id: typed typed-in-quote typed-nocode typed-in-quote-nocode tight-typed blank-typed tight-nofence-typed blank-nofence-typed tight-typed-in-quote blank-typed-in-quote tight-nofence-typed-in-quote blank-nofence-typed-in-quote

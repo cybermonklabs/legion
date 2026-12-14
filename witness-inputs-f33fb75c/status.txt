@@ -1,0 +1,16 @@
+2026-12-14T03:13:05Z head=f33fb75ca8fa347987befe13a466c7394148d9d9 previous=bd820770ac4475b2a67483b2efa509722a8e97ec
+2026-12-14T03:13:29Z switch-probe at da4d27b4550913bd595b2996bfe5c99384342d6a, texts blob b790e8d4ab374e605e54c2356c7cb83ce9861641
+2026-12-14T03:13:29Z switch-probe texts (blob b790e8d4ab374e605e54c2356c7cb83ce9861641) exit 0
+2026-12-14T03:13:37Z llvm exit 0
+2026-12-14T03:13:45Z current install exit 0
+2026-12-14T03:13:45Z engine bundle sha256 b800bca123b59fa4
+2026-12-14T03:13:45Z current engine bundle exit 0
+2026-12-14T03:14:35Z current go seeds exit 0
+2026-12-14T03:14:38Z current bun writers exit 0
+2026-12-14T03:14:45Z previous worktree exit 0
+2026-12-14T03:14:50Z previous install exit 0
+2026-12-14T03:14:54Z previous bun writers exit 0
+2026-12-14T03:14:54Z witness-assemble: wrote 59 inputs to /work/out/witness-inputs.json
+2026-12-14T03:14:54Z witness-assemble: by design, 12 seeds hold a fixed id <name>-<n> on each typed block and no other id: typed typed-in-quote typed-nocode typed-in-quote-nocode tight-typed blank-typed tight-nofence-typed blank-nofence-typed tight-typed-in-quote blank-typed-in-quote tight-nofence-typed-in-quote blank-nofence-typed-in-quote
+2026-12-14T03:14:54Z assemble exit 0
+2026-12-14T03:14:54Z done exit 0
