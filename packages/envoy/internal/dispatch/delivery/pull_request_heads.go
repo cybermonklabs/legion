@@ -815,11 +815,12 @@ func (head AttributedHead) MergeTime() MergeTime {
 // headStoredAtQuery (HeadStoredAt), baseBranchMergedForQuery (BaseBranchMergedFor),
 // baseBranchMergedInQuery (Attributor.BaseBranchMergedIn) and newestPullRequestHeadQuery
 // (NewestPullRequestHead). Each function takes the answers GitHub gave the caller's own request
-// (HeadAnswers). A writer's read passes none, and its statement reads the table; a read-only
-// caller's read passes what its read-throughs learned and stored nowhere, and its statement reads
-// the stored rows with those answers laid on (answeredHeadsRelation), as the rows would stand had
-// a writer's read stored each answer when it learned it. The statement after the WITH list is one
-// text, so a change to it reaches both callers, and no copy of a read in Go answers for either.
+// that no stored row holds (HeadAnswers): every answer of a read-only caller's read-throughs, and
+// of a writer's read only one another read's claim kept it from storing or one its store refused.
+// With none, its statement reads the table; with some, it reads the stored rows with those
+// answers laid on (answeredHeadsRelation), as the rows would stand had a writer's read stored each
+// answer when it learned it. The statement after the WITH list is one text, so a change to it
+// reaches both callers, and no copy of a read in Go answers for either.
 // The two that read the issue's linked pull requests read them through linkedPullRequestTerms in
 // both forms, so a read-only caller's read names a linked repository as a writer's read names it.
 
@@ -848,8 +849,7 @@ func newHeadsStatement(terms, statement string, args int, keeps string) headsSta
 }
 
 // query is the form of the read to run with answers, and its arguments, args first: the writer's
-// form where answers holds none, which is every writer's read, and else the answered form, with
-// the answers' arrays after args.
+// form where answers holds none, and else the answered form, with the answers' arrays after args.
 func (s headsStatement) query(answers HeadAnswers, args ...any) (string, []any) {
 	if answers.empty() {
 		return s.writer, args
@@ -1367,9 +1367,10 @@ func headsAttributedRead() headsStatement {
 // attributed to that issue. The linked rows are read through pull_request_heads_repo_head's
 // leading column, one repository's rows for each linked pull request.
 //
-// answers is what the caller's own request learned from GitHub and stored nowhere (HeadAnswers): a
-// writer's read passes none and reads the stored rows, and a read-only caller's read passes its
-// own and reads the stored rows with them laid on.
+// answers is what the caller's own request learned from GitHub and stored nowhere (HeadAnswers):
+// with none the read reads the stored rows, and with some it reads the stored rows with them laid
+// on. A read-only caller's read passes all it learned, and a writer's read only what it did not
+// store.
 func (a *Attributor) HeadsAttributedTo(ctx context.Context, q store.Queryer, issueKey string, answers HeadAnswers) ([]AttributedHead, error) {
 	query, args := a.headsRead.query(answers, issueKey)
 	rows, err := q.Query(ctx, query, args...)

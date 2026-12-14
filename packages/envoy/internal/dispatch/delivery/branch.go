@@ -346,7 +346,8 @@ func (c *Branches) ReadDefaultBranchOf(
 //   - answers is what that caller's request learned from GitHub and stored nowhere (HeadAnswers).
 //     A merged pull request among them is its merge commit on its base branch, the yes a writer's
 //     store of it would have written by now (UpsertPullRequestHead), so it answers as that stored
-//     row would. A writer's read, which has stored what its request learned, passes none.
+//     row would. A writer's read passes only what it learned and did not store: an answer another
+//     read's claim kept it from storing, or one its store refused.
 //   - carry is what that request carries for itself (BranchCarry): the default branch its own read
 //     of the repository found, read before the cache, and the pairs a compare read of its own was
 //     refused as unseen, read before the holds. Where a writer's read would put a default branch
@@ -414,10 +415,11 @@ type branchRead struct {
 }
 
 // readCommitOnBranch is the whole of ApplyCommitOnBranch but its write, as that doc comment
-// gives it. A writer's read passes no answers and carry nil, and a read-only read its request's
-// own: a read-only read reads a merge its request learned as that merge's yes at the one place a
-// writer's read reads its row, so both meet the exits after it on the same row, and it reads and
-// writes what it carries where a writer's read reads and writes this process's cache and holds.
+// gives it. A writer's read passes carry nil and only the answers it did not store, and a
+// read-only read its request's own: a read-only read reads a merge its request learned as that
+// merge's yes at the one place a writer's read reads its row, so both meet the exits after it on
+// the same row, and it reads and writes what it carries where a writer's read reads and writes
+// this process's cache and holds.
 func (c *Branches) readCommitOnBranch(
 	ctx context.Context,
 	pool *store.Pool,
