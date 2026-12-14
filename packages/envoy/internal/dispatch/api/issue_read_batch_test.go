@@ -593,6 +593,7 @@ func issueReadStatementNames(statements []string) []string {
 		artifactVersionsStatement:   "artifactVersionsStatement",
 		issueCommentCountStatement:  "issueCommentCountStatement",
 		issuePullRequestStatement:   "issuePullRequestStatement",
+		issuePullRequestsStatement:  "issuePullRequestsStatement",
 	}
 	names := make([]string, len(statements))
 	for index, statement := range statements {
@@ -633,17 +634,17 @@ func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 	if slices.Contains(batched, issueArtifactsStatement) {
 		t.Errorf("read %s ran the issue's artifact statement: %v", target, issueReadStatementNames(batched))
 	}
-	if want := []string{issueRowStatement, issueExternalLinksStatement, issuePullRequestStatement}; len(trips) != 1 || !slices.Equal(batched, want) {
+	if want := []string{issueRowStatement, issueExternalLinksStatement, issuePullRequestsStatement}; len(trips) != 1 || !slices.Equal(batched, want) {
 		t.Errorf("read %s made the round trips %v, its batches holding %v; want one batch of %v",
 			target, trips, issueReadStatementNames(batched), issueReadStatementNames(want))
 	}
 
 	row := decodeBody[map[string]json.RawMessage](t, response)
-	if pullRequest, held := row["pull_request"]; !held || string(pullRequest) != "null" {
-		t.Errorf("the row read of %s, which no pull request is attributed to, carries pull_request %s (held %t), want null",
-			fixture.key, pullRequest, held)
+	if pullRequests, held := row["pull_requests"]; !held || string(pullRequests) != "[]" {
+		t.Errorf("the row read of %s, which no pull request is attributed to, carries pull_requests %s (held %t), want []",
+			fixture.key, pullRequests, held)
 	}
-	delete(row, "pull_request")
+	delete(row, "pull_requests")
 	issue, err := directServer(rig.deps).loadIssue(context.Background(), rig.deps.Store.Pool, fixture.key)
 	if err != nil {
 		t.Fatalf("load %s as PATCH's answer reads it: %v", fixture.key, err)
@@ -663,7 +664,7 @@ func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 	}
 	for _, member := range []string{
 		"artifacts", "open_asks", "children", "comment_count", "blocks", "progress", "design_gates",
-		"referenced_by_count", "reach", "legion", "approval_gate",
+		"referenced_by_count", "reach", "legion", "pull_request", "approval_gate",
 	} {
 		if value, held := row[member]; held {
 			t.Errorf("the row read carries %s, a member of the issue's detail: %s", member, value)

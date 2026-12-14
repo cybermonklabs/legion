@@ -187,15 +187,11 @@
     "project": {
       "type": "string"
     },
-    "pull_request": {
-      "anyOf": [
-        {
-          "$ref": "#/components/schemas/IssuePullRequest"
-        },
-        {
-          "type": "null"
-        }
-      ]
+    "pull_requests": {
+      "items": {
+        "$ref": "#/components/schemas/IssuePullRequest"
+      },
+      "type": "array"
     },
     "rank": {
       "type": "string"

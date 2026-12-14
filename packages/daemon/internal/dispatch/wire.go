@@ -69,17 +69,17 @@ type issueResponse struct {
 	// ExternalLinks is nil where the answer carries no `external_links`, or a null, and a slice,
 	// empty for an issue with none, where it carries a list (Issue.LinksKnown).
 	ExternalLinks []IssueLink `json:"external_links"`
-	// PullRequest is raw so that an absent member, a Dispatch release that names no pull request of
-	// the issue, reads apart from a present null, an issue with none (Issue.PullRequestKnown).
-	PullRequest json.RawMessage `json:"pull_request"`
+	// PullRequests is nil where the answer carries no `pull_requests`, a Dispatch release that
+	// names no pull request of the issue, or a null, and a slice, empty for an issue with none,
+	// where it carries a list (Issue.PullRequestsKnown).
+	PullRequests []IssuePullRequest `json:"pull_requests"`
 }
 
 // issue is the response as Issue: the issue as Dispatch's row read of one issue answers it
 // (IssueRow's GET /api/v2/issues/{key}?exclude=artifacts), as the detail reads IssueRow falls
-// back to answer it, and as Dispatch's PATCH of an issue answers it. A pull request that does not
-// decode is read as one Dispatch did not name.
+// back to answer it, and as Dispatch's PATCH of an issue answers it.
 func (r issueResponse) issue() Issue {
-	issue := Issue{
+	return Issue{
 		Key:                    r.Key,
 		Project:                r.Project,
 		Title:                  r.Title,
@@ -99,11 +99,9 @@ func (r issueResponse) issue() Issue {
 		ClaimUnread:            r.Claim.unread(),
 		Links:                  r.ExternalLinks,
 		LinksKnown:             r.ExternalLinks != nil,
+		PullRequests:           r.PullRequests,
+		PullRequestsKnown:      r.PullRequests != nil,
 	}
-	if r.PullRequest != nil && json.Unmarshal(r.PullRequest, &issue.PullRequest) == nil {
-		issue.PullRequestKnown = true
-	}
-	return issue
 }
 
 // resolvedPriority is a read's `resolved_priority` and `priority_from`: nil where the read carries no

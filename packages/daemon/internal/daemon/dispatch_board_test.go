@@ -155,10 +155,10 @@ type liveDispatch struct {
 	results map[string]dispatch.IssueResults
 	// replyHolds pauses one actual status response after the board has retained its write.
 	replyHolds map[string]*liveStatusReplyHold
-	// pullRequests is the pull request Dispatch attributes to an issue (attributePullRequest), by
-	// its key: every row read of the issue carries it, and null for an issue a test attributed
-	// none to, as Dispatch answers for an issue with none.
-	pullRequests map[string]map[string]any
+	// pullRequests is the pull requests Dispatch attributes to an issue (attributePullRequest), by
+	// its key, in the order a test attributed them: every row read of the issue carries them, and
+	// [] for an issue a test attributed none to, as Dispatch answers for an issue with none.
+	pullRequests map[string][]map[string]any
 	// forwardMerges is the answer of each forward-merge read a test shows (answerForwardMerge), by
 	// its base, from and to (forwardMergeKey); forwardMergeReads is each such read the board
 	// answered, oldest first; and heldForwardMerges, while it is set, holds every such read
@@ -688,8 +688,8 @@ func (b *liveDispatch) serveEvents(key string, req *http.Request, w http.Respons
 
 // showIssue answers Dispatch's issue read of key from the board, and 404 with the code notFound,
 // the code the read's route answers with, for an issue it does not hold. The read carries the pull
-// request Dispatch attributes to the issue (attributePullRequest), null for an issue a test
-// attributed none to, as Dispatch's row read carries it and a listing does not.
+// requests Dispatch attributes to the issue (attributePullRequest), [] for an issue a test
+// attributed none to, as Dispatch's row read carries them and a listing does not.
 func (b *liveDispatch) showIssue(key, notFound string, req *http.Request, w http.ResponseWriter) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -699,7 +699,7 @@ func (b *liveDispatch) showIssue(key, notFound string, req *http.Request, w http
 		return
 	}
 	body := b.issueBody(key)
-	body["pull_request"] = b.pullRequests[key]
+	body["pull_requests"] = append([]map[string]any{}, b.pullRequests[key]...)
 	// The issue's detail lists the issue's direct children, as its read of the children does
 	// (include=children), which a listing does not carry. This board places no child under an
 	// issue for the close's read.
@@ -709,19 +709,18 @@ func (b *liveDispatch) showIssue(key, notFound string, req *http.Request, w http
 	}
 }
 
-// attributePullRequest has the board name repo's pull request number, in state, as the pull
-// request Dispatch attributes to key, which its row reads then carry
-// (dispatch.Issue.PullRequest). It is what the turn's read of a blocker's track takes the pull
-// requests Dispatch attributes to the issue from (readTrack), so a blocker whose board answer
-// names none holds its dependents until it is done.
+// attributePullRequest has the board name repo's pull request number, in state, among the pull
+// requests Dispatch attributes to key, after those attributed before it, which its row reads then
+// carry (dispatch.Issue.PullRequests). It is what the turn's read of a blocker's track takes the
+// pull requests Dispatch attributes to the issue from (readTrack).
 func (b *liveDispatch) attributePullRequest(key, repo string, number int, state string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.pullRequests == nil {
-		b.pullRequests = map[string]map[string]any{}
+		b.pullRequests = map[string][]map[string]any{}
 	}
-	b.pullRequests[key] = map[string]any{"repo": repo, "number": number, "state": state,
-		"url": fmt.Sprintf("https://github.com/%s/pull/%d", repo, number)}
+	b.pullRequests[key] = append(b.pullRequests[key], map[string]any{"repo": repo, "number": number, "state": state,
+		"url": fmt.Sprintf("https://github.com/%s/pull/%d", repo, number)})
 }
 
 // takeCloseWait answers the upload of key's close-wait.md (dispatch.Client's

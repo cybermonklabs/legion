@@ -57,7 +57,8 @@ func blockerOpenPull(number int) string {
 // default branch of its repository, though Dispatch still shows the issue in verifying: the turn
 // reads the blocker's pull request from Dispatch and its merge from GitHub, the mirror writes the
 // read, and the judgement of the same pass sees the root wait for a slot alone. A pull request of
-// the blocker still open beside the merged one, and a merge into another branch, hold the root.
+// the blocker still open beside the merged one, linked or attributed to it by Dispatch, and a merge
+// into another branch, hold the root.
 func TestTheTurnStartsAnIssueWhoseBlockerMergedItsWork(t *testing.T) {
 	t.Parallel()
 	log := []json.RawMessage{
@@ -68,21 +69,24 @@ func TestTheTurnStartsAnIssueWhoseBlockerMergedItsWork(t *testing.T) {
 		name    string
 		pulls   map[int]string
 		links   []dispatch.IssueLink
+		also    []dispatch.IssuePullRequest
 		started bool
 	}{
 		{name: "merged into the default branch", pulls: map[int]string{4: blockerMergedPull(4, "trunk")}, started: true},
 		{name: "an open pull request linked beside the merged one", pulls: map[int]string{4: blockerMergedPull(4, "trunk"), 5: blockerOpenPull(5)},
 			links: []dispatch.IssueLink{{URL: "https://github.com/other/repo/pull/5"}}},
+		{name: "an open pull request Dispatch attributes beside the merged one", pulls: map[int]string{4: blockerMergedPull(4, "trunk"), 6: blockerOpenPull(6)},
+			also: []dispatch.IssuePullRequest{{Repo: "other/repo", Number: 6, State: "open", URL: "https://github.com/other/repo/pull/6"}}},
 		{name: "merged into another issue's branch", pulls: map[int]string{4: blockerMergedPull(4, "legion/OTHER-3")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := isolatedOutboxPool(t)
 			github := mergeGitHub(t, tc.pulls)
+			attributed := append(slices.Clone(tc.also), dispatch.IssuePullRequest{Repo: "other/repo", Number: 4, State: "merged", URL: "https://github.com/other/repo/pull/4"})
 			client := &tickDispatch{
 				issues: map[string]dispatch.Issue{foreignBlocker: {Key: foreignBlocker, Project: foreignProject, Status: "verifying", LastSeq: 5,
-					PullRequest:      &dispatch.IssuePullRequest{Repo: "other/repo", Number: 4, State: "merged", URL: "https://github.com/other/repo/pull/4"},
-					PullRequestKnown: true, Links: tc.links, LinksKnown: true}},
+					PullRequests: attributed, PullRequestsKnown: true, Links: tc.links, LinksKnown: true}},
 				logs: map[string][]json.RawMessage{foreignBlocker: log},
 			}
 			w := tickRuntime(t, pool, client)
@@ -136,8 +140,10 @@ func storedMerge(t *testing.T, pool *store.Pool, key string) *record.BlockerMerg
 }
 
 // The turn's read of the track of a blocker the daemon records takes two things from Dispatch: the
-// pull request it attributes to the issue, which its row read names, and the issue's event log
-// through the sequence that read showed, which says when the issue was last reopened from done. An
+// pull requests it attributes to the issue, every one of them with the state Dispatch names, which
+// its row read lists, and the issue's event log through the sequence that read showed, which says
+// when the issue was last reopened from done. A read that kept one of two attributed pull requests
+// would miss one still open beside a merged one, and release the wait while work is open. An
 // answer whose event log does not reach that sequence leaves the history unknown, which holds the
 // blocker's dependents until it is done, so the live proof's board answers as Dispatch does
 // (blocker_merge_live_test.go seeds both).
@@ -150,11 +156,13 @@ func TestTheTurnReadsARecordedBlockersTrackFromDispatchsAnswerAndItsEventLog(t *
 		want   record.BlockerTrack
 	}{
 		{name: "an answer with no event log", answer: func(*liveDispatch) {},
-			want: record.BlockerTrack{Issue: blocker, Seq: 1, Status: "retro", AttributionKnown: true}},
-		{name: "an answer that names both", want: record.BlockerTrack{Issue: blocker, Seq: 1, Status: "retro",
-			HistoryKnown: true, AttributionKnown: true, Attributed: []record.BlockerPullRequest{{Repo: liveRepo, Number: 7}}},
+			want: record.BlockerTrack{Issue: blocker, Seq: 1, Status: "retro", AttributionKnown: true, Attributed: []record.BlockerPullRequest{}}},
+		{name: "an answer that names two pull requests and the log", want: record.BlockerTrack{Issue: blocker, Seq: 1, Status: "retro",
+			HistoryKnown: true, AttributionKnown: true, Attributed: []record.BlockerPullRequest{
+				{Repo: liveRepo, Number: 8, State: record.PullRequestOpen}, {Repo: liveRepo, Number: 7, State: record.PullRequestMerged}}},
 			answer: func(board *liveDispatch) {
-				board.attributePullRequest(blocker, liveRepo, 7, "open")
+				board.attributePullRequest(blocker, liveRepo, 8, "open")
+				board.attributePullRequest(blocker, liveRepo, 7, "merged")
 				board.retainIssueUpdate(blocker, 1, "retro", "", false)
 			}},
 	} {

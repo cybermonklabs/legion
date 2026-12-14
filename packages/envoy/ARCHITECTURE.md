@@ -64,7 +64,7 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 - A route is a file of its own in `internal/dispatch/api`, named by `internal/dispatch/routefile`.
   A `/api/v1` file holds one `declareRoute(routeDecl{...})`; a `/api/v2` file holds one `declareRow` of a `routeRow` (`internal/dispatch/api/routes_table.go`).
   New routes use `/api/v2` row files, `route_api_v2_<path>+<method>.go`, except test hooks.
-  The v2 issue read returns the issue's pull request as `{repo, number, state, url}` or `null`, including when artifacts are excluded.
+  The v2 issue read returns every pull request attributed to the issue as `pull_requests`, `[]` for none, including when artifacts are excluded; the v1 read names the first as `pull_request`.
 
 - Two processes serve one database, and while a release rolls they are of two builds (`cmd/dispatch/README.md`, "Running more than one process" and "Two builds at once").
   So state that a later request needs lives in Postgres or in a signed cookie, never in one process's memory.

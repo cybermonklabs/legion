@@ -2172,14 +2172,14 @@ type issuePullRequest struct {
 }
 
 // issueReadParts are the parts of an issue's read beyond its row, its progress and its external
-// links: GET /api/v1/issues/{key} reads every one of them (everyIssueReadPart), less the issue's own
-// backlink count where its query asks for none (issueReadCountsBacklinks), and GET
-// /api/v2/issues/{key} its pull request, its artifacts unless its exclude= names them and each
-// other part only where its include= names it (the route map's J3). Given no part, readIssueParts
-// reads the row alone: one batch of the row's statement and its external links', the two
-// statements PATCH's answer runs (loadIssueWithProgress), and no second batch.
+// links: GET /api/v1/issues/{key} reads every one of them (everyIssueReadPart) but pullRequests,
+// less the issue's own backlink count where its query asks for none (issueReadCountsBacklinks),
+// and GET /api/v2/issues/{key} its pull requests, its artifacts unless its exclude= names them and
+// each other part only where its include= names it (the route map's J3). Given no part,
+// readIssueParts reads the row alone: one batch of the row's statement and its external links',
+// the two statements PATCH's answer runs (loadIssueWithProgress), and no second batch.
 type issueReadParts struct {
-	artifacts, blocks, openAsks, children, commentCount, designGates, referencedByCount, pullRequest, approvalGate bool
+	artifacts, blocks, openAsks, children, commentCount, designGates, referencedByCount, pullRequest, pullRequests, approvalGate bool
 }
 
 // everyIssueReadPart are the parts of an issue's read, GET /api/v1/issues/{key}'s.
@@ -2205,6 +2205,7 @@ type issueRead struct {
 	gatedSteps        []string
 	referencedByCount int
 	pullRequest       *issuePullRequest
+	pullRequests      []issuePullRequest
 }
 
 // readIssue runs getIssue's two batches, whose statements and scans are the ones the sequential
@@ -2319,6 +2320,19 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 			}
 			read.pullRequest = pullRequest
 			return err
+		})
+	}
+	if parts.pullRequests && !atCut {
+		first.Queue(issuePullRequestsStatement, key).Query(func(rows pgx.Rows) error {
+			read.pullRequests = []issuePullRequest{}
+			for rows.Next() {
+				pullRequest, err := scanIssuePullRequest(rows)
+				if err != nil {
+					return err
+				}
+				read.pullRequests = append(read.pullRequests, *pullRequest)
+			}
+			return rows.Err()
 		})
 	}
 	if parts.designGates && !atCut {
@@ -2568,23 +2582,28 @@ func issueBlocksSelect(from string) string {
 const issueCommentCountStatement = `select count(*) from comments where issue_key = $1`
 
 // issuePullRequestStatement reads the pull request pull_request_heads attributes to an issue, $1
-// its key: the open one with the highest number first (GitHub's numbers rise), else the one that
-// merged last by merged_at, with rows that have no merged_at after all rows that have one and the
-// higher number first on a tie, else the closed one with the highest number. This is the order
-// delivery.NewestPullRequestHead takes for open and merged rows, with the merged order written as
-// newestMergeFirst in delivery/merges.go, so the header and the results read name the same
-// pull request. An edit of a pull request that merged earlier moves its event_at past a later
-// merge, so event_at is not used. Open and closed rows order by number alone: upsertHeadRow writes
-// merged_at only for merged rows.
+// its key: the first of issuePullRequestsStatement's order. delivery.NewestPullRequestHead takes
+// that order for open and merged rows, with the merged order written as newestMergeFirst in
+// delivery/merges.go, so the header and the results read name the same pull request.
 //
 // It answers no row for an issue none is attributed to. Its filter is the leading column of
 // pull_request_heads_issue_head (issue_key, head_sha), and an issue's rows are its handful of
 // pull requests. scanIssuePullRequest decodes it.
-const issuePullRequestStatement = `
+const issuePullRequestStatement = issuePullRequestsStatement + `
+		limit 1
+	`
+
+// issuePullRequestsStatement reads every pull request pull_request_heads attributes to an issue,
+// $1 its key: the open ones with the highest number first (GitHub's numbers rise), then the merged
+// ones by merged_at, latest first, with rows that have no merged_at after all rows that have one
+// and the higher number first on a tie, then the closed ones with the highest number first. An
+// edit of a pull request that merged earlier moves its event_at past a later merge, so event_at is
+// not used. Open and closed rows order by number alone: upsertHeadRow writes merged_at only for
+// merged rows.
+const issuePullRequestsStatement = `
 		select repo, number, state, url from pull_request_heads
 		where issue_key = $1
 		order by case state when 'open' then 0 when 'merged' then 1 else 2 end, merged_at desc nulls last, number desc
-		limit 1
 	`
 
 // scanIssuePullRequest decodes the row issuePullRequestStatement answers. Its address is the url

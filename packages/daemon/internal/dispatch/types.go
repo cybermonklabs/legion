@@ -427,12 +427,13 @@ type Issue struct {
 	// (intake.DetailLinks).
 	Links      []IssueLink
 	LinksKnown bool
-	// PullRequest is the pull request Dispatch attributes to the issue as its row read names it
-	// (`pull_request`): an open one before any merged one, nil for none. PullRequestKnown says the
-	// read named it at all: a Dispatch release that serves no `pull_request`, and an Issue made from
-	// a listing, say nothing of it, which is never no pull request.
-	PullRequest      *IssuePullRequest
-	PullRequestKnown bool
+	// PullRequests is every pull request Dispatch attributes to the issue as its row read lists
+	// them (`pull_requests`): the open ones first, then the merged ones, then the closed ones, empty
+	// for none. PullRequestsKnown says the read listed them at all: a Dispatch release that serves
+	// no `pull_requests`, and an Issue made from a listing, say nothing of them, which is never no
+	// pull request.
+	PullRequests      []IssuePullRequest
+	PullRequestsKnown bool
 }
 
 // IssuePullRequest is the pull request Dispatch attributes to an issue, as its issue reads name

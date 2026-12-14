@@ -1,8 +1,10 @@
 kind: Added
 body: |-
-    `GET /api/v2/issues/{key}` now returns `pull_request`, the pull request Dispatch attributes to the
-    issue, as `GET /api/v1/issues/{key}` names it: `{repo, number, state, url}`. It is `null` when no
-    pull request is attributed to the issue. Every v2 read of the issue returns it, including the
+    `GET /api/v2/issues/{key}` now returns `pull_requests`, every pull request Dispatch attributes to
+    the issue, each `{repo, number, state, url}`: the open ones with the highest number first, then
+    the merged ones with the latest merge first, then the closed ones with the highest number first.
+    It is `[]` when no pull request is attributed to the issue. `GET /api/v1/issues/{key}` names the
+    first of them as `pull_request`, as before. Every v2 read of the issue returns it, including the
     read with `exclude=artifacts`, which now runs three statements in one round trip. An answer
     without the member comes from a server that predates it.
 time: 2026-12-13T18:27:47Z

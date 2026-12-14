@@ -245,22 +245,22 @@ type issueReadV2Query struct {
 	Include []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion"`
 	// Exclude leaves out a member the read answers unasked: artifacts, whose statements the read
 	// then does not run, so exclude=artifacts with no include reads the issue's row and its pull
-	// request alone, but for the one read every query of this route makes: a request that asks
+	// requests alone, but for the one read every query of this route makes: a request that asks
 	// for display trees (Dispatch-Trees: 1), of an issue whose components attachment gives a
 	// reason for touching none, also reads that reason's stored display tree (getIssueV2).
 	Exclude []string `query:"exclude,comma" enum:"artifacts"`
 }
 
 // issueReadV2 is GET /api/v2/issues/{key}'s answer (the route map's J3): the issue's own fields,
-// its pull request, its artifacts as a /api/v2 read of artifacts answers them unless exclude=
+// its pull requests, its artifacts as a /api/v2 read of artifacts answers them unless exclude=
 // names them, and each member include= names.
 // It is a type of its own, so no /api/v1 shape's tags
 // change (dispatch://INFRA-4071/spec R3).
 type issueReadV2 struct {
 	model.Issue
 	// The embedded pointer keeps the contract optional for older servers (openAPIThroughPointer):
-	// an absent member gives no pull request information, while null means the issue has none.
-	*issuePullRequestV2
+	// an absent member gives no pull request information, while [] means the issue has none.
+	*issuePullRequestsV2
 	// Blocks is the keys of the issues whose blocked_by names this one, sorted, [] when none, with
 	// include=blocks: the issue_links rows blocked_by reads, read by their target
 	// (issueBlocksStatement). It comes before the lists below, so a reader that keeps only the start
@@ -296,8 +296,11 @@ type issueReadV2 struct {
 	ComponentsReasonTree displaymodel.DisplayTree `json:"components_reason_tree,omitempty"`
 }
 
-type issuePullRequestV2 struct {
-	PullRequest *issuePullRequest `json:"pull_request"`
+// issuePullRequestsV2 is every pull request Dispatch attributes to an issue, in
+// issuePullRequestsStatement's order. A reader that must know whether any of them is still open
+// reads them all: the /api/v1 read names the first alone.
+type issuePullRequestsV2 struct {
+	PullRequests []issuePullRequest `json:"pull_requests" nullable:"false"`
 }
 
 // issueReachV2 is what the Envoy listener says of an issue (include=reach): where its route reaches
@@ -729,10 +732,10 @@ func (s *server) createIssueV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // getIssueV2 answers GET /api/v2/issues/{key}: the issue's row, read as GET /api/v1/issues/{key}
-// reads it (readIssueParts), its pull request, its artifacts unless exclude= names them, and each
+// reads it (readIssueParts), its pull requests, its artifacts unless exclude= names them, and each
 // member include= names, each read only where it is answered. exclude=artifacts with no include
-// reads the row and its pull request alone, in one round trip of the row's statement, its
-// external links' and its pull request's, but for the one read
+// reads the row and its pull requests alone, in one round trip of the row's statement, its
+// external links' and its pull requests', but for the one read
 // every query of this route makes: a request that asks for display trees (Dispatch-Trees: 1), of
 // an issue whose components attachment gives a reason for touching none
 // (Components.Mode == "none"), also reads that reason's stored display tree
@@ -748,7 +751,7 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	parts, err := s.readIssueParts(r.Context(), s.requestReader(r), key, issueReadParts{
 		artifacts: readsArtifacts, blocks: wants("blocks"), children: wants("children"),
 		commentCount: wants("comment_count"), designGates: wants("design_gates"),
-		referencedByCount: wants("referenced_by_count"), pullRequest: true,
+		referencedByCount: wants("referenced_by_count"), pullRequests: true,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
@@ -758,7 +761,10 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	answer := issueReadV2{Issue: parts.issue, issuePullRequestV2: &issuePullRequestV2{PullRequest: parts.pullRequest}}
+	answer := issueReadV2{Issue: parts.issue}
+	if parts.pullRequests != nil {
+		answer.issuePullRequestsV2 = &issuePullRequestsV2{PullRequests: parts.pullRequests}
+	}
 	if readsArtifacts {
 		if answer.Artifacts, err = s.artifactRowsV2(r.Context(), r, parts.artifacts, artifactV2Include{}); err != nil {
 			s.writeHandlerError(w, r, err)

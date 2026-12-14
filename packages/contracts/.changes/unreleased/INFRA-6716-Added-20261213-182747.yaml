@@ -1,8 +1,8 @@
 kind: Added
 body: |-
-  The `/api/v2` contract's `IssueReadV2` has an optional, nullable `pull_request`:
-  `{repo, number, state, url}`, or `null` when the issue has no pull request. The member is optional
-  because a server that predates it leaves it out.
+  The `/api/v2` contract's `IssueReadV2` has an optional `pull_requests`: every pull request
+  Dispatch attributes to the issue, each `{repo, number, state, url}`, `[]` when it has none. The
+  member is optional because a server that predates it leaves it out.
 time: 2026-12-13T18:27:47Z
 custom:
     Issue: INFRA-6716

@@ -87,18 +87,21 @@ func (w *workflowRuntime) readOutsideTheRecord(ctx context.Context, held record.
 
 // readTrack is the turn's read of the history and the attributed pull requests of key, a blocker
 // the daemon records, from issue, Dispatch's answer of it, and its event log (intake.BlockerReopenedAt).
-// An answer that is no read of the issue gives nothing; one that names no pull request leaves the
-// attribution unknown, and an event log that cannot be read the history. The state Dispatch names
-// rides with the pull request: it is all the daemon knows of one its record holds no row of until
-// the turn reads that pull request from GitHub (readOutsideTheRecord).
+// An answer that is no read of the issue gives nothing; one that lists no pull requests leaves the
+// attribution unknown, and an event log that cannot be read the history. Every pull request the
+// answer lists is taken, so one still open beside a merged one holds the wait. The state Dispatch
+// names rides with each: it is all the daemon knows of one its record holds no row of until the
+// turn reads that pull request from GitHub (readOutsideTheRecord).
 func (w *workflowRuntime) readTrack(ctx context.Context, key string, issue dispatch.Issue) (record.BlockerTrack, bool) {
 	if issue.LastSeq == 0 {
 		return record.BlockerTrack{}, false
 	}
-	track := record.BlockerTrack{Issue: key, Seq: issue.LastSeq, Status: issue.Status, AttributionKnown: issue.PullRequestKnown}
-	if issue.PullRequest != nil {
-		track.Attributed = []record.BlockerPullRequest{{Repo: issue.PullRequest.Repo, Number: issue.PullRequest.Number,
-			State: record.PullRequestState(issue.PullRequest.State)}}
+	track := record.BlockerTrack{Issue: key, Seq: issue.LastSeq, Status: issue.Status, AttributionKnown: issue.PullRequestsKnown}
+	if issue.PullRequestsKnown {
+		track.Attributed = make([]record.BlockerPullRequest, 0, len(issue.PullRequests))
+		for _, pull := range issue.PullRequests {
+			track.Attributed = append(track.Attributed, record.BlockerPullRequest{Repo: pull.Repo, Number: pull.Number, State: record.PullRequestState(pull.State)})
+		}
 	}
 	events, err := w.dispatch.EventsAfter(ctx, key, 0)
 	if err == nil {
@@ -114,18 +117,19 @@ func (w *workflowRuntime) readTrack(ctx context.Context, key string, issue dispa
 }
 
 // readMerge is the turn's read of one blocker's merge from issue, Dispatch's answer of it, at the
-// runtime's clock. Its pull requests are Dispatch's pull request of the issue and each pull request
-// a link of the issue names, each once, by repository without case and number. Each is read from
-// GitHub (readBlockerPullRequest) unless held already shows it merged with every value read, which
-// no later read can change. The issue's event log is read for its last reopen from done only where
-// a pull request merged into its repository's default branch, which is the one case it decides.
+// runtime's clock. Its pull requests are every pull request Dispatch attributes to the issue and
+// each pull request a link of the issue names, each once, by repository without case and number.
+// Each is read from GitHub (readBlockerPullRequest) unless held already shows it merged with every
+// value read, which no later read can change. The issue's event log is read for its last reopen
+// from done only where a pull request merged into its repository's default branch, which is the
+// one case it decides.
 //
-// An answer that names no pull request of the issue (Known false) — a Dispatch release that serves
-// none, or the zero Issue of a read that failed — holds the wait until the issue is done, so the
-// read asks GitHub nothing more.
+// An answer that lists no pull requests of the issue (Known false) — a Dispatch release that
+// serves none, or the zero Issue of a read that failed — holds the wait until the issue is done, so
+// the read asks GitHub nothing more.
 func (w *workflowRuntime) readMerge(ctx context.Context, held record.BlockerMerge, issue dispatch.Issue) record.BlockerMerge {
 	merge := record.BlockerMerge{Issue: held.Issue, ReadAt: w.clockNow(), Seq: issue.LastSeq}
-	if merge.Known = issue.PullRequestKnown && issue.LinksKnown; !merge.Known {
+	if merge.Known = issue.PullRequestsKnown && issue.LinksKnown; !merge.Known {
 		return merge
 	}
 	var candidates []record.BlockerPullRequest
@@ -137,8 +141,8 @@ func (w *workflowRuntime) readMerge(ctx context.Context, held record.BlockerMerg
 		}
 		candidates = append(candidates, record.BlockerPullRequest{Repo: repo, Number: number})
 	}
-	if issue.PullRequest != nil {
-		add(issue.PullRequest.Repo, issue.PullRequest.Number)
+	for _, pull := range issue.PullRequests {
+		add(pull.Repo, pull.Number)
 	}
 	for _, link := range issue.Links {
 		if repo, number, ok := pullRequestOfLink(link.URL); ok {
