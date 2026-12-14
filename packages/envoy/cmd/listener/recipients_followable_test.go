@@ -252,8 +252,7 @@ const slowSubjectsRead = 2500 * time.Millisecond
 // captures it was added, though the server answers the read of the subjects that judgement waits
 // for only past the 2 s a deployed client waits. The read is held at a relay in front of the
 // server (HoldNext) for slowSubjectsRead. A client that waited 2 s would end the read with no
-// answer, keep the subjects it held, and judge the topic uncaptured, as
-// TestAPublishCountsItsRecipientsByTheTransportItsSendTakes's premise did on a loaded runner.
+// answer, keep the subjects it held, and judge the topic uncaptured.
 func TestATransportRowsReadOfTheSubjectsOutlastsTheDeployedWait(t *testing.T) {
 	t.Parallel()
 	const topic = "notifications.x.slow-read"
@@ -390,8 +389,7 @@ func TestThePublishRouteCountsAndSendsOnItsOneDecisionOfTheTransport(t *testing.
 // The route transport row (publishRouteTransportRow) holds, though the server answers the read of
 // the subjects that its premise waits for, between the route's decision and its send, only past
 // the 2 s a deployed client waits: the relay holds that read for slowSubjectsRead. A row whose
-// client waited 2 s would end the read with no answer and fail its premise as UNKNOWN, as
-// TestAPublishCountsItsRecipientsByTheTransportItsSendTakes's premise did on a loaded runner.
+// client waited 2 s would end the read with no answer and fail its premise as UNKNOWN.
 func TestThePublishRouteTransportRowOutlastsASlowReadOfTheSubjects(t *testing.T) {
 	t.Parallel()
 	publishRouteTransportRow(t, "ses_route_transport_slow_read", "notifications.x.route-slow-read", slowSubjectsRead)
