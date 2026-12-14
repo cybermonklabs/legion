@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The reviewer role waits for the ready run when `ci-ok` failed while a pull request was a
+  draft, instead of treating that draft failure as a reason to refuse approval.
+time: 2026-12-14T22:23:27Z
+custom:
+    Issue: reviewer-draft-ci
