@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	pg "github.com/pganalyze/pg_query_go/v6"
@@ -840,6 +841,10 @@ func (w *writeReader) nodeRule(node protoreflect.ProtoMessage, mode sqlMode) err
 		return w.writeTargets(n)
 	case *pg.FuncCall:
 		return w.call(n, mode)
+	case *pg.VariableSetStmt:
+		if mode != calledBody {
+			return settingChange(n)
+		}
 	case *pg.TypeName:
 		return w.typeName(n)
 	case *pg.ExecuteStmt, *pg.CallStmt, *pg.DoStmt:
@@ -903,6 +908,15 @@ func (w *writeReader) call(fn *pg.FuncCall, mode sqlMode) error {
 	if err := refusedBuiltin(name); err != nil {
 		return err
 	}
+	if mode != calledBody && name.Name == "set_config" && (name.Schema == "" || name.Schema == "pg_catalog") {
+		setting := constantArgument(fn, 0).GetSval()
+		if setting == nil {
+			return fmt.Errorf("the file may not call set_config with a setting name it does not hold as a constant")
+		}
+		if !changesNoResult(strings.ToLower(setting.GetSval())) {
+			return settingRefusal(setting.GetSval())
+		}
+	}
 	if w.lateBound && temporarySchema(name.Schema) {
 		return fmt.Errorf("a body that runs after the file cannot call %s: its schema exists only in the file's session", name)
 	}
@@ -925,6 +939,24 @@ func (w *writeReader) call(fn *pg.FuncCall, mode sqlMode) error {
 		return err
 	}
 	return fmt.Errorf("unresolved SQL function %s", name)
+}
+
+// settingChange judges a SET or a RESET that the file runs, in a DO block too, or that a function it
+// creates or alters sets: a file may change only a setting that changes no result (changesNoResult),
+// since a body that runs in the file's session, another owner's trigger among them, would compute
+// under the file's value there and under the runner's after the file.
+func settingChange(n *pg.VariableSetStmt) error {
+	if n.Kind == pg.VariableSetKind_VAR_RESET_ALL {
+		return settingRefusal("all")
+	}
+	if !changesNoResult(strings.ToLower(n.Name)) {
+		return settingRefusal(n.Name)
+	}
+	return nil
+}
+
+func settingRefusal(name string) error {
+	return fmt.Errorf("the file may not change setting %s: a body that runs in the file's session, another owner's trigger among them, would compute under the file's value there and under the runner's after the file", name)
 }
 
 func isBuiltin(name sqltree.FunctionName) bool {

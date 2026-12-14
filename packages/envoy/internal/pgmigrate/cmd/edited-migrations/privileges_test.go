@@ -378,7 +378,17 @@ func TestAnotherOwnersRunCodeResolvesAsAfterTheFile(t *testing.T) {
 		{name: "a setting that changes how the trigger's body reads its strings", sentinels: "events",
 			sql: `set standard_conforming_strings = off;
 				insert into public.issues values (1);`,
-			refusal: `the file changed setting standard_conforming_strings from "on" to "off"`},
+			refusal: `the file may not change setting standard_conforming_strings`},
+		{name: "the setting changed by set_config in the statement that fires the trigger", sentinels: "events",
+			sql:     `insert into public.issues select 1 from (select pg_catalog.set_config('standard_conforming_strings', 'off', false)) s;`,
+			refusal: `the file may not change setting standard_conforming_strings`},
+		{name: "the setting changed in a DO block before its write", sentinels: "events",
+			sql:     `do $$ begin set standard_conforming_strings = off; insert into public.issues values (1); end $$;`,
+			refusal: `the file may not change setting standard_conforming_strings`},
+		{name: "the setting of a function's own SET clause, which holds while its write's trigger runs", sentinels: "events",
+			sql: `create function public.issues_ins() returns void language plpgsql set standard_conforming_strings = off as $$ begin insert into public.issues values (1); end $$;
+				select public.issues_ins();`,
+			refusal: `the file may not change setting standard_conforming_strings`},
 		{name: "a timeout the file sets", sentinels: "events",
 			sql: `set lock_timeout = '5s';
 				insert into public.issues values (1);`},
