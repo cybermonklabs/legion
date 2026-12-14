@@ -22,11 +22,12 @@ func init() {
 		"/artifacts/{id}/events", "/artifacts/{id}/reviews", "/artifacts/{id}/subscribers", "/artifacts/{id}/versions/{number}",
 		"/block-links", "/broadcasts", "/broadcasts/{id}", "/credential-requests", "/credential-grants", "/deploys", "/machine-logins",
 		"/handoffs/{id}", "/issues", "/issues/{key}/collaborators", "/issues/{key}/coverage",
+		"/reference-reads",
 		"/issues/{key}/decisions", "/issues/{key}/references", "/issues/{key}/steps", "/issues/{key}/subscribers", "/lenses",
 		"/me/agent-tokens", "/me/answers", "/me/asks/by-session", "/me/asks/waiting-count", "/near-copy-checks/{id}", "/priorities",
 		"/projects/{key}/architecture", "/projects/{key}/architecture-sources", "/projects/{key}/asks/waiting-count",
 		"/projects/{key}/legion/board", "/projects/{key}/legion/daemon", "/projects/{key}/legion/observations",
-		"/projects/{key}/plans", "/reference-reads", "/reference-targets", "/search-records", "/settings/delivery", "/settings/new-issue", "/users",
+		"/projects/{key}/plans", "/reference-targets", "/search-records", "/settings/delivery", "/settings/new-issue", "/users",
 	} {
 		copyRead(path, path, "")
 	}
