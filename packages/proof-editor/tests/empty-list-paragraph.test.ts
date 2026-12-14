@@ -124,11 +124,11 @@ async function expectWritersKeep(
   );
 }
 
-for (const [markdown, emptyMarker] of [
-  ["- Before\n- Target\n", /Target\n[-*+][ \t]*\n?$/],
-  ["9. Before\n10. Target\n", /Target\n\d+\.[ \t]*\n?$/],
-  // Native Enter creates a plain empty list item after a task.
-  ["- [ ] Before\n- [ ] Target\n", /Target\n[-*+][ \t]*\n?$/],
+for (const [markdown, emptyMarker, checked] of [
+  ["- Before\n- Target\n", /Target\n[-*+][ \t]*\n?$/, null],
+  ["9. Before\n10. Target\n", /Target\n\d+\.[ \t]*\n?$/, null],
+  // Native Enter after a task creates an empty task, written with its box and an empty comment.
+  ["- [ ] Before\n- [ ] Target\n", /Target\n[-*+] \[ \] <!-- -->\n$/, false],
 ] as const) {
   test(`an empty item survives serialization: ${JSON.stringify(markdown)}`, async () => {
     await withMarksEditor(
@@ -149,8 +149,12 @@ for (const [markdown, emptyMarker] of [
         const reopened = engine.parseMarkdown(saved);
         const list = reopened.firstChild;
         expect(list?.type.name).toMatch(/^(bullet|ordered)_list$/);
-        expect(list?.lastChild?.firstChild?.content.size).toBe(0);
-        expect(list?.lastChild?.textContent).toBe("");
+        const last = list?.lastChild;
+        expect(last?.attrs.checked).toBe(checked);
+        expect(last?.firstChild && shape(last.firstChild).inline).toEqual(
+          checked === null ? [] : [["html", "<!-- -->"]]
+        );
+        expect(last?.textContent).toBe("");
         expect(engine.serializeMarkdown(reopened)).not.toContain("<br");
       },
       { proofMarks: false }
@@ -161,7 +165,8 @@ for (const [markdown, emptyMarker] of [
 // A tight list writes an item's words and its sublist on consecutive lines. CommonMark lets no empty
 // item interrupt a paragraph, so a nested empty item's bare marker there would read back as more of
 // the parent's words, or under `-` as a setext underline that makes them a heading.
-// Enter after a task's words makes a plain empty item, so it is a bare marker too.
+// Enter after a task's words makes an empty task, which writes its box and an empty comment on its
+// marker's line and stays nested under the parent's words too.
 for (const markdown of ["- Parent\n", "* Parent\n", "1. Parent\n", "- [ ] Parent\n"]) {
   test(`a nested empty item survives serialization: ${JSON.stringify(markdown)}`, async () => {
     const engine = await createHeadlessProof();

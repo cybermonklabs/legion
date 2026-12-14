@@ -38,18 +38,6 @@ func SettleDerived(before, doc *Node, readBack func(*Node) BlockReadBack) *Node 
 		if previous := tops[block.ID()]; previous == block || previous.Equal(block) {
 			continue
 		}
-		var settled map[*Node]*Node
-		if back := readBack(block).Block; back != nil {
-			blockDerivedDifferences(block, back, func(node, read *Node, _ string) {
-				if heldBefore().kept(node) {
-					return
-				}
-				if settled == nil {
-					settled = map[*Node]*Node{}
-				}
-				settled[node] = read
-			})
-		}
 		var emptied map[*Node]bool
 		Walk(block, func(node *Node) bool {
 			if emptiedTask(node) && !heldBefore().unchanged(node) {
@@ -60,13 +48,35 @@ func SettleDerived(before, doc *Node, readBack func(*Node) BlockReadBack) *Node 
 			}
 			return true
 		})
-		if len(settled) == 0 && len(emptied) == 0 {
+		// The derived values are those the block's markdown reads back with as it is written once
+		// its emptied task items lose their box: with its box, such an item is written with an
+		// empty comment (withEmptyTaskComments), whose read-back spreads it otherwise.
+		next := block
+		if len(emptied) > 0 {
+			next = withDerived(block, nil, emptied)
+		}
+		var settled map[*Node]*Node
+		if back := readBack(next).Block; back != nil {
+			blockDerivedDifferences(next, back, func(node, read *Node, _ string) {
+				if heldBefore().kept(node) {
+					return
+				}
+				if settled == nil {
+					settled = map[*Node]*Node{}
+				}
+				settled[node] = read
+			})
+		}
+		if len(settled) > 0 {
+			next = withDerived(next, settled, nil)
+		}
+		if next == block {
 			continue
 		}
 		if out == doc {
 			out = &Node{Type: doc.Type, Attrs: doc.Attrs, Children: slices.Clone(doc.Children)}
 		}
-		out.Children[index] = withDerived(block, settled, emptied)
+		out.Children[index] = next
 	}
 	return out
 }

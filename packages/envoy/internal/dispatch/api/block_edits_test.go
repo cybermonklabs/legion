@@ -203,7 +203,7 @@ func TestDocumentEditsBesideOldBlockHTMLStillRefuseANewMisread(t *testing.T) {
 			}
 			emptied := editDocument(t, handler, issue.PrimaryArtifactID, body)
 			requireRefusal(t, "emptying a task beside old block HTML", emptied, "INVALID_OP",
-				"the markdown the document would be stored as reads back otherwise (a task item reads back as a plain list item)")
+				`the markdown the document would be stored as reads back otherwise (a paragraph reads back holding "", not "")`)
 			if after := documentMarkdown(t, handler, issue.PrimaryArtifactID); after != before {
 				t.Fatalf("the refused edit left %q, want %q", after, before)
 			}
@@ -241,7 +241,7 @@ func TestDocumentEditsInsideAListHoldingOldBlockHTMLAreJudged(t *testing.T) {
 				op            map[string]any
 			}{
 				{"emptying a task in the list holding old block HTML",
-					"the markdown the document would be stored as reads back otherwise (a task item reads back as a plain list item)",
+					`the markdown the document would be stored as reads back otherwise (a paragraph reads back holding "", not "")`,
 					map[string]any{"op": "replace", "find": "Done", "with": ""}},
 				{"block HTML in another item of that list",
 					"the markdown the document would be stored as cannot be read back: outside Proof schema: block HTML is not accepted by Proof",
@@ -304,7 +304,7 @@ func TestDocumentEditsBesideARefusedCodeLanguageStillJudgeTheTask(t *testing.T) 
 					return editDocument(t, handler, issue.PrimaryArtifactID, body)
 				}
 				requireRefusal(t, "emptying a task beside a refused code language", edit(""), "INVALID_OP",
-					"the markdown the document would be stored as reads back otherwise (a task item reads back as a plain list item)")
+					`the markdown the document would be stored as reads back otherwise (a paragraph reads back holding "", not "")`)
 				if after := documentMarkdown(t, handler, issue.PrimaryArtifactID); after != before {
 					t.Fatalf("the refused task edit left %q, want %q", after, before)
 				}
@@ -571,7 +571,7 @@ func TestDocumentEditsEmptyingAListItemsFirstParagraphKeepsTheItem(t *testing.T)
 		"ops": []map[string]any{{"op": "replace", "find": "Body.", "with": ""}},
 	})
 	requireRefusal(t, "emptying a task holding no other block", emptied, "INVALID_OP",
-		"the markdown the document would be stored as reads back otherwise (a task item reads back as a plain list item)")
+		`the markdown the document would be stored as reads back otherwise (a paragraph reads back holding "", not "")`)
 	if after := documentMarkdown(t, handler, issue.PrimaryArtifactID); after != before {
 		t.Fatalf("the refused edit left %q, want %q", after, before)
 	}
@@ -993,14 +993,14 @@ func TestAcceptingASuggestionIsJudgedByTheDocumentItStores(t *testing.T) {
 	documentService, handler, _ := browserDocumentService(t)
 	const (
 		callout = ":::callout{#c1 kind=\"note\" title=\"T\"}\nBody.\n:::"
-		task    = "leaves blocks the document reads back otherwise (a task item reads back as a plain list item); reject the suggestion"
+		task    = `leaves blocks the document reads back otherwise (a paragraph reads back holding "", not ""); reject the suggestion`
 	)
 	unchecked := createInteractionIssue(t, handler, "LR", "an edit emptying a task item", "- [ ] Done\n\nBody.\n")
 	emptied := editDocument(t, handler, unchecked.PrimaryArtifactID, map[string]any{
 		"ops": []map[string]any{{"op": "replace", "find": "Done", "with": ""}},
 	})
 	requireRefusal(t, "empty Done", emptied, "INVALID_OP",
-		"the markdown the document would be stored as reads back otherwise (a task item reads back as a plain list item)")
+		`the markdown the document would be stored as reads back otherwise (a paragraph reads back holding "", not "")`)
 	for index, test := range []acceptCase{
 		{name: "a list before a list", spec: "Intro.\n\nBody.\n\n- y\n", quote: "Body.", with: "- x", want: "Intro.\n\n- x\n\n* y\n"},
 		{name: "a list after a list", spec: "Intro.\n\n- y\n\nBody.\n", quote: "Body.", with: "- x", want: "Intro.\n\n- y\n\n* x\n"},
@@ -1011,13 +1011,13 @@ func TestAcceptingASuggestionIsJudgedByTheDocumentItStores(t *testing.T) {
 		{name: "a list beside a callout's rewrite, before a list", spec: "- y\n\n" + callout + "\n", quote: "Body.", with: "- x\n\n" + callout, want: "- y\n\n* x\n\n" + callout + "\n"},
 		{name: "a list consuming a callout beside a list", spec: "Intro.\n\n" + callout + "\n\n- After here.\n", quote: "Body. After", with: "- a", want: "Intro.\n\n- a\n\n* &#32;here.\n"},
 		{name: "nothing in a task item", spec: "- [ ] Body.\n- [x] two\n", quote: "Body.", says: task},
-		{name: "nothing in a task item, in a document already reading another back as a plain item", spec: "- [ ] Done\n\nIntro.\n\n- [ ] Body.\n", quote: "Body.", emptied: "Done", says: task},
-		{name: "text in a document already reading a task item back as a plain item", spec: "- [ ] Done\n\nBody.\n", quote: "Body.", emptied: "Done", with: "Changed.", want: "- \n\nChanged.\n"},
+		{name: "nothing in a task item, in a document already reading another back otherwise", spec: "- [ ] Done\n\nIntro.\n\n- [ ] Body.\n", quote: "Body.", emptied: "Done", says: task},
+		{name: "text in a document already reading a task item back otherwise", spec: "- [ ] Done\n\nBody.\n", quote: "Body.", emptied: "Done", with: "Changed.", want: "- [ ] <!-- -->\n\nChanged.\n"},
 		// A block that already reads back otherwise the same way is not the accept's, though the
 		// accept changes it: text beside a stale break in it is stored, a new break is refused.
-		{name: "text beside a task item already read back as plain, in its list", spec: "- [ ] Gone.\n- [x] Body.\n\nAfter.\n", quote: "Body.", emptied: "Gone.", with: "Changed.", want: "- \n- [x] Changed.\n\nAfter.\n"},
-		{name: "nothing in a task item, in a list already reading another back as plain", spec: "- [ ] Gone.\n- [x] Body.\n", quote: "Body.", emptied: "Gone.", says: task},
-		{name: "two paragraphs in a task item, in a list already reading another back as plain", spec: "- [ ] Gone.\n- [x] Body.\n\nAfter.\n", quote: "Body.", emptied: "Gone.", with: "two\n\nparas", want: "- \n- [x] two\n\n  paras\n\nAfter.\n"},
+		{name: "text beside a task item already read back otherwise, in its list", spec: "- [ ] Gone.\n- [x] Body.\n\nAfter.\n", quote: "Body.", emptied: "Gone.", with: "Changed.", want: "- [ ] <!-- -->\n- [x] Changed.\n\nAfter.\n"},
+		{name: "nothing in a task item, in a list already reading another back otherwise", spec: "- [ ] Gone.\n- [x] Body.\n", quote: "Body.", emptied: "Gone.", says: task},
+		{name: "two paragraphs in a task item, in a list already reading another back otherwise", spec: "- [ ] Gone.\n- [x] Body.\n\nAfter.\n", quote: "Body.", emptied: "Gone.", with: "two\n\nparas", want: "- [ ] <!-- -->\n- [x] two\n\n  paras\n\nAfter.\n"},
 		{name: "text from code into the paragraph after it", spec: "Intro.\n\n```\nabc\n```\n\nNext here.\n", quote: "abc Next", with: "x", want: "Intro.\n\n```\nx here.\n```\n"},
 		{name: "text from a list item's code into the next item", spec: "- ```\n  abc\n  ```\n- Next\n", quote: "abc Next", with: "x", want: "- ```\n  x\n  ```\n"},
 		{name: "text ending in a break from code through the whole next paragraph", spec: "Intro.\n\n```\nabc\n```\n\nNext here.\n", quote: "abc Next here.", with: "x\n", want: "Intro.\n\n```\nx\n```\n"},

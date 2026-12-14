@@ -41,8 +41,9 @@ func TestAnEditOfARunTheWriterOnceMisspelledIsStoredAsAnUploadOfItIs(t *testing.
 }
 
 // The exact stored text is judged on both edit paths. Deleting the lead before inline HTML
-// leaves refused block HTML, and emptying a task item loses its checkbox on read-back. Neither
-// refusal changes the live document or its stored version.
+// leaves refused block HTML, and emptying a task item's only paragraph leaves it written with an
+// empty comment that reads back in that paragraph. Neither refusal changes the live document or
+// its stored version.
 func TestAnEditWhoseTextWouldReadBackOtherwiseIsRefusedAsAnUploadOfItIs(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -50,7 +51,7 @@ func TestAnEditWhoseTextWouldReadBackOtherwiseIsRefusedAsAnUploadOfItIs(t *testi
 		op                            model.EditOp
 	}{
 		{"block HTML", "Intro.\n\nfoo <div>x</div> bar\n", "find", "cannot be read back", model.EditOp{Op: "delete", Find: "foo "}},
-		{"emptied task", "- [ ] Done\n\nBody.\n", "with", "a task item reads back as a plain list item", model.EditOp{Op: "replace", Find: "Done", With: ""}},
+		{"emptied task", "- [ ] Done\n\nBody.\n", "with", `reads back otherwise (a paragraph reads back holding "", not "")`, model.EditOp{Op: "replace", Find: "Done", With: ""}},
 	} {
 		for _, conditional := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/conditional=%v", test.name, conditional), func(t *testing.T) {
@@ -94,7 +95,7 @@ func TestStoredTextRefusalWarningsMatchTheEditVerdict(t *testing.T) {
 	}{
 		{"accepted beside old HTML", "", model.EditOp{Op: "replace", Find: "Body.", With: "Changed."}, true, 0},
 		{"direct refusal", "cannot be read back", model.EditOp{Op: "delete", Find: "foo "}, false, 1},
-		{"recursive refusal", "a task item reads back as a plain list item", model.EditOp{Op: "replace", Find: "Done", With: ""}, true, 1},
+		{"recursive refusal", `reads back otherwise (a paragraph reads back holding "", not "")`, model.EditOp{Op: "replace", Find: "Done", With: ""}, true, 1},
 	} {
 		for _, conditional := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/conditional=%v", test.name, conditional), func(t *testing.T) {
@@ -231,7 +232,7 @@ func TestARefusedEditLogsNoBlockItsCheckExcused(t *testing.T) {
 	}
 	_, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "Done", With: ""}}, editingSession, nil)
 	var invalid *ErrInvalidOp
-	if !errors.As(err, &invalid) || !strings.Contains(err.Error(), "a task item reads back as a plain list item") {
+	if !errors.As(err, &invalid) || !strings.Contains(err.Error(), `reads back otherwise (a paragraph reads back holding "", not "")`) {
 		t.Fatalf("the emptied task returned %v, want its stored-text refusal", err)
 	}
 	if after := logs.Lines(excusedBlockMessage); after != before {

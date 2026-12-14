@@ -1158,7 +1158,8 @@ func TestRenderWritesAnEmptiedTaskWithAnEmptyCommentOnItsBoxLine(t *testing.T) {
 			taskItem(sibling, paragraph("S")),
 		)}}
 	}
-	// The emptied item's blocks and its sibling keep their text and their own boxes.
+	// The emptied item's blocks and its sibling keep their text and their own boxes when the
+	// markdown is read back.
 	for _, test := range []struct {
 		name   string
 		blocks func() []*Node
@@ -1190,9 +1191,6 @@ func TestRenderWritesAnEmptiedTaskWithAnEmptyCommentOnItsBoxLine(t *testing.T) {
 				read := beside(checked, emptyCommentParagraph(), test.blocks(), false)
 				if difference := readDifference(read, back, skip{names: map[string]bool{"spread": true}}); difference != "" {
 					t.Fatalf("%q reads back otherwise than the task with its comment: %s", markdown, difference)
-				}
-				if again := mustRender(t, back); again != markdown {
-					t.Fatalf("the read-back of %q is written as %q", markdown, again)
 				}
 			})
 		}

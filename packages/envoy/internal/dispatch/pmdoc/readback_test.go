@@ -491,3 +491,46 @@ func TestAnEditsTableCellsTakeTheAlignmentTheirMarkdownReadsBackWith(t *testing.
 		t.Errorf("excused %+v, want only the old alignment %+v", verdict.Excused, want)
 	}
 }
+
+// An edit that empties a task item's first paragraph above a block of its own clears the item's
+// box (SettleDerived), and the item's spread is the one its markdown reads back with as the plain
+// item it is then written as, not as the task it was handed over as, which is written with an empty
+// comment that a blank line before the block spreads. So the stored text of the edit is taken.
+func TestAnEditEmptyingATaskAboveABlockTakesThePlainItemsSpread(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ name, markdown, want string }{
+		{"a spread task over a code block", "- [ ] Body.\n\n  ```\n  code\n  ```\n", "- ```\n  code\n  ```\n"},
+		{"a spread checked task over a quote", "- [x] Body.\n\n  > q\n", "- > q\n"},
+		{"a tight task over a sublist", "- [ ] Body.\n  - sub\n", "- - sub\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			before, err := Parse(test.markdown)
+			if err != nil {
+				t.Fatal(err)
+			}
+			EnsureBlockIDs(before)
+			previous, err := Render(before)
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc := cloneNode(before)
+			doc.Children[0].Children[0].Children[0].Children = nil
+			settled := SettleDerived(before, doc, nil)
+			item := settled.Children[0].Children[0]
+			if _, task := attrsOf[ListItemAttrs](item.Attrs.Core).Checked.Get(); task {
+				t.Errorf("the emptied item keeps its box")
+			}
+			rendered, err := Render(settled)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rendered != test.want {
+				t.Errorf("the settled document is written %q, want %q", rendered, test.want)
+			}
+			if verdict, err := RefuseMisreadStored(before, previous, settled, rendered); err != nil || verdict.Refusal != nil {
+				t.Errorf("the settled text %q was refused: %v, %v", rendered, verdict.Refusal, err)
+			}
+		})
+	}
+}

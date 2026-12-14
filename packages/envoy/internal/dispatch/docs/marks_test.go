@@ -517,13 +517,13 @@ func TestRejectSuggestionRefusesARemovalTheDocumentCannotHold(t *testing.T) {
 }
 
 // A reject whose removal empties a task item's first paragraph above a block of its own is taken:
-// the document stores the item as the plain item, the same list with the emptied item's box
-// removed, the block after it kept, and reads on.
-func TestRejectSuggestionEmptyingATaskAboveABlockStoresThePlainItem(t *testing.T) {
+// the document stores the item with its box and an empty comment on its marker's line, the block
+// after it kept, and reads on.
+func TestRejectSuggestionEmptyingATaskAboveABlockKeepsItsBox(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, spec, want string }{
-		{"before a nested list", "- [ ] QQ\n  - child\n", "- - child\n"},
-		{"before a second paragraph", "- [ ] QQ\n\n  more\n", "- more\n"},
+		{"before a nested list", "- [ ] QQ\n  - child\n", "- [ ] <!-- -->\n  - child\n"},
+		{"before a second paragraph", "- [ ] QQ\n\n  more\n", "- [ ] <!-- -->\n\n  more\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
