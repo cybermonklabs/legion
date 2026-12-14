@@ -1,8 +1,14 @@
 package api
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -152,4 +158,90 @@ func TestRetiredBootOutcomeDoesNotAcceptAReplacedLaunch(t *testing.T) {
 		BootToken: boot, Generation: 1, Sequence: 1, Outcome: claim.TurnClean,
 	})
 	wantRefusal(t, recorder, claim.InvalidBootToken.Status, claim.InvalidBootToken.Message)
+}
+
+// A failed claim the daemon no longer holds is not answered from the store: the failed-claim
+// answer stays a claim in memory's, as the owed route's doc says.
+func TestAFailedClaimWithNoMachineIsRefusedItsOwedRead(t *testing.T) {
+	h := newHarness(t)
+	token, _ := h.launch("LEGION-208", claim.RoleImplementer)
+	if _, err := h.store.Pool().Exec(h.ctx, `update claims set state = 'failed' where token = $1`, string(token)); err != nil {
+		t.Fatalf("fail the stored claim: %v", err)
+	}
+	h.evict(token)
+	if got := h.stored(token); got.State != supervise.StateFailed || got.Session != "" {
+		t.Fatalf("stored = %s session %q, want failed with no session", got.State, got.Session)
+	}
+	wantRefusal(t, askOwed(h, OwedRequest{ClaimToken: token, SessionID: "ses_any", Secret: "s"}), claim.InvalidSecret.Status, claim.InvalidSecret.Message)
+}
+
+// A failed claim in memory answers its own session that it owes nothing, and refuses another
+// session.
+func TestAFailedClaimInMemoryRefusesAnotherSessionItsOwedRead(t *testing.T) {
+	h := newHarness(t)
+	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
+	registered := h.registered(boot, "ses_implementer")
+	recorder, answer := h.turnOutcome(claim.TurnOutcomeRequest{
+		ClaimToken: token, SessionID: "ses_implementer", Secret: registered.Secret,
+		Generation: registered.Generation, Sequence: 1, Outcome: claim.TurnRefused,
+		Message: "400 the provider refused the turn", HTTPStatus: http.StatusBadRequest, Unprompted: true,
+	})
+	if recorder.Code != http.StatusOK || !answer.Failed {
+		t.Fatalf("refused turn = %d %+v, want 200 with the claim failed; body %s", recorder.Code, answer, recorder.Body)
+	}
+	own := askOwed(h, OwedRequest{ClaimToken: token, SessionID: "ses_implementer", Secret: "wrong"})
+	if own.Code != http.StatusOK || strings.TrimSpace(own.Body.String()) != `{"owes":false,"work":""}` {
+		t.Fatalf("control: failed claim's own session = %d %s, want 200 with nothing", own.Code, own.Body)
+	}
+	wantRefusal(t, askOwed(h, OwedRequest{ClaimToken: token, SessionID: "ses_other", Secret: "wrong"}), claim.InvalidSecret.Status, claim.InvalidSecret.Message)
+}
+
+// A store read that fails stops each route that reads a claim without its secret at one 500 with
+// that route's words, and writes nothing after it. The request's context ends at the first machine
+// lookup, after the boot token resolved, so the store read of claimWithoutSecret is the read that
+// fails.
+func TestAFailedStoreReadAnswersEachSecretlessRoute500Once(t *testing.T) {
+	for _, tc := range []struct {
+		name, path, logged, answered string
+		body                         func(token claim.Token, boot string) any
+	}{
+		{"owed", "/legion/v1/claims/owed", "could not read the claim of an owed request", "could not read the claim of the owed request",
+			func(token claim.Token, _ string) any {
+				return OwedRequest{ClaimToken: token, SessionID: "ses_implementer", Secret: "wrong"}
+			}},
+		{"activity", "/legion/v1/claims/activity", "could not read the claim of a report", "could not read the claim of the report",
+			func(token claim.Token, _ string) any {
+				return claim.ActivityRequest{ClaimToken: token, SessionID: "ses_implementer", Secret: "wrong",
+					Activity: claim.SessionActivity{At: time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)}}
+			}},
+		{"boot turn outcome", "/legion/v1/claims/turn-outcome", "could not read the claim of a turn outcome", "could not read the claim of the turn outcome",
+			func(_ claim.Token, boot string) any {
+				return claim.TurnOutcomeRequest{BootToken: boot, Generation: 1, Sequence: 1, Outcome: claim.TurnClean}
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			token, boot := h.launch("LEGION-208", claim.RoleImplementer)
+			h.registered(boot, "ses_implementer")
+			h.retire(token)
+			h.evict(token)
+			encoded, err := json.Marshal(tc.body(token, boot))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			h.supervisor.beforeMachine = cancel
+			req := httptest.NewRequest(http.MethodPost, tc.path, bytes.NewReader(encoded)).WithContext(ctx)
+			recorder := httptest.NewRecorder()
+			h.handler.ServeHTTP(recorder, req)
+			if recorder.Code != http.StatusInternalServerError || !strings.Contains(recorder.Body.String(), tc.answered) ||
+				strings.Count(recorder.Body.String(), "{") != 1 {
+				t.Fatalf("%s with a failed store read = %d %q, want one 500 naming %q", tc.name, recorder.Code, recorder.Body, tc.answered)
+			}
+			if lines := h.serverLog.lines(tc.logged); len(lines) != 1 {
+				t.Fatalf("log lines naming %q = %q, want one", tc.logged, lines)
+			}
+		})
+	}
 }
