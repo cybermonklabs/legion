@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -598,6 +599,88 @@ func TestStackedCheckWaitsReadOnlyTheProjectsWaits(t *testing.T) {
 	})
 }
 
+func TestAForwardReadRoundTripsIndependentlyOfTheAsk(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := migratedStore(t)
+	records := NewStore()
+	issue := issueFixture("LEGION-208")
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutIssue(ctx, tx, issue))
+	})
+	pending := ForwardRead{ForwardMergeRead: ForwardMergeRead{ID: "obs-store", Generation: issue.Generation,
+		Repo: "acme/widgets", Number: 42, BaseBranch: "main", From: "approved", Head: "pushed"}}
+	answered := pending
+	answered.Answer = &dispatch.ForwardMergeAnswer{Read: true, Base: "base", From: "approved", To: "pushed",
+		ForwardMergeOnly: true, ConflictMerges: []string{}}
+	answered.Clean = true
+	ask := &MergeForward{Head: "pushed", Base: "main", Role: claim.RoleMerger, Phase: phase.Merging,
+		Why: ConflictMergeNext, AskedAt: time.Date(2026, 12, 8, 19, 6, 41, 0, time.UTC)}
+	pr := PullRequest{Issue: issue.Key, Repo: "acme/widgets", Number: 42, Branch: claim.IssueBranch(issue.Key),
+		Base: "main", HeadSHA: "pushed", State: PullRequestOpen, Failing: []string{}}
+	for _, tc := range []struct {
+		name string
+		read *ForwardRead
+		ask  *MergeForward
+	}{
+		{name: "neither"},
+		{name: "pending without an ask", read: &pending},
+		{name: "answered without an ask", read: &answered},
+		{name: "pending beside an ask", read: &pending, ask: ask},
+		{name: "cleared beside an ask", ask: ask},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pr.ForwardRead, pr.MergeForward = tc.read, tc.ask
+			inTx(t, st, func(tx pgx.Tx) {
+				must(t, records.PutPullRequest(ctx, tx, pr))
+			})
+			inTx(t, st, func(tx pgx.Tx) {
+				got, err := records.PullRequest(ctx, tx, issue.Key)
+				must(t, err)
+				if got == nil || !reflect.DeepEqual(got.ForwardRead, tc.read) || !reflect.DeepEqual(got.MergeForward, tc.ask) {
+					t.Fatalf("stored pull request = %+v, want read %+v and ask %+v independently", got, tc.read, tc.ask)
+				}
+				var readNull, askNull bool
+				must(t, tx.QueryRow(ctx, `select forward_read is null, merge_forward is null from pull_requests where issue = $1`,
+					issue.Key).Scan(&readNull, &askNull))
+				if readNull != (tc.read == nil) || askNull != (tc.ask == nil) {
+					t.Fatalf("SQL null: read=%t ask=%t, want %t and %t", readNull, askNull, tc.read == nil, tc.ask == nil)
+				}
+			})
+		})
+	}
+	for _, tc := range []struct {
+		name  string
+		clear func(pgx.Tx) error
+	}{
+		{name: "ClearGeneration", clear: func(tx pgx.Tx) error {
+			_, err := records.ClearGeneration(ctx, tx, issue, forgetNothing)
+			return err
+		}},
+		{name: "ClearTreeGeneration", clear: func(tx pgx.Tx) error {
+			_, err := records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pr.ForwardRead, pr.MergeForward = &pending, nil
+			inTx(t, st, func(tx pgx.Tx) {
+				must(t, records.PutPullRequest(ctx, tx, pr))
+			})
+			inTx(t, st, func(tx pgx.Tx) {
+				must(t, tc.clear(tx))
+			})
+			inTx(t, st, func(tx pgx.Tx) {
+				got, err := records.PullRequest(ctx, tx, issue.Key)
+				must(t, err)
+				if got == nil || got.ForwardRead != nil || got.MergeForward != nil {
+					t.Fatalf("after %s the pull request = %+v, want the open row with neither read nor ask", tc.name, got)
+				}
+			})
+		})
+	}
+}
+
 func TestStoreRoundTripsEveryRecord(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -668,6 +751,12 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 		ConflictRead: &ConflictRead{Head: "b1c2d3", Base: "main", At: updatedAt.Add(2 * time.Minute)},
 		MergeForward: &MergeForward{Head: "a0b1c2", Base: "main", Phase: phase.Accepting, Why: ConflictCheckNotGreen,
 			AskedAt: updatedAt.Add(-time.Hour), Landed: "b1c2d3", Earlier: []LandedMergeForward{{Head: "8e7d6c", Landed: "9f8e7d"}}},
+		// The observation is independent of the ask, and the column keeps its identity, answer
+		// and frozen clean verdict rather than recomputing any of them on the read.
+		ForwardRead: &ForwardRead{ForwardMergeRead: ForwardMergeRead{ID: "obs-round-trip", Generation: 4, Task: "default",
+			Repo: "sjawhar/legion", Number: 1243, BaseBranch: "main", From: "a0b1c2", Head: "b1c2d3"},
+			Answer: &dispatch.ForwardMergeAnswer{Read: true, Base: "f0e1d2", From: "a0b1c2", To: "b1c2d3",
+				ForwardMergeOnly: true, ConflictMerges: []string{}}, Clean: true},
 		ConflictNotice: &ConflictNoticeState{Head: "b1c2d3", Generation: 1, Phase: phase.Reviewing,
 			Owner: "legion-legion-208-reviewer", Delivered: true, SentLaunch: 4},
 		ReviewDecision: &ReviewDecision{State: "approved", Body: "ship it", Head: "b1c2d3", ToldStuckHead: "b1c2d3",
@@ -1254,6 +1343,7 @@ func samePullRequest(got, want PullRequest) bool {
 		got.ConflictingHead == want.ConflictingHead &&
 		got.StateReadAt.Equal(want.StateReadAt) &&
 		reflect.DeepEqual(got.ConflictRead, want.ConflictRead) && reflect.DeepEqual(got.MergeForward, want.MergeForward) &&
+		reflect.DeepEqual(got.ForwardRead, want.ForwardRead) &&
 		reflect.DeepEqual(got.ConflictNotice, want.ConflictNotice) &&
 		reflect.DeepEqual(got.ReviewDecision, want.ReviewDecision) &&
 		reflect.DeepEqual(got.SettledHeads, want.SettledHeads)
@@ -1522,9 +1612,9 @@ func TestPhaseEntriesReadARolesRowNow(t *testing.T) {
 	}
 }
 
-// The reviewer's row keeps the commit its newest recorded review read (PhaseRow.ReviewedHead),
-// which the task of a later review round names. A row the release before wrote names no such
-// column and reads back with none. A new generation clears it with the rest of the generation's
+// A row keeps the current agent's reviewed head and every agent's per-place review history.
+// Both round-trip through PutPhase and Phases. A row the release before wrote names no history
+// column and reads an empty map. A new generation clears both with the generation's other
 // facts, for one issue (ClearGeneration: the rerun of a child, an adoption) and for a whole tree
 // (ClearTreeGeneration: the re-admission of a root), so the first review of a new generation is
 // told no commit. The issue keeps no decision, so the forget each clear is required to be handed
@@ -1532,6 +1622,10 @@ func TestPhaseEntriesReadARolesRowNow(t *testing.T) {
 func TestAPhaseRowKeepsTheReviewedCommitUntilANewGeneration(t *testing.T) {
 	ctx := context.Background()
 	const reviewed = "aaa111"
+	history := map[claim.Token]ReviewRead{
+		"legion-legion-legion-288-reviewer":   {Head: reviewed, Entry: 2},
+		"legion-legion-legion-288-reviewer-2": {Head: "bbb222", Entry: 5},
+	}
 	reviewerOf := func(t *testing.T, st *store.Store, issue string) PhaseRow {
 		t.Helper()
 		var row PhaseRow
@@ -1550,7 +1644,7 @@ func TestAPhaseRowKeepsTheReviewedCommitUntilANewGeneration(t *testing.T) {
 		inTx(t, st, func(tx pgx.Tx) {
 			must(t, NewStore().PutIssue(ctx, tx, issue))
 			must(t, NewStore().PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleReviewer, Claim: "reviewer",
-				Decision: &ReviewDecision{State: "changes_requested", Head: reviewed}, ReviewedHead: reviewed}))
+				Decision: &ReviewDecision{State: "changes_requested", Head: reviewed}, ReviewedHead: reviewed, Reviews: history}))
 		})
 	}
 
@@ -1560,6 +1654,18 @@ func TestAPhaseRowKeepsTheReviewedCommitUntilANewGeneration(t *testing.T) {
 		writeReviewer(t, st, issue)
 		if got := reviewerOf(t, st, issue.Key).ReviewedHead; got != reviewed {
 			t.Fatalf("the reviewer's row reads the reviewed commit %q, want %q as it was written", got, reviewed)
+		}
+		if got := reviewerOf(t, st, issue.Key).Reviews; !reflect.DeepEqual(got, history) {
+			t.Fatalf("the row reads review history %v, want %v as written", got, history)
+		}
+		replacement := map[claim.Token]ReviewRead{"legion-legion-legion-288-reviewer": {Head: "ccc333", Entry: 9}}
+		row := reviewerOf(t, st, issue.Key)
+		row.Reviews = replacement
+		inTx(t, st, func(tx pgx.Tx) {
+			must(t, NewStore().PutPhase(ctx, tx, row))
+		})
+		if got := reviewerOf(t, st, issue.Key).Reviews; !reflect.DeepEqual(got, replacement) {
+			t.Fatalf("the updated row reads review history %v, want %v", got, replacement)
 		}
 	})
 
@@ -1580,6 +1686,9 @@ func TestAPhaseRowKeepsTheReviewedCommitUntilANewGeneration(t *testing.T) {
 		if row.ReviewedHead != "" {
 			t.Fatalf("the reviewer's row the release before wrote reads the reviewed commit %q, want none", row.ReviewedHead)
 		}
+		if row.Reviews != nil {
+			t.Fatalf("the earlier release's row reads review history %v, want nil", row.Reviews)
+		}
 	})
 
 	for _, tc := range []struct {
@@ -1595,6 +1704,9 @@ func TestAPhaseRowKeepsTheReviewedCommitUntilANewGeneration(t *testing.T) {
 			_, err := NewStore().ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
 			return err
 		}},
+		{name: "a next change clears it", key: "LEGION-292", clear: func(tx pgx.Tx, issue Issue) error {
+			return NewStore().ClearChangeGeneration(ctx, tx, issue.Key, issue.Generation)
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := migratedStore(t)
@@ -1603,9 +1715,15 @@ func TestAPhaseRowKeepsTheReviewedCommitUntilANewGeneration(t *testing.T) {
 			if got := reviewerOf(t, st, issue.Key).ReviewedHead; got != reviewed {
 				t.Fatalf("before the clear the reviewer's row reads the reviewed commit %q, want %q: the clear would prove nothing", got, reviewed)
 			}
+			if got := reviewerOf(t, st, issue.Key).Reviews; !reflect.DeepEqual(got, history) {
+				t.Fatalf("before the clear the review history is %v, want %v", got, history)
+			}
 			inTx(t, st, func(tx pgx.Tx) { must(t, tc.clear(tx, issue)) })
 			if got := reviewerOf(t, st, issue.Key).ReviewedHead; got != "" {
 				t.Fatalf("after the clear the reviewer's row reads the reviewed commit %q, want none: it was the generation's that ended", got)
+			}
+			if got := reviewerOf(t, st, issue.Key).Reviews; got != nil {
+				t.Fatalf("after the clear the review history is %v, want nil", got)
 			}
 		})
 	}

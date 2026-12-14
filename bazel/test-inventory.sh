@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Every test file git tracks runs in a Bazel test target, or EXCLUDED below names it with the
-# reason (the lint job's step "Check every test file is in a Bazel test target",
-# .github/workflows/ci-job-lint.yaml, runs this). A test file that no target holds would stop
-# running with no failure, so such a file fails this check with its path and the target it joins.
+# reason (the lint job's step "Check image triggers cover every image input, then every test file
+# is in a Bazel test target", .github/workflows/ci-job-lint.yaml, runs this). A test file that no
+# target holds would stop running with no failure, so such a file fails this check with its path
+# and the target it joins.
 #
 # A test file is one of:
 # - a Go test file: a *_test.go file outside the directories the go command ignores (a testdata
@@ -36,6 +37,7 @@ docs/research/internet-of-cognition/evidence/*_test.go a research evidence file 
 scripts/nats-census/* a Go module with no test, which no job runs
 packages/envoy/internal/dispatch/specgraph/testdata/citations/repo/* the module that the specgraph tests read as testdata, whose files no job runs as tests
 packages/envoy-client/test/fixtures/*_test.go Go sources that the envoy-client ci-report tests read as their fixtures, in no Go module
+packages/pi-legion/scripts/skill-scenarios/daemon-pane_test.go //packages/pi-legion:bun_test runs these tests through daemon-pane.test.ts: go test -c -overlay compiles this file as packages/daemon/cmd/daemon-pane/main_test.go, then the Bun row runs that real test binary; no standalone Go package lives at this path
 .github/scripts/check-fragment-contracts.test.sh no job runs it today: a harness of check-fragment-contracts.sh that a developer runs by hand
 .github/scripts/daemon-api-contract-merge-order.test.sh no job runs it today: a merge-order proof that archives the HEAD of the checkout and runs go test -update by hand
 docs/research/internet-of-cognition/check.test.sh no job runs it today: the self-test of a research deliverable

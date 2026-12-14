@@ -21,6 +21,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -29,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // deliveryTestParallelism is how many of this package's tests run at once when the command line
@@ -56,15 +58,6 @@ import (
 //
 // go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const deliveryTestParallelism = 4
-
-// deliveryTestAccounts is how many accounts the package's shared NATS server declares when it
-// starts (TestMain, testnats.Accounts). A run asks for about 400, one for each test and subtest that
-// calls testnats.URL, and each pass of -count asks again, since no account is handed out twice: about
-// 80 a pass at -count=5. A server that starts with fewer declares more by a reload, and a reload
-// holds every client of the process at the end of an operation until every connection has reached
-// one (testnats' relay, hold and enter). Starting with enough accounts for the run keeps every row
-// from waiting behind a reload that another row's account brings.
-const deliveryTestAccounts = 1024
 
 // tunings holds each running test's intake tuning, by the test's name (tuningFor).
 var tunings = struct {
@@ -140,13 +133,12 @@ func copyTuning(from *intakeTuning) *intakeTuning {
 }
 
 // TestMain sets the package's default -parallel, and removes the NATS server the package's tests
-// share (testnats.Main, started with deliveryTestAccounts accounts) and the databases their pools
-// are cloned on (storetest.Run).
+// share (testnats.Main) and the databases their pools are cloned on (storetest.Run).
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(deliveryTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	os.Exit(storetest.Run(func() int { return testnats.Main(m, testnats.Accounts(deliveryTestAccounts)) }))
+	os.Exit(storetest.Run(func() int { return testnats.Main(m) }))
 }
 
 // deliveryTestPool returns the pool of a database of the test's own, with the test's context:
@@ -547,11 +539,23 @@ func stopDeliveringJoined(t testing.TB, ctx context.Context, intake *Intake) {
 	testwait.Returns(t, "the intake's stop to return once its handlers have", func() { intake.StopDelivering(ctx) })
 }
 
+// intakeStreamFixtures tracks the one stream provision per test account, even when a test
+// opens several clients as separate Dispatch processes.
+var intakeStreamFixtures sync.Map // *testing.T -> *sync.Once
+
 // intakeTestClient connects one NATS client for an intake test to the package's shared server,
-// under options, as reconnectTestClient connects one, and closes it with the test.
+// under options, as reconnectTestClient connects one, and closes it with the test. The first call
+// of a test provisions the stream there, as a deployment's provisioning step does before Dispatch
+// connects.
 func intakeTestClient(t *testing.T, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
-	return reconnectTestClient(t, testnats.URL(t), options...)
+	url := testnats.URL(t)
+	fixture, _ := intakeStreamFixtures.LoadOrStore(t, new(sync.Once))
+	fixture.(*sync.Once).Do(func() {
+		t.Cleanup(func() { intakeStreamFixtures.Delete(t) })
+		bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	})
+	return reconnectTestClient(t, url, options...)
 }
 
 // awaitBoundDurable waits for the intake to have created its durable and subscribed to it, so a

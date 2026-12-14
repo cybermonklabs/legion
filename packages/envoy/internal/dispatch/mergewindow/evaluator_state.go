@@ -201,13 +201,14 @@ func (e *Evaluator) repoToken(ctx context.Context, owner, name, repo string, cac
 }
 
 // A memo holds one repository's worker answers at one base, the default branch's head, at which
-// an answer never changes. answers keeps only the conflict answers the last pass that asked the
-// worker needed (ask); carries keeps every forward-merge answer whose pair's To, and whose base
-// where it is not the memo's, is still the head of a pull request of the snapshot (carry). A
-// stacked layer's pairs are asked at the head of the layer below it, so carries keys each answer
-// by the base it was asked at too, and a memo never resets for a lower layer's head. Successful
-// answers survive unrelated wakes; errors other than the deterministic stale-stack result are
-// retried with pass backoff.
+// one worker build's answer never changes. The memo names no worker build, so an answer an older
+// worker gave stands until that head moves. answers keeps only the conflict answers the last pass
+// that asked the worker needed (ask); carries keeps every forward-merge answer whose pair's To,
+// and whose base where it is not the memo's, is still the head of a pull request of the snapshot
+// (carry). A stacked layer's pairs are asked at the head of the layer below it, so carries keys
+// each answer by the base it was asked at too, and a memo never resets for a lower layer's head.
+// Successful answers survive unrelated wakes; errors other than the deterministic stale-stack
+// result are retried with pass backoff.
 type workerMemo struct {
 	base    string
 	carries map[carryKey]conflicts.ForwardMergeAnswer
@@ -440,10 +441,11 @@ func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn
 		latest := observation.latest
 		row, exists := posted[head]
 		if exists {
-			if latest.id != row.id || latest.conclusion != row.conclusion || latest.title != row.title || observation.highestID > row.id {
+			if latest.id != row.id || latest.conclusion != row.conclusion || observation.highestID > row.id {
 				row.confirmed = false
-			} else if latest.summary != row.summary {
-				// An ambiguous PATCH never loses its run identity.
+			} else if latest.title != row.title || latest.summary != row.summary {
+				// An ambiguous PATCH never loses its run identity: it may have set the run's
+				// title and summary or not, and the next pass patches both again.
 				row.summary = ""
 			}
 			if _, err := lease.Exec(ctx, `update merge_window_verdicts set confirmed=$3,summary_sha256=$4 where repo=$1 and head_sha=$2`,

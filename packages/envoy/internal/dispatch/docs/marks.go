@@ -126,8 +126,8 @@ func (s *Service) MarkQuote(ctx context.Context, artifactID string, mark MarkSpe
 	return anchored, nil
 }
 
-// readAnchored reads a persisted mark's covered text and containing block from tree;
-// ErrAnchorMissing when the mark is not there.
+// readAnchored reads a persisted mark's covered text, as an anchor stores it (anchorQuote), and
+// containing block from tree; ErrAnchorMissing when the mark is not there.
 func readAnchored(tree *pmdoc.Node, kind MarkKind, id string) (Anchored, error) {
 	r, quote, found := pmdoc.FindMark(tree, string(kind), id)
 	if !found {
@@ -137,7 +137,19 @@ func readAnchored(tree *pmdoc.Node, kind MarkKind, id string) (Anchored, error) 
 	if err != nil {
 		return Anchored{}, err
 	}
-	return Anchored{Quote: quote, BlockID: blockID}, nil
+	return Anchored{Quote: anchorQuote(quote), BlockID: blockID}, nil
+}
+
+// anchorQuote is the text a mark covers as an anchor stores it: with each CR LF and each lone
+// carriage return written as a line feed (pmdoc.LineFeeds), as every text a write stores is, where
+// the tree holds a carriage return its markdown spelled as &#13;. Every write of an anchor's quote
+// reads it here, the anchoring write (readAnchored) and each refresh (refreshAnchors), so the
+// anchor's row and every event that carries it hold the same text, and a refresh writes a quote an
+// earlier write stored with the carriage return back with the line feed. A quote stored so still
+// finds its text when it is matched again (BlockForQuote, an upload's re-anchoring): the quote
+// cascade's whitespace-normalized match reads a line feed and a carriage return alike.
+func anchorQuote(covered string) string {
+	return pmdoc.LineFeeds(covered)
 }
 
 // markQuoteInTxn finds quote in doc and writes the supplied mark within txn.

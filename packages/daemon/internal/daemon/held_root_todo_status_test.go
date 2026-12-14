@@ -95,6 +95,7 @@ func TestTheRetroThatEndsAChildrenHoldLandsOnTheBoard(t *testing.T) {
 				if result, err := intake.ApplyFact(ctx, pool, "dispatch", id, fact, engine, admission); err != nil || result.Refusal != nil {
 					t.Fatalf("apply %s = %+v, %v; want it taken", id, result.Refusal, err)
 				}
+				settleOwedPasses(t, pool, engine, admission)
 			}
 			// writeRootStatuses runs each status row of the root the outbox holds, oldest first, under
 			// a lease, and finishes it, as the outbox's status lane does.

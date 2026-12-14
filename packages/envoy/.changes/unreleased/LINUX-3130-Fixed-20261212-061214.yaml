@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  pmdoc's `testdata/engine-answers.json` no longer holds the browser editor's answers to two
+  Markdown inputs that no pmdoc test asks: a tight bullet and a tight ordered sublist whose first
+  item is a bare marker followed by a heading (`* P\n\n  *\n    # h\n* Q\n` and its ordered form).
+  A full `gen/engine-answers.sh` run keeps only the answers the package's tests ask for, so it
+  removed those two and left the tree changed. The committed file is now
+  the bytes that script writes, and nothing else changes.
+time: 2026-12-12T06:12:14Z
+custom:
+    Issue: LINUX-3130

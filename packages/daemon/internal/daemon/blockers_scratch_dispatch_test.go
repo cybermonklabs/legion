@@ -73,9 +73,8 @@ import (
 //  10. the roots of step 8 are admitted when that blocker closes.
 func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
-	// The NATS server is taken first: testnats.URL empties it of every stream, and Dispatch
-	// reconciles ENVOY_NOTIFICATIONS on it on its first connection, which the daemon then consumes
-	// from.
+	// testnats.URL empties the server of streams. The scratch fixture provisions
+	// ENVOY_NOTIFICATIONS before Dispatch starts, and the daemon consumes from it.
 	natsURL := testnats.URL(t)
 	baseURL, token := startScratchDispatchWithNATS(t, natsURL)
 
@@ -998,10 +997,14 @@ func blockersDatabase(t *testing.T) string {
 }
 
 // blockersGitHub is GitHub's REST API as this daemon's boot and its outbox call it: a repository's
-// default branch, the ref of that branch, and the create of an issue branch, for any repository.
-// The issue-branch row admission queues runs before the tree's architect starts, so a daemon whose
-// GitHub answers nothing would never launch the architect whose grant this test needs. Any other
-// request is a 404, logged rather than failed: nothing this test asserts on reads GitHub.
+// default branch, the ref of that branch, the create of an issue branch, and the root tree of the
+// branch's commit, for any repository. The issue-branch row admission queues runs before the
+// tree's architect starts, so a daemon whose GitHub answers nothing would never launch the
+// architect whose grant this test needs. The controller's capability reads its default
+// repository's role file and skills at that commit (repositoryRoles.fetch): the role file is a 404,
+// no file, and the root tree holds neither `.omp` nor `.claude`, a repository with no skills, as a
+// public repository without them answers. Any other request is a 404, logged rather than failed:
+// nothing this test asserts on reads GitHub.
 func blockersGitHub(t *testing.T) string {
 	t.Helper()
 	const head = "c0ffee0123456789abcdef0123456789abcdef01"
@@ -1023,6 +1026,8 @@ func blockersGitHub(t *testing.T) string {
 			_, _ = io.WriteString(w, `{"full_name":"`+owner+"/"+name+`","default_branch":"main"}`)
 		case r.Method == http.MethodGet && tail == "git/ref/heads/main":
 			_, _ = io.WriteString(w, `{"ref":"refs/heads/main","object":{"sha":"`+head+`","type":"commit"}}`)
+		case r.Method == http.MethodGet && tail == "git/trees/"+head:
+			_, _ = io.WriteString(w, `{"sha":"`+head+`","tree":[],"truncated":false}`)
 		case r.Method == http.MethodPost && tail == "git/refs":
 			w.WriteHeader(http.StatusCreated)
 			_, _ = io.WriteString(w, `{"ref":"refs/heads/legion","object":{"sha":"`+head+`"}}`)
@@ -1086,9 +1091,8 @@ func dispatchCall(t *testing.T, baseURL, method, path string, body, into any) {
 // the label is a session's, so the root is the controller's triage wake and never a person's
 // handover the daemon would queue as todo itself (LEGION-755) ahead of the test's own write, which
 // moves it on. A child is created by the person, as a person files the issue that the tree's
-// architect then releases: Dispatch refuses a session that is no architect a create under a parent
-// Legion runs (403 DOCUMENT_WRITER_NOT_ARCHITECT), and a person's label hands over a root alone
-// (intake's LabelledTriageRoot).
+// architect then releases: a person's label hands over a root alone (intake's
+// LabelledTriageRoot), so the child is no handover.
 func createBlockersIssue(t *testing.T, baseURL, project, title, parent string, waits []string) string {
 	t.Helper()
 	body := map[string]any{"project": project, "title": title, "labels": []string{"legion"}}

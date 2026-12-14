@@ -26,6 +26,12 @@ import (
 // the checkout the test runs in is built.
 const RootEnv = "LEGION_E2E_REPO_ROOT"
 
+// PrebuiltEnv names a directory of commands built elsewhere, one file per command named for the
+// command's last path element (dispatch, listener): a live proof run in a box that may not compile
+// the envoy module (an issue pod) builds them in a build Job and names where it fetched them.
+// Unset, every command is built here.
+const PrebuiltEnv = "LEGION_E2E_PREBUILT_ENVOY"
+
 // shared is this test process's build directory and the build of each command. Main sets main
 // before the package's tests run; EnvoyBinary refuses to run without it, since only Main removes
 // the directory.
@@ -101,6 +107,17 @@ func memo(command string) *build {
 // how long it took: a run that logs two of one command has lost the memoisation this package
 // exists for.
 func buildEnvoy(command string) (string, error) {
+	// A run that may not compile in its own box (an issue pod's memory rules) builds each command in
+	// a build Job and names the directory it fetched them into (PrebuiltEnv); a command found there
+	// is taken as built.
+	if prebuilt := os.Getenv(PrebuiltEnv); prebuilt != "" {
+		binary := filepath.Join(prebuilt, path.Base(command))
+		if info, err := os.Stat(binary); err == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0 {
+			fmt.Fprintf(os.Stderr, "testbuild: took %s from %s (%s)\n", command, prebuilt, PrebuiltEnv)
+			return binary, nil
+		}
+		return "", fmt.Errorf("%s names %s, which holds no executable %s", PrebuiltEnv, prebuilt, path.Base(command))
+	}
 	module, err := envoyModule()
 	if err != nil {
 		return "", err
@@ -160,4 +177,16 @@ func envoyModule() (string, error) {
 		return "", fmt.Errorf("resolve the envoy module: %w", err)
 	}
 	return module, nil
+}
+
+// ProvisionFixtureBuckets runs envoy's fixturebuckets command, built once per test process
+// (EnvoyBinary), on the NATS server at natsURL, which then holds every bucket a listener copies.
+// No listener creates one, so a test's own server is given them before a listener
+// starts on it; the command leaves a server it already provisioned as it is.
+func ProvisionFixtureBuckets(t testing.TB, natsURL string) {
+	t.Helper()
+	binary := EnvoyBinary(t, "./internal/testnats/cmd/fixturebuckets")
+	if output, err := exec.Command(binary, "-url", natsURL).CombinedOutput(); err != nil {
+		t.Fatalf("fixturebuckets could not provision %s with the buckets a listener copies: %v\n%s", natsURL, err, output)
+	}
 }

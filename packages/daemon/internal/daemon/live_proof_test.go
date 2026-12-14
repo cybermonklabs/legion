@@ -68,20 +68,6 @@ type composedRole struct {
 	root bool
 }
 
-// composedParts is, for each role a live proof holds a launch's role prompt to, the parts of the
-// composer's snapshot that prompts.Composer.Compose gives that role, in its order, as paths below
-// the state directory's prompts/: at boot prompts.New writes shared/ from the role prompts the
-// daemon embeds, and go/ from the daemon's own parts. It is this package's one copy of the
-// composer's lists. role_prompt_rule_live_test.go reads its three roles from it, and
-// conflict_merger_live_test.go its merger; the unit tests of internal/prompts hold the composer to
-// their own.
-var composedParts = map[composedRole][]string{
-	{claim.RoleArchitect, true}:  {"shared/architect-root.md", "go/architect-root.md", "go/architect-common.md"},
-	{claim.RoleArchitect, false}: {"shared/architect.md", "go/architect.md", "go/architect-common.md"},
-	{claim.RolePlanner, false}:   {"shared/core/common.md", "shared/core/planner.md", "shared/mechanics/headless.md", "shared/planner.md", "go/planner.md", "go/worker-common.md"},
-	{claim.RoleMerger, false}:    {"shared/mechanics/headless.md", "shared/merger.md", "go/merger.md", "go/worker-common.md"},
-}
-
 // liveProof is what a run of a live proof holds whatever it proves: the booted daemon, the
 // configuration it was booted with, a JetStream client of the script's broker, the Dispatch and
 // Envoy listener stand-ins the steps read the daemon's own writes back from, and the daemon's own
@@ -289,15 +275,18 @@ func (p *liveProof) publishMergeOf(number int, issue, head, base string) string 
 // livePullRequestEvent is one GitHub event of a pull request as a live proof publishes it: its
 // action, the pull request numbered number from issue's branch into base, titled title, at head,
 // GitHub's clock of it (updated), for a "closed" event that merged it, the merge commit (merge, ""
-// for any other event), and, for a synchronize made by a named account, that account (sender) and
-// the head the move left (before), both "" for an event that names no sender, as Envoy's relay
-// named none before it relayed one.
+// for any other event) and GitHub's merged_at of that merge, which the daemon's merge snapshot
+// keeps as the time a close waits since (mergedAt, zero for an event that carries none), and, for
+// a synchronize made by a named account, that account (sender) and the head the move left
+// (before), both "" for an event that names no sender, as Envoy's relay named none before it
+// relayed one.
 type livePullRequestEvent struct {
 	action                   string
 	number                   int
 	issue, head, base, title string
 	updated                  time.Time
 	merge                    string
+	mergedAt                 time.Time
 	before, sender           string
 }
 
@@ -315,6 +304,9 @@ func (p *liveProof) publishPullRequest(event livePullRequestEvent, eventID strin
 	}
 	if event.merge != "" {
 		fields["merged"], fields["merge_commit_sha"] = "true", event.merge
+	}
+	if !event.mergedAt.IsZero() {
+		fields["merged_at"] = event.mergedAt.Format(time.RFC3339)
 	}
 	if event.sender != "" {
 		fields["before"], fields["sender"] = event.before, event.sender

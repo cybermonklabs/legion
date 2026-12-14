@@ -105,9 +105,11 @@ func jitOnRoutes(t *testing.T, database *store.Store, deps Deps) (http.Handler, 
 	})
 	deps.Store = jitOn
 	routes := http.NewServeMux()
+	served := register(routes, t.Context(), deps)
+	served.referencesBound = testReferencesClosureBound
 	// Registered after the one-connection store, so this server's wait runs before that store
 	// closes.
-	testcleanup.Add(t, Register(routes, t.Context(), deps).Wait)
+	testcleanup.Add(t, served.waitBackground)
 	return routes, jitOn, sent
 }
 
