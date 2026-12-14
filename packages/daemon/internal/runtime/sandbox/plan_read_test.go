@@ -1,10 +1,12 @@
 package sandbox
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
@@ -82,5 +84,43 @@ func TestAPodsPlanSlotsAreOneReadOfItsPlan(t *testing.T) {
 	g.store.failPlan(errPlanUnread)
 	if drifted, err := g.r.PodSlotsDrift(g.ctx, testTree, loc.Sandbox.PodUID); !errors.Is(err, errPlanUnread) || len(drifted) > 0 {
 		t.Errorf("PodSlotsDrift with the plan unread = %q, %v; want the read's error", drifted, err)
+	}
+}
+
+// Inventory, per-role App checks and the fallback own-slot check share this operation's bound.
+// Two numbered agents of one role read that role once, without changing sorted slot order.
+func TestASlotInventoryBoundsItsRoleReadsAndCachesEachRole(t *testing.T) {
+	t.Parallel()
+	asked := map[claim.Role]int{}
+	var contexts []context.Context
+	g := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{
+		"coder-2": "coder", "coder-3": "coder", "ghost-2": "ghost",
+	}), withOptions(func(o *Options) {
+		o.RoleApps.Plan = func(ctx context.Context, issue string, role claim.Role) (appauth.Planned, error) {
+			if _, bounded := ctx.Deadline(); !bounded {
+				t.Error("the slot's database-backed App read has no deadline")
+			}
+			asked[role]++
+			contexts = append(contexts, ctx)
+			return planOfTheRigsIssue(ctx, issue, role)
+		}
+	}))
+	token, err := claim.AgentToken(testProject, testTree, "prober-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := launch{kind: issuePod{}, spec: testSpec(t, token, "prober", testTree), roles: slices.Clone(claim.Roles)}
+	g.r.issueSlots(g.ctx, &l)
+	if asked["coder"] != 1 || asked["ghost"] != 1 || asked["prober"] != 1 || len(asked) != 3 {
+		t.Fatalf("App reads by role = %v, want one per distinct role including the launching slot", asked)
+	}
+	want := append(slices.Clone(claim.Roles), "coder-2", "coder-3", "prober-2")
+	if !slices.Equal(l.roles, want) {
+		t.Fatalf("the slot order = %v, want %v", l.roles, want)
+	}
+	for _, ctx := range contexts {
+		if !errors.Is(ctx.Err(), context.Canceled) {
+			t.Fatalf("the slot read kept its bound after returning: %v", ctx.Err())
+		}
 	}
 }

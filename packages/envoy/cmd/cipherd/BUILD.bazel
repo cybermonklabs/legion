@@ -176,6 +176,7 @@ go_test(
         "edge_server_test.go",
         "edge_test.go",
         "google_api_caller_test.go",
+        "grant_protocol_test.go",
         "groups_test.go",
         "hold_compiled_test.go",
         "judge_boot_test.go",
@@ -248,6 +249,7 @@ go_test(
         "session_reread_test.go",
         "signin_off_test.go",
         "signin_status_test.go",
+        "successor_progress_test.go",
         "test_page_bound_refusal_test.go",
         "test_time_unit_refusal_test.go",
         "testmain_test.go",
@@ -282,6 +284,7 @@ go_test(
         "//packages/envoy/scripts:__pkg__",
     ],  # keep
     deps = [
+        "//packages/envoy/cipherclient",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",

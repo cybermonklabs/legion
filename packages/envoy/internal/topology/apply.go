@@ -76,8 +76,9 @@ func (r *Refusal) Error() string {
 // storage, deliver policy and waiting requests. Nor does it change a key Check holds no rule for.
 // For each such difference it sends no request and returns a Refusal, all of them joined in its
 // error, beside the changes it made. It deletes nothing, and where nothing differs it sends no
-// request but the reads. Any other error ends it at once, with the changes it made so far. ctx
-// bounds each request.
+// request but the reads. Any other error ends it at once, with the changes it made so far. Each
+// read is bounded by requestTimeout within ctx (readConfig), and each create and update by ctx
+// alone.
 //
 // It updates an existing consumer with the update action alone, in both naming modes, which
 // nats-server refuses for a consumer the hub lacks: one that vanished after the read is not made

@@ -27,16 +27,19 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// The statements below are main's (mainProxyGrantsOfEnrollmentQuery with the code's tie-break
-// added to its order by), and GrantsForApprover's own (frozenGrantsForApproverQuery), frozen as
-// literals with their expiry tests, grantAndEnrollmentLive("g", "e"), credentialColumns and
-// holdsForItsSession written out, so a later edit of a helper cannot move the oracle. Both
-// select the issuer columns the code reads (e.issuer, and enr.issuer through credentialColumns),
-// so their rows compare with the code's.
+// The statements below are frozen as literals with their expiry tests,
+// grantAndEnrollmentLive("g", "e"), credentialColumns and holdsForItsSession written out, so a
+// later edit of a helper cannot move the oracle. They select the issuer columns the code reads
+// (e.issuer, and enr.issuer through credentialColumns), so their rows compare with the code's.
 
-// mainLiveGrantsQuery is LiveGrants' statement on main.
-const mainLiveGrantsQuery = `select id, request_id, approver, expires_at from grants g
-		where enrollment_id=$1 and revoked_at is null and (g.expires_at is null or g.expires_at > now()) order by expires_at nulls last, created_at`
+// mainLiveGrantsQuery is LiveGrants' statement: the grant and its enrollment both live, and the
+// grant's expiry judged again at the time it reads the row.
+const mainLiveGrantsQuery = `select g.id, g.request_id, g.approver, g.expires_at from grants g
+		join enrollments e on e.id=g.enrollment_id
+		where g.enrollment_id=$1 and g.revoked_at is null and (g.expires_at is null or g.expires_at > now())
+		and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)
+		and (g.expires_at is null or g.expires_at > clock_timestamp())
+		order by g.expires_at nulls last, g.created_at`
 
 // mainProxyGrantsOfEnrollmentQuery is ProxyGrantsOfEnrollment's statement on main, with e.issuer
 // among its columns, and p.name and p.slot after g.id in its order by, as the statement orders
@@ -440,7 +443,9 @@ func TestGrantReadersAnswerAsMainDoes(t *testing.T) {
 		calls []grantReaderCall
 	}{
 		{grantReader{"LiveGrants", mainLiveGrantsQuery, liveGrantsQuery, false,
-			grantReaderControl{"without_expiry_adds_expired_grants", expiry, ""}}, liveCalls},
+			grantReaderControl{"without_expiry_adds_expired_grants",
+				expiry + " and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at) and (g.expires_at is null or g.expires_at > clock_timestamp())",
+				" and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)"}}, liveCalls},
 		{grantReader{"ProxyGrantsOfEnrollment", mainProxyGrantsOfEnrollmentQuery, proxyGrantsOfEnrollmentQuery, false,
 			grantReaderControl{"without_expiry_adds_expired_grants", expiry, ""}}, proxyCalls},
 		{grantReader{"GrantsForApprover", frozenGrantsForApproverQuery, grantsForApproverQuery, false,

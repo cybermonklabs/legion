@@ -220,6 +220,9 @@ type Deps struct {
 	// Clock is the clock the server arms its request timers on. The server's clock and the answer
 	// recorder's (answer.MiddlewareOn) are one clock; nil is clock.Real().
 	Clock clock.Clock
+	// Tests change the enrollment after authentication and the summary read, so an earlier
+	// liveness check cannot stand in for the listing statement's own judgement.
+	beforeLiveGrants func(context.Context, string)
 }
 
 // pingDatabase pings Postgres: DatabasePing when set, and the store's pool otherwise.
