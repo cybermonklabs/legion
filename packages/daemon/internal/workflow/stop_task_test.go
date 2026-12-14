@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"reflect"
-	"slices"
 	"testing"
 	"time"
 
@@ -534,26 +533,25 @@ func TestAStoppedTasksRoundTellsNobody(t *testing.T) {
 	}
 }
 
-// Nothing about a stopped task's pull request reads its step's work. Each case stops the default
-// task of LEGION-208 after its step's work is recorded, then sends what would tell or ask on a
-// running task:
+// A stopped task's review round and held completion tell nobody. Each case stops the default task
+// of LEGION-208 after its step's work is recorded, then sends what would tell or ask on a running
+// task:
 //   - its reviewer's technical handoff at a conflicting head, and GitHub's reads of that conflict
 //     with the required check unpassed: no merge forward is asked and no checks-red or
 //     review-stuck notice is written (mergeability reads no reviewer's row of a stopped task);
 //   - the same handoff, and the entry sweeps past the deadline of its wait for GitHub's answer: no
 //     review-stuck notice (finishDeferredReview);
-//   - its implementer's completion held for its pull request, and that pull request opening at
-//     another head: no pull-request-missing notice. This case passed with no guard of a stopped
-//     task in heldImplementationReady, so none is there; it stands so a change that reads a
-//     stopped task's held completion again is caught.
+//   - its implementer's completion held for its pull request, that pull request opened at another
+//     head while the task ran (told once), and then a push to a third head: no second
+//     pull-request-missing notice (heldImplementationReady).
 //
 // The twins are TestDeferredTechnicalReviewWithNoMergeTellsTheArchitect,
 // TestDeferredTechnicalReviewWaitExpiresWithoutGitHub and
 // TestAHeldCompletionIsToldWhenItsPullRequestStandsAtAnotherHead, the same facts on a running task.
-// The fault it catches is a stopped task's round read at its place's phase (its controls:
-// mergeability reading a stopped task's reviewer row fails the first case, and finishDeferredReview
-// without its test of the task's state fails the second).
-func TestAStoppedTasksPullRequestAsksAndTellsNothing(t *testing.T) {
+// The fault it catches is a stopped task's round or held completion read at its place's phase (its
+// controls: mergeability reading a stopped task's reviewer row, finishDeferredReview without its
+// test of the task's state, and heldImplementationReady without it each fail their own case).
+func TestAStoppedTasksRoundAndHeldCompletionTellNobody(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
 	stop := func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
@@ -600,18 +598,25 @@ func TestAStoppedTasksPullRequestAsksAndTellsNothing(t *testing.T) {
 			t.Fatalf("review-stuck notices after the sweeps past the deadline = %d, want none", got)
 		}
 	})
-	t.Run("a pull request opened at another head than a held completion's", func(t *testing.T) {
+	t.Run("a push to another head after the pull request a held completion waits on was told", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
 		seedAt(t, pool, record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: key, Project: "LEGION",
 			Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
 		seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: "implement-claim", HandoffCommit: "handoff"})
 		engine := testEngine(config.DesignGateRootIssues, nil)
-		stop(t, pool, engine)
+		opened := time.Date(2026, 10, 26, 19, 30, 0, 0, time.UTC)
 		applyRefusingNothing(t, pool, engine, intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", Base: "main",
-			HeadSHA: "pushed", UpdatedAt: time.Date(2026, 10, 26, 19, 30, 0, 0, time.UTC)})
-		if kinds := noticeKinds(t, pool, key); slices.Contains(kinds, "pull-request-missing") {
-			t.Fatalf("the notices of %s after the pull request opened at another head = %v, want no pull-request-missing", key, kinds)
+			HeadSHA: "pushed", UpdatedAt: opened})
+		told := func() int { return capNotices(t, pool, "pull-request-missing") }
+		if got := told(); got != 1 {
+			t.Fatalf("the premise: after #42 opened at another head while the task ran the architect was told pull-request-missing %d times, want once", got)
+		}
+		stop(t, pool, engine)
+		applyRefusingNothing(t, pool, engine, intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", Base: "main",
+			Before: "pushed", HeadSHA: "later", UpdatedAt: opened.Add(time.Minute)})
+		if got := told(); got != 1 {
+			t.Fatalf("after the stop and a push to a third head the architect was told pull-request-missing %d times, want the one before the stop", got)
 		}
 	})
 }
