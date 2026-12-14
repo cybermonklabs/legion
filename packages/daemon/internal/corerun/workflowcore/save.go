@@ -19,9 +19,10 @@ import (
 // plan row, with its counts of returns, its passed and joined heads, what its step waits for and
 // the marks of the retro holds told; each attestation it kept, each mark of what the attestation
 // told, each receipt of a merger's completion, and each decision of a linked pull request it
-// changed; the issue's owed merger's completion and its movement; and, where a task moved or the
-// merger's completion was taken, the issue through the engine's one writer of an issue (WriteIssue),
-// which derives where the issue stands from its tasks.
+// changed; the issue's owed merger's completion and its movement; and, where a task moved, the
+// issue where its tasks put it with the status of the phase it entered (Engine.PutTaskStanding),
+// else, where the merger's completion was taken, the issue through the engine's one writer of an
+// issue (WriteIssue).
 //
 // A run is no write of Save's, nor is its end: the start that raises an entry writes its run (the
 // owe_task carrier), and the engine's settle of the fact ends the run a task left, with the end the
@@ -87,7 +88,14 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 			return err
 		}
 	}
-	if !moved && !completed {
+	if moved {
+		for _, task := range next.Tasks {
+			if before, _ := taskIn(was.Tasks, task.ID); task.At != before.At || task.State != before.State {
+				return c.flow.PutTaskStanding(ctx, tx, *issue, task.ID)
+			}
+		}
+	}
+	if !completed {
 		return nil
 	}
 	return c.flow.WriteIssue(ctx, tx, *issue)

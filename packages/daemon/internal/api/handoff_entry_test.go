@@ -28,11 +28,11 @@ import (
 // run cannot tell the two apart, since the issue never left run 1, and neither can the phase, which
 // is testing both times. The entry can: the tester's claim still serves the first task's, because
 // the machine refuses a second delivery while one is pending, while the phases row is already on
-// the second, raised in the transition's own transaction. The completion is refused
-// HANDOFF_STALE_ENTRY before any fact is applied, and the refusal sends the tester to the
-// new task's own work: that task's turn reports a handoff of its own, which is taken.
+// the second, raised in the transition's own transaction. The workflow core refuses the completion
+// HANDOFF_STALE_ENTRY with its key unspent, and the refusal sends the tester to the new task's own
+// work: that task's turn reports a handoff of its own, which is taken.
 func TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases(t *testing.T) {
-	h, engine, facts := newEntryHarness(t)
+	h, engine, _ := newEntryHarness(t)
 	ctx := context.Background()
 	h.recordIssue(record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208",
 		Project: testProject, Title: "LEGION-208", Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
@@ -82,8 +82,8 @@ func TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases(t *testing.T) {
 		t.Fatalf("the issue is on run %d, want 1: the run never moved, which is why it cannot refuse this completion", run)
 	}
 
-	// The old turn reports its completion. Refused, with nothing recorded, and the call made again
-	// naming the same record is refused the same way rather than answered ALREADY_RECORDED.
+	// The old turn reports its completion. Refused, with nothing recorded under its key, and the
+	// call made again is refused the same way rather than answered ALREADY_RECORDED.
 	firstRecord := tester.report("test", 1)
 	complete := func() string {
 		t.Helper()
@@ -96,9 +96,9 @@ func TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases(t *testing.T) {
 		fmt.Sprintf("LEGION-208 handed the tester phase testing again: this completion is of entry %d, which is 1 behind the entry %d the phase is on",
 			firstTesting, secondStart.Entry),
 		"nothing was recorded",
-		// The second entry's task is queued and no delivery has carried it to this claim, which
-		// is the state the daemon sends the row's own work in (workflow's SendOwedEntry).
-		"The task of the entry the phase is on is owed to this claim, and the daemon sends it by itself",
+		// The second entry's task is owed to this claim, which the workflow core queues in the
+		// refusal's own transaction (its owe_entry).
+		"The daemon has queued the task of the entry the phase is on to this claim",
 	} {
 		if !strings.Contains(message, want) {
 			t.Fatalf("the refusal is %q, want it to say %q", message, want)
@@ -114,20 +114,15 @@ func TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases(t *testing.T) {
 	if !strings.HasSuffix(message, ". "+intake.StaleEntryInstruction) {
 		t.Fatalf("the refusal is %q, want it to end with the instruction the legion tool's description carries, %q", message, intake.StaleEntryInstruction)
 	}
-	if !strings.Contains(message, "a handoff of its own") {
-		t.Fatalf("the refusal is %q, want it to tell the worker to complete the new task with a handoff of its own", message)
+	if !strings.Contains(message, "a report of its own") {
+		t.Fatalf("the refusal is %q, want it to tell the worker to complete the new task with a report of its own", message)
 	}
 	if strings.Contains(message, "at the same commit") {
 		t.Fatalf("the refusal is %q, want it never to offer this completion's commit again: the new entry's work is its own", message)
 	}
 	complete()
 	if got := recordedCompletions(t, h, claim.RoleTester); got != before {
-		t.Fatalf("the refused completions left %d recorded tester completions, want the %d there were: a refusal before the fact records nothing", got, before)
-	}
-	for _, fact := range facts.recorded() {
-		if completed, ok := fact.(intake.HandoffComplete); ok && completed.Role == claim.RoleTester {
-			t.Fatalf("the workflow saw the tester's completion %#v, want the route to have refused it", completed)
-		}
+		t.Fatalf("the refused completions left %d recorded tester completions, want the %d there were: the core's refusal of a stale entry spends no key", got, before)
 	}
 	assertIssuePhase(t, h, phase.Testing)
 
@@ -141,23 +136,17 @@ func TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases(t *testing.T) {
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass on the fix", Verdict: "pass",
 		Report: tester.report("test", 2)}))
 	assertIssuePhase(t, h, phase.Reviewing)
-	testers := 0
-	for _, fact := range facts.recorded() {
-		if completed, ok := fact.(intake.HandoffComplete); ok && completed.Role == claim.RoleTester {
-			testers++
-		}
-	}
-	if testers != 1 {
-		t.Fatalf("the workflow saw %d tester completions, want the one the new entry reported", testers)
+	if got := recordedCompletions(t, h, claim.RoleTester); got != before+1 {
+		t.Fatalf("%d tester completions are recorded, want the %d there were and the one the new entry reported", got, before)
 	}
 }
 
 // The second entry's task is delivered to the claim and the worker has not acknowledged it: it
 // still serves the entry its last confirmed task carried, and reports that entry's completion in
-// a turn of its own. The refusal is the same one, and it names the task waiting on the claim
-// rather than telling the worker to wait for one.
+// a turn of its own. The workflow core refuses it as of the entry behind, and records nothing
+// under its key.
 func TestACompletionIsRefusedWhileTheNextEntrysTaskWaitsUnconfirmed(t *testing.T) {
-	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+	h, _, _ := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	seedEntry(t, h, "LEGION-208", claim.RoleTester, 1)
 	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
@@ -184,8 +173,6 @@ func TestACompletionIsRefusedWhileTheNextEntrysTaskWaitsUnconfirmed(t *testing.T
 	for _, want := range []string{
 		"LEGION-208 handed the tester phase testing again: this completion is of entry 1, which is 1 behind the entry 2 the phase is on",
 		"nothing was recorded",
-		"your turn began before the daemon's task for entry 2 (outbox:78) reached this session",
-		"complete it with a handoff of its own, never this completion's record, commit or verdict",
 	} {
 		if !strings.Contains(message, want) {
 			t.Fatalf("the refusal = %q, want it to say %q", message, want)
@@ -194,8 +181,8 @@ func TestACompletionIsRefusedWhileTheNextEntrysTaskWaitsUnconfirmed(t *testing.T
 	if !strings.HasSuffix(message, ". "+intake.StaleEntryInstruction) {
 		t.Fatalf("the refusal = %q, want it to end with the instruction the legion tool's description carries, %q", message, intake.StaleEntryInstruction)
 	}
-	if recorded := facts.recorded(); len(recorded) != 0 {
-		t.Fatalf("the refused completion reached the workflow as %+v, want no fact", recorded)
+	if got := recordedCompletions(t, h, claim.RoleTester); got != 0 {
+		t.Fatalf("%d tester completions are recorded after the refusal, want none", got)
 	}
 }
 
@@ -286,8 +273,7 @@ func TestACompletionIsHeldToItsEntryOnlyWhenBothSidesNameOne(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			github := newHandoffGitHub(t)
-			h, facts := newHandoffHarness(t, github, nil, nil)
+			h, _, _ := newEntryHarness(t)
 			seedIssueAt(t, h, "LEGION-208", phase.Testing)
 			if tc.row != 0 {
 				seedEntry(t, h, "LEGION-208", claim.RoleTester, tc.row)
@@ -305,8 +291,8 @@ func TestACompletionIsHeldToItsEntryOnlyWhenBothSidesNameOne(t *testing.T) {
 						t.Fatalf("the refusal = %q, want it to say %q", message, want)
 					}
 				}
-				if got := facts.recorded(); len(got) != 0 {
-					t.Fatalf("facts after the refusal = %#v, want none applied", got)
+				if got := recordedCompletions(t, h, claim.RoleTester); got != 0 {
+					t.Fatalf("%d tester completions are recorded after the refusal, want none", got)
 				}
 				return
 			}
@@ -437,7 +423,7 @@ func TestABehindCompletionAtTheRecordedHeadIsTaken(t *testing.T) {
 // is recorded. Its control is TestABehindCompletionAtTheRecordedHeadIsTaken, the same completion
 // at the same head whose current entry a forward move raised.
 func TestABehindCompletionWhoseEntryAMoveBackRaisedIsRefused(t *testing.T) {
-	h, _, facts := newEntryHarness(t)
+	h, _, _ := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	seedPullRequest(t, h, "LEGION-208", headSHA)
 	seedMovedBackEntry(t, h, "LEGION-208", claim.RoleTester, 2)
@@ -457,11 +443,8 @@ func TestABehindCompletionWhoseEntryAMoveBackRaisedIsRefused(t *testing.T) {
 		}
 	}
 	assertIssuePhase(t, h, phase.Testing)
-	if got := facts.recorded(); len(got) != 0 {
-		t.Fatalf("facts after the refusal = %#v, want none applied: the issue stays in the phase the move back put it in", got)
-	}
 	if got := recordedCompletions(t, h, claim.RoleTester); got != 0 {
-		t.Fatalf("%d tester completions are recorded, want none: a refusal before the fact records nothing", got)
+		t.Fatalf("%d tester completions are recorded, want none: the core's refusal of a behind entry spends no key", got)
 	}
 }
 
@@ -488,7 +471,7 @@ func TestABehindCompletionAwayFromTheRecordedHeadIsRefused(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+			h, _, _ := newEntryHarness(t)
 			seedIssueAt(t, h, "LEGION-208", phase.Testing)
 			seedPullRequest(t, h, "LEGION-208", headSHA)
 			seedEntry(t, h, "LEGION-208", claim.RoleTester, 2)
@@ -506,11 +489,8 @@ func TestABehindCompletionAwayFromTheRecordedHeadIsRefused(t *testing.T) {
 					t.Fatalf("the refusal = %q, want it to say %q", message, want)
 				}
 			}
-			if got := facts.recorded(); len(got) != 0 {
-				t.Fatalf("facts after the refusal = %#v, want none applied", got)
-			}
 			if got := recordedCompletions(t, h, claim.RoleTester); got != 0 {
-				t.Fatalf("%d tester completions are recorded, want none: a refusal before the fact records nothing", got)
+				t.Fatalf("%d tester completions are recorded, want none: the core's refusal of a behind entry spends no key", got)
 			}
 		})
 	}
@@ -532,7 +512,7 @@ func TestABehindCompletionOfAPhaseWithNoRecordIsRefused(t *testing.T) {
 		{name: "merging", at: phase.Merging, role: claim.RoleMerger},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+			h, _, _ := newEntryHarness(t)
 			seedIssueAt(t, h, "LEGION-208", tc.at)
 			seedPullRequest(t, h, "LEGION-208", headSHA)
 			seedEntry(t, h, "LEGION-208", tc.role, 2)
@@ -550,8 +530,8 @@ func TestABehindCompletionOfAPhaseWithNoRecordIsRefused(t *testing.T) {
 					t.Fatalf("the refusal = %q, want it to say %q", message, want)
 				}
 			}
-			if got := facts.recorded(); len(got) != 0 {
-				t.Fatalf("facts after the refusal = %#v, want none applied", got)
+			if got := recordedCompletions(t, h, tc.role); got != 0 {
+				t.Fatalf("%d %s completions are recorded, want none: the core's refusal of a behind entry spends no key", got, tc.role)
 			}
 		})
 	}
@@ -634,15 +614,13 @@ func TestARepeatOfAnAcceptedBehindCompletionIsAnsweredAsARepeat(t *testing.T) {
 	assertIssuePhase(t, h, phase.Reviewing)
 }
 
-// The same answer holds for any further completion from that claim, not only a byte-for-byte
-// repeat. A level claim's further completion naming a newer record of the phase is answered
-// with HANDOFF_NOT_CURRENT_PHASE. A behind completion taken at the
-// recorded head leaves the claim serving the entry it was behind on, so a further completion that
-// names a newer record meets the entry fence in reviewing. It must not be answered
-// HANDOFF_STALE_ENTRY, which tells the worker the current entry's task is owed to it and the
-// daemon sends it: that task was dropped when the issue left testing, and the role's own answer
-// to the phase already stands.
-func TestAFurtherCompletionAfterATakenBehindCompletionIsAnsweredAsNoLongerTheRolesPhase(t *testing.T) {
+// A further completion from that claim, the same completion with another report, is answered as
+// the contract answers any completion sent again changed: HANDOFF_RETRY_CHANGED, since its key
+// names the phase it is of and the entry its claim serves, which the taken one named. It must not
+// be answered HANDOFF_STALE_ENTRY, which tells the worker the current entry's task is owed to it
+// and the daemon sends it: that task was dropped when the issue left testing, and the role's own
+// answer to the phase already stands.
+func TestAFurtherCompletionAfterATakenBehindCompletionIsAnsweredAsChanged(t *testing.T) {
 	h, _, _ := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	seedPullRequest(t, h, "LEGION-208", headSHA)
@@ -654,22 +632,17 @@ func TestAFurtherCompletionAfterATakenBehindCompletionIsAnsweredAsNoLongerTheRol
 	assertIssuePhase(t, h, phase.Reviewing)
 
 	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass, record corrected", Verdict: "pass",
-		Commit: headSHA, Report: tester.report("test", 2)}), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE")
-	if strings.Contains(message, "owed to this claim") {
+		Commit: headSHA, Report: tester.report("test", 2)}), http.StatusConflict, "HANDOFF_RETRY_CHANGED")
+	if strings.Contains(message, "owed to this claim") || strings.Contains(message, "queued the task") {
 		t.Fatalf("the refusal = %q, want no task named as owed: the issue has left testing and the tester's answer stands", message)
 	}
 	assertIssuePhase(t, h, phase.Reviewing)
 }
 
-// R2: a root architect's completion at admitted is answered as it was while no role was named for
-// that phase, though admitted is now the architect's and its row carries an entry there. Behind
-// that entry the entry fence answers HANDOFF_NOT_CURRENT_PHASE, as it answers any role at a phase
-// it does not work (intake.EntryFence's guard for admitted). Level with it the completion goes on
-// to the workflow, which refuses the architect before it reads the phase the completion is of
-// (record.Run.Phase of its claim's run, where the architect runs no run at admitted, so the route takes the
-// phase its task stands in). The control is the same behind completion at accepting, which the
-// architect worked before this change too: there the fence reads on and refuses it for its
-// entry. Every one of them leaves the issue where it stood and the row on its entry.
+// A root architect's completion is refused ACCEPTANCE_IS_SIGN_OFF, whatever entry its claim
+// serves: the workflow core refuses the architect's completion before it reads an entry
+// (its rule 4), so no completion of the architect owes it an entry's task. Each leaves the issue
+// where it stood and the row on its entry.
 func TestArchitectUnchangedByItsCompletionAtAdmitted(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -678,9 +651,9 @@ func TestArchitectUnchangedByItsCompletionAtAdmitted(t *testing.T) {
 		served int64
 		code   string
 	}{
-		{name: "behind its entry at admitted", at: phase.Admitted, served: 1, code: "HANDOFF_NOT_CURRENT_PHASE"},
+		{name: "behind its entry at admitted", at: phase.Admitted, served: 1, code: "ACCEPTANCE_IS_SIGN_OFF"},
 		{name: "level with its entry at admitted", at: phase.Admitted, served: 2, code: "ACCEPTANCE_IS_SIGN_OFF"},
-		{name: "the control, behind its entry at accepting", at: phase.Accepting, served: 1, code: intake.StaleEntryCode},
+		{name: "behind its entry at accepting", at: phase.Accepting, served: 1, code: "ACCEPTANCE_IS_SIGN_OFF"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, _, _ := newEntryHarness(t)

@@ -3284,7 +3284,7 @@ func (r *outbox) hookPrompt(ctx context.Context, row record.OutboxRow, payload r
 // one for the review round cap to each agent of the task (workflow's capAgents), for the head of an
 // input task to an implementation task that reads it (workflow's tellInputHead), and for a rejected
 // review to its reviewer or to the implementation tasks it failed (workflow's
-// clarifyAttestationFailure and deliverLateAttestationReport). Each asks that agent for work or
+// clarifyAttestationFailure, and the workflow core's late review report). Each asks that agent for work or
 // tells it what its work reads, so it must reach the agent: it publishes with keep and names no
 // source session, through the flow every kept role message takes (publishKeptToRole, which says
 // what each answer does to the row). A role whose pod an idle release took is woken, and the
