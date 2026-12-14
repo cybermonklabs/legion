@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -406,7 +407,10 @@ func (c *Cluster) AwaitInterest(t testing.TB, subject string) {
 // subscription there over its routes, as AwaitInterest says of the global account. A subscription
 // that crosses a stream import counts in the exporting account too, where nats-server keeps a
 // shadow of it that the member's routes carry, so a publish in the exporting account reaches it
-// once every member holds that interest.
+// once every member holds that interest. A subject another subscription already reaches holds
+// that interest before the one the caller waits for, as every subject of a stream does from its
+// stream's own subscription: AwaitAccountSubscriptionsAbove waits for a new subscription of such a
+// subject.
 func (c *Cluster) AwaitAccountInterest(t testing.TB, account, subject string) {
 	t.Helper()
 	for i, server := range c.Servers {
@@ -426,6 +430,101 @@ func (c *Cluster) AwaitAccountInterest(t testing.TB, account, subject string) {
 			return fmt.Sprintf("interest %t", interest), interest
 		})
 	}
+}
+
+// AccountSubscriptions is, by member index, how many subscriptions each member holds in account
+// that a message published there on subject, a literal subject, reaches: its own clients' and
+// those its routes carry from the other members; -1 for a member that is not running.
+// Account.Interest is no such count: it stops at the first `>` subscription it meets (nats-server
+// v2.15.1 matchLevelForAny, server/sublist.go:803-817), so under a stream's own subscription of
+// notifications.team.> it never counts one of notifications.team.beta.
+func (c *Cluster) AccountSubscriptions(t testing.TB, account, subject string) []int {
+	t.Helper()
+	counts := make([]int, len(c.Servers))
+	for i, server := range c.Servers {
+		counts[i] = -1
+		srv := server.natsServer()
+		if srv == nil {
+			continue
+		}
+		count, err := accountSubscriptions(srv, account, subject)
+		if err != nil {
+			t.Fatalf("read the subscriptions of member %s in account %s that %s reaches: %v", c.Name(i), account, subject, err)
+		}
+		counts[i] = count
+	}
+	return counts
+}
+
+// AwaitAccountSubscriptionsAbove waits until every running member holds more subscriptions in
+// account that a message on subject reaches than before names for it: before is
+// AccountSubscriptions read before the caller made the subscription it waits for, each member
+// until the end of a wait on a server's own fact (testDeadline). It is AwaitAccountInterest for a
+// subject other subscriptions already reach. A member sends its routes a subscription of one
+// subject in one account only as the first of that subject there (nats-server v2.15.1
+// updateRouteSubscriptionMap, server/route.go:2603-2627), so the caller's must be the first of its
+// subject on its member; and a subscription that another client makes or ends on a subject
+// reaching subject meanwhile, a stream's that moves with its leader among them, moves the counts
+// too.
+func (c *Cluster) AwaitAccountSubscriptionsAbove(t testing.TB, account, subject string, before []int) {
+	t.Helper()
+	for i, server := range c.Servers {
+		if !server.running() {
+			continue
+		}
+		if before[i] < 0 {
+			t.Fatalf("member %s was not running when its subscriptions in account %s that %s reaches were read", c.Name(i), account, subject)
+		}
+		until(t, boundOf(t), fmt.Sprintf("member %s to hold more than %d subscriptions in account %s that %s reaches", c.Name(i), before[i], account, subject), func() (string, bool) {
+			srv := server.natsServer()
+			if srv == nil {
+				return "the member is stopped", false
+			}
+			count, err := accountSubscriptions(srv, account, subject)
+			if err != nil {
+				return err.Error(), false
+			}
+			return fmt.Sprintf("%d subscriptions", count), count > before[i]
+		})
+	}
+}
+
+// accountSubscriptions is how many subscriptions srv holds in account that a message published
+// there on subject reaches: those of its own clients, which Subsz tests against subject, and those
+// its routes carry, which Routez lists with their subjects (routedAccount).
+func accountSubscriptions(srv *natsserver.Server, account, subject string) (int, error) {
+	local, err := srv.Subsz(&natsserver.SubszOptions{Subscriptions: true, Account: account, Test: subject})
+	if err != nil {
+		return 0, err
+	}
+	routes, err := srv.Routez(&natsserver.RoutezOptions{SubscriptionsDetail: true})
+	if err != nil {
+		return 0, err
+	}
+	count := local.Total
+	for _, route := range routes.Routes {
+		for _, sub := range route.SubsDetail {
+			if routedAccount(route, sub) == account && natsserver.SubjectMatchesFilter(subject, sub.Subject) {
+				count++
+			}
+		}
+	}
+	return count, nil
+}
+
+// routedAccount is the account of sub, a subscription route carries: the route's own account for a
+// route pinned to one, else the field before the subject in sub's sid, which a pooled route's
+// subscription takes from its protocol line, "R <account> <subject>" (nats-server v2.15.1
+// processRemoteSub, server/route.go:1611-1634).
+func routedAccount(route *natsserver.RouteInfo, sub natsserver.SubDetail) string {
+	if route.Account != "" {
+		return route.Account
+	}
+	fields := strings.Fields(sub.Sid)
+	if i := slices.Index(fields, sub.Subject); i > 0 {
+		return fields[i-1]
+	}
+	return ""
 }
 
 // awaitMeta is AwaitReady's wait for the meta group, until testDeadline (until), read once as it
