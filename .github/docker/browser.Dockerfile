@@ -56,9 +56,9 @@ ARG PGDG_KEY_SHA256
 # Use the final stage's 120 s key and index bounds, and its 300 s package bound.
 # The local checksum check remains outside the retry.
 # hadolint ignore=DL3008
-RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)|^E: Failed to fetch [^ ]*/pool/[^ ]+ +(401|403|404|410) |^E: Failed to fetch [^ ]*/InRelease +(401|403|410) |URI%20Failure(%0a.*)?%0aURI:%20[^%]*/Release(%0a.*)?%0aFailReason:%20HttpError(401|403|404|410)(%0a|$)|URI%20Failure(%0a.*)?%0aFailReason:%20HttpError(401|403|404|410)(%0a.*)?%0aURI:%20[^%]*/Release(%0a|$)'; \
+RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)|^E: Failed to fetch [^ ]+ +(401|403|404|410) |URI%20Failure(%0a.*)?%0aURI:%20[^%]*/Release(%0a.*)?%0aFailReason:%20HttpError(401|403|404|410)(%0a|$)|URI%20Failure(%0a.*)?%0aFailReason:%20HttpError(401|403|404|410)(%0a.*)?%0aURI:%20[^%]*/Release(%0a|$)'; \
   retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
-  cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
+  cat "$e" >&2; if [ -n "$permanent" ] && [ "$s" -ne 124 ] && [ "$s" -ne 137 ] && [ "$s" -ne 143 ] && grep -Eiq -e "$permanent" "$e" && ! grep -Eiq -e 'Transient-Failure:%20true|FailReason:%20HttpError(5[0-9][0-9]|408|429)(%0a|$)|^E: Failed to fetch [^ ]+ +(5[0-9][0-9]|408|429|Could not |Connection |Temporary failure|Unable to connect)|Hash Sum mismatch|File has unexpected size' "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
   [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
@@ -74,7 +74,7 @@ RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)
     echo 'deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main' \
       > /etc/apt/sources.list.d/pgdg.list; \
     retry 120 "apt-get update" apt-get update -o APT::Update::Error-Mode=any -o Debug::pkgAcquire::Worker=1; \
-    retry 300 "apt-get install" apt-get install -y --no-install-recommends build-essential postgresql-server-dev-18; \
+    retry 300 "apt-get install" apt-get install -y --no-install-recommends -o Debug::pkgAcquire::Worker=1 build-essential postgresql-server-dev-18; \
     rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src/pg_textsearch
@@ -84,7 +84,7 @@ WORKDIR /src/pg_textsearch
 # Checkout and compilation stay outside the retry.
 RUN permanent='^fatal: repository [^ ]+ not found$|^fatal: unable to access [^ ]+: The requested URL returned error: (401|403|404|410)$|^fatal: (Authentication failed for|could not read (Username|Password) for) |^fatal: remote error: upload-pack: not our ref [0-9a-f]+$'; \
   retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
-  cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
+  cat "$e" >&2; if [ -n "$permanent" ] && [ "$s" -ne 124 ] && [ "$s" -ne 137 ] && [ "$s" -ne 143 ] && grep -Eiq -e "$permanent" "$e" && ! grep -Eiq -e 'Transient-Failure:%20true|FailReason:%20HttpError(5[0-9][0-9]|408|429)(%0a|$)|^E: Failed to fetch [^ ]+ +(5[0-9][0-9]|408|429|Could not |Connection |Temporary failure|Unable to connect)|Hash Sum mismatch|File has unexpected size' "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
   [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
@@ -142,14 +142,14 @@ ARG RUNNER_UID=1001
 # for the signing key, one small file, and for the index read, 300 s for the package set, and the
 # index read carries apt's error-mode option, so a failed index fails the attempt rather than
 # warning past it. Its `permanent` pattern holds curl's and apt-get's answers no retry changes, so
-# a 404 of the key or of a package ends the RUN at that attempt. The index read carries
-# `-o Debug::pkgAcquire::Worker=1`, whose failure line for a Release file holds its status
+# a 404 of the key or of a package ends the RUN at that attempt. Both apt calls carry
+# `-o Debug::pkgAcquire::Worker=1`, whose line for each failed URL holds its status
 # (worker.Dockerfile's paragraph on apt-get update says why). The key's
 # URL and the repository's are each set once and both fetched and named from that one variable,
 # so a fetch that exhausts its attempts names what it failed on.
-RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)|^E: Failed to fetch [^ ]*/pool/[^ ]+ +(401|403|404|410) |^E: Failed to fetch [^ ]*/InRelease +(401|403|410) |URI%20Failure(%0a.*)?%0aURI:%20[^%]*/Release(%0a.*)?%0aFailReason:%20HttpError(401|403|404|410)(%0a|$)|URI%20Failure(%0a.*)?%0aFailReason:%20HttpError(401|403|404|410)(%0a.*)?%0aURI:%20[^%]*/Release(%0a|$)'; \
+RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)|^E: Failed to fetch [^ ]+ +(401|403|404|410) |URI%20Failure(%0a.*)?%0aURI:%20[^%]*/Release(%0a.*)?%0aFailReason:%20HttpError(401|403|404|410)(%0a|$)|URI%20Failure(%0a.*)?%0aFailReason:%20HttpError(401|403|404|410)(%0a.*)?%0aURI:%20[^%]*/Release(%0a|$)'; \
   retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
-  cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
+  cat "$e" >&2; if [ -n "$permanent" ] && [ "$s" -ne 124 ] && [ "$s" -ne 137 ] && [ "$s" -ne 143 ] && grep -Eiq -e "$permanent" "$e" && ! grep -Eiq -e 'Transient-Failure:%20true|FailReason:%20HttpError(5[0-9][0-9]|408|429)(%0a|$)|^E: Failed to fetch [^ ]+ +(5[0-9][0-9]|408|429|Could not |Connection |Temporary failure|Unable to connect)|Hash Sum mismatch|File has unexpected size' "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
   [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
@@ -177,7 +177,7 @@ RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)
     retry 120 "apt-get update from the base's Ubuntu sources and $repo noble-pgdg" \
       apt-get update -o APT::Update::Error-Mode=any -o Debug::pkgAcquire::Worker=1; \
     retry 300 "apt-get install from the base's Ubuntu sources and $repo noble-pgdg" \
-      apt-get install -y --no-install-recommends \
+      apt-get install -y --no-install-recommends -o Debug::pkgAcquire::Worker=1 \
       "postgresql-${PG_MAJOR}" \
       "postgresql-client-${PG_MAJOR}" \
       "postgresql-${PG_MAJOR}-pgvector=0.8.7-2.pgdg24.04+1" \

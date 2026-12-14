@@ -206,8 +206,9 @@ jobs:
       # the other shell they run under, is Ubuntu's /bin/sh).
       # Both apt phases retry through .github/scripts/ci-retry.sh, in e2e.yaml's spelling; their
       # bounds, and why the index read carries `-o APT::Update::Error-Mode=any`: ci-budgets.md's
-      # Retries note. The index read carries `-o Debug::pkgAcquire::Worker=1`, whose failure line
-      # for a Release file holds its status (ci-retry.sh's apt piece says why).
+      # Retries note. Both apt calls carry `-o Debug::pkgAcquire::Worker=1`, whose line for each
+      # failed URL holds its status, since the runner's sources are a `mirror+file:` list
+      # (ci-retry.sh's apt piece says why).
       - name: Install zsh
         if: matrix.lane == 'harness'
         # Its own retry arithmetic, so an exhausted phase fails this step by name rather than
@@ -220,7 +221,7 @@ jobs:
           retry_fetch "apt's package lists" 95 -- \
             sudo timeout 90 apt-get update -o APT::Update::Error-Mode=any -o Debug::pkgAcquire::Worker=1 >&2
           retry_fetch "zsh" 125 -- \
-            sudo timeout 120 apt-get install -y --no-install-recommends -d zsh >&2
+            sudo timeout 120 apt-get install -y --no-install-recommends -o Debug::pkgAcquire::Worker=1 -d zsh >&2
           sudo apt-get install -y --no-install-recommends zsh
       # The harness rows that ci-job-dispatch-ui.yaml skips for want of a database repeat here,
       # as they run in a pod: e2e/__tests__/psql-session.test.ts, harness-stacks.test.ts's "psql

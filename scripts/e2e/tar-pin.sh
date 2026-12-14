@@ -66,7 +66,7 @@ transcript_to "$evidence/transcript.log"
 # seconds above it. The bounds are .github/workflows/e2e.yaml's for the same two apt phases
 # (90 s for the index read, 120 s for a package download; its apt step says how they were
 # measured), and the download (-d) is the half that retries: the unpack after it takes no network.
-# An index read carries `-o Debug::pkgAcquire::Worker=1`, whose failure line for a Release file
+# Each retried apt call carries `-o Debug::pkgAcquire::Worker=1`, whose line for each failed URL
 # holds its status on standard error, which retry_fetch classifies (.github/scripts/ci-retry.sh's
 # apt piece says why).
 # shellcheck source=.github/scripts/ci-retry.sh
@@ -223,12 +223,12 @@ pass
 
 begin ubuntu-tar
 retry_fetch "ubuntu 26.04's binutils" 125 -- \
-  docker exec -e DEBIAN_FRONTEND=noninteractive "$ubuntu" timeout 120 apt-get install -y --no-install-recommends -d binutils \
+  docker exec -e DEBIAN_FRONTEND=noninteractive "$ubuntu" timeout 120 apt-get install -y --no-install-recommends -o Debug::pkgAcquire::Worker=1 -d binutils \
   >> "$evidence/ubuntu-apt.log" 2>&1 || fail "the download of binutils failed in ubuntu 26.04; read ubuntu-apt.log"
 in_ubuntu apt-get install -y --no-install-recommends binutils >> "$evidence/ubuntu-apt.log" 2>&1 ||
   fail "apt-get install binutils failed in ubuntu 26.04; read ubuntu-apt.log"
 retry_fetch "ubuntu 26.04's upgrade of tar" 125 -- \
-  docker exec -e DEBIAN_FRONTEND=noninteractive "$ubuntu" timeout 120 apt-get install -y --only-upgrade -d tar \
+  docker exec -e DEBIAN_FRONTEND=noninteractive "$ubuntu" timeout 120 apt-get install -y --only-upgrade -o Debug::pkgAcquire::Worker=1 -d tar \
   >> "$evidence/ubuntu-apt.log" 2>&1 || fail "the download of tar's upgrade failed in ubuntu 26.04; read ubuntu-apt.log"
 in_ubuntu apt-get install -y --only-upgrade tar >> "$evidence/ubuntu-apt.log" 2>&1 ||
   fail "apt-get install --only-upgrade tar failed in ubuntu 26.04; read ubuntu-apt.log"
@@ -251,7 +251,7 @@ note "$(in_debian sh -c '. /etc/os-release && echo "$PRETTY_NAME"')"
   retry_fetch "debian trixie-slim's package lists" 95 -- \
     docker exec -e DEBIAN_FRONTEND=noninteractive "$debian" timeout 90 apt-get update --error-on=any -o Debug::pkgAcquire::Worker=1 &&
     retry_fetch "debian trixie-slim's upgrade of tar" 125 -- \
-      docker exec -e DEBIAN_FRONTEND=noninteractive "$debian" timeout 120 apt-get install -y --only-upgrade -d tar &&
+      docker exec -e DEBIAN_FRONTEND=noninteractive "$debian" timeout 120 apt-get install -y --only-upgrade -o Debug::pkgAcquire::Worker=1 -d tar &&
     in_debian apt-get install -y --only-upgrade tar
 } > "$evidence/debian-apt.log" 2>&1 || {
   indent "$evidence/debian-apt.log"
