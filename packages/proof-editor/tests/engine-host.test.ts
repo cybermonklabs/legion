@@ -171,15 +171,14 @@ test("a write's block of a nested list item's paragraph begins after its marker"
   const keeping = await createHeadlessProof({ blockSchema: serverBlockSchema, blockId: null });
   const doc = keeping.parseMarkdown("- outer\n\n  - inner é\n  - [ ] task\n\n> quoted\n");
   const { markdown, blocks } = answered(host.call({ op: "write", doc: doc.toJSON() }), "markdown");
-  // The writer writes a bullet list with `*`.
-  expect(markdown).toBe("* outer\n\n  * inner é\n  * [ ] task\n\n> quoted\n");
+  expect(markdown).toBe("- outer\n\n  - inner é\n  - [ ] task\n\n> quoted\n");
   expect(markdown).toBe(keeping.serializeMarkdown(doc));
   // The list, its item, the item's paragraph, the sublist, its two items and their paragraphs.
   const inner = spanAt(blocks, [0, 0, 1, 0, 0]);
-  expect(inner?.from).toBe(Buffer.byteLength("* outer\n\n  * "));
+  expect(inner?.from).toBe(Buffer.byteLength("- outer\n\n  - "));
   expect(cut(markdown, inner)).toBe("inner é");
-  expect(cut(markdown, spanAt(blocks, [0, 0, 1, 0]))).toBe("* inner é");
-  expect(cut(markdown, spanAt(blocks, [0, 0, 1]))).toBe("* inner é\n  * [ ] task");
+  expect(cut(markdown, spanAt(blocks, [0, 0, 1, 0]))).toBe("- inner é");
+  expect(cut(markdown, spanAt(blocks, [0, 0, 1]))).toBe("- inner é\n  - [ ] task");
   expect(cut(markdown, spanAt(blocks, [0, 0, 1, 1, 0]))).toBe("task");
   expect(cut(markdown, spanAt(blocks, [1]))).toBe("> quoted");
   expect(cut(markdown, spanAt(blocks, [1, 0]))).toBe("quoted");
@@ -252,12 +251,10 @@ test("a write's blocks of a footnote definition opened on the line after its lab
   const host = createEngineHost(serverBlockSchema);
   await host.ready;
   const keeping = await createHeadlessProof({ blockSchema: serverBlockSchema, blockId: null });
-  // A spread item whose only block is a footnote definition: the definition's paragraph is
-  // written on the line after its label, so that line spreads the item, and the item's empty
-  // first paragraph leaves its marker alone on its line (./empty-list-paragraph.ts).
+  // The line after the definition's label spreads an item that writes only that definition.
   const doc = keeping.parseMarkdown("Text[^a].\n\n* [^a]:\n      a\n");
   const { markdown, blocks } = answered(host.call({ op: "write", doc: doc.toJSON() }), "markdown");
-  expect(markdown).toBe("Text[^a].\n\n*\n  [^a]:\n      a\n");
+  expect(markdown).toBe("Text[^a].\n\n- [^a]:\n      a\n");
   expect(cut(markdown, spanAt(blocks, [1, 0, 1]))).toBe("[^a]:\n      a");
   expect(cut(markdown, spanAt(blocks, [1, 0, 1, 0]))).toBe("a");
 });
@@ -506,7 +503,7 @@ test("empty paragraphs between same-kind lists drop with stable separate-list re
         );
         expect(again.markdown).toBe(markdown);
         if (container === "doc")
-          expect(markdown).toBe(type === "bullet_list" ? "* a\n\n- b\n" : "1. a\n\n1) b\n");
+          expect(markdown).toBe(type === "bullet_list" ? "- a\n\n* b\n" : "1. a\n\n1) b\n");
       }
     }
   }

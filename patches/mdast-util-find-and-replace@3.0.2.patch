@@ -1,8 +1,8 @@
 diff --git a/lib/index.js b/lib/index.js
-index af84ba60dd09bee196f7271555bd5ea70e870cf6..e32082a85f720b34257db8431273f5632c0500ec 100644
+index af84ba60dd09bee196f7271555bd5ea70e870cf6..52cd0e7d7b84855e166e274c9660742d6922f366 100644
 --- a/lib/index.js
 +++ b/lib/index.js
-@@ -80,11 +80,64 @@ export function findAndReplace(tree, list, options) {
+@@ -80,11 +80,66 @@ export function findAndReplace(tree, list, options) {
    const ignored = convert(settings.ignore || [])
    const pairs = toPairs(list)
    let pairIndex = -1
@@ -35,6 +35,8 @@ index af84ba60dd09bee196f7271555bd5ea70e870cf6..e32082a85f720b34257db8431273f563
 +   *   Its first place in the list, or `-1`.
 +   */
 +  function placeOf(siblings, node) {
++    if (siblings.length === 1) return siblings[0] === node ? 0 : -1
++
 +    let known = places.get(siblings)
 +
 +    if (!known) {
@@ -67,7 +69,7 @@ index af84ba60dd09bee196f7271555bd5ea70e870cf6..e32082a85f720b34257db8431273f563
    /** @type {BuildVisitor<Root, 'text'>} */
    function visitor(node, parents) {
      let index = -1
-@@ -99,7 +152,7 @@ export function findAndReplace(tree, list, options) {
+@@ -99,7 +154,7 @@ export function findAndReplace(tree, list, options) {
        if (
          ignored(
            parent,
@@ -76,7 +78,7 @@ index af84ba60dd09bee196f7271555bd5ea70e870cf6..e32082a85f720b34257db8431273f563
            grandparent
          )
        ) {
-@@ -131,7 +184,7 @@ export function findAndReplace(tree, list, options) {
+@@ -131,7 +186,7 @@ export function findAndReplace(tree, list, options) {
      let start = 0
      /** @type {Array<Nodes>} */
      const siblings = parent.children
@@ -85,7 +87,7 @@ index af84ba60dd09bee196f7271555bd5ea70e870cf6..e32082a85f720b34257db8431273f563
      let change = false
      /** @type {Array<PhrasingContent>} */
      let nodes = []
-@@ -190,7 +243,25 @@ export function findAndReplace(tree, list, options) {
+@@ -190,7 +245,25 @@ export function findAndReplace(tree, list, options) {
          nodes.push({type: 'text', value: node.value.slice(start)})
        }
  

@@ -7,6 +7,7 @@ export const packages = [
     sources: [
       { file: "lib/initialize/document.js", marker: "lazyScanFrom" },
       { file: "lib/initialize/document.js", marker: "elementCount" },
+      { file: "lib/initialize/document.js", marker: "blankListContinue" },
       { file: "lib/initialize/text.js", marker: "elementCount" },
       { file: "lib/initialize/text.js", marker: "elementGuard" },
       { file: "lib/create-tokenizer.js", marker: "lastFinishedChunks" },
@@ -81,6 +82,7 @@ export const packages = [
     sources: [
       { file: "lib/index.js", marker: "function prepareList(events, start, length, insertions)" },
       { file: "lib/index.js", marker: "inlineNestingCap" },
+      { file: "lib/index.js", marker: "events = []" },
     ],
   },
   {
@@ -92,7 +94,12 @@ export const packages = [
     sources: [
       { file: "lib/index.js", marker: "function placeOf(siblings, node)" },
       { file: "lib/index.js", marker: "parent.children.push(nodes[i])" },
+      { file: "lib/index.js", marker: "siblings.length === 1" },
     ],
+  },
+  {
+    name: "unist-util-visit-parents",
+    sources: [{ file: "lib/index.js", marker: "visitNode(tree, undefined, [])" }],
   },
   {
     name: "remark-inline-links",
@@ -125,7 +132,8 @@ export function locate(from: string): Tree {
   resolve("micromark-extension-gfm-strikethrough", gfm);
   const mdastGfm = resolve("mdast-util-gfm", remarkGfm);
   const autolinkLiteral = resolve("mdast-util-gfm-autolink-literal", mdastGfm);
-  resolve("mdast-util-find-and-replace", autolinkLiteral);
+  const findAndReplace = resolve("mdast-util-find-and-replace", autolinkLiteral);
+  resolve("unist-util-visit-parents", findAndReplace);
   resolve("remark-inline-links", from);
   resolve("mdast-util-to-markdown", from);
   return at;

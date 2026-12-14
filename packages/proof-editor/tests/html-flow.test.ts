@@ -122,9 +122,8 @@ const documentLevel: Case[] = [
 ];
 
 /**
- * A container holding nothing but a block of HTML keeps both: the container, which Milkdown used
- * to drop with it, and the block's text. A bullet list writes back with remark-stringify's `*`
- * marker, as every bullet list in this package does, and a typed block with its minted id.
+ * A container holding nothing but a block of HTML keeps both the container and the block's text.
+ * A typed block writes its minted id.
  */
 const containers: Case[] = [
   ["a block quote", "> <div>\n", `doc[blockquote[${htmlParagraph("<div>")}]]`, "> <div>\n"],
@@ -132,7 +131,7 @@ const containers: Case[] = [
     "a list item",
     "- <div>\n",
     `doc[bullet_list[list_item[${htmlParagraph("<div>")}]]]`,
-    "* <div>\n",
+    "- <div>\n",
   ],
   [
     "a footnote definition",
@@ -169,7 +168,7 @@ const lazy: Case[] = [
     "a list item keeps its text and its HTML",
     "- a\n<b>\n",
     'doc[bullet_list[list_item[paragraph["a ", html("<b>")]]]]',
-    "* a <b>\n",
+    "- a <b>\n",
   ],
   [
     "a footnote definition keeps its text and its HTML",

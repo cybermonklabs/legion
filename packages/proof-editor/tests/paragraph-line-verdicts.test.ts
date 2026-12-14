@@ -1,6 +1,10 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import remarkGfm from "remark-gfm";
+import remarkParse from "remark-parse";
+import { unified } from "unified";
 import { createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless.js";
+import { firstRefusedParagraphLine } from "../src/paragraph-lines.js";
 import { serverBlockSchema } from "./block-schema-fixture";
 
 /**
@@ -108,4 +112,152 @@ test("the strict reader's refusal names the line Go refuses", async () => {
         ];
   });
   expect(wrong).toEqual([]);
+});
+
+type ParagraphTree = Parameters<typeof firstRefusedParagraphLine>[0];
+
+function paragraphTree(markdown: string, depth = 0, start = 0): ParagraphTree {
+  let node: ParagraphTree = {
+    type: "paragraph",
+    position: { start: { offset: start }, end: { offset: markdown.length } },
+  };
+  for (let level = 0; level < depth; level++) {
+    node = { type: "containerDirective", children: [node] };
+  }
+  return { type: "root", children: [node] };
+}
+
+test("paragraph checks retain each line segment and unbound callback order", () => {
+  for (const newline of ["\n", "\r\n", "\r"]) {
+    for (const row of [
+      { lines: [""], expected: ["", ""] },
+      { lines: ["alpha", ""], expected: ["alpha", "alpha", "", ""] },
+      { lines: ["alpha", "", ""], expected: ["alpha", "alpha", "", "", "", ""] },
+      {
+        lines: ["alpha \t", " beta  ", "gamma\t"],
+        expected: ["alpha \t", "alpha \t", "beta  ", "beta  ", "gamma\t", "gamma"],
+      },
+      { lines: ["😀alpha", ""], expected: ["😀alpha", "😀alpha", "", ""] },
+    ]) {
+      const markdown = row.lines.join(newline);
+      const calls: [string, number][] = [];
+      const result = firstRefusedParagraphLine(
+        paragraphTree(markdown, 2),
+        markdown,
+        function (this: unknown, line, depth) {
+          expect(this).toBeUndefined();
+          calls.push([line, depth]);
+          return undefined;
+        }
+      );
+      expect(result).toBeUndefined();
+      expect(calls).toEqual(row.expected.map((line, index) => [line, index % 2 === 0 ? 2 : 0]));
+    }
+  }
+  const markdown = "\ufeffalpha\n";
+  const calls: string[] = [];
+  expect(
+    firstRefusedParagraphLine(paragraphTree(markdown, 0, 1), markdown, (line) => {
+      calls.push(line);
+      return undefined;
+    })
+  ).toBeUndefined();
+  expect(calls).toEqual(["alpha", "alpha", "", ""]);
+});
+
+test("paragraph line filters keep the first reading's refusal and normalization", () => {
+  const markdown = "reject\n  accept  ";
+  const calls: unknown[] = [];
+  const accepted = "r2";
+  const result = firstRefusedParagraphLine(
+    paragraphTree(markdown, 2),
+    markdown,
+    (line, depth) => {
+      calls.push([line, depth]);
+      return line === "reject" ? "r1" : line === "accept" ? accepted : undefined;
+    },
+    (reason) => {
+      calls.push(["counts", reason]);
+      return reason === accepted;
+    }
+  );
+  expect(result).toBe(`line 2: ${accepted}`);
+  expect(calls).toEqual([
+    ["reject", 2],
+    ["counts", "r1"],
+    ["accept  ", 2],
+    ["accept", 0],
+    ["counts", accepted],
+  ]);
+
+  const opening = ":::unit{#id}";
+  const source = `${opening} \t\nbody`;
+  const readings: [string, number][] = [];
+  expect(
+    firstRefusedParagraphLine(paragraphTree(source, 2), source, (line, depth) => {
+      readings.push([line, depth]);
+      return undefined;
+    })
+  ).toBeUndefined();
+  expect(readings).toEqual([
+    [opening, 2],
+    [`${opening} \t`, 0],
+    ["body", 2],
+    ["body", 0],
+  ]);
+});
+
+test("paragraph line callback errors propagate unchanged", () => {
+  const error = new Error("callback");
+  let thrown: unknown;
+  try {
+    firstRefusedParagraphLine(paragraphTree("x"), "x", () => {
+      throw error;
+    });
+  } catch (caught) {
+    thrown = caught;
+  }
+  expect(thrown).toBe(error);
+  thrown = undefined;
+  try {
+    firstRefusedParagraphLine(
+      paragraphTree("x"),
+      "x",
+      () => "r",
+      () => {
+        throw error;
+      }
+    );
+  } catch (caught) {
+    thrown = caught;
+  }
+  expect(thrown).toBe(error);
+});
+
+test("paragraph checks do not split a new array for each ordinary list item", () => {
+  const items = 2_048;
+  const markdown = "- x\n".repeat(items);
+  const tree = unified().use(remarkParse).use(remarkGfm).parse(markdown);
+  const split = String.prototype.split;
+  let splits = 0;
+  let judged = 0;
+  let result: string | undefined;
+  String.prototype.split = new Proxy(split, {
+    apply(target, receiver, args) {
+      splits++;
+      return Reflect.apply(target, receiver, args);
+    },
+  });
+  try {
+    result = firstRefusedParagraphLine(tree, markdown, () => {
+      judged++;
+      return undefined;
+    });
+  } finally {
+    String.prototype.split = split;
+  }
+  expect(result).toBeUndefined();
+  expect(judged).toBe(2 * items);
+  console.log(`PARAGRAPH_SPLITS items=${items} splits=${splits} judged=${judged}`);
+  expect(splits).toBeLessThan(items / 4);
 });

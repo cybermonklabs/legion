@@ -281,8 +281,8 @@ func TestListBoundaryPlacesContentBesideTheAnchoredItem(t *testing.T) {
 		after bool
 		want  string
 	}{
-		{after: true, want: "* a\n  * x\n  * z\n  * y\n* b\n"},
-		{after: false, want: "* a\n  * z\n  * x\n  * y\n* b\n"},
+		{after: true, want: "- a\n  - x\n  - z\n  - y\n- b\n"},
+		{after: false, want: "- a\n  - z\n  - x\n  - y\n- b\n"},
 	} {
 		position, err := listBoundary(doc, anchor, test.after)
 		if err != nil {
@@ -314,8 +314,8 @@ func TestListBoundaryOnTheListsOwnBlockTakesTheContentAsAnItem(t *testing.T) {
 		after bool
 		want  string
 	}{
-		{after: true, want: "* a\n* b\n* c\n"},
-		{after: false, want: "* c\n* a\n* b\n"},
+		{after: true, want: "- a\n- b\n- c\n"},
+		{after: false, want: "- c\n- a\n- b\n"},
 	} {
 		position, err := listBoundary(doc, target, test.after)
 		if err != nil {
@@ -426,7 +426,7 @@ func TestMoveBlockLandsWhereAnInsertAnchoredThereLands(t *testing.T) {
 		},
 		{
 			name: "after a list item's text", target: whole("one"), after: true,
-			old: "* one\n* two\n", new: "* one\n\n  Moved.\n* two\n",
+			old: "- one\n- two\n", new: "- one\n\n  Moved.\n- two\n",
 		},
 		{
 			name: "after a quote's paragraph", target: whole("Quoted."), after: true,

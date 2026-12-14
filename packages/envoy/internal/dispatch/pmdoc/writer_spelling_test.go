@@ -31,7 +31,7 @@ func TestTheWriterSpellsEveryTreeItReadsAsTheEngine(t *testing.T) {
 		{"in a heading", "# p \\~\\a*~* q\n", "# p \\~\\\\&#x61;*\\~* q\n"},
 		{"in a table cell", "| h |\n| --- |\n| p \\~\\a*~* q |\n", "| h                  |\n| ------------------ |\n| p \\~\\\\&#x61;*\\~* q |\n"},
 		{"an escaped bang before a link", "[\\![ ](u)\n", "\\[\\![ ](u)\n"},
-		{"a code block whose language holds a backtick", "- ~~~~`c`\n", "*\n  ```&#x60;c&#x60;\n  ```\n"},
+		{"a code block whose language holds a backtick", "- ~~~~`c`\n", "- ```&#x60;c&#x60;\n  ```\n"},
 		{"an asterisk after italic code", "_`c`_*![\n", "*`c`*\\*!\\[\n"},
 		{"an asterisk before italic code in a heading", "# _ \\**`c`*`c`\n", "# \\_ \\**`c`*`c`\n"},
 		{"italic around bold code that ends first", "***![\\![`c`**\\**\n", "***!\\[!\\[`c`**\\**\n"},
@@ -67,7 +67,7 @@ func TestTheWriterSpellsEveryTreeItReadsAsTheEngine(t *testing.T) {
 		// block's indent stays, one without them drops off its end - and the fencing spreads
 		// neither the list nor the item around the block (sjawhar/legion#2481). The second row
 		// ends in such a line with no line feed after it, which an API write can carry.
-		{"indented code blocks whose whitespace lines the engine keeps", "> -\n>       code\n>       \n>       note\n>       \n>   \n\nBetween.\n\n- a\n\n          x\n        \n- b\n\nAfter.\n\n          y\n        \n       \nEnd.\n", "> *\n>   ```\n>   code\n>\n>   note\n>   ```\n\nBetween.\n\n* a\n\n  ```\n      x\n    \n  ```\n* b\n\nAfter.\n\n```\n      y\n    \n   \n```\n\nEnd.\n"},
+		{"indented code blocks whose whitespace lines the engine keeps", "> -\n>       code\n>       \n>       note\n>       \n>   \n\nBetween.\n\n- a\n\n          x\n        \n- b\n\nAfter.\n\n          y\n        \n       \nEnd.\n", "> - ```\n>   code\n>\n>   note\n>   ```\n\nBetween.\n\n- a\n\n  ```\n      x\n    \n  ```\n- b\n\nAfter.\n\n```\n      y\n    \n   \n```\n\nEnd.\n"},
 		{"an indented code block ending in a whitespace line with no final line feed", "Before.\n\n    code\n    \n    ", "Before.\n\n```\ncode\n\n```\n"},
 		// A run pmdoc's own writer could spell only one segment at a time (noOneSpelling).
 		{"a run written in a spelling for each segment", noOneSpelling, "p \\~\\\\&#x61;*\\~* *x\\~*\U0001FFFE\n"},

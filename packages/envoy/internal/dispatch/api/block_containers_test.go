@@ -680,9 +680,8 @@ func TestTheReferenceTargetsReadDrawsAnUnplacedBlockAsItsDocumentsParseDoes(t *t
 	createReferenceAPIProject(t, handler, "TBU")
 	issue := createReferenceAPIIssue(t, handler, "TBU")
 	uploaded := uploadIssueDocument(t, handler, issue.Key, "unplaced-quoted-copies.md", document)
-	// The upload stores the engine's spelling of the list, each item's marker `*`, and every read
-	// below reads that document.
-	stored := "* " + strings.ReplaceAll(document[len("- "):], "\n- ", "\n* ")
+	// The stored list keeps every item's text and column.
+	stored := document
 	if version := versionText(t, database, uploaded.ID, 1); version != stored {
 		t.Fatalf("the document's version 1 stores %d bytes that are not the %d bytes of its writing", len(version), len(stored))
 	}

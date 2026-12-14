@@ -1,0 +1,128 @@
+diff --git a/lib/index.js b/lib/index.js
+index 713595d4bd8c45f10f87c428c84c49c312b9c9b3..ba969d87af89dec58357b4d832dc5035eb2fc499 100644
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -219,7 +219,6 @@
+  */
+ 
+ import {convert} from 'unist-util-is'
+-import {color} from 'unist-util-visit-parents/do-not-use-color'
+ 
+ /** @type {Readonly<ActionTuple>} */
+ const empty = []
+@@ -302,79 +301,58 @@ export function visitParents(tree, test, visitor, reverse) {
+   const is = convert(check)
+   const step = reverse ? -1 : 1
+ 
+-  factory(tree, undefined, [])()
++  visitNode(tree, undefined, [])
+ 
+   /**
++   * Per-node debug stack labels require a new function even where the visitor skips the node.
++   *
+    * @param {UnistNode} node
+    * @param {number | undefined} index
+    * @param {Array<UnistParent>} parents
++   * @returns {Readonly<ActionTuple>}
+    */
+-  function factory(node, index, parents) {
+-    const value = /** @type {Record<string, unknown>} */ (
+-      node && typeof node === 'object' ? node : {}
+-    )
+-
+-    if (typeof value.type === 'string') {
+-      const name =
+-        // `hast`
+-        typeof value.tagName === 'string'
+-          ? value.tagName
+-          : // `xast`
+-            typeof value.name === 'string'
+-            ? value.name
+-            : undefined
+-
+-      Object.defineProperty(visit, 'name', {
+-        value:
+-          'node (' + color(node.type + (name ? '<' + name + '>' : '')) + ')'
+-      })
+-    }
+-
+-    return visit
+-
+-    function visit() {
+-      /** @type {Readonly<ActionTuple>} */
+-      let result = empty
+-      /** @type {Readonly<ActionTuple>} */
+-      let subresult
+-      /** @type {number} */
+-      let offset
+-      /** @type {Array<UnistParent>} */
+-      let grandparents
+-
+-      if (!test || is(node, index, parents[parents.length - 1] || undefined)) {
+-        // @ts-expect-error: `visitor` is now a visitor.
+-        result = toResult(visitor(node, parents))
+-
+-        if (result[0] === EXIT) {
+-          return result
+-        }
++  function visitNode(node, index, parents) {
++    /** @type {Readonly<ActionTuple>} */
++    let result = empty
++    /** @type {Readonly<ActionTuple>} */
++    let subresult
++    /** @type {number} */
++    let offset
++    /** @type {Array<UnistParent>} */
++    let grandparents
++
++    if (!test || is(node, index, parents[parents.length - 1] || undefined)) {
++      // @ts-expect-error: `visitor` is now a visitor.
++      result = toResult(visitor(node, parents))
++
++      if (result[0] === EXIT) {
++        return result
+       }
++    }
+ 
+-      if ('children' in node && node.children) {
+-        const nodeAsParent = /** @type {UnistParent} */ (node)
+-
+-        if (nodeAsParent.children && result[0] !== SKIP) {
+-          offset = (reverse ? nodeAsParent.children.length : -1) + step
+-          grandparents = parents.concat(nodeAsParent)
++    if ('children' in node && node.children) {
++      const nodeAsParent = /** @type {UnistParent} */ (node)
+ 
+-          while (offset > -1 && offset < nodeAsParent.children.length) {
+-            const child = nodeAsParent.children[offset]
++      if (nodeAsParent.children && result[0] !== SKIP) {
++        offset = (reverse ? nodeAsParent.children.length : -1) + step
++        grandparents = parents.concat(nodeAsParent)
+ 
+-            subresult = factory(child, offset, grandparents)()
++        while (offset > -1 && offset < nodeAsParent.children.length) {
++          const child = nodeAsParent.children[offset]
+ 
+-            if (subresult[0] === EXIT) {
+-              return subresult
+-            }
++          subresult = visitNode(child, offset, grandparents)
+ 
+-            offset =
+-              typeof subresult[1] === 'number' ? subresult[1] : offset + step
++          if (subresult[0] === EXIT) {
++            return subresult
+           }
++
++          offset =
++            typeof subresult[1] === 'number' ? subresult[1] : offset + step
+         }
+       }
+-
+-      return result
+     }
++
++    return result
+   }
+ }
+ 

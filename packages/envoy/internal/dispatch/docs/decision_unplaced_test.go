@@ -232,7 +232,7 @@ func TestTheConversionMakesADecisionOfEachSectionItCannotPlaceUnderOneAsk(t *tes
 			asks: func(issue *restoreIssue) []string {
 				return []string{issue.answer(issue.spec, "q-store", "The seeded database.")}
 			},
-			words: []string{"The person ruled it in", "* The database holds every row.", "* No file holds one."},
+			words: []string{"The person ruled it in", "- The database holds every row.", "- No file holds one."},
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {

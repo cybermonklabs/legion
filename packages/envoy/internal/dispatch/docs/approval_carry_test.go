@@ -79,7 +79,7 @@ const (
 	ownDecided    = ownAnswered + ` selected="[&#x22;East&#x22;]" answer="The quiet one first."}` + "\n"
 	ownWithheld   = ownAnswered + "}\n"
 	ownBare       = `:::ask{#own urgency="low" multiple="false"}` + "\n"
-	ownBody       = "Which region goes first?\n\n* East: The quiet one.\n* West: The busy one.\n:::\n"
+	ownBody       = "Which region goes first?\n\n- East: The quiet one.\n- West: The busy one.\n:::\n"
 	openDirective = `:::ask{#open urgency="med" multiple="false" state="open"}` + "\n"
 	openBare      = `:::ask{#open urgency="med" multiple="false"}` + "\n"
 	openBody      = "How many regions take the first wave?\n:::\n"
@@ -374,11 +374,11 @@ func TestCarryVerdictOverTheApprovedAndTheNewVersion(t *testing.T) {
 func TestCarryVerdictCarriesTheApproversAnswersGivenSinceTheApproval(t *testing.T) {
 	t.Parallel()
 	const prose = "# Rollout\n\nThe service ships behind a flag.\n\n"
-	const waveBody = "How many regions take the first wave?\n\n* One: One region.\n* Two: Two regions.\n:::\n"
+	const waveBody = "How many regions take the first wave?\n\n- One: One region.\n- Two: Two regions.\n:::\n"
 	own := ownWithheld + ownBody
 	waveOpen := `:::ask{#wave urgency="med" multiple="false"}` + "\n" + waveBody
 	waveAnswered := `:::ask{#wave urgency="med" multiple="false" state="answered" answered_by="alice" answered_at="2026-10-03T10:00:00Z"}` + "\n" + waveBody
-	waveReworded := `:::ask{#wave urgency="med" multiple="false"}` + "\nHow many regions go first?\n\n* One: One region.\n* Two: Two regions.\n:::\n"
+	waveReworded := `:::ask{#wave urgency="med" multiple="false"}` + "\nHow many regions go first?\n\n- One: One region.\n- Two: Two regions.\n:::\n"
 	waveResolved := `:::ask{#wave urgency="med" multiple="false" state="resolved"}` + "\n" + waveBody
 	waveOpenInStep := `:::ask{#wave urgency="med" multiple="false" state="open"}` + "\n" + waveBody
 	approvers := map[string]bool{"wave": true}
