@@ -142,6 +142,26 @@ func TestEveryMootIsWithdrawnByASharedWord(t *testing.T) {
 	}
 }
 
+func TestEveryCloseHasAValidOutcomeForItsKind(t *testing.T) {
+	t.Parallel()
+	for _, c := range allSequences() {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			s := c.start
+			for i, st := range c.steps {
+				next, effects := Step(s, st.event)
+				for _, e := range effects {
+					if e.Kind == EffectClose && !core.ValidOutcome(e.Close.Kind, e.Close.Outcome) {
+						t.Errorf("event %d (%s) closed %s with invalid outcome %q for kind %q", i+1,
+							st.event.Kind, e.Close.Subject, e.Close.Outcome, e.Close.Kind)
+					}
+				}
+				s = next
+			}
+		})
+	}
+}
+
 // episodeOf names one obligation as the composed step's table keys it.
 func episodeOf(kind, subject string, episode int64) string {
 	return fmt.Sprintf("%s %s episode %d", kind, subject, episode)
@@ -367,7 +387,7 @@ func openNotice(id core.EffectID, subject string, episode int64) Effect {
 	return Effect{ID: id, Kind: EffectOpen, Open: core.Open{Kind: ObligationNotice, Subject: subject, Episode: episode, Owner: owner, WorkLimit: core.NoticeBound}}
 }
 
-func closeStep(id core.EffectID, subject string, episode int64, outcome string) Effect {
+func closeStep(id core.EffectID, subject string, episode int64, outcome core.Outcome) Effect {
 	return Effect{ID: id, Kind: EffectClose, Close: core.Close{Kind: ObligationStep, Subject: subject, Episode: episode, Outcome: outcome}}
 }
 
@@ -685,7 +705,7 @@ func sequences() []sequence {
 			steps: []step{
 				{NewReport(200, testerPass()), afterTesterPass(), reviewerOwed(1)},
 				{NewDelivered(250, 1), with(afterTesterPass(), func(s *State) { s.Owed = nil; s.LastEffect = 5 }),
-					[]Effect{closeStep(5, reviewerSubject, 1, OutcomeDelivered)}},
+					[]Effect{closeStep(5, reviewerSubject, 1, core.Delivered)}},
 			},
 		},
 		{
@@ -738,7 +758,7 @@ func sequences() []sequence {
 					s.Owed = []Owed{{Effect: 1, Claim: cTester, Task: "a", Place: 3, Role: Tester, Entry: 2}}
 					s.LastEffect = 5
 				}), []Effect{func() Effect { e := oweStale(4); e.Owe.Resent = true; return e }(), refuse(5, 409, "HANDOFF_STALE_ENTRY", staleWords)}},
-				{NewDelivered(350, 1), refused(staleTester(), 6), []Effect{closeStep(6, staleSubject, 1, OutcomeDelivered)}},
+				{NewDelivered(350, 1), refused(staleTester(), 6), []Effect{closeStep(6, staleSubject, 1, core.Delivered)}},
 				{NewReport(400, stale), with(staleTester(), func(s *State) {
 					s.Owed = []Owed{{Effect: 7, Claim: cTester, Task: "a", Place: 3, Role: Tester, Entry: 2}}
 					s.LastEffect = 9
@@ -949,7 +969,7 @@ func sequences() []sequence {
 				{NewRestart(250), afterTesterPass(), nil},
 				{NewReport(300, testerPass()), afterTesterPass(), nil},
 				{NewDelivered(350, 1), with(afterTesterPass(), func(s *State) { s.Owed = nil; s.LastEffect = 5 }),
-					[]Effect{closeStep(5, reviewerSubject, 1, OutcomeDelivered)}},
+					[]Effect{closeStep(5, reviewerSubject, 1, core.Delivered)}},
 			},
 		},
 		{
@@ -961,7 +981,7 @@ func sequences() []sequence {
 				{NewReport(200, testerPass()), afterTesterPass(), reviewerOwed(1)},
 				{NewWorkPoint(300, ObligationStep, reviewerSubject, 1), afterTesterPass(), nil},
 				{NewDelivered(350, 1), with(afterTesterPass(), func(s *State) { s.Owed = nil; s.LastEffect = 5 }),
-					[]Effect{closeStep(5, reviewerSubject, 1, OutcomeDelivered)}},
+					[]Effect{closeStep(5, reviewerSubject, 1, core.Delivered)}},
 			},
 		},
 		{
@@ -970,7 +990,7 @@ func sequences() []sequence {
 			start:   afterTesterPass(),
 			steps: []step{
 				{NewDelivered(250, 1), with(afterTesterPass(), func(s *State) { s.Owed = nil; s.LastEffect = 5 }),
-					[]Effect{closeStep(5, reviewerSubject, 1, OutcomeDelivered)}},
+					[]Effect{closeStep(5, reviewerSubject, 1, core.Delivered)}},
 				{NewWorkPoint(300, ObligationStep, reviewerSubject, 1), with(afterTesterPass(), func(s *State) { s.Owed = nil; s.LastEffect = 5 }), nil},
 				{NewWorkPoint(400, ObligationNotice, "LEG-7/b", 9), with(afterTesterPass(), func(s *State) { s.Owed = nil; s.LastEffect = 5 }), nil},
 			},
@@ -1170,7 +1190,7 @@ func sequences() []sequence {
 					s.Owed = []Owed{{Effect: 3, Claim: cImplementer, Task: "a", Place: 5, Role: Implementer, Entry: 2}}
 					s.LastEffect = 6
 				}), []Effect{
-					closeStep(2, reviewerSubject, 1, OutcomeAdvanced),
+					closeStep(2, reviewerSubject, 1, core.Advanced),
 					{ID: 3, Kind: EffectOweTask, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 5, Phase: Retro,
 						Entry: 2, Report: reviewHandoff()}},
 					openStep(4, "LEG-7/a/5/implementer/2", 3),

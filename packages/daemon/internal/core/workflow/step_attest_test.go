@@ -550,7 +550,7 @@ func attestSequences() []sequence {
 				s.Owed = nil
 				s.LastEffect = 8
 			}), []Effect{
-				closeStep(4, "LEG-7/a/1/implementer/3", 2, OutcomeAdvanced),
+				closeStep(4, "LEG-7/a/1/implementer/3", 2, core.Advanced),
 				finished(5, "a", 1, Implementer, Implementing, "implemented", ""),
 				stepEnd(6, StepRecord{Task: "a", Place: 1, Role: Implementer, Claim: cImplA, Entry: 3, Result: ResultPassed, Record: "rec-a", Commit: "a2"}),
 				{ID: 7, Kind: EffectReadInputs, Inputs: ReadInputs{Task: "a", Position: 1, Entry: 3}},

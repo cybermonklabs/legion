@@ -443,7 +443,7 @@ func treeSequences() []sequence {
 					s.Owed = []Owed{{Effect: 7, Claim: cMerger, Task: "b", Place: 3, Role: Merger, Entry: 1}}
 					s.LastEffect = 11
 				}), []Effect{
-					closeStep(6, "LEG-7/b/2/implementer/1", 1, OutcomeAdvanced),
+					closeStep(6, "LEG-7/b/2/implementer/1", 1, core.Advanced),
 					{ID: 7, Kind: EffectOweTask, Owe: Owe{Claim: cMerger, Role: Merger, Task: "b", Place: 3, Phase: Merging, Entry: 1,
 						Report: Handoff{Role: Implementer, Head: "h2", Summary: "retro"}}},
 					openStep(8, "LEG-7/b/3/merger/1", 7),
