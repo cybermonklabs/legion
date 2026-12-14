@@ -675,7 +675,11 @@ for (const [boundary, text, written] of [
     "- a\n  - - \n  b\n  - - ",
     { caret: 14, text: "- a\n\n  - \n  - - \n  b\n  - - " },
   ],
-  ["an agreed paragraph after that subtree", "- a\n  - - \n  b\n  - - \n  b", undefined],
+  [
+    "an agreed paragraph after that subtree, which the run under the freed `b` keeps",
+    "- a\n  - - \n  b\n  - - \n  b",
+    { caret: 14, text: "- a\n\n  - \n  - - \n  b\n\n  - - \n  b" },
+  ],
 ] as const) {
   test(`the newline contract applies check 3's pre-key premise to ${boundary}`, () => {
     const plan: NewlinePlan = {
@@ -691,11 +695,7 @@ for (const [boundary, text, written] of [
         words: undefined,
       },
     };
-    if (written === undefined) {
-      expect(() => checkedNewline(text, plan, 4)).toThrow();
-    } else {
-      expect(applyNewlineEdit(text, checkedNewline(text, plan, 4))).toEqual(written);
-    }
+    expect(applyNewlineEdit(text, checkedNewline(text, plan, 4))).toEqual(written);
   });
 }
 
@@ -782,9 +782,10 @@ for (const [name, text, plan, written] of [
 
 // Dispatch may keep only the very lines it absorbed before the key, untouched: a split at the start
 // of `A` that writes only the new marker keeps `*` in `A`'s paragraph, and at the start of `Alpha`
-// keeps Alpha's heading with its underline, but one that also rewrites the absorbed line or the
-// underline, or takes out the blank line after them so Dispatch absorbs `x` too, has no form that
-// passes, and no refusal of R7 covers it.
+// keeps Alpha's heading with its underline. One that also rewrites the absorbed line or the
+// underline cannot keep them absorbed, so its plain form fails, and form 3 separates the run that
+// Dispatch had taken into the split item's words; one that takes out the blank line after them so
+// Dispatch absorbs `x` too has no form that passes, and no refusal of R7 covers it.
 for (const [name, text, edits, written] of [
   [
     "only the new marker written",
@@ -799,7 +800,7 @@ for (const [name, text, edits, written] of [
       { end: 2, start: 2, text: "\n- " },
       { end: 7, start: 7, text: " " },
     ],
-    undefined,
+    { caret: 5, text: "- \n- A\n\n  * \n    - C" },
   ],
   [
     "a later line absorbed too",
@@ -823,7 +824,7 @@ for (const [name, text, edits, written] of [
       { end: 2, start: 2, text: "\n- " },
       { end: 18, start: 18, text: " " },
     ],
-    undefined,
+    { caret: 5, text: "- \n- Alpha\n\n  *\n    -  \n      - Bravo" },
   ],
 ] as const) {
   test(`the newline contract keeps only the lines Dispatch absorbed before the key: ${name}`, () => {
@@ -937,6 +938,137 @@ for (const [row, before, caret, text, at, items, typed] of [
     expect(gfmItems(typeZed(result.text, result.caret))).toEqual([...items, typed[1]]);
   });
 }
+
+// Form 3 also separates a run whose topmost line Dispatch takes, before the key, into one
+// paragraph with the block before the split item, the split item's holder or a run's place below
+// it, and a run right under a line that a separated run's words took in. Dispatch then reads each
+// form as the box does, typed words included.
+for (const [row, before, caret, text, at, items, typed] of [
+  [
+    "the block before the split item",
+    "- A\n  1.\n  2. C\n\n  3. |",
+    23,
+    "- A\n\n  1.\n  2. C\n\n  3. |\n  4. ",
+    30,
+    [
+      ["A", null, 1, null],
+      ["", "A", 2, null],
+      ["C", "A", 2, null],
+      ["|", "A", 2, null],
+      ["", "A", 2, null],
+    ],
+    [
+      ["A", null, 1, null],
+      ["", "A", 2, null],
+      ["C", "A", 2, null],
+      ["|", "A", 2, null],
+      ["Zed", "A", 2, null],
+    ],
+  ],
+  [
+    "the split item's holder",
+    "1. Alpha\n   1.  \n   2. Zed\n      1. Bravo\n2. Charlie\n",
+    27,
+    "1. Alpha\n\n   1.  \n   2. Zed\n\n      1. \n      2. Bravo\n2. Charlie\n",
+    48,
+    [
+      ["Alpha", null, 1, null],
+      ["", "Alpha", 2, null],
+      ["Zed", "Alpha", 2, null],
+      ["", "Zed", 3, null],
+      ["Bravo", "Zed", 3, null],
+      ["Charlie", null, 1, null],
+    ],
+    [
+      ["Alpha", null, 1, null],
+      ["", "Alpha", 2, null],
+      ["Zed", "Alpha", 2, null],
+      ["", "Zed", 3, null],
+      ["ZedBravo", "Zed", 3, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "a run below the place",
+    "- A\n\t- - \n\t    1. \n\t        2. \n\t          - [ ] \n\t             1. \n\t                - [ ] ",
+    32,
+    "- A\n\n\t- - \n\t    1. \n\t        2. \n\t          - [ ] \n\t          - [ ] \n\n\t             1. \n\t                - [ ] ",
+    68,
+    [
+      ["A", null, 1, null],
+      ["", "A", 2, null],
+      ["", "", 3, null],
+      ["", "", 4, null],
+      ["", "", 5, null],
+      ["[ ]", "", 5, null],
+      ["[ ]", "", 5, null],
+      ["", "[ ]", 6, null],
+      ["[ ]", "", 7, null],
+    ],
+    [
+      ["A", null, 1, null],
+      ["", "A", 2, null],
+      ["", "", 3, null],
+      ["", "", 4, null],
+      ["", "", 5, null],
+      ["[ ]", "", 5, null],
+      ["Zed", "", 5, false],
+      ["", "Zed", 6, null],
+      ["[ ]", "", 7, null],
+    ],
+  ],
+] as const) {
+  test(`the newline key separates each run that Dispatch's paragraph joins: ${row}`, () => {
+    const result = pressedNewline(before, caret);
+    expect(result).toEqual({ caret: at, text });
+    expect(gfmItems(result.text)).toEqual(items);
+    expect(gfmItems(typeZed(result.text, result.caret))).toEqual(typed);
+  });
+}
+
+test("the newline key separates a chain that stands under words a separated chain took in", () => {
+  const before =
+    "- a\n  - - \n    1. 1.\n  b\n  - - \n    1. 1.\n  b\n  - - \n    1. 1.\n  b\n  - - \n    1. 1.\n  b\n- Last x";
+  const result = pressedNewline(before, 11);
+  expect(result).toEqual({
+    caret: 27,
+    text: "- a\n\n  - - \n    1. \n    2. 1.\n  b\n\n  - - \n    1. 1.\n  b\n  - - \n    1. 1.\n  b\n  - - \n    1. 1.\n  b\n- Last x",
+  });
+  // Chains 1, 2 and 4 read as items in both readings; Dispatch reads chain 3 as words, as before.
+  expect(gfmItems(result.text).map(([words, , depth]) => [words, depth])).toEqual([
+    ["a", 1],
+    ["", 2],
+    ["", 3],
+    ["", 3],
+    ["", 3],
+    ["", 4],
+    ["", 2],
+    ["", 3],
+    ["", 3],
+    ["", 4],
+    ["-", 2],
+    ["1.\nb", 3],
+    ["", 2],
+    ["", 3],
+    ["", 3],
+    ["", 4],
+    ["Last x", 1],
+  ]);
+});
+
+test("the newline key separates a run under a line that the split item's own words took in", () => {
+  const before = "- a\n  - - \n  b\n  1.\n  - - \n  b\n  1.\n  - - \n  b\n  1.\n  - - \n  b\n  1.";
+  const result = pressedNewline(before, 36);
+  expect(result).toEqual({
+    caret: 46,
+    text: "- a\n  - - \n  b\n  1.\n  - - \n  b\n\n  1.\n  - \n  - - \n  b\n\n  1.\n  - - \n  b\n  1.",
+  });
+  // Chain 4 reads as items in Dispatch's reading too, where form 3 alone left it words.
+  expect(gfmItems(result.text).slice(-2)).toEqual([
+    ["", "a", 2, null],
+    ["", "", 3, null],
+  ]);
+});
 
 test("the newline key's run separator keeps a removed inner marker from underlining its parent", () => {
   const result = pressedNewline("- Alpha\n  - Bravo\n    - - \n      - Charlie\n- Delta\n", 25);

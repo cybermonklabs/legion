@@ -130,8 +130,10 @@ body: |-
   Where blank lines are needed to keep moved lines of only list markers apart from the
   paragraphs between them, the key writes one before each such line, never right under the new
   empty item's own marker line, where a blank line would end that item before the blocks it holds.
-  It also writes one before a higher line of only list markers whose item's words Markdown would
-  otherwise run on, through later items, down to the line the key changes.
+  It also writes one before another line of only list markers whose words Markdown would otherwise
+  run on, through later items, into a line the key changes, the item before it or the item that
+  holds it, and before a line of markers that would turn into words once those blank lines free
+  the line above it.
   Tab no longer inserts a blank line before a moved empty marker whose first block cannot join
   that marker line. It writes the plain move; the box reads the moved marker as an empty item
   holding the block, even where Markdown reads the words above as a heading. An existing blank
