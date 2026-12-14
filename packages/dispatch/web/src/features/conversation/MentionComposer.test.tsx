@@ -2449,7 +2449,7 @@ test("an edit's save carries each block's id, held to the ETag of the read the b
           { from: 0, id: "b1" },
           { from: 7, id: "b2" },
         ],
-        body: "Alpha\n\nBeta gamma",
+        body: "Alpha\n\nBeta gamma  ",
       },
       '"3"'
     ),
@@ -2460,7 +2460,7 @@ test("an edit's save carries each block's id, held to the ETag of the read the b
 test("an edit's save carries no block ids while the comment is not indexed", async () => {
   // A comment not indexed is still read under an ETag, which the save is held to.
   expect(await saveEditOfAlphaBeta(bodyRead("Alpha\n\nBeta"))).toEqual([
-    commentBodyRequest("comment-1", { body: "Alpha\n\nBeta gamma" }, '"3"'),
+    commentBodyRequest("comment-1", { body: "Alpha\n\nBeta gamma  " }, '"3"'),
     keyedAttempt,
   ]);
 });

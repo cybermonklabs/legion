@@ -380,7 +380,7 @@ test("a reply goes as written and its landing empties the box, and whitespace al
   }));
   const client = signedInClient();
   const view = render(replyPage(client));
-  const box = () => view.getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
+  const box = () => view.getByRole("textbox", { name: "Reply" }) as HTMLTextAreaElement;
   try {
     await pressReply(view, " \n\t\n ");
     await userEvent.setup().clear(box());

@@ -475,9 +475,10 @@ async function pressRefused(control: Locator): Promise<void> {
   await control.click({ force: true });
 }
 
-/** Nothing being sent cannot be awaited: a press that sends does so in the task of its gesture, so
- *  half a second of real time is many frames past where its request would show. */
+/** Waits past where a press that sends would have shown its request. */
 async function pastAnySend(page: Page): Promise<void> {
+  // Nothing being sent cannot be awaited: a press that sends does so in the task of its gesture,
+  // so half a second of real time is many frames past where its request would show.
   await page.waitForTimeout(500);
 }
 
