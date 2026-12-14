@@ -116,13 +116,14 @@ const (
 // or older. A message of the cursor's store at or below its sequence, of another run, is late
 // (storeOrder): where the store's order shows its sequence went back after the baseline it stops at
 // a gap for the read's replay to record it; after a step down of the store's sequence that nothing
-// places, it is unplaced, and a placing message of the cursor's run does not place it; otherwise it
-// is a late publish the baseline holds and is skipped with no WARN. What it skipped before any
-// other placing message nothing places: where the cursor last moved by a delivered message
-// (lastMoveDelivered) those messages, the late ones among them, are after the baseline, and it
-// stops at a gap for the read's replay to record them; otherwise it logs the unplaced ones
-// (unplacedLine) and goes on. With nothing to place the baseline it stops at a gap, and the read
-// places it (replaySnapshot). The first message such a fill takes logs positionLine.
+// places, it is unplaced, and only the cursor's own message, of its run at exactly its sequence,
+// places it after that; otherwise it is a late publish the baseline holds and is skipped with no
+// WARN. What it skipped before any other placing message nothing places: where the cursor last
+// moved by a delivered message (lastMoveDelivered) those messages, the late ones among them, are
+// after the baseline, and it stops at a gap for the read's replay to record them; otherwise it logs
+// the unplaced ones (unplacedLine) and goes on. With nothing to place the baseline it stops at a
+// gap, and the read places it (replaySnapshot). The first message such a fill takes logs
+// positionLine.
 // A known position starts after cursor.streamSeq. A prior stopped position answers fillGap
 // without scanning. NextStoredMessage then reads each answer's sequence + 1 until ErrMsgNotFound.
 // It skips messages that are not state messages of the project (another
@@ -238,8 +239,8 @@ func (in *Intake) fill(ctx context.Context, msg *natsgo.Msg, project, subject st
 			switch {
 			case ofCursor && message.Seq <= *current.lastSeq:
 				anchored, placedBy, lost = true, placedCursorRun, unplaced{}
-				if unordered.count > 0 {
-					in.warnUnplaced(project, unplacedRestore, unordered)
+				if message.Seq == *current.lastSeq {
+					unordered = unplaced{}
 				}
 				skipped++
 				continue
@@ -258,9 +259,7 @@ func (in *Intake) fill(ctx context.Context, msg *natsgo.Msg, project, subject st
 					if lost.count > 0 {
 						in.warnUnplaced(project, unplacedBefore, lost)
 					}
-					if unordered.count > 0 {
-						in.warnUnplaced(project, unplacedRestore, unordered)
-					}
+					// The cursor's own message, if it comes later, places the unordered ones.
 				}
 				anchored, placedBy = true, placedStoreSequence
 				if ofCursor {
@@ -271,6 +270,12 @@ func (in *Intake) fill(ctx context.Context, msg *natsgo.Msg, project, subject st
 				skipped++
 				continue
 			}
+		}
+		// The cursor's own message is its baseline: everything stored before it is the baseline's or
+		// older, an unordered message among them.
+		if bootstrap && unordered.count > 0 && current.holdsStore(message.StateID) && current.run != nil &&
+			message.Run == *current.run && message.Seq == *current.lastSeq {
+			unordered = unplaced{}
 		}
 		step, err := in.fillOne(ctx, project, identity, message, stored)
 		if err != nil {
@@ -298,6 +303,11 @@ func (in *Intake) fill(ctx context.Context, msg *natsgo.Msg, project, subject st
 			result = fillUnavailable
 		}
 		break
+	}
+	// Once the fill gave the cursor its position, no later read scans these again; until the stream's
+	// end or the fill's stop, the cursor's own message could still place them.
+	if bootstrap && anchored && (taken > 0 || result == fillFilled) && unordered.count > 0 {
+		in.warnUnplaced(project, unplacedRestore, unordered)
 	}
 	if taken+skipped+pastCap > 0 {
 		in.logger().Info(fillLine, "project", project, "subject", subject, "from", from, "through", through,
@@ -674,6 +684,11 @@ func (in *Intake) replayPass(ctx context.Context, owed owedRead, read *wholeRead
 		}
 		restored := false
 		if legacy && inCursorStore {
+			// The cursor's own message is its baseline: everything stored before it is the
+			// baseline's or older, an unordered message among them.
+			if ofCursor && message.Seq == *current.lastSeq {
+				place.unordered = unplaced{}
+			}
 			switch verdict := order.judge(message, ofCursor, read.floor == nil || int64(stored.Sequence) <= *read.floor); {
 			case verdict == notLate:
 			// The baseline a delivery placed was stored before every retained message.

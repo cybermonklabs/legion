@@ -323,7 +323,7 @@ func lineageRows() []lineageRow {
 			stream: slices.Concat(lineageMoves("c", 48, 49), lineageBoot("d", 41), lineageMoves("d", 42, 47)),
 			live:   slices.Concat(lineageMoves("d", 48, 48), lineageMoves("a", 49, 51)),
 			snap:   lineagePoint{letter: "a", seq: 51}, want: []string{"a 51"}, at: lineagePoint{letter: "a", seq: 51},
-			unplaced: []int{2, 3, 4, 5, 6, 7, 8, 9}, by: []string{"kept", "cursor-run"}, noAddressReplay: true},
+			by: []string{"kept", "cursor-run"}, noAddressReplay: true},
 		{num: 38, name: "a run that boots after the snapshot's, before the replay reads the stream's end", when: liveDuringHeldRead,
 			stream: slices.Concat(lineageBoot("b", 51), lineageMoves("b", 52, 52)), live: slices.Concat(lineageBoot("c", 53), lineageMoves("c", 54, 54)),
 			snap: lineagePoint{letter: "b", seq: 52}, want: []string{"b 52", "c 54"}, at: lineagePoint{letter: "c", seq: 54},
@@ -338,6 +338,10 @@ func lineageRows() []lineageRow {
 			snap: lineagePoint{letter: "a", seq: 52}, want: []string{"a 52"}, at: lineagePoint{letter: "a", seq: 52},
 			noReplayCommit: "nothing is retained to replay",
 			noAddressRead:  "an address read keeps a cursor its snapshot is ahead of in its store (cursor.keeps), so it sets no position"},
+		{num: 42, name: "the cursor's own message after a step down places what came before it",
+			stream: slices.Concat(lineageMoves("c", 45, 46), lineageMoves("d", 30, 44), lineageMoves("a", 45, 51)),
+			snap:   lineagePoint{letter: "a", seq: 51}, want: []string{"a 51"}, at: lineagePoint{letter: "a", seq: 51},
+			onR: true, by: []string{"kept", "cursor-run"}, noAddressReplay: true},
 	}
 }
 

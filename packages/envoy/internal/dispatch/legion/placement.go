@@ -97,10 +97,11 @@ func (u *unplaced) add(seq uint64) {
 // message of the cursor's store or of the snapshot's met from then on was stored after it. by is
 // the observable that placed it, "" for none yet. lost is what the scan met before past that
 // nothing has placed yet, and late how many messages it passed before past as the baseline's
-// (lateHeld). unordered is what it passed as lateUnordered, which no later message of the cursor's
-// run places. The delivery places all of them, since the baseline it came by was stored before
-// every retained message. baselineMet is whether a message of the cursor's run at or below its
-// sequence was met, and consulted whether the delivery was read (placeByDelivery).
+// (lateHeld). unordered is what it passed as lateUnordered, which only the cursor's own message, of
+// its run at exactly its sequence, places when it comes later. The delivery places all of them,
+// since the baseline it came by was stored before every retained message. baselineMet is whether a
+// message of the cursor's run at or below its sequence was met, and consulted whether the delivery
+// was read (placeByDelivery).
 type placement struct {
 	past        bool
 	by          string

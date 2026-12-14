@@ -55,7 +55,8 @@ body: |-
   message of the store before it, at or above its sequence, shows the store's sequence went back
   after the baseline; it is unplaced and named on a WARN line where Dispatch sees a restore it
   cannot place (a step down of the store's sequence in the stream, or a snapshot of the store below
-  the cursor's sequence); and it otherwise passes with no WARN. A message nothing places is
+  the cursor's sequence) and the cursor's own message at its sequence does not follow it; and it
+  otherwise passes with no WARN. A message nothing places is
   logged with its project, a reason and its stream range, and the snapshot covers it. Stream
   failures retry without treating retained messages as absent. A good snapshot
   authorizes replay across missing intervals, including a restored run's lower counter or a
