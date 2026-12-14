@@ -190,6 +190,15 @@ runs:
         sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
         if unshare --user --map-root-user true; then
           echo "build --spawn_strategy=worker,linux-sandbox,local" >> "$HOME/.bazelrc"
+          # linux-sandbox mounts all but an action's own directories read-only. A test that runs
+          # go writes the build and module caches export-go-env passes it (.bazelrc's GOCACHE and
+          # GOMODCACHE); those writes reach no result, since go keys each entry by its inputs.
+          for cache in "${GOCACHE:-}" "${GOMODCACHE:-}"; do
+            if [ -n "$cache" ]; then
+              mkdir -p "$cache"
+              echo "build --sandbox_writable_path=$cache" >> "$HOME/.bazelrc"
+            fi
+          done
           echo "setup-bazel: sandboxed actions run under linux-sandbox"
         elif [ -f /.dockerenv ]; then
           echo "build --spawn_strategy=worker,processwrapper-sandbox,local" >> "$HOME/.bazelrc"
