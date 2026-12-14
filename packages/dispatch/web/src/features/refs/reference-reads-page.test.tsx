@@ -145,6 +145,48 @@ test("a page with no document opens its margin reads at mount", async () => {
   }
 });
 
+// A margin card keeps its body when its ask moves from decided to Needs you (`MarginAskCard`), so
+// the body starts gathering its reads with no new paint. Its links are drawn already, so it holds
+// the page's last request no longer, and a read mounted after it goes.
+test("a painted body that starts gathering its reads without remounting holds no read mounted after it", async () => {
+  await warmMarkdownRenderer();
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const reads = answerReads();
+  const markdown = "The existing margin question keeps its painted words.";
+  const tree = (gathered: boolean, later: boolean) => (
+    <QueryClientProvider client={client}>
+      <PageReadTogether page="/issues/CORE-1/conversation">
+        <MarginReadTogether gathered={gathered}>
+          <MarkdownBody markdown={markdown} />
+        </MarginReadTogether>
+        <MarginReadTogether gathered>
+          {later ? <Record id="after-margin-move" /> : null}
+        </MarginReadTogether>
+      </PageReadTogether>
+    </QueryClientProvider>
+  );
+  const view = render(tree(false, false));
+  try {
+    await waitFor(() =>
+      expect(view.getByText(markdown).closest("[data-markdown-pending]")).toBeNull()
+    );
+    const painted = view.getByText(markdown);
+    view.rerender(tree(true, false));
+    await afterLoaderTurn();
+    expect(view.getByText(markdown)).toBe(painted);
+    view.rerender(tree(true, true));
+    await waitFor(() =>
+      expect(view.getByLabelText("after-margin-move")).toHaveTextContent("after-margin-move")
+    );
+    expect(reads.mock.calls).toEqual([[["/api/v1/comments/after-margin-move"]]]);
+  } finally {
+    view.unmount();
+    client.clear();
+    await afterLoaderTurn();
+    reads.mockRestore();
+  }
+});
+
 // A page that gathers its reads keeps each record it reads fresh by events
 // (`readTogetherOptions`), so a tab shown again past the app's staleness, with no event, sends no
 // read of several records again for the comments it draws, and each keeps what it drew.

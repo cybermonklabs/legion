@@ -266,8 +266,9 @@ export type RenderedMarkdownOptions = {
   decorate?: DecorateMarkdown;
   /** Called after each render lands; none by default. */
   onRendered?: () => void;
-  /** Whether to report the references each paint drew its portals from (`drawnReferences`);
-   *  off by default. Only a body on a page that gathers its reads waits on it (`MarkdownBody`). */
+  /** Whether to report the references each paint drew its portals from (`drawnReferences`), and,
+   *  when turned on, those of the last paint at once; off by default. Only a body on a page that
+   *  gathers its reads waits on it (`MarkdownBody`). */
   tracksDrawnReferences?: boolean;
   /** The soft-break parse policy (`SoftBreaks`): `space`, the default, or `line`. */
   softBreaks?: SoftBreaks;
@@ -648,6 +649,9 @@ export function useRenderedMarkdown(
   const host = useReferenceHost();
   const [referenceAnchors, setReferenceAnchors] = useState<readonly ReferenceAnchor[]>(NO_ANCHORS);
   const [drawnReferences, setDrawnReferences] = useState<ReferenceLinking | undefined>(undefined);
+  /** The references the last paint drew its portals from, kept whether or not the caller asks
+   *  for them, so a caller that starts asking is told what is already drawn. */
+  const anchoredReferences = useRef<ReferenceLinking | undefined>(undefined);
   const [pictureAnchors, setPictureAnchors] = useState<readonly PictureAnchor[]>(NO_PICTURES);
   const [askHosts, setAskHosts] = useState<readonly AskBlockHost[]>(NO_ASK_HOSTS);
   const [isFallback, setIsFallback] = useState(false);
@@ -734,6 +738,7 @@ export function useRenderedMarkdown(
     function setAnchors(anchors: PortalAnchors): void {
       setReferenceAnchors(anchors.references);
       setPictureAnchors(anchors.pictures);
+      anchoredReferences.current = references;
       if (tracksDrawn.current) setDrawnReferences(references);
     }
 
@@ -970,6 +975,12 @@ export function useRenderedMarkdown(
     softBreaks,
     tree,
   ]);
+
+  // A caller can start asking with no new paint: a margin card keeps its body when its ask moves
+  // into Needs you (`MarginAskCard`), and that body's links are drawn already.
+  useLayoutEffect(() => {
+    if (tracksDrawnReferences) setDrawnReferences(anchoredReferences.current);
+  }, [tracksDrawnReferences]);
 
   // Every reference the element draws, each with the element that is it, goes to the page's one
   // copy handler while the element is on the page, which reads them with those of every other
