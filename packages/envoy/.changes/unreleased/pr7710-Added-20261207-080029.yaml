@@ -72,11 +72,12 @@ body: |-
   `large-pr-lanes.yaml`, read at the token's `workflow_sha`, to `spec-check` and `ci-report`;
   once it has read its token, it prints one notice that names the run the token names. It makes
   one error annotation for each check whose call did not store its result, naming the check and
-  why. Each Go test job of `.github/workflows/ci.yaml` but `formal-models-legs` and
-  `envoy-go-race-forced-order` runs it after its test steps, after the upload of its go test
-  events where the job uploads them, as the step just before its ci-ok report, and each job of
-  `ci.yaml` whose called workflow runs it passes that workflow the secret `DISPATCH_RESULTS` as
-  `dispatch_results`.
+  why. Each Go test job of `.github/workflows/ci.yaml` but `formal-models-legs` runs it after its
+  test steps, after the upload of its go test events where the job uploads them, as the step just
+  before its ci-ok report, and each job of `ci.yaml` whose called workflow runs it passes that
+  workflow the secret `DISPATCH_RESULTS` as `dispatch_results`. Each forced-order harness target of
+  `packages/envoy/scripts/BUILD.bazel` inherits `RUNNER_TEMP` (`env_inherit`), so `forced-order.sh`
+  keeps its `go test -json` events in `$RUNNER_TEMP/go-test-events/`, where the action reads them.
 time: 2026-12-07T08:00:29Z
 custom:
     Issue: pr7710

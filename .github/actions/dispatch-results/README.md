@@ -4,7 +4,7 @@ This composite action writes a CI job's results of the checks of `.dispatch/spec
 It is the one action that does so.
 It writes one result for each check whose `test.job` is the job that the job's check run maps to (`checkrunjob.JobOf`, R5 of the spec), with the job's own GitHub Actions OIDC token.
 Each Go test job of `ci.yaml` runs it near its end, except `formal-models-legs` (`.github/workflows/ci-job-formal-models.yaml`), which uploads the Go test events of its model report and has no results step: the spec gives the model jobs and their checks to another issue.
-`envoy-go-race-forced-order` reports the events its harness targets write (`packages/envoy/scripts/forced-order.sh`), since its Bazel unit passes them `RUNNER_TEMP` (`--test_env=RUNNER_TEMP` in `.github/ci/configurations.json`) and the script keeps its `go test -json` events under it.
+`envoy-go-race-forced-order` and `daemon-go-legs` report the events their forced-order targets write (`packages/envoy/scripts/forced-order.sh`), since each of those targets inherits `RUNNER_TEMP` (`env_inherit` in `packages/envoy/scripts/BUILD.bazel`) and the script keeps its `go test -json` events under it.
 
 This file uses semantic line breaks: one sentence per line, and a long sentence may break after a clause.
 A blank line separates list items.

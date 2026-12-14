@@ -484,8 +484,8 @@ jobs:
           job: envoy-go-race
           changes: ${{ inputs.ci-ok-changes }}
           unit: forced-order
-      # The forced-order harnesses write their go test -json events under RUNNER_TEMP, which the
-      # unit passes them (--test_env=RUNNER_TEMP in .github/ci/configurations.json).
+      # The forced-order harnesses write their go test -json events under RUNNER_TEMP, which each of
+      # their targets inherits (env_inherit in packages/envoy/scripts/BUILD.bazel).
       - name: Report the results of this job's spec checks
         if: ${{ !cancelled() }}
         continue-on-error: true
