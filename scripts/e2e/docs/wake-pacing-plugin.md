@@ -1,0 +1,123 @@
+# wake-pacing-plugin.sh
+
+This driver checks wake pacing, pause/resume and plugin cutover through the real-worker rig in [`packages/daemon/internal/daemon/RIG.md`](../../../packages/daemon/internal/daemon/RIG.md).
+Run it outside an issue pod: it builds the daemon and pinned listener and starts multiple real Oh My Pi processes.
+
+## Run
+
+Prepare two separate checkouts with their own dependencies.
+The old plugin checkout must be the clean commit `f7705423a455c87742034d80b5b62f0f02a56b96`.
+The other checkout supplies the daemon and replacement plugins under test.
+Do not share `node_modules`: workspace imports must resolve inside their own tree.
+
+```sh
+(cd "$LEGION_E2E_OLD_PLUGIN_ROOT" && bun install --frozen-lockfile)
+bun install --frozen-lockfile
+TMPDIR=/absolute/scratch \
+LEGION_OMP_PATH=/opt/omp/bin/omp \
+LEGION_TEST_PG_DSN='postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable' \
+LEGION_E2E_OLD_PLUGIN_ROOT=/absolute/old-checkout \
+WAKE_PACING_PLUGIN_EVIDENCE_DIR=/absolute/scratch/wake-plugin-evidence \
+  bash scripts/e2e/wake-pacing-plugin.sh
+```
+
+The script takes no arguments.
+Its inputs are:
+
+- `TMPDIR`: an existing absolute scratch directory with room for builds, both plugin profiles and evidence.
+  The script puts its shared native cache under this directory too.
+
+- `LEGION_TEST_PG_DSN`: a loopback PostgreSQL test server on which the driver can create isolated databases.
+  Never use the shared sessions database.
+
+- `LEGION_OMP_PATH`: the executable real Oh My Pi the workers run.
+
+- `LEGION_E2E_OLD_PLUGIN_ROOT`: the clean old checkout with its own installed dependencies.
+  `RT_SECOND_ROOT` is the fallback when the deployment's remote-test runner supplies that checkout.
+
+- `WAKE_PACING_PLUGIN_EVIDENCE_DIR`: optional evidence directory under `TMPDIR`.
+  When unset, the library makes and keeps a fresh directory there.
+
+- `WAKE_PACING_PLUGIN_CASE`: optional single case, such as `explicit-rate-zero-pause` or `loaded-old-plugin-registration`.
+  Leave it unset for the full proof.
+
+- `LEGION_E2E_NATS_BIN`, `LIVE_RIG_TEST_TIMEOUT` and `LIVE_RIG_PREBUILT`: the existing [live-rig inputs](lib/live-rig.md).
+  A prebuilt rig still needs the matching `LEGION_E2E_LEGION_BINARY` to avoid rebuilding the worker/CLI binary.
+
+The run needs Go, git, jj, jq, Bun, tar, awk, Python and the PostgreSQL client tools.
+It uses scripted model endpoints only.
+Unset `LEGION_E2E_MODEL_KEY_FILE` and `LEGION_E2E_MODEL_KEY_COMMAND`; the library refuses those unused credentials.
+
+For the deployment's remote-test runner, give it the pushed head, `--second-ref f7705423a455c87742034d80b5b62f0f02a56b96` and `--omp`.
+In its `--sh` command, install dependencies separately at the main checkout and `RT_SECOND_ROOT`, set `LEGION_OMP_PATH="$LEGION_TEST_OMP"`, and run the script above.
+Put evidence beneath that run's `TMPDIR` and copy it into the runner's requested artifact directory before the command ends.
+This script is catalogued under `elsewhere` because it needs the explicit old source checkout.
+It adds no automatic pull-request or nightly CI run.
+
+## Runtime boundary
+
+The daemon's `run`, PostgreSQL, NATS, pinned Envoy listener, worker shims, OMP and both plugin generations are real.
+The model answers and the rig's Dispatch/GitHub inputs are scripted.
+Kubernetes configuration enables the daemon's pause service, but `localRuntime` starts local process groups instead of pods.
+The proof makes no claim about the Sandbox generation installer, pod deletion, retained volumes or workspace checks.
+
+For setup only, the daemon has no configured plugin source (`Plugins=nil`).
+Production's degraded mode then accepts genuine older loaded plugins without rewriting their registration or stored contract.
+Before the measured restart, the driver enables the current packed plugin sources and selects the already installed current profile for future launches.
+Existing workers remain on their actual old loaded code until a relaunch replaces them.
+This setup does not reproduce the startup of a prior daemon binary.
+
+The driver queries `read_build` through real model-requested tool calls to report the loaded plugin versions/contracts and the daemon contract.
+It does not infer a loaded build from `SpawnSpec` or an image-path manifest.
+
+## Observations
+
+The driver is `TestWakePacingAndLoadedPluginCutoverLive` in `internal/daemon/wake_pacing_plugin_live_test.go`, built with `-tags e2e`.
+Its named steps check:
+
+1. Ten actual launch wakes from a configuration with no pacing key, all unpaced within one minute.
+
+2. HTTP pause/resume, termination and replacement of real worker processes, and reconciliation of held rows with the resume's released count.
+   A separate daemon loads an explicit `worker_wakes_per_minute: 0` and pauses and resumes over the same API.
+
+3. Genuine older loaded idle and working sessions at the measured restart, with a daemon-managed controller and separately with an operator-managed controller.
+   An idle process/session/generation remains unchanged; the working process stays until its real held model request ends; the managed controller relaunches without waiting for that worker turn.
+
+4. Successful old-plugin activity, owed and turn-outcome calls before the idle session's next task, every call the old plugin's message turn makes included.
+   In the registration case the old plugin first starts an owned job that outlives its message turn.
+   Its own activity report that the job runs reaches the daemon after the daemon recorded that turn's end, while the daemon reads the claim idle on the same old process, and the daemon must serve it.
+   The claim reads just before that report and just after its answer show the same process, session, generation and turn; the job's end then starts a turn of its own, which the driver waits out.
+   A separate registration case resumes an idle session once more on the genuine old bundles after enabling the current plugin source.
+   The observer keeps that plugin's 409 registration answer, including the new sentence, and the driver checks that the refused process ends and its replacement registers on the current contract.
+
+5. Task-triggered replacement with a current registered plugin, for a fully reported idle worker and separately for one with a real asynchronous job.
+   Before the task, the driver waits for the worker's own activity report of its last turn.
+   The first ordinary model request after relaunch must contain the relaunch record before the unique task in the same new user message, not merely somewhere in resumed history.
+   The driver checks that request against the ended-work facts stored for the old process.
+
+6. A catch-up that the running daemon holds in its wake pacing, with rate 8.
+   The driver captures the outbox row the workflow wrote, stops the daemon, and restarts it with rate 8 and separately with rate 0.
+   The restore precedes `legion daemon started`, names the same row, issue and `heldFrom`, and the catch-up's wake line names that row.
+   Delivery must reach the existing architect process's model endpoint.
+
+The library retains its transcript, proof log, daemon/pane/NATS logs and the driver's extracted JSON evidence.
+The run succeeds only when its proof and process teardown succeed.
+A setup, compilation, skipped-test or teardown failure is not evidence that a behavior was checked.
+
+## Pre-change control
+
+Use the `main` commit that the tested head last merged, with only the new driver and entry script overlaid.
+Keep the same genuine old plugin checkout at `f7705423a455c87742034d80b5b62f0f02a56b96` and install the control checkout's dependencies separately.
+Run the same script with the same old-root input.
+
+The old plugin source declares contract 337, below both daemons' contracts.
+Read each daemon's contract and the loaded plugin versions from the run, and keep the control commit in the evidence.
+The pre-change configuration's omitted rate remains its valid default of 8; the driver does not reject that configuration before observing the real wave.
+The explicit-rate-zero case must reach the pause API and record `409 PAUSE_UNAVAILABLE`.
+The registration case starts two idle stale sessions with a one-wake-a-minute rate and burst 1.
+The old refresh gate admits only one at the boot, leaving another on its old plugin long enough for its running-job activity report and its message turn to reach the daemon before any relaunch.
+The driver keeps those answers even if the boot-preservation step failed, and the control must show that running-job report refused while the daemon reads the old process idle.
+
+Accept the control only when it reaches the named runtime assertions and fails on the changed behavior: paced waits, pause refused at explicit rate zero, eager idle relaunch, refused stale activity, the old registration sentence, a missing combined first prompt, or missing restored-row logging.
+A compile error, missing input, skipped test or nonzero wrapper status alone is not a behavioral control.
+Keep the complete positive and control evidence separately.

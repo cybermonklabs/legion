@@ -1,8 +1,8 @@
 package supervise
 
-// The wake unit: the pacing that holds back the wakes this package causes, so that a restart or a
-// plugin wave starts a project's claims at the rate its operator set rather than all at once
-// (dispatch://INFRA-976). One wake takes a place in one of the pacing's two queues at the gate
+// The wake unit: the pacing that holds back the wakes this package causes, so that where an
+// operator sets a rate a restart starts a project's claims at that rate rather than all at once.
+// One wake takes a place in one of the pacing's two queues at the gate
 // (reserveWake, WakeQueue), waits on the machine until the pacing lets it out (waitOnMachine)
 // and runs then (wakeNow); a request a person is waiting on is let through unpaced (exemptWake).
 // A wake for a role with an Envoy message waiting, and the relaunch of a role whose own process
@@ -33,24 +33,21 @@ import (
 // wake writes says it was (wakeRan, WakeRanFields). The first three below are every lane the
 // daemon has named — `launch`, `plugin-refresh` and `catch-up` — and each of them draws from the
 // one limiter the daemon builds (internal/wakepace, openSupervision in internal/daemon), because
-// what an Anthropic organization's per-minute uncached-input cap counts is the context a woken
-// session reads, not whether the daemon started a process for it. The fourth, `launch-held`, is a
-// launch held out of that limiter for its claim's failed launches, which the claim's view names so
-// a reader sees that launch wait, and which the state's wakes waiting do not list (WakeLaunchHeld).
+// the rate bounds every wake the daemon causes, whether or not it starts a process for the session
+// it wakes. The fourth, `launch-held`, is a launch held out of that limiter for its claim's failed
+// launches, which the claim's view names so a reader sees that launch wait, and which the state's
+// wakes waiting do not list (WakeLaunchHeld).
 //
 // Two of the three start a role process and are held in the claim's own machine: the launch every
-// other decision of this package raises, and the relaunch the stale-plugin refresh lane raises,
-// which is a launch in every step it takes and is told apart so that a reader of the daemon's
-// state can tell the refresh of a fleet from the work that refresh is holding up
-// (dispatch://INFRA-2712 R4). That is why no decision about starting a process reads a kind: one
-// that means "this wake starts a process" asks StartsProcess, which both answer. A kind is written
+// other decision of this package raises, and the stale-plugin lane's turn-end and controller
+// relaunch. An idle stale claim's next task raises a relaunch under launch, not plugin-refresh.
+// The kinds let a reader distinguish those launches, not decide whether they start a process:
+// that question asks StartsProcess, which both answer. A kind is written
 // into the view a reader of every claim takes and into the lines the machine writes of a wake
-// (WakeWaiting, wakeRan), and the reads of it that decide something are the refresh lane's own:
-// the lane's wake re-reads its claim before it relaunches it (runWake, refreshOverturned), a
-// machine keeps the lane's refresh credit while its wake or its retry is of the lane's kind
-// (laneLaunchOwed), and the daemon's refresh pass counts the lane's wakes in the views to correct
-// the gate (internal/daemon's parkedWakes, RefreshGate.Correct). The third is the outbox's own —
-// a catch-up waits on its durable row rather than in a machine, and no machine parks one.
+// (WakeWaiting, wakeRan), and no decision reads one: a stale-plugin relaunch's wake re-reads its
+// claim before it relaunches it by the relaunch it carries (runWake, refreshOverturned). The
+// third is the outbox's own — a catch-up waits on its durable row rather than in a machine, and
+// no machine parks one.
 //
 // They are one named type rather than loose strings so that a misspelt kind does not compile and
 // a fourth lane is found by the compiler in every place a kind travels — the machine's own wake,
@@ -63,19 +60,18 @@ type WakeKind string
 const (
 	// WakeLaunch is a role process this package starts: the launch a spawn, a resume, a retry or
 	// a relaunch raises, which lets the claim's previous process go at its turn (launchNow,
-	// wakeNow). Every launch carries it but one, the relaunch the stale-plugin refresh lane
-	// raises (WakePluginRefresh). The relaunch a stale registration raises keeps this kind: that
-	// is one claim's own launch, answering the registration in front of it, rather than the lane
-	// the gate bounds over a whole fleet (staleRegistration, relaunchStale, RefreshGate).
+	// wakeNow). Every launch carries it but one, the turn-end and controller relaunch of the
+	// stale-plugin lane (WakePluginRefresh). The relaunch a stale registration raises keeps this
+	// kind, and so does the one a task raises for a claim whose plugin is stale: each is one
+	// claim's own launch, answering the registration or the task in front of it, rather than the
+	// lane's work through a whole fleet (staleRegistration, relaunchForStaleTask, relaunchStale).
 	WakeLaunch WakeKind = "launch"
-	// WakePluginRefresh is the relaunch the stale-plugin refresh lane raises: a process found
-	// speaking a plugin contract this daemon does not, replaced onto this daemon's plugin at one
-	// paced wake (refreshPlugin, relaunchStale). It starts a process exactly as a launch does —
-	// it is a launch, reserved at the same gate, and every decision that asks whether a wake
-	// starts a process answers the same of both (StartsProcess) — and it is a kind of its own
-	// for one reader: an operator reading `GET /legion/v1/state` through a plugin wave tells the
-	// lane's wakes from the launches that start a tree's work by it, which no reading of the
-	// wave of 2026-11-10 could do while the two were one kind (dispatch://INFRA-2712 R4).
+	// WakePluginRefresh is the stale-plugin lane's relaunch onto this daemon's plugin
+	// (refreshPlugin, relaunchStale): the daemon-managed controller at once, or a claim at the
+	// end of a turn the lane held a relaunch for. An idle stale claim moves with its next task
+	// under WakeLaunch instead. Each relaunch takes one wake, paced only where a rate is set;
+	// the controller is exempt. It starts a process as WakeLaunch does (StartsProcess), and its
+	// distinct kind lets an operator reading GET /legion/v1/state identify the lane's work.
 	WakePluginRefresh WakeKind = "plugin-refresh"
 	// WakeCatchUp is the notice a start row writes to an architect already running in place of a
 	// launch, which waits on its own durable row rather than in a machine and is run by the
@@ -120,12 +116,12 @@ func StartsProcess(kind WakeKind) bool {
 }
 
 // WakePace is the pace the daemon lets the wakes it causes out at — in this package, every role
-// process a launch starts (reserveWake). A restart or a plugin wave wakes every claim at once,
-// and the sessions those wakes start read their context in the minute that follows, which is what
-// pushes an Anthropic organization over its per-minute uncached-input cap. The parts travel
-// together because they are read together: the pacer decides when a launch runs, the interval
-// how long after its let-out a place its caller took may reach the gate and still run at once,
-// and the rate and the burst are what the line that launch writes says it was held to (wakeRan).
+// process a launch starts (reserveWake). A restart can wake every claim at once, and where a
+// deployment sets a rate the pacer lets those wakes out at it rather than all at once. The parts
+// travel together because they are read together: the pacer decides when a launch runs, the
+// interval how long after its let-out a place its caller took may reach the gate and still run at
+// once, and the rate and the burst are what the line that launch writes says it was held to
+// (wakeRan).
 type WakePace struct {
 	// Pacer is the daemon's two queues in front of its one limiter (wakepace.Pacer): a paced
 	// wake takes a place in the queue its claim's class names (WakeQueue), or back at the
@@ -228,9 +224,7 @@ type wake struct {
 	// (pauseStopDue), by its let-out once that pause has ended (letOutHeldLaunch, or an
 	// operator's retry that lets it out unpaced, runDroppedLaunchForRetry), or, where it is the
 	// relaunch of a death a report has since found running, by that report's drop of it
-	// (dropOutlivedRelaunch). Its let-out takes a place in the pacing for it unless it paid. A held
-	// launch of the stale-plugin lane keeps its refresh credit all the while, though no view shows
-	// its wake (laneLaunchOwed).
+	// (dropOutlivedRelaunch). Its let-out takes a place in the pacing for it unless it paid.
 	pause int64
 	// deathRelaunch is whether this wake is the relaunch of the death the claim holds decided, as
 	// relaunchDeath raised it (died, relaunchRecordedDeath), and no other launch: a stale-plugin
@@ -260,9 +254,7 @@ type wake struct {
 	// for a request that does not wait to drop (dropWakeFor), and leaves by its grant (TimerPodStart,
 	// podStartDue) or by whatever drops the wake, whose decision takes its start out of the gate as
 	// it ends (Machine.podPark, endPodPark). A grant during a pause clears it, and the pause's gate
-	// holds the wake in its place (podStartDue). A parked launch of the stale-plugin lane keeps its
-	// refresh credit until the grant's decision, or the one that drops the wake, ends with nothing
-	// of that launch owed (laneLaunchOwed).
+	// holds the wake in its place (podStartDue).
 	park *podHold
 }
 
@@ -298,9 +290,10 @@ type wake struct {
 // disarms the previous TimerWake and gives up the first place (placeTimer).
 // The replaced wake's work is the same launch the new one makes, and the intent of a stale-plugin
 // relaunch it carried goes with it unwritten, so nothing of the first relaunch is left to put
-// right (wake.pluginMark). Neither stale-plugin relaunch raises such a second launch at all:
-// refreshPlugin returns over a claim that already holds a wake of any kind, and staleRegistration
-// over one whose launch waits. A paced request reaches here twice over a parked claim for no
+// right (wake.pluginMark). No stale-plugin relaunch raises such a second launch at all:
+// refreshPlugin returns over a claim that already holds a wake of any kind, and a task's relaunch
+// and staleRegistration over one whose launch waits (relaunchForStaleTask). A paced request
+// reaches here twice over a parked claim for no
 // other reason, since the table answers a second start of a claim at launching without launching
 // anything.
 //
@@ -316,15 +309,6 @@ type wake struct {
 // and the read is made before the two returns below as well as on the wake parked, so a refresh
 // that runs where it is raised — the controller's own claim, a daemon whose pacing is off —
 // writes its lane in the line it writes (wakeRan) exactly as one that waits does.
-//
-// At those same two returns the launch the credit of the refresh gate this machine may hold was
-// taken for runs here rather than in the pacing, so the end of the decision gives the credit back
-// unless that launch leaves itself still owed: a try parked at its issue pod's start gate or held
-// by the pause's gate, or a retry on TimerRelaunch (endRefreshLane, laneLaunchOwed,
-// dispatch://INFRA-2712 R1). A wake of this lane that parks, in the pacing or in the pause's gate
-// (pauseGate), keeps the credit on the machine for as long as it waits, and the end of the
-// decision that runs its turn gives it back unless that turn leaves the launch owed in the same
-// way (waitOnMachine, wakeNow, runWake).
 //
 // The project's pause is checked first, before the exempt return (decision 7 of
 // dispatch://INFRA-3759's plan): while the project is paused a launch of any claim but the
@@ -362,7 +346,7 @@ func (m *Machine) reserveWake(ctx context.Context, exempt bool, carried *wakepac
 	// pacing could have held it: the daemon hands a Pacer only while the operator's rate is above
 	// 0 (the daemon's run).
 	now := m.deps.Clock.Now()
-	place := m.placeFor(carried, now)
+	place := m.placeFor(ctx, carried, now)
 	if let, out := m.bindWake(place); out {
 		m.wakeLetOut(let.At)
 		// A place the burst let out at its join waited nothing, and the launch writes its one
@@ -602,13 +586,6 @@ func (m *Machine) waitOnMachine(ctx context.Context, waiting *wake) error {
 // is tens of minutes away over a wave (holdSuspendUntilReady) — and that suspension takes the wake
 // with it, so no turn of such a claim is reached at all.
 //
-// Both ways out of a held suspension leave no launch of this refresh owed, so the end of this
-// decision gives the credit of the refresh gate this machine may hold back (endRefreshLane,
-// laneLaunchOwed, dispatch://INFRA-2712 R1): the wake that starts no process is spent where it
-// is read, and the suspension that ends the claim's process lets that process go with the wake
-// it was parked over (endHeld, suspendedFor, letGo). The wake is off the machine either way, and
-// neither arms a retry, which is what that end reads.
-//
 // Two things a launch does before it launches, which together close the window over a process
 // the gate left running (reserveWake), and which runWake below takes for this turn and for an
 // operator's delivery alike:
@@ -618,11 +595,8 @@ func (m *Machine) waitOnMachine(ctx context.Context, waiting *wake) error {
 //     the tree's claims, so a wake that fires between the two would launch into a tree whose
 //     cleanup is reserved. The refusal goes where launchAfter's own goes (relaunchRefused), and
 //     the turn gives back what its own park took before it does: the watch of the process this
-//     turn keeps (watchAgain). The credit of the refresh gate a refresh of the stale-plugin
-//     lane waited on stays with the retry that refusal may leave waiting, which records the
-//     lane's kind and re-enters the gate as the lane that raised it, carrying the intent this
-//     wake held (retryHolding, wake.again, laneLaunchOwed); a refusal that leaves no retry gives
-//     the credit back at the end of the decision that met it (relaunchRefused, endRefreshLane).
+//     turn keeps (watchAgain). A retry that refusal leaves waiting carries the intent this wake
+//     held, so it re-enters the gate as the lane that raised it (retryHolding, wake.again).
 //     Nothing of the claim is put right for a stale-plugin relaunch there, because nothing was
 //     written for it: only a launch that starts a process writes the mark (wake.pluginMark,
 //     launchNow).
@@ -657,8 +631,7 @@ func wakeNow(m *Machine, ctx context.Context, _ Event) error {
 		if !StartsProcess(waiting.kind) {
 			m.log.Info("supervise: this claim's wake came due while a suspension waits for its turn to end; the hold keeps that turn and the wake does nothing",
 				"kind", waiting.kind, "reason", m.held.Reason, "by", m.held.By)
-			// The wake is spent and nothing is left of it; the credit goes back with the
-			// decision (endRefreshLane).
+			// The wake is spent and nothing is left of it.
 			return nil
 		}
 		return m.endHeld(ctx, true, stopOwed)
@@ -696,32 +669,24 @@ func wakeNow(m *Machine, ctx context.Context, _ Event) error {
 // launch whose StateLaunching write failed arms a retry that holds the intent, and the wake
 // that retry parks waits over the claim that write left recording none (launchTries,
 // relaunchLater, waitOnMachine). So the retry handed on here is a case the machine drives, and the
-// lane's kind is what it must not lose on the way: the retry records it, which keeps the credit
-// of the refresh gate through the retry's wait (laneLaunchOwed), and the intent it carries parks
-// its wake under it (reserveWake).
+// lane's kind is what it must not lose on the way: the intent the retry carries parks its wake
+// under it (reserveWake).
 //
-// Neither step gives the credit of the refresh gate back; the end of the decision does, unless a
-// launch of the lane is still owed then (endRefreshLane, laneLaunchOwed,
-// dispatch://INFRA-2712 R1). The wake is off the machine before either runs (wakeNow,
-// runParkedLaunchNow), so a decision that ends at a take-back the store would not take, or at a
-// lifecycle refusal that arms no retry, owes the lane nothing and gives the credit back there; a
-// refusal that arms the retry above keeps it, since that retry is the launch the credit was
-// admitted on, still owed (relaunchRefused, relaunchLater). Neither step gives a plugin mark back,
+// Neither step gives a plugin mark back,
 // because a wake that is abandoned writes none: the intent is written by the launch that starts
 // the process replacing the stale one, and by nothing else (wake.pluginMark, holdPluginRelaunch,
 // launchNow). A relaunch abandoned at either step started nothing, so the claim keeps the mark of
 // whatever relaunch last did run, and the next registration of this same process is read against
 // that one (staleRegistration).
 //
-// The refresh lane's own wake reads its claim once more before either step, which is the only
-// order in which the claim still holds what those two steps would spend: a claim that is no
-// longer stale, or that has started a turn since, is relaunched by this wake not at all
-// (refreshOverturned, dispatch://INFRA-2712 R2). Such a claim keeps its turn and the task that
-// turn is working, gives back at the end of this decision the credit the gate admitted it on,
-// and is left watched exactly as the lifecycle refusal below leaves one (watchAgain), its probe
-// left to the sweep's next observation. The wake is spent and the relaunch is owed again, which
-// the sweep's own stale-plugin pass raises for a claim that is still stale when it next reads
-// it.
+// A wake that carries a stale-plugin relaunch (wake.pluginMark: the turn-end relaunch, a task's or
+// a registration's) reads its claim once more before either step, which is the only order in
+// which the claim still holds what those two steps would spend: a claim that is no longer stale,
+// or that has started a turn since, is relaunched by this wake not at all (refreshOverturned).
+// Such a claim keeps its turn and the task that turn is working, and is left watched exactly as
+// the lifecycle refusal below leaves one (watchAgain), its probe left to the sweep's next
+// observation. The wake is spent. A claim still stale moves to the current plugin at its next
+// task, or, where a task is pending, when that turn ends (sendPending, StaleTask).
 //
 // The difference between the two steps is what the store is reached for: only a delivery a turn
 // has confirmed is taken back (interrupted), a turn is confirmed in a ready or idle claim
@@ -733,8 +698,8 @@ func wakeNow(m *Machine, ctx context.Context, _ Event) error {
 // disarms that bound where it sets ConfirmedAt (confirmCarrying); and the probe interval an
 // uncertain answer may have armed is one the sweep's next observation arms again (observe, judge).
 // What such a claim is left without is the relaunch this wake held, which is what the lifecycle
-// refusal leaves owing too: the next report of the process, or the sweep's own stale-plugin
-// pass, raises one again.
+// refusal leaves owing too: the next report of the process raises one again, and for a stale
+// plugin the claim's next task or the pass's next post (sendPending, refreshStalePlugins).
 //
 // This turn is where a launch the gate parked over a running process lets that process go, so it
 // is where what the process ended is recorded: the launch carries the cause the decision that
@@ -756,9 +721,9 @@ func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error 
 	if !paced {
 		let = m.spendKeptPlace()
 	}
-	if waiting.kind == WakePluginRefresh && m.refreshOverturned() {
-		m.log.Info("supervise: the fact this claim's plugin refresh was raised for is gone; its relaunch is left to the next stale-plugin pass",
-			"state", m.claim.State, "pluginContract", m.claim.PluginContract, "daemonApiVersion", m.deps.PluginContract)
+	if waiting.pluginMark != nil && m.refreshOverturned() {
+		m.log.Info("supervise: this stale-plugin relaunch is dropped, since its claim speaks this daemon's contract or is in a turn; a claim in a turn keeps it, and moves to the current plugin at its next task, or when that turn ends with a task pending",
+			"kind", waiting.kind, "state", m.claim.State, "pluginContract", m.claim.PluginContract, "daemonApiVersion", m.deps.PluginContract)
 		m.watchAgain()
 		if m.spendStart() {
 			return m.persistSpentStart(ctx)
@@ -775,7 +740,7 @@ func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error 
 			// cause, which the event the decision's end would name (endLoggedWake) does not say.
 			m.dropLoggedWake(waiting, wakeDropCause(err.Error()))
 			m.watchAgain()
-			return m.relaunchRefused(ctx, waiting.kind, m.retryHolding(waiting.pluginMark, waiting.again), err)
+			return m.relaunchRefused(ctx, m.retryHolding(waiting.pluginMark, waiting.again), err)
 		}
 		if m.claim.Locator != nil {
 			if err := m.interrupted(ctx, "the process this launch replaces is let go now that its turn has come", ordinaryEnd); err != nil {
@@ -791,13 +756,11 @@ func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error 
 	// left since: such a start starts no process unless the claim holds a task of work its issue
 	// still holds, queued during the wait, which the launch goes on for (startLeftWhileParked),
 	// whichever park held it — the pacing's, the pause's, or the pod gate's let out after a pause.
-	if left, err := m.startLeftWhileParked(ctx, waiting.kind, m.retryHolding(waiting.pluginMark, waiting.again)); left {
+	if left, err := m.startLeftWhileParked(ctx, m.retryHolding(waiting.pluginMark, waiting.again)); left {
 		return err
 	}
 	// Past both steps the launch runs, so the intent this wake carried goes back to the machine
-	// for that launch to commit as it starts (holdPluginRelaunch, launchNow). The credit the gate
-	// admitted this refresh on goes back at the end of this decision unless the launch leaves
-	// itself still owed: a try a gate holds, or a retry (endRefreshLane, laneLaunchOwed).
+	// for that launch to commit as it starts (holdPluginRelaunch, launchNow).
 	m.holdPluginRelaunch(waiting.pluginMark)
 	if !waiting.ran {
 		if paced {
@@ -828,27 +791,19 @@ func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error 
 // (launchAfter, relaunchRefused). again is the launch raised anew from the top and intent the
 // relaunch it still owes.
 //
-// The kind goes beside the closure rather than in it, recorded where the retry is armed
-// (relaunchLater, waitingRelaunch.kind), and nothing here sets it: each caller that arms a retry
-// wrapped here must record the kind intent waits under (pluginIntent.waitsUnder), which
-// relaunchLater states with the list of those callers. Where it does, the machine keeps the
-// credit of the refresh gate the launch was admitted on while the retry waits, and the wake that
-// retry parks holds that same credit in the pacing: no retry of this lane asks the gate for a
-// second one (laneLaunchOwed, RefreshGate).
-//
 // The intent goes back on the machine where that retry runs and nowhere earlier, so it reaches
 // the launch that retry makes and no other (holdPluginRelaunch, reserveWake), and nowhere
 // earlier is the only place it can go: nothing of this lane outlives the decision that raised
 // it, so an intent put back at the refusal or at the failed write would be dropped as that
-// decision ended and the retry would park under the launch kind after all (endRefreshLane).
+// decision ended and the retry would park under the launch kind after all (dropPluginIntent).
 // The closure is what carries it across the probe interval the retry waits out. A retry
 // relaunchLater armed and the machine then drops — by a suspension it ends that claim with at
 // that timer instead (relaunchAgain), or with the process it is let go with (letGo) — takes the
 // intent with it, so nothing is left to mark the next launch of this machine, whatever raised
-// it (markPluginRelaunch, commitPluginRelaunch), and the end of that decision gives the credit
-// back (endRefreshLane). Restored where the retry runs, the intent reaches exactly the launch that
-// retry makes, and that launch writes the mark where it starts the process replacing the stale
-// one and nowhere else (launchNow), which is the rule every other path of this relaunch keeps.
+// it (markPluginRelaunch, commitPluginRelaunch). Restored where the retry runs, the intent
+// reaches exactly the launch that retry makes, and that launch writes the mark where it starts
+// the process replacing the stale one and nowhere else (launchNow), which is the rule every
+// other path of this relaunch keeps.
 //
 // A retry no stale-plugin relaunch raised, and a kind that leaves none to raise, are handed
 // back as they are: nil wraps nothing.
@@ -889,7 +844,8 @@ const messageLate = 45 * time.Minute
 // the machine's clock here, right before that work: the let-out is when the pacer's turn came,
 // and a machine whose lock another decision held, or whose lifecycle check took long, starts the
 // work later than that. A wake that runs is no longer one whose drop is owed, so the record of the
-// logged join goes (Machine.parkedWake).
+// logged join goes (Machine.parkedWake). A wake its bound let out (wakepace.Let.Overdue) writes
+// startOverdueLine beside this one (tellOverdue).
 func (m *Machine) wakeRan(kind WakeKind, paced bool, waitedFor time.Duration, let wakepace.Let, w *wake) {
 	late := !let.At.IsZero() && m.claim.MessageMarked() && let.At.Sub(m.claim.MessageMarkAt) > messageLate
 	level := slog.LevelInfo
@@ -907,6 +863,7 @@ func (m *Machine) wakeRan(kind WakeKind, paced bool, waitedFor time.Duration, le
 			m.parkedWake = parkedWake{}
 		}
 	}
+	m.tellOverdue(let)
 	m.log.Log(context.Background(), level, WakeRanMessage,
 		WakeRanFields(kind, paced, waitedFor, let, wakeReason(&m.claim), late, m.deps.WakePace.Rate, m.deps.WakePace.Burst,
 			WakeWait{DueAtJoin: due, PassedBy: passed, LeftAhead: left, RanAt: m.deps.Clock.Now()})...)
@@ -1110,8 +1067,8 @@ func (m *Machine) dropWakeFor(ev Event) *wake {
 // (the daemon's pause_stop row). The process the claim keeps is watched again as at a refused
 // turn (watchAgain), since the park took its boot interval, its registration deadline and its
 // turn bound (waitOnMachine). What a wake spent with no launch leaves goes as it goes at that
-// turn: the end of the decision tells the daemon that a paced wait ended and gives back a credit
-// of the refresh gate (tellWakeQueue, endRefreshLane). The start that relaunch owed the claim goes
+// turn: the end of the decision tells the daemon that a paced wait ended (tellWakeQueue). The
+// start that relaunch owed the claim goes
 // with it (spendStart), where nothing else of a launch is owed: the false death's own relaunch was
 // that start. It writes nothing itself: the report's write carries the clear.
 func (m *Machine) dropOutlivedRelaunch() {
@@ -1361,7 +1318,8 @@ func operatorDelivery(ev Event) bool {
 // resume, retry and fresh session (api's resumeAgent, retryAgent, claimFreshSession) are launches
 // an agent raises, as many at once as it asks for — a controller lifting its own holds after a
 // deploy asks one for every agent it held — and let through, they would start them all at once,
-// past `worker_wakes_per_minute`, the bound that keeps a wave under the provider's per-minute cap.
+// past `worker_wakes_per_minute`, the bound a deployment sets on the wakes the daemon causes a
+// minute.
 // Every other path into a launch is paced, so every other event is too: an operator's delivery
 // carries no launch of its own, and revive reads the exemption from the delivery itself
 // (deliverResuming).

@@ -22,7 +22,8 @@ import (
 )
 
 const (
-	// wakeRate is the shipped default, eight wakes a minute, and wakeInterval what one costs at it.
+	// wakeRate is eight wakes a minute, the rate these tests chose, and wakeInterval what one
+	// costs at it.
 	wakeRate     = 8
 	wakeInterval = time.Minute / wakeRate
 	// wakePart is the jitter every paced release of these tests draws: half an interval, so a
@@ -57,7 +58,7 @@ func pacedDeps(rate int) func(*Deps) {
 // pacedHarness is a harness whose machines take their places in one such pacer (pacedDeps), which
 // a restart builds afresh (harness.pace). tune is whatever else the test's own Deps need, set
 // before the first machine exists, as the daemon sets them (openSupervision, then the machines it
-// builds): the stale-plugin refresh gate is set that way (plugin_refresh_gate_test.go).
+// builds).
 func pacedHarness(t *testing.T, rate int, tune ...func(*Deps)) *harness {
 	t.Helper()
 	h := newBareHarness(t)
@@ -212,8 +213,7 @@ func TestTheLineAWakeWritesNamesTheWaitAndThePace(t *testing.T) {
 }
 
 // The second claim of the same moment waits one interval and the part the jitter drew, and then
-// launches: that wait is the whole of what keeps a restart's launches inside the organization's
-// per-minute cap.
+// launches: that wait is the whole of what holds a restart's launches to the rate.
 func TestASecondClaimsWakeWaitsOneIntervalAndAPart(t *testing.T) {
 	h := pacedHarness(t, wakeRate)
 	second := h.machineFor(wakeClaim(secondToken, StateQueued))
@@ -248,11 +248,11 @@ func TestASpawnWhosePlaceWasLetOutLongAgoIsPacedAgain(t *testing.T) {
 	second := h.machineFor(wakeClaim(secondToken, StateQueued))
 	third := h.machineFor(wakeClaim(thirdToken, StateQueued))
 	pacer, start := h.deps.WakePace.Pacer, h.clock.Now()
-	old := pacer.Join(wakepace.Second)
+	old := pacer.Join(wakepace.Second, wakepace.Rank{})
 	h.clock.Advance(2 * wakeInterval)
-	recent := pacer.Join(wakepace.Second)
+	recent := pacer.Join(wakepace.Second, wakepace.Rank{})
 	h.clock.Advance(wakeInterval / 2)
-	waiting := pacer.Join(wakepace.Second)
+	waiting := pacer.Join(wakepace.Second, wakepace.Rank{})
 	if _, out := old.Let(); !out {
 		t.Fatal("the first place the pacer was asked for waits, want it let out at its join")
 	}
@@ -944,20 +944,23 @@ func stalePluginClaim(c Claim, contract int) Claim {
 	return c
 }
 
-// A plugin wave is forty stale live claims found in one pass. Each costs one paced wake and no
-// ask at all: the lane relaunches the process onto this daemon's plugin, so the wave goes out at
-// the spacing every wave of launches does, one claim's process replaced at each turn.
-func TestAWaveOfStalePluginsRelaunchesAtThePacedSpacing(t *testing.T) {
+// A wave of tasks to forty idle stale claims, as a release's first tasks to a fleet can be. Each
+// task costs one paced wake and no ask at all: it relaunches its claim's process onto this
+// daemon's plugin under the launch kind (StaleTask), so the wave goes out at the spacing every
+// wave of launches does, one claim's process replaced at each turn.
+func TestAWaveOfTasksToStaleClaimsRelaunchesThemAtThePacedSpacing(t *testing.T) {
 	h := pacedHarness(t, wakeRate)
 	h.deps.PluginContract = PodUpdateContract + 1
+	h.deps.PluginRelaunchable = true
 	const wave = 40
 	machines := make([]*Machine, wave)
 	for i := range machines {
 		machines[i] = h.machineFor(stalePluginClaim(wakeClaim(waveToken(i), StateReady), PodUpdateContract))
+		h.conns.Register(waveToken(i), fake.NewConn())
 	}
 
 	for i, m := range machines {
-		h.mustPostTo(m, StalePlugin{Claim: waveToken(i), Trigger: "sweep"})
+		h.mustPostTo(m, RequestDeliver{Claim: waveToken(i), Task: "implement the plan"})
 	}
 
 	for i, m := range machines {
@@ -969,18 +972,19 @@ func TestAWaveOfStalePluginsRelaunchesAtThePacedSpacing(t *testing.T) {
 		h.wantStarts(waveToken(i), 1)
 	}
 	for i := range machines {
-		h.wantWakeLine(waveToken(i), "kind=plugin-refresh")
+		h.wantWakeLine(waveToken(i), "kind=launch")
 		if got := machines[i].Claim().UpdateRound; got != "" {
 			t.Fatalf("claim %d holds round %q, want none: the lane asks its worker nothing", i, got)
 		}
 	}
 }
 
-// The sweep posts StalePlugin to every stale live claim at every tick, and a claim whose
-// relaunch is merely queued is not one it skips, so the same claim is posted again every minute
-// of a wave. Those re-posts must be free: the claim already holds a wake, so each of them
-// returns having taken no token and raised no second relaunch. What the limiter did is read
-// through the claim behind it — one that waits two turns rather than sixty-two.
+// A StalePlugin post can reach a claim whose relaunch already waits in the pacing: the daemon's
+// pass reads each claim's published view, which lags a wake parked a moment before
+// (parkedWakes), and a post made in a turn reaches the claim after that turn's end has parked its
+// relaunch. Those posts must be free: the claim already holds a wake, so each of them returns
+// having taken no token and raised no second relaunch. What the limiter did is read through the
+// claim behind it — one that waits two turns rather than sixty-two.
 func TestAMinuteOfStalePluginRePostsOverAWaitingWakeTakesNoSecondToken(t *testing.T) {
 	h := pacedHarness(t, wakeRate)
 	h.deps.PluginContract = PodUpdateContract + 1
@@ -1128,10 +1132,10 @@ func TestTheViewNamesTheWakeTheMachineHoldsUntilItHasRun(t *testing.T) {
 // served at a turn nothing finished (settle, retirePending). The task waits instead, exactly as
 // a launching claim's does, and goes to the process the launch starts.
 //
-// The path here is a rollout of the plugin contract, which is where the window is widest: a bump
-// makes every live claim stale, and the lane relaunches each of them through the paced gate
-// (refreshPlugin, relaunchStale), which keeps the process it replaces until its turn. repoint's
-// stale address and a pod round's replacement open the same window. The task is the workflow's
+// The path here is the stale-plugin lane's relaunch, parked through the paced gate over the idle
+// process it replaces, which it keeps until its turn (refreshPlugin, relaunchStale): the relaunch
+// a turn's end raises, or a post that reached the claim after its turn ended. repoint's stale
+// address and a pod round's replacement open the same window. The task is the workflow's
 // own, named by the outbox row it comes from: an operator's task, which names no row, runs that
 // launch where it arrives and is queued for the process the launch starts
 // (runParkedLaunchNow, TestAnOperatorsDeliveryOverAParkedLaunchRunsThatLaunchNow).
@@ -1311,9 +1315,8 @@ func TestATakeBackTheStoreRefusesAtTheTurnLeavesNoMarkBehind(t *testing.T) {
 	// relaunch, and that launch waits its turn over the process the agent is on. The turn of the
 	// task starts and ends inside the wait, with Oh My Pi's result still to come, so the launch's
 	// turn finds a confirmed task to take back. The daemon's contract moves between the task and
-	// the sweep, as it does in life: a task handed to a claim already stale is held rather than
-	// sent, since every `legion` call of that process is refused (sendPending's
-	// staleRefusesClaim).
+	// the sweep, as it does in life: a task handed to a claim already stale raises its relaunch
+	// rather than being sent (sendPending's relaunchReplacesStalePlugin).
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", ID: "outbox:7", Row: 7, Generation: 7})
 	sent := h.pending().ID
 	h.m.deps.PluginContract = 25
@@ -1345,7 +1348,7 @@ func TestATakeBackTheStoreRefusesAtTheTurnLeavesNoMarkBehind(t *testing.T) {
 		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: 24})
 
 	var refusal claim.Refusal
-	if !errors.As(err, &refusal) || refusal != claim.StalePluginContract(24, 25) {
+	if !errors.As(err, &refusal) || refusal != claim.StalePluginRegistration(24, 25) {
 		t.Fatalf("the re-registration after the refused take-back = %v, want the stale-plugin refusal naming 24 and 25", err)
 	}
 	h.wantBudgets(Budgets{})
@@ -1755,7 +1758,7 @@ func TestTheBootsReplayOfAnEarlierGenerationRelaunchesNothing(t *testing.T) {
 // whatever joins it after them (WakeQueue, dispatch://INFRA-5682 R2).
 func firstAhead(pacer *wakepace.Pacer, n int) {
 	for range n {
-		pacer.Join(wakepace.First)
+		pacer.Join(wakepace.First, wakepace.Rank{})
 	}
 }
 
@@ -1782,7 +1785,7 @@ func TestTheBootsReplayMovesARelaunchItsReportParkedLaterToTheReplaysPlace(t *te
 	// The first launch after the restart takes the fresh bucket's one turn, so the places after it
 	// wait.
 	queueAhead(h, 1)
-	boot := pacer.Join(wakepace.First)
+	boot := pacer.Join(wakepace.First, wakepace.Rank{})
 	firstAhead(pacer, 3)
 	h.must(RuntimeObservation{Observation: runtime.Observation{Locator: dead, Kind: runtime.Gone, At: h.clock.Now()}})
 	late := h.wantWaitingWake(WakeLaunch)
@@ -1835,7 +1838,7 @@ func TestTheBootsReplayMovesNoRelaunchOutsideItsRule(t *testing.T) {
 			pacer := h.deps.WakePace.Pacer
 			var carried *wakepace.Place
 			if row.early {
-				carried = pacer.Join(wakepace.First)
+				carried = pacer.Join(wakepace.First, wakepace.Rank{})
 				h.advance(wakeInterval)
 			}
 			queueAhead(h, 1)
@@ -1849,7 +1852,7 @@ func TestTheBootsReplayMovesNoRelaunchOutsideItsRule(t *testing.T) {
 				t.Fatalf("the report's relaunch publishes wake %+v with the project paused %v, want one only where no pause holds it", waiting, row.paused)
 			}
 			if carried == nil {
-				carried = pacer.Join(wakepace.First)
+				carried = pacer.Join(wakepace.First, wakepace.Rank{})
 			}
 
 			h.must(RecordedDeath{Claim: h.token, Generation: h.claim().Generation, Place: carried})
@@ -2085,8 +2088,9 @@ func TestALaunchRefusedAtItsTurnBindsTheTurnItsAcknowledgedPromptAwaits(t *testi
 	// The task is sent and the agent acknowledges it, which is what arms the bound; the sweep
 	// then finds the claim's plugin stale and relaunches it, and that launch waits its turn
 	// over the process the agent is on. The contract moves between the two, as it does in life:
-	// a task handed to a claim already stale is held rather than sent, so no prompt of it would
-	// be acknowledged and no bound armed (sendPending's staleRefusesClaim).
+	// a task handed to a claim already stale raises its relaunch rather than being sent, so no
+	// prompt of it would be acknowledged and no bound armed (sendPending's
+	// relaunchReplacesStalePlugin).
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", Row: 7})
 	acked := h.wantPrompts(1)[0].DeliveryID
 	if _, awaiting := h.m.timers[TimerTurn]; !awaiting {
@@ -2380,7 +2384,7 @@ func TestAStalePluginRelaunchRefusedAtItsTurnLeavesNoMarkBehind(t *testing.T) {
 		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: 24})
 
 	var refusal claim.Refusal
-	if !errors.As(err, &refusal) || refusal != claim.StalePluginContract(24, 25) {
+	if !errors.As(err, &refusal) || refusal != claim.StalePluginRegistration(24, 25) {
 		t.Fatalf("the re-registration after the refused relaunch = %v, want the stale-plugin refusal naming 24 and 25", err)
 	}
 	h.wantBudgets(Budgets{})
@@ -2455,7 +2459,7 @@ func TestARefusedRelaunchOnTheChargedPathKeepsTheMarkOfTheRelaunchThatRan(t *tes
 		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: 24})
 
 	var refusal claim.Refusal
-	if !errors.As(err, &refusal) || refusal != claim.StalePluginContract(24, 25) {
+	if !errors.As(err, &refusal) || refusal != claim.StalePluginRegistration(24, 25) {
 		t.Fatalf("the registration after the store answered again = %v, want the stale-plugin refusal naming 24 and 25", err)
 	}
 	h.wantBudgets(Budgets{LaunchFailures: 1})
@@ -2925,7 +2929,7 @@ func TestAReRegistrationInsideAStalePluginRelaunchsWaitIsChargedNothing(t *testi
 		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: 24})
 
 	var refusal claim.Refusal
-	if !errors.As(err, &refusal) || refusal != claim.StalePluginContract(24, 25) {
+	if !errors.As(err, &refusal) || refusal != claim.StalePluginRegistration(24, 25) {
 		t.Fatalf("the re-registration inside the wait = %v, want the stale-plugin refusal naming 24 and 25", err)
 	}
 	h.wantBudgets(Budgets{})
@@ -2986,7 +2990,7 @@ func TestAStalePluginRelaunchThatRunsMarksTheClaim(t *testing.T) {
 		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: 24})
 
 	var refusal claim.Refusal
-	if !errors.As(err, &refusal) || refusal != claim.StalePluginContract(24, 25) {
+	if !errors.As(err, &refusal) || refusal != claim.StalePluginRegistration(24, 25) {
 		t.Fatalf("the registration of the relaunched process = %v, want the stale-plugin refusal naming 24 and 25", err)
 	}
 	h.wantBudgets(Budgets{LaunchFailures: 1})

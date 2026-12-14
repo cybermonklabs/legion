@@ -505,14 +505,15 @@ function retiredClaimRefusal(error: unknown): boolean {
 /** Which of the two builds is behind, for the refusals of an answer this build cannot read (the
  * success `LegionDaemonContractError` names, and the non-success `LegionDaemonApiError` that is
  * not the daemon's refusal shape): this build's contract and the one the daemon stated. A process
- * whose contract differs from the daemon's, above it or below it, is replaced. An Oh My Pi
- * role's is relaunched onto the daemon's own plugin by the daemon's stale-plugin lane
- * (`refreshPlugin` in the daemon's `internal/supervise/plugin.go`). A Claude Code role in a pod
- * installs no plugin (`NoPluginInstall`): its plugin is its image's own claude-envoy, so the
- * update round over its pod replaces it. So a process below the daemon waits for its
- * replacement. A process above it is told that the daemon is older and nothing of a cure: the
- * lane relaunches an Oh My Pi process above the daemon onto the daemon's plugin too, which is
- * older than this build. */
+ * whose contract differs from the daemon's, above it or below it, is replaced. The daemon
+ * relaunches its managed Oh My Pi controller onto its own plugin at once. For other Oh My Pi
+ * roles, a turn that began before this daemon started or carries a confirmed task is kept until
+ * its end, when the role is relaunched. An idle role moves with its next task (`refreshPlugin`
+ * and `sendPending` in the daemon's `internal/supervise/`). A Claude Code role in a pod installs
+ * no plugin (`NoPluginInstall`): its plugin is its image's own claude-envoy, so a pod update
+ * round or the pod after its idle release replaces it. A process below the daemon waits for that
+ * replacement. A process above it is told that the daemon is older and nothing of a cure: an
+ * Oh My Pi process is relaunched onto the daemon's plugin even where it is older than this build. */
 function contractStanding(mine: number, daemon: number | undefined): string {
   if (daemon === undefined) {
     return `This build speaks daemon API contract ${mine}. The daemon stated no contract, so this build cannot say which side is behind.`;

@@ -927,8 +927,10 @@ const legionHeldOutboxRow = z.object({
  * moment earlier or later, so two reads can name two moments: for example, a wake ahead of it in
  * its own queue that leaves moves it earlier, and a wake that joins and is let out ahead of it
  * moves it later. The kinds are the daemon's three paced lanes: `launch`, a role process it is
- * about to start, and `plugin-refresh`, the relaunch of a process whose plugin speaks an earlier
- * contract than the daemon's, which the stale-plugin lane's own gate admits (contract 73), both
+ * about to start, the relaunch a task or a registration raises for a claim on another plugin
+ * contract among them, and `plugin-refresh`, the stale-plugin lane's relaunch of a process whose
+ * plugin speaks another contract than the daemon's, raised for the daemon-managed controller at
+ * once and for a claim in a turn at that turn's end (contract 73, entry 20261212205340), both
  * held in the claim's machine and lost with a restart, which raises the wave again through its own
  * paths; and `catch-up`, the notice a start writes to an architect already running in place of a
  * launch, whose outbox row stands held while its place waits in the queue. A launch the daemon
@@ -2163,8 +2165,9 @@ const legionPaused = z.object({
  * the keys it does not name, where the shapes around it drop theirs; `consumers` is the lag
  * of the daemon's durable consumers, never null, empty for a daemon with no workflow (contract 43);
  * `wakesWaiting` is every wake the daemon's pacing is holding until its turn, in claim order, never
- * null, empty at every moment outside a restart or a refresh wave (contract 53). A launch held out
- * of the pacing for its failed launches is not among them (entry 20261206051627). It is optional
+ * null, empty while no wake waits its turn, and always where no rate is set (contract 53). A
+ * launch held out of the pacing for its failed launches is not among them (entry
+ * 20261206051627). It is optional
  * here only because a daemon at this contract leaves it off one body: a reader before 53 refuses
  * the key outright, empty as surely as naming a wake, so the route strips it for a caller below
  * 53: the contract its plugin states, else the highest its pod's claims record (`api.stateFor`,
@@ -2172,9 +2175,13 @@ const legionPaused = z.object({
  * learns nothing about which wakes wait; it is never a daemon older than this plugin, whom the
  * boot gate and `legion probe-image` refuse. `claimsToRefresh` is how many claims the stale-plugin
  * lane still has to relaunch onto the daemon's plugin, a number and never null, 0 when the lane has
- * nothing left (contract 73). It is what `wakesWaiting` cannot say: that lane holds at most one
- * minute of the pacing at a time, so its waiting wakes are what it has admitted and this is what it
- * has left. It is optional for the same reason `wakesWaiting` is and no other: the route strips it
+ * nothing left (contract 73): the daemon-managed controller, and the claims on another contract in
+ * a turn that began before the daemon started or that carries a confirmed task, each relaunched at
+ * that turn's end. An idle or ready claim on another contract is not counted, since the daemon's
+ * next task to it relaunches it, and its calls are served until then (entry 20261212205340). It is
+ * what `wakesWaiting` cannot say: a relaunch held for a turn's end holds no wake there, so the
+ * waiting wakes are what the lane has raised and this is what it has left. It is optional for the
+ * same reason `wakesWaiting` is and no other: the route strips it
  * for a caller below 73, read the same way, since a reader before 73 refuses the key when it is 0
  * as surely as when it names a number (`api.stateFor`, `withoutClaimsToRefresh`). A caller that
  * states no contract and whose pod's claims record none, or that the daemon can place in no pod,
@@ -3297,12 +3304,13 @@ export const LegionP0BoundResponse = legionP0Bound;
 /** `api.PauseFailure`, the refusal of a pause, of a resume, and of a request that would start a
  * turn while the project is paused: the code and the sentence every workflow refusal carries,
  * and what this one names beside them. `PAUSE_UNAVAILABLE` names the `setting` that turns the
- * pause off, and none from a daemon that runs no workflow; `PROJECT_ALREADY_PAUSED` and
- * `PROJECT_PAUSED` name the `pause` that stands; `PROJECT_NOT_PAUSED` names the `lastPause`,
- * where one has ended. A blank reason's refusal (`PAUSE_REASON_REQUIRED`) names nothing beside
- * its sentence and is the plain refusal (`LegionErrorResponse`). The daemon client reads a
- * refusal's code and sentence alone (`LegionErrorResponse`), and the sentence says which pause it
- * is, so this schema is what holds the rest of the body to the daemon's goldens. */
+ * pause off, `runtime: tmux` or `runtime.kubernetes.idle_release.idle_minutes: 0` (the wake pacing
+ * is no such setting: entry 20261212154642), and none from a daemon that runs no workflow;
+ * `PROJECT_ALREADY_PAUSED` and `PROJECT_PAUSED` name the `pause` that stands; `PROJECT_NOT_PAUSED`
+ * names the `lastPause`, where one has ended. A blank reason's refusal (`PAUSE_REASON_REQUIRED`)
+ * names nothing beside its sentence and is the plain refusal (`LegionErrorResponse`). The daemon
+ * client reads a refusal's code and sentence alone (`LegionErrorResponse`), and the sentence says
+ * which pause it is, so this schema is what holds the rest of the body to the daemon's goldens. */
 export const LegionPauseFailureResponse = z.object({
   code: nonEmptyString,
   error: nonEmptyString,

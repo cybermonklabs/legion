@@ -550,12 +550,12 @@ func TestACheckerWhoseLaunchInstallsNoPluginIsRefusedNamingAPodImage(t *testing.
 // entry, on a daemon that can relaunch it onto the current plugin, is left to its machine: the
 // refusal of a role of the deployment does not answer it. The machine records the registration,
 // relaunches the process onto the current plugin, which reads the role, and refuses it with the
-// stale-plugin sentence (supervise's staleRegistration).
+// stale registration's sentence (supervise's staleRegistration).
 func TestARelaunchableCheckerOnAnOlderPluginIsAnsweredByItsMachine(t *testing.T) {
 	contract := entryNumber(deploymentRolesContract) - 1
 	h := newHarnessIn(t, true, checkerDeployment())
 	token, answer := checkerRegistered(t, h, contract)
-	wantRefusal(t, answer, http.StatusConflict, claim.StalePluginContract(contract, DaemonAPIVersion()).Message)
+	wantRefusal(t, answer, http.StatusConflict, claim.StalePluginRegistration(contract, DaemonAPIVersion()).Message)
 	if stored := h.stored(token); stored.PluginContract != contract {
 		t.Errorf("the claim records the plugin contract %d, want %d: its machine records the registration "+
 			"before it refuses it", stored.PluginContract, contract)

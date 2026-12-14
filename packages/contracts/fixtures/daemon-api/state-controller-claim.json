@@ -290,7 +290,7 @@
   "heldOutboxRows": [],
   "strandedClaims": [],
   "wakesWaiting": [],
-  "claimsToRefresh": 2,
+  "claimsToRefresh": 1,
   "controllerLocator": {
     "runtime": "kubernetes",
     "external": true,

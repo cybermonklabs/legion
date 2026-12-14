@@ -69,6 +69,7 @@ go_library(
         "outbox_task_branch.go",
         "outbox_task_copy_remove.go",
         "owed_pass.go",
+        "owed_work.go",
         "owner_step_notice.go",
         "paneacts.go",
         "paneuserprobe.go",
@@ -221,6 +222,7 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/contracts:files_fixtures_hash_gate_all",  # keep
     "//packages/contracts:fixtures/capability-redaction.json",  # keep
     "//packages/daemon/internal/api:state_golden_test.go",  # keep
+    "//packages/daemon/internal/api:testdata/stale-registration.txt",  # keep
     "//packages/daemon/internal/dispatch:testdata/issue-row/no-route-status-writes-v2.json",  # keep
     "//packages/daemon/internal/intake:files_testdata_dispatch_readback_any",  # keep
     "//packages/daemon/internal/intake:testdata/dispatch-events/scratch-status-walk.json",  # keep
@@ -246,9 +248,7 @@ go_test(
         "admission_load_live_test.go",
         "admission_load_readers_test.go",
         "admission_load_rig_live_test.go",
-        "adoption_background_test.go",
         "adoption_builders_test.go",
-        "adoption_notice_test.go",
         "agentmodels_omp_test.go",
         "alert_route_test.go",
         "ancestor_tree_test.go",
@@ -706,6 +706,7 @@ go_test(
         "outofmemory_test.go",
         "outside_wake_test.go",
         "owed_pass_test.go",
+        "owed_work_test.go",
         "owedwrite_test.go",
         "owner_acceptance_test.go",
         "owner_notice_end_test.go",
@@ -762,6 +763,7 @@ go_test(
         "phase_ended_wait_test.go",
         "phase_entry_converge_live_test.go",
         "phase_resume_news_test.go",
+        "phase_task_at_once_test.go",
         "plain_cause_test.go",
         "plan_any_order_test.go",
         "plan_experiment_live_test.go",
@@ -853,7 +855,6 @@ go_test(
         "reassert_no_linger_test.go",
         "reconnect_watchdog_test.go",
         "recovery_repository_edit_test.go",
-        "refresh_drop_test.go",
         "refusal_fact_lock_test.go",
         "register_gate_basis_live_test.go",
         "registration_stop_test.go",
@@ -1068,6 +1069,7 @@ go_test(
         "wake_catch_up_test.go",
         "wake_kept_live_test.go",
         "wake_live_rig_test.go",
+        "wake_pacing_plugin_live_test.go",
         "wake_resume_numbered_claim_test.go",
         "wake_test.go",
         "wake_wave_refresh_test.go",

@@ -993,18 +993,19 @@ func TestUpdateTaskOfARoundThatBreaksThePodPromisesNoKeep(t *testing.T) {
 	}
 }
 
-// A stale plugin is relaunched at once, whatever contract the claim records: the lane asks its
-// worker nothing, so a plugin that holds the ready_for_update op is relaunched exactly as one
-// that does not. No round is opened and no task is sent. The relaunch keeps the pod and the
-// disk, so what it costs is the turn alone.
-func TestPodUpdateRelaunchesAStalePluginAtOnce(t *testing.T) {
+// A ready stale claim's next task relaunches it at once, whatever contract the claim records: the
+// lane asks its worker nothing, so a plugin that holds the ready_for_update op is relaunched
+// exactly as one that does not. No round is opened, and the task is not sent to the stale process:
+// it waits for the process the relaunch starts. The relaunch keeps the pod and the disk.
+func TestPodUpdateRelaunchesAStalePluginAtItsNextTask(t *testing.T) {
 	for _, contract := range []int{PodUpdateContract - 1, PodUpdateContract} {
 		t.Run("at contract "+strconv.Itoa(contract), func(t *testing.T) {
 			h := updateHarness(t, contract)
 			h.reach(StateReady)
 			h.m.deps.PluginContract = PodUpdateContract + 1
+			h.m.deps.PluginRelaunchable = true
 
-			h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
+			h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 
 			h.wantState(StateLaunching)
 			h.wantCalls("Resume", 1)
@@ -1384,11 +1385,10 @@ func TestPodUpdateACurrentRegistrationEndsThePluginRound(t *testing.T) {
 // resumed for. The live claim's task goes at the end itself, the suspended claim's at the resume
 // that brings its process back, which is where every task of a suspended claim goes.
 //
-// The daemon here can relaunch onto no plugin (PluginRelaunchable false, LEGION-164's degraded
-// Kubernetes mode), which is what makes the release readable as a prompt: on a daemon that can,
-// the released task meets the refresh lane's own hold and goes at the ready of the process that
-// lane's relaunch starts instead (sendPending's staleRefusesClaim,
-// TestAStaleClaimHoldsItsTaskUntilItsReplacementRegistersOnThisDaemonsContract).
+// The daemon here can relaunch onto no plugin (PluginRelaunchable false, the degraded Kubernetes
+// mode), which is what makes the release readable as a prompt: on a daemon that can, the released
+// task raises the stale claim's relaunch and goes at the ready of the process that relaunch starts
+// instead (sendPending, StaleTask, TestAStaleClaimInEveryStateAndEvent).
 //
 // The negative control is the end made to pass over a plugin round (`if m.claim.InPluginRound()
 // { return nil }` at the head of endPodUpdate): the round then stands, and with it the hold its

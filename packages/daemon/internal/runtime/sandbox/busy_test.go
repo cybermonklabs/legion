@@ -208,10 +208,11 @@ func TestALaunchsRequestStopsWaitingAtItsDeadline(t *testing.T) {
 	}
 }
 
-// A boot onto a new contract relaunches every live role at once (the daemon's stale-plugin pass,
-// which relaunches through the same launch a stale address does), and an API server under that load
-// answers a share of the launches' requests overloaded instead of acting on them: API Priority and
-// Fairness's 429 and the 500 etcd's throttle reaches a client as.
+// Concurrent relaunches can overload the API server: API Priority and Fairness answers some
+// requests 429, and etcd's throttle reaches a client as 500. A new plugin contract relaunches
+// only the daemon-managed controller at once, a session in a turn when that turn ends, and an
+// idle session with its next task; concurrent tasks can still raise a wave of launches where
+// no wake rate is set.
 // Here 24 roles of eight issue pods relaunch at once while every fifth request a launch sends is
 // answered so. Half the pods run the layout before one container, whose launchers this daemon
 // cannot ask to push first, so the first relaunch into each replaces it (movedLayout) and every
