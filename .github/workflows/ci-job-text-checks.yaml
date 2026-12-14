@@ -62,6 +62,14 @@ on:
         required: false
       LEGION_CACHE_WRITER_ROLE:
         required: false
+      LEGION_CACHE_R2_ENDPOINT:
+        required: false
+      LEGION_CACHE_R2_BUCKET:
+        required: false
+      LEGION_CACHE_R2_ACCESS_KEY_ID:
+        required: false
+      LEGION_CACHE_R2_SECRET_ACCESS_KEY:
+        required: false
     inputs:
       ci-ok-changes:
         description: >-
@@ -73,7 +81,7 @@ on:
         description: >-
           On a workflow_dispatch run, the commit main pointed at before the push the run tests
           (ci.yaml's input of the same name, which main-bypass-check.yaml passes): the commit
-          TestRegistryMoves reads as origin/main. A dispatch on main must name it; a dispatch on
+          TestRegistryMoves reads as its base. A dispatch on main must name it; a dispatch on
           another branch that names none reads the branch's merge base with main.
         type: string
         required: false
@@ -137,6 +145,10 @@ jobs:
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
           export-go-env: 'true'
       # legion-carry's TestASignalEndsTheCommandThroughItsDeferredCalls
       # (//tools/moves/cmd/legion-carry:legion-carry_test) builds the command with the host go and
@@ -158,25 +170,26 @@ jobs:
       # so each test target that starts a bridge runs its own `bun install --frozen-lockfile`, the
       # rename keeping the first to finish among that target's tests. .bazelrc passes the runner's
       # PATH to every test (`test --test_env=PATH`), jj's and Bun's among it.
-      # tools/moves/registry's TestRegistryMoves holds the head to each move map it adds over
-      # origin/main and fails when it cannot read origin/main or the merge base. It runs in the
-      # checkout (its target is tagged no-sandbox), which is one commit deep and holds no
-      # origin/main, so the step before the Bazel run points origin/main at the commit this run's
-      # tree lands onto. The base script fetches the first parent on a pull request, the merge base
-      # with main on a merge group and on a branch dispatch, and migration-base on a main dispatch.
+      # tools/moves/registry's TestRegistryMoves holds the head to each move map it adds over the
+      # commit this run's tree lands onto, and fails when it cannot read that commit or the merge
+      # base. It runs in the checkout (its target is tagged no-sandbox), which is one commit deep, so
+      # the step before the Bazel run fetches that commit and names it in REGISTRY_BASE_SHA, which
+      # the target inherits beside the REGISTRY_MODE and REGISTRY_HEAD_SHA bazel-shards passes from
+      # the plan. The base script fetches the first parent on a pull request, the merge base with
+      # main on a merge group and on a branch dispatch, and migration-base on a main dispatch.
       # --require-ancestor also connects a shallow HEAD to the pinned migration-base.
-      # On a merge group and on a manual main run the registry test checks each registry-changing
-      # commit on HEAD's first-parent line after origin/main against its own first parent, so an
-      # unrelated commit of another entry does not become part of a move; its target inherits
-      # GITHUB_EVENT_NAME and GITHUB_REF, which tell it which run this is.
+      # On a merge group and on a manual main run (REGISTRY_MODE merged-range) the registry test
+      # checks each registry-changing commit on HEAD's first-parent line after the base against its
+      # own first parent, so an unrelated commit of another entry does not become part of a move.
       - uses: ./.github/actions/install-jj
       - uses: ./.github/actions/setup-bun
-      - name: Point origin/main at the commit this run's tree lands onto
+      - name: Fetch the commit this run's tree lands onto
         env:
           MIGRATION_BASE: ${{ inputs.migration-base }}
         run: |
+          set -euo pipefail
           base=$(.github/scripts/edited-migrations-base.sh --require-ancestor)
-          git update-ref refs/remotes/origin/main "$base"
+          echo "REGISTRY_BASE_SHA=$base" >> "$GITHUB_ENV"
       # Runs the reached targets of internal/textcheck (envoy, envoy/infra, daemon), tools/...,
       # the Dispatch API's static source guards, the supervise table's two pure pins, and the
       # whole-tree tests the header names.

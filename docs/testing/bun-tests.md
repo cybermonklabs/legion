@@ -10,8 +10,8 @@ The one Bun package that does not is the fixture package itself, whose tests imp
 - Take a temporary directory from `@legion/test-fixtures/temporary-directories`, never from an `mkdtemp` with a cleanup of your own.
   One directory for a whole file or `describe` is `temporaryDirectory(prefix)`:
   call it at the test file's module scope, or in the body of a `describe`, never inside a test body.
-  It reserves the path at the call and returns it, and registers the `beforeAll` that makes the directory and the `afterAll` that removes it where it is called;
-  with `{ removeInBackground: true }` the `afterAll` hands the directory to a removal in a process of its own and does not wait for it, so no removal runs under Bun's 5 s default hook limit, which a slow disk's removal of a large tree (a stack's built binaries) can outlast.
+  It reserves the path at the call and returns it, and registers the `beforeAll` that makes the directory and the `afterAll` that removes it where it is called.
+  The `afterAll` waits for the removal, so the directory is gone before the `bun test` process ends: nothing runs at that end to wait for a removal still running, and a Bazel target with `tmpdir_left_empty` lists the process's `TMPDIR` as soon as it exits and fails on what is there (`bazel/bun/runner.sh`).
   A directory per test is `temporaryDirectories(prefix)`, registered in those same two places, which returns a maker that makes a directory at each call and removes every one of them in its `afterEach`.
   Call that maker from a test body or a `beforeEach`, never from a `beforeAll`:
   it makes its directory at the call, and its `afterEach` removes it after the scope's first row, so one a `beforeAll` made is gone for every later row.
@@ -43,8 +43,10 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   Passing `{ from: import.meta.dir }` adds the caller's package's `.cache/test-tmp` fallback before `/tmp`.
   It refuses the filesystem root and any candidate whose path or real path holds `?` or `\`, verifies it by making and removing a probe directory, and returns its real path.
   `{ outsideRepository: true }` omits the package cache and also refuses any root whose real path is inside the repository, including a symlink into it.
-  Move only module paths to this root.
-  Keep non-module paths such as `HOME`, `TMPDIR` and configuration files under the suite's ordinary base so a dirty `TMPDIR` still exercises quoting.
+  A directory a Bun process watches with `fs.watch` goes there too:
+  Bun 1.4.4's `fs.watch` reads a `\` as a separator and fails with `ENOENT` on any path holding one, whether given as `.`, an absolute path, a `Buffer` or a file URL (`packages/pi-envoy/scripts/role-takeover/claude-client.test.ts` puts its MCP peer's state directory there).
+  Move only those paths to this root.
+  Keep the other paths, such as `HOME`, `TMPDIR` and configuration files, under the suite's ordinary base so a dirty `TMPDIR` still exercises quoting.
 
 - Put a variable back with `restoreEnvironment` or `captureEnvironment` (`@legion/test-fixtures/environment`), which set and delete the names themselves.
   A name that held no value is captured as unset and the restore deletes it again;

@@ -6,7 +6,7 @@ load("//bazel/sh:defs.bzl", "job_steps_test")
 # request that source unit whole before measured placement.
 # Native callers retain the same declarations without attaching prepared targets to execution.
 # Each data list holds local actions, scripts, their imported modules and their own file reads.
-# Each bazel-test caller declares its own workflow here for the runtime identity it hashes.
+# Each bazel-test caller declares its own workflow here, so an edit to it reaches its _steps target.
 # The test (bazel/sh/job-steps.sh) checks each file: an action parses and names files that exist,
 # a shell script passes bash -n, and a Python script compiles.
 #
@@ -215,6 +215,14 @@ filegroup(
     srcs = [
         ":ci_tools",
         "//.github/actions/install-pulumi:all_files",
+    ],
+)
+
+filegroup(
+    name = "action_install_strace",
+    srcs = [
+        ":ci_tools",
+        "//.github/actions/install-strace:all_files",
     ],
 )
 
@@ -473,7 +481,6 @@ job_steps_test(
 job_steps_test(
     name = "browser-image_steps",
     data = [
-        ":action_ci_ok_report",
         ":action_install_crane",
         "//:.github/ci-images.yaml",
         "//:.github/workflows/ci-image-build.yaml",
@@ -560,6 +567,7 @@ job_steps_test(
         ":action_ci_unit_result",
         ":action_install_jj",
         ":action_install_omp",
+        ":action_install_strace",
         ":action_install_tmux",
         ":action_install_uv",
         ":action_pull_test_images",
@@ -1014,6 +1022,7 @@ job_steps_test(
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-envoy-smoke.yaml",
         "//.github/scripts:disk_watch.py",
+        "//.github/scripts:image-input-tag.sh",
         "//.github/scripts:repo-paths.sh",
         "//packages/envoy:docker/Dockerfile",
         "//packages/envoy:go.mod",
@@ -1088,6 +1097,7 @@ job_steps_test(
         ":action_ci_ok_report",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-merge-window-image.yaml",
+        "//.github/scripts:image-input-tag.sh",
     ],
 )
 
@@ -1095,7 +1105,6 @@ job_steps_test(
 job_steps_test(
     name = "pgvector-textsearch-image_steps",
     data = [
-        ":action_ci_ok_report",
         ":action_install_crane",
         "//:.github/ci-images.yaml",
         "//:.github/workflows/ci-image-build.yaml",

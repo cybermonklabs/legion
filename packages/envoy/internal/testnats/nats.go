@@ -436,6 +436,9 @@ type Server struct {
 	srv       *natsserver.Server
 	jetStream bool
 	monitor   string
+	// started is when srv's Start began, so a sign of life another member saw before then is not
+	// one of this run's (Cluster.metaReady).
+	started time.Time
 }
 
 // URL is the server's client URL, which stays the same across every Stop and Start: it names the
@@ -814,6 +817,14 @@ func (s *Server) natsServer() *natsserver.Server {
 	return s.srv
 }
 
+// runningSince is the running nats-server and when its Start began, or nil while the server is
+// stopped.
+func (s *Server) runningSince() (*natsserver.Server, time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.srv, s.started
+}
+
 // running reports whether the server is running: started and not stopped since.
 func (s *Server) running() bool { return s.natsServer() != nil }
 
@@ -1048,6 +1059,7 @@ func (s *Server) launch(t testing.TB) {
 	s.log.clearFatal()
 	srv.SetLoggerV2(s.log, opts.Debug, opts.Trace, false)
 	returned := make(chan struct{})
+	started := time.Now()
 	go func() {
 		defer close(returned)
 		srv.Start()
@@ -1076,6 +1088,7 @@ func (s *Server) launch(t testing.TB) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.srv = srv
+	s.started = started
 	launched = true
 	s.jetStream = opts.JetStream
 	if addr := srv.MonitorAddr(); addr != nil {

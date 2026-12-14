@@ -20,11 +20,12 @@ the module's directory (written by bazel/tree-aggregates.sh), which lists the `g
 package under it outside a Go module of its own below it. A package whose rules are written by hand
 under such a directory calls all_files().
 
-go_test also holds its package's `all_files` and //:bazel_pins (.bazelversion and .bazelrc) in its
-data. rules_go puts no source of the package in a test's runfiles, and a test runs in its package's
-directory of them, so a test that reads a file beside it (its own sources, a fixture, an extract)
-finds it there only through data. Bazel reads neither pin as a label, so this is how a change to
-either reaches every Go test.
+go_test also holds its package's `all_files` and //:bazel_pins (.bazelversion) in its data. rules_go
+puts no source of the package in a test's runfiles, and a test runs in its package's directory of
+them, so a test that reads a file beside it (its own sources, a fixture, an extract) finds it there
+only through data. Bazel reads the pin as no label, so this is how a change to it reaches every Go
+test, and its runfile is where a test that runs in the checkout finds the checkout
+(packages/envoy/testcheckout).
 
 go_test and go_test_part take `tools`, the names of the tools (bazel/tools/defs.bzl) the test runs.
 A target that names tools is a with_tools_test of that name, which runs the go_test `<name>_inner`
@@ -98,6 +99,11 @@ def _wrapped(name):
 # executable only, so the wrapped binary runs with the wrapper's args, given once.
 _RUN_ATTRS = ["args", "env", "env_inherit", "flaky", "shard_count", "size", "timeout", "visibility"]
 
+# go test passes -test.paniconexit0 to each test binary and rules_go's go_test does not, so a test
+# that calls os.Exit(0) before its tests end would pass. It comes first, as go test puts it, since
+# Go stops reading flags at the first argument that is not one.
+_PANIC_ON_EXIT0 = ["-test.paniconexit0"]
+
 def _go_test_with_tools(name, data, tags, tools, cacheable, kwargs):
     """Declares the go_test _wrapped(name), tagged manual alone, and the test name: the
     with_tools_test that runs it with tools, the tags and the run attributes of kwargs."""
@@ -119,6 +125,7 @@ def _go_test_with_tools(name, data, tags, tools, cacheable, kwargs):
 
 def go_test(name, data = [], tags = [], tools = [], cacheable = False, **kwargs):
     all_files()
+    kwargs["args"] = _PANIC_ON_EXIT0 + kwargs.get("args", [])
     data = merge_data(data, [":all_files", "//:bazel_pins"])
     if tools:
         _go_test_with_tools(name, data, tags, tools, cacheable, kwargs)
@@ -175,7 +182,7 @@ def go_test_part(name, of, args, data = None, tools = [], cacheable = False, **k
         embed = base.get("embed", []),
         embedsrcs = base.get("embedsrcs", []),
         deps = base.get("deps", []),
-        args = args,
+        args = _PANIC_ON_EXIT0 + args,
         **kwargs
     )
     part_data = base["data"] if data == None else merge_data(data, [":all_files", "//:bazel_pins"])

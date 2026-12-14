@@ -15,7 +15,7 @@
 //
 // Titles, Describe and DescribeFile read session metadata from the table, content and files.
 //
-// Every statement runs in a transaction that one message opens and pins, OpenRead or OpenWrite
+// Every statement runs in a transaction that one version-selected message opens and pins
 // (open.go), which sets back for the transaction each setting of LeftSettings that another client
 // could have left on a pooled server connection, and names each statement legion-session-client in
 // the server's log (inTransaction). A transaction whose server connection the client cannot repair,
@@ -27,7 +27,6 @@ package ompsessions
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -43,6 +42,8 @@ import (
 
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/pgdsn"
+
+	"github.com/sjawhar/legion/daemon/internal/fault"
 )
 
 // Oh My Pi's two session-storage variables (session-storage-config.ts): StorageVariable set to
@@ -58,7 +59,7 @@ const (
 // release (buildQueries' createTable and createPartsTable), each table named public.<table> as
 // Oh My Pi names it (PG_SCHEMA, sql-session-storage.ts at the pinned tag), as every statement of
 // this package names its tables: under the search_path every transaction of the package pins
-// (OpenRead and OpenWrite) a bare name would be pg_catalog's, where no table can be made. Each is
+// (the four messages in open.go) a bare name would be pg_catalog's, where no table can be made. Each is
 // IF NOT EXISTS, so they change nothing Oh My Pi already made, which it migrates itself when it
 // starts.
 // The pinned release makes three more tables, its lease table omp_session_leases and its blob and
@@ -83,15 +84,6 @@ const tries = 4
 // and pgx closes the socket all the same once the bound ends.
 const closeBound = 5 * time.Second
 
-// The SQLSTATEs with which a server connection the client cannot repair answers a statement: a
-// read-only session, which Cloud SQL's cloudsql_session_read_only = locked leaves and no statement
-// undoes, and a role, or a session authorization, another client left that lacks a right the
-// statement needs.
-const (
-	readOnlySQLTransaction = "25006"
-	insufficientPrivilege  = "42501"
-)
-
 // readOnlyCheck is the first statement of a write's work (inTransaction): the value
 // default_transaction_read_only takes when the session resets it, which is the login's or the
 // database's default where one is set, and never a session-level SET another client left, which
@@ -112,7 +104,11 @@ func (*ReadOnlyDefaultError) Error() string {
 // final, so the helper opens no new connection in its place.
 var errHolderClosed = errors.New("the session database connection was closed by its holder, and the client opens no new one in its place")
 
-// pinned is a transaction inTransaction opened with OpenRead or OpenWrite, and the only thing in
+// ErrOpeningMetadata refuses an opening when startup metadata has no leading server major version.
+// No SQL is sent on the refusing physical connection. It stays open and its capability stays unread.
+var ErrOpeningMetadata = errors.New("the session database startup metadata has no readable server version. No SQL was sent on this physical connection")
+
+// pinned is a transaction inTransaction opened with a whole message from open.go, and the only thing in
 // the package that runs a statement: inTransaction builds the one each try hands its function, and
 // every statement of the package is a call of one of its methods (TestNoStatementRunsOutsideTheHelper
 // holds the package to both).
@@ -133,8 +129,10 @@ var errHolderClosed = errors.New("the session database connection was closed by 
 // in the opening, and no startup parameter of the connection, because pods reach the database
 // through a PgBouncer pool in transaction mode, which refuses search_path as a startup parameter
 // and gives a server connection, with the session settings another client left on it, to the next
-// client (TestNoStatementRunsAnObjectAnotherLoginPlanted holds each). PostgreSQL has
-// restrict_nonsystem_relation_kind from 16.4 on: an older server refuses every opening
+// client (TestNoStatementRunsAnObjectAnotherLoginPlanted holds each). PostgreSQL 16.4 is the first
+// 16 release with restrict_nonsystem_relation_kind, and the opening for a server below 17 also sets
+// debug_parallel_query and enable_presorted_aggregate, which PostgreSQL 16 added, so the client
+// supports 16.4 or later in 16, or any 17 or later: an older server refuses every opening
 // (`unrecognized configuration parameter`), so each call closes its 4 connections and fails, and no
 // session is read or written.
 //
@@ -159,7 +157,7 @@ func (p pinned) query(ctx context.Context, sql string, arguments ...any) (pgx.Ro
 }
 
 // inTransaction runs fn in one transaction on conn, read-only where readOnly, and is the one place
-// the package opens a transaction. Each try sends OpenRead or OpenWrite whole as the transaction's
+// the package opens a transaction. Each try sends its version-selected opening whole as the transaction's
 // first message, one simple-protocol Query (BeginTx with TxOptions.BeginQuery, which pgx sends
 // through Exec with no arguments), and nothing else to open it; a write then runs readOnlyCheck,
 // and where the login or the database defaults to read-only it rolls back and returns
@@ -175,6 +173,10 @@ func (p pinned) query(ctx context.Context, sql string, arguments ...any) (pgx.Ro
 //     new connection in conn from the closed one's configuration (pgx's Config) and runs the whole
 //     transaction again from its start, and each function's fn keeps nothing from a failed try. The
 //     fourth such failure is closed and returned, naming the tries and the last SQLSTATE (bounded).
+//   - A connection whose startup server_version the client cannot read (parseOpeningVersion, once
+//     for each physical connection) makes the call return ErrOpeningMetadata before it sends any
+//     SQL; that connection is not closed and no try follows. A connection the call opens in place
+//     of one that ended starts with the version unread, so its own server chooses the opening.
 //   - Once COMMIT was sent, a connection lost then, or any error of COMMIT, closes the connection
 //     and is returned, and nothing runs again. Where the connection ended, or the server ended it
 //     with a FATAL or PANIC error, nobody knows whether the transaction committed, and a retry
@@ -197,10 +199,6 @@ func (p pinned) query(ctx context.Context, sql string, arguments ...any) (pgx.Ro
 // (pgdsn.ConnectError), ends the call, for the caller's own retry. Every driver call of the repair is
 // in this body, which TestNoStatementRunsOutsideTheHelper counts as the helper's.
 func inTransaction(ctx context.Context, conn *Conn, readOnly bool, fn func(pinned) error) error {
-	opening := OpenWrite
-	if readOnly {
-		opening = OpenRead
-	}
 	// drop closes the connection with no ROLLBACK: pgx sends Terminate and closes the socket. Its
 	// context is not the caller's, which may have ended, and under which pgx would skip the Terminate.
 	drop := func() {
@@ -208,6 +206,7 @@ func inTransaction(ctx context.Context, conn *Conn, readOnly bool, fn func(pinne
 		defer cancel()
 		_ = conn.c.Close(closing)
 	}
+	var opening string
 	for try := 1; ; try++ {
 		start := step{at: atStart, try: try, held: conn.closed, closed: conn.c.IsClosed(), ended: ctx.Err()}
 		start.busy = !start.closed && conn.c.PgConn().TxStatus() != 'I'
@@ -236,6 +235,23 @@ func inTransaction(ctx context.Context, conn *Conn, readOnly bool, fn func(pinne
 					pgdsn.ConnectError(dsnFileSetting, config.ConnString(), err), nil)
 			}
 			conn.c = reopened
+			conn.openingVersion = openingUnread
+		}
+		if conn.openingVersion == openingUnread {
+			version := parseOpeningVersion(conn.c.PgConn().ParameterStatus("server_version"))
+			if version == openingUnread {
+				return ErrOpeningMetadata
+			}
+			conn.openingVersion = version
+		}
+		opening = OpenWrite16
+		if conn.openingVersion == openingCapable {
+			opening = OpenWrite17
+			if readOnly {
+				opening = OpenRead17
+			}
+		} else if readOnly {
+			opening = OpenRead16
 		}
 		s := step{at: atOpening, try: try}
 		tx, err := conn.c.BeginTx(ctx, pgx.TxOptions{BeginQuery: opening})
@@ -290,7 +306,7 @@ const (
 	atStart stage = iota
 	// atReopen is the open of a new connection in place of one pgx closed.
 	atReopen
-	// atOpening is OpenRead or OpenWrite.
+	// atOpening is the selected whole message from open.go.
 	atOpening
 	// atCheck is a write's readOnlyCheck.
 	atCheck
@@ -353,7 +369,7 @@ const (
 // stage that met no error the try goes on, but for the read-only default, which rolls back. After
 // one that failed: a context that ended closes the connection; a refused reopen is returned; an
 // error once COMMIT was sent closes the connection and is returned; a failure on a connection the
-// client cannot repair (repairless) is tried again, and on the last try given up; and any other
+// client cannot repair is tried again, and on the last try given up; and any other
 // error rolls back.
 func decide(s step) verdict {
 	if s.at == atStart {
@@ -378,7 +394,7 @@ func decide(s step) verdict {
 		return refuse
 	case s.at == atCommit:
 		return closeAndReturn
-	case !repairless(s):
+	case s.at != atOpening && !s.closed && !fault.SessionConnectionUnusable(s.err):
 		return rollBack
 	case s.try >= tries:
 		return giveUp
@@ -386,34 +402,10 @@ func decide(s step) verdict {
 	return tryAgain
 }
 
-// repairless reports whether s, a stage before COMMIT that failed, met a server connection the
-// client cannot repair: one that refused the opening, with any error; one that ended, which pgx
-// closed, or which the server ended with a FATAL or PANIC error; or one that answered 25006 or
-// 42501. An error on a connection still open with no such server error is fn's own refusal (a
-// *MovedError), a row the statement did not find, or a value it could not read, and is no fault of
-// the connection.
-func repairless(s step) bool {
-	if s.at == atOpening || s.closed {
-		return true
-	}
-	var pgErr *pgconn.PgError
-	if !errors.As(s.err, &pgErr) {
-		return false
-	}
-	return fatal(pgErr) || pgErr.Code == readOnlySQLTransaction || pgErr.Code == insufficientPrivilege
-}
-
-// fatal reports whether pgErr is an error with which the server ends the connection: FATAL or
-// PANIC.
-func fatal(pgErr *pgconn.PgError) bool {
-	severity := cmp.Or(pgErr.SeverityUnlocalized, pgErr.Severity)
-	return severity == "FATAL" || severity == "PANIC"
-}
-
 // stepError is an error of one of inTransaction's own steps: the reopen, the opening, the
 // read-only check, COMMIT, the bound, or a context that ended. Its text names the SQLSTATE and
 // keeps the server's message where the server gave one, and it does not unwrap to the server's
-// error, so a caller that reads an SQLSTATE (isUndefinedTable's 42P01) reads it only from a
+// error, so the SessionStoreRepair policy sees a missing table only when it comes from a
 // statement of its own fn. It unwraps to the context's error alone, where the context ended, so
 // errors.Is finds that.
 type stepError struct {
@@ -441,7 +433,7 @@ func bounded(err error) error {
 	what := fmt.Sprintf("the transaction failed on each of its %d tries, each on a connection the client then closed: ", tries)
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {
-		return failed(what+"the last failed with SQLSTATE "+pgErr.Code, err, nil)
+		return failed(what+"the last failed with SQLSTATE "+fault.SQLState(err), err, nil)
 	}
 	return failed(what+"the server ended the last one's connection and gave no SQLSTATE", err, nil)
 }
@@ -455,13 +447,12 @@ func bounded(err error) error {
 // error, whether the transaction committed is not known. Either way the client runs it no more
 // (decide).
 func commitFailed(err error, closed bool) error {
-	var pgErr *pgconn.PgError
 	switch {
 	case errors.Is(err, pgx.ErrTxCommitRollback):
 		return failed("the server refused COMMIT, answering it with ROLLBACK, so the transaction did not commit, "+
 			"and the client runs it no more", err, nil)
-	case !closed && errors.As(err, &pgErr) && !fatal(pgErr):
-		return failed("the server refused COMMIT with SQLSTATE "+pgErr.Code+", so the transaction did not commit, "+
+	case fault.SessionCommitAnswered(err, closed):
+		return failed("the server refused COMMIT with SQLSTATE "+fault.SQLState(err)+", so the transaction did not commit, "+
 			"and the client runs it no more", err, nil)
 	}
 	return failed("COMMIT was sent, and the connection ended or the server refused it, so whether the "+
@@ -523,9 +514,6 @@ func CreateTables(ctx context.Context, conn *Conn) error {
 	return nil
 }
 
-// undefinedTable is Postgres's SQLSTATE for a relation that does not exist.
-const undefinedTable = "42P01"
-
 // ReadDSN is the connection URL a DSN file holds, trimmed as Oh My Pi trims it. Every caller reads
 // the session database's: Connect, which opens it, and the launcher's own resume lookup
 // (launcher.sessionWritten), which reads the file afresh before each attempt so a URL rewritten
@@ -556,9 +544,12 @@ func ReadDSN(file string) (string, error) {
 // holds the package to this). inTransaction puts a new connection, opened from the old one's
 // configuration, in place of one that ended or that it could not repair, so a caller keeps the
 // *Conn it holds across the close. closed is its holder's Close, which is final.
+// openingVersion is the opening this physical connection selects, read once from its startup
+// server_version (openingUnread until then) and cleared when inTransaction replaces the connection.
 type Conn struct {
-	c      *pgx.Conn
-	closed bool
+	c              *pgx.Conn
+	closed         bool
+	openingVersion openingVersion
 }
 
 // Close closes the connection, its caller's to call once it has done with it. It is final: a call
@@ -617,6 +608,10 @@ func ConnectURL(ctx context.Context, dsn string) (*Conn, error) {
 // DSNFileVariable points at, by no path (ReadDSN).
 const dsnFileSetting = "the database URL file"
 
+func tableMissing(err error) bool {
+	return err != nil && fault.Postgres(fault.SessionStoreRepair, err).Class == fault.Gone
+}
+
 // Written is when the session the table holds at path was last written: the row's mtime_ms, which
 // Oh My Pi sets on every write, an append included, and Import sets to the copied file's. ok is false
 // when the table holds no such session; a database no Oh My Pi has opened has no table yet, and so
@@ -627,7 +622,7 @@ func Written(ctx context.Context, conn *Conn, path string) (at time.Time, ok boo
 		mtime = 0
 		return p.queryRow(ctx, "SELECT mtime_ms FROM public.omp_session_files WHERE path = $1", path).Scan(&mtime)
 	})
-	if isUndefinedTable(err) || errors.Is(err, pgx.ErrNoRows) {
+	if tableMissing(err) || errors.Is(err, pgx.ErrNoRows) {
 		return time.Time{}, false, nil
 	}
 	if err != nil {
@@ -655,7 +650,7 @@ func FindByID(ctx context.Context, conn *Conn, id string) (path string, found bo
 			"SELECT path FROM public.omp_session_files WHERE right(path, $1) = $2 ORDER BY mtime_ms DESC, path ASC LIMIT 1",
 			utf8.RuneCountInString(suffix), suffix).Scan(&path)
 	})
-	if isUndefinedTable(err) || errors.Is(err, pgx.ErrNoRows) {
+	if tableMissing(err) || errors.Is(err, pgx.ErrNoRows) {
 		return "", false, nil
 	}
 	if err != nil {
@@ -694,7 +689,7 @@ func Read(ctx context.Context, conn *Conn, path string) (content []byte, ok bool
 		}
 		return rows.Err()
 	})
-	if isUndefinedTable(err) {
+	if tableMissing(err) {
 		return nil, false, nil
 	}
 	if err != nil {
@@ -912,9 +907,4 @@ func write(ctx context.Context, conn *Conn, path string, saved int64, apply func
 		return fmt.Errorf("write session %s: %w", path, err)
 	}
 	return nil
-}
-
-func isUndefinedTable(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == undefinedTable
 }
