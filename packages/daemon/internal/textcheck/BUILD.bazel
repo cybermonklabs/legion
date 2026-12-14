@@ -11,7 +11,6 @@ _REPOSITORY_WALK = [
     "TestNoTextGivesACredentialAsACommandArgument",
 ]
 
-
 go_library(
     name = "textcheck",
     srcs = ["doc.go"],
@@ -84,7 +83,6 @@ go_test_part(
         "requires-network",
     ],
 )
-
 
 # The credential check (credential_argument_test.go), which reads every text file of the
 # repository: under Bazel it walks its runfiles, so its data is the whole tree. text-checks' unit
