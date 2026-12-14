@@ -338,7 +338,18 @@ func TestBacklogAgainBeforeHeldTodoPromotionStillClosesPod(t *testing.T) {
 	if _, err := rig.pool.Exec(rig.ctx, `update outbox set next_at = now() where issue = $1`, doorChild); err != nil {
 		t.Fatal(err)
 	}
-	rig.drain()
+	// One pass can run the original close, but not a new row that this pass enqueues.
+	if err := rig.runner.RunOnce(rig.ctx); err != nil {
+		t.Fatalf("run the original close after the second backlog: %v", err)
+	}
+	for _, m := range rig.sup.supervised() {
+		m.Wait()
+	}
+	settleOwedPasses(t, rig.pool, rig.handlers...)
+	var stillPending bool
+	if err := rig.pool.QueryRow(rig.ctx, `select exists(select 1 from outbox where id = $1)`, closeID).Scan(&stillPending); err != nil || stillPending {
+		t.Errorf("original close %d after its pass: pending %t, %v; want it finished", closeID, stillPending, err)
+	}
 	if ended := pods.endedPods(); !slices.Equal(ended, []string{doorChild}) || slotHeld(t, rig.pool, doorChild) {
 		t.Fatalf("after the second backlog: pods ended %v, slot held %t; want the pod closed and the slot returned", ended, slotHeld(t, rig.pool, doorChild))
 	}
