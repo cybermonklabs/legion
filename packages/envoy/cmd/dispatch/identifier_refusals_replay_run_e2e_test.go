@@ -476,8 +476,9 @@ func famReplayCheckFixtureIndex(t *testing.T) {
 		len(storedTemplates), len(metaFiles))
 }
 
-// famReplayRunT14Unkeyed confirms PUT /api/v2/settings/delivery is unkeyed (OfINFRA979), so a
-// lone-CR duplicate job name answers a fresh field refusal with no Idempotency-Key echo and no row.
+// famReplayRunT14Unkeyed confirms PUT /api/v2/settings/delivery is unkeyed (OfINFRA979). A duplicate
+// lone-CR job name is a form the field's own duplicate check already refuses, so it keeps that
+// refusal (plan Decision 5), its name slot shown as the placeholder words, with no key echo and no row.
 func famReplayRunT14Unkeyed(t *testing.T, h *identifierRefusalsHarness, head *identifierRoleStack) {
 	left, right := "FRTFOURTEENLA", "FRTFOURTEENLB"
 	name := left + "\r" + right
@@ -494,8 +495,25 @@ func famReplayRunT14Unkeyed(t *testing.T, h *identifierRefusalsHarness, head *id
 	headers.Set(contracts.IdempotencyKeyHeader, key)
 
 	ans, logLines := famKeyedSendRaw(t, head, http.MethodPut, "/api/v2/settings/delivery", headers, body, h.nextUserAgent("replay-t14"))
-	famKeyedAssertPreClaimRefusal(t, "keyed/legacy-refusal-replay/T14", http.StatusBadRequest, "DELIVERY_SETTINGS_INPUT", "production_job_names",
-		famReplayTok("production_job_names[]", left, right), ans, logLines)
+	if ans.status != http.StatusBadRequest {
+		t.Errorf("T14: status=%d, want %d", ans.status, http.StatusBadRequest)
+	}
+	rb, err := parseRefusalBody(ans.body)
+	if err != nil {
+		t.Fatalf("T14: answer is not a refusal JSON body: %v", err)
+	}
+	if want := "production_job_names names " + strconv.Quote(famKeyedValuePlaceholder) + " twice"; rb.Code != "DELIVERY_SETTINGS_INPUT" || rb.Error != want {
+		t.Errorf("T14: refusal code=%q error sha256=%s, want DELIVERY_SETTINGS_INPUT and the duplicate refusal with its slot replaced", rb.Code, sha256HexString(rb.Error))
+	}
+	if ans.header.Get(contracts.IdempotencyKeyHeader) != "" || ans.header.Get(contracts.IdempotencyReplayedHeader) != "" {
+		t.Error("T14: the unkeyed route echoed a key or a replay marker")
+	}
+	if findings := scanIdentifierLeaks(ans.body, ans.header, logLines, identifierLeakScanConfig{
+		CaseID: "keyed/legacy-refusal-replay/T14",
+		Tokens: famReplayTok("production_job_names[]", left, right),
+	}); len(findings) != 0 {
+		t.Errorf("T14: layered R4 scanner detected leak: %s", formatLeakFindingsSummary(findings))
+	}
 	if keys, _, _ := famKeyedKeyCount(t, head.Pool, key); keys != 0 {
 		t.Errorf("T14 must store no request_keys row, got %d", keys)
 	}
