@@ -143,14 +143,17 @@ func TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve(t *testing.T) {
 		sentBack(key)
 	}
 	// Unwind the run-owned schema first, newest first, as a rollback to the release before the
-	// sign-off migration does: the legacy reviewer runs' way back deletes its version row alone, and
+	// sign-off migration does: the conflict-round drop's way back adds back the counts the step
+	// runs' migration reads, the legacy reviewer runs' way back deletes its version row alone, and
 	// the step-run way back copies run entries back onto the phases rows the backfill reads.
-	legacyWayBack, err := migrations.WayBack(legacyReviewerRunsMigration)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.pool.Exec(ctx, legacyWayBack); err != nil {
-		t.Fatalf("the legacy reviewer runs' way back: %v", err)
+	for _, version := range []int{dropConflictRoundsMigration, legacyReviewerRunsMigration} {
+		back, err := migrations.WayBack(version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.pool.Exec(ctx, back); err != nil {
+			t.Fatalf("the way back of %d: %v", version, err)
+		}
 	}
 	stepRunsWayBack, err := migrations.WayBack(20261207052831)
 	if err != nil {
@@ -174,8 +177,8 @@ func TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve(t *testing.T) {
 	if _, err := r.pool.Exec(ctx, wayBack); err != nil {
 		t.Fatalf("the way back: %v", err)
 	}
-	if applied, err := r.st.Migrate(ctx); err != nil || applied != 3 {
-		t.Fatalf("the roll forward applied %d migrations, %v; want the backfill's, the step-run upgrade and the legacy reviewer runs", applied, err)
+	if applied, err := r.st.Migrate(ctx); err != nil || applied != 4 {
+		t.Fatalf("the roll forward applied %d migrations, %v; want the backfill's, the step-run upgrade, the legacy reviewer runs and the conflict-round drop", applied, err)
 	}
 	reasons := map[string]string{}
 	for _, key := range unproved {
