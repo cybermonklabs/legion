@@ -370,7 +370,7 @@ jobs:
           job-status: ${{ job.status }}
 
   # The forced-order tests on the hooked nats-server (linked, v2.15.3 and v2.10.29) and
-  # forced-order.sh's own refusal harness. The linked target also runs the Legion rig's two
+  # forced-order.sh's own refusal harness. The linked target also runs the Legion rig's three
   # stream.signal regressions against Postgres. The four targets run at once, in one wave. Each
   # target's 900 s includes the host Go compilation and the package runs, under
   # GO_TEST_TIMEOUT=10m. The 45-minute job ceiling also covers service startup, setup and Bazel
