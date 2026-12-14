@@ -46,7 +46,7 @@ import (
 // are a list on both sides rather than the key a server at one address leaves out.
 func TestLandingAnswersWhatThePerResourceRoutesAnswer(t *testing.T) {
 	t.Parallel()
-	listenerURL, _ := newFakeListener(t,
+	listenerURL, listener := newFakeListener(t,
 		map[string][]string{"ses-1": {"notifications.dispatch.>"}},
 		[]map[string]any{{"session_id": "ses-1", "title": "planner", "machine_id": "box-1", "last_seen": 100}})
 	served, former := []string{"https://b.dispatch.example"}, []string{"https://old.dispatch.example"}
@@ -72,6 +72,12 @@ func TestLandingAnswersWhatThePerResourceRoutesAnswer(t *testing.T) {
 	// The spec marks two requirements, so the coverage part carries requirements and gap lines
 	// rather than the one line a spec that marks none earns.
 	issue := createSpecIssue(t, handler, "LAND", "# Spec\n\nThe landing reads this document.\n\n"+twoRequirements)
+	// A session that follows the issue only in the form of its subject that names its project, so
+	// the subscribers part lists it only where the landing reads both forms, as the route does
+	// (issueSubscriberBases).
+	listener.mu.Lock()
+	listener.interests["ses-2"] = []string{"notifications.dispatch.issue.LAND." + issue.Key + ".>"}
+	listener.mu.Unlock()
 	root := createThreadComment(t, handler, issue.Key, map[string]any{"body": "a comment the landing carries"}, "alice")
 	// A reply of somebody else's under alice's comment, so the issue holds a thread alice has not
 	// read and the threads part carries a row rather than the empty list.
@@ -187,6 +193,10 @@ func TestLandingAnswersWhatThePerResourceRoutesAnswer(t *testing.T) {
 		{"page.issue.document.read", spec["read"], "/api/v1/me/documents/" + issue.PrimaryArtifactID + "/read"},
 	} {
 		assertSameJSON(t, part.part, part.body, getBody(t, handler, part.route))
+	}
+	var subscribers []subscriber
+	if err := json.Unmarshal(page["subscribers"], &subscribers); err != nil || len(subscribers) != 2 {
+		t.Errorf("page.issue.subscribers = %s (%v), want ses-1 and ses-2, the sessions the listener holds an interest of for either form", page["subscribers"], err)
 	}
 	for _, member := range []string{"inbox", "agents", "credential_requests"} {
 		if _, held := landing.Shell[member]; held {
