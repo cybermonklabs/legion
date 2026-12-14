@@ -279,15 +279,17 @@ func (r *admissionProject) gate(issue scratchIssue, c *stepClaimant, wait bool) 
 	r.waitPhaseOf(issue.Key, phase.Planning)
 }
 
-// snapshot waits until the daemon's state shows exactly active as the holders, then judges them
-// again once every admission pass owed for the facts applied before it is paid (passesSettled): a
-// holder whose row the next pass gives back would otherwise pass the count it is checked for.
+// snapshot checks that exactly active hold admission rows once every admission pass owed for the
+// facts applied before it is paid and a current delivery-rank decision covers the line
+// (passesSettled). It never waits for the holders it checks: each caller first observes what its
+// step produced, the phase the step moved to, the Dispatch fact it applied, or after a boot the
+// readiness the rig waits for, which run reaches only once the boot's own admission pass
+// (workflowRuntime.reconcile) has committed. So a row that the next owed pass gives back, or a
+// start that pass makes, fails this count, not a wait's deadline.
 func (r *admissionProject) snapshot(label string, active ...string) api.State {
 	r.t.Helper()
-	want := slices.Sorted(slices.Values(active))
-	settled(r.t, r.d, label, func(s api.State) bool { return slices.Equal(holders(s), want) })
 	state := r.passesSettled()
-	if got := holders(state); !slices.Equal(got, want) {
+	if got, want := holders(state), slices.Sorted(slices.Values(active)); !slices.Equal(got, want) {
 		r.t.Fatalf("%s: once the admission passes settled the holders are %v, want %v", label, got, want)
 	}
 	body, err := json.Marshal(state)
@@ -489,6 +491,9 @@ func (r *admissionProject) reviewStep(next phase.Phase) {
 	r.waitPhase(next)
 }
 
+// release asks the daemon, as c, to release issues, then waits until the daemon has applied each
+// one's newest Dispatch event, the todo the release wrote (quiet), so a check made next reads the
+// release without waiting for the start that the check is about.
 func (r *admissionProject) release(c *stepClaimant, issues ...scratchIssue) {
 	keys := make([]string, len(issues))
 	for i, issue := range issues {
@@ -498,6 +503,7 @@ func (r *admissionProject) release(c *stepClaimant, issues ...scratchIssue) {
 	if code != http.StatusOK {
 		r.t.Fatalf("release children %v: %d %s", keys, code, body)
 	}
+	r.board.quiet(keys...)
 }
 
 func (r *admissionProject) waitingForPerson(key string) {
