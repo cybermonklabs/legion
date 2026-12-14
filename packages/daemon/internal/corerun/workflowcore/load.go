@@ -99,7 +99,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	}
 	switch e.Kind {
 	case workflow.EventReport:
-		err = c.subjectOf(ctx, tx, *issue, stored, e.Report.Task, &s)
+		err = c.subjectOf(ctx, tx, *issue, stored, reportTask(s, e.Report), &s)
 		if err == nil {
 			s.Receipts, err = receipts(ctx, tx, *issue, e.Report)
 		}
@@ -112,9 +112,39 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	return s, nil
 }
 
-// task is l's task as the core reads it: its line, place and standing, its counts of returns, the
-// owner's retro and the holds of its retro already told, its needs, heads and joins, what its step
-// waits for, and the state and head of its own pull request.
+// reportTask is the task r is of, as the core scopes a report: the task it names; else the task of
+// its claim's run of the highest entry (the engine's completionScope reads the claim's run); else,
+// for the role's own claim, the first task whose line holds the merge; else the plan's one task.
+func reportTask(s workflow.State, r workflow.Report) string {
+	if r.Task != "" {
+		return r.Task
+	}
+	var found *workflow.Run
+	for i, run := range s.Runs {
+		if r.Claim != "" && run.Claim == r.Claim && (found == nil || run.Entry > found.Entry) {
+			found = &s.Runs[i]
+		}
+	}
+	if found != nil {
+		return found.Task
+	}
+	if r.OwnClaim {
+		for _, t := range s.Tasks {
+			if slices.ContainsFunc(t.Line, func(step workflow.LineStep) bool { return step.Phase == workflow.Merging }) {
+				return t.ID
+			}
+		}
+	}
+	if len(s.Tasks) == 1 {
+		return s.Tasks[0].ID
+	}
+	return ""
+}
+
+// task is l's task as the core reads it: its line, each step's reason it is lost to the deployment
+// (Engine.LostSteps), place and standing, its counts of returns, the owner's retro and the holds of
+// its retro already told, its needs, heads and joins, what its step waits for, and the state and
+// head of its own pull request.
 func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (workflow.Task, error) {
 	steps, err := l.lineSteps(issue.Project, issue.Key)
 	if err != nil {
@@ -126,6 +156,13 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 		Pass: int64(counts.Pass), Rounds: int64(counts.Rounds), ConflictRounds: int64(counts.ConflictRounds), CapTold: int64(counts.CapTold)}
 	if !l.planned {
 		return t, nil
+	}
+	lost, err := c.flow.LostSteps(ctx, tx, issue, l.task.Task)
+	if err != nil {
+		return workflow.Task{}, err
+	}
+	for i := range t.Line {
+		t.Line[i].Lost = lost[l.taskPlace(int64(i+1))]
 	}
 	t.OwnersRetro = record.OwnersRetro(l.steps)
 	t.Needs = slices.Clone(l.task.Needs)

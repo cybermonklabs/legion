@@ -175,11 +175,13 @@ func (l line) lineSteps(project, issue string) ([]workflow.LineStep, error) {
 }
 
 // state is where l's task stands as the core reads it, and why it stopped. A task held for its
-// children before its retro (record.HoldForChildren) is held for them; a running task whose start
-// the issue's wait on its children holds (record.Issue.WaitHolds) awaits them; any other held one
-// moves nothing until its hold ends, as a stopped one, so it reads as stopped. A task left by its
-// issue reads as done, and the done task that merges reads as verifying while its issue's close
-// waits (record.StandingOfTask).
+// children before its retro (record.HoldForChildren) is held for them; a task held for its stop
+// (record.HoldTaskStopped) is stopped, as the engine reads a stopped step's report; a task held for
+// any other cause, its worker's failed claim among them, is held, where no role works. A running
+// task whose start the issue's wait on its children holds (record.Issue.WaitHolds) awaits them. A
+// task left by its issue reads as done, and the done task that merges reads as verifying while its
+// issue's close waits (record.StandingOfTask). With no plan rows a held issue's one task is held,
+// whatever the hold: the engine reads no stop of a run with no plan rows.
 func (l line) state(issue record.Issue) (workflow.TaskState, string) {
 	if !l.planned {
 		switch {
@@ -188,7 +190,7 @@ func (l line) state(issue record.Issue) (workflow.TaskState, string) {
 		case issue.OwnState == record.IssueVerifying:
 			return workflow.TaskVerifying, ""
 		case issue.Hold != nil:
-			return workflow.TaskStopped, "its step is held: " + string(issue.Hold.Reason)
+			return workflow.TaskHeld, ""
 		}
 		return workflow.TaskRunning, ""
 	}
@@ -197,10 +199,10 @@ func (l line) state(issue record.Issue) (workflow.TaskState, string) {
 		switch l.task.HoldReason {
 		case record.HoldForChildren:
 			return workflow.TaskHeldForChildren, ""
-		case "":
-			return workflow.TaskStopped, "its step is held"
+		case record.HoldTaskStopped:
+			return workflow.TaskStopped, l.task.StoppedReason
 		}
-		return workflow.TaskStopped, "its step is held: " + string(l.task.HoldReason)
+		return workflow.TaskHeld, ""
 	case record.TaskStopped:
 		return workflow.TaskStopped, l.task.StoppedReason
 	case record.TaskPassed:
