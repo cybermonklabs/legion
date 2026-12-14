@@ -34,7 +34,11 @@ import {
   type NativeHeaders,
   storedReadPageBudgetBytes,
 } from "./envoy-native-frames";
-import { roleCatchupSubject, roleMailboxSubject } from "./envoy-native-subjects";
+import {
+  ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
+  roleCatchupSubject,
+  roleMailboxSubject,
+} from "./envoy-native-subjects";
 
 // Both languages read these committed inputs, bytes, decoded values and refusals.
 function read<T>(name: string): T {
@@ -304,6 +308,28 @@ describe("TestInheritedReadVectors", () => {
       expect(frame.mailbox_context).toBe(owner[5]);
     });
   }
+  test("a chain whose whole answer is one byte past the budget leaves its last entry to the next page", () => {
+    const sourceLimit = 87197;
+    const requestId = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
+    const budget = storedReadPageBudgetBytes(sourceLimit);
+    const size = (covered: PredecessorSeq[]) =>
+      Buffer.byteLength(encodeInheritedReadAnswer({ request: requestId, covered, next: null }));
+    const entry = (i: number, length: number): PredecessorSeq => {
+      const prefix = `ses_${i}_`;
+      return { session: prefix + "x".repeat(length - prefix.length), last_seq: 1n };
+    };
+    const chain: PredecessorSeq[] = [];
+    while (size([...chain, entry(chain.length, ENVOY_NATIVE_SESSION_ID_MAX_BYTES)]) <= budget + 1) {
+      chain.push(entry(chain.length, ENVOY_NATIVE_SESSION_ID_MAX_BYTES));
+    }
+    const last = entry(chain.length, 16 + budget + 1 - size([...chain, entry(chain.length, 16)]));
+    chain.push(last);
+    expect(size(chain)).toBe(budget + 1);
+    const built = buildInheritedReadAnswer(requestId, chain, sourceLimit);
+    expect(Buffer.byteLength(encodeInheritedReadAnswer(built))).toBeLessThanOrEqual(budget);
+    expect(built.covered).toEqual(chain.slice(0, -1));
+    expect(built.next).toBe(last.session);
+  });
 });
 
 describe("TestInheritedReadFrameAcceptanceVectors", () => {

@@ -1130,6 +1130,44 @@
       "accepted": false
     },
     {
+      "name": "a catch-up frame of a pending merged-view request whose context lists that mailbox's session as covered",
+      "context": {
+        "session": "ses_n",
+        "role_mailboxes": ["notifications.envoy.mailbox.role.INFRA.legion-infra-architect"],
+        "pending": {
+          "kind": "merged_view",
+          "request": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+          "covered": ["ses_p1", "ses_p2"]
+        }
+      },
+      "headers": [
+        ["Nats-Stream", "ENVOY_MAILBOXES"],
+        [
+          "Nats-Subject",
+          "notifications.envoy.mailbox.session.ses_p1.a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+        ],
+        ["Nats-Sequence", "17"],
+        ["Nats-Time-Stamp", "2025-12-11T22:37:00.123456789Z"],
+        ["Nats-Last-Sequence", "0"],
+        ["Envoy-Mailbox-Stream-Id", "0123456789abcdef0123456789abcdef"],
+        ["Envoy-Frame", "catchup"],
+        ["Envoy-Frame-Request", "0f1e2d3c4b5a69788796a5b4c3d2e1f0"],
+        [
+          "Envoy-Publication-Digest",
+          "f7259d4121a0b6cdd1bd6317f41de139d0f03f620aadf6a4f3804134e2b95f76"
+        ],
+        ["Envoy-Origin-Subject", "notifications.agent.INFRA.ses_p1"],
+        ["Envoy-Origin-Project", "INFRA"],
+        ["Envoy-Source-Stream-Id", "src-1"],
+        ["Envoy-Source-Seq", "77"],
+        [
+          "Envoy-Session-Contexts",
+          "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+        ]
+      ],
+      "accepted": false
+    },
+    {
       "name": "a catch-up frame of a pending role catch-up request naming that mailbox",
       "context": {
         "session": "ses_n",
