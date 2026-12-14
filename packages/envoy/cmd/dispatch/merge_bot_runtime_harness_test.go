@@ -1051,14 +1051,14 @@ func (h *mergeBotRuntime) graphQL(body []byte) (int, []byte) {
 					return http.StatusOK, []byte(`{"errors":[{"message":"head, base or queue mismatch"}]}`)
 				}
 				h.queue = append(h.queue, runtimeQueueEntry{Number: number, Head: p.Head})
-				entry := map[string]any{"position": len(h.queue), "pullRequest": map[string]any{"number": number, "headRefOid": p.Head}}
+				entry := map[string]any{"position": len(h.queue), "pullRequest": map[string]any{"id": node, "number": number, "headRefOid": p.Head}}
 				data = map[string]any{"enqueuePullRequest": map[string]any{"clientMutationId": intent, "mergeQueueEntry": entry}}
 			} else {
 				index := slices.IndexFunc(h.queue, func(e runtimeQueueEntry) bool { return e.Number == number })
 				if index < 0 {
 					return http.StatusOK, []byte(`{"errors":[{"message":"not queued"}]}`)
 				}
-				entry := map[string]any{"position": index + 1, "pullRequest": map[string]any{"number": number, "headRefOid": h.queue[index].Head}}
+				entry := map[string]any{"position": index + 1, "pullRequest": map[string]any{"id": node, "number": number, "headRefOid": h.queue[index].Head}}
 				h.queue = slices.Delete(h.queue, index, index+1)
 				data = map[string]any{"dequeuePullRequest": map[string]any{"clientMutationId": intent, "mergeQueueEntry": entry}}
 			}

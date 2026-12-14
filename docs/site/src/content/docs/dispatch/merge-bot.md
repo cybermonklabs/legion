@@ -361,8 +361,13 @@ answer afterward. A changed head, a refusal, or an unexpected queue position sto
 the bot records the reason and removes its confirmed entries through journalled dequeues.
 
 After a lost answer, a full pull-request timeline distinguishes an accepted write from one that
-was not sent. An unreadable or ambiguous timeline stops the landing. The bot does not resend an
-entry shown as accepted. A recorded automatic removal retains GitHub's reason and event time.
+was not sent. Only GitHub's turning a write down unapplied (`UNPROCESSABLE`, `NOT_FOUND` or
+`FORBIDDEN`, another 4xx status, or an answer naming another intent, pull request or head) is a
+refusal. A rate limit, a 403 or 429 status, an untyped GraphQL error, an unreadable answer or one
+that names no queue entry leaves the outcome to the timeline, as a lost answer does. An unreadable
+or ambiguous timeline stops the landing.
+The bot does not resend an entry shown as accepted. A recorded automatic removal retains
+GitHub's reason and event time.
 `GET /api/v2/merge-bot/journal?repo=owner/name&day=YYYY-MM-DD` reads the stored intents and
 confirmations for a UTC day; unconfirmed intents have a null confirmation time.
 
