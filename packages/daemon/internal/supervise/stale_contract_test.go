@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A live claim whose registration declared a plugin contract below PodUpdateContract — a worker
@@ -17,9 +18,9 @@ import (
 // disk and resumes the claim's own session. Once it has registered at this daemon's contract it
 // answers with the op.
 //
-// It is relaunched when it is not in a turn, and not before. A relaunch ends the process, and the
-// stale-plugin lane asks the worker nothing first, so ending a turn in flight where it stands
-// throws away whatever it had not pushed, which is the harm this issue exists to end. The wait
+// An idle one is relaunched by its next task, and one in a task's turn once that turn ends, never
+// mid-turn. A relaunch ends the process, and the stale-plugin lane asks the worker nothing first,
+// so ending a turn in flight where it stands throws away whatever it had not pushed. The wait
 // costs nothing: the claim holds no round open, nothing else of its pod is waiting on it, and the
 // turn ends on its own. The machine already waits out a turn this way for a held suspension
 // (TestAStalePluginWithAHeldSuspensionSuspendsTheClaimAtItsTurnsEndChargingNothing).
@@ -38,13 +39,14 @@ import (
 // constant to the contract that introduced the op, so PodUpdateContract-1 cannot name anything
 // but the released plugin.
 func TestAStalePluginBelowTheUpdateContractIsRelaunchedWhenItsTurnEnds(t *testing.T) {
-	t.Run("idle, so it is relaunched at once", func(t *testing.T) {
+	t.Run("idle, so its next task relaunches it", func(t *testing.T) {
 		h := updateHarness(t, PodUpdateContract-1)
 		h.reach(StateReady)
 		h.m.deps.PluginContract = PodUpdateContract
+		h.m.deps.PluginRelaunchable = true
 		recorded := h.locator()
 
-		h.must(StalePlugin{Claim: h.token, Trigger: "boot"})
+		h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 
 		h.wantState(StateLaunching)
 		h.wantPrompts(0)
@@ -144,10 +146,14 @@ func TestAStalePluginBelowTheUpdateContractDropsTheHeldRelaunchWithItsProcess(t 
 func TestAStalePluginRelaunchThatDecidesNothingStillSendsTheWaitingTask(t *testing.T) {
 	h := updateHarness(t, PodUpdateContract-2)
 	h.reach(StateIdle)
-	// A turn of the agent's own — an Envoy notice, a person's steer — with the next task queued
-	// behind it: what holds that task back here is the turn, not a round.
+	// A turn of the agent's own — an Envoy notice, a person's steer — that began before this daemon
+	// started, with the next task queued behind it: what holds that task back here is the turn,
+	// not a round.
+	h.advance(time.Minute)
 	h.must(StreamTurnStart{Claim: h.token})
 	h.wantState(StateWorking)
+	h.advance(time.Minute)
+	h.m.deps.Started = h.clock.Now()
 	h.m.deps.PluginContract = PodUpdateContract
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 	if h.m.staleRelaunch == nil {
@@ -227,7 +233,7 @@ func TestAStaleRegistrationNoInstallCanMoveIsAcceptedAtAnyContract(t *testing.T)
 // A stale registration whose read of whether the claim's launch installs a plugin fails is judged
 // nothing: the read established no fact of the claim, so neither the line of a claim no install
 // moves nor a relaunch follows from it. The registration stands, charged nothing, and one line
-// names the read's own error; the stale-plugin lane reads the claim again at its next sweep.
+// names the read's own error, without claiming the failed read established a cause.
 //
 // The control is staleRegistration taking a failed read as an answer that no install moves the
 // claim, run by hand. The registration then logs that the claim's launch installs no plugin, a

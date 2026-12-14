@@ -76,9 +76,12 @@ import json
 import sys
 
 # The one message every paced lane writes when its wake runs: a role process launch ("launch"),
-# the relaunch of a process whose plugin is stale ("plugin-refresh"), and the catch-up notice an
-# outbox row holds ("catch-up"). All three write the same fields, so one pass over the log reads
-# every lane.
+# including an idle stale session's relaunch with its next task; the stale-plugin lane's relaunch
+# at a turn's end or of the daemon-managed controller ("plugin-refresh"); and the catch-up notice
+# an outbox row holds ("catch-up"). At a new contract the controller moves at once, a session in a
+# turn when it ends, and an idle session with its next task. The wake pacing holds these launches
+# only where a rate is set, and the controller is exempt. All three kinds write the same fields,
+# so one pass reads every lane.
 MESSAGE = "supervise: wake ran"
 
 

@@ -31,6 +31,8 @@ import (
 //   - A death the runtime read a plain cause of (Death), of a claim holding a task: recordEnd
 //     records it whatever it cut off, untold, so the role's next task says what killed the
 //     process (dispatch://INFRA-1117 R9).
+//   - A stale-plugin relaunch (endStalePlugin) of a claim holding a task: recordEnd records it
+//     whatever it ended, untold, so the task the replacement is sent says why its process changed.
 //   - An end from outside the pod (FromOutside, markFromOutside) and a displacement (Displaced,
 //     markDisplaced, but not over an end already decided): each leaves a record of its launch's
 //     end typed as its judgement, so every later report of the launch reads that judgement
@@ -465,8 +467,9 @@ func endNeverReady(never string) string { return "its agent " + never + ", so th
 // behind that record's sentence (Delivery.message). So does a reviewer's relaunch after a turn its
 // process ran at a head the record had left (endReviewTurn): that turn may have been a request the
 // process could not read, and the record's sentence is what prompts the next process to do it at
-// the recorded head (queueRelaunch). A record still untold is replaced as the union of the two
-// (joined).
+// the recorded head (queueRelaunch). So does a stale-plugin relaunch of a claim holding a task
+// (endStalePlugin): the record goes in front of that task, telling the replacement why its
+// process changed. A record still untold is replaced as the union of the two (joined).
 //
 // A claim stored working is in a turn, except where it is working for nothing that runs
 // (endState): while a compaction runs with no turn started under it, since compactStart puts the
@@ -562,7 +565,7 @@ func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.Dea
 	// lists who dates it). A daemon restarted under a working claim reads the one the daemon before
 	// it stored.
 	ended.Reported = reported && !(ranTurn && report.At.Before(m.claim.LastTurnStart))
-	kept := cause == endReviewTurn || (ended.Death != "" && HoldsTask(m.claim.Pending))
+	kept := cause == endReviewTurn || ((ended.Death != "" || cause == endStalePlugin) && HoldsTask(m.claim.Pending))
 	if !kept && !ended.Turn && !ended.TaskTurn && !ended.Background && (ended.Reported || !ranTurn) {
 		return mayHaveLostBackground
 	}

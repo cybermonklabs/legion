@@ -69,7 +69,8 @@ const (
 )
 
 // cutoverOldContract is the plugin contract the claims legion-v19.57.3 left record: one this
-// daemon does not speak, so a live claim on it is relaunched at the boot (refreshStalePlugins).
+// daemon does not speak. An idle claim on it is relaunched by nothing until its next task
+// (supervise.RelaunchesWithoutATask), and any relaunch of it installs this daemon's plugin.
 const cutoverOldContract = 68
 
 // cutoverStoredSeq is the Dispatch sequence each issue of the old record stores. liveDispatch's
@@ -140,9 +141,12 @@ const cutoverEntrySweep = time.Second
 // moves it to `merging`. T stands in `testing`, where that release kept the slot of an issue at
 // work:
 //
-//   - A: an open pull request and a live, idle merger on plugin contract 68. The boot relaunches it
-//     onto this daemon's contract (pluginRelaunchable), and the relaunch's ready gives it its
-//     merging task (workflow's readyWorkerTask). This is the merger something else starts.
+//   - A: an open pull request and a live, idle merger on plugin contract 68, whose process the
+//     runtime reports at a stale address once the daemon is up (cutoverRig.repoint). The daemon
+//     relaunches it then (supervise's repoint) onto this daemon's contract, and the relaunch's
+//     ready gives it its merging task (workflow's readyWorkerTask). This is the merger something
+//     else starts. The stale contract alone relaunches nothing: no step of the boot hands A's
+//     merger a task, and only a task relaunches an idle claim on an older contract.
 //   - G: an open pull request, and a merger the idle release suspended with no backstop row, its
 //     implementer, tester and reviewer released too. Only the repair starts it.
 //   - E: like G, with the root's design gate closed by a newer version of the spec than the one
@@ -297,8 +301,10 @@ func cutoverBootsTwice(t *testing.T) {
 	// passes over it. It keeps its READY head, and S gets no cutover message.
 	rig.keptItsReady(t, rig.s, "S's merger: the start the old record queued for it already covers it (StartFor)")
 
-	// A and G: each merger the boot starts is started, and gets one merging task, whatever else of
-	// the boot ran. Nothing but the repair starts G's merger, so a boot with no repair fails here.
+	// A and G: each merger is started, A by its repoint and G by the repair, and gets one merging
+	// task, whatever else of the boot ran. Nothing but the repair starts G's merger, so a boot with
+	// no repair fails here.
+	rig.repoint(rig.a)
 	rig.connect(t, rig.a)
 	// A's merging task reaches the claim once the relaunch delivery's prompt has had its result and
 	// the delivery is retired, so the claim holds nothing then and the merging task goes out alone.
@@ -439,11 +445,11 @@ func cutoverBootsTwice(t *testing.T) {
 	}
 }
 
-// cutoverStalePluginEnd is the first statement of the sentence that tells A's merger what its
-// relaunch ended: the boot relaunched A's process onto this daemon's plugin while it was in no
+// cutoverRepointEnd is the first statement of the sentence that tells A's merger what its
+// relaunch ended: the repoint relaunched A's process onto this daemon's plugin while it was in no
 // turn, so the sentence names no turn of its own and opens with the cause that relaunch records
 // (supervise's relaunchSentence).
-const cutoverStalePluginEnd = "Your previous process ended because it ran an older plugin and was started again on the current one."
+const cutoverRepointEnd = "Your previous process ended because its address changed."
 
 // cutoverRetiresTheRelaunchInDoubt is the second row of
 // TestTheCutoverStartsTheMergersTheOldBuildLeftStopped: A's merging task reaches the claim after
@@ -464,6 +470,7 @@ func cutoverRetiresTheRelaunchInDoubt(t *testing.T) {
 	rig := newCutoverRig(t)
 	releaseResult := rig.holdRelaunchResult(t, rig.a)
 	rig.boot(t)
+	rig.repoint(rig.a)
 	rig.connect(t, rig.a)
 
 	// The relaunch prompt's turn has started and ended: the claim is idle and holds the relaunch
@@ -481,8 +488,8 @@ func cutoverRetiresTheRelaunchInDoubt(t *testing.T) {
 	releaseResult()
 	rig.settled(t, rig.a)
 
-	if relaunches := rig.relaunchPrompts(rig.a.merger); len(relaunches) != 1 || !strings.HasPrefix(relaunches[0], cutoverStalePluginEnd) {
-		t.Fatalf("A's merger was sent the relaunch prompts %q, want one that opens %q", relaunches, cutoverStalePluginEnd)
+	if relaunches := rig.relaunchPrompts(rig.a.merger); len(relaunches) != 1 || !strings.HasPrefix(relaunches[0], cutoverRepointEnd) {
+		t.Fatalf("A's merger was sent the relaunch prompts %q, want one that opens %q", relaunches, cutoverRepointEnd)
 	}
 	want := resumeTaskOf(t, rig.pool, rig.engine, rig.a.key)
 	told := rig.tasks(rig.a.merger)
@@ -490,10 +497,10 @@ func cutoverRetiresTheRelaunchInDoubt(t *testing.T) {
 		t.Fatalf("A's merger was given the tasks %q, want its merging task %q once", told, want)
 	}
 	front, behind := strings.CutSuffix(told[0], "\n\n"+want)
-	if !behind || !strings.HasPrefix(front, cutoverStalePluginEnd) || !strings.HasSuffix(front, "Then continue the task.") ||
-		strings.Contains(front, "\n\n") || strings.Count(told[0], cutoverStalePluginEnd) != 1 {
+	if !behind || !strings.HasPrefix(front, cutoverRepointEnd) || !strings.HasSuffix(front, "Then continue the task.") ||
+		strings.Contains(front, "\n\n") || strings.Count(told[0], cutoverRepointEnd) != 1 {
 		t.Fatalf("A's merger was given %q, want its merging task %q once, behind the sentence of what its relaunch ended, which opens %q, once: "+
-			"the retirement of the relaunch delivery, whose confirmation was in doubt, gives back what that confirmation told", told[0], want, cutoverStalePluginEnd)
+			"the retirement of the relaunch delivery, whose confirmation was in doubt, gives back what that confirmation told", told[0], want, cutoverRepointEnd)
 	}
 }
 
@@ -811,8 +818,7 @@ func (r *cutoverRig) seed(t *testing.T) {
 		cutoverAssignment(r.te.key, phase.Testing))
 	exec("the slot of "+r.te.key, `insert into slots (issue, index, admitted_at) values ($1, 2, now() - interval '1 day')`, r.te.key)
 
-	locator, err := json.Marshal(runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: r.a.merger, Incarnation: "4242:1",
-		Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}})
+	locator, err := json.Marshal(cutoverLiveLocator(r.a.merger))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1015,6 +1021,20 @@ func (r *cutoverRig) connect(t *testing.T, issue cutoverIssue) {
 		SessionID: held.Session, Secret: registered.Secret, Generation: registered.Generation}, false); status != http.StatusNoContent {
 		t.Fatalf("ready %s's merger = %d; body %s", issue.key, status, body)
 	}
+}
+
+// cutoverLiveLocator is the process the old record holds for token's claim: A's merger, the one
+// live claim of that record.
+func cutoverLiveLocator(token claim.Token) runtime.Locator {
+	return runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: token, Incarnation: "4242:1",
+		Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}
+}
+
+// repoint has the runtime report the process the old record holds for issue's merger alive at a
+// stale address, which relaunches the claim at once (supervise's repoint). Called once the boot
+// has restored the claim's machine, so the sweep's next observation reaches it.
+func (r *cutoverRig) repoint(issue cutoverIssue) {
+	r.rt.Emit(runtime.Observation{Locator: cutoverLiveLocator(issue.merger), Kind: runtime.StaleAddress})
 }
 
 // relaunchRetired waits until issue's merger has been sent the daemon's own delivery of what its

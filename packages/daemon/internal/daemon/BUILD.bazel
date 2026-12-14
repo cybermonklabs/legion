@@ -218,6 +218,7 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/contracts:files_fixtures_hash_gate_all",  # keep
     "//packages/contracts:fixtures/capability-redaction.json",  # keep
     "//packages/daemon/internal/api:state_golden_test.go",  # keep
+    "//packages/daemon/internal/api:testdata/stale-registration.txt",  # keep
     "//packages/daemon/internal/dispatch:testdata/issue-row/no-route-status-writes-v2.json",  # keep
     "//packages/daemon/internal/intake:files_testdata_dispatch_readback_any",  # keep
     "//packages/daemon/internal/intake:testdata/dispatch-events/scratch-status-walk.json",  # keep
@@ -837,7 +838,6 @@ go_test(
         "reassert_no_linger_test.go",
         "reconnect_watchdog_test.go",
         "recovery_repository_edit_test.go",
-        "refresh_drop_test.go",
         "refusal_fact_lock_test.go",
         "register_gate_basis_live_test.go",
         "registration_stop_test.go",
@@ -1052,6 +1052,7 @@ go_test(
         "wake_catch_up_test.go",
         "wake_kept_live_test.go",
         "wake_live_rig_test.go",
+        "wake_pacing_plugin_live_test.go",
         "wake_resume_numbered_claim_test.go",
         "wake_test.go",
         "wake_wave_refresh_test.go",

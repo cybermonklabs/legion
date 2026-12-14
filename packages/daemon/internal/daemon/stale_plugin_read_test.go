@@ -49,7 +49,7 @@ func stalePassSupervision(t *testing.T, logs *syncBuffer, read roleBackend) *sup
 	sup, _ := newPluginSupervisor(t, api.DaemonAPIVersion(), false)
 	return &supervision{
 		cfg: config.Config{Runtime: config.Runtime{Name: "kubernetes"}}, log: jsonLogger(logs), supervisor: sup,
-		plan: plan{pluginRelaunchable: false}, refreshGate: supervise.NewRefreshGate(0), backends: read,
+		plan: plan{pluginRelaunchable: false}, backends: read,
 	}
 }
 

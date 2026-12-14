@@ -44,21 +44,20 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 	operatorStopped := launch(206, "operator stopped/retried launch", ordinary, false)
 	operatorWaiting := launch(207, "operator retry of still-waiting launch", own, false)
 	marked := launch(220, "Second launch marked after a turn", inherited, false)
+	// The plugin refreshes are turn-end relaunches: each claim is stale and in a turn that began
+	// before the boot, so the boot's pass holds its relaunch for that turn's end, and the refresh
+	// joins Second when the test ends the turn (laterPluginRefresh). An idle stale claim would
+	// join nothing: only its next task relaunches it.
 	var refreshes []*pacingWake
+	var refreshTurns []*staleTurn
 	for i := 301; i <= 303; i++ {
-		refreshes = append(refreshes, r.pacedWake(i, fmt.Sprintf("Second plugin refresh %d", i), levels[i-301],
-			false, supervise.WakePluginRefresh, r.stale))
+		refreshTurns = append(refreshTurns, r.staleInATurn(i, levels[i-301], fmt.Sprintf("Second plugin refresh %d", i)))
 	}
-	markedRefresh := r.pacedWake(304, "plugin refresh moved to First after the charged launch", own,
-		false, supervise.WakePluginRefresh, r.stale)
+	markedTurn := r.staleInATurn(304, own, "plugin refresh moved to First after the charged launch")
 
-	// The four idle boot refreshes leave credit for this claim when its held turn ends.
-	// Until then it takes no refresh place, regardless of the boot's join order.
-	heldRefresh := r.stale(305, r.key(305))
-	heldRefresh.State = supervise.StateWorking
-	heldBootToken := "the-turn-of-" + string(heldRefresh.Token)
-	heldRefresh.BootTokenHash = supervise.HashBootToken(heldBootToken)
-	r.root(305, ordinary, heldRefresh)
+	// This claim's turn stays held past the boot: it takes no refresh place until the test ends
+	// it, after the controller's actions.
+	heldTurn := r.staleInATurn(305, ordinary, "plugin refresh raised by the held turn's end")
 
 	// Only actual process deaths charge a relaunch. Displaced processes instead join Second.
 	live := map[int]supervise.Claim{}
@@ -73,10 +72,16 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 	burst := r.expect("the sole burst catch-up", r.architectKey(second[len(second)-1].issue),
 		second[len(second)-1].issue, pacingSecond, row)
 	r.boot()
-	refreshTurn := dialWaveTurn(t, waveStreamAddress(t, r.logs), heldBootToken, heldRefresh.Token)
-	r.awaitClaimState(heldRefresh.Token, supervise.StateWorking)
+	address := waveStreamAddress(t, r.logs)
+	for _, held := range append(append(slices.Clone(refreshTurns), markedTurn), heldTurn) {
+		held.dial(t, r, address)
+	}
 	burstTurn := r.burstOut(burst)
 	r.lineOf(burstTurn)
+	for _, held := range refreshTurns {
+		refreshes = append(refreshes, r.laterPluginRefresh(held))
+	}
+	markedRefresh := r.laterPluginRefresh(markedTurn)
 	bootEstimates := r.checkpoint("the full line before controller actions")
 	controller := &p0StartLive{liveProof: r.liveProof}
 	controller.registerController()
@@ -122,7 +127,7 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 	// A running child's todo opens its next run. Its architect's real start raises a new held
 	// catch-up after the boot, unlike seeded held rows, which boot restores before any launch.
 	laterCatch := r.laterCatchUp(catchChild, r.key(601))
-	laterRefresh := r.laterPluginRefresh(heldRefresh, refreshTurn)
+	laterRefresh := r.laterPluginRefresh(heldTurn)
 	var afterStopped, afterFresh, afterOperator []*pacingWake
 	for _, w := range append(append(slices.Clone(second), operatorStopped), refreshes...) {
 		if bootEstimates[w.key].After(bootEstimates[stopped.key]) {

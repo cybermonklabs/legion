@@ -79,7 +79,10 @@ type catchUpPacing struct {
 // hold is workflow.Config.HoldCatchUp: the held row id of issue joins the pacing, in the hook of
 // the commit of the fact that wrote it, so a fact that rolls back spends no turn.
 func (p *catchUpPacing) hold(id int64, issue string) {
-	join := func(ctx context.Context) error { return p.join(ctx, id, issue) }
+	join := func(ctx context.Context) error {
+		_, err := p.join(ctx, id, issue)
+		return err
+	}
 	p.again("queue a held catch-up", id, issue, join(p.ctx), join)
 }
 
@@ -100,8 +103,9 @@ func (p *catchUpPacing) again(what string, id int64, issue string, err error, wr
 }
 
 // join takes the held row id a place at the back of the pacer's second queue and binds the row's
-// release to it. A place the pacer lets out at once releases the row here. A row that already
-// holds a place, or whose join is under way, joins nothing.
+// release to it, and answers whether it gave the row a place. A place the pacer lets out at once
+// releases the row here. A row that already holds a place, or whose join is under way, joins
+// nothing.
 //
 // The row is read first, and joins only while it is still held: a drop of the row that committed
 // before this join began left no row, and one that lands while the read runs takes the entry out
@@ -117,15 +121,16 @@ func (p *catchUpPacing) again(what string, id int64, issue string, err error, wr
 // before Join returns: a place already let out when its release is bound may have waited a turn,
 // and its estimate then is its let-out moment. A place let out at its join was given no due time.
 //
-// A daemon that paces nothing has no queue to join, and makes the row due at once.
-func (p *catchUpPacing) join(ctx context.Context, id int64, issue string) error {
+// A daemon that paces nothing has no queue to join, and makes the row due at once; it answers
+// whether the row was still held to be made due.
+func (p *catchUpPacing) join(ctx context.Context, id int64, issue string) (bool, error) {
 	if p.pacer == nil {
 		return p.release(ctx, id, issue, record.CatchUpLetOut{At: p.now()})
 	}
 	p.mu.Lock()
 	if _, joining := p.places[id]; joining {
 		p.mu.Unlock()
-		return nil
+		return false, nil
 	}
 	if p.places == nil {
 		p.places = make(map[int64]*wakepace.Place)
@@ -143,7 +148,7 @@ func (p *catchUpPacing) join(ctx context.Context, id int64, issue string) error 
 	if err != nil || !held || !joining {
 		delete(p.places, id)
 		p.mu.Unlock()
-		return err
+		return false, err
 	}
 	place := p.pacer.Join(wakepace.Second)
 	p.places[id] = place
@@ -161,7 +166,7 @@ func (p *catchUpPacing) join(ctx context.Context, id int64, issue string) error 
 	if let, out := place.Bind(letOut); out {
 		letOut(let)
 	}
-	return nil
+	return true, nil
 }
 
 // letOut is the release of a held row's place: the row is made due at the let-out's moment and
@@ -170,7 +175,7 @@ func (p *catchUpPacing) join(ctx context.Context, id int64, issue string) error 
 // own (again): the place is spent, and nothing else would let the row out.
 func (p *catchUpPacing) letOut(id int64, issue string, out record.CatchUpLetOut) {
 	release := func(ctx context.Context) error {
-		if err := p.release(ctx, id, issue, out); err != nil {
+		if _, err := p.release(ctx, id, issue, out); err != nil {
 			return err
 		}
 		p.drop([]int64{id})
@@ -181,17 +186,21 @@ func (p *catchUpPacing) letOut(id int64, issue string, out record.CatchUpLetOut)
 
 // release makes the held row id due at the let-out out, recording how the pacer let it out for
 // the line its wake writes (record.ReleaseHeldCatchUp), and wakes the row's lane once that
-// commits. A row that was dropped or released already is left as it is, and wakes nothing.
-func (p *catchUpPacing) release(ctx context.Context, id int64, issue string, out record.CatchUpLetOut) error {
+// commits. It answers whether the row was still held: a row that was dropped or released already
+// is left as it is, and wakes nothing.
+func (p *catchUpPacing) release(ctx context.Context, id int64, issue string, out record.CatchUpLetOut) (bool, error) {
 	ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(ctx), readyReleaseTimeout)
 	defer cancel()
-	return store.Transact(ctx, p.pool, func(ctx context.Context, tx pgx.Tx) error {
-		moved, err := record.ReleaseHeldCatchUp(ctx, tx, id, out)
+	var moved bool
+	err := store.Transact(ctx, p.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		moved, err = record.ReleaseHeldCatchUp(ctx, tx, id, out)
 		if moved && p.wake != nil {
 			store.OnCommit(ctx, func() { p.wake(issue, record.OutboxKindNotice) })
 		}
 		return err
 	})
+	return moved && err == nil, err
 }
 
 // drop forgets the places of the rows ids, giving up each that still waits: the rows a newer
@@ -229,6 +238,12 @@ func (p *catchUpPacing) estimate(id int64) time.Time {
 // pacer's second queue again, in the order of their ids, before supervision places a relaunch, so
 // a catch-up that was waiting before the restart is not put behind the restart's own backlog. A
 // daemon whose operator has turned the pacing off makes each due at once instead (join).
+//
+// For each row it gives a place or makes due, it writes `wake: restored a held catch-up into the
+// pacing` with the row, its issue and the moment its hold began (record.Notice.PacedFrom), so a
+// reader of a restart's log can tell the wakes the restart inherited from the ones it caused; the
+// catch-up's wake line names the same row when it runs (the outbox's wakeRan). A row gone by its
+// join writes none.
 func (p *catchUpPacing) restore(ctx context.Context, records record.Store, project string) error {
 	rows, err := store.ReadOnly(ctx, p.pool, "read held catch-ups", func(ctx context.Context, tx pgx.Tx) ([]record.OutboxRow, error) {
 		return records.WaitingNotices(ctx, tx, project, record.CatchUpHeldAt.Add(-time.Microsecond))
@@ -237,10 +252,20 @@ func (p *catchUpPacing) restore(ctx context.Context, records record.Store, proje
 		return err
 	}
 	for _, row := range rows {
-		if record.CatchUpIsHeld(row.NextAt) {
-			if err := p.join(ctx, row.ID, row.Issue); err != nil {
-				return fmt.Errorf("restore held catch-up %d: %w", row.ID, err)
-			}
+		if !record.CatchUpIsHeld(row.NextAt) {
+			continue
+		}
+		payload, err := record.DecodeOutboxPayload(row)
+		if err != nil {
+			return fmt.Errorf("restore held catch-up %d: %w", row.ID, err)
+		}
+		notice, _ := payload.(record.Notice)
+		restored, err := p.join(ctx, row.ID, row.Issue)
+		if err != nil {
+			return fmt.Errorf("restore held catch-up %d: %w", row.ID, err)
+		}
+		if restored {
+			p.log.Info("wake: restored a held catch-up into the pacing", "row", row.ID, "issue", row.Issue, "heldFrom", notice.PacedFrom)
 		}
 	}
 	return nil

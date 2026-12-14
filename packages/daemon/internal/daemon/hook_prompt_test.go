@@ -320,11 +320,10 @@ func TestAHookPromptAnswered503MaybeStoredReachesItsHolderOnce(t *testing.T) {
 
 // A relaunch the wake pacing parks over a process the claim still records holds no row: the
 // machine leaves that claim as it stands, idle on its process (supervise's waitOnMachine), and its
-// live session can take a publish now, so the row's first attempt publishes. The claim is one of
-// the wave TestARelaunchKeepsTheRunningProcessUntilItsTurnAndNoSweepReapsIt reads, a process on an
-// earlier plugin contract whose stale-plugin relaunch waits its turn (parkedOverItsProcess). A row
-// held there would hold every delivery wakeForDelivery wakes for to a live session behind that
-// session's paced refresh. The negative control is
+// live session can take a publish now, so the row's first attempt publishes. The claim is a
+// process on an earlier plugin contract whose stale-plugin relaunch waits its turn
+// (parkedOverItsProcess). A row held there would hold every delivery wakeForDelivery wakes for to
+// a live session behind that session's paced relaunch. The negative control is
 // wakeForDelivery's park check without its first half, the claim launching with no process: each
 // row then waits for the relaunch (parkedWait) and publishes nothing.
 func TestARelaunchParkedOverALiveProcessHoldsNoRow(t *testing.T) {
@@ -370,13 +369,13 @@ func TestARelaunchParkedOverALiveProcessHoldsNoRow(t *testing.T) {
 	})
 }
 
-// parkedOverItsProcess creates role's claim on issue, the root of its own tree, as the stale-plugin
-// wave of TestARelaunchKeepsTheRunningProcessUntilItsTurnAndNoSweepReapsIt leaves one: idle on
-// the process it records, which speaks the contract before the daemon's (liveClaim), under the
-// relaunch that lane raises for it, parked in the wake pacing over that process. The pacing lets
-// the relaunch's place out an hour ahead (parkedFor) and the machines' clock fires no timer the
-// test does not fire (heldClock), so the relaunch waits through the whole test. It is posted as
-// the daemon's pass posts an idle claim's, holding a credit of the refresh gate (StalePlugin.Credit).
+// parkedOverItsProcess creates role's claim on issue, the root of its own tree, idle on the process
+// it records, which speaks the contract before the daemon's (liveClaim), under the stale-plugin
+// relaunch parked in the wake pacing over that process. The pacing lets the relaunch's place out
+// an hour ahead (parkedFor) and the machines' clock fires no timer the test does not fire
+// (heldClock), so the relaunch waits through the whole test. It is raised by a StalePlugin post
+// that reaches the claim idle, as a post the claim's turn's end crossed does (supervise's
+// refreshPlugin).
 func parkedOverItsProcess(t *testing.T, sup *supervisor, issue string, role claim.Role) *supervise.Machine {
 	t.Helper()
 	ctx := context.Background()
@@ -391,7 +390,7 @@ func parkedOverItsProcess(t *testing.T, sup *supervisor, issue string, role clai
 	if err != nil {
 		t.Fatalf("create the live %s's claim: %v", role, err)
 	}
-	if err := machine.Handle(ctx, supervise.StalePlugin{Claim: token, Trigger: "sweep", Credit: sup.deps.RefreshGate.Admit()}); err != nil {
+	if err := machine.Handle(ctx, supervise.StalePlugin{Claim: token, Trigger: "sweep"}); err != nil {
 		t.Fatalf("raise the stale-plugin relaunch of the %s: %v", role, err)
 	}
 	if held := machine.View(); held.State != supervise.StateIdle || held.Locator == nil ||

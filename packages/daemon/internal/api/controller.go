@@ -546,11 +546,11 @@ func controllerSessionRegistered(stored controller.Record, session, secret strin
 // refuseIfStaleController is the stale-caller refusal for the operator's controller record
 // (LEGION-164). When the deployment launches its own controller (`controller: daemon`), the caller named
 // by this record is a claim: its machine (claim.ControllerToken) carries the contract its own
-// registration recorded, so it is refused by the same rule and sentence (claim.StalePluginContract,
-// staleClaim) any other claim is — no machine recorded means nothing is stale. Otherwise (the
-// operator's own `legion controller start`) the daemon never relaunches the operator's controller,
-// so there is no relaunch to wait for: it is stale, with claim.StaleControllerContract's sentence,
-// whenever its recorded contract differs at all.
+// registration recorded, and it is refused by staleController with claim.StalePluginContract's
+// sentence — no machine recorded means nothing is stale. Otherwise (the operator's own `legion
+// controller start`) the daemon never relaunches the operator's controller, so there is no
+// relaunch to wait for: it is stale, with claim.StaleControllerContract's sentence, whenever its
+// recorded contract differs at all.
 func (s *server) refuseIfStaleController(w http.ResponseWriter, r *http.Request, stored controller.Record) bool {
 	if !s.controllerLaunched {
 		if stored.PluginContract == DaemonAPIVersion() {
@@ -566,14 +566,31 @@ func (s *server) refuseIfStaleController(w http.ResponseWriter, r *http.Request,
 		return false
 	}
 	c := m.Claim()
-	got, stale := s.staleClaim(r.Context(), c)
-	if !stale {
+	if !s.staleController(r.Context(), c) {
 		return false
 	}
-	s.logStaleRefusal(r, "session", stored.Session, got)
-	refusal := claim.StalePluginContract(got, DaemonAPIVersion())
+	s.logStaleRefusal(r, "session", stored.Session, c.PluginContract)
+	refusal := claim.StalePluginContract(c.PluginContract, DaemonAPIVersion())
 	s.writeFailure(w, r, http.StatusConflict, "STALE_PLUGIN_CONTRACT", refusal.Message)
 	return true
+}
+
+// The daemon relaunches a stale controller without waiting for a task, so its ready and idle
+// calls are refused unlike a worker's. A working controller still needs its grants to push before
+// the relaunch held for its turn's end. A failed plan read establishes no relaunch to wait for.
+func (s *server) staleController(ctx context.Context, c supervise.Claim) bool {
+	if c.State == supervise.StateWorking {
+		return false
+	}
+	stale, err := supervise.RelaunchReplacesStalePlugin(ctx, c, DaemonAPIVersion(), s.pluginRelaunchable, s.noPluginInstall)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.log.Warn("api: the read of whether this claim's launch installs a plugin failed, so the call is not refused as one from a stale plugin",
+				"claim", c.Token, "pluginContract", c.PluginContract, "daemonApiVersion", DaemonAPIVersion(), "error", err)
+		}
+		return false
+	}
+	return stale
 }
 
 // refuseIfStaleControllerSession is readBody's identity check for the grants route's controller

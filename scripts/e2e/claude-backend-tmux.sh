@@ -656,8 +656,8 @@ projects:
 gates:
   design: off
 admission_cap: 1
-# The wake pacing off (INFRA-976): this proof starts many roles and waits on bounded times, and at
-# the default of 8 wakes a minute every wake after the first would spend those waits queueing.
+# This proof explicitly leaves the wake pacing off: it starts many roles and waits on bounded
+# times, which must not be spent queueing for a paced turn.
 worker_wakes_per_minute: 0
 instructions: $work/instructions.md
 worker_backends:

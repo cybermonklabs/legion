@@ -164,9 +164,9 @@ func TestViewSaysAProcessIsStoppingOnlyWhenItsClaimDoesNotRunAgain(t *testing.T)
 // writes the claim working together with the task it carries, in one transaction
 // (confirmCarrying, putClaimAndPending), and then goes on to write the turn's step record. A
 // reader of the published claim reads it working from the moment the store holds it working, not
-// only once the decision ends. The daemon's refresh pass is such a reader: it posts a claim in a
-// turn no credit of the refresh gate, and one it read ready would be posted a credit its machine
-// gives back only when the turn's decision has ended (internal/daemon's refreshStalePlugins).
+// only once the decision ends. The daemon's refresh pass is such a reader: it reads each term of
+// the stale-plugin lane of a claim as its machine last published it (internal/daemon's
+// refreshStalePlugins).
 //
 // The decision is held at the step record's write. The control is putClaimAndPending's publish
 // taken out: the claim then reads ready, as the delivery's decision left it, while the store holds
