@@ -5,6 +5,7 @@ package catchup_test
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -438,14 +439,24 @@ func TestAKilledReplicasRequestFinishesOnTheOtherWithin15Seconds(t *testing.T) {
 	answer, _ := c.answerOf(id)
 	result := resultOf(t, "the killed replica's request", id, answer)
 	mu.Lock()
-	defer mu.Unlock()
 	if killed == nil {
+		mu.Unlock()
 		t.Fatalf("no replica framed the request before its answer")
 	}
 	survivor := "a"
 	if killed.name == "a" {
 		survivor = "b"
 	}
+	mu.Unlock()
+	// The Answered hook runs once the replica has confirmed its answer reached NATS, which can be
+	// after the client already holds that answer.
+	testwait.Until(t, "the surviving replica's answered hook", func() (map[string]bool, bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		return maps.Clone(answered), answered[survivor]
+	})
+	mu.Lock()
+	defer mu.Unlock()
 	started, ok := starts[survivor]
 	if !ok {
 		t.Fatalf("the surviving replica %s never started the request (starts %v)", survivor, starts)
