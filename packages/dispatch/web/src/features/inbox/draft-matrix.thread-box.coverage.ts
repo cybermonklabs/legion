@@ -26,7 +26,7 @@ const REASONS = {
   14: "14. A root its author deleted takes no reply (`409 POST_DELETED`), so no box is drawn under it, as the margin's card draws no reply composer there, and the box leaves the page as the move to another row takes it: a reply the reader kept for the thread - typed in the box, or a send refused or stopped - is drawn itself in its place, saying the comment was deleted, with Discard my draft and no Send (`KeptReplyToDeleted`); `ThreadBody.test.tsx`'s \"a comment thread whose root is deleted draws no box, and keeps the reply typed there\" holds it.",
   15: "15. In the reading column or reading view, the row keys select the next or previous row when there is one (`move`). When a step leaves a thread, its box goes off screen and its draft stays at that thread, as in the move to another row and back. With no column or reading view, the keys move focus only, except in the Dismissed view: there a step to a row the window has not drawn scrolls the window to that row first, and then moves the focus to it, a scroll of the window as (16) says.",
   16: "16. The Dismissed view (`DismissedWindow`) draws a window over the loaded rows. A row keeps its own key; scrolling a card out unmounts its box, and scrolling back draws it at the same thread's send name, as the move to another row and back does. The count rules out an index past the loaded rows. Switching to or from Dismissed is the row leaving the list, as in (13). The scroller (list column, drawer or page) and the list's offset in it change where the window is drawn, not the thread any box belongs to.",
-  17: "17. A thread of a project document anchored to no text finds the document's id through the document's own read (`useProjectArtifact`, `ThreadBody`), and its box is addressed to that document (`owner`): until the read answers, `CommentThreadBody` draws the thread with no box (`owner === undefined`), and the box drawn once it answers is the one the move to another row and back draws, at the same thread's send name; a read that fails before any answer draws no thread at all, as the move to another row does. An answer once read stays through a later refetch, so a drawn box is never taken away by one.",
+  17: "17. A thread of a project document anchored to no text addresses its box to that document (`owner`), whose id the first of two reads to answer names: the thread's own read, whose root carries the document's id (`CommentThreadBody`'s `documentProject`), or the document's own read (`useProjectArtifact`, `ThreadBody`). The thread itself is drawn only once its own read answers (7), so its box is drawn with its turns, and it is the one the move to another row and back draws, at the same thread's send name; a document read that fails before any answer draws no thread at all, as the move to another row does. An answer once read stays through a later refetch, so a drawn box is never taken away by one.",
 } as const;
 
 export const coverage: readonly CoverageEntry[] = [
@@ -397,6 +397,9 @@ export const coverage: readonly CoverageEntry[] = [
     cells(`${HOST} · the column moves to another row, then back`),
     { reason: REASONS[17] }
   ),
+  ...answers("ThreadBody | CommentThreadBody | address prop | documentProject={document.project}", {
+    reason: REASONS[17],
+  }),
   ...answers("InboxDrawer | Inbox | early return | if (!open) return …", { reason: REASONS[12] }),
   ...answers("InboxDrawer | Inbox | address prop | filter={filter}", { reason: REASONS[12] }),
   ...answers("InboxDrawer | Inbox | address prop | pane={false}", { reason: REASONS[12] }),
@@ -474,6 +477,11 @@ export const coverage: readonly CoverageEntry[] = [
     }
   ),
   ...answers("InboxBody | - | form | if (shownQuestion.current === paneSelection.id) return …", {
+    reason: REASONS[13],
+  }),
+  // A press sends the opened row's own read before the selection draws (`startOpen`); a press on
+  // the row already open sends none. It draws nothing, so no box moves with it.
+  ...answers("InboxBody | - | form | if (id === paneSelection.id) return …", {
     reason: REASONS[13],
   }),
   ...answers("InboxBody | - | form | (keysOnShownRow) ? …", { reason: REASONS[13] }),
