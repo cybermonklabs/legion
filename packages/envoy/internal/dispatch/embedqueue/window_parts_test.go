@@ -614,12 +614,18 @@ func TestCountsTransactionsBoundTheWholeWorkAndClientStalls(t *testing.T) {
 		if err == nil {
 			t.Fatalf("stall=%t: transaction succeeded past its whole-work budget", stall)
 		}
-		var stillOpen bool
-		if err := database.Pool.QueryRow(ctx, `select exists(select 1 from pg_stat_activity where pid = $1 and xact_start is not null)`, pid).Scan(&stillOpen); err != nil {
-			t.Fatal(err)
-		}
-		if stillOpen || time.Since(started) >= 5*time.Second {
-			t.Fatalf("stall=%t: transaction still open=%t after %v", stall, stillOpen, time.Since(started))
+		// The client's give-up closes its connection; the backend ends the transaction once it sees
+		// that, which can come a moment after countsTransaction returns. The bound is the 5 s.
+		for stillOpen := true; stillOpen; {
+			if err := database.Pool.QueryRow(ctx, `select exists(select 1 from pg_stat_activity where pid = $1 and xact_start is not null)`, pid).Scan(&stillOpen); err != nil {
+				t.Fatal(err)
+			}
+			if elapsed := time.Since(started); elapsed >= 5*time.Second {
+				t.Fatalf("stall=%t: transaction still open=%t after %v", stall, stillOpen, elapsed)
+			}
+			if stillOpen {
+				time.Sleep(20 * time.Millisecond)
+			}
 		}
 	}
 }
