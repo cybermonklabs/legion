@@ -64,15 +64,21 @@ The build farm's heavy-work procedure, which the deployment repository documents
   Prometheus comes from the release archive that the `promtool` row of `.github/ci-tools.yaml` names, checked against that row's digest: the harness sets no second pin.
 
 - **An unsandboxed class.**
-  The pod runs unsandboxed, so each NATS container has cgroup v2 files of its own (`memory.current`, `memory.stat`) and the drives see real kernel socket queues.
+  The pod runs unsandboxed, so each NATS container has cgroup v2 files of its own (`memory.current`, `memory.stat`, `memory.max`, `memory.events`) and the drives see real kernel socket queues.
   It runs on demand, so no reclaim cuts a timed run.
 
 - **Default allocations.**
-  `envoy-job render` uses `job.yaml.tmpl`'s default resource requests and limits.
+  `envoy-job render` uses `job.yaml.tmpl`'s default resource requests and limits, except each NATS container's memory (below).
   `size.<label-domain>/source` and each container's sizing JSON identify these as `default-allocations`.
   The render does not read the build farm's live kind measurements.
   The annotations record allocation provenance, not a measurement or capacity result.
   Use the run's measured resource and workload results to assess whether its allocations suffice.
+
+- **NATS memory.**
+  Each NATS container's memory request and limit is the run file's `nats.memory`, production's `10Gi` by default: the deployed clustered hub runs each server at a 10 GiB limit.
+  Each server runs under `GOMEMLIMIT` by the hub's rule for that memory, ⌊80%⌋ of it in whole MiB (`8192MiB` for `10Gi`; `infra/README.md`, "Sizing"); the container sets it, and `envoy-node` starts `nats-server` with its own environment.
+  A run file sets more only with the run whose cgroup peak it is sized from ("Top-level fields"), and never less.
+  The record keeps the memory and the `GOMEMLIMIT` each container ran with, read from it ("R3: counts, times and reads").
 
 - **Dispatch and its Postgres.**
   A run whose profile has a question-map rate above 0 runs Dispatch's server, with a PostgreSQL of its own in the pod and a seed.
@@ -314,6 +320,7 @@ expect_fail: []
 | `rule_overrides` | `[]` | Alert rules of the rules file replaced for this run: each entry names an `alert` and gives its `expr`, its `for`, or both. The record names each override. |
 | `settle` | required for `load` | `bound`: the longest the run waits, after a phase or an event, for the work it waits on. |
 | `knobs` | `{}` | Settings that exist for one control each ("Knobs"). |
+| `nats` | `memory: 10Gi` | `memory`: each NATS container's memory request and limit, a whole number of `Mi` or `Gi`, under which its server runs with the clustered hub's `GOMEMLIMIT` ("Where a run runs"). Below production's `10Gi` is refused. More is refused unless `sized_from` names the run whose cgroup peak it is sized from (`run`) and that peak in bytes (`cgroup_peak_bytes`, a NATS server's `peak_memory_bytes` in that run's record); `sized_from` beside `10Gi` is refused. No committed run file sets it. |
 | `expect_fail` | `[]` | For a control: the exact clause ids that must fail, with each aggregate clause they fail. Every other clause of the check must pass. |
 | `must_pass` | `false` | For a control that a correct harness passes: every clause of its check must pass. Refused beside a non-empty `expect_fail`. |
 
@@ -491,7 +498,7 @@ Each account but `AUDIT` exports `$JS.EVENT.ADVISORY.API` to `AUDIT`.
 
 `packages/envoy` holds one NATS chart archive, `infra/internal/natschart/nats-2.15.1.tgz`, which the infra code embeds and tests.
 `nats/render.sh` checks that archive's SHA-256, runs `helm template` with `nats/values.yaml` (three servers, JetStream with three replicas of each stream, `prof_port`, the monitor port, `max_payload`, the account consumer limit, and the accounts above), and the chart's `nats.conf` is committed as `nats/nats.conf.tmpl`.
-Each `loadgen envoy-node` fills its server's name, loopback ports, routes and store directory into that template, and supervises its server: it kills, stops, continues, starts and reloads it, and reads R4's container files.
+Each `loadgen envoy-node` fills its server's name, loopback ports, routes and store directory into that template, and supervises its server: it kills, stops, continues, starts and reloads it, and reads R4's container files, its container's `memory.max` and `memory.events`, and the `GOMEMLIMIT` of its server's `/proc/<pid>/environ`.
 
 Other work that changes the cluster (a NATS exporter, a file store, more accounts) changes `nats/values.yaml`, runs `nats/render.sh` and commits the new `nats/nats.conf.tmpl`.
 A row of `loadtest/cluster/cluster.test.sh` part `units` holds the committed render equal to a fresh one.
@@ -1099,7 +1106,7 @@ Judges that do not check timings leave the transcripts undecoded.
 | the JetStream consumers with their names every 10 seconds | `consumer_reads` (`interval_s`, `reads`, `missed`, and `max_gap_s`, the longest time between the starts of two consecutive reads of a step's schedule, which `events.consumer-reads` allows up to 10% over `interval_s` for the time a read takes to start) | `consumers`, one line for each read; `r3_summary` |
 | the key-value writes a second of each bucket | `phases[].kv_writes_per_s`, by bucket | `r3_summary` |
 | the stream bytes read for each delivered message | `phases[].stream_bytes_per_delivered`, with `stream_bytes_read` | `r3_summary` |
-| the peak and end memory and CPU of each process | `processes[]`: `peak_memory_bytes`, `end_memory_bytes`, `peak_cpu_cores`, `end_cpu_cores` and `cpu_seconds` of each program generation, each NATS server's container and the harness | `process_sample`, with the values so far at each sample; `r3_summary` |
+| the peak and end memory and CPU of each process | `processes[]`: `peak_memory_bytes`, `end_memory_bytes`, `peak_cpu_cores`, `end_cpu_cores` and `cpu_seconds` of each program generation, each NATS server's container and the harness, and each NATS server's `container` (below) | `process_sample`, with the values so far at each sample; `r3_summary` |
 | each planted fault | `faults.<name>`: a made fault holds every measured field; a failed, refused or not-run one holds the fields it read before it stopped and its `boundaries`, and its `error` says why | `event` (the fault's record) |
 
 Each phase entry has its `step` index, `started_at`, `ramp_end_at` and `ended_at`, and, in a run that selects an observer other than `core`, its `offered_labels` ("The observer driver handle").
@@ -1155,6 +1162,10 @@ The resource summary keeps its last real CPU measurement until restart.
 After restart, it adds each retired generation's last observed CPU ticks to the current generation's ticks.
 PID and process start time identify each generation.
 A decrease in the same live generation, an unexpected death, or a live process or cgroup read failure still fails the run.
+Each NATS server's entry of `processes` has `container`: its container's `memory.current`, `memory.max` and `memory.events` and its server's `GOMEMLIMIT`, from its node's last read-cgroup answer of a process sample, each `null` where that answer did not read it.
+An OOM kill that `memory.events` counts (`oom_kill` above 0) fails the run as an unexpected death does, and the failure names the container's state.
+A node that answers no read-cgroup of a process sample within 30 seconds loses its server: `container.lost_at` is set, the other values stay its last answer's, and the run fails naming them.
+The kubelet's OOM kill of a whole container ends `envoy-node` with its server, so no answer can read that kill: the record then holds the last state read before it and the lost server.
 If the step's sampler fails, the failure record puts the labeled sampler cause before the schedule's cancellation error.
 Consumer reads wait for authorization reloads to finish because NATS temporarily removes the account's JetStream API import.
 For a native node, the harness observes completion through `/varz`'s `config_load_time`, not the acknowledgement of SIGHUP.

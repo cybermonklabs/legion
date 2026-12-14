@@ -1066,6 +1066,7 @@ func TestR3SummaryNamesMissingAndNullValues(t *testing.T) {
 		{R3LastMessages{}, []string{"$defs", "revoke_credential_event", "properties", "sessions", "items", "properties", "last_message_by_path"}, true},
 		{R3ConsumerReads{}, []string{"$defs", "consumer_reads"}, true},
 		{R3Process{}, []string{"$defs", "process_resources"}, true},
+		{NATSContainer{}, []string{"$defs", "nats_container"}, true},
 		{StopTranscript{}, []string{"$defs", "session_stop"}, true},
 		{RegistrationTranscript{}, []string{"$defs", "registration_transcript"}, true},
 		{ObservationParts{}, []string{"$defs", "observation_parts"}, true},

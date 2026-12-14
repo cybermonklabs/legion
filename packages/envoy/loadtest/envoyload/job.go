@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"text/template"
 	"time"
@@ -46,6 +47,36 @@ const (
 
 // jobServers are the NATS containers of the pod, one server each.
 var jobServers = []string{"nats-0", "nats-1", "nats-2"}
+
+// DefaultNATSMemory is each NATS container's memory request and limit where the run file sets
+// none: production's, whose clustered hub runs each server at a 10 GiB limit.
+const DefaultNATSMemory = "10Gi"
+
+// natsMemoryPattern is a NATS container's memory as a run file writes it: a whole number of Mi or
+// Gi.
+var natsMemoryPattern = regexp.MustCompile(`^([1-9][0-9]{0,6})(Mi|Gi)$`)
+
+// natsMemoryBytes is memory, as natsMemoryPattern writes it, in bytes.
+func natsMemoryBytes(memory string) (int64, error) {
+	m := natsMemoryPattern.FindStringSubmatch(memory)
+	if m == nil {
+		return 0, fmt.Errorf("nats.memory %q is not a whole number of Mi or Gi", memory)
+	}
+	n, err := strconv.ParseInt(m[1], 10, 64)
+	if m[2] == "Gi" {
+		return n << 30, err
+	}
+	return n << 20, err
+}
+
+// natsGoMemLimit is a NATS server's GOMEMLIMIT in a container of memory bytes, by the clustered
+// hub's rule: ⌊80% of memory⌋ in whole MiB (clusteredHubGoMemLimit and
+// clusteredHubGoMemLimitFraction in infra/gcp/clusteredhub.go; infra/README.md, "Sizing"). infra
+// is a Go module of its own that this one does not require, so the rule is stated here, and
+// TestTheNATSGoMemLimitIsTheClusteredHubsRule holds it to the values the hub's tests pin.
+func natsGoMemLimit(memory int64) string {
+	return strconv.FormatInt(memory*4/5>>20, 10) + "MiB"
+}
 
 const jobUsage = `usage: loadgen envoy-job render -run <run file> -results-folder <folder> -bucket <bucket>
   -label-domain <label domain> -harness-commit <commit> -session <session> -title <title>
@@ -324,6 +355,8 @@ type jobTemplateData struct {
 	ReserveSeconds      int64
 	FinalizationSeconds int64
 	Servers             []string
+	NATSMemory          string
+	NATSGoMemLimit      string
 }
 
 // RenderJobManifest fills the Job of one run. It refuses an unset or malformed input, a run file
@@ -384,6 +417,8 @@ func RenderJobManifest(opts JobRenderOptions) (string, error) {
 		ReserveSeconds:      int64(DeadlineReserve.Seconds()),
 		FinalizationSeconds: int64(DefaultFinalizationBound.Seconds()),
 		Servers:             jobServers,
+		NATSMemory:          plan.Run.NATS.Memory,
+		NATSGoMemLimit:      natsGoMemLimit(plan.NATSMemory),
 	}
 	var out bytes.Buffer
 	if err := tmpl.Execute(&out, data); err != nil {

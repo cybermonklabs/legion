@@ -341,3 +341,103 @@ func TestTheJobManifestCarriesTheBuildFarmsFields(t *testing.T) {
 		}
 	}
 }
+
+// natsSizedRun sets the NATS containers' memory above production's, sized from a named run's peak.
+const natsSizedRun = "nats:\n  memory: 16Gi\n  sized_from:\n    run: h-v-traffic-261214-070539-3732\n    cgroup_peak_bytes: 10737418240\n"
+
+// Each NATS container runs at the run file's nats.memory, production's 10Gi by default, its request
+// equal to its limit, under GOMEMLIMIT by the clustered hub's rule; the Job's other limits stay.
+func TestTheNATSContainersRunAtTheRunsMemoryUnderTheHubsGoMemLimit(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, run, memory, goMemLimit string }{
+		{"a load run at the default", jobTestLoadRun, "10Gi", "8192MiB"},
+		{"an external test at the default", jobTestExternalRun, "10Gi", "8192MiB"},
+		{"a run file's setting", natsSizedRun + jobTestLoadRun, "16Gi", "13107MiB"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			job := renderJobForTest(t, jobTestOptions(row.run))
+			for _, c := range yamlAt(t, job, "spec", "template", "spec", "containers").([]any) {
+				container := c.(map[string]any)
+				env := map[string]any{}
+				for _, e := range container["env"].([]any) {
+					env[e.(map[string]any)["name"].(string)] = e.(map[string]any)["value"]
+				}
+				want, goMemLimit := map[string]any{"cpu": "2", "memory": row.memory, "ephemeral-storage": "4Gi"}, any(row.goMemLimit)
+				if container["name"] == "driver" {
+					want, goMemLimit = map[string]any{"cpu": "4", "memory": "6Gi", "ephemeral-storage": "16Gi"}, nil
+				}
+				for _, kind := range []string{"requests", "limits"} {
+					if got := yamlAt(t, container, "resources", kind); !reflect.DeepEqual(got, want) {
+						t.Errorf("%s's %s are %v, want %v", container["name"], kind, got, want)
+					}
+				}
+				if env["GOMEMLIMIT"] != goMemLimit {
+					t.Errorf("%s runs with GOMEMLIMIT %v, want %v", container["name"], env["GOMEMLIMIT"], goMemLimit)
+				}
+			}
+		})
+	}
+}
+
+// A run file never sets the NATS containers' memory below production's, and sets more only with the
+// run whose cgroup peak it is sized from and that peak.
+func TestARunFileSetsMoreNATSMemoryOnlyWithItsSizingRun(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, nats, refusal string }{
+		{"more with no sizing run", "nats: {memory: 16Gi}\n", "needs sized_from"},
+		{"a sizing run with no peak", "nats: {memory: 16Gi, sized_from: {run: h-v-traffic-261214-070539-3732}}\n", "needs sized_from"},
+		{"a peak with no sizing run", "nats: {memory: 16Gi, sized_from: {cgroup_peak_bytes: 10737418240}}\n", "needs sized_from"},
+		{"a sizing run that is no run id", "nats: {memory: 16Gi, sized_from: {run: Not A Run, cgroup_peak_bytes: 10737418240}}\n", "needs sized_from"},
+		{"a sizing run beside the default", "nats: {sized_from: {run: h-v-traffic-261214-070539-3732, cgroup_peak_bytes: 10737418240}}\n", "nats.sized_from is refused"},
+		{"less than the default", "nats: {memory: 8Gi}\n", "below production's 10Gi"},
+		{"no whole number of Mi or Gi", "nats: {memory: 16G}\n", "not a whole number of Mi or Gi"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			if _, err := RenderJobManifest(jobTestOptions(row.nats + jobTestLoadRun)); err == nil || !strings.Contains(err.Error(), row.refusal) {
+				t.Errorf("the render: %v, want a refusal naming %q", err, row.refusal)
+			}
+		})
+	}
+	if _, err := RenderJobManifest(jobTestOptions("nats: {memory: 10240Mi}\n" + jobTestLoadRun)); err != nil {
+		t.Errorf("production's memory written out needs no sizing run: %v", err)
+	}
+}
+
+// The NATS servers' GOMEMLIMIT is the clustered hub's for the same memory: the values infra/gcp's
+// tests pin for natsMemory (clusteredhub_kube_test.go), and production's 10Gi.
+func TestTheNATSGoMemLimitIsTheClusteredHubsRule(t *testing.T) {
+	t.Parallel()
+	for memory, want := range map[int64]string{2 << 30: "1638MiB", 4 << 30: "3276MiB", 4608 << 20: "3686MiB", 5 << 30: "4096MiB", 10 << 30: "8192MiB"} {
+		if got := natsGoMemLimit(memory); got != want {
+			t.Errorf("GOMEMLIMIT for %d bytes: %s, want the hub's %s", memory, got, want)
+		}
+	}
+}
+
+// No committed run file sets the NATS containers' memory: each runs at production's.
+func TestEveryCommittedRunFileKeepsProductionsNATSMemory(t *testing.T) {
+	t.Parallel()
+	files, err := filepath.Glob("runs/*.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	controls, err := filepath.Glob("runs/controls/*.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range append(files, controls...) {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rf, err := ParseRunFile(data)
+		if err != nil {
+			t.Fatalf("%s: %v", file, err)
+		}
+		if rf.NATS != (RunNATS{}) {
+			t.Errorf("%s sets nats %+v, want production's memory", file, rf.NATS)
+		}
+	}
+}

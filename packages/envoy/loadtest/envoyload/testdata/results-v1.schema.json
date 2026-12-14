@@ -1204,7 +1204,7 @@
       }
     },
     "process_resources": {
-      "$comment": "Peak and end memory and CPU of each process: a program generation, a NATS server (its container's cgroup) or the harness. A value not read is null, never 0.",
+      "$comment": "Peak and end memory and CPU of each process: a program generation, a NATS server (its container's cgroup) or the harness. A value not read is null, never 0. container is a NATS server's alone, absent for an in-process server.",
       "type": "object",
       "required": [
         "name",
@@ -1226,7 +1226,21 @@
         "end_memory_bytes": { "$ref": "#/$defs/nullable_count" },
         "peak_cpu_cores": { "$ref": "#/$defs/nullable_number" },
         "end_cpu_cores": { "$ref": "#/$defs/nullable_number" },
-        "cpu_seconds": { "$ref": "#/$defs/nullable_number" }
+        "cpu_seconds": { "$ref": "#/$defs/nullable_number" },
+        "container": { "$ref": "#/$defs/nats_container" }
+      }
+    },
+    "nats_container": {
+      "$comment": "A NATS server's container as its node's last read-cgroup answer read it: its cgroup's memory.current, memory.max (max for no limit) and memory.events, and the GOMEMLIMIT of its server process's environment (\"\" where it holds none). A value that answer did not read is null. An oom_kill above 0 in memory.events failed the run. lost_at is when its node answered no read-cgroup within its bound, which failed the run; the values stay the last answer's.",
+      "type": "object",
+      "required": ["read_at", "memory_current", "memory_max", "memory_events", "gomemlimit", "lost_at"],
+      "properties": {
+        "read_at": { "$ref": "#/$defs/nullable_time" },
+        "memory_current": { "$ref": "#/$defs/nullable_count" },
+        "memory_max": { "oneOf": [{ "type": "null" }, { "type": "string", "pattern": "^([0-9]+|max)$" }] },
+        "memory_events": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/counts_by_name" }] },
+        "gomemlimit": { "type": ["string", "null"] },
+        "lost_at": { "$ref": "#/$defs/nullable_time" }
       }
     },
     "step": {

@@ -86,6 +86,7 @@ type RunFile struct {
 	RuleOverrides  []RuleOverride   `yaml:"rule_overrides"`
 	Settle         RunSettle        `yaml:"settle"`
 	Knobs          map[string]any   `yaml:"knobs"`
+	NATS           RunNATS          `yaml:"nats"`
 	ExpectFail     []string         `yaml:"expect_fail"`
 	MustPass       bool             `yaml:"must_pass"`
 }
@@ -105,6 +106,21 @@ type RunExternalTest struct {
 type RunHarness struct {
 	Commit   string   `yaml:"commit"`
 	Controls []string `yaml:"controls"`
+}
+
+// RunNATS is the NATS containers' memory (README "Top-level fields", nats): Memory is each
+// container's request and limit, a whole number of Mi or Gi, and SizedFrom names the run whose
+// cgroup peak sized a Memory above DefaultNATSMemory.
+type RunNATS struct {
+	Memory    string         `yaml:"memory"`
+	SizedFrom *NATSSizedFrom `yaml:"sized_from"`
+}
+
+// NATSSizedFrom is the run that a NATS memory above production's is sized from, and the cgroup
+// peak in bytes that its record gives a NATS server (processes[].peak_memory_bytes).
+type NATSSizedFrom struct {
+	Run             string `yaml:"run"`
+	CgroupPeakBytes uint64 `yaml:"cgroup_peak_bytes"`
 }
 
 // RunBuild is one entry of builds ("Builds").
@@ -323,6 +339,8 @@ type EffectiveRun struct {
 	// Duration is what the run's deadline holds before its reserve: for executor load the build
 	// allowance, each phase and the settle bound; for another executor its max_duration.
 	Duration time.Duration
+	// NATSMemory is each NATS container's memory request and limit in bytes (Run.NATS.Memory).
+	NATSMemory int64
 }
 
 // EffectivePhase is one phase as the driver runs it. Profiles holds the resolved profile of its
@@ -543,9 +561,9 @@ type programIndex struct {
 }
 
 // ValidateRunFile applies a run file's defaults and refuses it where it breaks a rule of README
-// "The run file": each program generation's own identities, each
-// session's listener replica, each phase's profile, events and fault, and the question-map rate
-// that needs Dispatch. observersOverride, where not nil, replaces the file's observers. Each rule
+// "The run file": each program generation's own identities, each session's listener replica, each
+// phase's profile, events and fault, the question-map rate that needs Dispatch, and the NATS
+// containers' memory. observersOverride, where not nil, replaces the file's observers. Each rule
 // registered with RegisterRunRule then judges the run files it applies to. The error names every
 // refusal.
 func ValidateRunFile(rf *RunFile, observersOverride []string) (*EffectiveRun, error) {
@@ -608,6 +626,7 @@ func ValidateRunFile(rf *RunFile, observersOverride []string) (*EffectiveRun, er
 	eff.Builds = c.builds(run.Builds)
 	c.expectations(run)
 	c.extras(run)
+	eff.NATSMemory = c.nats(run.NATS)
 
 	if run.Executor == ExecutorLoad {
 		c.loadRun(run, eff)
@@ -639,6 +658,7 @@ func (rf RunFile) withDefaults() RunFile {
 	rf.Dispatch = cmp.Or(rf.Dispatch, DispatchOn)
 	rf.Harness.Controls = nonNilSlice(slices.Clone(rf.Harness.Controls))
 	rf.Knobs = nonNilMap(maps.Clone(rf.Knobs))
+	rf.NATS.Memory = cmp.Or(rf.NATS.Memory, DefaultNATSMemory)
 	rf.ExpectFail = nonNilSlice(slices.Clone(rf.ExpectFail))
 	rf.RuleOverrides = nonNilSlice(slices.Clone(rf.RuleOverrides))
 	rf.Phases = slices.Clone(rf.Phases)
@@ -819,6 +839,27 @@ func (c *runCheck) extras(rf *RunFile) {
 			c.add("knobs.%s needs the audit run: a run with audit", name)
 		}
 	}
+}
+
+// nats checks the NATS containers' memory and answers it in bytes: never below production's, and
+// above it only with the run whose cgroup peak sized it.
+func (c *runCheck) nats(n RunNATS) int64 {
+	memory, err := natsMemoryBytes(n.Memory)
+	if err != nil {
+		c.join(err)
+		return 0
+	}
+	production, _ := natsMemoryBytes(DefaultNATSMemory)
+	sized := n.SizedFrom != nil && runIDPattern.MatchString(n.SizedFrom.Run) && n.SizedFrom.CgroupPeakBytes > 0
+	switch {
+	case memory < production:
+		c.add("nats.memory %s is below production's %s: no NATS server runs below production's memory", n.Memory, DefaultNATSMemory)
+	case memory > production && !sized:
+		c.add("nats.memory %s is above production's %s and needs sized_from: the run whose cgroup peak it is sized from (run) and that peak (cgroup_peak_bytes)", n.Memory, DefaultNATSMemory)
+	case memory == production && n.SizedFrom != nil:
+		c.add("nats.sized_from is refused beside production's memory %s: it names the run that sized a memory above it", DefaultNATSMemory)
+	}
+	return memory
 }
 
 // externalRun checks a run of an executor other than load: its external_test descriptor, whose
@@ -1338,13 +1379,52 @@ type R3ConsumerReads struct {
 }
 
 // R3Process is one process's peak and end memory and CPU (results-v1.schema.json,
-// process_resources).
+// process_resources). Container is a NATS server's container, nil for every other process and for
+// an in-process server.
 type R3Process struct {
-	Name         string  `json:"name"`
-	Kind         string  `json:"kind"`
-	InstanceID   *string `json:"instance_id"`
-	MemorySource string  `json:"memory_source"`
+	Name         string         `json:"name"`
+	Kind         string         `json:"kind"`
+	InstanceID   *string        `json:"instance_id"`
+	MemorySource string         `json:"memory_source"`
+	Container    *NATSContainer `json:"container,omitempty"`
 	ProcessResourceSummary
+}
+
+// NATSContainer is a NATS server's container as its node's last read-cgroup answer read it
+// (results-v1.schema.json, nats_container): its cgroup's memory.current, memory.max (max for no
+// limit) and memory.events, and the GOMEMLIMIT of its server process's environment ("" where it
+// holds none), each nil where that answer did not read it. LostAt is when its node answered no
+// read within WorkloadRuntimeOptions.NodeLostAfter; the values stay the last answer's.
+type NATSContainer struct {
+	ReadAt        *time.Time        `json:"read_at"`
+	MemoryCurrent *uint64           `json:"memory_current"`
+	MemoryMax     *string           `json:"memory_max"`
+	MemoryEvents  map[string]uint64 `json:"memory_events"`
+	GoMemLimit    *string           `json:"gomemlimit"`
+	LostAt        *time.Time        `json:"lost_at"`
+}
+
+// state is the container's last read as a failure names it; ReadAt is set.
+func (c NATSContainer) state() string {
+	current, limit, events, goMemLimit := "not read", "not read", "not read", "not read"
+	if c.MemoryCurrent != nil {
+		current = strconv.FormatUint(*c.MemoryCurrent, 10)
+	}
+	if c.MemoryMax != nil {
+		limit = *c.MemoryMax
+	}
+	if c.MemoryEvents != nil {
+		var counts []string
+		for _, name := range slices.Sorted(maps.Keys(c.MemoryEvents)) {
+			counts = append(counts, fmt.Sprintf("%s=%d", name, c.MemoryEvents[name]))
+		}
+		events = strings.Join(counts, " ")
+	}
+	if c.GoMemLimit != nil {
+		goMemLimit = cmp.Or(*c.GoMemLimit, "unset")
+	}
+	return fmt.Sprintf("read at %s: memory.current %s, memory.max %s, memory.events %s, GOMEMLIMIT %s",
+		c.ReadAt.Format(time.RFC3339Nano), current, limit, events, goMemLimit)
 }
 
 // R3Summary is every count and time R3 asks of a load run, read from its end record: each phase's

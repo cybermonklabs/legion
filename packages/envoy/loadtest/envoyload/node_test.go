@@ -231,3 +231,50 @@ func TestNodeResourceAnswersDistinguishPlannedOutageFromDeath(t *testing.T) {
 		t.Fatalf("an unexpected death was hidden: %+v", dead)
 	}
 }
+
+// A read-cgroup answer on the shared volume carries the container's memory.max and memory.events
+// and the GOMEMLIMIT of the running server's own environment.
+func TestANodeAnswerCarriesTheContainersMemoryAndTheServersGoMemLimit(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	cgroup := t.TempDir()
+	writeTestFiles(t, cgroup, map[string][]byte{
+		"memory.current": capturedBytes(t, "node/memory.current"),
+		"memory.stat":    capturedBytes(t, "node/memory.stat"),
+		"memory.max":     []byte("10737418240\n"),
+		"memory.events":  []byte("low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\n"),
+	})
+	s := &NodeSupervisor{Args: []string{"/bin/sh", "-c", "GOMEMLIMIT=8192MiB exec sleep 60"}, CgroupDir: cgroup}
+	t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), DefaultNodeGrace+killGrace)
+		defer cancel()
+		_, _ = s.Shutdown(cleanup)
+	})
+	if err := s.Start(); err != nil {
+		t.Fatal(err)
+	}
+	// The shell's own environment lacks the variable until it execs sleep.
+	testwait.Eventually(t, "the server to exec sleep", func() bool {
+		comm, _ := os.ReadFile(filepath.Join("/proc", strconv.Itoa(s.PID()), "comm"))
+		return string(comm) == "sleep\n"
+	})
+	base := filepath.Join(t.TempDir(), "1")
+	if err := os.WriteFile(base+".req", []byte("read-cgroup"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.answer(ctx, base); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(base + ".done")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var a nodeAnswer
+	if err := json.Unmarshal(raw, &a); err != nil {
+		t.Fatal(err)
+	}
+	if a.Error != "" || a.Cgroup == nil || a.Cgroup.MemoryMax == nil || *a.Cgroup.MemoryMax != "10737418240" ||
+		a.Cgroup.MemoryEvents == nil || a.Cgroup.MemoryEvents["oom_kill"] != 0 || a.Proc == nil || a.Proc.GoMemLimit == nil || *a.Proc.GoMemLimit != "8192MiB" {
+		t.Errorf("the answer %s, want memory.max 10737418240, memory.events with oom_kill 0 and GOMEMLIMIT 8192MiB", raw)
+	}
+}

@@ -100,6 +100,62 @@ func TestTheNodeReadsParseTheCapturedCgroupFiles(t *testing.T) {
 	}
 }
 
+// The node reads its container's memory.max and memory.events and the GOMEMLIMIT of its server's
+// environment. A file it cannot read or parse is not read, and fails no other read.
+func TestTheNodeReadsTheContainersMemoryAndGoMemLimit(t *testing.T) {
+	t.Parallel()
+	memoryCurrent := capturedBytes(t, "node/memory.current")
+	memoryStat := capturedBytes(t, "node/memory.stat")
+	dir := t.TempDir()
+	writeTestFiles(t, dir, map[string][]byte{"memory.current": memoryCurrent, "memory.stat": memoryStat,
+		"memory.max": []byte("10737418240\n"), "memory.events": []byte("low 0\nhigh 0\nmax 37\noom 1\noom_kill 1\noom_group_kill 0\n")})
+	snap, err := ReadCgroupDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEvents := map[string]uint64{"low": 0, "high": 0, "max": 37, "oom": 1, "oom_kill": 1, "oom_group_kill": 0}
+	if snap.MemoryMax == nil || *snap.MemoryMax != "10737418240" || !reflect.DeepEqual(snap.MemoryEvents, wantEvents) {
+		t.Errorf("ReadCgroupDir: memory.max %v, memory.events %v; want 10737418240 and %v", snap.MemoryMax, snap.MemoryEvents, wantEvents)
+	}
+	writeTestFiles(t, dir, map[string][]byte{"memory.max": []byte("max\n")})
+	if snap, err := ReadCgroupDir(dir); err != nil || snap.MemoryMax == nil || *snap.MemoryMax != "max" {
+		t.Errorf("a cgroup with no limit: memory.max %v, %v; want max", snap.MemoryMax, err)
+	}
+	for name, files := range map[string]map[string][]byte{
+		"absent":    {},
+		"malformed": {"memory.max": []byte("ten gibibytes\n"), "memory.events": []byte("oom_kill\n")},
+	} {
+		dir := t.TempDir()
+		writeTestFiles(t, dir, map[string][]byte{"memory.current": memoryCurrent, "memory.stat": memoryStat})
+		writeTestFiles(t, dir, files)
+		if snap, err := ReadCgroupDir(dir); err != nil || snap.MemoryCurrent != 22736896 || snap.MemoryMax != nil || snap.MemoryEvents != nil {
+			t.Errorf("%s memory.max and memory.events: got %v and %v, %v; want both not read beside memory.current", name, snap.MemoryMax, snap.MemoryEvents, err)
+		}
+	}
+
+	proc := map[string][]byte{"29/io": capturedBytes(t, "node/proc-io"), "29/status": capturedBytes(t, "node/proc-status"),
+		"29/stat": capturedBytes(t, "node/proc-stat"), "29/net/tcp": capturedBytes(t, "node/proc-net-tcp")}
+	for _, row := range []struct {
+		name    string
+		environ []byte
+		want    *string
+	}{
+		{"set", []byte("PATH=/usr/bin\x00XGOMEMLIMIT=1MiB\x00GOMEMLIMIT=8192MiB\x00GOMEMLIMIT=1MiB\x00HOME=/work/home-nats-0\x00"), new("8192MiB")},
+		{"unset", []byte("PATH=/usr/bin\x00HOME=/work/home-nats-0\x00"), new("")},
+		{"not read", nil, nil},
+	} {
+		root := t.TempDir()
+		writeTestFiles(t, root, proc)
+		if row.environ != nil {
+			writeTestFiles(t, root, map[string][]byte{"29/environ": row.environ})
+		}
+		snap, err := ReadProcPID(root, 29)
+		if err != nil || snap.Status.Pid != 29 || !reflect.DeepEqual(snap.GoMemLimit, row.want) {
+			t.Errorf("GOMEMLIMIT %s: got %s, %v; want %s beside the other proc reads", row.name, workloadRaw(snap.GoMemLimit), err, workloadRaw(row.want))
+		}
+	}
+}
+
 func TestTheProcessReadsParseTheCapturedProcFiles(t *testing.T) {
 	t.Parallel()
 	procIO := capturedBytes(t, "node/proc-io")
