@@ -758,7 +758,7 @@ func TestAnAcceptanceTheReleaseBeforeNamedForTheArchitectAboveIsTheOwnersAfterTh
 	var entry record.StepEntry
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		entry, err = r.records.OpenStep(ctx, tx, upgradeChild)
+		entry, err = openStepNow(ctx, tx, r.records, upgradeChild)
 		return err
 	}); err != nil {
 		t.Fatalf("read the open step of the child: %v", err)

@@ -102,7 +102,7 @@ func laterVersionDropsC(ctx context.Context, rig *taskBranchRig, tx pgx.Tx) erro
 func readmitted(ctx context.Context, rig *taskBranchRig, tx pgx.Tx, carried bool) error {
 	next := taskBranchIssue
 	next.Generation++
-	if err := rig.records.PutIssue(ctx, tx, next); err != nil {
+	if err := recordtest.WriteIssue(ctx, tx, rig.records, next); err != nil {
 		return err
 	}
 	return rig.records.CarryPlan(ctx, tx, next.Key, taskBranchIssue.Generation, next.Generation, carried)

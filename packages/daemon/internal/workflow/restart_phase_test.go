@@ -53,7 +53,7 @@ func TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask(t *testing.
 		},
 		{
 			// Admitted is the architect's own phase, its admission, where today's line names no
-			// step's role (record.TodaysRole), so no phase worker works it.
+			// step's role (record.Issue.RunWorkerAt), so no phase worker works it.
 			name:      "the architect's own phase, admitted",
 			issue:     record.Issue{Phase: phase.Admitted},
 			role:      claim.RolePlanner,

@@ -314,7 +314,7 @@ func TestADeliveredAskOfALinkedPullRequestOfAnotherRepositoryRecordsItsLaunchOnT
 	issue := storedIssue(t, pool, "LEGION-209")
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		ctx := t.Context()
-		token, err := issueRoleWorker(ctx, engine.store, tx, issue, claim.RoleImplementer)
+		token, err := roleWorkerIn(ctx, engine.store, tx, issue, claim.RoleImplementer)
 		if err != nil {
 			return err
 		}

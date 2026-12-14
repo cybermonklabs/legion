@@ -25,7 +25,7 @@ func checkerPlan(issue string, generation uint64, state TaskState, place TaskPla
 
 // stepRun starts the run of the step at place of task of issue at generation, by the claim of
 // agent, as the delivered start of that step opens it, and answers it: the run the issue's step
-// role is read from (pods.StepRoleSQL).
+// role is read from (stepRoleSQL).
 func stepRun(t *testing.T, tx pgx.Tx, issue string, generation uint64, task string, place TaskPlace, agent claim.Agent) Run {
 	t.Helper()
 	token, err := claim.AgentToken("legion", issue, agent)
@@ -45,7 +45,7 @@ func stepRun(t *testing.T, tx pgx.Tx, issue string, generation uint64, task stri
 // keeps its slot and is at work.
 //
 // Each write of an issue's standing (PutStanding) records in issues.observed_step_role the role of
-// the step it stands at, read from its step-run rows as the write finds them (pods.StepRoleSQL):
+// the step it stands at, read from its step-run rows as the write finds them (stepRoleSQL):
 // the issue at step and the one held from it, whose held task's run stays open, record checker, the
 // role of that open run; the one whose task its owner stopped at that step (TaskStopped, at step
 // with no hold) records checker too, the role of the run its stop ended; and the two issues on
@@ -184,7 +184,7 @@ func roleAtStep(issue Issue) claim.Role {
 
 // A step that waits for its agent is no running step (Issue.Running, pods.RunningColumn), and its
 // start, whose delivery opens its run, has not been delivered, so the role each write of an issue's
-// standing records in issues.observed_step_role (pods.StepRoleSQL, over the open runs) is never the
+// standing records in issues.observed_step_role (stepRoleSQL, over the open runs) is never the
 // role of a step that waits: tasks a and b of LEGION-213, at step, stand at their second steps, a
 // at its checker's, which waits for its agent, and b at its critic's, whose run is open. Written
 // while a waits, the issue records critic, b's role, though a comes first in task id order;
@@ -192,7 +192,7 @@ func roleAtStep(issue Issue) claim.Role {
 // a's.
 //
 // The fault it catches is the recorded role read from a running task's place rather than from its
-// open run, a role the issue's running steps never hold while a waits (its control: pods.StepRoleSQL
+// open run, a role the issue's running steps never hold while a waits (its control: stepRoleSQL
 // as the release before wrote it, the role of the plan_steps row at the place of each running task
 // at step, under which the issue records checker while a waits).
 func TestAStepThatWaitsForItsAgentIsNoStepRoleTheIssueRecords(t *testing.T) {
@@ -238,7 +238,7 @@ func TestAStepThatWaitsForItsAgentIsNoStepRoleTheIssueRecords(t *testing.T) {
 	}
 }
 
-// An issue at step records the role of the custom step in its own scope (pods.StepRoleSQL),
+// An issue at step records the role of the custom step in its own scope (stepRoleSQL),
 // selected from its stored runs (Issue.RunWorkerAt), whatever the count of its tasks at a step.
 // Each issue below has tasks a and b at their second steps and is written after their runs start:
 //

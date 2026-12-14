@@ -461,7 +461,7 @@ func TestAComputedFailStartsTheNextChangeOfARoot(t *testing.T) {
 // of the task it ran, its step's and its retro's at place 0 (record.RoleRowAt), and the change's
 // clear takes the step from each row it clears (record.Store.ClearChangeGeneration), so it folds
 // the two first into its row now, the row of the step whose run raised its highest entry, the
-// retro's (entry 4, on the retro's run, record.RoleRowNow), and clears its report; the row keeps
+// retro's (entry 4, on the retro's run, record.RoleRowNowRun), and clears its report; the row keeps
 // the record it last named, which tells the two apart, and the role's entry stays 4 on its run, the
 // number its next entry rises above. A child's own architect is folded the same way, by the entry
 // its own rows hold. A tree root's architect runs on the tree's run, which the change leaves, so

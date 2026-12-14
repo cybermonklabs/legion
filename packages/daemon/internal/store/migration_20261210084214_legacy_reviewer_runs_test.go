@@ -314,7 +314,7 @@ func reviewerEntryRuns(t *testing.T, st *store.Store, keys ...string) map[string
 // (reviewerEntryRuns) for LEGION-301 and LEGION-307, whose reviewer's places hold no run, nor for
 // LEGION-305, whose reviewer's place holds only the uncounted run of generation 1, to which the fill
 // gave entry 0; LEGION-303's recorded run holds its entry. This release's state serves the three
-// decisions even so, from the phases row of the reviewer's highest entry (record.RoleRowNow), but a
+// decisions even so, from the phases row of the reviewer's highest entry (record.TaskRowNow), but a
 // reader that takes the decision from the reviewer's run alone finds none of them: the store's
 // history holds no run for it. That is what this migration writes, and the control that the runs
 // come from it.
@@ -523,7 +523,7 @@ var standingReviewerBefore = []string{
 // rule for a run of another generation. The upgrade, 20261210084214 among it, writes no run of a
 // step a task stands in, so no reviewer's run of that step holds an entry (reviewerEntryRuns): this
 // release's state serves the decision even so, from the phases row of the reviewer's highest entry
-// (record.RoleRowNow), but a reader that takes it from the reviewer's run alone finds none. The
+// (record.TaskRowNow), but a reader that takes it from the reviewer's run alone finds none. The
 // boot's pass (workflow.Engine.OpenUncountedRuns) opens the run the uncounted row stands for
 // (record.Store.OpenUncountedStep): at generation 2 and count 3, under the reviewer's claim and the
 // moment its entry was raised, with the entry facts of the reviewer's row, since the uncounted row

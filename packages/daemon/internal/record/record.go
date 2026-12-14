@@ -196,7 +196,7 @@ type Issue struct {
 	// Dispatch's API (issues.phase, held_from and hold_reason): the copy of what the workflow's one
 	// function computes from the issue's plan rows and its own states (workflow's derivedStanding),
 	// which only the workflow's one writer writes (putStanding, through Store.PutStanding), in the
-	// transaction of each change to what the function reads. PutIssue never writes them from these
+	// transaction of each change to what the function reads. PutStanding never writes them from these
 	// fields, and the workflow's reader of where a task stands never reads them (workflow's
 	// TaskScope.standing): every other reader reads the copy as it was last written.
 	Phase           phase.Phase
@@ -211,7 +211,7 @@ type Issue struct {
 	// started or that has no plan rows; verifying, while its merged work's close waits over its
 	// done tasks; done, where it left the workflow or was parked at a generation with no task run;
 	// and none (IssueStateNone) otherwise. Only the writers of those moves write it (workflow's
-	// moveTask, and the writes of a new generation and a leave), and PutIssue writes it as given; it
+	// moveTask, and the writes of a new generation and a leave), and PutStanding writes it as given; it
 	// is never taken from Phase.
 	OwnState IssueState
 	// HandedOver is whether the issue carried LegionLabel when Dispatch last showed it: what hands
@@ -256,7 +256,7 @@ type Issue struct {
 	// orphan's admission), and Dispatch's own correction of it from then on
 	// (Store.CorrectIssueRepository, the one writer that moves an issue onto another repository).
 	// No ordinary record of the issue moves them: a carried child, a re-admission, a hand-over and
-	// an observation prepared before a correction all keep what the record holds (Store.PutIssue
+	// an observation prepared before a correction all keep what the record holds (Store.PutStanding
 	// names none of the three in its update). This release has one more writer, beside that one:
 	// its rename pass writes a configured rename's new name, in GitHub's spelling, over its old one
 	// on Repo and GitHubRepo once GitHub shows the transfer, while no pod of the issue is live,
@@ -328,13 +328,13 @@ type Issue struct {
 	Awaiting *Awaiting
 	// HandoutSeq is the highest Dispatch sequence of the issue the record held when the daemon last
 	// gave the root's architect work (Store.StartHandout, Store.TakeInThrough), 0 for never. It is
-	// never lowered, and only those two write it: PutIssue keeps the stored value.
+	// never lowered, and only those two write it: PutStanding keeps the stored value.
 	HandoutSeq int64
 	// DeclaredSeq is the newest Dispatch sequence of a hand-back the architect made to a person
 	// since its last handout (Store.Declare), 0 when it made none or when nothing it handed back is
 	// still with the person (Store.ClearDeclared), and DeclaredAt Dispatch's time of that hand-back
 	// (zero when its event gave none). Only Declare, ClearDeclared, StartHandout and TakeInThrough
-	// write them: PutIssue keeps the stored values.
+	// write them: PutStanding keeps the stored values.
 	DeclaredSeq int64
 	DeclaredAt  time.Time
 	// ReleasedForWaitAt is when the daemon took the issue's admission slot away because the issue
@@ -347,9 +347,9 @@ type Issue struct {
 	// list of them: the grant of a slot, the ordinary release of a row for good, the issue's
 	// departure from the workflow, which the release's own read of the live issues no longer
 	// reaches (workflow's leave), and the re-admission of its tree's root, for every issue of the
-	// tree (admit's releaseTreeSlots). PutIssue keeps the stored value.
+	// tree (admit's releaseTreeSlots). PutStanding keeps the stored value.
 	ReleasedForWaitAt *time.Time
-	// SlotBinding records the effective review approval of this task. PutIssue keeps the stored
+	// SlotBinding records the effective review approval of this task. PutStanding keeps the stored
 	// value; the binding is internal to admission and is not part of an API response.
 	SlotBinding *SlotBinding `json:"-"`
 	// MovedAt is when the daemon last saw the issue move: the time of the newest fact it recorded
@@ -359,7 +359,7 @@ type Issue struct {
 	// the issue is stamped at the moment it is first recorded.
 	//
 	// Only Store.MarkIssueMoved writes it, and it writes it forwards alone, so a fact delivered
-	// late moves nothing backwards. PutIssue keeps the stored value, as it does for handout_seq
+	// late moves nothing backwards. PutStanding keeps the stored value, as it does for handout_seq
 	// and the declared pair: a copy of the issue read before a movement would
 	// otherwise write that movement away, and every one of the write sites holds a copy read
 	// before its own fact.
@@ -374,7 +374,7 @@ type Issue struct {
 	// where its newest movement stands after this mark, so a tree that has stopped is told once
 	// however many passes read it, and a tree that moves and stops again is told anew
 	// (admit's tellStalledTrees). Only Store.MarkTreeStalledTold writes it, in the transaction
-	// that queues the notice, and PutIssue keeps the stored value as it does for moved_at: every
+	// that queues the notice, and PutStanding keeps the stored value as it does for moved_at: every
 	// pass that records an issue holds a copy read before its own telling.
 	TreeStalledToldAt *time.Time
 	// ViewOf is the ancestor whose requirement blocks the issue's spec is a view on (the view
@@ -406,7 +406,7 @@ type Issue struct {
 	// tree whose lifecycle is not open under the workflow keeps
 	// its root queued whatever the gate says (ran).
 	// It is false on a child's row and on every root no re-admission started. Only Store.OweMembers
-	// and Store.ClearMembersOwed write it, and PutIssue keeps the stored value, as it does for
+	// and Store.ClearMembersOwed write it, and PutStanding keeps the stored value, as it does for
 	// released_for_wait_at: every write site that records the root holds a copy read before its own
 	// fact, and a copy read before the clear would otherwise owe the members a second return.
 	MembersOwed bool
@@ -415,7 +415,7 @@ type Issue struct {
 	// A root's next change raises the root's Generation and leaves it, so the members and the
 	// tree's architect run on. Only a rerun of the whole tree raises it (ClearTreeGeneration). A
 	// record starts at its own generation where it gives none, and it is read through TreeRun,
-	// which says so for a record built and not read back. PutIssue writes it when it records the
+	// which says so for a record built and not read back. PutStanding writes it when it records the
 	// issue, and when a write moves the issue to another tree, at the issue's generation: a root a
 	// hand-over made starts its tree's run at its own generation. It never writes it otherwise, so
 	// a copy of the root read before a rerun never writes the tree's run back. On a child's row it
@@ -428,7 +428,7 @@ type Issue struct {
 	// issue's Dispatch event log, which names the re-admission (Readmission): the starts of that
 	// generation's first phase carry it (Readmitted, SuperviseRequest.Readmission), and they reset
 	// the hour of each claim's failed launches once. Both are the issue's
-	// own record, written whole by PutIssue from the copy as most fields are; a generation a next
+	// own record, written whole by PutStanding from the copy as most fields are; a generation a next
 	// change or an adoption raises later leaves them behind, which Readmitted reads as no
 	// re-admission. A person's move back to todo that opens no generation, the release of a held
 	// root (workflow's releaseHeldRoot), writes neither: its starts are written with the move, and
@@ -440,7 +440,7 @@ type Issue struct {
 	// and GitHub's merged_at of that pull request. It is zero before the issue's first merge.
 	// PutMergeSnapshot sets it, CompleteMergeSnapshot fills the fields an incomplete snapshot
 	// lacks, and it replaces a snapshot only
-	// with a later merge. PutIssue neither writes nor clears it, and no clear of a generation
+	// with a later merge. PutStanding neither writes nor clears it, and no clear of a generation
 	// touches it, so a copy of the issue read before a merge never writes that merge away, and a
 	// next change keeps the merge it continues.
 	Merge Merge
@@ -484,8 +484,8 @@ type Issue struct {
 	// base and head name another repository's branch and commit, so the branch start reads this
 	// and never the snapshot (IssueBranchOf, workflow's nextChangeStartAt).
 	// Its writers are workflow's StartNextChange, through Store.PutNextChangeStart, which replaces
-	// it whole, FillNextChangeStartHead, which fills a head it lacks, PutIssue's insert of a new
-	// record, and the backfill of the migration that added its columns (20261206031656). PutIssue's
+	// it whole, FillNextChangeStartHead, which fills a head it lacks, PutStanding's insert of a new
+	// record, and the backfill of the migration that added its columns (20261206031656). PutStanding's
 	// update of a recorded issue leaves it, so a copy read before a write of it never writes it back.
 	NextChangeStart Merge
 	// BranchStartedGeneration is the newest generation of the issue whose start of the working
@@ -493,7 +493,7 @@ type Issue struct {
 	// start of a phase worker on a next change whose start merge names a merge (NextChangeStart)
 	// names that branch until it stands at the issue's generation (workflow's started). Only
 	// Store.MarkBranchStarted writes it, and only raises it,
-	// and PutIssue keeps the stored value, as it does for claim_left: the start runs on the
+	// and PutStanding keeps the stored value, as it does for claim_left: the start runs on the
 	// claim's own lane, and every write site that records the issue holds a copy read before its
 	// own fact, which would otherwise write the mark away or write an older one back.
 	BranchStartedGeneration uint64
@@ -508,7 +508,7 @@ type Issue struct {
 	// Running is the issue's running steps (RunningStep), read with the issue from its run's plan
 	// rows (pods.RunningColumn, read as RunningOf reads it), in task id order, less the step of the
 	// task its wait on its open children holds (besidesChildrenWait), which runs no step while it
-	// waits. It is read only: PutIssue writes nothing of it, and the workflow reads it again on the
+	// waits. It is read only: PutStanding writes nothing of it, and the workflow reads it again on the
 	// issue in hand where it moves the issue's task (moveTask), and where it sets or clears a hold
 	// for children whose steps are read at another phase than the hold is from (workflow's arrive,
 	// StartHeldRetro).
@@ -521,9 +521,9 @@ type Issue struct {
 	TasksStopped bool
 	// ObservedStepRole is the role of the step the issue stands at where it stands at step, held
 	// or not, as the one function of it computes it from the issue's step-run rows when the issue
-	// is read (pods.StepRoleSQL: the role of the open run of a step of the issue's run, else of the
+	// is read (stepRoleSQL: the role of the open run of a step of the issue's run, else of the
 	// run a stopped task's stop ended), empty at every other phase. It is read only: the state
-	// route serves it (ObservationOf), and PutIssue writes issues.observed_step_role from the same
+	// route serves it (ObservationOf), and PutStanding writes issues.observed_step_role from the same
 	// function and nothing of this field, the copy a state event compares before and after a write
 	// (scanObservedIssue), since a move writes the rows before the issue: so the route and the
 	// events answer with one value.
@@ -531,7 +531,7 @@ type Issue struct {
 	// ClaimLeft is why the newest claim release that judged the issue's Dispatch holder left that
 	// holder's claim (ClaimRelease, which the outbox's releaseClaim runs), nil for none: a release
 	// that took the claim, or that found none, clears it. Only Store.RecordClaimLeft writes it, and
-	// PutIssue keeps the stored value, as it does for members_owed: the release runs on a lane of
+	// PutStanding keeps the stored value, as it does for members_owed: the release runs on a lane of
 	// its own, and every write site that records the issue holds a copy read before its own fact,
 	// which would otherwise write the entry away or write an older one back.
 	ClaimLeft *ClaimLeft
@@ -588,7 +588,7 @@ func (m Merge) Complete() bool {
 
 // TreeRun is the tree's run of the issue's record: TreeGeneration as the record holds it, and on a
 // record that names none, one built and not read back, the issue's own generation, which is what
-// PutIssue's insert writes for it. Every reader of the tree's run reads it here, so a root built in
+// PutStanding's insert writes for it. Every reader of the tree's run reads it here, so a root built in
 // a transaction reads the run the record will hold.
 func (i Issue) TreeRun() uint64 {
 	if i.TreeGeneration == 0 {
@@ -895,7 +895,7 @@ type RepoNote struct {
 
 // PhaseCopy is where an issue stands as the workflow's one function computed it (workflow's
 // derivedStanding, over the issue's plan rows and its own states): its phase and its hold, nil
-// where it is not held. It is what PutIssue writes into issues.phase, held_from and hold_reason,
+// where it is not held. It is what PutStanding writes into issues.phase, held_from and hold_reason,
 // the copy for Dispatch's status and Dispatch's API, and only the workflow's one writer hands it
 // (workflow's putStanding). A hold's Since is no part of it: issue_holds keeps it
 // (MarkHoldBegan).
@@ -916,8 +916,8 @@ type PhaseCopy struct {
 //
 // Since is read from issue_holds, which each of the engine's three moves into held writes
 // (workflow's holdBegan, Store.MarkHoldBegan): a failed claim's hold, a parent's hold before its
-// retro and the move of a task that leaves the issue held for another task's hold. PutIssue never
-// writes it: a hold that began before the release that keeps the time,
+// retro and the move of a task that leaves the issue held for another task's hold. PutStanding
+// never writes it: a hold that began before the release that keeps the time,
 // and one a test writes by hand, carries none. Nor does a hold whose origin the record does not
 // know: no move of this release begins one, so a time issue_holds keeps beside it is an earlier
 // hold's, and the read takes none where the copy names no origin (issueColumns).
@@ -1606,8 +1606,8 @@ func (i Issue) RolesAt(p phase.Phase) []claim.Role {
 // the step names; "" for a step place no plan step names, and for a task at no act. It is the rule
 // a start writes on the run it inserts, over the plan rows in force then (Run.Role, the store's
 // step_run_role, Postgres.StartRun), here for a place no run is read for: an issue's
-// running steps (stepOfRow, RunningOf), the held tasks (HeldTasks), the running tasks of a plan
-// (StoredPlan.Running) and the role of a phase of today's line (TodaysRole) each read it.
+// running steps (stepOfRow, RunningOf), the held tasks (HeldTasks) and the running tasks of a plan
+// (StoredPlan.Running) each read it.
 func PlaceRole(kind string, step PlanStep) claim.Role {
 	switch kind {
 	case PlaceMerge:
@@ -1637,22 +1637,6 @@ var TodaysSteps = func() []PlanStep {
 	}
 	return steps
 }()
-
-// TodaysRole is the role that works p on today's line, phase.Order, the line of the task default
-// of a run with no plan rows (TodaysSteps, then Legion's retro and merge): PlaceRole at the place
-// of p on that line (PlaceOn), the planner, the implementer, the tester, the reviewer, the issue's
-// own architect at the owner's acceptance, the implementer at the retro and the merger at the
-// merge; and "" for a phase that line holds no place of, admitted, step and every wait among them.
-// It is the read of a reader that holds no run and no plan of its own: a text or a check of an
-// outbox row that names a phase alone (MergeForwardMessage), and the role a run with no plan rows
-// runs at a phase (RunningOf).
-func TodaysRole(p phase.Phase) claim.Role {
-	place, ok := PlaceOn(phase.Order, p)
-	if !ok {
-		return ""
-	}
-	return PlaceRoleAt(TodaysSteps, place)
-}
 
 // TakesWork says whether step, a running step of the issue, takes work: no step does while the
 // issue is held, whose hold holds each step it runs, and of the others each one that is not held
@@ -1929,7 +1913,7 @@ type PhaseRow struct {
 	// entry the runs hold (PhaseRowAt reads the row of a step). An issue with no plan rows keeps ""
 	// and 0, one row for each role, and so does every row the release before the column wrote, and
 	// the architect's, which runs no step. A new generation folds the rows of each role into its
-	// row now (RoleRowNow) and clears both fields with the entry's task (ClearGeneration), since the
+	// row now (RoleRowNowRun) and clears both fields with the entry's task (ClearGeneration), since the
 	// task ids belong to one generation's plan; a carried hand-over keeps its rows, and the step with
 	// them.
 	StepTask  string
@@ -3713,25 +3697,20 @@ type Store interface {
 	// order, in one read: another project's slot in the shared table, and every issue holding no
 	// slot, are left out of the read rather than of the caller's loop.
 	SlottedIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error)
-	// PutIssue writes issue, refusing one without its repository, default branch or GitHub's
-	// spelling of the repository, and one whose GitHub spelling names another repository. It never
-	// moves those three on a recorded issue, whatever the copy it is given holds: an observation
-	// prepared before a correction writes no old repository back. CorrectIssueRepository is what
-	// moves an issue onto another repository, and this release's rename pass writes a configured
-	// rename's new name on a recorded issue through RenameIssueRepository beside it, which
-	// dispatch://INFRA-3532's own change removes. It writes none of the copy of the issue's phase
-	// and hold (issues.phase, held_from, hold_reason, observed_step_role): an update leaves the copy
-	// as it stands, and a new record stands at admitted with no hold. No code of the daemon calls it:
-	// every write of an issue is PutStanding's.
-	// It neither writes nor clears the merge snapshot (Issue.Merge): a whole new record of the
-	// issue keeps it. It writes the start merge of a next change (Issue.NextChangeStart) only where
-	// it records a new issue, and leaves a recorded issue's to PutNextChangeStart and
-	// FillNextChangeStartHead.
-	PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error
-	// PutStanding writes issue as PutIssue does, and in the same statement the copy of its phase
-	// and hold from stands alone (PhaseCopy), never from issue's Phase or Hold: the one write of
-	// that copy, for Dispatch's status and Dispatch's API. Its one caller is the workflow's one
-	// writer (workflow's putStanding), which hands it what the workflow's one function computes.
+	// PutStanding writes issue, the one write of an issue, and in the same statement the copy of
+	// its phase and hold from stands alone (PhaseCopy), never from issue's Phase or Hold: the one
+	// write of that copy, for Dispatch's status and Dispatch's API. Its one caller is the workflow's
+	// one writer (workflow's putStanding), which hands it what the workflow's one function
+	// computes. It refuses an issue without its repository, default branch or GitHub's spelling of
+	// the repository, and one whose GitHub spelling names another repository. It never moves those
+	// three on a recorded issue, whatever the copy it is given holds: an observation prepared before
+	// a correction writes no old repository back. CorrectIssueRepository is what moves an issue onto
+	// another repository, and this release's rename pass writes a configured rename's new name on a
+	// recorded issue through RenameIssueRepository beside it, which dispatch://INFRA-3532's own
+	// change removes. It neither writes nor clears the merge snapshot (Issue.Merge): a whole new
+	// record of the issue keeps it. It writes the start merge of a next change
+	// (Issue.NextChangeStart) only where it records a new issue, and leaves a recorded issue's to
+	// PutNextChangeStart and FillNextChangeStartHead.
 	PutStanding(ctx context.Context, tx pgx.Tx, issue Issue, stands PhaseCopy) error
 	// BindSlot records an effective approval, or marks that approval as owing a slot again.
 	BindSlot(ctx context.Context, tx pgx.Tx, issue string, binding SlotBinding) error
@@ -3740,7 +3719,7 @@ type Store interface {
 	// ClearSlotOwed marks an approval whose slot has been accounted for.
 	ClearSlotOwed(ctx context.Context, tx pgx.Tx, issue string) error
 	// MarkIssueMoved records at as when the daemon last saw key move (Issue.MovedAt), the one
-	// writer of that column: the write sites hand it the fact's own moment, and PutIssue names the
+	// writer of that column: the write sites hand it the fact's own moment, and PutStanding names the
 	// column nowhere, so no stale copy of an issue can write a movement away.
 	//
 	// It is monotone — a time at or before the recorded one writes nothing — because the facts
@@ -3756,12 +3735,12 @@ type Store interface {
 	// (claimFailed), the stop of a task (stopTask), a parent's hold before its retro
 	// (holdBeforeRetro) and the move of a task that leaves the issue held for another task's hold
 	// (arrive), each in the transaction that writes the hold. A write that keeps an issue already
-	// held in held does not call it, so the hold keeps the moment it began. PutIssue names the row
+	// held in held does not call it, so the hold keeps the moment it began. PutStanding names the row
 	// nowhere, so no copy of an issue read before the hold can write its time away.
 	MarkHoldBegan(ctx context.Context, tx pgx.Tx, key string, at time.Time) error
 	// MarkTreeStalledTold records at as the movement the daemon has told root's tree stopped
 	// for (Issue.TreeStalledToldAt), the one writer of that column: the admission pass hands it
-	// the tree's newest movement in the transaction that queues the notice, and PutIssue names
+	// the tree's newest movement in the transaction that queues the notice, and PutStanding names
 	// the column nowhere, so no stale copy of a root can write the mark away.
 	//
 	// It is not monotone, because it is not a movement of its own: it is the movement that was
@@ -3875,9 +3854,11 @@ type Store interface {
 	// moves it.
 	DispatchIssueApplied(ctx context.Context, tx pgx.Tx, key string) (int64, error)
 	Phases(ctx context.Context, tx pgx.Tx, issue string) ([]PhaseRow, error)
-	// DeferredReviewRows lists, of this project's reviewing issues, each reviewer's row now
-	// (RoleRowNow, rowNowOrder) that holds an outstanding notice and a completion no later than
-	// completedBy, by issue. A notice outstanding on another row of the reviewer is not read.
+	// DeferredReviewRows lists, of this project's issues whose tree does not linger, each task's
+	// reviewer row now (rowNowOrder) that holds an outstanding notice and a completion no later
+	// than completedBy, by issue and task, whatever phase the issue stands in: the reader judges
+	// each row's task where it stands. A notice outstanding on another row of the reviewer is not
+	// read.
 	DeferredReviewRows(ctx context.Context, tx pgx.Tx, project string, completedBy time.Time) ([]PhaseRow, error)
 	// HasDeferredReviewRows checks the same deadline on the same rows, each reviewer's row now,
 	// without returning them.
@@ -4389,7 +4370,7 @@ type Store interface {
 	// same branch and pull request), its design gates with what their holders took of them
 	// (DesignTold), each role's handoff, review rounds, verdict and summary, and the step each of
 	// its phases rows ran, a step of the last generation's plan, the rows of a role folded first
-	// into its row now (RoleRowNow, rowNowOrder). Each role keeps its claim and the handoff it last
+	// into its row now (RoleRowNowRun, rowNowOrder). Each role keeps its claim and the handoff it last
 	// named, so a commit an earlier generation reported is never new again; each run keeps its
 	// entry, and the task of that entry goes with the generation (RunEntry.Task, RunEntry.Given).
 	// It answers each issue whose gate
@@ -4427,7 +4408,7 @@ type Store interface {
 	// statements but the gate's and what its holders took of it. The merged pull request goes,
 	// with its clock kept in cleared_pull_requests and its merge saved as the issue's snapshot, and
 	// each role's handoff, review rounds, verdict and summary go, with the step each of its phases
-	// rows ran, the rows of a role folded first into its row now (RoleRowNow), as ClearGeneration
+	// rows ran, the rows of a role folded first into its row now (RoleRowNowRun), as ClearGeneration
 	// folds them. For a tree root the tree's architect's phases rows stay whole as well, each with
 	// its step, since the tree's architect runs on the tree's generation, which a next change does
 	// not raise. No other issue's row is touched, nothing of the gate is published, and no forget
@@ -4449,7 +4430,7 @@ type Store interface {
 	// (Issue.NextChangeStart), in this transaction, whole: a start whose Number is 0 names no merge,
 	// and the record then names none, and an empty Base or Head leaves that field empty. It writes
 	// those three fields alone, and refuses an issue with no record (Postgres.PutNextChangeStart).
-	// PutIssue writes them only where it records a new issue, so a copy read before this write
+	// PutStanding writes them only where it records a new issue, so a copy read before this write
 	// never writes them back. workflow's StartNextChange writes each next change's start merge here.
 	PutNextChangeStart(ctx context.Context, tx pgx.Tx, issue string, start Merge) error
 	// FillNextChangeStartHead writes head, the final head a read of pull request number answered,
@@ -4491,7 +4472,7 @@ type Store interface {
 	// ConsumeNeverMergedConfirmation takes issue key's confirmation in one statement and answers
 	// whether one stood, so a confirmation set once is taken once. PutMergeSnapshot, a
 	// CompleteMergeSnapshot that writes and every clear of a generation take it as well, and
-	// PutIssue keeps it.
+	// PutStanding keeps it.
 	ConsumeNeverMergedConfirmation(ctx context.Context, tx pgx.Tx, key string) (bool, error)
 	// PutDefect records a reason of a next change of the issue (Defect) and answers its id.
 	PutDefect(ctx context.Context, tx pgx.Tx, defect Defect) (int64, error)
@@ -4579,9 +4560,10 @@ type Store interface {
 	TakeSignOff(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (SignOffTaken, error)
 	// UnprovedSignOffs counts unfinished issues of project with an unproved sign-off.
 	UnprovedSignOffs(ctx context.Context, tx pgx.Tx, project string) (int64, error)
-	// OpenStep is the open run of a step of issue whose start wrote the latest moment, of the
-	// several an issue can have open (Postgres.OpenStep), and the zero StepEntry where none is open.
-	OpenStep(ctx context.Context, tx pgx.Tx, issue string) (StepEntry, error)
+	// OpenStep is the open run of a step of issue at generation, of task where task is not "",
+	// whose start wrote the latest moment, of the several an issue can have open (Postgres.OpenStep),
+	// and the zero StepEntry where none is open.
+	OpenStep(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) (StepEntry, error)
 	// EndRun marks the run ref names ended at endCommit, the commit its end names ("" for none),
 	// and answers it and true, in the transaction that writes the run's end (workflow's endRun);
 	// false where that run has its end already, so one run gets one end.
@@ -4615,6 +4597,10 @@ type Store interface {
 	// at and whose task is neither held nor stopped (Postgres.StepStands): whether a delivery or a
 	// start queued for at on that run is still its claim's work.
 	StepStands(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, at phase.Phase) (bool, error)
+	// WaitsForItsSlot says whether issue owes a worker a current start that waits for its
+	// admission slot while no slot of the issue stands, by the task/run fence admission reads
+	// (Postgres.WaitsForItsSlot), so an obsolete start cannot silence a released worker's backstop.
+	WaitsForItsSlot(ctx context.Context, tx pgx.Tx, issue string) (bool, error)
 	// MarkOwnerStepTold records whom the owner-step of the run step names reached, told: the
 	// daemon's outbox writes it as the listener takes the notice (Postgres.MarkOwnerStepTold). A
 	// new run has reached nobody, and no notice of it has ended.
@@ -4740,8 +4726,9 @@ type Store interface {
 	IssuesWithJoinWaiters(ctx context.Context, tx pgx.Tx, keys []string) ([]string, error)
 	// AssignTaskBranch gives task its GitHub branch, once, and answers it: the issue's own branch
 	// for the first task of the generation to start, else the first give of the task's slug that
-	// the generation has given no task, even one a later version removed. The one task of a plan of
-	// one takes the issue's own branch again where the generation gave each of its names to the one
+	// the generation has given no task, even one a later version removed, and that no earlier
+	// generation gave where this one is the issue's next change. The one task of a plan of one
+	// takes the issue's own branch again where the generation gave each of its names to the one
 	// task of a plan of one. The generation's task rows are locked first, so two starts at one time
 	// never take one name.
 	AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID) (string, error)
@@ -5710,7 +5697,7 @@ func MergedInMerging(pr *PullRequest, at phase.Phase) bool {
 // standing says (the read of its pod, pods.StepStanding, whose phase is the copy the workflow's one
 // writer keeps), with the running steps that read gives (IssueStanding): the entry its role stands
 // on and whether the row of that entry's step records a completion, for a phase worker the entry
-// of its run now and that run's step's row (RoleEntryRun, RoleRowNow, over Store.EntryRuns) and
+// of its run now and that run's step's row (RoleEntryRun, RoleRowNowRun, over Store.EntryRuns) and
 // for the architect its own row (ArchitectRow), zero and false where the role holds none; whether
 // a merge forward of the pull request of the claim's task holds the role, the one the claim's run
 // names, an ended run's too (PullRequestOfRunIn), and for a claim that runs none, the pull request

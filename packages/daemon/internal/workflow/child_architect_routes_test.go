@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -61,7 +62,7 @@ func TestASettlementOfAChildTellsTheArchitectThatOwnsIt(t *testing.T) {
 				Phase: tc.at, Generation: 1, Status: tc.status, Rank: "V"}, tc.at)
 			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: child, Repo: "sjawhar/legion", Number: 42, Branch: "legion/" + child, HeadSHA: "head"})
 			seedPhase(t, pool, record.PhaseRow{Issue: child, Role: claim.RoleImplementer, Claim: "implement-claim"})
-			if role := record.TodaysRole(tc.at); role != "" && role != claim.RoleImplementer {
+			if role := recordtest.LineRole(tc.at); role != "" && role != claim.RoleImplementer {
 				seedPhase(t, pool, record.PhaseRow{Issue: child, Role: role, Claim: claim.Token(string(role) + "-claim")})
 			}
 			architectIn(t, pool, root, supervise.StateWorking)

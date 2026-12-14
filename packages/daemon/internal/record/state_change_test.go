@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
@@ -57,7 +58,7 @@ type moved struct {
 }
 
 // commit runs write in a transaction of its own and commits it, whatever write answers: a write
-// the store refused (PutIssue's checks of the record it is handed) is committed too, so the test
+// the store refused (PutStanding's checks of the record it is handed) is committed too, so the test
 // reads what such a write leaves in a transaction that goes on to commit.
 func (r *changeRig) commit(t *testing.T, key string, write func(ctx context.Context, tx pgx.Tx)) moved {
 	t.Helper()
@@ -396,7 +397,7 @@ func TestAnIssueWriteQueuesOneStateEventNamingEachFieldItMoved(t *testing.T) {
 		refused := issue
 		refused.Phase, refused.GitHubRepo = phase.Planning, "acme/gadgets"
 		assertMoved(t, issue.Key, r.commit(t, issue.Key, func(ctx context.Context, tx pgx.Tx) {
-			err := r.records.PutIssue(ctx, tx, refused)
+			err := recordtest.WriteIssue(ctx, tx, r.records, refused)
 			if err == nil || !strings.Contains(err.Error(), "GitHub's spelling acme/gadgets names another repository than acme/widgets") {
 				t.Fatalf("the write of %s naming GitHub's spelling of another repository = %v, want it refused by PutIssue's checks: the test's premise", issue.Key, err)
 			}
@@ -446,7 +447,7 @@ const stepRoleField = record.StateFieldStepRole
 // which goes to null. A write that moves neither queues nothing. The task moves first and the issue
 // after it, in one transaction, as the workflow writes them (its moveTask, then WriteIssue), so the
 // change is read against what the route served before the transaction, not against the plan rows
-// the move already wrote. The step role is the role of the step's open run (pods.StepRoleSQL), so
+// the move already wrote. The step role is the role of the step's open run (stepRoleSQL), so
 // each move ends the run of the step the task leaves and opens the run of the step it enters, as
 // the delivered start of that step opens it.
 func TestAMoveFromOneDeploymentStepToAnotherQueuesTheStepRoleItMoved(t *testing.T) {
@@ -508,7 +509,7 @@ func TestAMoveFromOneDeploymentStepToAnotherQueuesTheStepRoleItMoved(t *testing.
 
 // The route and the state events name one step role for an issue whose task its owner stopped at
 // a step, though a stopped task has no running step (record.Issue.Running): the route serves the
-// role of the run the stop ended (record.Issue.ObservedStepRole, pods.StepRoleSQL), which is the
+// role of the run the stop ended (record.Issue.ObservedStepRole, stepRoleSQL), which is the
 // value the issue's write recorded and the event compares (issues.observed_step_role). The
 // checker's step 2 of `implementer checker linter` runs, and the route names the checker; the stop
 // ends its run and leaves the issue at step with no hold, so the one transaction that writes it
@@ -556,7 +557,7 @@ func TestTheRouteAndTheEventNameOneStepRoleForATaskStoppedAtAStep(t *testing.T) 
 
 // startStep opens the run of the step at place of task a of issue, by the claim of role, as the
 // delivered start of that step opens it (record.Store.StartRun): the runs the step role the route
-// serves and the state events compare are read from (pods.StepRoleSQL). It writes through a store
+// serves and the state events compare are read from (stepRoleSQL). It writes through a store
 // whose state events are off, so every state change the steps read is an issue write's.
 func startStep(t *testing.T, ctx context.Context, tx pgx.Tx, issue record.Issue, place record.TaskPlace, role string) record.Run {
 	t.Helper()

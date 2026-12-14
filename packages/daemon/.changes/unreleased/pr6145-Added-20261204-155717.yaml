@@ -1,7 +1,8 @@
 kind: Added
 body: |-
   The state and issue record serve the current plan's tasks under `tasks` at the `20261204155717 tasks` contract entry.
-  Each task shows where it stands, what its step waits for, its counts, and its own pull request and merge wait.
+  Each task shows where it stands, what its step waits for, the claim that works its step, its counts, and its own pull request and merge wait.
+  A worker finds its own task by that claim, also where its step is of another role than its agent's own.
 time: 2026-12-04T15:57:17Z
 custom:
     Issue: pr6145

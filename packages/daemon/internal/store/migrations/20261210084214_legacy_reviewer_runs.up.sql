@@ -4,7 +4,7 @@
 -- A reader that takes a task's review decision from the reviewer's run alone reads the reviewer's
 -- run of that task with the highest entry (record.Store.EntryRuns, an entry above 0), then the
 -- phases row of that run's step (record.StepRowOf). This release's state reads the reviewer's row
--- now (record.RoleRowNow): the row of the step of the reviewer's run of the highest entry, and where
+-- now (record.TaskRowNow): the row of the step of the reviewer's run of the highest entry, and where
 -- no run of the reviewer holds an entry as high as its phases rows do, the row of that highest
 -- entry, so it serves such a decision from the row. This file gives the store's history the run, so
 -- a reader with no such fallback finds the decision too. A review writes the decision only while

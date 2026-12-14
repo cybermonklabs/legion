@@ -127,7 +127,7 @@ func TestAChildOnARepositoryLegionDoesNotServeIsNotRecordedAndSaysWhy(t *testing
 // the moment of the correction, and says nothing on the issue, since there is nothing for anyone
 // to do. A child set back to todo re-enters its tree on the corrected repository: its re-entry
 // writes the record from a copy read before the correction and moves no repository back
-// (record.Store.PutIssue). The read the daemon keeps for admissions (fixedRepositories, at main)
+// (record.Store.PutStanding). The read the daemon keeps for admissions (fixedRepositories, at main)
 // is not what the correction writes: the preparation's read, at trunk, is.
 func TestARecordedIssuesRepositoryFollowsDispatchToARepositoryLegionServes(t *testing.T) {
 	t.Parallel()

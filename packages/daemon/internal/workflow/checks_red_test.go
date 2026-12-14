@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -54,7 +55,7 @@ func TestASettlementMovesNothingAndTellsTheThreeRoles(t *testing.T) {
 			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
 				Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head"})
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
-			role := record.TodaysRole(tc.from)
+			role := recordtest.LineRole(tc.from)
 			if tc.from == phase.Admitted {
 				role = claim.RoleArchitect
 			}
@@ -127,8 +128,8 @@ func TestASettlementTellsTheRoleOfTheStepAStopEnded(t *testing.T) {
 // ask does. In `coder tester`, coder a role of the plan of the type implementation, a settlement in
 // testing tells the architect, the tester and the coder, on the claim of the worker on the coder's
 // step; the role implementer, which no step names and no agent works, is told nothing. The control
-// is the same settlement on the default steps of a run with no plan rows, which tells the
-// implementer.
+// is the same settlement on the default plan, which a seed at testing writes (recordtest.SeedAt),
+// and which tells the implementer.
 func TestASettlementTellsTheAgentOfTheTasksImplementationStep(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -141,8 +142,13 @@ func TestASettlementTellsTheAgentOfTheTasksImplementationStep(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
-				Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"})
+			root := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
+				Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"}
+			if len(tc.steps) > 0 {
+				seedIssue(t, pool, root)
+			} else {
+				seedAt(t, pool, root, phase.Testing)
+			}
 			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
 				Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head"})
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: "tester-claim"})

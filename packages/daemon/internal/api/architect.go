@@ -303,8 +303,9 @@ func (s *server) treeMembers(ctx context.Context, tree string) ([]record.Issue, 
 //
 // The remedy is the one ancestor's record allows. The caller, an architect, cannot move the
 // ancestor back itself: the workflow takes a move back only from a role running the issue's phase
-// (workflow's backwardRefusal), which in retro and merging is the implementer or merger
-// (record.TodaysRole). An accepted ancestor (record.Accepted) has three forms:
+// (workflow's backwardRefusal), which in retro and merging is the role of the ancestor's running
+// step there (record.Issue.RolesAt), the implementer or the merger. An accepted ancestor
+// (record.Accepted) has three forms:
 //   - In retro or merging itself, which that role works: the caller asks the role to move it back
 //     to a step of its task before retro. A merged pull request never moves back; its issue moves
 //     on to verifying, which is not accepted.
@@ -319,16 +320,23 @@ func (s *server) treeMembers(ctx context.Context, tree string) ([]record.Issue, 
 // closes lingers, and a lingering tree runs no child again (rerun_child's TREE_LINGERING).
 func childUnderAcceptedParent(child string, ancestor record.Issue, operation string) string {
 	key, at := ancestor.Key, record.StandsAt(ancestor)
+	worker := "worker"
+	if roles := ancestor.RolesAt(at); len(roles) > 0 {
+		worker = string(roles[0])
+		for _, role := range roles[1:] {
+			worker += " or the " + string(role)
+		}
+	}
 	var remedy string
 	switch {
 	case ancestor.TasksStopped:
 		remedy = fmt.Sprintf("%[1]s's task was stopped in %[2]s, so a later version of its plan that changes the task starts it again, then %[3]s", key, at, operation)
 	case ancestor.Phase != phase.Held:
 		remedy = fmt.Sprintf("unless %[2]s's pull request has merged, ask the %[1]s that works %[2]s's %[3]s to move %[2]s back with request_backward_move to a step of its task before retro, then %[4]s",
-			record.TodaysRole(at), key, at, operation)
+			worker, key, at, operation)
 	default:
 		remedy = fmt.Sprintf("%[1]s is held from %[2]s, where no role can move it back, so an architect that owns %[1]s retries that hold with retry_or_escalate, asking in the reason that the %[3]s it starts again move %[1]s back with request_backward_move to a step of its task before retro, then %[4]s",
-			key, at, record.TodaysRole(at), operation)
+			key, at, worker, operation)
 	}
 	if !claim.IsTreeRoot(key, ancestor.Tree) {
 		remedy += fmt.Sprintf(", or %s once %s has closed", operation, key)
@@ -1662,7 +1670,7 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 		if !ok || !s.architectOwns(w, r, architect, recorded, "request_backward_move") {
 			return
 		}
-		entry, ok := s.openStep(w, r, req.Issue)
+		entry, ok := s.openStep(w, r, req.Issue, recorded.Generation, req.Task)
 		if !ok {
 			return
 		}
@@ -1787,7 +1795,7 @@ func (s *server) signOff(w http.ResponseWriter, r *http.Request) {
 	if !ok || !s.architectOwns(w, r, grant, recorded, "sign_off") {
 		return
 	}
-	entry, ok := s.openStep(w, r, req.Issue)
+	entry, ok := s.openStep(w, r, req.Issue, recorded.Generation, req.Task)
 	if !ok {
 		return
 	}
@@ -2535,11 +2543,12 @@ func (s *server) owns(ctx context.Context, grant credential.Grant, recorded reco
 	return owns, nil
 }
 
-// openStep is the run of the step issue stands in (record.Store.OpenStep), read in one read-only
-// transaction: what a request about accepting, sign_off and request_backward_move, names on its
-// fact, so the workflow refuses it where another run of accepting stands under the fact lock. A
-// failed read is answered 500 RECORD_UNAVAILABLE.
-func (s *server) openStep(w http.ResponseWriter, r *http.Request, issue string) (record.StepEntry, bool) {
+// openStep is the run of the step task of issue stands in at generation, or of the issue's latest
+// open run where task is "" (record.Store.OpenStep), read in one read-only transaction: what a
+// request about accepting, sign_off and request_backward_move, names on its fact, so the workflow
+// refuses it where another run of that run's task stands under the fact lock. A failed read is
+// answered 500 RECORD_UNAVAILABLE.
+func (s *server) openStep(w http.ResponseWriter, r *http.Request, issue string, generation uint64, task string) (record.StepEntry, bool) {
 	entry, err := func() (record.StepEntry, error) {
 		if s.pool == nil || s.records == nil {
 			return record.StepEntry{}, errors.New("record dependencies are unavailable")
@@ -2547,7 +2556,7 @@ func (s *server) openStep(w http.ResponseWriter, r *http.Request, issue string) 
 		var entry record.StepEntry
 		err := store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			entry, err = s.records.OpenStep(ctx, tx, issue)
+			entry, err = s.records.OpenStep(ctx, tx, issue, generation, task)
 			return err
 		})
 		return entry, err
