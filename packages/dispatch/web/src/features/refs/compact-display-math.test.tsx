@@ -1,4 +1,3 @@
-import "./standards-mode-fixture";
 import { beforeAll, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";

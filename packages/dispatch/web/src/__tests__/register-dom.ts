@@ -23,11 +23,8 @@ import { GlobalRegistrator } from "@happy-dom/global-registrator";
 export const TEST_ORIGIN = "http://dispatch.test";
 
 GlobalRegistrator.register({ url: `${TEST_ORIGIN}/` });
-document.insertBefore(
-  document.implementation.createDocumentType("html", "", ""),
-  document.documentElement
-);
-// Happy DOM omits compatMode; KaTeX reads it once when its module loads.
-Object.defineProperty(document, "compatMode", {
-  get: () => (document.doctype === null ? "BackCompat" : "CSS1Compat"),
-});
+// KaTeX reads `document.compatMode` once, as it loads, and draws nothing on a page in quirks mode.
+// Dispatch's page is in standards mode (`web/index.html` opens with its doctype), but happy-dom's
+// document has no `compatMode`, and the Markdown engine's math grammar imports KaTeX before any
+// test file's own code runs.
+Object.defineProperty(document, "compatMode", { configurable: true, value: "CSS1Compat" });

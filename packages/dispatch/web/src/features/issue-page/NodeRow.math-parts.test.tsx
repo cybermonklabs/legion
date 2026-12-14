@@ -1,4 +1,3 @@
-import "../refs/standards-mode-fixture";
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import type { CommentThreadPage } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";

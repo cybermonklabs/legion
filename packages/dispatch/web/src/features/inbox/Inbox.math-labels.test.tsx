@@ -1,4 +1,3 @@
-import "../refs/standards-mode-fixture";
 import { afterEach, beforeAll, expect, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 import { cleanup, waitFor } from "@testing-library/react";
