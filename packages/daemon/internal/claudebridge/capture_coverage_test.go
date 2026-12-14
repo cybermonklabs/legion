@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"math/big"
 	"net"
 	"net/http"
@@ -336,7 +337,7 @@ func coverageCases() []coverageCase {
 				map[string]any{"type": "prompt", "prompt": "COVERAGE_PROMPT_HOOK: decide whether to allow this prompt. $ARGUMENTS", "timeout": 30}}}}}},
 			respond: func(run *coverageRun, req *coverageRequest, w http.ResponseWriter) {
 				if strings.Contains(req.text, "COVERAGE_PROMPT_HOOK") {
-					coverageAnswer(w, req, textBlock(`{"ok": true}`), "end_turn", 100)
+					coverageAnswer(w, req, textBlock(`{"ok": true, "reason": "COVERAGE_ALLOWED"}`), "end_turn", 100)
 					return
 				}
 				coverageAnswer(w, req, textBlock("COVERAGE_ACK"), "end_turn", 100)
@@ -419,7 +420,12 @@ func coverageCases() []coverageCase {
 					coverageAnswer(w, req, textBlock("COVERAGE_ACK"), "end_turn", 100)
 				}
 			},
-			drive: func(run *coverageRun) { run.send(run.marker) },
+			// Claude Code compacts after a refusal of the prompt's length only where the
+			// conversation holds an earlier turn to summarize.
+			drive: func(run *coverageRun) {
+				run.send("COVERAGE_FIRST_TURN")
+				run.send(run.marker)
+			},
 			callers: map[string]func(*coverageRun, *coverageRequest) bool{
 				"refused main turn":   active,
 				"reactive compaction": func(_ *coverageRun, req *coverageRequest) bool { return strings.Contains(req.text, compactionAsk) },
@@ -507,9 +513,12 @@ type coverageRun struct {
 func startCoverageRun(t *testing.T, binary string, ca *coverageCA, c coverageCase) *coverageRun {
 	t.Helper()
 	dir := t.TempDir()
+	// The page's marker has no underscore: WebFetch turns the page into Markdown (turndown),
+	// which writes each one as \_.
 	run := &coverageRun{t: t, c: c, dir: dir, config: filepath.Join(dir, "config"), session: newCaptureUUID(t),
 		marker: coverageMarker(t, "SEND"), systemMarker: coverageMarker(t, "SYSTEM"), credential: coverageMarker(t, "CREDENTIAL"),
-		toolID: "toolu_" + coverageMarker(t, "TOOL"), pageMarker: coverageMarker(t, "PAGE"), log: &lockedBuffer{}, done: make(chan struct{})}
+		toolID: "toolu_" + coverageMarker(t, "TOOL"), pageMarker: strings.ReplaceAll(coverageMarker(t, "PAGE"), "_", ""),
+		log: &lockedBuffer{}, done: make(chan struct{})}
 	for _, sub := range []string{"config", "home", "cwd"} {
 		if err := os.MkdirAll(filepath.Join(dir, sub), 0o700); err != nil {
 			t.Fatal(err)
@@ -574,6 +583,9 @@ exec `+shellprefix.Literal(binary)+` "$@"
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A rewrite drops the responses of a settled delivery; with none during the case, the
+	// journal holds a response of each request the capture answered, which check counts.
+	cfg.rewriteEvery = math.MaxInt32
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	cfg.Stdin, cfg.Stdout, cfg.Log = inR, outW, run.log
@@ -787,10 +799,14 @@ func (run *coverageRun) check(version string, c coverageCase) {
 		t.Errorf("the capture's start names version %q; want %q", start.ClaudeVersion, version)
 	}
 	j := journalOpen(t, JournalOptions{Path: filepath.Join(t.TempDir(), "copy.jsonl")})
-	journalAppend(t, j, *start)
+	journalAppend(t, j, JournalRecord{Kind: JournalCaptureStart, CaptureID: start.CaptureID, ClaudeVersion: start.ClaudeVersion, Reason: start.Reason})
 	bar := j.captureCoverageBar(start.CaptureID)
 	if c.closed == "" && bar != "" || c.closed != "" && !strings.Contains(bar, c.closed) {
 		t.Errorf("recovery reads %q from the capture's start; want %q", bar, c.closed)
+	}
+	t.Logf("capture %s: version %q, setting %q; recovery reads %q", start.CaptureID, start.ClaudeVersion, start.Reason, bar)
+	if c.closed != "" {
+		return
 	}
 	run.mu.Lock()
 	requests, egress := slices.Clone(run.requests), slices.Clone(run.egress)
@@ -834,8 +850,11 @@ func (run *coverageRun) check(version string, c coverageCase) {
 		}
 	}
 	for _, req := range requests {
-		t.Logf("request %s model=%s stream=%t", req.path, req.model, req.stream)
+		last := lastUser(req)
+		t.Logf("request %s model=%s stream=%t credential=%t, its last message ends %q", req.path, req.model, req.stream, req.credential, last[max(0, len(last)-160):])
 	}
+	t.Logf("the provider answered %d requests, the journal holds responses of %d, the egress witness read %d requests: %q",
+		len(requests), len(answered), len(egress), egress)
 }
 
 func coverageRecords(raw []byte) []JournalRecord {
