@@ -189,13 +189,11 @@ start() {
   #   below ask for: top-level outputs, since steps run a binary a `bazel build` made
   #   (envoy-go-build's), and each test's testlogs, which the job's steps read from the runner.
   #   Every other output stays in the cache until an action that runs here needs it as an input.
-  #   If that download fails, AbstractActionInputPrefetcher reports the input lost,
-  #   AbstractSpawnStrategy throws LostInputsExecException, and Bazel runs the command again, up to
-  #   --experimental_remote_cache_eviction_retries times (Bazel 8.9.0's default of 5, kept here),
-  #   and then fails it. Each such attempt rewrites the command's --build_event_json_file, so a test
-  #   leg's ordinary run turns that retry off and runs the attempt again itself, keeping each lost
-  #   attempt's BEP (.github/scripts/ci-leg.sh ordinary). A cache that fails after a hit can fail
-  #   the job, not only slow it.
+  #   If that download fails, AbstractActionInputPrefetcher reports the input lost, and
+  #   .bazelrc's build:ci --rewind_lost_inputs runs the actions that make it again inside the same
+  #   command; a test leg's ordinary run turns off Bazel's restart of the whole command
+  #   (--experimental_remote_cache_eviction_retries=0), which would truncate its BEP file
+  #   (.github/scripts/ci-leg.sh ordinary). A loss rewinding cannot recover still fails the job.
   # The timeout, the one retry and the failure circuit breaker bound what a failing cache costs:
   # once at least 10 remote calls were made in a 60-second window and more than 10 percent of
   # them failed, Bazel rejects every later remote call of the command.

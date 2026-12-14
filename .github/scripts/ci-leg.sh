@@ -120,13 +120,12 @@
 #   ordinary  The ordinary run: `bazel --bazelrc=$RUNNER_TEMP/runtime.bazelrc test --config=ci` over
 #             the part, its BEP in leg/ordinary/bep.json, with file:// paths for leg-evidence.sh and
 #             unzipped test outputs, and --nocache_test_results where CI_LEG_FRESH is true (a fresh
-#             named-job dispatch). Bazel's own retry after lost inputs is off
-#             (--experimental_remote_cache_eviction_retries=0), since each of its attempts truncates
-#             the BEP file, and lost inputs take their own exit, 39: on it the leg keeps the
-#             attempt's BEP as leg/ordinary/lost-inputs-<n>.json and runs again, six attempts at
-#             most, as Bazel's default would. It records Bazel's last exit status in
-#             leg/ordinary/status and the attempts in leg/ordinary/attempts, and itself succeeds:
-#             the verdict judges the run.
+#             named-job dispatch). A lost remote-cache input is recovered inside that one command
+#             (.bazelrc's build:ci --rewind_lost_inputs), and Bazel's restart of the whole command
+#             after one is off (--experimental_remote_cache_eviction_retries=0), since each restart
+#             truncates the BEP file and would erase a test that failed before it. It records
+#             Bazel's exit status in leg/ordinary/status and itself succeeds: the verdict judges
+#             the run.
 #   evidence  ci-leg.sh evidence <job> <leg> <ordinary|fresh>: leg-evidence.sh beside this file,
 #             which keeps the run's results, testlogs and its Go tests' test2json events.
 #   daily     The scheduled main run's pair, after the ordinary evidence. It refuses to start when
@@ -145,8 +144,6 @@
 #             (it exits 0 for PASS, FAIL and INCOMPLETE): the leg passes only on outcome PASS with
 #             complete true overall and for every label of the part, so a FLAKY summary or any
 #             failed attempt fails it. A non-empty part whose ordinary run left no BEP fails by name.
-#             So does each test FAILED or TIMEOUT in an attempt that lost its inputs, and such an
-#             attempt that left no BEP.
 #             Where a daily pair is owed (leg/daily exists, or this is a scheduled run of main), it
 #             passes leg/daily/empty, or else judges leg/fresh/bep.json the same way over the set
 #             and requires the comparator's status 0, so two equal FLAKY or FAILED results, which
@@ -643,10 +640,6 @@ cmd_service() {
   cat "$rc"
 }
 
-# The most attempts of the ordinary run, as Bazel's own retry after lost inputs would make: the
-# first and --experimental_remote_cache_eviction_retries' default of 5 more.
-ordinary_attempts=6
-
 cmd_ordinary() {
   frozen_rc
   local fresh=()
@@ -656,23 +649,13 @@ cmd_ordinary() {
     *) fail "CI_LEG_FRESH is $CI_LEG_FRESH; want true, false or empty" ;;
   esac
   mkdir -p "$legdir/ordinary"
-  local status attempt=1
-  while :; do
-    status=0
-    # Bazel's own retry after lost inputs truncates the BEP file on each attempt, so a test that
-    # failed in an attempt the loss ended would leave no trace: the leg retries instead, on lost
-    # inputs' own exit, 39, and keeps each such attempt's BEP for the verdict.
-    bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" \
-      --experimental_remote_cache_eviction_retries=0 --incompatible_remote_use_new_exit_code_for_lost_inputs \
-      --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \
-      --nozip_undeclared_test_outputs --target_pattern_file="$part" || status=$?
-    [ "$status" -eq 39 ] && [ "$attempt" -lt "$ordinary_attempts" ] || break
-    [ ! -f "$legdir/ordinary/bep.json" ] || mv "$legdir/ordinary/bep.json" "$legdir/ordinary/lost-inputs-$attempt.json"
-    echo "ci-leg: $job leg $leg: attempt $attempt lost its inputs (exit 39); kept its BEP as $legdir/ordinary/lost-inputs-$attempt.json and runs again"
-    attempt=$((attempt + 1))
-  done
+  local status=0
+  # One command, never restarted: a restart after a lost input truncates the BEP file, so a test
+  # that failed before it would leave no trace; build:ci --rewind_lost_inputs recovers the input.
+  bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" --experimental_remote_cache_eviction_retries=0 \
+    --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \
+    --nozip_undeclared_test_outputs --target_pattern_file="$part" || status=$?
   printf '%s\n' "$status" > "$legdir/ordinary/status"
-  printf '%s\n' "$attempt" > "$legdir/ordinary/attempts"
   echo "ci-leg: $job leg $leg: the ordinary run exited $status; the verdict step judges its BEP"
 }
 
@@ -751,32 +734,6 @@ judge() {
   done <<< "$reasons"
 }
 
-# judge_lost: for each attempt of the ordinary run that lost its inputs, names each test that ran
-# and failed in it (a TestResult FAILED or TIMEOUT in leg/ordinary/lost-inputs-<n>.json), which
-# fails the leg as a failed attempt of a flaky test does. A result of another status there can be
-# the loss itself, and the retry's BEP judges that test. An attempt that left no BEP fails it.
-judge_lost() {
-  local attempts=1 n file reasons reason
-  [ ! -f "$legdir/ordinary/attempts" ] || attempts=$(< "$legdir/ordinary/attempts")
-  for ((n = 1; n < attempts; n++)); do
-    file=$legdir/ordinary/lost-inputs-$n.json
-    if [ ! -f "$file" ]; then
-      problem "attempt $n of the ordinary run lost its inputs and left no BEP ($file), so its test results cannot be read"
-      continue
-    fi
-    if ! reasons=$(jq -r --arg n "$n" --arg file "$file" '
-      select(.id.testResult and (.testResult.status == "FAILED" or .testResult.status == "TIMEOUT"))
-      | "\(.id.testResult.label): \(.testResult.status) in attempt \($n) of the ordinary run, which lost its inputs (\($file))"
-    ' "$file"); then
-      problem "attempt $n of the ordinary run lost its inputs, and its BEP $file is not JSON"
-      continue
-    fi
-    while IFS= read -r reason; do
-      [ -z "$reason" ] || problem "$reason"
-    done <<< "$(sort -u <<< "$reasons")"
-  done
-}
-
 cmd_verdict() {
   if [ "${#labels[@]}" -eq 0 ]; then
     local recorded=
@@ -789,7 +746,6 @@ cmd_verdict() {
     return 0
   fi
   judge ordinary "$part"
-  judge_lost
   if [ -d "$legdir/daily" ] || { [ "${GITHUB_EVENT_NAME:-}" = schedule ] && [ "${GITHUB_REF:-}" = refs/heads/main ]; }; then
     if [ -f "$legdir/daily/empty" ]; then
       echo "ci-leg: $job leg $leg: no daily comparison owed ($legdir/daily/empty)"

@@ -984,14 +984,12 @@ So does a lookup when the cache's capabilities could not be read, with `--remote
 A hit is different.
 Bazel keeps its default `--remote_download_outputs=toplevel`, since steps execute binaries that a preceding `bazel build` produced, and `--remote_download_regex=.*testlogs/.*` downloads each test's testlogs for the report readers.
 Every other output of a hit stays in the cache until an action on the runner needs it as an input.
-If that download fails, `AbstractActionInputPrefetcher` reports the input lost, `AbstractSpawnStrategy` throws `LostInputsExecException`, and Bazel runs the command again, up to `--experimental_remote_cache_eviction_retries` times (5, Bazel 8.9.0's default, which setup keeps), and then fails it.
-So a cache that fails after a hit can fail a job, not only slow it.
-
-Bazel's retry runs the whole command again in the same server, and each attempt opens `--build_event_json_file` anew, truncating it (Bazel 8.9.0's `BuildEventServiceModule`, `Files.newOutputStream`, and the retry loop of `BlazeCommandDispatcher.exec`).
-A test that failed in an attempt the lost input ended would then leave no trace in the BEP the verdict reads, and a retry that passed would read as a pass.
-So a test leg's ordinary run turns Bazel's retry off (`--experimental_remote_cache_eviction_retries=0`) and asks for lost inputs' own exit, 39 (`--incompatible_remote_use_new_exit_code_for_lost_inputs`), as that option's help says a caller that retries should.
-On exit 39 `ci-leg.sh ordinary` keeps the attempt's BEP as `leg/ordinary/lost-inputs-<n>.json` and runs the attempt again, at most six attempts in all, as Bazel's default would.
-The verdict then fails the leg for each test result FAILED or TIMEOUT in a kept attempt, a test that ran and failed there, as it does for a failed attempt of a flaky test; a result of another status there can be the loss itself, and the retry's BEP judges that test.
+If that download fails, `AbstractActionInputPrefetcher` reports the input lost and `AbstractSpawnStrategy` throws `LostInputsExecException`.
+With `--rewind_lost_inputs`, one of the `build:ci` lines of `.bazelrc`, Bazel runs the actions that make the lost input again inside the same command and goes on; without it, the command fails with "Unexpected lost inputs (pass --rewind_lost_inputs to enable recovery)" (failure code `LOST_INPUT_REWINDING_DISABLED`, exit 1), and every test it had not yet run goes unjudged.
+Run 49183301731 failed that way in five of its seven legs, on the GoLink of infra's host, render and pulumilive tests, which read the Pulumi AWS and GCP SDKs' archives (`ec2.a`, 721,691,088 bytes, and `compute.a`, 315,842,090 bytes), and on daemon_group1_test's link.
+A command Bazel restarts after a lost input (`--experimental_remote_cache_eviction_retries`, 5 by default) opens `--build_event_json_file` anew on each attempt, truncating it (Bazel 8.9.0's `BuildEventServiceModule`, `Files.newOutputStream`, and the retry loop of `BlazeCommandDispatcher.exec`), so a test that failed before the restart would leave no trace in the BEP the verdict reads.
+So a test leg's ordinary run sets that to 0: rewinding recovers the input inside the one command, and the BEP holds every result of the run.
+A loss that rewinding cannot recover (`--experimental_max_repeated_lost_inputs`, 20 by default) still fails the command, and the verdict reads which tests it left unjudged.
 
 bazel-remote runs until the runner ends the job's processes after its last step: no step stops it, and an upload still queued then is lost.
 So every job that uses the remote cache drains it at its end, whatever Bazel commands it ran and whether they passed: once setup-bazel decides that the job uses the cache, it runs `.github/actions/remote-cache-drain`, a JavaScript action whose `post:` runs `.github/actions/setup-bazel/remote-cache.sh drain`.

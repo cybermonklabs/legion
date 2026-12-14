@@ -46,6 +46,13 @@ build:ci --verbose_failures
 # `general`, which Bazel writes for an extension whose result depends on no OS or architecture),
 # so a run that would change it found a lock its change did not update.
 build:ci --lockfile_mode=error
+# A remote cache hit leaves its outputs in the cache (build without the bytes); when an action run
+# here later needs one the cache no longer serves, Bazel runs the actions that make it again in the
+# same command (action rewinding) instead of failing the build. Without it a lost input fails the
+# build, with "Unexpected lost inputs (pass --rewind_lost_inputs to enable recovery)", and every
+# test not yet run in that command goes unjudged.
+# why: .github/ci-notes/ci-caches.md#the-remote-cache
+build:ci --rewind_lost_inputs
 # Reuse Bazel's test results when their action inputs match. The test macros add external to
 # no-sandbox and requires-network targets, whose undeclared inputs cannot justify a cached pass.
 # A failing test's whole log in the job's log, and not only in its job's bazel-bep-* artifact:

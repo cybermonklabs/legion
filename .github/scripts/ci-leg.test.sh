@@ -108,9 +108,9 @@ cat > "$work/verdicts/$flaky_uuid.json" <<'JSON'
 {"outcome":"FAIL","complete":true,"reasons":[],"targets":[{"label":"//:flaky_test","outcome":"FAIL","complete":true,"reasons":[],"configurations":[{"configuration":"15645e102c68920be8875ce56059a0a8c2431a56f69c7760459feb147ac748a7","outcome":"FAIL","complete":true,"reasons":["TestResult run 1 shard 1 attempt 1 check action exited 1","TestResult run 1 shard 1 attempt 1 reports FAILED","TestSummary reports FLAKY"]}]}]}
 JSON
 
-# The ordinary run's flags that turn Bazel's own retry after lost inputs off and give lost inputs
-# their own exit (39), so ci-leg.sh runs the attempt again itself and keeps each attempt's BEP.
-lost_flags="--experimental_remote_cache_eviction_retries=0 --incompatible_remote_use_new_exit_code_for_lost_inputs"
+# The ordinary run's flag that keeps Bazel from restarting the whole command after a lost input,
+# which would truncate its BEP file (.bazelrc's build:ci --rewind_lost_inputs recovers the input).
+lost_flags="--experimental_remote_cache_eviction_retries=0"
 
 # The stand-in Bazel. It logs each call's arguments to $STUB_LOG, one line each, and after a test
 # command the fuzz and property variables, LEGION_BASE_SHA, GITHUB_EVENT_NAME and CI_COMPARISON_KIND of its environment
@@ -118,10 +118,8 @@ lost_flags="--experimental_remote_cache_eviction_retries=0 --incompatible_remote
 # answers:
 #   test  copies $STUB_ORDINARY_BEP or $STUB_FRESH_BEP, chosen by the directory of
 #         --build_event_json_file, to that file when set, and exits $STUB_ORDINARY_EXIT or
-#         $STUB_FRESH_EXIT (0 by default); the first $STUB_ORDINARY_LOST ordinary runs (0 by
-#         default) copy $STUB_LOST_BEP instead and exit 39, Bazel's exit for lost inputs; with no
-#         BEP file, an image build of prepare's, it exits 1 when its target is $STUB_FAILING_BUILD
-#         and 0 otherwise;
+#         $STUB_FRESH_EXIT (0 by default); with no BEP file, an image build of prepare's, it exits
+#         1 when its target is $STUB_FAILING_BUILD and 0 otherwise;
 #   run //tools/bazelci/cmd/runtime-inputs -- services ... --bazelrc PATH
 #         writes the two service identities to PATH as runtime-inputs does;
 #   run //bazel/tools:publish_bun_checkout   prints that it published;
@@ -158,15 +156,7 @@ case "$command" in
       "${ENVOY_SMOKE_IMAGE-unset}" "${ENVOY_SMOKE_HELD_PORT_IMAGE-unset}" >> "$STUB_LOG"
     printf 'stack LEGION_ENVOY_STACK_BIN=%s\n' "${LEGION_ENVOY_STACK_BIN-unset}" >> "$STUB_LOG"
     case "$bep" in
-      */ordinary/bep.json)
-        source=${STUB_ORDINARY_BEP:-} status=${STUB_ORDINARY_EXIT:-0}
-        lost=0
-        [ ! -f "$STUB_LOG.lost" ] || lost=$(< "$STUB_LOG.lost")
-        if [ "$lost" -lt "${STUB_ORDINARY_LOST:-0}" ]; then
-          printf '%s\n' "$((lost + 1))" > "$STUB_LOG.lost"
-          source=$STUB_LOST_BEP status=39
-        fi
-        ;;
+      */ordinary/bep.json) source=${STUB_ORDINARY_BEP:-} status=${STUB_ORDINARY_EXIT:-0} ;;
       */fresh/bep.json) source=${STUB_FRESH_BEP:-} status=${STUB_FRESH_EXIT:-0} ;;
       '')
         if [ "${!#}" = "${STUB_FAILING_BUILD:-}" ]; then
@@ -305,8 +295,7 @@ new_case() {
   mkdir -p "$temp/ci-targets/parts"
   unset STUB_ORDINARY_BEP STUB_FRESH_BEP STUB_ORDINARY_EXIT STUB_FRESH_EXIT STUB_DAILY_EXIT \
     STUB_INHERITS STUB_GRAPH STUB_FAILING_BUILD STUB_FAILING_SCRIPT STUB_PRELOAD STUB_GIT_FETCH_EXIT CI_LEG_FRESH \
-    STUB_GO_BUILD_EXIT CI_LEG_SERVICES_JSON LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS \
-    STUB_ORDINARY_LOST STUB_LOST_BEP
+    STUB_GO_BUILD_EXIT CI_LEG_SERVICES_JSON LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS
   event=pull_request
   ref=refs/pull/7/merge
   first_parent=$base_sha
@@ -670,62 +659,8 @@ export STUB_ORDINARY_EXIT=3
 leg ordinary test-arm64 1
 check "exits 0" "$(is "$status" 0)"
 check "records 3" "$(is "$(cat "$temp/leg/ordinary/status")" 3)"
-
-# Two BEPs of an ordinary attempt that lost its inputs: one in which a test ran and passed before
-# the loss ended the attempt, and one in which a test ran and failed.
-printf '%s\n' '{"id":{"started":{}},"started":{"uuid":"lost-pass"}}' \
-  '{"id":{"testResult":{"label":"//:pass_test","run":1,"shard":1,"attempt":1}},"testResult":{"status":"PASSED"}}' \
-  > "$work/lost-pass.json"
-printf '%s\n' '{"id":{"started":{}},"started":{"uuid":"lost-failed"}}' \
-  '{"id":{"testResult":{"label":"//:pass_test","run":1,"shard":1,"attempt":1}},"testResult":{"status":"FAILED"}}' \
-  > "$work/lost-failed.json"
-printf '%s\n' '{"id":{"started":{}},"started":{"uuid":"lost-remote"}}' \
-  '{"id":{"testResult":{"label":"//:pass_test","run":1,"shard":1,"attempt":1}},"testResult":{"status":"REMOTE_FAILURE"}}' \
-  > "$work/lost-remote.json"
-
-new_case "an ordinary run that lost its inputs runs again, keeps that attempt's BEP, and passes on the retry"
-select_leg test-arm64 1 '["//:pass_test"]'
-leg service test-arm64 1
-export STUB_ORDINARY_BEP="$shapes/cold/bep.json" STUB_ORDINARY_LOST=1 STUB_LOST_BEP="$work/lost-pass.json"
-leg ordinary test-arm64 1
-check "exits 0" "$(is "$status" 0)"
-check "runs Bazel twice, each with Bazel's own retry off and lost inputs' own exit" \
-  "$(is "$(count "$calls" "test --config=ci $lost_flags --build_event_json_file=$temp/leg/ordinary/bep.json")" 2)"
-check "keeps the lost attempt's BEP" "$(is "$(cat "$temp/leg/ordinary/lost-inputs-1.json")" "$(cat "$work/lost-pass.json")")"
-check "the BEP the verdict judges is the retry's" "$(is "$(cat "$temp/leg/ordinary/bep.json")" "$(cat "$shapes/cold/bep.json")")"
-check "records the retry's exit status" "$(is "$(cat "$temp/leg/ordinary/status")" 0)"
-check "says the attempt lost its inputs" "$(contains "$out" "attempt 1 lost its inputs (exit 39)")"
-leg verdict test-arm64 1
-check "the verdict passes: the lost attempt's one result passed" "$(is "$status" 0)"
-
-new_case "a test that failed in an attempt that lost its inputs fails the leg, though the retry passed"
-select_leg test-arm64 1 '["//:pass_test"]'
-leg service test-arm64 1
-export STUB_ORDINARY_BEP="$shapes/cold/bep.json" STUB_ORDINARY_LOST=1 STUB_LOST_BEP="$work/lost-failed.json"
-leg ordinary test-arm64 1
-check "exits 0" "$(is "$status" 0)"
-leg verdict test-arm64 1
-check "the verdict exits 1" "$(is "$status" 1)"
-check "names the test, its status and the attempt" \
-  "$(contains "$err" "//:pass_test: FAILED in attempt 1 of the ordinary run, which lost its inputs ($temp/leg/ordinary/lost-inputs-1.json)")"
-
-new_case "a result the lost input itself ended, in an attempt that lost its inputs, leaves the verdict to the retry"
-select_leg test-arm64 1 '["//:pass_test"]'
-leg service test-arm64 1
-export STUB_ORDINARY_BEP="$shapes/cold/bep.json" STUB_ORDINARY_LOST=1 STUB_LOST_BEP="$work/lost-remote.json"
-leg ordinary test-arm64 1
-leg verdict test-arm64 1
-check "the verdict exits 0: REMOTE_FAILURE is no test that ran and failed" "$(is "$status" 0)"
-
-new_case "an ordinary run that loses its inputs on every attempt stops after six and records exit 39"
-select_leg test-arm64 1 '["//:pass_test"]'
-leg service test-arm64 1
-export STUB_ORDINARY_BEP="$shapes/cold/bep.json" STUB_ORDINARY_LOST=9 STUB_LOST_BEP="$work/lost-pass.json"
-leg ordinary test-arm64 1
-check "exits 0" "$(is "$status" 0)"
-check "runs Bazel six times" "$(is "$(count "$calls" "--build_event_json_file=$temp/leg/ordinary/bep.json")" 6)"
-check "keeps the five earlier attempts' BEPs" "$(is "$(find "$temp/leg/ordinary" -name 'lost-inputs-*.json' | wc -l | tr -d ' ')" 5)"
-check "records 39" "$(is "$(cat "$temp/leg/ordinary/status")" 39)"
+check "runs Bazel once: a failed ordinary run is never started again" \
+  "$(is "$(count "$calls" "--build_event_json_file=$temp/leg/ordinary/bep.json")" 1)"
 
 new_case "a fresh named-job dispatch adds --nocache_test_results, and a value it does not know is refused"
 select_leg test-arm64 1 '["//:pass_test"]'
