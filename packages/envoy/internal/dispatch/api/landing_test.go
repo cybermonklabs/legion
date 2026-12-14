@@ -72,10 +72,12 @@ func TestLandingAnswersWhatThePerResourceRoutesAnswer(t *testing.T) {
 	// The spec marks two requirements, so the coverage part carries requirements and gap lines
 	// rather than the one line a spec that marks none earns.
 	issue := createSpecIssue(t, handler, "LAND", "# Spec\n\nThe landing reads this document.\n\n"+twoRequirements)
-	// A session that follows the issue only in the form of its subject that names its project, so
-	// the subscribers part lists it only where the landing reads both forms, as the route does
-	// (issueSubscriberBases).
+	// A session that follows the issue only in the form of its subject that names its project,
+	// from a listener that answers each subject with only the topics that match it, as a listener
+	// that filters does: the subscribers part lists that session only where the landing asks for
+	// both forms, as the route does (issueSubscriberBases).
 	listener.mu.Lock()
+	listener.filterInterests = true
 	listener.interests["ses-2"] = []string{"notifications.dispatch.issue.LAND." + issue.Key + ".>"}
 	listener.mu.Unlock()
 	root := createThreadComment(t, handler, issue.Key, map[string]any{"body": "a comment the landing carries"}, "alice")
@@ -623,9 +625,10 @@ func assertNamesAnswerTheirRoutes(t *testing.T, handler http.Handler, page strin
 // cite an issue by its key, a plan task's words cite that issue's spec, and an ask thread and a
 // comment thread wait unread on alice; the document's own text cites the issue, and the issue's
 // spec cites the document, so its page's Referenced by row does too; and alice's Inbox lists the
-// comment thread whose reply cites the issue. So each page's cited part carries an issue and,
-// where its texts cite one, a document; the issue page's reference_targets carries the plan task
-// with the spec its words cite; and its thread_reads carries both threads.
+// comment thread whose root, the subject its row draws, cites the issue. So each page's cited
+// part carries an issue and, where its texts cite one, a document; the issue page's
+// reference_targets carries the plan task with the spec its words cite; and its thread_reads
+// carries both threads.
 func TestLandingCarriesWhatItsPagesNameAsTheirRoutesAnswer(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -636,7 +639,7 @@ func TestLandingCarriesWhatItsPagesNameAsTheirRoutesAnswer(t *testing.T) {
 	issue := createSpecIssue(t, handler, "LAND", "# Spec\n\nRead as "+rolloutRef+" says.\n\n"+twoRequirements)
 	owner := "/api/v1/issues/" + issue.Key
 	uploadDocument(t, handler, owner, "plan.md", ":::plan_task{#t1}\nDone when dispatch://"+cited.Key+"/spec holds.\n:::\n")
-	root := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Which issue counts the waves?"}, "alice")
+	root := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Does " + cited.Key + " count the waves?"}, "alice")
 	createThreadComment(t, handler, issue.Key, map[string]any{"body": "It is " + cited.Key + ".", "reply_to": root.ID}, "bob")
 	createIssueMessage(t, handler, issue.Key, map[string]any{"body": "Measured in " + cited.Key + "."}, "alice")
 	// Alice's ask waits on bob, the issue's assignee, so her threads list its thread as one of hers.
@@ -687,7 +690,7 @@ func TestLandingCarriesWhatItsPagesNameAsTheirRoutesAnswer(t *testing.T) {
 	inbox := readLanding(t, handler, "/api/v1/landing?page=inbox").partOf(t, "inbox")
 	inboxCited, _, _ := assertNamesAnswerTheirRoutes(t, handler, "inbox", inbox)
 	if !slices.ContainsFunc(inboxCited.Issues, func(entry landingCitedEntry) bool { return entry.Key == cited.Key }) {
-		t.Errorf("page.inbox.cited.issues = %+v, want %s, which the newest reply of alice's comment thread cites", inboxCited.Issues, cited.Key)
+		t.Errorf("page.inbox.cited.issues = %+v, want %s, which the subject of alice's comment thread cites", inboxCited.Issues, cited.Key)
 	}
 }
 
