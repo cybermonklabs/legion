@@ -1,5 +1,3 @@
-//go:build cgo
-
 package record
 
 import (
@@ -8,8 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	pg_query "github.com/pganalyze/pg_query_go/v6"
 
 	"github.com/sjawhar/legion/daemon/internal/textcheck/claimwalk"
 )
@@ -23,10 +19,11 @@ import (
 // parts is, as an OR's branches are, each part with the keys of the WITH queries it reads: under
 // `… where project = $1 union all … where issue = any($2)`, the first part reads every row of
 // the project. A WITH whose top-level command is an INSERT, an UPDATE or a DELETE is a write,
-// which the write fence holds. The tree is PostgreSQL's parser's, of the text with each part the
-// walk could not read ({label}) as a number.
+// which the write fence holds. The tree is PostgreSQL's parser's (claimwalk.ParseJSON, one call at
+// a time with the walk's), of the text with each part the walk could not read ({label}) as a
+// number.
 func isProjectRead(text string) (bool, error) {
-	tree, err := pg_query.ParseToJSON(claimwalk.Unread.ReplaceAllString(text, "0"))
+	tree, err := claimwalk.ParseJSON(claimwalk.Unread.ReplaceAllString(text, "0"))
 	if err != nil {
 		return false, err
 	}
