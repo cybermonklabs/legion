@@ -1,0 +1,5 @@
+kind: Added
+body: A hosted kind proof drives an issue pod's update round through the real daemon supervision, Sandbox runtime and supervisor-driven resume. It covers clean and unpushed workspaces, records role-topic publishes and pod UIDs, and first requires a disabled-sweep control to fail because no round opened.
+time: 2026-12-11T04:32:31Z
+custom:
+    Issue: INFRA-8378

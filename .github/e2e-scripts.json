@@ -468,6 +468,19 @@
       "head_worker_image": true
     },
     {
+      "script": "pod-update-round-kind.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "POD_UPDATE_ROUND_EVIDENCE_DIR",
+      "timeout_minutes": 75,
+      "why_hosted": "A private kind cluster runs Agent Sandbox and gVisor, which require Docker's privileged node container. The proof builds the real daemon supervision driver, owns its Postgres and NATS, and runs the checkout commit's worker image by digest. The disabled-sweep control must fail before the clean and unpushed-work cases observe a changed pod UID through real supervisor-driven resumes. It needs no secret. A dispatch runs the branch head so head-worker-image can publish that head's worker image first.",
+      "jj": false,
+      "dispatch_only": true,
+      "head_worker_image": true
+    },
+    {
       "script": "issue-pod-start-kind.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],

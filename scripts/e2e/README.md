@@ -49,6 +49,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [cache-remake-kind.sh](docs/cache-remake-kind.md)
 
+## [pod-update-round-kind.sh](docs/pod-update-round-kind.md)
+
 ## [issue-pod-start-kind.sh](docs/issue-pod-start-kind.md)
 
 ### [issue-pod-start-small-kind.sh](docs/issue-pod-start-small-kind.md#issue-pod-start-small-kindsh)
