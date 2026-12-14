@@ -109,8 +109,17 @@ func TestMain(m *testing.M) {
 	if os.Getenv(fakeClaudeEnv) == "1" {
 		os.Exit(fakeClaude())
 	}
+	var err error
+	if packageTestdata, err = filepath.Abs("testdata"); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
 	os.Exit(m.Run())
 }
+
+// packageTestdata is the package's testdata directory, absolute, read before any test changes
+// its working directory (t.Chdir); every fake the rig starts reads its fixtures there.
+var packageTestdata string
 
 // fakeClaudeCopy is the path of this test binary, which a test runs as the fake Claude Code with
 // fakeClaudeEnv=1 in the copy's environment. It fails t where fakeClaudeCopyRefusal refuses.
@@ -602,8 +611,16 @@ func (in fakeClaudeInput) isInterrupt() bool {
 	return in.Type == "control_request" && in.Request.Subtype == "interrupt" && in.RequestID != ""
 }
 
+// fakeClaudeTestdataEnv names the package's testdata directory, absolute, for a fake whose test
+// changed its working directory (t.Chdir), so the fake's fixtures are found wherever it runs.
+const fakeClaudeTestdataEnv = "FAKE_CLAUDE_TESTDATA"
+
 func stopFixture(name string) [][]byte {
-	raw, err := os.ReadFile(filepath.Join("testdata", name))
+	dir := os.Getenv(fakeClaudeTestdataEnv)
+	if dir == "" {
+		dir = "testdata"
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, name))
 	if err != nil {
 		panic(err)
 	}
@@ -800,9 +817,14 @@ func startRigWith(t *testing.T, extra []string, clock Clock, configure func(*Con
 	// Reporting tests supply their own daemon below; an inherited pane's daemon would receive
 	// these test turns and add report-timeout timers to the test's clock.
 	env := append(os.Environ(), "LEGION_DAEMON_URL=", "LEGION_BOOT_TOKEN_FILE=", "LEGION_GENERATION=",
-		fakeClaudeEnv+"=1", "FAKE_CLAUDE_RECORD="+record, fakeClaudeGateEnv+"="+gate,
+		fakeClaudeEnv+"=1", "FAKE_CLAUDE_RECORD="+record, fakeClaudeGateEnv+"="+gate, fakeClaudeTestdataEnv+"="+packageTestdata,
 		fakeClaudeGateDeadlineEnv+"="+time.Now().Add(deadlineWait(t)).Format(time.RFC3339Nano),
 		"CLAUDE_CONFIG_DIR="+dir, "LEGION_ROLE=implementer", "LEGION_ISSUE=ACME-7")
+	// A provider switch the pod sets would keep the capture from starting (captureBypass); a
+	// test that wants one names it in extra.
+	for _, name := range providerSwitches {
+		env = append(env, name+"=")
+	}
 	env = append(env, extra...)
 	cfg, err := Configure(argv, env)
 	if err != nil {

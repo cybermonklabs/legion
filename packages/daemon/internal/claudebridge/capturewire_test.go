@@ -251,3 +251,92 @@ func TestARestartReplaysAHandoverNoModelAnswerFollowedAfterACompaction(t *testin
 		})
 	}
 }
+
+// The capture is a witness only where every model call of Claude Code's goes through it. Claude
+// Code sends them elsewhere when a provider switch is on, in its environment or in the env of any
+// settings source it applies to itself, or when such a source sets ANTHROPIC_BASE_URL. Then no
+// capture starts: Claude Code's environment keeps its own ANTHROPIC_BASE_URL, and the hand-over
+// names no capture, so no restart replays it. A source that cannot be read counts as one that
+// sets them; a switch Claude Code reads as off does not.
+func TestTheCaptureStartsOnlyWhereEveryModelCallGoesThroughIt(t *testing.T) {
+	write := func(t *testing.T, path, text string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, row := range []struct {
+		name    string
+		extra   []string
+		args    []string
+		prepare func(t *testing.T, config, project string) []string
+		capture bool
+		why     string
+	}{
+		{name: "a switch in the environment", extra: []string{"CLAUDE_CODE_USE_FOUNDRY=1"}, why: "CLAUDE_CODE_USE_FOUNDRY"},
+		{name: "a switch read as off", extra: []string{"CLAUDE_CODE_USE_BEDROCK=0", "CLAUDE_CODE_USE_VERTEX=false"}, capture: true},
+		{name: "project settings set the base URL", why: "sets ANTHROPIC_BASE_URL",
+			prepare: func(t *testing.T, config, project string) []string {
+				write(t, filepath.Join(project, ".claude", "settings.json"), `{"env":{"ANTHROPIC_BASE_URL":"https://elsewhere.example"}}`)
+				return nil
+			}},
+		{name: "user settings turn a switch on", why: "sets CLAUDE_CODE_USE_VERTEX",
+			prepare: func(t *testing.T, config, project string) []string {
+				write(t, filepath.Join(config, "settings.json"), `{"env":{"CLAUDE_CODE_USE_VERTEX":"true"}}`)
+				return nil
+			}},
+		{name: "a --settings file turns a switch on", why: "sets CLAUDE_CODE_USE_BEDROCK",
+			prepare: func(t *testing.T, config, project string) []string {
+				path := filepath.Join(config, "flag-settings.json")
+				write(t, path, `{"env":{"CLAUDE_CODE_USE_BEDROCK":true}}`)
+				return []string{"--settings", path}
+			}},
+		{name: "an unreadable settings file", why: "cannot be read",
+			prepare: func(t *testing.T, config, project string) []string {
+				// A directory where the file goes fails every read of it.
+				if err := os.MkdirAll(filepath.Join(config, "settings.json"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				return nil
+			}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			project := t.TempDir()
+			t.Chdir(project)
+			upstream := "https://provider.example/base"
+			r := startRigWith(t, append(append([]string{"ANTHROPIC_BASE_URL=" + upstream}, row.extra...), readAhead...), nil,
+				func(cfg *Config) {
+					cfg.journalFile = (&journalFiles{}).open
+					if row.prepare != nil {
+						cfg.Argv = append(cfg.Argv, row.prepare(t, envValue(cfg.Env, "CLAUDE_CONFIG_DIR"), project)...)
+					}
+				}, "-p", "--resume", sessionID)
+			inbox := r.dialInbox()
+			base := r.recordedEnv("ANTHROPIC_BASE_URL")
+			inbox.writeLine(marked("send", dispatchUUID, sendScript))
+			if got := inbox.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
+				t.Fatalf("answer = %+v, want taken; the bridge logged:\n%s\nClaude Code recorded:\n%s", got, r.log, r.recorded())
+			}
+			handover := r.journalHolds(JournalHandover, dispatchUUID)
+			if handover == nil {
+				t.Fatal("no hand-over recorded")
+			}
+			if row.capture {
+				if base == upstream || handover.CaptureID == "" {
+					t.Fatalf("no capture ran: ANTHROPIC_BASE_URL %q, hand-over capture %q", base, handover.CaptureID)
+				}
+				return
+			}
+			if base != upstream || handover.CaptureID != "" || r.journalHolds(JournalCaptureStart, "") != nil {
+				t.Fatalf("a capture ran though a call could bypass it: ANTHROPIC_BASE_URL %q, hand-over capture %q", base, handover.CaptureID)
+			}
+			r.logged("no capture starts")
+			if !strings.Contains(r.log.String(), row.why) {
+				t.Fatalf("the bridge's log does not name %q:\n%s", row.why, r.log)
+			}
+		})
+	}
+}
