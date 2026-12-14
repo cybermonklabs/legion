@@ -816,6 +816,9 @@ test("a resolving reference above a linked card does not end the hold", async ({
     const resolved = sheet.getByRole("link", { exact: true, name: issueReferenceName(target) });
     await expect(sheet.getByRole("link", { exact: true, name: address }).first()).toBeVisible();
     await expect(resolved).toHaveCount(0);
+    // The written height is measured once the request that carries the summary is out and held,
+    // so no answer it holds has drawn yet.
+    await reference.requested;
     await landingSettled(sheet);
     const firstAsk = sheet.locator(`[data-margin-item="${asks[0]}"]`);
     const heightOf = async () => (await firstAsk.boundingBox())?.height ?? 0;

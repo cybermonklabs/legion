@@ -1,12 +1,16 @@
 import type { Page, Response } from "@playwright/test";
 
 /**
- * A page's reads named as single reads, however the page sends them. A page that gathers its
- * reads (the issue page's document views and the margin's open asks) sends each one's single GET
- * as a `read` parameter of a read of several (`GET /api/v1/reference-reads`), whose answer holds
- * one member per read: the read as asked, and the status and body its single route answers. A
- * surface that gathers none sends the same GET alone. A row names the single read it holds or
- * waits for, and the helpers here find it in either request.
+ * A page's reads named as single reads, however the page sends them. A surface that gathers its
+ * reads - a document view (a document's editor, a past version, a priority's description) and
+ * the margin's open asks, the surfaces `ReadTogether` and `MarginReadTogether` wrap
+ * (`web/src/features/refs/reference-reads-together.ts`) - sends each one's single GET as a `read`
+ * parameter of a read of several (`GET /api/v1/reference-reads`), whose answer holds one member
+ * per read: the read as asked, and the status and body its single route answers. Every other
+ * surface - the Conversation, the new issue page's outline, the Inbox's cards - sends the same
+ * GET alone; a record both kinds draw on one page has one query, which may fetch it either way.
+ * A row names the single read it holds or waits for, and the helpers here find it in either
+ * request.
  */
 
 const READ_SEVERAL = /^\/api\/v\d+\/reference-reads$/;
