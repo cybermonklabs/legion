@@ -74,8 +74,37 @@ export function requiredTrees(): { name: string; tree: JSONNode }[] {
       ],
     },
   });
+  // Emphasis over `x~` right before U+1FFFE, the engine's reading of a run its writer spells with
+  // an empty link `[]()` before that noncharacter: the text inputs that hold it read otherwise in
+  // goldmark, so only this tree brings the two writers' spellings of it side by side.
+  const emphasis = (text: string): JSONNode => ({
+    type: "text",
+    text,
+    marks: [{ type: "emphasis" }],
+  });
+  rows.push({
+    name: "emphasis-after-a-tilde-before-u1fffe",
+    tree: {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "p ~\\a" },
+            emphasis("~"),
+            { type: "text", text: " " },
+            emphasis("x~"),
+            { type: "text", text: "\u{1FFFE}" },
+          ],
+        },
+      ],
+    },
+  });
   return rows;
 }
+
+/** Twenty-five numbered words, as pmdoc's snippet tests pad a hit's line. */
+const SHORT = Array.from({ length: 25 }, (_, index) => ` w${index + 1}`).join("");
 
 export const REQUIRED_TEXTS = [
   { name: "quote-autolink-line-feed-reference", md: "> <https://x.y/a>&#10;\n" },
@@ -171,5 +200,16 @@ export const REQUIRED_TEXTS = [
   {
     name: "refused-fence-then-autolink-in-100-strong",
     md: `\`\`\`a&amp;\n\`\`\`\n\n${"**".repeat(100)}<https://x.y>${"**".repeat(100)}\n`,
+  },
+  // An `_` run after U+FEFF, which the engine counts as whitespace and goldmark does not: emphasis
+  // to the engine, text to main.
+  { name: "feff-then-underscore-run", md: "a\uFEFF_b_" },
+  // A fence whose info string holds a character reference: a code block in language `&` to the
+  // engine, a refused block drawn as its lines to main; then the same fence after an image whose
+  // alt text a search hits, whose snippet's cut follows that reading.
+  { name: "reference-in-fence-info", md: "```&amp;\nx\n```\n" },
+  {
+    name: "reference-in-fence-info-after-an-image-hit",
+    md: `Before${SHORT}\n\n[r]: /p.png\n\n![zqai][r]${SHORT}\n\n\`\`\`&amp;\nx\n\`\`\``,
   },
 ];

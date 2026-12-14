@@ -558,6 +558,70 @@ const FITTING_WRITE =
 const LITERAL_DISPLAY =
   "display: the whole text drawn literal where the base read its blocks alone";
 
+/** A delimiter run beside U+FEFF that the candidate reads as flanking and the base does not: the
+ *  editor's parser counts U+FEFF as whitespace (JavaScript's `\s`), goldmark as neither whitespace
+ *  nor punctuation, so an `_` run after it opens only for the editor. */
+const FEFF_FLANKING =
+  "mark: a delimiter run beside U+FEFF the candidate reads as flanking and the base as text";
+
+/** A fenced code block whose info string holds a character reference: the candidate reads a code
+ *  block in the decoded language where the base drew the fence's lines as paragraph text, since
+ *  main refuses an info string that decodes and draws the refused block literal. */
+const REFERENCE_FENCE =
+  "node: a fence whose info string holds a character reference, code at the candidate and text at the base";
+
+/** Whether `candidate` marks a run with U+FEFF right outside one of its edges where `reference`
+ *  holds that run as text between delimiters, the U+FEFF on the same side; both canonical. */
+function feffFlanking(reference: JSONNode, candidate: JSONNode): boolean {
+  const held = readings(reference).readings.map((reading) => reading.text);
+  return readings(candidate).readings.some(({ text, marks }) => {
+    const points = [...text];
+    return marks.some(([name, from, to]) => {
+      if (!DELIMITER_MARKS[name]) return false;
+      const run = points
+        .slice(from, to)
+        .join("")
+        .replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
+      let pattern: RegExp | undefined;
+      if (points[from - 1] === "\uFEFF") pattern = new RegExp(`\uFEFF[*_~]+${run}[*_~]+`, "u");
+      else if (points[to] === "\uFEFF") pattern = new RegExp(`[*_~]+${run}[*_~]+\uFEFF`, "u");
+      return pattern !== undefined && held.some((each) => pattern.test(each));
+    });
+  });
+}
+
+/** A fence line of a textblock's text: container markers, three or more backticks or tildes, and
+ *  the first word of the info string. */
+const FENCE_LINE = /^(?:[ \t>*+-]|\d+[.)])*(?:`{3,}|~{3,})[ \t]*([^\s`]+)/u;
+const CHARACTER_REFERENCE = /&(?:#\d{1,7}|#[xX][0-9A-Fa-f]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});/u;
+
+/** Whether `candidate` holds a code block whose language is the first info word of a fence line
+ *  that `reference` holds as text, that word holding a character reference and each reference
+ *  read as one character; both canonical. */
+function referenceFence(reference: JSONNode, candidate: JSONNode): boolean {
+  const languages: string[] = [];
+  const walk = (node: JSONNode) => {
+    const language = node.attrs?.language;
+    if (node.type === "code_block" && typeof language === "string" && language !== "") {
+      languages.push(language);
+    }
+    for (const child of node.content ?? []) walk(child);
+  };
+  walk(candidate);
+  if (languages.length === 0) return false;
+  return readings(reference).readings.some(({ text }) =>
+    text.split("\n").some((line) => {
+      const word = FENCE_LINE.exec(line)?.[1];
+      if (word === undefined || !CHARACTER_REFERENCE.test(word)) return false;
+      const pieces = word
+        .split(CHARACTER_REFERENCE)
+        .map((piece) => piece.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&"));
+      const decoded = new RegExp(`^${pieces.join(".")}$`, "u");
+      return languages.some((language) => decoded.test(language));
+    })
+  );
+}
+
 /** The built-tree write's answers (write:built_tree): FITTING_WRITE where the base refuses with
  *  ErrRenderTooLarge and the candidate writes, its writing `written` within the document bound. */
 function compareBuiltTree(reference?: Fact, candidate?: Fact, written?: string): Outcome {
@@ -673,6 +737,8 @@ function compareReads(
     return { kind: "c", class: LITERAL_DISPLAY };
   }
   if (rule) return { kind: "b", class: rule };
+  if (feffFlanking(left, right)) return { kind: "c", class: FEFF_FLANKING };
+  if (referenceFence(left, right)) return { kind: "c", class: REFERENCE_FENCE };
   return { kind: "c", class: shape };
 }
 
@@ -992,7 +1058,17 @@ function compareRecord(
         ),
       ]);
     } else {
-      outcomes.push([field, compareFacts(reference.facts?.[name], candidate.facts?.[name])]);
+      let outcome = compareFacts(reference.facts?.[name], candidate.facts?.[name]);
+      // A search snippet's cut follows the whole text's reading, so a snippet of a text whose
+      // display trees differ by REFERENCE_FENCE differs by it.
+      if (name.includes("snippet") && "kind" in outcome) {
+        const left = reference.reads?.display_latest?.tree;
+        const right = candidate.reads?.display_latest?.tree;
+        if (left && right && referenceFence(canonical(left), canonical(right))) {
+          outcome = { kind: "c", class: REFERENCE_FENCE };
+        }
+      }
+      outcomes.push([field, outcome]);
     }
   }
   const leftParse = reference.reads?.parse?.tree;

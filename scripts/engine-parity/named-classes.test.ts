@@ -1,7 +1,9 @@
-// The two named classes of kind (c) compare.ts finds on a caller's two answers, each beside the
-// near cases that must not get it: a built tree the base refuses as past the document bound and
-// the candidate writes within it, and a display the base read a block at a time where the
-// candidate draws the whole text literal.
+// The named classes of kind (c) compare.ts finds on a caller's two answers, each beside the near
+// cases that must not get it: a built tree the base refuses as past the document bound and the
+// candidate writes within it; a display the base read a block at a time where the candidate draws
+// the whole text literal; a delimiter run beside U+FEFF the candidate reads as a mark and the base
+// as text; and a fence whose info string holds a character reference, code at the candidate and
+// text at the base.
 //
 //   bun test --timeout 47000 --preload @legion/test-fixtures/row-deadline scripts/engine-parity/named-classes.test.ts
 import { describe, expect, test } from "bun:test";
@@ -19,6 +21,10 @@ const FITTING_WRITE =
   "refusal ErrRenderTooLarge became none: the candidate's writing fits the document bound";
 const LITERAL_DISPLAY =
   "display: the whole text drawn literal where the base read its blocks alone";
+const FEFF_FLANKING =
+  "mark: a delimiter run beside U+FEFF the candidate reads as flanking and the base as text";
+const REFERENCE_FENCE =
+  "node: a fence whose info string holds a character reference, code at the candidate and text at the base";
 
 interface Row {
   id: string;
@@ -188,7 +194,7 @@ describe("a display the base read a block at a time", () => {
         reference: base(false),
         candidate: { reads: { display_latest: refusal } },
       },
-      // The engine reads a tree, which is no literal drawing.
+      // The engine reads a tree, which is no literal drawing: the fence's code block.
       {
         id: "read",
         input: { md },
@@ -207,8 +213,8 @@ describe("a display the base read a block at a time", () => {
       ["c", refused],
     ]);
     expect(display(differences, "read")).toEqual([
-      ["c", "node paragraph≠code_block"],
-      ["c", "node paragraph≠code_block"],
+      ["c", REFERENCE_FENCE],
+      ["c", REFERENCE_FENCE],
     ]);
     expect(counts).toContain(`${source}\tread:display_latest\tc\t${LITERAL_LABEL}\t1`);
     expect(counts).toContain(`${source}\tfact:display_json_latest\tc\t${LITERAL_LABEL}\t1`);
@@ -243,10 +249,138 @@ describe("a display the base read a block at a time", () => {
       ["c", "marks -link-strong"],
     ]);
     expect(display(differences, "read")).toEqual([
-      ["c", "node paragraph≠code_block"],
-      ["c", "node paragraph≠code_block"],
+      ["c", REFERENCE_FENCE],
+      ["c", REFERENCE_FENCE],
     ]);
     expect(counts).toContain(`${source}\tread:display_latest\tc\t${LITERAL_LABEL}\t2`);
     expect(counts).toContain(`${source}\tfact:display_json_latest\tc\t${LITERAL_LABEL}\t2`);
+  });
+});
+
+describe("a delimiter run beside U+FEFF", () => {
+  const paragraph = (...content: JSONNode[]): JSONNode => ({
+    type: "doc",
+    content: [{ type: "paragraph", content }],
+  });
+  const text = (value: string, mark?: string): JSONNode =>
+    mark ? { type: "text", text: value, marks: [{ type: mark }] } : { type: "text", text: value };
+  const reads = (tree: JSONNode) => ({ reads: { parse: { tree }, display_latest: { tree } } });
+  const rows: Row[] = [
+    {
+      id: "after",
+      input: { md: "a\uFEFF_b_" },
+      reference: reads(paragraph(text("a\uFEFF_b_"))),
+      candidate: reads(paragraph(text("a\uFEFF"), text("b", "emphasis"))),
+    },
+    {
+      id: "before",
+      input: { md: "~~b~~\uFEFFa" },
+      reference: reads(paragraph(text("~~b~~\uFEFFa"))),
+      candidate: reads(paragraph(text("b", "strike_through"), text("\uFEFFa"))),
+    },
+    // The same run beside U+00A0, which both parsers count as whitespace.
+    {
+      id: "no-break-space",
+      input: { md: "a\u00A0_b_" },
+      reference: reads(paragraph(text("a\u00A0_b_"))),
+      candidate: reads(paragraph(text("a\u00A0"), text("b", "emphasis"))),
+    },
+    // U+FEFF beside the mark, but no delimiter run in the base's text.
+    {
+      id: "no-run",
+      input: { md: "a\uFEFFb" },
+      reference: reads(paragraph(text("a\uFEFFb"))),
+      candidate: reads(paragraph(text("a\uFEFF"), text("b", "emphasis"))),
+    },
+  ];
+  const LABEL = "delimiter run beside U+FEFF a mark at the candidate, text at the base";
+
+  test("is the class where the base holds the run as text and the candidate marks it, the U+FEFF outside either edge, and not beside another character or without the run", () => {
+    for (const stage of [1, 2] as const) {
+      const { differences, counts } = compare(stage, `feff-${stage}`, rows);
+      for (const field of ["read:parse", "read:display_latest"]) {
+        expect(differences.get(`after ${field}`)).toEqual(["c", FEFF_FLANKING]);
+        expect(differences.get(`before ${field}`)).toEqual(["c", FEFF_FLANKING]);
+        expect(differences.get(`no-break-space ${field}`)).toEqual(["c", "text"]);
+        expect(differences.get(`no-run ${field}`)).toEqual(["c", "text"]);
+        expect(counts).toContain(`${source}\t${field}\tc\t${LABEL}\t2`);
+      }
+    }
+  });
+});
+
+describe("a fence whose info string holds a character reference", () => {
+  const lines = (...texts: string[]): JSONNode => ({
+    type: "paragraph",
+    content: texts.flatMap((text, index): JSONNode[] => [
+      ...(index > 0 ? [{ type: "hardbreak", attrs: { isInline: false } }] : []),
+      { type: "text", text },
+    ]),
+  });
+  const code = (language: string): JSONNode => ({
+    type: "doc",
+    content: [{ type: "code_block", attrs: { language }, content: [{ type: "text", text: "x" }] }],
+  });
+  const answers = (tree: JSONNode, snippet: string) => ({
+    reads: { display_latest: { tree } },
+    facts: { fence_info_snippet_hits: { value: [{ Line: 2, Answer: snippet }] } },
+  });
+  // main draws the refused fence as its lines, in a list item as the list's.
+  const row = (id: string, md: string, drawn: JSONNode, language: string): Row => ({
+    id,
+    input: { md },
+    reference: answers({ type: "doc", content: [drawn] }, "x"),
+    candidate: answers(code(language), "```&\nx\n```"),
+  });
+  const rows: Row[] = [
+    row("named", "```&amp;\nx\n```\n", lines("```&amp;", "x", "```"), "&"),
+    row("numeric", "- ~~~go&#38;x\n  x\n  ~~~\n", lines("- ~~~go&#38;x", "  x", "  ~~~"), "go&x"),
+    // A fence with no character reference in its info string.
+    row("plain", "```a\nx\n```\n", lines("```a", "x", "```"), "a"),
+    // The candidate's language is not the info string decoded.
+    row("other-language", "```&amp;\nx\n```\n", lines("```&amp;", "x", "```"), "&amp;"),
+  ];
+  const LABEL =
+    "fence with a character reference in its info string, code at the candidate, text at the base";
+
+  test("is the class of the display tree at stage 1, where the snippet is uncompared, and not without a reference or with another language", () => {
+    // The engine's dump answers no snippet.
+    const engineRows = rows.map((each) => ({
+      ...each,
+      candidate: { reads: each.candidate.reads },
+    }));
+    const { differences, counts } = compare(1, "fence-1", engineRows);
+    expect(differences.get("named read:display_latest")).toEqual(["c", REFERENCE_FENCE]);
+    expect(differences.get("numeric read:display_latest")).toEqual(["c", REFERENCE_FENCE]);
+    expect(differences.get("plain read:display_latest")).toEqual([
+      "c",
+      "node paragraph≠code_block",
+    ]);
+    expect(differences.get("other-language read:display_latest")).toEqual([
+      "c",
+      "node paragraph≠code_block",
+    ]);
+    expect(differences.get("named fact:fence_info_snippet_hits")).toBeUndefined();
+    expect(counts).toContain(`${source}\tread:display_latest\tc\t${LABEL}\t2`);
+  });
+
+  test("is the class of the display tree and of the snippet at stage 2, and not without a reference or with another language", () => {
+    const { differences, counts } = compare(2, "fence-2", rows);
+    for (const id of ["named", "numeric"]) {
+      expect(differences.get(`${id} read:display_latest`)).toEqual(["c", REFERENCE_FENCE]);
+      expect(differences.get(`${id} fact:fence_info_snippet_hits`)).toEqual(["c", REFERENCE_FENCE]);
+    }
+    for (const id of ["plain", "other-language"]) {
+      expect(differences.get(`${id} read:display_latest`)).toEqual([
+        "c",
+        "node paragraph≠code_block",
+      ]);
+      expect(differences.get(`${id} fact:fence_info_snippet_hits`)).toEqual([
+        "c",
+        "value differs: Answer",
+      ]);
+    }
+    expect(counts).toContain(`${source}\tread:display_latest\tc\t${LABEL}\t2`);
+    expect(counts).toContain(`${source}\tfact:fence_info_snippet_hits\tc\t${LABEL}\t2`);
   });
 });
