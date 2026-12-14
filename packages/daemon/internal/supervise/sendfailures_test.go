@@ -191,21 +191,19 @@ func TestDeliveryBudgets(t *testing.T) {
 		// reach: carrying the failed write past loses nothing, because settle writes the record
 		// again at the next decision. Reading the stored row after another sweep would prove
 		// none of it — that sweep's own send fails too, and its putPending writes the row — so
-		// the decision after the store recovers must be one that touches no delivery. An idle
-		// release's suspension is that decision, and it retires nothing because a release keeps
-		// the pending task whatever its phase (SuspendSource.RetiresPhaseTask, which settle's
-		// `suspended` branch reads), which is the one line this case depends on: a suspension by a
-		// source that retires the task leaves no delivery to read.
+		// the decision after the store recovers must be one that touches no delivery. The rule's
+		// resume of a claim that runs is that decision: it has nothing to resume, and settle
+		// runs after it as after every decision.
 		//
 		// The assertion is that the stored record equals the record memory holds, not that it
 		// holds some count, so it reads the same against whichever write settle makes
 		// (putClaimAndPending today) and fails if settle stops making one at all.
 		h.store.fail("PutDelivery", nil)
-		h.must(RequestSuspend{Claim: testToken, By: SuspendedByReleased})
+		h.must(RequestRuleResume{Claim: testToken, Reason: "it owns its issue's phase"})
 
 		stored := h.store.load(testToken).Pending
 		if stored == nil {
-			t.Fatal("the store holds no delivery at all after the suspension settled")
+			t.Fatal("the store holds no delivery at all after the decision settled")
 		}
 		if mem := h.pending(); stored.SendFailures != mem.SendFailures || stored.LastSendError != mem.LastSendError {
 			t.Fatalf("the store holds %+v, want the record memory holds, %+v: the carried-past write is lost", stored, mem)
