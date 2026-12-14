@@ -292,7 +292,7 @@ export const myAsksKey = ["me", "asks"] as const;
 
 /** How many open asks wait on the reader (`GET /api/v1/me/asks/waiting-count`), by the rule
  *  `waitingOnYou` applies to the Inbox's rows: the asks part of the sidebar's and the compact
- *  header's Inbox number (`useInboxCount`). The route needs the `person` scope, so a reader asks
+ *  header's Inbox number (`useInboxCount`). The route needs the `inbox` scope, so a reader asks
  *  it only for a person (`useIsHuman`), as `myRepliesCountQuery`'s does. */
 export const asksWaitingCountQuery = () =>
   queryOptions({
