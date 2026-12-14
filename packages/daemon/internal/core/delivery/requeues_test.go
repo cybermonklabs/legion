@@ -284,8 +284,8 @@ func requeues() []sequence {
 		{
 			name: "a result of launch 1 after the death changes nothing of launch 2's invocation, and a repeated error " +
 				"result is stale",
-			control: "a result is judged stale by its send numbers alone, so launch 1's late error requeues launch 2's " +
-				"invocation; or a result consumed once is applied again",
+			control: "a result's launch and send are not read against the open invocation, so launch 1's late error " +
+				"requeues launch 2's invocation; or a result consumed once is applied again",
 			start: runningA(),
 			steps: []step{
 				{NewDown(4000, Down{Agent: agentA, Launch: 1, Cause: "died", Cut: true}), died, []Effect{
@@ -302,6 +302,16 @@ func requeues() []sequence {
 					closeDeliver(16, taskA, 2), openDeliver(17, taskA, 3, core.DeliverBound),
 					work(18, agentA, Work{Owes: true, Quiet: true}), alarm(19, 36_000)}},
 				{NewPromptResult(6100, overloaded(2, 2, obs(1, 4))), with(retried2, func(s *State) { s.Now = 6100 }), nil},
+			},
+		},
+		{
+			name: "a result naming another launch than its invocation's changes nothing, even when its send is inside " +
+				"the invocation",
+			control: "a result is judged stale by its send numbers alone, so a result naming launch 1 ends the task " +
+				"launch 2 runs",
+			start: accepted2,
+			steps: []step{
+				{NewPromptResult(5400, ran(2, obs(1, 4))), with(accepted2, func(s *State) { s.Now = 5400 }), nil},
 			},
 		},
 		{

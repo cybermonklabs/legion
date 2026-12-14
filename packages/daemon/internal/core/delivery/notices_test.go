@@ -43,7 +43,7 @@ func architect() Session {
 
 func controller() Session {
 	c := idle(ctl, "controller", 1)
-	c.Facts.Controller, c.Facts.Owner, c.Facts.Owners = true, "operator", nil
+	c.Facts.Controller, c.Facts.Owner, c.Facts.Owners = true, operator, nil
 	return c
 }
 
@@ -85,6 +85,53 @@ func notices() []sequence {
 		s.Notices = []Notice{n}
 		s.Owed = []Owed{{Kind: KindNotice, Subject: noticeA, Episode: 1}}
 		s.Pending = []Pending{{ID: 2, Kind: EffectPublish}}
+	})
+
+	// The operator cases: no session says Controller; or the controller runs and a notice is to the
+	// operator.
+	noControllerStart := State{Now: 1000, Sessions: []Session{architect(), backlogged}}
+	atOperator := with(noControllerStart, func(s *State) {
+		s.Now, s.LastEffect, s.LastSeq, s.LastEpisode = 2000, 1, 1, 1
+		n := noticeTo(noticeA, agentA)
+		n.Route = operator
+		s.Notices = []Notice{n}
+		s.Owed = []Owed{{Kind: KindNotice, Subject: noticeA, Episode: 1}}
+	})
+	ctlBooting := Facts{Launch: 1, Recipient: true, Controller: true, Owner: operator, Role: "controller"}
+	ctlNeeded := with(atOperator, func(s *State) {
+		s.Now, s.LastEffect = 3000, 3
+		s.Sessions = append(s.Sessions, Session{Agent: ctl, Known: true, Facts: ctlBooting, Activity: ActivityUnknown,
+			Needs: []string{noticeA}, Told: Work{Busy: true}})
+		s.Notices[0].Route = ctl
+	})
+	ctlUp := with(ctlNeeded, func(s *State) {
+		s.Now, s.LastEffect = 3100, 4
+		c := &s.Sessions[2]
+		c.Launch, c.Up, c.Activity, c.Told = 1, true, ActivityIdle, Work{Quiet: true}
+	})
+	ctlPublishing := with(ctlUp, func(s *State) {
+		s.LastEffect = 5
+		s.Sessions[2].Facts = controller().Facts
+		n := &s.Notices[0]
+		n.Phase, n.Attempts, n.Attempt = NoticePublishing, 1, Attempt{N: 1, Recipient: ctl, Launch: 1, Effect: 5}
+		s.Pending = []Pending{{ID: 5, Kind: EffectPublish}}
+	})
+	controllerRunning := State{Now: 1000, Sessions: []Session{controller()}}
+	toOperator := with(controllerRunning, func(s *State) {
+		s.Now, s.LastEffect, s.LastSeq, s.LastEpisode = 2000, 1, 1, 1
+		n := noticeTo(noticeA, operator)
+		n.Route = operator
+		s.Notices = []Notice{n}
+		s.Owed = []Owed{{Kind: KindNotice, Subject: noticeA, Episode: 1}}
+	})
+	// An agent whose key is the operator's word: up, ready and a recipient.
+	operatorKeyed := State{Now: 1000, Sessions: []Session{idle(operator, "worker", 1)}}
+	waitsForPerson := with(operatorKeyed, func(s *State) {
+		s.Now, s.LastEffect, s.LastSeq, s.LastEpisode = 2000, 1, 1, 1
+		n := noticeTo(noticeA, operator)
+		n.Route = operator
+		s.Notices = []Notice{n}
+		s.Owed = []Owed{{Kind: KindNotice, Subject: noticeA, Episode: 1}}
 	})
 
 	// The need case: agentA's session is booting: a recipient, not ready.
@@ -131,6 +178,50 @@ func notices() []sequence {
 		s.Now, s.LastEffect = 4200, 6
 		s.Sessions[0].Needs = nil
 		s.Notices, s.Owed = nil, nil
+	})
+
+	// The needs-order case: agentA and the controller boot; outbox:1 waits for agentA, outbox:2 (to an
+	// agent with no session) for the controller, when agentA's issue goes to backlog.
+	const (
+		first  = "outbox:1"
+		second = "outbox:2"
+	)
+	bootingCtl := Session{Agent: ctl, Known: true, Facts: ctlBooting, Activity: ActivityUnknown, Told: Work{Busy: true}}
+	bothBooting := State{Now: 1000, Sessions: []Session{bootingA, bootingCtl}}
+	firstNeeded := with(bothBooting, func(s *State) {
+		s.Now, s.LastEffect, s.LastSeq, s.LastEpisode = 2000, 2, 1, 1
+		s.Sessions[0].Needs = []string{first}
+		n := noticeTo(first, agentA)
+		n.Route = agentA
+		s.Notices = []Notice{n}
+		s.Owed = []Owed{{Kind: KindNotice, Subject: first, Episode: 1}}
+	})
+	secondNeeded := with(firstNeeded, func(s *State) {
+		s.Now, s.LastEffect, s.LastSeq, s.LastEpisode = 2100, 4, 2, 2
+		s.Sessions[1].Needs = []string{second}
+		n := noticeTo(second, agentB)
+		n.Seq, n.Route = 2, ctl
+		s.Notices = append(s.Notices, n)
+		s.Owed = append(s.Owed, Owed{Kind: KindNotice, Subject: second, Episode: 2})
+	})
+	backlogBooting := bootingA.Facts
+	backlogBooting.Recipient, backlogBooting.Blocked = false, "backlog"
+	bothAtController := with(secondNeeded, func(s *State) {
+		s.Now, s.LastEffect = 2200, 6
+		s.Sessions[0].Facts, s.Sessions[0].Needs = backlogBooting, nil
+		s.Sessions[1].Needs = []string{first, second}
+		s.Notices[0].Route = ctl
+	})
+
+	// The publishing withdrawal: noticeA's publish to agentA has begun when its producer withdraws it.
+	publishingStart := publishedTo([]Session{idle(agentA, "implementer", 1)}, agentA, NoticePublishing)
+	withdrawnPublishing := with(publishingStart, func(s *State) {
+		s.Now, s.LastEffect = 2000, 6
+		s.Notices, s.Owed = nil, nil
+		s.Pending[0].Cancel = true
+	})
+	failedAfterWithdrawal := with(withdrawnPublishing, func(s *State) {
+		s.Now, s.Pending = 2100, nil
 	})
 
 	// The reroute case: a publish to agentA, begun, when agentA stops being a recipient.
@@ -201,7 +292,7 @@ func notices() []sequence {
 		a := &s.Sessions[1]
 		a.Seen, a.Told = obs(1, 2), Work{Owes: true, Quiet: true}
 		u := &s.Tasks[0]
-		u.Phase, u.Effect, u.SendAt = TaskQueued, 0, 2300+30_000
+		u.Phase, u.Effect, u.SendAt, u.Inv.RefusalTold = TaskQueued, 0, 2300+30_000, true
 		s.Notices = []Notice{{ID: refusedNotice, To: owner, Seq: 2, Route: owner, Phase: NoticePublishing, Attempts: 1,
 			Attempt: Attempt{N: 1, Recipient: owner, Launch: 1, Effect: 6}, Cause: refusedCause}}
 		s.Owed = []Owed{{Kind: KindDeliver, Subject: taskA, Episode: 1, Carrier: taskA}, {Kind: KindNotice, Subject: refusedNotice, Episode: 2}}
@@ -224,6 +315,32 @@ func notices() []sequence {
 	refusedPublish := publish(6, refusedNotice, 1, owner, 1)
 	refusedPublish.Publish.Cause = refusedCause
 
+	// The refusal told once: the owner's turn carries the refusal's notice before the probe.
+	refusalAccepted := with(refused, func(s *State) {
+		s.Now = 2350
+		n := &s.Notices[0]
+		n.Phase, n.Attempt.Effect, n.Attempt.AcceptedAt = NoticeAccepted, 0, 2350
+		s.Pending = nil
+	})
+	refusalCarried := with(refusalAccepted, func(s *State) {
+		s.Now, s.LastEffect = 2400, 10
+		s.Notices, s.Owed = nil, s.Owed[:1]
+	})
+	reprepareAfterCarry := with(refusalCarried, func(s *State) {
+		s.Now, s.LastEffect, s.Alarm = 2300+30_000, 13, 0
+		s.Sessions[1].Told = Work{Busy: true, Owes: true}
+		u := &s.Tasks[0]
+		u.Phase, u.Effect = TaskPreparing, 11
+		s.Pending = []Pending{{ID: 11, Kind: EffectPrepare}}
+	})
+	refusedAfterCarry := with(reprepareAfterCarry, func(s *State) {
+		s.Now, s.LastEffect, s.Alarm = 2400+30_000, 15, 2400+60_000
+		s.Sessions[1].Seen, s.Sessions[1].Told = obs(1, 3), Work{Owes: true, Quiet: true}
+		u := &s.Tasks[0]
+		u.Phase, u.Effect, u.SendAt = TaskQueued, 0, 2400+60_000
+		s.Pending = nil
+	})
+
 	return []sequence{
 		{
 			name:    "a notice to a blocked recipient goes to the controller even when its architect is eligible",
@@ -232,6 +349,41 @@ func notices() []sequence {
 			steps: []step{
 				{NewNoticeReady(2000, readyNotice(noticeA, agentA)), toController, []Effect{openNotice(1, noticeA, 1, agentA),
 					publish(2, noticeA, 1, ctl, 1)}},
+			},
+		},
+		{
+			name:    "with no controller session, a notice to a blocked agent routes to the operator, and nothing is published or needed",
+			control: "with no controller session the controller's key is \"\", so the notice has no route",
+			start:   noControllerStart,
+			steps: []step{
+				{NewNoticeReady(2000, readyNotice(noticeA, agentA)), atOperator, []Effect{openNotice(1, noticeA, 1, agentA)}},
+			},
+		},
+		{
+			name:    "a notice to the operator routes to the operator, not to the running controller",
+			control: "a notice to the operator routes as one to an agent with no session: to the controller",
+			start:   controllerRunning,
+			steps: []step{
+				{NewNoticeReady(2000, readyNotice(noticeA, operator)), toOperator, []Effect{openNotice(1, noticeA, 1, operator)}},
+			},
+		},
+		{
+			name:    "a notice routed to the operator is neither published nor needed, even where an agent's key is the operator's word",
+			control: "the operator is reachable as any agent is, so that agent's session gets the notice",
+			start:   operatorKeyed,
+			steps: []step{
+				{NewNoticeReady(2000, readyNotice(noticeA, operator)), waitsForPerson, []Effect{openNotice(1, noticeA, 1, operator)}},
+			},
+		},
+		{
+			name: "a notice waiting at the operator moves to the controller at the controller's first facts, and is " +
+				"published once the controller is ready",
+			control: "a notice routed to the operator is never routed again",
+			start:   atOperator,
+			steps: []step{
+				{NewFacts(3000, ctl, ctlBooting), ctlNeeded, []Effect{need(2, ctl, noticeA), work(3, ctl, Work{Busy: true})}},
+				{NewUp(3100, Up{Agent: ctl, Launch: 1}), ctlUp, []Effect{work(4, ctl, Work{Quiet: true})}},
+				{NewFacts(3100, ctl, controller().Facts), ctlPublishing, []Effect{publish(5, noticeA, 1, ctl, 1)}},
 			},
 		},
 		{
@@ -254,6 +406,19 @@ func notices() []sequence {
 			},
 		},
 		{
+			name: "a block that reroutes a needed notice to the controller takes its need back and adds it beside the " +
+				"controller's need of a later notice, in id order",
+			control: "a need is appended to the session's Needs rather than put in id order",
+			start:   bothBooting,
+			steps: []step{
+				{NewNoticeReady(2000, readyNotice(first, agentA)), firstNeeded, []Effect{openNotice(1, first, 1, agentA),
+					need(2, agentA, first)}},
+				{NewNoticeReady(2100, readyNotice(second, agentB)), secondNeeded, []Effect{openNotice(3, second, 2, agentB),
+					need(4, ctl, second)}},
+				{NewFacts(2200, agentA, backlogBooting), bothAtController, []Effect{noNeed(5, agentA, first), need(6, ctl, first)}},
+			},
+		},
+		{
 			name:    "a withdrawn waiting notice is removed, its need taken back and its wait mooted",
 			control: "a withdrawn notice stays, its wait open",
 			start:   bootStart,
@@ -272,6 +437,19 @@ func notices() []sequence {
 					{ID: 6, Kind: EffectMoot, Moot: core.Moot{Kind: KindNotice, Subject: noticeA, Episode: 1, By: "superseded"}}}},
 				{NewNoticeShown(4300, NoticeShown{Agent: agentA, Launch: 1, Notice: noticeA, Attempt: 1}),
 					with(withdrawnAccepted, func(s *State) { s.Now = 4300 }), nil},
+			},
+		},
+		{
+			name: "a withdrawn notice whose publish has begun is removed and its publish cancelled, and the publish's " +
+				"failure sends nothing again",
+			control: "notice_withdrawn keeps a publishing notice until its publish answers, so the failure puts it back " +
+				"to wait and it is published again",
+			start: publishingStart,
+			steps: []step{
+				{NewNoticeWithdrawn(2000, noticeA, "superseded"), withdrawnPublishing, []Effect{
+					{ID: 6, Kind: EffectMoot, Moot: core.Moot{Kind: KindNotice, Subject: noticeA, Episode: 1, By: "superseded"}}}},
+				{NewPublished(2100, 5, PublishFailed), failedAfterWithdrawal, nil},
+				{NewTick(2100 + 30_000), with(failedAfterWithdrawal, func(s *State) { s.Now = 2100 + 30_000 }), nil},
 			},
 		},
 		{
@@ -319,6 +497,23 @@ func notices() []sequence {
 				{NewTick(2300 + 30_000), reprepare, []Effect{prepare(9, agentA, 1, taskA, 1), work(10, agentA, Work{Busy: true, Owes: true}), alarm(11, 0)}},
 				{NewPrepared(2400+30_000, Prepared{Effect: 9, Obs: obs(1, 3), Outcome: PrepareRefused}), refusedAgain, []Effect{
 					work(12, agentA, Work{Owes: true, Quiet: true}), alarm(13, 2400+60_000)}},
+			},
+		},
+		{
+			name: "a refusal's notice carried to the owner is not told again when the same invocation's start is " +
+				"refused again",
+			control: "a refusal adds its notice whenever none of that id is owed, so the refusal after the carriage " +
+				"opens and publishes the same notice again",
+			start: refused,
+			steps: []step{
+				{NewPublished(2350, 6, PublishAccepted), refusalAccepted, nil},
+				{NewNoticeShown(2400, NoticeShown{Agent: owner, Launch: 1, Notice: refusedNotice, Attempt: 1}), refusalCarried,
+					[]Effect{{ID: 9, Kind: EffectClose, Close: core.Close{Kind: KindNotice, Subject: refusedNotice, Episode: 2,
+						Outcome: "carried"}}, carried(10, refusedNotice, owner, 1)}},
+				{NewTick(2300 + 30_000), reprepareAfterCarry, []Effect{prepare(11, agentA, 1, taskA, 1),
+					work(12, agentA, Work{Busy: true, Owes: true}), alarm(13, 0)}},
+				{NewPrepared(2400+30_000, Prepared{Effect: 11, Obs: obs(1, 3), Outcome: PrepareRefused}), refusedAfterCarry,
+					[]Effect{work(14, agentA, Work{Owes: true, Quiet: true}), alarm(15, 2400+60_000)}},
 			},
 		},
 	}

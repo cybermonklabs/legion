@@ -57,10 +57,20 @@ func workPoints() []sequence {
 		},
 		{
 			name:    "a work point of a queued task changes nothing",
-			control: "a work point requeues its carrier in any phase",
+			control: "a work point that finds its carrier still queued ends the obligation, as a moot",
 			start:   queuedBehindTurn(),
 			steps: []step{
 				{NewWorkPoint(3000, KindDeliver, taskA, 1), with(queuedBehindTurn(), func(s *State) { s.Now = 3000 }), nil},
+			},
+		},
+		{
+			name:    "a work point of a task whose render or prompt is in flight changes nothing",
+			control: "a work point requeues its carrier in any phase, so a second render or prompt goes out while the first is in flight",
+			start:   renderingA(),
+			steps: []step{
+				{NewWorkPoint(2100, KindDeliver, taskA, 1), with(renderingA(), func(s *State) { s.Now = 2100 }), nil},
+				{NewRendered(2200, Rendered{Effect: 2, Digest: "d1"}), promptingA(), []Effect{promptA(4, 1, 1, 1, "d1")}},
+				{NewWorkPoint(2250, KindDeliver, taskA, 1), with(promptingA(), func(s *State) { s.Now = 2250 }), nil},
 			},
 		},
 	}

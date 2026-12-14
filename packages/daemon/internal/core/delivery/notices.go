@@ -131,7 +131,7 @@ func (st *stepping) dispatchNotice(ni int) bool {
 			changed = true
 		}
 	}
-	if n.Phase != NoticeWaiting {
+	if n.Phase != NoticeWaiting || n.Route == operator {
 		return changed
 	}
 	for _, m := range st.s.Notices[:ni] {
@@ -161,9 +161,18 @@ func (st *stepping) dispatchNotice(ni int) bool {
 	return changed
 }
 
-// route is the agent a notice to to goes to: the controller where to is blocked or unknown, else
-// the first of to and its owners that takes notices, else the controller.
+// operator is the route of a notice for a person, the word the sessions core gives as the owner of
+// what no agent owns. A notice routed there is never published or needed, even where an agent has
+// that key: it waits for the composed step to take it to a person.
+const operator = "operator"
+
+// route is the agent a notice to to goes to: operator for a notice to operator; the controller where
+// to is blocked or unknown; else the first of to and its owners that takes notices, else the
+// controller.
 func (st *stepping) route(to string) string {
+	if to == operator {
+		return operator
+	}
 	f, known := st.knownFacts(to)
 	if !known || f.Blocked != "" {
 		return st.controllerKey()
@@ -176,14 +185,14 @@ func (st *stepping) route(to string) string {
 	return st.controllerKey()
 }
 
-// controllerKey is the project's controller agent, "" where the core knows of none.
+// controllerKey is the project's controller agent, operator where no known session says Controller.
 func (st *stepping) controllerKey() string {
 	for _, sess := range st.s.Sessions {
 		if sess.Known && sess.Facts.Controller {
 			return sess.Agent
 		}
 	}
-	return ""
+	return operator
 }
 
 func (st *stepping) knownFacts(agent string) (Facts, bool) {

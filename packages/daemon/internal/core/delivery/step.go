@@ -265,7 +265,7 @@ func (st *stepping) expiring(d due) bool {
 		return u.Phase == TaskAccepted && !u.Doubt
 	case expireNoResult:
 		si, _ := st.session(u.Agent)
-		return u.Phase == TaskRunning && st.s.Sessions[si].Activity != ActivityTurn
+		return u.Phase == TaskRunning && !u.Doubt && st.s.Sessions[si].Activity != ActivityTurn
 	case expireDoubt:
 		return u.Doubt
 	}

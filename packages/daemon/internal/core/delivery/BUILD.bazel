@@ -4,6 +4,7 @@ go_library(
     name = "delivery",
     srcs = [
         "defaults.go",
+        "doc.go",
         "effects.go",
         "events.go",
         "notices.go",

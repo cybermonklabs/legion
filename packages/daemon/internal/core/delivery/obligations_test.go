@@ -97,6 +97,23 @@ func obligations() []sequence {
 		s.Owed = append(s.Owed, Owed{Kind: KindDeliver, Subject: taskA, Episode: 2, Carrier: taskA})
 	})
 
+	// The two-roles case: a tester task, entry 1, then an implementer task, entry 2, of the same run.
+	testerReady := TaskReady{Task: taskB, Agent: agentA, Run: runA, Role: "tester", Entry: 1, Assignment: assignmentAt(1)}
+	testerQueued := with(busyA(), func(s *State) {
+		s.Now, s.LastEffect, s.LastSeq, s.LastEpisode = 2000, 2, 1, 1
+		s.Sessions[0].Entries = []RoleEntry{{Role: "tester", Given: 1}}
+		s.Sessions[0].Told = Work{Busy: true, Owes: true, Queued: true}
+		s.Tasks = []Task{{ID: taskB, Agent: agentA, Seq: 1, Run: runA, Role: "tester", Entry: 1, Assignment: assignmentAt(1),
+			Phase: TaskQueued}}
+		s.Owed = []Owed{{Kind: KindDeliver, Subject: taskB, Episode: 1, Carrier: taskB}}
+	})
+	bothRoles := with(testerQueued, func(s *State) {
+		s.Now, s.LastEffect, s.LastSeq, s.LastEpisode = 2100, 3, 2, 2
+		s.Sessions[0].Entries = []RoleEntry{{Role: "implementer", Given: 2}, {Role: "tester", Given: 1}}
+		s.Tasks = append(s.Tasks, taskAt(taskA, runA, 2, 2))
+		s.Owed = []Owed{{Kind: KindDeliver, Subject: taskA, Episode: 2, Carrier: taskA}, s.Owed[0]}
+	})
+
 	// The block case: a pause blocks agentA while taskA waits behind its turn.
 	blockedFacts := readyFacts("implementer", 1)
 	blockedFacts.Sendable, blockedFacts.Recipient, blockedFacts.Blocked = false, false, "paused"
@@ -114,6 +131,21 @@ func obligations() []sequence {
 		s.Now, s.LastEffect, s.LastEpisode = 3200, 5, 3
 		s.Sessions[0].Facts = readyFacts("implementer", 1)
 		s.Owed = []Owed{{Kind: KindDeliver, Subject: taskA, Episode: 2, Carrier: taskA}, {Kind: KindDeliver, Subject: taskB, Episode: 3, Carrier: taskB}}
+	})
+
+	// The running-unblock case: a pause and a resume while taskA's turn runs.
+	runningPaused := with(runningA(), func(s *State) {
+		s.Now = 3500
+		s.Sessions[0].Facts = blockedFacts
+	})
+	runningResumed := with(runningPaused, func(s *State) {
+		s.Now = 3600
+		s.Sessions[0].Facts = readyFacts("implementer", 1)
+	})
+	runningEnded := with(runningResumed, func(s *State) {
+		s.Now, s.LastEffect, s.Alarm = 3700, 9, 3000+hour
+		s.Sessions[0].Seen, s.Sessions[0].TurnBy = obs(1, 7), ""
+		s.Tasks = nil
 	})
 
 	// The ended-launch case: taskA's invocation was sent once on launch 1 and waits behind a turn.
@@ -196,6 +228,16 @@ func obligations() []sequence {
 			},
 		},
 		{
+			name:    "a later entry of another role supersedes nothing, and each role keeps its own given entry, in role order",
+			control: "an agent's role entries are appended rather than kept in role order",
+			start:   busyA(),
+			steps: []step{
+				{NewTaskReady(2000, testerReady), testerQueued, []Effect{openDeliver(1, taskB, 1, core.DeliverBound),
+					work(2, agentA, Work{Busy: true, Owes: true, Queued: true})}},
+				{NewTaskReady(2100, readyAt(taskA, runA, 2)), bothRoles, []Effect{openDeliver(3, taskA, 2, core.DeliverBound)}},
+			},
+		},
+		{
 			name:    "a block moots the agent's deliver obligations, and an unblock opens new episodes for its waiting tasks",
 			control: "an unblock opens nothing, so a paused agent's tasks are owed to no one after the resume",
 			start:   queuedBehindTurn(),
@@ -204,6 +246,17 @@ func obligations() []sequence {
 				{NewTaskReady(3100, readyAt(taskB, "run-2", 2)), blockedB, nil},
 				{NewFacts(3200, agentA, readyFacts("implementer", 1)), unblocked, []Effect{openDeliver(4, taskA, 2, core.DeliverBound),
 					openDeliver(5, taskB, 3, core.DeliverBound)}},
+			},
+		},
+		{
+			name:    "an unblock opens no deliver record for a task whose turn runs, and its result has nothing to close",
+			control: "an unblock opens a record for a running task too, which the result never closes",
+			start:   runningA(),
+			steps: []step{
+				{NewFacts(3500, agentA, blockedFacts), runningPaused, nil},
+				{NewFacts(3600, agentA, readyFacts("implementer", 1)), runningResumed, nil},
+				{NewPromptResult(3700, ran(1, obs(1, 7))), runningEnded, []Effect{ended(8, agentA, taskA, 1, true, assignment()),
+					alarm(9, 3000+hour)}},
 			},
 		},
 		{

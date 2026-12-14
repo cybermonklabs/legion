@@ -1,5 +1,3 @@
-// Package delivery is the pure step of task and notice delivery: each task entry owed to an agent,
-// sent under one id that no resend changes, and each notice owed to its recipient.
 package delivery
 
 import "github.com/sjawhar/legion/daemon/internal/core"
@@ -90,16 +88,18 @@ type Assignment struct {
 }
 
 // Invocation is one prompt of a task to Oh My Pi, under one launch; its sends are the numbers from
-// ID to LastSend. ID 0 names none open.
+// ID to LastSend. ID 0 names none open. RefusalTold marks the invocation whose refused start at the
+// branch its owner was told of: a refusal again in it tells nothing.
 type Invocation struct {
-	ID       int64
-	LastSend int64
-	Launch   int64
-	Rendered bool
-	Digest   string
-	Prepared bool
-	Accepted bool
-	SawStart bool
+	ID          int64
+	LastSend    int64
+	Launch      int64
+	Rendered    bool
+	Digest      string
+	Prepared    bool
+	Accepted    bool
+	SawStart    bool
+	RefusalTold bool
 }
 
 // TaskPhase is where a task's next send stands.
