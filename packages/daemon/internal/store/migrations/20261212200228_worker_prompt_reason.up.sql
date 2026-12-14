@@ -8,7 +8,14 @@
 -- (SQLSTATE 40P01); inserting a row here locks the mark only for key share, which a share lock does
 -- not refuse. A row goes with its mark (on delete cascade).
 --
+-- The way back first deletes every queued worker_event row, of every project, so the worker events
+-- not yet published are lost. No release before this one knows the kind: none of its outbox lanes
+-- lists it (record.LaneKinds), so a row kept would wait through the rollback, and the way back of
+-- 20261207062440_drop_outbox_kinds, which runs after this one in a rollback past both, puts back a
+-- foreign key that refuses such a row with SQLSTATE 23503.
+--
 -- begin;
+-- delete from outbox where kind = 'worker_event';
 -- drop table if exists issue_release_worker_sessions;
 -- alter table pending_task_deliveries drop column if exists prompt_reason;
 -- delete from schema_version where version = 20261212200228;
