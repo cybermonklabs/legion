@@ -38,10 +38,11 @@
 //     stands at, 0 before its first; State, "running", "passed" (its steps passed and it waits for
 //     attestation), "stopped", "verifying" or "done"; StoppedReason; and Pass, the count of its
 //     returns. A LineStep is the phase it runs as, its Role, the Claim its start runs under, and
-//     Implements, whether its type is implementation. Steps stand first on a line; the retro and
-//     the merge, where a line holds them, stand after its last step. A place whose phase is neither
-//     retro nor merging is a step place. An issue with no plan rows is one task, ID "", whose line is
-//     the default steps.
+//     Implements, whether its plan step's recorded type is implementation, the type a return reads
+//     (Walk.returnTarget reads the plan's steps, not a run's). Steps stand first on a line; the
+//     retro and the merge, where a line holds them, stand after its last step. A place whose phase is
+//     neither retro nor merging is a step place. An issue with no plan rows is one task, ID "", whose
+//     line is the default steps.
 //   - Runs, by (Task, Place, Role, Entry): each start of a step: its Claim, the Entry it raised, one
 //     above the highest entry its role held on the issue, whether the move that raised it moved the
 //     task back (MovedBack), and whether the entry's task was written on it (Given).
@@ -68,7 +69,8 @@
 //     "written", "key_reused", "failed"); Record and Version, the record written; Session, the
 //     claim's session it was written under; GitHubUnread, the route could not read GitHub's pull
 //     request of an implementer's completion; Rating and Reason, the plan's rating (0 none);
-//     MustRate, whether the caller's plugin must rate.
+//     MustRate, whether the caller's plugin must rate; OwnClaim, whether Claim is the role's own claim
+//     of the issue (claim.NewToken).
 //   - Delivered (NewDelivered): the task an owe effect owed was delivered; Effect names it.
 //   - WorkPoint (NewWorkPoint): the composed step reached the work point of an obligation this core
 //     opened; Point names its Kind, Subject and Episode.
@@ -123,7 +125,11 @@
 //
 // A Report r at time t is judged by the first of these rules that answers. A refusal marked spent
 // adds (r.Key, r.Body) to Applied, so the same report again is already recorded; an unspent one does
-// not, so the same report is judged again. T is the task r.Task names.
+// not, so the same report is judged again. T is the task of r's scope, the engine's completionScope:
+// on an issue with no plan rows its one task, whatever r names; else the task r.Task names; for an r
+// that names none, the task of r.Claim's run of the highest entry; where r.Claim is "", the first
+// running task whose step is r.Role's; else the first stopped task whose step is r.Role's, and else,
+// where OwnClaim, the first task whose line holds the merge. Otherwise r's scope is no task.
 //
 // Where a task stands: phase(T) is admitted at place 0, the phase of its place while it runs or
 // waits for attestation, held while stopped, verifying, or done. stoodAt(T) is the phase of its
@@ -140,11 +146,13 @@
 //  3. r.Serving or r.Generation is not s.Generation: refuse 409 HANDOFF_STALE_GENERATION, naming
 //     Serving where it differs and Generation otherwise; spent.
 //  4. r.Role is the architect: refuse 409 ACCEPTANCE_IS_SIGN_OFF; spent.
-//  5. No task has ID r.Task: refuse 409 HANDOFF_NOT_CURRENT_PHASE (no step of the plan); spent.
+//  5. r's scope is no task of the state: refuse 409 HANDOFF_NOT_CURRENT_PHASE (no step of the plan);
+//     spent.
 //  6. T is passed: refuse 409 HANDOFF_NOT_CURRENT_PHASE (waits for attestation); spent.
-//  7. The step's worker is entry's claim, or where no run is, the claim of the step at
-//     rolePlace(T, role), or none at place 0. A worker that is not r.Claim, both named: refuse 409
-//     HANDOFF_NOT_THE_STEPS_WORKER; unspent.
+//  7. On a task of a plan (ID not ""), the step's worker is entry's claim, or where no run is, the
+//     claim of the step at rolePlace(T, role), or none at place 0. A worker that is not r.Claim, both
+//     named: refuse 409 HANDOFF_NOT_THE_STEPS_WORKER; unspent. An issue with no plan rows keeps one
+//     row of no step for each role, so the engine holds none of its claims to a worker.
 //  8. r.Entry and entry's Entry are both above 0 and differ, at = phase(T):
 //     a. not runsAt(at, r.Role): refuse 409 HANDOFF_NOT_CURRENT_PHASE; unspent.
 //     b. r.Entry is above entry's: refuse 409 HANDOFF_STALE_ENTRY (an entry no task carried);

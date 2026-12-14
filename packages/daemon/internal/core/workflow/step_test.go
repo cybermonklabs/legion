@@ -455,6 +455,14 @@ func sequences() []sequence {
 		s.Rows = nil
 	})
 	acceptPass := testerReport(func(r *Report) { r.Key = "tester-accept"; r.Task = "d" })
+	// twoTasks is atTesting with task b done, the tester's run of entry 1 on b before its run of entry
+	// 2 on task a.
+	bTester := Run{Task: "b", Place: 3, Role: Tester, Claim: cTester, Entry: 1, Given: true}
+	twoTasks := with(atTesting(), func(s *State) {
+		s.Tasks = append(s.Tasks, Task{ID: "b", Line: line(), At: 6, State: TaskDone})
+		s.Runs = []Run{run(1, Planner, cPlanner, 1), run(2, Implementer, cImplementer, 1), run(3, Tester, cTester, 2), bTester}
+	})
+	unnamedLatest := testerReport(func(r *Report) { r.Key = "tester-unnamed-latest"; r.Task = ""; r.Entry = 2 })
 
 	return []sequence{
 		{
@@ -555,6 +563,82 @@ func sequences() []sequence {
 					s.Owed[0].Effect = 2
 					s.LastEffect = 4
 				}), reviewerOwed(2)},
+			},
+		},
+		{
+			name:    "on an issue with no plan rows no claim is held to a step's worker, as the engine reads the role's row of no step",
+			control: "rule 7 also holds the task of an issue with no plan rows to its step's worker",
+			start:   noPlan(atTesting()),
+			steps: []step{
+				{NewReport(200, keyed(withTask(other, ""), "tester-2-no-plan")), noPlan(with(afterTesterPass(), func(s *State) {
+					s.Applied = []Applied{{Key: "tester-2-no-plan", Report: testBody}}
+					s.Rows[2].Claim = "LEG-7/tester-2"
+				})), []Effect{
+					{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cReviewer, Role: Reviewer, Place: 4, Phase: Reviewing, Entry: 1,
+						Report: testHandoff(VerdictPass, "tests pass", testBody)}},
+					openStep(2, "LEG-7//4/reviewer/1", 1),
+					finished(3, "", 3, Tester, Testing, "tests pass", VerdictPass),
+				}},
+			},
+		},
+		{
+			name:    "a report that names no task of a plan is read on the task of its claim's run",
+			control: "rule 5 reads only the task the report names",
+			start:   atTesting(),
+			steps: []step{
+				{NewReport(200, keyed(withTask(testerPass(), ""), "tester-unnamed")), with(afterTesterPass(), func(s *State) {
+					s.Applied = []Applied{{Key: "tester-unnamed", Report: testBody}}
+				}), reviewerOwed(1)},
+			},
+		},
+		{
+			name:    "a report that names no task is read on the task of its claim's run of the highest entry",
+			control: "the scope reads a claim's run of the lowest entry",
+			start:   twoTasks,
+			steps: []step{
+				{NewReport(200, unnamedLatest), with(twoTasks, func(s *State) {
+					s.Applied = []Applied{{Key: "tester-unnamed-latest", Report: testBody}}
+					s.Rows = append(s.Rows, testedRow(200))
+					s.MovedAt = 200
+					s.Tasks[0].At = 4
+					s.Runs = []Run{run(1, Planner, cPlanner, 1), run(2, Implementer, cImplementer, 1), run(3, Tester, cTester, 2),
+						run(4, Reviewer, cReviewer, 1), bTester}
+					s.Owed = []Owed{{Effect: 1, Claim: cReviewer, Task: "a", Place: 4, Role: Reviewer, Entry: 1}}
+					s.LastEffect = 3
+				}), reviewerOwed(1)},
+			},
+		},
+		{
+			name:    "on an issue with no plan rows a report is read on the issue's one task, whatever task it names",
+			control: "rule 5 refuses a task an issue with no plan rows does not hold",
+			start:   noPlan(atTesting()),
+			steps: []step{
+				{NewReport(200, testerPass()), noPlan(afterTesterPass()), []Effect{
+					{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cReviewer, Role: Reviewer, Place: 4, Phase: Reviewing, Entry: 1,
+						Report: testHandoff(VerdictPass, "tests pass", testBody)}},
+					openStep(2, "LEG-7//4/reviewer/1", 1),
+					finished(3, "", 3, Tester, Testing, "tests pass", VerdictPass),
+				}},
+			},
+		},
+		{
+			name:    "a report naming no task from a claim that runs none is read, for the role's own claim, on the task that merges",
+			control: "the scope reads no task that merges for the role's own claim",
+			start:   atTesting(),
+			steps: []step{
+				{NewReport(200, runsNone("tester-3", false)), spent(atTesting(), 1, runsNone("tester-3", false)), []Effect{refuse(1, 409, "HANDOFF_NOT_CURRENT_PHASE",
+					"the tester's agent runs no step of any task of the plan of LEG-7, so the completion completes no phase; this completion changed nothing")}},
+				{NewReport(300, runsNone("tester-3-own", true)), spent(atTesting(), 2, runsNone("tester-3", false)), []Effect{refuse(2, 409, "HANDOFF_NOT_THE_STEPS_WORKER",
+					"LEG-7/tester-3 is a claim of the tester of LEG-7, and LEG-7/tester works its step: only that claim's completion reports the step; this completion changed nothing")}},
+			},
+		},
+		{
+			name:    "a report naming no task from a claim that runs none is read on the stopped task whose step is its role's",
+			control: "the scope reads no stopped task",
+			start:   stopped,
+			steps: []step{
+				{NewReport(200, runsNone("tester-3", false)), refused(stopped, 1), []Effect{refuse(1, 409, "HANDOFF_NOT_THE_STEPS_WORKER",
+					"LEG-7/tester-3 is a claim of the tester of LEG-7, and LEG-7/tester works its step: only that claim's completion reports the step; this completion changed nothing")}},
 			},
 		},
 		{
@@ -1020,6 +1104,37 @@ func numbered(e Effect, id core.EffectID) Effect {
 func keyed(r Report, key string) Report {
 	r.Key = key
 	return r
+}
+
+// runsNone is the tester's report under key from LEG-7/tester-3, a claim that runs no step, naming
+// no task; own says whether that claim is the role's own.
+func runsNone(key string, own bool) Report {
+	r := testerPass()
+	r.Key, r.Claim, r.Task, r.OwnClaim = key, "LEG-7/tester-3", "", own
+	return r
+}
+
+func withTask(r Report, task string) Report {
+	r.Task = task
+	return r
+}
+
+// noPlan is s as an issue with no plan rows holds it: its one task, its runs and its rows of task "".
+func noPlan(s State) State {
+	return with(s, func(s *State) {
+		for i := range s.Tasks {
+			s.Tasks[i].ID = ""
+		}
+		for i := range s.Runs {
+			s.Runs[i].Task = ""
+		}
+		for i := range s.Rows {
+			s.Rows[i].Task = ""
+		}
+		for i := range s.Owed {
+			s.Owed[i].Task = ""
+		}
+	})
 }
 
 func unread(r Report) Report {
