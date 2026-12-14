@@ -742,11 +742,11 @@ class BrowserProducerAdmission(unittest.TestCase):
         cls.path = REPO / ".github/workflows/dispatch-browser.yaml"
         cls.document = yaml.safe_load(cls.path.read_text())
 
-    def context(self, lane, unit=None, *, direct=False):
+    def context(self, lane, unit=None, *, direct=False, event=None):
         caller = "dispatch-browser-pr" if lane == "pull-request" else "dispatch-browser"
         units = {caller: {unit: [1]}} if unit else {}
         return {
-            "github": {"event_name": "pull_request" if lane == "pull-request" else "merge_group"},
+            "github": {"event_name": event or ("pull_request" if lane == "pull-request" else "merge_group")},
             "inputs": {"job": caller, "lane": lane,
                        "ci-ok-changes": "" if direct else json.dumps({"result": "success", "outputs": {"bazel_units": json.dumps(units)}})},
             "needs": {name: {"result": "success", "outputs": {}} for name in self.document["jobs"]},
@@ -763,7 +763,7 @@ class BrowserProducerAdmission(unittest.TestCase):
             ("pull-request", "ask-card", {"ask-card"}),
             ("pull-request", "embedder", {"embedder"}),
             ("pull-request", "shard", {"shard", "merge"}),
-            ("pull-request", "references", {"shard", "merge-references"}),
+            ("pull-request", "references", set()),
             ("full", "visual", {"visual"}),
             ("full", "multiprocess", {"multiprocess"}),
             ("full", "alone", {"alone", "merge"}),
@@ -781,17 +781,39 @@ class BrowserProducerAdmission(unittest.TestCase):
         ):
             self.assertEqual(self.admitted(self.document, self.context(lane, direct=True)), expected)
 
-    def test_references_keep_their_step_but_not_normal_shard_artifacts(self):
+    def test_catching_jobs_remain_admitted_on_pull_requests_and_groups(self):
+        for unit in ("alone", "visual"):
+            for event in ("pull_request", "merge_group", "workflow_dispatch"):
+                with self.subTest(unit=unit, event=event):
+                    context = self.context("full", unit, event=event)
+                    self.assertIn(unit, self.admitted(self.document, context))
+            broken = yaml.safe_load(self.path.read_text())
+            broken["jobs"][unit]["if"] = (
+                "github.event_name != 'pull_request' && (" + broken["jobs"][unit]["if"] + ")"
+            )
+            self.assertNotIn(unit, self.admitted(broken, self.context("full", unit, event="pull_request")))
+
+    def test_redundant_full_jobs_wait_for_group_events(self):
+        for unit in ("embedder", "multiprocess"):
+            with self.subTest(unit=unit):
+                pr = self.context("full", unit, event="pull_request")
+                self.assertNotIn(unit, self.admitted(self.document, pr))
+                for event in ("merge_group", "workflow_dispatch"):
+                    self.assertIn(unit, self.admitted(self.document, self.context("full", unit, event=event)))
+                broken = yaml.safe_load(self.path.read_text())
+                guard = "(inputs.job != 'dispatch-browser' || github.event_name != 'pull_request') && "
+                self.assertIn(guard, broken["jobs"][unit]["if"])
+                broken["jobs"][unit]["if"] = broken["jobs"][unit]["if"].replace(guard, "", 1)
+                self.assertIn(unit, self.admitted(broken, pr))
+
+    def test_pull_request_shard_runs_its_steps_and_uploads(self):
         steps = self.document["jobs"]["shard"]["steps"]
         normal = [step for step in steps if (step.get("with") or {}).get("unit") == "shard"]
-        uploads = [step for step in steps if str(step.get("uses", "")).startswith("actions/upload-artifact@")
-                   and "references-" not in str((step.get("with") or {}).get("name", ""))]
+        uploads = [step for step in steps if str(step.get("uses", "")).startswith("actions/upload-artifact@")]
         record = next(step for step in steps if step.get("name") == "Restore the shard's test outputs")
-        reference = next(step for step in steps if step.get("id") == "references")
         self.assertEqual(len(normal), 2)
         self.assertEqual(len(uploads), 3)
         refs = self.context("pull-request", "references")
-        self.assertTrue(runs(reference, Evaluator(refs), "reference browser step"))
         self.assertFalse(any(runs(step, Evaluator(refs), "normal shard step") for step in normal))
         self.assertFalse(any(runs(step, Evaluator(refs), "normal upload") for step in uploads))
         self.assertFalse(runs(record, Evaluator(refs), "normal record"))

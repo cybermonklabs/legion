@@ -28,8 +28,7 @@
 #
 # Run from anywhere, with $RUNNER_TEMP set:
 #   .github/scripts/dispatch-browser-verdict.sh success skipped skipped success
-# CI runs it in dispatch-browser.yaml's merge job (and, with --no-reading-three, its
-# merge-references job, which runs no reading three).
+# CI runs it in dispatch-browser.yaml's merge job.
 set -euo pipefail
 
 usage() {
