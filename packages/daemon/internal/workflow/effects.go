@@ -747,18 +747,20 @@ func (e *Engine) startOne(ctx context.Context, tx pgx.Tx, s TaskScope, role clai
 		return err
 	}
 	if started, _ := ctx.Value(completionStartKey{}).(*completionStart); started != nil &&
-		started.issue == s.issue.Key && started.task == s.walk.Task && started.role == "" {
-		started.role = role
+		started.issue == s.issue.Key && started.task == s.walk.Task && !slices.Contains(started.roles, role) {
+		started.roles = append(started.roles, role)
 	}
 	return nil
 }
 
-// completionStart records only the next worker of the task a handoff completes. A start reaches
-// it after queuing the worker's task, never on a wait or on the architect's separate revival.
+// completionStart records the next workers of the task a handoff completes, each role once, in
+// the order their starts were queued: one role, or each step of a join the completion started. A
+// start reaches it after queuing the worker's task, never on a wait or on the architect's separate
+// revival.
 type completionStart struct {
 	issue string
 	task  string
-	role  claim.Role
+	roles []claim.Role
 }
 
 type completionStartKey struct{}

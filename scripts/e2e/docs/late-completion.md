@@ -63,7 +63,7 @@ The stand-in never calls a deferred tool directly: a search that leaves the tool
 A later turn of the same pane calls the tool directly where its request offers it.
 The tool's answer comes back to the stand-in as the next request's tool result, which the step records, and the stand-in answers it with a line starting `WAITING`, so the phase-stall reminder adds no turn of its own.
 Every handoff record is written to Dispatch's own route as the pane's own session (Oh My Pi's or Claude Code's), the session its claim registered, with a body naming the pull request's head under `head`.
-For each completion the daemon writes one line, `api: handoff completion answered`, naming the record and the commit the call carried, the status and code it was answered with, `took` (the time from arrival to answer, integer nanoseconds in the JSON log) and `started` (the role of the next step's worker whose start that completion queued, empty otherwise), and the proof reads every answer from that line and from the tool's result.
+For each completion the daemon writes one line, `api: handoff completion answered`, naming the record and the commit the call carried, the status and code it was answered with, `took` (the time from arrival to answer, integer nanoseconds in the JSON log) and `started` (each role whose next-step start that completion queued, joined by `+` where a join started two (`tester+reviewer`), empty otherwise), and the proof reads every answer from that line and from the tool's result.
 Every answer has both fields, refusals included.
 Another start the fact queues, such as a child's architect revival, never sets `started`.
 The route's response body is unchanged.

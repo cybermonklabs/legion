@@ -3043,9 +3043,10 @@ type Handler interface {
 // which the route writes as its answer (api's reportDefect, withdrawDefect), and nil for every
 // other fact and for a refusal.
 //
-// Started names the next step's worker whose start this completion queued in its transaction.
-// It is empty for any other start, including a child's architect revival, and while that step
-// waits for its agent rather than queuing a start.
+// Started names each next-step worker whose start this completion queued in its transaction, in
+// the order queued: one role, or each step of a join the completion started (the tester and the
+// reviewer). It is nil for any other start, including a child's architect revival, and while that
+// step waits for its agent rather than queuing a start.
 //
 // OutdatedBy is, for an issue fact of an issue the workflow records nothing of at or below that
 // issue's applied sequence (settleObserved), that sequence; 0 for every other fact. Such an event
@@ -3055,7 +3056,7 @@ type Result struct {
 	Duplicate  bool
 	Unspent    bool
 	Defect     *DefectAnswer
-	Started    claim.Role
+	Started    []claim.Role
 	OutdatedBy int64
 }
 
@@ -3904,8 +3905,8 @@ func OnCommitBeforeNextFact(ctx context.Context, fn func()) {
 }
 
 // ApplyHandlers runs handlers on fact in order, inside the caller's transaction, and combines what
-// they answer: the first refusal and the first non-empty started role any of them gives, every
-// handler run whatever an earlier one refused, and whether any left the fact unspent.
+// they answer: the first refusal and the first non-empty list of started roles any of them gives,
+// every handler run whatever an earlier one refused, and whether any left the fact unspent.
 // The first error stops the run and is the whole answer.
 // It is ApplyFact's one combination of its handlers, which a handler made of handlers
 // (the daemon's test seam that drops a consumed event) answers with as well.
@@ -3922,7 +3923,7 @@ func ApplyHandlers(ctx context.Context, tx pgx.Tx, fact Fact, handlers []Handler
 		if result.Defect == nil {
 			result.Defect = applied.Defect
 		}
-		if result.Started == "" {
+		if len(result.Started) == 0 {
 			result.Started = applied.Started
 		}
 		result.Unspent = result.Unspent || applied.Unspent

@@ -1844,13 +1844,14 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 		}
 		return intake.Result{}, nil
 	}
-	// Only this task's transition can name the completion's next worker. The scope ends before
-	// the fact's settlers run, which may start other work the completion merely made ready.
+	// Only this task's transition can name the completion's next workers: one, or each step of a
+	// join it starts. The scope ends before the fact's settlers run, which may start other work the
+	// completion merely made ready.
 	started := completionStart{issue: issue.Key, task: s.walk.Task}
 	ctx = context.WithValue(ctx, completionStartKey{}, &started)
 	defer func() {
 		if err == nil && result.Refusal == nil {
-			result.Started = started.role
+			result.Started = started.roles
 		}
 	}()
 	// A current completion is of the phase it reports (reported): the issue's own, or at a join the

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -107,7 +108,8 @@ type HandoffCompleteResponse struct{}
 // line in the daemon's log for that answer, `api: handoff completion answered`, naming the issue,
 // the role and the claim of the grant the call redeemed (empty for a call refused before it
 // redeemed one), the record and the commit the call named, the status and the refusal code
-// it was answered with, took from arrival to answer, and the next-step worker it queued (started).
+// it was answered with, took from arrival to answer, and each next-step worker it queued
+// (started), joined by `+` (startedWord).
 // Every return of answerCompletion writes its answer through the one
 // completionAnswer, so every answer is one line and one call is one line: a client's retry is a
 // line of its own, which is how a reader of the log counts the requests one tool call made. The
@@ -121,7 +123,21 @@ func (s *server) handoffComplete(w http.ResponseWriter, r *http.Request) {
 	grant, req, started := s.answerCompletion(answer, r)
 	s.log.Info("api: handoff completion answered", "issue", grant.Issue, "role", grant.Role, "claim", grant.Claim,
 		"handoffId", req.HandoffID, "handoffVersion", req.HandoffVersion, "commit", req.Commit,
-		"status", answer.answered(), "code", answer.code, "took", time.Since(began), "started", started)
+		"status", answer.answered(), "code", answer.code, "took", time.Since(began), "started", startedWord(started))
+}
+
+// startedWord is the roles a completion started (intake.Result.Started) as the completion line
+// names them: joined by plan.JoinMark, `tester+reviewer` where a join started two, one role where
+// the completion started one, and "" where it started none.
+func startedWord(roles []claim.Role) string {
+	var word strings.Builder
+	for i, role := range roles {
+		if i > 0 {
+			word.WriteString(plan.JoinMark)
+		}
+		word.WriteString(string(role))
+	}
+	return word.String()
 }
 
 // completionAnswer is the writer answerCompletion answers through: it keeps the first status
@@ -176,7 +192,7 @@ func (a *completionAnswer) answered() int {
 // serves none. A completion of a done issue, which runs no phase, that names no check and is no
 // retro's report is none of the three: CHECK_LOOK_NOT_SERVED, naming whose report the issue
 // takes (doneNotServed).
-func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant credential.Grant, req HandoffCompleteRequest, started claim.Role) {
+func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant credential.Grant, req HandoffCompleteRequest, started []claim.Role) {
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}, field{"summary", req.Summary}) {
 		return
 	}

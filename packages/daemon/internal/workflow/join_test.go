@@ -105,11 +105,18 @@ func reviewJoinSteps(key string, generation uint64, task string, reviewerFirst b
 }
 
 // implementerPasses is the implementer's completion of key's implementing at head, with its
-// handoff record.
+// handoff record (implementerCompletion).
 func implementerPasses(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, head, record string) {
 	t.Helper()
-	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleImplementer,
-		Claim: claim.Token(treeRoleToken(t, key, claim.RoleImplementer)), Commit: head, Summary: "ready", HandoffRecord: record, HandoffVersion: 1})
+	applyRefusingNothing(t, pool, engine, implementerCompletion(t, key, head, record))
+}
+
+// implementerCompletion is the fact of the implementer's completion of key's implementing at
+// head, with its handoff record.
+func implementerCompletion(t *testing.T, key, head, record string) intake.HandoffComplete {
+	t.Helper()
+	return intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleImplementer,
+		Claim: claim.Token(treeRoleToken(t, key, claim.RoleImplementer)), Commit: head, Summary: "ready", HandoffRecord: record, HandoffVersion: 1}
 }
 
 // testerReports is the tester's completion of key's testing at head with verdict, its handoff
@@ -167,17 +174,24 @@ func joinStepStarts(t *testing.T, pool *pgxpool.Pool, key string) map[int]string
 }
 
 // When the implementer's step passes at a head on the stored joined steps, the tester and the
-// reviewer both start on that head, in the move of the implementer's pass: each start names
-// the join's phase, testing, and each task names the head as the implementer's handoff commit,
-// and the reviewer's task names the commit its last run read. While the tester runs, the reviewer
-// runs beside it, and neither waits for the other: the reviewer's start needs no tester pass, and
-// the tester's pass alone moves nothing, leaving the reviewer the one running step.
+// reviewer both start on that head, in the move of the implementer's pass, and the completion
+// names both as the steps it started: each start names the join's phase, testing, and each task
+// names the head as the implementer's handoff commit, and the reviewer's task names the commit its
+// last run read. While the tester runs, the reviewer runs beside it, and neither waits for the
+// other: the reviewer's start needs no tester pass, and the tester's pass alone moves nothing,
+// leaving the reviewer the one running step.
 func TestTesterAndReviewerStartOnTheSameHead(t *testing.T) {
 	t.Parallel()
 	pool, engine, root := joinRoot(t)
 	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, ReviewedHead: headEarlier})
 
-	implementerPasses(t, pool, engine, root.Key, headOne, "implement-1")
+	got := applyFacts(t, pool, engine)("implement-1", implementerCompletion(t, root.Key, headOne, "implement-1"))
+	if got.Refusal != nil {
+		t.Fatalf("the implementer's completion was refused: %+v", got.Refusal)
+	}
+	if !slices.Equal(got.Started, []claim.Role{claim.RoleTester, claim.RoleReviewer}) {
+		t.Fatalf("the implementer's completion started %v, want the tester and the reviewer, both steps of the join", got.Started)
+	}
 
 	if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Testing || got.Hold != nil {
 		t.Fatalf("%s after the implementer's pass stands in %s (hold %+v), want testing, the phase of the join's first step", root.Key, got.Phase, got.Hold)
