@@ -452,30 +452,32 @@ theorem step_cases (l : Limits) (t : Table) (e : TableEvent) :
     (e.kind = "open" ∧ stepTable l t e = stepOpen l t e.at_ e.open_) ∨
     (∃ id x, find? id t.entries = some x ∧ PermittedEnd x e ∧ stepTable l t e = prune t id) ∨
     (∃ id, find? id t.entries = none ∧
-      ((e.kind = "close" ∧ closeID e.close = id ∧ id.kind ≠ noticeKind) ∨
+      ((e.kind = "close" ∧ closeID e.close = id ∧ validOutcome id.kind e.close.outcome = true) ∨
         (e.kind = "moot" ∧ mootID e.moot = id ∧ withdrawing e.moot.by_ = true)) ∧
       stepTable l t e = stepUnheld t id) ∨
     (e.kind = "point" ∧ stepTable l t e = stepPoint t e.at_ e.ref e.point) ∨
     (e.kind = "owner_check" ∧ stepTable l t e = stepOwnerCheck t e.ref) ∨
     (e.kind = "moot" ∧ withdrawing e.moot.by_ = false ∧
       stepTable l t e = emit t [] { kind := "refuse_moot", ref := mootID e.moot }) ∨
-    (e.kind = "close" ∧ e.close.kind = noticeKind ∧
+    (e.kind = "close" ∧ validOutcome e.close.kind e.close.outcome = false ∧
       stepTable l t e = emit t [] { kind := "refuse_close", ref := closeID e.close }) := by
   by_cases hopen : e.kind = "open"
   · exact Or.inr (Or.inl ⟨hopen, by simp [stepTable, hopen]⟩)
   by_cases hclose : e.kind = "close"
   · have hs : stepTable l t e = stepClose t e.close := by simp [stepTable, hclose]
     unfold stepClose at hs
-    by_cases hn : e.close.kind = noticeKind
+    by_cases hn : validOutcome e.close.kind e.close.outcome = false
     · simp only [hn, ↓reduceIte] at hs
       exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨hclose, hn, hs⟩))))))
-    · simp only [hn, ↓reduceIte] at hs
+    · have hv : validOutcome e.close.kind e.close.outcome = true := by
+        cases h : validOutcome e.close.kind e.close.outcome <;> simp_all
+      simp only [hv, Bool.true_eq_false, ↓reduceIte] at hs
       split at hs
       · rename_i x hx
         exact Or.inr (Or.inr (Or.inl ⟨_, x, hx,
-          Or.inl ⟨hclose, (find?_id hx).symm, by simpa [find?_id hx, closeID] using hn⟩, hs⟩))
+          Or.inl ⟨hclose, (find?_id hx).symm, by simpa [find?_id hx, closeID] using hv⟩, hs⟩))
       · rename_i hx
-        exact Or.inr (Or.inr (Or.inr (Or.inl ⟨_, hx, Or.inl ⟨hclose, rfl, hn⟩, hs⟩)))
+        exact Or.inr (Or.inr (Or.inr (Or.inl ⟨_, hx, Or.inl ⟨hclose, rfl, hv⟩, hs⟩)))
   by_cases hmoot : e.kind = "moot"
   · have hs : stepTable l t e = stepMoot t e.moot := by simp [stepTable, hmoot]
     unfold stepMoot at hs
@@ -665,11 +667,11 @@ theorem kept_step (l : Limits) (t : Table) (e : TableEvent) (id : ID) (x : Entry
         fun h1 => Or.inl h1⟩
 
 theorem unheld_end (l : Limits) (t : Table) (e : TableEvent) (id : ID)
-    (he : (e.kind = "close" ∧ closeID e.close = id ∧ id.kind ≠ noticeKind) ∨
+    (he : (e.kind = "close" ∧ closeID e.close = id ∧ validOutcome id.kind e.close.outcome = true) ∨
       (e.kind = "moot" ∧ mootID e.moot = id ∧ withdrawing e.moot.by_ = true))
     (hnone : find? id t.entries = none) : stepTable l t e = stepUnheld t id := by
   rcases he with ⟨hk, rfl, hn⟩ | ⟨hk, rfl, hw⟩
-  · have hn' : e.close.kind ≠ noticeKind := by simpa [closeID] using hn
+  · have hn' : validOutcome e.close.kind e.close.outcome = true := by simpa [closeID] using hn
     simp [stepTable, hk, stepClose, hnone, hn']
   · simp [stepTable, hk, stepMoot, hnone, hw]
 
@@ -691,7 +693,7 @@ theorem permitted_prunes (l : Limits) (t : Table) (e : TableEvent) (id : ID) (x 
   have hs : stepTable l t e = prune t id := by
     rcases hp with ⟨hk, hc, hn⟩ | ⟨hk, hm, hw⟩ | ⟨hk, hr, htold⟩
     · rw [hid] at hc hn; subst hc
-      have hn' : e.close.kind ≠ noticeKind := by simpa [closeID] using hn
+      have hn' : validOutcome e.close.kind e.close.outcome = true := by simpa [closeID] using hn
       simp [stepTable, hk, stepClose, hx, hn']
     · rw [hid] at hm; subst hm
       simp [stepTable, hk, stepMoot, hx, hw]
@@ -702,8 +704,15 @@ theorem permitted_prunes (l : Limits) (t : Table) (e : TableEvent) (id : ID) (x 
   rw [hs, prune_entries]
   exact find?_removeAll_same _ _
 
+theorem invalid_close_refused : InvalidCloseRefused stepTable := by
+  intro l t e hk hv
+  have hs : stepTable l t e = emit t [] { kind := "refuse_close", ref := closeID e.close } := by
+    simp [stepTable, hk, stepClose, hv]
+  rw [hs]
+  exact ⟨rfl, rfl, rfl⟩
+
 theorem obligation_kept : Kept stepTable := by
-  refine ⟨?_, step_highestKept, refuse_moot_step, ?_,
+  refine ⟨?_, step_highestKept, refuse_moot_step, invalid_close_refused, ?_,
     fun l evs => (inv_run l evs Table.empty inv_empty).2⟩
   · intro l t e id x hx
     refine ⟨?_, permitted_prunes l t e id x hx⟩
@@ -1171,12 +1180,12 @@ theorem workDue_from_point (l : Limits) (evs : List TableEvent) (id : ID) :
 /-- A Close of an entry, or a withdrawing Moot of it, leaves it gone. -/
 theorem close_or_moot_gone (l : Limits) (t : Table) (e : TableEvent) (id : ID) (y : Entry)
     (hinv : Inv t)
-    (he : (e.kind = "close" ∧ closeID e.close = id ∧ id.kind ≠ noticeKind) ∨
+    (he : (e.kind = "close" ∧ closeID e.close = id ∧ validOutcome id.kind e.close.outcome = true) ∨
       (e.kind = "moot" ∧ mootID e.moot = id ∧ withdrawing e.moot.by_ = true))
     (hy : find? id t.entries = some y) : Gone (stepTable l t e).1 id := by
   have hs : stepTable l t e = prune t id := by
     rcases he with ⟨hk, rfl, hn⟩ | ⟨hk, rfl, hw⟩
-    · have hn' : e.close.kind ≠ noticeKind := by simpa [closeID] using hn
+    · have hn' : validOutcome e.close.kind e.close.outcome = true := by simpa [closeID] using hn
       simp [stepTable, hk, stepClose, hy, hn']
     · simp [stepTable, hk, stepMoot, hy, hw]
   obtain ⟨h, hh, hle⟩ := hinv.2 y (find?_mem hy)
@@ -1233,9 +1242,9 @@ theorem notice_discharge : NoticeDischarge stepTable := by
   · rw [hgone] at hx'
     cases hx'
   · have hid := find?_id hx
-    rcases hp with ⟨_, _, hnot⟩ | ⟨hk, hm, hw⟩ | ⟨hk, hr, _⟩
-    · rw [hid, hn] at hnot
-      exact absurd rfl hnot
+    rcases hp with ⟨_, _, hvalid⟩ | ⟨hk, hm, hw⟩ | ⟨hk, hr, _⟩
+    · rw [hid, hn] at hvalid
+      simp [validOutcome, noticeKind] at hvalid
     · exact Or.inr ⟨hk, by simpa [hid] using hm, hw⟩
     · exact Or.inl ⟨hk, by simpa [hid] using hr⟩
 
