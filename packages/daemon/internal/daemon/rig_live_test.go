@@ -122,6 +122,8 @@ type rigOptions struct {
 	listenerEnv []string
 	// dispatchTokenFile names Dispatch's identity for calls to this run's listener.
 	dispatchTokenFile string
+	// listenerPublishDeny adds a NATS fault for a proof of a refused listener write.
+	listenerPublishDeny []string
 }
 
 // rig is one run of the rig.
@@ -187,6 +189,7 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		t.Fatalf("%s is %q: it takes %q, which leaves the listener out, or the empty value, which runs every part", rigLeaveOutEnv, leaveOut, rigLeaveOutListener)
 	}
 	grants := readRigGrants(t, os.Getenv(rigGrantsEnv))
+	grants.Listener.Publish.Deny = append(grants.Listener.Publish.Deny, opts.listenerPublishDeny...)
 	listenerBinary := opts.listenerBinary
 	if listenerBinary == "" {
 		listenerBinary = testenvoy.PinnedBinary(t)
