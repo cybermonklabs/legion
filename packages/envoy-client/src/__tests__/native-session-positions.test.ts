@@ -113,7 +113,8 @@ const HEAD_PAIR = sessionUser("sess-positions-head-pair");
 const OTHER_PAIR = sessionUser("sess-positions-other-pair");
 const OWN_FIRST = sessionUser("sess-positions-own-first");
 const HEADERLESS = sessionUser("sess-positions-headerless");
-const LAGGING = sessionUser("sess-positions-lagging");
+const STALE_REGISTERED = sessionUser("sess-positions-stale-registered");
+const STALE_HANDLED = sessionUser("sess-positions-stale-handled");
 const LOST_LANDED = sessionUser("sess-positions-lost-landed");
 const LOST_UNLANDED = sessionUser("sess-positions-lost-unlanded");
 const LOST_FRESH = sessionUser("sess-positions-lost-fresh");
@@ -239,7 +240,8 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
       OTHER_PAIR,
       OWN_FIRST,
       HEADERLESS,
-      LAGGING,
+      STALE_REGISTERED,
+      STALE_HANDLED,
       LOST_LANDED,
       LOST_UNLANDED,
       LOST_FRESH,
@@ -400,58 +402,81 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
     }
   }
 
-  test("a direct get answered before the newest write is not used before the leader confirms it, including a registration again that reset read_seq", async () => {
-    const older = await recordOf(LAGGING);
-    const newer: EnvoyNativePosition = {
-      ...older,
-      registration_seq: older.registration_seq + 1,
-      read_seq: 0,
-      outcome: "registered",
-      accounted_seq: 7,
-      accounted_at: formatNatsTimeStamp(BigInt(START_MS) * 1_000_000n),
-    };
-    const kv = await new Kvm(harness).open(ENVOY_POSITIONS_BUCKET);
-    const firstRevision = await kv.put(
-      envoyNativePositionKey(LAGGING.sid, LAGGING.ctx),
-      encodeEnvoyNativePosition(older)
-    );
-    await directGetsHold(LAGGING, firstRevision);
-    const { keeper, wire } = await controlledKeeper(LAGGING);
-    wire.holdNextRead();
-    const loading = keeper.load();
-    const stale = await until("the direct get answered before the newest write", wire.heldRead);
-    expect(stale.message.headers?.get(NATS_SEQUENCE_HEADER)).toBe(String(firstRevision));
-    expect(decodeEnvoyNativePosition(stale.message.string())).toEqual(older);
-    expect(keeper.current()).toEqual(EMPTY_POSITION);
-    const newestRevision = await kv.put(
-      envoyNativePositionKey(LAGGING.sid, LAGGING.ctx),
-      encodeEnvoyNativePosition(newer)
-    );
-    await directGetsHold(LAGGING, newestRevision);
-    stale.release();
-    const loaded = await settled("the leader-confirmed position", loading);
-    expect(loaded).toEqual(positionDraft(newer));
-    expect(keeper.current()).toEqual(positionDraft(newer));
-    expect(wire.exchanges.map((exchange) => exchange.kind)).toEqual([
-      "read",
-      "write",
-      "read",
-      "write",
-    ]);
-    const [, refused, , confirmed] = wire.exchanges;
-    expect(refused?.expected).toBe(String(firstRevision));
-    expect(isConflict(refused)).toBe(true);
-    expect(confirmed?.expected).toBe(String(newestRevision));
-    expect(await leaderPosition(LAGGING)).toEqual({
-      position: newer,
-      revision: newestRevision + 1,
+  // A held stale direct-get answer: the answer NATS gave for a revision the stream stored, held
+  // before the library reads it until the leader has committed a newer revision. Every revision,
+  // the refused compare-and-set and the confirmed position come from NATS itself.
+  for (const scenario of [
+    {
+      user: STALE_REGISTERED,
+      name: "a registration again that reset read_seq",
+      newer: (older: EnvoyNativePosition): EnvoyNativePosition => ({
+        ...older,
+        registration_seq: older.registration_seq + 1,
+        read_seq: 0,
+        outcome: "registered",
+        accounted_seq: 7,
+        accounted_at: formatNatsTimeStamp(BigInt(START_MS) * 1_000_000n),
+      }),
+    },
+    {
+      user: STALE_HANDLED,
+      name: "a newer handled copy",
+      newer: (older: EnvoyNativePosition): EnvoyNativePosition => ({
+        ...older,
+        mailbox_seq: older.mailbox_seq + 1,
+        read_seq: older.read_seq + 1,
+        source_seq: older.source_seq + 1,
+        repeats: 0,
+      }),
+    },
+  ]) {
+    test(`a held stale direct-get answer is not used before the leader confirms the position: ${scenario.name}`, async () => {
+      const { user } = scenario;
+      const older = await recordOf(user);
+      const newer = scenario.newer(older);
+      const kv = await new Kvm(harness).open(ENVOY_POSITIONS_BUCKET);
+      const firstRevision = await kv.put(
+        envoyNativePositionKey(user.sid, user.ctx),
+        encodeEnvoyNativePosition(older)
+      );
+      await directGetsHold(user, firstRevision);
+      const { keeper, wire } = await controlledKeeper(user);
+      wire.holdNextRead();
+      const loading = keeper.load();
+      const stale = await until("the held stale direct-get answer", wire.heldRead);
+      expect(stale.message.headers?.get(NATS_SEQUENCE_HEADER)).toBe(String(firstRevision));
+      expect(decodeEnvoyNativePosition(stale.message.string())).toEqual(older);
+      expect(keeper.current()).toEqual(EMPTY_POSITION);
+      const newestRevision = await kv.put(
+        envoyNativePositionKey(user.sid, user.ctx),
+        encodeEnvoyNativePosition(newer)
+      );
+      await directGetsHold(user, newestRevision);
+      stale.release();
+      const loaded = await settled("the leader-confirmed position", loading);
+      expect(loaded).toEqual(positionDraft(newer));
+      expect(keeper.current()).toEqual(positionDraft(newer));
+      expect(wire.exchanges.map((exchange) => exchange.kind)).toEqual([
+        "read",
+        "write",
+        "read",
+        "write",
+      ]);
+      const [, refused, , confirmed] = wire.exchanges;
+      expect(refused?.expected).toBe(String(firstRevision));
+      expect(isConflict(refused)).toBe(true);
+      expect(confirmed?.expected).toBe(String(newestRevision));
+      expect(await leaderPosition(user)).toEqual({
+        position: newer,
+        revision: newestRevision + 1,
+      });
+      await settled("the next conditional write", keeper.commit({ type: "duplicate" }));
+      expect(await leaderPosition(user)).toEqual({
+        position: { ...newer, repeats: newer.repeats + 1 },
+        revision: newestRevision + 2,
+      });
     });
-    await settled("the next conditional write", keeper.commit({ type: "duplicate" }));
-    expect(await leaderPosition(LAGGING)).toEqual({
-      position: { ...newer, repeats: newer.repeats + 1 },
-      revision: newestRevision + 2,
-    });
-  });
+  }
 
   for (const scenario of [
     { user: LOST_LANDED, landed: true, freshRead: false, name: "landed after an older read" },
