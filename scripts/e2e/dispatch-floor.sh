@@ -45,7 +45,12 @@ bash "$root/packages/envoy/scripts/build-dispatch-build.sh" --commit "$floor_com
 # live_daemon_proof owns its own EXIT trap; keep the entry's archive/cache cleanup in this shell.
 floor_evidence=${DISPATCH_FLOOR_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-dispatch-floor-evidence.XXXXXXXX")}
 mkdir -p "$floor_evidence"
+# The floor proof's own files. Both legs compile them, and the control lays them, and no other
+# file, over the control commit, so another proof's helpers cannot reach the control.
+floor_dir=packages/daemon/internal/daemon
+floor_files=(dispatch_floor_live_test.go dispatch_floor_driver_live_test.go)
 if [ "$control" = false ]; then
+  (cd "$root/$floor_dir" && sha256sum -- "${floor_files[@]}")
   (
     live_daemon_proof 'dispatch floor' dispatch-floor TestDispatchFloorLive "$floor_evidence"
   )
@@ -55,10 +60,10 @@ fi
 base_root=$floor_work/daemon
 mkdir -p "$base_root"
 git -C "$root" archive "$control_commit" | tar -xf - -C "$base_root"
-# Only proof files move across: the daemon under test is entirely the control commit's code.
-for proof in dispatch_floor_live_test.go delivery_rank_live_test.go delivery_rank_base_live_test.go; do
-  cp "$root/packages/daemon/internal/daemon/$proof" "$base_root/packages/daemon/internal/daemon/$proof"
+for proof in "${floor_files[@]}"; do
+  cp "$root/$floor_dir/$proof" "$base_root/$floor_dir/$proof"
 done
+(cd "$base_root/$floor_dir" && sha256sum -- "${floor_files[@]}")
 base_evidence=$(mktemp -d "$floor_evidence/control.XXXXXXXX")
 set +e
 (

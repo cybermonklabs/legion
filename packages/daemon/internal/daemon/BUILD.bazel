@@ -441,6 +441,7 @@ go_test(
         "dispatch_broker_live_test.go",
         "dispatch_copy_refill_test.go",
         "dispatch_copy_test.go",
+        "dispatch_floor_driver_live_test.go",
         "dispatch_floor_live_test.go",
         "dispatch_status_write_fixture_test.go",
         "dispatchcredential_test.go",

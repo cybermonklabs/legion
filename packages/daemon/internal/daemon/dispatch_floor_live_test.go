@@ -13,13 +13,13 @@ import (
 // TestDispatchFloorLive boots the real daemon against the pinned Dispatch and starts an ordinary todo root.
 func TestDispatchFloorLive(t *testing.T) {
 	// Not parallel: the entry script owns this proof's JetStream server.
-	p := newDeliveryRankProof(t, "scripts/e2e/dispatch-floor.sh")
+	p := newFloorProof(t, "scripts/e2e/dispatch-floor.sh")
 	_, commit := p.prepareBaseDispatch(os.Getenv("DELIVERY_RANK_BASE_DISPATCH_BUILD"))
 	t.Run("root-start", func(t *testing.T) {
 		run := p
 		run.liveProof = liveProof{t: t}
 		run.step("root-start", func() {
-			a := run.oldBoard().project("F", rankPriority, 1)
+			a := run.oldBoard().project("F", floorPriority, 1)
 			a.boot()
 			issue := a.file("Dispatch floor root", 2, nil)
 			a.todo(issue)
