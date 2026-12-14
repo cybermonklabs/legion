@@ -162,6 +162,42 @@ func TestEveryCloseHasAValidOutcomeForItsKind(t *testing.T) {
 	}
 }
 
+func TestEveryWorkflowNoticeUsesItsProducerQualifiedSubject(t *testing.T) {
+	seen := 0
+	for _, c := range allSequences() {
+		s := c.start
+		for _, st := range c.steps {
+			next, effects := Step(s, st.event)
+			stops := make(map[int64]string)
+			for _, e := range effects {
+				if e.Kind == EffectStop {
+					stops[int64(e.ID)] = e.Notice.Task
+				}
+				if e.Kind != EffectOpen || e.Open.Kind != ObligationNotice {
+					continue
+				}
+				seen++
+				task, ok := stops[e.Open.Episode]
+				if !ok {
+					t.Errorf("%s: notice episode %d has no stop in the event", c.name, e.Open.Episode)
+					continue
+				}
+				want := core.WorkflowNoticeSubject(s.Issue, task)
+				if e.Open.Subject != want {
+					t.Errorf("%s: workflow notice subject = %q, want %q", c.name, e.Open.Subject, want)
+				}
+				if e.Open.Subject == core.DeliveryNoticeSubject(s.Issue, task) {
+					t.Errorf("%s: workflow and delivery notices have the same subject %q", c.name, e.Open.Subject)
+				}
+			}
+			s = next
+		}
+	}
+	if seen == 0 {
+		t.Fatal("no workflow notice obligations were exercised")
+	}
+}
+
 // episodeOf names one obligation as the composed step's table keys it.
 func episodeOf(kind, subject string, episode int64) string {
 	return fmt.Sprintf("%s %s episode %d", kind, subject, episode)
@@ -343,7 +379,7 @@ func lostStopped() State {
 // notice's wait opened, and the tester's run ended as the move would have ended it.
 func lostStop(id core.EffectID, result string, returnedTo int64) []Effect {
 	return []Effect{{ID: id, Kind: EffectStop, Notice: Notice{To: owner, Kind: NoticeTaskStopped, Task: "a", Place: 3, Role: Reviewer, Phase: Testing,
-		Why: "task a of LEG-7 was stopped: " + lostWhy}}, openNotice(id+1, "LEG-7/a", int64(id)), testerEnd(id+2, 1, result, returnedTo)}
+		Why: "task a of LEG-7 was stopped: " + lostWhy}}, openNotice(id+1, "LEG-7", "a", int64(id)), testerEnd(id+2, 1, result, returnedTo)}
 }
 
 // busyReviewer is atTesting with task m's step, the reviewer's, under the reviewer's claim, so the
@@ -383,8 +419,8 @@ func openStep(id core.EffectID, subject string, episode int64) Effect {
 	return Effect{ID: id, Kind: EffectOpen, Open: core.Open{Kind: ObligationStep, Subject: subject, Episode: episode, Owner: owner, WorkLimit: core.DeliverBound}}
 }
 
-func openNotice(id core.EffectID, subject string, episode int64) Effect {
-	return Effect{ID: id, Kind: EffectOpen, Open: core.Open{Kind: ObligationNotice, Subject: subject, Episode: episode, Owner: owner, WorkLimit: core.NoticeBound}}
+func openNotice(id core.EffectID, issue, task string, episode int64) Effect {
+	return Effect{ID: id, Kind: EffectOpen, Open: core.Open{Kind: ObligationNotice, Subject: core.WorkflowNoticeSubject(issue, task), Episode: episode, Owner: owner, WorkLimit: core.NoticeBound}}
 }
 
 func closeStep(id core.EffectID, subject string, episode int64, outcome core.Outcome) Effect {
@@ -946,7 +982,7 @@ func sequences() []sequence {
 				s.LastEffect = 3
 			}), []Effect{{ID: 1, Kind: EffectStop, Notice: Notice{To: owner, Kind: NoticeTaskStopped, Task: "a", Place: 3, Role: Implementer, Phase: Testing,
 				Why: "task a of LEG-7 was stopped: step 2 names the role implementer, which the deployment no longer defines"}},
-				openNotice(2, "LEG-7/a", 1), testerEnd(3, 1, ResultFailed, 2)}}},
+				openNotice(2, "LEG-7", "a", 1), testerEnd(3, 1, ResultFailed, 2)}}},
 		},
 		{
 			name:    "a move into a step whose agent works another task's step waits for the agent: no entry, no run, no task owed",
@@ -992,7 +1028,7 @@ func sequences() []sequence {
 				{NewDelivered(250, 1), with(afterTesterPass(), func(s *State) { s.Owed = nil; s.LastEffect = 5 }),
 					[]Effect{closeStep(5, reviewerSubject, 1, core.Delivered)}},
 				{NewWorkPoint(300, ObligationStep, reviewerSubject, 1), with(afterTesterPass(), func(s *State) { s.Owed = nil; s.LastEffect = 5 }), nil},
-				{NewWorkPoint(400, ObligationNotice, "LEG-7/b", 9), with(afterTesterPass(), func(s *State) { s.Owed = nil; s.LastEffect = 5 }), nil},
+				{NewWorkPoint(400, ObligationNotice, core.WorkflowNoticeSubject("LEG-7", "b"), 9), with(afterTesterPass(), func(s *State) { s.Owed = nil; s.LastEffect = 5 }), nil},
 			},
 		},
 		{
@@ -1122,7 +1158,7 @@ func sequences() []sequence {
 			steps: []step{
 				{NewReport(200, auditorReport(VerdictFail)), stoppedB(auditing(), 3), []Effect{
 					{ID: 1, Kind: EffectStop, Notice: Notice{To: owner, Kind: NoticeTaskStopped, Task: "b", Place: 1, Why: stoppedBWords}},
-					openNotice(2, "LEG-7/b", 1),
+					openNotice(2, "LEG-7", "b", 1),
 					stepEnd(3, StepRecord{Task: "b", Place: 1, Role: "auditor", Claim: cAuditor, Entry: 1, Result: ResultFailed, Commit: "h2"}),
 				}},
 			},
@@ -1135,7 +1171,7 @@ func sequences() []sequence {
 				{NewReport(200, auditorReport(VerdictFail)), with(stoppedB(auditingOwed, 5), func(s *State) { s.Owed = nil }), []Effect{
 					mootStep(2, "LEG-7/b/2/implementer/1", 1, core.TaskStopped),
 					{ID: 3, Kind: EffectStop, Notice: Notice{To: owner, Kind: NoticeTaskStopped, Task: "b", Place: 1, Why: stoppedBWords}},
-					openNotice(4, "LEG-7/b", 3),
+					openNotice(4, "LEG-7", "b", 3),
 					stepEnd(5, StepRecord{Task: "b", Place: 1, Role: "auditor", Claim: cAuditor, Entry: 1, Result: ResultFailed, Commit: "h2"}),
 				}},
 			},
