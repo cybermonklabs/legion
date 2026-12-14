@@ -78,21 +78,10 @@
 //   block-after-a-container  a list item that holds a table, or a quote or a list that ends in a
 //                            paragraph holding something (directly, or in a quote or a list it
 //                            ends in, as Go's blockEndsInParagraph), followed by another block;
-//                            a list followed by a list is none, since both writers write a list
-//                            on the line after a container and a list right after a list of its
-//                            kind takes the other marker.
-// A document's copy without its shapes (withoutShapes) has the shapes taken out everywhere in it:
-// each qualifying text of spaces or tabs alone is replaced by the word `neutral`, keeping its
-// marks; then each final run of hard breaks and each quote line's whitespace, line feed included,
-// is taken off (its text dropped where nothing is left); then each empty first paragraph is given
-// `neutral`, a task's among them; then each empty item that ends a list before another block is
-// given that word too; then a code block holding `neutral` is put after each container that
-// another block of its item follows, so every writer writes the lines between the container and
-// that block alike at base and head. The item keeps its own spacing, so a blank line put in or
-// taken out between two of its other blocks changes the copy. A document holds the shapes these
-// passes find in the tree the earlier passes left: a first paragraph of hard breaks alone becomes
-// an empty first paragraph, and a list whose empty last item is given words ends in a paragraph
-// holding something, so the block after it is a block after a container.
+//                            a list that a list follows, past any empty paragraphs, is none
+//                            (isContainerBeforeBlock in shape-copy.ts says why).
+// A document's copy without its shapes is withoutShapes in shape-copy.ts, whose comment lists the
+// passes that take the shapes out everywhere in it.
 // A block whose writing differs between base and head is, for each writer:
 //   span-content  when the block holds a span mark, on any node inside it, and these hold of the
 //                 two writings, those bytes left out, cut at their span tags (cutAtSpanTags). Base
@@ -186,7 +175,7 @@ import {
   makeEdit,
   type TextSelectionClass,
 } from "./editor-states.ts";
-import { type Shape, shapes, tight, withContent, withoutShapes } from "./shape-copy.ts";
+import { emptied, type Shape, shapes, tight, withoutShapes } from "./shape-copy.ts";
 
 const usage =
   "usage: bun run gen/compare-writers.ts --base <checkout> --head <checkout> [--fixtures <file>]";
@@ -1134,12 +1123,6 @@ const fixtures = values.fixtures
       ...readFixtures(pmdocPath(checkouts.head, "testdata", "fixtures.json")),
       ...readFixtures(pmdocPath(checkouts.head, "testdata", "span-escape.json")),
     ];
-
-/** `node` with each text `X` taken out of its paragraph. */
-function emptied(node: DocumentJSON): DocumentJSON {
-  if (node.content === undefined) return node;
-  return withContent(node, node.content.filter((child) => child.text !== "X").map(emptied));
-}
 
 // Entries no Markdown reads back as, compared after the fixtures. The head's engine reads each one
 // and makes its lists tight, and each text `X` is then taken out, so the task it opens is emptied,

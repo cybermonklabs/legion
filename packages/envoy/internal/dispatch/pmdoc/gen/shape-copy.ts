@@ -1,6 +1,8 @@
-// The shapes whose writing compare-writers.ts lets the head change, and a document's copy with them
-// taken out, as compare-writers.ts's header describes them. They stand apart from it so that
-// shape-copy.test.ts can import them: compare-writers.ts runs its whole comparison when imported.
+// The shapes whose writing compare-writers.ts lets the head change, which its header defines, and
+// withoutShapes, a document's copy with them taken out. They stand apart from compare-writers.ts,
+// which runs its whole comparison when imported, so that shape-copy.test.ts can import them. So do
+// tight and emptied, which both apply to a document the headless engine reads, to make the trees
+// the live editor leaves.
 import type { DocumentJSON, DocumentMarkJSON } from "@legion/proof-editor/document-json";
 
 /** The shapes whose writing the head may change, in the order a class names them. */
@@ -19,7 +21,7 @@ const isList = (node: DocumentJSON | undefined) =>
 
 /** `node` holding `content`, and no content at all where that is empty, as Node.toJSON writes a
  *  node with no children. */
-export function withContent(node: DocumentJSON, content: readonly DocumentJSON[]): DocumentJSON {
+function withContent(node: DocumentJSON, content: readonly DocumentJSON[]): DocumentJSON {
   const { content: _, ...rest } = node;
   return content.length > 0 ? { ...rest, content } : rest;
 }
@@ -47,20 +49,28 @@ function endsInParagraph(block: DocumentJSON | undefined): boolean {
 
 /** Whether `blocks[index]`, a block of a list item, is a container that another block of the item
  *  follows: a table, or a quote or a list that ends in a paragraph holding something. A list that
- *  a list follows is none: both writers write a list on the line after a container, and a list
- *  right after a list of its kind takes the other marker. */
+ *  a list follows, past any empty paragraphs, is none. Go writes a list with its kind's other
+ *  marker where the last block before it, empty paragraphs skipped, is a list of that kind
+ *  (otherListMarkers in Go's render.go), and a code block put between the two lists
+ *  (withoutShapes) would drop that marker, which the copy must keep. So the copy leaves the lines
+ *  between two such lists as they stand, and a head that changes them is named. Where no empty
+ *  paragraph stands between them, none of the three writers puts the shape's blank line there: a
+ *  list opens on the line after a container whatever its first item holds (opensAfterBlock in
+ *  Go's render_list_spacing.go, opensAfterContainer in the Proof editor's
+ *  empty-list-paragraph.ts, which its headless and live writers share). */
 function isContainerBeforeBlock(blocks: readonly DocumentJSON[], index: number): boolean {
   const block = blocks[index];
-  const next = blocks[index + 1];
-  if (next === undefined || (isList(block) && isList(next))) return false;
+  if (index === blocks.length - 1) return false;
+  const next = blocks
+    .slice(index + 1)
+    .find((later) => later.type !== "paragraph" || Boolean(later.content?.length));
+  if (isList(block) && isList(next)) return false;
   return (
     block.type === "table" ||
     ((block.type === "blockquote" || isList(block)) && endsInParagraph(block))
   );
 }
 
-/** The block the copy without shapes puts after each container that another block of its item
- *  follows (withoutShapes). */
 const afterContainer: DocumentJSON = {
   type: "code_block",
   attrs: { language: null },
@@ -141,6 +151,22 @@ function neutralizeSpaces(node: DocumentJSON, found: Set<Shape>, taskWords = fal
  * `doc` with every shape taken out, and the shapes it holds, in their order. The head may change
  * how the shapes are written, so the rest of the document, written in this copy, must not change:
  * a block whose copy changes is of no shapes' class, though it holds a shape.
+ *
+ * The passes, in order: each qualifying text of spaces or tabs alone is replaced by the word
+ * `neutral`, keeping its marks; each final run of hard breaks and each quote line's whitespace,
+ * line feed included, is taken off (its text dropped where nothing is left); each empty first
+ * paragraph is given `neutral`, a task's among them; each empty item that ends a list before
+ * another block is given that word too; and a code block holding `neutral` is put after each
+ * container that another block of its item follows (isContainerBeforeBlock). A writer puts a blank
+ * line after a container where the next line would read as more of the container's paragraph or
+ * table, and a code block's first line never would, so each writer writes the lines between the
+ * container and that block alike at base and head. The item keeps its own spacing, so a blank line
+ * put in or taken out between two of its other blocks changes the copy.
+ *
+ * A document holds the shapes these passes find in the tree the earlier passes left: a first
+ * paragraph of hard breaks alone becomes an empty first paragraph, and a list whose empty last item
+ * is given words ends in a paragraph holding something, so the block after it is a block after a
+ * container, unless a list follows the list past any empty paragraphs.
  */
 export function withoutShapes(doc: DocumentJSON): { doc: DocumentJSON; shapes: Shape[] } {
   const held = new Set<Shape>();
@@ -181,8 +207,6 @@ export function withoutShapes(doc: DocumentJSON): { doc: DocumentJSON; shapes: S
     const words = { ...first, content: [{ type: "text", text: "neutral" }] };
     return { ...node, content: [words, ...blocks] };
   });
-  // Each empty item that ends a list before another block of its item is given the word too, so
-  // that its list ends in a paragraph holding something, which the next pass takes.
   neutral = rewriteTree(neutral, (node) => {
     const blocks = node.content ?? [];
     const endsBeforeBlock = (block: DocumentJSON, index: number) =>
@@ -203,11 +227,6 @@ export function withoutShapes(doc: DocumentJSON): { doc: DocumentJSON; shapes: S
     });
     return { ...node, content };
   });
-  // A code block is put after each container that another block of its item follows. A writer
-  // puts a blank line after a container where the next line would read as more of the container's
-  // paragraph or table, and a code block's first line never would; so the lines between the
-  // container and that block are written alike at base and head, and the item keeps its own
-  // spacing elsewhere.
   neutral = rewriteTree(neutral, (node) => {
     const blocks = node.content ?? [];
     if (
@@ -232,3 +251,9 @@ export const tight = (node: DocumentJSON): DocumentJSON => ({
     : {}),
   ...(node.content === undefined ? {} : { content: node.content.map(tight) }),
 });
+
+/** `node` with each text `X` taken out of its paragraph. */
+export function emptied(node: DocumentJSON): DocumentJSON {
+  if (node.content === undefined) return node;
+  return withContent(node, node.content.filter((child) => child.text !== "X").map(emptied));
+}
