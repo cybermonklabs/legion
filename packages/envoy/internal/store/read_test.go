@@ -332,8 +332,9 @@ func TestTheReaperAsksLivenessOutsideTheCacheLockAndKeepsAnInterestWrittenSince(
 
 	asked := newGate(t)
 	reaped := make(chan InterestSweep, 1)
+	ctx := testwait.Context(t)
 	go func() {
-		sweep, err := reg.Reap(func(sessionID string) (bool, error) {
+		sweep, err := reg.Reap(ctx, func(sessionID string) (bool, error) {
 			if sessionID == "ses_rewritten" {
 				asked.pass(func() {})
 			}
@@ -377,7 +378,7 @@ func TestTheReaperKeepsAnInterestWhoseSessionItCouldNotRead(t *testing.T) {
 	if _, err := reg.Get(context.Background(), "ses_unread"); err != nil {
 		t.Fatalf("warm ses_unread: %v", err)
 	}
-	sweep, err := reg.Reap(func(string) (bool, error) { return false, errors.New("the session bucket did not answer") }, interestLastWrite(reg), 10*time.Minute)
+	sweep, err := reg.Reap(testwait.Context(t), func(string) (bool, error) { return false, errors.New("the session bucket did not answer") }, interestLastWrite(reg), 10*time.Minute)
 	if err != nil || sweep != (InterestSweep{}) {
 		t.Fatalf("Reap = %+v, %v; want no changes", sweep, err)
 	}
@@ -428,7 +429,7 @@ func TestTheReaperKeepsARowWrittenWhileItsCopyHeldNoRevisionForTheKey(t *testing
 		t.Fatalf("precondition: the copy holds %+v (%v), want the old bucket's stale row", item, ok)
 	}
 
-	sweep, err := reg.Reap(func(string) (bool, error) { return false, nil }, interestLastWrite(reg), 10*time.Minute)
+	sweep, err := reg.Reap(testwait.Context(t), func(string) (bool, error) { return false, nil }, interestLastWrite(reg), 10*time.Minute)
 	if err != nil {
 		t.Fatalf("Reap: %v", err)
 	}
