@@ -1,4 +1,11 @@
-import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef } from "react";
+import {
+  type CSSProperties,
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+} from "react";
 import { useLocation } from "react-router-dom";
 
 import { armOnPress } from "../../components/focus-place";
@@ -67,9 +74,6 @@ export function Margin({
     railShown,
     width: marginWidth,
   } = useMarginLayout({ collapsed, width });
-  const resizePointer = useRef<
-    { pointerId: number; startWidth: number; startX: number } | undefined
-  >(undefined);
   const maxWidth = maxMarginWidth();
   const setClampedMarginWidth = (nextWidth: number) => {
     onWidthChange?.(clampMarginWidth(nextWidth));
@@ -171,56 +175,10 @@ export function Margin({
         data-testid={isCompactViewport ? undefined : "desktop-margin-shell"}
         style={{ width: `${marginWidth}px` }}
       >
-        <hr
-          aria-controls="review-margin"
-          aria-label="Resize margin"
-          aria-orientation="vertical"
-          aria-valuemax={maxWidth}
-          aria-valuemin={MIN_MARGIN_WIDTH}
-          aria-valuenow={marginWidth}
-          className={`absolute top-0 -left-1 z-20 hidden h-full w-2 border-0 border-l cursor-col-resize focus-visible:outline-none focus-visible:ring-2 xl:block ${borderDefault} ${focusVisibleRing}`}
-          onDoubleClick={() => setClampedMarginWidth(DEFAULT_MARGIN_WIDTH)}
-          onKeyDown={(event) => {
-            if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") {
-              return;
-            }
-            event.preventDefault();
-            setClampedMarginWidth(
-              marginWidth + (event.key === "ArrowLeft" ? MARGIN_WIDTH_STEP : -MARGIN_WIDTH_STEP)
-            );
-          }}
-          onPointerCancel={(event) => {
-            if (resizePointer.current?.pointerId === event.pointerId) {
-              resizePointer.current = undefined;
-            }
-          }}
-          onPointerDown={(event) => {
-            if (event.button !== 0) {
-              return;
-            }
-            event.preventDefault();
-            event.currentTarget.setPointerCapture(event.pointerId);
-            resizePointer.current = {
-              pointerId: event.pointerId,
-              startWidth: marginWidth,
-              startX: event.clientX,
-            };
-          }}
-          onPointerMove={(event) => {
-            const pointer = resizePointer.current;
-            if (pointer?.pointerId !== event.pointerId) {
-              return;
-            }
-            setClampedMarginWidth(pointer.startWidth + pointer.startX - event.clientX);
-          }}
-          onPointerUp={(event) => {
-            if (resizePointer.current?.pointerId !== event.pointerId) {
-              return;
-            }
-            resizePointer.current = undefined;
-            event.currentTarget.releasePointerCapture(event.pointerId);
-          }}
-          tabIndex={0}
+        <MarginResizeHandle
+          className="absolute top-0 -left-1 z-20 hidden h-full w-2 xl:block"
+          onWidthChange={setClampedMarginWidth}
+          width={marginWidth}
         />
         <WidthSteps
           className="absolute top-2 right-full z-20 mr-1.5 hidden xl:flex"
@@ -475,10 +433,81 @@ function DetailsDrawer({
 }
 
 /**
- * Details' resize handle: dragged, pressed with the arrow keys, or double-pressed back to the
- * default width, as the margin column's own handle is. It is fixed to the screen at the drawer's
- * leading edge, four pixels of it over the page to its left, so it is grabbable however far the
- * page under the drawer is scrolled.
+ * A margin's resize handle: dragged, pressed with the arrow keys, or double-pressed back to the
+ * default width. The margin column and Details each draw one, placed by `className` and `style`.
+ */
+function MarginResizeHandle({
+  className,
+  onWidthChange,
+  style,
+  width,
+}: {
+  className: string;
+  onWidthChange: (width: number) => void;
+  style?: CSSProperties;
+  width: number;
+}): ReactNode {
+  const resizePointer = useRef<
+    { pointerId: number; startWidth: number; startX: number } | undefined
+  >(undefined);
+  return (
+    <hr
+      aria-controls="review-margin"
+      aria-label="Resize margin"
+      aria-orientation="vertical"
+      aria-valuemax={maxMarginWidth()}
+      aria-valuemin={MIN_MARGIN_WIDTH}
+      aria-valuenow={width}
+      className={`${className} border-0 border-l cursor-col-resize focus-visible:outline-none focus-visible:ring-2 ${borderDefault} ${focusVisibleRing}`}
+      style={style}
+      onDoubleClick={() => onWidthChange(DEFAULT_MARGIN_WIDTH)}
+      onKeyDown={(event) => {
+        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") {
+          return;
+        }
+        event.preventDefault();
+        onWidthChange(width + (event.key === "ArrowLeft" ? MARGIN_WIDTH_STEP : -MARGIN_WIDTH_STEP));
+      }}
+      onPointerCancel={(event) => {
+        if (resizePointer.current?.pointerId === event.pointerId) {
+          resizePointer.current = undefined;
+        }
+      }}
+      onPointerDown={(event) => {
+        if (event.button !== 0) {
+          return;
+        }
+        event.preventDefault();
+        event.currentTarget.setPointerCapture(event.pointerId);
+        resizePointer.current = {
+          pointerId: event.pointerId,
+          startWidth: width,
+          startX: event.clientX,
+        };
+      }}
+      onPointerMove={(event) => {
+        const pointer = resizePointer.current;
+        if (pointer?.pointerId !== event.pointerId) {
+          return;
+        }
+        onWidthChange(pointer.startWidth + pointer.startX - event.clientX);
+      }}
+      onPointerUp={(event) => {
+        if (resizePointer.current?.pointerId !== event.pointerId) {
+          return;
+        }
+        resizePointer.current = undefined;
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      }}
+      tabIndex={0}
+    />
+  );
+}
+
+/**
+ * Details' resize handle and its Narrower and Wider. The handle is fixed to the screen at the
+ * drawer's leading edge, four pixels of it over the page to its left, so it is grabbable however
+ * far the page under the drawer is scrolled.
  */
 function DetailsResizeHandle({
   onWidthChange,
@@ -487,63 +516,14 @@ function DetailsResizeHandle({
   onWidthChange: (width: number) => void;
   width: number;
 }): ReactNode {
-  const resizePointer = useRef<
-    { pointerId: number; startWidth: number; startX: number } | undefined
-  >(undefined);
   const maxWidth = maxMarginWidth();
   return (
     <>
-      <hr
-        aria-controls="review-margin"
-        aria-label="Resize margin"
-        aria-orientation="vertical"
-        aria-valuemax={maxWidth}
-        aria-valuemin={MIN_MARGIN_WIDTH}
-        aria-valuenow={width}
-        className={`fixed top-0 z-50 h-dvh w-2 border-0 border-l cursor-col-resize focus-visible:outline-none focus-visible:ring-2 ${borderDefault} ${focusVisibleRing}`}
+      <MarginResizeHandle
+        className="fixed top-0 z-50 h-dvh w-2"
+        onWidthChange={onWidthChange}
         style={{ right: `${width - 4}px` }}
-        onDoubleClick={() => onWidthChange(DEFAULT_MARGIN_WIDTH)}
-        onKeyDown={(event) => {
-          if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") {
-            return;
-          }
-          event.preventDefault();
-          onWidthChange(
-            width + (event.key === "ArrowLeft" ? MARGIN_WIDTH_STEP : -MARGIN_WIDTH_STEP)
-          );
-        }}
-        onPointerCancel={(event) => {
-          if (resizePointer.current?.pointerId === event.pointerId) {
-            resizePointer.current = undefined;
-          }
-        }}
-        onPointerDown={(event) => {
-          if (event.button !== 0) {
-            return;
-          }
-          event.preventDefault();
-          event.currentTarget.setPointerCapture(event.pointerId);
-          resizePointer.current = {
-            pointerId: event.pointerId,
-            startWidth: width,
-            startX: event.clientX,
-          };
-        }}
-        onPointerMove={(event) => {
-          const pointer = resizePointer.current;
-          if (pointer?.pointerId !== event.pointerId) {
-            return;
-          }
-          onWidthChange(pointer.startWidth + pointer.startX - event.clientX);
-        }}
-        onPointerUp={(event) => {
-          if (resizePointer.current?.pointerId !== event.pointerId) {
-            return;
-          }
-          resizePointer.current = undefined;
-          event.currentTarget.releasePointerCapture(event.pointerId);
-        }}
-        tabIndex={0}
+        width={width}
       />
       <WidthSteps
         className="fixed top-2 z-50 flex"
