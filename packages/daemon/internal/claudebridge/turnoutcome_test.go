@@ -182,9 +182,8 @@ func TestTheBridgeReportsEveryTurnItEndsCleanAndRefusedAlike(t *testing.T) {
 // the process carries the live daemon's URL, the role's boot token file and its generation, and a
 // plain bridge test must never report a turn there.
 func TestAPlainRigReportsNoTurnToTheDaemonTheTestProcessNames(t *testing.T) {
-	posted := make(chan string, 4)
 	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		posted <- request.URL.Path
+		t.Errorf("a plain rig posted %s to the daemon the test process names", request.URL.Path)
 		w.WriteHeader(http.StatusOK)
 	}))
 	t.Cleanup(daemon.Close)
@@ -199,12 +198,8 @@ func TestAPlainRigReportsNoTurnToTheDaemonTheTestProcessNames(t *testing.T) {
 	r.prompt("p1", "say hello")
 	r.expect("agent_start", nil)
 	r.untilTurnEnds()
-	select {
-	case path := <-posted:
-		t.Fatalf("a plain rig posted %s to the daemon the test process names", path)
-	case <-time.After(time.Second):
-	}
-	r.logged("reporting no turn outcomes: this pane names no LEGION_DAEMON_URL")
+	// The bridge logs this line only when it makes no reporter.
+	r.logged("reporting no turn outcomes: this pane names no LEGION_DAEMON_URL, no LEGION_BOOT_TOKEN_FILE, no LEGION_GENERATION")
 }
 
 // What the daemon counts is the provider refusing a turn, keyed on the result's own terminal

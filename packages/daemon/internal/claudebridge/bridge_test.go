@@ -789,7 +789,8 @@ type rig struct {
 	stopped context.CancelFunc
 }
 
-// newRig runs one bridge over the fake Claude Code, with the environment a pane gives it.
+// newRig runs one bridge over the fake Claude Code, with the environment a pane gives it, less the
+// variables that name a daemon (rigEnviron).
 func newRig(t *testing.T, args ...string) *rig {
 	t.Helper()
 	return newRigWithEnv(t, nil, args...)
@@ -808,8 +809,8 @@ func newRigOn(t *testing.T, clock Clock, args ...string) *rig {
 	return startRig(t, nil, clock, args...)
 }
 
-// startRig runs one bridge over the fake Claude Code with extra on top of the pane's environment,
-// its timers on clock, or on the wall clock where clock is nil.
+// startRig runs one bridge over the fake Claude Code with extra on top of the pane's environment
+// less those variables (rigEnviron), its timers on clock, or on the wall clock where clock is nil.
 func startRig(t *testing.T, extra []string, clock Clock, args ...string) *rig {
 	t.Helper()
 	dir := t.TempDir()

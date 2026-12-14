@@ -63,7 +63,12 @@ func startBridgeConsumer(t *testing.T, extraEnv ...string) *bridgeConsumerRig {
 			return
 		}
 		if gate := holdClean.Load(); gate != nil && report.Unprompted && report.Outcome == claim.TurnClean {
-			<-*gate
+			select {
+			case <-*gate:
+			case <-r.Context().Done():
+				t.Errorf("the bridge gave up the held clean report %d before the case released it: %v", report.Sequence, r.Context().Err())
+				return
+			}
 		}
 		answer, err := h.m.HandleTurnOutcome(r.Context(), RequestTurnOutcome{Claim: h.token,
 			Generation: report.Generation, Sequence: report.Sequence, Refused: report.Outcome == claim.TurnRefused,

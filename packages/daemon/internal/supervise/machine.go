@@ -864,9 +864,10 @@ type Claim struct {
 	// already in the window (cleanTurnAfter): for a report, one that arrived before it; for a
 	// result the Claude Code bridge numbered (StreamPromptResult.TurnSequence), one numbered after
 	// its turn (providerErrored). A clean report ends the run when it is the newest report the
-	// window holds (turnOutcome). A result of a prompt whose turn ran, with no error object, ends
-	// it unless the window's newest report is a refused report numbered after its turn
-	// (promptResulted, refusedTurnAfter). At providerErrorRunTold the run is handed once
+	// window holds and is new to the window and of the generation the claim runs now
+	// (turnOutcome). A result of a prompt whose turn ran, with no error object, ends it unless the
+	// window's newest report is a refused report numbered after its turn (promptResulted,
+	// refusedTurnAfter). At providerErrorRunTold the run is handed once
 	// to Deps.ProviderErrorRunReached, and not again until the run is back at zero: a turn with no
 	// error, a compaction that compacted the session (compactEnded) or a forgotten session
 	// (forgetStored) puts it there. It bounds nothing: R2 of dispatch://INFRA-956 forbids an

@@ -102,12 +102,12 @@ func TestAProviderErrorTurnKeepsItsTaskAndSendsItAgainOnAGrowingLadder(t *testin
 }
 
 // The Claude Code bridge numbers a prompt's result with its turn report's sequence
-// (StreamPromptResult.TurnSequence), and the daemon orders the result against the claim's other
-// reports by it, whichever reaches it first. An errorless result, completed or aborted, whose
-// turn ended before another turn's refusal ends no run that refusal is part of, and an error
-// result whose turn ended before another turn's clean report counts in no run that report ended,
-// while its task is still kept on its own retry count. A result numbered after the other report,
-// or naming none as every Oh My Pi result does, ends or counts the run.
+// (StreamPromptResult.TurnSequence), and the daemon orders the result by it against the reports it
+// already holds. An errorless result, completed or aborted, whose turn ended before another turn's
+// refusal ends no run that refusal is part of, and an error result whose turn ended before another
+// turn's clean report counts in no run that report ended, while its task is still kept on its own
+// retry count. A result numbered after the other report, or naming none as every Oh My Pi result
+// does, ends or counts the run.
 func TestAPromptResultIsOrderedByItsTurnReport(t *testing.T) {
 	const completed = shimwire.PromptStatusCompleted
 	for _, tc := range []struct {
