@@ -8,7 +8,7 @@ body: |-
   readers read the empty link as nothing and keep the HTML in its paragraph. A value that the
   writer's own reader would not read back as that one HTML node after the empty link, or that a
   reader takes as the opening of a comment, suggestion or ask mark, is written as before. The
-  renderer version is now 11, so Dispatch renders a stored rendering of an earlier version again
+  renderer version is now 12, so Dispatch renders a stored rendering of an earlier version again
   when it reads it. While an older server build still serves beside this one, that build can
   refuse an edit of a document holding such a paragraph until the release completes.
 time: 2026-12-13T08:37:23Z

@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/dispatch/pmdoc/schema/blocks.json
++++ b/packages/envoy/internal/dispatch/pmdoc/schema/blocks.json
+@@ -153,11 +153,6 @@
+           "since": 11,
+           "creatable_since": 12
+-        },
+-        "issue": {
+-          "kind": "issue",
+-          "since": 17,
+-          "creatable_since": 18
+         }
+       },
+       "since": 3,
+       "creatable_since": 3

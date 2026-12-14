@@ -12,6 +12,7 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/ompsessions",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/daemon/internal/fault",
         "//packages/envoy/fileerr",
         "//packages/envoy/pgdsn",
         "@com_github_jackc_pgx_v5//:pgx",

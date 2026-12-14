@@ -108,9 +108,10 @@ bun_test(
 # Playwright, whose Node resolution reads contracts' built dist/, so the lane builds contracts in
 # its copy first (`bun run build:contracts`, the first command of the test script). Two files run
 # a row under zsh, which skips where zsh is missing from PATH; the database cases of
-# psql-session.test.ts, harness-stacks.test.ts and replace-blocks-guard.test.ts skip where
-# LEGION_TEST_PG_DSN names no server, as they do in that job. e2e/__tests__/reading-walk.test.ts
-# reads the web lane's test files as text (each reading surface's proof is a test one declares).
+# psql-session.test.ts, harness-stacks.test.ts, replace-blocks-guard.test.ts and
+# migration-tables.test.ts skip where LEGION_TEST_PG_DSN names no server, as they do in that job.
+# e2e/__tests__/reading-walk.test.ts reads the web lane's test files as text (each reading surface's
+# proof is a test one declares).
 # e2e/__tests__/program-membership.test.ts asks git which files of the package it tracks and which
 # it ignores, so the copy is a repository whose index holds what the checkout's does, with the
 # root's .gitignore; editor-import-rule.test.ts copies biome.json into each tree it lints;
@@ -136,6 +137,7 @@ bun_test(
         "//packages/envoy/internal/dispatch/githubapi:reads_dispatch",
         "//packages/envoy/internal/dispatch/pmdoc/heavybodies:reads_dispatch",
         "//packages/envoy/internal/dispatch/specgraph:reads_dispatch",
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
         "//packages/envoy/scripts:reads_dispatch",
         "//scripts/e2e/lib:reads_dispatch",
         # Biome's configuration with the .gitignore git reads, and pmdoc's generator's
@@ -575,6 +577,27 @@ filegroup(
         "web/src/**/*.tsx",
     ]),
     visibility = ["//.github/scripts:__pkg__"],
+)
+
+# The web app's sources outside its tests, with the manifest and the TypeScript settings Bun reads
+# for them, which the count-filters HTTP driver (//packages/envoy/scripts:count_filters and its
+# typecheck) runs and compiles: it imports the Inbox's and the agents page's count rules from
+# web/src, so a change to them or to what they import reaches its two targets.
+filegroup(
+    name = "count_filters_reads",
+    srcs = glob(
+        [
+            "package.json",
+            "tsconfig*.json",
+            "web/src/**",
+            "web/tsconfig*.json",
+        ],
+        exclude = [
+            "**/*.test.ts",
+            "**/*.test.tsx",
+        ],
+    ),
+    visibility = ["//packages/envoy/scripts:__pkg__"],
 )
 
 # Files the step targets of //.github/ci/jobs read: the leg rows the browser job's merge reads,

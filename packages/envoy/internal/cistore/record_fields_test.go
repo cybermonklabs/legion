@@ -84,7 +84,7 @@ func TestAFieldPreservingWriterSettlesEachVerifiedClaimOnOneAnswer(t *testing.T)
 			}
 			z, pub := testSummarizer(s, 0), &recPub{}
 			pass := func() {
-				z.pass(pub, logging.New("test"), fake.Now().UnixMilli())
+				z.pass(t.Context(), pub, logging.New("test"), fake.Now().UnixMilli())
 			}
 			captureRequest := func() (State, contracts.CIVerifyRequest) {
 				t.Helper()
