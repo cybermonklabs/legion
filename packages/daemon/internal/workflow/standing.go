@@ -606,7 +606,7 @@ func linkedNames(issue record.Issue, pulls scopedPulls) []string {
 
 func linkedClause(outside bool) string {
 	if outside {
-		return "linked on the issue; a draft on GitHub, so it does not merge in this round"
+		return "linked on the issue; a draft on GitHub, which does not merge in this round"
 	}
 	return "linked on the issue"
 }

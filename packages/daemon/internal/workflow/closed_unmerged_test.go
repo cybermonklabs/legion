@@ -255,6 +255,12 @@ func TestABranchReadSettlesItsCompleteObservation(t *testing.T) {
 		name                    string
 		lowerDraft, higherDraft bool
 		wantPhase               phase.Phase
+		// wantStuck is the review-stuck notices the branch read sends. The baseline of the held
+		// round is the round as the read found it - both links closed - whichever link's row the
+		// read writes first, so the two orders of one reopened draft and one reopened ready link
+		// send the same notices. None is sent: the round's finding at this head was told before
+		// the links closed, and a finding already told is not told again (tellStuckReview).
+		wantStuck int
 	}{
 		{name: "lower_numbered_draft_first", lowerDraft: true, wantPhase: phase.Reviewing},
 		{name: "lower_numbered_ready_first", higherDraft: true, wantPhase: phase.Reviewing},
@@ -347,6 +353,7 @@ func TestABranchReadSettlesItsCompleteObservation(t *testing.T) {
 					HeadSHA: sharedHead, Draft: new(draft), UpdatedAt: linkedAt.Add(5 * time.Minute)}
 			}
 			// The producer sorts by number, so vary the draft flag rather than the observation order.
+			toldStuck := len(noticesOf(t, pool, root.Key, "review-stuck"))
 			readBranches(t, pool, apply, root.Key, opened(a, "release-a", row.lowerDraft), opened(b, "release-b", row.higherDraft))
 			for _, want := range []struct {
 				link  intake.PullRequestLink
@@ -362,6 +369,9 @@ func TestABranchReadSettlesItsCompleteObservation(t *testing.T) {
 			ownershipOf("after the branch read")
 			if notices := noticesOf(t, pool, root.Key, "pr-closed-unmerged"); len(notices) != 0 {
 				t.Fatalf("the branch read sent closed-unmerged despite open links: %+v", notices)
+			}
+			if got := len(noticesOf(t, pool, root.Key, "review-stuck")) - toldStuck; got != row.wantStuck {
+				t.Fatalf("the branch read sent %d review-stuck notices, want %d: the baseline of the held round is the round the read found, whichever link it wrote first", got, row.wantStuck)
 			}
 			stillOpen(t, pool, root.Key, row.wantPhase, "the complete branch read must settle the held round on both reopened links")
 		})

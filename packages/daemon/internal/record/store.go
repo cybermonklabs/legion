@@ -3831,7 +3831,7 @@ func notOpen(where string) string {
 // keeps its positive evidence (MergeHistoryOf).
 func (s *Postgres) clearPullRequests(ctx context.Context, tx pgx.Tx, selects, describe, key string, generation uint64, args ...any) error {
 	rows, err := tx.Query(ctx, `select issue, branch, state, number, head_sha, merge_sha, base, repo, merged_at, head_updated_at,
-		merged_into_issue_base, merged_as_own, draft, draft_at, `+pullRequestLinked+`,
+		merged_into_issue_base, merged_as_own, `+pullRequestLinked+`,
 		(select i.generation from issues i where i.key = pull_requests.issue),
 		(select i.repo from issues i where i.key = pull_requests.issue),
 		(select i.github_repo from issues i where i.key = pull_requests.issue),
@@ -3843,13 +3843,13 @@ func (s *Postgres) clearPullRequests(ctx context.Context, tx pgx.Tx, selects, de
 	var merged [][]clearedRow // each issue's merged rows, the issues in the read's order
 	for rows.Next() {
 		var (
-			row               clearedRow
-			mergedAt, draftAt *time.Time
-			current           int64
+			row      clearedRow
+			mergedAt *time.Time
+			current  int64
 		)
 		pr := &row.pr
 		if err := rows.Scan(&pr.Issue, &pr.Branch, &pr.State, &pr.Number, &pr.HeadSHA, &pr.MergeSHA, &pr.Base, &pr.Repo, &mergedAt,
-			&pr.HeadUpdatedAt, &pr.MergedIntoIssueBase, &pr.MergedAsOwn, &pr.Draft, &draftAt, &pr.Linked, &current, &row.issueRepo, &row.issueGitHubRepo,
+			&pr.HeadUpdatedAt, &pr.MergedIntoIssueBase, &pr.MergedAsOwn, &pr.Linked, &current, &row.issueRepo, &row.issueGitHubRepo,
 			&row.issueDefaultBranch); err != nil {
 			rows.Close()
 			return fmt.Errorf("%s: read the pull requests to delete: %w", describe, err)
@@ -3858,7 +3858,6 @@ func (s *Postgres) clearPullRequests(ctx context.Context, tx pgx.Tx, selects, de
 			continue
 		}
 		pr.MergedAt, row.generation = utcOrZero(mergedAt), uint64(current)
-		pr.DraftAt = utcOrZero(draftAt)
 		if pr.Issue == key {
 			row.generation = generation
 		}

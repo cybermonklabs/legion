@@ -345,6 +345,9 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		// Queued reads need the same branch-derived task that the store's scanner assigns.
 		pr.Task, _ = s.plan.TaskOfBranch(*issue, pr.Repo, pr.Branch)
 	}
+	if recorded != nil {
+		e.holdPrior(ctx, *recorded)
+	}
 	if err := e.logOpenedBeside(ctx, tx, pr); err != nil {
 		return intake.Result{}, err
 	}
@@ -506,6 +509,7 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 		*pr = classify.NameMove(*pr, named)
 	}
 	pr.HeadUpdatedAt = classify.LatestClock(pr.HeadUpdatedAt, fact.UpdatedAt)
+	e.holdPrior(ctx, prior)
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 		return intake.Result{}, err
 	}
@@ -595,6 +599,7 @@ func (e *Engine) pushedTo(ctx context.Context, tx pgx.Tx, fact intake.Push, pr *
 	*pr, dropped = classify.ApplyPushDropping(*pr, record.ClassifiedPush{SHA: fact.After, Before: fact.Before,
 		ByReviewApp: e.byReviewApp(fact.Pusher), Sender: fact.Sender})
 	takeBackPushedDecision(pr)
+	e.holdPrior(ctx, prior)
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 		return err
 	}
@@ -655,8 +660,15 @@ func (e *Engine) recordDraft(ctx context.Context, tx pgx.Tx, repo string, number
 // says whether the change can move the review round of the pull request's task, s: the flag changed
 // on a linked pull request that is not the task's own, which the round holds draft or not. A merge
 // state GitHub reported while the pull request was a draft says only that it was one, so a pull
-// request marked ready keeps it as unread, and its round waits for the read that askMergeState asks
-// for rather than telling a stuck round on an answer GitHub no longer gives.
+// request marked ready keeps it as unread rather than letting a stuck round be told on an answer
+// GitHub no longer gives. The round then waits for a read of that pull request. A ready_for_review
+// event, a reopen, a push and a branch read each ask for one on the commit of the fact that
+// carried the flag (askMergeState, whose switch names those facts). A link read and a boot's read
+// of the links ask for none: their facts are in no case of that switch, so the row stays unread
+// until a later fact of that pull request asks - its own next event, a push, a review or a
+// settlement of its head. The daemon reads the links of a running issue again
+// (daemon/pull_request_link_reads.go), and GitHub sends the ready_for_review event that asks, so
+// that wait is what a missed event costs, not a round that nothing can move.
 func (e *Engine) writeDraft(ctx context.Context, tx pgx.Tx, repo string, number int, draft bool, at time.Time) (*record.PullRequest, TaskScope, bool, error) {
 	prior, err := e.pullRequestRow(ctx, tx, repo, number)
 	if err != nil || prior == nil {
@@ -699,14 +711,17 @@ func (e *Engine) writeDraft(ctx context.Context, tx pgx.Tx, repo string, number 
 // its pull requests - a push, the head it left arriving, GitHub's merge state, the merge - with by
 // the fact's summary. pr is the pull request as the fact left it, and prior is the pull request as
 // the fact found it. An issue outside reviewing has no round to re-ask, and nothing is read for it.
-// Inside settleRoundsAfter, the round is recorded once for that hold to settle.
+// Inside settleRoundsAfter, the round is recorded once for that hold to settle, and its baseline is
+// the round as the whole batch found it (heldBatch.priors), not as the first re-asking observation
+// found it: with the baseline of that one observation, a batch that reopens two links would tell a
+// stuck round or stay silent by the order its observations changed rows.
 func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, prior record.PullRequest, by string) error {
 	issue := s.issue
 	if issue.Phase != phase.Reviewing {
 		return nil
 	}
-	held, _ := ctx.Value(heldRoundsKey{}).(*[]heldRound)
-	if held != nil && slices.ContainsFunc(*held, func(pending heldRound) bool {
+	batch, _ := ctx.Value(heldRoundsKey{}).(*heldBatch)
+	if batch != nil && slices.ContainsFunc(batch.rounds, func(pending heldRound) bool {
 		return pending.scope.issue.Key == issue.Key && pending.scope.walk.Task == s.walk.Task
 	}) {
 		return nil
@@ -719,13 +734,38 @@ func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 	if err != nil {
 		return err
 	}
-	before := e.reviewRound(issue, reviewer, e.withPull(pulls, prior))
-	if held != nil {
-		*held = append(*held, heldRound{scope: s, before: before, by: by})
+	found := e.withPull(pulls, prior)
+	if batch != nil {
+		for _, held := range batch.priors {
+			found = e.withPull(found, held)
+		}
+	}
+	before := e.reviewRound(issue, reviewer, found)
+	if batch != nil {
+		batch.rounds = append(batch.rounds, heldRound{scope: s, before: before, by: by})
 		return nil
 	}
 	_, err = e.settleRound(ctx, tx, s, reviewer, pulls, before, by)
 	return err
+}
+
+// holdPrior keeps prior, a pull request as the batch of observations now running found it, for the
+// baseline of the round that batch re-asks (reaskRound). The first observation of each pull request
+// keeps it: a second write of the same row inside one batch is still the same batch's work. Outside
+// settleRoundsAfter it keeps nothing, since each fact settles its own round.
+func (e *Engine) holdPrior(ctx context.Context, prior record.PullRequest) {
+	batch, _ := ctx.Value(heldRoundsKey{}).(*heldBatch)
+	if batch == nil {
+		return
+	}
+	key := keyOf(prior)
+	if _, held := batch.priors[key]; held {
+		return
+	}
+	if batch.priors == nil {
+		batch.priors = map[PullRequestKey]record.PullRequest{}
+	}
+	batch.priors[key] = prior
 }
 
 // heldRound is a round a re-ask reached while settleRoundsAfter held settlement back: the round as
@@ -736,6 +776,13 @@ type heldRound struct {
 	by     string
 }
 
+// heldBatch is what settleRoundsAfter holds while one fact's observations are recorded: the rounds
+// they reached, and each touched pull request as the batch found it (holdPrior).
+type heldBatch struct {
+	rounds []heldRound
+	priors map[PullRequestKey]record.PullRequest
+}
+
 type heldRoundsKey struct{}
 
 // settleRoundsAfter runs apply, which records several observations of one fact, holding back each
@@ -744,14 +791,14 @@ type heldRoundsKey struct{}
 // once it left reviewing the later observation could no longer re-ask it. Inside an outer hold,
 // that hold settles.
 func (e *Engine) settleRoundsAfter(ctx context.Context, tx pgx.Tx, apply func(context.Context) error) error {
-	if _, outer := ctx.Value(heldRoundsKey{}).(*[]heldRound); outer {
+	if _, outer := ctx.Value(heldRoundsKey{}).(*heldBatch); outer {
 		return apply(ctx)
 	}
-	var rounds []heldRound
-	if err := apply(context.WithValue(ctx, heldRoundsKey{}, &rounds)); err != nil {
+	batch := &heldBatch{}
+	if err := apply(context.WithValue(ctx, heldRoundsKey{}, batch)); err != nil {
 		return err
 	}
-	for _, pending := range rounds {
+	for _, pending := range batch.rounds {
 		s, err := e.scopeAgain(ctx, tx, pending.scope)
 		if err != nil {
 			return err

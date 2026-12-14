@@ -279,6 +279,18 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 			"mergeable", string(fact.Mergeable), "mergeState", string(fact.MergeState))
 		return intake.Result{}, nil
 	}
+	if !fact.ReadAt.IsZero() && fact.ReadAt.Before(pr.DraftAt) {
+		// GitHub read the merge state before it changed whether the pull request is a draft, so the
+		// answer speaks of the state before that change: `draft` for one since marked ready, or a
+		// mergeable state for one since made a draft. Recording it would put GitHub's old answer on
+		// the new state, and a round could be told stuck on a `draft` GitHub no longer gives
+		// (writeDraft, which clears that answer for the same reason). The read of the flag's own
+		// fact answers for the state the record now holds.
+		e.logOnCommit(ctx, "workflow: GitHub's merge state was read before the draft flag the record holds; the read is dropped",
+			"issue", pr.Issue, "pullRequest", pr.Number, "head", pr.HeadSHA, "readAt", fact.ReadAt, "draftAt", pr.DraftAt,
+			"draft", pr.Draft, "mergeable", string(fact.Mergeable), "mergeState", string(fact.MergeState))
+		return intake.Result{}, nil
+	}
 	readAt := fact.ReadAt
 	if readAt.IsZero() {
 		readAt = e.now()
