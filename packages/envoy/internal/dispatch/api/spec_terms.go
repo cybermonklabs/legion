@@ -223,7 +223,7 @@ func (f SpecForm) approvedSpecTexts(ctx context.Context, q queryer, root string)
 		if each.stored == nil {
 			return approvedSpec{}, errorf(apicode.VersionNotFound, "%s has no version %d", lonecr.Diagnostic(document.name), document.version)
 		}
-		extracted, err := specform.ExtractDocument(lonecr.Diagnostic(document.name), document.version, each.markdown)
+		extracted, err := specform.ExtractDocument(document.name, document.version, each.markdown)
 		if unreadable := (*specform.UnreadableError)(nil); errors.As(err, &unreadable) {
 			approved.unread = append(approved.unread, unreadApproved(document, document.version, err, false))
 			continue
@@ -341,9 +341,9 @@ func unreadApproved(document approvedSpecDocument, version int, err error, older
 	if unreadable := (*specform.UnreadableError)(nil); errors.As(err, &unreadable) {
 		cause = unreadable.Err.Error()
 	}
-	line := specform.UnreadLine(lonecr.Diagnostic(document.name), version, document.issue)
+	line := specform.UnreadLine(document.name, version, document.issue)
 	if older {
-		line = specform.UnreadOlderLine(lonecr.Diagnostic(document.name), version, document.issue)
+		line = specform.UnreadOlderLine(document.name, version, document.issue)
 	}
 	return specFormUnread{
 		Document: document.name, ArtifactID: document.id, Issue: document.issue, Version: version,
@@ -478,7 +478,7 @@ func definitionJoins(ctx context.Context, q queryer, root string, roots []string
 		}
 		approvals[id] = append(approvals[id], one)
 		if markdown != nil {
-			extracted, err := specform.ExtractDocument(lonecr.Diagnostic(byID[id].name), one.version, *markdown)
+			extracted, err := specform.ExtractDocument(byID[id].name, one.version, *markdown)
 			if unreadable := (*specform.UnreadableError)(nil); errors.As(err, &unreadable) {
 				unread = append(unread, unreadApproved(byID[id], one.version, err, true))
 				return nil
@@ -585,7 +585,7 @@ func firstGoverning(definitions []approvedTerm, named []requestTerm, skip map[st
 	for _, definition := range definitions {
 		if !skip[definition.artifactID] {
 			return requestTerm{artifactID: definition.artifactID, Term: specform.Term{
-				Name: definition.Term, Definition: definition.Definition, Where: listedWhere(lonecr.Diagnostic(definition.Document), definition.Version, definition.Issue),
+				Name: definition.Term, Definition: definition.Definition, Where: listedWhere(definition.Document, definition.Version, definition.Issue),
 			}}, true
 		}
 		if at := slices.IndexFunc(named, func(term requestTerm) bool { return term.artifactID == definition.artifactID }); at >= 0 {

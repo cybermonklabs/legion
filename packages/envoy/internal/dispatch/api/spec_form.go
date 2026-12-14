@@ -347,7 +347,7 @@ func (r specFormResult) refusal(act specform.Act) *specFormRefusal {
 	for _, document := range r.documents {
 		if document.artifact.ID == findings[0].ArtifactID && document.artifact.IssueKey != nil {
 			refusal.more = fmt.Sprintf("dispatch spec-form --issue %s --artifact %s --version %d %s",
-				*document.artifact.IssueKey, lonecr.Diagnostic(document.artifact.Name), document.version, lists)
+				*document.artifact.IssueKey, document.artifact.Name, document.version, lists)
 			break
 		}
 	}
@@ -406,13 +406,14 @@ func (r *specFormRefusal) words() specform.Words {
 	return specform.Message(r.act, r.plain(), len(r.findings), r.more, r.notes...)
 }
 
-// Error is the refusal's words, whole.
+// Error is the refusal's words, whole, as its body shows them.
 func (r *specFormRefusal) Error() string {
-	return r.words().String()
+	return r.body("").Error
 }
 
 // body is the refusal's 409 SPEC_FORM body, its code the name the request's version answers
-// apicode.SpecForm with (refusalPair, writeHandlerError).
+// apicode.SpecForm with (refusalPair, writeHandlerError), with the document names it prints shown
+// as a stored one is shown again (specFormWithoutLoneCRNames).
 func (r *specFormRefusal) body(code string) specFormError {
 	words := r.words()
 	body := specFormError{
@@ -426,7 +427,7 @@ func (r *specFormRefusal) body(code string) specFormError {
 	if r.act == specform.ActApproval {
 		body.ChangesReason = specform.ChangesReason(r.plain(), len(r.findings), r.more, r.notes...)
 	}
-	return body
+	return specFormWithoutLoneCRNames(body)
 }
 
 // specFormOf judges the form of documents, each at the version it names, in q. A document in
@@ -587,10 +588,10 @@ func (j *specFormJudge) read(ctx context.Context, document *specFormDocument) (s
 	if err != nil {
 		return specform.Extracted{}, err
 	}
-	extracted, err := specform.ExtractDocument(lonecr.Diagnostic(document.artifact.Name), document.version, markdown)
+	extracted, err := specform.ExtractDocument(document.artifact.Name, document.version, markdown)
 	if unreadable := (*specform.UnreadableError)(nil); errors.As(err, &unreadable) {
 		document.unreadable = &specFormFinding{
-			Document: lonecr.Diagnostic(document.artifact.Name), ArtifactID: document.artifact.ID, Version: document.version, Finding: unreadable.Finding(),
+			Document: document.artifact.Name, ArtifactID: document.artifact.ID, Version: document.version, Finding: unreadable.Finding(),
 		}
 		return specform.Extracted{Counts: map[specform.Kind]int{}}, nil
 	}
@@ -598,7 +599,7 @@ func (j *specFormJudge) read(ctx context.Context, document *specFormDocument) (s
 		return specform.Extracted{}, err
 	}
 	if document.root != nil {
-		where := listedWhere(lonecr.Diagnostic(document.artifact.Name), document.version, *document.artifact.IssueKey)
+		where := listedWhere(document.artifact.Name, document.version, *document.artifact.IssueKey)
 		for _, term := range extracted.Terms {
 			term.Where = where
 			j.defined[*document.root] = append(j.defined[*document.root], requestTerm{artifactID: document.artifact.ID, Term: term})
@@ -657,7 +658,7 @@ func (j *specFormJudge) judge(ctx context.Context, document *specFormDocument, e
 	}
 	for _, finding := range found {
 		document.findings = append(document.findings, specFormFinding{
-			Document: lonecr.Diagnostic(document.artifact.Name), ArtifactID: document.artifact.ID, Version: document.version, Finding: finding,
+			Document: document.artifact.Name, ArtifactID: document.artifact.ID, Version: document.version, Finding: finding,
 		})
 	}
 	// R50 is a gate: a definition that no rule can compare with the terms of an approved document
@@ -665,8 +666,8 @@ func (j *specFormJudge) judge(ctx context.Context, document *specFormDocument, e
 	if len(extracted.Terms) > 0 {
 		for _, unread := range refusing {
 			document.findings = append(document.findings, specFormFinding{
-				Document: lonecr.Diagnostic(document.artifact.Name), ArtifactID: document.artifact.ID, Version: document.version,
-				Finding: specform.UnreadListFinding(lonecr.Diagnostic(unread.Document), unread.Version, unread.Issue, unread.cause),
+				Document: document.artifact.Name, ArtifactID: document.artifact.ID, Version: document.version,
+				Finding: specform.UnreadListFinding(unread.Document, unread.Version, unread.Issue, unread.cause),
 			})
 		}
 	}

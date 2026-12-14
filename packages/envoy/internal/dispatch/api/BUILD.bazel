@@ -154,6 +154,7 @@ go_library(
         "live_socket.go",
         "live_subscriptions.go",
         "lone_cr_keyed.go",
+        "lone_cr_replay.go",
         "maintenance.go",
         "markdown_round_trip.go",
         "merge_bot.go",
