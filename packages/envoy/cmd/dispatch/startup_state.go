@@ -57,9 +57,6 @@ type startupState struct {
 	agentPublisher api.AgentPublisher
 
 	database           *store.Store
-	renamePairs        []store.RepoRename
-	renamesErr         error
-	renames            refs.Renames
 	mergeWindow        []string
 	approvalCheck      mergewindow.ApprovalCheck
 	mergeableReadSince time.Time
