@@ -3260,7 +3260,7 @@ func TestProgramsStoppedKeepsObservationAliveAndCleansEveryHook(t *testing.T) {
 			run.options.Servers[0].LogFile = serverLog
 			end := run.run(ctx, t, runID)
 			if !slices.Equal(calls, []string{"first", "same observer", "second observer"}) || len(spools) != 2 || observedAck == "" {
-				t.Fatalf("shutdown ran %v over %d spools and observed ack %q; failures %s", calls, len(spools), observedAck, workloadRaw(end.Failures))
+				t.Fatalf("shutdown ran %v over %d spools and observed ack %q; failures %s%s", calls, len(spools), observedAck, workloadRaw(end.Failures), storedProgramOutput(run.store, "listener-"))
 			}
 			if !conn.IsClosed() {
 				t.Error("the observer remained open after shutdown")
@@ -3319,6 +3319,26 @@ func TestProgramsStoppedKeepsObservationAliveAndCleansEveryHook(t *testing.T) {
 			}
 		})
 	}
+}
+
+// storedProgramOutput is every output part the run's spools stored for the instances whose ids
+// start with prefix, each after its object name, for a failure message: a program that ended before
+// readiness says why only there.
+func storedProgramOutput(store memoryStore, prefix string) string {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	var names []string
+	for name := range store.objects {
+		if strings.Contains(name, "output/"+prefix) {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	var b strings.Builder
+	for _, name := range names {
+		fmt.Fprintf(&b, "\n%s:\n%s", name, store.objects[name].data)
+	}
+	return b.String()
 }
 
 // Knob session_plugins gives schedule session n the offer's entry at n modulo its length, and each
