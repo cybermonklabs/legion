@@ -14,6 +14,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -404,6 +405,147 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 					}
 				}
 			}
+		}
+	})
+	t.Run("first-and-resumed-answer-headers", func(t *testing.T) {
+		const commentPath, statusPath = "/api/v1/issues/RCV-1/comments", "/api/v1/issues/RCV-2/status-change"
+		first := httpAnswer{status: http.StatusCreated, body: body, header: http.Header{
+			"Content-Type": {"application/json"}, "Content-Length": {strconv.Itoa(len(body))}, "Date": {at.Format(http.TimeFormat)},
+			"Deprecation": {"@1795824000"}, "Idempotency-Key": {"control-key"}, "Link": {`</api/v2/issues/RCV-1/comments>; rel="successor-version"`},
+			"Vary": {"Accept-Encoding", "Dispatch-Trees"}, "X-Content-Type-Options": {"nosniff"},
+		}}
+		resumed := httpAnswer{status: http.StatusOK, body: body, header: first.header.Clone()}
+		resumed.header.Set("Link", `</api/v2/issues/RCV-2>; rel="successor-version"`)
+		resumed.header["Vary"] = []string{"Accept-Encoding, Dispatch-Trees"}
+		type target struct {
+			writer, path string
+			status       int
+			answer       httpAnswer
+		}
+		accepted := func(c target) bool {
+			res, err := recoveryCheckRunAnswerHeaders(c.writer, http.MethodPost, c.path, "control-key", c.status, c.answer, nil, win)
+			return err == nil && res.Equal
+		}
+		targets := []target{{"W", commentPath, http.StatusCreated, first}, {"R", statusPath, http.StatusOK, resumed}}
+		for _, valid := range targets {
+			if !accepted(valid) {
+				t.Fatalf("a valid %s answer was rejected", valid.writer)
+			}
+		}
+		if accepted(target{"H", commentPath, http.StatusCreated, first}) {
+			t.Fatal("an H first answer with W's separate Vary lines was accepted")
+		}
+		if _, err := recoveryV1SuccessorLink(http.MethodPost, "/api/v1/issues/RCV-1/unknown"); err == nil {
+			t.Fatal("a path no route of the exercise serves named a successor")
+		}
+		for _, name := range []string{"wrong-link", "generic-link", "missing-link", "missing-deprecation", "missing-content-type", "wrong-key", "replay-marker", "preference-applied", "private-header", "wrong-status"} {
+			t.Run(name, func(t *testing.T) {
+				for _, c := range targets {
+					c.answer.header = c.answer.header.Clone()
+					switch name {
+					case "wrong-link":
+						c.answer.header.Set("Link", `</api/v2/issues/RCV-9>; rel="successor-version"`)
+					case "generic-link":
+						c.answer.header.Set("Link", `</api/v2>; rel="successor-version"`)
+					case "missing-link":
+						c.answer.header.Del("Link")
+					case "missing-deprecation":
+						c.answer.header.Del("Deprecation")
+					case "missing-content-type":
+						c.answer.header.Del("Content-Type")
+					case "wrong-key":
+						c.answer.header.Set(contracts.IdempotencyKeyHeader, "wrong-key")
+					case "replay-marker":
+						c.answer.header.Set(contracts.IdempotencyReplayedHeader, "?1")
+					case "preference-applied":
+						c.answer.header.Set("Preference-Applied", wbRecipientPreference)
+					case "private-header":
+						c.answer.header.Set(idRefRecoveryStoredHeaderPrefix+"write recipients", "{}")
+					case "wrong-status":
+						c.answer.status = http.StatusAccepted
+					}
+					if accepted(c) {
+						t.Fatalf("a corrupt %s answer was accepted", c.writer)
+					}
+				}
+			})
+		}
+	})
+	t.Run("first-answer-members-and-recipients", func(t *testing.T) {
+		named := map[string]any{"known": false, "items": []any{}, "event_ids": []any{21}}
+		audience := expectedWriteRecipients{Items: []expectedRecipientItem{}, EventIDs: []int64{21}}
+		version := map[string]any{"number": 1, "named": false, "summary": nil, "created_at": "2026-12-14T06:00:00.5Z", "size": 31,
+			"authors": []any{map[string]any{"kind": "user", "id": "control@example.test", "proven": true}}}
+		for _, c := range []struct {
+			kind    string
+			want    map[string]any
+			corrupt func(map[string]any)
+		}{
+			{"object", map[string]any{"key": "RCV-4", "title": "Control", "blocked_by": []any{}, "needs": []any{}, "advice": map[string]any{
+				"issue_status": "triage", "session_writes_since_human": 0, "your_open_asks": []any{}, "decision_blocks": 0,
+				"suggestions": map[string]any{"outcome": "none", "search": "keywords_only", "search_note": "meaning search is off on this server", "related": []any{}},
+			}}, func(obj map[string]any) {
+				obj["advice"].(map[string]any)["suggestions"].(map[string]any)["outcome"] = "found"
+			}},
+			{"upload", map[string]any{"artifact": map[string]any{"id": "control-artifact", "kind": "doc", "versions": []any{version}}, "version": version,
+				"advice": map[string]any{"issue_status": "triage", "session_writes_since_human": 0, "your_open_asks": []any{}, "decision_blocks": 0},
+			}, func(obj map[string]any) { obj["version"].(map[string]any)["size"] = json.Number("30") }},
+			{"comment", map[string]any{"id": "control-comment", "body": "Control.", "edited_at": nil, "mentions": []any{}, "deliveries": []any{}, "reply_block": nil,
+				"advice": map[string]any{"issue_status": "triage", "session_writes_since_human": 0, "your_open_asks": []any{}},
+			}, func(obj map[string]any) { obj["body"] = "Changed." }},
+			{"edit", map[string]any{"id": "control-comment", "body": "Control edit.", "edited_at": "2026-12-14T06:00:01Z", "mentions": []any{}, "deliveries": []any{}, "reply_block": nil},
+				func(obj map[string]any) { obj["edited_at"] = nil }},
+		} {
+			t.Run(c.kind, func(t *testing.T) {
+				encode := func(obj map[string]any) []byte {
+					raw, err := json.Marshal(obj)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return append(raw, '\n')
+				}
+				withAudience := maps.Clone(c.want)
+				withAudience["write_recipients"] = named
+				valid := encode(withAudience)
+				if err := recoveryCheckObjectAnswer(valid, c.want, &audience); err != nil {
+					t.Fatalf("a valid answer naming its audience was rejected: %v", err)
+				}
+				if err := recoveryCheckObjectAnswer(encode(c.want), c.want, nil); err != nil {
+					t.Fatalf("a valid W answer was rejected: %v", err)
+				}
+				for _, corruption := range []string{"member", "missing-member", "unexplained-member", "recipient", "recipient-known", "missing-recipients", "recipients-from-w", "missing-lf"} {
+					t.Run(corruption, func(t *testing.T) {
+						decoded, err := decodeStrictJSON(valid)
+						if err != nil {
+							t.Fatal(err)
+						}
+						obj, expected := decoded.(map[string]any), &audience
+						switch corruption {
+						case "member":
+							c.corrupt(obj)
+						case "missing-member":
+							delete(obj, slices.Sorted(maps.Keys(c.want))[0])
+						case "unexplained-member":
+							obj["unexpected_member"] = true
+						case "recipient":
+							obj["write_recipients"].(map[string]any)["event_ids"] = []any{22}
+						case "recipient-known":
+							obj["write_recipients"].(map[string]any)["known"] = true
+						case "missing-recipients":
+							delete(obj, "write_recipients")
+						case "recipients-from-w":
+							expected = nil
+						}
+						bad := encode(obj)
+						if corruption == "missing-lf" {
+							bad = bad[:len(bad)-1]
+						}
+						if err := recoveryCheckObjectAnswer(bad, c.want, expected); err == nil {
+							t.Fatalf("a corrupt %s answer was accepted", c.kind)
+						}
+					})
+				}
+			})
 		}
 	})
 }
@@ -881,6 +1023,496 @@ func recoveryAssertInitialArray(t *testing.T, pool *pgxpool.Pool, answer httpAns
 	} else if !bytes.Equal(answer.body, append(wantValue, '\n')) || answer.header.Get("Preference-Applied") != "" {
 		t.Error("initial bare array differs from source-row projection or newline contract")
 	}
+}
+
+// idRefRecoveryV1Deprecation is the Deprecation the router sets on every /api/v1 answer, its
+// apiV1DeprecatedAt (internal/dispatch/routes/router.go), one instant at W, R and H.
+var idRefRecoveryV1Deprecation = "@" + strconv.FormatInt(time.Date(2026, time.November, 28, 0, 0, 0, 0, time.UTC).Unix(), 10)
+
+// recoveryV1Successors is the Successor the route table names for each /api/v1 route the exercise
+// writes through (internal/dispatch/api/route_api_v1_*.go), the same at W, R and H.
+var recoveryV1Successors = map[string]string{
+	"POST /api/v1/issues":                     "/issues",
+	"POST /api/v1/issues/{key}/artifacts":     "/issues/{key}/artifacts",
+	"POST /api/v1/issues/{key}/comments":      "/issues/{key}/comments",
+	"PATCH /api/v1/comments/{id}":             "/comments/{id}",
+	"POST /api/v1/issues/{key}/status-change": "/issues/{key}",
+}
+
+// recoveryV1SuccessorLink is the Link linkSuccessor writes on a successful answer to method and
+// path (internal/dispatch/api/v1_successor.go): the route's successor, each wildcard filled with
+// the request's own path value escaped as a path segment.
+func recoveryV1SuccessorLink(method, path string) (string, error) {
+	segments := strings.Split(path, "/")
+	for route, successor := range recoveryV1Successors {
+		routeMethod, pattern, _ := strings.Cut(route, " ")
+		parts := strings.Split(pattern, "/")
+		if routeMethod != method || len(parts) != len(segments) {
+			continue
+		}
+		link, matched := successor, true
+		for i, part := range parts {
+			if !strings.HasPrefix(part, "{") {
+				matched = matched && part == segments[i]
+				continue
+			}
+			value, err := url.PathUnescape(segments[i])
+			matched = matched && err == nil && value != ""
+			link = strings.ReplaceAll(link, part, url.PathEscape(value))
+		}
+		if matched {
+			return "</api/v2" + link + `>; rel="successor-version"`, nil
+		}
+	}
+	return "", fmt.Errorf("no /api/v1 route of the exercise serves %s %s", method, path)
+}
+
+// recoveryExpectedRunHeaders is every header but Date and the framing (recoveryReferenceFraming)
+// that a keyed /api/v1 write answers with a JSON object when its request runs the handler, as a
+// first answer or a resumed one: the router's Deprecation, the successor's Link, the compression
+// layer's nosniff, the key named back and no replay marker. An object answer negotiates nothing,
+// whatever the request preferred, so it carries no Preference-Applied and no Prefer in Vary
+// (internal/dispatch/api/write_recipients.go writeJSON). W sends the Vary lines the outer layers
+// added as they stand; H and R deliver a keyed answer's Vary as one line (deliverWriteAnswer).
+func recoveryExpectedRunHeaders(writer, method, path, key string) (http.Header, error) {
+	link, err := recoveryV1SuccessorLink(method, path)
+	if err != nil {
+		return nil, err
+	}
+	headers := http.Header{
+		"Content-Type":                 {"application/json"},
+		"Deprecation":                  {idRefRecoveryV1Deprecation},
+		"Link":                         {link},
+		"Vary":                         {"Accept-Encoding, Dispatch-Trees"},
+		"X-Content-Type-Options":       {"nosniff"},
+		contracts.IdempotencyKeyHeader: {key},
+	}
+	if writer == "W" {
+		headers["Vary"] = []string{"Accept-Encoding", "Dispatch-Trees"}
+	}
+	return headers, nil
+}
+
+// recoveryCheckRunAnswerHeaders judges the status and every header of a keyed write's answer that
+// ran its handler against recoveryExpectedRunHeaders, framed from the request window, the status
+// and the body size. Both sides hold the answer's own body: the member oracles judge it.
+func recoveryCheckRunAnswerHeaders(writer, method, path, key string, wantStatus int, got httpAnswer, gotTE []string, window identifierTimeWindow) (identifierComparisonResult, error) {
+	want, err := recoveryExpectedRunHeaders(writer, method, path, key)
+	if err != nil {
+		return identifierComparisonResult{}, err
+	}
+	wantTE := recoveryReferenceFraming(wantStatus, got.body, want, window)
+	return compareIdentifierAnswers(
+		identifierObservedAnswer{Method: method, Status: wantStatus, Header: want, TransferEncoding: wantTE, Body: got.body, Window: window},
+		identifierObservedAnswer{Method: method, Status: got.status, Header: got.header, TransferEncoding: gotTE, Body: got.body, Window: window},
+		identifierComparisonConfig{Mode: compareBToH},
+	), nil
+}
+
+// recoveryCheckObjectAnswer judges a JSON object answer member by member against want, its members
+// as derived from what the write stored, and recipients, the audience derived from the events the
+// write appended, nil for a writer whose answer names none: no member may differ, be missing or go
+// unexplained, and the body ends with LF.
+func recoveryCheckObjectAnswer(body []byte, want map[string]any, recipients *expectedWriteRecipients) error {
+	decoded, err := decodeStrictJSON(body)
+	if err != nil {
+		return err
+	}
+	got, ok := decoded.(map[string]any)
+	if !ok {
+		return errors.New("answer is not a JSON object")
+	}
+	if !bytes.HasSuffix(body, []byte{'\n'}) {
+		return errors.New("answer must end with LF")
+	}
+	audience, named := got["write_recipients"]
+	switch {
+	case recipients == nil && named:
+		return errors.New("answer names write_recipients, which its writer does not answer")
+	case recipients != nil && !named:
+		return errors.New("answer lacks write_recipients")
+	case recipients != nil:
+		if err := validateWriteRecipients(audience, *recipients, nil); err != nil {
+			return err
+		}
+		delete(got, "write_recipients")
+	}
+	wantRaw, err := json.Marshal(want)
+	if err != nil {
+		return err
+	}
+	wantDecoded, err := decodeStrictJSON(wantRaw)
+	if err != nil {
+		return err
+	}
+	wantObj := wantDecoded.(map[string]any)
+	var problems []string
+	for _, name := range slices.Sorted(maps.Keys(wantObj)) {
+		value, present := got[name]
+		if !present {
+			problems = append(problems, "missing member "+name)
+			continue
+		}
+		if at := recoveryDifferingPath(name, wantObj[name], value); at != "" {
+			problems = append(problems, at+" differs from what the write stored")
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(got)) {
+		if _, explained := wantObj[name]; !explained {
+			problems = append(problems, "unexplained member "+name)
+		}
+	}
+	if len(problems) > 0 {
+		return errors.New(strings.Join(problems, "; "))
+	}
+	return nil
+}
+
+// recoveryDifferingPath is the first path under path at which got differs from want, both decoded
+// JSON, named by members and indexes alone: a failure says where an answer differs without
+// printing what it holds, which may be a side token.
+func recoveryDifferingPath(path string, want, got any) string {
+	switch wanted := want.(type) {
+	case map[string]any:
+		held, ok := got.(map[string]any)
+		if !ok {
+			return path
+		}
+		for _, name := range slices.Sorted(maps.Keys(wanted)) {
+			value, present := held[name]
+			if !present {
+				return path + "." + name
+			}
+			if at := recoveryDifferingPath(path+"."+name, wanted[name], value); at != "" {
+				return at
+			}
+		}
+		for _, name := range slices.Sorted(maps.Keys(held)) {
+			if _, present := wanted[name]; !present {
+				return path + "." + name
+			}
+		}
+		return ""
+	case []any:
+		held, ok := got.([]any)
+		if !ok || len(held) != len(wanted) {
+			return path
+		}
+		for i := range wanted {
+			if at := recoveryDifferingPath(fmt.Sprintf("%s[%d]", path, i), wanted[i], held[i]); at != "" {
+				return at
+			}
+		}
+		return ""
+	}
+	left, _ := json.Marshal(want)
+	right, _ := json.Marshal(got)
+	if !bytes.Equal(left, right) {
+		return path
+	}
+	return ""
+}
+
+// recoveryFirstWrite is a keyed write whose first answer the exercise judges: its writer, its
+// request, the event head read before it ran (for a writer that names its audience) and its answer
+// as recoverySend observed it.
+type recoveryFirstWrite struct {
+	Label        string
+	Writer       string
+	Method       string
+	Path         string
+	Key          string
+	Status       int
+	EventsBefore int64
+	Answer       httpAnswer
+	TE           []string
+	Window       identifierTimeWindow
+}
+
+// recoveryAssertFirstAnswer judges a first answer's status and headers, and its members against
+// want; H and R name the audience its events reach, read from the database, where W names none.
+func recoveryAssertFirstAnswer(t *testing.T, pool *pgxpool.Pool, write recoveryFirstWrite, want map[string]any) {
+	t.Helper()
+	res, err := recoveryCheckRunAnswerHeaders(write.Writer, write.Method, write.Path, write.Key, write.Status, write.Answer, write.TE, write.Window)
+	if err != nil || !res.Equal {
+		t.Errorf("%s first answer status or headers: err=%v differences=%v", write.Label, err, res.Differences)
+	}
+	var recipients *expectedWriteRecipients
+	if write.Writer != "W" {
+		audience := recoveryExpectedRecipients(t, pool, write.EventsBefore, "")
+		recipients = &audience
+	}
+	if err := recoveryCheckObjectAnswer(write.Answer.body, want, recipients); err != nil {
+		t.Errorf("%s first answer members: %v", write.Label, err)
+	}
+}
+
+// recoveryTime is a stored instant as an answer writes it, and recoveryTimePtr a nullable one.
+func recoveryTime(at time.Time) string {
+	return at.UTC().Format(time.RFC3339Nano)
+}
+
+func recoveryTimePtr(at *time.Time) any {
+	if at == nil {
+		return nil
+	}
+	return recoveryTime(*at)
+}
+
+// recoveryPersonAdvice is the advice a person's write answers (internal/dispatch/api/write_advice.go
+// adviseWrite): the issue's status, with no writes and no open asks of a calling session.
+func recoveryPersonAdvice(t *testing.T, actor []byte, issueStatus string) map[string]any {
+	t.Helper()
+	var writer struct {
+		Kind string `json:"kind"`
+	}
+	if err := json.Unmarshal(actor, &writer); err != nil || writer.Kind != "user" {
+		t.Fatalf("a judged first answer is a person's write, but its stored actor is of kind %q: %v", writer.Kind, err)
+	}
+	return map[string]any{"issue_status": issueStatus, "session_writes_since_human": 0, "your_open_asks": []any{}}
+}
+
+// recoveryDecisionBlocks is a document write's decision_blocks for markdown, the version it stored
+// (internal/dispatch/api/write_advice.go documentBlocksOf): a document with no typed block opening
+// holds no ask block and no unparsed opener, the one count this oracle derives.
+func recoveryDecisionBlocks(t *testing.T, markdown string) int {
+	t.Helper()
+	if strings.Contains(markdown, ":::") {
+		t.Fatal("a stored document holds a typed block opening, whose blocks this oracle does not count")
+	}
+	return 0
+}
+
+// recoveryIssueAnswerWant is an issue create's answer as the rows the create stored give it: the
+// one root issue of project titled title, as loadIssue reads it once the create's event is appended
+// (internal/dispatch/api/issue_queries.go issueRowSelect), and a person's advice, whose
+// decision_blocks counts the spec's blocks and whose suggestions are the related_checks row the
+// create recorded, beside the near_copy_checks row of a gate that passed, which names nothing. H
+// and R answer the issue's needs, the same list as blocked_by; W has no such member.
+func recoveryIssueAnswerWant(t *testing.T, pool *pgxpool.Pool, writer, project, title string) map[string]any {
+	t.Helper()
+	recoveryRetainCurrentState(t, pool, "first-answer-issue")
+	ctx := context.Background()
+	var (
+		matched, relations, attachments, links, artifacts, checks, nearCopies         int64
+		key, storedProject, storedTitle, status, rank, primaryID, outcome, nearCopy   string
+		number, lastSeq, terms, related                                               int
+		priority                                                                      *int
+		labels, blockedBy                                                             []string
+		parent, assignee, route, repo, defaultRepo, dueDate, markdown, search, reason *string
+		createdBy                                                                     []byte
+		createdAt, updatedAt                                                          time.Time
+		closedAt                                                                      *time.Time
+		claimed                                                                       bool
+	)
+	if err := pool.QueryRow(ctx, `
+		SELECT count(*) OVER (), i.key, i.project_key, i.number, i.title, i.status, i.priority, i.rank, i.labels,
+		       i.parent_key, i.assignee, i.route, i.repo, p.default_repo, to_char(i.due_date, 'YYYY-MM-DD'),
+		       i.created_by, i.created_at, i.updated_at, i.closed_at, i.last_seq, i.claimed_by IS NOT NULL,
+		       coalesce((SELECT array_agg(l.target_key ORDER BY l.target_key) FROM issue_links l
+		                 WHERE l.issue_key = i.key AND l.kind = 'blocked_by'), '{}'),
+		       (SELECT count(*) FROM priority_tuples r WHERE r.from_kind = 'issue' AND r.from_id = i.key AND r.kind = 'advances'),
+		       (SELECT count(*) FROM issue_components c WHERE c.issue_key = i.key),
+		       (SELECT count(*) FROM issue_external_links x WHERE x.issue_key = i.key)
+		FROM issues i JOIN projects p ON p.key = i.project_key
+		WHERE i.project_key = $1 AND i.title = $2
+	`, project, title).Scan(&matched, &key, &storedProject, &number, &storedTitle, &status, &priority, &rank, &labels,
+		&parent, &assignee, &route, &repo, &defaultRepo, &dueDate, &createdBy, &createdAt, &updatedAt, &closedAt, &lastSeq,
+		&claimed, &blockedBy, &relations, &attachments, &links); err != nil {
+		t.Fatalf("read the issue a create stored: %v", err)
+	}
+	if matched != 1 || parent != nil || claimed || relations != 0 || attachments != 0 || links != 0 {
+		t.Fatalf("issue %s is not the one unclaimed root issue its create named, with no advanced priority, component attachment or external link", key)
+	}
+	if err := pool.QueryRow(ctx, `
+		SELECT (SELECT count(*) FROM artifacts WHERE issue_key = $1), a.id::text,
+		       (SELECT v.markdown FROM artifact_versions v WHERE v.artifact_id = a.id ORDER BY v.number DESC LIMIT 1)
+		FROM artifacts a WHERE a.issue_key = $1 AND a.is_primary
+	`, key).Scan(&artifacts, &primaryID, &markdown); err != nil || artifacts != 1 {
+		t.Fatalf("issue %s holds %d artifacts, want its spec alone: %v", key, artifacts, err)
+	}
+	if err := pool.QueryRow(ctx, `
+		SELECT count(*), coalesce(min(outcome), ''), min(search), min(reason),
+		       coalesce(max(cardinality(terms)), 0), coalesce(max(related_count), 0)
+		FROM related_checks WHERE source_kind = 'issue' AND source_issue_key = $1
+	`, key).Scan(&checks, &outcome, &search, &reason, &terms, &related); err != nil {
+		t.Fatalf("read the related-item check of issue %s: %v", key, err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT count(*), coalesce(min(outcome), '') FROM near_copy_checks WHERE issue_key = $1`, key).Scan(&nearCopies, &nearCopy); err != nil {
+		t.Fatalf("read the near-copy check of issue %s: %v", key, err)
+	}
+	// No other check is derivable: a related item carries a search snippet, and a forced or nudged
+	// near copy a snippet and shared terms, that no stored row holds.
+	if checks != 1 || outcome != "none" || terms != 0 || related != 0 || search == nil || nearCopies != 1 || nearCopy != "passed" {
+		t.Fatalf("issue %s recorded %d related-item checks (outcome %q, %d terms, %d related) and %d near-copy checks (outcome %q), not one check that searched, picked no term and related nothing beside one gate that passed",
+			key, checks, outcome, terms, related, nearCopies, nearCopy)
+	}
+	suggestions := map[string]any{"outcome": outcome, "search": *search, "related": []any{}}
+	switch {
+	case reason == nil:
+	case *reason == "no_embedder":
+		suggestions["search_note"] = "meaning search is off on this server"
+	default:
+		t.Fatalf("issue %s searched by keywords alone for %q, a reason whose note this oracle does not derive", key, *reason)
+	}
+	advice := recoveryPersonAdvice(t, createdBy, status)
+	if markdown != nil && strings.TrimSpace(*markdown) != "" {
+		advice["decision_blocks"] = recoveryDecisionBlocks(t, *markdown)
+	}
+	advice["suggestions"] = suggestions
+	if blockedBy == nil {
+		blockedBy = []string{}
+	}
+	resolvedRepo := repo
+	if resolvedRepo == nil {
+		resolvedRepo = defaultRepo
+	}
+	want := map[string]any{
+		"key": key, "project": storedProject, "number": number, "title": storedTitle, "status": status,
+		"priority": priority, "resolved_priority": priority, "priority_from": nil, "rank": rank, "labels": labels,
+		"parent": nil, "blocked_by": blockedBy, "advances": []any{}, "advances_revision": 0, "assignee": assignee,
+		"claim": nil, "components": map[string]any{"mode": "inherit", "ids": []any{}, "unknown": []any{}, "reason": nil, "inherited_from": nil},
+		"external_links": []any{}, "route": route, "repo": repo, "resolved_repo": resolvedRepo, "due_date": dueDate,
+		"created_by": json.RawMessage(createdBy), "created_at": recoveryTime(createdAt), "updated_at": recoveryTime(updatedAt),
+		"closed_at": recoveryTimePtr(closedAt), "primary_artifact_id": primaryID, "verification_artifact_id": "",
+		"plan_artifact_id": "", "decisions_artifact_id": "", "last_seq": lastSeq, "advice": advice,
+	}
+	if writer != "W" {
+		want["needs"] = blockedBy
+	}
+	return want
+}
+
+// recoveryUploadAnswerWant is an upload's answer as the rows it stored give it: the one document of
+// issueKey named name, as loadArtifact reads it (docs.ArtifactColumns, versionColumns), the version
+// the upload wrote, and a person's advice, whose decision_blocks counts that version's blocks. A new
+// document has no approval to supersede, no approval request to move and no delete mark, so the
+// answer holds neither approval report and, on H and R, no deleted_at or deleted_by.
+func recoveryUploadAnswerWant(t *testing.T, pool *pgxpool.Pool, writer, issueKey, name string) map[string]any {
+	t.Helper()
+	recoveryRetainCurrentState(t, pool, "first-answer-upload")
+	ctx := context.Background()
+	var (
+		matched                                                        int64
+		id, project, refKey, slug, storedName, kind, role, issueStatus string
+		owner, sessionID                                               *string
+		primary                                                        bool
+		createdBy                                                      []byte
+		createdAt                                                      time.Time
+	)
+	if err := pool.QueryRow(ctx, `
+		SELECT count(*) OVER (), a.id::text, a.issue_key, a.project_key, a.session_id, a.ref_key, a.slug, a.name, a.kind,
+		       a.is_primary, coalesce(a.role, ''), a.created_by, a.created_at, i.status
+		FROM artifacts a JOIN issues i ON i.key = a.issue_key
+		WHERE a.issue_key = $1 AND a.name = $2
+	`, issueKey, name).Scan(&matched, &id, &owner, &project, &sessionID, &refKey, &slug, &storedName, &kind, &primary,
+		&role, &createdBy, &createdAt, &issueStatus); err != nil || matched != 1 || kind != "doc" {
+		t.Fatalf("an upload to issue %s stored %d artifacts of its name, want one document: %v", issueKey, matched, err)
+	}
+	if writer != "W" {
+		var deleted int64
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM artifact_deletions WHERE artifact_id = $1::uuid AND deleted_at IS NOT NULL`, id).Scan(&deleted); err != nil || deleted != 0 {
+			t.Fatalf("read the deletion of the document an upload stored: deleted=%d err=%v", deleted, err)
+		}
+	}
+	rows, err := pool.Query(ctx, `
+		SELECT v.number, v.named, v.summary, v.authors, v.created_at, coalesce(v.size, octet_length(v.markdown)),
+		       v.mime, v.sha256, coalesce(v.markdown, '')
+		FROM artifact_versions v WHERE v.artifact_id = $1::uuid ORDER BY v.number
+	`, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	versions := []any{}
+	var markdown string
+	for rows.Next() {
+		var (
+			number             int
+			named              bool
+			summary, mime, sha *string
+			size               *int
+			authors            []byte
+			at                 time.Time
+		)
+		if err := rows.Scan(&number, &named, &summary, &authors, &at, &size, &mime, &sha, &markdown); err != nil {
+			rows.Close()
+			t.Fatal(err)
+		}
+		version := map[string]any{"number": number, "named": named, "summary": summary, "authors": json.RawMessage(authors), "created_at": recoveryTime(at)}
+		if size != nil {
+			version["size"] = *size
+		}
+		if mime != nil {
+			version["mime"] = *mime
+		}
+		if sha != nil {
+			version["sha256"] = *sha
+		}
+		versions = append(versions, version)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(versions) != 1 {
+		t.Fatalf("an upload of a new document stored %d versions, want 1", len(versions))
+	}
+	artifact := map[string]any{
+		"id": id, "issue_key": owner, "project": project, "session_id": sessionID, "ref_key": refKey, "slug": slug,
+		"name": storedName, "kind": kind, "primary": primary, "created_by": json.RawMessage(createdBy),
+		"created_at": recoveryTime(createdAt), "versions": versions,
+	}
+	if role != "" {
+		artifact["role"] = role
+	}
+	advice := recoveryPersonAdvice(t, createdBy, issueStatus)
+	advice["decision_blocks"] = recoveryDecisionBlocks(t, markdown)
+	return map[string]any{"artifact": artifact, "version": versions[0], "advice": advice}
+}
+
+// recoveryCommentAnswerWant is a comment write's answer as the row it left gives it: the one comment
+// of issueKey holding body, as scanComment and hydrateWrittenComment read it
+// (internal/dispatch/api/comment_queries.go), a root comment with no anchor, mention, delivery
+// attempt or replied block, beside a person's advice for a create; an edit answers no advice.
+func recoveryCommentAnswerWant(t *testing.T, pool *pgxpool.Pool, issueKey, body string, created bool) map[string]any {
+	t.Helper()
+	recoveryRetainCurrentState(t, pool, "first-answer-comment")
+	var (
+		matched, sides                   int64
+		id, storedBody, issueStatus      string
+		owner, artifactID, answers, turn *string
+		author                           []byte
+		resolved, plain                  bool
+		resolvedAt, editedAt             *time.Time
+		createdAt                        time.Time
+	)
+	if err := pool.QueryRow(context.Background(), `
+		SELECT count(*) OVER (), c.id::text, c.issue_key, c.artifact_id::text, c.author, c.body, c.answers::text, c.turn,
+		       c.resolved, c.resolved_at, c.edited_at, c.created_at, i.status,
+		       c.anchor IS NULL AND c.reply_to IS NULL AND c.ask_id IS NULL AND c.resolved_by IS NULL AND c.suggestion IS NULL
+		         AND c.replies_to_block IS NULL AND c.deleted_at IS NULL AND c.deleted_by IS NULL,
+		       (SELECT count(*) FROM comment_mentions m WHERE m.comment_id = c.id)
+		         + (SELECT count(*) FROM comment_deliveries d WHERE d.comment_id = c.id)
+		FROM comments c JOIN issues i ON i.key = c.issue_key
+		WHERE c.issue_key = $1 AND c.body = $2
+	`, issueKey, body).Scan(&matched, &id, &owner, &artifactID, &author, &storedBody, &answers, &turn, &resolved,
+		&resolvedAt, &editedAt, &createdAt, &issueStatus, &plain, &sides); err != nil {
+		t.Fatalf("read the comment a write left on issue %s: %v", issueKey, err)
+	}
+	if matched != 1 || !plain || sides != 0 {
+		t.Fatalf("issue %s holds %d comments of the written body, want one root comment with no anchor, mention, delivery, resolution, suggestion or deletion", issueKey, matched)
+	}
+	want := map[string]any{
+		"id": id, "issue_key": owner, "artifact_id": artifactID, "author": json.RawMessage(author), "body": storedBody,
+		"anchor": nil, "reply_to": nil, "answers": answers, "ask_id": nil, "turn": turn, "resolved": resolved,
+		"resolved_by": nil, "resolved_at": recoveryTimePtr(resolvedAt), "edited_at": recoveryTimePtr(editedAt),
+		"deleted_at": nil, "deleted_by": nil, "suggestion": nil, "created_at": recoveryTime(createdAt),
+		"mentions": []any{}, "deliveries": []any{}, "reply_block": nil,
+	}
+	if created {
+		want["advice"] = recoveryPersonAdvice(t, author, issueStatus)
+	}
+	return want
 }
 
 func recoveryCheckCaptureBindings(records []recoveryRequestRecord, raw []recoveryRawCapture, required []string) error {
@@ -1537,21 +2169,35 @@ func recoveryStopLocalDispatch(t *testing.T, proc *dispatchProcess, label string
 	proc.WaitExit(t, "stop "+label)
 }
 
-func recoveryCreateIssue(t *testing.T, client *http.Client, baseURL string, in recoveryInputs, project, title, parent string, labels []string, idemKey, preferMode, ua string) (httpAnswer, []string, identifierTimeWindow, string) {
+// The keyed issue creates are titled with words no other item of the project holds, so each one's
+// related-item check picks no term and relates nothing (internal/dispatch/api/related_terms.go
+// drops a word no other item holds): a related item carries a search snippet that no stored row
+// holds, which the first-answer oracle could not derive (recoveryIssueAnswerWant).
+const (
+	idRefRecoveryWObjectTitle    = "Quorvex Zemblan"
+	idRefRecoveryHObjectTitle    = "Pruxtal Vondrake"
+	idRefRecoveryHPreferredTitle = "Gristhel Omvarra"
+	idRefRecoveryRFreshTitle     = "Trevique Snalbor"
+	idRefRecoveryRLoneCRTitle    = "Yorvald Kemplisk"
+)
+
+// recoveryIssueRequestBody is the body of each issue create of the exercise. Its spec repeats the
+// title, so it holds no word the title does not.
+func recoveryIssueRequestBody(t *testing.T, project, title, parent string, labels []string) string {
 	t.Helper()
-	payload := map[string]any{
-		"project": project,
-		"title":   title,
-		"spec":    "# Recovery spec\n\nExercise seed.\n",
-		"force":   true,
-	}
+	payload := map[string]any{"project": project, "title": title, "spec": "# " + title + "\n", "force": true}
 	if parent != "" {
 		payload["parent"] = parent
 	}
 	if len(labels) > 0 {
 		payload["labels"] = labels
 	}
-	body := recoveryJSON(t, payload)
+	return recoveryJSON(t, payload)
+}
+
+func recoveryCreateIssue(t *testing.T, client *http.Client, baseURL string, in recoveryInputs, project, title, parent string, labels []string, idemKey, preferMode, ua string) (httpAnswer, []string, identifierTimeWindow, string) {
+	t.Helper()
+	body := recoveryIssueRequestBody(t, project, title, parent, labels)
 	headers := recoveryHeaders(in, false, idemKey, preferMode, ua)
 	ans, te, win := recoverySend(t, client, baseURL, http.MethodPost, "/api/v1/issues", body, headers)
 	if ans.status != http.StatusCreated {
@@ -1972,7 +2618,11 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 		recoverySeedArchSource(t, pool, idRefRecoveryProject, "acme/recovery-arch")
 
 		wObjKey := "rec-w-object-lone-cr"
-		wObjAns, _, _, issueKey := recoveryCreateIssue(t, client, wProc.url(""), in, idRefRecoveryProject, "W seeded lone-CR object", "", []string{wLoneCRLabel}, wObjKey, idRefRecoveryPreferNone, "rec-w-obj")
+		wObjAns, wObjTE, wObjWin, issueKey := recoveryCreateIssue(t, client, wProc.url(""), in, idRefRecoveryProject, idRefRecoveryWObjectTitle, "", []string{wLoneCRLabel}, wObjKey, idRefRecoveryPreferNone, "rec-w-obj")
+		recoveryAssertFirstAnswer(t, pool, recoveryFirstWrite{
+			Label: "w-object-lone-cr", Writer: "W", Method: http.MethodPost, Path: "/api/v1/issues", Key: wObjKey,
+			Status: http.StatusCreated, Answer: wObjAns, TE: wObjTE, Window: wObjWin,
+		}, recoveryIssueAnswerWant(t, pool, "W", idRefRecoveryProject, idRefRecoveryWObjectTitle))
 		wLoneCRIssueKey = issueKey
 		wObjLogin := famKeyedKeyLogin(t, pool, wObjKey)
 		wSeeds = append(wSeeds, recoverySeededKey{
@@ -1982,7 +2632,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 			FirstPrefer:     idRefRecoveryPreferNone,
 			Method:          http.MethodPost,
 			Path:            "/api/v1/issues",
-			Body:            recoveryJSON(t, map[string]any{"project": idRefRecoveryProject, "title": "W seeded lone-CR object", "spec": "# Recovery spec\n\nExercise seed.\n", "force": true, "labels": []string{wLoneCRLabel}}),
+			Body:            recoveryIssueRequestBody(t, idRefRecoveryProject, idRefRecoveryWObjectTitle, "", []string{wLoneCRLabel}),
 			Key:             wObjKey,
 			Login:           wObjLogin,
 			ExpectBodyExact: true,
@@ -2046,11 +2696,15 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 		wUpPath := "/api/v1/issues/" + wLoneCRIssueKey + "/artifacts"
 		wUpBody := recoveryJSON(t, map[string]any{"name": wLoneCRDocName, "content": "# W legacy doc\n\nStored with lone CR name.\n"})
 		wUpKey := "rec-w-recovery-upload"
-		wUpAns, _, _ := recoverySend(t, client, wProc.url(""), http.MethodPost, wUpPath, wUpBody,
+		wUpAns, wUpTE, wUpWin := recoverySend(t, client, wProc.url(""), http.MethodPost, wUpPath, wUpBody,
 			recoveryHeaders(in, false, wUpKey, idRefRecoveryPreferNone, "rec-w-upload"))
 		if wUpAns.status != http.StatusCreated {
 			t.Fatalf("W seed lone-CR upload: status=%d body_len=%d body_sha256=%s", wUpAns.status, len(wUpAns.body), recoverySHA256Bytes(wUpAns.body))
 		}
+		recoveryAssertFirstAnswer(t, pool, recoveryFirstWrite{
+			Label: "w-recovery-upload", Writer: "W", Method: http.MethodPost, Path: wUpPath, Key: wUpKey,
+			Status: http.StatusCreated, Answer: wUpAns, TE: wUpTE, Window: wUpWin,
+		}, recoveryUploadAnswerWant(t, pool, "W", wLoneCRIssueKey, wLoneCRDocName))
 		var upDecoded struct {
 			Artifact struct {
 				ID string `json:"id"`
@@ -2082,7 +2736,12 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 		})
 
 		wCmtKey := "rec-w-recovery-comment"
-		wCmtAns, _, _, wCmtID := recoveryCreateComment(t, client, wProc.url(""), in, wLoneCRIssueKey, "W seeded comment initial.", wCmtKey, idRefRecoveryPreferNone, "rec-w-cmt")
+		const wCmtText, wEditText = "W seeded comment initial.", "W seeded comment keyed edit."
+		wCmtAns, wCmtTE, wCmtWin, wCmtID := recoveryCreateComment(t, client, wProc.url(""), in, wLoneCRIssueKey, wCmtText, wCmtKey, idRefRecoveryPreferNone, "rec-w-cmt")
+		recoveryAssertFirstAnswer(t, pool, recoveryFirstWrite{
+			Label: "w-recovery-comment", Writer: "W", Method: http.MethodPost, Path: "/api/v1/issues/" + wLoneCRIssueKey + "/comments", Key: wCmtKey,
+			Status: http.StatusCreated, Answer: wCmtAns, TE: wCmtTE, Window: wCmtWin,
+		}, recoveryCommentAnswerWant(t, pool, wLoneCRIssueKey, wCmtText, true))
 		wCmtLogin := famKeyedKeyLogin(t, pool, wCmtKey)
 		famKeyedRequireRecoveryNotNull(t, pool, "w-recovery-comment", wCmtLogin, wCmtKey)
 		wSeeds = append(wSeeds, recoverySeededKey{
@@ -2092,7 +2751,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 			FirstPrefer:      idRefRecoveryPreferNone,
 			Method:           http.MethodPost,
 			Path:             "/api/v1/issues/" + wLoneCRIssueKey + "/comments",
-			Body:             recoveryJSON(t, map[string]any{"body": "W seeded comment initial."}),
+			Body:             recoveryJSON(t, map[string]any{"body": wCmtText}),
 			Key:              wCmtKey,
 			Login:            wCmtLogin,
 			UseHReference:    true,
@@ -2104,13 +2763,17 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 		})
 
 		wEditPath := "/api/v1/comments/" + wCmtID
-		wEditBody := recoveryJSON(t, map[string]any{"body": "W seeded comment keyed edit."})
+		wEditBody := recoveryJSON(t, map[string]any{"body": wEditText})
 		wEditKey := "rec-w-reread-comment"
-		wEditAns, _, _ := recoverySend(t, client, wProc.url(""), http.MethodPatch, wEditPath, wEditBody,
+		wEditAns, wEditTE, wEditWin := recoverySend(t, client, wProc.url(""), http.MethodPatch, wEditPath, wEditBody,
 			recoveryHeaders(in, false, wEditKey, idRefRecoveryPreferNone, "rec-w-edit"))
 		if wEditAns.status != http.StatusOK {
 			t.Fatalf("W keyed comment edit: status=%d body=%s", wEditAns.status, string(wEditAns.body))
 		}
+		recoveryAssertFirstAnswer(t, pool, recoveryFirstWrite{
+			Label: "w-reread-comment", Writer: "W", Method: http.MethodPatch, Path: wEditPath, Key: wEditKey,
+			Status: http.StatusOK, Answer: wEditAns, TE: wEditTE, Window: wEditWin,
+		}, recoveryCommentAnswerWant(t, pool, wLoneCRIssueKey, wEditText, false))
 		wLaterAns, _, _ := recoverySend(t, client, wProc.url(""), http.MethodPatch, wEditPath,
 			recoveryJSON(t, map[string]any{"body": "W seeded comment after later edit."}),
 			recoveryHeaders(in, false, "", idRefRecoveryPreferNone, "rec-w-edit-later"))
@@ -2170,10 +2833,16 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 		}
 
 		var hBaseIssue string
+		hObjectTitles := map[string]string{idRefRecoveryPreferNone: idRefRecoveryHObjectTitle, idRefRecoveryPreferRecip: idRefRecoveryHPreferredTitle}
 		for _, pref := range []string{idRefRecoveryPreferNone, idRefRecoveryPreferRecip} {
 			key := "rec-h-object-" + pref
-			title := "H written object " + pref
-			ans, _, _, issueKey := recoveryCreateIssue(t, client, hProc.url(""), in, idRefRecoveryProject, title, "", []string{"clean-" + pref}, key, pref, "rec-h-obj-"+pref)
+			title := hObjectTitles[pref]
+			eventsBefore := recoveryEventHead(t, pool)
+			ans, te, win, issueKey := recoveryCreateIssue(t, client, hProc.url(""), in, idRefRecoveryProject, title, "", []string{"clean-" + pref}, key, pref, "rec-h-obj-"+pref)
+			recoveryAssertFirstAnswer(t, pool, recoveryFirstWrite{
+				Label: "h-object-" + pref, Writer: "H", Method: http.MethodPost, Path: "/api/v1/issues", Key: key,
+				Status: http.StatusCreated, EventsBefore: eventsBefore, Answer: ans, TE: te, Window: win,
+			}, recoveryIssueAnswerWant(t, pool, "H", idRefRecoveryProject, title))
 			if hBaseIssue == "" {
 				hBaseIssue = issueKey
 			}
@@ -2185,7 +2854,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 				FirstPrefer:     pref,
 				Method:          http.MethodPost,
 				Path:            "/api/v1/issues",
-				Body:            recoveryJSON(t, map[string]any{"project": idRefRecoveryProject, "title": title, "spec": "# Recovery spec\n\nExercise seed.\n", "force": true, "labels": []string{"clean-" + pref}}),
+				Body:            recoveryIssueRequestBody(t, idRefRecoveryProject, title, "", []string{"clean-" + pref}),
 				Key:             key,
 				Login:           login,
 				ExpectBodyExact: true,
@@ -2282,13 +2951,19 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 		}
 
 		hUpPath := "/api/v1/issues/" + hBaseIssue + "/artifacts"
-		hUpBody := recoveryJSON(t, map[string]any{"name": "h-recovery-doc.md", "content": "# H recovery doc\n\nStored by H.\n"})
+		const hUpName = "h-recovery-doc.md"
+		hUpBody := recoveryJSON(t, map[string]any{"name": hUpName, "content": "# H recovery doc\n\nStored by H.\n"})
 		hUpKey := "rec-h-recovery-upload"
-		hUpAns, _, _ := recoverySend(t, client, hProc.url(""), http.MethodPost, hUpPath, hUpBody,
+		hUpEvents := recoveryEventHead(t, pool)
+		hUpAns, hUpTE, hUpWin := recoverySend(t, client, hProc.url(""), http.MethodPost, hUpPath, hUpBody,
 			recoveryHeaders(in, false, hUpKey, idRefRecoveryPreferNone, "rec-h-upload"))
 		if hUpAns.status != http.StatusCreated {
 			t.Fatalf("H seed upload: status=%d body=%s", hUpAns.status, string(hUpAns.body))
 		}
+		recoveryAssertFirstAnswer(t, pool, recoveryFirstWrite{
+			Label: "h-recovery-upload", Writer: "H", Method: http.MethodPost, Path: hUpPath, Key: hUpKey,
+			Status: http.StatusCreated, EventsBefore: hUpEvents, Answer: hUpAns, TE: hUpTE, Window: hUpWin,
+		}, recoveryUploadAnswerWant(t, pool, "H", hBaseIssue, hUpName))
 		hUpLogin := famKeyedKeyLogin(t, pool, hUpKey)
 		famKeyedRequireRecoveryNotNull(t, pool, "h-recovery-upload", hUpLogin, hUpKey)
 		hSeeds = append(hSeeds, recoverySeededKey{
@@ -2308,7 +2983,13 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 		})
 
 		hCmtKey := "rec-h-recovery-comment"
-		hCmtAns, _, _, hCmtID := recoveryCreateComment(t, client, hProc.url(""), in, hBaseIssue, "H comment initial.", hCmtKey, idRefRecoveryPreferNone, "rec-h-cmt")
+		const hCmtText, hEditText = "H comment initial.", "H comment keyed edit."
+		hCmtEvents := recoveryEventHead(t, pool)
+		hCmtAns, hCmtTE, hCmtWin, hCmtID := recoveryCreateComment(t, client, hProc.url(""), in, hBaseIssue, hCmtText, hCmtKey, idRefRecoveryPreferNone, "rec-h-cmt")
+		recoveryAssertFirstAnswer(t, pool, recoveryFirstWrite{
+			Label: "h-recovery-comment", Writer: "H", Method: http.MethodPost, Path: "/api/v1/issues/" + hBaseIssue + "/comments", Key: hCmtKey,
+			Status: http.StatusCreated, EventsBefore: hCmtEvents, Answer: hCmtAns, TE: hCmtTE, Window: hCmtWin,
+		}, recoveryCommentAnswerWant(t, pool, hBaseIssue, hCmtText, true))
 		hCmtLogin := famKeyedKeyLogin(t, pool, hCmtKey)
 		famKeyedRequireRecoveryNotNull(t, pool, "h-recovery-comment", hCmtLogin, hCmtKey)
 		hSeeds = append(hSeeds, recoverySeededKey{
@@ -2318,7 +2999,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 			FirstPrefer:      idRefRecoveryPreferNone,
 			Method:           http.MethodPost,
 			Path:             "/api/v1/issues/" + hBaseIssue + "/comments",
-			Body:             recoveryJSON(t, map[string]any{"body": "H comment initial."}),
+			Body:             recoveryJSON(t, map[string]any{"body": hCmtText}),
 			Key:              hCmtKey,
 			Login:            hCmtLogin,
 			UseHReference:    true,
@@ -2330,13 +3011,18 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 		})
 
 		hEditPath := "/api/v1/comments/" + hCmtID
-		hEditBody := recoveryJSON(t, map[string]any{"body": "H comment keyed edit."})
+		hEditBody := recoveryJSON(t, map[string]any{"body": hEditText})
 		hEditKey := "rec-h-reread-comment"
-		hEditAns, _, _ := recoverySend(t, client, hProc.url(""), http.MethodPatch, hEditPath, hEditBody,
+		hEditEvents := recoveryEventHead(t, pool)
+		hEditAns, hEditTE, hEditWin := recoverySend(t, client, hProc.url(""), http.MethodPatch, hEditPath, hEditBody,
 			recoveryHeaders(in, false, hEditKey, idRefRecoveryPreferNone, "rec-h-edit"))
 		if hEditAns.status != http.StatusOK {
 			t.Fatalf("H keyed comment edit: status=%d body=%s", hEditAns.status, string(hEditAns.body))
 		}
+		recoveryAssertFirstAnswer(t, pool, recoveryFirstWrite{
+			Label: "h-reread-comment", Writer: "H", Method: http.MethodPatch, Path: hEditPath, Key: hEditKey,
+			Status: http.StatusOK, EventsBefore: hEditEvents, Answer: hEditAns, TE: hEditTE, Window: hEditWin,
+		}, recoveryCommentAnswerWant(t, pool, hBaseIssue, hEditText, false))
 		hLaterAns, _, _ := recoverySend(t, client, hProc.url(""), http.MethodPatch, hEditPath,
 			recoveryJSON(t, map[string]any{"body": "H comment after later edit."}),
 			recoveryHeaders(in, false, "", idRefRecoveryPreferNone, "rec-h-edit-later"))
@@ -2461,15 +3147,20 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 
 	t.Run("phase-4-fresh-on-recovery", func(t *testing.T) {
 		freshObjKey := "rec-r-fresh-object"
+		freshEvents := recoveryEventHead(t, pool)
 		before := recoveryCountTables(t, pool)
-		freshObjAns, _, freshObjWin, freshIssueKey := recoveryCreateIssue(t, client, in.URL, in, idRefRecoveryProject, "R fresh object", "", []string{"plain-r"}, freshObjKey, idRefRecoveryPreferNone, "rec-r-fresh-obj")
+		freshObjAns, freshObjTE, freshObjWin, freshIssueKey := recoveryCreateIssue(t, client, in.URL, in, idRefRecoveryProject, idRefRecoveryRFreshTitle, "", []string{"plain-r"}, freshObjKey, idRefRecoveryPreferNone, "rec-r-fresh-obj")
 		after := recoveryCountTables(t, pool)
 		if after["issues"] != before["issues"]+1 || after["request_keys"] != before["request_keys"]+1 {
 			t.Fatalf("fresh object write counts unexpected: before=%v after=%v", before, after)
 		}
+		recoveryAssertFirstAnswer(t, pool, recoveryFirstWrite{
+			Label: "r-fresh-object", Writer: in.targetLabel(), Method: http.MethodPost, Path: "/api/v1/issues", Key: freshObjKey,
+			Status: http.StatusCreated, EventsBefore: freshEvents, Answer: freshObjAns, TE: freshObjTE, Window: freshObjWin,
+		}, recoveryIssueAnswerWant(t, pool, in.targetLabel(), idRefRecoveryProject, idRefRecoveryRFreshTitle))
 		freshObjLogin := famKeyedKeyLogin(t, pool, freshObjKey)
 		freshObjStored := recoveryReadStoredKey(t, pool, freshObjLogin, freshObjKey)
-		freshObjBody := recoveryJSON(t, map[string]any{"project": idRefRecoveryProject, "title": "R fresh object", "spec": "# Recovery spec\n\nExercise seed.\n", "force": true, "labels": []string{"plain-r"}})
+		freshObjBody := recoveryIssueRequestBody(t, idRefRecoveryProject, idRefRecoveryRFreshTitle, "", []string{"plain-r"})
 		recordExchange(recoveryRequestRecord{
 			Label: "r-fresh-object/write", Phase: "fresh-write", Method: http.MethodPost, Path: "/api/v1/issues",
 			IdempotencyKey: freshObjKey, PreferMode: idRefRecoveryPreferNone, Status: freshObjAns.status, BodyLen: len(freshObjAns.body),
@@ -2646,12 +3337,17 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 			_, offset := recoveryReadLogLines(t, rLogPath, 0)
 			ua := "rec-r-fresh-lone-cr-warn"
 			warnKey := "rec-r-fresh-lone-cr"
+			warnEvents := recoveryEventHead(t, pool)
 			bCnt := recoveryCountTables(t, pool)
-			ans, _, win, createdKey := recoveryCreateIssue(t, client, in.URL, in, idRefRecoveryProject, "R fresh lone-CR warning write", "", []string{rLoneCRLabel}, warnKey, idRefRecoveryPreferNone, ua)
+			ans, te, win, createdKey := recoveryCreateIssue(t, client, in.URL, in, idRefRecoveryProject, idRefRecoveryRLoneCRTitle, "", []string{rLoneCRLabel}, warnKey, idRefRecoveryPreferNone, ua)
 			aCnt := recoveryCountTables(t, pool)
 			if aCnt["issues"] != bCnt["issues"]+1 || aCnt["request_keys"] != bCnt["request_keys"]+1 {
 				t.Fatalf("fresh lone-CR write counts unexpected: before=%v after=%v", bCnt, aCnt)
 			}
+			recoveryAssertFirstAnswer(t, pool, recoveryFirstWrite{
+				Label: "r-fresh-lone-cr", Writer: in.targetLabel(), Method: http.MethodPost, Path: "/api/v1/issues", Key: warnKey,
+				Status: http.StatusCreated, EventsBefore: warnEvents, Answer: ans, TE: te, Window: win,
+			}, recoveryIssueAnswerWant(t, pool, in.targetLabel(), idRefRecoveryProject, idRefRecoveryRLoneCRTitle))
 			var storedLabels []string
 			if err := pool.QueryRow(context.Background(), `SELECT labels FROM issues WHERE key = $1`, createdKey).Scan(&storedLabels); err != nil {
 				t.Fatalf("read R stored lone-CR label: %v", err)
@@ -2677,7 +3373,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 			if len(leaks) > 0 {
 				t.Errorf("R warning log leaked lone-CR identifier: %s", formatLeakFindingsSummary(leaks))
 			}
-			reqBody := recoveryJSON(t, map[string]any{"project": idRefRecoveryProject, "title": "R fresh lone-CR warning write", "spec": "# Recovery spec\n\nExercise seed.\n", "force": true, "labels": []string{rLoneCRLabel}})
+			reqBody := recoveryIssueRequestBody(t, idRefRecoveryProject, idRefRecoveryRLoneCRTitle, "", []string{rLoneCRLabel})
 			recordExchange(recoveryRequestRecord{
 				Label: "r-fresh-lone-cr-write", Phase: "warning-only-acceptance", Method: http.MethodPost, Path: "/api/v1/issues",
 				IdempotencyKey: warnKey, PreferMode: idRefRecoveryPreferNone, Status: ans.status, BodyLen: len(ans.body),
@@ -2704,7 +3400,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 					bCnt := resumeBefore.Counts
 					resumeAfter := recoveryEventHead(t, pool)
 					resHdr := recoveryHeaders(in, seed.UseAgentToken, seed.Key, idRefRecoveryPreferNone, "rec-r-resume-"+seed.ID)
-					resAns, _, resWin := recoverySend(t, client, in.URL, seed.Method, seed.Path, seed.Body, resHdr)
+					resAns, resTE, resWin := recoverySend(t, client, in.URL, seed.Method, seed.Path, seed.Body, resHdr)
 					resumeAfterState := recoveryCaptureEffects(t, dbStack, "after "+seed.ID+"/resume")
 					aCnt := resumeAfterState.Counts
 					for rowKey, old := range resumeBefore.Snap.Rows["request_key_steps"].Rows {
@@ -2720,6 +3416,9 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 					}
 					if resAns.status != http.StatusOK {
 						t.Fatalf("%s resume on %s: status=%d body=%s", seed.ID, in.targetLabel(), resAns.status, string(resAns.body))
+					}
+					if res, err := recoveryCheckRunAnswerHeaders(in.targetLabel(), seed.Method, seed.Path, seed.Key, http.StatusOK, resAns, resTE, resWin); err != nil || !res.Equal {
+						t.Errorf("%s resumed answer status or headers: err=%v differences=%v", seed.ID, err, res.Differences)
 					}
 					if resAns.header.Get(contracts.IdempotencyReplayedHeader) != "" {
 						t.Errorf("%s resumed run unexpectedly set %s=%q", seed.ID, contracts.IdempotencyReplayedHeader, resAns.header.Get(contracts.IdempotencyReplayedHeader))
