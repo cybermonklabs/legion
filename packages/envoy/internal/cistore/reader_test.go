@@ -51,17 +51,6 @@ func (r *readerRig) reader(opts ...cistore.ReaderOption) *cistore.Reader {
 	return reader
 }
 
-// writerWith opens another writer of the bucket with opts, as Dispatch's CI reconcile opens one
-// with its rename pairs' aliases (cistore.WithWriterAliases).
-func (r *readerRig) writerWith(opts ...cistore.WriterOption) *cistore.Writer {
-	r.t.Helper()
-	writer, err := cistore.OpenWriter(r.conn, writerJS(r.t, r.conn), logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")), opts...)
-	if err != nil {
-		r.t.Fatalf("open the writer: %v", err)
-	}
-	return writer
-}
-
 // readerHead is one pull request head a row writes and reads, under the owner and repository its
 // record is keyed by.
 type readerHead struct {
@@ -156,10 +145,11 @@ func (r *readerRig) settle(h readerHead) {
 	if err := json.Unmarshal(entry.Value(), &st); err != nil {
 		r.t.Fatalf("decode %s: %v", h.key(), err)
 	}
-	if _, claimed, err := r.store.ClaimSettlement(h.key(), st.Hash(), st.Generation, time.Now().UnixMilli(), 0); err != nil || !claimed {
-		r.t.Fatalf("claim the settlement of %s: claimed %t (%v)", h.key(), claimed, err)
+	claimed, ok, err := r.store.ClaimSettlement(h.key(), st.Hash(), st.Generation, time.Now().UnixMilli(), 0)
+	if err != nil || !ok {
+		r.t.Fatalf("claim the settlement of %s: claimed %t (%v)", h.key(), ok, err)
 	}
-	if marked, err := r.store.MarkSettled(h.key(), st.Generation); err != nil || !marked {
+	if marked, err := r.store.MarkSettled(h.key(), claimed); err != nil || !marked {
 		r.t.Fatalf("mark %s settled: marked %t (%v)", h.key(), marked, err)
 	}
 }
@@ -198,7 +188,7 @@ var spellings = [][2]string{{"acme", "widgets"}, {"Acme", "Widgets"}}
 // under the lower-cased name it answers absent.
 func TestAReaderFindsARecordUnderGitHubsCaseWithoutCallingGitHub(t *testing.T) {
 	r := newReaderRig(t)
-	settler, window := r.reader(cistore.WithSettlerLookup(nil)), r.reader()
+	settler, window := r.reader(cistore.WithSettlerLookup()), r.reader()
 	upper := func(number string) readerHead { return readerHead{"Acme", "Widgets", number} }
 	lower := func(number string) readerHead { return readerHead{"acme", "widgets", number} }
 	for _, row := range []struct {
@@ -279,7 +269,7 @@ func TestAReaderFindsARecordUnderGitHubsCaseWithoutCallingGitHub(t *testing.T) {
 // main, which has no ErrRecordOverflowed and answers one error for all three.
 func TestAReaderTellsAnOverflowedRecordFromOneOfAnotherHead(t *testing.T) {
 	r := newReaderRig(t)
-	settler := r.reader(cistore.WithSettlerLookup(nil))
+	settler := r.reader(cistore.WithSettlerLookup())
 	upper := func(number string) readerHead { return readerHead{"Acme", "Widgets", number} }
 	lower := func(number string) readerHead { return readerHead{"acme", "widgets", number} }
 
@@ -343,7 +333,7 @@ func TestAReaderTellsAnOverflowedRecordFromOneOfAnotherHead(t *testing.T) {
 // alone and Carriage holds no time, and the writer has neither HasRecord nor MaxAge.
 func TestCarriesHeadAndSettlerUseLatestCreatedAcrossSpellings(t *testing.T) {
 	r := newReaderRig(t)
-	settler := r.reader(cistore.WithSettlerLookup(nil))
+	settler := r.reader(cistore.WithSettlerLookup())
 	upper := func(number string) readerHead { return readerHead{"Acme", "Widgets", number} }
 	lower := func(number string) readerHead { return readerHead{"acme", "widgets", number} }
 	if maxAge, err := r.writer.MaxAge(); err != nil || maxAge != time.Hour {
@@ -411,49 +401,6 @@ func TestCarriesHeadAndSettlerUseLatestCreatedAcrossSpellings(t *testing.T) {
 	}
 }
 
-// aliasesOf answers each other name of a repository under pairs, each an old name and its new
-// name in lower case, as refs.Renames.RepoAliases answers them: the old name of the pair whose new
-// name is asked, and the new name of the pair whose old name is, compared without case.
-func aliasesOf(pairs map[string]string) func(owner, repo string) []string {
-	return func(owner, repo string) []string {
-		var names []string
-		for from, to := range pairs {
-			switch strings.ToLower(owner + "/" + repo) {
-			case to:
-				names = append(names, from)
-			case from:
-				names = append(names, to)
-			}
-		}
-		return names
-	}
-}
-
-// A settler's reader finds a head's record stored under a repository's name from before a rename,
-// through the aliases it was opened with (WithSettlerLookup), as refs.Renames.RepoAliases answers
-// them: k3's success under acme/widgets alone, asked as acme/tools in either case, and a dotted
-// name, Acme/old.repo, asked as acme/new.repo. A reader with no aliases, and the merge window's
-// reader, find neither. It fails at main, which has no WithSettlerLookup.
-func TestAReaderFindsARecordUnderARenamedRepositorysOldName(t *testing.T) {
-	r := newReaderRig(t)
-	aliases := aliasesOf(map[string]string{"acme/widgets": "acme/tools", "acme/old.repo": "acme/new.repo"})
-	renamed, unaliased, window := r.reader(cistore.WithSettlerLookup(aliases)), r.reader(cistore.WithSettlerLookup(nil)), r.reader()
-	r.webhook(readerHead{"acme", "widgets", "100"}.run("k3", 7, "completed", "success", "2026-12-01T09:00:00Z"))
-	r.webhook(readerHead{"Acme", "old.repo", "101"}.run("k3", 8, "completed", "success", "2026-12-01T09:00:00Z"))
-	for _, asked := range []readerHead{{"acme", "tools", "100"}, {"Acme", "Tools", "100"}, {"acme", "new.repo", "101"}} {
-		st, held, err := r.head(renamed, asked.owner, asked.repo, asked)
-		if err != nil || !held || !strings.Contains(runOf(st, "k3"), "completed/success") {
-			t.Fatalf("the reader with aliases asked under %s/%s#%s answered %s, held %t (%v), want the success under the old name",
-				asked.owner, asked.repo, asked.number, runOf(st, "k3"), held, err)
-		}
-		for name, other := range map[string]*cistore.Reader{"the reader with no aliases": unaliased, "the merge window's reader": window} {
-			if _, held, err := r.head(other, asked.owner, asked.repo, asked); held || err != nil {
-				t.Fatalf("%s asked under %s/%s#%s answered held %t (%v), want absent", name, asked.owner, asked.repo, asked.number, held, err)
-			}
-		}
-	}
-}
-
 // A marked record of a finished run beside an unmarked record of a newer run of the same check
 // still running, under the other spelling of the repository's name that differs in case alone, as
 // a read written under that spelling leaves them, no longer carries the head (CarriesHead): the
@@ -467,7 +414,7 @@ func TestAReaderFindsARecordUnderARenamedRepositorysOldName(t *testing.T) {
 // fold, which carries the head while the folded run still runs.
 func TestCarriesHeadLeavesAHeadUncarriedWhileItsFoldedRunRunsInARecordNoListenerReads(t *testing.T) {
 	r := newReaderRig(t)
-	settler := r.reader(cistore.WithSettlerLookup(nil))
+	settler := r.reader(cistore.WithSettlerLookup())
 	upper := func(number string) readerHead { return readerHead{"Acme", "Widgets", number} }
 	lower := func(number string) readerHead { return readerHead{"acme", "widgets", number} }
 
@@ -507,97 +454,6 @@ func TestCarriesHeadLeavesAHeadUncarriedWhileItsFoldedRunRunsInARecordNoListener
 		if carriage, err := r.writer.CarriesHead(asked[0], asked[1], "121", upper("121").sha()); err != nil || !carriage.Carried || !carriage.Created.Equal(waitingPut) {
 			t.Fatalf("CarriesHead under %s/%s while the newer run runs in a marked record = %+v (%v), want carried at that record's put, %s",
 				asked[0], asked[1], carriage, err, waitingPut)
-		}
-	}
-}
-
-// A writer given a rename pair's aliases (WithWriterAliases), as refs.Renames.RepoAliases answers
-// them, folds the head's records under the repository's old name beside those under the name
-// asked, as the settler's reader opened with those aliases does: a
-// marked record of a finished run under acme/tools beside an unmarked record of a newer run still
-// running under acme/widgets, its name before the rename, no longer carries the head, asked under
-// acme/tools in either case, until a read writes the newer run completed into the old name's
-// record, after which the head is carried at the marked record's put. A writer with no aliases
-// folds the spellings of the name asked alone and carries the head throughout. A record under the
-// old name alone never carries the head and never says it overflowed: neither a marked record of a
-// finished run, which the settler's reader holds, nor an overflowed record, which that reader
-// answers as an overflow; and HasRecord, which reads the name asked alone, finds no record of
-// either head. A marked waiting record under an alias can keep an existing case-domain carrier,
-// but its later put never replaces that carrier's Created. The controls are a writer that ignores
-// alias eligibility, and one that counts aliases as carriers too, which carries both alias-only
-// heads and says the second overflowed.
-func TestAWriterUsesAliasesForEffectiveWaitWithoutMakingThemCarriers(t *testing.T) {
-	r := newReaderRig(t)
-	aliases := aliasesOf(map[string]string{"acme/widgets": "acme/tools"})
-	renamed, settler := r.writerWith(cistore.WithWriterAliases(aliases)), r.reader(cistore.WithSettlerLookup(aliases))
-	current := func(number string) readerHead { return readerHead{"Acme", "Tools", number} }
-	old := func(number string) readerHead { return readerHead{"acme", "widgets", number} }
-	asked := [][2]string{{"acme", "tools"}, {"Acme", "Tools"}}
-
-	r.webhook(current("130").run("build", 7, "completed", "success", "2026-12-01T09:00:00Z"))
-	_, carrierPut := r.stored(current("130"))
-	r.read(old("130").run("build", 8, "in_progress", "", "2026-12-01T09:05:00Z"))
-	for _, name := range asked {
-		if st, held, err := r.head(settler, name[0], name[1], current("130")); err != nil || !held || runOf(st, "build") != "run 8 in_progress/" {
-			t.Fatalf("the settler's reader with the aliases under %s/%s answered %s, held %t (%v), want the newer run still running",
-				name[0], name[1], runOf(st, "build"), held, err)
-		}
-		if carriage, err := renamed.CarriesHead(name[0], name[1], "130", current("130").sha()); err != nil || carriage != (cistore.Carriage{}) {
-			t.Fatalf("the writer with the aliases under %s/%s while the newer run runs under the old name = %+v (%v), want nothing carried, no time and no overflow",
-				name[0], name[1], carriage, err)
-		}
-		if carriage, err := r.writer.CarriesHead(name[0], name[1], "130", current("130").sha()); err != nil || !carriage.Carried || !carriage.Created.Equal(carrierPut) {
-			t.Fatalf("the writer with no aliases under %s/%s = %+v (%v), want carried at the marked record's put, %s: it reads no old name",
-				name[0], name[1], carriage, err, carrierPut)
-		}
-	}
-	r.read(old("130").run("build", 8, "completed", "success", "2026-12-01T09:10:00Z"))
-	if _, completedPut := r.stored(old("130")); !completedPut.After(carrierPut) {
-		t.Fatalf("the read of the completed run was put at %s, not after the marked record's put at %s", completedPut, carrierPut)
-	}
-	for _, name := range asked {
-		if carriage, err := renamed.CarriesHead(name[0], name[1], "130", current("130").sha()); err != nil || !carriage.Carried || carriage.Overflowed || !carriage.Created.Equal(carrierPut) {
-			t.Fatalf("the writer with the aliases under %s/%s once the newer run completed = %+v (%v), want carried at the marked record's put, %s",
-				name[0], name[1], carriage, err, carrierPut)
-		}
-	}
-
-	r.webhook(old("131").run("build", 7, "completed", "success", "2026-12-01T09:00:00Z"))
-	r.overflow(old("132"))
-	for _, name := range asked {
-		if st, held, err := r.head(settler, name[0], name[1], current("131")); err != nil || !held || runOf(st, "build") != "run 7 completed/success" {
-			t.Fatalf("the settler's reader with the aliases under %s/%s answered %s, held %t (%v), want the old name's finished run",
-				name[0], name[1], runOf(st, "build"), held, err)
-		}
-		if _, held, err := r.head(settler, name[0], name[1], current("132")); held || !errors.Is(err, cistore.ErrRecordOverflowed) {
-			t.Fatalf("the settler's reader with the aliases under %s/%s answered held %t (%v), want the old name's overflow", name[0], name[1], held, err)
-		}
-		for _, number := range []string{"131", "132"} {
-			if carriage, err := renamed.CarriesHead(name[0], name[1], number, current(number).sha()); err != nil || carriage != (cistore.Carriage{}) {
-				t.Fatalf("the writer with the aliases under %s/%s#%s, whose records are under the old name alone, = %+v (%v), want nothing carried, no time and no overflow",
-					name[0], name[1], number, carriage, err)
-			}
-			if exists, _, err := renamed.HasRecord(testnats.Context(t), name[0], name[1], number, current(number).sha()); err != nil || exists {
-				t.Fatalf("HasRecord under %s/%s#%s = %t (%v), want no record under the name asked", name[0], name[1], number, exists, err)
-			}
-		}
-	}
-
-	r.webhook(current("133").run("build", 7, "completed", "success", "2026-12-01T09:00:00Z"))
-	_, eligibleCarrierPut := r.stored(current("133"))
-	r.read(readerHead{"acme", "tools", "133"}.run("build", 8, "in_progress", "", "2026-12-01T09:05:00Z"))
-	r.webhook(old("133").run("build", 8, "in_progress", "", "2026-12-01T09:05:00Z"))
-	_, aliasPut := r.stored(old("133"))
-	if !aliasPut.After(eligibleCarrierPut) {
-		t.Fatalf("the marked alias was put at %s, not after the case-domain carrier at %s", aliasPut, eligibleCarrierPut)
-	}
-	for _, name := range asked {
-		if carriage, err := r.writer.CarriesHead(name[0], name[1], "133", current("133").sha()); err != nil || carriage != (cistore.Carriage{}) {
-			t.Fatalf("the writer without aliases under %s/%s = %+v (%v), want uncarried: its running record is unmarked", name[0], name[1], carriage, err)
-		}
-		if carriage, err := renamed.CarriesHead(name[0], name[1], "133", current("133").sha()); err != nil || !carriage.Carried || carriage.Overflowed || !carriage.Created.Equal(eligibleCarrierPut) {
-			t.Fatalf("the writer with aliases under %s/%s = %+v (%v), want carried at the case-domain carrier's put, %s: the marked alias supplies eligibility only",
-				name[0], name[1], carriage, err, eligibleCarrierPut)
 		}
 	}
 }

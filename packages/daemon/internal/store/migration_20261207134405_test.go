@@ -17,13 +17,16 @@ const phaseVerdictGoneVersion = 20261207134405
 const phaseVerdictGoneRelease = "the release whose record keeps no verdict of the tester's"
 
 // 20261207134405 keeps phases.verdict, gives it the empty string as a default, and adds
-// phases.states_serial at 0 on every row the release before wrote. The way back its header gives
-// (migrations.WayBack), run as an operator runs it through psql, empties tester verdicts, reopens
-// each tester whose completion stands while its issue is in testing (the next test holds which),
-// drops states_serial, strips the new testing fields and translates step_verdict for the earlier
-// decoder, keeps deployment roles' results, and deletes the migration's row. The earlier
-// release's write naming a verdict still takes, and
-// the roll-forward's Migrate then applies the migration again, and only it.
+// phases.states_serial at 0 on every row the release before wrote. It moves the verdict of a
+// phase-finished notice of the phase step that the release before queued, a role of the
+// deployment's pass or fail, to step_verdict, and strips the tester's: without the move the
+// checker's notice loses its fail, and without the strip the tester's keeps the key. The way back
+// its header gives (migrations.WayBack), run as an operator runs it through psql, empties tester
+// verdicts, reopens each tester whose completion stands while its issue is in testing (the next
+// test holds which), drops states_serial, strips the new testing fields and translates
+// step_verdict for the earlier decoder, keeps deployment roles' results, and deletes the
+// migration's row. The earlier release's write naming a verdict still takes, and the
+// roll-forward's Migrate then applies the migration again, and only it.
 func TestThePhaseVerdictGoneMigrationAndItsWayBack(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -40,8 +43,20 @@ func TestThePhaseVerdictGoneMigrationAndItsWayBack(t *testing.T) {
 	// The release before's write of a tester's row names the verdict.
 	exec(`insert into phases (issue, role, claim, handoff_commit, rounds, verdict, summary)
 		values ('ACME-1', 'tester', 'tester-claim', 'head', 0, 'pass', 'tested')`)
+	// The release before queued its phase-finished notices naming a verdict: the tester's, and a role
+	// of the deployment's of its step.
+	exec(`insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
+		('notice', 'ACME-1', '{"kind": "phase-finished", "role": "tester", "phase": "testing", "verdict": "fail"}', 0, now(), ''),
+		('notice', 'ACME-1', '{"kind": "phase-finished", "role": "checker", "phase": "step", "verdict": "fail"}', 0, now(), '')`)
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate through the phase verdict's removal: %v", err)
+	}
+	const notices = `select payload::text from outbox where kind = 'notice' order by id`
+	if got, want := rowsAsText(t, store, notices), []string{
+		`{"kind": "phase-finished", "role": "tester", "phase": "testing"}`,
+		`{"kind": "phase-finished", "role": "checker", "phase": "step", "step_verdict": "fail"}`,
+	}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the queued notices after the migration = %v, want %v: the tester's verdict stripped and the step's moved to step_verdict", got, want)
 	}
 	const columns = `select column_name::text from information_schema.columns where table_schema = current_schema()
 		and table_name = 'phases' and column_name in ('verdict', 'states_serial') order by column_name`
@@ -71,7 +86,6 @@ func TestThePhaseVerdictGoneMigrationAndItsWayBack(t *testing.T) {
 		('notice', 'ACME-1', '{"kind": "phase-finished", "role": "tester", "phase": "testing", "reason": "the move waits for k1", "head": "h1", "waits_for": "checks", "waiting": ["k1"]}', 0, now(), ''),
 		('notice', 'ACME-1', '{"kind": "held", "role": "tester", "reason": "escalated"}', 0, now(), ''),
 		('notice', 'ACME-1', '{"kind": "phase-finished", "role": "checker", "phase": "step", "step_verdict": "pass"}', 0, now(), '')`)
-	const notices = `select payload::text from outbox where kind = 'notice' order by id`
 
 	exec(wayBackOf(t, phaseVerdictGoneVersion, phaseVerdictGoneRelease))
 	if got, want := rowsAsText(t, store, columns), []string{"verdict"}; !reflect.DeepEqual(got, want) {
@@ -81,6 +95,8 @@ func TestThePhaseVerdictGoneMigrationAndItsWayBack(t *testing.T) {
 		t.Fatalf("the phase rows after the way back = %v, want %v: only the tester's verdict emptied", got, want)
 	}
 	if got, want := rowsAsText(t, store, notices), []string{
+		`{"kind": "phase-finished", "role": "tester", "phase": "testing"}`,
+		`{"kind": "phase-finished", "role": "checker", "phase": "step", "verdict": "fail"}`,
 		`{"kind": "phase-finished", "role": "tester", "phase": "testing", "reason": "k2 does not pass"}`,
 		`{"kind": "phase-finished", "role": "tester", "phase": "testing", "reason": "the move waits for k1"}`,
 		`{"kind": "held", "role": "tester", "reason": "escalated"}`,

@@ -990,6 +990,51 @@ Three inputs work otherwise:
   Until the rename, `natsUrl` names the old, offline node, so the hub's clients reconnect only
   after it, to the new VM's empty stream.
 
+A hub that comes up on a new, empty data disk (a new `hostname` or `zone` above) holds no key-value
+bucket, and no listener creates one ([the module README](../README.md#envoy-infra-buckets)).
+Every listener that reaches it answers 503 to each write and names the missing buckets on
+`/healthz` until the operator creates them: a running one as 200 `degraded`, and one that starts
+meanwhile as 503 `waiting`, since its start serves no route, so its health check fails.
+
+The steps below are for a `gcp:NatsHub` that its clients still use. A deployment that has moved
+its clients to [the clustered hub](#the-clustered-hub-gcpclusterednatshub) creates a missing bucket
+on that hub, as [the module README](../README.md#envoy-infra-buckets) says, and runs none of these
+steps against its former VM.
+
+The normal `envoy-infra buckets create` connects as a user of the hub's `users` whose
+`permissions` grant the command's subjects (`buckets.Grant`, which
+[the module README](../README.md#envoy-infra-buckets) lists), with that user's seed in
+`NATS_NKEY_SEED_FILE`. A create that makes a bucket first takes a writer proof, and refuses while
+the proof finds any listener running, the hub's own included. The proof is best effort: it covers
+only the clusters and machines its inventory names, recognizes writers by container or process
+name, and does not prevent a listener from starting after it.
+It reads the VM's processes through `--host`, over ssh or the program `--ssh` names.
+A machine it cannot reach blocks the run. So:
+
+1. Before `pulumi up`, stop every listener and envoy-dispatch that reaches the hub.
+2. `pulumi up`. The new VM starts its own listener with the VM (`envoy-listener.service`), which
+   waits for its buckets; stop it on the VM: `sudo systemctl stop envoy-listener.service`.
+3. Confirm on each host that its listener has ended, then run `envoy-infra buckets create --nats
+   nats://<h>.<tailnetDnsName>:4222` with that user's seed and the inventory of every writer
+   (`--host` for each machine, the hub's VM included). Its check is best effort; your stop in
+   steps 1 and 2 is what it confirms.
+4. Start the hub's listener (`sudo systemctl start envoy-listener.service`), then every other.
+
+A first deployment of a hub is the same from step 2: its VM's listener starts with the VM and
+creates the `ENVOY_NOTIFICATIONS` stream at its first connect, so run `create` without
+`--first-deployment`. A replacement that keeps the disk (`recreate-instances`, a new template)
+keeps every bucket, and needs none of this.
+
+An operator who holds no such user's seed creates each missing bucket with
+`envoy-infra buckets create --break-glass` instead, until the auth service's cutover gives the
+operator an identity the auth service admits
+([the module README](../README.md#until-the-cutover-create---break-glass) has the command). It
+runs as the NATS user of a listener of the same hub, with one `--bucket` for each missing bucket.
+Read that user's seed for that run alone, through a pipe, and never write it to disk. It creates
+only buckets the hub reports missing, takes no writer proof and needs no listener stopped: run it
+after `pulumi up`, with none of the stops and starts in steps 1, 2 and 4. The pull request that
+removes the listener users' create grant at the cutover deletes the flag and this paragraph.
+
 ## What a first Google Cloud deployment proves
 
 The unit tests run the hub under Pulumi's mocks, check its cloud-config against the golden, and
@@ -1181,6 +1226,41 @@ Tailscale Service `envoy-hub` or by setting `machineId`: the listener's user is 
 VM rendered, with `ListenerPermissions(envoy-hub)`, and its durable is the VM listener's
 `listener-envoy-hub`, so a durable restored with the streams is the one the new listener binds.
 The hub runs one listener, in a pod of its own, as that machine id.
+
+A move that restores the VM hub's streams into the clustered hub (`nats stream restore`) restores
+each key-value bucket from its snapshot, a bucket created again, so every writer of the buckets
+must have ended first: a write the old hub acknowledged after the snapshot is in no restored bucket
+(the module README's [`envoy-infra buckets`](../README.md#envoy-infra-buckets)).
+Before you stop any writer, hold a credential the destination clustered hub accepts for each stream
+you restore:
+
+- for the copied buckets, a user granted `buckets.Grant`. That grant holds each copied bucket's
+  restore subjects, `$JS.API.STREAM.RESTORE.KV_<bucket>` and `$JS.SNAPSHOT.RESTORE.KV_<bucket>.*`,
+  and no other stream's.
+- for `ENVOY_NOTIFICATIONS`, and for each other stream you restore, a user granted that stream's
+  restore and upload subjects, `$JS.API.STREAM.RESTORE.<stream>` and
+  `$JS.SNAPSHOT.RESTORE.<stream>.*`, and the inbox its restore's replies take.
+
+Hold also a complete inventory of every place a writer of either hub runs. Do not start without
+all of them. `create --break-glass` cannot replace `check` or a restore credential. In this order:
+
+1. Stop every listener and envoy-dispatch that reaches either hub, the clustered hub's own listener
+   included (scale it to 0), and confirm on each host that it has ended.
+2. Run `envoy-infra buckets check` against the destination clustered hub as the buckets user, with
+   the complete inventory.
+   It must pass.
+3. Restore each copied bucket's stream as the buckets user, with
+   `--inbox-prefix=_INBOX_envoy_buckets`.
+4. Restore `ENVOY_NOTIFICATIONS`, and each other stream you move, under the credential granted that
+   stream's restore subjects.
+5. While every writer is still at zero, run `envoy-infra buckets create` against the same hub as
+   the buckets user, with the same inventory: it creates any copied bucket the restore did not
+   bring, and leaves the others.
+6. Start them.
+
+Nothing holds the state `check` found through the restores: a writer that starts between steps 2
+and 6 gets past it, the "unheld restore" the command warns of on every run, until
+the coming server-side hold lands, which leaves no writer but the operator a connection.
 
 The rendered `auth.conf` is a key of the chart's ConfigMap `<n>-config`, beside `nats.conf`, which
 includes it; like the VM's metadata, the ConfigMap holds it in the clear, public keys only.
@@ -1881,9 +1961,10 @@ hub, which every pod shares, neither takes the one pod out of the Service nor re
 30 seconds of no answer at all takes the pod out of the Service (readiness, every 10 seconds, 3
 failures allowed), and a minute of it restarts the container (liveness, every 10 seconds, 6
 failures allowed). No probe reads `/healthz`, whose status does not say whether `/v1` serves: the
-listener answers it 200 `starting` from its first answer, before its `/v1` opens, or, with
-`ENVOY_CONSUMER_NAMES=fresh`, `503` `not_ready` while the selection bucket refuses every consumer
-call (`startingSelectionHealth` in `cmd/listener`).
+listener answers it `503` `waiting`, naming the bucket in `missing_buckets`, while its start waits
+for a required copied bucket; otherwise 200 `starting` from its first answer, before its `/v1`
+opens, or, with `ENVOY_CONSUMER_NAMES=fresh`, `503` `not_ready` while the selection bucket refuses
+every consumer call (`startingSelectionHealth` in `cmd/listener`).
 The PodDisruptionBudget `<n>-listener` allows one unavailable pod, so a node drain or an
 Autopilot upgrade moves the pod rather than stalling on it. The pod-down alert below names this
 pod and its container.
@@ -1944,13 +2025,37 @@ count by (stream_name) (
 ```
 
 A stream matches when a server holding a copy is down, when a copy is behind, or when the stream
-keeps fewer than three copies. With `natsReplicas: 3` every stream and bucket the listener creates
-keeps three; a stream another client creates with fewer always matches, so scope the query with a
+keeps fewer than three copies. With `natsReplicas: 3` the stream the listener creates keeps three,
+and so does every bucket `envoy-infra buckets` creates at `ENVOY_NATS_REPLICAS=3`; a stream
+another client creates with fewer always matches, so scope the query with a
 `stream_name` matcher, such as `{stream_name=~"ENVOY_NOTIFICATIONS|KV_.+"}` on both selectors,
 when the hub holds any. Each exporter scrapes its own server at its own moment, so under steady
 writes one copy can trail another by a few messages in a single scrape: give the alert a `for`
 duration longer than a few scrapes. A stream whose every server is down has no series at all,
 which the pod-down alert covers.
+
+A key-value bucket a listener copies that is missing has no series either, while the pods serve:
+no listener creates one, so every write that needs it answers 503 until
+the operator recreates it ([`envoy-infra buckets`](../README.md#envoy-infra-buckets), with
+`--break-glass` until the auth service's cutover, as
+[its runbook line](../README.md#until-the-cutover-create---break-glass) says).
+Alert on each bucket's absence, with a `for` of a few scrapes and the pod-down alert's silence
+while a pod is down:
+
+```promql
+absent(nats_stream_last_seq{stream_name="KV_envoy_interests"})
+  or absent(nats_stream_last_seq{stream_name="KV_envoy_roles"})
+  or absent(nats_stream_last_seq{stream_name="KV_envoy_sessions"})
+  or absent(nats_stream_last_seq{stream_name="KV_envoy_known_sessions"})
+  or absent(nats_stream_last_seq{stream_name="KV_envoy_ci_state"})
+```
+
+The listener says the same in its own log, the ERROR `listener KV bucket is missing` naming the
+bucket every 30 seconds until a read confirms it is back (for `envoy_known_sessions`, which a
+listener serves without, one WARN instead), and in its `envoy_kv_buckets_missing`
+gauge; the AWS listener's `bucket-missing` alarm pages on that line
+([the module README](../README.md#the-aws-components)). This module renders no alerting policy for
+Google Cloud: the deployment repository's companion change installs this query for its hubs.
 
 A pod that is down, a hub pod (`<n>-0` to `<n>-2`, container `nats`), a tailnet host
 (`<n>-tailnet-…`, container `tailscale`) or the session listener (`<n>-listener-…`, container

@@ -427,7 +427,8 @@ func onlyReviewerStart(t *testing.T, pool *pgxpool.Pool) record.SuperviseRequest
 // its task (namingTheReviewRound; decidedAtHeadOne and
 // TestALaterRoundNamesTheCommitOfTheReviewersNewestDecidingReview read that it does). The first
 // round of a generation has no earlier review, and its task names no commit; round 2 starts on an
-// entry of its own; and no task of another role names a commit.
+// entry of its own; and no task of another of Legion's roles names a commit (a review step of a
+// role of the deployment or of the plan names its own commit).
 func TestALaterReviewRoundIsToldTheCommitTheReviewBeforeItRead(t *testing.T) {
 	t.Parallel()
 	pool, _, apply := reviewRoundOne(t)
@@ -454,7 +455,7 @@ func TestALaterReviewRoundIsToldTheCommitTheReviewBeforeItRead(t *testing.T) {
 			t.Fatalf("the %s's row holds the task %q, want the task round 2 started it with", role, row.EntryTask)
 		}
 		if strings.Contains(row.EntryTask, reviewround.CommitLabel) {
-			t.Fatalf("the %s's task = %q, want no reviewed commit: only the reviewer is told one", role, row.EntryTask)
+			t.Fatalf("the %s's task = %q, want no reviewed commit: of Legion's roles only the reviewer is told one", role, row.EntryTask)
 		}
 	}
 	for _, start := range superviseRowsOf(t, pool, "LEGION-208", "start") {

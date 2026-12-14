@@ -107,13 +107,17 @@ The rules the legs keep under Bazel:
   `.github/actions/bazel-test` with the same `flags` (`--config=race`, timeouts, `--test_env`), so
   the flags are the unit's and no leg's own.
 - **ci-ok reads the legs through the caller.** It needs `.github/workflows/ci.yaml#daemon-go`,
-  whose result GitHub makes out of every job of this file, legs included, so no job here waits
-  for the legs only to pass their result on
-  ([ci.md](ci.md#a-job-split-into-legs-is-judged-through-its-caller)). Each leg also ends with the
-  ci-ok report, so a leg that fails while its merge group is at the front of the queue posts the
-  group's failing ci-ok without waiting for the others. A leg whose runner is lost never reaches
-  that step, and a leg that fails while its group is behind the front posts nothing; in both cases
-  ci.yaml's ci-ok job carries the failing verdict at the end of the run.
+  whose result GitHub makes out of every job of this file, legs included.
+  The producers run independently; only the stable memory-guard and held-merge-close case proofs wait for the plain legs.
+  Each judges the selected legs' artifacts and every case its declaration in
+  `.github/ci/stable-proofs.json` requires, without running tests again, and refuses a producer
+  matrix whose result is not success.
+  Each producer leg ends with the ci-ok report, so a leg that fails while its merge group is at
+  the front of the queue posts the group's failing ci-ok without waiting for the others.
+  A leg whose runner is lost never reaches that step, and a leg that fails while its group is
+  behind the front posts nothing; in both cases ci.yaml's ci-ok job carries the failing verdict
+  at the end of the run.
+  Neither stable proof has a report step of its own, matching the component-input proof's convention.
 
 What it costs:
 
@@ -199,10 +203,41 @@ Each target therefore belongs to one unit.
 The graph, fail-open term and lane terms still select the outer `daemon-go` caller in `.github/workflows/ci.yaml`.
 Inside it, the job runs when `bazel_units` lists either of its units, or when `changes` did not succeed, as every sub-job of the file does.
 Each proof step tests its own unit the same way.
-`.github/ci/configurations.json` marks both units `whole_once_selected`, and both run in this one executor job.
+A reached label selects a unit only if it survives the leg filters.
+A missing base, a changed workflow or a reached `_steps` target can also select a unit whole, as for any unit.
+
+`.github/ci/configurations.json` marks both units `whole_once_selected`, grouped by executor workflow and job.
 Reach selects each of them as it selects any unit, and the plan then selects them together: once reach selects either unit, both run every target they declare, not the reached subset.
 A change that reaches one unit alone therefore runs both steps, the plain step and the race step.
 A head that reaches neither unit skips the job.
+Unmarked units keep their own selection, and a unit of another executor workflow or job cannot select this group.
+An empty label expansion fails planning, as it does for any unit.
+
 A skipped job or a pass at an earlier head proves nothing at the current head.
 The job always prepares the Postgres ceiling, tmux, jj, Oh My Pi and NATS images that its daemon boot tests need.
+
+## The held-merge-close proof
+
+`daemon-go / unit daemon/held-merge-close` is the native check of `.github/workflows/ci-job-daemon-go.yaml#unit-held-merge-close`.
+It consumes the declared unit `daemon-go/legs`: every planned leg must pass, and `//packages/daemon/internal/workflow:workflow_test` must report every case listed in `.github/ci/stable-proofs.json#held-merge-close` as passed.
+Those cases cover the owning architect's done on a merged child held with its task stopped, together with the existing close and merge paths.
+The proof selects no tests and runs none a second time.
+
+Each leg of `daemon-go-legs` reads the same configured plan through `.github/actions/ci-unit-result` in plan mode.
+The `held_merge_close` output reports whether that plan selected the proof's target; the separate `memory_guard_kill_retry` output reports the memory-guard proof's plan state.
+A run whose `changes` job failed has no configured plan to read, so both plan steps read none and both proof jobs stay skipped while the producers run on all their legs.
+An unreadable or invalid plan under successful `changes`, including `planner_failed` not set to `false`, fails the producer.
+
+On a pull request, the planner omits the legs that `.github/ci/pull-request-held-back.json` holds back.
+If the admitted legs omit `workflow_test`, the proof's plan is absent and its job is skipped, which proves nothing.
+A merge group requests every eligible leg, so a run that selects that target supplies the stable proof's result.
+A new workflow test is outside this proof until its name is added to the declaration; a listed test that is renamed or removed fails the proof in each run that selects `workflow_test`.
+
+The consumer evaluates the producer's artifacts through `.github/actions/ci-unit-result`, with the caller's changes and the producer matrix's result.
+Its five-minute job limit covers checkout, artifact downloads and evidence evaluation, not test execution.
+The job posts no separate check run: its native job result is the proof, and the called workflow's combined result includes its failure.
+
+`.github/scripts/ci-ok.test.sh` recognizes an evidence-only consumer by its evaluator, proof, dependency and plan condition.
+It holds no unit, waits for one producer in its file, and runs on `!cancelled() && needs.<producer>.outputs.<output> == 'planned'`, where that output is the producer's plan state for the proof it evaluates.
+Its steps may only check out the repository and run the evaluator with that proof, the caller's changes and that producer's result.
 

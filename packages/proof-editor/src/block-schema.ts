@@ -18,7 +18,7 @@ import {
 import type { NodeSchema, MarkdownNode as ParsedMarkdownNode } from "@milkdown/kit/transformer";
 import { $nodeSchema } from "@milkdown/kit/utils";
 
-import { askReferenceProblem, otherIssueRefusal, parseBlockPointers } from "./block-pointers.js";
+import { assertScalarReference, otherIssueRefusal, parseBlockPointers } from "./block-pointers.js";
 import { maxDirectiveNesting } from "./directive-container.js";
 import { withBlockIdSpec } from "./editor/schema/block-ids.js";
 import { withDomAttributes } from "./editor/schema/dom-attributes.js";
@@ -248,14 +248,10 @@ function parseAttribute(
     case "actor":
     case "timestamp":
       return value;
-    case "ask": {
-      const problem = askReferenceProblem(value);
-      if (problem !== undefined)
-        throw new Error(
-          `typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)}: ${problem}`
-        );
+    case "ask":
+    case "issue":
+      assertScalarReference(typeName, name, attribute.kind, value);
       return value;
-    }
     case "bool":
       if (value !== "true" && value !== "false")
         throw new Error(

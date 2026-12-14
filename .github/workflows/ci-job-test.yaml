@@ -5,15 +5,13 @@ name: CI job test
 # file named for it runs while the other is skipped. Each caller keeps `needs: changes` and the
 # whole `if:` that decides whether its job runs, so the `if:` here only picks which of the two
 # that is. The two share a file because ci.yaml already calls as many reusable workflows as
-# .github/scripts/check-workflow-files.sh allows it
-# (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
+# .github/scripts/check-workflow-files.sh allows it.
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap.
 # On pull requests, a workflow edit requests its configured populations whole before measured
 # placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
 # An edit of ci.yaml requests every eligible configured population before that placement.
 # Merge groups request the full required eligible population; native fallbacks run whole.
-# (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
 # The two are the halves of what was one job, and no step of either reads the event or a label:
 # each step runs wherever its job runs.
@@ -187,8 +185,8 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-worker-image.test.sh .github/scripts/dispatch-worker-image.test.sh
       - name: Test the worker image tag read (a stand-in docker)
         run: .github/scripts/harness-pool.sh start .github/scripts/worker-image-keep-tag.test.sh .github/scripts/worker-image-keep-tag.test.sh
-      - name: Test the build-tag test lister
-        run: .github/scripts/harness-pool.sh start .github/scripts/go-tagged-tests.test.sh .github/scripts/go-tagged-tests.test.sh
+      - name: Test the build tag sets and the Darwin vet command
+        run: .github/scripts/harness-pool.sh start .github/scripts/go-build-tags.test.sh .github/scripts/go-build-tags.test.sh
       - name: Test stable proof declarations, native reports and provenance
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-unit-results.test.sh .github/scripts/ci-unit-results.test.sh
       - name: Test ci-ok's verdict
@@ -251,6 +249,9 @@ jobs:
       - name: Test the search-measure helpers
         run: python3 -m unittest -v pg_test stream_test measure_test quality_set_test quality_run_test quality_score_test quality_judge_test quality_outcome_test quality_gate_test quality_candidates_test dispatch_read_test
         working-directory: scripts/search-measure
+      - name: Test the load cell's GitHub mix counter
+        run: python3 -m unittest -v test_github_mix
+        working-directory: scripts/e2e
 
       # Native fixture builds use this Go toolchain.
       - id: setup-go
@@ -278,6 +279,11 @@ jobs:
           .github/scripts/harness-pool.sh start .github/scripts/release-build-legion.test.sh .github/scripts/release-build-legion.test.sh
       - name: Test the shared workflow expression and matrix reader
         run: .github/scripts/harness-pool.sh start .github/scripts/workflow-expressions.test.sh bash .github/scripts/workflow-expressions.test.sh
+      - name: Test the memory-guard stable proof declaration
+        run: ./harness-pool.sh start .github/scripts/memory_guard_proof_test.py python3 -m unittest -v memory_guard_proof_test
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        working-directory: .github/scripts
       - name: Check that every checksum a download in the root or the envoy workspace needs is committed
         run: .github/scripts/check-go-work-sum.sh
 
@@ -286,7 +292,6 @@ jobs:
       - name: Set up Bazel for the selector harnesses
         uses: ./.github/actions/setup-bazel
         with:
-          restore-disk-cache: 'false'
           export-go-env: 'true'
       - name: Test the workflow rules
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-workflow-rules.test.sh .github/scripts/ci-workflow-rules.test.sh
@@ -353,7 +358,6 @@ jobs:
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
-          job: tooling-checks
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}

@@ -1,7 +1,10 @@
 import {
   DESIGN_GATE_STEPS,
+  isLegionRole,
+  isStepRole,
   LEGION_ROLES,
-  type LegionRole,
+  type LegionStepRole,
+  STEP_ROLE_PATTERN,
   tokenAgent,
   zodSchemaApi,
 } from "@legion/contracts";
@@ -184,7 +187,7 @@ const jsonSuccess = (details: Readonly<Record<string, unknown>>): ToolResult =>
 async function agentAction(
   client: LegionDaemonClient,
   operation: AgentAction,
-  request: { readonly grantId: string; readonly issue: string; readonly role: LegionRole }
+  request: { readonly grantId: string; readonly issue: string; readonly role: LegionStepRole }
 ): Promise<ToolResult> {
   switch (operation) {
     case "compact":
@@ -521,7 +524,11 @@ function stateSummary(state: LegionState): string {
     }
     const claims: Array<readonly [string, SummaryClaim]> = [];
     if (issue.architect !== undefined) claims.push(["architect", issue.architect]);
-    for (const role of LEGION_ROLES) {
+    // Each worker of the issue's map: Legion's six in the order of the default steps, then each
+    // role of the deployment (the deployment roles' contract entry) or of the issue's plan, in the
+    // map's order.
+    const deployed = Object.keys(issue.workers ?? {}).filter((role) => !isLegionRole(role));
+    for (const role of [...LEGION_ROLES, ...deployed]) {
       const claim = issue.workers?.[role]?.claim;
       if (claim !== undefined) claims.push([role, claim]);
     }
@@ -617,7 +624,7 @@ function toolSchema(pi: PiApi): unknown {
     step: z
       .enum(DESIGN_GATE_STEPS)
       .describe(
-        "register_gate's design-gate step: criteria for the issue's Verification document, spec for its primary document. A deployment that gates one step takes the registration without it"
+        "register_gate's design-gate step: criteria for the issue's Verification document, spec for its primary document. A deployment that gates one step takes a registration of that step's document without it"
       )
       .optional(),
     // A basis (dispatch://INFRA-3320, R1): the ancestor's document for the same step, which the
@@ -676,7 +683,10 @@ function toolSchema(pi: PiApi): unknown {
       .optional(),
     phase: z.enum([...LEGION_PHASES]).optional(),
     settings: z.boolean().optional(),
-    role: z.enum(LEGION_ROLES).optional(),
+    // A claim's role, one of Legion's six or a role of the deployment (the deployment roles'
+    // contract entry): the role grammar of Dispatch's step record. The operation's own check
+    // (`isStepRole`) also refuses the controller, whose claim holds no issue.
+    role: z.string().regex(STEP_ROLE_PATTERN).optional(),
     // The give-ups replay_give_up and discard_give_up take: one record by its id, or a consumer's
     // open records through a stream sequence, checked whole before a grant is minted
     // (`giveUpSelection`), as `version` is.
@@ -1033,14 +1043,20 @@ export function createLegionTool(deps: {
         "restart queues one notice. " +
         "register_plan (issue, artifactId, version) gives Legion the plan of an issue you own: a document on that issue, by its id, slug " +
         "or filename as a dispatch command's --artifact takes it, at a version Dispatch has. Its one `plan_task` block names in `steps` the " +
-        "steps its task runs, in the order they run: some of `planner implementer tester reviewer acceptance:owner`, with `implementer` " +
-        "in it and before each `tester`, `reviewer` or `acceptance:owner` step; a step may carry a key after its role, as in " +
+        "steps its task runs, in the order they run: some of `planner implementer tester reviewer acceptance:owner`, of the roles " +
+        "the deployment defines and, from the Dispatch block schema version that Dispatch's manifest names as `plan_role`'s " +
+        "`creatable_since` (an earlier version that reads the block only reads a stored one), of the roles its `plan_role` blocks " +
+        "define (a role block's id is its name, `type` its type, `model` its model and text its prompt), each named once, with " +
+        "`implementer` in it, before each `tester`, `reviewer` or `acceptance:owner` step and after each other step of the type " +
+        "implementation, whether the deployment or the plan defines its role; a step may carry a key after its role, as in " +
         "`planner:a implementer:a tester reviewer`, of lowercase letters, digits and hyphens, starting with a letter, at most 32 bytes: " +
         "acceptance carries `owner` and no other, any other role any key but `owner` or none, " +
         "and a `tester` or `reviewer` step that reads the work of a task gets a key that no step of the type implementation in that task " +
-        "holds, since an agent passes no work that it wrote: that rule is yours to keep, and Legion does not check it. This release stores " +
-        "each key and the name of its agent, a key keeping the name " +
-        "it held and any other agent taking the name of its first step's role, but still runs each step in the agent of its role. A " +
+        "holds, since an agent passes no work that it wrote: that rule is yours to keep, and Legion does not check it. " +
+        "Legion stores each key's identity and reserves its earlier name. An agent with no key belongs to its task and step. " +
+        "An agent that needs a reserved name gets a numbered name such as implementer-2. A step runs on its stored name " +
+        "when that name belongs to its own role; a keyed step on another role uses that role's own claim instead. " +
+        "A shared key does not implement arbitrary cross-role session reuse. A " +
         "task that names none runs the project's default steps. Legion runs the merge and the retro itself: the pass of the task's last " +
         "step starts the merger and the retro together, and the retro moves no work back, holds neither the merge nor the close and, " +
         "where the task has no acceptance:owner step, reports a requirement it finds unmet as a defect; a run that started before this " +
@@ -1051,9 +1067,9 @@ export function createLegionTool(deps: {
         "now, with its place and the role whose agent works it. That agent reads no new start, so send it a message for a decision " +
         "that is for it now. Legion records nothing when it refuses a " +
         "plan it does not carry out, with a reason for each cause, the first reasons of each kind and one more that counts the rest of " +
-        "that kind (PLAN_REFUSED, which also refuses a version that removes a running task " +
-        "or changes more of it than its text: stop it with stop_task first; a version that needs a name that another agent or key " +
-        "of the plan holds, a key's from an earlier version among them; and a plan of an issue " +
+        "that kind (PLAN_REFUSED, which also refuses a version that removes a running task, changes more than its text " +
+        "or changes a role its steps name: stop it with stop_task first; a collision of an assigned claim slot with a pod volume " +
+        "or tmux GitHub directory; and a plan of an issue " +
         "that started its work before Legion took plans), a version Dispatch does " +
         "not have (VERSION_NOT_IN_DISPATCH), a version Dispatch serves as a stored file's bytes rather than Markdown: give a " +
         "version of the plan written as Markdown (PLAN_VERSION_STORED_FILE), a version below the plan in force " +
@@ -1070,7 +1086,8 @@ export function createLegionTool(deps: {
         "stop_task (issue, task) stops one task of the plan Legion runs for a recorded issue: its running step stops, and the issue is " +
         "held, `holdReason` task-stopped, until a later version of the plan, given with register_plan, changes or replaces that task, " +
         "or, on a root, a person sets the root todo; the task then starts at its first step (a task that never started waits for its " +
-        "gate and its line, as any task does before its first step); retry_or_escalate does not start it again (TASK_STOPPED). On an " +
+        "gate and its line, as any task does before its first step), unless a step of it names a role the deployment no longer " +
+        "defines, whose stop stands; retry_or_escalate does not start it again (TASK_STOPPED). On an " +
         "issue whose first step has not run, the stop first settles the plan that step would walk, then stops its task: its " +
         "current-generation plan or, without one, the project's default steps (task default) for a next change and the newest plan " +
         "you gave or the default steps for any other run. The daemon refuses a task the plan does not hold " +
@@ -1103,7 +1120,8 @@ export function createLegionTool(deps: {
         "Write done with a reason when the child's work is done, folded into another issue or no longer needed: " +
         "dispatch issue-update --issue <KEY> --status done --reason '<why>'. " +
         "For a fold, name the carrier in the reason: the issue that carries the work. " +
-        "Before the done of a fold, make each issue that is blocked_by the child wait on the carrier instead. " +
+        "Before the done of a fold, move each issue that is blocked_by the child onto the carrier: " +
+        "dispatch issue blocker add --issue <dependent> --blocked-by <carrier> first, then dispatch issue blocker remove --issue <dependent> --blocked-by <child>. " +
         "Done starts those issues, and the Referenced by list of dispatch read names each of them as blocks, or as blocked_by in an older dispatch. " +
         "Before done on a running child, have its worker push the work that the carrier needs. " +
         "Done stops workers the close does not keep. " +
@@ -1141,7 +1159,9 @@ export function createLegionTool(deps: {
         "Do what the refusal's own message says. " +
         "release_children and rerun_child are refused for a child whose ancestor is in retro or merging " +
         "(CHILD_UNDER_ACCEPTED_PARENT, naming the ancestor), since the head that ancestor's last step passed cannot carry work released " +
-        "under it now: wait for the ancestor to close, then release it, where that ancestor is not the tree's root. " +
+        "under it now. Unless the ancestor's pull request has merged, ask the merger, which works its phase merging, " +
+        "to take it back with request_backward_move. An ancestor in retro, or held before it, waits for its merger. " +
+        "Or, where the ancestor is not the tree's root, call the same operation again once it has closed. " +
         "A release_children that names a child of another Dispatch project is refused whole and writes nothing " +
         "(ISSUE_OF_ANOTHER_PROJECT, naming both projects): release the rest without it. " +
         "The daemon writes each child's status at its own reading of that child, and a release whose child moved in Dispatch " +
@@ -1413,9 +1433,11 @@ export function createLegionTool(deps: {
             // Validated whole before its grant is minted with the registration's secret. The
             // daemon decides which agents it reaches.
             const issue = requiredString(parameters, operation, "issue");
-            const role = LEGION_ROLES.find((candidate) => candidate === parameters.role);
-            if (role === undefined) {
-              throw new Error(`${operation} requires role ${LEGION_ROLES.join(", ")}`);
+            const role = parameters.role;
+            if (typeof role !== "string" || !isStepRole(role)) {
+              throw new Error(
+                `${operation} requires role ${LEGION_ROLES.join(", ")} or a role of the deployment`
+              );
             }
             const { grantId } = await controllerGrant(active.sessionID);
             return await agentAction(client, operation, { grantId, issue, role });

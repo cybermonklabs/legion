@@ -170,6 +170,9 @@ func retireDocument(ctx context.Context, tx pgx.Tx, artifactID string, actor mod
 	if err := tx.QueryRow(ctx, insertArtifactRetirement, artifactID, first).Scan(&versionsThrough); err != nil {
 		return Retirement{}, fmt.Errorf("retire the document: %w", err)
 	}
+	// The retirement is written at once, so the owner lockArtifactOwner kept above reads the
+	// document standing, and a later call reads the row again.
+	queueFor(ctx, tx).forgetHeldOwner(artifactID)
 	if _, err := tx.Exec(ctx, `update artifacts set role = null where id = $1`, artifactID); err != nil {
 		return Retirement{}, fmt.Errorf("clear the retired document's role: %w", err)
 	}

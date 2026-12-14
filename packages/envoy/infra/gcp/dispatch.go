@@ -234,6 +234,19 @@ type DispatchArgs struct {
 	// names, joined by commas. Empty by default, it renders no variable, and no repository has a cap.
 	// Refused with clusterOnly.
 	MergeWindowQueueCaps map[string]int `pulumi:"mergeWindowQueueCaps,optional"`
+	// MergeBotModes is each repository's merge bot mode, by its owner/name: off, or print, where
+	// the bot records the group it would build at each pass of the merge window and how each head
+	// that leaves the merge queue ended, and writes nothing to GitHub. Each repository is one of
+	// mergeWindowRepos, compared without case, named once, and each mode is off or print. The
+	// component renders the modes as DISPATCH_MERGE_BOT_MODES, `owner/name=<mode>` in the order of
+	// the names, joined by commas. Empty by default, it renders no variable, and every
+	// repository's bot is off. Refused with clusterOnly.
+	MergeBotModes map[string]string `pulumi:"mergeBotModes,optional"`
+	// MergeBotGroupSizes sets each repository's maximum group size N, rendered as
+	// DISPATCH_MERGE_BOT_GROUP_SIZES in name order. Names must be unique ignoring case,
+	// belong to mergeWindowRepos, and have 1 <= N <= 2147483647. Each print-mode repository needs N.
+	// Empty by default; refused with clusterOnly.
+	MergeBotGroupSizes map[string]int `pulumi:"mergeBotGroupSizes,optional"`
 	// FrontDoorToolsImage is the image the front door's cert-publish container runs on, pinned by
 	// digest: it needs /bin/sh, curl, openssl 3, base64, GNU date, sed, grep and tr, which the envoy
 	// image carries. An input of its own, so a release of the app's image never rolls the front door.
@@ -314,17 +327,9 @@ type DispatchArgs struct {
 	// is scaled to zero first. Unset renders nothing, so a deployment that leaves it unset renders
 	// what it always rendered.
 	ParentStatusRule bool `pulumi:"parentStatusRule,optional"`
-	// LegionStatusScope renders DISPATCH_LEGION_STATUS_SCOPE=on, which turns on Dispatch's refusal
-	// of three writes of a Legion issue from a credential that holds neither the person scope nor
-	// legion-status: a write of its status, the removal of its legion label, and a move that leaves
-	// it under no labelled issue, but for the status write of the architect of an issue above. Set
-	// it only once the four conditions of the setting's row hold
-	// (packages/envoy/cmd/dispatch/settings_legion.go). Unset renders nothing, so a deployment that
-	// leaves it unset renders what it always rendered.
-	LegionStatusScope bool `pulumi:"legionStatusScope,optional"`
 	// IssueCreateScope renders DISPATCH_ISSUE_CREATE_SCOPE=on, requiring person or issue-create
 	// before Dispatch creates an issue. Leave it false until the setting's rollout prerequisites
-	// hold (packages/envoy/cmd/dispatch/settings_legion.go). False leaves the variable unset.
+	// hold (packages/envoy/cmd/dispatch/settings_issue_create.go). False leaves the variable unset.
 	IssueCreateScope bool `pulumi:"issueCreateScope,optional"`
 	// PublicOrigin is Dispatch's canonical address where the deployment serves it from an entrance
 	// of its own, such as a load balancer, which forwards to the app's Service <hostname> on 8766:
@@ -642,16 +647,16 @@ type DispatchArgs struct {
 	// Unset, the SOCKS5 path renders as it does today, for a deployment whose NATS hub is outside
 	// this cluster.
 	NatsInCluster *bool `pulumi:"natsInCluster,optional"`
-	// NatsReplicas is the number of copies JetStream keeps of every stream and bucket, from 1 to
-	// bus.MaxReplicas: ENVOY_NATS_REPLICAS on the app's and the listener's containers, which every
-	// Envoy program of a deployment carries alike. It is not replicas, the app Deployment's pod
-	// count above: more than one copy needs a clustered NATS, which no pod count gives. Unset
-	// renders nothing and both binaries keep one copy (bus.ParseNATSReplicas).
+	// NatsReplicas is the number of copies JetStream keeps, from 1 to bus.MaxReplicas:
+	// ENVOY_NATS_REPLICAS on the listener's container for the streams and buckets it owns and on
+	// the app's container for the webhook redelivery bucket. It is not replicas, the app
+	// Deployment's pod count above: more than one copy needs a clustered NATS, which no pod count
+	// gives. Unset renders nothing and both binaries default to one copy (bus.ParseNATSReplicas).
 	NatsReplicas *int `pulumi:"natsReplicas,optional"`
-	// StreamMaxBytes is the stream's byte limit, at least 1: ENVOY_STREAM_MAX_BYTES on the same two
-	// containers. A deployed limit is never lowered, so programs carrying different limits leave
-	// the largest. Unset renders nothing and both binaries set no limit, so a deployed stream keeps
-	// the one it has (bus.ParseStreamMaxBytes).
+	// StreamMaxBytes is the stream's byte limit, at least 1: ENVOY_STREAM_MAX_BYTES on the
+	// dispatch-listener's container alone, since the listener owns the stream.
+	// The listener never lowers a deployed limit, so listeners with different limits leave the
+	// largest. Unset renders nothing and the listener leaves a deployed stream's limit as it is.
 	StreamMaxBytes *int `pulumi:"streamMaxBytes,optional"`
 	// SenderMessagesPerMinute and SenderMessageBurst limit the messages each agent session sends
 	// through the listener: ENVOY_SENDER_MESSAGES_PER_MINUTE, from 1 to 60000, and
@@ -909,6 +914,16 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return "mergeWindowQueueCaps", true
 		}
 	}
+	for repo, mode := range args.MergeBotModes {
+		if bus.HoldsSeed(repo) || bus.HoldsSeed(mode) {
+			return "mergeBotModes", true
+		}
+	}
+	for repo := range args.MergeBotGroupSizes {
+		if bus.HoldsSeed(repo) {
+			return "mergeBotGroupSizes", true
+		}
+	}
 	for i, entry := range args.MergeGroupCancels {
 		if bus.HoldsSeed(entry) {
 			return fmt.Sprintf("mergeGroupCancels[%d]", i), true
@@ -1124,7 +1139,6 @@ type dispatchSettings struct {
 	signInOutside, signInPasskey                bool
 	signInWorkspaceDomains                      []string
 	parentStatusRule                            bool
-	legionStatusScope                           bool
 	issueCreateScope                            bool
 	databaseVersion, databaseTier               string
 	databaseAvailabilityType                    string
@@ -1495,7 +1509,6 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"signInPasskey", args.SignInPasskey},
 		{"signInWorkspaceDomains", len(args.SignInWorkspaceDomains) > 0},
 		{"parentStatusRule", args.ParentStatusRule},
-		{"legionStatusScope", args.LegionStatusScope},
 		{"issueCreateScope", args.IssueCreateScope},
 		{"publicOrigin", args.PublicOrigin != ""},
 		{"servedOrigins", len(args.ServedOrigins) > 0},
@@ -1510,6 +1523,8 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"mergeWindowImage", args.MergeWindowImage != ""},
 		{"mergeWindowRepos", len(args.MergeWindowRepos) > 0},
 		{"mergeWindowQueueCaps", len(args.MergeWindowQueueCaps) > 0},
+		{"mergeBotModes", len(args.MergeBotModes) > 0},
+		{"mergeBotGroupSizes", len(args.MergeBotGroupSizes) > 0},
 		{"natsUrl", args.NatsUrl != nil},
 		{"natsSeedSecret", args.NatsSeedSecret != nil},
 		{"natsAudience", args.NatsAudience != ""},
@@ -2449,6 +2464,12 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if err := refuseDispatchMergeWindowQueueCaps(args.MergeWindowQueueCaps, args.MergeWindowRepos); err != nil {
 		return dispatchSettings{}, err
 	}
+	if err := refuseDispatchMergeBotModes(args.MergeBotModes, args.MergeWindowRepos); err != nil {
+		return dispatchSettings{}, err
+	}
+	if err := refuseDispatchMergeBotGroupSizes(args.MergeBotGroupSizes, args.MergeBotModes, args.MergeWindowRepos); err != nil {
+		return dispatchSettings{}, err
+	}
 	if err := refuseDispatchRegion(args.Region); err != nil {
 		return dispatchSettings{}, err
 	}
@@ -2598,7 +2619,6 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.signIn.domain = strings.TrimSpace(args.SignInDomain)
 	s.signInOutside = args.SignInOutside
 	s.parentStatusRule = args.ParentStatusRule
-	s.legionStatusScope = args.LegionStatusScope
 	s.issueCreateScope = args.IssueCreateScope
 	s.outsideOrigin = outsideOrigin
 	s.signInPasskey = args.SignInPasskey
@@ -2674,9 +2694,8 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		return dispatchSettings{}, err
 	}
 	s.natsInCluster = args.NatsInCluster != nil && *args.NatsInCluster
-	// The two deployment settings both NATS clients carry, each unset (0) rendering nothing: the
-	// binaries then keep one copy and set no byte limit (bus.ParseNATSReplicas,
-	// bus.ParseStreamMaxBytes).
+	// Both containers take the replica count; only the listener takes the stream's byte limit.
+	// Each unset input stays 0 here and renders no environment variable.
 	if args.NatsReplicas != nil {
 		replicas := *args.NatsReplicas
 		switch {

@@ -74,6 +74,7 @@ go_test(
         "//packages/daemon/internal/store:testdata/claims-statements-at-main.txt",  # keep
     ],
     embed = [":claimwalk"],
+    tags = ["x86_64"],
     deps = [
         "//packages/envoy/testcheckout",
         "@org_golang_x_tools//go/packages",
@@ -106,5 +107,6 @@ go_test_part(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )

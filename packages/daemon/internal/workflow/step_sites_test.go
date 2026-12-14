@@ -509,7 +509,7 @@ func TestTheEndNamesTheModelThatAnswered(t *testing.T) {
 	}
 }
 
-// The report of a step is the handoff its role's completion named, whichever of that completion
+// The report of a step whose role writes a handoff is the handoff its role's completion named, whichever of that completion
 // and the review event lands first: an event that decides the round first ends the review before
 // the reviewer completes, and the completion then names its handoff on that ended run's record,
 // so one write of the run carries it. That write is the run's: its id, its role, its type, its
@@ -856,9 +856,11 @@ func TestAnUpgradedMergeNamesOnlyAMergerOfItsOwnVisit(t *testing.T) {
 // An issue at admitted runs no step: the architect works that phase (phase.RoleFor), and the
 // task's first step is planning. So an end and a start of the step an issue at admitted stands in
 // write nothing, and the opening of its gate (StartFirstPhase) writes the start of planning and no
-// end. It is what the three readers of phase.RoleFor in steps.go answer for admitted
-// (internal/textcheck's roleForReaders): startAgent and upgradedStart are never asked there, and
-// endOfTransition's answer is read by no end.
+// end. It is what the readers of the phase's role in steps.go answer for admitted: startAgent,
+// upgradedStart and endOfTransition read the walk's ending role (Walk.endingRole), which is
+// RoleFor everywhere but a stored plan's step, and upgradedStart's one read of phase.RoleFor
+// (internal/textcheck's roleForReaders) is the retro's role at merging. startAgent and
+// upgradedStart are never asked there, and endOfTransition's answer is read by no end.
 func TestAnIssueAtAdmittedRunsNoStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

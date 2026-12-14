@@ -527,7 +527,7 @@ func toggleAskInDocument(t *testing.T, service *Service, serverURL, artifactID s
 // returns the peer's client id once the peer has sent its first update and the room is resident.
 func runPeerRounds(t *testing.T, service *Service, serverURL, artifactID string, gap time.Duration, label string, round func(*crdt.YXmlFragment) []func(*crdt.Transaction)) crdt.ClientID {
 	t.Helper()
-	peer := connectPeer(t, serverURL, artifactID, "alice")
+	peer := connectWriter(t, serverURL, artifactID, "alice")
 	fragment := peer.Doc.GetXmlFragment(fragmentName)
 	stopped := make(chan struct{})
 	first := make(chan struct{})

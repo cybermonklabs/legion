@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -21,6 +22,8 @@ import (
 // gives main's bytes too, which wrote the text under a span as it is. Each shape is a paragraph
 // wholly under the span whose middle text holds a link, a code span or a strong, which the writer
 // writes inside the span as it writes them without the mark, with the same rows and readings.
+// ComparisonFixtures are the writer fixtures the comparison of the writers reads, each a document
+// (pm_json) with the bytes the headless writer writes for it (rendered_by_milkdown).
 type spanEscapeFixture struct {
 	Marks []spanEscapeMark `json:"marks"`
 	Cases []struct {
@@ -53,6 +56,7 @@ type spanEscapeFixture struct {
 			Markdown string `json:"markdown"`
 		} `json:"rows"`
 	} `json:"shapes"`
+	ComparisonFixtures []fixture `json:"comparisonFixtures"`
 }
 
 // spanEscapeMark is a mark the editor writes as a span: its attributes, the opening tag it is
@@ -119,12 +123,25 @@ func (fixture spanEscapeFixture) markOf(t *testing.T, name string) spanEscapeMar
 // describeMark is mark's type with the attributes it holds, each as name=value in name order: a
 // link's href and title, a strong's marker.
 func describeMark(mark Mark) string {
+	return describeAttrs(mark.Type, mark.Attrs.asMap(mark.Type, false))
+}
+
+// describeSetMark is describeMark of the attributes mark sets, those whose value is not null. The
+// browser engine's ProseMirror JSON gives a mark every attribute its schema declares, null where
+// the mark sets none, while a fixture mark lists only the attributes it sets (describeSpanMark).
+func describeSetMark(mark Mark) string {
 	attrs := mark.Attrs.asMap(mark.Type, false)
+	maps.DeleteFunc(attrs, func(_ string, value any) bool { return value == nil })
+	return describeAttrs(mark.Type, attrs)
+}
+
+// describeAttrs is a mark's type with attrs, each as name=value in name order.
+func describeAttrs(markType string, attrs map[string]any) string {
 	parts := make([]string, 0, len(attrs))
 	for _, name := range slices.Sorted(maps.Keys(attrs)) {
 		parts = append(parts, fmt.Sprintf("%s=%v", name, attrs[name]))
 	}
-	return mark.Type + "(" + strings.Join(parts, " ") + ")"
+	return markType + "(" + strings.Join(parts, " ") + ")"
 }
 
 // describeSpanMark is describeMark of the fixture's mark, as this reader would hold it.
@@ -142,8 +159,7 @@ func describeText(text string, marks []string) string {
 }
 
 // readSpanEscapeParagraph parses markdown, which must read as one paragraph, and describes each
-// node of it: a text with its marks (describeText of describeMark), an inline HTML node as
-// "html:" and its value, any other node by its type.
+// node of it, each mark by describeMark (describeSpanEscapeNodes).
 func readSpanEscapeParagraph(t *testing.T, markdown string) []string {
 	t.Helper()
 	doc, err := Parse(markdown)
@@ -153,13 +169,20 @@ func readSpanEscapeParagraph(t *testing.T, markdown string) []string {
 	if len(doc.Children) != 1 || doc.Children[0].Type != "paragraph" {
 		t.Fatalf("Parse(%q) = %q, want one paragraph", markdown, mustRender(t, doc))
 	}
+	return describeSpanEscapeNodes(doc.Children[0], describeMark)
+}
+
+// describeSpanEscapeNodes describes each node of block: a text with its marks (describeText, each
+// mark described by describe), an inline HTML node as "html:" and its value, any other node by its
+// type.
+func describeSpanEscapeNodes(block *Node, describe func(Mark) string) []string {
 	var nodes []string
-	for _, child := range doc.Children[0].Children {
+	for _, child := range block.Children {
 		switch child.Type {
 		case "text":
 			marks := make([]string, 0, len(child.Marks))
 			for _, mark := range child.Marks {
-				marks = append(marks, describeMark(mark))
+				marks = append(marks, describe(mark))
 			}
 			nodes = append(nodes, describeText(child.Text, marks))
 		case "html":
@@ -169,6 +192,16 @@ func readSpanEscapeParagraph(t *testing.T, markdown string) []string {
 		}
 	}
 	return nodes
+}
+
+// describeSpanEscapeBlocks describes each block of doc as its type followed by each node of it
+// (describeSpanEscapeNodes).
+func describeSpanEscapeBlocks(doc *Node, describe func(Mark) string) [][]string {
+	blocks := make([][]string, 0, len(doc.Children))
+	for _, block := range doc.Children {
+		blocks = append(blocks, append([]string{block.Type}, describeSpanEscapeNodes(block, describe)...))
+	}
+	return blocks
 }
 
 // spanEscapeReading is what this reader must read back from a paragraph whose runs are reading
@@ -296,6 +329,163 @@ func TestSpanEscapeReadsAProofMarkInsideAnAsk(t *testing.T) {
 			}
 			if got := readSpanEscapeParagraph(t, row.Markdown); !slices.Equal(got, want) {
 				t.Errorf("%q reads as %q, want %q", row.Markdown, got, want)
+			}
+		})
+	}
+}
+
+// spanSpaceStartGoParagraph is what Go's Render writes for the paragraph `  Zed` under any span
+// mark, as main writes it. Canonical Markdown keeps only the marks in renderedMarkTypes
+// (marks.go), so Render writes no span: it writes the paragraph as it writes it without the mark,
+// its first space a character reference, so that a reader keeps both spaces.
+const spanSpaceStartGoParagraph = "&#32; Zed\n"
+
+// The comparison fixture span-escape-space-start is one document of seven paragraphs of `  Zed`:
+// the first unmarked, each other under one of the six marks the editor writes as a span. Each
+// writer, Go's Render, the live Proof editor's `serialize` and the headless engine's
+// `serialize-headless`, writes each marked paragraph alone and the whole document, and both
+// readers, Go's Parse and the browser engine, read each writing back with both spaces and `Zed`,
+// every node in its order. Milkdown moves the spaces out of the span, so from both Proof writers a
+// marked paragraph reads back as the case space-start's reading: the two spaces unmarked, then
+// `Zed` under the span. The engine reads every span as its mark, with the fixture's attributes.
+// Go's reader reads a comment, a suggestion and an ask as the mark too, and authorship, a flag and
+// an approval as the inline HTML of the span's two tags around `Zed`, the opening tag as the
+// fixture gives it (goReadsAs). Go's Render writes no span, so it writes each paragraph as main
+// does (spanSpaceStartGoParagraph), a blank line between two paragraphs, and both readers read
+// each paragraph back as the unmarked `  Zed`. The headless engine writes the bytes the fixture
+// records: the case's row for a paragraph alone, and the entry's rendered_by_milkdown for the
+// whole document.
+func TestSpanSpaceStartKeepsBothSpacesFromEachWriterInBothReaders(t *testing.T) {
+	t.Parallel()
+	spans := readSpanEscapeFixture(t)
+	var reading, unmarkedReading []spanEscapeRun
+	headlessRows := make(map[string]string, len(spans.Marks))
+	for _, row := range spans.Cases {
+		if row.Name == "space-start" {
+			reading, unmarkedReading = row.Reading, row.UnmarkedReading
+			for _, marked := range row.Rows {
+				headlessRows[marked.Mark] = marked.Markdown
+			}
+		}
+	}
+	if reading == nil {
+		t.Fatal("testdata/span-escape.json has no case space-start")
+	}
+	at := slices.IndexFunc(spans.ComparisonFixtures, func(entry fixture) bool { return entry.Name == "span-escape-space-start" })
+	if at < 0 {
+		t.Fatal("testdata/span-escape.json has no comparison fixture span-escape-space-start")
+	}
+	entry := spans.ComparisonFixtures[at]
+	whole, err := FromJSON(entry.PMJSON)
+	if err != nil {
+		t.Fatalf("span-escape-space-start: %v", err)
+	}
+	// The span mark of each paragraph, the zero mark where it holds none: the unmarked paragraph
+	// first, then one paragraph under each of the fixture's marks, in the fixture's order and with
+	// the fixture's attributes.
+	marks := make([]spanEscapeMark, len(whole.Children))
+	names := make([]string, len(whole.Children))
+	for index, block := range whole.Children {
+		if block.Type != "paragraph" || len(block.Children) != 1 || block.Children[0].Type != "text" || len(block.Children[0].Marks) > 1 {
+			t.Fatalf("span-escape-space-start's block %d is a %s holding %q, want a paragraph of one text under at most one mark", index, block.Type, describeSpanEscapeNodes(block, describeMark))
+		}
+		if held := block.Children[0].Marks; len(held) == 1 {
+			marks[index] = spans.markOf(t, held[0].Type)
+			if got, want := describeSetMark(held[0]), describeSpanMark(marks[index]); got != want {
+				t.Fatalf("span-escape-space-start's paragraph %d is under %s, want the fixture's %s", index, got, want)
+			}
+		}
+		names[index] = marks[index].Mark
+	}
+	wantNames := []string{""}
+	for _, mark := range spans.Marks {
+		wantNames = append(wantNames, mark.Mark)
+	}
+	if !slices.Equal(names, wantNames) {
+		t.Fatalf("span-escape-space-start's paragraphs are under %q, want %q", names, wantNames)
+	}
+	// Each input is a tree, the span mark of each of its paragraphs, and the headless engine's
+	// writing of the tree that the fixture records.
+	type spaceStartInput struct {
+		name     string
+		doc      *Node
+		marks    []spanEscapeMark
+		headless string
+	}
+	inputs := make([]spaceStartInput, 0, len(marks))
+	for index, mark := range marks[1:] {
+		if headlessRows[mark.Mark] == "" {
+			t.Fatalf("the case space-start has no row for %s", mark.Mark)
+		}
+		inputs = append(inputs, spaceStartInput{
+			name:     mark.Mark,
+			doc:      &Node{Type: "doc", Children: []*Node{whole.Children[1+index]}},
+			marks:    []spanEscapeMark{mark},
+			headless: headlessRows[mark.Mark],
+		})
+	}
+	inputs = append(inputs, spaceStartInput{name: "the whole document", doc: whole, marks: marks, headless: entry.RenderedByMilkdown})
+	docs := make([]string, len(inputs))
+	renderings := make([]string, len(inputs))
+	for index, input := range inputs {
+		encoded, err := input.doc.JSON()
+		if err != nil {
+			t.Fatalf("%s: the JSON of the tree: %v", input.name, err)
+		}
+		docs[index] = string(encoded)
+		if renderings[index], err = Render(input.doc); err != nil {
+			t.Fatalf("%s: Go does not render the tree: %v", input.name, err)
+		}
+	}
+	live, headless := liveProofWritings(t, docs), headlessProofWritings(t, docs)
+	// The engine reads every input's three writings in one batch, each input's in this order.
+	const perInput = 3
+	markdowns := make([]string, 0, perInput*len(inputs))
+	for index := range inputs {
+		markdowns = append(markdowns, renderings[index], live[index], headless[index])
+	}
+	readings := engineReadings(t, markdowns)
+	unmarked := append([]string{"paragraph"}, spanEscapeReading(unmarkedReading, spanEscapeMark{})...)
+	for index, input := range inputs {
+		t.Run(input.name, func(t *testing.T) {
+			// What both readers read back from Go's writing, each paragraph the unmarked reading,
+			// and what Go's reader and the engine read back from a Proof writer's: the unmarked
+			// paragraph as the unmarked reading, and a marked one as the case's reading under its
+			// span, which the engine reads as the mark.
+			var goWriting, goReads, engineReads [][]string
+			for _, mark := range input.marks {
+				goWriting = append(goWriting, unmarked)
+				if mark.Mark == "" {
+					goReads, engineReads = append(goReads, unmarked), append(engineReads, unmarked)
+					continue
+				}
+				asMark := mark
+				asMark.GoReadsAs = "mark"
+				goReads = append(goReads, append([]string{"paragraph"}, spanEscapeReading(reading, mark)...))
+				engineReads = append(engineReads, append([]string{"paragraph"}, spanEscapeReading(reading, asMark)...))
+			}
+			goWrites := strings.Join(slices.Repeat([]string{spanSpaceStartGoParagraph}, len(input.marks)), "\n")
+			for offset, writing := range []struct {
+				writer, markdown, exact string
+				goReads, engineReads    [][]string
+			}{
+				{"Go's Render", renderings[index], goWrites, goWriting, goWriting},
+				{"the live Proof editor", live[index], "", goReads, engineReads},
+				{"the headless Proof engine", headless[index], input.headless, goReads, engineReads},
+			} {
+				if writing.exact != "" && writing.markdown != writing.exact {
+					t.Errorf("%s writes the tree as %q, want %q", writing.writer, writing.markdown, writing.exact)
+				}
+				if back, err := Parse(writing.markdown); err != nil {
+					t.Errorf("%s writes the tree as %q, which Go does not read: %v", writing.writer, writing.markdown, err)
+				} else if got := describeSpanEscapeBlocks(back, describeMark); !reflect.DeepEqual(got, writing.goReads) {
+					t.Errorf("%s writes the tree as %q, which Go reads back as %q, want %q", writing.writer, writing.markdown, got, writing.goReads)
+				}
+				if engine := readings[perInput*index+offset]; engine == nil {
+					t.Errorf("%s writes the tree as %q, which the engine does not read", writing.writer, writing.markdown)
+				} else if got := describeSpanEscapeBlocks(engine, describeSetMark); !reflect.DeepEqual(got, writing.engineReads) {
+					t.Errorf("%s writes the tree as %q, which the engine reads back as %q, want %q", writing.writer, writing.markdown, got, writing.engineReads)
+				}
 			}
 		})
 	}

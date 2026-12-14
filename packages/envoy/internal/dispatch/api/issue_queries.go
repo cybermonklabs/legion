@@ -1205,11 +1205,10 @@ func (a *advancesScan) resolve() []model.IssueAdvance {
 // labelKey is the key that two labels share exactly when strings.EqualFold matches them: each rune
 // of the label is replaced by the least rune of its unicode.SimpleFold orbit. So Ä and ä share a
 // key, and K, k and the Kelvin sign U+212A share one. LEGİON (with U+0130) and legion do not:
-// strings.ToLower maps U+0130 to i, but U+0130 is alone in its orbit. R26 (holdsLegionLabel) and
-// the Legion daemon (CarriesLegionLabel) read the legion label by strings.EqualFold, so Dispatch
-// must keep two labels apart wherever strings.EqualFold does. Otherwise labels_add of legion on
-// an issue that carries LEGİON adds nothing, and neither R26 nor the daemon reads the issue as a
-// Legion issue.
+// strings.ToLower maps U+0130 to i, but U+0130 is alone in its orbit. The Legion daemon
+// (CarriesLegionLabel) reads the legion label by strings.EqualFold, so Dispatch must keep two
+// labels apart wherever strings.EqualFold does. Otherwise labels_add of legion on an issue that
+// carries LEGİON adds nothing, and the daemon does not read the issue as a Legion issue.
 func labelKey(label string) string {
 	return strings.Map(leastFold, label)
 }
@@ -1813,6 +1812,8 @@ func writeIssueSummaryJSON(w *entryJSON, issue *model.IssueSummary) {
 	w.out = appendJSONStringPtr(w.out, issue.Parent)
 	w.out = append(w.out, `,"blocked_by":`...)
 	w.out = appendJSONStringSlice(w.out, issue.BlockedBy)
+	w.out = append(w.out, `,"needs":`...)
+	w.out = appendJSONStringSlice(w.out, issue.Needs)
 	w.out = append(w.out, `,"advances":`...)
 	if issue.Advances == nil {
 		w.out = append(w.out, "null"...)
@@ -1932,6 +1933,7 @@ func (r *issueSummaryRow) targets(leading ...any) []any {
 // parent chain the repository walk could not finish (repoScan.resolve).
 func (r *issueSummaryRow) resolveWith(actors actorDecodeCache) (model.IssueSummary, error) {
 	issue := r.issue
+	model.NormalizeIssueDependencies(&issue.BlockedBy, &issue.Needs)
 	var err error
 	if issue.CreatedBy, err = actors.decode(r.createdBy); err != nil {
 		return model.IssueSummary{}, fmt.Errorf("decode issue %s created_by actor: %w", issue.Key, err)
@@ -2636,6 +2638,7 @@ func scanIssueRow(row pgx.Row, extra ...any) (model.Issue, model.IssueProgress, 
 		return model.Issue{}, model.IssueProgress{}, err
 	}
 	issue.Repo, issue.ResolvedRepo = own, resolvedRepo
+	model.NormalizeIssueDependencies(&issue.BlockedBy, &issue.Needs)
 	issue.Advances = advances.resolve()
 	issue.AdvancesRevision = advances.revision
 	issue.Components = components.resolve(issue.Key)

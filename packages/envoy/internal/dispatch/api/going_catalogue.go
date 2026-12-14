@@ -18,9 +18,9 @@ package api
 // (mutatingRoutes, the set TestEveryMutatingRouteIsClassed reads), a placeholder nothing fills,
 // or a relation in neither edge family refuses to mount (register). The other direction is a
 // report rather than a refusal, since a write no tool in the catalogue performs is not an error:
-// most are work still to do, and the writes of the tools goingToolsLeftOut names, with the
-// document header's review route, which records a review as dispatch_review does, are kept out on
-// purpose. TestTheMutatingRoutesNoToolSpecNames names every one of them.
+// most are work still to do, and the writes of the tools goingToolsLeftOut names, dispatch_api
+// aside, with the document header's review route, which records a review as dispatch_review
+// does, are kept out on purpose. TestTheMutatingRoutesNoToolSpecNames names every one of them.
 //
 // Nothing here decides anything: the catalogue says what an action is and what it takes, and
 // GoingCaller performs one an agent already chose. The loop that chooses is not in this package.
@@ -105,7 +105,13 @@ var goingToolsLeftOut = []struct{ Tool, Reason string }{
 	{"dispatch_project_update", "dispatch_project_update turns a check of a project on or off (its proven-sessions setting)"},
 	{"dispatch_spec_source", "dispatch_spec_source names which repositories' approved spec a project holds (its spec sources)"},
 	{"dispatch_architecture_source", "dispatch_architecture_source names which repositories' architecture model a project holds (its architecture sources)"},
+	{"dispatch_artifact_rename", "dispatch_artifact_rename renames a document"},
+	{"dispatch_accept_suggestion", "dispatch_accept_suggestion accepts a suggestion"},
+	{"dispatch_reject_suggestion", "dispatch_reject_suggestion rejects a suggestion"},
+	{"dispatch_reopen_comment", "dispatch_reopen_comment reopens a thread"},
 	{"dispatch_api", "dispatch_api sends a request of any route of the table under /api/v1, the writes the catalogue leaves out among them"},
+	{"dispatch_issue_blocker_add", "dispatch_issue_blocker_add would send its blocked_by list as the body member of that name, since the catalogue's caller sends each argument as the member of its own name (GoingCaller.Do), and that member replaces the issue's whole list of blocked-by links"},
+	{"dispatch_issue_blocker_remove", "dispatch_issue_blocker_remove would send its list the same way, so the catalogue has no action that changes an issue's blocked-by links"},
 }
 
 // goingToolsLeftOutNames lists the tools goingToolsLeftOut names as a sentence does.
@@ -182,7 +188,7 @@ var goingToolRoutes = map[string][]goingToolRoute{
 		{
 			Method: http.MethodPatch, Pattern: "/api/v1/issues/{key}",
 			Path:      map[string]string{"key": "issue"},
-			Relations: []string{"child_of", "blocked_by", "affects"},
+			Relations: []string{"child_of", "affects"},
 		},
 	},
 	"dispatch_claim": {
@@ -365,6 +371,17 @@ var goingToolRoutes = map[string][]goingToolRoute{
 			Path: map[string]string{"session_id": goingCallerSession},
 		},
 	},
+	// The delete of a document and its restore, each by the document's id. The delete marks the
+	// row and the restore clears the mark, and neither writes an edge: the document's references
+	// stay as they were.
+	"dispatch_artifact_delete": {{
+		Method: http.MethodDelete, Pattern: "/api/v1/artifacts/{id}",
+		Path: map[string]string{"id": "artifact"},
+	}},
+	"dispatch_artifact_restore": {{
+		Method: http.MethodPost, Pattern: "/api/v1/artifacts/{id}/restores",
+		Path: map[string]string{"id": "artifact"},
+	}},
 	"dispatch_project": {{
 		Method: http.MethodPost, Pattern: "/api/v1/projects", Path: map[string]string{},
 	}},
@@ -429,7 +446,7 @@ var goingToolRoutesV2 = map[string][]goingToolRoute{
 	"dispatch_issue_update": {{
 		Method: http.MethodPatch, Pattern: "/api/v2/issues/{key}",
 		Path:      map[string]string{"key": "issue"},
-		Relations: []string{"child_of", "blocked_by", "affects"},
+		Relations: []string{"child_of", "affects"},
 	}},
 	"dispatch_claim": {
 		{
@@ -583,6 +600,14 @@ var goingToolRoutesV2 = map[string][]goingToolRoute{
 			Path: map[string]string{"session_id": goingCallerSession},
 		},
 	},
+	"dispatch_artifact_delete": {{
+		Method: http.MethodDelete, Pattern: "/api/v2/artifacts/{id}",
+		Path: map[string]string{"id": "artifact"},
+	}},
+	"dispatch_artifact_restore": {{
+		Method: http.MethodPost, Pattern: "/api/v2/artifacts/{id}/restores",
+		Path: map[string]string{"id": "artifact"},
+	}},
 	"dispatch_project": {{
 		Method: http.MethodPost, Pattern: "/api/v2/projects", Path: map[string]string{},
 	}},

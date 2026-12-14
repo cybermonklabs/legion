@@ -2,7 +2,7 @@
 
 ## Principles
 
-- **A phase that ends when your part is pushed.** Your part is each requirement that does not need the code of another open pull request. Do not wait for CI, a review or a merge: a red job or a finding returns to you. A held phase stops the whole tree.
+- **A phase that ends when your part is pushed.** Your part is each requirement that does not need the code of another open pull request. Do not wait for CI, a review or a merge. Before your `implement` handoff, read the CI results already settled at your head, and fix a required job that is red there. A job that goes red later, or a finding, returns to you through a later step. A held phase stops the whole tree.
 - **Preserve the newest work.** Tester and reviewer cleanup can advance the issue branch. Use the shared first-commit procedure in "In an issue's pod" to preserve local commits and fetched work.
 - **Review as one conversation.** Answer review comments in their GitHub threads as they arrive. Name the fixing commit or explain why the code stays. Resolve each thread that you answered, and each thread that the reviewer names. Change code only in your phase, which owns the workspace.
 - **A team after the third round.** After the third review round that sends work back, the planner and the tester agree a revised plan on Envoy. Then you, the tester and the reviewer finish it together on Envoy, in place of a fourth round.
@@ -12,7 +12,7 @@
 These steps follow the steps above. A reviewer step in your task's `Steps:` line is the review step that follows yours in "one whole-branch review". Where it names none, the fresh reader of "one whole-branch review" is `task(agent="fresh-reader")`.
 
 7. **REQUIRED: a result for each non-CI `before_merge` check.** Run it on its named surface. The negative control breaks the behaviour proved: remove its rule or property, or give an input the rule must refuse. Merely wrong, empty or missing input is insufficient. Record it with `dispatch result`. A unit test is no result. A pass is the standing-pass answer in `dispatch results` at every required head.
-   - After a later push, run again each check that the change can reach. Record other checks as carried at the new head. Name the earlier head, why the change cannot affect it, and the earlier negative control.
+   - After a later push, run again each check that the change can reach. Record other checks as carried at the new head. Name the earlier head, the diff range or search that shows the change cannot affect it, and the earlier negative control.
    - A `ci_check` is CI's: no role runs or records it. A job that runs only under a label needs that label on the pull request while a check names the job. Where adding the label starts no run, start the pull request's own run with a push or a close and reopen, never a whole CI run by hand. A name that no run can answer, such as `<job>` for `<caller> / <job>`, is the architect's to rewrite: tell it.
    - Copy each head's `Pull request line` into that head's own pull request body.
 8. **REQUIRED: complete when "use the change on its real surface" and step 7 pass.** Write your `implement` handoff, then call `handoff_complete`. On a refusal, do what it says; call again only if told to.

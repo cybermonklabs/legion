@@ -27,7 +27,7 @@ import { parsedText } from "./replay-document-reads";
 import { type HeldDocument, RunMemory } from "./replay-memory";
 import { hex, isJson, type Json, tokenOf } from "./replay-values";
 import { ReplayWrites } from "./replay-writes";
-import type { ParserDeclarations } from "./scored-runs-contracts";
+import type { ApprovalPath, ParserDeclarations } from "./scored-runs-contracts";
 import { PARSER_BUILD, rowWithLimit } from "./test-limit";
 import { Refused, refusal } from "./write-route";
 
@@ -81,6 +81,13 @@ function reads(fields: Json = {}, extra: readonly CapturedRead[] = []): Captured
     }),
     ...extra,
   ];
+}
+
+/** The marks a write that reaches Dispatch's spec-writer check carries: spec-writer where `build`
+ *  declares that check (refuseSpecWriter), none where it declares none, as this repository's
+ *  Dispatch does. */
+function specWriterMark(build: DispatchBlocks = parser): ApprovalPath[] {
+  return build.declares.specWriter ? ["spec-writer"] : [];
 }
 
 function replay(capture = reads(), build = parser): ReplayWrites {
@@ -269,6 +276,7 @@ for (const input of [
   { route: "" },
   { parent: null },
   { blocked_by: [] },
+  { status: "todo", needs: [] },
   { advances: [] },
   { repo: null },
   { due_date: null },
@@ -309,9 +317,9 @@ for (const input of [
     expect(answer.status).toBe(200);
     if ("status" in input)
       expect([answer.body.status, answer.body.closed_at]).toEqual(["todo", null]);
-    expect("approvalPaths" in answer.outcome && answer.outcome.approvalPaths).toEqual([
-      "spec-writer",
-    ]);
+    expect("approvalPaths" in answer.outcome ? answer.outcome.approvalPaths : []).toEqual(
+      specWriterMark()
+    );
   });
 }
 
@@ -486,6 +494,23 @@ test("a captured artifact removal does not revive an earlier creation", async ()
   expect([answer.status, answer.body.code]).toEqual([404, "REBUILD_NOT_CAPTURED"]);
 });
 
+test("a captured artifact restore after its removal brings the document back", async () => {
+  const capture = reads({ artifacts: [] }, [
+    capturedAnswer(`${issuePath}/events?before=10`, [
+      { id: 3, type: "artifact.restored", payload: { artifact } },
+      { id: 2, type: "artifact.removed", payload: { artifact } },
+      { id: 1, type: "artifact.created", payload: { artifact } },
+    ]),
+  ]);
+  const answer = await send(
+    replay(capture),
+    "POST",
+    `/api/v1/artifacts/${artifact.id}/approval-requests`,
+    { actor }
+  );
+  expect([answer.status, answer.body.artifact_id]).toEqual([201, artifact.id]);
+});
+
 test("events do not invent ownership, issue-level asks or a partial document", async () => {
   for (const payload of [
     { id: "ask-event", issue_key: "DEMO-99", artifact_id: null },
@@ -555,7 +580,7 @@ for (const [role, build] of [
         );
         refusedByDispatch(answer);
         expect("approvalPaths" in answer.outcome ? answer.outcome.approvalPaths : []).toEqual(
-          role === "verification" ? ["spec-writer"] : []
+          role === "verification" ? specWriterMark(await build()) : []
         );
         expect(writes.memory.read(issuePath, new URLSearchParams())).toBeUndefined();
       }, PARSER_BUILD)
@@ -573,7 +598,7 @@ for (const [role, build] of [
         );
         refusedByDispatch(answer);
         expect("approvalPaths" in answer.outcome ? answer.outcome.approvalPaths : []).toEqual(
-          role === "verification" ? ["spec-writer"] : []
+          role === "verification" ? specWriterMark(await build()) : []
         );
         expect(writes.memory.read(issuePath, new URLSearchParams())).toBeUndefined();
       }, PARSER_BUILD)
@@ -620,7 +645,7 @@ for (const [role, build] of [
         });
         expect(answer.body.version).toMatchObject({ number: held ? 2 : 1 });
         expect("approvalPaths" in answer.outcome ? answer.outcome.approvalPaths : []).toEqual(
-          role === "verification" ? ["spec-writer"] : []
+          role === "verification" ? specWriterMark(await build()) : []
         );
       }
     }, PARSER_BUILD)
@@ -734,9 +759,9 @@ test("a new file-role refusal precedes the missing-document-token refusal", asyn
   input.set("precondition", JSON.stringify({ document: `sha256:${"a".repeat(64)}` }));
   const answer = await send(replay(), "POST", `${issuePath}/artifacts`, input);
   refusedByDispatch(answer);
-  expect("approvalPaths" in answer.outcome && answer.outcome.approvalPaths).toEqual([
-    "spec-writer",
-  ]);
+  expect("approvalPaths" in answer.outcome ? answer.outcome.approvalPaths : []).toEqual(
+    specWriterMark()
+  );
 });
 
 test("approval path marks recognize open approval asks captured only in events", async () => {
@@ -772,7 +797,7 @@ test("approval path marks recognize open approval asks captured only in events",
   expect(uploaded.status).toBe(201);
   expect("approvalPaths" in uploaded.outcome && uploaded.outcome.approvalPaths).toEqual([
     "version-under-request",
-    "spec-writer",
+    ...specWriterMark(),
   ]);
   for (const newer of [
     capturedAnswer(`${issuePath}/events?before=200`, [
@@ -1197,10 +1222,12 @@ test("an upload is read as Go's mime.ParseMediaType reads the request's type", a
   }
 });
 
-test("an inline or multipart Markdown upload keeps a leading U+FEFF in its stored text", async () => {
-  const markdown = "\uFEFF# Rule\n\nThe uploaded rule.\n";
+test("an inline or multipart Markdown upload hands its parser each leading U+FEFF of its text", async () => {
+  const markdown = "\uFEFF\uFEFF# Rule\n\nThe uploaded rule.\n";
   const stored = storedText(markdown);
-  // The mark is text Dispatch's parser reads: the same text without it is stored otherwise.
+  // Dispatch's parser drops one U+FEFF a whole text starts with, a byte order mark, as the
+  // browser's parser does, and reads a second as text: the same text behind one mark is stored
+  // otherwise, so an upload that dropped a mark before the parser read it would store that text.
   expect(storedText(markdown.slice(1)).markdown).not.toBe(stored.markdown);
   const name = "bom.md";
   for (const [input, type] of [

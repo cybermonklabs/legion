@@ -46,7 +46,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -205,9 +204,6 @@ type AppContextOptions struct {
 	// Lifetime is the process context the API's background work runs on, which New passes to
 	// api.Register as its lifetime; required, since api.Register refuses a nil one.
 	Lifetime context.Context
-	// Renames is the rename pairs main read once at boot (store.ReadRepoRenames). See
-	// api.DepsInput.
-	Renames refs.Renames
 	// MergeWindowRepos is the repositories the merge window runs for, none where it does not run;
 	// see api.DepsInput.
 	MergeWindowRepos []string
@@ -220,8 +216,6 @@ type AppContextOptions struct {
 	// client; empty URL means the feature is off. See api.DepsInput.
 	AgentSecretsURL       string
 	AgentSecretsTokenFile string
-	// LegionStatusScope is DISPATCH_LEGION_STATUS_SCOPE. See api.Deps.LegionStatusScope.
-	LegionStatusScope bool
 	// IssueCreateScope is DISPATCH_ISSUE_CREATE_SCOPE. See api.Deps.IssueCreateScope.
 	IssueCreateScope bool
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See api.Deps.SearchHedgeAfter.
@@ -359,7 +353,6 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		TestModels:               opts.TestModels,
 		Events:                   opts.Events,
 		ResolveWriteDestinations: opts.ResolveWriteDestinations,
-		Renames:                  opts.Renames,
 		MergeWindowRepos:         opts.MergeWindowRepos,
 		MergeWindowQueueCaps:     opts.MergeWindowQueueCaps,
 		ConflictWorker:           opts.ConflictWorker,
@@ -372,7 +365,6 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		AgentPublisher:           opts.AgentPublisher,
 		AgentSecretsURL:          opts.AgentSecretsURL,
 		AgentSecretsTokenFile:    opts.AgentSecretsTokenFile,
-		LegionStatusScope:        opts.LegionStatusScope,
 		IssueCreateScope:         opts.IssueCreateScope,
 		SearchHedgeAfter:         opts.SearchHedgeAfter,
 		SearchItemsWorkerRuns:    opts.SearchItemsWorkerRuns,

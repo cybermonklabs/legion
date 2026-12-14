@@ -258,7 +258,7 @@ func (r *probeRun) tick(t *testing.T, every time.Duration) {
 	if want := r.fake.Now().Add(every); !at.Equal(want) {
 		t.Fatalf("sample timer armed for %s, want %s", at, want)
 	}
-	r.fake.Set(at.Add(time.Microsecond))
+	r.fake.Set(at)
 	// The sampler rearms only after it has flushed the rows for this interval.
 	r.fake.AwaitArmed(t, "sampler to flush the interval and rearm", 1)
 }

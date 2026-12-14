@@ -66,9 +66,10 @@ func (startup *startupState) startStoreLoops() {
 	go api.RunEmbeddingProjectKeyFill(ctx, database, embeddingProjectKeyFillLeases)
 	// search_items (migrations 20261201082431 and 20261201082432) holds one row for every item
 	// the five keyword arms search, and a search of the present reads it through its bm25 and
-	// GIN indexes (api/search_bm25.go) once the fill below has finished (api's searchItemsReady)
-	// and the indexes are built (api's searchIndexesReady, below). Two writers keep it, both
-	// started here, among the loops, and stopping with ctx as they do.
+	// GIN indexes (api/search_bm25.go) once the fill below has finished (api's searchItemsReady),
+	// reading around any of those indexes still being built (api's searchIndexesMissing, and the
+	// build below). Two writers keep it, both started here, among the loops, and stopping with ctx
+	// as they do.
 	//
 	// The worker runs in every process with no lease: every second it drains the queue the
 	// triggers fill inside each person's write, at once again while a batch is full, and each of

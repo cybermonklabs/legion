@@ -89,7 +89,8 @@ func appliedFactKinds(t *testing.T) []string {
 			CheckWakeDue ClaimFailed ClaimLaunched ClaimReady ClaimWriteRefused CloseChecksRead CloseRoot
 			ConflictConfirmDone ControllerMemoryGuardKill ControllerTick CutoverMergerRepair DaemonBooted
 			DefectReport DefectWithdrawal DispatchApprovalMoved DispatchArtifact DispatchAskClosed
-			DispatchAskOpened DispatchAskReply DispatchAskRestored DispatchIssue DispatchResultChanged
+			DispatchAskOpened DispatchAskReply DispatchAskRestored DispatchCheckState DispatchIssue
+			DispatchResultChanged
 			EntrySweep ForwardMergeComputed GateAboveDispatch GateRegistered GateRequestFound HandoffComplete
 			LingerExpired ListenerWake MemoryGuardKill MergeQueueReadDone MergeSnapshotRead
 			OwnersAcceptanceRepair PendingBasisRead PlanGiven PodBackstopDue PullRequestBranchReadDone
@@ -131,7 +132,7 @@ func appliedFactKinds(t *testing.T) []string {
 }
 
 // stepPlaces is where each phase stands in the task default, as the records Dispatch receives
-// name it: the kind and the place in the task. A phase not here runs no step.
+// name it: the kind and the place in the task. A phase not here runs no step of the task default.
 var stepPlaces = map[phase.Phase]record.StepPlace{
 	phase.Planning:     {Task: "default", Kind: "step", Place: 1},
 	phase.Implementing: {Task: "default", Kind: "step", Place: 2},

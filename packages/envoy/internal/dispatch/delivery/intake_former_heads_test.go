@@ -91,7 +91,7 @@ func newFormerHeadsRig(t *testing.T, issueNumber int) *formerHeadsRig {
 	fake := newFakeGitHub(t)
 	return &formerHeadsRig{
 		t: t, ctx: ctx, pool: pool, fake: fake, issue: seedHeadIssue(t, ctx, pool, issueNumber),
-		intake: newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), events.NewBroker(), nil, unrenamed()),
+		intake: newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), events.NewBroker(), nil, NewAttributor()),
 	}
 }
 
@@ -356,7 +356,7 @@ func TestASynchronizeEnvelopeRecordsItsBeforeAsAFormerHead(t *testing.T) {
 			body := rig.webhook(repo, number, opened(formerH1, at(20)))
 			mustEncode(t, w, body["pull_request"])
 		})
-		if err := unrenamed().RefreshPullRequestHead(rig.ctx, rig.pool, rig.fake.newTestClient(), nil, repo, number, time.Now()); err != nil {
+		if err := NewAttributor().RefreshPullRequestHead(rig.ctx, rig.pool, rig.fake.newTestClient(), nil, nil, repo, number, time.Now()); err != nil {
 			t.Fatalf("the delivery reconcile's read of #%d: %v", number, err)
 		}
 		if row := rig.lifetime(repo, number); row.head != formerH1 || row.headBefore != nil {

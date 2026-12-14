@@ -3,15 +3,14 @@ package cireconcile
 import (
 	"context"
 	"errors"
-	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -24,12 +23,14 @@ import (
 // takes up (openHeadsQuery), and when the row says the head's record leaves the CI bucket
 // (expiresAt, ci_record_expires_at) as the pass read it, null where no deadline is kept and
 // infinity where the bucket keeps records for ever; a clear of that deadline is made only where
-// the row still holds the value read (clearExpiry). The row's name is canonical but lower-cased
-// where a rename pair maps it, while every CI record is keyed by the name GitHub gives the
-// repository, in GitHub's case (cistore.Key does not lower-case); so the pass keys records by
-// GitHub's name, which a head's read answers (githubName). readCarried says the pass reads the head
-// whole even where its record carries it (takeUpHead): the record waits on an end that GitHub's CI
-// rollup of the head says has come, which only a process's first pass learns and marks (startOrder).
+// the row still holds the value read (clearExpiry). The row's name is the one its writer keyed it
+// by, which can be lower-cased (a read-through keys its rows by the repository a check's issue
+// resolves to, which Dispatch stores lowercased), while every CI record is keyed by the name GitHub
+// gives the repository, in GitHub's case (cistore.Key does not lower-case); so the pass keys
+// records by GitHub's name, which a head's read answers (githubName). readCarried says the pass
+// reads the head whole even where its record carries it (takeUpHead): the record waits on an end
+// that GitHub's CI rollup of the head says has come, which only a process's first pass learns and
+// marks (startOrder).
 type unreadHead struct {
 	repo        string
 	number      int
@@ -53,8 +54,8 @@ type unreadHead struct {
 // request read every open head at each pass; it reads the open rows through the partial index
 // pull_request_heads_open_stale, and its order sorts them rather than reading them in an index's
 // order. Neither reads a head the pass gave up for good (ci_gave_up_sha, giveUp), nor a row that
-// another row of its pull request wins over across the names of its repository (authoritativeRow),
-// so a row the boot's rename pass has not rewritten yet takes no place of the $2 a pass takes up.
+// another row of its pull request wins over across the case spellings of its repository
+// (authoritativeRow), so a second spelling of one name takes no place of the $2 a pass takes up.
 //
 // In both, a head is taken up only once its event is $1 seconds old (UnreadGrace), so its own
 // check runs' webhooks have reached the listener first. The heads the pass waits on (waits.go),
@@ -84,32 +85,20 @@ const (
 	limit $2`
 )
 
-// unreadHeadsQuery and openHeadsQuery are the two reads of the heads (above) under renames.
-func unreadHeadsQuery(renames refs.Renames) string {
-	return headsQuerySelect + ` and h.ci_read_sha is distinct from h.head_sha and ` + authoritativeRow(renames, "h") + headsQueryOrder
-}
-
-func openHeadsQuery(renames refs.Renames) string {
-	return headsQuerySelect + ` and ` + authoritativeRow(renames, "h") + headsQueryOrder
-}
+// unreadHeadsQuery and openHeadsQuery are the two reads of the heads (above).
+const (
+	unreadHeadsQuery = headsQuerySelect + ` and h.ci_read_sha is distinct from h.head_sha and ` + authoritativeRow + headsQueryOrder
+	openHeadsQuery   = headsQuerySelect + ` and ` + authoritativeRow + headsQueryOrder
+)
 
 // authoritativeRow is the condition that row h of pull_request_heads is the one row of its pull
-// request that wins across the names of its repository under renames: no other row of the pull
-// request -- one of the same number whose repository has the same canonical name, compared without
-// case -- comes before it, a row under the canonical name before one under an old name and then
-// the repository in order. That is the order check_states_owe_pull_request and authoritativeHead
-// read a pull request's rows in, so a read bounded by a LIMIT never spends a place on a row the
-// boot's rename pass has not rewritten yet beside the row under the new name, nor on the second of
-// two old names of one new name. With no pair the canonical name of a row is its own, and the
-// condition leaves out a second spelling of one name that differs in case alone.
-func authoritativeRow(renames refs.Renames, h string) string {
-	own := refs.CanonicalRepoSQL(renames, h+".repo")
-	other := refs.CanonicalRepoSQL(renames, "c.repo")
-	return `not exists (select 1 from pull_request_heads c
-	    where lower(` + other + `) = lower(` + own + `) and c.number = ` + h + `.number
-	      and (case when lower(c.repo) = lower(` + other + `) then 0 else 1 end, c.repo)
-	        < (case when lower(` + h + `.repo) = lower(` + own + `) then 0 else 1 end, ` + h + `.repo))`
-}
+// request that wins across the case spellings of its repository: no other row of the pull request
+// -- one of the same number whose repository is the same name compared without case -- comes
+// before it in the order of the repository. That is the order check_states_owe_pull_request and
+// authoritativeHead read a pull request's rows in, so a read bounded by a LIMIT never spends a
+// place on a second spelling of one name that differs in case alone.
+const authoritativeRow = `not exists (select 1 from pull_request_heads c
+	    where lower(c.repo) = lower(h.repo) and c.number = h.number and c.repo < h.repo)`
 
 // unreadHeads reads at most limit heads for the pass to take up, whose event is at least grace
 // old: the open heads an event left unread for CI (unreadHeadsQuery), and with stamped every open
@@ -120,9 +109,9 @@ func authoritativeRow(renames refs.Renames, h string) string {
 func (r *Reconciler) unreadHeads(ctx context.Context, grace time.Duration, limit int, now time.Time, marks, stamped bool) ([]unreadHead, int, error) {
 	pending := r.waitingHeads(now, marks)
 	held := len(pending.waitRepos)
-	query := unreadHeadsQuery(r.Renames)
+	query := unreadHeadsQuery
 	if stamped {
-		query = openHeadsQuery(r.Renames)
+		query = openHeadsQuery
 	}
 	rows, err := r.Pool.Query(ctx, query, grace.Seconds(), limit,
 		pending.waitRepos, pending.waitNumbers, pending.waitSHAs,
@@ -195,16 +184,16 @@ func (r *Reconciler) keepExpiry(ctx context.Context, writer Writer, head unreadH
 // (unreadHeadsQuery, openHeadsQuery) nor checkExpired takes it up again at that commit, while
 // every other stamped head stays one checkExpired reads again once its record expires. The pass
 // forgets any wait of the head. In the stamp's own transaction, while the row that wins across the
-// names of its repository still holds the head as its open pull request's (markHead), it marks the
-// issues that hold the pull request, whether or not the bucket holds a record of the head: with
-// none, the check states settler withdraws a state it computed from a record that is gone; with
-// one, a webhook's that came before the refusal, the settler sees the head given up and keeps the
-// expiry of that record itself, which no pass reads again. The stamp and the mark commit together
-// or not at all (stampGivenUp), since nothing reads a head given up again: a write that fails is
-// logged, neither stands, and the head stays as the pass took it up, which a later pass takes up
-// again. The pass remembers it (givenUp), and that later pass gives it up again at once, with no
-// read of GitHub, whose refusal no read mends; the memory is this process's own, so after a
-// restart, or a move of the lease, the head costs one read more before it is given up again.
+// case spellings of its repository still holds the head as its open pull request's (markHead), it
+// marks the issues that hold the pull request, whether or not the bucket holds a record of the
+// head: with none, the check states settler withdraws a state it computed from a record that is
+// gone; with one, a webhook's that came before the refusal, the settler sees the head given up and
+// keeps the expiry of that record itself, which no pass reads again. The stamp and the mark commit
+// together or not at all (stampGivenUp), since nothing reads a head given up again: a write that
+// fails is logged, neither stands, and the head stays as the pass took it up, which a later pass
+// takes up again. The pass remembers it (givenUp), and that later pass gives it up again at once,
+// with no read of GitHub, whose refusal no read mends; the memory is this process's own, so after
+// a restart, or a move of the lease, the head costs one read more before it is given up again.
 // Only where the bucket holds no record of the head, which it asks before the stamp, and once the
 // stamp and the mark have committed, is the row's deadline cleared (clearExpiry).
 func (r *Reconciler) giveUp(ctx context.Context, writer Writer, head unreadHead) {
@@ -276,13 +265,13 @@ func (r *Reconciler) forgetGivenUp(now time.Time) {
 // held already. It asks the bucket whether it holds a record of the head at all (HasRecord, under
 // recordName). Where it does, the row's deadline moves to that record's expiry (keepExpiry): the
 // record's own writes mark the issues that hold its pull request (delivery's settlement intake and
-// record watch). Where it does not, and the row that wins across the names of its repository
-// still holds the head as its open pull request's, it marks those issues (markHead), so the check
-// states settler withdraws a state it computed from a record that is gone, with no read of GitHub;
-// and only once that mark is made does it clear the row's stamp and deadline, where the deadline
-// is still the one the pass read (clearExpiry), so a pass after it marks nothing more until a
-// record lands again. A check that fails is logged and changes nothing: a deadline that has passed
-// stays, and the next pass checks it again. A pass that has ended checks nothing.
+// record watch). Where it does not, and the row that wins across the case spellings of its
+// repository still holds the head as its open pull request's, it marks those issues (markHead), so
+// the check states settler withdraws a state it computed from a record that is gone, with no read
+// of GitHub; and only once that mark is made does it clear the row's stamp and deadline, where the
+// deadline is still the one the pass read (clearExpiry), so a pass after it marks nothing more
+// until a record lands again. A check that fails is logged and changes nothing: a deadline that
+// has passed stays, and the next pass checks it again. A pass that has ended checks nothing.
 func (r *Reconciler) leftUnstamped(ctx context.Context, writer Writer, head unreadHead) {
 	if ctx.Err() != nil {
 		return
@@ -325,23 +314,22 @@ func (r *Reconciler) clearExpiry(ctx context.Context, head unreadHead, unstamp b
 }
 
 // markHeadQuery marks every issue that holds pull request $2 of the repository $1 names
-// (check_states_owe_pull_request, which marks only where the row that wins across the names of
-// its repository is open), where that row, the first of the rows under $3, every name of the
-// repository in lower case, by the canonical name ($3[1]) first and then the repository in order,
-// holds the commit $4, or any commit where $4 is empty. It answers a row where it marked.
+// (check_states_owe_pull_request, which marks only where the row that wins across the case
+// spellings of its repository is open), where that row, the first of the rows under $1 compared
+// without case in the order of the repository, holds the commit $3, or any commit where $3 is
+// empty. It answers a row where it marked.
 const markHeadQuery = `
 	select check_states_owe_pull_request($1, $2)
 	from (select w.state, w.head_sha from pull_request_heads w
-	      where lower(w.repo) = any($3::text[]) and w.number = $2
-	      order by case when lower(w.repo) = ($3::text[])[1] then 0 else 1 end, w.repo
+	      where lower(w.repo) = lower($1) and w.number = $2
+	      order by w.repo
 	      limit 1) w
-	where w.state = 'open' and ($4::text = '' or w.head_sha = $4::text)`
+	where w.state = 'open' and ($3::text = '' or w.head_sha = $3::text)`
 
-// markHead marks the issues that hold head's pull request, under the canonical name of its
-// repository, where the row that wins across the names of that repository still holds head as its
-// open pull request's head (markPullRequest), through q, the pool or a transaction, and reports
-// whether the mark, or the finding that none is owed, is made: false where the write failed, which
-// is logged.
+// markHead marks the issues that hold head's pull request where the row that wins across the case
+// spellings of its repository still holds head as its open pull request's head (markPullRequest),
+// through q, the pool or a transaction, and reports whether the mark, or the finding that none is
+// owed, is made: false where the write failed, which is logged.
 func (r *Reconciler) markHead(ctx context.Context, q execer, head unreadHead) bool {
 	err := r.markPullRequest(ctx, q, head.repo, head.number, head.sha)
 	if err != nil {
@@ -354,31 +342,14 @@ func (r *Reconciler) markHead(ctx context.Context, q execer, head unreadHead) bo
 
 // markPullRequest marks every issue that holds pull request number of repo, attributed or linked,
 // as owed a settle of its check states (markHeadQuery), through q, the pool or a transaction:
-// under the canonical name of repo, where the row that wins across its names is open and, unless
-// sha is "", holds sha as its head. A Reconciler with no Pool marks nothing.
+// where the row that wins across the case spellings of repo is open and, unless sha is "", holds
+// sha as its head. A Reconciler with no Pool marks nothing.
 func (r *Reconciler) markPullRequest(ctx context.Context, q execer, repo string, number int, sha string) error {
 	if r.Pool == nil {
 		return nil
 	}
-	_, err := q.Exec(ctx, markHeadQuery, r.Renames.Canonical(repo), number, repoSpellingsLower(r.Renames, repo), sha)
+	_, err := q.Exec(ctx, markHeadQuery, repo, number, sha)
 	return err
-}
-
-// repoSpellingsLower is every name of repo's repository under renames, in lower case, its
-// canonical name first and then each old name of it: the array a read of a pull request's rows
-// binds for `lower(repo) = any($1)`, which compares lower-case names, so no element may keep the
-// case Renames.Canonical keeps for a name no pair maps.
-func repoSpellingsLower(renames refs.Renames, repo string) []string {
-	canonical := renames.Canonical(repo)
-	spellings := []string{strings.ToLower(canonical)}
-	if owner, name, ok := strings.Cut(canonical, "/"); ok {
-		for _, alias := range renames.RepoAliases(owner, name) {
-			if lower := strings.ToLower(alias); !slices.Contains(spellings, lower) {
-				spellings = append(spellings, lower)
-			}
-		}
-	}
-	return spellings
 }
 
 // rowQuerier is the pool or a transaction, either of which reads a pull request's winning row
@@ -393,7 +364,7 @@ type execer interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
-// winningRow is the row of a pull request that wins across the names of its repository
+// winningRow is the row of a pull request that wins across the case spellings of its repository
 // (authoritativeHead): the name it is stored under, its state, its head, when the event that wrote
 // it happened, and whether the commit asked is a former head of the pull request (a head a
 // `synchronize` push of its current open lifetime replaced, pull_request_former_heads) that is not
@@ -406,27 +377,26 @@ type winningRow struct {
 	former  bool
 }
 
-// authoritativeHeadQuery reads the row of pull request $2 that wins across $1, every name of its
-// repository in lower case with the canonical one first: the rows under the canonical name first,
-// then the repository in order, the order of authoritativeRow and check_states_owe_pull_request.
-// It reads whether $3 is a former head of the pull request under any of those names.
+// authoritativeHeadQuery reads the row of pull request $2 that wins across the case spellings of
+// $1: the first in the order of the repository, the order of authoritativeRow and
+// check_states_owe_pull_request. It reads whether $3 is a former head of the pull request under
+// any of those spellings.
 const authoritativeHeadQuery = `
 	select w.repo, w.state, coalesce(w.head_sha, ''), w.event_at,
 	  exists (select 1 from pull_request_former_heads f
-	          where lower(f.repo) = any($1::text[]) and f.number = $2 and f.head_sha = $3)
+	          where lower(f.repo) = lower($1) and f.number = $2 and f.head_sha = $3)
 	from pull_request_heads w
-	where lower(w.repo) = any($1::text[]) and w.number = $2
-	order by case when lower(w.repo) = ($1::text[])[1] then 0 else 1 end, w.repo
+	where lower(w.repo) = lower($1) and w.number = $2
+	order by w.repo
 	limit 1`
 
-// authoritativeHead reads the one row of pull request number that wins across spellings, the
-// names of its repository (repoSpellingsLower), before anything of it is tested, and whether sha
-// is a former head of it: a mixed-case request, a row under an old name the boot's rename pass has
-// not rewritten, or a stale old-name row beside the canonical one never answers for the pull
-// request. It answers false where Dispatch holds no row of it.
-func authoritativeHead(ctx context.Context, q rowQuerier, spellings []string, number int, sha string) (winningRow, bool, error) {
+// authoritativeHead reads the one row of pull request number of repo that wins across the case
+// spellings of repo, before anything of it is tested, and whether sha is a former head of it: a
+// mixed-case request, or a second row under another case, never answers for the pull request. It
+// answers false where Dispatch holds no row of it.
+func authoritativeHead(ctx context.Context, q rowQuerier, repo string, number int, sha string) (winningRow, bool, error) {
 	var row winningRow
-	err := q.QueryRow(ctx, authoritativeHeadQuery, spellings, number, sha).Scan(&row.repo, &row.state, &row.sha, &row.eventAt, &row.former)
+	err := q.QueryRow(ctx, authoritativeHeadQuery, repo, number, sha).Scan(&row.repo, &row.state, &row.sha, &row.eventAt, &row.former)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return winningRow{}, false, nil
 	}
@@ -438,11 +408,11 @@ func authoritativeHead(ctx context.Context, q rowQuerier, spellings []string, nu
 }
 
 // stillCurrent reports whether head is still the head of its open pull request by the row that
-// wins across the names of its repository (authoritativeHead): that row is head's own, open, at
-// head's commit. A head that moved on, a pull request that closed or merged, and a row a row under
-// the canonical name has superseded all answer false, and the pass writes nothing of them.
+// wins across the case spellings of its repository (authoritativeHead): that row is head's own,
+// open, at head's commit. A head that moved on, a pull request that closed or merged, and a row
+// another spelling's row wins over all answer false, and the pass writes nothing of them.
 func (r *Reconciler) stillCurrent(ctx context.Context, q rowQuerier, head unreadHead) (bool, error) {
-	row, found, err := authoritativeHead(ctx, q, repoSpellingsLower(r.Renames, head.repo), head.number, head.sha)
+	row, found, err := authoritativeHead(ctx, q, head.repo, head.number, head.sha)
 	if err != nil || !found {
 		return false, err
 	}
@@ -450,22 +420,22 @@ func (r *Reconciler) stillCurrent(ctx context.Context, q rowQuerier, head unread
 }
 
 // writeUnderHeadLock runs write while it holds the lock every write of pull request number's
-// head row takes (delivery.LockPullRequestHead, under canonical, the canonical name of its
-// repository), once check, the final check of whether the head sha is still one to write, read in
-// the lock's own transaction, answers true; and answers whether write ran. So a head move and the
-// write of a read of the head it moved from come one after the other: either the write ends while
-// the head is still current, before the move can commit, or the move commits first and nothing is
-// written. The lock is let go once write returns; a write the caller gave up on that still lands
-// on the NATS server after it returned is the one write it does not order (the accepted boundary
-// of this serialization: such a write lands on the former head as a late webhook does). No GitHub
-// request is made while it is held.
-func (r *Reconciler) writeUnderHeadLock(ctx context.Context, canonical string, number int, sha string, check func(pgx.Tx) (bool, error), write func()) (bool, error) {
+// head row takes (delivery.LockPullRequestHead, under repo, the name of its repository, which the
+// lock keys in lower case), once check, the final check of whether the head sha is still one to
+// write, read in the lock's own transaction, answers true; and answers whether write ran. So a
+// head move and the write of a read of the head it moved from come one after the other: either the
+// write ends while the head is still current, before the move can commit, or the move commits
+// first and nothing is written. The lock is let go once write returns; a write the caller gave up
+// on that still lands on the NATS server after it returned is the one write it does not order (the
+// accepted boundary of this serialization: such a write lands on the former head as a late webhook
+// does). No GitHub request is made while it is held.
+func (r *Reconciler) writeUnderHeadLock(ctx context.Context, repo string, number int, sha string, check func(pgx.Tx) (bool, error), write func()) (bool, error) {
 	tx, err := r.Pool.Begin(ctx)
 	if err != nil {
 		return false, err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	if err := delivery.LockPullRequestHead(ctx, tx, canonical, number); err != nil {
+	if err := delivery.LockPullRequestHead(ctx, tx, repo, number); err != nil {
 		return false, err
 	}
 	current, err := check(tx)
@@ -473,7 +443,7 @@ func (r *Reconciler) writeUnderHeadLock(ctx context.Context, canonical string, n
 		return false, err
 	}
 	if hooks := r.hooks; hooks != nil && hooks.headLocked != nil {
-		hooks.headLocked(canonical, number, sha)
+		hooks.headLocked(repo, number, sha)
 	}
 	write()
 	return true, nil
@@ -535,7 +505,7 @@ type passHooks struct {
 	headsListed func(heads []unreadHead)
 	// headLocked runs while the lock of a pull request's head is held (writeUnderHeadLock), after
 	// the final check found the head still one to write and before the write.
-	headLocked func(canonical string, number int, sha string)
+	headLocked func(repo string, number int, sha string)
 	// beforeClear runs after the mark of a head whose record is gone, before the clear of its
 	// deadline (clearExpiry).
 	beforeClear func(head unreadHead)
@@ -544,8 +514,9 @@ type passHooks struct {
 // leaveUnread clears the stamp of one stamped head whose read left a record that carries nothing,
 // only where the row still holds that head and that stamp, so the head ends unread as a head the
 // pass read and left unread does: beside a listener that marks records, a pass reads it again on
-// its doubling wait. The record the pass has just read decides it, for that one head. A clear that
-// fails is logged; the head stays stamped, and the round beside the older listener reads it again.
+// its doubling wait, or at the next pass after a refused verify-stop clear (headRetryNextPass).
+// The record the pass has just read decides it, for that one head. A clear that fails is logged;
+// the head stays stamped, and the round beside the older listener reads it again.
 func (r *Reconciler) leaveUnread(ctx context.Context, head unreadHead) {
 	if _, err := r.Pool.Exec(ctx, `
 		update pull_request_heads set ci_read_sha = null
@@ -564,20 +535,19 @@ func (r *Reconciler) leaveUnread(ctx context.Context, head unreadHead) {
 // first, and beside the older listener, where this process knows which listener ran in the last
 // MarkWindow, every open head, stamped or not (below). For each it asks the CI bucket whether the
 // head's records carry it on by itself (cistore's CarriesHead, which reads them under every
-// spelling of the repository's name that differs in case alone and, in the process's writer, under
-// each old name a rename pair gives it): a record a webhook marked (cistore's State.Webhook) that
-// holds a check run, whose head settles or whose unfinished run the listener asks Dispatch to
-// read, or GitHub Actions' suite waiting for a person to approve its run, which holds the head and
-// has the listener ask for reads too. Even such a record leaves the head uncarried where the
-// head's records, folded as the check states settler folds them, wait on an end and none of them
-// is a marked record that itself waits on one, so no listener asks Dispatch to read that end. A
-// carried head is stamped read with no GitHub call. One with no record, or whose records carry
-// nothing, is read from GitHub whole (readWhole) and recorded by the record's own rules (record),
-// under the name GitHub gives the repository. So a pass costs GitHub the heads whose record no
-// webhook has marked or whose records' fold waits so, and nothing for the rest, and a process's
-// first pass the queries and reads of its start besides. A read whose writes made the head's
-// record where the bucket held none, or moved the record's snapshot, is named at INFO
-// (noteRepair). A process's first pass that reads the heads it takes up first reads
+// spelling of the repository's name that differs in case alone): a record a webhook marked
+// (cistore's State.Webhook) that holds a check run, whose head settles or whose unfinished run the
+// listener asks Dispatch to read, or GitHub Actions' suite waiting for a person to approve its
+// run, which holds the head and has the listener ask for reads too. Even such a record leaves the
+// head uncarried where the head's records, folded as the check states settler folds them, wait on
+// an end and none of them is a marked record that itself waits on one, so no listener asks
+// Dispatch to read that end. A carried head is stamped read with no GitHub call. One with no
+// record, or whose records carry nothing, is read from GitHub whole (readWhole) and recorded by
+// the record's own rules (record), under the name GitHub gives the repository. So a pass costs
+// GitHub the heads whose record no webhook has marked or whose records' fold waits so, and nothing
+// for the rest, and a process's first pass the queries and reads of its start besides. A read whose
+// writes made the head's record where the bucket held none, or moved the record's snapshot, is
+// named at INFO (noteRepair). A process's first pass that reads the heads it takes up first reads
 // their records alone, before it takes up any, names at INFO what the bucket holds of them, and
 // asks GitHub for the CI rollups of those heads, by which it orders them and reads the carried
 // heads whose record lacks an end GitHub's rollup has: readStart states that order and which heads
@@ -635,10 +605,10 @@ func (r *Reconciler) leaveUnread(ctx context.Context, head unreadHead) {
 // (markDueWithoutBucket).
 //
 // No pass writes the record of a head that is no longer its pull request's: it checks, against the
-// row that wins across the names of the head's repository (authoritativeHead), that the head is
-// still current before it reads GitHub, and again under the lock of the pull request's head before
-// it writes what GitHub answered (writeUnderHeadLock), so a `synchronize` that moves the pull
-// request while GitHub answers leaves the former head's record as it was.
+// row that wins across the case spellings of the head's repository (authoritativeHead), that the
+// head is still current before it reads GitHub, and again under the lock of the pull request's
+// head before it writes what GitHub answered (writeUnderHeadLock), so a `synchronize` that moves
+// the pull request while GitHub answers leaves the former head's record as it was.
 //
 // A pass then reads each CI-results run an event missed (readCIResultsRuns): the completed runs of
 // the two CI-results workflows of each repository a project defaults to, created since the
@@ -829,28 +799,30 @@ func (r *Reconciler) takeUp(ctx context.Context, writer Writer, heads []unreadHe
 // carry nothing after its read is left unread to read again, a stamped one among them
 // (leaveUnread): after a wait, named at INFO, beside a listener that marks records, and in the
 // round, named by no line of its own, beside the older listener, where such heads are some
-// hundreds a pass. It answers the rate limit that ended the pass at this head, which leaves the
+// hundreds a pass. A refused verify-stop clear instead leaves the head with no wait, so the next
+// pass reads it again. It answers the rate limit that ended the pass at this head, which leaves the
 // head as it was, and nil for every other outcome.
 //
 // The head is read from GitHub, and what GitHub answered written, only while it is still the head
-// of its open pull request by the row that wins across the names of its repository
+// of its open pull request by the row that wins across the case spellings of its repository
 // (stillCurrent): checked right before the first request, so a head a push moved after the pass
 // listed it costs GitHub nothing, and again under the lock of the pull request's head before the
 // write (writeUnderHeadLock), so a push that moves it while GitHub answers leaves its record as it
-// was. GitHub is read, and the record keyed, under the canonical name of the repository, since
-// GitHub answers 404 for the installation of a repository renamed away. Every way out that writes
-// the head no record and does not give it up checks whether the bucket holds a record of it at
-// all, and marks the issues that hold the pull request where it does not (leftUnstamped). A head
-// this process gave up whose stamp and mark did not commit (givenUp) is given up again at once,
-// with no read of GitHub.
+// was. Every way out that writes the head no record and does not give it up checks whether the
+// bucket holds a record of it at all, and marks the issues that hold the pull request where it
+// does not (leftUnstamped). A head this process gave up whose stamp and mark did not commit
+// (givenUp) is given up again at once, with no read of GitHub.
+//
+// A stopped carriage is retained from before the whole read. Only a fresh named-pull read after
+// that whole read can clear that exact stop (reactivateHead); the stored open row is candidacy,
+// not currentness evidence.
 func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadHead, c *counts) *stop {
 	if _, held := r.givenUp[head.key()]; held {
 		c.gaveUp++
 		r.giveUp(ctx, writer, head)
 		return nil
 	}
-	canonical := r.Renames.Canonical(head.repo)
-	owner, name, err := refs.SplitGitHubRepo(r.githubName(canonical))
+	owner, name, err := refs.SplitGitHubRepo(r.githubName(head.repo))
 	if err != nil {
 		// A name GitHub does not allow can name no record and no repository a read reaches.
 		c.gaveUp++
@@ -859,14 +831,14 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 		return nil
 	}
 	number := strconv.Itoa(head.number)
-	carried, created, ok := r.carriesHead(writer, owner, name, number, head, c)
+	first, carried, ok := r.carriesHead(writer, owner, name, number, head, c)
 	if !ok {
 		r.leftUnstamped(ctx, writer, head)
 		return nil
 	}
 	if carried && !head.readCarried {
 		c.recorded++
-		r.stampRead(ctx, writer, head, c.marks, created)
+		r.stampRead(ctx, writer, head, c.marks, first.Created)
 		return nil
 	}
 	if at := r.limited(ctx, githubapp.AppScope); at != nil {
@@ -927,23 +899,22 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 	}
 	// The record is keyed by the name GitHub gave the repository in its answer, the name the
 	// listener's webhook records are keyed by, which the row may spell in another case.
-	if gitHubOwner, gitHubName, ok := r.learnGitHubName(canonical, answer.suites); ok {
+	if gitHubOwner, gitHubName, ok := r.learnGitHubName(head.repo, answer.suites); ok {
 		pull.owner, pull.repo = gitHubOwner, gitHubName
 	}
 	// before is the record the read's writes are judged against (noteRepair): the record under the
 	// key the writes go to, GitHub's name for the repository, as the bucket held it before them
 	// (cistore's ReadHead). It is read here, before the writes, under that key alone: the look that
-	// took the head up (carriesHead) reads every spelling of the repository's name, and each old
-	// name a rename pair gives it, and answers no one key's record, and GitHub may spell the
-	// repository otherwise than the head was looked up
-	// under, as it does a row lower-cased by a rename pair until a read teaches the pass GitHub's
-	// name. A read that fails leaves the writes unjudged, and they name no repair.
+	// took the head up (carriesHead) reads every spelling of the repository's name and answers no
+	// one key's record, and GitHub may spell the repository otherwise than the head was looked up
+	// under, as it does a row its writer keyed lower-cased (unreadHead) until a read teaches the
+	// pass GitHub's name. A read that fails leaves the writes unjudged, and they name no repair.
 	before, err := writer.ReadHead(pull.owner, pull.repo, number, head.sha)
 	judged := err == nil
 	c.heads++
 	c.mark(pull)
 	var changed, landed bool
-	wrote, err := r.writeUnderHeadLock(ctx, canonical, head.number, head.sha, func(tx pgx.Tx) (bool, error) {
+	wrote, err := r.writeUnderHeadLock(ctx, head.repo, head.number, head.sha, func(tx pgx.Tx) (bool, error) {
 		return r.stillCurrent(ctx, tx, head)
 	}, func() {
 		changed, landed = r.record(ctx, writer, pull, answer)
@@ -974,11 +945,23 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 		r.leftUnstamped(ctx, writer, head)
 		return nil
 	}
+	var clearRefused bool
+	if first.Stopped {
+		// The stop is cleared under the key it was read under, which pull's may no longer be.
+		stopped := contracts.CIHead{Owner: owner, Repo: name, Number: number, SHA: head.sha}
+		var at *stop
+		if clearRefused, at = r.reactivateHead(ctx, writer, stopped, first, pull, c); at != nil {
+			return at
+		}
+		if r.cutShort(ctx, c) {
+			return nil
+		}
+	}
 	// The head is stamped once its records carry it on by itself (cistore's CarriesHead), which
 	// the bucket decides and keeps across a restart. Otherwise it is left unread for the pass to
 	// read again (waits.go), and a stamp a pass wrote before, at a read whose records carried the
 	// head, is cleared: nothing else reads such a head again beside a listener that marks records.
-	carried, created, ok = r.carriesHead(writer, pull.owner, pull.repo, number, head, c)
+	last, carried, ok := r.carriesHead(writer, pull.owner, pull.repo, number, head, c)
 	if !ok {
 		return nil
 	}
@@ -995,6 +978,10 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 		if head.stamped {
 			r.leaveUnread(ctx, head)
 		}
+		if clearRefused {
+			r.headRetryNextPass(head)
+			return nil
+		}
 		if retry := r.headUnrecorded(head, r.clock(), c.marks); retry > 0 {
 			r.Logger.Info("ci reconcile reads a head again later: its record carries nothing on by itself",
 				"repository", head.repo, "pr", head.number, "sha", head.sha, "retry_in", retry.String())
@@ -1002,7 +989,7 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 		r.leftUnstamped(ctx, writer, head)
 		return nil
 	}
-	r.stampRead(ctx, writer, head, c.marks, created)
+	r.stampRead(ctx, writer, head, c.marks, last.Created)
 	return nil
 }
 
@@ -1011,24 +998,22 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 // (ci_record_expires_at) has passed, or one stamped at its head with no deadline, as a pass stamped
 // a head before rows kept one. A row whose deadline has not passed is never read, so a record the
 // listener keeps writing is never looked at however often it writes it, and a head given up for
-// good (ci_gave_up_sha) never comes back. The row that wins across the names of its pull request's
-// repository is the one read (authoritativeRow), the deadline longest passed first.
-func dueHeadsQuery(renames refs.Renames) string {
-	return `
+// good (ci_gave_up_sha) never comes back. The row that wins across the case spellings of its pull
+// request's repository is the one read (authoritativeRow), the deadline longest passed first.
+const dueHeadsQuery = `
 	select h.repo, h.number, h.head_sha, h.ci_read_sha is not distinct from h.head_sha, h.ci_record_expires_at
 	from pull_request_heads h
 	where h.state = 'open' and h.head_sha <> '' and h.ci_gave_up_sha is distinct from h.head_sha
 	  and (h.ci_record_expires_at is not null or h.ci_read_sha = h.head_sha)
 	  and (h.ci_record_expires_at <= now() or (h.ci_read_sha = h.head_sha and h.ci_record_expires_at is null))
-	  and ` + authoritativeRow(renames, "h") + `
+	  and ` + authoritativeRow + `
 	order by h.ci_record_expires_at nulls first, h.repo, h.number
 	limit $1`
-}
 
 // dueHeads reads at most limit heads whose record is due to have left the bucket (dueHeadsQuery).
 // A head's expiresAt is the deadline that passed, and null for a stamp kept with none.
 func (r *Reconciler) dueHeads(ctx context.Context, limit int) ([]unreadHead, error) {
-	rows, err := r.Pool.Query(ctx, dueHeadsQuery(r.Renames), limit)
+	rows, err := r.Pool.Query(ctx, dueHeadsQuery, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -1120,12 +1105,11 @@ func (r *Reconciler) probeRecord(ctx context.Context, writer Writer, head unread
 	return writer.HasRecord(ctx, owner, name, strconv.Itoa(head.number), head.sha)
 }
 
-// recordName is the owner and name head's record is keyed by: the name GitHub gives the
-// canonical name of the row's repository (githubName). The bucket is read under every spelling of
-// it that differs in case alone (cistore's headKeys). ok is false for a name GitHub does not
-// allow, which names no record.
+// recordName is the owner and name head's record is keyed by: the name GitHub gives the row's
+// repository (githubName). The bucket is read under every spelling of it that differs in case
+// alone (cistore's headKeys). ok is false for a name GitHub does not allow, which names no record.
 func (r *Reconciler) recordName(head unreadHead) (owner, name string, ok bool) {
-	owner, name, err := refs.SplitGitHubRepo(r.githubName(r.Renames.Canonical(head.repo)))
+	owner, name, err := refs.SplitGitHubRepo(r.githubName(head.repo))
 	return owner, name, err == nil
 }
 
@@ -1180,7 +1164,7 @@ func (r *Reconciler) markDueWithoutBucket(ctx context.Context, c *counts) {
 		  from pull_request_heads h
 		  where h.state = 'open' and h.head_sha <> '' and h.ci_gave_up_sha is distinct from h.head_sha
 		    and h.ci_record_expires_at is not null and h.ci_record_expires_at <= now()
-		    and `+authoritativeRow(r.Renames, "h")+`
+		    and `+authoritativeRow+`
 		  order by h.ci_record_expires_at, h.repo, h.number
 		  limit $1
 		), advanced as (
@@ -1191,12 +1175,48 @@ func (r *Reconciler) markDueWithoutBucket(ctx context.Context, c *counts) {
 		    and h.ci_record_expires_at is not distinct from due.observed
 		  returning h.repo, h.number
 		)
-		select check_states_owe_pull_request(`+refs.CanonicalRepoSQL(r.Renames, "advanced.repo")+`, advanced.number) from advanced
+		select check_states_owe_pull_request(advanced.repo, advanced.number) from advanced
 	`, UnreadPerPass, Interval.Seconds()); err != nil {
 		if !r.cutShort(ctx, c) {
 			r.Logger.Warn("ci reconcile did not mark the heads whose CI record is due to have expired", "error", err)
 		}
 	}
+}
+
+// reactivateHead clears only the stop read before the whole head read, in that same stream.
+// ClearVerifyStop guards its revision, generation and all three stop fields, and changes only
+// those three. After conclusive, current named-pull evidence, it reports a refused clear for a
+// guard refusal, including a changed stream. A head whose record still carries nothing then
+// waits for no unrecorded retry, and the next pass reads it again. Any other clear error keeps
+// the existing wait.
+// No clear answers a verify request: the listener must claim, ask and pass ClaimStillHeld again.
+func (r *Reconciler) reactivateHead(ctx context.Context, writer Writer, head contracts.CIHead, carriage headCarriage, pull pullHead, c *counts) (refused bool, at *stop) {
+	evidence, at, err := r.readNamedPull(ctx, pull, c)
+	if at != nil {
+		return false, at
+	}
+	if ctx.Err() != nil {
+		return false, nil
+	}
+	fields := []any{"repository", head.Owner + "/" + head.Repo, "pr", head.Number, "sha", head.SHA,
+		"generation", carriage.Stop.Generation, "stream", carriage.Stream}
+	if err != nil {
+		r.Logger.Warn("ci reconcile kept a verify stop: its named pull request read was inconclusive",
+			append(append(fields, evidence.fields()...), "error", err)...)
+		return false, nil
+	}
+	if evidence.state != "open" || evidence.sha != head.SHA {
+		return false, nil
+	}
+	cleared, err := writer.ClearVerifyStop(ctx, head, carriage.Stop, carriage.Stream)
+	if err != nil {
+		r.Logger.Warn("ci reconcile did not reactivate a stopped head", append(fields, "error", err)...)
+		return streamChanged(err), nil
+	}
+	if cleared {
+		r.Logger.Info("ci reconcile reactivated a stopped head", append(fields, evidence.fields()...)...)
+	}
+	return !cleared, nil
 }
 
 // readMarks reads the webhook marks of the records the CI bucket changed since this process's last
@@ -1242,9 +1262,9 @@ func (r *Reconciler) readMarks(ctx context.Context, writer Writer, c *counts) bu
 
 // carriesHead asks the CI bucket whether head's records, keyed by owner, repo and number, carry
 // the head on by itself (cistore's CarriesHead: under every spelling of the repository's name
-// that differs in case alone, and under each alias the writer was opened with for its fold alone),
-// and answers it with ok, and with created, when the newest record that carries it was put, from
-// which the row's deadline is kept (stampRead).
+// that differs in case alone), and answers that carriage, with the stop and stream it read under
+// the asked key and Created, when the newest record that carries it was put, from which the row's
+// deadline is kept (stampRead), whether it carries the head, and ok.
 //
 // Beside a listener that marks records (counts.marks), the head is carried as cistore's effective
 // answer decides. Beside one that writes no mark, only an overflowed record carries it, which no
@@ -1253,18 +1273,18 @@ func (r *Reconciler) readMarks(ctx context.Context, writer Writer, c *counts) bu
 // head.
 // A read that fails is counted failed, read again after the verify loop's wait and named at
 // WARN, and answers ok false.
-func (r *Reconciler) carriesHead(writer Writer, owner, repo, number string, head unreadHead, c *counts) (carried bool, created time.Time, ok bool) {
+func (r *Reconciler) carriesHead(writer Writer, owner, repo, number string, head unreadHead, c *counts) (carriage headCarriage, carried, ok bool) {
 	carriage, err := writer.CarriesHead(owner, repo, number, head.sha)
 	if err != nil {
 		c.failed++
 		r.headFailed(head, r.clock())
 		r.Logger.Warn("ci reconcile did not read whether a head's CI record carries it", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
-		return false, time.Time{}, false
+		return headCarriage{}, false, false
 	}
 	if c.marks {
-		return carriage.Carried, carriage.Created, true
+		return carriage, carriage.Carried, true
 	}
-	return carriage.Overflowed, carriage.Created, true
+	return carriage, carriage.Overflowed && !carriage.Stopped, true
 }
 
 // noteRepair names at INFO a head whose read repaired its CI record: the read's writes, all of
@@ -1283,20 +1303,20 @@ func (r *Reconciler) noteRepair(head unreadHead, before, after headRecord) {
 	r.Logger.Info("ci reconcile repaired a head's CI record", "repository", head.repo, "pr", head.number, "sha", head.sha)
 }
 
-// githubName is the name GitHub gives the repository a canonical name names, as a head's read
-// last answered it (learnGitHubName), and that name itself before any read has.
-func (r *Reconciler) githubName(canonical string) string {
-	if known, ok := r.githubNames[canonical]; ok {
+// githubName is the name GitHub gives the repository a row names, as a head's read last answered
+// it (learnGitHubName), and the row's own name before any read has.
+func (r *Reconciler) githubName(row string) string {
+	if known, ok := r.githubNames[row]; ok {
 		return known
 	}
-	return canonical
+	return row
 }
 
-// learnGitHubName takes the name GitHub gives a repository, under its canonical name, from the
-// check suites of a head's read -- each carries its repository's full_name, in GitHub's case --
-// remembers it for the later heads of every row of that name, and answers it split into owner and
-// name. A read that answered no suite names nothing, and the canonical name stands.
-func (r *Reconciler) learnGitHubName(canonical string, suites []object) (owner, name string, ok bool) {
+// learnGitHubName takes the name GitHub gives a row's repository from the check suites of a
+// head's read -- each carries its repository's full_name, in GitHub's case -- remembers it for
+// the row's later heads, and answers it split into owner and name. A read that answered no suite
+// names nothing, and the row's own name stands.
+func (r *Reconciler) learnGitHubName(row string, suites []object) (owner, name string, ok bool) {
 	for _, suite := range suites {
 		repository, _ := suite["repository"].(map[string]any)
 		fullName, _ := repository["full_name"].(string)
@@ -1304,7 +1324,7 @@ func (r *Reconciler) learnGitHubName(canonical string, suites []object) (owner, 
 		if err != nil {
 			continue
 		}
-		remember(&r.githubNames, canonical, fullName)
+		remember(&r.githubNames, row, fullName)
 		return owner, name, true
 	}
 	return "", "", false

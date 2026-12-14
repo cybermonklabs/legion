@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -269,7 +270,7 @@ func (d *outboxDispatch) HandOver(_ context.Context, issue dispatch.Issue, statu
 	return d.statusErr
 }
 func (d *outboxDispatch) ReleaseClaim(context.Context, string) error { return nil }
-func (d *outboxDispatch) PostMessage(_ context.Context, _ string, body string) error {
+func (d *outboxDispatch) PostMessage(_ context.Context, _ string, body, _ string) error {
 	d.messages = append(d.messages, body)
 	return d.postErr
 }
@@ -2565,11 +2566,11 @@ func TestOutboxWorkspaceRemovalUsesDeterministicLocationAndReturnsFailure(t *tes
 		dispatchProject: "LEGION",
 		pool:            pool, records: records, supervisor: sup, project: "legion", log: quietLogger(),
 		stateDir: t.TempDir(),
-		remove: func(_ context.Context, got workspace.Workspace, store sync.Locker) error {
+		acts: outboxActs{remove: func(_ context.Context, got workspace.Workspace, store sync.Locker) error {
 			removed = got
 			// The removal is handed its repository's store lock, the one its provisions are, not
 			// held: workspace.Remove takes it, and lets it go before it deletes the workspace's files.
-			shared, release := runner.provisions.stores.take(got.Clone)
+			shared, release := runner.provisions.stores.take(got.Clone, runner.acts.CloneLockAcross)
 			if store != sync.Locker(shared) {
 				release()
 				t.Errorf("the removal was handed store lock %p, want its repository's %p", store, shared)
@@ -2577,7 +2578,7 @@ func TestOutboxWorkspaceRemovalUsesDeterministicLocationAndReturnsFailure(t *tes
 				t.Error("the removal was handed its repository's store lock held, want it free for workspace.Remove to take")
 			}
 			return nil
-		},
+		}},
 	}
 
 	if err := runner.execute(context.Background(), row); err != nil {
@@ -2587,7 +2588,7 @@ func TestOutboxWorkspaceRemovalUsesDeterministicLocationAndReturnsFailure(t *tes
 		t.Fatalf("removed workspace = %#v, want %#v", removed, want)
 	}
 
-	runner.remove = func(context.Context, workspace.Workspace, sync.Locker) error { return errors.New("remove failed") }
+	runner.acts = outboxActs{remove: func(context.Context, workspace.Workspace, sync.Locker) error { return errors.New("remove failed") }}
 	if err := runner.execute(context.Background(), row); err == nil || !strings.Contains(err.Error(), "remove failed") {
 		t.Fatalf("workspace removal failure = %v, want remove failure", err)
 	}
@@ -2604,10 +2605,10 @@ func TestOutboxSuperviseStartsResumesSuspendsStopsAndDeduplicatesDelivery(t *tes
 	runner := &outbox{log: quietLogger(),
 		dispatchProject: "LEGION",
 		pool:            pool, records: records, supervisor: sup, trees: outboxTreeStore(t, pool, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			provisioned++
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
-		},
+		}},
 	}
 	row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RolePlanner, Task: "Plan it.", Generation: issue.Generation}, time.Now())
 	row.ID = 57
@@ -2677,9 +2678,9 @@ func TestAStepStopSuspendsTheClaimAsTheDaemonAndKeepsItsSession(t *testing.T) {
 			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 			runner := &outbox{log: quietLogger(), dispatchProject: "LEGION",
 				pool: pool, records: records, supervisor: sup, trees: outboxTreeStore(t, pool, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-				provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+				acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
-				},
+				}},
 			}
 			start := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleTester, Task: "Test it.", Generation: issue.Generation}, time.Now())
 			start.ID = 57
@@ -2849,9 +2850,9 @@ func TestAResumeStartGivesAClaimHoldingThePhasesTaskThatTaskOnce(t *testing.T) {
 				t.Fatalf("tester's pending task = %+v, want it holding outbox:40", got)
 			}
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-				provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+				acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
-				},
+				}},
 			}
 			suspend := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "suspend", Tree: issue.Tree, Role: claim.RoleTester, Generation: 1}, time.Now())
 			suspend.ID = 60
@@ -3029,10 +3030,12 @@ func TestALingerExpiryRowAfterReadmissionActsOnNothing(t *testing.T) {
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	removals := 0
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: outboxTreeStore(t, pool, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
+		acts: outboxActs{
+			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
+			},
+			remove: func(context.Context, workspace.Workspace, sync.Locker) error { removals++; return nil },
 		},
-		remove: func(context.Context, workspace.Workspace, sync.Locker) error { removals++; return nil },
 	}
 	if err := runner.execute(ctx, mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleTester, Generation: 1, Phase: phase.Testing,
 		Task: "Carry on testing.", ResumeTask: true}, time.Now())); err != nil {
@@ -3084,7 +3087,7 @@ func TestAnEarlierLingersRowsActOnNothingInALaterLinger(t *testing.T) {
 	}
 	removals := 0
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: outboxTreeStore(t, pool, root.Key), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-		remove: func(context.Context, workspace.Workspace, sync.Locker) error { removals++; return nil },
+		acts: outboxActs{remove: func(context.Context, workspace.Workspace, sync.Locker) error { removals++; return nil }},
 	}
 	closeOf := func(linger uint64) record.OutboxRow {
 		return mustOutboxRow(t, child.Key, record.SuperviseRequest{Op: "tree_close", Tree: root.Key, Role: claim.RoleTester, Generation: child.Generation, Linger: linger}, time.Now())
@@ -3129,7 +3132,7 @@ func TestAWorkspaceRemovalOfATreeTheIssueLeftActsOnNothing(t *testing.T) {
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	removals := 0
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: outboxTreeStore(t, pool, root.Key), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-		remove: func(context.Context, workspace.Workspace, sync.Locker) error { removals++; return nil },
+		acts: outboxActs{remove: func(context.Context, workspace.Workspace, sync.Locker) error { removals++; return nil }},
 	}
 
 	if err := runner.execute(ctx, mustOutboxRow(t, adopted.Key, record.WorkspaceRemove{Linger: root.Generation, Tree: adopted.Key}, time.Now())); err != nil {
@@ -3179,7 +3182,7 @@ func TestAWorkspaceIsRemovedOnlyOnceTheCloseRetiredEveryClaim(t *testing.T) {
 	removals := 0
 	trees := outboxTreeStore(t, pool, root.Key)
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: trees, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-		remove: func(context.Context, workspace.Workspace, sync.Locker) error { removals++; return nil },
+		acts: outboxActs{remove: func(context.Context, workspace.Workspace, sync.Locker) error { removals++; return nil }},
 	}
 	closeRow := mustOutboxRow(t, child.Key, record.SuperviseRequest{Op: "tree_close", Tree: root.Key, Role: claim.RoleTester, Generation: 1, Linger: 3}, time.Now())
 	removal := mustOutboxRow(t, child.Key, record.WorkspaceRemove{Linger: 3}, time.Now())
@@ -3253,9 +3256,9 @@ func TestOutboxRetryStartForAPhaseTheIssueLeftRelaunchesNothing(t *testing.T) {
 		pool:            pool, records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: issue.Key, Status: "in_progress"}}, notices: &outboxPublisher{},
 		handlers: []intake.Handler{engine}, now: func() time.Time { return clock }, log: quietLogger(),
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
-		},
+		}},
 	}
 
 	// The architect retries the held phase, and the outbox relaunches the implementer's session.
@@ -3400,9 +3403,9 @@ func TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast(t *tes
 				pool:            pool, records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 				dispatch: &outboxDispatch{issue: dispatch.Issue{Key: issue.Key, Status: "needs_review"}}, notices: &outboxPublisher{},
 				handlers: []intake.Handler{engine}, now: func() time.Time { return clock }, log: quietLogger(),
-				provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+				acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
-				},
+				}},
 			}
 			apply := func(id string, fact intake.Fact) {
 				t.Helper()
@@ -3549,9 +3552,9 @@ func TestOutboxSuperviseReturnsProvisioningFailure(t *testing.T) {
 	runner := &outbox{
 		dispatchProject: "LEGION",
 		pool:            pool, records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{}, errors.New("provision failed")
-		},
+		}},
 	}
 
 	if err := runner.execute(context.Background(), row); err == nil || !strings.Contains(err.Error(), "provision failed") {
@@ -3714,8 +3717,9 @@ func TestTheControllersTerminalStatesNeverReachTheWorkflow(t *testing.T) {
 }
 
 // The answer supervise asks for before it sends a queued task: is the issue still in the phase
-// and run the task was queued for. The role is not what is compared — one role runs several
-// phases — and a task of no phase never reaches this answer at all, which is supervise's own rule.
+// and run the task was queued for. Away from the phase step the role is not what is compared — one
+// role runs several phases — and a task of no phase never reaches this answer at all, which is
+// supervise's own rule. The step is TestPhaseHoldsAnswersFromTheRoleOfTheRunningStep's.
 func TestPhaseHoldsAnswersFromTheIssuesCurrentPhase(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -4165,6 +4169,55 @@ func (outboxTokens) InstalledOwners(context.Context, appauth.AppRole) ([]string,
 	return []string{"legion"}, nil
 }
 
+// outboxActs stands in for the daemon's acts on a workspace of its host (workspaceActs) in an
+// outbox a test builds by hand, each act the test's own. A provision is handed the workspace
+// package's request as the acts of a daemon with no pane user hand it on: its Source made from the
+// token the outbox handed over, with the one-shot credential under the state directory itself,
+// and its Log relaying to the logger the outbox handed over (paneuser.Relay). The store lock takes
+// the clone's lock across processes as a daemon with no pane user takes it
+// (ownActs.CloneLockAcross). An act the test leaves nil does nothing and succeeds; no stand-in
+// prepares a reviewer's commits, which the act inventory and the bound rows drive on the
+// daemon's own acts, and none warms a codegraph index.
+type outboxActs struct {
+	provision     func(context.Context, workspace.Request) (workspace.Workspace, error)
+	remove        func(context.Context, workspace.Workspace, sync.Locker) error
+	unprovisioned func(context.Context, workspace.Workspace) (string, error)
+}
+
+func (a outboxActs) Provision(ctx context.Context, request workspace.Request, token func(context.Context) (string, error), log paneuser.Lines) (workspace.Workspace, error) {
+	if a.provision == nil {
+		return workspace.Workspace{}, nil
+	}
+	relay := paneuser.NewRelay(log)
+	defer relay.End()
+	request.Source, request.Log = workspace.FromGitHub(tokenOf(ctx, token), request.StateDir), relay.Line
+	return a.provision(ctx, request)
+}
+
+func (outboxActs) PrepareReview(context.Context, string, reviewObjects, reviewOrigin, paneuser.Lines) error {
+	return nil
+}
+
+func (a outboxActs) Remove(ctx context.Context, working workspace.Workspace, store sync.Locker, _ paneuser.Lines) error {
+	if a.remove == nil {
+		return nil
+	}
+	return a.remove(ctx, working, store)
+}
+
+func (a outboxActs) Unprovisioned(ctx context.Context, working workspace.Workspace) (string, error) {
+	if a.unprovisioned == nil {
+		return "", nil
+	}
+	return a.unprovisioned(ctx, working)
+}
+
+func (outboxActs) WarmCodegraphIndex(context.Context, string, string) error { return nil }
+
+func (outboxActs) CloneLockAcross(clone string) sync.Locker {
+	return ownActs{}.CloneLockAcross(clone)
+}
+
 // servesLegion is the `served` predicate of a project that has prepared one repository,
 // legion/legion, as the sandbox rigs here name it (repositories.servesRepository), and legionDirs
 // the gh directories a bundle built over it holds. legionInstalled is the record those bundles
@@ -4357,11 +4410,13 @@ func TestAClosedTreeSetBackToTodoRelaunchesItsArchitect(t *testing.T) {
 		githubAPI: newBranchGitHub(t, nil, branchExists).url,
 		dispatch:  &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "todo"}}, handlers: []intake.Handler{engine, admission},
 		now: func() time.Time { return time.Now().Add(time.Hour) }, log: quietLogger(),
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-			provisioned++
-			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
+		acts: outboxActs{
+			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+				provisioned++
+				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
+			},
+			remove: func(context.Context, workspace.Workspace, sync.Locker) error { removed++; return nil },
 		},
-		remove: func(context.Context, workspace.Workspace, sync.Locker) error { removed++; return nil },
 	}
 
 	// The tree's architect ran on a session before the tree closed.
@@ -4436,15 +4491,17 @@ func TestAnEarlierGenerationsWorkspaceRemovalLeavesTheReadmittedTreesWorkspace(t
 		pool:            pool, records: records, supervisor: sup, trees: outboxTreeStore(t, pool, root.Key), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "todo"}}, handlers: []intake.Handler{engine, admission},
 		now: func() time.Time { return clock }, log: quietLogger(),
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
-		},
-		remove: func(context.Context, workspace.Workspace, sync.Locker) error {
-			removals++
-			if busy {
-				return errors.New("jj workspace forget: the repository is locked")
-			}
-			return nil
+		acts: outboxActs{
+			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
+			},
+			remove: func(context.Context, workspace.Workspace, sync.Locker) error {
+				removals++
+				if busy {
+					return errors.New("jj workspace forget: the repository is locked")
+				}
+				return nil
+			},
 		},
 	}
 	if _, err := intake.ApplyFact(ctx, pool, "outbox", "linger:LEGION-208:3", intake.LingerExpired{Issue: root.Key, Generation: 3}, engine, admission); err != nil {
@@ -4500,11 +4557,13 @@ func TestARuntimeThatProvisionsInItsPodsLeavesTheHostWithoutWorkspaces(t *testin
 	runner := &outbox{
 		dispatchProject: "LEGION",
 		pool:            pool, records: records, supervisor: sup, trees: outboxTreeStore(t, pool, issue.Tree), project: "legion", stateDir: t.TempDir(), log: quietLogger(),
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-			provisions++
-			return workspace.Workspace{}, nil
+		acts: outboxActs{
+			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+				provisions++
+				return workspace.Workspace{}, nil
+			},
+			remove: func(context.Context, workspace.Workspace, sync.Locker) error { removals++; return nil },
 		},
-		remove: func(context.Context, workspace.Workspace, sync.Locker) error { removals++; return nil },
 	}
 
 	start := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleArchitect, Generation: issue.Generation}
@@ -4569,9 +4628,9 @@ func TestAStartThatFindsTheRootArchitectRunningTellsItItsTree(t *testing.T) {
 		dispatchProject: "LEGION",
 		pool:            pool, records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		handlers: []intake.Handler{engine, admission}, now: time.Now, log: quietLogger(),
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
-		},
+		}},
 	}
 	if err := runner.execute(ctx, mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleArchitect, Generation: 1}, time.Now())); err != nil {
 		t.Fatalf("start the architect: %v", err)

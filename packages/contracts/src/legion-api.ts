@@ -67,23 +67,24 @@ export const LegionInstant = timestamp.regex(
 );
 
 /** `api.Phase` — the state an admitted issue sits in, in the transition table's own order. Not
- * the role working it: `workers` is keyed by role, each of `LEGION_ROLES` or a role of the
- * deployment. `awaiting_person` is a root that keeps its admission slot while its architect waits
- * on a person's answer (`waitingOn` on the issue record). `awaiting_children` is a parent that an
- * open Dispatch child of it holds: no phase of a parent starts while such a child stands under it,
- * so the daemon moved it here in place of a phase start, or stopped its phase under way. It keeps
- * no slot, shows `in_progress`, and comes back to the start it held when no open child is left, a
- * held `testing`, `reviewing` or `accepting` as the first step of its walk after the implementer's
+ * the role working it: `workers` is keyed by role, each of `LEGION_ROLES`, a role of the
+ * deployment or a role of the issue's plan. `awaiting_person` is a root that keeps its admission
+ * slot while its architect waits on a person's answer (`waitingOn` on the issue record).
+ * `awaiting_children` is a parent that an open Dispatch child of it holds: no phase of a parent
+ * starts while such a child stands under it, so the daemon moved it here in place of a phase
+ * start, or stopped its phase under way. It keeps no slot, shows `in_progress`, and comes back to
+ * the start it held when no open child is left, a held `testing`, `reviewing` or `accepting`, or a
+ * held `step` after the implementer's, as the first step of its walk after the implementer's
  * (`testing` on the default steps) unless its pull request merged meanwhile. `step` runs each step
- * of a role the deployment defines, which the issue names in `stepRole` (the deployment roles'
- * contract entry). `accepting` is the architect's acceptance, where the issue's task places its
- * `acceptance:owner` step (in the default steps, between the reviewer's approval and retro): no
- * worker runs it. The merger merges in `merging`, and an issue whose work merged waits in
- * `verifying` (the verifying entry) for what its close waits on (`closeWait` on the issue record):
- * its checks, its production check, the issues beneath it, its open children and its open
- * defects. The daemon closes the issue (`done`) once nothing is left; the production check it
- * waits on is no phase (`check` on the issue record). A caller whose contract is below the entry
- * is served `merging` in place of `verifying`. */
+ * of a role the deployment or the issue's plan defines, which the issue names in `stepRole` (the
+ * deployment roles' contract entry). `accepting` is the architect's acceptance, where the issue's
+ * task places its `acceptance:owner` step (in the default steps, between the reviewer's approval
+ * and retro): no worker runs it. The merger merges in `merging`, and an issue whose work merged
+ * waits in `verifying` (the verifying entry) for what its close waits on (`closeWait` on the issue
+ * record): its checks, its production check, the issues beneath it, its open children and its
+ * open defects. The daemon closes the issue (`done`) once nothing is left; the production check
+ * it waits on is no phase (`check` on the issue record). A caller whose contract is below the
+ * entry is served `merging` in place of `verifying`. */
 export const LEGION_WORKFLOW_PHASES = [
   "admitted",
   "awaiting_person",
@@ -102,14 +103,16 @@ export const LEGION_WORKFLOW_PHASES = [
   "held",
 ] as const;
 
-/** The `api.PhaseBackwardRequest` targets contract-12's daemon accepts. Future state-only phases
- * join this list only with their daemon transition. */
+/** The `api.PhaseBackwardRequest` targets contract-12's daemon accepts, and `step` since the
+ * deployment-role-steps entry. Future state-only phases join this list only with their daemon
+ * transition. */
 export const LEGION_PHASE_BACKWARD_TARGETS = [
   "admitted",
   "planning",
   "implementing",
   "testing",
   "reviewing",
+  "step",
   "accepting",
   "retro",
   "merging",
@@ -420,8 +423,9 @@ const legionHandoffRecordView = z.object({
 /** `api.PhaseView` — one phase worker's claim, the handoff of its current phase (the commit its
  * completion reported, the Dispatch handoff record it named), and the three counts the phase
  * carries: `pass`, the passes it has made through its stretch of the workflow, which every
- * backward move counts one of, `rounds`, the review rounds, which only a review that requested
- * changes counts, and `backwardMoves`, the counts of the moves back that made those passes. */
+ * backward move counts one of, `rounds`, the review rounds, which a review that requested
+ * changes counts, and so does the fail of a step of the type review whose agent is not the
+ * owner, and `backwardMoves`, the counts of the moves back that made those passes. */
 const legionPhaseView = z.object({
   claim: legionClaimView.optional(),
   handoffCommit: nonEmptyString.optional(),
@@ -1152,11 +1156,11 @@ const legionIssue = z.object({
    * False describes a valid claim serving none. Absence is not a proven false: no matching
    * recorded issue/claim or an older reader. Global/unclaimed records omit both metadata keys. */
   completionRetroReport: z.boolean().optional(),
-  /** The role of the deployment that works the issue's running step, where the issue stands at
-   * `step` or its hold took it out of `step` (the deployment roles' contract entry): no phase
-   * names such a role, so the phase alone does not say who works the issue. Absent at every other
-   * phase, whose role the phase names, and from every issue of the body the route serves a caller
-   * below that entry, which is served an issue at `step` as `implementing`. */
+  /** The role of the deployment or of the issue's plan that works the issue's running step, where
+   * the issue stands at `step` or its hold took it out of `step` (the deployment roles' contract
+   * entry): no phase names such a role, so the phase alone does not say who works the issue.
+   * Absent at every other phase, whose role the phase names, and from every issue of the body the
+   * route serves a caller below that entry, which is served an issue at `step` as `implementing`. */
   stepRole: stepRole.optional(),
   status: nonEmptyString.optional(),
   /** The key of the root of the issue's tree, equal to `key` on a root (contract 51). A child
@@ -2367,7 +2371,8 @@ export type LegionReadyRequestBody = z.output<typeof LegionReadyRequest>;
  * prompt the daemon sent — a phase reminder, an Envoy message, a background job's result — so no
  * prompt result comes for it and the daemon judges it from this report: a refusal whose status
  * cannot clear (a 4xx other than 401, 403, 408 and 429) fails the claim, and any other refusal
- * counts in the claim's run of provider-error turns. A refused report without it is judged by the
+ * counts in the claim's run of provider-error turns, unless the clean report of a later turn
+ * reached the daemon first. A refused report without it is judged by the
  * result of the prompt its turn ran, never by itself, and a clean report, with it or without, ends
  * that run when no later turn's report has reached the daemon before it
  * (`claim.TurnOutcomeRequest`). `code` is the class the producer gave a refused turn with the
@@ -2727,9 +2732,9 @@ export const LegionErrorResponse = z.object({
 /** `api.DeliveryView` — the claim's pending task; `deliveredAt` is the latest acknowledgement of
  * this task's prompt, and with it whether the agent may have read the task (a refusal of that
  * prompt clears it, since an agent that refused it never read it), and `confirmedAt` the turn a
- * send started, each absent until it happens. `phase` is the issue phase the task was queued for, which is what
- * says whether it is still the work to do; a task of no phase — an operator's own, an
- * architect's — carries none. */
+ * send started, each absent until it happens. `phase` is the issue phase the task was queued for,
+ * which, with the run and, at `step`, the running step's role (`stepRole`), says whether it is
+ * still the work to do; a task of no phase — an operator's own, an architect's — carries none. */
 const legionDeliveryView = z.object({
   id: nonEmptyString,
   task: nonEmptyString,
@@ -3283,9 +3288,11 @@ export function legionPlanRatingLoneField(
  * carries neither commit nor record (nothing was pushed), so all three are optional here, and the
  * daemon requires each where it applies. A named check report with any of these phase fields is
  * refused (`CHECK_PHASE_FIELDS_UNEXPECTED`).
- * A production check report names a `verdict` of `pass`, `pending` or `fail`.
- * A phase completion sends the empty string. The daemon ignores a tester's verdict from a plugin
- * below the testing-completion contract. `wakeAt` is the check report's alone (contract 54): when the
+ * A production check report names a `verdict` of `pass`, `pending` or `fail`
+ * (`CHECK_VERDICT_REQUIRED`), and the completion of a step of a role of the deployment or of the
+ * issue's plan `pass` or `fail` (`STEP_VERDICT_REQUIRED`). Every other phase completion sends the
+ * empty string; it stays a string on the wire, as the Go field is. The daemon ignores a tester's
+ * verdict from a plugin below the testing-completion contract. `wakeAt` is the check report's alone (contract 54): when the
  * checking agent asks to be woken for its next look, which a pending report on a look that is not
  * the check's last must name (`CHECK_WAKE_REQUIRED`) and which no other verdict and no phase
  * completion may carry (`CHECK_WAKE_UNEXPECTED`). It is a `LegionInstant`, not a `timestamp`:
@@ -3302,8 +3309,9 @@ export function legionPlanRatingLoneField(
  * from 1 (the plan cost the work) to 5 (the plan fit the work), and why, the two together
  * (`PLAN_RATING_INPUT`). A plugin at contract 168 or later must send both on its retro
  * (`PLAN_RATING_REQUIRED`). A tester can name `returnTo`, the position of an earlier step, starting
- * at 1. The daemon uses that step only if the check states decide a failure.
- * A production check report does not name `returnTo`. The
+ * at 1. The daemon uses that step only if the check states decide a failure. A role of the
+ * deployment or of the issue's plan names one only with the verdict `fail` (`RETURN_TO_NEEDS_FAIL`),
+ * and its fail goes back to that step. A production check report does not name `returnTo`. The
  * report of the retro after a close is a completion of a `done` issue with that rating and the
  * summary alone: no verdict (`RETRO_VERDICT_UNEXPECTED`), no commit (`RETRO_COMMIT_UNEXPECTED`),
  * no handoff record, no `wakeAt` and no `returnTo`. The report of the retro beside the merge
@@ -3515,6 +3523,10 @@ export const LegionPhaseBackwardRequest = z.strictObject({
   to: z.enum(LEGION_PHASE_BACKWARD_TARGETS),
   reason: nonEmptyString,
   issue: nonEmptyString.optional(),
+  /** The step of the running task the move returns to, by its place, 1 for its first (the
+   * deployment-role-steps entry): the daemon judges it as it judges a failed step's `returnTo`,
+   * and `to` must be the phase that step runs as. */
+  returnTo: z.number().int().positive().optional(),
   /** The task of the issue's plan the move is of (entry 20261130093045, owner-acts-task): an
    * architect's move that names none is of the one task at `accepting`, and the daemon answers
    * `409 TASK_REQUIRED` where two or more stand there and `409 TASK_NOT_AT_PHASE` for a named

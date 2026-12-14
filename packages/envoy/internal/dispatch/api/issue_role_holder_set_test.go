@@ -247,7 +247,7 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 			t.Errorf("the changed publication reads back as %+v, want %+v", read, after)
 		}
 		legacy := readStoredRoleHolders(t, database, issue)
-		requireStoredRoleHolders(t, legacy, []issueRoleHolder{{Role: "tester", Session: "ses-next"}}, false)
+		requireStoredRoleHolders(t, legacy, []issueRoleHolder{{Role: "tester", Session: "ses-next"}})
 		requireStoredRoleHolderTimes(t, legacy, map[string]time.Time{
 			after.Holders[0].Role: after.Holders[0].RecordedAt,
 		}, "after the changed publication")
@@ -307,7 +307,7 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 					t.Errorf("the republication answered %+v, want the complete authoritative set %+v", answer.issueRoleHolderSet, set)
 				}
 				legacy := readStoredRoleHolders(t, database, issue)
-				requireStoredRoleHolders(t, legacy, []issueRoleHolder{{Role: "architect", Session: "ses-o"}}, false)
+				requireStoredRoleHolders(t, legacy, []issueRoleHolder{{Role: "architect", Session: "ses-o"}})
 				requireStoredRoleHolderTimes(t, legacy, map[string]time.Time{
 					set.Holders[0].Role: set.Holders[0].RecordedAt,
 				}, "after repairing the drifted copy")
@@ -331,7 +331,7 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 				{Role: "architect", Session: "ses-o"},
 			})
 			legacy := readStoredRoleHolders(t, database, issue)
-			requireStoredRoleHolders(t, legacy, []issueRoleHolder{{Role: "architect", Session: "ses-k"}}, false)
+			requireStoredRoleHolders(t, legacy, []issueRoleHolder{{Role: "architect", Session: "ses-k"}})
 			beforeEvents := roleHolderEvents(t, handler, issue)
 			if _, err := database.Pool.Exec(t.Context(), `
 				create function role_holder_refuse_write() returns trigger language plpgsql as $$
@@ -425,7 +425,7 @@ func TestRoleHolderV2ChecksRepairADriftedFold(t *testing.T) {
 				t.Fatalf("%s of ses-o: status=%d body=%s", tc.name, response.Code, response.Body.String())
 			}
 			requireStoredRoleHolders(t, readStoredRoleHolders(t, database, issue),
-				[]issueRoleHolder{{Role: "architect", Session: "ses-o"}}, false)
+				[]issueRoleHolder{{Role: "architect", Session: "ses-o"}})
 		})
 	}
 }
@@ -448,7 +448,7 @@ func TestTheRoleHolderPublicationsStillWriteTheLegacyFold(t *testing.T) {
 		requireStoredRoleHolders(t, legacy, []issueRoleHolder{
 			{Role: "architect", Session: "ses-arch"},
 			{Role: "tester", Session: "ses-tester"},
-		}, false)
+		})
 		recordedAt := make(map[string]time.Time, len(published.Holders))
 		for _, holder := range published.Holders {
 			recordedAt[holder.Role] = holder.RecordedAt
@@ -477,7 +477,7 @@ func TestTheRoleHolderPublicationsStillWriteTheLegacyFold(t *testing.T) {
 		requireStoredRoleHolders(t, legacy, []issueRoleHolder{
 			{Role: "architect", Session: "ses-arch"},
 			{Role: "tester", Session: "ses-keyed"},
-		}, false)
+		})
 		requireStoredRoleHolderTimes(t, legacy, want, "after v2 session-set PUT")
 	})
 }

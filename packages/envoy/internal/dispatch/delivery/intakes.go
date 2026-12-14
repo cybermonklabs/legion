@@ -115,10 +115,9 @@ func ReserveDurableLeases(callers *store.LeaseCallers, durable string) (DurableL
 // time settingsWake is signalled -- in the server, the shared listener's wake on SettingsChannel --
 // so no message and no timer reads the row. A nil settingsWake reads it once.
 //
-// attributor is the Attributor of the rename pairs the process read at boot. Intake attributes
-// each pull request and keys its head row with it, and reads each completed CI-results run with a
-// reader of CI-results runs (NewCIResults) on pool, github, the intake's App client, and those
-// pairs.
+// attributor is the process's Attributor. Intake attributes each pull request and keys its head
+// row with it, and reads each completed CI-results run with a reader of CI-results runs
+// (NewCIResults) on pool and github, the intake's App client.
 //
 // The returned stop, called once ctx is cancelled, waits for both intakes' Runs and the cache's,
 // closes both clients, then waits for a hand-back finalizer each Run left behind. A Run can return
@@ -207,7 +206,7 @@ func startRecordWatchOnly(ctx context.Context, tuning *intakeTuning, connect fun
 	}
 	tuning.log.Info("dispatch delivery: no GitHub App key — the intakes are idle; the CI record watch runs alone")
 	watch := &watchOnlyRecords{
-		watch:  &recordWatch{nats: client, pool: pool, renames: attributor.renames, markAll: true, tuning: tuning},
+		watch:  &recordWatch{nats: client, pool: pool, markAll: true, tuning: tuning},
 		leases: leases.events, holder: uuid.New(), throttle: &bindThrottle{},
 	}
 	var running sync.WaitGroup

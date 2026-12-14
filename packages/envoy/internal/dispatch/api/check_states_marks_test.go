@@ -31,10 +31,13 @@ const (
 	marksBasisRepo    = "acme/sprockets"
 	marksOtherProject = "OTHR"
 	marksOtherRepo    = "other/repo"
-	// marksRenamedRepo is the name marksOwnRepo was renamed to, and marksOldLinkedRepo the old
-	// name of marksLinkedRepo, in the rows that seed those rename pairs (marksRig.rename).
-	marksRenamedRepo   = "acme/tools"
-	marksOldLinkedRepo = "acme/gizmos"
+	// marksOwnRepoCased and marksLinkedRepoCased are marksOwnRepo and marksLinkedRepo as GitHub
+	// spells them, in another letter case: one repository each, under a second spelling.
+	marksOwnRepoCased    = "Acme/Widgets"
+	marksLinkedRepoCased = "Acme/Gadgets"
+	// marksMovedRepo is a repository no project defaults to and no row seeds, which a row's write
+	// moves a pull request's row or a project's default to.
+	marksMovedRepo = "acme/tools"
 )
 
 // checkStatesBackfillVersion is the migration that marks every issue holding an open attributed
@@ -140,13 +143,6 @@ func (r *marksRig) head(t *testing.T, repo string, number int, sha, state, issue
 func (r *marksRig) link(t *testing.T, issue, url string) {
 	t.Helper()
 	r.exec(t, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, issue, url)
-}
-
-// rename stores the rename pair from -> to, as a repository mapping of project ACME.
-func (r *marksRig) rename(t *testing.T, from, to string) {
-	t.Helper()
-	r.exec(t, `insert into repo_projects (repo, project, created_by, renamed_to)
-		values ($1, $2, '{"kind":"user","id":"alice"}', $3)`, from, marksProject, to)
 }
 
 // formerHead stores sha as a former head of the pull request (repo, number).
@@ -428,7 +424,7 @@ func markRows() []markRow {
 			name: "a pull_request_heads row's repo updated marks its issue", issues: 1,
 			seed: func(t *testing.T, r *marksRig) { r.head(t, marksOwnRepo, 70, headCommit, "open", "ACME-1") },
 			write: func(t *testing.T, r *marksRig) {
-				r.exec(t, `update pull_request_heads set repo = $1 where number = 70`, marksRenamedRepo)
+				r.exec(t, `update pull_request_heads set repo = $1 where number = 70`, marksMovedRepo)
 			},
 			marked: []string{"ACME-1"},
 		},
@@ -441,26 +437,24 @@ func markRows() []markRow {
 			marked: []string{"ACME-1"},
 		},
 		{
-			name: "an open row inserted under the canonical name marks the displaced old-name row's issue " +
+			name: "an open row inserted under another letter case marks the displaced row's issue " +
 				"and leaves another repository's pull request of that number alone", issues: 3,
 			seed: func(t *testing.T, r *marksRig) {
 				r.otherProject(t)
-				r.rename(t, marksOwnRepo, marksRenamedRepo)
 				r.head(t, marksOwnRepo, 70, headCommit, "open", "ACME-1")
 				r.head(t, marksOtherRepo, 70, headCommit, "open", "OTHR-1")
 			},
 			write: func(t *testing.T, r *marksRig) {
-				r.head(t, marksRenamedRepo, 70, newHeadCommit, "open", "ACME-2")
+				r.head(t, marksOwnRepoCased, 70, newHeadCommit, "open", "ACME-2")
 			},
 			marked: []string{"ACME-1", "ACME-2"}, unmarked: []string{"ACME-3", "OTHR-1"},
 		},
 		{
-			name: "a closed row inserted under the canonical name marks the displaced open old-name row's issue " +
+			name: "a closed row inserted under another letter case marks the displaced open row's issue " +
 				"and the issue that links the pull request alone", issues: 2,
 			seed: func(t *testing.T, r *marksRig) {
-				r.rename(t, marksOldLinkedRepo, marksLinkedRepo)
-				r.head(t, marksOldLinkedRepo, 71, headCommit, "open", "ACME-1")
-				r.link(t, "ACME-2", "https://github.com/"+marksOldLinkedRepo+"/pull/71")
+				r.head(t, marksLinkedRepoCased, 71, headCommit, "open", "ACME-1")
+				r.link(t, "ACME-2", "https://github.com/"+marksLinkedRepoCased+"/pull/71")
 			},
 			write: func(t *testing.T, r *marksRig) {
 				r.head(t, marksLinkedRepo, 71, headCommit, "closed", "")
@@ -529,11 +523,10 @@ func markRows() []markRow {
 			marked: []string{"ACME-2"}, unmarked: []string{"ACME-1"},
 		},
 		{
-			name: "a head move of a pull request stored under its new name that ACME-2 links under the old name marks ACME-2", issues: 2,
+			name: "a head move of a pull request that ACME-2 links in another letter case marks ACME-2", issues: 2,
 			seed: func(t *testing.T, r *marksRig) {
-				r.rename(t, marksOldLinkedRepo, marksLinkedRepo)
 				r.head(t, marksLinkedRepo, 71, headCommit, "open", "")
-				r.link(t, "ACME-2", "https://github.com/"+marksOldLinkedRepo+"/pull/71")
+				r.link(t, "ACME-2", "https://github.com/"+marksLinkedRepoCased+"/pull/71")
 			},
 			write: func(t *testing.T, r *marksRig) {
 				r.exec(t, `update pull_request_heads set head_sha = $1 where number = 71`, newHeadCommit)
@@ -579,32 +572,6 @@ func markRows() []markRow {
 				r.exec(t, `select check_states_owe_pull_request('Acme/Widgets', 70)`)
 			},
 			marked: []string{"ACME-1", "ACME-2"}, unmarked: []string{"ACME-3", "OTHR-1"},
-		},
-		{
-			name: "check_states_owe_pull_request of a pull request whose canonical row is closed beside an open " +
-				"old-name row marks none", issues: 2,
-			seed: func(t *testing.T, r *marksRig) {
-				r.rename(t, marksOwnRepo, marksRenamedRepo)
-				r.head(t, marksOwnRepo, 70, headCommit, "open", "ACME-1")
-				r.head(t, marksRenamedRepo, 70, headCommit, "closed", "ACME-2")
-			},
-			write: func(t *testing.T, r *marksRig) {
-				r.exec(t, `select check_states_owe_pull_request($1, 70)`, marksRenamedRepo)
-			},
-			unmarked: []string{"ACME-1", "ACME-2"},
-		},
-		{
-			name: "check_states_owe_pull_request of an open canonical row no issue holds, beside an old-name row " +
-				"attributed to ACME-1, marks none", issues: 1,
-			seed: func(t *testing.T, r *marksRig) {
-				r.rename(t, marksOwnRepo, marksRenamedRepo)
-				r.head(t, marksOwnRepo, 70, headCommit, "open", "ACME-1")
-				r.head(t, marksRenamedRepo, 70, headCommit, "open", "")
-			},
-			write: func(t *testing.T, r *marksRig) {
-				r.exec(t, `select check_states_owe_pull_request($1, 70)`, marksOwnRepo)
-			},
-			unmarked: []string{"ACME-1"},
 		},
 		{
 			name: "an issue_external_links row naming a pull request inserted marks its issue", issues: 2,
@@ -701,7 +668,7 @@ func markRows() []markRow {
 				r.storedPass(t, "ACME-1", "")
 			},
 			write: func(t *testing.T, r *marksRig) {
-				setDefaultRepository(t, r.handler, marksProject, marksRenamedRepo)
+				setDefaultRepository(t, r.handler, marksProject, marksMovedRepo)
 			},
 			marked: []string{"ACME-1", "ACME-2"}, unmarked: []string{"ACME-3", "OTHR-1"},
 		},
@@ -742,15 +709,15 @@ func markRows() []markRow {
 			unmarked: []string{"ACME-1"},
 		},
 		{
-			name: "a rename of a pull request's row carries its former heads to the new name and marks its issue", issues: 1,
+			name: "a move of a pull request's row to another repository carries its former heads to the new key and marks its issue", issues: 1,
 			seed: func(t *testing.T, r *marksRig) {
 				r.head(t, marksOwnRepo, 70, newHeadCommit, "open", "ACME-1")
 				r.formerHead(t, marksOwnRepo, 70, headCommit)
 			},
 			write: func(t *testing.T, r *marksRig) {
-				r.exec(t, `update pull_request_heads set repo = $1 where repo = $2 and number = 70`, marksRenamedRepo, marksOwnRepo)
-				if heads, want := r.formerHeads(t), marksRenamedRepo+"#70@"+headCommit; len(heads) != 1 || heads[0] != want {
-					t.Fatalf("after the rename the former heads are %v, want [%s]", heads, want)
+				r.exec(t, `update pull_request_heads set repo = $1 where repo = $2 and number = 70`, marksMovedRepo, marksOwnRepo)
+				if heads, want := r.formerHeads(t), marksMovedRepo+"#70@"+headCommit; len(heads) != 1 || heads[0] != want {
+					t.Fatalf("after the move the former heads are %v, want [%s]", heads, want)
 				}
 			},
 			marked: []string{"ACME-1"},
@@ -758,14 +725,13 @@ func markRows() []markRow {
 		{
 			name: "a close of a pull request deletes its former heads under every spelling and marks its issue", issues: 1,
 			seed: func(t *testing.T, r *marksRig) {
-				r.rename(t, marksOwnRepo, marksRenamedRepo)
-				r.head(t, marksRenamedRepo, 70, newHeadCommit, "open", "ACME-1")
+				r.head(t, marksOwnRepoCased, 70, newHeadCommit, "open", "ACME-1")
 				r.head(t, marksOwnRepo, 70, newHeadCommit, "open", "")
-				r.formerHead(t, marksRenamedRepo, 70, headCommit)
+				r.formerHead(t, marksOwnRepoCased, 70, headCommit)
 				r.formerHead(t, marksOwnRepo, 70, mergeCommit)
 			},
 			write: func(t *testing.T, r *marksRig) {
-				r.exec(t, `update pull_request_heads set state = 'closed' where repo = $1 and number = 70`, marksRenamedRepo)
+				r.exec(t, `update pull_request_heads set state = 'closed' where repo = $1 and number = 70`, marksOwnRepoCased)
 				if heads := r.formerHeads(t); len(heads) != 0 {
 					t.Fatalf("after the close the former heads are %v, want none", heads)
 				}
@@ -787,7 +753,7 @@ func markRows() []markRow {
 			marked: []string{"ACME-1"},
 		},
 		{
-			name: "a head renamed and closed in one write marks holders of both repository spellings", issues: 3,
+			name: "a head moved to another repository and closed in one write marks holders of both repositories", issues: 3,
 			seed: func(t *testing.T, r *marksRig) {
 				r.head(t, marksLinkedRepo, 71, headCommit, "open", "ACME-1")
 				r.link(t, "ACME-2", "https://github.com/"+marksLinkedRepo+"/pull/71")
@@ -797,32 +763,6 @@ func markRows() []markRow {
 				r.exec(t, `update pull_request_heads set repo = $1, state = 'closed' where number = 71`, marksBasisRepo)
 			},
 			marked: []string{"ACME-1", "ACME-2", "ACME-3"},
-		},
-		{
-			name: "a linked pull request renamed to its canonical repository marks the holder of its old-name URL", issues: 2,
-			seed: func(t *testing.T, r *marksRig) {
-				r.rename(t, marksOldLinkedRepo, marksLinkedRepo)
-				r.head(t, marksOldLinkedRepo, 71, headCommit, "open", "")
-				r.link(t, "ACME-2", "https://github.com/"+marksOldLinkedRepo+"/pull/71")
-			},
-			write: func(t *testing.T, r *marksRig) {
-				r.exec(t, `update pull_request_heads set repo = $1 where number = 71`, marksLinkedRepo)
-			},
-			marked: []string{"ACME-2"}, unmarked: []string{"ACME-1"},
-		},
-		{
-			name: "check_states_owe_pull_request with two old names marks only the winning row's issue", issues: 3,
-			seed: func(t *testing.T, r *marksRig) {
-				r.rename(t, "acme/old-a", marksLinkedRepo)
-				r.rename(t, "acme/old-z", marksLinkedRepo)
-				r.head(t, "acme/old-z", 71, headCommit, "open", "ACME-2")
-				r.head(t, "acme/old-a", 71, headCommit, "open", "ACME-1")
-				r.link(t, "ACME-3", "https://github.com/"+marksLinkedRepo+"/pull/71")
-			},
-			write: func(t *testing.T, r *marksRig) {
-				r.exec(t, `select check_states_owe_pull_request($1, 71)`, marksLinkedRepo)
-			},
-			marked: []string{"ACME-1", "ACME-3"}, unmarked: []string{"ACME-2"},
 		},
 		{
 			name: "check_states_owe_pull_request after the linked pull request was deleted marks none", issues: 2,
@@ -867,13 +807,12 @@ func markRows() []markRow {
 	}
 	for _, state := range []string{"open", "merged", "closed"} {
 		rows = append(rows, markRow{
-			name: "a canonical " + state + " insert displacing a merged alias marks its attributed and old-name linked holders", issues: 3,
+			name: "a " + state + " insert under another letter case displacing a merged row marks its attributed and linked holders", issues: 3,
 			seed: func(t *testing.T, r *marksRig) {
 				r.otherProject(t)
-				r.rename(t, marksOldLinkedRepo, marksLinkedRepo)
-				r.head(t, marksOldLinkedRepo, 71, headCommit, "merged", "ACME-1")
+				r.head(t, marksLinkedRepoCased, 71, headCommit, "merged", "ACME-1")
 				r.head(t, marksOtherRepo, 71, headCommit, "open", "OTHR-1")
-				r.link(t, "ACME-2", "https://github.com/"+marksOldLinkedRepo+"/pull/71")
+				r.link(t, "ACME-2", "https://github.com/"+marksLinkedRepoCased+"/pull/71")
 			},
 			write: func(t *testing.T, r *marksRig) {
 				r.head(t, marksLinkedRepo, 71, headCommit, state, "ACME-3")
@@ -932,8 +871,6 @@ func TestEveryWriteAStateIsComputedFromMarksTheIssue(t *testing.T) {
 				('ACME-2', 'ACME', 2, 'Two', '{"kind":"user","id":"alice"}', 'U2'),
 				('ACME-3', 'ACME', 3, 'Three', '{"kind":"user","id":"alice"}', 'U3'),
 				('ACME-4', 'ACME', 4, 'Four', '{"kind":"user","id":"alice"}', 'U4')`, nil},
-			{`insert into repo_projects (repo, project, created_by, renamed_to)
-				values ($1, 'ACME', '{"kind":"user","id":"alice"}', $2)`, []any{marksOldLinkedRepo, marksLinkedRepo}},
 			{`insert into pull_request_heads (repo, number, head_sha, state, issue_key) values
 				($1, 70, $3, 'open', 'ACME-1'),
 				($2, 71, $3, 'open', null),
@@ -941,7 +878,7 @@ func TestEveryWriteAStateIsComputedFromMarksTheIssue(t *testing.T) {
 				($2, 73, $3, 'closed', null)`, []any{marksOwnRepo, marksLinkedRepo, headCommit}},
 			{`insert into issue_external_links (issue_key, url, kind) values
 				('ACME-2', 'https://github.com/' || $1 || '/pull/71', 'url'),
-				('ACME-4', 'https://github.com/' || $1 || '/pull/73', 'url')`, []any{marksOldLinkedRepo}},
+				('ACME-4', 'https://github.com/' || $1 || '/pull/73', 'url')`, []any{marksLinkedRepoCased}},
 			// The owe triggers are older than the backfill, so the seed marked its issues: the row
 			// reads the backfill's marks alone.
 			{`delete from check_states_owed`, nil},

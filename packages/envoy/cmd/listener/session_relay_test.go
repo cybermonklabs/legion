@@ -1734,14 +1734,16 @@ func TestARelayWhosePullEndedWhileItsConnectionWasDownHandsOverWholeAfterTheReco
 // moves while it is still down (nats.go v1.55.0 nats.go:3578). Let go, the callback wakes the pull,
 // which reads its request lost (bus.ErrSessionPullReconnected) with the connection down. The row
 // lets the connection back once the restart that follows holds its turn. Nothing awaits an ack
-// when the restart reads the consumer, so it keeps the consumer
-// (bus.SessionConsumers.RestartAtFloor); at that read (SetInfoFault) the row freezes the replies of
-// the main connection, which holds the restart in its settle of the filter, a read of the
-// session's interest row, before it starts the next pull. Once that read reaches the server, the
-// row stores a message and waits for the server to settle it: delivered on the old request where
-// the kept pull still has interest, else left for the next pull. A restart that read the consumer
-// with the kept pull still subscribed had that message delivered into the pull it then stopped,
-// and the session was sent it only once the ack wait had passed.
+// when the restart reads the consumer, and the server, which read the old connection's close at
+// the cut, holds no waiting pull request for it once the restart's detach has landed, so the
+// restart after the lost pull keeps the consumer
+// (bus.SessionConsumers.RestartAtFloorDroppingRequests); at that read (SetInfoFault) the row
+// freezes the replies of the main connection, which holds the restart in its settle of the
+// filter, a read of the session's interest row, before it starts the next pull. Once that read
+// reaches the server, the row stores a message and waits for the server to settle it: delivered
+// on the old request where the kept pull still has interest, else left for the next pull. A
+// restart that read the consumer with the kept pull still subscribed had that message delivered
+// into the pull it then stopped, and the session was sent it only once the ack wait had passed.
 //
 // The row holds the client's order, and the server's order holds only within a bound. The server
 // drops a waiting pull request whose reply subject has no interest when it next runs its waiting

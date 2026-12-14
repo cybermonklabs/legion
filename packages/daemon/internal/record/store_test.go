@@ -1613,9 +1613,9 @@ func TestPhaseEntriesReadARolesRowNow(t *testing.T) {
 	}
 }
 
-// The reviewer's row keeps the commit its newest recorded review read (PhaseRow.ReviewedHead),
-// which the task of a later review round names. A row the release before wrote names no such
-// column and reads back with none. A new generation clears it with the rest of the generation's
+// A row keeps the current agent's reviewed head and every agent's per-place review history.
+// Both round-trip through PutPhase and Phases. A row the release before wrote names no history
+// column and reads an empty map. A new generation clears both with the generation's other
 // facts, for one issue (ClearGeneration: the rerun of a child, an adoption) and for a whole tree
 // (ClearTreeGeneration: the re-admission of a root), so the first review of a new generation is
 // told no commit. The issue keeps no decision, so the forget each clear is required to be handed
@@ -1623,6 +1623,10 @@ func TestPhaseEntriesReadARolesRowNow(t *testing.T) {
 func TestAPhaseRowKeepsTheReviewedCommitUntilANewGeneration(t *testing.T) {
 	ctx := context.Background()
 	const reviewed = "aaa111"
+	history := map[claim.Token]ReviewRead{
+		"legion-legion-legion-288-reviewer":   {Head: reviewed, Entry: 2},
+		"legion-legion-legion-288-reviewer-2": {Head: "bbb222", Entry: 5},
+	}
 	reviewerOf := func(t *testing.T, st *store.Store, issue string) PhaseRow {
 		t.Helper()
 		var row PhaseRow
@@ -1641,7 +1645,7 @@ func TestAPhaseRowKeepsTheReviewedCommitUntilANewGeneration(t *testing.T) {
 		inTx(t, st, func(tx pgx.Tx) {
 			must(t, NewStore().PutIssue(ctx, tx, issue))
 			must(t, NewStore().PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleReviewer, Claim: "reviewer",
-				Decision: &ReviewDecision{State: "changes_requested", Head: reviewed}, ReviewedHead: reviewed}))
+				Decision: &ReviewDecision{State: "changes_requested", Head: reviewed}, ReviewedHead: reviewed, Reviews: history}))
 		})
 	}
 
@@ -1651,6 +1655,18 @@ func TestAPhaseRowKeepsTheReviewedCommitUntilANewGeneration(t *testing.T) {
 		writeReviewer(t, st, issue)
 		if got := reviewerOf(t, st, issue.Key).ReviewedHead; got != reviewed {
 			t.Fatalf("the reviewer's row reads the reviewed commit %q, want %q as it was written", got, reviewed)
+		}
+		if got := reviewerOf(t, st, issue.Key).Reviews; !reflect.DeepEqual(got, history) {
+			t.Fatalf("the row reads review history %v, want %v as written", got, history)
+		}
+		replacement := map[claim.Token]ReviewRead{"legion-legion-legion-288-reviewer": {Head: "ccc333", Entry: 9}}
+		row := reviewerOf(t, st, issue.Key)
+		row.Reviews = replacement
+		inTx(t, st, func(tx pgx.Tx) {
+			must(t, NewStore().PutPhase(ctx, tx, row))
+		})
+		if got := reviewerOf(t, st, issue.Key).Reviews; !reflect.DeepEqual(got, replacement) {
+			t.Fatalf("the updated row reads review history %v, want %v", got, replacement)
 		}
 	})
 
@@ -1671,6 +1687,9 @@ func TestAPhaseRowKeepsTheReviewedCommitUntilANewGeneration(t *testing.T) {
 		if row.ReviewedHead != "" {
 			t.Fatalf("the reviewer's row the release before wrote reads the reviewed commit %q, want none", row.ReviewedHead)
 		}
+		if row.Reviews != nil {
+			t.Fatalf("the earlier release's row reads review history %v, want nil", row.Reviews)
+		}
 	})
 
 	for _, tc := range []struct {
@@ -1686,6 +1705,9 @@ func TestAPhaseRowKeepsTheReviewedCommitUntilANewGeneration(t *testing.T) {
 			_, err := NewStore().ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
 			return err
 		}},
+		{name: "a next change clears it", key: "LEGION-292", clear: func(tx pgx.Tx, issue Issue) error {
+			return NewStore().ClearChangeGeneration(ctx, tx, issue.Key, issue.Generation)
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := migratedStore(t)
@@ -1694,9 +1716,15 @@ func TestAPhaseRowKeepsTheReviewedCommitUntilANewGeneration(t *testing.T) {
 			if got := reviewerOf(t, st, issue.Key).ReviewedHead; got != reviewed {
 				t.Fatalf("before the clear the reviewer's row reads the reviewed commit %q, want %q: the clear would prove nothing", got, reviewed)
 			}
+			if got := reviewerOf(t, st, issue.Key).Reviews; !reflect.DeepEqual(got, history) {
+				t.Fatalf("before the clear the review history is %v, want %v", got, history)
+			}
 			inTx(t, st, func(tx pgx.Tx) { must(t, tc.clear(tx, issue)) })
 			if got := reviewerOf(t, st, issue.Key).ReviewedHead; got != "" {
 				t.Fatalf("after the clear the reviewer's row reads the reviewed commit %q, want none: it was the generation's that ended", got)
+			}
+			if got := reviewerOf(t, st, issue.Key).Reviews; got != nil {
+				t.Fatalf("after the clear the review history is %v, want nil", got)
 			}
 		})
 	}
@@ -3357,15 +3385,17 @@ func TestResidentRolesMigrationDropsOnlyTheQueuedPhaseEndSuspends(t *testing.T) 
 
 // phaseVerdictGoneVersion is the migration that takes the tester's verdict out of the daemon's
 // record: it gives phases.verdict, which this release no longer writes and the release before
-// still reads and writes, the empty string for its default, adds phases.states_serial, and strips
-// the key verdict from every queued notice.
+// still reads and writes, the empty string for its default, adds phases.states_serial, moves the
+// verdict of a queued phase-finished notice of the phase step to step_verdict, and strips the key
+// verdict from every other queued notice.
 const phaseVerdictGoneVersion = 20261207134405
 
 // A phase-finished notice the release before queued names the tester's verdict, which the notice
-// no longer has. The migration strips the key from each stored notice: the release before's notice
-// with the verdict pass and the same notice with none both decode after it, the first holding no
-// verdict, and each keeps its kind, role, phase, summary and version, and no stored notice holds
-// the key any more.
+// no longer has, or a role of the deployment's pass or fail of its step, which the notice names
+// StepVerdict. The migration strips the tester's key from each stored notice: the release before's
+// notice with the verdict pass and the same notice with none both decode after it, the first
+// holding no verdict, and each keeps its kind, role, phase, summary and version. The step's notice
+// decodes with its fail as its StepVerdict, and no stored notice holds the key verdict any more.
 func TestPhaseVerdictGoneMigrationStripsTheVerdictFromStoredNotices(t *testing.T) {
 	ctx := context.Background()
 	st := emptyStore(t)
@@ -3394,6 +3424,7 @@ func TestPhaseVerdictGoneMigrationStripsTheVerdictFromStoredNotices(t *testing.T
 	queued := map[string]string{
 		"with a verdict": `{"kind": "phase-finished", "role": "tester", "phase": "testing", "summary": "Every check passes.", "verdict": "pass", "version": 3}`,
 		"with none":      `{"kind": "phase-finished", "role": "tester", "phase": "testing", "summary": "Every check passes.", "version": 3}`,
+		"of a step":      `{"kind": "phase-finished", "role": "checker", "phase": "step", "summary": "Check failed", "verdict": "fail"}`,
 	}
 	inTx(t, st, func(tx pgx.Tx) {
 		for name, payload := range queued {
@@ -3416,7 +3447,8 @@ func TestPhaseVerdictGoneMigrationStripsTheVerdictFromStoredNotices(t *testing.T
 			kept[row.LastError] = payload.(Notice)
 		}
 		notice := Notice{Kind: "phase-finished", Role: claim.RoleTester, Phase: phase.Testing, Summary: "Every check passes.", Version: 3}
-		if want := map[string]Notice{"with a verdict": notice, "with none": notice}; !reflect.DeepEqual(kept, want) {
+		step := Notice{Kind: "phase-finished", Role: "checker", Phase: phase.Step, Summary: "Check failed", StepVerdict: "fail"}
+		if want := map[string]Notice{"with a verdict": notice, "with none": notice, "of a step": step}; !reflect.DeepEqual(kept, want) {
 			t.Fatalf("notices after the migration = %+v, want %+v: each kept, with its kind, role, phase, summary and version", kept, want)
 		}
 		var verdicts int

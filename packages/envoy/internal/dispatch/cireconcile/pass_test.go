@@ -23,8 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -871,10 +869,11 @@ func TestReadRequestCallsCountUnderTheCIReconcileCallerKind(t *testing.T) {
 	}
 }
 
-// A stored row is lower-cased, while CI records use GitHub's spelling. With no webhook record,
-// the first pass must read GitHub and learn the spelling from a check suite's repository.full_name.
-// The next head has no suite that teaches a name: its GitHub read and record write must reuse
-// the spelling learned by the first pass.
+// A row can be stored under a lower-cased name (a read-through keys its rows by the repository a
+// check's issue resolves to, which Dispatch stores lowercased), while CI records use GitHub's
+// spelling. With no webhook record, the first pass must read GitHub and learn the spelling from a
+// check suite's repository.full_name. The next head has no suite that teaches a name: its GitHub
+// read and record write must reuse the spelling learned by the first pass.
 func TestAPassKeysRecordsByTheNameGitHubGivesTheRepository(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -1026,8 +1025,7 @@ func TestAReadRequestForAHeadTheRowHasNotLearnedIsRead(t *testing.T) {
 	}
 }
 
-// marksProject is the project of the issues a test gives its pull requests to (newIssue), and the
-// project a rename pair is stored under (rename).
+// marksProject is the project of the issues a test gives its pull requests to (newIssue).
 const marksProject = "CIM"
 
 // exec runs one statement on the harness's database, failing the test on an error.
@@ -1069,20 +1067,6 @@ func (h *harness) issueInRepository(repository string, number int64) string {
 	issue := h.newIssue()
 	h.attribute(repository, number, issue)
 	return issue
-}
-
-// rename stores the rename pair from -> to as a repository mapping of marksProject, which
-// check_states_repo_spellings reads, and gives the harness's Reconciler the pairs the boot reads
-// from the table (store.ReadRepoRenames), so the pass's names and the marks' agree.
-func (h *harness) rename(from, to string) {
-	h.t.Helper()
-	h.exec(`insert into projects (key, name, default_assignee) values ($1, 'CI marks', 'alice') on conflict (key) do nothing`, marksProject)
-	h.exec(`insert into repo_projects (repo, project, created_by, renamed_to) values ($1, $2, '{"kind":"user","id":"alice"}', $3)`, from, marksProject, to)
-	pairs, err := store.ReadRepoRenames(h.ctx, h.pool)
-	if err != nil {
-		h.t.Fatalf("read the rename pairs: %v", err)
-	}
-	h.reconciler.Renames = refs.NewRenames(pairs)
 }
 
 // lastMark is the id of the newest mark check_states_owed holds, zero where it holds none: the

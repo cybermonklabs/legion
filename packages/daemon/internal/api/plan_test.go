@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -425,7 +426,7 @@ func TestRegisterPlanReadsEachParentInTheRegisteredDocument(t *testing.T) {
 	const spec, artifact = "dispatch://LEGION-208/spec#b-a", "dispatch://LEGION-208/artifact/plan-md#b-a"
 	elementWithSteps := func(id string) PlanReason {
 		return PlanReason{Task: id, Reason: "task block " + id + " is an element of task a: it stands under a, which names no sub-owner. " +
-			"Legion does not carry out an element, so an element names no steps, owner or merges, and " + id + " names steps."}
+			"Legion does not carry out an element, so an element names no steps, owner, merges or issue, and " + id + " names steps."}
 	}
 	twoTasks := PlanReason{Reason: "the plan has 2 tasks (a, b), and this release runs one task for each issue. This release of Legion does not carry it out yet."}
 	twoSinks := PlanReason{Reason: "the plan has 2 tasks that no task needs (a, b), and this release allows only one such task. This release of Legion does not carry it out yet."}
@@ -1038,5 +1039,42 @@ func TestEachPlanThisReleaseDoesNotCarryOutYetIsRefused(t *testing.T) {
 	}
 	if got := facts.recorded(); len(got) != 0 {
 		t.Fatalf("refused registrations recorded %#v, want nothing", got)
+	}
+}
+
+// A refusal prints configured model entries to an API caller. A token-shaped configured value
+// is named by its entry number, never echoed; the same raw value remains valid model membership.
+// The deployment gives no roles, so the server defaults them to Legion's own, and that default
+// must keep the deployment's models and their shown list.
+func TestRegisterPlanWithholdsTokenShapedConfiguredModels(t *testing.T) {
+	pasted := "ghp" + "_" + "Qm4Vt8Lz2Wc6Rk0Jh5Nx3Bd7Gp9Fs1Yu2Ae4Ti"
+	deployment := (config.Config{Models: []string{"m-one", pasted, "provider/gpt-4o"}}).Deployment()
+	deployment.Roles = nil
+	h, facts, statuses := planHarness(t)
+	h.handler = NewServer("127.0.0.1", 8437, Options{
+		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
+		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: record.NewStore(),
+		Handlers: []intake.Handler{facts}, Dispatch: statuses,
+		Deployment: deployment,
+	}).Handler
+	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+	role := dispatch.DocumentBlock{ID: "prober", Type: plan.RoleBlockType,
+		Attributes: map[string]string{"type": "testing", "model": "m-missing"}, Text: "Probe the change."}
+	statuses.givePlan(planDoc, 4, role, taskBlock("a", "implementer prober"))
+	answer := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4)
+	body := answer.Body.String()
+	assertPlanRefused(t, answer, PlanReason{Task: "a", Reason: "step 2 of task a names the role prober, whose model m-missing the deployment does not list; it lists m-one, models entry 2, provider/gpt-4o."})
+	for i := 0; i+8 <= len(pasted); i++ {
+		if strings.Contains(body, pasted[i:i+8]) {
+			t.Fatalf("the refusal printed part of a fake token-shaped configured model: %s", answer.Body)
+		}
+	}
+	if len(facts.recorded()) != 0 {
+		t.Fatal("the refused plan recorded a fact")
+	}
+	role.Attributes["model"] = pasted
+	statuses.givePlan(planDoc, 5, role, taskBlock("a", "implementer prober"))
+	if accepted := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 5); accepted.Code != http.StatusOK {
+		t.Fatalf("the raw configured model lost membership: %d %s", accepted.Code, accepted.Body)
 	}
 }

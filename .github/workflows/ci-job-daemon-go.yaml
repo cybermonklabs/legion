@@ -2,17 +2,20 @@ name: CI job daemon-go
 
 # The steps of `.github/workflows/ci.yaml#daemon-go` job, in a file of its own.
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
-# whole `if:` that decides whether these steps run.
-# The sub-jobs, the stamped shape gate's step and each proof step of the check-state job test
-# their units' presence in `bazel_units`
-# (.github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller).
-# Each carries the caller's fail-open term too, a `changes` whose result is not success, which
-# admits every sub-job on all its legs: the legs matrices then list every leg, and
+# whole `if:` that decides whether these steps run. Each producer's own `if:`, the stamped shape
+# gate's step and each proof step of the check-state job test their units' presence in
+# `bazel_units`, which skips a unit the tool reached no target of.
+# Each producer carries the caller's fail-open term too, a `changes` whose result is not success,
+# which admits every sub-job on all its legs: the legs matrices then list every leg, and
 # `.github/actions/bazel-test` runs each leg's configured plan labels, or fails when `changes`
-# wrote no plan
-# (.github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken).
+# wrote no plan.
+# The memory-guard and held-merge-close plan steps skip failed changes, leaving their stable proofs
+# skipped too. The proof jobs, unit-memory-guard-kill-retry and unit-held-merge-close, read instead
+# the plan state their producer's legs wrote.
+# why: .github/ci-notes/ci-job-daemon-go.md#the-held-merge-close-proof
 # The catalog marks both check-state units `whole_once_selected`, and the plan selects them
 # together: once reach selects either, both run every target they declare, never a reached subset.
+# why: .github/ci-notes/ci-job-daemon-go.md#why-the-check-states-tests-run-in-a-job-of-their-own
 #
 # What runs here is the Go daemon's own tests — the plain step over every package of
 # packages/daemon but the five concurrent ones and the text checks, less the two pure table
@@ -37,9 +40,10 @@ name: CI job daemon-go
 # daemon-go-check-states-race). Each leg runs its share of its configured group's targets, which
 # bazel-shards splits across the legs in contiguous runs with no target dropped, so every leg uses
 # one Bazel configuration. A new test lands in its package's last group without an edit. No two of
-# the six units share a target, so nothing orders the jobs. ci-ok reads them through the caller's
-# result, which GitHub makes out of every job of this file: a leg that failed or was cancelled
-# fails it, so no job here waits for the legs only to pass their result on.
+# the six units share a target, so nothing orders the producers. ci-ok reads them through the
+# caller's result, which GitHub makes out of every job of this file: a leg that failed or was
+# cancelled fails it. Only the stable memory-guard and held-merge-close case proofs wait for
+# daemon-go-legs, each to judge its evidence.
 # why: .github/ci-notes/ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs
 #
 # Everything here is what those steps need and nothing else, each kind of leg taking its own part,
@@ -75,7 +79,7 @@ name: CI job daemon-go
 # (//:bun_install_inputs): a change to one skill runs the plugin-pack tests and no test of this
 # job, and a change to bun.lock runs the plugin-pack tests and Stage 1.
 #
-# Each job's last step reports ci-ok for the caller: when that job's own result decides a
+# Each producer job's last step reports ci-ok for the caller: when that job's own result decides a
 # merge-group run at the front of the queue, it posts the failing ci-ok at once
 # (.github/actions/ci-ok-report, which says when it posts nothing), as every job of ci.yaml ends,
 # so a failure of one leg does not wait for the others to end.
@@ -93,8 +97,8 @@ on:
     inputs:
       ci-ok-changes:
         description: >-
-          `.github/workflows/ci.yaml#toJSON(needs.changes)`: end the job with ci-ok's report
-          (.github/actions/ci-ok-report), as every job of ci.yaml ends.
+          `.github/workflows/ci.yaml#toJSON(needs.changes)`: each producer ends with ci-ok's
+          report (.github/actions/ci-ok-report); the stable proof reads the same selector plan.
         type: string
         required: true
 
@@ -134,10 +138,16 @@ jobs:
     # PostgreSQL 16, 13 s there, and its 10-minute -timeout, so 88. A leg runs a share of the plain
     # step, so no leg needs more.
     timeout-minutes: 88
+    # Every matrix leg reads the same complete unit plan, so each writes the same state.
+    # held_merge_close says whether this run selected the tests of the held-merge-close proof
+    # (//packages/daemon/internal/workflow:workflow_test), for the job `unit-held-merge-close` below.
+    outputs:
+      memory_guard_kill_retry: ${{ steps.memory-guard-plan.outputs.state }}
+      held_merge_close: ${{ steps.held-merge-plan.outputs.state }}
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
@@ -186,7 +196,7 @@ jobs:
           cache: false
 
       # go-daemon, shared with typecheck, step-models-chain and pi-legion.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -250,7 +260,6 @@ jobs:
         name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
-          job: daemon-go
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
@@ -267,6 +276,28 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: legs
           leg: ${{ matrix.leg }}
+      # Failed changes leave the producers running on all their legs, with no proof plan.
+      # Under successful changes, planner_failed or an invalid plan still fails the producer.
+      - id: memory-guard-plan
+        name: Read whether this run selected the memory-guard kill retry tests
+        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}
+        uses: ./.github/actions/ci-unit-result
+        with:
+          proof: memory-guard-kill-retry
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
+      # Read the configured plan for whether this run selected the held-merge-close proof's target.
+      # A changes job that failed writes no plan, and its fail-open run reads none, so the proof
+      # job is skipped there. An unreadable or invalid plan returns refused and fails this leg.
+      # why: .github/ci-notes/ci-job-daemon-go.md#the-held-merge-close-proof
+      - id: held-merge-plan
+        name: Read whether this run selected the held-merge-close proof's tests
+        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}
+        uses: ./.github/actions/ci-unit-result
+        with:
+          proof: held-merge-close
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -274,6 +305,29 @@ jobs:
           job: daemon-go
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
+
+  # A native check over the producer's artifacts, not another test run or a share-membership claim.
+  # Like unit-component-inputs, it reports no ci-ok itself: the called workflow's result includes it.
+  unit-memory-guard-kill-retry:
+    name: unit daemon-go/memory-guard-kill-retry
+    needs: daemon-go-legs
+    if: ${{ !cancelled() && needs.daemon-go-legs.outputs.memory_guard_kill_retry == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          proof: memory-guard-kill-retry
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.daemon-go-legs.result }}
 
   # The race unit's legs, each over its share of the unit's reached targets, beside the plain
   # legs: three, each running a group of internal/daemon's tests (its test_groups.bzl, one
@@ -303,7 +357,7 @@ jobs:
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
@@ -346,7 +400,7 @@ jobs:
 
       # go-daemon, for the host go this job's tests and its ceiling step run. Its race build is for
       # forced-order.sh in daemon-go-legs: Bazel's caches hold this job's race-built tests.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -468,7 +522,7 @@ jobs:
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
@@ -500,7 +554,7 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -642,7 +696,7 @@ jobs:
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
@@ -675,7 +729,7 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # A later restore could unpack over files the build has already written.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -706,7 +760,6 @@ jobs:
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
-          job: daemon-go
           export-go-env: 'true'
       - name: Test stored check states and the state-driven tester completion
         if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['check-states'] != null
@@ -733,3 +786,32 @@ jobs:
           job: daemon-go
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
+
+  # The stable result of the held-merge-close proof: one check, named for the proof, that passes
+  # only when every planned leg of the unit daemon-go/legs ran and passed and
+  # //packages/daemon/internal/workflow:workflow_test reported every case required of it in
+  # .github/ci/stable-proofs.json as passed. It is skipped, and so proves nothing, when the change
+  # did not select that target, and on a run whose changes job failed.
+  # It posts no check, and its checkout and its downloads of this run's artifacts need only the
+  # read of the repository.
+  # why: .github/ci-notes/ci-job-daemon-go.md#the-held-merge-close-proof
+  unit-held-merge-close:
+    name: unit daemon/held-merge-close
+    needs: daemon-go-legs
+    if: ${{ !cancelled() && needs.daemon-go-legs.outputs.held_merge_close == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          proof: held-merge-close
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.daemon-go-legs.result }}

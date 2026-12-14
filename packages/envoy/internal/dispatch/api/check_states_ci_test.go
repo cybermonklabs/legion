@@ -26,6 +26,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -38,7 +39,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -75,7 +75,7 @@ func newCIRecordRigOf(t *testing.T, ttl time.Duration, verify bool) *ciRecordRig
 	_, uri := testnats.Start(t)
 	conn := testnats.Connect(t, uri)
 	testcleanup.Add(t, conn.Close)
-	store, err := cistore.Open(t.Context(), conn, logging.New("listener"), cistore.WithReplicas(1), cistore.WithTTL(ttl), cistore.WithVerify(verify))
+	store, err := cistore.Open(t.Context(), bustest.Fixture(conn), logging.New("listener"), cistore.WithReplicas(1), cistore.WithTTL(ttl), cistore.WithVerify(verify))
 	if err != nil {
 		t.Fatalf("open the listener's CI store: %v", err)
 	}
@@ -95,7 +95,7 @@ func (r *ciRecordRig) open(conn *natsgo.Conn) *cistore.Reader {
 	if err != nil {
 		r.t.Fatalf("jetstream: %v", err)
 	}
-	reader, err := cistore.OpenReader(conn, js, cistore.WithSettlerLookup(nil))
+	reader, err := cistore.OpenReader(conn, js, cistore.WithSettlerLookup())
 	if err != nil {
 		r.t.Fatalf("open the settler's CI reader: %v", err)
 	}
@@ -596,42 +596,6 @@ func ciRecordCasesSettle(t *testing.T) {
 	}
 }
 
-// TestARenamedRepositorysFormerHeadKeepsItsRecordedResult: k3's success is recorded under
-// acme/widgets at H1 while #70 is open there; a push moves #70 to H2; then the boot's rename pass
-// renames acme/widgets to acme/tools, and a process booted with the pair reads the record of a
-// head under its repository's old name too (cistore.WithSettlerLookup(refs.Renames.RepoAliases)).
-// The settler publishes k3 yes at (acme/tools, H1), the former head, from the record stored
-// under the old name, with no call to GitHub and no write to the bucket. It fails at main, which
-// has no settler; without the aliases, k3 at H1 reads unknown for read_failed.
-func TestARenamedRepositorysFormerHeadKeepsItsRecordedResult(t *testing.T) {
-	t.Parallel()
-	rig := newCheckStatesRig(t, checkStatesWithCI)
-	rig.ci.webhook("acme", "widgets", 70, eachHeadH1, checkStatesJob, 701, "completed", "success", "2026-12-01T09:00:00Z")
-	pushHead(t, rig.database, "acme/widgets", 70, "", eachHeadH1, rig.issue, formerSecond(0))
-	pushHead(t, rig.database, "acme/widgets", 70, eachHeadH1, eachHeadH2, rig.issue, formerSecond(10))
-	settleOwed(t, rig)
-	revision := rig.ci.revision("acme", "widgets", 70, eachHeadH1)
-
-	pairs := []store.RepoRename{{From: "acme/widgets", To: "acme/tools"}}
-	rig.exec(t, `insert into repo_projects (repo, project, created_by, renamed_to) values ('acme/widgets', $1, '{"kind":"user","id":"alice"}', 'acme/tools')`, ciJobProject)
-	if err := store.RewriteRenamedRepositories(t.Context(), rig.database.Pool, pairs).Err(); err != nil {
-		t.Fatalf("the rename pass: %v", err)
-	}
-	deps := rig.served.deps
-	deps.Renames = refs.NewRenames(pairs)
-	deps.Attributor = delivery.NewAttributor(deps.Renames)
-	deps.CIRecords = rig.ci.settlerReader(deps.Renames.RepoAliases)
-	rig.settler = newCheckStatesSettler(deps, rig.settler.leases, rig.settler.schedule, checkStatesHooks{})
-	events := settleOwed(t, rig)
-	wantEvents(t, "k3 at the former head H1 after the rename", eventsOfCheck(events, "k3", eachHeadH1), stateWant{"k3", eachHeadH1, "yes", ""})
-	if repo := eventsOfCheck(events, "k3", eachHeadH1)[0].Payload.Repo; repo != "acme/tools" {
-		t.Fatalf("k3 at H1 names %s, want acme/tools", repo)
-	}
-	if after := rig.ci.revision("acme", "widgets", 70, eachHeadH1); after != revision {
-		t.Fatalf("the settle wrote the record of H1 (revision %d to %d), want no write", revision, after)
-	}
-}
-
 // TestARepositorysPassNeverCountsAtAnotherRepositorysPendingHead: ACME-1 holds acme/widgets#70 and
 // acme/gadgets#70, open at one commit S. A subject's own run decides it, and another repository's
 // result at S counts there only where a pass and a fail meet: with a success in acme/widgets and a
@@ -819,7 +783,7 @@ func (r *ciSettlementRig) startIntake(t *testing.T, holder string) {
 
 // runIntake starts the delivery intakes on the rig's database and the CI rig's NATS server until
 // the test ends, on a reservation of the rig's lease pool, with the settler's server's GitHub
-// client, event broker and rename pairs, as cmd/dispatch starts them.
+// client, event broker and attributor, as cmd/dispatch starts them.
 func (r *ciSettlementRig) runIntake(t *testing.T) {
 	t.Helper()
 	leases, err := delivery.ReserveIntakeLeases(r.callers)
@@ -1424,7 +1388,7 @@ func (r *ciRecordRig) settleRecord(owner, repo string, number int, sha string) {
 	if err != nil || !ok {
 		r.t.Fatalf("claim the settlement of %s/%s#%d = %t, %v; want it claimed", owner, repo, number, ok, err)
 	}
-	if marked, err := r.store.MarkSettled(key, claimed.Generation); err != nil || !marked {
+	if marked, err := r.store.MarkSettled(key, claimed); err != nil || !marked {
 		r.t.Fatalf("mark the settlement of %s/%s#%d = %t, %v; want it marked", owner, repo, number, marked, err)
 	}
 }
@@ -1893,7 +1857,7 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		for n := first; n < first+count; n++ {
 			sha := fmt.Sprintf("%040x", n)
 			before := rig.ci.revision("example-org", "refreshed", n, sha)
-			marked, err := rig.ci.store.MarkSettled(cistore.Key("example-org", "refreshed", strconv.Itoa(n), sha), claims[n].Generation)
+			marked, err := rig.ci.store.MarkSettled(cistore.Key("example-org", "refreshed", strconv.Itoa(n), sha), claims[n])
 			if err != nil || !marked {
 				t.Fatalf("mark the settlement of #%d = %t, %v; want it marked", n, marked, err)
 			}

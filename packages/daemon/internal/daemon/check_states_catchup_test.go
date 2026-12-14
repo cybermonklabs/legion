@@ -200,8 +200,7 @@ func statesOf(ctx context.Context, pool *store.Pool, key, head string) ([]string
 // check states reads ACME-1's log after its cursor and applies both, so the move reaches its fence
 // and ACME-1 goes to reviewing, and the cursor moves to the last sequence the read went through,
 // past an event that is no state. ACME-2, in planning, gets its state events at the same boot, so
-// its later testing move reaches its fence at once. ACME-3, done, is not read. Before this catch-up
-// the boot read only the roots that wait on a person, so ACME-1 stayed in testing. Controls: with
+// its later testing move reaches its fence at once. ACME-3, done, is not read. Controls: with
 // catchUpCheckStates passing over each issue in testing, or with its step deleted from the boot
 // (run), ACME-1's states stay missing, and the test fails at its read of them, before the phase.
 func TestTheBootCatchUpTakesTheStateEventsTheDaemonMissed(t *testing.T) {
@@ -952,7 +951,7 @@ func TestTheCheckStatesCatchUpResumesPageByPage(t *testing.T) {
 	// pages before it applied: at the hold ACME-1 holds the first page's states with its cursor at
 	// 209, that page's last sequence. The retry reads on after 209, not from the start, applies
 	// every later event, and the boot ends. Control: with the whole log read under one deadline and
-	// the cursor raised only once all of it is read, as at #7022 eae7e0d7, each retry starts again
+	// the cursor raised only once all of it is read, each retry starts again
 	// from the same cursor, is held at page two again and applies no later event, and the row fails
 	// at its bound on attempts.
 	t.Run("page-two-deadline", func(t *testing.T) {

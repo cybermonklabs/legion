@@ -247,10 +247,14 @@ func isList(n *Node) bool {
 
 // opensAfterParagraphAlone reports whether block opens on the line after a paragraph without a blank
 // line: a quote, a code block (written fenced), a heading written on one line, a rule, a typed
-// block, a footnote definition, a bullet list, or an ordered list starting at one, whose first
-// item holds something (an empty item interrupts no paragraph, emptyItemGuard). Two blocks answer
-// to opensAfterBlock instead, since what stands before them decides: a table, and a list, which
-// opens after a container whatever its first item is.
+// block, a footnote definition, a bullet list, or an ordered list starting at one, whose first line
+// holds more than list markers (firstLineHoldsMarkersAlone). Both parsers decide once for a line
+// whether it interrupts the paragraph above it, and a marker with nothing after it does not, however
+// many markers stand before it on the line (emptyItemGuard): `- P\n  - - ` reads back as an item
+// holding the text `-`. A list written on an empty item's marker line has more than markers on that
+// line (writesSublistOnMarkerLine), so every marker on it interrupts. Two blocks answer to
+// opensAfterBlock instead, since what stands before them decides: a table, and a list, which opens
+// after a container whatever its first item is.
 func opensAfterParagraphAlone(block *Node) bool {
 	if _, typed := typedBlock(block.Type); typed {
 		return true
@@ -264,7 +268,7 @@ func opensAfterParagraphAlone(block *Node) bool {
 		if block.Type == "ordered_list" && IntOr(attrsOf[OrderedListAttrs](block.Attrs.Core).Order, 1) != 1 {
 			return false
 		}
-		return !holdsOnlyAnEmptyParagraph(block.Children[0])
+		return !firstLineHoldsMarkersAlone(block.Children[0])
 	}
 	return false
 }
@@ -276,7 +280,7 @@ func opensAfterParagraphAlone(block *Node) bool {
 // one more line of the paragraph that container ends in. A list opens on the line after a
 // container whatever its first item is, since only a paragraph of the same block takes that line
 // as its own text: a list that interrupts no paragraph - one starting past one, or one whose
-// first item is empty - still opens after a quote or a list.
+// first line holds list markers alone - still opens after a quote or a list.
 func opensAfterBlock(previous, child *Node) bool {
 	if child.Type == "table" {
 		return previous.Type == "paragraph"
@@ -296,18 +300,28 @@ func mergesIntoQuote(previous, child *Node) bool {
 
 // continuesTable reports whether block's first line, written on the line after a table's last row,
 // would continue the table rather than open block: a paragraph's text, or the text of a heading
-// written setext (a level-one or level-two heading holding a hard break), which both parsers read
-// as a row; another table's header row, a row too; and an ordered list starting past one, which
-// cannot interrupt a paragraph and which Parse refuses there. Every other block is written on that
-// line, as before: a list opening with an empty item opens there too.
-func continuesTable(block *Node) bool {
+// written setext (a level-one or level-two heading holding a hard break before another inline
+// node), which both parsers read as a row; another table's header row, a row too; an ordered list
+// starting past one, which cannot interrupt a paragraph and which Parse refuses there; and a list
+// whose first item holds only an empty paragraph, written as its marker alone, which cannot
+// interrupt a paragraph either.
+// Goldmark reads the table as a paragraph first, so Parse refuses an ordered marker alone there as
+// one more row, and a lone `-` where afterText - a paragraph holding text stands right before the
+// table, in the paragraph goldmark reads - as the setext underline of that text. With no such text
+// both readers read a lone `-` there as an empty item, which is written on that line; a list right
+// after a table is written with `-`, never with the other bullet (otherListMarkers). Every other
+// block is written on that line: a list whose first item opens with an empty paragraph and another
+// block writes that block on its marker's line there (list).
+func continuesTable(block *Node, afterText bool) bool {
 	switch block.Type {
 	case "paragraph", "table":
 		return true
 	case "heading":
 		return holdsHardBreak(block.Children) && HeadingLevel(block) <= 2
 	case "ordered_list":
-		return IntOr(attrsOf[OrderedListAttrs](block.Attrs.Core).Order, 1) != 1
+		return IntOr(attrsOf[OrderedListAttrs](block.Attrs.Core).Order, 1) != 1 || holdsOnlyAnEmptyParagraph(block.Children[0])
+	case "bullet_list":
+		return afterText && holdsOnlyAnEmptyParagraph(block.Children[0])
 	}
 	return false
 }

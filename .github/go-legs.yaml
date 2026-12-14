@@ -35,7 +35,6 @@ packages/envoy:
   # 139424681328, 139424681325, and cmd/listener alone, which legs 1-2 split, 139424681394).
   # Rebalance from the times the legs' own runs print,
   # `pass <package> <seconds>s` in the unit legs and `ok <package> <seconds>s` in the race legs.
-  # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
   envoy-go:
     # The broker's command, whose time sets the leg's, beside the writer hold's client and the NATS
     # auth service's plain run.
@@ -71,6 +70,7 @@ packages/envoy:
       - internal/cipher/ciphertest              # 2 s
       - internal/cipher/policy                  # 2 s
       - internal/cipher/proxyrules/proxyrulestest  # 1 s
+      - internal/cipher/secrets/secretstest     # under 1 s (locally)
       - internal/cipher/natshold                # 1 s
       - internal/cipher/secretstore/memory      # 1 s (locally)
       - internal/cipher/secretstore/secretstoretest  # 1 s (locally)
@@ -228,12 +228,16 @@ packages/envoy:
       - internal/dispatch/deliveryrank          # 17 s (local Postgres run)
       - clitest                                 # 16 s
       - internal/pglisten                       # 14 s
+      - loadtest/cmd/webhook-corpus             # 12 s (local run on a 2-CPU pod)
       - internal/dispatch/asof                  # 10 s (run 46107251772)
       - tlstimeout                              # 9 s (run 47450597182, the unlisted leg)
       - cmd/merge-window
       - internal/dispatch/mergewindow/mergewindowtest
       - internal/dispatch/mergewindow/cancel
       - internal/dispatch/mergewindow/conflicts/conflictstest
+      - internal/dispatch/mergebot
+      - internal/dispatch/mergebot/mergebotgithub
+      - internal/dispatch/mergebot/mergebotstore
       - internal/nettimeout
       - legiontasks
       - cievidence
@@ -286,7 +290,7 @@ packages/envoy:
       - internal/weborigin
       - loadtest/listenerclient
       - internal/envconf
-      - internal/tlsalert
+      - tlsalert
       - listenfd
       - internal/explaintest
       - internal/ghrename
@@ -309,6 +313,7 @@ packages/envoy:
       - going/goingtest
       - internal/buildversion
       - internal/bus/bustest
+      - internal/listenertest
       - oplimit
       - internal/dpopproof
       - internal/fixtureenv
@@ -329,11 +334,12 @@ packages/envoy:
       - internal/testpg/roundtrips
       - internal/tests3
       - internal/testsocks5
-      - internal/tlsalert/tlsalerttest
+      - tlsalert/tlsalerttest
       - sessiontiming
       - subjectforms
       - testnatsimages
       - testnatsinprocess
+      - testnatsstream
       - testnatscallout
       - internal/alonetest
       - internal/clock
@@ -399,6 +405,7 @@ packages/envoy:
       - internal/dispatch/delivery/deliveryseed
       - internal/dispatch/delivery/deliverytest
       - internal/dispatch/delivery/linearhistory
+      - internal/dispatch/delivery/distinct
       - internal/dispatch/store/cmd/connections
       - internal/dispatch/store/searchtest
       - internal/dispatch/store/storetest/lockstep

@@ -21,7 +21,7 @@ import { useTextBelowHeading } from "../decision-card/useTextBelowHeading";
 import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
-import { useSetFocusedNode } from "../issue-page/focused-node";
+import { isBlurringKeptSlot, useSetFocusedNode } from "../issue-page/focused-node";
 import { DETAILS_ATTRIBUTE } from "../issue-page/margin-slot";
 import { authorText, pageChrome } from "../issue-page/page-structure";
 import {
@@ -83,8 +83,10 @@ function AskItem({
     });
   // The focus leaving the item hands the page back to the issue itself, as the outline does
   // (`IssueTree.tsx`'s `useReleaseFocus`), unless it went to Details, where the reader reads the
-  // ask's facts, or stays inside the item.
+  // ask's facts, or stays inside the item. A switch that keeps Dashboard hidden blurs the item
+  // (`stage.tsx`'s `KeptSlot`), which keeps the ask, as the outline keeps its node.
   const release = (event: FocusEvent<HTMLDivElement>) => {
+    if (isBlurringKeptSlot()) return;
     const to = event.relatedTarget;
     if (to instanceof Node && event.currentTarget.contains(to)) return;
     if (to instanceof Element && to.closest(`[${DETAILS_ATTRIBUTE}]`) !== null) return;
@@ -125,11 +127,13 @@ function StaleItem({
 
 /** The Waiting list's renderer of a decision's text: the text below the heading the card draws,
  *  by `RowText`, so neither a heading of the text nor the plain block that names it is drawn
- *  again (`textBelowHeading`, as the margin's renderer reads it). The card hands its renderer a
- *  new text object on each of its renders, and the list draws each item again whenever
- *  Dashboard draws it, so the body is made again only when the words, their reading or the name
- *  change: a body made from a reading holds a new copy of it (`tree`), which paints the text
- *  again and replaces the nodes a reader has scrolled, selected or focused in. */
+ *  again (`textBelowHeading`, as the margin's renderer reads it). An answer with no reading is
+ *  split with the text's own extent (`DecisionText.wholeText`), so a whole text's one leading
+ *  byte order mark is dropped first. The card hands its renderer a new text object on each of
+ *  its renders, and the list draws each item again whenever Dashboard draws it, so the body is
+ *  made again only when the words, their reading, their extent or the name change: a body made
+ *  from a reading holds a new copy of it (`tree`), which paints the text again and replaces the
+ *  nodes a reader has scrolled, selected or focused in. */
 function WaitingDecisionText({
   name,
   source,

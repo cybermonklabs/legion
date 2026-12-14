@@ -52,6 +52,7 @@ go_library(
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/termsafe",
         "//packages/daemon/internal/workspace",
+        "//packages/daemon/internal/xdgstate",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/githubrate",
         "//packages/envoy/programfile",
@@ -97,6 +98,7 @@ go_test(
         "prepush_rig_test.go",
         "prepush_step_test.go",
         "privatecopy_test.go",
+        "push_moved_ref_test.go",
         "push_test.go",
         "repository_test.go",
         "rulefile_test.go",
@@ -130,6 +132,7 @@ go_test(
         "//packages/daemon/cmd/legion:testdata/gh-help/workflow_run.txt",  # keep
     ],
     embed = [":leakguard"],
+    tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",
@@ -138,6 +141,7 @@ go_test(
         "//packages/daemon/internal/githubrest",
         "//packages/daemon/internal/githubtest",
         "//packages/daemon/internal/leakguard/leakguardtest",
+        "//packages/daemon/internal/paneuser",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/runtime/sandbox",
@@ -184,5 +188,6 @@ go_test_part(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )

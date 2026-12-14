@@ -61,7 +61,7 @@ func (r *renderer) tableRow(row *Node, cells []*Node, header bool, prefix string
 			r.err = fmt.Errorf("%w: table cell requires one paragraph", ErrSchema)
 			return
 		}
-		written, _ := codePipesOutOfCode(hardBreaksAsSpaces(cell.Children[0].Children))
+		written, _ := codePipesOutOfCode(hardBreaksAsSpaces(cell.Children[0].Children), r.runEnds)
 		r.tableCellInline(written, prefix)
 	}
 	r.writeSyntax(" |")
@@ -81,7 +81,11 @@ func (r *renderer) tableRow(row *Node, cells []*Node, header bool, prefix string
 // has no spelling in a cell: written `\\|`, the cell ends between the backslashes and the `|`.
 // Text outside code takes the escapes it needs (needsInlineEscape), so the `|` taken out is
 // written `\|` after the code's closing backtick, which both parsers read back as the `|`.
-func codePipesOutOfCode(nodes []*Node) ([]*Node, []string) {
+//
+// ends is the run ends of the tree nodes come from (runEnds), nil where the caller writes nothing:
+// the piece written last of a merged text it splits takes over that text's end, without the code's
+// mark where that piece is a `|`. The merged text keeps its own end, for a writing of nodes again.
+func codePipesOutOfCode(nodes []*Node, ends runEnds) ([]*Node, []string) {
 	if !slices.ContainsFunc(nodes, func(node *Node) bool {
 		if strings.IndexByte(node.Text, '|') < 0 {
 			return false
@@ -136,6 +140,12 @@ func codePipesOutOfCode(nodes []*Node) ([]*Node, []string) {
 		case from < len(node.Text):
 			out = append(out, &Node{Type: "text", Text: node.Text[from:], Marks: node.Marks})
 		}
+		if end, recorded := ends[node]; recorded && from > 0 {
+			if from == len(node.Text) {
+				end = withoutMark(slices.Clone(end), "inlineCode")
+			}
+			ends[out[len(out)-1]] = end
+		}
 	}
 	if out == nil {
 		return nodes, nil
@@ -178,7 +188,7 @@ func TableCodePipes(block *Node) (cells []TableCodePipe, err error) {
 				if len(cell.Children) != 1 {
 					continue
 				}
-				_, held := codePipesOutOfCode(cell.Children[0].Children)
+				_, held := codePipesOutOfCode(cell.Children[0].Children, nil)
 				for _, code := range held {
 					cells = append(cells, TableCodePipe{Table: node, Row: rowIndex, Column: column, Code: code})
 				}

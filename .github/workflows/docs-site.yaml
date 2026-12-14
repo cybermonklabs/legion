@@ -93,7 +93,7 @@ jobs:
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
@@ -130,11 +130,10 @@ jobs:
       # go-docs is a cache family of its own. This build compiles the daemon's legion command and
       # envoy's dispatch, broker and agent-secrets commands. envoy-e2e-local's go-envoy entry
       # holds the listener and natsd alone, so one key for both let whichever job saved first own
-      # it. .github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs says
-      # how every family is kept. This step restores go-docs off main by the prefix too, and on
-      # main by the exact key alone. The save-cache input names the one caller that writes the
-      # entry, and that caller is docs-pages.yaml.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # it. This step restores go-docs off main by the prefix too, and on main by the exact key
+      # alone. The save-cache input names the one caller that writes the entry, and that caller
+      # is docs-pages.yaml.
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - id: go-cache
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == ''
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -182,7 +181,6 @@ jobs:
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
-          job: docs
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}

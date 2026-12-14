@@ -111,6 +111,9 @@ The checks:
   The issue returns to testing at review round 0 on the completion's new Dispatch record and a new commit, which the implement App authored and committed, which is the tip of `legion/<issue>` on `sjawhar/legion-smoke`, and whose copy of the file ends with the correction's line.
 
 - `every-launch-endpoint-checked`: every pane the daemon launched, Oh My Pi or Claude Code, was checked by the watcher before it registered.
+  Agent discovery validates the claim's full incarnation (`pid:start ticks`), executable and `worker-shim` subcommand before following the pane's tree, then checks that incarnation again afterwards.
+  The pane's shell execs the worker-shim: the recorded pane process is the shim itself, with an optional Claude bridge below it, not a shell parent of the shim.
+  The bridge's executable and ordered arguments and the actual agent's executable are still checked; an Oh My Pi that Claude Code starts as a tool is not the pane's agent.
   The watcher reads an agent's environment once, NUL-delimited;
   an environment it cannot read is not checked, never clean, and is recorded with why in the evidence's `pane-endpoints-unchecked.txt`, which this check's failure names.
 
@@ -177,7 +180,7 @@ and NATS is `go run github.com/nats-io/nats-server/v2@<version>`, the version `g
 It uses `docker exec … psql` with `docker`, or the host's `psql` with `legion-testpg`.
 `prerequisites` refuses a host with neither `docker` nor `legion-testpg`, naming both.
 Both DSNs the run writes (`legion.yaml`'s `postgres_dsn` and Dispatch's `DATABASE_URL`) name whichever server started, and the run's notes say which it was.
-The daemon is started with the real `gh`, `jj`, `tmux` and `bun` first on its `PATH`, which every pane inherits ([`real_bin_path`](./lib/rig.md#librigsh):
+The daemon is started with its own launcher directory first on its `PATH` ([`legion_path`](./lib/rig.md#librigsh)) and, behind it, the real `gh`, `jj`, `tmux` and `bun`, the whole `PATH` every pane inherits ([`real_bin_path`](./lib/rig.md#librigsh):
 the run's own `HOME` hides mise's global config from the box's shims, where a pane's `jj` shim hands the call back to itself, exit 127): each is the one `mise which` names, and where mise pins none, as in a Legion issue pod, the first on `PATH` that is the program itself, past the pod's wrapper scripts, so each must be pinned in mise or have its real binary on `PATH`.
 Every Oh My Pi pane runs the build `.omp-pin` names (`omp_invocation: mise x <pin> -- omp`), which the run first installs with `mise install` when mise has none, unless `LEGION_OMP_PATH` is set, as a Legion issue pod sets it to its own Oh My Pi:
 that binary outranks the invocation, so the run installs nothing, both plugin installs run that binary too ([`lib/install-plugin-profile.sh`](./lib/install-plugin-profile.md#libinstall-plugin-profilesh) `--omp-path`), and its notes name `LEGION_OMP_PATH` and the first line of its `--version`.
@@ -228,7 +231,8 @@ That `dispatch-pr-head-cleanup-after-<check>.json` is labeled with its actual te
 With both set, `prerequisites` validates the record before any service, broker request or model request.
 The live phase runs no Go build/run/install, module resolution, Bun install/build/pack, npm install or mise install.
 It still unpacks the supplied plugin packs and uses the existing `omp plugin install <local directory>` and `plugin list --json` mechanics.
-The exact record contains thirteen outputs, including five repository Go programs and the raw NATS server.
+The exact record contains fourteen outputs, including six repository Go programs and the raw NATS server.
+The run provisions its NATS server with every bucket a listener copies by the attested `fixturebuckets` executable, since no listener creates one.
 Prebuilt startup invokes the attested `loopbackhost` executable with `-owner "$$"` for the driver's PID.
 It stops before NATS on claim failure.
 The raw server binds the claimed host with `-a`, and every NATS client URL uses that host.
@@ -258,6 +262,7 @@ Output paths and the record live outside the checkout, except `dependencies`, wh
 | `envoy-dispatch` | Executable built from this arm's `packages/envoy/cmd/dispatch` |
 | `dev-oidc-issuer` | Executable built from this arm's `packages/envoy/cmd/dev-oidc-issuer` |
 | `loopbackhost` | Executable built from this arm's `packages/envoy/internal/testnats/cmd/loopbackhost` |
+| `fixturebuckets` | Executable built from this arm's `packages/envoy/internal/testnats/cmd/fixturebuckets` |
 | `nats-server` | Executable of the module/version this arm's `packages/envoy/go.mod` requires |
 | `dependencies` | This arm's checkout after `bun install --frozen-lockfile`, including root and every workspace's `node_modules` |
 | `claude-envoy` | Plugin directory built with this arm's pinned Bun, including `dist/envoy-channel.js` and `legion/` |
@@ -272,9 +277,9 @@ Identity takes three steps of `lib/built-from.sh <root> <step> <record> <fixture
 `--check-inputs` runs in `prerequisites` and refuses any difference from the record.
 The effective tree starts at the production commit and includes every declared fixture copy from the independently supplied fixture revision.
 Each step reconstructs that tree in a temporary Git index and refuses any other source change.
-Recording and checking retain the existing Go VCS revision/modified check for all five repository Go programs.
+Recording and checking retain the existing Go VCS revision/modified check for all six repository Go programs.
 A VCS stamp alone cannot identify a second edit to an already dirty tree or prove the executable's main package.
-The producer must build the actual `loopbackhost` package, not relabel another program.
+The producer must build the actual `loopbackhost` and `fixturebuckets` packages, not relabel another program.
 They also hold the NATS executable's module/version build information to this arm's `packages/envoy/go.mod`, the installed Bun to `.bun-version`, and Claude Code's `--version` to this arm's `packages/daemon/docker/claude-code/package.json`.
 Oh My Pi is held to its release archive: the archive's digest must equal `ARG OMP_SHA256`, and the `omp` output's bytes must equal the archive's one `<dir>/bin/omp`.
 Its CLI version is recorded as observed and never compared with the fork's tag, which holds more than the version the CLI prints.
@@ -344,6 +349,8 @@ go -C "$root/packages/envoy" build -buildvcs=true -o "$out/dev-oidc-issuer" ./cm
 built dev-oidc-issuer "$out/dev-oidc-issuer"
 go -C "$root/packages/envoy" build -buildvcs=true -o "$out/loopbackhost" ./internal/testnats/cmd/loopbackhost
 built loopbackhost "$out/loopbackhost"
+go -C "$root/packages/envoy" build -buildvcs=true -o "$out/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
+built fixturebuckets "$out/fixturebuckets"
 nats_version=$(go -C "$root/packages/envoy" list -m -f '{{.Version}}' github.com/nats-io/nats-server/v2)
 GOBIN="$out/nats-bin" go -C "$root/packages/envoy" install "github.com/nats-io/nats-server/v2@$nats_version"
 built nats-server "$out/nats-bin/nats-server"
@@ -378,7 +385,7 @@ GOTOOLCHAIN=local bash "$root/scripts/e2e/lib/built-from.sh" "$root" --check-inp
 
 Before releasing the Job outputs, exercise the native mismatch controls.
 An output digest changed in a copy of the record must be refused.
-An old twelve-output record without `loopbackhost`, or a record with an extra output, must be refused.
+A record without `loopbackhost`, as an older record is, or a record with an extra output, must be refused.
 A missing, relative, non-executable or changed `loopbackhost` output must be refused before live work.
 A record with the other arm's `legion` path and its correct byte hash must still be refused by the original VCS stamp check.
 An output whose `source_tree` names another tree, a changed fixture blob, fixture revision, prepared tree or production revision, and a changed recorded tool pin or observed version must be refused before live work.
@@ -433,7 +440,7 @@ Its tracked and fixture files must have the modes a fresh worktree gets on the c
 
 The narrow existing checks include `claude-backend-choices.test.ts` for credential routing and prebuilt claim refusals.
 They also include `install-plugin-profile.test.ts` for plugin selection, installation and input refusals, and `claude-backend-bun-pin.test.ts` for early Bun-pin refusal.
-`scripts/red-at-base.test.sh` covers thirteen-output attestation and staging refusals, not actual claimant ownership.
+`scripts/red-at-base.test.sh` covers fourteen-output attestation and staging refusals, not actual claimant ownership.
 The actual provisioned mismatch controls and real named runtime remain required for the prebuilt path.
 Run `bash -n` and the repository-pinned ShellCheck on the edited shell files, those named behavior tests, and `.github/scripts/select-e2e-proofs.test.sh` for the existing manifest contract.
 Do not replace those checks with a source-text or mock-echo test.

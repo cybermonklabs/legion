@@ -4,7 +4,7 @@
 // open pull request, compared with the state it published last, and none where nothing changed.
 // The tests are in check_states_publish_test.go (what is published), check_states_settle_test.go
 // (how a settle starts and runs), check_states_subjects_test.go (which heads are subjects, across
-// repositories, links and renames), check_states_former_heads_test.go (the former heads of an
+// repositories, links and letter cases), check_states_former_heads_test.go (the former heads of an
 // open pull request) and check_states_ci_test.go (CI from the listener's record).
 //
 // Each test drives the settler itself: settleOwed runs its pass until no mark is due, so a test
@@ -40,7 +40,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -107,10 +106,9 @@ func (g *gitHubTrap) logged() []string {
 }
 
 // settlerServerOptions is what a settler's server is built of beside its database: the
-// listener's CI record it reads, the rename pairs, and whether it runs no CI reconcile pass.
+// listener's CI record it reads, and whether it runs no CI reconcile pass.
 type settlerServerOptions struct {
 	ciRecords         delivery.CIRecords
-	renames           refs.Renames
 	currentHeadExpiry bool
 }
 
@@ -122,7 +120,7 @@ func newSettlerServer(t *testing.T, database *store.Store, options settlerServer
 	trap, base := newGitHubTrap(t)
 	_, _, _, served := newRegisteredTestServer(t, testServerOptions{
 		store: database, app: &auth.AppConfig{ClientID: "Iv1.check-states", PEM: fixtureAppPEM(t)}, githubAPIBase: base,
-		ciRecords: options.ciRecords, renames: options.renames, checkStatesCurrentHeadExpiry: options.currentHeadExpiry,
+		ciRecords: options.ciRecords, checkStatesCurrentHeadExpiry: options.currentHeadExpiry,
 	})
 	return served, trap
 }
@@ -145,15 +143,12 @@ type checkStatesRig struct {
 	settler      *checkStatesSettler
 }
 
-// checkStatesRigOptions are what a rig is built with beyond its Verification document: rename
-// pairs, which both servers are given and repo_projects holds, as a boot reads them from there,
-// so the store's own functions (check_states_repo_spellings) read the pairs the servers do; and
-// whether the settler's process runs no CI reconcile pass; and the CI bucket's MaxAge, an hour
-// where it is zero; and whether the listener's store asks Dispatch to verify a settlement
-// (cistore.WithVerify). noSummaryLoop is the settlement rig's (newCISettlementRigWith): the
-// listener runs no summary loop, so a test makes the listener's claims and settlements itself.
+// checkStatesRigOptions are what a rig is built with beyond its Verification document: whether
+// the settler's process runs no CI reconcile pass; and the CI bucket's MaxAge, an hour where it is
+// zero; and whether the listener's store asks Dispatch to verify a settlement (cistore.WithVerify).
+// noSummaryLoop is the settlement rig's (newCISettlementRigWith): the listener runs no summary
+// loop, so a test makes the listener's claims and settlements itself.
 type checkStatesRigOptions struct {
-	pairs             []store.RepoRename
 	currentHeadExpiry bool
 	ciTTL             time.Duration
 	ciVerify          bool
@@ -169,23 +164,16 @@ func newCheckStatesRig(t *testing.T, verification string) *checkStatesRig {
 func newCheckStatesRigWith(t *testing.T, verification string, options checkStatesRigOptions) *checkStatesRig {
 	t.Helper()
 	ci := newCIRecordRigOf(t, cmp.Or(options.ciTTL, time.Hour), options.ciVerify)
-	renames := refs.NewRenames(options.pairs)
-	handler, database, _ := newTestServer(t, testServerOptions{renames: renames})
-	// The settler's reader of the record reads each head under its repository's other names too,
-	// as the process's own does (cmd/dispatch, cistore.WithSettlerLookup(renames.RepoAliases)).
-	ci.reader = ci.settlerReader(renames.RepoAliases)
-	served, trap := newSettlerServer(t, database, settlerServerOptions{ciRecords: ci.reader, renames: renames, currentHeadExpiry: options.currentHeadExpiry})
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	// The settler's reader of the record reads each head under every case spelling of its
+	// repository's name, as the process's own does (cmd/dispatch, cistore.WithSettlerLookup).
+	ci.reader = ci.settlerReader()
+	served, trap := newSettlerServer(t, database, settlerServerOptions{ciRecords: ci.reader, currentHeadExpiry: options.currentHeadExpiry})
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects",
 		map[string]string{"key": ciJobProject, "name": "ACME project"}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project %s: status=%d body=%s", ciJobProject, response.Code, response.Body.String())
 	}
 	setDefaultRepository(t, handler, ciJobProject, ciJobRepository)
-	for _, pair := range options.pairs {
-		if _, err := database.Pool.Exec(context.Background(), `insert into repo_projects (repo, project, created_by, renamed_to)
-			values ($1, $2, '{"kind":"user","id":"alice"}', $3)`, pair.From, ciJobProject, pair.To); err != nil {
-			t.Fatalf("store the rename of %s to %s: %v", pair.From, pair.To, err)
-		}
-	}
 	callers, err := database.Pool.Leases()
 	if err != nil {
 		t.Fatalf("open the lease pool: %v", err)
@@ -748,15 +736,15 @@ func (r *ciRecordRig) revision(owner, repo string, number int, sha string) uint6
 	return entry.Revision()
 }
 
-// settlerReader is a reader of the rig's bucket opened as the settler's is, with aliases, the
-// other names of a repository a read reads a head under (refs.Renames.RepoAliases).
-func (r *ciRecordRig) settlerReader(aliases func(owner, repo string) []string) *cistore.Reader {
+// settlerReader is a reader of the rig's bucket opened as the settler's is, which reads a head
+// under every case spelling of its repository's name (cistore.WithSettlerLookup).
+func (r *ciRecordRig) settlerReader() *cistore.Reader {
 	r.t.Helper()
 	js, err := r.conn.JetStream(testnats.MaxWait(r.t))
 	if err != nil {
 		r.t.Fatalf("jetstream: %v", err)
 	}
-	reader, err := cistore.OpenReader(r.conn, js, cistore.WithSettlerLookup(aliases))
+	reader, err := cistore.OpenReader(r.conn, js, cistore.WithSettlerLookup())
 	if err != nil {
 		r.t.Fatalf("open the settler's CI reader: %v", err)
 	}

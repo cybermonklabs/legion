@@ -157,17 +157,16 @@ type testServerOptions struct {
 	// store is the database the server runs on; nil opens one of its own (storetest.Open). A
 	// test that counts a read's round trips passes a traced store (storetest.Traced).
 	store *store.Store
-	// renames is the rename pairs the server is given, as a boot gives its own (Deps.Renames).
-	// A test that seeds a pair by SQL reads them from its store after the seed (readRenames) and
-	// passes that store too. The zero value holds no pairs.
-	renames refs.Renames
 	// mergeWindowRepos is the repositories the merge window runs for (DepsInput.MergeWindowRepos);
 	// nil is the window off, as every test but the merge window's runs.
 	mergeWindowRepos []string
 	// mergeWindowQueueCaps is each of those repositories' queue cap
 	// (DepsInput.MergeWindowQueueCaps); nil gives none a cap.
 	mergeWindowQueueCaps mergewindow.QueueCaps
-	conflictWorker       *conflicts.Client
+	// noMergeBot leaves Deps.MergeBot nil: the Dispatch that holds no merge bot records, which
+	// both merge-bot reads answer 404 FEATURE_OFF. False keeps the Store NewDeps builds.
+	noMergeBot     bool
+	conflictWorker *conflicts.Client
 	// app and githubAPIBase wire the GitHub App access-check client at a fake
 	// GitHub; both nil/empty leaves the client in its "no app credentials"
 	// state (every check answers ErrNoAppKey).
@@ -381,12 +380,6 @@ type testServerOptions struct {
 	// metrics is the registry the server adds its held-send gauges to (Deps.Metrics); nil is
 	// none, as every test that reads no gauge leaves it.
 	metrics *metrics.Registry
-	// legionStatusScope is Deps.LegionStatusScope (DISPATCH_LEGION_STATUS_SCOPE): R26's refusal
-	// of a write that sets a Legion issue's status, takes the legion label off an issue, or moves
-	// a Legion issue out from under every labelled issue, from a credential that holds neither
-	// the person scope nor the legion-status scope. False is the deployment that has not turned
-	// it on, which every test but legion_status_scope_test.go's runs as.
-	legionStatusScope bool
 	// issueCreateScope is Deps.IssueCreateScope; false keeps the default create behavior.
 	issueCreateScope bool
 	// parentStatusRule turns DISPATCH_PARENT_STATUS_RULE on for the server (Deps.ParentStatusRule).
@@ -619,7 +612,6 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		FormerOrigins:    options.formerOrigins,
 		Docs:             documentService,
 		Events:           broker,
-		Renames:          options.renames,
 		MergeWindowRepos: options.mergeWindowRepos,
 		ConflictWorker:   options.conflictWorker,
 		App:              options.app,
@@ -657,7 +649,6 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		DashboardAssets:        options.dashboardAssets,
 		OutboxPublishes:        options.outboxPublishes,
 		Metrics:                options.metrics,
-		LegionStatusScope:      options.legionStatusScope,
 		IssueCreateScope:       options.issueCreateScope,
 		SearchHedgeAfter:       options.searchHedgeAfter,
 		ParentStatusRule:       ParentStatusRule{on: options.parentStatusRule},
@@ -677,6 +668,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	deps.LiveSocketPingClock = options.liveSocketPingClock
 	deps.GoingStreamPollClock = options.goingStreamPollClock
 	deps.BodyDrainClock = options.bodyDrainClock
+	if options.noMergeBot {
+		deps.MergeBot = nil
+	}
 	mux := http.NewServeMux()
 	served := register(mux, lifetime, deps)
 	maps.Copy(served.liveKinds, options.liveKinds)

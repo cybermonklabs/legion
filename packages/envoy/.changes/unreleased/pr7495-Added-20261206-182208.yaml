@@ -22,8 +22,9 @@ body: |-
   under the hold `dispatch-ci-record-watch`. New table `pull_request_former_heads` keeps each head
   a push replaced, and the new columns `pull_request_heads.closed_at`, `opened_at` and
   `head_before_sha` bound the open lifetime a former head belongs to (`20261206090014`,
-  `20261206090015`); the boot's rename pass moves an old-name row's former heads onto the row that
-  stays before it deletes the old one (`check_states_rekey_former_heads`, `20261206090016`). A
+  `20261206090015`); a head write that lands on the row stored under another letter case of the
+  repository's name moves the former heads of the row under the spelling it was given onto the row
+  that stays before it deletes that row (`check_states_rekey_former_heads`, `20261206090016`). A
   `test` handoff waits up to 30 s until each mark of its issue that was due when it began is
   settled, stores the serial of the issue's newest state event as `check_states_serial`
   (`20261206162945`) and answers it, and past that wait answers `503 CHECK_STATES_UNSETTLED` and

@@ -10,7 +10,6 @@ name: CI job dispatch-ui
 # placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
 # An edit of ci.yaml requests every eligible configured population before that placement.
 # Merge groups request the full required eligible population; native fallbacks run whole.
-# (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
 # The file holds two jobs, and both run under ci.yaml's dispatch-ui at once, each on a runner of
 # its own: dispatch-ui runs the proof editor's checks, the dashboard's web lane, its build, its
@@ -58,8 +57,7 @@ jobs:
       # path, the scripts group each workflow's steps and the two packages' BUILD files), and the
       # clone gate reads the base commit's baseline out of git's history, fetching the commit where
       # this checkout lacks it; on a merge group that base is main's commit under the group, which
-      # .github/scripts/edited-migrations-base.sh finds and fetches
-      # (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). Both run the workspace's
+      # .github/scripts/edited-migrations-base.sh finds and fetches. Both run the workspace's
       # own packages (typescript, jscpd), so the job installs it. //.github/ci/jobs:dispatch-ui_steps
       # holds what the two read beyond the files this job's targets hold.
       - uses: ./.github/actions/setup-bun
@@ -73,7 +71,6 @@ jobs:
         name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
-          job: dispatch-ui
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
@@ -145,12 +142,11 @@ jobs:
       # database cases of psql-session.test.ts test psql's session protocol against a real server.
       # Both are proven on any machine with psql on its PATH and LEGION_TEST_PG_DSN set, where
       # psql-session makes a database of its own. A developer runs them with `bun run test` in
-      # packages/dispatch. The rows of replace-blocks-guard.test.ts that need a server skip here
-      # for the same reason, and that file's head says what they test. In an issue pod, where
-      # README.md's Development section sends the whole-package run out of the pod, a role whose
-      # change touches what these three files cover runs the three files by name in
-      # packages/dispatch, with this command:
-      # `bun test e2e/__tests__/psql-session.test.ts e2e/__tests__/harness-stacks.test.ts e2e/__tests__/replace-blocks-guard.test.ts`
+      # packages/dispatch. The rows of replace-blocks-guard.test.ts and migration-tables.test.ts
+      # that need a server skip here for the same reason. In an issue pod, where README.md's
+      # Development section sends the whole-package run out of the pod, a role whose change
+      # touches these cases runs the affected files by name in packages/dispatch, for example:
+      # `bun test e2e/__tests__/psql-session.test.ts e2e/__tests__/harness-stacks.test.ts e2e/__tests__/replace-blocks-guard.test.ts e2e/__tests__/migration-tables.test.ts`
       # The stack contract that harness-stacks.test.ts guards is also covered end to end by every
       # multi-worker run of the browser suite itself.
       #

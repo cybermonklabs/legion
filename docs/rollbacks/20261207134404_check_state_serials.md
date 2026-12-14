@@ -4,8 +4,8 @@
 
 This release moves an issue out of `testing` by the states Dispatch publishes for the issue's `before_merge` checks as `check.state_changed` events.
 While the issue stands in `testing`, the tester's completion must name the tested head (`TESTED_HEAD_REQUIRED`).
-The route refuses a verdict on a phase completion (`VERDICT_NOT_TAKEN`), except that it accepts and ignores a tester's verdict from a plugin below contract entry `20261208004537`.
-The workflow still records pass or fail on a deployment-defined step.
+The route refuses a verdict on a phase completion of Legion's own roles (`VERDICT_NOT_TAKEN`), except that it accepts and ignores a tester's verdict from a plugin below contract entry `20261208004537`.
+A role of the deployment still completes its step with pass or fail (`STEP_VERDICT_REQUIRED`), which the workflow records and moves on.
 The daemon keeps the `check_states_serial` of the `test` record the tester's completion names, and the move waits until it holds the issue's state events through that serial.
 A test record written while its issue had no state event carries serial 0, which passes that wait at once.
 A tester's completion whose `test` record carries no serial, such as one written before Dispatch stored it, is refused (`CHECK_STATES_SERIAL_REQUIRED`) and records nothing: the tester writes the test handoff again, Dispatch stores the serial on it, and the completion that follows moves the issue.
@@ -38,7 +38,7 @@ SQL
 ```
 
 Next run the way back of `20261207134405_phase_verdict_gone`.
-The migration keeps `phases.verdict`, gives it the default `''` and removes the old `verdict` key from every queued notice; new deployment-step notices use `step_verdict`.
+The migration keeps `phases.verdict`, gives it the default `''`, moves the `verdict` of each queued phase-finished notice of a deployment step to `step_verdict`, and removes the old `verdict` key from every other queued notice.
 The way back empties old tester verdicts and reopens completed tester rows whose issue still stands in `testing`, because the earlier daemon moves testing only at completion and would not prompt a tester whose completion stood.
 It drops `phases.states_serial` and deletes the migration's version row so the roll-forward adds the serial again at 0.
 It removes `head`, `waits_for`, `waiting` and `failing` from queued notices, since the earlier daemon decodes strictly and cannot read those keys; the notices keep their reasons, which name the same head and checks.

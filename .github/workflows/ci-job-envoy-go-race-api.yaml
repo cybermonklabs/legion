@@ -3,10 +3,9 @@ name: CI job envoy-go-race-api
 # The steps of `.github/workflows/ci.yaml#envoy-go-race-api` job, in a file of its own.
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
 # whole `if:` that decides whether these steps run, so no `if:` here selects the suite: the `if:`
-# of each job that runs a unit reads that unit's presence in `bazel_units`
-# (.github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller), and the legs'
-# `if:` also holds them back on a pull request. The caller runs when either unit is selected, so a
-# run can list one unit and not the other.
+# of each job that runs a unit reads that unit's presence in `bazel_units`, and the legs' `if:`
+# also holds them back on a pull request. The caller runs when either unit is selected, so a run
+# can list one unit and not the other.
 # The fixed-name check-states job runs the unit the catalog marks whole_once_selected: reach
 # selects it as it selects any unit, and once selected it runs every target it declares, not the
 # reached subset. .github/ci/pull-request-held-back.json holds the legs back on a pull request and
@@ -17,7 +16,6 @@ name: CI job envoy-go-race-api
 # placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
 # An edit of ci.yaml requests every eligible configured population before that placement.
 # Merge groups request the full required eligible population; native fallbacks run whole.
-# (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -80,7 +78,7 @@ jobs:
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
@@ -115,7 +113,7 @@ jobs:
           cache: false
       # go-envoy-race, restored only, as envoy-go-race restores it.
       # why: .github/ci-notes/ci-caches.md#the-envoy-race-lanes-family
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -126,9 +124,13 @@ jobs:
       # TestAReadingIsAChildNodeOfTheDecisionItReads runs this tree's dispatch command under bun
       # (runDispatchCLI, internal/dispatch/api/decision_entries_test.go), and the check states tests
       # parse stored events with @legion/contracts' schema through bun
-      # (internal/dispatch/api/check_states_publish_test.go): each fails without it.
+      # (internal/dispatch/api/check_states_publish_test.go); api_test's with-tools.sh puts the
+      # declared Bun ahead of this one on PATH.
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile --ignore-scripts
+      # No step runs `bun install`: api_test is a with_tools_test, whose with-tools.sh publishes the
+      # declared install, @bun_checkout, into the checkout before the test, and refuses a
+      # node_modules that differs from it, as a plain install's can (bazel/tools/bun-checkout.sh).
+      # No other step of this job reads node_modules.
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -142,7 +144,6 @@ jobs:
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
-          job: envoy-go-race-api
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
@@ -276,12 +277,11 @@ jobs:
           token: ''
           cache: false
 
-      # This job runs only bazel query, which executes no action and never reads the disk cache.
+      # This job runs only bazel query, which executes no action, and passes no cache input, so
+      # setup-bazel restores the repository cache and starts no remote cache.
       - name: Set up Bazel
         timeout-minutes: 2
         uses: ./.github/actions/setup-bazel
-        with:
-          restore-disk-cache: 'false'
 
       - name: Download the legs' Bazel test logs
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -316,7 +316,7 @@ jobs:
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
@@ -346,7 +346,7 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -354,8 +354,14 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-race-{0}-{1}-', runner.os, runner.arch) }}
+      # The check states tests parse stored events with @legion/contracts' schema through bun
+      # (internal/dispatch/api/check_states_publish_test.go); api_check_states_test's with-tools.sh
+      # puts the declared Bun ahead of this one on PATH.
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
+      # No step runs `bun install`: api_check_states_test is a with_tools_test, whose with-tools.sh
+      # publishes the declared install, @bun_checkout, into the checkout before the test, and
+      # refuses a node_modules that differs from it, as a plain install's can
+      # (bazel/tools/bun-checkout.sh). No other step of this job reads node_modules.
       - name: Read the service's settings back
         timeout-minutes: 2
         env:
@@ -367,7 +373,9 @@ jobs:
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
-          job: envoy-go-race-api
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           export-go-env: 'true'
       - name: Race-test check-state publication
         uses: ./.github/actions/bazel-test

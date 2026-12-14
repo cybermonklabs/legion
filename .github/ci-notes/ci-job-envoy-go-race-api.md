@@ -41,8 +41,7 @@ test added later, under the rules in
 [ci-job-daemon-go.md](ci-job-daemon-go.md#why-internaldaemons-tests-run-in-three-legs): each test
 in one target, held by `.github/scripts/go_name_lists.py` (rules 1 and 4); an anchored `-test.run`
 on each part; `bazel-shards plan` spreading the sorted targets across the unit's three legs;
-and ci-ok reads the legs through ci.yaml's caller
-([ci.md](ci.md#a-job-split-into-legs-is-judged-through-its-caller)).
+and ci-ok reads the legs through ci.yaml's caller.
 
 What is new here, beside the daemon's: each leg runs under `.github/actions/bazel-test` with
 `-test.v=test2json`, and the job `envoy-go-race-api-database-skips`, once every leg passed, feeds
@@ -107,7 +106,7 @@ The merge queue runs every unit its answer lists.
 
 The schema tests run Bun in `packages/contracts`, importing `packages/contracts/src/index.ts`.
 `api_test` declares `//packages/contracts:srcs` (including its manifest and tsconfig) and `//:bun_install_inputs` (lock, manifests, Bun version and patches).
-The job's `bun install` writes `node_modules`.
+No step runs `bun install`: `api_check_states_test` names the tools `bun` and `bun_checkout`, as `api_test` does, so it is a `with_tools_test` whose `with-tools.sh` puts the declared Bun on `PATH` and publishes the declared install's `node_modules` into the checkout before the test (`bazel/tools/bun-checkout.sh`).
+A part runs only the tools it names, so the part names them itself.
 `//packages/contracts:fixtures/checks-settlement/listener-rules.json` is an explicit `data` entry with `# keep`.
 The part inherits `api_test`'s data and dependencies.
-

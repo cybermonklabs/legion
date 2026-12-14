@@ -22,7 +22,7 @@ func TestAHeldStepOfADeploymentRoleNamesItsPassOrFail(t *testing.T) {
 		{TriggerStepFailed, "fail"},
 	} {
 		replaced := record.Notice{Kind: "phase-finished", Role: "checker", Phase: phase.Step, Summary: "Checked.", StepVerdict: tc.verdict}
-		got := heldCause(tc.trigger, phase.Step, replaced, "")
+		got := heldCause(tc.trigger, phase.Step, "checker", replaced, "")
 		if want := "the checker reported " + tc.verdict + " for its step"; got != want {
 			t.Errorf("heldCause(%s) = %q, want %q", tc.trigger, got, want)
 		}

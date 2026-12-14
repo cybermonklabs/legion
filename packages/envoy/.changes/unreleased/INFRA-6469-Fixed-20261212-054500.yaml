@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A listener refusal for a bus call its request's deadline abandoned now names that abandoned call every
+  time. A call handed the request's context, such as a hard role claim's read from the role bucket stream's
+  leader, ends with the context's error at the moment the wait sees the deadline, and the wait used to take
+  that error as the call's answer in some runs: the refusal then read `read role <role>'s claim: read key
+  <role> of KV bucket envoy_roles from its stream's leader: context deadline exceeded` where it reads
+  `read role <role>'s claim: context deadline exceeded` in the others. An error that is the context's end
+  alone is now the wait's end. An error that carries another cause beside it, such as `bus: NATS is
+  reconnecting: context deadline exceeded`, is still the call's answer.
+time: 2026-12-12T05:45:00Z
+custom:
+    Issue: INFRA-6469

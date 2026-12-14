@@ -19,12 +19,13 @@
 -- decideTesting); the completion route refuses a tester's completion whose test record carries
 -- none (api's handoffRecord, CHECK_STATES_SERIAL_REQUIRED).
 --
--- The migration removes the old verdict key from every queued notice. The strict notice
--- decoder also drops that key from notices written during a roll or replayed after a failure.
--- A deployment role's phase-finished notice uses the distinct step_verdict key. The strip loses
--- no step's result: no release before this one takes a verdict from a role other than the tester
--- (VERDICT_ROLE_FORBIDDEN on POST /legion/v1/handoff/complete), so no queued notice of a step
--- holds the key verdict.
+-- A deployment role's phase-finished notice of its step names its pass or fail under the key
+-- step_verdict, and the release before names it under verdict. So the migration moves the verdict
+-- of each queued phase-finished notice of the phase step, pass or fail, to step_verdict, and
+-- removes the old verdict key from every other queued notice: the tester's, which this release
+-- keeps none of, and the awaiting-children notice of a held step, whose reason still names the
+-- step's completion. The strict notice decoder reads the key the same way in notices written
+-- during a roll or replayed after a failure (record's releasedNotice).
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
 -- .down.sql file exists. The release before runs on this release's schema as it stands, so the way
@@ -70,4 +71,7 @@
 -- commit;
 alter table phases alter column verdict set default '';
 alter table phases add column states_serial bigint default 0 check (states_serial >= 0);
+update outbox set payload = (payload - 'verdict') || jsonb_build_object('step_verdict', payload->'verdict')
+  where kind = 'notice' and payload->>'kind' = 'phase-finished' and payload->>'phase' = 'step'
+  and payload->>'verdict' in ('pass', 'fail');
 update outbox set payload = payload - 'verdict' where kind = 'notice' and payload ? 'verdict';

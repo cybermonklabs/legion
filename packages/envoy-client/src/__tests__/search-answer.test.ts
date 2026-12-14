@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
+  SEARCH_DEGRADED_INDEXES_BUILDING,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
   type SearchAsk,
   type SearchResponse,
@@ -59,6 +60,15 @@ describe("searchAnswer: degraded wording", () => {
     const { text, details } = searchAnswer(search, "astrolabe", undefined, "http://dispatch.test");
     expect(text).toContain("Searched by keyword only: meaning search timed out.");
     expect(details.degraded).toBe("meaning_timeout");
+  });
+
+  test("labels results read around a search index still being built", () => {
+    const search = { ...fakeSearchResponse([hit]), degraded: SEARCH_DEGRADED_INDEXES_BUILDING };
+    const { text, details } = searchAnswer(search, "astrolabe", undefined, "http://dispatch.test");
+    expect(text).toContain(
+      "Search indexes are still being built after a deploy: keyword results may miss or misrank items."
+    );
+    expect(details.degraded).toBe(SEARCH_DEGRADED_INDEXES_BUILDING);
   });
 
   test("a busy search's answer prints the keyword-only warning that released clients print", () => {

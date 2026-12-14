@@ -714,6 +714,8 @@ go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener 
   fail "./cmd/listener did not build"
 go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
   fail "./internal/testnats/cmd/natsd did not build"
+go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
+  fail "./internal/testnats/cmd/fixturebuckets did not build"
 while IFS= read -r line; do note "$line"; done < <(
   bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$work/bin/legion" "$work/bin/envoy-listener"
 ) || fail "lib/built-from.sh could not say what the run built"
@@ -805,6 +807,9 @@ nats_address=$(report_address "$evidence/logs/natsd.log" 'Listening for client c
   fail "natsd logged no client address; see $evidence/logs/natsd.log"
 nats_url=nats://$nats_address
 note "NATS on $nats_url, its JetStream store in $work/nats-store"
+# No listener creates a bucket it copies: the run provisions its own server with them
+# before the listener starts.
+provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$evidence/logs/fixturebuckets.log"
 
 keep_port listener_keeper listener_port
 # Each setting is a --setting, so it is the listener's environment and nothing else's: its bearer
@@ -856,6 +861,16 @@ runtime:
     pane_env:
       ANTHROPIC_BASE_URL: "$model_base_url"
       ENVOY_HEARTBEAT_MS: "$heartbeat_ms"
+      # The run's mark on every pane, which the sweep and the no-leftovers check read the run's
+      # processes by (run_marks, lib/process-tree.sh): a pane inherits no LEGION_* name of the
+      # daemon's, so the operator's pane variable is what puts it there.
+      LEGION_E2E_RUN: "$work"
+      # An agent's configuration, cache, data and state under the run's state directory, where
+      # they were before a pane inherited the daemon's own environment.
+      XDG_CONFIG_HOME: "$state_dir/home/.config"
+      XDG_CACHE_HOME: "$state_dir/home/.cache"
+      XDG_DATA_HOME: "$state_dir/home/.local/share"
+      XDG_STATE_HOME: "$state_dir/home/.local/state"
 EOF
 cat >"$work/role-prompt.md" <<'EOF'
 You are a role in a Legion proof of the daemon's clean session stop. You have no work to do. Reply
@@ -874,7 +889,7 @@ claude_claim_dir=$state_dir/claude/legion-$ptoken-css-2-implementer
 )
 chmod 0700 "$work/claude-key-command"
 
-start_kept daemon daemon_keeper LEGION_LISTEN_FD -- env -i PATH="$PATH" LEGION_E2E_RUN="$work" \
+start_kept daemon daemon_keeper LEGION_LISTEN_FD -- env -i PATH="$(legion_path "$state_dir")" LEGION_E2E_RUN="$work" \
   LEGION_LISTEN_FD=3 HOME="$omp_home" TMPDIR="$work/tmp" OMP_PROFILE="$profile" \
   TMUX_TMPDIR="$work/tmux" XDG_STATE_HOME="$work/xdg" LEGION_OMP_PATH="$omp_bin" \
   LEGION_CLAUDE_PATH="$claude_bin" LEGION_BUN_PATH="$(command -v bun)" \

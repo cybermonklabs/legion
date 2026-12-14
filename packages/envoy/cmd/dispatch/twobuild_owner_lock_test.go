@@ -196,14 +196,13 @@ func (b *twoBuilds) startNamed(t *testing.T, previous bool, application string) 
 	options := b.options(nil)
 	url := b.databaseURL(t) + "&application_name=" + application
 	if previous {
-		options.Binary, options.WebDist = b.build.path("envoy-dispatch"), b.build.path("web")
-		b.a = startDispatchProcessWith(t, url, options)
-		b.a.waitHealthy(t)
+		options.WebDist = b.build.path("web")
+		b.a = b.build.executable().start(t, url, options)
+		waitTwoBuildHealthy(t, b.a)
 		return b.a
 	}
-	options.Binary = b.binary
-	b.b = startDispatchProcessWith(t, url, options)
-	b.b.waitHealthy(t)
+	b.b = b.executable.start(t, url, options)
+	waitTwoBuildHealthy(t, b.b)
 	return b.b
 }
 
@@ -545,9 +544,9 @@ func TestThePreviousBuildsBootWaitsForAWriteInFlightAndItsWriteIsKept(t *testing
 	t.Logf("this build's PATCH waits in %q", waitingOn)
 
 	options := builds.options(nil)
-	options.Binary, options.WebDist = builds.build.path("envoy-dispatch"), builds.build.path("web")
+	options.WebDist = builds.build.path("web")
 	started := time.Now()
-	builds.a = startDispatchProcessWith(t, builds.databaseURL(t)+"&application_name="+previousApplication, options)
+	builds.a = builds.build.executable().start(t, builds.databaseURL(t)+"&application_name="+previousApplication, options)
 	previous := builds.a
 
 	var gatePID uint32
@@ -597,6 +596,7 @@ func TestThePreviousBuildsBootWaitsForAWriteInFlightAndItsWriteIsKept(t *testing
 			t.Fatalf("the %s's PATCH answered %s", builds.previousName(), answer)
 		}
 	}
+	recordTwoBuildServer(t, previous)
 	if answer := answerWithin(t, patched, answerBound, "this build's PATCH, once its update of the labels was let go,"); answer.status != http.StatusOK {
 		t.Fatalf("this build's PATCH answered %s", answer)
 	}
@@ -735,8 +735,8 @@ func TestThePreviousBuildsRegistrationWaitsForTheGateNoLongerThanItsBound(t *tes
 	noDashboard := t.TempDir()
 	startPrevious := func() *dispatchProcess {
 		options := builds.options(nil)
-		options.Binary, options.WebDist = builds.build.path("envoy-dispatch"), noDashboard
-		builds.a = startDispatchProcessWith(t, builds.databaseURL(t)+"&application_name="+previousApplication, options)
+		options.WebDist = noDashboard
+		builds.a = builds.build.executable().start(t, builds.databaseURL(t)+"&application_name="+previousApplication, options)
 		return builds.a
 	}
 	started := time.Now()
@@ -807,7 +807,7 @@ func TestThePreviousBuildsRegistrationWaitsForTheGateNoLongerThanItsBound(t *tes
 		}
 		previous = startPrevious()
 	}
-	previous.waitHealthy(t)
+	waitTwoBuildHealthy(t, previous)
 	if answer := answerWithin(t, crossBuildWrite{process: previous, method: http.MethodPatch, path: "/api/v1/issues/" + issue,
 		body: `{"labels_add":["previous-build"]}`}.send(), answerBound, "the "+builds.previousName()+"'s PATCH"); answer.status != http.StatusOK {
 		t.Fatalf("the %s's PATCH answered %s", builds.previousName(), answer)

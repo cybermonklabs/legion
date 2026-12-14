@@ -89,10 +89,9 @@ function edgeFrom(kind: string, node: GraphReferences["node"]): GraphEdge {
   } as GraphEdge;
 }
 
-/** CORE-1's spec (artifact-3), its notes (artifact-4), and a draft (artifact-6) made by typing a
- *  title and never written in, each as its own node. Only such a document can be removed: one that
- *  holds text, more than one version, or anything that points at it or links to it, is refused
- *  (`artifactIsUntouched`, `envoy/internal/dispatch/api/artifact_removal.go`). */
+/** CORE-1's spec (artifact-3), its notes (artifact-4), and a draft (artifact-6), each as its own
+ *  node. The draft is the document the delete and the restore name: Dispatch keeps a deleted
+ *  document's node and marks it, so each of the two moves what the draft's own panel reads. */
 const SPEC = graphNode({
   id: "artifact-3",
   issue_key: "CORE-1",
@@ -504,10 +503,28 @@ const ROWS: Readonly<Record<string, Row>> = {
       event: event("artifact.renamed", { artifact: NOTES_ARTIFACT }),
       reads: { issuePanel: 1, summary: 1 },
     },
-  "document inventory: a removal reads the summary, the issue's panel, where it was attached, and the removed document's own panel":
+  "document inventory: a delete reads the summary, the issue's panel, where it was attached, and the deleted document's own panel":
     {
       event: event("artifact.removed", { artifact: DRAFT_ARTIFACT }),
       reads: { draftPanel: 1, issuePanel: 1, summary: 1 },
+    },
+  "document inventory: a restore reads the summary and every Referenced by and block read once, since no read can name an edge at the restored document's blocks":
+    {
+      event: event("artifact.restored", { artifact: DRAFT_ARTIFACT }),
+      reads: {
+        citedPanel: 1,
+        commentBlock: 1,
+        draftPanel: 1,
+        issuePanel: 1,
+        notesBlock: 1,
+        notesPanel: 1,
+        otherProjectPanel: 1,
+        parentPanel: 1,
+        specBlock: 1,
+        specPanel: 1,
+        summary: 1,
+        unrelatedPanel: 1,
+      },
     },
   "document version: a version reads the summary, and the block it changed with its document's panel":
     {

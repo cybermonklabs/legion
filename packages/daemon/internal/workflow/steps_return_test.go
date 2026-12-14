@@ -41,18 +41,32 @@ func returnEngine() *Engine {
 // whose steps are words (stepsPlanRows), waiting at no act.
 func seedStepsPlan(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, words ...string) {
 	t.Helper()
-	seedPlanSteps(t, pool, key, generation, stepsPlanRows(key, generation, words...))
+	seedStepsPlanDefining(t, pool, key, generation, nil, words...)
 }
 
-// seedPlanSteps writes version 2 of key's owner plan for its run generation — one task a, waiting at
-// no act, whose steps are the ones given.
-func seedPlanSteps(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, steps []record.PlanStep) {
+// seedStepsPlanDefining also writes the plan's own role definitions.
+func seedStepsPlanDefining(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, defined map[string]plan.Type, words ...string) {
+	t.Helper()
+	roles := plan.BuiltinRoles()
+	var definedRows []record.PlanRole
+	for name, typ := range defined {
+		roles[name] = plan.RoleDef{Name: name, Type: typ}
+		definedRows = append(definedRows, record.PlanRole{Issue: key, Generation: generation, Role: name, PlanVersion: 2, Type: typ})
+	}
+	seedPlanSteps(t, pool, key, generation, planStepRows(key, generation, roles, words...), definedRows...)
+}
+
+// seedPlanSteps writes one task and its steps, optionally with plan role definitions.
+func seedPlanSteps(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, steps []record.PlanStep, definedRows ...record.PlanRole) {
 	t.Helper()
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 		GivenBy: claim.Token(treeRoleToken(t, key, claim.RoleArchitect)), GivenAt: stepClock}
 	task := record.PlanTask{Issue: key, Generation: generation, Task: "a", PlanVersion: 2, BlockText: "Build the widget.", State: record.TaskWaiting}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps)
+		if err := record.NewStore().PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps); err != nil {
+			return err
+		}
+		return record.NewStore().PutPlanRoles(t.Context(), tx, key, generation, 2, definedRows)
 	})
 }
 
@@ -60,7 +74,12 @@ func seedPlanSteps(t *testing.T, pool *pgxpool.Pool, key string, generation uint
 // writes: one step for each of words, each `role` or `role:key`, by place from 1, with the type
 // plan.BuiltinRoles gives its role.
 func stepsPlanRows(key string, generation uint64, words ...string) []record.PlanStep {
-	roles := plan.BuiltinRoles()
+	return planStepRows(key, generation, plan.BuiltinRoles(), words...)
+}
+
+// planStepRows is stepsPlanRows with the type roles gives each step's role, so a plan's own role
+// definitions (seedStepsPlanDefining) type its steps too.
+func planStepRows(key string, generation uint64, roles map[string]plan.RoleDef, words ...string) []record.PlanStep {
 	steps := make([]record.PlanStep, 0, len(words))
 	for i, word := range words {
 		role, agent, _ := strings.Cut(word, ":")
@@ -372,9 +391,10 @@ func TestAReturnWithNoImplementationStepStopsTheTask(t *testing.T) {
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
-	// The type is forged: no plan of this release writes it. Each failed step a plan can hold comes
-	// after its implementer (plan.Supported), so only a stored type that no plan gives reaches the
-	// stop this test asserts (returnTarget).
+	// The type is forged: no plan of this release writes it. Each failed step of Legion's a plan
+	// can hold comes after its implementer (plan.Supported), so only a stored type that no plan
+	// gives, or a role of the deployment standing before the implementer, reaches the stop this
+	// test asserts (returnTarget).
 	if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'review' where issue = $1 and task = 'a' and position = 1", root.Key); err != nil {
 		t.Fatalf("store the implementer step's type as review: %v", err)
 	}

@@ -46,11 +46,12 @@ import (
 // phase (HANDOFF_NOT_NEW). The implementer's completion of implementing is also held to an open
 // pull request on its branch at its commit, or a merged one recorded (implementationPullRequest:
 // HANDOFF_NO_PULL_REQUEST). A check report carries no commit and no record (nothing was pushed or
-// written) and a verdict of pass, pending or fail. A phase completion carries no verdict.
-// Dispatch's check states at the tested head decide the testing phase. The test record names
-// the serial the move waits for, and a new completion naming a test record that names none is
-// refused (handoffRecord, CHECK_STATES_SERIAL_REQUIRED); one the release before recorded is
-// answered HANDOFF_ALREADY_RECORDED (keyedBefore).
+// written) and a verdict of pass, pending or fail. The completion of a step of a role of the
+// deployment or of the issue's plan carries a verdict of pass or fail (STEP_VERDICT_REQUIRED), and
+// every other phase completion carries none. Dispatch's check states at the tested head decide the
+// testing phase. The test record names the serial the move waits for, and a new completion naming
+// a test record that names none is refused (handoffRecord, CHECK_STATES_SERIAL_REQUIRED); one the
+// release before recorded is answered HANDOFF_ALREADY_RECORDED (keyedBefore).
 // WakeAt is the check report's alone: on a pending it is when the checking agent asks to be woken
 // for its next look, which no other verdict and no phase completion carries (checkReport). It is a
 // pointer so that a report naming no time is told from one naming a time at all: with the field
@@ -68,8 +69,11 @@ import (
 // the contract's LegionHandoffCompleteRequest, which the plugins' daemon client
 // (packages/pi-shared/src/daemon-client.ts) parses each completion with, refuses null, so no
 // plugin sends one. ReturnTo is an earlier step's position in the issue's running task, starting
-// at 1. Only the tester may name one, whatever verdict a plugin below the testing completion
-// contract sent beside it. The workflow uses it only when the check states fail.
+// at 1. The tester may name one, whatever verdict a plugin below the testing completion contract
+// sent beside it, and the workflow uses it only when the check states fail; a role of the
+// deployment or of the issue's plan names one only with the verdict fail (returnToRefusal). It is
+// a pointer for the reason PlanRating is, so a completion naming 0 is refused rather than read as
+// naming none.
 // Which step it may name is the workflow's to judge against the task's steps (RETURN_REFUSED).
 type HandoffCompleteRequest struct {
 	GrantID        string     `json:"grantId"`
@@ -179,8 +183,10 @@ func (a *completionAnswer) answered() int {
 // refusals, and records nothing: the key at the issue's position now, or, while the tester's row
 // still holds that completion, the key at the position the issue stood at when that release keyed
 // it, after the move that release's pass or fail made (keyedBefore), which no entry fence refusal
-// hides. A phase completion carries no verdict (VERDICT_NOT_TAKEN). The route ignores one sent by
-// a tester from a plugin below the testing completion contract, and decides nothing by its value.
+// hides. A phase completion carries no verdict (VERDICT_NOT_TAKEN) but that of a role of the
+// deployment or of the issue's plan, pass or fail (STEP_VERDICT_REQUIRED). The route ignores one
+// sent by a tester from a plugin below the testing completion contract, and decides nothing by its
+// value.
 // The engine takes a late report only where this run's role actually started its step
 // (workflow's ranUnreported). A completion that names no check from a claim that serves a look of
 // an issue in verifying is the look's report without its check: CHECK_LOOK_NOT_SERVED, before any
@@ -298,21 +304,35 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
-	if (grant.Role == claim.RoleImplementer || grant.Role == claim.RoleMerger) && !s.requireFailureFields(w, r, field{"commit", req.Commit}) {
+	// A role the deployment or the issue's plan defines reports its step with the verdict pass or
+	// fail and the commit it read, and with no handoff record (the phase step ends with none). The
+	// rules read the role, never the settings or the plan: a role outside Legion's six is a role of
+	// the deployment or of the issue's plan, and the claim's token was derived for it.
+	deploymentRole := claim.IsDeploymentRole(grant.Role)
+	if (grant.Role == claim.RoleImplementer || grant.Role == claim.RoleMerger || deploymentRole) && !s.requireFailureFields(w, r, field{"commit", req.Commit}) {
 		return
 	}
-	// A tester's plugin below the testing completion contract still sends its verdict, which the
-	// route takes and ignores: the check states decide the testing move, so nothing below reads the
-	// verdict's value, the key's verdict segment stays empty and the tester's row holds none.
+	// Every other phase completion carries no verdict. A tester's plugin below the testing
+	// completion contract still sends its verdict, which the route takes and ignores: the check
+	// states decide the testing move, so nothing below reads the verdict's value, the key's verdict
+	// segment stays empty and the tester's row holds none.
 	verdictIgnored := grant.Role == claim.RoleTester && c.PluginContract < entryNumber(testingCompletionContract)
-	if req.Verdict != "" && !verdictIgnored {
+	switch {
+	case deploymentRole && req.Verdict != "pass" && req.Verdict != "fail":
+		s.writeFailure(w, r, http.StatusBadRequest, "STEP_VERDICT_REQUIRED", fmt.Sprintf("a step of the role %s reports the verdict pass or fail; nothing was recorded", grant.Role))
+		return
+	case !deploymentRole && req.Verdict != "" && !verdictIgnored:
 		s.writeFailure(w, r, http.StatusBadRequest, "VERDICT_NOT_TAKEN",
-			"A phase completion carries no verdict. Dispatch's check states decide the testing move. Send the completion again without verdict.")
+			"A completion of a step of Legion's own roles carries no verdict; only a role of the deployment or of the issue's plan reports one. Dispatch's check states decide the testing move. Send the completion again without verdict.")
 		return
 	}
 	// A tester may name the step to return to on any contract, whatever verdict it sent: the
-	// testing move uses the step only when the check states fail it.
-	if refusal := returnToRefusal(req, grant.Role == claim.RoleTester, fmt.Sprintf("this completion of phase %s of %s", issue.Phase, grant.Issue)); refusal != nil {
+	// testing move uses the step only when the check states fail it. A role of the deployment or of
+	// the issue's plan names one only with its fail, which goes back to that step at once
+	// (returnToRefusal). Either is refused here on every other completion before anything is read
+	// or recorded.
+	canNameReturn := grant.Role == claim.RoleTester || deploymentRole && req.Verdict == "fail"
+	if refusal := returnToRefusal(req, canNameReturn, fmt.Sprintf("this completion of phase %s of %s", issue.Phase, grant.Issue)); refusal != nil {
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
@@ -329,13 +349,14 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	}
 	// The run and the phase entry this completion is of are what the claim serves, or, for a claim
 	// that has retired no run and holds the issue's own current task unconfirmed, that task's
-	// (claimServes). For a merger's completion in verifying, that task may also be the merging task
-	// of the entry the merger's phases row stands on, whose merge moved the issue on before the
-	// completion came, so the function reads the entry of the completing role's row (completing,
-	// which the entry fence below reads too). A completion the function attributes to no run is
-	// refused here, with the reason it gives for the task the claim holds (noRunCompletion). The
-	// owed route reads the same function (owedBy), so it never tells a claim it owes a completion
-	// this route refuses for its run or its entry.
+	// (claimServes): at step, a task of the running step's role alone, since every role of the
+	// deployment runs as step. For a merger's completion in verifying, that task may also be the
+	// merging task of the entry the merger's phases row stands on. The merge moved the issue on
+	// before the completion came, so the function reads the completing role's row entry, as the
+	// entry fence below does. With no recovered merger completion, a completion the function
+	// attributes to no run is refused here, with the reason it gives for the task the claim holds
+	// (noRunCompletion). The owed route reads the same function (owedBy), so it never tells a claim
+	// it owes a completion this route refuses for its run or its entry.
 	//
 	// A merger's completion that function attributes to no run can be one the workflow already
 	// accepted: once the issue has left merging, the claim's next send drops the merging task the
@@ -406,23 +427,27 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, fenced.Status, fenced.Code, fenced.Message)
 		return
 	}
-	// The record a phase with a handoff ends with is read back and held to the completion before
-	// anything is recorded: always when the role works the issue's phase, and for a phase it left
-	// only when the completion names one. A completion of a left phase that names none is the
-	// engine's to decide (workflow's leftItsPhase), which answers HANDOFF_NOT_CURRENT_PHASE when
-	// the role's completion of that phase already stands or no role works the issue's phase.
-	// A phase that writes none takes no record, and a completion of such a phase that names one
-	// is refused.
+	// The record the selected phase ends with (selectCompletion) is read back and held to the
+	// completion before anything is recorded: always when the role works the issue's phase, and
+	// for a phase it left only when the completion names one. A completion of a left phase that
+	// names none is the engine's to decide (workflow's leftItsPhase), which answers
+	// HANDOFF_NOT_CURRENT_PHASE when the role's completion of that phase already stands or no role
+	// works the issue's phase. A phase that writes none takes no record, and a completion of such a
+	// phase that names one is refused.
 	word, writer, handoffPhase := phase.Handoff(of)
 	namesRecord := req.HandoffID != "" || req.HandoffVersion != 0
 	recordBacked := handoffPhase && writer == grant.Role && (of == issue.Phase || namesRecord)
 	treeGeneration, pass := position.treeGeneration, position.pass
 	// One phase's completion is identified by where the issue stands — its generation, phase, and
 	// pass through that phase — with the role and what it reported: the handoff record a
-	// file-backed phase names, or the commit every other phase reports. The verdict segment stays
-	// empty, even if a tester on an older contract sent a verdict. A retry of a named record at
-	// another commit is the same fact. A different phase or role is a different fact.
-	// The summary is left out: a call that only rewords it does not replace the first completion.
+	// file-backed phase names, or the commit every other phase reports, and the verdict of a role
+	// of the deployment. That verdict is the only field such a role may report differently of one
+	// step, and a refusal the workflow commits is recorded as processed, so its corrected pass or
+	// fail must not be answered as that refusal's duplicate. The verdict segment stays empty on
+	// every other completion, even if a tester on an older contract sent a verdict. A retry of a
+	// named record at another commit is the same fact. A different phase or role is a different
+	// fact. The summary is left out: a call that only rewords it does not replace the first
+	// completion.
 	// The position is read before the
 	// fact's own transaction: should the issue move in between, the engine re-reads
 	// it there and refuses a completion whose role no longer owns the phase, or whose run is no
@@ -475,7 +500,11 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	}
 	key := completionKey{issue: grant.Issue, tree: treeGeneration, generation: issue.Generation, serving: serving, who: completionWho(grant),
 		task: position.task, reported: reported, returnTo: req.ReturnTo}
-	eventID := key.at(issue.Phase, pass, "")
+	stepVerdict := ""
+	if deploymentRole {
+		stepVerdict = req.Verdict
+	}
+	eventID := key.at(issue.Phase, pass, stepVerdict)
 	returnTo := 0
 	if req.ReturnTo != nil {
 		returnTo = *req.ReturnTo
@@ -568,7 +597,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		// workflow refused for its rating leaves the key unspent, so the same completion,
 		// corrected, applies.
 		result, err = s.apply(r.Context(), "api", eventID, intake.HandoffComplete{Generation: serving, Issue: grant.Issue, Role: grant.Role, Claim: grant.Claim, Task: position.task,
-			Summary: req.Summary, Commit: req.Commit, GitHubUnread: githubUnread, HandoffRecord: req.HandoffID, HandoffVersion: req.HandoffVersion,
+			Summary: req.Summary, Verdict: stepVerdict, Commit: req.Commit, GitHubUnread: githubUnread, HandoffRecord: req.HandoffID, HandoffVersion: req.HandoffVersion,
 			StatesSerial: statesSerial, PlanRating: rating, MustRate: c.PluginContract >= PlanRatingContract,
 			ReturnTo: returnTo, Entry: entry})
 		if err != nil {
@@ -641,7 +670,8 @@ type completionKey struct {
 }
 
 // at is the key of the completion while its issue stands at phase p, pass pass through it, with
-// verdict as the verdict segment, "" for this release's own key:
+// verdict as the verdict segment: the pass or fail of a role of the deployment or of the issue's
+// plan, and "" for every other completion of this release:
 // handoff:<issue>:<tree>:<generation>:<serving>:<who>:<phase>:[<task>:]<pass>:<reported>:<verdict>[:<returnTo>].
 func (k completionKey) at(p phase.Phase, pass int, verdict string) string {
 	task := ""
@@ -705,8 +735,18 @@ func (s *server) keyedBefore(ctx context.Context, key completionKey, at phase.Ph
 	return at, pass, false, nil
 }
 
-// returnToRefusal accepts a positive return step only on a testing completion that can
-// name one. A production check report and an after-close retro name no step.
+// returnToRefusal holds a completion's returnTo to its rule, and is nil when the completion
+// names none or names one it may. canNameReturn is whether the completion may name a step: a
+// tester's completion, whatever verdict a plugin below the testing completion contract sent, or
+// the fail of a role of the deployment or of the issue's plan. what names the completion in a
+// refusal. Every refusal is a 400 its caller writes before anything is recorded, so the same
+// completion sent again, corrected, is taken:
+//
+//   - INVALID_RETURN_TO: returnTo below 1, which names no step of a task.
+//   - RETURN_TO_NEEDS_FAIL: any other completion names returnTo: the pass of a role of the
+//     deployment or of the issue's plan, another role's completion, a production check's report or
+//     a retro's report, which is no step. Dropping it unread would let an agent believe it had sent
+//     the task back.
 func returnToRefusal(req HandoffCompleteRequest, canNameReturn bool, what string) *intake.Refusal {
 	switch {
 	case req.ReturnTo == nil:
@@ -838,14 +878,20 @@ func (s *server) handoffRecord(w http.ResponseWriter, r *http.Request, session s
 // workflow accepted that completion (recordedMergerCompletion), which this function does not read.
 //
 // The fallback to the held task is narrow: apart from that merger's merging task in verifying,
-// a held task of another run, of another phase, or of no phase at all is none of the work a
-// completion could be of, and answers run 0. Why the held task is not the issue's current task is
-// one question with one answer (heldTaskNotCurrent), and this function is its one reader, so the
-// 409 can never describe a rule the route does not apply. The reason is asked wherever the run is
-// 0, the fallback's or not: a claim that has retired no run and holds a task the agent read or a
-// turn confirmed, which carries no run — an operator's own, or the daemon's own delivery of what
-// its relaunch ended (supervise.Delivery.Relaunch), which the turn that reads it confirms — serves
-// no run either, and the refusal says what the claim holds rather than giving no reason.
+// a held task of another run, of another phase, of a step another role of the deployment runs
+// (every such role runs as step), or of no phase at all is none of the work a completion could
+// be of, and answers run 0. ServingAt's fallback reads the task's run and phase alone, so this
+// function holds the task it adopted to the role of the running step at step
+// (record.Issue.StepIsOf), as heldTaskNotCurrent does: a claim of another role of the deployment
+// that holds a task of the step phase serves no run. The owed route asks only of the role that
+// works the issue's phase, which at step is the running step's, so the role changes nothing of
+// its answers. Why the held task is not the issue's current task is one question with one answer
+// (heldTaskNotCurrent), and this function is its one reader, so the 409 can never describe a rule
+// the route does not apply. The reason is asked wherever the run is 0, the fallback's or not:
+// a claim that has retired no run and holds a task the agent read or a turn confirmed, which
+// carries no run — an operator's own, or the daemon's own delivery of what its relaunch ended
+// (supervise.Delivery.Relaunch), which the turn that reads it confirms — serves no run either,
+// and the refusal says what the claim holds rather than giving no reason.
 //
 // What the narrowness does not buy is a claim with no earlier run to confuse a completion with.
 // Nothing on the completion route confirms a delivery or retires a run, so a claim whose held
@@ -864,6 +910,10 @@ func (s *server) handoffRecord(w http.ResponseWriter, r *http.Request, session s
 // the issue's generation, are untouched.
 func claimServes(c supervise.Claim, issue record.Issue, rowEntry int64) (serving uint64, entry int64, notCurrent string) {
 	serving, entry = c.ServingAt(issue.Generation, issue.Phase)
+	if p := c.Pending; c.ServingGeneration == 0 && p != nil && p.ConfirmedAt.IsZero() && p.DeliveredAt.IsZero() &&
+		!issue.StepIsOf(c.Role) {
+		serving, entry = 0, 0
+	}
 	if serving == 0 {
 		if c.Role == claim.RoleMerger && issue.Phase == phase.Verifying {
 			// With the first ServingAt answering 0, a nonzero answer here can only be its
@@ -873,17 +923,20 @@ func claimServes(c supervise.Claim, issue record.Issue, rowEntry int64) (serving
 				return run, held, ""
 			}
 		}
-		notCurrent = heldTaskNotCurrent(issue.Key, issue.Generation, issue.Phase, c.Role, rowEntry, c.Pending)
+		notCurrent = heldTaskNotCurrent(issue, c.Role, rowEntry, c.Pending)
 	}
 	return serving, entry, notCurrent
 }
 
-// heldTaskNotCurrent says why the task a claim is holding is not the issue's current task — it is
-// of another run, of another phase, or there is no task at all — and answers "" when it is that
-// task: one of the issue's own generation and its own phase (supervise.HoldsTaskOf, the test the
-// run a claim serves reads, supervise.Claim.ServingAt). The HANDOFF_NO_RUN refusal is written from
-// the answer itself (noRunCompletion), so a change to which held task may back a completion cannot
-// leave the 409 describing a rule the route no longer applies.
+// heldTaskNotCurrent says why the task a claim of role is holding is not issue's current task — it
+// is of another run, of another phase, of a step the claim's role does not run, or there is no
+// task at all — and answers "" when it is that task: one of the issue's own generation and its own
+// phase (supervise.HoldsTaskOf, the test the run a claim serves reads, supervise.Claim.ServingAt),
+// and at step one of the running step's role (record.Issue.StepIsOf, which the engine's judgement
+// of the completion reads too, and claimServes holds the adopted task to), since every role the
+// deployment defines runs as step. The HANDOFF_NO_RUN refusal is written from the answer itself
+// (noRunCompletion), so a change to which held task may back a completion cannot leave the 409
+// describing a rule the route no longer applies.
 //
 // Its entry case is the refusal that pairs with the entry rule of claimServes's exception for a
 // merger's unread merging task in verifying.
@@ -893,29 +946,33 @@ func claimServes(c supervise.Claim, issue record.Issue, rowEntry int64) (serving
 // record (supervise.Delivery.Relaunch), which carries the sentence of what the relaunch ended and
 // no work; the reason says which, so that delivery is said as what it is rather than read as a
 // task of no run, which is an operator's own.
-func heldTaskNotCurrent(issue string, current uint64, p phase.Phase, role claim.Role, rowEntry int64, pending *supervise.Delivery) string {
+func heldTaskNotCurrent(issue record.Issue, role claim.Role, rowEntry int64, pending *supervise.Delivery) string {
+	key, current, p := issue.Key, issue.Generation, issue.Phase
 	switch {
 	case !supervise.HoldsTask(pending):
 		if pending == nil {
-			return fmt.Sprintf("this claim holds no task at all, and %s is on generation %d in %s", issue, current, p)
+			return fmt.Sprintf("this claim holds no task at all, and %s is on generation %d in %s", key, current, p)
 		}
 		return fmt.Sprintf("this claim holds no task, only the daemon's own delivery of what its relaunch ended (%s), and %s is on generation %d in %s",
-			pending.ID, issue, current, p)
+			pending.ID, key, current, p)
 	case pending.Generation != current:
 		run := fmt.Sprintf("generation %d's", pending.Generation)
 		if pending.Generation == 0 {
 			run = "no run's (an operator's own task carries no generation)"
 		}
-		return fmt.Sprintf("the task this claim holds (%s) is %s, and %s is on generation %d", pending.ID, run, issue, current)
+		return fmt.Sprintf("the task this claim holds (%s) is %s, and %s is on generation %d", pending.ID, run, key, current)
 	case role == claim.RoleMerger && p == phase.Verifying && pending.Phase == phase.Merging && record.EntriesDiffer(pending.Entry, rowEntry):
 		return fmt.Sprintf("the task this claim holds (%s) is entry %d of the merging phase, and the merger's row of %s stands on entry %d",
-			pending.ID, pending.Entry, issue, rowEntry)
+			pending.ID, pending.Entry, key, rowEntry)
 	case pending.Phase != p:
 		of := "names no phase"
 		if pending.Phase != "" {
 			of = fmt.Sprintf("is the %s phase's", pending.Phase)
 		}
-		return fmt.Sprintf("the task this claim holds (%s) %s, and %s is in %s", pending.ID, of, issue, p)
+		return fmt.Sprintf("the task this claim holds (%s) %s, and %s is in %s", pending.ID, of, key, p)
+	case !issue.StepIsOf(role):
+		return fmt.Sprintf("the task this claim holds (%s) is the %s phase's, and the running step of %s is the %s's, not this claim's %s",
+			pending.ID, p, key, issue.WorkerAt(phase.Step), role)
 	}
 	return ""
 }

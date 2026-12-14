@@ -1555,10 +1555,10 @@ jq -n --arg production "$prebuilt_base" --arg fixture "$prebuilt_head" '
    fixtures: ($ARGS.positional | map({path: .})), outputs: {}}' --args "${fixtures[@]}" >"$prepared"
 bash "${origin}/scripts/e2e/lib/built-from.sh" "$origin" --prepare-inputs "$prepared" "$prebuilt_head" >/dev/null
 source_tree="$(jq -er .source_tree "$prepared")"
-# The five repository Go outputs share one stamped fixture build. It is attestation data only,
+# The six repository Go outputs share one stamped fixture build. It is attestation data only,
 # never executed as a claimant and not a proof of address ownership.
 env -u GOFLAGS GOWORK=off GOTOOLCHAIN=local GOPROXY=off go -C "$origin" build -buildvcs=true -o "${outputs}/legion" ./cmd/program
-for program in envoy-listener envoy-dispatch dev-oidc-issuer loopbackhost; do
+for program in envoy-listener envoy-dispatch dev-oidc-issuer loopbackhost fixturebuckets; do
   cp -- "${outputs}/legion" "${outputs}/${program}"
 done
 # nats-server: a stdlib-only module of the pinned path and version, from a module proxy of files.
@@ -1605,6 +1605,7 @@ built envoy-listener "${outputs}/envoy-listener"
 built envoy-dispatch "${outputs}/envoy-dispatch"
 built dev-oidc-issuer "${outputs}/dev-oidc-issuer"
 built loopbackhost "${outputs}/loopbackhost"
+built fixturebuckets "${outputs}/fixturebuckets"
 built nats-server "${outputs}/nats-bin/nats-server"
 built dependencies "$origin"
 built claude-envoy "${outputs}/claude-envoy"
@@ -1728,11 +1729,11 @@ readonly origin_before prebuilt_checkout_before
 cp -- "${outputs}/loopbackhost" "${outputs}/loopbackhost-not-executable"
 chmod 0644 "${outputs}/loopbackhost-not-executable"
 for mode in --record-inputs --check-inputs; do
-  for change in twelve-outputs extra-output relative missing non-executable source-tree digest; do
+  for change in no-loopbackhost extra-output relative missing non-executable source-tree digest; do
     [[ $change != digest || $mode == --check-inputs ]] || continue
     case_name="prebuilt: ${mode} refuses the loopbackhost input with ${change}"
     case $change in
-    twelve-outputs)
+    no-loopbackhost)
       filter='del(.outputs.loopbackhost)'
       why="has no schema 1 prebuilt-input contract with every output ${mode} needs"
       ;;

@@ -55,11 +55,8 @@
 // that head up until the pull request's next event.
 //
 // An object read from GitHub maps through contracts.GithubCIObservation, the mapping the webhook's
-// own body goes through, so a read over a run the listener already recorded changes nothing,
-// except to restore App metadata an earlier writer dropped. Restoring only that metadata writes
-// the record without re-arming the head or changing its quiet period. Reads write with a cistore
-// writer, which binds the listener's bucket and creates none (cistore.OpenWriter), so one record
-// per head is shared by both processes.
+// own body goes through. Reads write with a cistore writer, which binds the listener's bucket and
+// creates none (cistore.OpenWriter), so one record per head is shared by both processes.
 //
 // Where the token a read holds for a repository holds Commit statuses, it reads the commit
 // statuses of the head as well. Each status in success, failure or error is mapped through
@@ -123,7 +120,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -166,11 +162,12 @@ type Reconciler struct {
 	// one whose read leaves a record that carries nothing (unreadHeads, stampRead, leaveUnread),
 	// keeps when each head's record expires (ci_record_expires_at, checkExpired), reads the head a
 	// read or verify request names (headStanding), takes the lock of a pull request's head across
-	// the final check and the write of a read (delivery.LockPullRequestHead), and marks the issues
-	// that hold a pull request whose state a read cannot bring (markHead).
+	// the final check and the write of a read (delivery.LockPullRequestHead), marks the issues
+	// that hold a pull request whose state a read cannot bring (markHead), and reads whether a
+	// requested pull request has a row at all (hasPullRow), which proves no currentness.
 	Pool *store.Pool
-	// GitHub reads each head's check objects, as the App the listener's webhook is of (R5: no
-	// credential of its own).
+	// GitHub reads each head's check objects and its own pull request, as the App the listener's
+	// webhook is of (R5: no credential of its own).
 	GitHub *githubapp.Client
 	// Limits is the GitHub rate limits every Dispatch process shares (github_rate_limits). Nil
 	// shares none: the pass then stops only at GitHub's own answers, which is what a test that is
@@ -230,22 +227,10 @@ type Reconciler struct {
 	// Reconciler.
 	VerifyLeases duty.Leases
 	// CIResults is the reader of CI-results runs a pass reads each run an event missed with
-	// (readCIResultsRuns), on GitHub, this Reconciler's own client. The pass lists the runs of a
-	// project's default repository under the name the repository has now, and asks which projects
-	// default to it, under the rename pairs the reader was built with (delivery.CIResults.Renames),
-	// the pairs it reads each run under. Nil reads no run, which is a test's Reconciler that is not
-	// about those runs.
+	// (readCIResultsRuns), on GitHub, this Reconciler's own client. The pass lists the runs of each
+	// project's default repository, and asks which projects default to it. Nil reads no run, which
+	// is a test's Reconciler that is not about those runs.
 	CIResults *delivery.CIResults
-	// Renames is the rename pairs the boot read (refs.Renames). A pull request's rows are read
-	// under every name of its repository, and the one row that wins across them -- the canonical
-	// name first, then the repository in order, as check_states_owe_pull_request reads it --
-	// decides whether its head is current, so a row the boot's rename pass has not rewritten yet
-	// neither hides the pull request's head nor authorizes a read of a head it has left
-	// (authoritativeHead). The canonical name is what the pass locks the pull request's head by,
-	// marks its issues by and reads GitHub under, since GitHub answers 404 for the installation of
-	// a repository renamed away; a read or verify request keeps its own name for the writes of the
-	// record it was written for and for its own delete. The zero value holds no pair.
-	Renames refs.Renames
 	// now is the Reconciler's clock (clock), and time.Now when it is nil, which is every Reconciler
 	// but a test's. Every wait, retry, interval and window the Reconciler keeps reads it, the end
 	// of a rate-limit stop (stopAt) included. A pass's deadline and pacing gaps are passClock's, and
@@ -263,11 +248,17 @@ type Reconciler struct {
 	// verifyFailed is the heads the verify loop could not answer a verify request of, by head
 	// (pullHead.key), each with the episode and revision it failed at, how often in a row that
 	// episode failed, when the loop reads the head again and whether it gave the episode up
-	// (Verify, verifyRetryAfter, permanentVerifyFailure); readFailed is the same of the read
-	// requests, whose episode is always zero. Only Verify touches them, never a pass, and a head is
-	// forgotten verifyForget after its last failure.
+	// (Verify, verifyRetryAfter, permanentVerifyFailure), and the run ids of each GitHub Actions
+	// suite that had not completed at the head's last whole read, which the next read compares
+	// its own with and which outlive the episode (judgeSuites); readFailed is the same of the read
+	// requests, whose episode is always zero and which keep no run ids. Only Verify touches them,
+	// never a pass, and a head is forgotten verifyForget after its last failure.
 	verifyFailed map[string]verifyFailure
 	readFailed   map[string]verifyFailure
+	// verifyCurrentness remembers the last named-pull read of an exact verify request, and whether
+	// its episode was retired, so a failed delete can be retried without another read or stop.
+	// Only Verify touches it. Each listing drops entries whose requests it no longer holds.
+	verifyCurrentness map[verifyCurrentnessKey]verifyCurrentness
 	// headWaits is the heads the pass left to read again on purpose: a head whose read failed,
 	// one whose records do not carry it after its read (CarriesHead's effective answer), and,
 	// beside the older listener, one it stamped, which its round reads again in turn (waits.go).
@@ -293,10 +284,10 @@ type Reconciler struct {
 	// memory alone, and only Pass touches it.
 	givenUp map[headKey]time.Time
 	// githubNames is the name GitHub gives each row's repository, as a head's read answered it
-	// (learnGitHubName), keyed by the canonical name of the row's repository (Renames).
-	// appCheckedAt is when a pass last compared the repositories projects default to with the
-	// App's installations (checkApp). startRead says this process's start read has run
-	// (readStart), at its first pass that read the heads it takes up. Only Pass touches them.
+	// (learnGitHubName), keyed by the row's name. appCheckedAt is when a pass last compared the
+	// repositories projects default to with the App's installations (checkApp). startRead says
+	// this process's start read has run (readStart), at its first pass that read the heads it
+	// takes up. Only Pass touches them.
 	githubNames  map[string]string
 	appCheckedAt time.Time
 	startRead    bool

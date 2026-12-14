@@ -6,27 +6,24 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // The process reads the listener's CI record bucket through two readers that main wires over its
 // one publisher client (ciRecordReaders): the merge window reconcile's, which reads the one key a
 // head's identity builds as it always has, and the check states settler's (api.Deps.CIRecords),
-// which reads a head under every spelling of its repository's name and under each old name the
-// rename pairs give it. Each row writes one record, as the listener's webhook route writes it, under
-// a name that differs from the one the head is asked under, and reads it through both readers over
-// a client built as main builds its publisher, on a NATS of its own: the settler's reader answers
-// the record, and the merge window's answers no record, with no error. A process that wired one
-// reader for both, or gave the settler's no rename pairs, fails a row here.
-func TestWiredCIRecordReadersSeparateSettlerAliasesFromMergeWindow(t *testing.T) {
+// which reads a head under every case spelling of its repository's name. Each row writes one
+// record, as the listener's webhook route writes it, under a name that differs from the one the
+// head is asked under, and reads it through both readers over a client built as main builds its
+// publisher, on a NATS of its own: the settler's reader answers the record, and the merge window's
+// answers no record, with no error. A process that wired one reader for both fails a row here.
+func TestWiredCIRecordReadersSeparateTheSettlersLookupFromMergeWindow(t *testing.T) {
 	t.Parallel()
 	_, natsURL := testnats.Start(t)
 	listener := makeCIStateBucket(t, natsURL)
 	t.Cleanup(listener.StopWatch)
-	client := startDispatchStream(t, []string{natsURL}, nil)
-	window, settler := ciRecordReaders(client, refs.NewRenames([]store.RepoRename{{From: "acme/old.repo", To: "acme/new.repo"}}))
+	client := connectDispatchPublisher(t, natsURL, natsURL)
+	window, settler := ciRecordReaders(client)
 	for _, row := range []struct {
 		name                    string
 		storedOwner, storedRepo string
@@ -36,8 +33,6 @@ func TestWiredCIRecordReadersSeparateSettlerAliasesFromMergeWindow(t *testing.T)
 		// The webhook keys the record under GitHub's case, and Dispatch stores the repository
 		// lower-cased.
 		{name: "a spelling that differs in case alone", storedOwner: "Acme", storedRepo: "Widgets", askedOwner: "acme", askedRepo: "widgets", number: "70"},
-		// A record written before the rename stays under the old name, which holds a dot.
-		{name: "an old name of a renamed repository", storedOwner: "Acme", storedRepo: "old.repo", askedOwner: "acme", askedRepo: "new.repo", number: "71"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			sha := fmt.Sprintf("%040s", row.number)
