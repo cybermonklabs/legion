@@ -157,6 +157,10 @@ type rig struct {
 	root *testing.T
 }
 
+func (r *rig) cleanupAfterPanes(cleanup func()) {
+	r.root.Cleanup(cleanup)
+}
+
 // startRig builds and starts everything but the daemon: the proof seeds what the daemon holds at
 // its boot (seed) and then boots it (boot). It skips the test, naming the variable and the script
 // that sets it, only where the run gives no Oh My Pi, no pinned listener or no grants: a driver run
