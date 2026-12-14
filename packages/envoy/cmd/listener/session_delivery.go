@@ -497,11 +497,15 @@ func (m *sessionDelivery) confirmRegistered(ctx context.Context, d *listenerDeps
 // connection was lost (bus.ErrRequestLostWithConnection): it releases the lock *unlock holds, waits
 // for that connection within ctx (bus.Reconnected), takes the lock again into *unlock within ctx
 // once it is back (sessionLocks.lockWithin), and reports whether the caller makes its call again.
-// For any other err, or nil, it does nothing and reports false. The whole of it stays inside ctx: a
-// registration, a relay restart or a repair of the session can take the lock while this waits for
-// the connection, and one that holds it past ctx's end leaves this reporting false at that end
-// rather than waiting for it. A lock it released and did not take again leaves noUnlock in
-// *unlock, so the caller's own release on its way out releases nothing twice.
+// For any other err, or nil, it does nothing and reports false. A loss of a call on a store's
+// bucket handle waits for a reconnect-hook run to end (bus.Reconnected); a failed run also ends
+// the wait, so a handle still on the closed connection may answer the loss again. The whole of it
+// stays inside ctx: a registration, a relay restart or a repair of the session can take the lock while
+// this waits for the connection, and one that holds it past ctx's end leaves this reporting false
+// at that end rather than waiting for it. lockWithin takes a free lock whatever ctx is, so a lock
+// taken once ctx has ended is let go again and answers false. A lock it released and did not take
+// again leaves noUnlock in *unlock, so the caller's own release on its way out releases nothing
+// twice.
 func (m *sessionDelivery) relockAfterReconnect(ctx context.Context, sessionID string, unlock *func(), err error) bool {
 	if !errors.Is(err, bus.ErrRequestLostWithConnection) {
 		return false
@@ -513,6 +517,10 @@ func (m *sessionDelivery) relockAfterReconnect(ctx context.Context, sessionID st
 	}
 	relocked, lockErr := m.locks.lockWithin(ctx, sessionID)
 	if lockErr != nil {
+		return false
+	}
+	if ctx.Err() != nil {
+		relocked()
 		return false
 	}
 	*unlock = relocked

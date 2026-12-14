@@ -733,13 +733,6 @@ func (r *SessionRegistry) Rewatch(ctx context.Context, conn *nats.Conn) error {
 	return r.watcher.Rewatch(ctx, conn)
 }
 
-// OnConnection reports whether the handle the registry writes through is on conn: the move a
-// reconnect hook's Rewatch makes has reached it (bus.ReconnectedOn).
-func (r *SessionRegistry) OnConnection(conn *nats.Conn) bool {
-	kv, _ := r.watcher.Handle()
-	return kv.Conn() == conn
-}
-
 // Servable reports whether the copy List answers from can be served (kvwatch.Watcher.Servable):
 // nil once a read of the bucket has completed and the copy follows it, or stopped following it no
 // longer ago than the stale bound, and kvwatch.ErrRefilling otherwise. It reads the watcher's

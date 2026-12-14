@@ -35,14 +35,15 @@ func newestMsgID(t *testing.T, subject string) string {
 	return msg.Header.Get(nats.MsgIdHdr)
 }
 
-// A delete whose resume record's first send goes out on the JetStream context of a connection the
-// session consumers' client has just replaced has that send turned down unsent, with the closed
-// connection's error (nats.ErrConnectionClosed). The delete sends the record again on the
-// replacement connection, where the stream stores it once, and the stored record carries a
-// Nats-Msg-Id. It then answers the floor it recorded and deletes the consumer. The row makes that
+// A delete whose resume record's first send would go out on the JetStream context of a connection
+// the session consumers' client has just replaced does not make that send, which nats.go would
+// refuse on the closed connection before writing anything: it is turned down as the loss, unsent
+// (sendStored's errHandleReplaced). The delete sends the record again on the replacement
+// connection, where the stream stores it once, and the stored record carries a Nats-Msg-Id. It
+// then answers the floor it recorded and deletes the consumer. The row makes that
 // order certain rather than likely: the seam runs after the client has read its JetStream context
 // and before the first send (withBeforeStoredSend), closes the connection and waits there for the
-// client to replace it, so the first send is made on the closed connection's context however
+// client to replace it, so the first send is due on the closed connection's context however
 // loaded the box. The replacement is still up when the seam runs again, before sendStored's
 // closed-connection wait for the second send's connection (connForRequest), so that wait
 // serves it at once. A later record of the session is a message of its own under a fresh id of its
@@ -136,7 +137,7 @@ func TestAResumeRecordWhoseConnectionClosedUnderItIsSentAgainAndStoredOnce(t *te
 	}
 }
 
-// A delete whose resume record's send goes out on the JetStream context of a connection the
+// A delete whose resume record's send would go out on the JetStream context of a connection the
 // session consumers' client has just replaced, as in the row above, and whose replacement is down
 // when the record would be sent again, answers the loss at once (ErrRequestLostWithConnection,
 // connForRequest) rather than waiting for the connection with the session's lock held, which the

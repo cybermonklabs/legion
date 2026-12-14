@@ -47,6 +47,28 @@ func TestABoundedCallsPanicReachesItsCallerWithTheCallsStack(t *testing.T) {
 	requireCarried(t, recovered, &logs, "panicsInABoundedCall")
 }
 
+// A panic in a call made inside another bounded call, as a watched KV call inside BoundedOn's call
+// is, passes through both waits and reaches the outer wait's caller with the value the call
+// panicked with, logged once at ERROR with the stack of the call's own goroutine: the inner wait
+// logs it, and the outer wait, whose call's goroutine only raised the panic again, logs nothing.
+//
+// The control is startBounded taking the stack of every panic it recovers, as at d49c3328: the
+// panic is logged twice, the second time with the stack of the inner wait's raise.
+func TestANestedBoundedCallsPanicIsLoggedOnceWithTheCallsStack(t *testing.T) {
+	t.Parallel()
+	var logs logtest.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	log := func() *slog.Logger { return logger }
+	followsNone := func() connWatch { return connWatch{} }
+	recovered := recoverFrom(func() {
+		_, _, _ = boundedBeside(t.Context(), log, followsNone, func() (int, error) {
+			value, _, err := boundedBeside(t.Context(), log, followsNone, panicsInANestedBoundedCall)
+			return value, err
+		})
+	})
+	requireCarried(t, recovered, &logs, "panicsInANestedBoundedCall")
+}
+
 // A panic in the call that lands after the wait's last look for a ready answer and before the
 // wait leaves (boundedRun.leave) reaches the caller as well: leave reads the answer once more, so
 // the panic is neither dropped with an abandoned call's answer nor left to end the process. The
@@ -231,6 +253,12 @@ func panicsInABoundedBesideCall() (int, error) {
 }
 
 func panicsInABoundedCall() (int, error) {
+	panic(carriedPanic)
+}
+
+// panicsInANestedBoundedCall is the call the nested row's inner wait bounds, named so its frame
+// can be read in the log.
+func panicsInANestedBoundedCall() (int, error) {
 	panic(carriedPanic)
 }
 

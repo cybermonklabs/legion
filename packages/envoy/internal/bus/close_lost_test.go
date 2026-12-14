@@ -88,9 +88,10 @@ var connectionCloses = []error{
 // Reconnected matches the answer and the client recovers its connection (onClosed). The read's own
 // handle was opened on the closed connection, which the client has replaced, so a read made on it
 // again sends nothing and answers the loss, unsent (RequestUnsent, watchedOn), and not
-// nats.ErrConnectionClosed, which its caller would read as lasting: Reconnected matches it at once,
-// the client being connected, and the caller's retry goes on a handle of the client's connection,
-// which reads the bucket.
+// nats.ErrConnectionClosed, which its caller would read as lasting: Reconnected matches it once
+// the client is connected and a run of its reconnect hooks has ended for the replacement
+// (awaitHandleMoved), and the caller's retry goes on a handle of the client's connection, which
+// reads the bucket.
 //
 // The row ends its hold with Release, which leaves the client's new connection as it is, and not
 // with Drop, which closes every connection the hold relays, the new one too when the client has

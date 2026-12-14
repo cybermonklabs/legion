@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
+	"runtime"
 	"runtime/debug"
 	"sync"
 	"time"
@@ -664,7 +665,9 @@ func (kv KeyValue) newestMarker(key string) (uint64, error) {
 // as made under a lock (WithLockHeld), on a connection a client owns, waits for no connection:
 // while that connection is down it starts nothing and answers false with the loss at once, unsent,
 // naming that client, so the caller lets its lock go before it waits for the connection
-// (awaitConnectedFor, Reconnected).
+// (awaitConnectedFor, Reconnected). Every loss it answers is marked as a handle's on kv's
+// connection (onHandle), so Reconnected also waits for the reconnect hook that moves the caller's
+// handle off a connection the client has replaced.
 //
 // The watch is the one of the client that owns the connection kv was opened on (watchConnection);
 // a handle whose connection no client serves with - one a test opened on its own, or one its
@@ -696,17 +699,18 @@ func BoundedOn[T any](ctx context.Context, kv KeyValue, call func() (T, error)) 
 	if ctx.Done() != nil {
 		var zero T
 		if err := awaitConnectedFor(ctx, conn); err != nil {
-			return zero, false, err
+			return zero, false, onHandle(err, conn)
 		}
 		if ctx.Err() != nil {
 			return zero, false, endedUnsent(ctx, conn)
 		}
 	}
-	return boundedBeside(ctx, func() *slog.Logger { return loggerOwning(conn) }, func() connWatch {
+	value, answered, err := boundedBeside(ctx, func() *slog.Logger { return loggerOwning(conn) }, func() connWatch {
 		// A connection no client serves with gets the zero watch, which follows none.
 		watch, _ := watchOwnedConnection(conn)
 		return watch
 	}, call)
+	return value, answered, onHandle(err, conn)
 }
 
 // awaitConnectedFor is BoundedOn's wait for conn before its call: awaitConnected's, except for a
@@ -794,9 +798,11 @@ func BoundedOnConnection[T any](ctx context.Context, client *Client, call func()
 // cistore's KV calls (kvCall), whose bucket calls run here, fail their batch on it rather than end
 // the process. The panic reaches the caller with the stack of call's goroutine at the panic, which
 // the caller's own trace does not show: the wait logs that stack at ERROR, then panics again with
-// the value call panicked with, so a caller that recovers it reads the value it always read. Once
-// the wait has ended without call's answer (ctx's end, or the loss), a panic in call is a panic of
-// call's own goroutine, as it is for any goroutine, and ends the process.
+// the value call panicked with, so a caller that recovers it reads the value it always read. A call
+// that waits in turn, as a watched KV call inside BoundedOn's call does (watchedRequest), passes a
+// panic through both waits, and only the inner one, whose call's stack it is, logs it
+// (raisedAgain). Once the wait has ended without call's answer (ctx's end, or the loss), a panic in
+// call is a panic of call's own goroutine, as it is for any goroutine, and ends the process.
 //
 // An answer that is ctx's end alone, once ctx has ended, is no answer (answered, endedOnly): it
 // is the answer of a call handed ctx, which ends with ctx's error at the moment the wait's own
@@ -1090,8 +1096,10 @@ func watchOwnedConnection(conn *nats.Conn) (connWatch, bool) {
 // a close under the call: unsent when the client had replaced conn before the call, since nats.go
 // sends nothing on a closed connection, and sent when the replacement came while the call ran.
 // The handle is still on the closed connection, so a caller retries the call once the handle is on
-// the client's connection: a store's reconnect hook moves it there (cistore's Rewatch). A caller
-// that keeps the handle meets the same loss at each retry until its own bound ends.
+// the client's connection: a store's reconnect hook moves it there (cistore's Rewatch). Each loss
+// it answers is marked as a handle's on conn (onHandle), so Reconnected waits for that hook before
+// the retry. A caller that keeps the handle meets the same loss at each retry until its own bound
+// ends.
 func watchedOn[T any](ctx context.Context, owner *Client, conn *nats.Conn, call func() (T, error)) (T, error) {
 	if owner == nil || alreadyWatched(ctx) || ctx.Err() != nil {
 		return call()
@@ -1101,7 +1109,7 @@ func watchedOn[T any](ctx context.Context, owner *Client, conn *nats.Conn, call 
 	if closeAnswer(err) && (current != owner || clientOwning(conn) != owner) {
 		err = owner.lostIfClosed(err, conn, current != owner)
 	}
-	return value, err
+	return value, onHandle(err, conn)
 }
 
 // watched is call, a request kv makes of its bucket or its stream, as a request waited for beside
@@ -1727,7 +1735,8 @@ type boundedRun[T any] struct {
 }
 
 // boundedAnswer is call's answer: the value and error it returned, or what it panicked with
-// (panicked, nil for an answer call returned) and the stack of its goroutine at the panic.
+// (panicked, nil for an answer call returned) and the stack of its goroutine at the panic, nil for
+// a panic an inner wait raised again (raisedAgain), whose stack that wait logged.
 type boundedAnswer[T any] struct {
 	value    T
 	err      error
@@ -1744,7 +1753,13 @@ func startBounded[T any](call func() (T, error)) *boundedRun[T] {
 			if panicked == nil {
 				return
 			}
-			stack := debug.Stack()
+			// A panic an inner wait raised again, one of a watched KV call made inside BoundedOn's
+			// call, was logged by that wait with its call's stack; this goroutine's would be the
+			// stack of that re-raise, which is not the call's.
+			var stack []byte
+			if !raisedAgain() {
+				stack = debug.Stack()
+			}
 			run.mu.Lock()
 			gone := run.left
 			if !gone {
@@ -1787,15 +1802,45 @@ func (run *boundedRun[T]) leave(log func() *slog.Logger, err error) error {
 
 // raise panics again, in the caller, with what call panicked with, once the stack of call's
 // goroutine is logged at ERROR to log's logger, since the caller's own trace does not show it. An
-// answer call returned raises nothing.
+// answer call returned raises nothing, and one with no stack is raised again unlogged (raisedAgain).
 func (got boundedAnswer[T]) raise(log func() *slog.Logger) {
 	if got.panicked == nil {
 		return
 	}
-	log().Error("envoy nats a bounded call panicked",
-		slog.String("panic", fmt.Sprint(got.panicked)),
-		slog.String("stack", string(got.stack)))
-	panic(got.panicked)
+	if got.stack != nil {
+		log().Error("envoy nats a bounded call panicked",
+			slog.String("panic", fmt.Sprint(got.panicked)),
+			slog.String("stack", string(got.stack)))
+	}
+	reraise(got.panicked)
+}
+
+// reraise panics with panicked, what a bounded call panicked with, in the caller of its wait
+// (raise). It is a function of its own, never inlined, so the frame that panics names it: a wait
+// whose call is that caller recovers the panic on its call's goroutine (startBounded) and can tell
+// it was raised again (raisedAgain).
+//
+//go:noinline
+func reraise(panicked any) { panic(panicked) }
+
+// reraiseName is reraise's name as a frame of a goroutine's stack gives it.
+var reraiseName = runtime.FuncForPC(reflect.ValueOf(reraise).Pointer()).Name()
+
+// raisedAgain reports whether the panic that its caller, a deferred function, recovers was raised
+// by reraise: the frame that called the runtime's panic is reraise's.
+func raisedAgain() bool {
+	var pcs [16]uintptr
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs[:])])
+	for {
+		frame, more := frames.Next()
+		if frame.Function == "runtime.gopanic" {
+			panicker, _ := frames.Next()
+			return panicker.Function == reraiseName
+		}
+		if !more {
+			return false
+		}
+	}
 }
 
 // StreamState is what one STREAM.INFO read says about the stream behind a KV bucket: its name, the

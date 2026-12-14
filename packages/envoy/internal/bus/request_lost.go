@@ -6,12 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math/rand/v2"
 	"time"
 
 	"github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // ErrRequestLostWithConnection ends a request whose connection was lost before its answer came:
@@ -46,7 +43,8 @@ import (
 //
 // Each of them answers it as a connectionLost, which names the client whose reconnect a retry
 // waits for (Reconnected), none for the form no client owns, whether the request was sent
-// (RequestUnsent), and nats.go's own answer where it gave one. On the session consumers' client a
+// (RequestUnsent), the connection of the bucket handle whose call it ended (onHandle), and
+// nats.go's own answer where it gave one. On the session consumers' client a
 // request made while its connection is down answers it too, at once and unsent (withLossAtOnce,
 // connForRequest). A close of a running client's connection is such a loss, and so is a
 // ForceReconnect: nats.go fails each request in its request map, and wakes each sync
@@ -58,8 +56,9 @@ import (
 // running client; nor does the flush of a request's confirmed publish, which nats.go fails with
 // that error at a drop or a close (publishConfirmedOn), nor a call of a KeyValue's or a
 // KeyWatcher's on a handle of a connection the running client has replaced, which is the loss,
-// unsent when the replacement came before the call (watchedOn): the client's recovery moves its
-// stores' handles to the new connection (a reconnect hook), and the retry goes on the moved handle.
+// unsent when the replacement came before the call (watchedOn): reconnect hooks move the client's
+// stores' handles to the new connection, and Reconnected waits for a hook run before the retry.
+// If that run fails before moving a handle, the retry can answer the loss again.
 // Two closes are not losses and stay nats.go's nats.ErrConnectionClosed, which callers read as
 // lasting: a client's own stop (Close, Drain), which recovers nothing (lostOrClosed), and a close
 // answer for a JetStream context's request on a connection the client has replaced, read while the
@@ -244,11 +243,16 @@ func lostWithConnection(ctx context.Context) bool {
 // it gave one (a close's nats.ErrConnectionClosed, a ForceReconnect's nats.ErrDisconnected), kept
 // for the error's text alone, so a log line still says what nats.go answered while no comparison
 // matches it: a running client's close is a loss, which a caller retries, and not the lasting
-// nats.ErrConnectionClosed of a stopped client (lostOrClosed).
+// nats.ErrConnectionClosed of a stopped client (lostOrClosed). handle is the connection of the
+// bucket handle whose call the loss ended, and hookRunEnded the channel the end of the client's
+// next run of its reconnect hooks closes, taken when the loss was made (onHandle); both are nil
+// for any other request.
 type connectionLost struct {
-	client *Client
-	unsent bool
-	cause  error
+	client       *Client
+	unsent       bool
+	cause        error
+	handle       *nats.Conn
+	hookRunEnded <-chan struct{}
 }
 
 func (e *connectionLost) Error() string {
@@ -269,53 +273,102 @@ func (e *connectionLost) Is(target error) bool { return target == ErrRequestLost
 // err, and a ctx that has ended, report false at once: the caller answers err as it always did.
 // The caller releases what it holds before it calls this, since the wait lasts as long as the
 // outage.
+//
+// A loss of a call on a bucket handle (onHandle) is retried through the handle the caller's store
+// holds, which stays on the connection it was opened on until one of the client's reconnect hooks
+// moves it (a store's Rewatch), and the hooks run only once the client is connected again: a call
+// on a handle of a connection the client has replaced answers the loss again at once (watchedOn).
+// So for such a loss it waits for the hooks too (awaitHandleMoved) before it reports true.
 func Reconnected(ctx context.Context, err error) bool {
 	var lost *connectionLost
 	if !errors.As(err, &lost) || lost.client == nil || ctx.Err() != nil {
 		return false
 	}
-	return lost.client.ensureConnWithContext(ctx) == nil
-}
-
-// ReconnectedOn is Reconnected for a caller that sends err's request again through bucket handles
-// one of the client's reconnect hooks moves to its new connection, as the listener's Rewatch moves
-// a store's handles: it reports true once the client is connected again and on(conn) holds for
-// conn, the client's connection. That hook runs only after Reconnected has returned, and a call on
-// a handle still on the connection the client replaced answers the loss again at once, unsent
-// (watchedOn). So while on is false it waits a backoff on clk, the caller's clock (handleBackoff),
-// and reads the connection and the handles again. It reports false when ctx ends, and at once for
-// any err Reconnected reports false for.
-func ReconnectedOn(ctx context.Context, err error, on func(conn *nats.Conn) bool, clk clock.Clock) bool {
-	var lost *connectionLost
-	if !errors.As(err, &lost) {
+	if lost.client.ensureConnWithContext(ctx) != nil {
 		return false
 	}
-	for n := 0; ; n++ {
-		if !Reconnected(ctx, err) {
-			return false
-		}
-		if on(lost.client.Connection()) {
-			return true
-		}
-		if clk.Sleep(ctx, handleBackoff(n)) != nil || ctx.Err() != nil {
-			return false
-		}
+	return lost.handle == nil || lost.client.awaitHandleMoved(ctx, lost)
+}
+
+// awaitHandleMoved is Reconnected's wait, once c is connected again, for lost, the loss of a call
+// on a bucket handle. It reports true at once when c still serves on the handle's connection, as
+// after a drop and a reconnect in place, which every handle outlives, or when its reconnect hooks
+// have covered every connection event (rewatch); otherwise once a run of the hooks has ended since
+// the loss was made (lost.hookRunEnded, endHookRun), whatever the run answered. The hooks stop at
+// the first that fails, and one before it may have moved the caller's store - cmd/listener's
+// moves every cache it can - so a caller whose store moved is not held until a run succeeds. One
+// whose store did not move answers the loss again and waits for the next run, which the client's
+// recovery makes after a failed one: one call per run, never a loop on the old handle. It reports
+// false when ctx ends or c stops first, and at once under a run of the hooks (inHookRun), whose own
+// end is the one it would wait for.
+func (c *Client) awaitHandleMoved(ctx context.Context, lost *connectionLost) bool {
+	c.mu.Lock()
+	moved := c.Conn == lost.handle || c.connEvents == c.hookedEvents
+	c.mu.Unlock()
+	if moved {
+		return true
+	}
+	if inHookRun(ctx) {
+		return false
+	}
+	select {
+	case <-lost.hookRunEnded:
+		return true
+	case <-ctx.Done():
+		return false
+	case <-c.stopCh:
+		return false
 	}
 }
 
-// handleBackoffCap bounds each of ReconnectedOn's waits: a hook's move takes a round trip or two,
-// and a longer wait would hold the caller well past it.
-const handleBackoffCap = 50 * time.Millisecond
-
-// handleBackoff is ReconnectedOn's wait after its read n of the caller's handles: a full-jitter
-// backoff doubling from 1 ms up to handleBackoffCap, so callers waiting on the same hook do not
-// read in step.
-func handleBackoff(n int) time.Duration {
-	base := time.Millisecond << n
-	if base <= 0 || base > handleBackoffCap {
-		base = handleBackoffCap
+// onHandle is err, the answer of a call on a bucket handle opened on conn (watchedOn, BoundedOn),
+// with the loss in it, if any names a client, marked as that handle's: the loss names conn and the
+// channel the end of the client's next run of its reconnect hooks closes, taken now, so
+// Reconnected waits for a run that ends after this loss and not for one that ended before it. The
+// loss is marked where it lies in err, since a place inside the call may have named it already (a
+// legacy KV handle's JetStream request, namedRequests): each loss is made for the one request it
+// ends and reaches its caller only through this call's answer. One marked already, an inner
+// call's, keeps the run it took.
+func onHandle(err error, conn *nats.Conn) error {
+	var lost *connectionLost
+	if !errors.As(err, &lost) || lost.client == nil || lost.handle != nil {
+		return err
 	}
-	return time.Duration(rand.Int64N(int64(base) + 1))
+	lost.client.mu.Lock()
+	lost.handle, lost.hookRunEnded = conn, lost.client.hookRunEndedLocked()
+	lost.client.mu.Unlock()
+	return err
+}
+
+// hookRunEndedLocked returns the channel the end of c's next run of its reconnect hooks closes
+// (endHookRun), making it when none is taken, for a caller that holds c.mu.
+func (c *Client) hookRunEndedLocked() chan struct{} {
+	if c.hookRunEnded == nil {
+		c.hookRunEnded = make(chan struct{})
+	}
+	return c.hookRunEnded
+}
+
+// endHookRun closes the channel hookRunEndedLocked handed out, if one was taken, at the end of a
+// run of c's reconnect hooks (rewatch), whatever the run answered, so each wait for a handle's
+// move begun before it ends (awaitHandleMoved). The next channel is made when one is next taken.
+func (c *Client) endHookRun() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.hookRunEnded != nil {
+		close(c.hookRunEnded)
+		c.hookRunEnded = nil
+	}
+}
+
+// hookRunKey marks the context of a run of the reconnect hooks (whileConnected).
+type hookRunKey struct{}
+
+// inHookRun reports whether ctx is the context of a run of the reconnect hooks, or one made from
+// it: a hook's own wait for a handle to move would wait for the end of the run it is part of.
+func inHookRun(ctx context.Context) bool {
+	run, _ := ctx.Value(hookRunKey{}).(bool)
+	return run
 }
 
 // RequestUnsent reports whether err is a request lost with its connection that sent nothing, its

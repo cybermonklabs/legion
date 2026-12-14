@@ -77,7 +77,8 @@ func TestARequestOnAStoppedClientAnswersConnectionClosed(t *testing.T) {
 // ErrRequestLostWithConnection; and the event-id row with envelopeMsgID giving it none, and the raw
 // row under a message id with publishStoredRaw passing sendStored none, each of which sendStored
 // then sends once, so it answers ErrRequestLostWithConnection and the stream holds the one copy its
-// first send stored.
+// first send stored; and PublishReportingDuplicateWithin answering no duplicate whatever the stream
+// says, which fails its row with the copy stored.
 func TestAStoredWriteWhoseAckTheDropLostIsSentAgainOnlyWhenASecondSendAnswersAlike(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -104,7 +105,11 @@ func TestAStoredWriteWhoseAckTheDropLostIsSentAgainOnlyWhenASecondSendAnswersAli
 			return c.PublishAckOn(ctx, contracts.Envelope{EventID: "lost-ack-on", Topic: subject, Source: "agent"}, true)
 		}, false, true, 1},
 		{"PublishReportingDuplicateWithin reads the duplicate verdict", contracts.AgentSubject(contracts.NoProject, "ses_lost_reporting"), func(ctx context.Context, c *Client, subject string) (StoredAck, error) {
-			_, err := c.PublishReportingDuplicateWithin(ctx, contracts.Envelope{EventID: "lost-reporting", Topic: subject, Source: "agent"})
+			// It answers the verdict alone, with no Resent beside it, so the row reads it here.
+			duplicate, err := c.PublishReportingDuplicateWithin(ctx, contracts.Envelope{EventID: "lost-reporting", Topic: subject, Source: "agent"})
+			if err == nil && !duplicate {
+				return StoredAck{}, errors.New("the write sent again after the drop reported no duplicate, though the stream holds the copy its first send stored")
+			}
 			return StoredAck{}, err
 		}, false, false, 1},
 		{"PublishRetained reads the duplicate verdict", contracts.AgentSubject(contracts.NoProject, "ses_lost_retained"), func(ctx context.Context, c *Client, subject string) (StoredAck, error) {

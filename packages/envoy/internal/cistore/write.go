@@ -59,7 +59,7 @@ const (
 // made while nats.go reconnects is refused at once (bus.ErrReconnecting), so a write that only
 // backed off spent its budget retrying into the outage. Its next attempt goes at once when the
 // store's handle is on the connection that came back; a handle on a connection the client
-// replaced is waited for, on the store's clock, until the listener's Rewatch has moved it.
+// replaced is waited for until the listener's reconnect hook, whose Rewatch moves it, has run.
 //
 // The record's bounds: a write that would take the record past maxRecordBytes, or its settlement
 // past maxSettlementBytes, is refused with bus.ErrTooLarge, which a redelivery would meet again,
@@ -176,19 +176,17 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 }
 
 // reconnected waits for the connection a write's KV call lost (bus.ErrRequestLostWithConnection)
-// to be back and the store's handle to be on it (bus.ReconnectedOn), within ctx and deadline, the
-// write's budget, on the store's clock, holding nothing: the write holds no lock of the store's
-// across its attempts. It reports true then, so the write's next attempt goes at once. It reports
-// false at once for any other error, so the write backs off as before, and false when the wait
-// ended first. A handle on a connection the client has replaced is one the listener's Rewatch
-// moves only once its reconnect hook runs, after bus.Reconnected has returned
-// (bus.Client.AddReconnectHook); the wait reads it again after each of its backoffs, on the store's
-// clock, so the write makes no attempt on a handle whose call would answer the loss again
-// (bus.RequestUnsent).
+// to be back (bus.Reconnected), within ctx and deadline, the write's budget, on the store's clock,
+// holding nothing: the write holds no lock of the store's across its attempts. A call on a handle
+// of a connection the client has replaced waits for a run of the client's reconnect hooks to end.
+// The listener's Rewatch moves the handle in that run; if an earlier hook fails, the next attempt
+// can meet the loss again. It reports true then, so the write's next attempt goes at once. It
+// reports false at once for any other error, so the write backs off as before, and false when the
+// wait ended first.
 func (s *Store) reconnected(ctx context.Context, deadline time.Time, lost error) bool {
 	waitCtx, cancel := s.clock.WithDeadline(ctx, deadline)
 	defer cancel()
-	return bus.ReconnectedOn(waitCtx, lost, func(conn *nats.Conn) bool { return s.kv().Conn() == conn }, s.clock)
+	return bus.Reconnected(waitCtx, lost)
 }
 
 // sealRecord makes st, a record its write changed, ready to write to key: where an existing
@@ -470,10 +468,11 @@ func (s *Store) nextRewatch() <-chan struct{} {
 // (bus.KeyValue): the close of a running client's connection under a call is that loss,
 // bus.ErrRequestLostWithConnection, and so is a call on a handle of a connection the running
 // client has replaced, which sends nothing (bus.RequestUnsent). The loss matches nothing here, so
-// the write waits, within its budget, until the connection is back and the store's handle is on it
-// (reconnected), then tries again: each attempt takes the store's handle afresh (Store.kv), the
-// one the listener's Rewatch installed last. A stopped client's close (Close, Drain) still answers
-// nats.ErrConnectionClosed, which no retry within the budget changes, and the write fails at once.
+// the write waits, within its budget, until the connection is back and, for a handle of a
+// connection the client replaced, the listener's Rewatch has run (reconnected), then tries again:
+// each attempt takes the store's handle afresh (Store.kv), the one the listener's Rewatch installed
+// last. A stopped client's close (Close, Drain) still answers nats.ErrConnectionClosed, which no
+// retry within the budget changes, and the write fails at once.
 //
 // No responders is transient because it cannot be told apart from a restart: a restarting server
 // answers it for as long as it is away, and a batch that should have been retried failed instead.

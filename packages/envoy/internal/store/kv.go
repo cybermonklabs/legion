@@ -512,13 +512,6 @@ func (r *Registry) roles() bus.KeyValue {
 	return r.roleKV
 }
 
-// OnConnection reports whether both of the registry's bucket handles, the interests' and the
-// roles', are on conn: the move a reconnect hook's Rewatch makes has reached them
-// (bus.ReconnectedOn).
-func (r *Registry) OnConnection(conn *nats.Conn) bool {
-	return r.interests().Conn() == conn && r.roles().Conn() == conn
-}
-
 // Rewatch reopens both buckets on conn and replaces the cache's watcher with one there
 // (kvwatch.Watcher.Rewatch). A NATS server restart loses the watcher's ordered consumer, and
 // nats.go replaces it only once it notices the missed heartbeats, up to twenty seconds later;
