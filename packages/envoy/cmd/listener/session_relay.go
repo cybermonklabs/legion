@@ -1484,20 +1484,24 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 // checked under a lease's term acts past that lease's loss deadline, as each step of a dispatch
 // intake's take-over ends at its hold's loss deadline (heldDurable.retryHeld). Where the lease's
 // own loop releases the record (a receive connection that is down, lease.releaseReceiveLost), it
-// clears its hold first, so each pull, publish and role message's ack, which read the term again,
-// stops before the release; a restart or a delete that passed its check before then goes on until
-// the term's context ends, a moment after the release, which the successor's relayFormerSettle
-// wait covers for its restarts (below). A graceful stop and the standby decision clear the term
-// before the release. The deadline at the check is 3 to 4 s ahead on a holder whose renewals land,
-// so it can also come before the restart's call timeout (sessionConsumerCallTimeout). What the
-// relays pass on from the session (onReply: done, nak, progress), a stopped relay's settle
-// (settleStoppedFrames), a hand-over's naks (release), a too-large message's ack (passTooLarge) and
-// the edge's ack or give-back of a withheld event (acknowledgeWithheld, giveBackWithheld) follow no
-// term, by design.
+// clears its hold before it writes the release, so each pull, publish and role message's ack that
+// reads the term after that sends nothing. One whose read came just before, and a restart or a
+// delete that passed its check, goes on until the deadline it read at its check or until the
+// term's context ends, whichever is first; the receive loop ends that context once the release's
+// write returns, which takes up to listenerStateRequestWait (2 s) when its reply is slow, so the
+// successor's relayFormerSettle wait (below) covers its restarts only when that reply is prompt. A
+// graceful stop clears the term before it releases the record (durableReceiver.end, handBack); the
+// standby decision releases no record, and clears the term relayFormerSettle before the durable's
+// subscription goes, whose end is what lets the holder start (durableReceiver.joinTerm). The
+// deadline at the check is 3 to 4 s ahead on a holder whose renewals land, so it can also come
+// before the restart's call timeout (sessionConsumerCallTimeout). What the relays pass on from the
+// session (onReply: done, nak, progress), a stopped relay's settle (settleStoppedFrames), a
+// hand-over's naks (release), a too-large message's ack (passTooLarge) and the edge's ack or
+// give-back of a withheld event (acknowledgeWithheld, giveBackWithheld) follow no term, by design.
 //
 // It answers false, and no context, when no term is current: this task serves none, the term's
 // context or its fence has ended, or the loss deadline has passed. The lease ends a term
-// (stepDown, a release, a lapse, a give-up) a moment before the receive loop hears it and stops
+// (stepDown, a release, a lapse) a moment before the receive loop hears it and stops
 // this task's relays (durableReceiver.end), and a session event in that moment starts a relay all
 // the same (apply), which this check stops at its restart. The caller calls the returned stop once
 // the restart, the delete or the judgement is over.

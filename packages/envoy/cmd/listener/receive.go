@@ -912,9 +912,10 @@ func (r *durableReceiver) receive(ctx, termCtx context.Context) bool {
 // relayFormerSettle for it, the settle a former holder's successor waits out
 // (lease.FormerSettleWait), before the durable's subscription goes: that subscription's end is
 // what lets the holder start, and its relays restart each session's consumer at its ack floor
-// (sessionRelays.restart), so the frames this pod's relays forwarded settle, their acks included,
-// before that floor is read and none comes back as a repeat. This pod then stands by under the
-// lease, as any pod that never held it.
+// (sessionRelays.restart), so each frame the session answers within the settle grace is acked
+// before that floor is read; a frame still in doubt, and any frame above it, is sent again
+// (sessionRelays.settleStoppedFrames). This pod then stands by under the lease, as any pod that
+// never held it.
 func (r *durableReceiver) joinTerm(ctx context.Context) {
 	l := r.joined.Load()
 	status := l.Status()
