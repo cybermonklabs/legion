@@ -4221,6 +4221,76 @@ func TestANATSContainerWhoseNodeStopsAnsweringIsLost(t *testing.T) {
 	}
 }
 
+// A planted kill of a NATS server, through its real node, is neither an OOM kill nor a lost node:
+// the samples of its down_for, longer than NodeLostAfter, each get the node's answer at its next
+// poll, with the container's memory.events, whose oom_kill the node's own SIGKILL leaves at 0, and
+// no GOMEMLIMIT while no server runs; the sample after the restart reads the server's again.
+func TestAPlantedKillOfANATSServerIsNeitherAnOOMKillNorALostNode(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	cgroup := t.TempDir()
+	writeTestFiles(t, cgroup, map[string][]byte{
+		"memory.current": capturedBytes(t, "node/memory.current"),
+		"memory.stat":    capturedBytes(t, "node/memory.stat"),
+		"memory.max":     []byte("10737418240\n"),
+		"memory.events":  []byte("low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\n"),
+	})
+	node := &NodeSupervisor{Args: []string{"/bin/sh", "-c", "GOMEMLIMIT=8192MiB exec sleep 600"}, CgroupDir: cgroup}
+	if err := node.Start(); err != nil {
+		t.Fatal(err)
+	}
+	controlDir := t.TempDir()
+	var serving sync.WaitGroup
+	serving.Go(func() { _ = node.serveControl(ctx, controlDir, "", 200*time.Millisecond) })
+	defer func() {
+		cancel()
+		serving.Wait()
+		cleanup, end := context.WithTimeout(context.Background(), DefaultNodeGrace+killGrace)
+		defer end()
+		_, _ = node.Shutdown(cleanup)
+	}()
+	// The shell's own environment lacks GOMEMLIMIT until it execs sleep.
+	execed := func() {
+		t.Helper()
+		testwait.Eventually(t, "the server to exec sleep", func() bool {
+			comm, _ := os.ReadFile(filepath.Join("/proc", strconv.Itoa(node.PID()), "comm"))
+			return string(comm) == "sleep\n"
+		})
+	}
+	w := &loadWorkload{oc: &ObserverContext{Recorder: startedRecorder(t, newMemoryStore(), "planted-kill", "pod-1", time.Now().UTC(), ExecutorLoad)},
+		children: map[string]*ProcessSpool{}, resources: map[string]*R3Process{}, hz: 100}
+	w.opts.Servers = []WorkloadServer{{Name: "nats-0", ControlDir: controlDir}}
+	w.opts.NodeLostAfter = time.Second
+	sample := func(what, gomemlimit string) {
+		t.Helper()
+		if err := w.sampleProcesses(ctx); err != nil {
+			t.Fatalf("%s: the sample fails: %v", what, err)
+		}
+		c := w.resources["nats-0"].Container
+		if c == nil || c.LostAt != nil || c.MemoryEvents["oom_kill"] != 0 || c.MemoryMax == nil || *c.MemoryMax != "10737418240" ||
+			(gomemlimit == "") != (c.GoMemLimit == nil) || (c.GoMemLimit != nil && *c.GoMemLimit != gomemlimit) {
+			t.Fatalf("%s: the container is %s, want memory.max 10737418240, oom_kill 0, no lost_at and GOMEMLIMIT %q", what, workloadRaw(c), gomemlimit)
+		}
+	}
+	execed()
+	sample("before the kill", "8192MiB")
+	if err := (workloadNodes{w}).KillServer(ctx, "nats-0"); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if err := workloadSleep(ctx, 600*time.Millisecond); err != nil {
+			t.Fatal(err)
+		}
+		sample("in the down_for", "")
+	}
+	if err := (workloadNodes{w}).RestartServer(ctx, "nats-0"); err != nil {
+		t.Fatal(err)
+	}
+	execed()
+	sample("after the restart", "8192MiB")
+}
+
 type timingTestTransport struct{}
 
 func (timingTestTransport) RoundTrip(req *http.Request) (*http.Response, error) {
