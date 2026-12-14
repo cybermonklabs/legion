@@ -1364,7 +1364,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 				pwApplied(t, pool, admission, "api", "tested", intake.HandoffComplete{Generation: 1, Issue: spParent, Role: claim.RoleTester,
 					Claim: pwRoleToken(t, spParent, claim.RoleTester), Summary: "every check passed", Verdict: "pass", Commit: "head-42", HandoffRecord: "test-1", HandoffVersion: 1})
 				reviewing := pnWorkerStart(t, pool, spParent, claim.RoleReviewer)
-				named := reviewround.Sentences("", reviewing.Entry)
+				named := reviewround.RoundSentence("")
 				if !strings.HasSuffix(reviewing.Task, named) {
 					t.Fatalf("the reviewer's start after the tester's pass = %+v, want its task ending with its round's sentences %q", reviewing, named)
 				}
@@ -1374,7 +1374,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 			}},
 			{name: "on an entry the release before raised", stop: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) string {
 				pwMidPhaseOn(t, pool, spParent, phase.Reviewing, supervise.StateWorking, "",
-					record.RunEntry{Entry: 3, Task: pwTask(spParent, phase.Reviewing) + reviewround.Sentences("", 3)})
+					record.RunEntry{Entry: 3, Task: pwTask(spParent, phase.Reviewing) + reviewround.RoundSentence("")})
 				return resumeTaskOf(t, pool, admission.engine, spParent)
 			}},
 		} {

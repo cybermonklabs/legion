@@ -902,48 +902,40 @@ func (e *Engine) owningArchitect(ctx context.Context, tx pgx.Tx, issue record.Is
 // reviewer's entry (earlierRound), which takes a review submitted within answerSkew of it.
 const answerSkew = 10 * time.Second
 
-// byReviewer says whether review is the reviewer's own review-App session, not merely a review the
-// review App submitted: the controller now holds the review App's token too, so every review-App
-// role's review arrives under the same bot login (Config.ReviewAppLogin). What tells the reviewer's
-// review from any other review-App session's - the controller's, an architect's, a sibling tree's
-// role - is the Legion footer every Legion role appends to a pull-request review
-// (intake.PullRequestReview.LegionSession), matched against reviewerSession, the session the
-// claims record holds for the claim the daemon starts the reviewer under (reviewersClaim), in the
-// reviewer's first round as in every later one. It is the one predicate of the reviewer's own
-// review: it says who decides a round (DecidesRound), whose review is the reviewer's answer
-// (reviewersAnswer), and whose review moves the commit the reviewer read
-// (record.PhaseRow.ReviewedHead). With no session recorded, no review is the reviewer's, since
-// nothing recorded says one is: the outbox makes the reviewer's claim with none, and the claim
-// holds none until the reviewer's agent registers, nor again after its session is forgotten until
-// the next one registers. A review-App review that comes then waits (RefusedWhileNoSession).
-func (e *Engine) byReviewer(review intake.PullRequestReview, reviewerSession string) bool {
-	return e.byReviewApp(review.Author) && reviewerSession != "" && review.LegionSession() == reviewerSession
+// byReviewer says whether review is the reviewer's own, not merely a review the review App
+// submitted: the controller holds the review App's token too, so every review-App role's review
+// arrives under the same bot login (Config.ReviewAppLogin). What tells the reviewer's review from
+// any other is the daemon's record of submitting it (intake.PullRequestReview.Submitted,
+// record.SubmittedReview), which names the claim it was submitted for: it is the reviewer's where
+// that claim is reviewer, the claim the daemon starts the reviewer under on the pull request's task
+// (reviewersClaim), in the reviewer's first round as in every later one. It is the one predicate of
+// the reviewer's own review: it says who decides a round (DecidesRound), whose review is the
+// reviewer's answer (reviewersAnswer), and whose review moves the commit the reviewer read
+// (record.PhaseRow.ReviewedHead). A review-App review with no record is nobody's: the daemon wrote
+// no record of it, and nothing it carries says whose it is.
+func (e *Engine) byReviewer(review intake.PullRequestReview, reviewer claim.Token) bool {
+	return e.byReviewApp(review.Author) && reviewer != "" && review.Submitted != nil && review.Submitted.Claim == reviewer
 }
 
-// DecidesRound says whether review may decide a review round: it is the reviewer's own review-App
-// session (byReviewer, with reviewerSession as ReviewerSession reads it), or its author has write
-// access or higher to the repository, which intake read from GitHub before the fact reached this
-// transaction (intake.ResolveAuthorCanWrite, for a webhook's review and the daemon's own read of a
-// pull request's reviews alike). On a public repository any account can review a pull request, so
-// anyone else's review decides nothing. GitHub's 404, or a 403 that is not its rate limit, reads as
-// no write access; any other failed read is retried before the review reaches here. A review-App
-// review that is not the reviewer's own session decides nothing either, in the reviewer's first
+// DecidesRound says whether review may decide a review round: it is the reviewer's own (byReviewer,
+// with reviewer the claim reviewersClaim reads), or its author has write access or higher to the
+// repository, which intake read from GitHub before the fact reached this transaction
+// (intake.ResolveAuthorCanWrite). On a public repository any account can review a pull request,
+// so anyone else's review decides nothing. GitHub's 404, or a 403 that is not its rate limit,
+// reads as no write access; any other failed read is retried before the review reaches here. A
+// review-App review that is not the reviewer's own decides nothing either, in the reviewer's first
 // round as in every later one: it is set aside, not counted as a writer's - the daemon never asks
 // GitHub about the review App's own login (daemon's reviewerCanWrite) - or dropped as a
 // stranger's. It is the half of the whole judgement (RefusesRound) that answers for who wrote a
-// review. A refusal it leaves stands at every head (RefusedAtEveryHead), since an account's
-// standing and a session's claim are not things the record's next head changes, save one: a
-// review-App review that comes while the reviewer's claim records no session waits
-// (RefusedWhileNoSession), since the session the claim records later says whose it is.
-func (e *Engine) DecidesRound(review intake.PullRequestReview, reviewerSession string) bool {
-	return e.byReviewer(review, reviewerSession) || review.AuthorCanWrite
+// review, and a refusal it leaves stands at every head (RefusedAtEveryHead): an account's standing
+// and the claim a review was submitted for are not things the record's next head changes.
+func (e *Engine) DecidesRound(review intake.PullRequestReview, reviewer claim.Token) bool {
+	return e.byReviewer(review, reviewer) || review.AuthorCanWrite
 }
 
 // RoundRefusal is RefusesRound's answer: why a review must not decide a review round, and how long
-// that refusal stands. Both places that judge a review must know how long one stands - the webhook
-// path keeps on the reviewer's row only a refusal the round could still be spared (review), and
-// the daemon's read of GitHub's list remembers only one that will stand on the read after it
-// (daemon's reviewToApply) - and they read it here rather than judging the review a second time.
+// that refusal stands, which says whether the reviewer's row keeps it for the stuck notice
+// (review).
 type RoundRefusal struct {
 	// Reason is the whole of why the review must not decide the round, "" when nothing refuses it.
 	Reason string
@@ -951,133 +943,81 @@ type RoundRefusal struct {
 	Lasts RefusalLasts
 }
 
-// RefusalLasts is how long a refusal of a review stands (RoundRefusal.Lasts), one of its three
-// values. The zero value is none of them, so a refusal whose writer names no Lasts stands at no
-// head: the reviewer's row keeps nothing of it (review), and the daemon's read does not remember
-// it (daemon's reviewToApply).
+// RefusalLasts is how long a refusal of a review stands (RoundRefusal.Lasts), one of its two
+// values. The zero value is neither of them, so a refusal whose writer names no Lasts stands at no
+// head and the reviewer's row keeps nothing of it (review).
 type RefusalLasts int
 
 const (
-	// RefusedAtThisHead is a refusal at the head the record holds now and no further: a review-App
-	// review refused for the head its footer names, since the head the record holds changes. It is
-	// the one refusal the reviewer's row keeps for the stuck notice (review), as a decision the
-	// round could still have had, and the next read of the pull request's reviews judges the review
-	// again at the head the record holds then (daemon's reviewToApply).
+	// RefusedAtThisHead is a refusal at the head the record holds now and no further: the
+	// reviewer's own review submitted at a head the pull request has left. It is the one refusal
+	// the reviewer's row keeps for the stuck notice (review), as a decision the round could still
+	// have had.
 	RefusedAtThisHead RefusalLasts = iota + 1
 	// RefusedAtEveryHead is a refusal that stands whatever the record comes to hold: who wrote the
-	// review (DecidesRound), and a person's review read from GitHub's list, whose commit_id is
-	// GitHub's own and moves with the pull request. It is no decision the round lost, so the
-	// reviewer's row keeps nothing of it, and the daemon's read remembers it (reviewToApply).
+	// review (DecidesRound). It is no decision the round lost, so the reviewer's row keeps nothing
+	// of it.
 	RefusedAtEveryHead
-	// RefusedWhileNoSession is the refusal of a review App's review only because the reviewer's
-	// claim records no session yet, so that nothing recorded says whether it is the reviewer's own:
-	// the review waits. It is no decision the round lost, so the reviewer's row keeps nothing of it
-	// for the stuck notice (review), and it does not stand at every head: the next read of the pull
-	// request's reviews (daemon's reviewToApply) judges it again by the session recorded then.
-	RefusedWhileNoSession
 )
 
 // RefusesRound is the whole of why review, one that decides (intake.PullRequestReview.Decides),
 // must not decide pr's round, a RoundRefusal with no reason when nothing refuses it: who wrote it
-// (DecidesRound, with reviewerSession as ReviewerSession reads it), then the head it says it read
-// (refusesRound). A review-App review judged while reviewerSession is "" waits
-// (RefusedWhileNoSession). Two places judge a review - this engine, for the review a webhook
-// delivers, and the daemon's read of GitHub's list of a pull request's reviews (daemon's
-// reviewToApply), which applies only a review this would take - and both ask this one judgement,
-// so neither judges by a narrower rule than the other, and neither asks a second one to learn how
-// long a refusal stands: the answer carries that (RoundRefusal.Lasts).
-func (e *Engine) RefusesRound(review intake.PullRequestReview, pr record.PullRequest, reviewerSession string) RoundRefusal {
-	if !e.DecidesRound(review, reviewerSession) {
+// (DecidesRound, with reviewer the claim reviewersClaim reads), then the head it read
+// (refusesRound).
+func (e *Engine) RefusesRound(review intake.PullRequestReview, pr record.PullRequest, reviewer claim.Token) RoundRefusal {
+	if !e.DecidesRound(review, reviewer) {
 		switch {
 		case !e.byReviewApp(review.Author):
 			return RoundRefusal{Reason: "its author is neither the review App nor an account with write access to the repository", Lasts: RefusedAtEveryHead}
-		case reviewerSession == "":
-			return RoundRefusal{Reason: "the reviewer's claim records no session, so the next read of the pull request's reviews judges it again", Lasts: RefusedWhileNoSession}
+		case review.Submitted == nil:
+			return RoundRefusal{Reason: "the review App submitted it and the daemon has no record of submitting it, so it is nobody's", Lasts: RefusedAtEveryHead}
 		}
-		return RoundRefusal{Reason: "the review App submitted it from a session that is not the reviewer's", Lasts: RefusedAtEveryHead}
+		return RoundRefusal{Reason: fmt.Sprintf("the daemon submitted it for the claim %s, not the reviewer's", review.Submitted.Claim), Lasts: RefusedAtEveryHead}
 	}
 	return e.refusesRound(review, pr)
 }
 
 // refusesRound is the second half of that judgement (RefusesRound): why a review that decides
 // (intake.PullRequestReview.Decides) and that DecidesRound counts must still not decide pr's
-// round, a RoundRefusal with no reason when nothing refuses it. The whole rule, in this order:
-//
-//   - A review the daemon read from GitHub's list of pr's reviews
-//     (intake.PullRequestReview.ReadFromList) that the review App did not submit decides nothing,
-//     at every head the record can come to hold. The list answers with GitHub's own commit_id for
-//     every review it holds, and that id moves to the pull request's current head
-//     (dispatch://INFRA-1557), so a person's listed approval would stand for code it never read,
-//     and no head the record reaches makes the list's answer evidence of the code it read. The
-//     same person's review by webhook decides as it always has, on the commit_id the event
-//     carried.
-//   - A review the review App submitted, listed or by webhook, decides only when the head its
-//     Legion footer names (intake.PullRequestReview.LegionHead) is pr's current head, compared
-//     exactly, so its refusal stands at the head the record holds now and no further. The footer
-//     is the review's own word for the code it read, written in the body it was submitted with; no
-//     clock answers for a force push that puts an earlier head back, and GitHub's commit_id for
-//     the review moves with the pull request.
-//   - Every other review - a person's, delivered by its webhook - decides as it did before, save
-//     that its approval ends the round only once the reviewer has completed it (reviewRound).
+// round, a RoundRefusal with no reason when nothing refuses it. The reviewer's own review decides
+// only when the head the daemon posted it at (record.SubmittedReview.Head) is pr's current head,
+// compared exactly, so its refusal stands at the head the record holds now and no further: the
+// daemon posted it at the head its record held, and a push that landed before the review was
+// judged leaves it a review of code the pull request has left. Every other review - a person's,
+// delivered by its webhook - decides on the commit_id the event carried, save that its approval
+// ends the round only once the reviewer has completed it (reviewRound).
 func (e *Engine) refusesRound(review intake.PullRequestReview, pr record.PullRequest) RoundRefusal {
 	if !e.byReviewApp(review.Author) {
-		if review.ReadFromList {
-			return RoundRefusal{Reason: "a person's review read from the list", Lasts: RefusedAtEveryHead}
-		}
 		return RoundRefusal{}
 	}
-	switch head := review.LegionHead(); {
-	case head == "":
-		return RoundRefusal{Reason: "footer names no head", Lasts: RefusedAtThisHead}
-	case head != pr.HeadSHA:
-		return RoundRefusal{Reason: fmt.Sprintf("footer names %s, not the head %s", head, pr.HeadSHA), Lasts: RefusedAtThisHead}
+	if head := review.Submitted.Head; head != pr.HeadSHA {
+		return RoundRefusal{Reason: fmt.Sprintf("it was submitted at %s, not the head %s", head, pr.HeadSHA), Lasts: RefusedAtThisHead}
 	}
 	return RoundRefusal{}
 }
 
-// ReviewerSession is the session of pr's task's reviewer, the session a review-App review's Legion
-// footer must name to be the reviewer's own (byReviewer), read on the pull request's task copy
-// (pullRequestScope, reviewersClaim) as review reads it: "" when the issue has no record, the
-// reviewer's claim has no row, or its session is empty, in which case no review-App review is the
-// reviewer's, and each waits (RefusedWhileNoSession). The daemon's read of a pull request's
-// reviews reads it before it judges one (RefusesRound), as review does, so both judge a review-App
-// review alike, in the reviewer's first round as in every later one.
-func (e *Engine) ReviewerSession(ctx context.Context, tx pgx.Tx, pr record.PullRequest) (string, error) {
-	recorded, err := e.store.Issue(ctx, tx, pr.Issue)
-	if err != nil || recorded == nil {
-		return "", err
-	}
-	s, err := pullRequestScope(ctx, e.store, tx, *recorded, pr)
-	if err != nil {
-		return "", err
-	}
-	_, session, err := e.reviewersClaim(ctx, tx, s)
-	return session, err
-}
-
-// reviewersClaim reads this task's stored reviewer claim and the session its current launch holds.
-func (e *Engine) reviewersClaim(ctx context.Context, tx pgx.Tx, s TaskScope) (claim.Token, string, error) {
+// reviewersClaim reads this task's stored reviewer claim, "" where the issue records no steps or
+// the reviewer's step has no worker.
+func (e *Engine) reviewersClaim(ctx context.Context, tx pgx.Tx, s TaskScope) (claim.Token, error) {
 	if !recordsSteps(s.issue) {
-		return "", "", nil
+		return "", nil
 	}
-	token, err := e.taskWorkerOf(ctx, tx, s, claim.RoleReviewer)
-	if err != nil || token == "" {
-		return "", "", err
-	}
-	session, _, err := e.store.ClaimSession(ctx, tx, token)
-	return token, session, err
+	return e.taskWorkerOf(ctx, tx, s, claim.RoleReviewer)
 }
 
 // reviewersAnswer says whether fact is the reviewer's answer to a round it completed undecided: a
-// review from the reviewer's own review-App session (byReviewer), more than answerSkew after the
-// completion was applied. A review submitted before the completion but delivered after it is not,
-// since the completion comes through the API and the review by webhook; nor is one with no
-// submission time, or anyone else's, the review App's other sessions included.
-func (e *Engine) reviewersAnswer(fact intake.PullRequestReview, reviewer record.PhaseRow, reviewerSession string) bool {
-	return e.byReviewer(fact, reviewerSession) && fact.SubmittedAt.After(reviewer.CompletedAt.Add(answerSkew))
+// review of the reviewer's own (byReviewer), more than answerSkew after the completion was applied.
+// A review submitted before the completion but delivered after it is not, since the completion
+// comes through the API and the review through the submission route; nor is one with no
+// submission time, or anyone else's.
+func (e *Engine) reviewersAnswer(fact intake.PullRequestReview, reviewer record.PhaseRow, reviewerClaim claim.Token) bool {
+	return e.byReviewer(fact, reviewerClaim) && fact.SubmittedAt.After(reviewer.CompletedAt.Add(answerSkew))
 }
 
 func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestReview) (intake.Result, error) {
+	if judged, err := e.judgedWhenSubmitted(ctx, tx, fact); err != nil || judged {
+		return intake.Result{}, err
+	}
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil || pr == nil {
 		return intake.Result{}, err
@@ -1101,14 +1041,12 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 		return intake.Result{}, err
 	}
 	own := pulls.own == pr
-	// reviewerSession is the session of the reviewer's claim (reviewersClaim), "" when none is
-	// recorded, in which case a review-App review waits (RefusedWhileNoSession). It is read only for
-	// a review the review App submitted: no other author's review ever reaches the compare.
+	// reviewerClaim is the claim the reviewer runs on (reviewersClaim), read only for a review the
+	// review App submitted: no other author's review ever reaches the compare.
 	var reviewerClaim claim.Token
-	var reviewerSession string
 	byApp := e.byReviewApp(fact.Author)
 	if byApp {
-		reviewerClaim, reviewerSession, err = e.reviewersClaim(ctx, tx, s)
+		reviewerClaim, err = e.reviewersClaim(ctx, tx, s)
 		if err != nil {
 			return intake.Result{}, err
 		}
@@ -1116,7 +1054,7 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	// The reviewer's answer tells whenever it leaves the round stuck; any other review, only when it
 	// changes how the round is stuck.
 	before, by := e.reviewRound(s.at(), reviewer, pulls), byOtherReview
-	reviewerAnswered := e.reviewersAnswer(fact, reviewer, reviewerSession)
+	reviewerAnswered := e.reviewersAnswer(fact, reviewer, reviewerClaim)
 	if reviewerAnswered {
 		before, by = round{}, byAnswer
 	}
@@ -1127,7 +1065,7 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	if decides {
 		if why, seen := earlierRound(fact, entry, byApp, s.walk.Wait); why != "" {
 			e.logOnCommit(ctx, "workflow: a review of a round that is over decides nothing: "+why, "issue", issue.Key, "pull_request", pr.Number,
-				"author", fact.Author, "state", state, "submitted_at", fact.SubmittedAt, "footer_entry", fact.LegionEntry(),
+				"author", fact.Author, "state", state, "submitted_at", fact.SubmittedAt, "submitted_entry", submission(fact).Entry,
 				"entry", entry.Entry.Entry, "entry_raised_at", entry.StartedAt)
 			if seen {
 				return intake.Result{}, e.seeReview(ctx, tx, pr, fact)
@@ -1140,17 +1078,13 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	}
 	refused := ""
 	if decides {
-		if refusal := e.RefusesRound(fact, *pr, reviewerSession); refusal.Reason != "" {
+		if refusal := e.RefusesRound(fact, *pr, reviewerClaim); refusal.Reason != "" {
 			args := []any{"issue", issue.Key, "pull_request", pr.Number, "author", fact.Author, "state", state,
-				"footer_session", fact.LegionSession(), "reviewer_session", reviewerSession, "reviewer_claim", string(reviewerClaim),
-				"footer_head", fact.LegionHead(), "head", pr.HeadSHA, "read_from_list", fact.ReadFromList,
-				"body_truncated", fact.BodyTruncated}
-			switch {
-			case refusal.Lasts == RefusedWhileNoSession:
-				e.warnOnCommit(ctx, "workflow: a review of the review App waits: "+refusal.Reason, args...)
-			case e.byReviewApp(fact.Author):
+				"submitted_claim", string(submission(fact).Claim), "reviewer_claim", string(reviewerClaim),
+				"submitted_head", submission(fact).Head, "head", pr.HeadSHA, "body_truncated", fact.BodyTruncated}
+			if byApp {
 				e.warnOnCommit(ctx, "workflow: a review decides nothing: "+refusal.Reason, args...)
-			default:
+			} else {
 				e.logOnCommit(ctx, "workflow: a review decides nothing: "+refusal.Reason, args...)
 			}
 			decides = false
@@ -1211,10 +1145,10 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 		return intake.Result{}, err
 	}
 	if ownDecided {
-		if e.byReviewer(fact, reviewerSession) {
+		if e.byReviewer(fact, reviewerClaim) {
 			if why := reviewedCommitStays(fact, entry); why != "" {
 				e.logOnCommit(ctx, "workflow: the reviewer's own review moves no reviewed commit: "+why,
-					"issue", issue.Key, "pull_request", pr.Number, "head", decision.Head, "footer_entry", fact.LegionEntry(), "entry", entry.Entry.Entry)
+					"issue", issue.Key, "pull_request", pr.Number, "head", decision.Head, "submitted_entry", submission(fact).Entry, "entry", entry.Entry.Entry)
 			} else if err := recordReview(ctx, tx, e.store, *issue, &reviewer, entry, decision.Head); err != nil {
 				return intake.Result{}, err
 			}
@@ -1270,37 +1204,36 @@ func takeBackPushedDecision(pr *record.PullRequest) {
 	}
 }
 
-// reviewedCommitStays is why review, a deciding review of the reviewer's own session (byReviewer)
-// that its round has just taken, leaves the commit the reviewer read where it stands
+// reviewedCommitStays is why review, a deciding review of the reviewer's own (byReviewer) that its
+// round has just taken, leaves the commit the reviewer read where it stands
 // (record.PhaseRow.ReviewedHead), entry being the run of the reviewer's entry where the task stands
-// (entryRunOn), and "" where the review moves it to the head its footer names. That head is never
-// empty here: the round took the review, so RefusesRound gave no reason for it, and it refuses a
-// review-App review whose footer names no head (refusesRound).
+// (entryRunOn), and "" where the review moves it to the head the daemon posted it at
+// (record.SubmittedReview.Head).
 //
 // A review moves the commit only when it is of the entry that stands. The reviewer's run holds the
 // task of an entry (record.RunEntry.Task), which a new generation's clear empties until the next
-// entry is raised (record.Store.ClearTreeGeneration, StartPromotedWorker), and the review's footer
-// names that entry (intake.PullRequestReview.LegionEntry), the number every task the reviewer is
-// given in reviewing ends with (reviewround.EntryLabel). The number is never reset and each entry
-// raises it, so a review of an earlier entry - submitted before a re-admission and applied after
-// it, however late, or before a carried hand-over's promotion and applied after it - names a number
-// the run has left and moves nothing, and the first review of a new generation reads the whole
-// change. No time is compared here: a review's submission time is GitHub's clock and an entry's is
-// the daemon's, so the entry the footer names is what says whether the review read the round that
-// stands. A run the store's upgrade filled from a row the entry upgrade filled
-// (20261111225552_phase_entry) can hold no task, and a review of that round moves nothing. Where
-// the commit stays, the cost is a next round that reads more: from an older commit, or the whole
-// change. Who decides the round is not changed by any of this; a review of an earlier round decides
-// nothing by a rule of its own (earlierRound), which compares those two clocks within answerSkew,
-// and which review applies before this.
+// entry is raised (record.Store.ClearTreeGeneration, StartPromotedWorker), and the daemon recorded
+// the entry the reviewer's claim served when it submitted the review (record.SubmittedReview.Entry,
+// supervise.Claim.ServingAt). The number is never reset and each entry raises it, so a review of
+// an earlier entry - submitted before a re-admission and applied after it, however late, or before
+// a carried hand-over's promotion and applied after it - names a number the run has left and moves
+// nothing, and the first review of a new generation reads the whole change. No time is compared
+// here: a review's submission time is GitHub's clock and an entry's is the daemon's, so the entry
+// recorded with the review is what says whether the review read the round that stands. A run the
+// store's upgrade filled from a row the entry upgrade filled (20261111225552_phase_entry) can hold
+// no task, and a review of that round moves nothing. Where the commit stays, the cost is a next
+// round that reads more: from an older commit, or the whole change. Who decides the round is not
+// changed by any of this; a review of an earlier round decides nothing by a rule of its own
+// (earlierRound), which compares those two clocks within answerSkew, and which review applies
+// before this.
 func reviewedCommitStays(review intake.PullRequestReview, entry record.Run) string {
-	switch named := review.LegionEntry(); {
+	switch submitted := submission(review).Entry; {
 	case entry.Entry.Task == "":
 		return "the reviewer's run holds no entry's task"
-	case named == 0:
-		return "its footer names no entry"
-	case named != entry.Entry.Entry:
-		return fmt.Sprintf("its footer names entry %d and the reviewer's run stands at entry %d", named, entry.Entry.Entry)
+	case submitted == 0:
+		return "its claim served no entry when it submitted it"
+	case submitted != entry.Entry.Entry:
+		return fmt.Sprintf("it was submitted at entry %d and the reviewer's run stands at entry %d", submitted, entry.Entry.Entry)
 	}
 	return ""
 }
@@ -1308,10 +1241,10 @@ func reviewedCommitStays(review intake.PullRequestReview, entry record.Run) stri
 // earlierRound fences a review against the stored entry. A review-App review received during an
 // agent wait is consumed, since it cannot be a review of the round that has not started. A
 // person's decision during that wait remains valid. Other old reviews are judged again on replay
-// by their submission time and footer, with answerSkew allowing the two clocks to differ.
-// promotion raised the entry in the middle of it. A late review of an earlier round whose GitHub
-// time runs ahead of the daemon's clock is taken by the same rule, and decides only when its
-// footer names the pull request's current head (refusesRound).
+// by their submission time and the entry the daemon recorded with them, with answerSkew allowing
+// the two clocks to differ. A late review of an earlier round whose GitHub time runs ahead of the
+// daemon's clock is taken by the same rule, and decides only when the daemon posted it at the pull
+// request's current head (refusesRound).
 func earlierRound(review intake.PullRequestReview, entry record.Run, byApp bool, wait record.StepWait) (why string, seen bool) {
 	if byApp && wait == record.StepWaitAgent {
 		return fmt.Sprintf("a step of its task waits for its agent, so no round has begun since the reviewer's run stood at entry %d, the round the review is of", entry.Entry.Entry), true
@@ -1323,9 +1256,9 @@ func earlierRound(review intake.PullRequestReview, entry record.Run, byApp bool,
 	if !byApp {
 		return fmt.Sprintf("it was submitted at %s, before entry %d was raised at %s", review.SubmittedAt, entry.Entry.Entry, raised), false
 	}
-	if named := review.LegionEntry(); named != 0 && named != entry.Entry.Entry {
-		return fmt.Sprintf("its footer names entry %d and it was submitted at %s, before entry %d was raised at %s",
-			named, review.SubmittedAt, entry.Entry.Entry, raised), false
+	if submitted := submission(review).Entry; submitted != 0 && submitted != entry.Entry.Entry {
+		return fmt.Sprintf("it was submitted at entry %d, at %s, before entry %d was raised at %s",
+			submitted, review.SubmittedAt, entry.Entry.Entry, raised), false
 	}
 	return "", false
 }
@@ -1346,17 +1279,17 @@ func (e *Engine) seeReview(ctx context.Context, tx pgx.Tx, pr *record.PullReques
 
 // reviewHead is the head review read, which is the head its decision is recorded against and the
 // head an approval of it is weighed at when the round ends (classify.ApprovalStands). The two
-// sources differ because only one of them is the review's own word. A review the review App
-// submitted names the head it read in its Legion footer (intake.PullRequestReview.LegionHead),
-// which is why it decides the round at all (refusesRound); GitHub's commit_id for that same
-// review is the pull request's head as GitHub holds it, and GitHub moves it onto each later head
-// (dispatch://INFRA-1557). Recorded from commit_id, an approval of the head its footer names
-// would stand for the head after it the moment that head arrived, approving code the reviewer
-// never read. A person's review carries no footer, so it is recorded on the commit_id its
-// webhook was delivered with, the head it decides on and the one GitHub had not yet moved.
+// sources differ because only one of them is the review's own. A review the review App submitted
+// was posted by the daemon at the head the daemon's record holds (record.SubmittedReview.Head),
+// which is why it decides the round at all (refusesRound); GitHub's commit_id for that same review
+// is the pull request's head as GitHub holds it, and GitHub moves it onto each later head
+// (dispatch://INFRA-1557). Recorded from commit_id, an approval of the head it was posted at would
+// stand for the head after it the moment that head arrived, approving code the reviewer never
+// read. A person's review is recorded on the commit_id its webhook was delivered with, the head it
+// decides on and the one GitHub had not yet moved.
 func (e *Engine) reviewHead(review intake.PullRequestReview) string {
 	if e.byReviewApp(review.Author) {
-		return review.LegionHead()
+		return submission(review).Head
 	}
 	return review.CommitID
 }
@@ -1718,8 +1651,8 @@ func personApprovalUnreadReason(row record.PhaseRow, pr record.PullRequest) stri
 // that decided it (stuckUndecided): what would end the round, and, when the daemon set a review
 // aside that would otherwise have decided it, why it did (record.ReviewDecision.Refused).
 func undecidedReason(row record.PhaseRow, pr record.PullRequest) string {
-	reason := fmt.Sprintf("the reviewer completed its round on pull request %s with no review that decides it: only an APPROVE of head %s or a REQUEST_CHANGES ends the round, from an account with write access to the repository or from the reviewer's own session as the review App (its Legion footer naming the session recorded on the reviewer's claim, and naming %s as the head it read: a review-App review whose footer names no head, or another head, is set aside and decides nothing, since GitHub's commit_id for a review moves with the pull request), and a COMMENT decides nothing",
-		prName(pr.Repo, pr.Number), pr.HeadSHA, pr.HeadSHA)
+	reason := fmt.Sprintf("the reviewer completed its round on pull request %s with no review that decides it: only an APPROVE of head %s or a REQUEST_CHANGES ends the round, from an account with write access to the repository or from the reviewer's own submit_review, which the daemon posts as the review App at the head its record holds (a review-App review the daemon did not submit for the reviewer's claim, or one it posted at a head the pull request has left, decides nothing), and a COMMENT decides nothing",
+		prName(pr.Repo, pr.Number), pr.HeadSHA)
 	if row.Decision != nil && row.Decision.Refused != "" {
 		reason += "; a review that would otherwise have decided this round was set aside - " + row.Decision.Refused
 	}

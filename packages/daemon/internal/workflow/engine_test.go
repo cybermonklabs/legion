@@ -340,7 +340,7 @@ func TestReviewRoundCapPostsOneMessageAndNoticeForTheThirdRound(t *testing.T) {
 			seedReturnCounts(t, pool, "LEGION-208", record.ReturnCounts{Rounds: tc.rounds - 1})
 			engine := testEngine(config.DesignGateRootIssues, nil)
 
-			if _, err := intake.ApplyFact(ctx, pool, "github", "changes-requested", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "changes_requested", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("fix the widget", headOne)}, engine, admissionStub{}); err != nil {
+			if _, err := intake.ApplyFact(ctx, pool, "github", "changes-requested", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "changes_requested", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "fix the widget", Submitted: reviewerSubmitted(headOne)}, engine, admissionStub{}); err != nil {
 				t.Fatalf("ApplyFact review: %v", err)
 			}
 			if rounds := implementerRounds(t, pool); rounds != tc.rounds {
@@ -609,7 +609,7 @@ func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
 				seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne, CheckedHead: headOne, Failing: []string{}})
 			},
 			fact: func(*testing.T, *pgxpool.Pool) intake.Fact {
-				return intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("ship it", headOne)}
+				return intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)}
 			},
 			// The reviewer's phase-finished and the owner-step that tells the owner its acceptance.
 			wantPhase: phase.Accepting, wantStatus: "needs_review", wantOutbox: []string{"notice", "notice"},

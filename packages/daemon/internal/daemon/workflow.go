@@ -385,17 +385,6 @@ type workflowRuntime struct {
 	permissions   map[permissionKey]time.Time
 	permissionTTL time.Duration
 	limitedUntil  time.Time
-	// refusedReviews is every review, by GitHub's review id, whose author a read of a pull
-	// request's reviews found the workflow does not let decide (reviewToApply), so this process
-	// judges each such review once, as a webhook's review is judged once when it is delivered: an
-	// account given write access later never turns a review the read refused into a decision. It is
-	// held in memory only, so a restart's first read judges again with the permission GitHub gives
-	// then.
-	//
-	// readMemoMu guards it: the per-issue read (readIssuePullRequest) judges reviews on a
-	// goroutine of its own (reviewRefused).
-	readMemoMu     sync.Mutex
-	refusedReviews map[int64]bool
 	// failed carries the first supervision terminal fact that could not be applied. serve stops
 	// the daemon with it: the claim's terminal state is durable, so the next boot's replay applies
 	// the fact the failed callback lost.
@@ -713,11 +702,11 @@ func (s *startWaits) register(begin, until time.Time) (time.Time, time.Duration)
 // token_command, which may wait on a person's approval of a grant.
 //
 // It returns the review App's login, which the engine reads every push and review against
-// (workflow's byReviewApp): a review by that login decides a round only when its Legion footer
-// names the session the reviewer's claim records (byReviewer) and the pull request's current head
-// (RefusesRound), a push by it is recorded as the review App's, and the daemon reads such a
-// review's whole body and never asks GitHub for its author's write access (reviewBody,
-// reviewerCanWrite). Two Apps keep a review from coming from the account that wrote the change
+// (workflow's byReviewApp): a review by that login decides a round only when the daemon's record
+// of submitting it names the reviewer's claim (byReviewer, record.SubmittedReview) and the pull
+// request's current head (RefusesRound), a push by it is recorded as the review App's, and the
+// daemon never asks GitHub for such a review's author's write access (reviewerCanWrite). Two Apps
+// keep a review from coming from the account that wrote the change
 // (config.GitHubApps), so one login for both roles is refused, unless the file sets
 // github_apps.one_app_for_both_roles (oneAppForBothRoles). That is a test deployment's setting,
 // for the Claude Code test deployment in a Legion pod whose secrets broker serves no review App:
@@ -1826,7 +1815,7 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		WatchedWorkflows: cfg.Projects[cfg.Project].WatchedWorkflows, Alerts: w.alerts,
 		WatchedRunReplaced: w.watchedRunReplaced, AckWait: cfg.WorkerRPCTimeout,
 		NakDelay: time.Second, Logger: w.log,
-		ReviewPermission: w.reviewerCanWrite, ReviewBody: w.reviewBody,
+		ReviewPermission:  w.reviewerCanWrite,
 		PrepareRepository: w.prepareRepository, PrepareArtifact: w.prepareArtifact,
 		WakeOutbox: w.wakeOutbox,
 		RankWatch:  w.admission.RankWatch,

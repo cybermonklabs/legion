@@ -147,7 +147,7 @@ func TestEachTaskOfTheReviewerInReviewingEndsNamingItsEntry(t *testing.T) {
 				applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 					return engine.sendOwedOn(ctx, tx, *issue, claim.RoleReviewer, entry)
 				})
-				return pool, strings.TrimSuffix(entry.Entry.Task, reviewedPartOf(commitNamed(row))+reviewEntryPartOf(entry.Entry.Entry))
+				return pool, strings.TrimSuffix(entry.Entry.Task, reviewedPartOf(commitNamed(row)))
 			},
 		},
 		{
@@ -334,7 +334,7 @@ func TestAnOwedEntryIsSentAsStoredAfterTheRowsReviewedCommitMoved(t *testing.T) 
 			if tc.names != "" {
 				commit = reviewedPartOf(tc.names)
 			}
-			if entry := reviewerEntry(t, pool).Entry.Entry; !strings.HasSuffix(stored, commit+reviewEntryPartOf(entry)) ||
+			if entry := reviewerEntry(t, pool).Entry.Entry; !strings.HasSuffix(stored, commit) ||
 				strings.Count(stored, reviewround.CommitLabel) != 1 {
 				t.Fatalf("the reviewer's run stores the task %q, want it to end with %q, then entry %d", stored, commit, entry)
 			}
@@ -402,7 +402,7 @@ func TestATaskWhoseTextQuotesTheRoundsSentencesIsStillGivenThem(t *testing.T) {
 			outboxRan(t, pool)
 			reason := tc.reason(entry.Entry.Entry)
 			apply("retry", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision, Reason: reason})
-			rounds := reviewedPartOf(commit) + reviewEntryPartOf(entry.Entry.Entry)
+			rounds := reviewedPartOf(commit)
 			if delivered := deliveredTask(t, pool, tc.name); !strings.HasSuffix(delivered, rounds) || !namesInOrder(delivered, reason, rounds) {
 				t.Fatalf("the retry is delivered as %q, want the reason %q, then at its end the daemon's sentences naming %s and entry %d, %q",
 					delivered, reason, commit, entry.Entry.Entry, rounds)
@@ -570,7 +570,7 @@ func TestEachWakeOfTheReviewerInReviewingEndsNamingItsEntry(t *testing.T) {
 					entry.Entry.Entry, entry.Entry.Task, row.ReviewedHead, headOne)
 			}
 			task := onlyReviewerStart(t, pool).Task
-			if want := wake + reviewedPartOf(headOne) + reviewEntryPartOf(entry.Entry.Entry); task != want {
+			if want := wake + reviewedPartOf(headOne); task != want {
 				t.Fatalf("the woken reviewer is delivered the task %q, want %q: it ends naming %s, the row's commit, and then entry %d, the run's",
 					task, want, headOne, entry.Entry.Entry)
 			}
@@ -605,7 +605,7 @@ func TestEachWakeOfTheReviewerInReviewingEndsNamingItsEntry(t *testing.T) {
 			},
 		},
 		{
-			name: "a woken reviewer whose row the clear left with no task", role: claim.RoleReviewer, after: reviewedPartOf("none") + noEntryPart,
+			name: "a woken reviewer whose row the clear left with no task", role: claim.RoleReviewer, after: reviewedPartOf("none"),
 			walk: func(t *testing.T) (*pgxpool.Pool, *Engine) {
 				pool, engine, _ := reviewRoundTwo(t)
 				issue := issueRecord(t, pool, "LEGION-208")
@@ -622,7 +622,7 @@ func TestEachWakeOfTheReviewerInReviewingEndsNamingItsEntry(t *testing.T) {
 			},
 		},
 		{
-			name: "a woken reviewer whose issue has left reviewing", role: claim.RoleReviewer, after: reviewedPartOf("none") + noEntryPart,
+			name: "a woken reviewer whose issue has left reviewing", role: claim.RoleReviewer, after: reviewedPartOf("none"),
 			walk: func(t *testing.T) (*pgxpool.Pool, *Engine) {
 				pool, engine, apply := reviewRoundOne(t)
 				apply("request-changes", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))

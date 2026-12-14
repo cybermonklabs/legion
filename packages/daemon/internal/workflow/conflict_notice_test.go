@@ -119,7 +119,7 @@ func TestDroppingAMergeRequestTellsTheImplementerOfTheConflict(t *testing.T) {
 	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
 	applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.PullRequestReview{
 		Repo: pr.Repo, Number: pr.Number, ID: 1, State: "changes_requested", CommitID: conflictHead,
-		Author: testReviewApp, Body: reviewBody("fix the defect in the change", conflictHead),
+		Author: testReviewApp, Body: "fix the defect in the change", Submitted: reviewerSubmitted(conflictHead),
 		SubmittedAt: firstConflictRead.Add(2 * time.Minute),
 	})
 	if got := issuePhase(t, pool); got != phase.Implementing {

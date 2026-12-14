@@ -356,7 +356,7 @@ func TestAReviewerKeyChangeDoesNotInheritAnotherAgentsReviewedHead(t *testing.T)
 			if agent == "one" {
 				want = stepCommitX
 			}
-			if next.ReviewedHead != want || !strings.HasSuffix(next.EntryTask, reviewround.Sentences(want, next.Entry)) {
+			if next.ReviewedHead != want || !strings.HasSuffix(next.EntryTask, reviewround.RoundSentence(want)) {
 				t.Fatalf("the next reviewer inherited or lost another agent's history: %+v, want %q", next, want)
 			}
 		})
