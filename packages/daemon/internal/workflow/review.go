@@ -356,19 +356,23 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 	if err != nil || !ok {
 		return intake.Result{}, err
 	}
+	// A stopped task's reviewer row is no round and its conflict is decided by no one
+	// (TaskScope.stopped): the read above keeps the conflict on the record, and a later version
+	// that starts the task again asks GitHub's merge state anew, which decides it at the task's
+	// place (restartTask, readConflictAgain).
+	if s.stopped() {
+		return intake.Result{}, nil
+	}
 	issue, w := &s.issue, s.walk
 	at, hold := s.standing()
-	// A stopped task's reviewer row is no round and its conflict is decided by no one
-	// (TaskScope.stopped): the conflict stays recorded, and a later version that starts the task
-	// again asks and tells it at the task's place (restartTask, mergeForwardOnEntry).
 	var reviewer record.PhaseRow
-	if at == phase.Reviewing && !s.stopped() {
+	if at == phase.Reviewing {
 		reviewer, err = e.phaseRowOn(ctx, tx, *issue, w, claim.RoleReviewer)
 		if err != nil {
 			return intake.Result{}, err
 		}
 	}
-	if decide && !s.stopped() {
+	if decide {
 		green := classify.GreenContexts(*pr)
 		why := classify.ConflictNeedsMerge(at, hold, w.Line, pr, &reviewer, fact.Rules, green)
 		if why != "" {

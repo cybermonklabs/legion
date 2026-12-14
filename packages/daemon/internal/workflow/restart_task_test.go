@@ -1106,3 +1106,51 @@ func TestARestartPlaceIsTheStoppedStepWhereNothingBeforeItWasAddedOrAltered(t *t
 		}
 	}
 }
+
+// A restart reads again a conflict no one decided while the task was stopped. LEGION-208's task a
+// is stopped at its tester's step, and its pull request #42 holds a conflict confirmed at its head
+// (conflicting_head), which mergeability decides for no stopped task. Version 3 starts a again at
+// its place, and the restart asks GitHub's merge state of #42 once, so the read decides the
+// conflict at that place with the base's rules, as a confirming read decides it for a running
+// task. The control is the same restart where #42 holds no conflict: no read is asked.
+//
+// The fault it catches is a restart that leaves the conflict to the entry rule alone
+// (mergeForwardOnEntry), which asks only in merging or for an ask already open (its control:
+// restartTask without readConflictAgain, under which no read is asked).
+func TestARestartReadsAgainAConflictNoOneDecidedWhileTheTaskWasStopped(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		conflicts bool
+		reads     int
+	}{
+		{"a conflict confirmed at the head", true, 1},
+		{"control: no conflict", false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := returnEngine()
+			root := stoppedAtTesting(t, pool, engine)
+			if tc.conflicts {
+				if _, err := pool.Exec(t.Context(), "update pull_requests set conflicting_head = head_sha where issue = $1", root.Key); err != nil {
+					t.Fatalf("record the conflict at #42's head: %v", err)
+				}
+			}
+			var reads []PullRequestKey
+			engine.cfg.ReadMergeState = func(key PullRequestKey) { reads = append(reads, key) }
+
+			mustTake(t, "version 3", applyFacts(t, pool, engine)("version-3", restartVersion(t, root.Key, root.Generation)))
+
+			if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskRunning || task.Place != stepPlace(2) {
+				t.Fatalf("the premise: task a after version 3 = %s at %+v, want running at step 2", task.State, task.Place)
+			}
+			if len(reads) != tc.reads {
+				t.Fatalf("the restart asked the merge state %d times (%+v), want %d", len(reads), reads, tc.reads)
+			}
+			if tc.reads == 1 && reads[0] != (PullRequestKey{Repo: "sjawhar/legion", Number: 42}) {
+				t.Fatalf("the restart asked the merge state of %+v, want sjawhar/legion#42", reads[0])
+			}
+		})
+	}
+}

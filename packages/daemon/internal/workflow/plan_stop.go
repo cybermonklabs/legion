@@ -8,9 +8,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // stopTask stops s's task where it stands, in the caller's transaction, or answers why the task
@@ -524,7 +526,28 @@ func (e *Engine) restartTask(ctx context.Context, tx pgx.Tx, s TaskScope, before
 	if err := e.queueMovedNews(ctx, tx, s.issue); err != nil {
 		return err
 	}
-	return e.mergeForwardOnEntry(ctx, tx, s)
+	if err := e.mergeForwardOnEntry(ctx, tx, s); err != nil {
+		return err
+	}
+	return e.readConflictAgain(ctx, tx, s)
+}
+
+// readConflictAgain asks GitHub's merge state of s's pull request again, once the transaction
+// commits, where the record holds a conflict confirmed at its head: no read decided it while the
+// task was stopped (mergeability), and the entry rule asks only in merging or for an ask already
+// open (mergeForwardOnEntry), so the read decides it at the place the task starts again, with the
+// base's rules, as a confirming read decides it for a running task.
+func (e *Engine) readConflictAgain(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+	if e.cfg.ReadMergeState == nil {
+		return nil
+	}
+	pr, err := e.scopePullRequest(ctx, tx, s)
+	if err != nil || pr == nil || pr.State != record.PullRequestOpen || !classify.ConflictRound(*pr) {
+		return err
+	}
+	read := keyOf(*pr)
+	store.OnCommit(ctx, func() { e.cfg.ReadMergeState(read) })
+	return nil
 }
 
 // restartPlace is where a stopped task that stood at stopped, whose steps were before and are

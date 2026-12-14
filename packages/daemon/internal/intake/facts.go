@@ -2176,9 +2176,9 @@ func (f RestartPhase) namedIssue() (string, bool) { return f.Issue, true }
 // fact lock (ArchitectRequest, EnteredRequest). Task is the task of the issue's plan it accepts,
 // "" for none named: a sign-off that names none is of the one task at accepting, refused
 // TASK_REQUIRED where two or more tasks that are not stopped stand there, and one that names a
-// task not at accepting, or a stopped task, is refused TASK_NOT_AT_PHASE (workflow's actScope); of
-// a run with no plan rows it is the issue's sign-off as before, and one that names a task is
-// refused TASK_NOT_AT_PHASE (TaskOfNoPlan).
+// task not at accepting, or a stopped task, or names none where a stopped task alone stands there,
+// is refused TASK_NOT_AT_PHASE (workflow's actScope); of a run with no plan rows it is the issue's
+// sign-off as before, and one that names a task is refused TASK_NOT_AT_PHASE (TaskOfNoPlan).
 type SignOff struct {
 	Issue      string
 	By         claim.Token

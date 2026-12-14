@@ -538,8 +538,8 @@ func TestAStoppedTasksRoundTellsNobody(t *testing.T) {
 // tell or ask on a running task:
 //   - its reviewer's technical handoff at a conflicting head, and GitHub's reads of that conflict
 //     with the required check unpassed: no merge forward is asked, no conflict is told to the
-//     reviewer's claim, and no checks-red or review-stuck notice is written (mergeability reads
-//     no reviewer's row of a stopped task, and decides no conflict of it);
+//     reviewer's claim, and no checks-red or review-stuck notice is written (mergeability records
+//     the read and goes no further for a stopped task);
 //   - a task stopped at implementing, and the reads that confirm a conflict of its head: no merge
 //     forward is asked of the implementer and no conflict is told (mergeability);
 //   - the same handoff, and the entry sweeps past the deadline of its wait for GitHub's answer: no
@@ -548,16 +548,17 @@ func TestAStoppedTasksRoundTellsNobody(t *testing.T) {
 //     head while the task ran (told once), and then a push to a third head: no second
 //     pull-request-missing notice (heldImplementationReady).
 //
-// A later version that starts the task again applies the merge rule of its place and tells the
-// conflict to the restarted worker (restartTask), so nothing of the conflict is lost.
+// A later version that starts the task again tells the conflict at its place and asks GitHub's
+// merge state anew, which decides the conflict there with the base's rules (restartTask,
+// readConflictAgain; TestARestartReadsAgainAConflictNoOneDecidedWhileTheTaskWasStopped).
 //
 // The twins are TestDeferredTechnicalReviewWithNoMergeTellsTheArchitect,
 // TestDeferredTechnicalReviewWaitExpiresWithoutGitHub and
 // TestAHeldCompletionIsToldWhenItsPullRequestStandsAtAnotherHead, the same facts on a running task.
 // The fault it catches is a stopped task's round, conflict or held completion read at its place's
-// phase (its controls: mergeability reading a stopped task's reviewer row or deciding its
-// conflict, finishDeferredReview without its test of the task's state, and heldImplementationReady
-// without it each fail their own case).
+// phase (its controls: mergeability without its test of the task's state fails the first two
+// cases, finishDeferredReview without it the third, and heldImplementationReady without it the
+// fourth).
 func TestAStoppedTasksRoundAndHeldCompletionTellNobody(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -598,8 +599,8 @@ func TestAStoppedTasksRoundAndHeldCompletionTellNobody(t *testing.T) {
 		pool := seedConflictIssue(t, phase.Implementing, "in_progress", settledGreen())
 		stop(t, pool, readsAfter(-time.Minute))
 		confirmsConflict(t, pool, nil)
-		if ask, owed := record.OwedMergeForward(recordedPR(t, pool, key), storedIssue(t, pool, key), nil, phase.Implementing); owed {
-			t.Fatalf("the merge forward owed after the confirming reads = %+v, want none for a stopped task", ask)
+		if ask := recordedPR(t, pool, key).MergeForward; ask != nil {
+			t.Fatalf("the merge forward asked after the confirming reads = %+v, want none for a stopped task", ask)
 		}
 		if messages := mergeForwardMessages(t, pool); len(messages) != 0 {
 			t.Fatalf("merge-forward messages %+v, want none: the implementer's task is stopped", messages)
