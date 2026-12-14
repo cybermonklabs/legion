@@ -952,10 +952,11 @@ function keyModel(
 
 /** Where the newline key's caret at `at` of the box reading's text stands in the editor (R7): one
  *  in the quotes and indent of a line that goes on with a paragraph stands at that line's first
- *  word; one at the end of a line that ends in a hard break takes the break's edge after the line
- *  end, the later edge on a tie, so that the split item keeps the break as typed (v32 O2); one in a
- *  mark's closing delimiters, a link's address or title among them, stands after them, at the end
- *  of the marked words, where the editor's caret can stand. */
+ *  word, or, where the line goes on inside a code span, at the paragraph's content column, past
+ *  which the line holds code (G-C3); one at the end of a line that ends in a hard break takes the
+ *  break's edge after the line end, the later edge on a tie, so that the split item keeps the break
+ *  as typed (v32 O2); one in a mark's closing delimiters, a link's address or title among them,
+ *  stands after them, at the end of the marked words, where the editor's caret can stand. */
 function editorCaret(reading: BoxReading, at: number): number {
   const unit = reading.units.find((each) => each.kind === "paragraph" &&
     (each.node.position?.start.offset ?? Infinity) <= at && at <= (each.node.position?.end?.offset ?? -1));
@@ -973,8 +974,19 @@ function editorCaret(reading: BoxReading, at: number): number {
     return undefined;
   };
   const found = hardBreak(unit.node)?.position?.end?.offset;
-  let caret = found !== undefined ? prefix(found)
-    : lineStart > (unit.node.position?.start.offset ?? 0) && at < prefix(lineStart) ? prefix(lineStart) : at;
+  const codeAt = (node: MdNode): boolean => (node.type === "inlineCode" && (node.position?.start.offset ?? Infinity) < lineStart &&
+    lineStart < (node.position?.end?.offset ?? -1)) || (node.children ?? []).some(codeAt);
+  const edge = (() => {
+    if (found !== undefined || lineStart <= (unit.node.position?.start.offset ?? 0)) return at;
+    const item = reading.items.findLast((each) => each.node.children?.includes(unit.node));
+    if (item === undefined || !codeAt(unit.node)) return prefix(lineStart);
+    const content = widthOf(reading.text.slice(lineStarts(reading.text)[item.startLine], item.markerAt)) + item.width;
+    let offset = lineStart;
+    for (let column = 0; column < content && /[ \t>]/.test(reading.text[offset] ?? ""); offset++)
+      column = reading.text[offset] === "\t" ? column + 4 - (column % 4) : column + 1;
+    return offset;
+  })();
+  let caret = found !== undefined ? prefix(found) : Math.max(at, edge);
   const runs = markRuns(reading.text, unit.node);
   for (let index = runs.length - 1; index > 0; index -= 2) if (runs[index].from <= caret && caret < runs[index].to) caret = runs[index].to;
   return caret;
@@ -1803,8 +1815,13 @@ function splitCandidate(
   // (`pmdoc/escape.go`) escapes one at a line's start, so Dispatch's parsers take the words (v32).
   if (!emptied) rest = rest.replace(/^([ \t]*)(?=:{2,}[A-Za-z])/, "$1\\");
   const caretOriginal = originalLines[caretLine];
+  // A number that gains a digit takes as many padding spaces fewer, one kept, so that its content
+  // column and every later line keep their bytes (fixture v43 P-digit, plan v128).
+  const keptPadding = caretOriginal.slice(markerEnd, caretOriginal.length - rest.length);
+  const paddingSpaces = /^ */.exec(keptPadding)?.[0].length ?? 0;
+  const narrowed = paddingSpaces < 5 ? keptPadding.slice(Math.min(next.length - item.token.length, Math.max(0, paddingSpaces - 1))) : keptPadding;
   const start = kept
-    ? `${caretOriginal.slice(0, item.markerIndex)}${next}${caretOriginal.slice(markerEnd, caretOriginal.length - rest.length)}`
+    ? `${caretOriginal.slice(0, item.markerIndex)}${next}${narrowed}`
     : `${lead}${" ".repeat(column)}${token}${" ".repeat(padding)}${box}`;
   const newMarkerEnd = widthOf(`${caretOriginal.slice(0, item.markerIndex)}${next}`);
   const keptContent = widthOf(`${start}${/^[ \t]*/.exec(rest)?.[0] ?? ""}`);
