@@ -63,7 +63,7 @@ dynamic func server.claimLegionManagedStatus sites=1 writes=
 dynamic func server.claimQueuedMention sites=1 writes=
 dynamic func server.clearDeletedPostBody sites=1 writes=
 dynamic func server.completeSubscriptionRemoval sites=1 writes=
-dynamic func server.computeWriteAdvice sites=1 writes=
+dynamic func server.computeWriteAdvice sites=2 writes=
 dynamic func server.createAgentTokenFrom sites=1 writes=
 dynamic func server.createStoredMessage sites=1 writes=
 dynamic func server.decisionEntries sites=1 writes=
@@ -202,9 +202,9 @@ owner func recordOrphanedCommentAnchor sites=1 writes=comments
 owner func refreshSearchTermStats sites=3 writes=search_term_queue,search_term_stats,search_term_totals
 owner func renameAcceptedVersion sites=1 writes=artifact_versions
 owner func server.acceptDeliveryAs sites=1 writes=message_deliveries
-owner func server.answerCommentDelivery sites=3 writes=comment_deliveries,comments
+owner func server.answerCommentDelivery sites=4 writes=comment_deliveries,comments
 owner func server.answerDefinitionFrame sites=1 writes=definitions
-owner func server.answerMessageDelivery sites=3 writes=message_deliveries
+owner func server.answerMessageDelivery sites=4 writes=message_deliveries
 owner func server.applyAskRewrite sites=1 writes=ask_rewrites
 owner func server.askRewriteSideQuestion sites=1 writes=ask_rewrites
 owner func server.awaitMentionRoleHolder sites=1 writes=comment_deliveries
@@ -638,10 +638,10 @@ place func server.agentLastActivity sites=1 writes=
 place func server.agentOpenAskCounts sites=1 writes=
 place func server.agentTokensOf sites=1 writes=
 place func server.answerArtifactList sites=2 writes=
-place func server.answerCommentDelivery sites=6 writes=comment_deliveries,comments
+place func server.answerCommentDelivery sites=7 writes=comment_deliveries,comments
 place func server.answerDefinitionFrame sites=3 writes=definitions
 place func server.answerEndedByDelete sites=1 writes=
-place func server.answerMessageDelivery sites=5 writes=message_deliveries
+place func server.answerMessageDelivery sites=6 writes=message_deliveries
 place func server.applyAskRewrite sites=2 writes=ask_rewrites
 place func server.asOfGate sites=1 writes=
 place func server.askAddress sites=1 writes=
@@ -677,7 +677,7 @@ place func server.createAgentTokenFrom sites=3 writes=agent_read_tokens,agent_to
 place func server.createDefinition sites=1 writes=definitions
 place func server.createIssueFrom sites=7 writes=artifacts,issue_external_links,issues,projects
 place func server.createProjectFrom sites=2 writes=project_rank_orders,projects
-place func server.createStoredMessage sites=5 writes=message_deliveries,message_send_request_keys,messages
+place func server.createStoredMessage sites=6 writes=message_deliveries,message_send_request_keys,messages
 place func server.decisionEntries sites=1 writes=
 place func server.defineSubject sites=1 writes=
 place func server.deleteArchitectureSourceAs sites=1 writes=architecture_sources
@@ -762,7 +762,7 @@ place func server.listProjects sites=1 writes=
 place func server.listProjectsV2 sites=1 writes=
 place func server.liveDashboardEntries sites=1 writes=
 place func server.loadArtifactByRefKey sites=1 writes=
-place func server.loadArtifacts sites=1 writes=
+place func server.loadArtifacts sites=2 writes=
 place func server.loadArtifactsByRefKey sites=2 writes=
 place func server.loadAsk sites=2 writes=
 place func server.loadAskAnchorArtifact sites=1 writes=
@@ -804,7 +804,7 @@ place func server.openApprovalAsk sites=1 writes=asks
 place func server.openAsk sites=2 writes=asks
 place func server.openFirstMessageDeliveryAttempt sites=1 writes=
 place func server.owedCommentMentions sites=1 writes=
-place func server.owedDeliveries sites=3 writes=
+place func server.owedDeliveries sites=4 writes=
 place func server.owedMessageAttempts sites=1 writes=
 place func server.ownerAddress sites=1 writes=
 place func server.pageOfSearchRecords sites=1 writes=
@@ -851,7 +851,7 @@ place func server.readIssueClaim sites=1 writes=
 place func server.readIssueDetails sites=1 writes=
 place func server.readIssueEventPagesV2 sites=1 writes=
 place func server.readIssueMap sites=7 writes=
-place func server.readIssueParts sites=11 writes=
+place func server.readIssueParts sites=13 writes=
 place func server.readLegionIssue sites=1 writes=
 place func server.readLineWords sites=1 writes=
 place func server.readLiveGoingRun sites=1 writes=
@@ -971,7 +971,7 @@ place func server.writeAskRewriteFailure sites=1 writes=ask_rewrites
 place func server.writeBroadcast sites=3 writes=broadcasts,message_deliveries,messages
 place func server.writeComment sites=4 writes=comment_deliveries,comment_mentions,comments
 place func server.writeHandoff sites=1 writes=
-place func server.writeIssue sites=6 writes=issues
+place func server.writeIssue sites=7 writes=issues
 place func server.writeMarksIn sites=1 writes=
 place func server.writeNearCopyCheck sites=2 writes=near_copy_checks
 place func server.writeProjectDefaultAssignee sites=2 writes=projects

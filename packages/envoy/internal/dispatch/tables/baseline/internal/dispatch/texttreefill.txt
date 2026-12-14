@@ -10,4 +10,4 @@ place func openCursor sites=2 writes=text_tree_rebuild
 place func readCandidates sites=1 writes=
 place func retain sites=1 writes=text_tree_rebuild,text_trees
 place func textColumn sites=1 writes=
-place func textsOfKind sites=7 writes=
+place func textsOfKind sites=8 writes=

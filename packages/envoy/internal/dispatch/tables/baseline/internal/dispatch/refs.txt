@@ -82,7 +82,7 @@ dynamic func messagePrefixCandidates sites=1 writes=
 dynamic func messageShortIDCandidates sites=1 writes=
 dynamic func pendingScope sites=2 writes=
 dynamic func queueSettleSourceOwed sites=1 writes=
-dynamic func queueStamp sites=2 writes=
+dynamic func queueStamp sites=3 writes=
 dynamic func queueWindows sites=1 writes=
 dynamic func readEdgeRows sites=1 writes=
 dynamic func readIssueDescendantRows sites=1 writes=
@@ -261,7 +261,7 @@ place func pendingScope sites=3 writes=
 place func pinnedParentSQL sites=1 writes=
 place func planAskIfOwed sites=1 writes=
 place func queueSettleSourceOwed sites=4 writes=refs_decisions_forms_owed,refs_decisions_forms_seed_owed,refs_forms_owed,refs_grammar_owed,refs_result_forms_owed,refs_store_forms_owed
-place func queueStamp sites=4 writes=
+place func queueStamp sites=5 writes=
 place func queueWindows sites=1 writes=
 place func readBlockStand sites=1 writes=
 place func readEdgeRows sites=1 writes=
