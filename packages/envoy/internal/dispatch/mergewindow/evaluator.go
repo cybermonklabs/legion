@@ -1502,6 +1502,14 @@ func (e *Evaluator) post(p *publication, c change) {
 			}
 			e.mu.Unlock()
 			p.stop(time.Time{})
+		case hasStatus && !c.create && status.Status == 403 && status.Message() == "Invalid app_id":
+			run, readErr := e.GitHub.CheckRun(ctx, p.token, p.owner, p.name, id)
+			appID := e.GitHub.ConfiguredAppID()
+			if readErr == nil && appID > 0 && run.AppID > 0 && run.AppID != appID {
+				if _, deleteErr := lease.Exec(ctx, `delete from merge_window_verdicts where repo = $1 and head_sha = $2 and check_run_id = $3`, repo, c.verdict.Head, id); deleteErr != nil {
+					log.Error("dispatch: merge window: forget a run owned by another App", "error", deleteErr)
+				}
+			}
 		case hasStatus && !c.create && (status.Status == 404 || status.Status == 410):
 			// Only an answer establishing that the target is gone permits a new run.
 			if _, err := lease.Exec(ctx, `delete from merge_window_verdicts where repo = $1 and head_sha = $2`, repo, c.verdict.Head); err != nil {

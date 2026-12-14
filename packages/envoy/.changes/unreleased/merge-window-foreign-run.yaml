@@ -1,0 +1,5 @@
+kind: Fixed
+body: The merge window replaces a check run owned by another GitHub App after GitHub refuses its patch and the owner is confirmed.
+time: 2026-12-14T23:20:12Z
+custom:
+  Issue: INFRA-4192

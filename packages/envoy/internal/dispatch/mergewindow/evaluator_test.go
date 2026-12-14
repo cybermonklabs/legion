@@ -1634,6 +1634,68 @@ func TestSummaryPatchRetriesWithoutNewRun(t *testing.T) {
 	}
 }
 
+func TestARefusedPatchForgetsOnlyAProvenForeignAppRun(t *testing.T) {
+	t.Parallel()
+	const invalidAppID = `{"message":"Invalid app_id"}`
+	for _, row := range []struct {
+		name       string
+		body       string
+		appID      int64
+		readStatus int
+		forget     bool
+	}{
+		{name: "foreign app", body: invalidAppID, appID: 2, forget: true},
+		{name: "same app", body: invalidAppID, appID: 1},
+		{name: "readback fails", body: invalidAppID, appID: 2, readStatus: http.StatusBadGateway},
+		{name: "missing app identity", body: invalidAppID},
+		{name: "unrelated forbidden", body: `{"message":"Resource not accessible by integration"}`, appID: 2},
+		{name: "secondary rate limit", body: `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`, appID: 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			x := newPair(t)
+			h, w := x.h, x.w
+			h.Pass()
+			first := w.require(t, "initial run", create(x.p, "success", freeTitle(1)))[0]
+			h.GitHub.SetRunApp(first.ID, row.appID)
+			h.GitHub.RefuseRunRead(row.readStatus)
+			h.GitHub.RefuseWritesWithBody(http.MethodPatch, http.StatusForbidden, 1, row.body)
+			attempts := h.GitHub.Attempts()
+			h.Issue("ACME-1", "ACME", 3, "M")
+			h.Pass()
+			w.require(t, "refused patch")
+			if h.GitHub.Attempts() != attempts+1 {
+				t.Fatal("the expected patch did not reach GitHub")
+			}
+			if row.body == invalidAppID && h.GitHub.RunReads() == 0 {
+				t.Fatal("the refused run was not read back")
+			}
+			var count int
+			if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_verdicts where repo=$1 and head_sha=$2 and check_run_id=$3`, mergewindowtest.Repo, x.p, first.ID).Scan(&count); err != nil {
+				t.Fatal(err)
+			}
+			if want := 1; row.forget && count != 0 {
+				t.Fatalf("foreign run %d still has a stored row", first.ID)
+			} else if !row.forget && count != want {
+				t.Fatalf("refusal removed run %d's stored row", first.ID)
+			}
+			h.Clock.Advance(time.Minute)
+			h.Pass()
+			if row.forget {
+				got := w.require(t, "foreign run replaced", create(x.p, "success", freeTitle(1)))
+				if got[0].ID == first.ID {
+					t.Fatalf("replacement reused run %d", first.ID)
+				}
+			} else {
+				got := w.require(t, "retained run retried", patch(x.p))
+				if got[0].ID != first.ID {
+					t.Fatalf("patched run %d, want %d", got[0].ID, first.ID)
+				}
+			}
+		})
+	}
+}
+
 func TestPostAttemptsShareInstallationBudget(t *testing.T) {
 	for _, refused := range []bool{false, true} {
 		t.Run(fmt.Sprintf("refused %t", refused), func(t *testing.T) {
