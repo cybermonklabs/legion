@@ -980,8 +980,9 @@ function absorbedLines(
  *  the line of list markers alone that the lift leaves where a lifted item stood is a run too.
  *  Form 3 skips a line that check 2 lets stay absorbed (`absorbedLines`), a run whose topmost line
  *  becomes the empty marker's line, which is form 2's, and one whose topmost line stands right
- *  under that line as the first block of the empty marker's item in `written`, the box's reading
- *  of `plain`: a blank line there would end that item before its blocks. */
+ *  under the marker line of an empty item as the first block of that item in `written`, the box's
+ *  reading of `plain`: the empty marker's item, or any other whose marker line holds nothing past
+ *  its marker. A blank line there would end that item before its blocks (table v41 line 37). */
 function blankForms(
   text: string,
   plain: string,
@@ -1014,13 +1015,19 @@ function blankForms(
   const emptyLine = empty === undefined ? undefined : lineStart(plain, empty);
   const second = emptyLine === undefined ? undefined : blankBefore(plain, tree, emptyLine);
   const emptyItem = written.find((block) => block.kind === "listItem" && block.at === empty);
-  const held =
-    emptyItem === undefined ? undefined : written.find((block) => block.holder === emptyItem);
-  const heldLine = held === undefined ? undefined : lineStart(plain, held.at);
-  const heldUnder =
-    heldLine !== undefined && heldLine > 0 && lineStart(plain, heldLine - 1) === emptyLine
-      ? heldLine
-      : undefined;
+  const firstUnderEmpty = new Set(
+    written.flatMap((item) => {
+      if (item.kind !== "listItem") return [];
+      const first = written.find((block) => block.holder === item);
+      if (first === undefined) return [];
+      const markerLine = lineStart(plain, item.at);
+      const line = lineStart(plain, first.at);
+      if (line === markerLine || lineStart(plain, line - 1) !== markerLine) return [];
+      const end = plain.indexOf("\n", item.at);
+      const bare = /^(?:[-+*]|\d{1,9}[.)])[ \t]*$/.test(plain.slice(item.at, end));
+      return item === emptyItem || bare ? [line] : [];
+    })
+  );
   const absorbed = absorbedLines(text, before, affected, edits);
   const places = [
     emptyPlace,
@@ -1080,7 +1087,7 @@ function blankForms(
     const top = pending.pop();
     if (top === undefined || separated.has(top) || absorbed.has(top)) continue;
     const line = lineStart(plain, place(top));
-    if (line === emptyLine || line === heldUnder) continue;
+    if (line === emptyLine || firstUnderEmpty.has(line)) continue;
     const blank = blankBefore(plain, tree, line);
     if (blank === undefined) continue;
     separated.add(top);

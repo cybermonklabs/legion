@@ -169,6 +169,16 @@ for (const [row, before, after] of [
     "  - 1.\n-\n* a\n    1.\n        -\n      - [ ]\n   - -‸",
     "  - 1.\n-\n* a\n    1.\n        -\n      - [ ]\n\n   -\n   - ‸",
   ],
+  [
+    "markers left under the empty item they stood in",
+    "- A\n   2. \n       - - ‸\n   1. ",
+    "- A\n\n   2. \n       -\n       - ‸\n   1. ",
+  ],
+  [
+    "markers left under an empty item that Dispatch reads as words",
+    "- a\n   1. -\n        - -‸\n2.\n    b\n   a",
+    "- a\n\n   1. -\n        -\n        - ‸\n2.\n    b\n   a",
+  ],
 ] as const) {
   test(`the newline key lifts an empty item with the form both readings read: ${row}`, () => {
     const from = marked(before);
