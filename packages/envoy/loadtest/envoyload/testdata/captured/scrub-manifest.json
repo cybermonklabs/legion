@@ -8739,6 +8739,12 @@
       "sha256": "761dba05f486b28ae47624517539583879074e6b62086abe315ec54ad23d22fa"
     },
     {
+      "path": "reads/013611-cluster-consumer-list-offset-0.json",
+      "mode": "json",
+      "bytes": 330042,
+      "sha256": "45ae0e1266204498fabf0d72a49f0b35ff5ed2422f30fd03f8ab5bc0a9e2eb06"
+    },
+    {
       "path": "storage/get.json",
       "mode": "json",
       "bytes": 1204,
