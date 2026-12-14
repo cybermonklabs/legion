@@ -867,14 +867,13 @@ func TestAClearRefusesAStopItDidNotRead(t *testing.T) {
 // The bucket can be replaced between a reader's read of a stopped record and its read of the
 // stream's identity: for ReadHead, after its record Get but before its STREAM.INFO; for
 // CarriesHead, which reads the stream's identity first, after that STREAM.INFO but before its
-// leader read of the record. A stop must not be labelled with a stream it was not read in: its
-// generation and three stop values can all repeat there. The new record's overflow flag makes a
-// fresh read distinguishable from the old record without changing any of the clear's guard values.
+// leader read of the record. An old record may keep the old stream as its fence, which the clear
+// refuses; it must never be labelled with the new stream, since its generation and three stop
+// values can all repeat there. The new record's overflow flag makes a fresh read distinguishable
+// from the old record without changing any of the clear's guard values.
 func TestCarriesHeadDoesNotPairAnOldStopWithARecreatedStream(t *testing.T) {
 	for _, reader := range []struct {
 		name string
-		// wrap is the legacy handle the reader reads through, which runs replace once, at the
-		// point of its read the row names.
 		wrap func(base bus.KeyValue, replace func(key string)) natsgo.KeyValue
 		read func(w *Writer) (Carriage, error)
 	}{
