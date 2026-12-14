@@ -184,6 +184,8 @@ for the same reason and `skipped` in the three of the jobs the lane does not run
 `continue-on-error` and 7 minutes ([the merge job's budget](#the-merge-jobs-measured-steps-and-its-budget)),
 and posts no ci-ok report: a failure of it is the red check `dispatch-browser-pr / merge-references`
 and nothing a verdict reads.
+Reading one passes `--references` to .github/scripts/dispatch-browser-reading-rows.sh, so it expects blobs and row counts only from the non-skipped shard legs.
+The caller's embedder job runs no reference rows and owes no reference blob, even when its normal lane run succeeded.
 
 ## Why GOPROXY falls through to direct
 
@@ -1906,6 +1908,9 @@ inside its 120 s allowance), bringing the steps without a budget from 297 s to 3
 browser step, those steps, the Postgres image pull and both downloads sum to
 360 + 333 + 120 + 240 = 1,053 s, or 17 min 33 s.
 The browser step's bound is 6 minutes, and with the two Bazel steps, the API types' generation and the blob upload ([its section](#visual-blobs)) the job's sum is 1,104 s, 204 s above its ceiling of 15: [the section on the Bazel steps](#bazel-budgets).
+Main's two full-lane runs after the move to Bazel targets measured that step at 132 s and 159 s (runs 49077581312 and 49075362876), under the 298 s the bound derives from, so the bound stays.
+A step cut at it is read before the bound moves: a section locator that names no element waits out its own 15 s on each of its four shots (desktop and phone, light and dark), 60 s that no slower runner explains, so such a locator is fixed and the bound kept.
+The Issue page's requirements section is located by its region name, `Requirements empty state` (`packages/dispatch/e2e/visual-sections.ts`), for that reason.
 
 ## Visual cache
 

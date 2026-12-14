@@ -6,7 +6,7 @@
 # Who runs it, and what it takes:
 #
 #   GH_TOKEN=<token> .github/scripts/dispatch-browser-reading-rows.sh <download conclusion> \
-#     <selection conclusion> <job>
+#     <selection conclusion> <job> [--references]
 #
 # <download conclusion> is what the step "Download every leg's blob report" concluded, the merge
 # job's `${{ steps.download-blobs.conclusion }}`. <selection conclusion> is what the step "Take
@@ -14,6 +14,7 @@
 # That second step writes the directory this reading reads; why this reading takes both is said
 # where it reads them, below. <job> is the id of the job that calls the workflow, the merge job's
 # `${{ inputs.job }}`, which the read of this run's jobs keeps to the jobs named under it.
+# --references keeps the owed blobs to shard legs, since no other job runs the reference rows.
 # GH_TOKEN is the run's own `${{ github.token }}`, which the step's `env:` gives this script for
 # the read of this run's jobs. It is never an argument: an argument is on the process's command
 # line, which every process of the runner can read in /proc while the step runs.
@@ -46,11 +47,15 @@ usage() {
     "blob selection's conclusion and the id of the job that calls dispatch-browser.yaml, with" \
     "the run's token in GH_TOKEN: GH_TOKEN=<token>" \
     ".github/scripts/dispatch-browser-reading-rows.sh <download conclusion>" \
-    "<selection conclusion> <job>. It was given: $*"
+    "<selection conclusion> <job> [--references]. It was given: $*"
   exit 1
 }
 
-[ "$#" -eq 3 ] && [ -n "$3" ] || usage "$@"
+case "$#:${4:-}" in
+  3: | 4:--references) ;;
+  *) usage "$@" ;;
+esac
+[ -n "$3" ] || usage "$@"
 
 blobs="$RUNNER_TEMP/selected-blobs/blob-report"
 counts="$RUNNER_TEMP/selected-blobs/rows"
@@ -133,18 +138,20 @@ how_ended() {
 # The script retries the read through .github/scripts/gh-read.sh's ladder and, when
 # that is spent, names the endpoint, the status and the attempt and says it is a
 # failed read rather than a failed row, which is why this step no longer carries a
-# `|| { echo …; exit 1; }` block of its own. It still reads with `--paginate --slurp`
-# and runs the filter as a second `jq`, gh refusing `--slurp` beside `--jq`; the
-# script's head says the rest.
+# `|| { echo …; exit 1; }` block of its own.
+# The script keeps answered pages across attempts and joins them into the array its jq filter
+# reads; its head explains the page and attempt bounds.
 .github/scripts/dispatch-browser-run-reads.sh jobs "$jobs" "$caller"
 # The legs this lane owed, read from those jobs rather than written out a second time
 # here. A leg skipped by its job's `if:` owes nothing: alone, multiprocess and visual on the
 # pull-request lane. A leg that failed before it could upload is in the list and still owes its
-# blob.
+# blob. The reference rows run only on shards, even when the same caller also ran embedder.
 # A read that fails leaves the list empty, and the check below says so: `|| true` keeps
 # pipefail and `set -e` from ending the script on jq's status first.
-legs=$(jq -r '.[] | select(.leg != null and .conclusion != "skipped") | .leg' "$jobs" |
-  sort) || true
+legs=$(jq -r --arg selection "${4:-}" '.[]
+  | select(.leg != null and .conclusion != "skipped")
+  | select($selection != "--references" or (.leg | startswith("shard-")))
+  | .leg' "$jobs" | sort) || true
 if [ -z "$legs" ]; then
   echo "::error::this run's jobs hold no leg that owes a blob report, so there is nothing to" \
     "hold the merged report against"

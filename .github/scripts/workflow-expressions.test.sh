@@ -713,13 +713,19 @@ class BrowserProducerAdmission(unittest.TestCase):
     def context(self, lane, unit=None, *, direct=False):
         caller = "dispatch-browser-pr" if lane == "pull-request" else "dispatch-browser"
         units = {caller: {unit: [1]}} if unit else {}
-        return {
+        context = {
             "github": {"event_name": "pull_request" if lane == "pull-request" else "merge_group"},
             "inputs": {"job": caller, "lane": lane,
                        "ci-ok-changes": "" if direct else json.dumps({"result": "success", "outputs": {"bazel_units": json.dumps(units)}})},
             "needs": {name: {"result": "success", "outputs": {}} for name in self.document["jobs"]},
             "steps": Succeeded(),
         }
+        # An unselected producer reports skipped, not success, in the merge job's needs.
+        for name, job in self.document["jobs"].items():
+            if name not in ("merge", "merge-references"):
+                context["needs"][name]["result"] = (
+                    "success" if runs(job, Evaluator(context), f"browser producer {name}") else "skipped")
+        return context
 
     def admitted(self, document, context):
         return {name for name, job in document["jobs"].items()
@@ -729,14 +735,14 @@ class BrowserProducerAdmission(unittest.TestCase):
         for lane, unit, expected in (
             ("pull-request", None, set()),
             ("pull-request", "ask-card", {"dashboard", "ask-card"}),
-            ("pull-request", "embedder", {"dashboard", "embedder"}),
+            ("pull-request", "embedder", {"dashboard", "embedder", "merge"}),
             ("pull-request", "shard", {"binaries", "dashboard", "shard", "merge"}),
             ("pull-request", "references", {"binaries", "dashboard", "shard", "merge-references"}),
-            ("full", "visual", {"dashboard", "visual"}),
-            ("full", "multiprocess", {"dashboard", "multiprocess"}),
+            ("full", "visual", {"dashboard", "visual", "merge"}),
+            ("full", "multiprocess", {"dashboard", "multiprocess", "merge"}),
             ("full", "alone", {"binaries", "dashboard", "alone", "merge"}),
             ("full", "shard", {"binaries", "dashboard", "shard", "merge"}),
-            ("full", "embedder", {"dashboard", "embedder"}),
+            ("full", "embedder", {"dashboard", "embedder", "merge"}),
             ("full", "references", set()),
             ("full", "ask-card", set()),
             ("pull-request", "alone", set()),
@@ -748,6 +754,16 @@ class BrowserProducerAdmission(unittest.TestCase):
             ("full", {"binaries", "dashboard", "shard", "alone", "multiprocess", "embedder", "visual", "merge"}),
         ):
             self.assertEqual(self.admitted(self.document, self.context(lane, direct=True)), expected)
+
+    def test_merge_reads_each_blob_producer_even_after_failure(self):
+        merge = self.document["jobs"]["merge"]
+        for unit in ("shard", "alone", "multiprocess", "embedder", "visual"):
+            for result in ("success", "failure", "cancelled", "skipped"):
+                with self.subTest(unit=unit, result=result):
+                    context = self.context("full", unit)
+                    context["needs"][unit]["result"] = result
+                    self.assertEqual(runs(merge, Evaluator(context), "browser merge"), result != "skipped")
+                    self.assertFalse(runs(merge, Evaluator(context, cancelled=True), "cancelled browser merge"))
 
     def test_references_keep_their_step_but_not_normal_shard_artifacts(self):
         steps = self.document["jobs"]["shard"]["steps"]
@@ -785,6 +801,14 @@ class BrowserProducerAdmission(unittest.TestCase):
         refs = self.context("pull-request", "references")
         self.assertNotIn("merge", self.admitted(self.document, refs))
         self.assertIn("merge", self.admitted(no_selection, refs))
+        no_embedder = yaml.safe_load(self.path.read_text())
+        gate = no_embedder["jobs"]["merge"]["if"]
+        old = " || needs.embedder.result != 'skipped'"
+        self.assertEqual(gate.count(old), 1)
+        no_embedder["jobs"]["merge"]["if"] = gate.replace(old, "")
+        embedder = self.context("pull-request", "embedder")
+        self.assertIn("merge", self.admitted(self.document, embedder))
+        self.assertNotIn("merge", self.admitted(no_embedder, embedder))
 
 
 unittest.main(argv=[sys.argv[0]], verbosity=2)

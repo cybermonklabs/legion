@@ -28,6 +28,7 @@
 # this directory writes it, with each `${{ steps.<id>.conclusion }}` replaced by the case's
 # conclusion and `${{ inputs.job }}` by the case's caller. So a workflow that passes the script
 # the wrong conclusion or no caller fails here too.
+# The references case runs merge-references' call of it, which adds `--references`.
 #
 # NO CASE REACHES THE NETWORK OR PLAYWRIGHT: each one is directories, files and the script.
 #
@@ -48,8 +49,8 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# Every `run:` line of the workflow that calls the script (merge and merge-references): both must
-# match, so neither job's call can drift from what the cases below drive.
+# The two `run:` lines of the workflow that call the script, merge's and then merge-references'.
+# They must differ by `--references` alone, so neither call can drift from what the cases drive.
 mapfile -t step_runs < <(
   grep -E '^ +run: \.github/scripts/dispatch-browser-reading-rows\.sh( |$)' "$workflow" |
     sed -E 's/^ +run: //'
@@ -59,12 +60,11 @@ if [ "${#step_runs[@]}" -ne 2 ]; then
   exit 1
 fi
 step_run=${step_runs[0]}
-for other in "${step_runs[@]:1}"; do
-  if [ "$other" != "$step_run" ]; then
-    echo "dispatch-browser-reading-rows.test.sh: $workflow calls dispatch-browser-reading-rows.sh two ways: '$step_run' vs '$other'" >&2
-    exit 1
-  fi
-done
+reference_step_run=${step_runs[1]}
+if [ "$reference_step_run" != "$step_run --references" ]; then
+  echo "dispatch-browser-reading-rows.test.sh: merge-references must call dispatch-browser-reading-rows.sh as the merge job does, with --references added: '$reference_step_run' vs '$step_run'" >&2
+  exit 1
+fi
 
 # The id of the job that calls dispatch-browser.yaml, which the merge job's call passes as
 # `${{ inputs.job }}`: ci.yaml's full lane, dispatch-browser, unless a case says otherwise.
@@ -162,6 +162,7 @@ two_callers() {
 # survive the call.
 run_rows() {
   local cmd=$step_run
+  if [ "${reading_job:-merge}" = merge-references ]; then cmd=$reference_step_run; fi
   cmd=${cmd//'${{ steps.download-blobs.conclusion }}'/$2}
   cmd=${cmd//'${{ steps.select-blobs.conclusion }}'/$3}
   cmd=${cmd//'${{ inputs.job }}'/$caller}
@@ -488,6 +489,32 @@ report_job "$root" "$caller" multiprocess skipped
 run_rows "$root" success success
 check "passes with no visual or multiprocess blob" "$(is "$status" 0)"
 check "neither skipped job is in the leg table" "$(is "$(table_rows "$root" '^| \(visual\|multiprocess\) |')" 0)"
+
+echo "case: the references merge expects shards, not the pull-request lane's embedder"
+reading_job=merge-references
+root=$(fixture references-with-embedder)
+two_callers "$root"
+report_job "$root" "$caller" embedder success
+for each in 1 2 3 4; do leg "$root" "shard-$each" 30; done
+merged "$root" 120 0 0 0
+run_rows "$root" success success
+check "passes without an embedder reference blob" "$(is "$status" 0)"
+check "prints no error" "$(is "$(errors)" 0)"
+check "counts only reference shard rows" \
+  "$(contains "$(notice_line)" 'holds 120 rows, against 120 printed by the legs (shard-1 30, shard-2 30, shard-3 30, shard-4 30)$')"
+check "does not expect the embedder's blob or count" \
+  "$(is "$(table_rows "$root" '^| embedder |')" 0)"
+rm "$root/temp/selected-blobs/blob-report/report-shard-3.zip"
+run_rows "$root" success success
+check "still fails when a reference shard blob is missing" "$(is "$status" 1)"
+check "names only the missing reference shard" \
+  "$(contains "$(error_line)" 'no blob report arrived from: shard-3;')"
+leg "$root" shard-3 30
+reading_job=merge
+run_rows "$root" success success
+check "the normal merge still expects the embedder blob from these same jobs" "$(is "$status" 1)"
+check "names the missing normal embedder blob" \
+  "$(contains "$(error_line)" 'no blob report arrived from: embedder;')"
 caller=dispatch-browser
 
 echo "case: every owed blob arrived and the merge dropped rows"
@@ -667,7 +694,7 @@ status=$?
 set -e
 check "fails the step" "$(is "$status" 1)"
 check "naming both conclusions and the caller it takes" \
-  "$(contains "$out" '<download conclusion> <selection conclusion> <job>. It was given: success$')"
+  "$(contains "$out" '<download conclusion> <selection conclusion> <job> \[--references\]. It was given: success$')"
 
 echo "case: the script given both conclusions and no caller"
 root=$(fixture no-caller)
@@ -679,7 +706,19 @@ status=$?
 set -e
 check "fails the step" "$(is "$status" 1)"
 check "naming what it takes and what it was given" \
-  "$(contains "$out" '<selection conclusion> <job>. It was given: success success$')"
+  "$(contains "$out" '<selection conclusion> <job> \[--references\]. It was given: success success$')"
 check "and reads no jobs" "$(is "$(run_reads_calls "$root")" "")"
+
+echo "case: an unknown blob selection cannot hide an owed leg"
+root=$(fixture unknown-selection)
+set +e
+out=$(cd "$root" && env RUNNER_TEMP="$root/temp" GITHUB_STEP_SUMMARY="$root/summary.md" GH_TOKEN=t \
+  GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 GITHUB_RUN_ATTEMPT=1 \
+  .github/scripts/dispatch-browser-reading-rows.sh success success dispatch-browser --unknown 2>&1)
+status=$?
+set -e
+check "refuses the unknown selection" "$(is "$status" 1)"
+check "prints the supported selection" "$(contains "$out" '\[--references\]')"
+check "reads no jobs" "$(is "$(run_reads_calls "$root")" "")"
 
 summary "dispatch-browser-reading-rows.sh names what its inputs did"

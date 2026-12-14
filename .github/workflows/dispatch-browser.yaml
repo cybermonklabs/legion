@@ -1135,7 +1135,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           STEP_TIMEOUT_MINUTES: 4 # this step's timeout-minutes, for gh-read.sh's wait
-        run: .github/scripts/dispatch-browser-reading-rows.sh "${{ steps.download-blobs.conclusion }}" "${{ steps.select-blobs.conclusion }}" "${{ inputs.job }}"
+        run: .github/scripts/dispatch-browser-reading-rows.sh "${{ steps.download-blobs.conclusion }}" "${{ steps.select-blobs.conclusion }}" "${{ inputs.job }}" --references
       - name: Reading two, the flake rate of the reference rows
         if: always()
         run: .github/scripts/dispatch-browser-reading-flake-rate.sh
