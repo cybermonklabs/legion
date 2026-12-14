@@ -18,9 +18,11 @@ import (
 )
 
 // The reads at a cut each have an index of their own on events (decision 15 of the plan, each
-// measured on a copy of production's event log): the issue listing reads each
-// issue's newest state through events_issue_state, its claim through events_issue_claim and when
-// it last changed through events_issue_activity; the asks read each ask's newest state through
+// measured on a copy of production's event log) or on their typed history: the issue listing reads
+// each issue's newest state through issues_history_state, its claim through issues_history_claim
+// and when it last changed through issues_history_activity, and an issue's links, external links
+// and components read its newest state through their own history's state index; the asks read
+// each ask's newest state through
 // events_ask_state and its follows through events_ask_follower; the comments and the messages
 // read their own events through events_comment_state and events_message_state; the documents read
 // their renames through artifacts_history_renamed and their deleted marks through
@@ -63,7 +65,7 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 				where ($1 = '' or i.project_key = $1) and (not $2::boolean or i.closed_at is null)
 				order by i.rank asc, i.created_at asc, i.key asc`,
 			arguments: []any{"IDX", false},
-			index:     "events_issue_state",
+			index:     "issues_history_state",
 		},
 		{
 			// Every open ask of every project, as the inbox and the open asks read them.
@@ -75,13 +77,31 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			name:      "the claim of each issue",
 			statement: `select i.key, i.claimed_by from issues i where ($1 = '' or i.project_key = $1) order by i.key`,
 			arguments: []any{"IDX"},
-			index:     "events_issue_claim",
+			index:     "issues_history_claim",
 		},
 		{
 			name:      "when each issue last changed",
 			statement: `select i.key, i.updated_at from issues i where ($1 = '' or i.project_key = $1) order by i.key`,
 			arguments: []any{"IDX"},
-			index:     "events_issue_activity",
+			index:     "issues_history_activity",
+		},
+		{
+			name:      "the links of an issue",
+			statement: `select l.target_key, l.created_at from issue_links l where l.issue_key = $1`,
+			arguments: []any{"IDX-10"},
+			index:     "issue_links_history_state",
+		},
+		{
+			name:      "the external links of an issue",
+			statement: `select x.url, x.kind from issue_external_links x where x.issue_key = $1`,
+			arguments: []any{"IDX-10"},
+			index:     "issue_external_links_history_state",
+		},
+		{
+			name:      "the component attachment of an issue",
+			statement: `select c.mode, c.reason, c.updated_at from issue_components c where c.issue_key = $1`,
+			arguments: []any{"IDX-10"},
+			index:     "issue_components_history_state",
 		},
 		{
 			name:      "the comments of an issue",
@@ -646,7 +666,6 @@ func TestEachEventIndexNamesTheTypesItsShadowReads(t *testing.T) {
 		name  string
 		types []string
 	}{
-		{"events_issue_claim", asof.IssueClaimTypes()},
 		{"events_issue_state", asof.IssueStateTypes()},
 		{"events_issue_parent", asof.IssueStateTypes()},
 		{"events_issue_blocked_by", asof.IssueStateTypes()},
@@ -804,7 +823,8 @@ func seedIndexedReads(t *testing.T, w world) {
 	seedLongHistory(t, w)
 	w.exec(`update issues set last_seq = (select max(e.seq) from events e where e.issue_key = issues.key)`)
 	w.exec(`update artifacts set last_seq = (select max(e.seq) from events e where e.artifact_id = artifacts.id) where issue_key is null`)
-	w.exec(`vacuum analyze events, issues, asks, comments, messages, artifacts, artifact_retirements, artifacts_history`)
+	w.exec(`vacuum analyze events, issues, asks, comments, messages, artifacts, artifact_retirements, artifacts_history,
+		issues_history, issue_links_history, issue_external_links_history, issue_components_history`)
 }
 
 // seedLongHistory writes two documents whose owner's first events are a creation and the

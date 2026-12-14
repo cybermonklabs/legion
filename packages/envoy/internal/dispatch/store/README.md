@@ -97,7 +97,7 @@ Under a context that carries a cut the decorator binds each statement before it 
 PostgreSQL resolves the table's name to that member before the table, so the statement reads the table as it stood at the cut.
 So a read at a cut runs the filters, the joins, the order and the pages of the read at the present.
 A shadow answers the columns of its table at the cut (`asof.ShadowedTables`, `TestEveryShadowAnswersEveryColumnOfItsTable`).
-It reads `events`, the append-only tables, `post_body_history`, `schema_migrations`, `artifacts_history`, and the present rows of `issues`, `issue_links`, `issue_components`, `priority_tuples`, `projects`, `project_rank_orders`, `asks`, `comments`, `messages`, `comment_deliveries`, `message_deliveries` and `artifacts`.
+It reads `events`, the append-only tables, `post_body_history`, `schema_migrations`, `artifacts_history`, `issues_history`, `issue_links_history`, `issue_external_links_history`, `issue_components_history`, and the present rows of `issues`, `issue_links`, `issue_components`, `priority_tuples`, `projects`, `project_rank_orders`, `asks`, `comments`, `messages`, `comment_deliveries`, `message_deliveries` and `artifacts`.
 It keeps a present row only where the row existed at the cut, and takes the row's values at the cut from the events where they record them, or from their typed history.
 The cut is a `timestamptz` literal in each shadow, written from the parsed time and never from the text of a request.
 Each base table in a shadow is named with the schema `public`, so no shadow reads another shadow.
@@ -132,6 +132,14 @@ Its function writes `artifacts_history` alone; `20261214100212` fills earlier ev
 The reader still reads present documents and their retirement marks: a removed document is absent at every cut, and the role stays null after its first retirement even if a rollback restored it.
 The frozen-oracle tests in `asof/history*_test.go` compare every column at the event and row-time boundaries, across writes before, after and around the trigger and fill.
 
+The `issues`, `issue_links`, `issue_external_links` and `issue_components` shadows read `issues_history`, `issue_links_history`, `issue_external_links_history` and `issue_components_history`, not `events`.
+Migrations `20261214100001` to `20261214100004` create those tables and their indexes, each with one unique `event_id` and no foreign key.
+Migrations `20261214100101` to `20261214100104` install their immediate `AFTER INSERT` triggers on `events`, and `20261214100201` to `20261214100204` fill earlier events under the same type lists and owner predicate, keeping rows the triggers already wrote.
+Each function writes its own history table alone, and each selects the events of an issue (`issue_key is not null`).
+The `issues` type list is every type of `contracts.DispatchEventTypes`: its `updated_at` and `last_seq` read every event of the issue, and a row of a type whose payload it reads nothing of holds the event's id, seq, time, type and issue alone.
+The other three type lists are `asof.IssueStateTypes`, and each of their rows stands for one whole-issue event: `issue_links_history` keeps its `blocked_by` targets, and `issue_external_links_history` each link's url and kind, as arrays the shadows expand, and `issue_components_history` keeps the attachment's mode, reason and `inherited_from`, and no member.
+The readers still read the present rows of `issues`, `issue_links` and `issue_components` where the payload shadows read them, and no row of `issue_external_links`.
+
 
 **Each purpose pool is declared by the package that uses it.**
 A purpose pool is a pool of its own beside the shared pool, for work that must not wait for the shared pool's connections, or must not hold one of them for long.
@@ -158,14 +166,15 @@ The predicate of each partial index that serves a shadow matches the shadow's li
 A build that fails leaves an invalid index, which the planner does not use, and the next boot drops it and builds it again.
 Reads at a cut stay correct until then, and slower.
 
-- `20261120004315_events_issue_state`, `(issue_key, seq desc) include (created_at)` over `asof.IssueStateTypes`: the newest state of each issue at the cut (the `issues` shadow).
+- `20261120004315_events_issue_state`, `(issue_key, seq desc) include (created_at)` over `asof.IssueStateTypes`: whether an issue has a whole-issue event at or before the cut (`asof.IssueAtCut`).
+  The issue shadows read each issue's newest state at the cut through their histories' state indexes instead.
 
 - `20261205233000_events_issue_parent`, `((payload->>'parent'), created_at)` over `asof.IssueStateTypes`, where the payload names a parent: the issues whose state events at or before the cut name a parent (`asof.IssuesNamingParent`), which `api`'s children read (`issueChildrenStatementAtCut`) and the children count of the issue's own row (`issueProgressLateralAtCut`) take before they build any issue's state.
-  The `issues` shadow takes `parent_key` from a payload, so PostgreSQL pushes no filter on it into the shadow, and without these candidates such a read builds the state of every issue.
+  The `issues` shadow takes `parent_key` from `issues_history`, which copies it from a payload, so PostgreSQL pushes no filter on it into the shadow, and without these candidates such a read builds the state of every issue.
   Its predicate also holds `payload->>'parent' is not null`, which the read's `=` on the same expression proves, and which keeps the events of every root issue out of the index.
 
 - `20261205233001_events_issue_blocked_by`, GIN on `((payload->'blocked_by') jsonb_path_ops)` with `fastupdate` off, over `asof.IssueStateTypes` and nothing else: the issues whose state events name a target in `blocked_by` (`asof.IssuesNamingBlocker`), which `api`'s read of the issues an issue blocks (`issueBlocksStatementAtCut`) takes before it builds any issue's state.
-  The `issue_links` shadow takes `target_key` from a payload, so no filter on it reaches the shadow either.
+  The `issue_links` shadow takes `target_key` from the targets `issue_links_history` copies from a payload, so no filter on it reaches the shadow either.
   The read's type test proves the predicate, so the read tests the payload by its containment test alone, and the bitmap heap scan's recheck of each match reads the payload once; a clause on the payload in the predicate, which the read would have to repeat, is rechecked too, and two such clauses read a payload out of its row three times for each match (the migration's comment gives the measurement).
   The predicate keeps no event out for its payload, so each state event whose `blocked_by` is JSON null or `[]` adds one entry, under a key no read of a target uses.
   A GIN index has no order by time, so the read takes every state event that names the target and drops those after the cut by `created_at`.
@@ -175,10 +184,12 @@ Reads at a cut stay correct until then, and slower.
 
 - `20261120004317_events_created_at`, `(created_at, id)`: the largest id of the events at the cut, at which a page of `GET /api/v1/events/log` at the cut ends (`asof.NewestEventIDStatement`).
 
-- `20261120140001_events_issue_claim`, `(issue_key, seq desc) include (created_at)` over `asof.IssueClaimTypes`: the claim of an issue at the cut (the `issues` shadow).
+- `20261120140001_events_issue_claim`, `(issue_key, seq desc) include (created_at)` over `issue.claimed` and `issue.released`, serves no read in this build.
+  The `issues` shadow now reads the claim of an issue at the cut through `issues_history_claim`; the old index stays for the preceding build during a rolling release.
 
-- `20261120140002_events_issue_activity`, `(issue_key, created_at) include (seq)` over each type but `asof.IssueStateTypes`, of the events that name an issue: the `updated_at` and the `last_seq` of an issue at the cut (the `issues` shadow).
-  Its predicate also holds `issue_key is not null`, which the shadow's `e.issue_key = i.key` implies and a read with no condition on an issue's key does not, so a present read that names an event type but no issue cannot read the whole index (the migration's comment says how one did).
+- `20261120140002_events_issue_activity`, `(issue_key, created_at) include (seq)` over each type but `asof.IssueStateTypes`, of the events that name an issue, serves no read of the `issues` shadow in this build.
+  The shadow now reads the `updated_at` and the `last_seq` of an issue at the cut through `issues_history_activity`; the old index stays for the preceding build during a rolling release.
+  Its predicate also holds `issue_key is not null`, which a read by an issue's key implies and a read with no condition on an issue's key does not, so a present read that names an event type but no issue cannot read the whole index (the migration's comment says how one did).
 
 - `20261120140003_events_comment_state`, `((payload->>'id'), id desc) include (created_at)` over `asof.CommentStateTypes`: the events of a comment at or before the cut and its first edit or delete after it (the `comments` shadow), and the creating event of an ask's reply (the `asks` and `ask_followers` shadows).
 
