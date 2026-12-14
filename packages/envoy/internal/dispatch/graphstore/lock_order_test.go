@@ -84,7 +84,7 @@ var nodePairs = []nodePair{
 func TestEveryStoreWriteTakesOneLockOrder(t *testing.T) {
 	ctx := context.Background()
 	requireTheWrittenLockOrder(t)
-	fixture := newLockOrderFixture(t)
+	fixture := newLockOrderFixture(t, storetest.Open(t))
 
 	for _, pair := range nodePairs {
 		t.Run("two writes over "+pair.name+" in opposite orders both commit", func(t *testing.T) {
@@ -109,6 +109,72 @@ func TestEveryStoreWriteTakesOneLockOrder(t *testing.T) {
 	storetest.RequireNoMarkedCause(t, fixture.database, "every write the lock order test committed")
 }
 
+func TestNodeUpsertsUseCOrderForNonBytewiseIDs(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := storetest.Open(t)
+	var icu bool
+	if err := database.Pool.QueryRow(ctx, `select exists (select 1 from pg_collation where collprovider = 'i')`).Scan(&icu); err != nil {
+		t.Fatal(err)
+	}
+	if !icu {
+		t.Skip("this collation witness requires PostgreSQL built with ICU")
+	}
+	if _, err := database.Pool.Exec(ctx, `create collation node_order_icu (provider = icu, locale = 'en-US-u-ka-shifted')`); err != nil {
+		t.Fatal(err)
+	}
+	fixture := newLockOrderFixture(t, database)
+	// A default that weighs punctuation after letters reverses this pair. The node writers
+	// must agree with the cross-role merge's C order, not inherit that default.
+	var byteOrder, icuOrder bool
+	if err := fixture.database.Pool.QueryRow(ctx, `
+		select $1::text collate "C" < $2::text collate "C",
+		       $1::text collate node_order_icu < $2::text collate node_order_icu`,
+		"GRAPH/plan#ci-fixes", "GRAPH/plan#cicd").Scan(&byteOrder, &icuOrder); err != nil {
+		t.Fatal(err)
+	}
+	if !byteOrder || icuOrder {
+		t.Fatalf("the witness orders ci-fixes before cicd under C = %t and ICU = %t, want true and false", byteOrder, icuOrder)
+	}
+	for writerIndex, writer := range storeWriters {
+		for _, reversed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/reversed_%t", writer.name, reversed), func(t *testing.T) {
+				pair := nodePair{
+					name:  "the C and ICU witness",
+					lower: lockOrderNode("block", fmt.Sprintf("GRAPH/plan#ci-fixes-%d-%t", writerIndex, reversed)),
+					upper: lockOrderNode("block", fmt.Sprintf("GRAPH/plan#cicd-%d-%t", writerIndex, reversed)),
+				}
+				lower, releaseLower := beginHolder(t, ctx, fixture.database)
+				insertNodeRow(t, ctx, lower, pair.lower)
+				upper, releaseUpper := beginHolder(t, ctx, fixture.database)
+				insertNodeRow(t, ctx, upper, pair.upper)
+				conn, err := fixture.database.Pool.Acquire(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				nodes := []Node{pair.lower, pair.upper}
+				if reversed {
+					slices.Reverse(nodes)
+				}
+				done := make(chan error, 1)
+				go func() {
+					defer conn.Release()
+					done <- writer.write(ctx, conn, nodes, nil)
+				}()
+				behindLower, behindUpper := waitForTheHolderItWaitsOn(t, ctx, lower, upper, conn, done, writer.name)
+				if !behindLower || behindUpper {
+					t.Errorf("%s first waits on ci-fixes = %t and cicd = %t, want the C order rather than the witnessed ICU order",
+						writer.name, behindLower, behindUpper)
+				}
+				releaseLower()
+				requireQueued(t, upper, conn, done, writer.name+" after the C-first node is released")
+				releaseUpper()
+				requireCommitted(t, done, writer.name+" over the C and ICU witness")
+			})
+		}
+	}
+}
+
 // --- the fixture ------------------------------------------------------------------------
 
 // lockOrderFixture is the project, issue, comment and nodes every part of this test writes
@@ -119,10 +185,9 @@ type lockOrderFixture struct {
 	comment  string
 }
 
-func newLockOrderFixture(t *testing.T) *lockOrderFixture {
+func newLockOrderFixture(t *testing.T, database *store.Store) *lockOrderFixture {
 	t.Helper()
 	ctx := context.Background()
-	database := storetest.Open(t)
 	fixture := &lockOrderFixture{database: database, broker: events.NewBroker()}
 	actor := `{"kind":"user","id":"alice"}`
 	// Every project names a default assignee (migration 20261111210103). The column is a

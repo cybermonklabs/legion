@@ -1908,6 +1908,7 @@ go_test(
         "thread_pages_test.go",
         "thread_read_project_lock_test.go",
         "tree_depth_test.go",
+        "typed_author_lock_order_test.go",
         "typed_block_trees_test.go",
         "typed_nodes_catch_up_test.go",
         "types_creatable_test.go",

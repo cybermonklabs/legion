@@ -55,7 +55,7 @@ func FillScopes(ctx context.Context, tx pgx.Tx, scopes []Scope) (int64, error) {
 		b.Queue("lock the nodes whose scope the write fills", `
 			select 1 from graph_nodes held
 			join unnest($1::text[], $2::text[]) as named(kind, id) on named.kind = held.kind and named.id = held.id
-			order by held.kind, held.id
+			order by held.kind collate "C", held.id collate "C"
 			for no key update of held
 		`, kinds, ids)
 		b.Queue("fill the scope of graph nodes", `

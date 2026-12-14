@@ -388,11 +388,12 @@ func PlanUncaused(nodes []Node, stated []Tuple) Uncaused {
 // QueueNodes queues the node write of write (PlanUncaused) on b: every node now, at the sentinel,
 // each it makes or moves left marked for the append QueueCaused queues. It appends nothing. The
 // node of the party the write is made in the name of (UncausedTuple.ToActor, MarkActorNode,
-// actorNodes) is written as the owner (store.QueueAsOwner), by a node write of its own after the
-// rest under the same mark, each taking its rows in ascending (kind, id). An actor's nodes are a
-// person's or a session's; the ask and block nodes the author facts accompany sort before those.
-// On a batch built for a viewer that reads every row (store.WriteBatch's ReadsEveryRow), that node
-// is written in the one node write of the rest (actorNodes), which takes its rows in that order.
+// actorNodes) is written as the owner (store.QueueAsOwner), and every other node under the request
+// role. Consecutive runs of those roles follow one ascending (kind, id) order across the whole
+// write: sorting each role separately and writing one before the other can deadlock when two
+// writes put the same people in opposite roles. SQL uses C collation so its row order agrees with
+// Go's byte order even in a database whose default collation is ICU. A write with only one role,
+// including a batch whose viewer reads every row, keeps one node write and needs no Go sort.
 // The nodes, and the tuples read for a base attribute the writer states itself, are read when the
 // write phase sends the statements, so the writer does not change them after this call, and a
 // node that cannot be encoded fails Send rather than this call, which answers nothing
@@ -410,12 +411,40 @@ func QueueNodes(b *store.WriteBatch, write Uncaused) {
 	}
 	tuple := func(index int) Tuple { return write.Tuples[index].Tuple }
 	nodes, actors := actorNodes(b, write)
-	queueNodes(b, nodes, write.mark, len(write.Tuples), tuple)
-	if len(actors) > 0 {
-		store.QueueAsOwner(b, func(b *store.WriteBatch) {
-			queueNodes(b, actors, write.mark, len(write.Tuples), tuple)
-		})
+	if len(nodes) > 0 && len(actors) > 0 {
+		slices.SortFunc(nodes, compareNodeOrder)
+		slices.SortFunc(actors, compareNodeOrder)
 	}
+	for len(nodes) > 0 || len(actors) > 0 {
+		owner := len(nodes) == 0 || len(actors) > 0 && compareNodeOrder(actors[0], nodes[0]) < 0
+		run, next := nodes, actors
+		if owner {
+			run, next = actors, nodes
+		}
+		end := len(run)
+		if len(next) > 0 {
+			end = 0
+			for end < len(run) && compareNodeOrder(run[end], next[0]) <= 0 {
+				end++
+			}
+		}
+		if owner {
+			store.QueueAsOwner(b, func(b *store.WriteBatch) {
+				queueNodes(b, run[:end], write.mark, len(write.Tuples), tuple)
+			})
+			actors = actors[end:]
+		} else {
+			queueNodes(b, run[:end], write.mark, len(write.Tuples), tuple)
+			nodes = nodes[end:]
+		}
+	}
+}
+
+func compareNodeOrder(left, right Node) int {
+	if kind := strings.Compare(left.Kind, right.Kind); kind != 0 {
+		return kind
+	}
+	return strings.Compare(left.ID, right.ID)
 }
 
 // heldTuplesRead is whether the check of a write held for its cause, or the run its batch is made
@@ -756,7 +785,7 @@ func queueNodes(b *store.WriteBatch, nodes []Node, mark int64, stated int, tuple
 		select kind, id, supertag, visibility, state, attributes, made_at, made_by, `+markSQL(markParam, markMade)+`,
 		       project_key, string_to_array(parties, ' ')
 		from unnest(`+nodeArrays(1)+`) as node(`+nodeColumns+`)
-		order by kind, id
+		order by kind collate "C", id collate "C"
 		on conflict (kind, id) do update set source_event = graph_nodes.source_event
 		where false
 	`, func() ([]any, error) {
