@@ -3,7 +3,7 @@
 package daemon
 
 import (
-	"encoding/binary"
+	encodingbinary "encoding/binary"
 	"fmt"
 	"io"
 	"net"
@@ -77,7 +77,7 @@ func (b *statesListenBarrier) forward(client net.Conn) {
 	if _, err := io.ReadFull(client, size[:]); err != nil {
 		return
 	}
-	n := binary.BigEndian.Uint32(size[:])
+	n := encodingbinary.BigEndian.Uint32(size[:])
 	if n < 4 || n > 1<<24 {
 		return
 	}
@@ -94,7 +94,7 @@ func (b *statesListenBarrier) forward(client net.Conn) {
 		if _, err := io.ReadFull(client, header[:]); err != nil {
 			return
 		}
-		n := binary.BigEndian.Uint32(header[1:])
+		n := encodingbinary.BigEndian.Uint32(header[1:])
 		if n < 4 || n > 1<<26 {
 			return
 		}
