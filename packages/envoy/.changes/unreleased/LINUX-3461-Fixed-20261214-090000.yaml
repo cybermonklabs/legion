@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A references read of a top-level decision or reading whose document's block index is owed one
+  version past the indexed version, where the two versions carry different renderer stamps, now
+  keeps the block's recorded change when only that renderer's spelling moved its text, as the
+  reconciliation does, instead of answering the owed version. The read parses that one earlier
+  version once per process.
+time: 2026-12-14T09:00:00Z
+custom:
+  Issue: LINUX-3461

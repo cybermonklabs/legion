@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -653,5 +654,211 @@ func TestTheReconciliationWorksThroughALongChainOfOwedVersions(t *testing.T) {
 		if version != want {
 			t.Errorf("block %s stands at version %d, want %d", id, version, want)
 		}
+	}
+}
+
+// The block-index reconciliation decides a quoted list's changed version from each version the
+// supported writes leave to it. Version 1, indexed, holds the list in this build's spelling or,
+// where an older renderer wrote it, the other bullet's, indexed in its own bytes. An upload of
+// exactly the live text and then a settled edit of the closing paragraph keep a respelled list's
+// version and time and record no later text of it. A change a deferring write stored, then an
+// upload of the live text that restores the list, take the restoring version, whichever renderer
+// wrote version 1. Behind a settled edit of the closing paragraph, a version 2 that is missing,
+// that the parser refuses, or that holds the list twice shows no continuity: the list takes the
+// version its text stands since, with that version's time and its text recorded there, and the
+// reconciliation counts each of the edit's five blocks different and none the same.
+func TestTheReconciliationDatesAQuotedListByTheHistoryItReads(t *testing.T) {
+	t.Parallel()
+	const unreadable = ":::unknown{#b1}\nBody.\n:::\n"
+	if _, err := pmdoc.ReadVersion(unreadable); err == nil {
+		t.Fatalf("the parser reads %q whole; the test needs a version it refuses", unreadable)
+	}
+	if _, err := pmdoc.ParseRendering(unreadable); err == nil {
+		t.Fatalf("the renderer reads %q back; the test needs a version it refuses", unreadable)
+	}
+	tree, err := pmdoc.ParseRendering("> - alpha\n> - bravo\n\nClosing paragraph.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rendering, err := pmdoc.Render(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var respelled string
+	switch {
+	case strings.Contains(rendering, "> - alpha\n"):
+		respelled = strings.ReplaceAll(rendering, "> - ", "> * ")
+	case strings.Contains(rendering, "> * alpha\n"):
+		respelled = strings.ReplaceAll(rendering, "> * ", "> - ")
+	default:
+		t.Fatalf("this build renders the quoted list as %q, with neither bullet", rendering)
+	}
+	type history int
+	const (
+		respelling history = iota
+		changeAndRestore
+		missing
+		refused
+		listedTwice
+	)
+	for _, row := range []struct {
+		name string
+		// legacy has an older renderer write version 1 in the other bullet's spelling.
+		legacy  bool
+		history history
+		// list and closing are the versions the list and the closing paragraph end at, and texts
+		// the versions the list's text is recorded at.
+		list, closing int
+		texts         []int32
+	}{
+		{name: "a respelling upload and an unrelated edit keep the list's version", legacy: true, history: respelling,
+			list: 1, closing: 3, texts: []int32{1}},
+		{name: "a change and then a restoring upload take the restoring version", history: changeAndRestore,
+			list: 3, closing: 1, texts: []int32{1, 2, 3}},
+		{name: "an older renderer's list changed and then restored takes the restoring version", legacy: true, history: changeAndRestore,
+			list: 3, closing: 1, texts: []int32{1, 2, 3}},
+		{name: "a missing version 2 shows no continuity", legacy: true, history: missing,
+			list: 3, closing: 3, texts: []int32{1, 3}},
+		{name: "a version 2 the parser refuses shows no continuity", legacy: true, history: refused,
+			list: 3, closing: 3, texts: []int32{1, 3}},
+		{name: "a version 2 holding the list twice shows no continuity", legacy: true, history: listedTwice,
+			list: 2, closing: 3, texts: []int32{1, 2}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			database, service := blockIndexService(t)
+			stored, stamp := "", pmdoc.RendererVersion
+			if row.legacy {
+				stored, stamp = respelled, pmdoc.RendererVersion-1
+			}
+			id := createOwedDocument(t, database, service, "CORE-1", "", "quoted-history", rendering, stored)
+			if _, err := database.Pool.Exec(ctx, `update artifact_versions set renderer_version = $2 where artifact_id = $1 and number = 1`,
+				id, stamp); err != nil {
+				t.Fatal(err)
+			}
+			settle(t, database, id)
+			reconcileBlockIndex(t, service, "")
+			if at := blockIndexAt(t, database, id); at == nil || *at != 1 {
+				t.Fatalf("the owed pass leaves the block index at %v, want version 1", at)
+			}
+			live, blocks, err := service.TextWithBlocks(ctx, id)
+			if err != nil || live != rendering || len(blocks) != 5 || blocks[1].Type != "bullet_list" {
+				t.Fatalf("the document reads %q with the blocks %v (%v), want %q with a quote, its list, two items' paragraphs and a closing paragraph",
+					live, blockPlaces(blocks), err, rendering)
+			}
+			list, closing := blocks[1].ID, blocks[4].ID
+			if row.legacy {
+				placed, ok := pmdoc.PlacedIn(respelled, rendering, blocks)
+				var sum string
+				if err := database.Pool.QueryRow(ctx, `select text_sha256 from document_blocks where artifact_id = $1 and block_id = $2`,
+					id, list).Scan(&sum); err != nil {
+					t.Fatal(err)
+				}
+				if !ok || sum != refs.BlockTextSum(respelled[placed[1].From:placed[1].To]) {
+					t.Fatalf("version 1's list is indexed with sum %s; the test needs it indexed in the older renderer's bytes, %q", sum, respelled)
+				}
+			}
+			document := listedDocument{database: database, service: service, id: id}
+			switch row.history {
+			case respelling:
+				uploadLiveText(t, document, 2)
+				rewordAndSettle(t, document, 3)
+			case changeAndRestore:
+				storeDeferredVersion(t, document, 2, pmdoc.RendererVersion, strings.Replace(rendering, "bravo", "brava", 1), blocks)
+				uploadLiveText(t, document, 3)
+			case missing:
+				storeDeferredVersion(t, document, 2, pmdoc.RendererVersion, rendering, nil)
+				rewordAndSettle(t, document, 3)
+				if _, err := database.Pool.Exec(ctx, `delete from artifact_versions where artifact_id = $1 and number = 2`, id); err != nil {
+					t.Fatalf("lose version 2: %v", err)
+				}
+			case refused:
+				storeDeferredVersion(t, document, 2, pmdoc.RendererVersion, unreadable, nil)
+				rewordAndSettle(t, document, 3)
+			case listedTwice:
+				quote := rendering[:strings.Index(rendering, "\n\n"+listedClosing)]
+				storeDeferredVersion(t, document, 2, pmdoc.RendererVersion, quote+"\n\n"+rendering, nil)
+				rewordAndSettle(t, document, 3)
+			}
+			service.readings.take()
+			reconcileBlockIndex(t, service, "")
+			readings := service.readings.take()
+			if at := blockIndexAt(t, database, id); at == nil || *at != 3 {
+				t.Fatalf("the reconciliation leaves the block index at %v, want version 3", at)
+			}
+			if left := listingCount(t, document); left != 0 {
+				t.Errorf("the reconciliation leaves %d listings, want none", left)
+			}
+			switch row.history {
+			case respelling, changeAndRestore:
+				if readings.Unknown != 0 || readings.Ambiguous != 0 {
+					t.Errorf("the versions answer %+v, want no Unknown or Ambiguous reading", readings)
+				}
+			default:
+				if readings != (refs.ReadingCounts{Different: 5}) {
+					t.Errorf("the versions answer %+v, want each of version 3's five blocks different and none the same", readings)
+				}
+			}
+			for _, block := range []struct {
+				name, id string
+				version  int
+				texts    []int32
+			}{{"quoted list", list, row.list, row.texts}, {"closing paragraph", closing, row.closing, nil}} {
+				var version int
+				var versionTime bool
+				var texts []int32
+				if err := database.Pool.QueryRow(ctx, `
+					select b.changed_version, b.changed_at = v.created_at,
+					       coalesce((select array_agg(t.version order by t.version) from document_block_texts t
+					                 where t.artifact_id = b.artifact_id and t.block_id = b.block_id), '{}')
+					from document_blocks b
+					join artifact_versions v on v.artifact_id = b.artifact_id and v.number = b.changed_version
+					where b.artifact_id = $1 and b.block_id = $2
+				`, id, block.id).Scan(&version, &versionTime, &texts); err != nil {
+					t.Fatalf("read the %s %s: %v", block.name, block.id, err)
+				}
+				if version != block.version || !versionTime || (block.texts != nil && !slices.Equal(texts, block.texts)) {
+					t.Errorf("the %s stands at version %d, at that version's time %t, with texts recorded at %v; want version %d at its time, texts at %v",
+						block.name, version, versionTime, texts, block.version, block.texts)
+				}
+			}
+		})
+	}
+}
+
+// uploadLiveText uploads exactly the live text of document as its version number, as the upload
+// route writes it (WriteDocumentText).
+func uploadLiveText(t *testing.T, document listedDocument, number int) {
+	t.Helper()
+	live, _, err := document.service.TextWithBlocks(context.Background(), document.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := liveDocumentToken(t, document.service, document.id)
+	var written WrittenText
+	if err := joinedWrite(document.service, func(ctx context.Context) (err error) {
+		written, err = WriteDocumentText(ctx, document.service, document.id, live, model.Actor{Kind: "user", ID: "alice"}, nil, false, token)
+		return err
+	}); err != nil {
+		t.Fatalf("upload version %d: %v", number, err)
+	}
+	if written.Version.Number != number || written.Markdown != live {
+		t.Fatalf("the upload wrote version %d as %q, want version %d as the live text %q", written.Version.Number, written.Markdown, number, live)
+	}
+}
+
+// rewordAndSettle rewords document's closing paragraph in the live room and settles it, which
+// writes version number.
+func rewordAndSettle(t *testing.T, document listedDocument, number int) {
+	t.Helper()
+	editLiveTree(t, document.service, document.id, func(tree *pmdoc.Node) *pmdoc.Node {
+		return rewordClosing(t, tree, listedClosing, listedReworded)
+	})
+	settleBrowserWrite(t, document.service, document.id)
+	var latest int
+	if err := document.database.Pool.QueryRow(context.Background(),
+		`select max(number) from artifact_versions where artifact_id = $1`, document.id).Scan(&latest); err != nil || latest != number {
+		t.Fatalf("the settlement leaves version %d (%v) the latest, want version %d", latest, err, number)
 	}
 }
