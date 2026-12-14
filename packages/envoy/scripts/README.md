@@ -2073,7 +2073,7 @@ A model that Dispatch has no client for gets a measurement client in that packag
 1. It builds the sample, of every kind of item: the items in the pools of the tuning half's queries, each such query's 50 nearest items by the copy's current vectors, and S random items.
    The nearest items are read by cosine similarity over the vectors of the copy's current set, with the query embedded by the candidate marked `current`: the `embeddings` table for the embeddings store, or the set's rows of `embedding_set_rows` for a set of the new store.
    It reads every row of that set once, in one stream for all the queries, and keeps each query's nearest items as the rows come, so the list is exact, reads no vector index, and holds one vector at a time.
-   It reads no item through `main`'s meaning statement, which ranks no comment or document while those have no vector index of their own (`packages/envoy/cmd/dispatch/README.md`, "Meaning search of the present reads no comment or document window").
+   It reads no item through a meaning statement: `main`'s finds comments and documents by their words alone while those kinds have no vector index of their own (`packages/envoy/cmd/dispatch/README.md`, "A search of the present finds comments and documents only by their words, and ranks them with the meaning of their own windows").
    A query narrowed to a project takes that project's items alone.
    The nearest and the random items are of every issue, document, comment, ask and message on an issue, and the random items are drawn by the seed, each as likely as any other.
 2. It reads each sample item's text with the head's own code.
@@ -2708,23 +2708,48 @@ Holding the lease prevents the served loop from deleting earlier backfill pages'
 Each snapshot owner is classified by whether it holds a current block: any `document_blocks` row for a document, or a positioned row in `comment_blocks`, `message_blocks` or `ask_blocks` for an item.
 An indexed empty document and a suggestion-only comment have no current block and correctly get no window row.
 They are counted separately, never treated as missing-window failures.
+The probe also counts the snapshot owners that hold no item the current set counts (`vectorsets.Counted`), as a separate count that never fails the run.
 The probe prints its lease hold's start and end in UTC (`RFC3339Nano`) on its `window probe lease hold:` line, then frees the lease before observing.
 
 A goroutine re-registers the same set every 2 minutes, from registration through the end of the run, independently of the backfill and the polls.
 This is inside `vectorsets`' 10-minute `namedGrace`; a naming failure refuses the run.
 Every 5 seconds the probe counts the set's marks and checks its catalog row.
 A missing or dropped set refuses the run as **not a measurement**, even if its marks disappeared.
-The arm ends at the first poll that finds zero marks, and the catalog row is read once more before the owners are checked.
-It passes only if every snapshot owner that held a current block has at least one `embedding_set_rows` row of this set, matched by kind and owner key.
+The arm ends at the first poll that finds zero marks.
 A deleted mark alone is not success.
-A current-block owner without a row fails with counts by kind and up to five example keys.
-A version the served build cannot read back is such a failure.
+
+The success rule is the move's own per-item condition (`vectorsets.RequiredMissingStatement`), read with the embeddings store's set as the current set and the probe's set as the next set.
+Every window item that the current set counts, and whose source search still reads, must have a row of the same kind and id in the probe's set.
+The move's rule does not require an item whose source search no longer reads, so the probe neither counts nor excuses such an item.
+The probe reads only the four window kinds.
+An issue's row reaches a set only through the coverage pass of a process that is configured with that set, and no process is configured with the probe's set.
+So the probe reports the current set's counted issues as not read by the window probe.
+The catalog row is read once more after the set's rows, so a set dropped while they were read refuses the run.
+
+The probe classes each uncovered item from the copy's own rows.
+The export writes a copy's tables one after another over its export night, so an item's source can change between the dump of the current set and the dumps that its windows are read from.
+
+| Class | What the copy's rows show | Result |
+| --- | --- | --- |
+| `document-version` | A document item whose artifact holds a `document_blocks.changed_version` or a `document_block_versions.version` that `artifact_versions.number` of that artifact lacks. | Excused. |
+| `source-changed-in-export` | A comment, message or ask item whose block rows include one whose `changed_at`, `made_at` or `created_at` is inside the export window. | Excused. |
+| `no-block-changed-in-export` | An item whose owner holds no positioned block row (for a document, no `document_blocks` row), and whose source row or `embeddings` row was written inside the export window: the `created_at`, `edited_at` or `deleted_at` of `comments` or `messages`, the `created_at` or `edited_at` of `asks`, `artifacts.created_at`, or `embeddings.created_at` or `embedded_at`. | Excused. |
+| `unclassified` | Every other uncovered item. | The run fails. The failure names up to five keys of each kind and says to report them to the architect. |
+
+The export window runs from the earliest start to the latest end of the export night's operations.
+Give the operations file with `-window-probe-export-operations FILE`, or name it in `DISPATCH_WINDOW_PROBE_EXPORT_OPERATIONS`.
+When both are set, the flag wins.
+The file is a JSON array of objects, each with at least `table`, `start` and `end`, the times in RFC 3339; the probe ignores other fields.
+The probe refuses a file that holds no operation, and an operation that has no table, no start or no end, or that ends before it starts.
+Without the file, as on a seeded database, no export window exists.
+Then the two classes that need the window excuse nothing, and the probe prints that.
 
 An unchanged mark count for 10 minutes ends the arm with a failure that lists the owners still owed as owners that could not be windowed.
 That bound allows 20 of the served loop's 30-second idle intervals (`BlockIndexReconcileInterval`), or 300 of its 2-second full-batch steps (`blockIndexStep`), to make progress.
 It is an idle bound, not a deadline for draining a healthy backlog.
 The arm starts when the lease is freed and includes the served loop's wait to start; the first poll that sees a mark removed reports that wait separately, at 5-second granularity.
-The probe prints owners marked, current-block and no-block counts, backfill time, owners windowed, windows written, owners windowed a minute, owners not windowed, owners missing rows, the arm span and the total time, and repeats them as `key=value` fields on its `window probe result:` line.
+The probe prints owners marked, current-block and no-block counts, backfill time, owners windowed, windows written, owners windowed a minute, owners not windowed, uncovered items by kind and class, the arm span, the per-item check's time and the total time.
+Its `window probe result:` line repeats them as `key=value` fields: `set`, `marked`, `current_block`, `no_block`, `windowed`, `owners_with_rows`, `windows`, `not_windowed`, `uncovered`, `document_version`, `source_changed_in_export`, `no_block_changed_in_export`, `unclassified`, `owners_without_counted_item`, `counted_issues_not_read`, `export_start`, `export_end` (`none` without an export window), `backfill`, `snapshot`, `start_wait`, `arm`, `total`, `check` and `owners_per_minute`.
 Backfill and arm run one after the other, so their sum is an upper bound, not the overlapping boot time.
 The arm's end is observed at the poll, not the exact instant of the last window write.
 
@@ -2746,7 +2771,8 @@ It runs only with `DISPATCH_BENCH_DATABASE_URL`, naming a copy of the corpus or 
 cd packages/envoy
 DISPATCH_BENCH_DATABASE_URL='<a served copy or a seeded database>' \
   go test ./internal/dispatch/docs -run '^TestANewSetWindowsEveryOwnerOfTheCopy$' -v -count=1 -timeout 0 \
-  -args -window-probe-server-log '<served build directory>/server.log'
+  -args -window-probe-server-log '<served build directory>/server.log' \
+  -window-probe-export-operations '<the export night operations file, on a copy>'
 ```
 
 In a copy run spec, put this entry in the branch build's `scripts` list, with `starts_server` left false.
@@ -2754,6 +2780,7 @@ In a copy run spec, put this entry in the branch build's `scripts` list, with `s
 `CopyJob.run_script` passes that build directory as `{out}` through `CopyJob.placeholders`, so `{out}/server.log` names that served build's log.
 The tracked `subreaper.py` executes the command in its arguments; `go -C` selects the module because scripts start at the checkout root.
 The Job supplies `DISPATCH_BENCH_DATABASE_URL`.
+The entry's `files` gives the export night's operations file: the Job stages it and sets `DISPATCH_WINDOW_PROBE_EXPORT_OPERATIONS` to the staged file's path for that script ([The copy run](../../../scripts/search-measure/README.md#the-copy-run)).
 
 ```json
 {
@@ -2762,7 +2789,8 @@ The Job supplies `DISPATCH_BENCH_DATABASE_URL`.
     "go", "-C", "packages/envoy", "test", "./internal/dispatch/docs",
     "-run", "^TestANewSetWindowsEveryOwnerOfTheCopy$", "-v", "-count=1", "-timeout", "0",
     "-args", "-window-probe-server-log", "{out}/server.log"
-  ]
+  ],
+  "files": {"DISPATCH_WINDOW_PROBE_EXPORT_OPERATIONS": "<local path of the export night operations file>"}
 }
 ```
 

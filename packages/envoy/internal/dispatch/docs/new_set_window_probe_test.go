@@ -3,6 +3,7 @@ package docs
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"maps"
@@ -46,7 +47,7 @@ import (
 // loop holds it for one tick at a time, so a wait past it is a hang, not a tick. probeLeaseRetry
 // is the pause between two tries.
 //
-// probeExamples is how many owner keys of each kind a failure names.
+// probeExamples is how many keys of each kind and class of uncovered item a failure names.
 const (
 	probeNameEvery  = 2 * time.Minute
 	probePollEvery  = 5 * time.Second
@@ -63,6 +64,20 @@ const (
 // CopyJob.run_script, CopyJob.placeholders).
 var windowProbeServerLog = flag.String("window-probe-server-log", "",
 	"the served build's log, whose block-index lines TestANewSetWindowsEveryOwnerOfTheCopy counts over its lease hold and its window arm")
+
+// windowProbeExportOperations names the operations of the export night the copy was restored
+// from: a JSON array whose every object gives the table it dumped and its start and end in RFC
+// 3339 (table, start and end; its other fields are not read), whose earliest start and latest end
+// bound that night's export. Empty, windowProbeExportOperationsEnv names it; with neither, the
+// probe has no export window.
+var windowProbeExportOperations = flag.String("window-probe-export-operations", "",
+	"the export night's operations, a JSON array of objects with table, start and end (RFC 3339), whose earliest start and latest end bound the export for TestANewSetWindowsEveryOwnerOfTheCopy; "+
+		windowProbeExportOperationsEnv+" names it when the flag is empty")
+
+// windowProbeExportOperationsEnv names the export's operations file where the flag is empty: a copy
+// run hands a script a file only as an environment variable that its Job sets to the staged
+// file's path (scripts/search-measure/README.md, a script's files).
+const windowProbeExportOperationsEnv = "DISPATCH_WINDOW_PROBE_EXPORT_OPERATIONS"
 
 // TestANewSetWindowsEveryOwnerOfTheCopy is the window probe: how long the served build's own
 // block-index loop takes to give every owner of the database DISPATCH_BENCH_DATABASE_URL names, a
@@ -82,19 +97,38 @@ var windowProbeServerLog = flag.String("window-probe-server-log", "",
 //
 // It then frees the lease and observes, every probePollEvery: the set's marks and catalog row, the
 // lease's holders and the live server processes, until no mark is left or none moved for
-// probeIdleBound. It passes when no mark is left, every snapshot owner holding a current block has
-// a row of the set, the set stayed live, and one server process of one build served the arm. An
-// owner holding no current block gets no row, rightly (the window write deletes its mark and writes
-// none, refs' windowsStatement), and is counted apart. A set recorded dropped, or whose catalog row
-// is gone, refuses the run as no measurement. With -window-probe-server-log it counts the served
-// build's block-index lines over the hold, where there must be none, and over the arm. It records
-// the set dropped at its end, which a served build's drop then empties. It runs only with
-// DISPATCH_BENCH_DATABASE_URL, so CI never runs it.
+// probeIdleBound. Its success rule is the move's own per-item condition, read with the
+// embeddings store's set as the current set and the probe's set as the next
+// (vectorsets.RequiredMissingStatement): every window item the current set counts whose source
+// search still reads has a row of its kind and id in the probe's set. An issue reaches a set only
+// through a configured process's coverage pass, and no process is configured with the probe's
+// set, so the probe reads the window kinds alone and reports the current set's counted issues as
+// not read. An item it finds uncovered is excused only where the copy's own rows show that its
+// source changed during the export night the copy was restored from (uncoveredClasses); every
+// other one fails the run. It passes when no mark is left, no uncovered item is unexcused, the
+// set stayed live, and one server process of one build served the arm. A set recorded dropped, or
+// whose catalog row is gone, refuses the run as no measurement. With -window-probe-server-log it
+// counts the served build's block-index lines over the hold, where there must be none, and over
+// the arm. It records the set dropped at its end, which a served build's drop then empties. It
+// runs only with DISPATCH_BENCH_DATABASE_URL, so CI never runs it.
 func TestANewSetWindowsEveryOwnerOfTheCopy(t *testing.T) {
 	// Not parallel: a wall-clock measurement on a database of its own.
 	databaseURL := os.Getenv(benchtime.DatabaseURLEnv)
 	if databaseURL == "" {
 		t.Skip(benchtime.DatabaseURLEnv + " must name a served copy of the corpus or the seeded database (the window probe); CI leaves it unset")
+	}
+	var night *exportWindow
+	if path := exportOperationsPath(); path != "" {
+		read, err := readExportWindow(path)
+		if err != nil {
+			t.Fatalf("read the export's operations: %v", err)
+		}
+		night = &read
+		t.Logf("the export window of %s: %d operations, from %s, the start of %s, to %s, the end of %s",
+			path, read.operations, probeTime(read.start), read.firstTable, probeTime(read.end), read.lastTable)
+	} else {
+		t.Logf("no export operations were given (-window-probe-export-operations, %s), so no export window exists: no uncovered item is excused as %s or %s",
+			windowProbeExportOperationsEnv, classSourceChanged, classNoBlockChanged)
 	}
 	ctx := context.Background()
 	// A stamp of the run's own names the set's identity, so that no earlier probe's set, nor any
@@ -150,23 +184,41 @@ func TestANewSetWindowsEveryOwnerOfTheCopy(t *testing.T) {
 		probe.snapshotted.Round(time.Millisecond))
 
 	seen := probe.observe(ctx, t, released)
-	probe.readMarks(ctx, t)
 	kinds := probe.ownerKinds(ctx, t)
+	checkStarted := time.Now()
+	classes := probe.uncoveredClasses(ctx, t, night)
+	issues := probe.countedIssues(ctx, t)
+	checked := time.Since(checkStarted)
+	// The catalog row is read after the set's rows, so a drop while they were read refuses the run.
+	probe.readMarks(ctx, t)
 
-	var currentBlock, noBlock, withRows, windows, missing int64
-	var missingByKind []string
+	var currentBlock, noBlock, withRows, windows, noCounted int64
 	for _, kind := range kinds {
 		currentBlock += kind.currentBlock
 		noBlock += kind.noBlock
 		withRows += kind.withRows
 		windows += kind.windows
-		missing += kind.missing
-		t.Logf("%s: %d owners holding a current block and %d holding none; %d owners hold %d windows; %d owners holding a current block hold none",
-			kind.kind, kind.currentBlock, kind.noBlock, kind.withRows, kind.windows, kind.missing)
-		if kind.missing > 0 {
-			missingByKind = append(missingByKind, fmt.Sprintf("%s %d (%s)", kind.kind, kind.missing, strings.Join(kind.examples, ", ")))
+		noCounted += kind.noCounted
+		t.Logf("%s: %d owners holding a current block and %d holding none; %d owners hold %d windows; %d owners hold no item the embeddings store's set counts",
+			kind.kind, kind.currentBlock, kind.noBlock, kind.withRows, kind.windows, kind.noCounted)
+	}
+	byClass := map[string]int64{}
+	var uncovered int64
+	var unexcused []string
+	for _, class := range classes {
+		byClass[class.class] += class.items
+		uncovered += class.items
+		t.Logf("uncovered %s items of class %s: %d (%s)", class.kind, class.class, class.items, strings.Join(class.examples, ", "))
+		if class.class == classUnclassified {
+			unexcused = append(unexcused, fmt.Sprintf("%s %d (%s)", class.kind, class.items, strings.Join(class.examples, ", ")))
 		}
 	}
+	t.Logf("the per-item check, in %s: %d window items that the embeddings store's set counts, whose source search still reads, have no row of their kind and id in %s; "+
+		"%s %d, %s %d and %s %d excused; %s %d",
+		checked.Round(time.Millisecond), uncovered, probe.set, classDocumentVersion, byClass[classDocumentVersion], classSourceChanged, byClass[classSourceChanged],
+		classNoBlockChanged, byClass[classNoBlockChanged], classUnclassified, byClass[classUnclassified])
+	t.Logf("the embeddings store's set counts %d issues, not read by the window probe: an issue's row reaches a set only through a configured process's coverage pass, "+
+		"and no process is configured with the probe's set", issues)
 	windowed := probe.marked - seen.left
 	arm := seen.armEnd.Sub(released)
 	perMinute := 0.0
@@ -183,11 +235,19 @@ func TestANewSetWindowsEveryOwnerOfTheCopy(t *testing.T) {
 		"an upper bound, since the backfill and the arm ran one after the other, where a served build's boot runs them at once",
 		probe.set, probe.marked, probe.backfill.Round(time.Millisecond), startWait, probePollEvery,
 		windowed, windows, arm.Round(time.Millisecond), perMinute, seen.left, total.Round(time.Millisecond))
-	t.Logf("window probe result: set=%d marked=%d current_block=%d no_block=%d windowed=%d owners_with_rows=%d windows=%d not_windowed=%d missing_rows=%d "+
-		"backfill=%s snapshot=%s start_wait=%s arm=%s total=%s owners_per_minute=%.0f",
-		probe.set.ID, probe.marked, currentBlock, noBlock, windowed, withRows, windows, seen.left, missing,
+	exportStart, exportEnd := "none", "none"
+	if night != nil {
+		exportStart, exportEnd = probeTime(night.start), probeTime(night.end)
+	}
+	t.Logf("window probe result: set=%d marked=%d current_block=%d no_block=%d windowed=%d owners_with_rows=%d windows=%d not_windowed=%d "+
+		"uncovered=%d document_version=%d source_changed_in_export=%d no_block_changed_in_export=%d unclassified=%d "+
+		"owners_without_counted_item=%d counted_issues_not_read=%d export_start=%s export_end=%s "+
+		"backfill=%s snapshot=%s start_wait=%s arm=%s total=%s check=%s owners_per_minute=%.0f",
+		probe.set.ID, probe.marked, currentBlock, noBlock, windowed, withRows, windows, seen.left,
+		uncovered, byClass[classDocumentVersion], byClass[classSourceChanged], byClass[classNoBlockChanged], byClass[classUnclassified],
+		noCounted, issues, exportStart, exportEnd,
 		probe.backfill.Round(time.Millisecond), probe.snapshotted.Round(time.Millisecond), startWait, arm.Round(time.Millisecond),
-		total.Round(time.Millisecond), perMinute)
+		total.Round(time.Millisecond), checked.Round(time.Millisecond), perMinute)
 
 	holders := slices.Sorted(maps.Keys(seen.holders))
 	if len(holders) == 0 {
@@ -215,9 +275,10 @@ func TestANewSetWindowsEveryOwnerOfTheCopy(t *testing.T) {
 		t.Errorf("%d owners of %s are still marked after %s with no mark removed (%s): owners the served loop could not window, and a set holding such a mark is never filled",
 			seen.left, probe.set, probeIdleBound, probe.markedKinds(ctx, t))
 	}
-	if missing > 0 {
-		t.Errorf("%d owners that hold a current block have no row of %s (%s): a set missing their windows is not whole, as a document version the served build cannot read back leaves one",
-			missing, probe.set, strings.Join(missingByKind, "; "))
+	if len(unexcused) > 0 {
+		t.Errorf("%d window items that the embeddings store's set counts, whose source search still reads, have no row of their kind and id in %s, "+
+			"and fit no class the copy's rows excuse (%s): report them to the architect",
+			byClass[classUnclassified], probe.set, strings.Join(unexcused, "; "))
 	}
 	switch commits := len(seen.commits); {
 	case len(seen.servers) == 0:
@@ -489,52 +550,271 @@ func (p *windowProbe) sampleWorkers(ctx context.Context, t *testing.T, seen *pro
 	seen.polls++
 }
 
+// probeCurrent is the current set the probe's set is held to, as the move holds a next set to it:
+// the embeddings store's, whose statements name no id.
+var probeCurrent = vectorsets.Set{Store: vectorsets.EmbeddingsStore}
+
 // ownerKind is one kind of window owner of the snapshot: how many hold a current block and how
-// many hold none, how many hold rows of the set and how many rows, and how many of those holding
-// a current block hold no row, with the first probeExamples of their keys.
+// many hold none, how many hold rows of the set and how many rows, and how many hold no item the
+// current set counts.
 type ownerKind struct {
-	kind                                              string
-	currentBlock, noBlock, withRows, windows, missing int64
-	examples                                          []string
+	kind                                                string
+	currentBlock, noBlock, withRows, windows, noCounted int64
 }
 
 // ownerRows reads, for each kind of the snapshot's owners, the counts ownerKind holds, matching a
-// row of set $1 to its owner by kind and owner key (split_part(id, '#', 1)), through
-// embedding_set_rows_window_owner, whose partial predicate the kinds named as literals let the
-// planner prove (refs.WindowKinds). $2 is how many keys a kind names.
-const ownerRows = `
+// row of set $1, or a window of the embeddings store, to its owner by kind and owner key
+// (split_part(id, '#', 1)), through embedding_set_rows_window_owner and embeddings_window_owner,
+// whose partial predicates the kinds named as literals let the planner prove (refs.WindowKinds).
+// An owner holds a counted item where one of its windows is an item the current set counts
+// (vectorsets.Counted).
+var ownerRows = `
 	select o.kind,
 	       count(*) filter (where o.current_block),
 	       count(*) filter (where not o.current_block),
 	       count(*) filter (where w.windows > 0),
 	       coalesce(sum(w.windows), 0)::bigint,
-	       count(*) filter (where o.current_block and w.windows = 0),
-	       coalesce((array_agg(o.owner_key order by o.owner_key) filter (where o.current_block and w.windows = 0))[1:$2::int], '{}')
+	       count(*) filter (where not held.counted)
 	from window_probe_owners o
 	cross join lateral (
 		select count(*) as windows from embedding_set_rows r
 		where r.kind = o.kind and r.kind in ` + refs.WindowKinds + `
 		  and split_part(r.id, '#', 1) = o.owner_key and r.set_id = $1
 	) w
+	cross join lateral (
+		select exists (
+			select 1 from embeddings x
+			where x.kind = o.kind and x.kind in ` + refs.WindowKinds + ` and split_part(x.id, '#', 1) = o.owner_key
+			  and ` + vectorsets.Counted(probeCurrent, "x.kind", "x.id") + `) as counted
+	) held
 	group by o.kind
 	order by o.kind`
 
-// ownerKinds reads each kind of the snapshot's owners against the set's rows (ownerRows).
+// ownerKinds reads each kind of the snapshot's owners against the set's rows and the current set's
+// items (ownerRows).
 func (p *windowProbe) ownerKinds(ctx context.Context, t *testing.T) []ownerKind {
 	t.Helper()
-	rows, err := p.snapshot.Query(ctx, ownerRows, p.set.ID, probeExamples)
+	rows, err := p.snapshot.Query(ctx, ownerRows, p.set.ID)
 	if err != nil {
 		t.Fatalf("read the rows of %s for each marked owner: %v", p.set, err)
 	}
 	kinds, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (ownerKind, error) {
 		var kind ownerKind
-		err := row.Scan(&kind.kind, &kind.currentBlock, &kind.noBlock, &kind.withRows, &kind.windows, &kind.missing, &kind.examples)
+		err := row.Scan(&kind.kind, &kind.currentBlock, &kind.noBlock, &kind.withRows, &kind.windows, &kind.noCounted)
 		return kind, err
 	})
 	if err != nil {
 		t.Fatalf("read the rows of %s for each marked owner: %v", p.set, err)
 	}
 	return kinds
+}
+
+// uncoveredItems keeps in window_probe_uncovered, a temporary table of the snapshot's connection,
+// every window item the move from the current set to set requires that set holds no row of
+// (vectorsets.RequiredMissingStatement).
+func uncoveredItems(set vectorsets.Set) string {
+	return `create temporary table window_probe_uncovered as
+	select q.kind, q.id from (` + vectorsets.RequiredMissingStatement(probeCurrent, set) + `) q
+	where q.kind in ` + refs.WindowKinds
+}
+
+// The classes of an uncovered item (uncoveredClassesQuery). Each but classUnclassified excuses it.
+const (
+	classDocumentVersion = "document-version"
+	classSourceChanged   = "source-changed-in-export"
+	classNoBlockChanged  = "no-block-changed-in-export"
+	classUnclassified    = "unclassified"
+)
+
+// uncoveredClassesQuery counts the items of window_probe_uncovered by kind and class, with the
+// first $3 keys of each, $1 and $2 being the export window's start and end. A copy's tables are
+// dumped one after another over its export night, so an item's source can change between the dump
+// of the current set and the dumps its windows are read from; the classes are the changes the
+// copy's own rows show:
+//
+//   - classDocumentVersion: a document item whose artifact holds a document_blocks.changed_version,
+//     or a document_block_versions.version, that artifact_versions.number of that artifact lacks.
+//   - classSourceChanged: an item of a comment, a message or an ask whose block rows include one
+//     whose changed_at, made_at or created_at is inside the export window.
+//   - classNoBlockChanged: an item whose owner holds no block row with a position (no
+//     document_blocks row, for a document) and whose source row or embeddings row was written
+//     inside the export window: the comment's or the message's created_at, edited_at or
+//     deleted_at, the ask's created_at or edited_at, the artifact's created_at, or the embeddings
+//     row's created_at or embedded_at.
+//   - classUnclassified: every other item.
+//
+// Without an export window $1 and $2 are null, so no time is inside it.
+var uncoveredClassesQuery = func() string {
+	document := store.QuoteLiteral(refs.DocumentWindowKind)
+	comment := store.QuoteLiteral(refs.ItemComment.WindowKind())
+	message := store.QuoteLiteral(refs.ItemMessage.WindowKind())
+	ask := store.QuoteLiteral(refs.ItemAsk.WindowKind())
+	inside := func(column string) string {
+		return column + ` between night.starts and night.ends`
+	}
+	return `
+	select c.kind, c.class, count(*), coalesce((array_agg(c.id order by c.id))[1:$3::int], '{}')
+	from (
+		select u.kind, u.id, case
+			when u.kind = ` + document + ` and (
+				exists (select 1 from document_blocks b
+				        where b.artifact_id = o.artifact_id
+				          and not exists (select 1 from artifact_versions v where v.artifact_id = b.artifact_id and v.number = b.changed_version))
+				or exists (select 1 from document_block_versions d
+				           where d.artifact_id = o.artifact_id and d.version is not null
+				             and not exists (select 1 from artifact_versions v where v.artifact_id = d.artifact_id and v.number = d.version)))
+				then ` + store.QuoteLiteral(classDocumentVersion) + `
+			when blocks.written then ` + store.QuoteLiteral(classSourceChanged) + `
+			when not blocks.held and (written.source or written.current_row) then ` + store.QuoteLiteral(classNoBlockChanged) + `
+			else ` + store.QuoteLiteral(classUnclassified) + ` end as class
+		from window_probe_uncovered u
+		cross join (select $1::timestamptz as starts, $2::timestamptz as ends) night
+		cross join lateral (
+			select ` + store.CanonicalUUID(`split_part(u.id, '#', 1)`) + ` as artifact_id,
+			       ` + store.CanonicalUUID(`split_part(split_part(u.id, '#', 1), '/', 2)`) + ` as item_id
+		) o
+		cross join lateral (
+			select coalesce(bool_or(b.held), false) as held,
+			       coalesce(bool_or(` + inside("b.changed_at") + ` or ` + inside("b.made_at") + ` or ` + inside("b.created_at") + `), false) as written
+			from (
+				select true as held, null::timestamptz as changed_at, null::timestamptz as made_at, null::timestamptz as created_at
+				from document_blocks where u.kind = ` + document + ` and artifact_id = o.artifact_id
+				union all
+				select position is not null, changed_at, made_at, created_at
+				from comment_blocks where u.kind = ` + comment + ` and comment_id = o.item_id
+				union all
+				select position is not null, changed_at, made_at, created_at
+				from message_blocks where u.kind = ` + message + ` and message_id = o.item_id
+				union all
+				select position is not null, changed_at, made_at, created_at
+				from ask_blocks where u.kind = ` + ask + ` and ask_id = o.item_id
+			) b
+		) blocks
+		cross join lateral (
+			select case u.kind
+			         when ` + document + ` then exists (select 1 from artifacts a where a.id = o.artifact_id and ` + inside("a.created_at") + `)
+			         when ` + comment + ` then exists (select 1 from comments x where x.id = o.item_id
+			           and (` + inside("x.created_at") + ` or ` + inside("x.edited_at") + ` or ` + inside("x.deleted_at") + `))
+			         when ` + message + ` then exists (select 1 from messages x where x.id = o.item_id
+			           and (` + inside("x.created_at") + ` or ` + inside("x.edited_at") + ` or ` + inside("x.deleted_at") + `))
+			         when ` + ask + ` then exists (select 1 from asks x where x.id = o.item_id
+			           and (` + inside("x.created_at") + ` or ` + inside("x.edited_at") + `))
+			       end as source,
+			       exists (select 1 from embeddings e where e.kind = u.kind and e.id = u.id
+			                 and (` + inside("e.created_at") + ` or ` + inside("e.embedded_at") + `)) as current_row
+		) written
+	) c
+	group by c.kind, c.class
+	order by c.kind, c.class`
+}()
+
+// uncoveredClass is how many uncovered items of one kind fall in one class, with the first
+// probeExamples of their keys.
+type uncoveredClass struct {
+	kind, class string
+	items       int64
+	examples    []string
+}
+
+// uncoveredClasses keeps the uncovered window items (uncoveredItems) and classes them by kind
+// (uncoveredClassesQuery) against night, the export window, nil where none was given.
+func (p *windowProbe) uncoveredClasses(ctx context.Context, t *testing.T, night *exportWindow) []uncoveredClass {
+	t.Helper()
+	if _, err := p.snapshot.Exec(ctx, uncoveredItems(p.set)); err != nil {
+		t.Fatalf("keep the items the embeddings store's set counts that %s holds no row of: %v", p.set, err)
+	}
+	var starts, ends any
+	if night != nil {
+		starts, ends = night.start, night.end
+	}
+	rows, err := p.snapshot.Query(ctx, uncoveredClassesQuery, starts, ends, probeExamples)
+	if err != nil {
+		t.Fatalf("class the items the embeddings store's set counts that %s holds no row of: %v", p.set, err)
+	}
+	classes, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (uncoveredClass, error) {
+		var class uncoveredClass
+		err := row.Scan(&class.kind, &class.class, &class.items, &class.examples)
+		return class, err
+	})
+	if err != nil {
+		t.Fatalf("class the items the embeddings store's set counts that %s holds no row of: %v", p.set, err)
+	}
+	return classes
+}
+
+// countedIssuesQuery counts the issues the current set counts (vectorsets.Counted).
+var countedIssuesQuery = `select count(*) from search_coverage_issues q where ` + vectorsets.Counted(probeCurrent, "'issue'", "q.key")
+
+// countedIssues reads how many issues the current set counts, which the probe does not hold its
+// set to.
+func (p *windowProbe) countedIssues(ctx context.Context, t *testing.T) int64 {
+	t.Helper()
+	var issues int64
+	if err := p.database.Pool.QueryRow(ctx, countedIssuesQuery).Scan(&issues); err != nil {
+		t.Fatalf("count the issues the embeddings store's set counts: %v", err)
+	}
+	return issues
+}
+
+// exportWindow is the export night the copy was restored from, as its operations give it: from the
+// earliest start of one to the latest end of one, with the tables those two dumped.
+type exportWindow struct {
+	operations            int
+	start, end            time.Time
+	firstTable, lastTable string
+}
+
+// exportOperation is one operation of the export's operations file.
+type exportOperation struct {
+	Table string    `json:"table"`
+	Start time.Time `json:"start"`
+	End   time.Time `json:"end"`
+}
+
+// exportOperationsPath is the export's operations file the run names: the flag's, or the
+// environment's where the flag is empty.
+func exportOperationsPath() string {
+	if *windowProbeExportOperations != "" {
+		return *windowProbeExportOperations
+	}
+	return os.Getenv(windowProbeExportOperationsEnv)
+}
+
+// readExportWindow reads the export window off the operations file at path. It refuses a file
+// that holds no operation, and an operation that names no table, lacks its start or its end, or
+// ends before it starts, since a window read past such an operation would excuse items no change
+// during the export explains.
+func readExportWindow(path string) (exportWindow, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return exportWindow{}, err
+	}
+	var operations []exportOperation
+	if err := json.Unmarshal(data, &operations); err != nil {
+		return exportWindow{}, fmt.Errorf("read %s as a JSON array of operations: %w", path, err)
+	}
+	if len(operations) == 0 {
+		return exportWindow{}, fmt.Errorf("%s holds no operation", path)
+	}
+	night := exportWindow{operations: len(operations)}
+	for index, operation := range operations {
+		switch {
+		case operation.Table == "":
+			return exportWindow{}, fmt.Errorf("operation %d of %s names no table", index, path)
+		case operation.Start.IsZero() || operation.End.IsZero():
+			return exportWindow{}, fmt.Errorf("operation %d of %s, of %s, lacks its start or its end", index, path, operation.Table)
+		case operation.End.Before(operation.Start):
+			return exportWindow{}, fmt.Errorf("operation %d of %s, of %s, ends at %s, before its start at %s",
+				index, path, operation.Table, probeTime(operation.End), probeTime(operation.Start))
+		}
+		if index == 0 || operation.Start.Before(night.start) {
+			night.start, night.firstTable = operation.Start, operation.Table
+		}
+		if index == 0 || operation.End.After(night.end) {
+			night.end, night.lastTable = operation.End, operation.Table
+		}
+	}
+	return night, nil
 }
 
 // markedKinds names the marks the set still holds, by kind.
