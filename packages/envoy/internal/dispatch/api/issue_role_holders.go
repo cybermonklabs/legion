@@ -293,6 +293,17 @@ func (s *server) isIssueDaemon(r *http.Request, actor model.Actor, key string) b
 	return proved && session == actor.ID && ok && named == project && s.callerHoldsScope(r, model.ScopeLegionStatus)
 }
 
+// provesIssueDaemon is whether credential is a Legion daemon's own broker token for the issue key:
+// it holds legion-status, which the broker grants to a daemon's token alone, and proves the
+// session of the issue's project's daemon, or that of another project's daemon whose project it
+// names (issueDaemon, isIssueDaemon's answer). Such a token's actor is the session it proves. A
+// credential that acts for no person, which isIssueDaemon also takes for the daemon of the issue's
+// project, proves no session: its body can name any.
+func provesIssueDaemon(credential *model.Credential, key string, issueDaemon bool) bool {
+	return credential != nil && credential.Holds(model.ScopeLegionStatus) &&
+		(credential.Session == legionDaemonSessionOf(key) || issueDaemon)
+}
+
 // heldRole is the role that session holds on issueKey, and "" when it holds none. An empty session
 // holds no role. It reads issue_role_session_holders, so a session that holds a role by a claim the
 // fold does not keep (a second session of the role) still answers its role.

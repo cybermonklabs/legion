@@ -41,7 +41,11 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   prerequisite and the refusal for an invalid value.
 - `DISPATCH_MERGE_BOT_GATE_ABSENT` defaults to `block`. Set it to `allow` only while
   older daemons are being upgraded: absent or legacy publications are admitted and logged.
-  A published closed or unknown gate still blocks.
+  A published closed or unknown gate still blocks. Dispatch stores a publication's `open` only
+  from the issue's Legion daemon's own broker token (it holds `legion-status` and proves the
+  daemon's session), and stores any other publication as absent, a shared token that names the
+  daemon's session included. So under `block`, only a daemon on `dispatch_token_broker` can open
+  a gate.
 
 The generated rows specify complete accepted syntax, omissions and startup refusals. They come
 from the [registered setting declarations](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/settings_merge_window.go),
