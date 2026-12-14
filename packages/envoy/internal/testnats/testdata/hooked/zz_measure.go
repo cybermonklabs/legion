@@ -119,8 +119,9 @@ func (s *Server) MeasureCampaign() int {
 // and answers whether s held a copy that does not lead the group; a copy that leads it is left as
 // it is. An observer starts no vote, neither when its election timeout ends (switchToCandidate) nor
 // when the leader hands it the group as it steps down (processAppendEntry's EntryLeaderTransfer),
-// so it goes on naming that leader after the leader has deleted its own copy. The lookups are
-// JetStreamStepdownConsumer's.
+// so it goes on naming that leader after the leader has deleted its own copy while no other copy of
+// the group starts a vote: a vote request of a later term clears an observer's leader too
+// (processVoteRequest). The lookups are JetStreamStepdownConsumer's.
 func (s *Server) MeasureObserveConsumer(account, stream, consumer string) bool {
 	acc, err := s.LookupAccount(account)
 	if err != nil {

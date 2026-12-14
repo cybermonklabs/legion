@@ -221,8 +221,8 @@ func (h *hub) updateConsumer(t *testing.T, stream, consumer string, change func(
 // once it has applied the removal, and the meta leader can apply it later; until then the meta
 // leader holds the assignment, and it leaves the read unanswered while its copy still names the
 // deleted leader, and answers the 503 of error code 10008, which AwaitReply sends again too, once
-// that copy knows no leader; the other members hold no assignment to answer for (nats-server
-// v2.15.1 jsConsumerInfoRequest, isGroupLeaderless).
+// that copy knows no leader and its JetStream has run 10 s; the other members hold no assignment
+// to answer for (nats-server v2.15.1 jsConsumerInfoRequest, isGroupLeaderless).
 //
 // A retry's not-found answer can mean only an in-flight tombstone, before the removal is
 // committed or applied (jsClusteredConsumerDeleteRequest). On that path, read until the applied

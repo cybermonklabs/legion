@@ -48,7 +48,8 @@ const (
 // (jsConsumerInfoRequest). A copy that knows no leader answers the read at once instead, with the
 // 503 of error code 10008, once its server's JetStream has run 10 s (isGroupLeaderless), and a copy
 // loses the leader when the leader hands it the group as it steps down on applying the removal
-// (consumer.go stopWithFlags, raft.go StepDown) or when its election timeout ends. So the cycle
+// (consumer.go stopWithFlags, raft.go StepDown), when its election timeout ends, or when another
+// copy's vote request of a later term reaches it (raft.go processVoteRequest). So the cycle
 // moves the durable's leadership off the meta leader, so that a member the hold does not park
 // answers the delete, and puts every copy that does not lead the durable into observer mode
 // (testnats.Cluster.ObserveFollowers), which starts no vote, so each goes on naming the deleted
