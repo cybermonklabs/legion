@@ -62,9 +62,10 @@ func WithSlackRoomWait(wait time.Duration) HandlerOption {
 // (*bus.Client.PublishEachWithin, which also keeps the bus's own five-second bound). It calls
 // published, when that is not nil, once for each topic it published the envelope on, with the
 // stream's acknowledgement there (bus.StoredAck): whether the stream already held the envelope
-// under its Nats-Msg-Id, and resent=false, since the bus sends each publish once. It reports the
-// envelope's own topic, and any copy it publishes beside it (ghrename.Publisher's copy under a repository's
-// former name). The GitHub route logs one `github published` line for each.
+// under its Nats-Msg-Id, and whether that answer is to the bus's resend after the connection's
+// loss took its first send's answer, which may have stored that very copy. It reports the
+// envelope's own topic, and any copy it publishes beside it (ghrename.Publisher's copy under a
+// repository's former name). The GitHub route logs one `github published` line for each.
 type Publisher interface {
 	PublishEachWithin(ctx context.Context, item contracts.Envelope, published func(topic string, duplicate, resent bool)) error
 }

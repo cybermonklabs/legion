@@ -17,15 +17,14 @@ import (
 )
 
 // A keep whose acknowledgement the connection's drop lost, the copy itself stored, answers that
-// copy as kept (storeKeptRoleCopy): the bus sends the keep's publish once and answers
-// bus.ErrRequestLostWithConnection (PublishStoredAck), the keep publishes again under the same id
-// once the connection is back, and the stream's duplicate answer names the copy the first send
-// stored, which the keep reads back as its own (heldKeptRoleCopy). So the stream holds one copy,
-// and the keep reports it kept, as the publish route's 202 and the role lane's count then say. The
-// hold drops the connection and lets it reconnect (testnats.ReplyHold.Drop), so a publish sent
-// again would be. The keep runs under the test's own deadline, not the 2 s roleKeepPublishWindow
-// keepRoleMessage gives it, so the order of events decides the row, not how soon the box
-// reconnects.
+// copy as kept (storeKeptRoleCopy): the bus sends the keep's publish again under the same id once
+// the connection is back and marks the answer Resent (PublishStoredAck), and the stream's duplicate
+// answer names the copy the first send stored, which the keep reads back as its own
+// (heldKeptRoleCopy). So the stream holds one copy, and the keep reports it kept, as the publish
+// route's 202 and the role lane's count then say. The hold drops the connection and lets it
+// reconnect (testnats.ReplyHold.Drop), so a publish sent again would be. The keep runs under the
+// test's own deadline, not the 2 s roleKeepPublishWindow keepRoleMessage gives it, so the order of
+// events decides the row, not how soon the box reconnects.
 //
 // The control is this row at 36d203dcf5, whose keep answered the loss as a keep that failed while
 // the stream held the copy, so the publish route answered 404 and the sender's fallback ran for a

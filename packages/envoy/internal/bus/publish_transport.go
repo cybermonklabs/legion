@@ -91,8 +91,8 @@ func (c *Client) rereadForTransport(ctx context.Context) {
 
 // PublishEachWithin publishes item on its own topic as PublishAckWithin does, and once the
 // publish succeeds calls published, when it is not nil, with that topic and the stream's
-// acknowledgement: its duplicate verdict and resent=false (StoredAck.Resent). The publish is sent
-// once, so a duplicate names a copy stored before this call. It is the webhook
+// acknowledgement: its duplicate verdict, and whether the verdict answers a resend
+// (StoredAck.Resent), which can make a duplicate this call's own first copy. It is the webhook
 // handlers' publisher (webhook.Publisher), which a publisher that also puts copies on other
 // topics implements by calling published once for each topic it published on
 // (ghrename.Publisher).
@@ -110,15 +110,14 @@ func (c *Client) PublishEachWithin(ctx context.Context, item contracts.Envelope,
 // PublishAckWithin publishes item on its own topic as PublishReportingDuplicateWithin does, over
 // the same two transports and bounded as PublishWithin is, by the earlier of ctx's own deadline and
 // publishBound on either path, and returns the stream's whole acknowledgement rather than its
-// duplicate verdict alone: the sequence beside the verdict. It sends once, so a duplicate names
-// a copy stored before this call. An answer lost with the connection is
-// ErrRequestLostWithConnection, wrapped in ErrUnacknowledged since the stream may hold this call's
-// copy. A core-transport topic has no acknowledgement, so it answers the zero StoredAck beside
-// PublishCoreContext's error. The listener's send route publishes through PublishAckWithinKeptFor,
-// this publish with the keep headers: its sender limit charges nothing for a copy the stream
-// already held, and one for a copy this call may have stored (cmd/listener's
-// senderCharge.published). It judges the transport (PublishTakesJetStream) and then publishes on
-// it (publishAckOn, through PublishAckWithinKeptFor).
+// duplicate verdict alone: the sequence, the verdict, and whether the verdict answers a resend
+// (StoredAck.Resent), which can make a duplicate this call's own first copy. A core-transport topic
+// has no acknowledgement, so it answers the zero StoredAck beside PublishCoreContext's error. The
+// listener's send route publishes through PublishAckWithinKeptFor, this publish with the keep
+// headers: its sender limit charges nothing for a copy the stream already held, and one for a
+// copy this call may have stored (cmd/listener's senderCharge.published). It judges the transport
+// (PublishTakesJetStream) and then publishes on it (publishAckOn, through
+// PublishAckWithinKeptFor).
 //
 // The path is publishPathOf's, shared by the other publish functions. A
 // topic this build stores goes through JetStream while the deployed stream captures it and is
@@ -134,7 +133,7 @@ func (c *Client) PublishAckWithin(ctx context.Context, item contracts.Envelope) 
 // PublishAckWithinKeptFor publishes on item's own topic like PublishAckWithin. On the stored
 // path a positive keep time writes both keep headers from keep.
 func (c *Client) PublishAckWithinKeptFor(ctx context.Context, item contracts.Envelope, keep Keep) (StoredAck, error) {
-	return c.publishAckOn(ctx, item, c.PublishTakesJetStream(ctx, item.Topic), keep.header(), true)
+	return c.publishAckOn(ctx, item, c.PublishTakesJetStream(ctx, item.Topic), keep.header())
 }
 
 // PublishAckOn publishes item on its own topic as PublishAckWithin does, bounded as it is, on
@@ -153,18 +152,17 @@ func (c *Client) PublishAckWithinKeptFor(ctx context.Context, item contracts.Env
 // (undeployedOnFreshRead): the subjects the client holds can be a minute old, and a refusal on
 // them alone would reject, during a roll, a message the newer build's stream stores.
 func (c *Client) PublishAckOn(ctx context.Context, item contracts.Envelope, jetStream bool) (StoredAck, error) {
-	return c.publishAckOn(ctx, item, jetStream, nil, true)
+	return c.publishAckOn(ctx, item, jetStream, nil)
 }
 
 // publishAckOn publishes on the caller's chosen transport without judging it again, with header
-// on the stored path. once selects sendStored's send-once rule for a caller that reads the
-// acknowledgement.
-func (c *Client) publishAckOn(ctx context.Context, item contracts.Envelope, jetStream bool, header nats.Header, once bool) (StoredAck, error) {
+// on the stored path.
+func (c *Client) publishAckOn(ctx context.Context, item contracts.Envelope, jetStream bool, header nats.Header) (StoredAck, error) {
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), item.Topic) {
 		return StoredAck{}, subjectNotDeployed(item.Topic)
 	}
 	if !jetStream {
 		return StoredAck{}, c.PublishCoreContext(ctx, item.Topic, item)
 	}
-	return c.publishJetStream(ctx, item, header, once)
+	return c.publishJetStream(ctx, item, header)
 }

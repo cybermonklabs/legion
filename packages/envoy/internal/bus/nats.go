@@ -3769,7 +3769,7 @@ func (c *Client) Publish(item contracts.Envelope) error {
 // PublishStoredAck (publishWithinBudget in cmd/listener), so an attempt that cannot reach the bus
 // ends inside the bound the report gave it, but for that wait.
 func (c *Client) PublishWithin(ctx context.Context, item contracts.Envelope) error {
-	_, err := c.publishAckOn(ctx, item, c.PublishTakesJetStream(ctx, item.Topic), nil, false)
+	_, err := c.PublishReportingDuplicateWithin(ctx, item)
 	return err
 }
 
@@ -3779,8 +3779,10 @@ func (c *Client) PublishWithin(ctx context.Context, item contracts.Envelope) err
 // other key, it means this envelope's own event id. An envelope with neither id and a
 // core-transport topic, which has no acknowledgement, always report false.
 //
-// The publish is sent once: a second send of one that landed could answer a duplicate of this
-// call's own copy. An answer lost with the connection is ErrRequestLostWithConnection instead.
+// True means "the stream already held this MsgId", not "this call published nothing new": a
+// publish whose answer the loss of its connection took is sent again under the same MsgId once
+// the connection is back (sendStored), and the first send may have stored the very copy the second
+// is answered a duplicate of. PublishAckWithin tells that case apart (StoredAck.Resent).
 func (c *Client) PublishReportingDuplicate(item contracts.Envelope) (bool, error) {
 	ctx, cancel := clock.WithShownTimeout(c.ownClock(), context.Background(), publishBound)
 	defer cancel()
@@ -3803,7 +3805,7 @@ func (c *Client) PublishReportingDuplicate(item contracts.Envelope) (bool, error
 // judge it too: a direct publish in the roll window inside the gap or during an unanswered read
 // goes over core NATS, stored, with no MsgId and no acknowledgement. A topic this build stores
 // that the deployed stream does not capture is refused as PublishAckWithin refuses it
-// (ErrSubjectNotDeployed). The verdict is PublishAckWithin's Duplicate.
+// (ErrSubjectNotDeployed). The verdict is PublishAckWithin's Duplicate, a resend's included.
 func (c *Client) PublishReportingDuplicateWithin(ctx context.Context, item contracts.Envelope) (bool, error) {
 	ack, err := c.PublishAckWithin(ctx, item)
 	return ack.Duplicate, err
@@ -3815,13 +3817,14 @@ func (c *Client) PublishReportingDuplicateWithin(ctx context.Context, item contr
 // resend. A duplicate's Sequence is that earlier copy's, which nats-server names in its answer, so
 // a caller can read the copy the stream already holds (NextStoredMessage at that sequence).
 //
-// A publish whose caller reads this acknowledgement is sent once (PublishStoredAck,
-// PublishAckWithin, PublishAckOn, PublishRetained), so its duplicate names a copy the stream held
-// before this call. A caller that reads no verdict may resend after a lost answer (PublishWithin,
-// PublishStoredAs); sendStored marks that second send Resent. cmd/listener's
-// publishPastInProcess also sets Resent on the answer to a publish it made again after the stream
-// refused, as still in process, a send of the same call that nothing answered
-// (ErrUnacknowledged). Such a duplicate may name this call's own stored copy.
+// Resent is a publish sent a second time after the loss of its connection took the first send's
+// answer (sendStored). The first may have reached the stream before the loss, so a Duplicate that
+// comes with Resent may name the copy this very call stored: a caller that charges nothing for a
+// repeat of an earlier message (cmd/listener's sender limit, and its keep of a role message) reads
+// such a verdict as the call's own copy rather than as a repeat. cmd/listener's
+// publishPastInProcess sets it for the same reason on the answer to a publish it made again after
+// the stream refused, as still in process, a send of the same call that nothing had answered
+// (ErrUnacknowledged).
 type StoredAck struct {
 	Sequence  uint64
 	Duplicate bool
@@ -3842,8 +3845,8 @@ type StoredAck struct {
 // publishAckOn (reached from PublishAckOn and PublishAckWithinKeptFor), has judged that already.
 //
 // A duplicate is no error: it comes back Duplicate, with the sequence of the copy the stream
-// holds. The publish is sent once; an answer lost with the connection is
-// ErrRequestLostWithConnection, wrapped in ErrUnacknowledged. A subject this build stores
+// holds, and Resent where it answers a second send made after the loss of the connection took the
+// first send's answer (sendStored). A subject this build stores
 // (StreamCaptures) that the deployed stream does not capture, as a read of its subjects that
 // started after this call confirms, is refused before anything is sent with
 // ErrSubjectNotDeployed, from the judgement PublishAckOn, UndeployedRefusal and PublishRetained
@@ -3858,40 +3861,38 @@ type StoredAck struct {
 // failure after a send that nothing answered wraps ErrUnacknowledged, since the stream may hold the
 // copy (sendStored).
 func (c *Client) PublishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string) (StoredAck, error) {
-	return c.publishStoredAck(ctx, subject, item, msgID, nil, true)
+	return c.publishStoredAck(ctx, subject, item, msgID, nil)
 }
 
 // PublishStoredAckKeptFor publishes like PublishStoredAck and stores a positive keep time
 // and the send's dedupe key in the keep headers, without changing the envelope.
 func (c *Client) PublishStoredAckKeptFor(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep Keep) (StoredAck, error) {
-	return c.publishStoredAck(ctx, subject, item, msgID, keep.header(), true)
+	return c.publishStoredAck(ctx, subject, item, msgID, keep.header())
 }
 
 // publishStoredAck checks the stored subject and stream path before publishing the envelope,
-// with the same refusal and acknowledgement for writes with or without a header. once keeps an
-// acknowledgement reader from receiving a duplicate verdict for its own first send.
-func (c *Client) publishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header, once bool) (StoredAck, error) {
+// with the same refusal and acknowledgement for writes with or without a header.
+func (c *Client) publishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header) (StoredAck, error) {
 	if err := checkSubject(subject); err != nil {
 		return StoredAck{}, err
 	}
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
 		return StoredAck{}, subjectNotDeployed(subject)
 	}
-	return c.publishStoredEnvelope(ctx, subject, item, msgID, header, once)
+	return c.publishStoredEnvelope(ctx, subject, item, msgID, header)
 }
 
 // publishStoredEnvelope is the body of a stored publish of an envelope once its subject has been
 // checked (checkSubject) and its path decided: the envelope's encoding, the acknowledgement bound,
-// the connect, the physical payload check (checkEnvelopePayload) and the send (sendStored). once
-// selects sendStored's send-once rule for a caller that reads the acknowledgement. It reads no
-// transport verdict of its own (publishPathOf): its two callers decide the path before it:
+// the connect, the physical payload check (checkEnvelopePayload) and the send (sendStored). It
+// reads no transport verdict of its own (publishPathOf): its two callers decide the path before it:
 // publishStoredAck by its own refusal of a subject the deployed stream does not capture
 // (undeployedOnFreshRead), and publishJetStream through its caller, publishAckOn (PublishAckOn and
 // PublishAckWithinKeptFor).
 //
 // header holds the caller's keep headers (Keep.header), or nothing. header itself is not changed:
 // the Nats-Msg-Id goes into a copy.
-func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header, once bool) (StoredAck, error) {
+func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header) (StoredAck, error) {
 	data, err := json.Marshal(item)
 	if err != nil {
 		return StoredAck{}, err
@@ -3916,7 +3917,7 @@ func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item
 	if err := checkEnvelopePayload(ctx, c.Connection(), msg); err != nil {
 		return StoredAck{}, err
 	}
-	return c.sendStored(ctx, msg, once, nats.Context(ctx))
+	return c.sendStored(ctx, msg, false, nats.Context(ctx))
 }
 
 // PublishStoredAs is PublishStoredAck for a caller that needs no acknowledgement: the listener's
@@ -3924,10 +3925,9 @@ func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item
 // (cmd/listener's endKeptCopyWithDeadLetter), which every listener that sends it publishes under
 // one id, so the stream keeps one copy. A duplicate the stream drops counts as published, which is
 // the ordinary case for such a letter rather than a fault. Its refusals are PublishStoredAck's,
-// ErrSubjectNotDeployed among them. It reads no verdict, so a publish under a message id is sent
-// again after a lost answer, within its bound (sendStored).
+// ErrSubjectNotDeployed among them.
 func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contracts.Envelope, msgID string) error {
-	_, err := c.publishStoredAck(ctx, subject, item, msgID, nil, false)
+	_, err := c.PublishStoredAck(ctx, subject, item, msgID)
 	return err
 }
 
@@ -3936,12 +3936,11 @@ func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contr
 // and PublishAckWithinKeptFor), has judged the transport and refused a topic this build stores that
 // the deployed stream does not capture (undeployedOnFreshRead), so this checks only the topic
 // (checkSubject) before publishStoredEnvelope, with header, the caller's keep headers or nothing.
-// once selects sendStored's send-once rule for a caller that reads the acknowledgement. Its
-// Nats-Msg-Id is envelopeMsgID's: the dedupe key and topic for a key naming its upstream event, or
-// the event id and topic for any other key. Each topic retains its own copy of an event published
-// on several topics. The bound publishStoredEnvelope sets is the earlier of the caller's own
-// deadline and
-// publishBound, since WithTimeout keeps the parent's deadline when that is the earlier one;
+// Its Nats-Msg-Id is envelopeMsgID's: the dedupe key and topic for a key naming its upstream
+// event, or the event id and topic for any other key. Each topic retains its own copy of an event
+// published on several topics. The bound publishStoredEnvelope sets is the earlier of the
+// caller's own deadline and publishBound, since WithTimeout keeps the parent's deadline when that
+// is the earlier one;
 // publishBound is what bounds a caller that passed none.
 // The acknowledgement wait is still taken from publishAcknowledgementClock, the seam a test uses
 // to expire that bound without spending it. The bound also covers the caller's wait when
@@ -3970,11 +3969,11 @@ func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contr
 // the stream may hold while the caller is answered failure; that is the acknowledgement's own
 // ambiguity, which the MsgId's duplicate window absorbs for an envelope that earns one, and which
 // the failure names (ErrUnacknowledged, sendStored).
-func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope, header nats.Header, once bool) (StoredAck, error) {
+func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope, header nats.Header) (StoredAck, error) {
 	if err := checkSubject(item.Topic); err != nil {
 		return StoredAck{}, err
 	}
-	return c.publishStoredEnvelope(ctx, item.Topic, item, envelopeMsgID(item), header, once)
+	return c.publishStoredEnvelope(ctx, item.Topic, item, envelopeMsgID(item), header)
 }
 
 // envelopeMsgID names an envelope on its own topic for publishJetStream and a window's
@@ -4037,7 +4036,7 @@ func unacknowledged(err error, mayHold bool) error {
 // sendStored publishes msg, its data under its headers, to the notification stream under options,
 // and names a refusal as the ErrPublishDenied, ErrTooLarge, ErrStreamFull or ErrDuplicateInProcess
 // it is. It is the one send of the stored path: its callers (publishStoredEnvelope,
-// publishStoredData) bound ctx, connected first and pass nats.Context(ctx) among the options, so
+// publishStoredRaw) bound ctx, connected first and pass nats.Context(ctx) among the options, so
 // the acknowledgement wait ends with that bound. Each send is bound to the client's connection
 // life (RequestOnConnection), so a lost acknowledgement answers ErrRequestLostWithConnection. A
 // send no stream takes (nats.ErrNoStreamResponse) is sent again while the notification stream is
@@ -4056,15 +4055,18 @@ func unacknowledged(err error, mayHold bool) error {
 // (nats.go v1.55.0 js.go:598-618), which would read below as a send that may have stored the
 // message.
 //
-// A caller that reads the duplicate verdict or writes under a precondition asks for once: a
-// second send of one that landed would answer a duplicate of its own copy or a lost precondition.
-// A write with no message id (msg's Nats-Msg-Id) is always sent once, since a second send could
-// store another copy. Otherwise a lost send is made again once the connection is back, within ctx
-// (Reconnected), except on a client whose caller must release what it holds before retrying
-// (withLossAtOnce), and for a caller that marks ctx as made under a lock of its own (WithLockHeld):
-// each gets the loss back, and makes the send again itself once it has let go of what it holds and
-// the connection is back. A stale JetStream handle's nats.ErrConnectionClosed stays that error
-// while the client's current connection is still up, and is retried on the connection
+// A write under a precondition (conditional) is sent once: a second send of one that landed would
+// answer a lost precondition. A write with no message id (msg's Nats-Msg-Id) is sent once too,
+// since a second send could store another copy. Any other send whose answer the loss of its
+// connection took is made again under the same Nats-Msg-Id once the connection is back, within ctx
+// (Reconnected): the stream's duplicate window keeps one copy whichever send stored it, and the
+// second send's acknowledgement is Resent (below), so a caller that reads the duplicate verdict
+// can tell a copy the first send may have stored from an earlier call's. The exceptions are a
+// client whose caller must release what it holds before retrying (withLossAtOnce) and a caller that
+// marks ctx as made under a lock of its own (WithLockHeld): each gets the loss back, and makes the
+// send again itself once it has let go of what it holds and the connection is back. A stale
+// JetStream handle's nats.ErrConnectionClosed stays that error while the client's current
+// connection is still up, and a write that is not sent once is sent again on the connection
 // connForRequest serves. On a withLossAtOnce client, and under such a mark, a replacement that is
 // down answers an unsent loss instead of waiting.
 //
@@ -4091,8 +4093,8 @@ func unacknowledged(err error, mayHold bool) error {
 // name the copy the first send stored. The resend after a reconnect starts under the loop's own
 // rule (nearEnd), read once the reconnect is done: not once ctx is canceled or within
 // noStreamMargin of its deadline, when the call fails with the first send's answer instead.
-func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, once bool, options ...nats.PubOpt) (StoredAck, error) {
-	once = once || msg.Header.Get(nats.MsgIdHdr) == ""
+func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, conditional bool, options ...nats.PubOpt) (StoredAck, error) {
+	once := conditional || msg.Header.Get(nats.MsgIdHdr) == ""
 	type answer struct {
 		sent *nats.Msg
 		ack  *nats.PubAck
@@ -4261,9 +4263,9 @@ func (c *Client) PublishCursorAt(ctx context.Context, subject string, data []byt
 // again is stored once the stream captures the subject again. A read that cannot be made refuses
 // nothing, and the publish goes through JetStream. A msgID that is not empty is the publish's
 // Nats-Msg-Id, so the stream keeps one copy of every publish under it within its duplicate window,
-// and a publish under one it already holds comes back Duplicate, with the sequence of that copy.
-// It is sent once because the caller reads that verdict. A lost answer is
-// ErrRequestLostWithConnection. The listener hands a stopped Legion agent's message to its daemon
+// and a publish under one it already holds comes back Duplicate, with the sequence of that copy,
+// and Resent where it answers a second send made after the loss of the connection took the first
+// send's answer (sendStored). The listener hands a stopped Legion agent's message to its daemon
 // this way (cmd/listener/legion_handoff.go), under a MsgId every listener derives alike,
 // so the copies two listeners publish for one bus message collapse.
 // Its other refusals are checkSubject's
@@ -4281,27 +4283,23 @@ func (c *Client) PublishRetained(ctx context.Context, subject string, data []byt
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
 		return StoredAck{}, subjectNotDeployed(subject)
 	}
-	return c.publishStoredData(ctx, subject, data, msgID, true, nil)
+	return c.publishStoredRaw(ctx, subject, data, msgID, nil)
 }
 
 // publishStoredRaw publishes the raw bytes data to the notification stream on subject - bytes of
 // the caller's own rather than an envelope - under msgID as its Nats-Msg-Id when nonempty and
-// precondition when nonnil, and returns the server's acknowledgement. A conditional write is
-// sent once because a second send of one that landed would lose its precondition. A write with
-// no message id is sent once because a second send could store another copy. Otherwise it is
-// resent after a lost answer (sendStored), except on a withLossAtOnce client.
+// precondition when nonnil, and returns the server's acknowledgement. It is the body of every raw
+// write of the stored path: the subject check, the acknowledgement bound, the connect and the send
+// (sendStored). A conditional write is sent once because a second send of one that landed would
+// lose its precondition. A write with no message id is sent once because a second send could store
+// another copy. Otherwise it is sent again after a lost answer (sendStored), except on a
+// withLossAtOnce client and under WithLockHeld.
 //
 // Its callers name their own failures: PublishCursorAt and the takeover and handover writes
-// interpret their preconditions, while SessionConsumers.recordResumeFloorAt writes under an id
-// drawn for that write alone and no precondition, so the newest record stands.
+// interpret their preconditions, PublishRetained returns the acknowledgement to its caller, while
+// SessionConsumers.recordResumeFloorAt writes under an id drawn for that write alone and no
+// precondition, so the newest record stands.
 func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []byte, msgID string, precondition nats.PubOpt) (StoredAck, error) {
-	return c.publishStoredData(ctx, subject, data, msgID, precondition != nil, precondition)
-}
-
-// publishStoredData bounds, connects and copies the bytes for a raw stored publish, whose
-// caller selects sendStored's once rule. PublishRetained reads the acknowledgement and sends
-// once even without a precondition; publishStoredRaw resends unconditional writes under an id.
-func (c *Client) publishStoredData(ctx context.Context, subject string, data []byte, msgID string, once bool, precondition nats.PubOpt) (StoredAck, error) {
 	if err := checkSubject(subject); err != nil {
 		return StoredAck{}, err
 	}
@@ -4319,9 +4317,9 @@ func (c *Client) publishStoredData(ctx context.Context, subject string, data []b
 		msg.Header = nats.Header{nats.MsgIdHdr: []string{msgID}}
 	}
 	if precondition == nil {
-		return c.sendStored(ctx, msg, once, nats.Context(ctx))
+		return c.sendStored(ctx, msg, false, nats.Context(ctx))
 	}
-	return c.sendStored(ctx, msg, once, nats.Context(ctx), precondition)
+	return c.sendStored(ctx, msg, true, nats.Context(ctx), precondition)
 }
 
 // cursorMoved names a cursor write's lost precondition (preconditionLost) as the ErrCursorMoved it

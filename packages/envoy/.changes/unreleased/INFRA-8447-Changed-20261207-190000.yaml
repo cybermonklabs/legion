@@ -3,12 +3,13 @@ body: |-
   NATS requests bound to their connection's life now fail at the drop with
   `bus.ErrRequestLostWithConnection` instead of waiting out a reply deadline. A close of a running
   client's connection is the same loss, not the lasting `nats.ErrConnectionClosed` of a stopped
-  client. Callers release their session locks or role keep guards before waiting for the new
-  connection, then retry their reads, writes or registration plans within their existing bounds.
+  client, and so is a bucket handle's call on a connection the running client has replaced, until
+  the listener's reconnect hook moves the handle. Callers release their session locks or role keep
+  guards before waiting for the new connection and for their stores' handles to move to it, then
+  retry their reads, writes or registration plans within their existing bounds.
   The relay recovers its main and session-consumer connections separately, without adding failure
   backoff when one reconnects before the other. Edge startup still waits out authorization
   refusals reported during reconnect and includes the refusal in its log and health answer.
-  Delivery exceptions carry no `Nats-Msg-Id`, so each report remains a distinct event.
   A duration-based forward whose flush uses its window retains `nats.ErrTimeout`; a caller's
   cancellation or deadline keeps its own error. A conditional delete returns a failed fallback
   leader read instead of treating it as another compare-and-swap conflict.
@@ -21,17 +22,23 @@ body: |-
   `ErrReconnecting`, an oversized message still answers `ErrTooLarge`, and `Rooms.Close` still
   ends the request with `ErrClosed`. The request uses confirmed publish before it waits for replies.
 
-  `/v1/messages/send` and `/v1/messages/publish` send ordinary inbox and topic publishes once,
-  excluding role-keep retries. A send or counted publish whose connection closes under its
-  acknowledgement answers 503 with
-  `code: "maybe_stored"` and `Retry-After: 1`, since the stream may already hold it. A retry under
-  the same event-naming key answers the stored copy with `duplicate: true` if the first send
-  landed, or stores the first copy otherwise. The unanswered publish costs one sender-limit
-  message; a duplicate retry costs nothing. `envoy_sends_unresponsive_total` does not count the
-  failed send or a duplicate retry, only a successful nonduplicate send.
+  A JetStream publish of an envelope on its own topic whose dedupe key does not name its upstream
+  event is now stored under `Nats-Msg-Id` `<event_id>:<topic>`, where it carried none before, so
+  the stream keeps one copy of a repeat of that envelope within its duplicate window; a key that
+  names its event keeps `<dedupe_key>:<topic>`, and an envelope with no `event_id`, or a delivery
+  exception, carries none.
 
-  The request census exits 2 when it cannot write its diagnostic output, instead of reporting
-  success with a missing summary.
+  A stored publish under a `Nats-Msg-Id` whose acknowledgement the loss of its connection takes (a
+  close of a running client's connection or a forced reconnect, as before, and now a drop too) is
+  sent again under the same id once the connection is back, and its answer is marked `Resent`, so
+  `/v1/messages/send`, `/v1/messages/publish` and the webhook routes answer 200 with the one stored
+  copy. A write under an expected sequence, a write with no `Nats-Msg-Id`, and a publish its caller
+  makes while holding a lock are sent once and answer the loss. A send or counted publish answers
+  503 with `code: "maybe_stored"` and `Retry-After: 1` when no acknowledgement came at all (its
+  budget ended first, or the second send's answer was lost too) and costs one sender-limit message;
+  a retry under the same event-naming key answers the stored copy with `duplicate: true` if a send
+  landed, or stores the first copy otherwise. `envoy_sends_unresponsive_total` does not count the
+  failed send or a duplicate retry, only a successful nonduplicate send.
 time: 2026-12-07T19:00:00Z
 custom:
     Issue: INFRA-8447

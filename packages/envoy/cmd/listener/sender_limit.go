@@ -168,8 +168,9 @@ func (l *senderLimit) admit(w http.ResponseWriter, r *http.Request, record *requ
 // cancels it, forgive included, since a repeat verdict after a send that may have stored the
 // message may name that send's own copy, and a keep that stored nothing after such a send leaves
 // that copy where it is. A message the route may have stored is a publish the stream did not
-// acknowledge, a duplicate verdict after publishPastInProcess repeated an unanswered send
-// (published), and a role forward that failed with no refusal (sendToRole).
+// acknowledge, a duplicate verdict that answers a resend of its own (the bus's after a lost
+// connection, or publishPastInProcess's after an unanswered send) (published), and a role forward
+// that failed with no refusal (sendToRole).
 //
 // settle, which the route defers right after the take (senderLimit.admit), gives the take back
 // unless the message cost one (counted), so a path that marks nothing costs nothing: a refusal
@@ -225,8 +226,6 @@ func (c *senderCharge) forgive() {
 // bus refused before it sent anything or one no JetStream answered (roleSend.noHolder), since
 // every other failed keep there is the 404, whose wake costs one.
 // A publish that may have stored the message (mayHaveStored) costs one whatever the route answers.
-// The bus sends it once, so a connection loss that takes its acknowledgement returns
-// bus.ErrRequestLostWithConnection wrapped in bus.ErrUnacknowledged, and costs one too.
 // A publish the bus refused because the deployed stream does not capture a topic this build stores
 // (bus.ErrSubjectNotDeployed) sent nothing and costs nothing, a wake reported for it included: the
 // route answers it 503 with Retry-After: 1, and a sender that sends it again once the stream
@@ -238,10 +237,9 @@ func (c *senderCharge) forgive() {
 // server's, a failure before anything was sent, such as a wait for NATS to reconnect that outlasted
 // the route's deadline, and a request that ended while an earlier publish under its message id was
 // still in process (earlierAttemptInProcess), with no send of its own unanswered, whose copy is
-// that earlier publish's. A duplicate verdict names a copy the stream held before this publish,
-// since the bus sends it once. It costs nothing, also after a wake report, unless
-// publishPastInProcess made the publish again after an unanswered send was refused as still in
-// process (bus.StoredAck.Resent): that send may have stored the copy. Every other answer stored
+// that earlier publish's. A duplicate verdict names a copy the stream already held, which costs
+// nothing, also after a wake report, unless it answers a resend of this request's own
+// (bus.StoredAck.Resent), whose first send may have stored that copy. Every other answer stored
 // the message.
 func (c *senderCharge) published(ack bus.StoredAck, err error) {
 	switch {
