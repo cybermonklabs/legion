@@ -48,7 +48,7 @@ var enqueueIssueRepair = `insert into embedding_queue as waiting (kind, id, text
 func coverIssues(ctx context.Context, deps Deps) (int64, error) {
 	return coverMutation(ctx, deps, "repair issues", pickIssuesToRepair, []any{upkeep.OwnSources, coverageStatementRows},
 		func(tx pgx.Tx, kinds, ids, _ []string) (int64, error) {
-			if _, err := tx.Exec(ctx, lockQueueItems, kinds, ids); err != nil {
+			if err := store.ExecLockWait(ctx, tx, lockQueueItems, kinds, ids); err != nil {
 				return 0, err
 			}
 			deleted, err := tx.Exec(ctx, satisfyIssueRepair, upkeep.OwnSources, ids)
@@ -60,6 +60,8 @@ func coverIssues(ctx context.Context, deps Deps) (int64, error) {
 		})
 }
 
+// lockQueueItems takes the queue rows of a take by item, a wait that lifts only the session's
+// default statement_timeout (store.ExecLockWait), as lockQueueRows does.
 const lockQueueItems = `select from embedding_queue q
 	join unnest($1::text[], $2::text[]) v(kind, id) using (kind, id)
 	order by q.kind, q.id for update of q`
@@ -79,10 +81,10 @@ func coverForeignVectors(ctx context.Context, deps Deps) (int64, error) {
 		  and ` + canClearForeign + ` order by e.kind,e.id limit $3`
 	return coverMutation(ctx, deps, "clear foreign vectors", pick, []any{coverageKinds, identity, coverageStatementRows, upkeep.OwnSources},
 		func(tx pgx.Tx, kinds, ids, hashes []string) (int64, error) {
-			if _, err := tx.Exec(ctx, lockVectors, kinds, ids); err != nil {
+			if err := store.ExecLockWait(ctx, tx, lockVectors, kinds, ids); err != nil {
 				return 0, err
 			}
-			if _, err := tx.Exec(ctx, lockQueueItems, kinds, ids); err != nil {
+			if err := store.ExecLockWait(ctx, tx, lockQueueItems, kinds, ids); err != nil {
 				return 0, err
 			}
 			cleared, err := tx.Query(ctx, `update embeddings e
@@ -121,7 +123,7 @@ func coverForeignDead(ctx context.Context, deps Deps) (int64, error) {
 		where kind = any($1) and dead and dead_model is distinct from $2 order by kind,id limit $3`
 	return coverMutation(ctx, deps, "readmit foreign dead rows", pick, []any{coverageKinds, identity, coverageStatementRows},
 		func(tx pgx.Tx, kinds, ids, hashes []string) (int64, error) {
-			if _, err := tx.Exec(ctx, lockQueueRows, kinds, ids, hashes); err != nil {
+			if err := store.ExecLockWait(ctx, tx, lockQueueRows, kinds, ids, hashes); err != nil {
 				return 0, err
 			}
 			tag, err := tx.Exec(ctx, `update embedding_queue q

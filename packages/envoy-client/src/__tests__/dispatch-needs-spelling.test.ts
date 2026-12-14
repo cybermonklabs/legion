@@ -52,12 +52,6 @@ const server = Bun.serve({
         status: 201,
       });
     }
-    if (request.method === "GET" && pathname === "/api/v1/issues/DSP-1") {
-      return Response.json(serverAnswer({ ...base, needs: [], artifacts: [] }));
-    }
-    if (request.method === "PATCH" && pathname === "/api/v1/issues/DSP-1") {
-      return Response.json(serverAnswer(routeAnswer("PATCH /api/v1/issues/{key}", answer)));
-    }
     if (pathname === "/api/v1/projects/DSP/architecture-sources") return Response.json([]);
     return Response.json({ error: `unexpected ${request.method} ${pathname}` }, { status: 500 });
   }),
@@ -99,10 +93,7 @@ async function run(argv: readonly string[]) {
   return { code, stdout, stderr };
 }
 
-const commands = [
-  ["issue", "--project", "DSP", "--title", "A waiting issue", "--force"],
-  ["issue-update", "--issue", "DSP-1"],
-] as const;
+const commands = [["issue", "--project", "DSP", "--title", "A waiting issue", "--force"]] as const;
 
 for (const command of commands) {
   test(`${command[0]} sends equal needs and blocked_by lists`, async () => {
@@ -112,7 +103,6 @@ for (const command of commands) {
     expect(writes).toHaveLength(1);
     expect(writes[0]?.body.needs).toEqual(["DSP-2", "OTHER-3"]);
     expect(writes[0]?.body.blocked_by).toEqual(writes[0]?.body.needs);
-    if (command[0] === "issue-update") expect(result.stdout).toContain("blocked by DSP-2, OTHER-3");
   });
 
   test(`${command[0]} still sends equal dependency lists and reads blocked_by from an earlier server`, async () => {
@@ -123,15 +113,5 @@ for (const command of commands) {
     expect(writes).toHaveLength(1);
     expect(writes[0]?.body.needs).toEqual(["DSP-2", "OTHER-3"]);
     expect(writes[0]?.body.blocked_by).toEqual(writes[0]?.body.needs);
-    if (command[0] === "issue-update") expect(result.stdout).toContain("blocked by DSP-2, OTHER-3");
   });
 }
-
-test("issue-update clears both dependency spellings", async () => {
-  const result = await run(["issue-update", "--issue", "DSP-1", "--clear-blocked-by"]);
-  expect(result.code, result.stderr + result.stdout).toBe(0);
-  const body = requests.find(({ method }) => method === "PATCH")?.body;
-  expect(body?.needs).toEqual([]);
-  expect(body?.blocked_by).toEqual([]);
-  expect(result.stdout).toContain("blocked_by cleared");
-});

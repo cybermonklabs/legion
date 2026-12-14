@@ -12,9 +12,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -673,12 +673,14 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		case when $11 = any($78::text[]) then now() end,
 		$79, $80, $81, $82, $83, $84, $85, $86)
 		on conflict (token) do update set
-		-- The five columns an index of claims reads keep their stored datum where the write sends
-		-- the same value: PostgreSQL makes an update HOT only where each indexed column's stored
-		-- and new datum are equal byte for byte, and a long session, issue or tree is stored out
-		-- of line, so the same text sent again differs from the stored toast pointer and would
-		-- make every whole-row write of that claim non-HOT (TestALongSessionsWholeRowWriteStaysHOT).
-		-- A changed value, such as a tree the claim is moved to, is written.
+		-- Of the six columns an index of claims reads that this write sets, the five below keep their
+		-- stored datum where the write sends the same value: PostgreSQL makes an update HOT only
+		-- where each indexed column's stored and new datum are equal byte for byte, and a long
+		-- session, issue or tree is stored out of line, so the same text sent again differs from the
+		-- stored toast pointer and would make every whole-row write of that claim non-HOT
+		-- (TestALongSessionsWholeRowWriteStaysHOT). A changed value, such as a tree the claim is moved
+		-- to, is written. role, which claims_architect reads, is written as sent: a role's name is a
+		-- short word, which PostgreSQL stores inline, so the same role sent again is the same datum.
 		project = case when claims.project = excluded.project then claims.project else excluded.project end,
 		tree = case when claims.tree = excluded.tree then claims.tree else excluded.tree end,
 		issue = case when claims.issue = excluded.issue then claims.issue else excluded.issue end,
@@ -1069,45 +1071,46 @@ func (s *Store) readClaimsOnly(ctx context.Context, what, filter string, args ..
 }
 
 // liveReadPageCost is the random_page_cost the reads of the project's live claims plan with
-// (LiveClaims, LiveClaimsTx, RecordClaimsTx), a solid-state disk's value, where PostgreSQL's
-// default is 4. On a seed of 141,000 claims of one project, 25,200 of them live, PostgreSQL 18
-// planned each of those reads under its default as a parallel sequential scan of claims, 17,998
-// shared blocks a call, and not through claims_live, because its cost model supposes the live rows
-// spread over every page of the table. With this value the read of the live claims and their
-// deliveries is an index scan of claims_live merged with one scan of pending_task_deliveries:
-// 3,272 blocks a call on that seed, and 17,781 on a seed of the same counts whose live claims lie
-// on every page of the table, where the plan PostgreSQL makes alone reads 18,032. liveRead takes
-// it with set local in a savepoint of the read's transaction, claims_live_read, which it rolls
-// back to once the rows are read and then releases, so no other statement plans with it.
+// (LiveClaims, LiveClaimsTx, RecordClaimsTx, IdlePods), a solid-state disk's value, where
+// PostgreSQL's default is 4. On a seed of 141,000 claims of one project, 25,200 of them live,
+// PostgreSQL 18 planned each of those reads under its default as a parallel sequential scan of
+// claims, 17,998 shared blocks a call, and not through claims_live, because its cost model
+// supposes the live rows spread over every page of the table. With this value the read of the live
+// claims and their deliveries is an index scan of claims_live merged with one scan of
+// pending_task_deliveries: 3,272 blocks a call on that seed, and 17,781 on a seed of the same
+// counts whose live claims lie on every page of the table, where the plan PostgreSQL makes alone
+// reads 18,032. liveRead takes it with set local in a savepoint of the read's transaction,
+// claims_live_read, which it rolls back to once the rows are read and then releases, so no other
+// statement plans with it.
 const liveReadPageCost = "1.1"
 
 // liveRead answers read on tx with random_page_cost at liveReadPageCost inside claims_live_read.
 // It rolls back to that savepoint, undoing the setting and recovering a transaction a failed read
 // aborted, then releases it, so tx keeps its own random_page_cost and savepoint nesting.
-// read's claims and error are answered as read gives them. A savepoint that cannot be opened or
+// read's answer and error are answered as read gives them. A savepoint that cannot be opened or
 // set fails the read, and so does one that cannot be rolled back or released after a read that
 // succeeded, since its setting or the savepoint may still stand.
-func liveRead(ctx context.Context, tx pgx.Tx, read func() ([]supervise.Claim, error)) ([]supervise.Claim, error) {
+func liveRead[T any](ctx context.Context, tx pgx.Tx, read func() (T, error)) (T, error) {
+	var answer, zero T
 	if _, err := tx.Exec(ctx, "savepoint claims_live_read"); err != nil {
-		return nil, fmt.Errorf("read claims: open the savepoint of random_page_cost: %w", err)
+		return zero, fmt.Errorf("read claims: open the savepoint of random_page_cost: %w", err)
 	}
-	var claims []supervise.Claim
 	_, err := tx.Exec(ctx, "set local random_page_cost = "+liveReadPageCost)
 	if err != nil {
 		err = fmt.Errorf("read claims: set random_page_cost: %w", err)
 	} else {
-		claims, err = read()
+		answer, err = read()
 	}
 	if _, undone := tx.Exec(ctx, "rollback to savepoint claims_live_read"); undone != nil {
 		if err != nil {
-			return claims, err
+			return answer, err
 		}
-		return nil, fmt.Errorf("read claims: roll back the savepoint of random_page_cost: %w", undone)
+		return zero, fmt.Errorf("read claims: roll back the savepoint of random_page_cost: %w", undone)
 	}
 	if _, released := tx.Exec(ctx, "release savepoint claims_live_read"); released != nil && err == nil {
-		return nil, fmt.Errorf("read claims: release the savepoint of random_page_cost: %w", released)
+		return zero, fmt.Errorf("read claims: release the savepoint of random_page_cost: %w", released)
 	}
-	return claims, err
+	return answer, err
 }
 
 // ClaimTx is the claim of token through tx, as the boot reads every claim: with its pending
@@ -1342,8 +1345,7 @@ func (s *Store) HasLegacySandboxClaims(ctx context.Context, project string) (boo
 		)`, project).Scan(&legacy)
 	})
 	if err != nil {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "42P01" {
+		if fault.Postgres(fault.SchemaProbe, err).Class == fault.Gone {
 			// A brand-new database has no claims table until the first migration, and therefore
 			// cannot contain a legacy locator. This preserves the no-schema-write-before-census
 			// ordering for existing databases.

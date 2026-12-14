@@ -69,6 +69,9 @@ var (
 	treeScan = func(rows int64) pgplan.Scan {
 		return pgplan.Scan{Index: "claims_tree", Key: []string{"tree"}, Rows: rows}
 	}
+	architectScan = func(rows int64) pgplan.Scan {
+		return pgplan.Scan{Index: "claims_architect", Key: []string{"tree"}, Rows: rows}
+	}
 )
 
 // recordInventory is the internal/record lines of claims-statements.txt.
@@ -96,6 +99,8 @@ const (
 	recordToken = claim.Token("legion-legion-legion-7-implementer")
 	// recordTreeClaims is the claims of the tree LEGION-5: its four issues' twenty live ones.
 	recordTreeClaims = 20
+	// recordTreeArchitects is the live architects of the tree LEGION-5, one of each of its issues.
+	recordTreeArchitects = 4
 )
 
 // Each statement of internal/record that reads claims (each internal/record line of
@@ -134,7 +139,7 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 			_, err := s.ClaimSession(ctx, tx, recordToken)
 			return err
 		}),
-		recordOne("internal/record Postgres.StepAgentClaims 1", scansOf(issueAloneScan(5), treeScan(recordTreeClaims)),
+		recordOne("internal/record Postgres.StepAgentClaims 1", scansOf(issueAloneScan(5), architectScan(recordTreeArchitects)),
 			func(ctx context.Context, tx pgx.Tx) error {
 				_, err := s.StepAgentClaims(ctx, tx, "LEGION-7")
 				return err
@@ -347,7 +352,8 @@ func TestTheRecordsClaimReadsKeepTheirAnswers(t *testing.T) {
 // record too, under tokens that sort first; ArchitectLaunches answers the named root alone, and
 // none of the fixture's roots; neither it nor ArchitectServed takes a retired architect of another
 // issue of the tree, or one of the root's own issue under another tree; and StepAgentClaims takes
-// no live claim of another issue and no live architect of another tree. RoleHolders, IssueClaims,
+// no retired architect of its tree, the root's or a child's, no live claim of another issue and no
+// live architect of another tree. RoleHolders, IssueClaims,
 // HolderClaims and HolderClaimsOfIssue answer both live implementers of LEGION-41, and
 // HolderClaimsOfIssue answers HolderClaims' claims of that issue alone; SessionClaimsTree and
 // SessionOfTree answer as TestSessionClaimsSeparateTheAskedTreeFromAnotherAndFromNoClaimAtAll
@@ -423,13 +429,15 @@ func TestTheRecordsClaimReadsKeepTheirAnswersAmongTenThousandRetiredClaims(t *te
 			}
 		})
 	})
-	t.Run("StepAgentClaims answers the live architect and a spawned one of another claim project, and no live claim of another issue or tree", func(t *testing.T) {
+	t.Run("StepAgentClaims answers the live architect and a spawned one of another claim project, and no retired architect of the tree or live claim of another issue or tree", func(t *testing.T) {
 		inTx(t, st, func(tx pgx.Tx) {
 			_, err := tx.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
 				('LEGION-700', 'LEGION-700', 'LEGION', 'root', 'implementing', 1, 'in_progress', 'a', 0),
-				('LEGION-701', 'LEGION-700', 'LEGION', 'child', 'implementing', 1, 'in_progress', 'b', 0)`)
+				('LEGION-701', 'LEGION-700', 'LEGION', 'child', 'implementing', 1, 'in_progress', 'b', 0),
+				('LEGION-702', 'LEGION-700', 'LEGION', 'child', 'implementing', 1, 'in_progress', 'c', 0)`)
 			must(t, err)
 			insert(tx, "legion-legion-legion-700-architect", "legion", "LEGION-700", "LEGION-700", "", "retired", 1, 0)
+			insert(tx, "legion-legion-legion-702-architect", "legion", "LEGION-700", "LEGION-702", "", "retired", 1, 0)
 			insert(tx, "legion-acme-legion-700-architect", "acme", "LEGION-700", "LEGION-700", "", "idle", 2, 0)
 			tokens, err := s.StepAgentClaims(ctx, tx, "LEGION-701")
 			must(t, err)

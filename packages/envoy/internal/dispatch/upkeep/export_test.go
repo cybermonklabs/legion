@@ -31,6 +31,13 @@ func ReleaseBound(c Config) time.Duration { return c.releaseBound() }
 // RollbackTimeout is the bound of each deferred rollback of a search upkeep transaction.
 const RollbackTimeout = rollbackTimeout
 
+// LockState takes the state row in tx, as each worker transaction that reads or changes the gate
+// does (lockState).
+func LockState(ctx context.Context, tx pgx.Tx) error { return lockState(ctx, tx) }
+
+// LockInputs takes the counts' input relations in tx, as a worker batch does (lockInputs).
+func LockInputs(ctx context.Context, tx pgx.Tx) error { return lockInputs(ctx, tx) }
+
 func (w *TestWorker) Batch(ctx context.Context) (bool, error)          { return w.batch(ctx) }
 func (w *TestWorker) Activate(ctx context.Context) error               { return w.activate(ctx) }
 func (w *TestWorker) GateOff(ctx context.Context) error                { return w.gateOff(ctx) }

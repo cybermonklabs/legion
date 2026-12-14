@@ -621,7 +621,7 @@ func (s *server) createStoredMessage(
 			queueReplyParentMessageLock(b, parent.ID)
 		}
 		if marksAgentRead {
-			b.Queue("lock the Agent thread root", ownAgentReplyLockRoot, root)
+			queueOwnAgentReplyRootLock(b, root)
 		}
 		if block != nil {
 			parentRepair.Queue(b)

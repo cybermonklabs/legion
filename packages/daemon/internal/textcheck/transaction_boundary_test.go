@@ -81,6 +81,11 @@ var allowances = []allowance{
 	// transaction, taken with pg_try_advisory_lock and given back with pg_advisory_unlock.
 	{"internal/store", "(*Pool).TakeMergeReadSlot", "R3", 1},
 	{"internal/store", "(*MergeReadSlot).Release", "R3", 1},
+	// The build of an index of claims while the daemon serves (store.Store.BuildClaimIndexes): its
+	// one send of a create index concurrently or a drop index concurrently, which PostgreSQL runs
+	// only outside a transaction, on the build's own connection. Its other statements run in
+	// read-only TransactWiths on that connection.
+	{"internal/store", "concurrently", "R3", 1},
 }
 
 // excludedPackages are the packages the guard does not walk, each with its reason.

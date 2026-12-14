@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // What R1 of dispatch://INFRA-5791 reads the priorities read at: 200 reads of each form on one
@@ -355,7 +356,9 @@ func prioritiesReadSources(t *testing.T, corpus readCorpus, served prioritiesRea
 		}
 		moved[probe.value] = !bytes.Equal(after, before)
 	}
-	exec("vacuum priority_members after the probes", `vacuum priority_members`)
+	if err := testdb.ExecSetupMaintenance(ctx, corpus.database.Pool, `vacuum priority_members`); err != nil {
+		t.Fatalf("vacuum priority_members after the probes: %v", err)
+	}
 
 	var sourced prioritiesReadSourced
 	var fromTable int

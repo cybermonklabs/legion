@@ -19,7 +19,7 @@ in your cluster, from one published worker image, and every agent of that issue 
 | Postgres | Two databases: one for the daemon's record (`postgres_dsn`, or `LEGION_POSTGRES_DSN` in its environment), and one for the agents' conversations, which every pod reaches directly (`runtime.kubernetes.session_store`, required, with its key: `postgres` with `session_dsn_secret`, or `cloudsql-iam` with `session_database`; an issue pod's disk is deleted with the pod, so a conversation kept on it would die with it). The second may be another database of the same server; its login needs `USAGE, CREATE ON SCHEMA public`, since Oh My Pi creates its own two tables there. |
 | [Dispatch](/legion/dispatch/) | Its URL and a bearer token for Legion's agents, and, for the issues that name no repository, the project's default repository, set in Dispatch ([below](#the-projects-repositories)). |
 | The Envoy listener and NATS | The listener's URL and API token, and the NATS URLs. The daemon reads Dispatch's issue events and each repository's GitHub events from Envoy's notification stream on NATS, and reaches agents through the listener. [Envoy](/legion/dispatch/envoy/) covers how a repository's webhooks reach the listener and the NATS subjects the daemon's user needs. |
-| Three GitHub Apps | An **implement** App (the identity of the implementer, the merger and each role of `roles` whose `github_app` is `implement`), a **review** App (every other role's) and an **Envoy** App (the webhook that feeds Envoy, and Dispatch's GitHub reads), each installed on the owner of every repository Legion works, with its private key ([below](#the-github-apps)). |
+| Three GitHub Apps | An **implement** App (the identity of the implementer, the merger, each role of `roles` whose `github_app` is `implement` and that the issue's plan does not define, and each role of the type implementation that an issue's plan defines), a **review** App (every other role's) and an **Envoy** App (the webhook that feeds Envoy, and Dispatch's GitHub reads), each installed on the owner of every repository Legion works, with its private key ([below](#the-github-apps)). |
 | The worker image | `ghcr.io/cybermonklabs/legion-worker`, pinned by digest. |
 | A model route | An Oh My Pi provider file and settings overlay, and the credential they read ([below](#the-model-route)). |
 
@@ -160,8 +160,12 @@ decide what they may do there:
 
 | App | Write | Read |
 | --- | --- | --- |
-| **review** (planner, tester, reviewer, architect, and each role of `roles` whose `github_app` is `review` or unset) | contents, pull requests, checks, actions, issues, code scanning alerts, workflows | metadata, packages, statuses, attestations |
-| **implement** (implementer, merger, and each role of `roles` whose `github_app` is `implement`) | contents, pull requests, issues, actions, statuses, workflows | checks, metadata, packages, code scanning alerts, attestations |
+| **review** (planner, tester, reviewer, architect, each role of `roles` whose `github_app` is `review` or unset and that the issue's plan does not define, and each role of an issue's plan of another type or of none) | contents, pull requests, checks, actions, issues, code scanning alerts, workflows | metadata, packages, statuses, attestations |
+| **implement** (implementer, merger, each role of `roles` whose `github_app` is `implement` and that the issue's plan does not define, and each role of an issue's plan of the type implementation) | contents, pull requests, issues, actions, statuses, workflows | checks, metadata, packages, code scanning alerts, attestations |
+
+A plan cannot define a name the deployment already defines; where the deployment defines that
+name later, the issue keeps its plan's role, and that role's App, until a version of its plan
+changes it.
 
 The implement App cannot create a check run, and a review never comes from the App that wrote the
 change. `gh api /apps/<app slug> --jq .permissions` shows what an App asks accounts for, and
@@ -435,7 +439,9 @@ installation that Dispatch searches.
 An install of a role App counts as every other installation of it does, because the daemon
 keeps no list of owners.
 An account that installs the implement App gets a directory with that App's write token in the
-gh bundle of every role that acts as that App, from the next bundle the daemon builds.
+gh bundle of every role that acts as that App, from the next bundle the daemon builds: the
+implementer, the merger, each role of `roles` whose `github_app` is `implement` and that the
+issue's plan does not define, and each role of an issue's plan of the type implementation.
 An install of the review App gives every other role that App's token the same way, and the
 controller its read-only one.
 The account's name joins the owners that each later launch of that App's roles is told in the
@@ -688,9 +694,10 @@ What each part is for:
   opened before this release keeps the implementer.
 
   The checking agent names its own next look, with `wake_at` on each `pending` report but the
-  check's last, and nothing else wakes a check. `projects.<KEY>.deploys` is still accepted and
-  read for nothing: the loader warns once per project that sets it, `legion start` logs each
-  warning as it boots, and `legion config check` prints each after its `Config OK` line
+  check's last, and nothing else starts a look of a check. Between looks a message to the checking
+  role still reaches its saved session, and it starts no look. `projects.<KEY>.deploys` is still
+  accepted and read for nothing: the loader warns once per project that sets it, `legion start`
+  logs each warning as it boots, and `legion config check` prints each after its `Config OK` line
   and exits 0. Remove the key.
 - **`projects.<KEY>.role_profile`** is refused as an unknown key of the project: remove it before you upgrade.
   Every project runs the current role prompts, skill rows, task agents and controller input policy.
@@ -1042,10 +1049,10 @@ What each part is for:
   refused: the daemon's own wake to an architect is a notice); and the words, as `prompt` in the
   key or as `prompt_file`, a path, never both and never neither. On `work_back` a hook may also
   name `moves`, the moves it counts, each written `<from>-<to>` of two workflow phases, which differ
-  but in `step-step` (`testing-implementing`, `reviewing-implementing`, `merging-implementing`, or
-  any other of the 41 moves back a task's line can make, such as `testing-reviewing` on a task
-  whose reviewer step comes before its tester step), or the word `any`,
-  which is also what a hook that leaves the key out takes.
+  but in `step-step` (`testing-implementing`, `reviewing-implementing`, `merging-implementing`,
+  `step-implementing`, `step-step`, or any other of the 41 moves back a task's line can make, such
+  as `testing-reviewing` on a task whose reviewer step comes before its tester step), or the word
+  `any`, which is also what a hook that leaves the key out takes.
   A pair that no line makes as a move back is refused, since the hook would never
   fire: a move from `planning`, `implementing`, `testing`, `reviewing`, `accepting` or `step` into
   `retro` or `merging`, or from `retro` into `merging`, since the merge ends every line, with the
@@ -1579,7 +1586,9 @@ Exposure checks: kept-pod launches' notCarried arms from the launch log; the dat
 
 ## The model route
 
-Legion names no provider, and no model but the `model` a role of `roles` names: how an agent reaches a model is yours. The repository's
+Legion names no provider, and a model only where your settings or an issue's plan name one for a
+role (`models`, `roles.<name>.model`, the `model` of a `plan_role` block): how an agent reaches a
+model is yours. The repository's
 `deploy/kubernetes/operator-route/` is a working example, rendered in the
 [configuration reference](/legion/legion/reference/config/):
 
@@ -1639,8 +1648,8 @@ idle release, when the issue's next pod mounts the file; the controller's pod al
 it, at the restart where the controller runs and otherwise at its next launch (the
 `role_config_files` item above, and `docs/kubernetes.md`, "Rolling it out").
 A role whose settings name no model runs on the `default` line.
-A role of `roles` that names a `model` runs on that `model` in `legion.yaml`, in place of the
-`default` line.
+A role whose `roles.<name>.model` or whose plan's role block names a `model` runs on that model, in
+place of the `default` line.
 
 ## Check and start the daemon
 
@@ -1661,11 +1670,12 @@ legion start --config legion.yaml
 
 The daemon runs in the foreground and logs JSON lines to standard error. At every boot it checks
 that Agent Sandbox is installed and runs the worker image's plugin load probe and capability check
-in a probe Sandbox (`legion-probe-<project>-<digest prefix>`): the image's Legion plugin must
-speak this daemon's contract and load with its Envoy plugin,
-every agent's model must resolve, and every model key must work. Nothing restarts the daemon on its
-own, so run it under a process supervisor you trust. `legion stop --config legion.yaml` stops it,
-and `legion legions` lists the daemons registered on the machine.
+in a probe Sandbox (`legion-probe-<project>-<digest prefix>`). The image's Legion plugin must speak
+this daemon's contract and load with its Envoy plugin. Each subagent that Legion's role prompts
+dispatch and that names a model must resolve to it, with a key that works. A model only a role's
+settings or an issue's plan names is not resolved at boot. Nothing restarts the daemon on its own,
+so run it under a process supervisor you trust. `legion stop --config legion.yaml` stops it, and
+`legion legions` lists the daemons registered on the machine.
 
 The `legion` binary the daemon runs and the worker image must come from the same commit. The
 image carries that binary, which embeds Legion's role prompts, at `/opt/legion/bin/legion` and
@@ -1799,15 +1809,14 @@ Closing the terminal leaves the project without one, and the daemon logs
    daemon's boot alike, so the daemon does not come up on it: delete the key before or with the
    image pin (an empty list is refused too).
    A review bot's red is now CI like any other, and it moves no phase.
-   The daemon names it to the worker of the issue's phase, to the architect that owns the issue
-   and, before `merging`, to the implementer; in `awaiting_children`, or in a tree that lingers,
-   it tells nobody.
+   The daemon names it to the phase's worker, the owning architect and, before `merging`, the task's implementation-step agent.
+   In the default steps that agent is the implementer.
+   In `awaiting_children`, or in a tree that lingers, it tells nobody.
    Each decides whether to re-run it, wait for it or fix the code.
-   The implementer answers each bot thread and pushes, and the bot runs again.
-   Where the task has a review step, the implementer resolves the threads the reviewer names as
-   accepted; otherwise, each thread it fixed or declined.
-   Where the task has a review step, the reviewer also answers each bot thread, and a finding it
-   cannot accept becomes its own.
+   The implementation-step agent answers each bot thread and pushes, and the bot runs again.
+   Where the task has a review step, that agent resolves the threads its review agent accepts.
+   Without a review step, it resolves each thread it fixed or declined.
+   A review-step agent also answers each bot thread, and a finding it cannot accept becomes its own.
    Where the bot's threads must be closed before a merge, make that the repository's own rule (a
    ruleset's "Require conversation resolution before merging").
 
@@ -2466,6 +2475,91 @@ Without `--pr`, the command does not read GitHub.
 Use `--compare <issue>` to check recorded direct links to another issue in the same tree.
 `unknown` means the sources did not establish a wait, not that the issue is clear.
 The command does not infer indirect waits or verify production delivery.
+
+### Read the conflict and delivery-rank decisions from the daemon's log
+
+The daemon writes one structured log line for each evaluation of its conflict rule, one for the conflict state at each phase entry of an issue that has a pull request, and one for each change of the delivery-rank state it holds.
+A reader replays the daemon's decisions from these lines, since the rows they come from are overwritten at the next read.
+Each line is one JSON object of the daemon's log (Cloud Logging keeps it as `jsonPayload`), with `msg` the line's fixed message and the fields below beside it.
+
+Every line writes an absent value as a missing key: a value the call did not have, or that the record holds as none, has no key at all.
+An empty list is `[]`, a false value is `false`, and no time is written as a zero time.
+Nested values are JSON objects whose keys are those of the daemon's own records.
+Every text inside a nested value, check and context names among them, has a URL's credentials replaced in the logged copy, as every top-level text of the daemon's log has (`redact.URLCredentials`); the records and inputs the rule reads are unchanged.
+A time is RFC 3339 with up to nine fractional digits and carries the offset of the clock or record it came from, so a reader compares times as instants, never as text: one moment can appear in two zones and at two precisions.
+Each line's own `time` is the daemon host's clock, in the host's zone (`Z` where that zone is UTC).
+These are in UTC: `entryRaisedAt` and `mergeForward.askedAt`, from the workflow's clock; `read.readAt` and `conflictRead.at`, the daemon's clock when GitHub's answer arrived; and a commit status's `created_at`, GitHub's time, which the daemon converts to UTC when it takes it.
+`stateReadAt` uses the merge-state read's time when the read supplies one, in UTC for the daemon's GitHub readers; at a phase entry it is read back from the store in the host's zone, to the microsecond.
+The rank lines' `takenAt` and `at`, and `since` where a wait begins, use the admission's clock in the host's zone.
+`decision.requested_at` comes from the daemon host's clock when the request begins, and `deadline` uses that request time's offset.
+A kept `since`, including the start line's `unread.since`, retains the offset stored when that wait began.
+At a restart, `decision.requested_at` and `deadline` retain the earlier requesting daemon's offset, which need not be the current host's offset or the offset of the unread wait.
+A decision's `read_at` keeps the offset Dispatch sent.
+
+**`workflow: the conflict rule was evaluated`** is written once after each evaluation of the rule that decides whether a confirmed conflict is merged forward now (`classify.ConflictNeedsMerge`), once the transaction that made it commits.
+
+| field | value |
+| :--- | :--- |
+| `site` | `merge-state-read`, the read of GitHub's merge state that confirms or re-reads a conflict, or `phase-entry`, the move of the issue into a phase |
+| `project`, `issue`, `tree`, `generation` | the issue |
+| `task` | the task of the plan the pull request is of; absent for a run with no plan rows |
+| `phase` | the phase the issue stands in |
+| `heldFrom` | the phase the issue is held from; absent when it is not held |
+| `heldForChildren` | whether the issue is held for its children |
+| `repo`, `pullRequest`, `state`, `head`, `base` | the pull request as the evaluation held it: its repository, number, state, head commit and base branch (`base` absent where the record holds none) |
+| `read` | the merge-state answer the evaluation read: `head`, `base`, `baseSha` and `readAt`, each absent where GitHub's answer carried none; absent at a phase entry, which reads no answer. It pairs with the line `workflow: GitHub's merge state of a pull request was read` of the same `readAt` |
+| `rules` | the base branch's rules as the evaluation was given them: where they were read, `required`, the contexts the rules require, and `strict`, whether they require the head to be current with the base; where they could not be read, `unread` alone, the reason. Absent where the evaluation had no rules: always at a phase entry, and at a read that carried none |
+| `headChecks` | what a read showed of the head's checks: `running` or `concluded`; absent where no read gave it |
+| `checkedHead` | the head the record's check results stand for; absent where no settlement is recorded |
+| `checkRuns`, `statuses` | the record's check runs (`name`, `id`, `head`, `conclusion`, `githubConclusion` and `verdict`; `verdict`, on a run GitHub skipped, is the newest earlier run of its name that was not skipped, as `id`, `conclusion` and `githubConclusion`, and is absent on every other run and where no such run was reported) and commit statuses (`context`, `state`, `created_at`, `head`) as the evaluation read them |
+| `green` | the contexts green on the head that the evaluation computed; absent at a phase entry, which computes none |
+| `conflictingHead` | the head the record holds as confirmed conflicting; absent when none |
+| `conflictRead` | the first conflicting read waiting for its confirmation: `head`, `base`, `at`; absent when none waits |
+| `mergeForward` | the merge-forward ask on record: `head`, `base`, `role` (absent for an ask of the implementer recorded before asks named their role), `phase`, `why`, `checks`, `askedAt`, `landed` (absent until it lands), `earlier` (the asks that landed before it, each `head` and `landed`) and `withdrawn`; absent when no ask is on record |
+| `stateReadAt` | when the record's merge state was read; absent when never |
+| `line`, `place` | the phases the task walks, and where it stands: `kind` (`step`, `retro` or `merge`) and, for a step, its one-based `position`; `place` absent where the task stands at no act |
+| `treeLingers` | whether the issue's tree lingers after its close, read from the record in the evaluation's transaction |
+| `reviewer` | the reviewer's phase row where the evaluation read one, in reviewing, and the record holds one: `handoffRecord`, `handoffCommit` and `decision`, each absent where the row holds none; absent where the record holds no reviewer row, as while the reviewer's start waits for its agent; `decision` is the stored `record.ReviewDecision`, whose `state` (`approved` or `changes_requested`, `""` where no review decided the round) is always written, and whose other keys are each absent where empty: `body`, `head`, `refused` (why the daemon set aside a review that would have decided the round), `toldStuckHead` and `toldStuckState` (the head and GitHub merge state an approval was last reported stuck on), `toldStuck` (each finding told for that head, with `state` and `hold`, each absent where empty; absent rather than `[]` where nothing was told), `person` (whether an account with write access, rather than the reviewer's own review App, wrote the review; absent rather than `false` where the review App wrote it) and `deferredStuck` (the handoff whose undecided-round notice waits for GitHub, with `repo`, `number`, `head`, `handoffRecord` and `handoffVersion`, each always written) |
+| `why` | the answer: the reason to merge the base forward now (`merge-next`, `base-rules-unread`, `base-requires-current` or `required-check-not-green`), or `none` |
+
+**`workflow: the conflict state at a phase entry`** is written at each write that changes the phase of an issue that has a pull request, whichever move makes it and whether or not the conflict rule runs at it: a move of the task's line, a failed claim's hold, the stop of a task, a wait on a person or on children and its end, and a re-admission back to `admitted`.
+The record of a new issue writes none, since no pull request can name an issue before its record exists.
+Where the daemon also logs the move (`workflow: phase changed`, `workflow: a phase is held`, `workflow: a task is stopped`, `workflow: a parent is held before its retro`), the two lines carry the same log time, so a reader joins them by the issue and that time.
+A write that leaves the issue's phase, and the phase it is held from, as they were writes no line, as the stop of a task whose issue a failed claim already holds from the same phase does: the move's own line then stands alone.
+The line reads the issue's row before each write, to know whether the write changes the phase, and at a write that does, the entered task's pull request, whether another task of the issue has one, and whether the tree lingers: each a read of the record in the write's own transaction, which no decision reads.
+
+| field | value |
+| :--- | :--- |
+| `project`, `issue`, `tree`, `generation`, `task` | as above, `task` for the task the write stands for |
+| `phase` | the phase the issue entered: `held` where a hold stands, with `heldFrom` the phase it is held from |
+| `from` | the phase the issue stood in before the write |
+| `entry`, `entryRaisedAt` | the number and the time of the phase entry the move's start raised for the role that works the phase entered; absent where the move raised none, as a move into `verifying` or `done`, a hold, or a start that waits for its agent |
+| `heldFrom`, `heldForChildren` | as above |
+| `repo`, `pullRequest`, `state`, `head`, `base` | the entered task's pull request as the record holds it at the write; absent where that task has none and another task of the issue has one |
+| `conflictingHead`, `conflictRead`, `mergeForward`, `stateReadAt` | the stored conflict state of that pull request at the write, as above |
+| `line`, `place` | the task's phases and its place after the write, as above |
+| `treeLingers` | as above, read in the write's transaction |
+
+An issue with no pull request on any task gets no phase-entry line.
+
+The delivery-rank lines are written once the transaction that changes the rank state commits.
+Their `decision` is the stored `record.RankDecision` with its stored keys: `project`, `rank_order`, `bands` (each `band`, `returned` and `starting`), `first` (absent where no issue waits for a slot alone), `holders` (each `issue` and `below_first`), `read_set` (`issues` and `projects`, each a map from key to the last Dispatch sequence read), `hidden_inputs`, `read_at`, `requested_at` (the daemon's clock at the start of the request), and `waiting` and `returned`, which are the issues of the ask the decision answered and not of Dispatch's answer.
+
+**`admission: a delivery rank decision was taken`** is written where the daemon takes Dispatch's answer as its current decision.
+Its fields are `project`, `askId` (the ask the decision answered), `takenAt` (the moment the daemon took it), `decision`, and `deadline` (`RankDecision.Deadline`, absent for a decision with no hidden inputs).
+Where the store cannot say whether the take's transaction committed, the taken line is written once the store answers that it did, and never where it answers that it did not.
+It can then follow, in log order, the unread line that closes its decision: a reader orders the two by `takenAt`, which is the take's own time and never the time the store answered.
+Where the daemon stops before the store answers, the next start line names the stored decision.
+
+**`admission: the delivery rank is unread`** is written where the daemon marks its rank unread, and for each answer it sets aside.
+Its fields are `project`, `askId`, `at`, `reason`, `since` (when the line's unread state began, kept from an unread state already standing), `setAside` (whether the line is for an answer set aside) and `written` (whether the line changed the stored state; false only for an answer set aside for the reason that already stood).
+`askId` is the ask the answer set aside answered, or else the ask of the decision this line ends, the stored decision that this daemon took: the line names that ask only where the stored decision is the one that take wrote, which its `read_at` tells, also where the take's commit outcome was not yet known.
+It is absent where neither stands, as at the daemon's start, whose stored decision an earlier daemon took.
+
+**`admission: the delivery rank state at the daemon's start`** is written once at each start, before the start marks the rank unread.
+Its fields are `project`, `at`, `state` (`decision` for a stored decision with no unread state, `unread` for a stored unread state, `none` for neither), `decision` and `deadline` where a decision is stored, and `unread` (`reason` and `since`) where an unread state is stored.
+
+A decision is the daemon's current decision from its taken line to the next unread line, taken line or start line of the same project.
 
 ## Take a tree out
 

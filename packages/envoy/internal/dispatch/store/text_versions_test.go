@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // searchTextVersionsVersion creates the keyword table and its fill's cursor row's table.
@@ -412,8 +414,10 @@ func TestTheKeywordRelationUsesItsIndexes(t *testing.T) {
 		  from items i, generate_series(1, 4) as v (seq),
 		       lateral (select case when i.item % 400 = 0 then 'Rotate the signing key, step ' || v.seq
 		                            else 'Notes on the release train, item ' || i.item || ', step ' || v.seq end as body) b;
-		analyze search_text_versions;
 	`); err != nil {
+		t.Fatalf("fill the keyword table: %v", err)
+	}
+	if err := testdb.ExecSetupMaintenance(ctx, store.Pool, `analyze search_text_versions`); err != nil {
 		t.Fatalf("fill the keyword table: %v", err)
 	}
 	plan := explainWithoutSeqScan(t, store, `

@@ -71,7 +71,7 @@ func (r *runner) batch(ctx context.Context) (bool, error) {
 		// tables' relation locks before applying, then only count marks still present.
 		// Take these before issue slots too: a cascading truncate takes the relations
 		// before it touches slots to preserve the markdown of outstanding issue marks.
-		if _, err := tx.Exec(ctx, lockUpkeepInputs); err != nil {
+		if err := lockInputs(ctx, tx); err != nil {
 			return err
 		}
 		var keys []string

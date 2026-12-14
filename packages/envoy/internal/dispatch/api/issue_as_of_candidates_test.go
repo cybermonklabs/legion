@@ -22,7 +22,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // issueRowAtCutSelect is issueRowStatementAtCut's text with progress as the lateral that counts
@@ -561,15 +563,12 @@ func (b cutBulk) keys() []string {
 	return keys
 }
 
-// write writes the bulk in one transaction.
+// write writes the bulk in one transaction. The bulk is a fixture of a size no statement of
+// production's writes, so it runs with the statement_timeout off (storetest.WithoutStatementTimeout);
+// the reads under test keep the role's default.
 func (b cutBulk) write(t *testing.T, database *store.Store, template cutBulkTemplate) {
 	t.Helper()
 	ctx := t.Context()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the bulk write of %s: %v", b.project, err)
-	}
-	defer tx.Rollback(ctx)
 	// bulkStatement is one statement of the write with its arguments.
 	type bulkStatement struct {
 		text      string
@@ -594,13 +593,15 @@ func (b cutBulk) write(t *testing.T, database *store.Store, template cutBulkTemp
 	statements = append(statements, bulkStatement{`insert into issue_links (issue_key, kind, target_key, created_at)
 		select ` + key + `, 'blocked_by', target, ` + newest.at + series + `
 		cross join lateral unnest(` + newest.blocked + `) target`, nil})
-	for _, statement := range statements {
-		if _, err := tx.Exec(ctx, statement.text, statement.arguments...); err != nil {
-			t.Fatalf("write %d issues of %s from %d: %v\n%s", b.count, b.project, b.first, err, statement.text)
+	if err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
+		for _, statement := range statements {
+			if _, err := tx.Exec(ctx, statement.text, statement.arguments...); err != nil {
+				return fmt.Errorf("%w\n%s", err, statement.text)
+			}
 		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the bulk write of %s: %v", b.project, err)
+		return nil
+	}); err != nil {
+		t.Fatalf("write %d issues of %s from %d: %v", b.count, b.project, b.first, err)
 	}
 }
 
@@ -834,7 +835,7 @@ func writeBoundedWorld(t *testing.T, handler http.Handler, database *store.Store
 // reads every page).
 func (r *boundedRig) settleTables() {
 	r.t.Helper()
-	if _, err := r.database.Pool.Exec(r.t.Context(), `vacuum (analyze, disable_page_skipping) issues, events, issue_links`); err != nil {
+	if err := testdb.ExecSetupMaintenance(r.t.Context(), r.database.Pool, `vacuum (analyze, disable_page_skipping) issues, events, issue_links`); err != nil {
 		r.t.Fatalf("vacuum and analyze the tables the bulk writes: %v", err)
 	}
 }

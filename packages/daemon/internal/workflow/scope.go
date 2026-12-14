@@ -310,32 +310,44 @@ func pullRequestIssueScope(ctx context.Context, store record.Store, tx pgx.Tx, p
 	return s, err == nil, err
 }
 
-// settlementReach is the copy of issue a CI settlement of pr, a pull request of issue, is told and
-// woken on (tellChecks, settlementWakeRoles), and the task whose steps alone it reaches (ownSteps):
-// where issue's plan holds several tasks, the task whose branch pr is on (pullRequestScopeOn) and
-// the copy read for it, which stands where that task stands, so no step of another task hears of
-// it. A plan of one task, a run with no plan rows, and a pull request on a branch no one task of a
-// plan of several holds reach issue itself and each of its steps (task ""), as before tasks held
-// branches of their own. A pull request whose branch is no task's (record.PullRequest.Task "",
-// read from the plan at the issue's generation in this transaction), which every pull request of a
-// run with no plan rows is, reaches issue itself with no read of the plan.
+// settlementReach is the copy of issue a CI settlement of pr, a pull request of issue, is woken on
+// (settlementWakeRoles), and the task whose steps alone it reaches (ownSteps): settlementReachOn
+// on the plan at the issue's generation, read in this transaction. A pull request whose branch is
+// no task's (record.PullRequest.Task ""), which every pull request of a run with no plan rows is,
+// reaches issue itself with no read of the plan. tellChecks reads the plan itself, once for its
+// two readers, and calls settlementReachOn.
 func (e *Engine) settlementReach(ctx context.Context, tx pgx.Tx, issue record.Issue, pr record.PullRequest) (record.Issue, string, error) {
 	if pr.Task == "" {
 		return issue, "", nil
 	}
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil || stored == nil || len(stored.Tasks) <= 1 {
+	if err != nil {
 		return issue, "", err
+	}
+	reached, task := settlementReachOn(issue, stored, pr)
+	return reached, task, nil
+}
+
+// settlementReachOn is settlementReach on stored, the plan of issue's run, which the caller read,
+// nil where it read none: where that plan holds several tasks, the task whose branch pr is on
+// (pullRequestScopeOn) and the copy read for it, which stands where that task stands, so no step
+// of another task hears of it. A plan of one task, a run with no plan rows, a pull request whose
+// branch is no task's (record.PullRequest.Task "") and a pull request on a branch no one task of a
+// plan of several holds reach issue itself and each of its steps (task ""), as before tasks held
+// branches of their own.
+func settlementReachOn(issue record.Issue, stored *record.StoredPlan, pr record.PullRequest) (record.Issue, string) {
+	if pr.Task == "" || stored == nil || len(stored.Tasks) <= 1 {
+		return issue, ""
 	}
 	s, ok := pullRequestScopeOn(issue, stored, pr)
 	if !ok {
-		return issue, "", nil
+		return issue, ""
 	}
-	return s.issue, s.walk.Task, nil
+	return s.issue, s.walk.Task
 }
 
 // ownSteps is each of steps that is a step of task (record.RunningStep.Task), and each of them for
-// task "", a settlement that reaches every step of its issue (settlementReach).
+// task "", a settlement that reaches every step of its issue (settlementReachOn).
 func ownSteps(steps []record.RunningStep, task string) []record.RunningStep {
 	if task == "" {
 		return steps
@@ -766,12 +778,14 @@ func (e *Engine) putScope(ctx context.Context, tx pgx.Tx, s *TaskScope) (record.
 // putStanding is putScope's write of the issue once its standing is read (tasksStanding): at and
 // hold where its tasks put it, and stored the plan they were read from. A caller that writes a
 // status of its own from that standing before the write (arrive) reads it once and hands it here,
-// so the write reads the plan no second time.
+// so the write reads the plan no second time. It writes the issue's row through putIssue, on s's
+// task and walk.
 func (e *Engine) putStanding(ctx context.Context, tx pgx.Tx, s *TaskScope, at phase.Phase, hold *record.Hold, stored *record.StoredPlan) (record.Issue, error) {
 	written := s.issue
 	written.ViewTask = ""
+	task := s.pullRequestTask()
 	if s.plan == nil {
-		return written, e.store.PutIssue(ctx, tx, written)
+		return written, e.putIssue(ctx, tx, written, task, s.walk)
 	}
 	written.Phase, written.Hold = at, hold
 	if written.Phase != s.issue.Phase {
@@ -785,7 +799,7 @@ func (e *Engine) putStanding(ctx context.Context, tx pgx.Tx, s *TaskScope, at ph
 			written.TakenBack = true
 		}
 	}
-	if err := e.store.PutIssue(ctx, tx, written); err != nil {
+	if err := e.putIssue(ctx, tx, written, task, s.walk); err != nil {
 		return record.Issue{}, err
 	}
 	s.issue.Status, s.issue.TakenBack, s.plan = written.Status, written.TakenBack, stored

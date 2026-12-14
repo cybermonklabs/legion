@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -168,7 +169,7 @@ func TestTheSpecVectorIsStoredOnceAndTheTableKeepsItsSizePerVersion(t *testing.T
 		}
 
 		sizesAfter := keywordTableSizes(t, database)
-		if _, err := database.Pool.Exec(t.Context(), `vacuum public.search_text_versions`); err != nil {
+		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum public.search_text_versions`); err != nil {
 			t.Fatalf("vacuum the keyword table: %v", err)
 		}
 		t.Logf("search_text_versions on disk (heap with its maps, indexes, TOAST with its index, total; and the marks' table): before the sweep %s; after it %s; after a plain VACUUM %s",

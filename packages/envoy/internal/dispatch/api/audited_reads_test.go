@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // auditedRead describes a read named by the index audit of 2026-10-25 or a thread page
@@ -201,7 +202,7 @@ func newAuditedReadFixture(t *testing.T) *store.Store {
 			t.Fatalf("seed %s: %v", bulk.what, err)
 		}
 	}
-	if _, err := database.Pool.Exec(ctx, "analyze"); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "analyze"); err != nil {
 		t.Fatalf("analyze the seeded fixture: %v", err)
 	}
 	return database

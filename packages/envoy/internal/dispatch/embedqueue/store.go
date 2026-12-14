@@ -44,10 +44,15 @@ func (d Deps) writeHeld(ctx context.Context, write func(pgx.Tx) error) error {
 }
 
 // lockItems takes the source locks before either item's row. Take relation locks first so a
-// truncate (which holds the relations before touching slots) cannot deadlock with a store.
+// truncate (which holds the relations before touching slots) cannot deadlock with a store. The
+// two relation locks go in one round trip, each a wait that lifts only the session's default
+// statement_timeout (store.QueueLockWait): a truncate or a migration ahead holds its relations
+// through its whole transaction.
 func lockItems(ctx context.Context, tx pgx.Tx, rows []pendingRow) error {
-	if _, err := tx.Exec(ctx, `lock table issues, artifacts, artifact_versions in access share mode;
-		lock table embeddings, embedding_queue in row exclusive mode`); err != nil {
+	batch := &pgx.Batch{}
+	store.QueueLockWait(batch, "", `lock table issues, artifacts, artifact_versions in access share mode`)
+	store.QueueLockWait(batch, "", `lock table embeddings, embedding_queue in row exclusive mode`)
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return err
 	}
 	var owners []store.Owner
@@ -74,6 +79,9 @@ func itemKeys(rows []pendingRow) (kinds, ids, hashes []string) {
 	return kinds, ids, hashes
 }
 
+// lockVectors and lockQueueRows take the vector rows and the queue rows of a take, each a wait
+// that lifts only the session's default statement_timeout (store.ExecLockWait): a writer of the
+// same item ahead holds its rows through its whole transaction.
 const lockVectors = `select from embeddings e
 	join unnest($1::text[], $2::text[]) v(kind, id) using (kind, id)
 	order by e.kind, e.id for update of e`
@@ -89,10 +97,10 @@ func lockStore(ctx context.Context, tx pgx.Tx, rows []pendingRow) (kinds, ids, h
 		return nil, nil, nil, err
 	}
 	kinds, ids, hashes = itemKeys(rows)
-	if _, err = tx.Exec(ctx, lockVectors, kinds, ids); err != nil {
+	if err = store.ExecLockWait(ctx, tx, lockVectors, kinds, ids); err != nil {
 		return nil, nil, nil, err
 	}
-	if _, err = tx.Exec(ctx, lockQueueRows, kinds, ids, hashes); err != nil {
+	if err = store.ExecLockWait(ctx, tx, lockQueueRows, kinds, ids, hashes); err != nil {
 		return nil, nil, nil, err
 	}
 	return kinds, ids, hashes, nil
@@ -121,6 +129,10 @@ const deleteStoredQueueRows = `delete from embedding_queue q using
 	unnest($1::text[], $2::text[], $3::text[]) v(kind, id, content_hash)
 	where (q.kind, q.id, q.content_hash) = (v.kind, v.id, v.content_hash)`
 
+// storeQueued writes rows' vectors under the hold (writeHeld), after the locks a store takes
+// (lockStore), and deletes the queue rows it stored. The vector write runs under
+// commitStatementTimeout, set before it and given back after it in its own round trip
+// (store.QueueStatementTimeout), so the transaction's other statements keep the bound they had.
 func storeQueued(ctx context.Context, deps Deps, rows []pendingRow, vectors []string, allowDead bool) (int, error) {
 	if len(rows) == 0 {
 		return 0, nil
@@ -131,18 +143,19 @@ func storeQueued(ctx context.Context, deps Deps, rows []pendingRow, vectors []st
 		if err != nil {
 			return err
 		}
-		written, err := tx.Query(ctx, storeQueuedVector, kinds, ids, hashes, vectors, deps.Embedder.Identity(), allowDead)
-		if err != nil {
-			return err
-		}
-		for written.Next() {
-			if err := written.Scan(&kinds[stored], &ids[stored], &hashes[stored]); err != nil {
-				written.Close()
-				return err
+		batch := &pgx.Batch{}
+		restore := store.QueueStatementTimeout(batch, commitStatementTimeout)
+		batch.Queue(storeQueuedVector, kinds, ids, hashes, vectors, deps.Embedder.Identity(), allowDead).Query(func(written pgx.Rows) error {
+			for written.Next() {
+				if err := written.Scan(&kinds[stored], &ids[stored], &hashes[stored]); err != nil {
+					return err
+				}
+				stored++
 			}
-			stored++
-		}
-		if err := written.Err(); err != nil || stored == 0 {
+			return written.Err()
+		})
+		restore()
+		if err := tx.SendBatch(ctx, batch).Close(); err != nil || stored == 0 {
 			return err
 		}
 		_, err = tx.Exec(ctx, deleteStoredQueueRows, kinds[:stored], ids[:stored], hashes[:stored])
@@ -236,11 +249,11 @@ func retryRows(ctx context.Context, deps Deps, rows []pendingRow, permanent bool
 		}
 		kinds, ids, hashes := itemKeys(rows)
 		if permanent {
-			if _, err := tx.Exec(ctx, lockVectors, kinds, ids); err != nil {
+			if err := store.ExecLockWait(ctx, tx, lockVectors, kinds, ids); err != nil {
 				return err
 			}
 		}
-		if _, err := tx.Exec(ctx, lockQueueRows, kinds, ids, hashes); err != nil {
+		if err := store.ExecLockWait(ctx, tx, lockQueueRows, kinds, ids, hashes); err != nil {
 			return err
 		}
 		identity := deps.Embedder.Identity()

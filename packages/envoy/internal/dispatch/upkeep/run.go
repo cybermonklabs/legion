@@ -263,7 +263,9 @@ func (r *runner) gateOff(ctx context.Context) error {
 	})
 }
 
+// lockState takes the state row for tx, a wait that lifts only the session's default
+// statement_timeout and keeps any bound tx set of its own (store.ExecLockWait): a writer of the
+// row ahead, an activation or a registration's trigger, holds it through its whole transaction.
 func lockState(ctx context.Context, tx pgx.Tx) error {
-	_, err := tx.Exec(ctx, `select id from search_upkeep_state where id for update`)
-	return err
+	return store.ExecLockWait(ctx, tx, `select id from search_upkeep_state where id for update`)
 }

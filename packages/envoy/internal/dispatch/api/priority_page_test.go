@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // The page of one priority's issues that the priorities page sends for its first rows, and the
@@ -54,7 +55,7 @@ func TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	corpus := seedListCorpus(t)
-	if _, err := corpus.database.Pool.Exec(ctx, `vacuum (analyze) priority_members`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, corpus.database.Pool, `vacuum (analyze) priority_members`); err != nil {
 		t.Fatalf("vacuum and analyze priority_members: %v", err)
 	}
 	t.Log(corpus.String())

@@ -41,6 +41,10 @@ type deliveryRankProof struct {
 	root, broker, legion, baseRoot, baseLegion, baseDispatch string
 	baseStandin, baseContract, seedRepo, seedSHA             string
 	daemonLog, dispatchLog                                   io.Writer
+
+	// rankLines is what the running step made that writes or carries the delivery-rank lines
+	// (rankLineRegistry), which checkRankLines reads after the step.
+	rankLines *rankLineRegistry
 }
 
 type rankStep struct {
@@ -50,12 +54,11 @@ type rankStep struct {
 	run  func(*deliveryRankProof)
 }
 
-// TestDeliveryRankLive runs each selected step with a fresh line, and stops at the first failure.
-func TestDeliveryRankLive(t *testing.T) {
-	// Not parallel: it is a live proof on the one NATS server LEGION_E2E_NATS_URL names, and each selected step owns its daemons until that step's cleanup completes.
+func newDeliveryRankProof(t *testing.T, script string) deliveryRankProof {
+	t.Helper()
 	broker := os.Getenv(liveNATSURLEnv)
 	if broker == "" {
-		t.Skip("scripts/e2e/delivery-rank.sh starts the proof's broker")
+		t.Skipf("%s starts the proof's broker", script)
 	}
 	root := os.Getenv(testbuild.RootEnv)
 	if root == "" {
@@ -66,6 +69,13 @@ func TestDeliveryRankLive(t *testing.T) {
 		p.daemonLog = evidenceFile(t, log)
 		p.dispatchLog = evidenceFile(t, filepath.Join(filepath.Dir(log), "dispatch.log"))
 	}
+	return p
+}
+
+// TestDeliveryRankLive runs each selected step with a fresh line, and stops at the first failure.
+func TestDeliveryRankLive(t *testing.T) {
+	// Not parallel: it is a live proof on the one NATS server LEGION_E2E_NATS_URL names, and each selected step owns its daemons until that step's cleanup completes.
+	p := newDeliveryRankProof(t, "scripts/e2e/delivery-rank.sh")
 	steps := []rankStep{
 		{"c-order-case-1", false, false, func(p *deliveryRankProof) { p.orderCase(rankPriority, 2, 2, true) }},
 		{"c-order-case-2", false, false, func(p *deliveryRankProof) { p.orderCase(rankPriority, 3, 1, false) }},
@@ -101,6 +111,7 @@ func TestDeliveryRankLive(t *testing.T) {
 		{"c-release-read-stale", false, true, func(p *deliveryRankProof) { p.releaseRead("stale") }},
 		{"c-release-read-clear", false, true, func(p *deliveryRankProof) { p.releaseRead("clear") }},
 		{"c-release-read-no-list", false, true, func(p *deliveryRankProof) { p.releaseRead("no-list") }},
+		{"c-decision-lines", false, false, (*deliveryRankProof).rankDecisionLines},
 	}
 	if filter := os.Getenv("DELIVERY_RANK_STEPS"); filter != "" {
 		picks := strings.Split(filter, ",")
@@ -116,7 +127,7 @@ func TestDeliveryRankLive(t *testing.T) {
 	}
 	if slices.ContainsFunc(steps, func(s rankStep) bool { return s.cli }) {
 		p.legion = filepath.Join(t.TempDir(), "legion")
-		rankRun(t, filepath.Join(root, "packages/daemon"), "env", "GOFLAGS=", "go", "build", "-p=1", "-o", p.legion, "./cmd/legion")
+		rankRun(t, filepath.Join(p.root, "packages/daemon"), "env", "GOFLAGS=", "go", "build", "-p=1", "-o", p.legion, "./cmd/legion")
 	}
 	if slices.ContainsFunc(steps, func(s rankStep) bool { return s.base }) {
 		p.buildBase()
@@ -125,7 +136,9 @@ func TestDeliveryRankLive(t *testing.T) {
 		ok := t.Run(step.name, func(t *testing.T) {
 			run := p
 			run.liveProof = liveProof{t: t}
+			run.rankLines = newRankLineRegistry(t)
 			run.step(step.name, func() { step.run(&run) })
+			run.step(step.name+": the rank lines", run.checkRankLines)
 		})
 		if !ok {
 			t.Fatalf("FAIL %s: see the step's assertions and the daemon and Dispatch logs", step.name)
@@ -181,6 +194,7 @@ func (b *rankBoardRig) project(letter, setting string, cap int) *rankProject {
 	pool := store.NewPool(raw)
 	t.Cleanup(pool.Close)
 	r := &rankProject{personHandoverRig: &personHandoverRig{t: t, baseURL: b.server.base, cfg: cfg, pool: pool, logs: &syncBuffer{}, github: admissionIssuesGitHub(t), architects: map[string]rigArchitect{}, daemonLog: b.daemonLog}, board: b}
+	b.rankLines.addProject(r)
 	if setting == rankBoard {
 		r.setOrder(setting)
 	}

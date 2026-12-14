@@ -15,8 +15,24 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// lockUpkeepInputs is the relation lock of every input of the counts.
 const lockUpkeepInputs = `lock table issues, artifacts, artifact_versions, embeddings,
 	components, check_results, handoffs in access share mode`
+
+// lockInputs takes lockUpkeepInputs in tx, as a worker batch does, a wait that lifts only the
+// session's default statement_timeout (store.ExecLockWait): a truncate or a migration ahead holds
+// its relations through its whole transaction.
+func lockInputs(ctx context.Context, tx pgx.Tx) error {
+	return store.ExecLockWait(ctx, tx, lockUpkeepInputs)
+}
+
+// fillInputsLock is lockUpkeepInputs as the activation's fill (fillCounts) takes it: the first
+// statement of its repeatable-read transaction, sent alone, so the snapshot its counts share is
+// taken once the relations are held. A lift of the default (store.ExecLockWait) is a select,
+// which would take the snapshot before the wait, and a truncate that committed in between would
+// read as empty under it; so this wait stays under the role's default, and a fill it cuts fails
+// and runs again.
+const fillInputsLock = lockUpkeepInputs
 
 func (r *runner) activate(ctx context.Context) error {
 	if err := r.write(ctx, func(tx pgx.Tx) error {
@@ -254,7 +270,7 @@ func (r *runner) reconcileBatch(ctx context.Context, read func(pgx.Tx) ([]item, 
 		}
 		// The contract drops its first trigger on issues. Hold that relation from
 		// the probe to commit so the legacy tables/columns cannot disappear meanwhile.
-		if _, err := tx.Exec(ctx, `lock table issues in access share mode`); err != nil {
+		if err := store.ExecLockWait(ctx, tx, `lock table issues in access share mode`); err != nil {
 			return err
 		}
 		kept, err := KeptTriggers(ctx, tx)
@@ -274,7 +290,7 @@ func (r *runner) reconcileBatch(ctx context.Context, read func(pgx.Tx) ([]item, 
 		if err := store.LockOwners(ctx, tx, owners...); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `lock table embeddings in access share mode`); err != nil {
+		if err := store.ExecLockWait(ctx, tx, `lock table embeddings in access share mode`); err != nil {
 			return err
 		}
 		if err := LockSlots(ctx, tx, slots...); err != nil {
@@ -282,7 +298,7 @@ func (r *runner) reconcileBatch(ctx context.Context, read func(pgx.Tx) ([]item, 
 		}
 		// Read the vector rows after the slots, before writing queue rows. Do not
 		// read the text or the vectors over the connection.
-		if _, err := tx.Exec(ctx, `select e.kind, e.id from embeddings e
+		if err := store.ExecLockWait(ctx, tx, `select e.kind, e.id from embeddings e
 			join unnest($1::text[], $2::text[]) as k(kind, id) using (kind, id)
 			order by e.kind, e.id for share of e`, kinds, ids); err != nil {
 			return err
@@ -456,7 +472,7 @@ func (r *runner) fillCounts(ctx context.Context) error {
 		return err
 	}
 	defer rollback(ctx, tx)
-	if _, err := tx.Exec(ctx, lockUpkeepInputs); err != nil {
+	if _, err := tx.Exec(ctx, fillInputsLock); err != nil {
 		return err
 	}
 	if err := r.checkHold(ctx, tx, false); err != nil {

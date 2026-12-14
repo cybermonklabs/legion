@@ -28,13 +28,13 @@ This package has no `AGENTS.md`.
 
 The packages, by what they do, with paths under `internal/` unless a path says otherwise:
 
-- Entry and assembly: `cmd/legion`, the `legion` command; `daemon`, which opens the store, brings the schema forward, records the boot, supervises every role claim, serves the API and stops in the order the durable record needs; `config`, which loads `legion.yaml` and the `LEGION_*` environment.
+- Entry and assembly: `cmd/legion`, the `legion` command; `daemon`, which opens the store, brings the schema forward before it serves, builds the online indexes of `claims` beside the serving API, records the boot, supervises every role claim, serves the API and stops in the order the durable record needs; `config`, which loads `legion.yaml` and the `LEGION_*` environment.
 
 - Inputs: `api`, the daemon's HTTP surface and the wire shape of its state; `intake`, the one transactional path of facts.
 
 - Decisions: `workflow`, the phase transition table; `classify`, the pure event rules; `admit`, the root admission slots and the waiting line; `phase`, the phase vocabulary; `plan`, the plan the owner of an issue gives; `signals`, the admission signals.
 
-- Records: `record`, the durable facts of the issue workflow; `store`, the connection pool, the forward-only schema and the daemon's other durable facts; `registry`, the legions running on this machine; `projection`, which joins the facts into the state response; `stateevent`, the wire shape of the state events.
+- Records: `record`, the durable facts of the issue workflow; `store`, the connection pool, the forward-only schema, the online index builds of `claims` and the daemon's other durable facts; `registry`, the legions running on this machine; `projection`, which joins the facts into the state response; `stateevent`, the wire shape of the state events.
 
 - Supervision: `supervise`, one state machine per role claim; `runtime`, the boundary to what runs an agent, with `runtime/tmux` and `runtime/sandbox`; `stream`, the daemon's end of the worker stream; `shim`, `legion worker-shim`; `shimwire`, the wire between a shim and the daemon; `workspace`, the issue's Jujutsu working copy; `credential`, the short-lived grants a worker's commands redeem; `claim`, the vocabulary of a role claim.
 
@@ -48,7 +48,7 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 
 - `internal/claim` is a leaf: it imports no other Legion package, so the runtime, the worker stream, the supervisor and the API can all speak about claims without one of them becoming the root of the rest.
 
-- `internal/paneuser` is a leaf of execution identity: it imports only small helpers (`backoff`, `procgroup`, `programbound`, `redact`, `rolefile`, `shimwire`), never `config`, a runtime, `daemon` or `cmd/legion`.
+- `internal/paneuser` is a leaf of execution identity: it imports only small helpers (`backoff`, `fault`, `procgroup`, `programbound`, `redact`, `rolefile`, `shimwire`), never `config`, a runtime, `daemon` or `cmd/legion`.
   `config`, `runtime` and `runtime/tmux`, `runtime/workerbin`, `capabilities`, `ghconfig`, `stream`, `daemon` and `cmd/legion` all import it, so each speaks of the pane user without one of them becoming the root of the rest.
 
 - Under `runtime.tmux.pane_user`, every act the daemon may no longer make in its own process crosses to the pane user through one bounded protocol: `paneuser.Switch` runs `sudo -n -E -H -u <pane user> -- <legion> worker-shim host <op>`, the one command the operator's sudo rule admits, and writes one JSON request on the helper's standard input (`paneuser.Request`: the op, the `PATH` a pane gets, since sudo replaces the one it is given, the deadline, and the op's own body).

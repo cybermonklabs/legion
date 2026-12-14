@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/clock"
@@ -535,30 +536,57 @@ const somethingToEmbedPattern = `'[^[:space:]]'`
 // rows at the head can already be reserved, so read only that many extra. A row whose vector row
 // already holds a vector of its queued text for this embedder (vectorHoldsQueuedText) is read as
 // stored, without its text, for settleStored.
+//
+// The read runs under scanStatementTimeout, sent in one pipeline after the set_config that sets it
+// (queueScan), so it costs the one round trip it costs alone.
 func scanPending(ctx context.Context, deps Deps, inFlight map[pendingKey]struct{}) ([]pendingRow, error) {
+	batch := &pgx.Batch{}
+	pending := queueScan(batch, deps, inFlight)
+	if err := deps.Store.Pool.SendBatch(ctx, batch).Close(); err != nil {
+		return nil, fmt.Errorf("read due embeddings: %w", err)
+	}
+	return *pending, nil
+}
+
+// queueScan queues on b scanPending's pipeline: the set_config that bounds the read to
+// scanStatementTimeout (store.StatementTimeoutConfig), then the read of the due rows. Sent on a
+// pool's connection, the two run in one implicit transaction of their own, committed as the
+// pipeline ends, so the bound holds the read alone and the pooled connection carries it no
+// further. It answers the rows the read takes, filled once b is sent.
+func queueScan(b *pgx.Batch, deps Deps, inFlight map[pendingKey]struct{}) *[]pendingRow {
 	limit := deps.Embedder.Limits().MaxBatchTexts
-	rows, err := deps.Store.Pool.Query(ctx, `select q.kind, q.id, case when s.stored then '' else q.text_snapshot end,
+	pending := new([]pendingRow)
+	b.Queue(store.StatementTimeoutConfig(scanStatementTimeout))
+	b.Queue(`select q.kind, q.id, case when s.stored then '' else q.text_snapshot end,
 		q.content_hash, q.attempt_count, q.confirmed_failures, `+nothingToEmbed("q.text_snapshot")+`, s.stored
 		from embedding_queue q left join embeddings e on e.kind = q.kind and e.id = q.id
 			cross join lateral (select coalesce(`+vectorHoldsQueuedText("$2")+`, false) as stored) s
 		where not q.dead and q.next_attempt_at <= now()
-		order by q.next_attempt_at, q.kind, q.id limit $1`, limit+len(inFlight), deps.Embedder.Identity())
-	if err != nil {
-		return nil, fmt.Errorf("read due embeddings: %w", err)
-	}
-	defer rows.Close()
-	var pending []pendingRow
-	for len(pending) < limit && rows.Next() {
-		var row pendingRow
-		if err := rows.Scan(&row.kind, &row.id, &row.text, &row.contentHash, &row.attempts, &row.confirmedFailures, &row.nothing, &row.stored); err != nil {
-			return nil, err
+		order by q.next_attempt_at, q.kind, q.id limit $1`, limit+len(inFlight), deps.Embedder.Identity()).Query(func(rows pgx.Rows) error {
+		for len(*pending) < limit && rows.Next() {
+			var row pendingRow
+			if err := rows.Scan(&row.kind, &row.id, &row.text, &row.contentHash, &row.attempts, &row.confirmedFailures, &row.nothing, &row.stored); err != nil {
+				return err
+			}
+			if _, busy := inFlight[row.key()]; !busy {
+				*pending = append(*pending, row)
+			}
 		}
-		if _, busy := inFlight[row.key()]; !busy {
-			pending = append(pending, row)
-		}
-	}
-	return pending, rows.Err()
+		return rows.Err()
+	})
+	return pending
 }
+
+const (
+	// scanStatementTimeout is the statement_timeout of scanPending's read, past the role's
+	// default.
+	scanStatementTimeout = 140 * time.Second // twice 67 s, the top of the band production's longest fell in (16.8 to 67 s), rounded up to 10 s (Query Insights)
+	// commitStatementTimeout is the statement_timeout of the statement that stores the queue's
+	// vectors (storeQueuedVector), past the role's default. storeQueued sends it for
+	// commitEmbeddings, for the blank texts processRows settles and for coverDeadBlank: one
+	// statement, so one bound, measured on the vector commit it replaced.
+	commitStatementTimeout = 110 * time.Second // twice 53.2 s, production's longest, rounded up to 10 s (Query Insights and pg_stat_statements)
+)
 
 // reserveTokens draws from the shared embeddings_rate_limit token bucket (migration 0078).
 // The quota belongs to the deployment, including during a roll. If a reservation leaves debt,

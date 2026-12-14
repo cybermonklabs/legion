@@ -76,10 +76,10 @@ func projectKeyProblem(field, value string) string {
 }
 
 // ServiceTokenVerifier verifies a Kubernetes pod's projected service-account token.
-// *oidc.LazyVerifier is the one Dispatch serves with: until its issuer is discovered every Verify
-// fails with an error matching oidc.ErrIssuerUnavailable.
+// *oidc.LazyVerifier is the one Dispatch serves with: until its issuer is discovered every
+// VerifyClaims fails with an error matching oidc.ErrIssuerUnavailable.
 type ServiceTokenVerifier interface {
-	Verify(ctx context.Context, raw string) (oidc.Claims, error)
+	VerifyClaims(ctx context.Context, raw string, into ...any) (oidc.Claims, error)
 }
 
 // AgentPublisher is what a person's targeted message is queued through when no store of the
@@ -307,6 +307,10 @@ type Deps struct {
 	// Metrics is the process's registry, which register adds the gauges of the mention sends held
 	// behind an earlier event to (registerHeldGauges); nil adds none, as this package's tests run.
 	Metrics *metrics.Registry
+	// Shares is the process's ledger of each caller's database time (accesslog.Shares), which
+	// every access line this package writes charges: the table's routes (routeHandler), the
+	// document socket and the live socket. Nil charges nothing, as this package's tests run.
+	Shares *accesslog.Shares
 	// DashboardEntry is the entry chunk (`/assets/index-*.js`) of the dashboard build this process
 	// serves, "" when it serves none; GET /api/v1/dashboard/builds answers it as serving, and GET
 	// /api/v2/dashboard-builds marks the build whose entry it is as serving.
@@ -507,6 +511,8 @@ type DepsInput struct {
 	OutboxPublishes bool
 	// Metrics is the process's metrics registry; see Deps.Metrics.
 	Metrics *metrics.Registry
+	// Shares is the process's ledger of each caller's database time; see Deps.Shares.
+	Shares *accesslog.Shares
 	// DashboardEntry is this process's dashboard entry chunk; see Deps.DashboardEntry.
 	DashboardEntry string
 	// BuildCommit is the commit this process was built from; see Deps.BuildCommit.
@@ -629,6 +635,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		ListenerRosterUncached:   input.ListenerRosterUncached,
 		OutboxPublishes:          input.OutboxPublishes,
 		Metrics:                  input.Metrics,
+		Shares:                   input.Shares,
 		DashboardEntry:           input.DashboardEntry,
 		BuildCommit:              input.BuildCommit,
 		QuestionMapETagKeys:      input.QuestionMapETagKeys,
@@ -1131,7 +1138,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		// re-checks that cookie and nothing the request carries beside it (signInStillResolves).
 		pattern := documentSocketPath.Pattern()
 		documentSocketPath.Handle(mux, accesslog.HandlerOn(pattern, s.whileCallerResolves(s.signInStillResolves,
-			trackTransactions(s.refuseUnstorableParameters(pattern, websocket.ServeHTTP))), s.clock()))
+			trackTransactions(s.refuseUnstorableParameters(pattern, websocket.ServeHTTP))), s.clock(), s.deps.Shares))
 	}
 	liveSocketPath.Handle(mux, s.liveSocketHandler(s.serveLiveSocket))
 	return s
@@ -1294,22 +1301,23 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	// (linkSuccessor), which answers nothing itself, so it records what every layer
 	// answered - a keyed replay, a refused login, an early answer the drain held - and the
 	// caller the first of them resolved. Compression sits just inside it, with nothing between
-	// them but the conditional-read layer and the answers read's timing below, so every one of
-	// those answers is compressed for a caller that takes gzip and the line counts the bytes that
-	// went on the wire. The two websockets register mounts beside the table carry no compressed
+	// them but the conditional-read layer below, so every one of those answers is compressed for a
+	// caller that takes gzip and the line counts the bytes that went on the wire. The two
+	// websockets register mounts beside the table carry no compressed
 	// answer: the upgrade is not a body, and the frames after it are the socket's
 	// (compressAnswers). The route and its version are put on the request before any of them, so
 	// every layer that refuses answers for the version, and the code behind reads the route rather
 	// than the path (withMountedRoute).
 	served := compressAnswers(handler)
 	if route.tagsItsAnswers() {
-		// Just outside compression, so the ETag of a /api/v2 read's JSON answer is the hash of the
-		// bytes sent, one tag for each content coding (RFC 9110 §8.8.3.3), and inside the
-		// access-log line, so the line records the 304 a reader holding that tag is answered
+		// Just outside compression, so the ETag of a tagged read's JSON answer - each /api/v2
+		// read's, and each /api/v1 read's whose row names TaggedAtV1 - is the hash of the bytes
+		// sent, one tag for each content coding (RFC 9110 §8.8.3.3), and inside the access-log
+		// line, so the line records the 304 a reader holding that tag is answered
 		// (conditional_reads.go).
 		served = tagAnswers(served)
 	}
-	served = accesslog.HandlerFuncOn(route.Pattern, served, s.clock())
+	served = accesslog.HandlerFuncOn(route.Pattern, served, s.clock(), s.deps.Shares)
 	if route.Version == apiV1 {
 		// Outermost of the writers, so the Link it sets when the status is written follows every
 		// layer's answer - a refusal before the handler, a keyed replay, the handler's own - and
@@ -1340,7 +1348,7 @@ const liveSocketPattern = accesslog.LiveSocketRoute
 func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
 	return accesslog.HandlerOn(liveSocketPattern, s.whileCallerResolves(s.callerStillResolves, s.decideBrokerToken(
 		s.refuseLimitedToken(apiRoute{},
-			trackTransactions(s.refuseUnstorableParameters(liveSocketPattern, serve))))), s.clock())
+			trackTransactions(s.refuseUnstorableParameters(liveSocketPattern, serve))))), s.clock(), s.deps.Shares)
 }
 
 // trackTransactions marks the request's context for the pool's nested-acquire check
@@ -1637,7 +1645,11 @@ func (s *server) optionalActor(r *http.Request) (model.Actor, bool, error) {
 		if actor.Owner == nil {
 			return model.Actor{}, false, errorf(apicode.Unauthorized, "invalid bearer token")
 		}
-		accesslog.Note(r.Context(), accesslog.KindToken, *actor.Owner)
+		var tokenID string
+		if actor.Credential != nil {
+			tokenID = actor.Credential.TokenID
+		}
+		accesslog.NoteToken(r.Context(), accesslog.KindToken, *actor.Owner, tokenID)
 		return actor, false, nil
 	}
 	// What is left is credentialSignIn: no Authorization header, or a blank one.
@@ -1712,6 +1724,35 @@ var (
 	personCredential    = &model.Credential{Scopes: model.Scopes}
 )
 
+// serviceTokenClaims are the verified claims beyond oidc.Claims read from a Kubernetes projected
+// service-account token to key its database-time charge: its jti, else the bound pod's uid
+// under kubernetes.io.
+type serviceTokenClaims struct {
+	JTI        string `json:"jti"`
+	Kubernetes struct {
+		Pod struct {
+			UID string `json:"uid"`
+		} `json:"pod"`
+	} `json:"kubernetes.io"`
+}
+
+// tokenID is the token's own key for database-time charging: its verified jti, else its bound
+// pod's uid, or "" when the token carries neither.
+func (c serviceTokenClaims) tokenID() string {
+	return cmp.Or(strings.TrimSpace(c.JTI), strings.TrimSpace(c.Kubernetes.Pod.UID))
+}
+
+// verifyServiceToken verifies raw with verifier and reads its registered and Kubernetes projected
+// token claims from the verified payload.
+func verifyServiceToken(ctx context.Context, verifier ServiceTokenVerifier, raw string) (oidc.Claims, serviceTokenClaims, error) {
+	var extra serviceTokenClaims
+	claims, err := verifier.VerifyClaims(ctx, raw, &extra)
+	if err != nil {
+		return oidc.Claims{}, serviceTokenClaims{}, err
+	}
+	return claims, extra, nil
+}
+
 // serviceTokenActor authenticates a JWT-shaped bearer as a Kubernetes pod's
 // projected service-account token. A rejected token is a 401 of its own: it
 // never falls through to the personal-token lookup, so OIDC_TOKEN_INVALID tells
@@ -1720,7 +1761,7 @@ var (
 // is a 503 OIDC_ISSUER_UNAVAILABLE, never a 401: the caller retries rather than
 // reads its token as refused.
 func (s *server) serviceTokenActor(r *http.Request, token string) (model.Actor, bool, error) {
-	claims, err := s.deps.OIDC.Verify(r.Context(), token)
+	claims, extra, err := verifyServiceToken(r.Context(), s.deps.OIDC, token)
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {
 		return model.Actor{}, false, errorf(apicode.OIDCIssuerUnavailable,
 			"the service-account token issuer cannot be reached; try again in a minute")
@@ -1735,7 +1776,7 @@ func (s *server) serviceTokenActor(r *http.Request, token string) (model.Actor, 
 		return model.Actor{}, false, errorf(apicode.OIDCTokenInvalid,
 			"service-account token rejected (%s)", reason)
 	}
-	accesslog.Note(r.Context(), accesslog.KindService, claims.Subject)
+	accesslog.NoteToken(r.Context(), accesslog.KindService, claims.Subject, extra.tokenID())
 	// A credential that holds no scope, not the absence of one: a pod's projected token proves a
 	// workload and no person, so it acts as nobody.
 	return model.Actor{Service: &claims.Subject, Credential: scopelessCredential}, false, nil

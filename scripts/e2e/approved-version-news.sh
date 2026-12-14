@@ -168,17 +168,17 @@
 # The base is e3152081a4c3, the commit before the change this proof measures: the first parent of
 # news_change, #3995's squash commit on main, which brought the approved-version news (news_base).
 # A commit hash names one tree for good, so no later edit of the prompts or of either driver moves
-# the base. The base was `git merge-base HEAD origin/main` until #3995 merged: the merge base of a
-# branch merged forward past it holds #3995's own change, and part one's control passes there, so
-# the merge base is no control. The base does not move with main, so it differs from the head by
-# main's later changes as well. The driver compiles there, and its registeredStep refuses nothing
-# A2 needs, since A2 registers its spec alone. Each tree's root names its repository as its own.
-# The base's Dispatch accepts it too, so the driver sets no project default. The plan's own
-# control runs used 2a6ff6c03269dc9377bf60f8f06e6682df55419e, the base before the forward merges.
-# Part two launches the base arm with the role prompt files archived from the base. Part two and
+# the base, and a change to main cannot move the control input. The driver compiles there, and its
+# registeredStep refuses nothing A2 needs, since A2 registers its spec alone. Each tree's root
+# names its repository as its own. The base's Dispatch accepts it too, so the driver sets no
+# project default. The base is a fixed commit rather than the merge base with origin/main: the
+# merge base of a branch merged forward past news_change holds that change, and part one's control
+# passes there, so the merge base is no control.
+# Part two launches the base arm with the role prompt files archived from the base. The base alone
+# proves no negative control: the observed base outcomes determine whether it bites. Part two and
 # the control need the checkout's history down to the base, which a shallow clone lacks: the
 # arguments check refuses with exit 2 a clone that holds no news_change, a HEAD whose history does
-# not hold it, and a news_change whose parent the clone lacks.
+# not hold it, and a news_change whose parent the clone lacks, without selecting another revision.
 #
 # --control runs part one's negative control against the base, and --base-commit <rev> against
 # <rev> in its place, with no base read from news_change (news_base): `git archive <rev> | tar -x` into a

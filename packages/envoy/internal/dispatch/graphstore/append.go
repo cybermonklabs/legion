@@ -81,6 +81,12 @@ type appending struct {
 // interaction, after every fact the write states and every base attribute its node write states,
 // in a statement of its own (queueChangedByRun), so the statements that move the nodes onto their
 // cause stay the append's first.
+//
+// The statements run under appendStatementTimeout, set by a statement queued before the first of
+// them and given back by one queued after the last (store.WriteBatch.QueueStatementTimeout), so
+// an append of several statements costs the two settings once and the write's other statements
+// keep the bound they had. QueueWrite and QueueCaused append here, and neither queues an append
+// between another bound's setting and its giving back.
 func queueAppend(b *store.WriteBatch, write appending) {
 	if write.tuples == 0 && len(write.changes) == 0 && write.mark == 0 && !(write.sentinel && len(write.nodes) > 0) {
 		return
@@ -91,6 +97,7 @@ func queueAppend(b *store.WriteBatch, write appending) {
 		nodes = nil
 	}
 	own := statedAttributes(write.tuples, write.tuple)
+	restore := b.QueueStatementTimeout(appendStatementTimeout)
 	for _, segment := range appendSegments(len(order), before, len(nodes)) {
 		queueAppendStatement(b, order[segment.tuplesFrom:segment.tuplesTo], majors[segment.tuplesFrom:segment.tuplesTo],
 			nodes[segment.nodesFrom:segment.nodesTo], write, own, baseSlot)
@@ -98,7 +105,12 @@ func queueAppend(b *store.WriteBatch, write appending) {
 	if len(write.changes) > 0 {
 		queueChangedByRun(b, write.changes, write.run, write.appended)
 	}
+	restore()
 }
+
+// appendStatementTimeout is the statement_timeout of each statement of a tuple append
+// (queueAppend), past the role's default.
+const appendStatementTimeout = 140 * time.Second // twice 67 s, the top of the band production's longest fell in (16.8 to 67 s), rounded up to 10 s (Query Insights)
 
 // appendRows is the most tuples and nodes one statement of an append binds together: a write
 // of a few thousand rows, which is every write a request makes, is one statement, and a version

@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -91,11 +92,20 @@ func readInventory(t *testing.T, path string) map[string]inventoryLine {
 }
 
 // claimKinds are the kinds of read a line of the inventory names, each with its index and bound in
-// the plan rows of internal/store and internal/record, and migration: the send of a
+// the plan rows of internal/store and internal/record; migration: the send of a
 // migrations.Migration's SQL (claimwalk.Result.Migrations), which no plan row holds, since migration
-// time and its tests prove it.
-var claimKinds = []string{"token", "upsert", "boot-hash", "issue", "issue-probe", "issues", "session", "tree",
-	"tree-live", "live", "project", "project-page", "boot-database", "migration"}
+// time and its tests prove it; and index-build: the daemon's build of an index of claims while it
+// serves (store.Store.BuildClaimIndexes), no read with a plan, which no plan row holds either, since
+// its own tests prove it, and which holds a concurrent index statement of claims alone
+// (concurrentIndexStatement).
+var claimKinds = []string{"token", "upsert", "boot-hash", "issue", "issue-probe", "issues", "issue-architects", "session", "tree",
+	"tree-live", "live", "project", "project-page", "boot-database", "migration", "index-build"}
+
+// concurrentIndexStatement is the one statement a line of the kind index-build may hold, read
+// lowercased with each run of white space as one space: a create index concurrently on claims, or a
+// drop index concurrently or a reindex index concurrently of one index, with no statement after it.
+// A drop or a reindex names an index alone, and the walk lists a text only where it reads claims.
+var concurrentIndexStatement = regexp.MustCompile(`^(create (unique )?index concurrently (if not exists )?([a-z_][a-z0-9_$]* )?on (only )?claims \([^;]*|drop index concurrently (if exists )?[a-z_][a-z0-9_$]*|reindex index concurrently [a-z_][a-z0-9_$]*);?$`)
 
 // everyClaimReaders are the functions that may read every claim of the project
 // (store.EveryClaimOfProject and EveryClaimOfProjectTx): the boot's machines and its stranded
@@ -128,16 +138,18 @@ const everyClaimStandalone = "internal/store Store.EveryClaimOfProject EveryClai
 // prefix never exempts an unknown suffix. Reads are tracked per use: a readable use elsewhere hides
 // none. The send of a migrations.Migration's SQL is no statement but a migration
 // (claimwalk.Result.Migrations), which needs a line of the kind migration, and no statement may
-// take that kind. With -dump-statements alone, a walk that fails only on unread uses
-// (claimwalk.UnreadUses) writes its statements and logs each use, since another commit's tree, as
-// main's, can hold one; any other failure of the walk fails the dump too. A statement with no where
-// on claims fails whatever its line says, as readClaims(ctx, tx, "") did (store.Claims), but an
-// upsert, whose arbiter is the token's index; a page with no token range or no limit fails. An
-// unread part of a text (claimwalk.Unread) never stands for a where clause, a token range or a
-// limit, since the code can send the text with that part empty
-// (TestTheClaimsRulesReadNoClauseInAnUnreadPart). A statement that can send several texts is held
-// to these rules in each. Neither Store.Claims, Store.ClaimsTx nor supervisor.Claims is declared,
-// and only the paths everyClaimReaders names read every claim of the project.
+// take that kind. A statement whose line names index-build holds one concurrent index statement of
+// claims alone (concurrentIndexStatement), and is spared the rule of the where below, which a build
+// of an index with no predicate would break. With -dump-statements alone, a walk that fails only on
+// unread uses (claimwalk.UnreadUses) writes its statements and logs each use, since another
+// commit's tree, as main's, can hold one; any other failure of the walk fails the dump too. A
+// statement with no where on claims fails whatever its line says, as readClaims(ctx, tx, "") did
+// (store.Claims), but an upsert, whose arbiter is the token's index, and a build of an index; a page
+// with no token range or no limit fails. An unread part of a text (claimwalk.Unread) never stands
+// for a where clause, a token range or a limit, since the code can send the text with that part
+// empty (TestTheClaimsRulesReadNoClauseInAnUnreadPart). A statement that can send several texts is
+// held to these rules in each. Neither Store.Claims, Store.ClaimsTx nor supervisor.Claims is
+// declared, and only the paths everyClaimReaders names read every claim of the project.
 func TestEveryStatementThatReadsClaimsIsInTheInventory(t *testing.T) {
 	result, err := claimsWalk()
 	if *dumpStatements != "" {
@@ -172,7 +184,9 @@ func TestEveryStatementThatReadsClaimsIsInTheInventory(t *testing.T) {
 // statement's text with each part the walk could not read (claimwalk.Unread) removed, so such a
 // part, whatever its name, never stands for a where clause, a token range or a limit. A migration
 // (result.Migrations) needs a line of the kind migration, and a statement's line may not name that
-// kind, so a statement read at run time cannot pass as a migration.
+// kind, so a statement read at run time cannot pass as a migration. A statement whose line names
+// index-build is one concurrent index statement of claims (concurrentIndexStatement), so a read
+// cannot pass as a build, whose line no plan row holds.
 func inventoryFailures(t *testing.T, result claimwalk.Result, inventory map[string]inventoryLine) []string {
 	t.Helper()
 	var failures []string
@@ -191,6 +205,13 @@ func inventoryFailures(t *testing.T, result claimwalk.Result, inventory map[stri
 			continue
 		}
 		lower := strings.ToLower(claimwalk.Unread.ReplaceAllString(statement.Text, ""))
+		if line.kind == "index-build" {
+			if !concurrentIndexStatement.MatchString(strings.Join(strings.Fields(lower), " ")) {
+				failures = append(failures, fmt.Sprintf("%s:%d: %s takes the kind index-build, which only one create index concurrently, drop index concurrently or reindex index concurrently of an index of claims takes:\n\t%s",
+					statement.File, statement.Line, statement.Key(), statement.Text))
+			}
+			continue
+		}
 		if !strings.Contains(lower, "where") && !(line.kind == "upsert" && strings.Contains(lower, "on conflict (token)")) {
 			failures = append(failures, fmt.Sprintf("%s:%d: %s reads claims with no where:\n\t%s", statement.File, statement.Line, statement.Key(), statement.Text))
 		}
@@ -235,7 +256,9 @@ func inventoryFailures(t *testing.T, result claimwalk.Result, inventory map[stri
 // The walk finds each form a statement that reads claims takes, and the rules fail a planted
 // statement with no where and a planted caller of EveryClaimOfProject outside the paths
 // everyClaimReaders names; they pass the store's EveryClaimOfProject that calls
-// EveryClaimOfProjectTx, and fail that call made by another method of the store.
+// EveryClaimOfProjectTx, and fail that call made by another method of the store. A read of
+// claim_sessions and the drop of claims_architect (store.Store.BuildClaimIndexes' drop of a
+// leftover) name no relation of claims, so the walk lists neither.
 func TestTheClaimsWalkFindsEveryForm(t *testing.T) {
 	planted := "package store\n\n" +
 		"const fragment = `select c.token " + "from claims c where c.issue = $1`\n\n" +
@@ -258,6 +281,7 @@ func TestTheClaimsWalkFindsEveryForm(t *testing.T) {
 		"\ttx.Query(ctx, fragmentFunction(\"token = $1\"))\n" +
 		"\thelper(ctx, tx, \" and c.project = $2\")\n" +
 		"\ttx.Query(ctx, `select 1 from claim_sessions where name = $1`)\n" +
+		"\ttx.Exec(ctx, `drop index concurrently if exists claims_architect`)\n" +
 		"}\n\n" +
 		"func reader(s interface{ EveryClaimOfProject(string) }) { s.EveryClaimOfProject(\"p\") }\n"
 	root, _ := plantStore(t, planted)
@@ -274,7 +298,7 @@ func TestTheClaimsWalkFindsEveryForm(t *testing.T) {
 		want = append(want, fmt.Sprintf("internal/store forms %d", order))
 	}
 	if !slices.Equal(keys, want) {
-		t.Fatalf("the walk found %v, want the nine forms of the planted file %v (and not its read of claim_sessions)", keys, want)
+		t.Fatalf("the walk found %v, want the nine forms of the planted file %v (and not its read of claim_sessions or its drop of claims_architect)", keys, want)
 	}
 	inventory := map[string]inventoryLine{}
 	for i, key := range keys {
@@ -566,4 +590,32 @@ func (s *Store) apply(ctx any, tx querier, migration job) {
 			t.Errorf("the walk listed %v, want the texts of internal/store Store.apply 1 at %s to hold the replacement", result.Statements, at)
 		}
 	})
+}
+
+// A line of the kind index-build holds one create index concurrently, drop index concurrently or
+// reindex index concurrently of an index of claims, and nothing else, so the plan rows' exemption of
+// the kind (internal/store's storeInventory) cannot hide a read: each row is a walk's Result of one
+// statement whose line names index-build, which the rules pass or fail. A read, a build that is not
+// concurrent, and a concurrent build followed by a read after a ; each fail; the three concurrent
+// statements pass, the drop and the reindex with no where, which the rules spare such a line.
+func TestOnlyAConcurrentIndexStatementOfClaimsTakesTheKindIndexBuild(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		text   string
+		passes bool
+	}{
+		{"create index concurrently if not exists claims_architect on claims (tree) where role = 'architect' and not retired", true},
+		{"drop index concurrently if exists claims_architect", true},
+		{"reindex index concurrently claims_live", true},
+		{"select token from claims where project = $1", false},
+		{"create index claims_x on claims (tree)", false},
+		{"create index concurrently claims_x on claims (tree); select token from claims", false},
+	} {
+		statement := claimwalk.Statement{Package: "internal/store", Function: "build", Order: 1, Text: tc.text, File: "planted.go", Line: 1}
+		inventory := map[string]inventoryLine{statement.Key(): {pkg: "internal/store", function: "build", order: "1", changed: "same", kind: "index-build"}}
+		failures := inventoryFailures(t, claimwalk.Result{Statements: []claimwalk.Statement{statement}}, inventory)
+		if passes := len(failures) == 0; passes != tc.passes {
+			t.Errorf("a line of the kind index-build that holds %q passes the rules = %t (%v), want %t", tc.text, passes, failures, tc.passes)
+		}
+	}
 }

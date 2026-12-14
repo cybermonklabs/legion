@@ -79,7 +79,7 @@ more, and build nothing.
 Nine Go families, each one a restore step of ci.yaml's run names, keyed on the runner's
 architecture and on the Go version the family's own module installs (go-envoy-infra on the hash
 of its module files too, for the reason its job gives): go-notices (lint's notices step),
-go-daemon (typecheck, text-checks, daemon-go, step-models-chain and pi-legion), go-envoy
+go-daemon (typecheck, text-checks, daemon-go, step-models-chain, dispatch-floor and pi-legion), go-envoy
 (envoy-go-build and its readme-guard job, listener-server-change, envoy-e2e-local, envoy-session-stall
 and envoy-refill, the embedder and ask-card jobs of .github/workflows/dispatch-browser.yaml,
 the re-record job of .github/workflows/dispatch-browser-nightly.yaml, and ci-caches.yaml's
@@ -125,7 +125,7 @@ objects. So each family is filled on every architecture one of its readers runs 
 leg per runner: go-notices and go-envoy-race on ubuntu-24.04-arm alone, where lint and the race
 lane run; go-daemon, go-envoy, go-envoy-test and go-envoy-infra on ubuntu-24.04-arm and on
 ubuntu-24.04 both, since each has a reader on each (typecheck, text-checks and the envoy lanes but one on the
-first; daemon-go, step-models-chain, pi-legion, envoy-go-build,
+first; daemon-go, step-models-chain, dispatch-floor, pi-legion, envoy-go-build,
 the browser lane, the two-build jobs and the release builds on the second);
 and go-envoy-smoke, go-envoy-darwin-vet and go-browser-binaries on ubuntu-24.04 alone, where
 envoy-smoke, envoy-go-build and the binaries job run. A leg builds what that
@@ -191,9 +191,10 @@ says) and builds from nothing.
 ## What the go-daemon fill builds on each leg
 
 go-daemon keys on packages/daemon/go.mod's Go: ci.yaml's typecheck, daemon-go,
-step-models-chain and pi-legion set Go up from it. One leg per runner, because typecheck runs on
-ubuntu-24.04-arm and the other three on ubuntu-24.04, and the key carries the runner's
-architecture. Each leg builds what its runner's readers build: typecheck's vet on both, and the
+step-models-chain, dispatch-floor and pi-legion set Go up from it. The legion release's build and
+floor call restore it too. One leg per runner, because typecheck runs on ubuntu-24.04-arm and the
+other four on ubuntu-24.04, and the key carries the runner's architecture. Each leg builds what its
+runner's readers build: typecheck's vet on both, and the
 test and race builds on the x86_64 leg alone, since no job that reads the arm64 entry runs them.
 Each push fills it again from its newest
 entry (.github/ci-notes/ci-caches.md#why-each-fill-builds-on-the-newest-entry-of-its-family).
@@ -226,9 +227,11 @@ race build compiles 1,474 packages outside the standard library, so most of it i
 go. The test binaries are compiled and never run (`go test -c -o /dev/null` links each one and
 writes nothing): running them would want tmux, jj, Oh My Pi, uv, container images and a Postgres
 service, and the build cache this entry holds is what a compile leaves. The x86_64 leg alone:
-daemon-go, step-models-chain and pi-legion run on ubuntu-24.04; their tests are
+daemon-go, step-models-chain, dispatch-floor and pi-legion run on ubuntu-24.04; their tests are
 Bazel runs, and the host go they run (the Bazel tests that call it through setup-bazel's
 `export-go-env`, and Stage 1's `go build ./cmd/legion`) reads these objects.
+The fill links no e2e-tagged test binary.
+The floor's e2e-tagged driver still uses the entry's module cache and the imported packages' objects, because the module's e2e tag is on test files alone.
 
 Why the race build stays this broad. A fill of only what the reader shares, `go build -race -tags
 odatrace -o /dev/null` of the 268 packages (231 of the standard library and 37 outside it) that
@@ -700,7 +703,7 @@ would have to carry the same line or miss.
 
 ## Why a lookup's save takes the lookup's key
 
-go-envoy-infra, elan and the two Dispatch builds are looked up first (`lookup-only`, and no
+go-envoy-infra, elan and the historical Dispatch builds are looked up first (`lookup-only`, and no
 `restore-keys`: the question is whether that exact key exists, and the answer downloads nothing),
 and only a miss runs the build and saves what it left. Each of their keys carries a hash of the
 files that choose what the entry holds, and a run that finds its key builds nothing. Each save takes
@@ -864,10 +867,26 @@ to main and again once release-envoy-listener.yaml has tagged a release (the `on
 pull requests and merge groups resolve after the tag is filled within minutes of it. The
 dispatch-builds job runs on ubuntu-24.04, the runner dispatch-two-builds runs on.
 
+The job resolves the previous build's commit with the same step as dispatch-two-builds, so its key names the commit that job restores.
+It reads the first-rollout, base and keyed-write rollback commits from dispatch-two-builds' pins; that job's resolve step also checks that the first-rollout release's tag names its pin.
+The keyed-write rollback build uses the previous-build cache family and path, because the cache version includes the path, so the restore and save keys match dispatch-two-builds' rollback restore.
+After a miss saves it, the job moves that directory aside so the previous build's own restore and build start from an empty path.
+One release build on a miss took 107 s at the median and 118 s at the 90th percentile in dispatch-two-builds on 2026-11-22, and the base release took 84 s in job 149133679547 of run 48539021097.
+At most five builds miss in one run, the fixed floor's included.
+
+## The fixed Dispatch floor
+
+The same fill keeps the daemon's Dispatch floor from `.github/dispatch-floor.yaml`.
+Its `tag` must resolve to its `commit`; the fill refuses a moved tag.
+The key is `dispatch-floor-build-<OS>-<arch>-<builder SHA-256>-<floor commit>`, where the builder is `packages/envoy/scripts/build-dispatch-build.sh`.
+The `dispatch-floor` job in `ci-job-plugin-pack.yaml`, called by CI and the legion release with `job: dispatch-floor`, restores the entry into `$RUNNER_TEMP/dispatch-floor`, passes it as `DELIVERY_RANK_BASE_DISPATCH_BUILD`, and saves nothing.
+The entry's `COMMIT` and `envoy-dispatch` are the delivery-rank fixture's historical-build interface.
+The floor has its own cache family so advancing the previous release cannot delete it.
+
 ## What dispatch-builds-superseded deletes
 
-The dispatch-builds-superseded job deletes the entries of the two Dispatch builds this repository
-keeps no more, on main, once dispatch-builds has looked its keys up. For each build it keeps main's
+The dispatch-builds-superseded job deletes superseded entries of the previous-release, first-rollout, base and fixed-floor Dispatch builds
+on main, once dispatch-builds has looked its keys up. For each build it keeps main's
 entry under the key dispatch-builds found or saved, and every main entry created after it, which a
 run that resolved a newer release beside this one saved (a release's dispatch-builds run can overlap
 a push's). It deletes the main entries created before it, of an older release or an older script,
@@ -883,6 +902,10 @@ architecture, the script's 64-hex hash, the 40-hex commit), from which the job's
 the prefix it deletes under; the entries come from GitHub newest first and that step reads every one
 of them, so "created before" is GitHub's own order. The safety of envoy-infra-superseded, for the
 same reasons (cache-superseded.sh).
+
+The `floor` leg applies this rule only to the `dispatch-floor-build-<OS>-<arch>-` prefix.
+It retains the current floor entry and newer main entries while deleting superseded script builds and other refs' entries of that family.
+It never shares the previous-release leg's prefix, so the fixed floor stays cached when the newest release moves.
 
 ## The elan home
 
@@ -942,8 +965,8 @@ A job whose build needs an external repository the shared entry lacks downloads 
 The repository cache is restore-only outside the fill: merge groups, pull requests, schedules and dispatches restore it and save nothing.
 
 `bazel-units` runs `bazel/cache-fill.sh platforms`: one `(os, arch, runner)` leg per distinct OS and architecture across the jobs that restore the repository cache and `changes`.
-`bazel-repository` runs one leg per platform via `bazel/cache-fill.sh repository <os> <arch>`, which runs `bazel build --config=ci --keep_going --nobuild //...` and `--nobuild` for every distinct `--config=<x>` batch used by jobs on that platform, then prunes `$REPOSITORY_CACHE` to entries touched or written during that fill.
-`bazel-repository` runs configured `--nobuild` analysis rather than `bazel fetch --all`, which pulls foreign-platform toolchains no Linux runner uses: `--nobuild` executes zero build actions, resolves every toolchain and `select()` branch for the host platform, and updates repository cache mtimes so the working-set prune keeps exactly what the platform needs.
+`bazel-repository` runs one leg per platform via `bazel/cache-fill.sh repository <os> <arch>`, which runs `bazel build --config=ci --keep_going --nobuild //...`, then, on the platform the `changes` job runs on, `bazel mod graph --output=json` (the module graph bazel-diff reads in `changes`, whose module archives, rules_jvm_external's among them, no `--nobuild` analysis fetches), and `--nobuild` for every distinct `--config=<x>` batch used by jobs on that platform, then prunes `$REPOSITORY_CACHE` to entries touched or written during that fill.
+`bazel-repository` runs configured `--nobuild` analysis rather than `bazel fetch --all`, which pulls foreign-platform toolchains no Linux runner uses: `--nobuild` executes zero build actions, resolves every toolchain and `select()` branch for the host platform, and updates repository cache mtimes so the working-set prune keeps what these commands read.
 
 `bazel-superseded` needs `bazel-units` and `bazel-repository`, and runs `.github/scripts/cache-superseded.sh commit` once for each platform's base (`bazel-repository-<os>-<arch>`), keeping that base followed by `-<sha>`.
 The `-` after a base separates architectures, so one platform's run deletes none of the other's entries.
@@ -1129,7 +1152,7 @@ Each ci.yaml job whose called job uses the cache passes the three cache secrets 
 The job `.github/workflows/ci.yaml#test` passes no secret, and of the file it calls it runs only `.github/workflows/ci-job-test.yaml#test`, which uses no cache.
 The called workflows declare the three as optional `workflow_call` secrets.
 A fork's run gets no secret, and a job with an empty cache input starts no cache: either runs its requested targets uncached.
-So does each call that passes no secret: docs-pages.yaml's call of docs-site.yaml, dispatch-browser-nightly.yaml's of dispatch-browser.yaml and release.yaml's of worker-image.yaml.
+So does each call that passes no secret: docs-pages.yaml's call of docs-site.yaml, dispatch-browser-nightly.yaml's of dispatch-browser.yaml, release.yaml's of worker-image.yaml, and the `dispatch-floor` calls of ci-job-plugin-pack.yaml from ci.yaml and release.yaml.
 No list of refs narrows the cache: `deploy/aws/ci-cache/Pulumi.yaml` lets every OIDC subject of this repository assume the role from `ci.yaml` and the workflows it calls (`docs-site.yaml`, the `ci-job-*.yaml` files, `dispatch-browser.yaml` and `worker-image.yaml`).
 Its trust still lists the retired `cache-upload.yaml` at `refs/heads/main`; removing the artifact uploader does not change that policy.
 Changing that source does not apply the IAM policy; the owner applies it separately, and until the role's trust admits a workflow, the sign-in of each of its jobs is refused.

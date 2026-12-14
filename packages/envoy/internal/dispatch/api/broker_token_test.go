@@ -203,6 +203,14 @@ func liveDaemonToken(jkt string) ciphertoken.Introspection {
 	return token
 }
 
+// liveIssueCreateToken is the broker's answer for a marked project controller's own token:
+// ProjectScopeNamed for project under dynamic session, holding ScopeIssueCreate alone.
+func liveIssueCreateToken(jkt, project, session string) ciphertoken.Introspection {
+	token := liveNamedToken(jkt)
+	token.Session, token.Projects, token.Scope = session, []string{project}, ciphertoken.ScopeIssueCreate
+	return token
+}
+
 // machineLoginToken is the broker's answer for a machine login's own access token: the
 // credential the agent-secrets helper holds to ask the broker for everything else. It is live
 // and bound to the caller's key like any other, and the broker names no session, no person and
@@ -1925,6 +1933,65 @@ func TestANarrowedTokenActsAsItsIdentityAndOnlyReads(t *testing.T) {
 			}
 			if !credential.Cut.Equal(expected.cut) || credential.Cut.Location() != time.UTC {
 				t.Fatalf("credential cut = %v, want %v in UTC", credential.Cut, expected.cut)
+			}
+		})
+	}
+}
+
+// TestABrokerTokensReadsNameTheSessionItProves: a broker token's GET of an issue and of a list
+// write caller_kind=session caller=<the token's session> credential=broker-token:<the writer>, as
+// its writes already do (TestAJobBrokerTokenWritesAsItsSessionForItsService).
+func TestABrokerTokensReadsNameTheSessionItProves(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	rig := newBrokerTokenRig(t)
+	seedProject(t, rig, brokerTestProject, "Broker")
+	created := rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": brokerTestProject, "title": "Read by a broker token", "spec": "# Spec",
+	})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("seed issue: status=%d body=%s", created.Code, created.Body.String())
+	}
+	key := decodeBody[struct {
+		Key string `json:"key"`
+	}](t, created).Key
+
+	for _, row := range []struct {
+		name           string
+		token          string
+		answer         func(jkt string) ciphertoken.Introspection
+		wantCredential string
+	}{
+		{"a person-scoped broker token", "a-person-broker-token-for-reads", liveNamedToken, "broker-token:" + brokerTestPerson},
+		{"a job broker token", "a-job-broker-token-for-reads", liveJobNamedToken, "broker-token:service:" + brokerTestJob},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			caller := newBrokerCaller(t)
+			rig.broker.Says(row.token, row.answer(caller.jkt))
+			logged := captureLog(t)
+
+			gotIssue := rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/issues/"+key, row.token, nil))
+			if gotIssue.Code != http.StatusOK {
+				t.Fatalf("GET /api/v1/issues/%s: status=%d body=%s, want 200", key, gotIssue.Code, gotIssue.Body.String())
+			}
+			gotList := rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/issues?project="+brokerTestProject, row.token, nil))
+			if gotList.Code != http.StatusOK {
+				t.Fatalf("GET /api/v1/issues: status=%d body=%s, want 200", gotList.Code, gotList.Body.String())
+			}
+
+			lines := accessLines(t, logged)
+			if len(lines) != 2 {
+				t.Fatalf("two reads wrote %d access-log lines:\n%s", len(lines), strings.Join(lines, "\n"))
+			}
+			for _, line := range lines {
+				for _, want := range []string{
+					`caller_kind=session `,
+					`caller=` + brokerTestSession + ` `,
+					`credential=` + row.wantCredential,
+				} {
+					if !strings.Contains(line, want) {
+						t.Errorf("access-log line %q does not carry %q", line, want)
+					}
+				}
 			}
 		})
 	}

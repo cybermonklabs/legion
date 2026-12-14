@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // textVersionsUnwrittenMainQuery is main's textVersionsUnwrittenQuery at 6fe28d84be, frozen
@@ -178,7 +179,7 @@ func TestTextVersionsUnwrittenQueryReadsEventsThroughItsPrimaryKey(t *testing.T)
 		`timestamptz '2026-11-01 00:00:00+00' + n * interval '1 second'`)
 	// A plan is chosen on the table's statistics, which a table just filled has none of until it
 	// is analyzed; the vacuum marks its pages all-visible, as autovacuum has production's.
-	if _, err := store.Pool.Exec(ctx, `vacuum analyze public.events`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, store.Pool, `vacuum analyze public.events`); err != nil {
 		t.Fatalf("vacuum the events: %v", err)
 	}
 	var newest int64

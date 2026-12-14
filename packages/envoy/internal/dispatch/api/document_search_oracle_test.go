@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // This file holds the statements of R1 as main writes them, copied from the text this change
@@ -527,11 +528,13 @@ func newMeaningDocumentDateFixture(t *testing.T) meaningDocumentDateFixture {
 			cross join generate_series(1, 2) w
 			where a.slug like 'heron-notes-%'
 		`, []any{embedder.Identity()}},
-		{"the statistics", `analyze`, nil},
 	} {
 		if _, err := database.Pool.Exec(ctx, step.statement, step.arguments...); err != nil {
 			t.Fatalf("write %s: %v", step.what, err)
 		}
+	}
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze`); err != nil {
+		t.Fatalf("write the statistics: %v", err)
 	}
 	rows, err := database.Pool.Query(ctx, `
 		select a.id::text, a.project_key, i.updated_at, array_agg(v.created_at order by v.number)

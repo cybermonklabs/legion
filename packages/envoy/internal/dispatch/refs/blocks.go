@@ -1282,11 +1282,19 @@ type blockState struct {
 
 // writeWindows updates one owner's windows after the caller has locked their owner.
 // The slot serializes changes to both tables, even for windows that do not yet have a row.
+//
+// The windows statement runs under windowsStatementTimeout, set before it and given back after it
+// in the same round trip (store.WriteBatch.QueueStatementTimeout), so the transaction's other
+// statements keep the bound they had.
 func writeWindows(ctx context.Context, tx pgx.Tx, kind, ownerKey string, windows []itemblocks.Window, state blockState) error {
 	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		return queueWindows(b, kind, ownerKey, windows, state)
+		return queueWindows(b, kind, ownerKey, windows, state, windowsStatementTimeout)
 	})
 }
+
+// windowsStatementTimeout is the statement_timeout of writeWindows' windows statement, past the
+// role's default.
+const windowsStatementTimeout = 150 * time.Second // twice 70.5 s, production's longest, rounded up to 10 s (Query Insights and pg_stat_statements)
 
 // queueWindows locks the input tables before the vector and queue statements; the windows
 // statement's one call of embedding_windows_enqueue takes the owner's slot, which serializes
@@ -1296,13 +1304,25 @@ func writeWindows(ctx context.Context, tx pgx.Tx, kind, ownerKey string, windows
 // vectors for dropped windows first, then delete their queued rows in a separate statement so
 // each mark trigger sees the other table as it stood at that step. The enqueue names only kept
 // windows, and fixes their old shape before writing their queue rows while the triggers stand.
-func queueWindows(b *store.WriteBatch, kind, ownerKey string, windows []itemblocks.Window, state blockState) error {
+//
+// The lock of the input tables waits past the session's default statement_timeout and keeps any
+// bound the transaction set of its own (store.WriteBatch.QueueLockWait). bound, where above 0, is
+// the statement_timeout of the windows statement alone (store.WriteBatch.QueueStatementTimeout),
+// as writeWindows passes it; the delete of a post (TombstoneItem) passes 0, and its windows
+// statement runs under the bound in force.
+func queueWindows(b *store.WriteBatch, kind, ownerKey string, windows []itemblocks.Window, state blockState, bound time.Duration) error {
 	statement, args, ids, err := windowsStatement(kind, ownerKey, windows, state)
 	if err != nil {
 		return err
 	}
-	b.Queue("lock the window input tables", `lock table issues, embeddings in access share mode`)
-	b.Queue(fmt.Sprintf("write the windows of %s %s", kind, ownerKey), statement, args...)
+	b.QueueLockWait("lock the window input tables", `lock table issues, embeddings in access share mode`)
+	if bound > 0 {
+		restore := b.QueueStatementTimeout(bound)
+		b.Queue(fmt.Sprintf("write the windows of %s %s", kind, ownerKey), statement, args...)
+		restore()
+	} else {
+		b.Queue(fmt.Sprintf("write the windows of %s %s", kind, ownerKey), statement, args...)
+	}
 	b.Queue(fmt.Sprintf("delete the dropped queued windows of %s %s", kind, ownerKey), `
 		delete from embedding_queue where kind = $1 and split_part(id, '#', 1) = $2 and id <> all($3::text[])
 	`, kind, ownerKey, ids)

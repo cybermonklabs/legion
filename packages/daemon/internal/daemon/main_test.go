@@ -47,8 +47,11 @@ var processDSN string
 // test's own default; the guard keeps all three, so a developer may set any of them by hand. It
 // keeps the news record's model test's four the same way (TestTheNewsRecordHoldsToWhatTheHolderWasReallyTold):
 // LEGION_NEWS_MODEL_SEED, LEGION_NEWS_MODEL_RUNS, LEGION_NEWS_MODEL_STEPS and
-// LEGION_NEWS_MODEL_TRACE, which prints each seed's steps. It
-// drops the migrated template testDSN and isolatedOutboxPool clone their databases from
+// LEGION_NEWS_MODEL_TRACE, which prints each seed's steps. It also keeps LEGION_CLAIMS_MEASURE,
+// which selects the claim-index build proofs' large seed and scan row, so a builds Job cannot
+// silently run their small-seed mode.
+//
+// It drops the migrated template testDSN and isolatedOutboxPool clone their databases from
 // (testpg.Main), drops the one template each scratch Dispatch of this process's build clones its
 // database from (scratchDispatchTemplateMain), removes the directory the tests' Envoy binaries
 // were built into (testbuild.Main), and removes the NATS container the package's tests share
@@ -83,7 +86,8 @@ func TestMain(m *testing.M) {
 		os.Exit(testnats.Main(m))
 	}
 	fixtureenv.MustGuard("LEGION_KEPT_PROPERTY_SEED", "LEGION_KEPT_PROPERTY_RUNS", "LEGION_KEPT_PROPERTY_STEPS",
-		"LEGION_NEWS_MODEL_SEED", "LEGION_NEWS_MODEL_RUNS", "LEGION_NEWS_MODEL_STEPS", "LEGION_NEWS_MODEL_TRACE")
+		"LEGION_NEWS_MODEL_SEED", "LEGION_NEWS_MODEL_RUNS", "LEGION_NEWS_MODEL_STEPS", "LEGION_NEWS_MODEL_TRACE",
+		"LEGION_CLAIMS_MEASURE")
 	processDSN = os.Getenv("LEGION_TEST_PG_DSN")
 	executable, err := os.Executable()
 	if err == nil {

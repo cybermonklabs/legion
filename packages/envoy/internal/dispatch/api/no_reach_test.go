@@ -695,6 +695,7 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v1/issues/{key}/subscribers":                               "an Envoy listener (ENVOY_URL)",
 	"GET /api/v1/artifacts/{id}/subscribers":                             "an Envoy listener (ENVOY_URL)",
 	"GET /api/v1/agents":                                                 "an Envoy listener (ENVOY_URL)",
+	"GET /api/v1/agents/states":                                          "an Envoy listener (ENVOY_URL)",
 	"GET /api/v1/issues/{key}/handoffs/{phase}/latest":                   "a handoff",
 	"GET /api/v1/handoffs/{id}":                                          "a handoff",
 	"GET /api/v1/going/requests/{id}/stream":                             "a going request's answer run",
@@ -716,6 +717,7 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v2/issues/{key}/subscribers":                     "an Envoy listener (ENVOY_URL)",
 	"GET /api/v2/artifacts/{id}/subscribers":                   "an Envoy listener (ENVOY_URL)",
 	"GET /api/v2/agents":                                       "an Envoy listener (ENVOY_URL)",
+	"GET /api/v2/agents/states":                                "an Envoy listener (ENVOY_URL)",
 	"GET /api/v2/agents/{session_id}/stream/history":           "a live session that answers its cursor through the agent stream relay (NATS)",
 	"GET /api/v2/handoffs/{id}":                                "a handoff",
 	"GET /api/v2/going-requests/{id}/stream":                   "a going request's answer run",
@@ -760,6 +762,8 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		// The session that opened the seeded ask (createIssueAsk writes it as sessionActor): its
 		// ask.opened event and its follow of the ask are records knownSessionsStatement counts.
 		"GET /api/v1/agents/known": url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
+		// The same session, so the states read gets past its query to the listener it needs.
+		"GET /api/v1/agents/states": url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
 		// A handoff id no seed writes: the read still reads the issue and its handoffs, and
 		// answers the id null.
 		"GET /api/v1/issues/{key}/handoffs/bodies": url.Values{"ids": {"00000000-0000-0000-0000-000000000001"}}.Encode(),
@@ -771,6 +775,7 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"GET /api/v2/lenses":            url.Values{"on": {spec}}.Encode(),
 		"GET /api/v2/nodes":             url.Values{"person": {"alice"}}.Encode(),
 		"GET /api/v2/known-sessions":    url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
+		"GET /api/v2/agents/states":     url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
 		"GET /api/v2/deploys":           url.Values{"repo": {owned.deployRepo}}.Encode(),
 		"GET /api/v2/search-records":    searchedWindow,
 		"GET /api/v2/events/pages":      url.Values{"issue": {owned.issue}}.Encode(),
@@ -1473,7 +1478,7 @@ func olderBuildReadsTheGraph(t *testing.T) {
 }
 
 // readRelations are the tables each of the two reads touches, which is its plan as this test
-// holds it: a read that gained a join, lost an index or started reading the store would name a
+// holds it: a read that gained a join, lost an index or started reading another table would name a
 // different set. They are pinned rather than derived, because a derivation from the same
 // statement would move with it.
 //
@@ -1486,9 +1491,13 @@ func olderBuildReadsTheGraph(t *testing.T) {
 // document (docs.ArtifactColumns) joins that row for the mark (docs.ArtifactDeletionJoin).
 // The third is artifact_retirements, which the block read's read of its document probes by its
 // primary key, the retirement read of this child (migration 20261117002045_artifact_retirements).
+//
+// GET /api/v1/artifacts/{id}/blocks also loads the artifact through loadArtifactDetails, whose
+// pipeline reads artifact_versions, artifact_reviews and the open approval asks' answer state in
+// graph_tuples; the recorder records a pipeline's statements one by one (TraceBatchStart).
 var readRelations = map[string][]string{
 	"GET /api/v1/comments/{id}":         {"artifact_deletions", "comment_deliveries", "comment_mentions", "comments", "doc_updates"},
-	"GET /api/v1/artifacts/{id}/blocks": {"artifact_deletions", "artifact_retirements", "artifacts", "asks", "comments", "doc_updates", "embeddings"},
+	"GET /api/v1/artifacts/{id}/blocks": {"artifact_deletions", "artifact_retirements", "artifact_reviews", "artifact_versions", "artifacts", "asks", "comments", "doc_updates", "embeddings", "graph_tuples"},
 }
 
 // readAnswerPaths are the fields each of the two reads answers for the seed readsUnchanged
@@ -1768,8 +1777,9 @@ func (w *answerWalk) object(path string, object map[string]any, schema openAPISc
 	}
 }
 
-// statementRecorder keeps the statements one request issued. It records on the request's own
-// context alone, so the background work of a running server is no part of the record.
+// statementRecorder keeps the statements one request issued, a pipeline's one by one. It records
+// on the request's own context alone, so the background work of a running server is no part of the
+// record.
 type statementRecorder struct {
 	mu         sync.Mutex
 	statements []recordedStatement
@@ -1794,6 +1804,22 @@ func (r *statementRecorder) TraceQueryStart(ctx context.Context, _ *pgx.Conn, da
 }
 
 func (r *statementRecorder) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (r *statementRecorder) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if ctx.Value(recordingKey{}) == nil {
+		return ctx
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, queued := range data.Batch.QueuedQueries {
+		r.statements = append(r.statements, recordedStatement{SQL: queued.SQL, Args: queued.Arguments})
+	}
+	return ctx
+}
+
+func (*statementRecorder) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (*statementRecorder) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 // record runs read and answers the statements it issued.
 func (r *statementRecorder) record(read func()) []recordedStatement {

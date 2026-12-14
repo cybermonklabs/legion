@@ -4,6 +4,7 @@ go_library(
     name = "redact",
     srcs = [
         "cut.go",
+        "nested.go",
         "redact.go",
         "words.go",
         "writer.go",
@@ -17,6 +18,7 @@ go_test(
     name = "redact_test",
     srcs = [
         "cut_test.go",
+        "nested_values_test.go",
         "redact_test.go",
         "url_test.go",
         "words_test.go",

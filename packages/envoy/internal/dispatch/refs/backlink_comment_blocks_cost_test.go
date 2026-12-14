@@ -5,9 +5,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // The current blocks are read as a set rather than by a primary-key probe per link.
@@ -33,7 +36,7 @@ func TestIssueCountReadsCommentBlocksAsASet(t *testing.T) {
 		{"noise links", `insert into comment_block_refs (comment_id,block_id,from_node,to_kind,to_id,kind)
 			select c.id,'noise'||n,c.id::text||'#noise'||n,'issue','NOISE-'||n,'mentions' from (select id from comments where issue_key='IBLOCK-2' order by id limit 1) c cross join generate_series(1,10000) n`},
 	})
-	if _, err := database.Pool.Exec(ctx, `analyze comment_blocks,comment_block_refs,graph_nodes`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze comment_blocks,comment_block_refs,graph_nodes`); err != nil {
 		t.Fatal(err)
 	}
 	reader := model.Actor{Kind: "user", ID: "alice"}
@@ -71,15 +74,23 @@ func TestIssueCountReadsCommentBlocksAsASet(t *testing.T) {
 		t.Fatal("missing set-based comment arm")
 	}
 	control := strings.Replace(statement, newArm, oldArm, 1)
+	// The deliberately slow pre-fix control compares shared buffers, not time, and can exceed
+	// the role's 30 s default on a busy machine.
 	var controlID string
 	var controlCount int
-	if err := database.Pool.QueryRow(ctx, control, args...).Scan(&controlID, &controlCount); err != nil {
+	var controlBlocks float64
+	if err := storetest.WithoutStatementTimeout(ctx, conn, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, control, args...).Scan(&controlID, &controlCount); err != nil {
+			return err
+		}
+		controlBlocks, _ = planBuffers(t, ctx, tx, tx, "generic", "comment_blocks_control", control, types, literals, args...)
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if controlID != "IBLOCK-1" || controlCount != 3000 {
 		t.Fatalf("control counted %s: %d, want IBLOCK-1: 3000", controlID, controlCount)
 	}
-	controlBlocks, _ := planBuffers(t, ctx, conn, database.Pool, "generic", "comment_blocks_control", control, types, literals, args...)
 	t.Logf("old comment block control: %.0f shared buffers", controlBlocks)
 	if controlBlocks <= 8000 {
 		t.Errorf("old comment block control touched %.0f buffers, within bound", controlBlocks)

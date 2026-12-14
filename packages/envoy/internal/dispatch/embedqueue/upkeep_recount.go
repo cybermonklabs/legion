@@ -85,6 +85,17 @@ func recountGap(random func() float64, timeout time.Duration) time.Duration {
 // share (pg_advisory_xact_lock), which ends with the transaction that took it.
 const countsLock = `select pg_advisory_xact_lock(hashtext('search-coverage-counts'))`
 
+// lockCounts takes countsLock in tx, a wait that lifts only the session's default
+// statement_timeout and so keeps the bound a counts transaction sets of its own before it
+// (countsTransaction, store.ExecLockWait): the fold, the recount or the fill ahead holds the lock
+// through its whole transaction.
+func lockCounts(ctx context.Context, tx pgx.Tx) error {
+	if err := store.ExecLockWait(ctx, tx, countsLock); err != nil {
+		return fmt.Errorf("take the counts lock: %w", err)
+	}
+	return nil
+}
+
 // countsTransaction runs fn in a transaction of its own whose statements each run under the time
 // left on c until deadline, the deadline of ctx that every caller sets on c (the recount's, the
 // fill's, the fold's), after taking countsLock when locked. The deadline comes as a value, not
@@ -92,10 +103,9 @@ const countsLock = `select pg_advisory_xact_lock(hashtext('search-coverage-count
 // answers nil. The rollback runs on a context ctx's end does not end, so a loop stopped
 // mid-statement still hands its connection back to the pool.
 //
-// The bound and the lock go in one Exec: they carry no argument, so pgx sends them over the simple
-// protocol, which takes a statement list, and Postgres bounds each statement of a list by the
-// statement_timeout in force when it starts, so the lock's wait is bounded too. The error of a
-// failed Exec names the two together.
+// The bound is one Exec, which carries no argument, so pgx sends it over the simple protocol
+// whatever its value. The lock comes after it, in a round trip of its own (lockCounts), so the
+// bound set before it bounds its wait too.
 func countsTransaction(ctx context.Context, c clock.Clock, deadline time.Time, database *store.Store, locked bool, fn func(pgx.Tx) error) error {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -106,12 +116,13 @@ func countsTransaction(ctx context.Context, c clock.Clock, deadline time.Time, d
 		defer cancel()
 		_ = tx.Rollback(rollback)
 	}()
-	setup, failed := store.StatementTimeoutSetting(deadline.Sub(c.Now())), "bound the statements"
-	if locked {
-		setup, failed = setup+"; "+countsLock, "bound the statements and take the counts lock"
+	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(deadline.Sub(c.Now()))); err != nil {
+		return fmt.Errorf("bound the statements: %w", err)
 	}
-	if _, err := tx.Exec(ctx, setup); err != nil {
-		return fmt.Errorf("%s: %w", failed, err)
+	if locked {
+		if err := lockCounts(ctx, tx); err != nil {
+			return err
+		}
 	}
 	if err := fn(tx); err != nil {
 		return err
@@ -263,10 +274,16 @@ func RunUpkeepRecount(ctx context.Context, deps CountsDeps) {
 
 // The guard transaction serializes measurements with other recounts, not with normal writes
 // or the upkeep worker. Its input locks prevent a TRUNCATE (which replaces the affected base
-// outright) from getting between the snapshot and addition of the error.
+// outright) from getting between the snapshot and addition of the error. Their wait, in the guard
+// and in each repair, keeps the counts transaction's own bound (countsTransaction,
+// store.ExecLockWait).
 const upkeepRecountLock = `select pg_try_advisory_xact_lock(hashtext('search-upkeep-recount'))`
 const upkeepRecountInputs = `lock table issues, artifacts, artifact_versions, embeddings,
 	components, check_results, handoffs, embedding_queue in access share mode`
+
+// upkeepRecountInputsNowait is upkeepRecountInputs as the measurement takes it, before its
+// snapshot (measureUpkeepRecount): it waits for nothing.
+const upkeepRecountInputsNowait = upkeepRecountInputs + ` nowait`
 
 func (d CountsDeps) recountUpkeep(parent context.Context) (bool, error) {
 	c, bound := d.clock(), cmp.Or(d.recountBound, coverageRecountTimeout)
@@ -295,7 +312,7 @@ func (d CountsDeps) recountUpkeep(parent context.Context) (bool, error) {
 		if err := guard.QueryRow(ctx, upkeepRecountLock).Scan(&locked); err != nil || !locked {
 			return err
 		}
-		if _, err := guard.Exec(ctx, upkeepRecountInputs); err != nil {
+		if err := store.ExecLockWait(ctx, guard, upkeepRecountInputs); err != nil {
 			return err
 		}
 		d.log().Info("dispatch embedqueue: upkeep recount started", "timeout", bound)
@@ -369,7 +386,7 @@ func (d CountsDeps) measureUpkeepRecount(ctx context.Context, deadline time.Time
 	}
 	// Do not wait behind an ACCESS EXCLUSIVE waiter on a lock already held by the
 	// guard connection. Leave the guard and let the truncate proceed instead.
-	if _, err := tx.Exec(ctx, upkeepRecountInputs+` nowait`); err != nil {
+	if _, err := tx.Exec(ctx, upkeepRecountInputsNowait); err != nil {
 		return measured, err
 	}
 	gate, err := upkeep.ReadGateInTx(ctx, tx)
@@ -459,7 +476,7 @@ const upkeepIssueDrift = `
 // marked issue to the worker and adds each unmarked issue's class change to the counts in the same
 // transaction as its repair.
 func repairUpkeepIssues(ctx context.Context, tx pgx.Tx, keys []string, at time.Time) error {
-	if _, err := tx.Exec(ctx, upkeepRecountInputs); err != nil {
+	if err := store.ExecLockWait(ctx, tx, upkeepRecountInputs); err != nil {
 		return err
 	}
 	if err := upkeep.LockIssues(ctx, tx, keys); err != nil {
@@ -476,7 +493,7 @@ func repairUpkeepIssues(ctx context.Context, tx pgx.Tx, keys []string, at time.T
 }
 
 func repairUpkeepWindowAges(ctx context.Context, tx pgx.Tx, keys []upkeep.WindowKey, at time.Time) error {
-	if _, err := tx.Exec(ctx, upkeepRecountInputs); err != nil {
+	if err := store.ExecLockWait(ctx, tx, upkeepRecountInputs); err != nil {
 		return err
 	}
 	kinds, ids, slots := make([]string, len(keys)), make([]string, len(keys)), make([]upkeep.Slot, len(keys))

@@ -41,6 +41,7 @@ go_test(
         "gate_test.go",
         "inventory_test.go",
         "issue_queue_test.go",
+        "lock_waits_test.go",
         "mixed_test.go",
         "reconcile_test.go",
         "replay_test.go",
