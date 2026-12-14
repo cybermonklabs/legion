@@ -336,6 +336,18 @@ test("an inline stop still refuses deeply nested marks, images and single-star r
   }
 });
 
+test.each([
+  ["six-star runs", "******a ".repeat(34), " a******".repeat(34)],
+  ["six-underscore runs", "______a ".repeat(34), " a______".repeat(34)],
+  ["three-star and underscore runs", "***a _a ".repeat(34), " a_ a***".repeat(34)],
+] as const)("an inline stop counts every mark long %s can make", (_name, opening, closing) => {
+  const nesting = `${opening}x${closing}`;
+  expect(refusal(read(nesting)).kind).toBe("inlineNesting");
+  const filler = "a* ".repeat(70_000);
+  expect(JSON.parse(refusal(read(filler, 65_536)).message).stopped).toBe(true);
+  expect(refusal(read(`${nesting} ${filler}`, 65_536)).kind).toBe("inlineNesting");
+});
+
 test("an inline stop reads its text again only where runs of one kind can open and close past the bound", () => {
   // The tilde before the label is open when each closing tilde inside it comes, so a closer could
   // close it; but the label opens 40,000 runs of two tildes and nothing closes one, so nothing
