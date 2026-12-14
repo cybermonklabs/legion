@@ -26,10 +26,10 @@ name: CI job lint
 # the PATH the Bazel commands take. Those two fetches are the job's only fetches
 # with a depth, which write the checkout's shallow file under a lock, so no second such fetch may
 # run beside either; after them none of those three fetches a commit. Before the four commands
-# that run go: the go-notices restore, since each pooled command takes the PATH the steps before
-# it left, and no go command may write the module cache while the restore extracts into it.
-# setup-bazel's host go, the Go SDK Bazel fetches for go.work's version, is on that PATH from the
-# first command on, and no command queued before the restore runs go. After every pooled command
+# that run go: the go-notices restore, since no go command may write the module cache while the
+# restore extracts into it. setup-bazel's host go, the Go SDK Bazel fetches for go.work's version,
+# is on the PATH each pooled command takes from the first command on, and no command queued
+# before the restore runs go. After every pooled command
 # is queued, and running while they do: the citation check,
 # the boundary step (golangci-lint over Dispatch's server), the quality
 # report's build and the worktree of HEAD the report reads.
@@ -193,11 +193,12 @@ jobs:
       # Bazel for the two pooled commands that ask it about the tree, below: here, before the first
       # command is queued, so that the image trigger check, the longest of them, starts with the
       # first commands rather than after the boundary step. It fetches nothing with git. Its host
-      # go is the go of every pooled command below that runs go (gofmt, the citation check's go run
-      # of its scanner, the notices and release-path checks, the module boundary and the quality
-      # report), and its server serves both Bazel commands. No Go cache comes with it: gofmt needs
-      # none, nor does the citation scanner, which compiles only standard-library packages (4 s from
-      # an empty build cache, measured on a development machine), and the notices step keeps its
+      # go is the go of every later step and pooled command that runs go (gofmt, the citation
+      # check's go run of its scanner, the notices and release-path checks, the module boundary and
+      # the quality report), and its server serves both Bazel commands. No Go cache comes with it:
+      # gofmt needs none, nor does the citation scanner, which compiles only standard-library
+      # packages (4 s from an empty build cache, measured on a development machine), and the
+      # notices step keeps its
       # own (go-notices, restored below), keyed on the Go version this step gives, which the
       # release-path check reads too.
       # why: .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk

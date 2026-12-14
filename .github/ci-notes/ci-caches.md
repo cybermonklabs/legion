@@ -145,8 +145,8 @@ setup per leg, since the key carries the version that module's go.mod names: the
 for go-daemon and for go-notices; the envoy module's for
 go-envoy, go-envoy-test, go-envoy-smoke, go-envoy-race, go-envoy-darwin-vet and
 go-browser-binaries (go-envoy-smoke builds in the infra module's workspace too, on that same Go,
-as envoy-smoke does); the infra module's for go-envoy-infra. A reader that runs setup-bazel has
-the version go.work names, the same string (#a-bazel-jobs-host-go-is-bazels-go-sdk).
+as envoy-smoke does); the infra module's for go-envoy-infra. A reader that runs setup-bazel takes
+its version from go.work, which names the same Go (#a-bazel-jobs-host-go-is-bazels-go-sdk).
 
 A fill's restore asks for the readers' key, with that key and a `-` as its restore-keys. GitHub
 matches the key itself as a prefix too, so an entry of another Go version is restored only when
@@ -192,8 +192,7 @@ says) and builds from nothing.
 ## What the go-daemon fill builds on each leg
 
 go-daemon keys on packages/daemon/go.mod's Go. Its readers are ci.yaml's typecheck, text-checks,
-daemon-go, step-models-chain and pi-legion, whose host go has the same version from go.work
-(#a-bazel-jobs-host-go-is-bazels-go-sdk). One leg per runner, because typecheck and text-checks
+daemon-go, step-models-chain and pi-legion. One leg per runner, because typecheck and text-checks
 run on ubuntu-24.04-arm and the other three on ubuntu-24.04, and the key carries the runner's
 architecture. Each leg builds what its runner's readers build: typecheck's vet on both, and the
 test and race builds on the x86_64 leg alone, since no job that reads the arm64 entry runs them.
@@ -253,8 +252,7 @@ run whichever fill.
 ## What the go-notices fill builds
 
 go-notices is filled in a job of its own on ubuntu-24.04-arm, the runner of lint, whose notices step
-the family belongs to. It keys on packages/daemon/go.mod's Go, whose version lint's host go has
-from go.work, though that step
+the family belongs to. It keys on packages/daemon/go.mod's Go, though that step
 also builds the envoy and infra modules' commands, and on the runner's architecture before the OS,
 as lint's restore does: the entry holds the go-licenses that step runs, and an `<os>-<arch>` key
 would start with the `go-notices-<os>-` prefix of a run of a workflow file older than the
@@ -272,9 +270,7 @@ just builds those objects cold on every run.
 
 ## What the go-envoy fill builds, and why it runs no vet
 
-go-envoy keys on packages/envoy/go.mod's Go: a reader that runs no Bazel sets Go up from that
-module, and a Bazel reader's host go has the same version from go.work
-(#a-bazel-jobs-host-go-is-bazels-go-sdk).
+go-envoy keys on packages/envoy/go.mod's Go.
 Each push fills it again from its newest entry
 (.github/ci-notes/ci-caches.md#why-each-fill-builds-on-the-newest-entry-of-its-family). One leg per
 runner: the envoy lanes that restore it run on ubuntu-24.04-arm, and envoy-go-build,

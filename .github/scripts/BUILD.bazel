@@ -952,8 +952,8 @@ harness_test(
 
 # Job test: the build cache prune of the cache fills. It builds a scratch module with the
 # host go, under a GOCACHE and GOMODCACHE of its own. Its real-go cases hold the marking of the
-# job's host go, the Go SDK Bazel fetches for go.work's version, which the daemon's go.mod names too,
-# and the cache fills' prunes rest on the Go of Envoy's go.mod too.
+# job's host go (.github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk), and the
+# cache fills' prunes rest on the Go of the daemon's and Envoy's go.mod.
 harness_test(
     name = "go_cache_working_set_test",
     src = "go-cache-working-set.test.sh",
@@ -979,9 +979,9 @@ harness_test(
     tags = ["no-sandbox"],
 )
 
-# Job test: the go.work.sum check over fixture workspaces and a file proxy. The host go,
-# the Go SDK Bazel fetches for go.work's version, which the daemon's go.mod names too, fetches from
-# a file:// proxy of the harness's own.
+# Job test: the go.work.sum check over fixture workspaces and a file proxy. The host go
+# (.github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk) fetches from a file://
+# proxy of the harness's own.
 harness_test(
     name = "check_go_work_sum_test",
     src = "check-go-work-sum.test.sh",
