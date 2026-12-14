@@ -473,8 +473,8 @@ func actRowRunLegacyReaders(t *testing.T, h *identifierRefusalsHarness) {
 					reqH := identifierBuiltRequest{
 						Method: method, Path: path, Credential: cred, UserAgent: "actrow-ur-h-" + name,
 					}
-					ansB, winB, _ := upgradedB.sendBuilt(t, reqB)
-					ansH, winH, logsH := upgradedH.sendBuilt(t, reqH)
+					ansB, _, winB, _, clocksB := upgradedB.sendBuiltWitnessed(t, reqB)
+					ansH, _, winH, logsH, clocksH := upgradedH.sendBuiltWitnessed(t, reqH)
 					if ansB.status != http.StatusOK || ansH.status != http.StatusOK {
 						t.Errorf("%s %s: status B=%d H=%d want 200", method, path, ansB.status, ansH.status)
 						return
@@ -490,11 +490,11 @@ func actRowRunLegacyReaders(t *testing.T, h *identifierRefusalsHarness) {
 					}
 					obsB := identifierObservedAnswer{
 						Method: method, Status: ansB.status, Header: ansB.header,
-						Body: ansB.body, Window: winB, BuildCommit: upgradedB.Health.Commit,
+						Body: ansB.body, Window: winB, BuildCommit: upgradedB.Health.Commit, Clocks: clocksB,
 					}
 					obsH := identifierObservedAnswer{
 						Method: method, Status: ansH.status, Header: ansH.header,
-						Body: ansH.body, Window: winH, BuildCommit: upgradedH.Health.Commit,
+						Body: ansH.body, Window: winH, BuildCommit: upgradedH.Health.Commit, Clocks: clocksH,
 					}
 					if method == http.MethodHead {
 						obsB.PairedGET = upgradedB.sendPairedGET(t, "B "+name, reqB, ansB, winB)

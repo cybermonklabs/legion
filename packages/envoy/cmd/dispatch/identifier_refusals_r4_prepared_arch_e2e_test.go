@@ -386,24 +386,23 @@ func r4PreparedObserveLiveTimelineNamed(t *testing.T, obs *r4Observation, s *r4P
 	conn := r4PreparedOpenDeliveryLive(t, s)
 	win := identifierTimeWindow{Start: time.Now()}
 	const subscription = "r4-prepared-fixed-window"
-	if err := conn.WriteJSON(map[string]any{
-		"type": "subscribe", "sub": subscription,
-		"view": map[string]any{"kind": "timeline", "window": map[string]any{
-			"from": r4PreparedDeliveryTo.Add(-7 * 24 * time.Hour).Format(time.RFC3339Nano),
-			"to":   r4PreparedDeliveryTo.Format(time.RFC3339Nano),
-		}},
-	}); err != nil {
-		t.Fatalf("%s subscribe the live timeline with fixture bounds: %v", s.Role, err)
-	}
+	identifierLiveSubscribe(t, s.identifierRoleStack, conn, subscription, map[string]any{"kind": "timeline", "window": map[string]any{
+		"from": r4PreparedDeliveryTo.Add(-7 * 24 * time.Hour).Format(time.RFC3339Nano),
+		"to":   r4PreparedDeliveryTo.Format(time.RFC3339Nano),
+	}})
 	_ = conn.SetReadDeadline(time.Now().Add(r4PreparedWait))
 	for {
+		_, raw, err := conn.ReadMessage()
+		if err != nil {
+			t.Fatalf("%s read the live timeline snapshot: %v", s.Role, err)
+		}
 		var frame struct {
 			Type string          `json:"type"`
 			Sub  string          `json:"sub"`
 			Body json.RawMessage `json:"body"`
 		}
-		if err := conn.ReadJSON(&frame); err != nil {
-			t.Fatalf("%s read the live timeline snapshot: %v", s.Role, err)
+		if err := json.Unmarshal(raw, &frame); err != nil {
+			t.Fatalf("%s decode a live frame: %v", s.Role, err)
 		}
 		if frame.Sub != subscription {
 			continue
@@ -414,8 +413,18 @@ func r4PreparedObserveLiveTimelineNamed(t *testing.T, obs *r4Observation, s *r4P
 		if frame.Type != "snapshot" {
 			continue
 		}
+		live := identifierLiveSnapshotOf(t, s.identifierRoleStack, conn, subscription, raw)
 		win.End = time.Now()
 		r4PreparedObserveAnswer(obs, name, http.MethodGet, httpAnswer{status: http.StatusOK, header: http.Header{}, body: frame.Body}, win)
+		// The answer keeps the snapshot's body, so its revisions are checked here against the frame.
+		identifierRequireLiveRevisions(t, s.Role+" "+name, live)
+		clocks, err := live.clocks()
+		if err != nil {
+			t.Errorf("%s %s: %v", s.Role, name, err)
+		}
+		answer := obs.Answers[name]
+		answer.Clocks = identifierRerootedClocks(clocks, "$.body", "$")
+		obs.Answers[name] = answer
 		r4PreparedObserveSources(t, obs, s)
 		return
 	}

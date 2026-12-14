@@ -88,8 +88,11 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 	}
 	run := func(role r4PreparedRole) observed {
 		gh := r4PreparedNewReconcileGitHub(t)
-		stack := r4PreparedStartDeliveryStack(t, h, role, gh, "copies-"+name, "1s")
+		// Each pass runs alone in a restarted process, so every value the case reads is one known
+		// pass's (identifierPassRecord).
+		stack := r4PreparedStartDeliveryStack(t, h, role, gh, "copies-"+name, "1h")
 		defer stack.stop(t)
+		r4PreparedRestartReconcile(t, stack, gh)
 		r4PreparedAwaitDeliverySuccess(t, stack, gh)
 		var out observed
 		out.obs = r4PreparedNewObservation(role.Name)
@@ -97,6 +100,7 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 		case "last-error-notification", "last-error-live-frame":
 			prefixLen, _ := r4PreparedCalibrateGraphQL(t, stack, gh)
 			const tag = "R4P17CUT:"
+			failure := &r4PreparedReconcileOverride{Status: http.StatusOK, Body: r4PreparedGraphQLErrorBody(r4PreparedCRAtCutMessage(prefixLen, tag))}
 			var conn *gws.Conn
 			var listen *pgx.Conn
 			if name == "last-error-notification" {
@@ -109,13 +113,23 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 				if _, err := listen.Exec(context.Background(), "listen delivery_freshness"); err != nil {
 					t.Fatalf("%s LISTEN delivery_freshness: %v", role.Name, err)
 				}
+				gh.setOverride("graphql", failure)
+				identifierObservePass(t, out.obs, "", r4PreparedRestartReconcile(t, stack, gh))
 			} else {
+				// The pass is held at its search read until the live socket on its process holds
+				// its snapshot, so the hub hears the pass's own write.
+				failure.Block = true
+				gh.setOverride("graphql", failure)
+				identifierObservePass(t, out.obs, "", r4PreparedRestartReconcile(t, stack, gh))
+				select {
+				case <-gh.blocked:
+				case <-time.After(r4PreparedWait):
+					t.Fatalf("%s the restarted pass never sent its search read", role.Name)
+				}
 				conn = r4PreparedOpenDeliveryLive(t, stack)
+				r4PreparedAwaitSnapshot(t, stack, conn)
+				gh.release("graphql")
 			}
-			gh.setOverride("graphql", &r4PreparedReconcileOverride{
-				Status: http.StatusOK,
-				Body:   r4PreparedGraphQLErrorBody(r4PreparedCRAtCutMessage(prefixLen, tag)),
-			})
 			out.stored = r4PreparedAwaitLastErrorContaining(t, stack, tag)
 			var raw []byte
 			if name == "last-error-notification" {
@@ -134,6 +148,7 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 				Status: http.StatusOK,
 				Body:   r4PreparedGraphQLErrorBody(tag + "A\rB"),
 			})
+			identifierObservePass(t, out.obs, "", r4PreparedRestartReconcile(t, stack, gh))
 			out.stored = r4PreparedAwaitLastErrorContaining(t, stack, tag)
 			r4PreparedAssertFreshnessCopies(t, stack, out.stored)
 			for _, path := range []string{
@@ -141,12 +156,31 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 				"/api/v2/delivery/measures", "/api/v2/delivery/pipeline",
 			} {
 				win := identifierTimeWindow{Start: time.Now()}
+				bracket := stack.beginClockBracket(t, http.MethodGet, path)
 				answer := stack.call(t, credPersonalPerson, http.MethodGet, path, "", nil)
+				clocks := bracket.end(t)
 				win.End = time.Now()
 				if answer.status != http.StatusOK {
 					t.Fatalf("%s copies read status=%d", role.Name, answer.status)
 				}
 				r4PreparedObserveAnswer(out.obs, path, http.MethodGet, answer, win)
+				witnessed := out.obs.Answers[path]
+				witnessed.Clocks = clocks
+				out.obs.Answers[path] = witnessed
+				if path == "/api/v2/delivery/timeline" || path == "/api/v2/delivery/measures" {
+					windows := []string{"$.window"}
+					computedAt := "$.computed_at"
+					if path == "/api/v2/delivery/timeline" {
+						windows, computedAt = []string{"$.window", "$.measures.window"}, "$.measures.computed_at"
+					}
+					root, err := decodeStrictJSON(answer.body)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := identifierDefaultWindowError(root, windows, computedAt); err != nil {
+						t.Errorf("%s GET %s fails its default window's derivations: %v", role.Name, path, err)
+					}
+				}
 			}
 			r4PreparedObserveCopySnapshot(t, out.obs, stack, out.stored)
 		case "cause-healthz":
@@ -155,6 +189,7 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 				Status: http.StatusOK,
 				Body:   r4PreparedGraphQLErrorBody(tag + "A\rB"),
 			})
+			identifierObservePass(t, out.obs, "", r4PreparedRestartReconcile(t, stack, gh))
 			out.stored = r4PreparedAwaitLastErrorContaining(t, stack, tag)
 			r4PreparedPoll(t, role.Name+" delivery_reconcile cause holding "+tag, r4PreparedWait, func() (string, bool) {
 				_, succeeded, cause, found := r4PreparedReadDeliveryCause(t, stack)
@@ -232,7 +267,7 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 				}
 			}
 		}
-		r4PreparedCompare(t, "copies/"+name, copiesObs(warning), nil, bObs, copiesObs(&head),
+		r4PreparedCompareWitnessed(t, "copies/"+name, copiesObs(warning), nil, bObs, copiesObs(&head),
 			r4ComparisonConfig{}, r4ComparisonConfig{Permitted: permitted})
 	}
 
@@ -340,6 +375,9 @@ func r4PreparedAwaitFreshnessNotification(t *testing.T, conn *pgx.Conn, tag stri
 	}
 }
 
+// r4PreparedLiveSub is the subscription r4PreparedOpenDeliveryLive makes.
+const r4PreparedLiveSub = "r4p17"
+
 // r4PreparedOpenDeliveryLive opens GET /ws/live as a signed-in tab and subscribes it to the
 // delivery timeline view, so the hub sends it every freshness frame.
 func r4PreparedOpenDeliveryLive(t *testing.T, s *r4PreparedStack) *gws.Conn {
@@ -360,13 +398,34 @@ func r4PreparedOpenDeliveryLive(t *testing.T, s *r4PreparedStack) *gws.Conn {
 		t.Fatalf("%s open the live socket: %v (%s)", s.Role, err, status)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	preset := 7
-	if err := conn.WriteJSON(map[string]any{
-		"type": "subscribe", "sub": "r4p17", "view": map[string]any{"kind": "timeline", "window": map[string]any{"preset": preset}},
-	}); err != nil {
-		t.Fatalf("%s subscribe the live socket to the timeline: %v", s.Role, err)
-	}
+	identifierLiveSubscribe(t, s.identifierRoleStack, conn, r4PreparedLiveSub, map[string]any{"kind": "timeline", "window": map[string]any{"preset": 7}})
 	return conn
+}
+
+// r4PreparedAwaitSnapshot reads conn up to the snapshot answering r4PreparedOpenDeliveryLive's
+// subscription, and answers it.
+func r4PreparedAwaitSnapshot(t *testing.T, s *r4PreparedStack, conn *gws.Conn) []byte {
+	t.Helper()
+	_ = conn.SetReadDeadline(time.Now().Add(r4PreparedWait))
+	for {
+		_, raw, err := conn.ReadMessage()
+		if err != nil {
+			t.Fatalf("%s read the delivery snapshot: %v", s.Role, err)
+		}
+		var frame struct {
+			Type string `json:"type"`
+			Sub  string `json:"sub"`
+		}
+		if err := json.Unmarshal(raw, &frame); err != nil {
+			t.Fatal(err)
+		}
+		if frame.Type == "error" {
+			t.Fatalf("%s the delivery snapshot subscription was refused", s.Role)
+		}
+		if frame.Type == "snapshot" && frame.Sub == r4PreparedLiveSub {
+			return raw
+		}
+	}
 }
 
 func r4PreparedAwaitFreshnessFrame(t *testing.T, conn *gws.Conn, tag string) (string, []byte) {
@@ -397,32 +456,15 @@ func r4PreparedObserveCopySnapshot(t *testing.T, obs *r4Observation, stack *r4Pr
 	t.Helper()
 	conn := r4PreparedOpenDeliveryLive(t, stack)
 	defer conn.Close()
-	_ = conn.SetReadDeadline(time.Now().Add(r4PreparedWait))
-	for {
-		_, raw, err := conn.ReadMessage()
-		if err != nil {
-			t.Fatalf("%s read full delivery snapshot: %v", stack.Role, err)
-		}
-		var frame struct {
-			Type string `json:"type"`
-		}
-		if err := json.Unmarshal(raw, &frame); err != nil {
-			t.Fatal(err)
-		}
-		if frame.Type == "error" {
-			t.Fatal("delivery snapshot subscription was refused")
-		}
-		if frame.Type != "snapshot" {
-			continue
-		}
-		value, err := decodeStrictJSON(raw)
-		if err != nil {
-			t.Fatal(err)
-		}
-		r4PreparedRequireHolds(t, "copies/live-snapshot/last_error", r4PreparedFindStrings(raw, "last_error"), lastError)
-		r4PreparedObserveRow(obs, "live_snapshot", "timeline", map[string]any{"frame": value})
-		return
+	raw := r4PreparedAwaitSnapshot(t, stack, conn)
+	live := identifierLiveSnapshotOf(t, stack.identifierRoleStack, conn, r4PreparedLiveSub, raw)
+	value, err := decodeStrictJSON(raw)
+	if err != nil {
+		t.Fatal(err)
 	}
+	r4PreparedRequireHolds(t, "copies/live-snapshot/last_error", r4PreparedFindStrings(raw, "last_error"), lastError)
+	r4PreparedObserveRow(obs, "live_snapshot", "timeline", map[string]any{"frame": value})
+	identifierObserveLiveFrame(t, obs, "table:live_snapshot[timeline].frame", live)
 }
 
 // r4PreparedHistoryVariant is one historical attempt B's unprotected does-not-advertise diagnostic

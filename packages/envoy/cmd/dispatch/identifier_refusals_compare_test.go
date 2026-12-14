@@ -116,6 +116,10 @@ type identifierTimestampBinding struct {
 	Mapped       *identifierMappedClock
 	LeftWitness  *identifierClockWitness
 	RightWitness *identifierClockWitness
+	// Derived binds a value Verification v11 derives by an exact rule from witnessed clock samples
+	// or from bytes of the same capture (identifier_refusals_clock_derived_test.go), in place of
+	// every other binding of its path; permit is the R4 rule of the same path, nil where none.
+	Derived func(path string, left, right any, permit func(left, right any) error, res *identifierComparisonResult)
 }
 
 type identifierBindingRecord struct {
@@ -1276,6 +1280,10 @@ func decodeStrictJSON(raw []byte) (any, error) {
 }
 
 func compareJSONValues(path string, left, right any, lObs, rObs identifierObservedAnswer, cfg identifierComparisonConfig, r4ByPath map[string]identifierR4Permission, res *identifierComparisonResult) {
+	if bind, ok := cfg.TimestampPaths[path]; ok && bind.Derived != nil {
+		bind.Derived(path, left, right, r4ByPath[path].Check, res)
+		return
+	}
 	if bind, ok := cfg.TimestampPaths[path]; ok && bind.Mapped != nil {
 		compareTimestampValue(path, left, right, lObs.Window, rObs.Window, bind, res)
 		return
