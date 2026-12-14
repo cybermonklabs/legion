@@ -193,9 +193,7 @@ func TestValidateRefusesAPlanWithNoTask(t *testing.T) {
 // A cycle, a task that needs itself and a need that names no task are each refused by Validate's
 // reason alone.
 //
-// The fault it catches is a plan of several tasks, or of several tasks that merge, refused as not
-// carried out yet (its control: the Supported of the release before, which refuses the plan of
-// two tasks that no task needs as two such tasks and as two merges).
+// The fault it catches is a validator that refuses several tasks that merge by themselves.
 func TestAPlanOfSeveralTasksIsTaken(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
