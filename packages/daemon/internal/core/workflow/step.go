@@ -16,7 +16,7 @@ func Step(s State, e Event) (State, []Effect) {
 		return report(s, e.At, e.Report)
 	case EventDelivered:
 		st := &stepping{s: s}
-		st.closeOwed(func(o Owed) bool { return o.Effect == e.Effect }, OutcomeDelivered)
+		st.closeOwed(func(o Owed) bool { return o.Effect == e.Effect }, core.Delivered)
 		return st.s, st.effects
 	case EventPullRequest:
 		return pullRequestEvent(s, e.At, e.PullRequest)
@@ -203,7 +203,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	st.s.MovedAt = at
 	st.closeOwed(func(o Owed) bool {
 		return o.Task == entry.Task && o.Place == entry.Place && o.Role == r.Role && o.Entry == entry.Entry
-	}, OutcomeAdvanced)
+	}, core.Advanced)
 	if current && s.Attests {
 		st.keepAttestations(ti, r, kept)
 	}
@@ -514,7 +514,7 @@ func (st *stepping) owe(kind EffectKind, o Owe) {
 
 // closeOwed closes, with outcome, the obligation of each owed task match takes, in Owed's order, and
 // drops those tasks.
-func (st *stepping) closeOwed(match func(Owed) bool, outcome string) {
+func (st *stepping) closeOwed(match func(Owed) bool, outcome core.Outcome) {
 	var kept []Owed
 	for _, o := range st.s.Owed {
 		if !match(o) {
