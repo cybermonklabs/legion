@@ -955,6 +955,30 @@ The repository cache is restore-only outside the fill: merge groups, pull reques
 `bazel-superseded` needs `bazel-units` and `bazel-repository`, and runs `.github/scripts/cache-superseded.sh commit` once for each platform's base (`bazel-repository-<os>-<arch>`), keeping that base followed by `-<sha>`.
 The `-` after a base separates architectures, so one platform's run deletes none of the other's entries.
 
+### The downloader config
+
+`.github/actions/setup-bazel/home-rc.sh`, which the action runs, writes `$RUNNER_TEMP/bazel-downloader.cfg` and names it in `~/.bazelrc` by its absolute path, `common --downloader_config=<path>`, beside the repository cache.
+Its two `rewrite` rules match one URL alone, the `rules_jvm_external` 6.3 archive's `github.com/bazelbuild/rules_jvm_external/releases/download/6.3/rules_jvm_external-6.3.tar.gz`: the first sends the download to `mirror.bazel.build/` followed by that URL, and the second to the URL itself.
+Neither replacement names a scheme, so Bazel gives each the URL's own (`UrlRewriter.prefixWithProtocol`): `https` for the registry's URL.
+Bazel's downloader tries the two in that order, the order of Bazel's own [`bazel_downloader.cfg`](https://github.com/bazelbuild/bazel/blob/8.9.0/bazel_downloader.cfg), and every other URL stays as it is.
+The module is in the dependency graph, its [registry entry](https://bcr.bazel.build/modules/rules_jvm_external/6.3/source.json) names the GitHub release asset alone, and GitHub's release-asset host can refuse that download (`GET returned 618 jwt:jwt-not-provided`).
+The mirror serves the same bytes, whose SHA-256 is the registry's integrity for 6.3 (`c18a69d784bcd851be95897ca0eca0b57dc86bb02e62402f15736df44160eb02`).
+Bazel holds the bytes of either URL to that integrity, and a download that succeeds logs nothing.
+A URL that fails logs `Download from <url> failed`, one that serves other bytes logs it with `Checksum was <digest> but wanted <digest>`, and the downloader tries the next URL; a download that no URL serves fails the fetch.
+A repository cache entry is keyed by that SHA-256, so an entry the mirror filled is the entry GitHub would have filled.
+
+The path is absolute because Bazel resolves a relative `--downloader_config` against each command's workspace.
+Bazel 8.9.0 resolves it against the workspace root before it reads the file (`UrlRewriter.getDownloaderUrlRewriter`), so a command run outside any workspace, with this line in `~/.bazelrc`, exits 37 ([bazelbuild/bazel#32462](https://github.com/bazelbuild/bazel/issues/32462)); every Bazel command of CI runs in a checkout or a worktree.
+`bazel-shards plan` hashes the base commit with bazel-diff in a detached worktree of its own (`tools/bazelci/cmd/bazel-shards/git.go#impactedTargets`), and bazel-diff, which it runs without `--noBazelrc`, starts Bazel there in the job's environment, so Bazel reads `~/.bazelrc` there as it does in the checkout.
+`common` reaches `mod`, `query` and every other command in both, with or without `--config=ci`, and no module or lock file of either commit changes.
+
+When a change makes the graph select another version of `rules_jvm_external` and GitHub refuses that version's URL too, add the two rules for that URL beside the 6.3 rules, and neither move nor replace the 6.3 rules.
+`bazel-shards plan` hashes a commit of `main` as the base with the head's setup, so while `main`'s graph selects 6.3 the base still fetches the 6.3 archive, and a head without the 6.3 rules sends that fetch back to GitHub, which can fail its own `changes` job.
+Remove the 6.3 rules once `main`'s graph no longer selects 6.3.
+GitHub refuses the 6.3 URL often but not every time, so a fetch that GitHub serves does not show that the refusals ended.
+
+`.github/actions/setup-bazel/downloader-config.test.sh`, a harness of the `test` job after its `setup-bazel` step, holds the routing and the integrity above with the pinned Bazel.
+
 ### Test-result inputs and execution evidence
 
 The ci configuration reuses a test result whose action inputs match.
