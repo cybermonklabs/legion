@@ -6,6 +6,15 @@ ci.yaml where it asks Bazel about the whole graph
 ([whole-graph checks](ci-job-targets.md#whole-graph-checks-and-other-targets-steps)).
 The quality report runs in `pr-title`; the sections here describe checks that outlived the lint job.
 
+## Where each check runs now
+
+#9500 split the job the cut deletes into `lint-fast`, 23 checks that end in seconds and read the checkout alone, on every pull request and merge group, and `lint`, 5 slower checks a merge group alone runs, because the job's pull-request time passed the ten minutes R4 of dispatch://INFRA-6469 allows (its median was 11.2 minutes and its 90th percentile 13.3 over 129 measured runs).
+Here no job holds a check: each is a Bazel test the graph selects.
+A pull request runs every check its change reaches, the 23 fast ones included, and a merge group requests them all and runs each once, since Bazel's cache answers the ones the change did not touch.
+None carries `slow` or `merge-group-placement`, the tags that keep a test out of a pull request's selection, so none is held back from a pull request; what keeps a pull request's legs inside the bar is the times table that places them, not a second job.
+The five that `lint` keeps run here as these tests: the Gazelle diff (`//:gazelle_test`) and the test inventory (`//bazel:test_inventory_test`), the daemon API contract check (`//.github/scripts:check_daemon_api_contract`) and ShellCheck (`//.github/scripts:shellcheck_changed`), Biome over the tree (`//.github/scripts:check_biome_tree`), and the release notices (`//.github/scripts:go_release_notices`), whose Bazel-built binaries brought it from 1,059 s to 97 s cold.
+The job's own inventory cases went with its workflow: `.github/scripts/ci-bazel-jobs.test.sh` held the catalog's jobs to their Bazel targets, which no longer exist.
+
 ## Why every buildx step skips the builder's teardown
 
 `.github/scripts/check-action-pins.sh` holds every `docker/setup-buildx-action` step of the repository to `cleanup: false` under `with:`.
