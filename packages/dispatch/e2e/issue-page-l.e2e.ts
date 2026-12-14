@@ -555,6 +555,8 @@ test("a reply on a resolved ask is drawn under the ask", async ({ browser }) => 
 // as a person does. Dispatch stores those words as the reply, and the outline draws it under the
 // agent's reply, with no refusal in the box. A send that `fill`s the field writes over the
 // mention, so the rows above never type after it.
+// SLOW(>=2s): an agent's comment is written, every branch of the outline unfolds, and the reply
+// typed after the mention is read back from the server and the outline.
 test("a reply typed at once after the mention the box writes for an agent is stored and drawn under the agent's reply", async ({
   browser,
 }) => {
@@ -779,6 +781,8 @@ async function replyToMessage(key: string, turn: string, words: string): Promise
 // turn of a thread the Legion daemon began lands in the history, under that turn, on screen and
 // focused, and the outline draws no row of it. The daemon writes as the session of its project
 // (`daemonOf`), which is what puts its thread in the history (`agents-only.ts`).
+// SLOW(>=2s): Details opens its history, and the reply sent from it is read back from the server
+// and from the history.
 test("what the reader sends from the box as a reply to a turn of the daemon's thread is drawn in the panel's history under that turn", async ({
   browser,
 }) => {
@@ -818,6 +822,8 @@ test("what the reader sends from the box as a reply to a turn of the daemon's th
 // panel's history to an agent's comment tied to no text, in a thread no person wrote in, makes
 // that thread a person's, so the outline draws the comment with the reply under it, on screen
 // and focused.
+// SLOW(>=2s): Details opens its history, and the reply sent from it is read back from the server
+// and from the outline.
 test("what the reader sends from the box as a reply to an agent's comment in the panel's history is drawn in the conversation under it", async ({
   browser,
 }) => {
@@ -1624,6 +1630,8 @@ test("the box at the foot is never drawn in Threads, and Conversation draws it a
 // so it is a row of the outline and no turn of the history. Threads draws no outline, so the focus
 // is put on that row in Conversation, Threads is opened with the focus still on it, and the facts
 // keep it. INFRA-3948's history and focused node in Details are under this part's head.
+// SLOW(>=2s): at two window sizes, the page loads, opens Threads and Details, and opens
+// Conversation again.
 test("the box at the foot is never drawn in Threads, and under Threads Details draws no Reply or Edit, so nothing sets a target @phone", async ({
   browser,
 }) => {
@@ -1698,6 +1706,7 @@ test("the box at the foot is never drawn in Threads, and under Threads Details d
 // ellipsis cuts, so on the issue page a row of the box's picker draws its whole detail, wrapped
 // (`RefPickerList`'s `WRAPPED_LINE`). So when such a row is listed, the list stays inside the box,
 // the page stays one screen wide, and no part of the row cuts its detail.
+// SLOW(>=2s): a document is written and found by the picker's search at a phone's width.
 test("the box's picker keeps the page one screen wide when a row's detail is long @phone", async ({
   browser,
 }) => {
