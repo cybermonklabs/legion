@@ -133,6 +133,9 @@ type idleWakeRig struct {
 	built       *built
 	api         *daemon
 	options     idleRigOptions
+	// clock is the machines' clock every boot of the rig's daemon runs on (idleRigOptions.Clock,
+	// wallClock), which a test reads the daemon's time from.
+	clock supervise.Clock
 	// work is the remote every pod's workspace is provisioned from and those workspaces, nil
 	// unless the test asked for them (idleRigOptions.workspaces).
 	work *idleRigWorkspaces
@@ -188,7 +191,8 @@ type idleRigOptions struct {
 	// package holds the ports it hands out (docs/testing.md).
 	holdAPIPort bool
 	// wallClock boots the daemon on the wall clock, as a deployment runs, so a timer a machine
-	// arms fires: a suspension held for a turn ends at its deadline.
+	// arms fires: a suspension held for a turn ends at its deadline. A test sets it or Clock,
+	// never both.
 	wallClock bool
 	// orphanSweep is how often the daemon's sweep runs (overrides.orphanSweep), which carries the
 	// pod update rounds; zero is the daemon's minute.
@@ -212,6 +216,17 @@ type idleRigOptions struct {
 	// test shortens so a session it stops hearing from is unresponsive, then gone, and its role
 	// claim freed within the test.
 	ListenerEnv []string
+	// BeforeBoot is called with the seeded rig before the daemon's first boot, so a test changes
+	// the configuration that boot reads, or a stand-in the boot reaches, once the rig's issues have
+	// their keys.
+	BeforeBoot func(*idleWakeRig)
+	// Clock is the clock the daemon's machines run on, from the first boot on, which the test reads
+	// the daemon's time from too (idleWakeRig.clock); nil is a clock whose timers never fire.
+	Clock supervise.Clock
+	// Parents names, by the name a test calls it, each seeded issue that is a child in the tree of
+	// another seeded issue, and that parent's name, beside idleRigChildOf, which an issue Parents
+	// names is not read for. The parent is seeded before its child (idleWakeRig.seed).
+	Parents map[string]string
 	// reviewedPulls names, by the name a test calls it, each seeded issue with a pull request
 	// (idleRigSeed.pull) whose pull request the rig's GitHub answers (idleRigGitHub): a reviewer's
 	// launch reads its base from that answer (readReviewBase) and is refused without one, so an
@@ -271,6 +286,7 @@ func newIdleWakeRig(t *testing.T, plans map[string]idleRigPlan, issues ...string
 	return newIdleWakeRigWith(t, idleRigOptions{}, plans, issues...)
 }
 
+// newIdleWakeRigWith is newIdleWakeRig with the parts options changes.
 func newIdleWakeRigWith(t *testing.T, options idleRigOptions, plans map[string]idleRigPlan, issues ...string) *idleWakeRig {
 	t.Helper()
 	for name := range plans {
@@ -400,15 +416,32 @@ func newIdleRigWith(t *testing.T, options idleRigOptions, seeds ...idleRigSeed) 
 		rig.aimAt(rig.second)
 	}
 
+	switch {
+	case options.wallClock && options.Clock != nil:
+		t.Fatal("the rig's options name both the wall clock and a clock of the test's")
+	case options.wallClock:
+		rig.clock = supervise.RealClock{}
+	case options.Clock != nil:
+		rig.clock = options.Clock
+	default:
+		rig.clock = stillClock{}
+	}
 	for i, seed := range seeds {
 		tree := ""
-		if root, child := idleRigChildOf[seed.name]; child {
-			tree = rig.issue(root).key
+		parent, child := options.Parents[seed.name]
+		if !child {
+			parent, child = idleRigChildOf[seed.name]
+		}
+		if child {
+			tree = rig.issue(parent).key
 		}
 		rig.issues = append(rig.issues, rig.seed(seed, keys[i], i, tree))
 	}
 	if options.controllerPlan != nil {
 		rig.agents.setPlan(idleRigControllerPod, string(claim.RoleController), *options.controllerPlan)
+	}
+	if options.BeforeBoot != nil {
+		options.BeforeBoot(rig)
 	}
 	// The boot starts the role process of every pod of the rig at once, while awaitListenerReady
 	// may start the listener again. A process that registered with the listener then would meet
@@ -666,13 +699,13 @@ func (r *idleWakeRig) podGone(cluster *issueSandboxAPI, pod string) {
 
 // seed records one issue, its tree's lifecycle and a suspended claim of each of its roles, as
 // check_wake_test.go's rig seeds a claim the daemon will resume. The issue is its own tree root,
-// or, where parent names the root it is a child of (idleRigChildOf), a child in that root's tree,
-// which holds no slot and opens no lifecycle of its own: its claims bind the root's. Either is in
-// the workflow at `implementing`, so the idle rule reads a live tree and the backstop has a phase
-// worker to arm for (workflow.BackstopRole); the daemon's boot starts its implementer, the
-// phase's owner, and a role of any other kind waits for the operator's resume (launch). The
-// claims of an issue the rig holds back (idleRigSeed.heldBack) are suspended by an operator, which
-// no boot starts.
+// or, where parent names the root it is a child of (idleRigChildOf, idleRigOptions.Parents), a
+// child in that root's tree, which holds no slot and opens no lifecycle of its own: its claims
+// bind the root's. Either is in the workflow at `implementing`, so the idle rule reads a live tree
+// and the backstop has a phase worker to arm for (workflow.BackstopRole); the daemon's boot starts
+// its implementer, the phase's owner, and a role of any other kind waits for the operator's resume
+// (launch). The claims of an issue the rig holds back (idleRigSeed.heldBack) are suspended by an
+// operator, which no boot starts.
 func (r *idleWakeRig) seed(seed idleRigSeed, key string, index int, parent string) idleRigIssue {
 	r.t.Helper()
 	tree, root := key, parent == ""
@@ -825,16 +858,13 @@ func (r *idleWakeRig) boot() {
 	logger := slog.New(slog.NewJSONHandler(io.MultiWriter(r.logs, r.logFile()), &slog.HandlerOptions{Level: slog.LevelDebug}))
 	o := overrides{
 		listen: heldListen, streamListen: heldSocketListen(r.streamSocket, r.cfg.WorkerStreamPort), runtime: r.newRuntime,
-		clock: stillClock{}, idleTick: idleRigTick, orphanSweep: r.options.orphanSweep,
+		clock: r.clock, idleTick: idleRigTick, orphanSweep: r.options.orphanSweep,
 		entrySweep: r.options.entrySweep, outboxSweep: idleRigOutboxSweep,
 		workflowTokens: idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}, githubAPI: r.github(), owedRest: testOwedPassRest,
 		// The still clock fires no timer, and the pod start gate ends a role's session load on a
 		// timer a settle after its registration (supervise.PodStarts), so on it the second role of
 		// a pod would never start. The gate runs on the wall clock, as in a deployment.
 		podStartClock: supervise.RealClock{},
-	}
-	if r.options.wallClock {
-		o.clock = nil
 	}
 	if r.options.holdAPIPort {
 		o.listen = heldSocketListen(r.apiSocket, r.cfg.Port)

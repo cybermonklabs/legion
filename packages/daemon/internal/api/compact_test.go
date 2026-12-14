@@ -100,8 +100,9 @@ func connected(h *harness, token claim.Token) *fake.Conn {
 	return conn
 }
 
-// settled waits for the send the compaction's end started, so what the connection was asked is
-// all of what it was asked.
+// settled waits on the claim's machine (Machine.Wait) for what it started on goroutines of its
+// own: the send a compaction's end started, so what the connection was asked is all of what it was
+// asked, and the broker revocation a claim's exit or suspension started (session_hold_test.go).
 func settled(h *harness, token claim.Token) {
 	m, _ := h.supervisor.Machine(token)
 	m.Wait()

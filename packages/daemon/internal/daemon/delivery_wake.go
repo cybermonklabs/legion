@@ -85,11 +85,14 @@ import (
 //
 // The role's one open resume is what makes the wake one wake however often the row retries, so a
 // notice that backs off for ten minutes resumes the claim once. A claim of an issue that has left
-// the workflow, or whose tree lingers, is not woken: that pod is a close's to stop. The one
-// exception is a claim a retro after a close holds the pod for (wakeableIssue, retroHoldsClaim):
-// that retro's agent, and its tree root's architect, which the workflow's own wake brings back
-// too. An outbox with no supervisor — a test's, which supervises nothing — wakes nothing: there is
-// no machine to read a claim's state from.
+// the workflow, or whose tree lingers, is not woken: that pod is a close's to stop. Two exceptions
+// are read for the claim itself, not for its pod (wakeableIssue). One is the worker of an open
+// production check that waits between looks (workflow.CheckWakeOf). The other is a claim a retro
+// after a close holds the pod for (retroHoldsClaim): that retro's agent, and its tree root's
+// architect, which the workflow's own wake brings back too. An open check keeps the pod eligible
+// for release (pods.InWorkflowNotLingering), and that makes no other claim of the issue wakeable.
+// An outbox with no supervisor — a test's, which supervises nothing — wakes nothing: there is no
+// machine to read a claim's state from.
 //
 // A claim the daemon's boot starts after a project release waits as well, and is woken by
 // nothing here (claimWake.bootStart, bootStartWait): the delivery waits on its own row's retry, as
@@ -142,8 +145,9 @@ type claimWake struct {
 // is to be made or is under way: a released claim of a wakeable issue, a launch the wake pacing
 // parked, or the start the daemon's boot gives a claim the project release stopped
 // (bootStartComing). A claim of an issue that has left the workflow, or whose tree lingers, is not
-// woken: that pod is a close's to stop. An outbox with no supervisor — a test's, which supervises
-// nothing — reads no claim: there is no machine to read a claim's state from.
+// woken but for wakeableIssue's exceptions: that pod is a close's to stop. An outbox with no
+// supervisor — a test's, which supervises nothing — reads no claim: there is no machine to read a
+// claim's state from.
 func (r *outbox) claimWakeOf(ctx context.Context, token claim.Token) (claimWake, error) {
 	if r.supervisor == nil {
 		return claimWake{}, nil
@@ -179,10 +183,10 @@ func (r *outbox) claimWakeOf(ctx context.Context, token claim.Token) (claimWake,
 // So a row the project release held, which runs only after the next boot, perhaps more than an
 // hour after it was made, is not ended at its hour while the boot's start of its role is coming;
 // its hour runs from that session's ready (supervise.Claim.LastReady). A released claim of an
-// issue that has left the workflow, or whose tree lingers, gets no wake, and a launch no wake
-// opened is the role starting as any role starts, so the hour holds for both: without it, a row
-// of an issue moved out of the workflow would be tried about once a minute for as long as the
-// issue stayed out, and its end would never come.
+// issue that has left the workflow, or whose tree lingers, gets no wake but for wakeableIssue's
+// exceptions, and a launch no wake opened is the role starting as any role starts, so the hour
+// holds for both: without it, a row of an issue moved out of the workflow would be tried about
+// once a minute for as long as the issue stayed out, and its end would never come.
 func (r *outbox) wakeComing(ctx context.Context, issue string, wake claimWake) (bool, error) {
 	if wake.resume || wake.parked || wake.bootStart {
 		return true, nil
@@ -276,11 +280,9 @@ func (r *outbox) launchParked(held supervise.ClaimView, detail string) error {
 		detail, held.Role, turn.UTC().Format(time.RFC3339)))
 }
 
-// wakeableIssue is the record of issue key, and whether its released claim token can be woken:
-// the issue is in the workflow and its tree does not linger (pods.InWorkflowNotLingering), or a
-// retro after a close holds the pod for that claim (retroHoldsClaim). A claim of an issue that has
-// left the workflow, or whose tree lingers, is otherwise a close's to stop, not a wake's to bring
-// back. An issue the daemon keeps no record of is an error, as outbox.issue says.
+// wakeableIssue reads issue key and whether its released claim token can be woken. A live
+// workflow qualifies normally. After a close, only the worker of an open check's inter-look
+// wait or a claim an eligible retro uses qualifies. No other role is revived.
 func (r *outbox) wakeableIssue(ctx context.Context, key string, token claim.Token) (record.Issue, bool, error) {
 	issue, err := r.issue(ctx, key)
 	if err != nil {
@@ -294,6 +296,15 @@ func (r *outbox) wakeableIssue(ctx context.Context, key string, token claim.Toke
 		return issue, false, nil
 	}
 	live := pods.InWorkflowNotLingering(issue.Standing(), root.Standing(), record.OutOfWorkflow)
+	if !live {
+		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			check, err := workflow.CheckWakeOf(ctx, r.records, tx, issue, token, time.Time{})
+			live = check != nil
+			return err
+		}); err != nil {
+			return record.Issue{}, false, err
+		}
+	}
 	if !live {
 		if live, err = r.retroHoldsClaim(ctx, issue, token); err != nil {
 			return record.Issue{}, false, err
