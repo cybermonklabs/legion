@@ -2,6 +2,8 @@ package leakguard
 
 import (
 	"fmt"
+	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 
@@ -144,6 +146,59 @@ func TestPushRereadsEachSourceShape(t *testing.T) {
 				t.Errorf("got %v, want the setup failure %q caused by %q", err, want, tc.cause)
 			}
 		})
+	}
+}
+
+// A push whose sources' names are more than one git of the reread takes (pushSourceRefArgBytes)
+// is read by several, and a source the last of them reads is judged as one the first reads: 4,000
+// tags pushed by their short names clear where none moved; the last one, moved, is refused; and a
+// last source two strong refs match, refs/heads/both and refs/tags/both, is refused as ambiguous,
+// which a read that left that name out would miss, since rev-parse reads it as the tag.
+func TestPushRereadsTheSourcesOfAPushTooLongForOneRead(t *testing.T) {
+	repo := t.TempDir()
+	git := fixturegit.Isolated(t, t.TempDir())
+	git.Run(repo, fixturegit.InitWorkTree("", "main")...)
+	git.Run(repo, "git", "commit", "--allow-empty", "-qm", "earlier")
+	earlier := git.Run(repo, "git", "rev-parse", "HEAD")
+	git.Run(repo, "git", "commit", "--allow-empty", "-qm", "checked")
+	sha := git.Run(repo, "git", "rev-parse", "HEAD")
+	git.Run(repo, "git", "update-ref", "refs/heads/both", sha)
+	git.Run(repo, "git", "update-ref", "refs/tags/both", sha)
+	var create strings.Builder
+	updates := make([]Update, 4000)
+	for i := range updates {
+		name := fmt.Sprintf("t%d", i)
+		fmt.Fprintf(&create, "create refs/tags/%s %s\n", name, sha)
+		updates[i] = Update{LocalRef: name, LocalSHA: sha, RemoteRef: "refs/tags/" + name, RemoteSHA: noSHA}
+	}
+	names, _ := pushSourceRefNames(updates)
+	size := 0
+	for _, name := range names {
+		size += len(name)
+	}
+	if size <= 2*pushSourceRefArgBytes {
+		t.Fatalf("the sources' names take %d bytes, want more than two reads' %d", size, 2*pushSourceRefArgBytes)
+	}
+	update := exec.Command("git", "update-ref", "--stdin")
+	update.Dir, update.Env, update.Stdin = repo, git.Env, strings.NewReader(create.String())
+	if out, err := update.CombinedOutput(); err != nil {
+		t.Fatalf("git update-ref --stdin of the tags: %v\n%s", err, out)
+	}
+	guard := New(Options{Env: fixtureenv.Isolated(t.TempDir())})
+	push := func(updates []Update) error {
+		return guard.RecheckPushRefs(bound(t), PushRequest{Dir: repo, Remote: "origin", URL: "https://example.invalid/repo", Updates: updates})
+	}
+	if err := push(updates); err != nil {
+		t.Errorf("a push of 4,000 unmoved tags: %v, want it cleared", err)
+	}
+	moved := slices.Clone(updates)
+	moved[len(moved)-1].LocalSHA = earlier
+	if refused := refusal(t, push(moved)); refused.By != byMovedRef || !slices.Contains(refused.Lines, "t3999 was "+earlier+" and now names "+sha+"; nothing was sent; push again") {
+		t.Errorf("the last tag moved: got %v, want the moved-ref refusal naming t3999", refused)
+	}
+	ambiguous := append(slices.Clone(updates), Update{LocalRef: "both", LocalSHA: sha, RemoteRef: "refs/heads/both", RemoteSHA: noSHA})
+	if failed := setupFailure(t, push(ambiguous)); failed.Why != "the source ref both could not be reread" || failed.Err == nil || failed.Err.Error() != "the source matches more than one ref" {
+		t.Errorf("a last source two strong refs match: got %v, want the setup failure for an ambiguous source", failed)
 	}
 }
 

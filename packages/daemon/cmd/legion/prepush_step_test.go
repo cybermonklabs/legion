@@ -56,9 +56,10 @@ exit ` + strconv.Itoa(prepushStandInStatus) + `
 // A ref read that fails below its bound, a `git remote` that exits 1, prints one line that says
 // so with git's own words, and the step runs with no ref.
 // No step runs and nothing more is printed for a destination the list does not hold, a push the
-// leak check refuses and a push the leak check clears as local. A list that cannot be read trusts
-// no repository, with one line that says so. A step that cannot start, since its standard input
-// cannot be kept for it or its file is missing, lets the push go on, with one line that says so.
+// leak check refuses and a push the leak check clears as local, which reads no list, so its row's
+// list cannot be read. A list that cannot be read trusts no repository, with one line that says
+// so. A step that cannot start, since its standard input cannot be kept for it or its file is
+// missing, lets the push go on, with one line that says so.
 // Each case's commit adds a line the fixture rule file refuses, which only the refusing case
 // names: the others run under a deployment that names no shared check and no rule file, where the
 // leak check clears the push.
@@ -157,10 +158,10 @@ func TestTheLeakCheckHandsTheScriptItsLinesAndRef(t *testing.T) {
 				"  " + leakguardtest.ReportLine(refusedFile, leakguardtest.RulesHostClass, leakguardtest.RulesHost, 1, refusedLine) + "\n"),
 		},
 		{
-			name: "a push the leak check clears as local",
+			name: "a push the leak check clears as local", unreadable: true,
 			push: func(_ *testing.T, r repo) (string, string, []string) {
 				remotes(r, "origin", r.dest)
-				return "origin", r.dest, []string{r.dest}
+				return "origin", r.dest, nil
 			},
 		},
 		{

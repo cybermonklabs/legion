@@ -209,19 +209,35 @@ func (g *Guard) Push(ctx context.Context, req PushRequest) error {
 	return pass.end(what)
 }
 
-// RecheckPushRefs reads each source but a deletion's once more, as git's push resolves it after
-// the hook returns (Guard.pushSourceObject), and refuses the push where a source names another
-// object than the one checked. A read that fails, and a source that matches more than one ref,
-// refuse as a setup failure.
+// RecheckPushRefs reads each source but a deletion's once more, as git's push resolves it
+// (Guard.pushSourceObject), and refuses the push where a source names another object than the one
+// checked. A push over a remote helper resolves each source by name again after the hook returns,
+// so a source can move between the checks and the send; git's native transport, which a push to a
+// local path takes, sends the object it named to the hook, and its sources are read again by the
+// same rules. The refs any source can match are read once for the whole push, by as few gits as
+// their names allow (Guard.pushSourceRefs), so a push of many refs costs a few gits rather than
+// one or two for each source, and a push of deletions alone reads nothing. A read that fails, and
+// a source that matches more than one ref, refuse as a setup failure.
 func (g *Guard) RecheckPushRefs(ctx context.Context, req PushRequest) error {
 	what := PushName(req.Remote)
+	notReread := func(update Update, err error) error {
+		return &SetupFailure{What: what, Why: "the source ref " + shownText(update.LocalRef) + " could not be reread", Err: err}
+	}
+	var refs map[string]string
 	for _, update := range req.Updates {
 		if update.deletion() {
 			continue
 		}
-		now, err := g.pushSourceObject(ctx, req.Dir, update.LocalRef)
+		if refs == nil {
+			read, err := g.pushSourceRefs(ctx, req.Dir, req.Updates)
+			if err != nil {
+				return notReread(update, err)
+			}
+			refs = read
+		}
+		now, err := g.pushSourceObject(ctx, req.Dir, refs, update.LocalRef)
 		if err != nil {
-			return &SetupFailure{What: what, Why: "the source ref " + shownText(update.LocalRef) + " could not be reread", Err: err}
+			return notReread(update, err)
 		}
 		if now != update.LocalSHA {
 			return &Refusal{What: what, By: byMovedRef, Lines: []string{
@@ -232,49 +248,115 @@ func (g *Guard) RecheckPushRefs(ctx context.Context, req PushRequest) error {
 	return nil
 }
 
-// pushSourceObject is the object git's push sends for source, the local ref of a pre-push hook's
-// line: the name git's remote helper hands send-pack again after the hook. git's push matches
-// that name against the local refs first (remote.c's count_refspec_match), and reads it as an
-// object name only where no ref matches (get_oid), with replacement objects. The refs it matches
-// from are every ref under refs/ but one a single level below it, such as refs/<object name>
-// (remote.c's one_local_ref), so a full object name beside such a ref is still the object; and
-// a ref matches by git's rules for an abbreviated ref name (refs.c's ref_rev_parse_rules). The
-// strong matches are source itself, refs/<source>, refs/tags/<source> and refs/heads/<source>, and
-// the weak ones refs/remotes/<source> and refs/remotes/<source>/HEAD. One strong match is the ref
-// git sends; with no strong match, one weak match is; and two of the class that decides are an
-// ambiguous source, which git's push refuses as well.
-func (g *Guard) pushSourceObject(ctx context.Context, dir, source string) (string, error) {
-	strong := []string{source, "refs/" + source, "refs/tags/" + source, "refs/heads/" + source}
-	weak := []string{"refs/remotes/" + source, "refs/remotes/" + source + "/HEAD"}
-	out, err := g.gitPushSource(ctx, dir, slices.Concat([]string{"for-each-ref", "--format=%(objectname) %(refname)", "--"}, strong, weak)...)
-	if err != nil {
-		return "", err
+// pushSourceMatches are the refs git's push matches source, the local ref of a pre-push hook's
+// line, against, by git's rules for an abbreviated ref name (refs.c's ref_rev_parse_rules): the
+// strong ones source itself, refs/<source>, refs/tags/<source> and refs/heads/<source>, and the
+// weak ones refs/remotes/<source> and refs/remotes/<source>/HEAD.
+func pushSourceMatches(source string) (strong [4]string, weak [2]string) {
+	return [4]string{source, "refs/" + source, "refs/tags/" + source, "refs/heads/" + source},
+		[2]string{"refs/remotes/" + source, "refs/remotes/" + source + "/HEAD"}
+}
+
+// pushSourceRefArgBytes bounds the bytes of ref names one git of Guard.pushSourceRefs takes as
+// arguments, far under the kernel's limit on a command line's, so that a push of thousands of
+// refs is read by a few gits rather than by one that cannot start.
+const pushSourceRefArgBytes = 128 << 10
+
+// pushSourceRefNames are the refs the sources of updates but a deletion's can match
+// (pushSourceMatches), each once, in a list and as a set: every one under refs/ but one a single
+// level below it, such as refs/<object name>, which git's push does not match (remote.c's
+// one_local_ref).
+func pushSourceRefNames(updates []Update) (names []string, wanted map[string]bool) {
+	wanted = map[string]bool{}
+	want := func(ref string) {
+		if below, ok := strings.CutPrefix(ref, "refs/"); ok && strings.Contains(below, "/") && !wanted[ref] {
+			wanted[ref] = true
+			names = append(names, ref)
+		}
 	}
-	var strongObjects, weakObjects []string
-	for line := range strings.Lines(out) {
-		object, ref, _ := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
-		if below, ok := strings.CutPrefix(ref, "refs/"); !ok || !strings.Contains(below, "/") {
+	for _, update := range updates {
+		if update.deletion() {
 			continue
 		}
-		switch {
-		case slices.Contains(strong, ref):
-			strongObjects = append(strongObjects, object)
-		case slices.Contains(weak, ref):
-			weakObjects = append(weakObjects, object)
+		strong, weak := pushSourceMatches(update.LocalRef)
+		for _, ref := range strong {
+			want(ref)
+		}
+		for _, ref := range weak {
+			want(ref)
 		}
 	}
-	matched := strongObjects
-	if len(matched) == 0 {
-		matched = weakObjects
+	return names, wanted
+}
+
+// pushSourceRefs is the object each ref names that the sources of updates can match
+// (pushSourceRefNames), kept for those refs alone; a ref that does not exist is absent. git
+// for-each-ref reads the refs by name, which finds each without listing the repository's other
+// refs, in as few gits as pushSourceRefArgBytes allows: one for a push of hundreds of refs.
+func (g *Guard) pushSourceRefs(ctx context.Context, dir string, updates []Update) (map[string]string, error) {
+	names, wanted := pushSourceRefNames(updates)
+	refs := make(map[string]string, len(names))
+	// A name also lists the refs below it (git-for-each-ref(1), <pattern>), which are no match.
+	read := func(out io.Reader) error {
+		lines := bufio.NewReader(out)
+		for {
+			line, err := lines.ReadString('\n')
+			if object, ref, ok := strings.Cut(strings.TrimSuffix(line, "\n"), " "); ok && wanted[ref] {
+				refs[ref] = object
+			}
+			if err == io.EOF {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+		}
 	}
-	switch len(matched) {
+	for len(names) > 0 {
+		n, size := 1, len(names[0])
+		for n < len(names) && size+len(names[n]) <= pushSourceRefArgBytes {
+			size += len(names[n])
+			n++
+		}
+		if _, err := g.gitPushSource(ctx, dir, read, slices.Concat([]string{"for-each-ref", "--format=%(objectname) %(refname)", "--"}, names[:n])...); err != nil {
+			return nil, err
+		}
+		names = names[n:]
+	}
+	return refs, nil
+}
+
+// pushSourceObject is the object git's push sends for source, the local ref of a pre-push hook's
+// line, given refs, the objects of the refs it can match (Guard.pushSourceRefs). git's push
+// matches that name against the local refs first (remote.c's count_refspec_match), and reads it
+// as an object name only where no ref matches (get_oid), with replacement objects, so a full
+// object name beside a ref one level under refs/ is still the object. One strong match
+// (pushSourceMatches) is the ref git sends; with no strong match, one weak match is; and two of
+// the class that decides are an ambiguous source, which git's push refuses as well.
+func (g *Guard) pushSourceObject(ctx context.Context, dir string, refs map[string]string, source string) (string, error) {
+	strong, weak := pushSourceMatches(source)
+	object, matched := matchedRef(refs, strong[:])
+	if matched == 0 {
+		object, matched = matchedRef(refs, weak[:])
+	}
+	switch matched {
 	case 0:
-		object, err := g.gitPushSource(ctx, dir, "rev-parse", "--verify", "--quiet", "--end-of-options", source)
+		object, err := g.gitPushSource(ctx, dir, nil, "rev-parse", "--verify", "--quiet", "--end-of-options", source)
 		return strings.TrimSpace(object), err
 	case 1:
-		return matched[0], nil
+		return object, nil
 	}
 	return "", fmt.Errorf("the source matches more than one ref")
+}
+
+// matchedRef is how many of names refs holds, and the object of the last of them.
+func matchedRef(refs map[string]string, names []string) (object string, matched int) {
+	for _, name := range names {
+		if named, ok := refs[name]; ok {
+			object, matched = named, matched+1
+		}
+	}
+	return object, matched
 }
 
 // pushRecords hands emit everything a push would publish, as records, update by update: the ref
@@ -743,9 +825,10 @@ func (g *Guard) gitFed(ctx context.Context, c child, stdout func(io.Reader) erro
 
 // gitPushSource is git with gitCommonPins alone, for the reread of a push's sources: git's push
 // resolves a source with replacement objects, and so does this. GIT_NO_REPLACE_OBJECTS from the
-// push is inherited, as git's push inherits it.
-func (g *Guard) gitPushSource(ctx context.Context, dir string, args ...string) (string, error) {
-	return g.gitRun(ctx, child{dir: dir, argv: slices.Concat([]string{"git"}, gitCommonPins, args)}, nil)
+// push is inherited, as git's push inherits it. stdout reads git's standard output as gitRun's
+// does, and where it is nil the output is the answer.
+func (g *Guard) gitPushSource(ctx context.Context, dir string, stdout func(io.Reader) error, args ...string) (string, error) {
+	return g.gitRun(ctx, child{dir: dir, argv: slices.Concat([]string{"git"}, gitCommonPins, args)}, stdout)
 }
 
 // gitRun runs c, a git whose argv c already holds, and captures its standard error separately,
