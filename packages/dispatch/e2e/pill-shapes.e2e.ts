@@ -1,8 +1,9 @@
-/** the rows read pages the server draws from what it stores and reads: a question an agent asked,
- *  which waits on the reader; a component model it imports from the fake GitHub and a component a
- *  second import retires; a pull request it attributes to the issue and reads from the fake
- *  GitHub; a typed block in a live project document; a priority the issue advances; an agent's
- *  unread reply; and a live session's replay through the relay */
+/** @stack real the rows read pages the server draws from what it stores and reads: a question an
+ *  agent asked, which waits on the reader; a component model it imports from the fake GitHub and a
+ *  component a second import retires; a pull request it attributes to the issue and reads from the
+ *  fake GitHub; a typed block in a live project document; a priority the issue advances; an
+ *  agent's unread reply; an issue's long conversation; and a live session's replay through the
+ *  relay */
 
 /*
  * The pill page check (`c-f7677-pill-page`), the browser check of the pill migration requirement:
@@ -45,6 +46,11 @@
  * - **The Status select** of the properties row stays 24 px tall at 390 px.
  * - **Control row 6**, the agent thread's Jump to latest, which no visited page draws: it is
  *   reached with Tab from the element before it, and takes the floating shape.
+ * - **The census controls 44 px tall at the base that no visited page draws** (`TALL_CONTROLS`:
+ *   rows 7, 19 and 25): each is brought onto its own page at 390 px, printed with its name and
+ *   height (`CONTROL-TARGET`), and held at 44 px or more, the height the census gives it at the
+ *   base. The shape of these three, and the other census controls no page draws, which are under
+ *   44 px at the base, rest on their unit rows.
  */
 
 import AxeBuilder from "@axe-core/playwright";
@@ -61,6 +67,7 @@ import { listedSession, seedUnreadReply, setLiveSessions } from "./agents";
 import {
   createAsk,
   createIssue,
+  createMessage,
   createPriority,
   createProject,
   createProjectDocument,
@@ -72,6 +79,7 @@ import {
 } from "./api";
 import { connectedDot, documentEditor } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { openFilterFields } from "./inbox-filter";
 import { inboxPane, inboxRow } from "./inbox-pane";
 import { openIssueDetails } from "./issue-details";
 import { gotoIssue, marginShell } from "./issue-page";
@@ -1226,4 +1234,103 @@ test("the agent thread's Jump to latest keeps its name and focus and takes the f
   } finally {
     await context.close();
   }
+});
+
+/** How many messages the conversation of row 19 holds: enough to run today's Conversation past a
+ *  390 px window, so the reader can leave its newest turn (`e2e/phone-conversation.e2e.ts` shows
+ *  the pill with fifteen). */
+const CONVERSATION_TURNS = 30;
+
+/** An issue of CORE whose Conversation holds `CONVERSATION_TURNS` messages, the newest last
+ *  written, apart from the seed's issue so no other page's reading changes. Answers its key. */
+async function seedConversation(): Promise<string> {
+  const issue = await createIssue({ project: PROJECT, title: "A long conversation about pills" });
+  // One at a time: the server appends one event at a time per issue, and the tab lists the
+  // messages in the order they were written.
+  for (let turn = 1; turn <= CONVERSATION_TURNS; turn += 1) {
+    await createMessage(issue.key, { body: `Conversation turn ${turn}` }, asAgent);
+  }
+  return issue.key;
+}
+
+/** The census controls that are 44 px tall at 390 px at the base and that no visited page draws
+ *  (`VIEWS`), each with how a reader brings it onto a page: the Agents page's broadcast recipient
+ *  (row 7), once the seed's Planner is ticked; today's Conversation's Jump to latest (row 19),
+ *  which only today's issue page draws, once the reader has left the newest turn, which the tab
+ *  lists first; and the Inbox's filter token (row 25), which a phone draws in the Filter panel
+ *  under Inbox options. */
+const TALL_CONTROLS: readonly {
+  readonly row: number;
+  readonly reach: (page: Page, seed: PillSeed, conversation: string) => Promise<void>;
+}[] = [
+  {
+    row: 7,
+    reach: async (page) => {
+      await page.goto("/agents");
+      await page.getByRole("checkbox", { name: "Select Planner for broadcast" }).check();
+    },
+  },
+  {
+    row: 19,
+    reach: async (page, _seed, conversation) => {
+      await page.goto(`/issues/${conversation}/conversation`);
+      await expect(page.getByRole("list", { name: "Conversation turns" })).toContainText(
+        `Conversation turn ${CONVERSATION_TURNS}`
+      );
+      await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    },
+  },
+  {
+    row: 25,
+    reach: async (page, seed) => {
+      await page.goto("/?type=question");
+      await expect(inboxRow(page, seed.askId)).toBeVisible();
+      await openFilterFields(page);
+    },
+  },
+];
+
+// The census's 44 px rule binds a control that is 44 px tall at the base, and unit rows compute
+// no layout, so each of `TALL_CONTROLS` is drawn here and its height read where a reader taps it.
+// SLOW(>=2s): the whole corpus and a thirty-message conversation seeded, then three pages loaded.
+test("the census controls 44 px tall at the base that no visited page draws stay 44 px tall at 390 px", async ({
+  browser,
+}) => {
+  const seed = await seedPillPages();
+  const conversation = await seedConversation();
+  const short: string[] = [];
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize(viewportAt(390));
+    for (const { reach, row } of TALL_CONTROLS) {
+      const control = CENSUS_CONTROLS.find((one) => one.row === row);
+      if (control === undefined) throw new Error(`the census holds no control of row ${row}`);
+      await reach(page, seed, conversation);
+      const within = page.locator("body");
+      const named = within.getByRole(control.role, { name: control.name });
+      const found =
+        control.outside === undefined
+          ? named
+          : named.and(within.locator(`:not(${control.outside} *)`));
+      await expect(found.first(), `row ${row}, ${control.control}, is not drawn`).toBeVisible();
+      // The control is on the screen, so this one reading is its measurement.
+      const readings = await found.evaluateAll(readControls, { label: false, row });
+      for (const reading of readings) {
+        console.log(
+          `CONTROL-TARGET width=390 row=${row} tag=${reading.tag} ` +
+            `name=${JSON.stringify(reading.name)} height=${reading.height.toFixed(1)}`
+        );
+        if (reading.height < 44) {
+          short.push(
+            `row ${row} ${control.control} ${JSON.stringify(reading.name)}: ` +
+              `${reading.height.toFixed(1)} px`
+          );
+        }
+      }
+    }
+  } finally {
+    await context.close();
+  }
+  expect(short, "census controls under 44 px tall at 390 px").toEqual([]);
 });

@@ -1625,7 +1625,8 @@ test("the counter sees the parse a text served with no reading costs", async ({
   );
   // One comparison, so every page that drew nothing, drew other words with no tree, or parsed
   // nothing where it must have is named at once. Each count is one reader's own: the issue
-  // page's spec and gate reason, which it reads either way; the Inbox's open question, which the
+  // page's spec and gate reason, which it reads either way, and the stored-text reader's chunk,
+  // which it loads for the words it reads with no tree; the Inbox's open question, which the
   // renderer parses; the new page's rows, whose Contents lines the stored-text reader reads from
   // its own chunk; the long comment, which goes to the parse worker; and the past version, which
   // the read-only editor takes in as markdown. Each says the zeros the row above counts are pages
@@ -1635,7 +1636,9 @@ test("the counter sees the parse a text served with no reading costs", async ({
       "a block reference's card": parsed("a block reference's card").workerRequests > 0,
       "a past version": parsed("a past version").editor > 0,
       "the Inbox": parsed("the Inbox").display > 0,
-      "the issue page": parsed("the issue page").display + parsed("the issue page").stored > 0,
+      "the issue page":
+        parsed("the issue page").display + parsed("the issue page").stored > 0 &&
+        parsed("the issue page").storedReaderRequests > 0,
       "the new issue page's tree rows":
         parsed("the new issue page's tree rows").stored > 0 &&
         parsed("the new issue page's tree rows").storedReaderRequests > 0,

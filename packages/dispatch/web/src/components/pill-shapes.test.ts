@@ -32,9 +32,13 @@ import { stripComments } from "../__tests__/strip-comments";
  * round shape that is no pill and still takes a horizontal padding is left alone by its exact
  * text in its own file, with its reason (`PILL_EXEMPTIONS`).
  *
- * Its one known limit: it follows no name and no call, so a pill whose `rounded-full` and padding
- * come from two separate variables or from a function's answer, joined where it is drawn, is not
- * seen. `e2e/pill-shapes.e2e.ts` reads the drawn page for that case.
+ * Its known limits: it follows no name and no call, and it reads the literals of each `${…}` of a
+ * template apart from those of the others. So it does not see a pill whose padding comes from a
+ * name (`rounded-full ${controlSidePadding.compact}`), whose `rounded-full` and padding come from
+ * two separate variables or from a function's answer, joined where it is drawn, or whose
+ * `rounded-full` and padding stand in two `${…}`s of one template
+ * (`${on ? "rounded-full" : ""} ${on ? "px-2 py-1" : ""}`). `e2e/pill-shapes.e2e.ts` reads the
+ * drawn page for those cases.
  */
 
 const WEB_SRC = join(import.meta.dir, "..");
