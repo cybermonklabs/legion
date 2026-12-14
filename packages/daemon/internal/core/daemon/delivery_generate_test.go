@@ -285,3 +285,20 @@ func missingBranches(runs []routedRun) ([]string, map[string]int) {
 	}
 	return missing, counts
 }
+
+// Every Moot of the delivery core that names an entry of the table ends it, and the table refuses
+// none: a Moot whose By the table does not read as a withdrawal leaves its obligation open, and it
+// reaches its points and tells its owner for work its producer withdrew.
+func TestEveryDeliveryMootEndsItsEntry(t *testing.T) {
+	t.Parallel()
+	_, counts := missingBranches(fixedRoutedSequences())
+	moots, ended := counts["moot to the table"], counts["moot ends an entry"]
+	open, refused := counts["moot leaves its entry open"], counts["table effect refuse_moot passes out"]
+	t.Logf("%d delivery moots: %d ended an entry, %d left their entry open, %d refused", moots, ended, open, refused)
+	if moots == 0 || ended == 0 {
+		t.Fatal("the fixed sequences ended no entry by a delivery moot, so this check read nothing")
+	}
+	if open > 0 || refused > 0 {
+		t.Errorf("%d delivery moots left their entry open and the table refused %d", open, refused)
+	}
+}

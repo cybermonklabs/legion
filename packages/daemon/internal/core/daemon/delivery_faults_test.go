@@ -97,10 +97,15 @@ func (r *faultedRouting) route(at core.Time, f delivery.Effect) {
 	case f.Kind == delivery.EffectMoot && r.f == dropMoot:
 	case f.Kind == delivery.EffectMoot:
 		r.saw("moot to the table")
+		id := daemon.ID{Kind: f.Moot.Kind, Subject: f.Moot.Subject, Episode: f.Moot.Episode}
+		_, heldBefore := find(r.s.Table, id)
 		held := len(r.s.Table.Entries)
 		r.table(daemon.MootEvent(at, f.Moot))
 		if len(r.s.Table.Entries) < held {
 			r.saw("moot ends an entry")
+		}
+		if _, heldAfter := find(r.s.Table, id); heldBefore && heldAfter {
+			r.saw("moot leaves its entry open")
 		}
 	case f.Kind == delivery.EffectNoticeCarried:
 		i := slices.IndexFunc(r.s.Tellings, func(t daemon.Telling) bool { return t.Notice == f.NoticeCarried.Notice })
