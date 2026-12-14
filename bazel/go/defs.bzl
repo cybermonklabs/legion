@@ -110,13 +110,20 @@ def go_binary(**kwargs):
     all_files()
     _go_binary(**kwargs)
 
+# go test passes -test.paniconexit0 to each test binary and rules_go's go_test does not, so a test
+# that calls os.Exit(0) before its tests end would pass. It comes first, as go test puts it, since
+# Go stops reading flags at the first argument that is not one.
+_PANIC_ON_EXIT0 = ["-test.paniconexit0"]
+
 def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = None, tools = [], cacheable = False, **kwargs):
     """A Go test with its package's all_files and //:bazel_pins in data.
 
     A deadline, a check, a tag or tools gives it one public shell test and one ci-inner Go test.
     tools and cacheable belong to this target. The public test runs the inner with args, env and
-    env_inherit, and carries the class, execution and daily-compare tags."""
+    env_inherit, and carries the class, execution and daily-compare tags. Every Go test binary
+    takes -test.paniconexit0 first, as go test passes it."""
     all_files()
+    kwargs["args"] = _PANIC_ON_EXIT0 + kwargs.get("args", [])
     _go_test_or_wrapper(
         name = name,
         data = merge_data(data, [":all_files", "//:bazel_pins"]),
@@ -236,7 +243,7 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
         embed = build.get("embed", []),
         embedsrcs = build.get("embedsrcs", []),
         deps = build.get("deps", []),
-        args = args,
+        args = _PANIC_ON_EXIT0 + args,
         **kwargs
     )
     part_data = build["data"] if data == None else merge_data(data, [":all_files", "//:bazel_pins"])
@@ -284,6 +291,7 @@ def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cac
         # `of`'s data (its inner's) already holds the package's all_files and //:bazel_pins.
         data = build["data"]
     tags = attrs.pop("tags", [])
+    attrs["args"] = _PANIC_ON_EXIT0 + attrs.get("args", [])
     _go_test_or_wrapper(name = name, data = data, tags = tags, deadline = deadline, check = check, tagged = tag, tools = tools, cacheable = cacheable, attrs = attrs)
 
 def go_tagged_inner(name, of, tag):

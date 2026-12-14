@@ -287,10 +287,11 @@ func (m *Machine) rereadWait() error {
 // send and of those prompts are then fenced as a daemon start fences them (fenceOutcome): an
 // outcome of another generation or of another delivery than the rebuilt claim's pending one is
 // stale, and so is one of that delivery where the row holds its result (Delivery.Ran), which made
-// the outcome moot; one of that delivery at its generation with no result recorded is taken, and
-// it settles the confirmation the rebuild leaves in doubt as before a rebuild
-// (Machine.restoredDoubt): an acknowledgement adds a prompt whose result is awaited, and a refusal
-// takes the confirmation back.
+// the outcome moot, and the refusal of a send that wrote no prompt because an answer reached it
+// first (errSendAnswered); any other outcome of that delivery at its generation with no result
+// recorded is taken, and it settles the confirmation the rebuild leaves in doubt as before a
+// rebuild (Machine.restoredDoubt): an acknowledgement adds a prompt whose result is awaited, and a
+// refusal takes the confirmation back.
 //
 // The start parked at the issue pod's gate, the refresh credit, the wake wait the daemon was told
 // of and the record of a logged join stay in their fields: unlock gives them back against the claim

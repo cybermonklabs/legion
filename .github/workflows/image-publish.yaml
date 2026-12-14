@@ -84,20 +84,15 @@ jobs:
   browser-image:
     uses: ./.github/workflows/ci-image-build.yaml
     # Every scope the called workflow's jobs declare: GitHub refuses a run whose calling job grants
-    # less (rule 8 of .github/scripts/check-workflow-files.sh). actions: read and checks: write are
-    # the scopes of the called file's ci-ok report steps, which run only for a caller that passes
-    # ci-ok-changes; this one passes none, and `job:` is that file's required input for them.
+    # less (rule 8 of .github/scripts/check-workflow-files.sh).
     permissions: &image-build
       contents: read
       packages: write
-      actions: read
-      checks: write
       id-token: write
       attestations: write
     with:
       dockerfile: .github/docker/browser.Dockerfile
       context: .github/docker
-      job: browser-image
 
   pgvector-textsearch-image:
     uses: ./.github/workflows/ci-image-build.yaml
@@ -105,4 +100,3 @@ jobs:
     with:
       dockerfile: .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
       context: .github/pgvector-textsearch
-      job: pgvector-textsearch-image

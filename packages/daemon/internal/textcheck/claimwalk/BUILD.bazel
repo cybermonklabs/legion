@@ -53,6 +53,7 @@ go_test(
         "formatter_test.go",
         "generic_servers_test.go",
         "interface_container_test.go",
+        "main_test.go",
         "numeric_semantics_test.go",
         "outside_test.go",
         "proof_test.go",
@@ -82,6 +83,7 @@ go_test(
     tags = ["x86_64"],
     deps = [
         "//packages/envoy/testcheckout",
+        "//packages/envoy/testexec",
         "@org_golang_x_tools//go/packages",
         "@org_golang_x_tools//go/ssa",
     ],

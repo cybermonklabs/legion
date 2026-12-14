@@ -4,10 +4,30 @@ The daemon-go job and its workflow are gone: the daemon's Go tests are Bazel tar
 legs of `.github/workflows/ci.yaml` run wherever a change reaches them, most of them in the x86_64
 class, since they run the pinned Oh My Pi, whose release ships linux-x64 alone
 ([graph selection](ci-job-targets.md#graph-selection-and-partitioning)).
-What the job's steps set up for those tests on the host, every `test-x86_64` leg sets up now, and the first two sections
+What the job's steps set up for those tests on the host, every `test-x86_64` leg sets up now, and the first three sections
 say why each such step is as it is. The last two are the record of the legs the job ran, which the
 pinned copies of go_legs.py under tools/bazelci/cmd/ci-test-results read old runs by, and of the
 groups of internal/daemon's tests, which are its targets still.
+
+## Why the push recorder is built before Bazel setup
+
+Every `test-x86_64` leg installs the leak guard's pinned strace recorder through [the install-strace action](../actions/install-strace/action.yml), for internal/leakguard's recording push tests, which run in that class.
+The installer builds the verified original strace 6.8 archive with only the upstream `next_event` C correction.
+The action exports its absolute path as `LEGION_PREPUSH_STRACE` and puts its `bin` directory first on `PATH`.
+It must precede `setup-bazel`: the runtime-input census includes `strace` and hashes that binary and its resolved shared libraries into `LEGION_RUNNER_TOOLS`.
+The explicit path and the census must identify the same recorder.
+The `test-arm64` and `test-browser` legs run no recording test and install no recorder.
+
+The action restores an exact source/recipe/platform key and checks `install-identity.json` against the actual binary on a hit.
+A miss builds before the tests, so a pull request works before main has filled a new key.
+The platform is in the key ([its fields](ci-caches.md#the-prepush-strace-recorder)), and the build is reproducible within one platform, so every cold leg of one image puts the same binary hash into `LEGION_RUNNER_TOOLS`.
+Each image rollout therefore builds from source until main's fill saves that platform's key.
+There is one Launchpad archive source, using the verified Ubuntu-download pattern rather than a `.github/ci-tools.yaml` release-asset row.
+See [the cache fill](ci-caches.md#the-prepush-strace-recorder) and [the local prerequisite](../../docs/testing/prepush-strace-recorder.md).
+
+The action runs once per `test-x86_64` leg and adds no job.
+Cold: 48 s build, 49 s step (run 49158445475, job 151222215157). The warm restore and `--check` are unmeasured until `main`'s fill saves the key.
+Standard `ubuntu-24.04` runners on this public repository bill $0/day.
 
 ## Why tmux setup checks the runner first
 

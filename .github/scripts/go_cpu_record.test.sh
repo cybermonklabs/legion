@@ -96,8 +96,8 @@
 #     for leg 5 (140937008585), leg 2 (140937008517), the skip counter (140937008472) and alone
 #     (140937008441), each file under its own name, cut to the packages of the rows kept: of each,
 #     its package-level events and those of the first two top-level tests it ran, with their
-#     subtests, but for the tests' outputs, which say nothing of the package and cite test files
-#     by line, which ci_citations.py refuses under .github/; and each build event of the package's
+#     subtests, but for the tests' outputs, which say nothing of the package and which no case
+#     reads; and each build event of the package's
 #     test binary (alone's internal/dispatch/docs.test prints one and still runs). Leg 5's keeps
 #     internal/testpg, a package with no test files, too. Its hand-made-build-failed.jsonl is
 #     written by hand, not captured: internal/webhook failing to build, in the shapes go 1.27.3's
@@ -163,8 +163,8 @@
 # and dropping output events and unrelated packages/tests. It reuses 143658482325's whole
 # `controls/` from the K fixture above. In both skip counter captures' `controls/` trees, the
 # `output` events of a test (a `Test` field) whose text cites a `_test.go` file by a line number
-# are dropped: no case reads a test's own output, and ci_citations.py refuses such a citation in
-# any text file under .github/.
+# are dropped. That cut served only a text check of .github that no longer exists; no case reads
+# a test's own output, so a re-capture may keep them.
 #   46936024858, attempt 1: leg 2 143658482392 (two proxy tests, both protocols, and a cmd/cipher
 #     test); race-api leg 1
 #     143658483116 (as-of message test); race-docs leg 1 143658483115 (one test);

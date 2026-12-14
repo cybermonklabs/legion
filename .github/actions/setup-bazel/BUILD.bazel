@@ -14,6 +14,31 @@ harness_test(
     ],
 )
 
+# Job test-arm64 (after the leg's setup-bazel step): the downloader config home-rc.sh
+# writes, read by the repository's pinned Bazel from a fixture home in a fixture repository's
+# checkout and in a detached worktree of its older commit, through a stand-in for mirror.bazel.build
+# and github.com: the mirror first, the GitHub URL second, the registry's integrity over both, and
+# every other URL left alone. It starts Bazel itself, outside the sandbox, and resolves the rest of
+# the module graph from the Bazel Central Registry. Its deadline is above the harness's go test
+# bound of 10 minutes, so a stalled case is named by go.
+harness_test(
+    name = "downloader_config_test",
+    src = "downloader-config.test.sh",
+    data = [
+        "home-rc.sh",
+        "testdata/downloader-config_test.go",
+    ],
+    deadline = 900,
+    env_inherit = [
+        "BAZELISK_HOME",
+        "BAZELISK_VERIFY_SHA256",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",

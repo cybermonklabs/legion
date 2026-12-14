@@ -147,6 +147,10 @@ jobs:
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
       - name: Select each leg's tests from the graph
         id: select
         env:
@@ -450,6 +454,25 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-race-{0}-{1}-', runner.os, runner.arch) }}
+      # go-envoy-infra, for the infra module's tests that build with the host go: the two vets
+      # (go_vet_live, go_vet_darwin) here and the stamped provider build of plugin_schema in the
+      # x86_64 legs, which compile the module's Pulumi SDKs. ci-caches.yaml's envoy-infra fill
+      # builds both vets on both architectures and the module's test binaries on x86_64; without
+      # it plugin_schema compiled the SDKs from nothing and passed its 900 s timeout in run
+      # 49317923722. The key is the fill's and release-envoy-infra.yaml's, and the same chmod
+      # comes first.
+      # why: .github/ci-notes/ci-caches.md#the-go-envoy-infra-fill-and-the-hash-in-its-key
+      - &writable-go-modules-infra
+        name: Make the module cache writable for the go-envoy-infra restore
+        run: if [ -d "$HOME/go/pkg/mod" ]; then chmod -R u+w "$HOME/go/pkg/mod"; fi
+      - &restore-go-envoy-infra
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.work', 'go.work.sum', 'packages/daemon/go.mod', 'packages/daemon/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'tools/go.mod', 'tools/go.sum') }}
+          restore-keys: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-
       # why: .github/ci-notes/ci-caches.md#the-elan-home
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -490,6 +513,10 @@ jobs:
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
           export-go-env: 'true'
       - &postgres-settings
         name: Read the service's settings back
@@ -605,6 +632,9 @@ jobs:
       # The module cache made writable, then go-envoy-test, as on the arm64 legs.
       - *writable-go-modules
       - *restore-go-envoy-test
+      # go-envoy-infra, as on the arm64 legs, for plugin_schema's stamped provider build.
+      - *writable-go-modules-infra
+      - *restore-go-envoy-infra
       # The two-build wrappers resolve the earlier Dispatch builds from main's history and the
       # release tags, and copy a verified cache entry instead of building.
       - name: Fetch main's history and the release tags, without their files
@@ -718,6 +748,13 @@ jobs:
             packages/daemon/internal/ompsessions/searchpath_test.go Postgres16Image
             packages/envoy/internal/testnats/nats.go Image
             packages/envoy/internal/testnats/nats.go HubImage
+      # internal/leakguard's recording push tests (leakguard_prepush_step_test, x86_64) read
+      # LEGION_PREPUSH_STRACE, built from the pinned 6.8 archive with the upstream next_event fix;
+      # before setup-bazel so runtime-inputs hashes this exact strace into LEGION_RUNNER_TOOLS.
+      # why: .github/ci-notes/ci-job-daemon-go.md#why-the-push-recorder-is-built-before-bazel-setup
+      - name: Install the prepush strace recorder
+        timeout-minutes: 5
+        uses: ./.github/actions/install-strace
       - *setup-bazel
       - *postgres-settings
       - *postgres-ceiling

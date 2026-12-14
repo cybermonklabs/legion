@@ -12,10 +12,6 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# Build path:line separators at run time so ci_citations.py does not read fixture
-# locations as citations into the repository.
-colon=':'
-
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -141,7 +137,7 @@ YAML
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names both keys and the line of the second" \
-  "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=3::.github/workflows/ci.yaml${colon}3: the mapping key 'name' is the key 'name' of line 1 again after upper-casing")"
+  "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=3::.github/workflows/ci.yaml:3: the mapping key 'name' is the key 'name' of line 1 again after upper-casing")"
 check "explains the case comparison" \
   "$(contains "$out" 'compares keys without regard to case')"
 
@@ -162,7 +158,7 @@ YAML
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names both keys and the line of the second" \
-  "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=5::.github/workflows/ci.yaml${colon}5: the mapping key 'HTTP_PROXY' is the key 'http_proxy' of line 4 again")"
+  "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=5::.github/workflows/ci.yaml:5: the mapping key 'HTTP_PROXY' is the key 'http_proxy' of line 4 again")"
 
 echo "case: a mapping an alias repeats, holding http_proxy and HTTP_PROXY, is reported once"
 root=$(fixture folded-aliased)
@@ -187,7 +183,7 @@ YAML
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the anchored mapping's second key" \
-  "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=5::.github/workflows/ci.yaml${colon}5: the mapping key 'HTTP_PROXY' is the key 'http_proxy' of line 4 again")"
+  "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=5::.github/workflows/ci.yaml:5: the mapping key 'HTTP_PROXY' is the key 'http_proxy' of line 4 again")"
 check "reports it once, not once per alias" "$(is "$(errors "$out")" 1)"
 
 echo "case: a key written again as an alias of itself"
@@ -207,7 +203,7 @@ YAML
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the alias's line, the alias, and the key and line it repeats" \
-  "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=5::.github/workflows/ci.yaml${colon}5: the mapping key 'HTTP_PROXY', written as the alias \*proxy, is the key 'HTTP_PROXY' of line 4 again")"
+  "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=5::.github/workflows/ci.yaml:5: the mapping key 'HTTP_PROXY', written as the alias \*proxy, is the key 'HTTP_PROXY' of line 4 again")"
 check "reports it once" "$(is "$(errors "$out")" 1)"
 
 echo "case: an alias of a key anchored in another mapping, beside the plain key"
@@ -230,7 +226,7 @@ YAML
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the alias's own line and the plain key's, not the anchor's" \
-  "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=11::.github/workflows/ci.yaml${colon}11: the mapping key 'HTTP_PROXY', written as the alias \*proxy, is the key 'HTTP_PROXY' of line 10 again")"
+  "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=11::.github/workflows/ci.yaml:11: the mapping key 'HTTP_PROXY', written as the alias \*proxy, is the key 'HTTP_PROXY' of line 10 again")"
 check "reports it once" "$(is "$(errors "$out")" 1)"
 
 echo "case: an alias of a value that repeats a plain key"
@@ -251,7 +247,7 @@ YAML
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the alias's own line and the plain key's, not the anchor's" \
-  "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=6::.github/workflows/ci.yaml${colon}6: the mapping key 'HTTP_PROXY', written as the alias \*key, is the key 'HTTP_PROXY' of line 5 again")"
+  "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=6::.github/workflows/ci.yaml:6: the mapping key 'HTTP_PROXY', written as the alias \*key, is the key 'HTTP_PROXY' of line 5 again")"
 check "reports it once" "$(is "$(errors "$out")" 1)"
 
 echo "case: a key written as an alias that repeats no key"
@@ -272,7 +268,7 @@ YAML
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the key, its line and the alias it is written as" \
-  "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=5::.github/workflows/ci.yaml${colon}5: the mapping key 'HTTP_PROXY' is written as the alias \*key")"
+  "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=5::.github/workflows/ci.yaml:5: the mapping key 'HTTP_PROXY' is written as the alias \*key")"
 check "explains the alias-key refusal" \
   "$(contains "$out" "GitHub's workflow parser refuses a mapping key written as an alias\.")"
 check "reports it once" "$(is "$(errors "$out")" 1)"
@@ -295,9 +291,9 @@ YAML
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names line 5's key and the key and line it repeats" \
-  "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=5::.github/workflows/ci.yaml${colon}5: the mapping key 'http_proxy' is the key 'HTTP_PROXY' of line 4 again after upper-casing")"
+  "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=5::.github/workflows/ci.yaml:5: the mapping key 'http_proxy' is the key 'HTTP_PROXY' of line 4 again after upper-casing")"
 check "names line 6's key, alias and the key and line it repeats" \
-  "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=6::.github/workflows/ci.yaml${colon}6: the mapping key 'http_proxy', written as the alias \*proxy, is the key 'HTTP_PROXY' of line 4 again after upper-casing")"
+  "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=6::.github/workflows/ci.yaml:6: the mapping key 'http_proxy', written as the alias \*proxy, is the key 'HTTP_PROXY' of line 4 again after upper-casing")"
 check "explains both the alias-key refusal and case comparison" \
   "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=6::.*GitHub's workflow parser refuses a mapping key written as an alias and compares keys without regard to case")"
 check "reports both keys, once each" "$(is "$(errors "$out")" 2)"
@@ -319,7 +315,7 @@ YAML
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the non-scalar key's line and alias" \
-  "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=5::.github/workflows/ci.yaml${colon}5: a mapping key is written as the alias \*s")"
+  "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=5::.github/workflows/ci.yaml:5: a mapping key is written as the alias \*s")"
 check "reports it once" "$(is "$(errors "$out")" 1)"
 
 echo "case: an alias of a merge key with a mapping value"
@@ -339,7 +335,7 @@ YAML
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the merge key's alias line, alias and first key and line" \
-  "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=5::.github/workflows/ci.yaml${colon}5: the mapping key '<<', written as the alias \*m, is the key '<<' of line 4 again")"
+  "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=5::.github/workflows/ci.yaml:5: the mapping key '<<', written as the alias \*m, is the key '<<' of line 4 again")"
 check "reports it once" "$(is "$(errors "$out")" 1)"
 
 echo "case: a key holding a newline and a workflow command, and its upper-case twin"
@@ -361,7 +357,7 @@ YAML
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names both keys and the line of the second, each newline escaped" \
-  "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=5::.github/workflows/ci.yaml${colon}5: the mapping key 'A%0A::WARNING TITLE=FORGED::INJECTED' is the key 'a%0A::warning title=forged::injected' of line 4 again")"
+  "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=5::.github/workflows/ci.yaml:5: the mapping key 'A%0A::WARNING TITLE=FORGED::INJECTED' is the key 'a%0A::warning title=forged::injected' of line 4 again")"
 check "starts no line with ::warning, in either case" "$(is "$(grep -ci '^::warning' <<<"$out" || true)" 0)"
 check "reports it once" "$(is "$(errors "$out")" 1)"
 
@@ -638,7 +634,7 @@ described_action "$root/.github/actions/report/action.yml" "$old_text"
 run_check "$root"
 check "exits 1 on the old paragraph" "$(is "$status" 1)"
 check "names the file, the line of the \${{ and the field" \
-  "$(has_text "$out" "::error file=.github/actions/report/action.yml,line=5::.github/actions/report/action.yml${colon}5: the action's \`description\` holds \`\${{\`")"
+  "$(has_text "$out" "::error file=.github/actions/report/action.yml,line=5::.github/actions/report/action.yml:5: the action's \`description\` holds \`\${{\`")"
 check "says the runner fails the load" "$(has_text "$out" "fails the load of the action (\`Unrecognized function\`, \`Unrecognized named-value\`, then \`Failed to load\` the file)")"
 check "counts the action file in the summary" \
   "$(contains "$out" '^1 problem(s) across the 1 workflow file(s) under .github/workflows and the 1 action file(s) under .github/actions$')"
@@ -678,11 +674,11 @@ YAML
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "refuses the action's name" \
-  "$(has_text "$out" ".github/actions/nested/count/action.yaml${colon}1: the action's \`name\` holds")"
+  "$(has_text "$out" ".github/actions/nested/count/action.yaml:1: the action's \`name\` holds")"
 check "refuses the input's description" \
-  "$(has_text "$out" ".github/actions/nested/count/action.yaml${colon}5: the action's \`inputs.job.description\` holds")"
+  "$(has_text "$out" ".github/actions/nested/count/action.yaml:5: the action's \`inputs.job.description\` holds")"
 check "refuses the output's description at the line of its \${{, below the start of the block" \
-  "$(has_text "$out" ".github/actions/nested/count/action.yaml${colon}11: the action's \`outputs.count.description\` holds")"
+  "$(has_text "$out" ".github/actions/nested/count/action.yaml:11: the action's \`outputs.count.description\` holds")"
 check "refuses those three and nothing else" \
   "$(contains "$out" '^3 problem(s) across the 1 workflow file(s) under .github/workflows and the 1 action file(s) under .github/actions$')"
 

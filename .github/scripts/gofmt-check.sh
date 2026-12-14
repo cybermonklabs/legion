@@ -5,8 +5,8 @@
 #
 # One target a Go module or a group of standalone Go files the step formats, each in the sandbox
 # over its own files, from its runfiles: //packages/daemon:gofmt (packages/daemon), //tools:gofmt
-# (tools), //packages/pi-legion:gofmt_skill_scenarios (the skill-scenario rig's standalone Go
-# files) and //.github/scripts:gofmt_ci_citations_code (the citation check's Go scanner). The
+# (tools) and //packages/pi-legion:gofmt_skill_scenarios (the skill-scenario rig's standalone Go
+# files). The
 # gofmt is the one on PATH, setup-go's, at go.work's version, which each target holds in its data
 # (//:go_work), so a new Go release runs them again.
 #

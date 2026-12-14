@@ -104,6 +104,7 @@ go_test(
         "cleanup_test.go",
         "client_rate_test.go",
         "comparison_rows_test.go",
+        "controller_only_exchange_test.go",
         "controller_test.go",
         "deployment_roles_test.go",
         "dispatch_broker_test.go",
