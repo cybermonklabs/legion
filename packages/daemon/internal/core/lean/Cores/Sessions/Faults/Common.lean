@@ -30,4 +30,36 @@ def work (at_ : Core.Time) (a : String) (w : Work) : Event := { kind := EventWor
 
 def stepWant : List Want := [{ reason := ReasonStep, ref := "T1" }]
 
+def podSeen (at_ : Core.Time) (k pod uid volume : String) : Event :=
+  { kind := EventPodSeen, «at» := at_, podSeen := { issue := k, pod, podUID := uid, volume } }
+
+/-- The copy's `step` with `apply` in place of `Ctx.apply`, so a fault puts today's rule for one
+event back. -/
+def stepWith (apply : Ctx → Event → Ctx) : StepFn := fun l s e =>
+  let c : Ctx := { l, s := { s with now := max s.now e.at } }
+  let c := apply c.expire e
+  let c := Ctx.settle (3 * c.s.agents.length + 2 * c.s.issues.length + 2) c
+  let c := c.tellFacts.updateAlarm
+  (c.s, c.out)
+
+/-- `saved` with `recapture` in place of `Ctx.recapture`. -/
+def savedWith (recapture : Ctx → String → Target → Ctx) (c : Ctx) (ev : Saved) : Ctx :=
+  match c.s.opOf ev.effect PhaseSaving with
+  | some is =>
+    if !is.op.back && ev.moved then recapture (c.modOp is.key fun o => { o with effect := 0 }) is.key ev.live
+    else c.saved ev
+  | none => c
+
+/-- `apply` with a `saved` result taken by `savedWith recapture`. -/
+def applyRecapture (recapture : Ctx → String → Target → Ctx) (c : Ctx) (e : Event) : Ctx :=
+  if e.kind == EventSaved then
+    let (c, ok) := c.takePending e.saved.effect
+    if ok then savedWith recapture c e.saved else c
+  else c.apply e
+
+/-- Issue `I`, admitted with its pod `p` and volume `v`, moves to backlog; no agent works, so its
+park saves the pod at once. -/
+def keptPrefix : List Event :=
+  [issueIn 1 "I" Workflow 1 "p", podSeen 1 "I" "p" "u" "v", admit 2 "I" 7, issueIn 3 "I" Backlog 1 "p"]
+
 end Sessions.Faults

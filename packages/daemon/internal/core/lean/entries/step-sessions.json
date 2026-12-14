@@ -17,6 +17,9 @@
       "Cores.Sessions.Faults.L8",
       "Cores.Sessions.Faults.L12",
       "Cores.Sessions.Faults.LateAdmitted",
+      "Cores.Sessions.Faults.B9EarlyRelease",
+      "Cores.Sessions.Faults.B9SlotTooSoon",
+      "Cores.Sessions.Faults.B9OtherVolume",
       "Cores.Sessions.Proofs"
     ],
     "archive": "Cores.Sessions.Link"
@@ -97,6 +100,27 @@
       "witness": "Sessions.Faults.L12.queue_refutes"
     },
     {
+      "id": "late-admitted",
+      "kind": "lean",
+      "module": "Cores.Sessions.Faults.LateAdmitted",
+      "refutes": "Sessions.SlotHoldersJustified",
+      "witness": "Sessions.Faults.LateAdmitted.refutes"
+    },
+    {
+      "id": "b9-early-release",
+      "kind": "lean",
+      "module": "Cores.Sessions.Faults.B9EarlyRelease",
+      "refutes": "Sessions.KeptVolumeKept",
+      "witness": "Sessions.Faults.B9EarlyRelease.refutes"
+    },
+    {
+      "id": "b9-slot-too-soon",
+      "kind": "lean",
+      "module": "Cores.Sessions.Faults.B9SlotTooSoon",
+      "refutes": "Sessions.KeptVolumeKept",
+      "witness": "Sessions.Faults.B9SlotTooSoon.refutes"
+    },
+    {
       "id": "go-wait-owner-is-the-agent",
       "kind": "go",
       "test": "TestStepAgreesWithLean_PlantedFault/wait-owner-is-the-agent",
@@ -107,6 +131,25 @@
       "kind": "go",
       "test": "TestStepAgreesWithLean_PlantedFault/now-not-advanced",
       "refutes": "TestStepAgreesWithLean"
+    },
+    {
+      "id": "go-kept-volume-released",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean_PlantedFault/kept-volume-released",
+      "refutes": "TestStepAgreesWithLean"
+    }
+  ],
+  "defects": [
+    {
+      "id": "b9-other-volume",
+      "module": "Cores.Sessions.Faults.B9OtherVolume",
+      "refutes": "Sessions.KeptVolumeKept",
+      "witness": "Sessions.Faults.B9OtherVolume.refutes",
+      "test": "TestGoodSaveOfOneVolumeReleasesNoOtherVolume"
+    },
+    {
+      "id": "b9-older-manifest",
+      "test": "TestReleaseKeptAfterOlderSaveTellsUnsaved"
     }
   ]
 }
