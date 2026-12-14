@@ -473,7 +473,6 @@ job_steps_test(
 job_steps_test(
     name = "browser-image_steps",
     data = [
-        ":action_ci_ok_report",
         ":action_install_crane",
         "//:.github/ci-images.yaml",
         "//:.github/workflows/ci-image-build.yaml",
@@ -644,6 +643,23 @@ job_steps_test(
         "//.github/scripts:install-frozen-bun.sh",
         "//packages/contracts:api_documents",
         "//packages/envoy:go.mod",
+    ],
+)
+
+# dispatch-floor: .github/workflows/ci-job-plugin-pack.yaml. The proof targets hold the daemon
+# test driver's compile closure and the live harness; these are the steps' other reads.
+job_steps_test(
+    name = "dispatch-floor_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_install_jj",
+        ":action_setup_bazel",
+        ":action_setup_bun",
+        ":pg_connection_ceiling",
+        "//:.github/dispatch-floor.yaml",
+        "//:.github/workflows/ci-job-plugin-pack.yaml",
+        "//packages/daemon:go.mod",
+        "//packages/envoy/scripts:build-dispatch-build.sh",
     ],
 )
 
@@ -1095,7 +1111,6 @@ job_steps_test(
 job_steps_test(
     name = "pgvector-textsearch-image_steps",
     data = [
-        ":action_ci_ok_report",
         ":action_install_crane",
         "//:.github/ci-images.yaml",
         "//:.github/workflows/ci-image-build.yaml",

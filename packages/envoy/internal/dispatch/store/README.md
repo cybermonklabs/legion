@@ -25,7 +25,8 @@ The runner tries either mode again after a lock timeout while the run's three-mi
 Each unmarked migration also runs under a transaction-local `statement_timeout` of five minutes (`pgmigrate.MigrationStatementTimeout`).
 A migration can change that bound with its own `SET LOCAL statement_timeout`.
 A statement that runs past it fails the migration as a statement timeout, which the runner does not try again.
-The runner sets no statement timeout for a concurrent index build or drop.
+A concurrent index build runs with no statement timeout, and the loader and the runner refuse a build that declares one (`-- pgmigrate:statement-timeout`).
+A concurrent index drop runs under its declared bound, or ten minutes (`pgmigrate.IndexBuildStatementTimeout`) where it declares none.
 CI lints each added `<version>_<name>.up.sql` under a `migrations` directory of `packages/envoy`, outside `testdata`, with Squawk.
 `.github/scripts/squawk-migrations.sh` selects the files against the edited-migrations check's base, excluding existing migrations and `.down.sql` files.
 It uses the migration's first-line marker to select the transaction mode, and `.squawk.toml` holds its rules and disabled-rule reasons.

@@ -5,8 +5,7 @@ load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 # scripts beside it and the repository files it names). Each target's comment names the job that
 # runs it and what it tests. The harness takes its root from
 # its own path (BASH_SOURCE[0]), so in its runfiles tree it reads the files declared here and no
-# other. Gazelle leaves this directory alone (//:BUILD.bazel excludes it), since its Go file is a
-# scanner that ci_citations.py runs, not a package of a module.
+# other. Gazelle leaves this directory alone (//:BUILD.bazel excludes it, and says why).
 #
 # Not targets, each named in bazel/test-inventory.sh's EXCLUDED with the reason:
 # check-fragment-contracts.test.sh and daemon-api-contract-merge-order.test.sh, which no job runs;
@@ -1077,7 +1076,8 @@ harness_test(
 
 # Retained expression/matrix reader regressions and real ci.yaml concurrency, scope, and
 # comparison/MIGRATION_BASE handoff checks (running edited-migrations-base.sh over a fixture git remote),
-# and the step gates and fail-open sub-jobs of the called workflows it reads.
+# the step gates and fail-open sub-jobs of the called workflows it reads, and release.yaml's
+# floor-gated publication conditions.
 harness_test(
     name = "workflow_expressions_test",
     src = "workflow-expressions.test.sh",
@@ -1091,6 +1091,7 @@ harness_test(
         "//:.github/workflows/ci-job-lint.yaml",
         "//:.github/workflows/ci-job-text-checks.yaml",
         "//:.github/workflows/dispatch-browser.yaml",
+        "//:.github/workflows/release.yaml",
         "//.github/actions/bazel-test:all_files",
     ],
 )

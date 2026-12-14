@@ -20,6 +20,10 @@ Agent messages  --/       |
   - machine-scoped consumer
   - routing and dedupe
   - hot wake vs cold resume
+- `rolegeneration`
+  - a role's holder generation in one Cloud Storage object outside NATS
+  - compare-and-set on the object's Cloud Storage generation
+  - imports neither NATS nor Pulumi; `envoy-infra roles generation` is its command
 - `cmd/github`
   - webhook verification
   - event normalization
@@ -79,6 +83,7 @@ Agent messages  --/       |
   That age bounds how long a record survives, not how long a session is alive: liveness is computed from each record's `UpdatedAt` (see “Session state”), never from the presence of a key
 - JetStream KV bucket `legion_agents`, no TTL and never deleted, for the Legion agent registry: one entry per Legion session the daemon ran, under `session.<id>` and the same entry under `issue.<ISSUE>.<id>` and `role.<role_token>.<id>` (`project.*` is the daemon's own and no listener read reaches it)
 - Each listener serves `envoy_interests` and `envoy_sessions` from an in-memory copy its watcher keeps (`internal/kvwatch`), and the role claims of `envoy_roles` too. A watcher reads its bucket again on a reconnect, a recreated bucket or a failed watch without emptying the copy: every row stays until the new read completes, each delivered record replaces its row as it arrives, and only the completed read removes the rows it did not find. An incomplete read removes nothing, and the listener reads again itself. The role claim watcher also reads its bucket in full one minute after each read that completed, by the same rules, so a claim the copy lost is put back and one the bucket no longer holds is taken out within 2 minutes. No act decides from that copy: each reads the role's claim record from the bucket when it acts.
+- one Cloud Storage object outside the NATS store holds a role's holder generation (`rolegeneration`), which a recovery raises before the role service serves again, so a store restored from a backup cannot roll the generation back
 
 ## Listener API
 
@@ -1467,11 +1472,14 @@ That forward is stored only: one copy on the holder's agent subject under its ow
 reached on the stream's acknowledgement of the copy and on nothing else, with no receipt from
 any holder, since the holder reads the copy from its own session consumer; a forward the stream
 did not acknowledge stays pending in the outbox and is retried.
-The listener's role lane names its own forward by the same rule with one exception
-(`roleForward.msgID`): the forward's dedupe key and the agent subject when the original
-envelope's dedupe key, before the forward's `envoy.role.forward.` prefix is added, names its
-event, and the envelope's `event_id` and the agent subject otherwise, since two distinct
-envelopes can share a key their sender chose.
+The listener's role lane names its own forward (`roleForward.msgID`) by that rule when the
+original envelope's dedupe key, before the forward's `envoy.role.forward.` prefix is added, names
+its event. When the key begins with `legion-outbox:`, the Legion daemon's outbox key space, the
+forward is named by that key together with a hash of the envelope's `payload_summary` and
+`payload` (`bus.MsgIDKey`) and the agent subject: the daemon republishes a row's same bytes after
+a crash, which this names as one message, while outbox ids restart with a new daemon store and a
+caller can choose such a key, which this keeps apart. Any other forward is named by the envelope's
+`event_id` and the agent subject, since two distinct envelopes can share a key their sender chose.
 So the stream stores one copy of a message per recipient however often it is forwarded, and
 two messages under one key as two.
 

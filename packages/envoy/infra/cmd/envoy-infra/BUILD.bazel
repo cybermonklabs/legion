@@ -8,6 +8,7 @@ go_library(
     deps = [
         "//packages/envoy/infra/buckets",
         "//packages/envoy/infra/render",
+        "//packages/envoy/infra/roles",
         "//packages/envoy/infra/routes",
         "//packages/envoy/infra/seed",
         "//packages/envoy/infra/topology",
@@ -22,7 +23,10 @@ go_binary(
 
 go_test(
     name = "envoy-infra_test",
-    srcs = ["main_test.go"],
+    srcs = [
+        "generation_test.go",
+        "main_test.go",
+    ],
     embed = [":envoy-infra_lib"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
@@ -35,5 +39,8 @@ go_test(
         "//packages/envoy/infra/seed",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/rolegeneration",
+        "//packages/envoy/rolegeneration/rolegenerationtest",
+        "//packages/envoy/testcheckout",
     ],
 )

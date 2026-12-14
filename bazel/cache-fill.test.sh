@@ -57,6 +57,10 @@ set -euo pipefail
     esac
   done
 } >> "$STUB_LOG"
+if [ "$1" = mod ]; then
+  [ "${STUB_MOD_FAIL:-0}" = 1 ] && exit 37
+  exit 0
+fi
 if [ -n "${STUB_TOUCH_REPO:-}" ]; then
   mkdir -p "$(dirname "$STUB_TOUCH_REPO")"
   touch "$STUB_TOUCH_REPO"
@@ -141,6 +145,7 @@ out=$(cd "$root" && BAZEL="$root/stub-bazel" STUB_LOG="$log" \
   bazel/cache-fill.sh repository Linux X64)
 calls=$(cat "$log")
 check "analyses //... with --nobuild" "$(contains "$calls" '^ARGS: build --config=ci --keep_going --nobuild //\.\.\.$')"
+check "fetches no module graph on X64, where no job runs bazel-diff" "$(is "$(contains "$calls" '^ARGS: mod graph')" false)"
 check "analyses default X64 unit patterns with --nobuild" \
   "$(contains "$calls" '^PATTERNS: //packages/daemon/\.\.\. -//packages/daemon/slow/\.\.\.$')"
 check "analyses --config=race on X64 with --nobuild" \
@@ -153,6 +158,15 @@ check "prunes stale repository cache entry" "$(is "$(test -e "$repo_cache/conten
 check "keeps repository cache entry touched by the fill" "$(is "$(test -e "$repo_cache/content_addressable/sha256/fresh222/file" && echo yes || echo no)" yes)"
 check "writes step summary" "$(contains "$(cat "$summary_file")" 'cache-fill: repository on Linux/X64:')"
 
+echo "case: repository on ARM64, where changes runs, also fetches the module graph bazel-diff reads"
+log="$work/repo-arm.log"
+: > "$log"
+(cd "$root" && BAZEL="$root/stub-bazel" STUB_LOG="$log" REPOSITORY_CACHE="$work/repo-cache-arm" \
+  bazel/cache-fill.sh repository Linux ARM64 > /dev/null)
+calls=$(cat "$log")
+check "analyses //... with --nobuild" "$(contains "$calls" '^ARGS: build --config=ci --keep_going --nobuild //\.\.\.$')"
+check "fetches the module graph bazel-diff reads" "$(contains "$calls" '^ARGS: mod graph --output=json$')"
+
 echo "case: repository fails on a platform with no jobs or when bazel fails"
 status=0
 err=$(cd "$root" && BAZEL="$root/stub-bazel" STUB_LOG="$log" REPOSITORY_CACHE="$work/empty-repo" \
@@ -164,6 +178,12 @@ status=0
 (cd "$root" && BAZEL="$root/stub-bazel" STUB_LOG="$log" STUB_FAIL=1 REPOSITORY_CACHE="$work/fail-repo" \
   bazel/cache-fill.sh repository Linux X64 >/dev/null 2>&1) || status=$?
 check "failing bazel exits 1" "$(is "$status" 1)"
+
+status=0
+err=$(cd "$root" && BAZEL="$root/stub-bazel" STUB_LOG="$log" STUB_MOD_FAIL=1 REPOSITORY_CACHE="$work/mod-fail-repo" \
+  bazel/cache-fill.sh repository Linux ARM64 2>&1) || status=$?
+check "failing module graph exits 1" "$(is "$status" 1)"
+check "names the module graph" "$(contains "$err" 'module graph: bazel mod graph --output=json failed')"
 
 echo "case: unknown runner label is refused by platforms"
 bad_root=$(make_fixture bad-runner '{"x":{"u":{"legs":1,"patterns":["//a/..."],"runs":[{"workflow":"w","job":"j","runs_on":"macos-15","setup_bazel":true,"restore_cache":true,"steps":[]}]}}}')

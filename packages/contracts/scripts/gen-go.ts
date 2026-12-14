@@ -205,11 +205,13 @@ import {
   DISPATCH_ISSUE_TOPIC_PREFIX,
   dispatchIssueSubject,
   LEGION_STATE_SUFFIX,
+  LEGION_WORKER_SUFFIX,
   legacyAgentSubject,
   legacyDispatchIssueSubject,
   legionControllerNoticeSubject,
   legionStateSubject,
   legionWakeSubject,
+  legionWorkerSubject,
   MESSAGE_NOT_SENT_PREFIX,
   NO_PROJECT,
   roleSubject,
@@ -366,6 +368,10 @@ const legionWakeSubjectText = goConcat(
 );
 const legionStateSubjectText = goConcat(
   splitAtSentinels(legionStateSubject(projectSentinel), projectSentinel),
+  ["token"]
+);
+const legionWorkerSubjectText = goConcat(
+  splitAtSentinels(legionWorkerSubject(projectSentinel), projectSentinel),
   ["token"]
 );
 
@@ -1295,6 +1301,12 @@ const LegionStateSuffix = ${JSON.stringify(LEGION_STATE_SUFFIX)}
 
 func LegionStateSubject(token string) string {
 	return ${legionStateSubjectText}
+}
+
+const LegionWorkerSuffix = ${JSON.stringify(LEGION_WORKER_SUFFIX)}
+
+func LegionWorkerSubject(token string) string {
+	return ${legionWorkerSubjectText}
 }
 
 // GithubRepositoryPrefix begins every GitHub subject with its repository's owner and name, each one

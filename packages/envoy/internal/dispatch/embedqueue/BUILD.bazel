@@ -57,11 +57,13 @@ go_test(
         "coverage_version_lock_test.go",
         "coverage_visibility_test.go",
         "limits_test.go",
+        "lock_waits_test.go",
         "nothingtoembed_test.go",
         "pace_claim_test.go",
         "queue_backoff_test.go",
         "queue_test.go",
         "recount_gap_draw_test.go",
+        "statement_bounds_test.go",
     ],
     args = [
         "-test.skip",

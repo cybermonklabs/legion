@@ -50,12 +50,11 @@ type rankStep struct {
 	run  func(*deliveryRankProof)
 }
 
-// TestDeliveryRankLive runs each selected step with a fresh line, and stops at the first failure.
-func TestDeliveryRankLive(t *testing.T) {
-	// Not parallel: it is a live proof on the one NATS server LEGION_E2E_NATS_URL names, and each selected step owns its daemons until that step's cleanup completes.
+func newDeliveryRankProof(t *testing.T, script string) deliveryRankProof {
+	t.Helper()
 	broker := os.Getenv(liveNATSURLEnv)
 	if broker == "" {
-		t.Skip("scripts/e2e/delivery-rank.sh starts the proof's broker")
+		t.Skipf("%s starts the proof's broker", script)
 	}
 	root := os.Getenv(testbuild.RootEnv)
 	if root == "" {
@@ -66,6 +65,13 @@ func TestDeliveryRankLive(t *testing.T) {
 		p.daemonLog = evidenceFile(t, log)
 		p.dispatchLog = evidenceFile(t, filepath.Join(filepath.Dir(log), "dispatch.log"))
 	}
+	return p
+}
+
+// TestDeliveryRankLive runs each selected step with a fresh line, and stops at the first failure.
+func TestDeliveryRankLive(t *testing.T) {
+	// Not parallel: it is a live proof on the one NATS server LEGION_E2E_NATS_URL names, and each selected step owns its daemons until that step's cleanup completes.
+	p := newDeliveryRankProof(t, "scripts/e2e/delivery-rank.sh")
 	steps := []rankStep{
 		{"c-order-case-1", false, false, func(p *deliveryRankProof) { p.orderCase(rankPriority, 2, 2, true) }},
 		{"c-order-case-2", false, false, func(p *deliveryRankProof) { p.orderCase(rankPriority, 3, 1, false) }},
@@ -116,7 +122,7 @@ func TestDeliveryRankLive(t *testing.T) {
 	}
 	if slices.ContainsFunc(steps, func(s rankStep) bool { return s.cli }) {
 		p.legion = filepath.Join(t.TempDir(), "legion")
-		rankRun(t, filepath.Join(root, "packages/daemon"), "env", "GOFLAGS=", "go", "build", "-p=1", "-o", p.legion, "./cmd/legion")
+		rankRun(t, filepath.Join(p.root, "packages/daemon"), "env", "GOFLAGS=", "go", "build", "-p=1", "-o", p.legion, "./cmd/legion")
 	}
 	if slices.ContainsFunc(steps, func(s rankStep) bool { return s.base }) {
 		p.buildBase()

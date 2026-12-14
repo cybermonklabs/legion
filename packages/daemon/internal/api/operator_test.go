@@ -278,6 +278,10 @@ func TestDeliverQueuesATaskOnTheClaim(t *testing.T) {
 	if got.Pending == nil || got.Pending.Task != "Review the plan." {
 		t.Fatalf("deliver answered pending %+v, want the task", got.Pending)
 	}
+	// The worker lane's prompt event names why the daemon sends the task (supervise's promptReason).
+	if stored, found, err := h.store.ReadClaim(h.ctx, architectToken); err != nil || !found || stored.Pending == nil || stored.Pending.Reason != "operator task" {
+		t.Fatalf("the stored task = %+v (found %t, %v), want it to name the operator as its reason", stored.Pending, found, err)
+	}
 
 	wantRefusal(t, h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/deliver",
 		DeliverRequest{Task: "Another."}), http.StatusConflict,

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // A meaning transaction must override an inherited generic-plan policy even after a
@@ -109,7 +111,9 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 		vectors[index] = embed.Literal(vector)
 	}
 	identity := (&fakeEmbedder{}).Identity()
-	for _, step := range []struct {
+	// Loads 25,201 vector rows and analyzes them with statement_timeout off; the meaning read under
+	// test keeps the role's default.
+	steps := []struct {
 		sql  string
 		args []any
 		want int64
@@ -147,16 +151,20 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 		         $1, ($2::text[])[(row_number() over (order by c.body))::int]::vector, now(), array['b1']
 		  from comments c where c.issue_key = 'CACHE-1'
 		  order by c.body`, []any{identity, vectors[5201:]}, 20000},
-	} {
-		tag, err := database.Pool.Exec(ctx, step.sql, step.args...)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if tag.RowsAffected() != step.want {
-			t.Fatalf("fixture wrote %d rows, want %d", tag.RowsAffected(), step.want)
-		}
 	}
-	if _, err := database.Pool.Exec(ctx, "analyze"); err != nil {
+	if err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
+		for _, step := range steps {
+			tag, err := tx.Exec(ctx, step.sql, step.args...)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() != step.want {
+				return fmt.Errorf("fixture wrote %d rows, want %d", tag.RowsAffected(), step.want)
+			}
+		}
+		_, err := tx.Exec(ctx, "analyze")
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	var fixture string
@@ -468,7 +476,7 @@ func TestTheScopedMeaningStatementReadsTheProjectIndex(t *testing.T) {
 	crowd := createIssueMessage(t, handler, loud.Key, map[string]any{"body": "Another project's message."}, "alice")
 	crowdOneItemsWindows(t, database, embedder, "message", "message/"+crowd.ID, "LOUD", searchWindowCandidates+1, angledVector(0.9, 1))
 	processAllPending(t, database, embedder)
-	if _, err := database.Pool.Exec(context.Background(), "analyze embeddings"); err != nil {
+	if err := testdb.ExecSetupMaintenance(context.Background(), database.Pool, "analyze embeddings"); err != nil {
 		t.Fatalf("analyze embeddings: %v", err)
 	}
 	const walk = "CTE meaning_message_walk"
@@ -1478,7 +1486,7 @@ func growWithTheData(t *testing.T, fixture documentSearchFixture) {
 			t.Fatalf("seed %s: %v", bulk.what, err)
 		}
 	}
-	if _, err := fixture.database.Pool.Exec(ctx, "analyze"); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, fixture.database.Pool, "analyze"); err != nil {
 		t.Fatalf("analyze the grown fixture: %v", err)
 	}
 }

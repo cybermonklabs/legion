@@ -115,6 +115,7 @@ jobs:
       dispatch_multiprocess: ${{ steps.select.outputs.dispatch_multiprocess }}
       dispatch_two_builds: ${{ steps.scope.outputs.two_builds_alone && 'true' || steps.select.outputs.dispatch_two_builds }}
       dispatch_two_builds_go: ${{ steps.scope.outputs.two_builds_alone && 'true' || steps.select.outputs.dispatch_two_builds_go }}
+      dispatch_floor: ${{ steps.select.outputs.dispatch_floor }}
       listener_server_change: ${{ steps.select.outputs.listener_server_change }}
       broker_multiprocess: ${{ steps.select.outputs.broker_multiprocess }}
       formal_models: ${{ steps.scope.outputs.formal_models_deep && 'true' || steps.select.outputs.formal_models }}
@@ -658,6 +659,18 @@ jobs:
       dispatch_two_builds_go: ${{ needs.changes.outputs.dispatch_two_builds_go }}
       previous: ${{ inputs.two-builds-previous }}
 
+  dispatch-floor:
+    needs: changes
+    if: needs.changes.outputs.dispatch_floor == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    permissions:
+      contents: read
+      actions: read
+      checks: write
+    uses: ./.github/workflows/ci-job-plugin-pack.yaml
+    with:
+      job: dispatch-floor
+      ci-ok-changes: ${{ toJSON(needs.changes) }}
+
   listener-server-change:
     needs: changes
     if: needs.changes.outputs.listener_server_change == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
@@ -771,15 +784,11 @@ jobs:
     permissions: &image-build
       contents: read
       packages: write
-      actions: read
-      checks: write
       id-token: write
       attestations: write
     with:
       dockerfile: .github/docker/browser.Dockerfile
       context: .github/docker
-      job: browser-image
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
 
   pgvector-textsearch-image:
     needs: changes
@@ -789,8 +798,6 @@ jobs:
     with:
       dockerfile: .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
       context: .github/pgvector-textsearch
-      job: pgvector-textsearch-image
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
 
   merge-window-image:
     needs: changes
@@ -935,6 +942,7 @@ jobs:
       - dispatch-memory
       - dispatch-multiprocess
       - dispatch-two-builds
+      - dispatch-floor
       - listener-server-change
       - broker-multiprocess
       - formal-models

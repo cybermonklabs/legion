@@ -7,11 +7,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 var issueCountBuffers = map[string]float64{"custom": 8_000, "generic": 22_000}
@@ -76,7 +79,7 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 			select 'comment', md5(n::text || '-' || k), 'issue', 'OTHER-' || n
 			from generate_series(1, 10000) n cross join generate_series(1, 2) k`},
 	})
-	if _, err := database.Pool.Exec(ctx, `analyze graph_tuples, block_refs, refs, graph_nodes, document_blocks, artifacts`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze graph_tuples, block_refs, refs, graph_nodes, document_blocks, artifacts`); err != nil {
 		t.Fatalf("analyze the seeded tables: %v", err)
 	}
 
@@ -107,6 +110,27 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 		t.Fatalf("acquire a connection for the plans: %v", err)
 	}
 	defer connection.Release()
+	// These explains compare shared buffers, not time. Disable the role default around them because
+	// the deliberately slow reference query can exceed it on a busy machine.
+	buffers := func(mode, name, text string) (float64, json.RawMessage) {
+		t.Helper()
+		var read float64
+		var plan json.RawMessage
+		explain := func(tx pgx.Tx) error {
+			read, plan = planBuffers(t, ctx, tx, tx, mode, name, text, types, literals, args...)
+			return nil
+		}
+		var err error
+		if mode == "generic" {
+			err = storetest.WithoutStatementTimeout(ctx, connection, explain)
+		} else {
+			err = storetest.WithoutStatementTimeout(ctx, database.Pool, explain)
+		}
+		if err != nil {
+			t.Fatalf("explain %s under its %s plan with the statement_timeout off: %v", name, mode, err)
+		}
+		return read, plan
+	}
 	target := backlinkTarget{kind: "issue", one: true}
 	oldHeld := target.readOnce(func(toIDIs string) string {
 		return `select r.to_id, r.from_kind, r.from_id from refs r
@@ -120,11 +144,11 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 	}
 	oldStatement := strings.Replace(statement, newHeld, oldHeld, 1)
 	for _, mode := range []string{"custom", "generic"} {
-		read, plan := planBuffers(t, ctx, connection, database.Pool, mode, "issue_count", statement, types, literals, args...)
-		atMain, atMainPlan := planBuffers(t, ctx, connection, database.Pool, mode, "issue_count_main", mainStatement, types, literals, args...)
+		read, plan := buffers(mode, "issue_count", statement)
+		atMain, atMainPlan := buffers(mode, "issue_count_main", mainStatement)
 		t.Logf("the issue's count under its %s plan reads %.0f buffers; main's statement at 16d6d3e2 reads %.0f", mode, read, atMain)
 		if mode == "generic" {
-			_, control := planBuffers(t, ctx, connection, database.Pool, mode, "issue_count_old_held", oldStatement, types, literals, args...)
+			_, control := buffers(mode, "issue_count_old_held", oldStatement)
 			loops := func(p json.RawMessage) float64 {
 				var most float64
 				for _, node := range explaintest.Nodes(t, p) {
@@ -204,8 +228,10 @@ func TestAskBacklinkCountStaysKeyedUnderStaleStatistics(t *testing.T) {
 	})
 	// The statistics every read below is planned under, taken while the store holds no block, and
 	// kept: with autovacuum off on the tables the blocks land in, nothing analyzes them again.
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze`); err != nil {
+		t.Fatalf("analyze: %v", err)
+	}
 	for _, statement := range []string{
-		`analyze`,
 		`alter table graph_nodes set (autovacuum_enabled = false)`,
 		`alter table graph_tuples set (autovacuum_enabled = false)`,
 		`alter table block_refs set (autovacuum_enabled = false)`,

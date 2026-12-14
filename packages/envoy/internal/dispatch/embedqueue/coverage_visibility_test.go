@@ -76,7 +76,7 @@ func TestCoverageReadsNoWindowsTextWhileFewPagesOfEmbeddingsAreAllVisible(t *tes
 		from (select distinct on ((ctid::text::point)[0]) ctid from embeddings
 		      order by (ctid::text::point)[0], ctid) s
 		where e.ctid = s.ctid`)
-	mustExec(t, single.Pool, `analyze embeddings`)
+	mustMaintain(t, single.Pool, `analyze embeddings`)
 	var visible, pages int64
 	if err := single.Pool.QueryRow(ctx, `select relallvisible::bigint, relpages::bigint from pg_class where oid = 'embeddings'::regclass`).Scan(&visible, &pages); err != nil {
 		t.Fatalf("read embeddings' statistics: %v", err)

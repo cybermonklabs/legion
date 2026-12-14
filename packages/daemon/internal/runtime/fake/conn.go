@@ -21,6 +21,7 @@ var (
 // a refused send is still a send, and the budget that counts them has to see it.
 type Prompt struct {
 	DeliveryID string
+	SendID     string
 	Message    string
 }
 
@@ -97,10 +98,11 @@ func (c *Conn) registered(seq uint64) {
 	c.seq = seq
 }
 
-func (c *Conn) Prompt(_ context.Context, deliveryID, message string) error {
+func (c *Conn) Prompt(_ context.Context, send runtime.Send, message string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.prompts = append(c.prompts, Prompt{DeliveryID: deliveryID, Message: message})
+	deliveryID := send.Delivery
+	c.prompts = append(c.prompts, Prompt{DeliveryID: deliveryID, SendID: send.ID, Message: message})
 	if err := c.failures["Prompt"]; err != nil {
 		return err
 	}

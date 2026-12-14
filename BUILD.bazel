@@ -30,12 +30,15 @@ load("//bazel/sh:defs.bzl", "step_test")
 # read, and scripts/red-at-base, which its harness builds (scripts/red-at-base/BUILD.bazel holds
 # its sources for it). Bazel still reads their files, as source files of the package that holds
 # them, so a step or a test that reads them can hold them (REPO.bazel says why).
-# gazelle:exclude .github/scripts
 # gazelle:exclude docs/research
 # gazelle:exclude packages/envoy-client/test/fixtures
 # gazelle:exclude packages/pi-legion/scripts/skill-scenarios
 # gazelle:exclude scripts/nats-census
 # gazelle:exclude scripts/red-at-base
+#
+# .github/scripts holds no Go source; its BUILD.bazel is written by hand, and Gazelle would rewrite
+# the order of that file's lists.
+# gazelle:exclude .github/scripts
 gazelle(name = "gazelle")
 
 # The pins no rule reads as a label: every test target holds them through its macro.
@@ -423,6 +426,16 @@ exports_files(
     ],
 )
 
+# The fixed Dispatch floor the live proof and the floor job read.
+# keep
+exports_files(
+    [".github/dispatch-floor.yaml"],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//scripts:__pkg__",
+    ],
+)
+
 # The shared cancellation contract read by the Go case-table tests and both shell harnesses.
 # The cancel-act harness also runs the removal workflow's step.
 # keep
@@ -730,6 +743,7 @@ filegroup(
         "//packages/daemon/internal/envlisting:all_files",
         "//packages/daemon/internal/execfile:all_files",
         "//packages/daemon/internal/experiment:all_files",
+        "//packages/daemon/internal/fault:all_files",
         "//packages/daemon/internal/fixtureenv:all_files",
         "//packages/daemon/internal/fixturegit:all_files",
         "//packages/daemon/internal/fleetalert:all_files",
@@ -821,7 +835,6 @@ filegroup(
         "//packages/daemon/internal/textcheck:all_files",
         "//packages/daemon/internal/textcheck/claimwalk:all_files",
         "//packages/daemon/internal/timewords:all_files",
-        "//packages/daemon/internal/tlsalert:all_files",
         "//packages/daemon/internal/treelifecycle:all_files",
         "//packages/daemon/internal/volumestat:all_files",
         "//packages/daemon/internal/wait:all_files",
@@ -895,6 +908,7 @@ filegroup(
         "//packages/envoy/infra/nats:all_files",
         "//packages/envoy/infra/provider:all_files",
         "//packages/envoy/infra/render:all_files",
+        "//packages/envoy/infra/roles:all_files",
         "//packages/envoy/infra/routes:all_files",
         "//packages/envoy/infra/scripts:all_files",
         "//packages/envoy/infra/seed:all_files",
@@ -1187,8 +1201,6 @@ filegroup(
         "//packages/envoy/internal/testtmp:all_files",
         "//packages/envoy/internal/testwait:all_files",
         "//packages/envoy/internal/textcheck:all_files",
-        "//packages/envoy/internal/tlsalert:all_files",
-        "//packages/envoy/internal/tlsalert/tlsalerttest:all_files",
         "//packages/envoy/internal/topology:all_files",
         "//packages/envoy/internal/topology/realhub:all_files",
         "//packages/envoy/internal/verify:all_files",
@@ -1217,6 +1229,8 @@ filegroup(
         "//packages/envoy/oplimit:all_files",
         "//packages/envoy/pgdsn:all_files",
         "//packages/envoy/programfile:all_files",
+        "//packages/envoy/rolegeneration:all_files",
+        "//packages/envoy/rolegeneration/rolegenerationtest:all_files",
         "//packages/envoy/roleholder:all_files",
         "//packages/envoy/scripts:all_files",
         "//packages/envoy/scripts/approve:all_files",
@@ -1232,6 +1246,8 @@ filegroup(
         "//packages/envoy/testparallel:all_files",
         "//packages/envoy/testpool:all_files",
         "//packages/envoy/testwait:all_files",
+        "//packages/envoy/tlsalert:all_files",
+        "//packages/envoy/tlsalert/tlsalerttest:all_files",
         "//packages/envoy/tlstimeout:all_files",
         "//packages/envoy/tlstimeout/tlstimeouttest:all_files",
         "//packages/envoy/topology:all_files",

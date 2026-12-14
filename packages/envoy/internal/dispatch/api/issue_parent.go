@@ -136,29 +136,18 @@ func legionManagedStatusOfRow(ctx context.Context, tx pgx.Tx, key, project strin
 	return managed, nil
 }
 
-// normalizeIssueBlockers holds the issue keys of field, needs_add or needs_remove, to
-// contracts.MaxIssueBlockers, counted before repeats are removed, and answers them sorted without
-// repeats. A refusal names field.
-func normalizeIssueBlockers(field string, targets []string) ([]string, error) {
-	if len(targets) > contracts.MaxIssueBlockers {
-		return nil, countExceededError(apicode.BlockedByInput, field, len(targets), contracts.MaxIssueBlockers)
-	}
-	slices.Sort(targets)
-	return slices.Compact(targets), nil
-}
-
 // normalizeNeedsChange is the keys of a write's needs_add (add) and needs_remove (remove), each
-// held and sorted as normalizeIssueBlockers holds a list, and nil for a member the write leaves
-// out. A key named in both is 400 BLOCKED_BY_INPUT, since such a write does not say whether the
-// issue keeps that link.
+// held and sorted as boundedIssueKeys holds a list, a refusal naming its member, and nil for a
+// member the write leaves out. A key named in both is 400 BLOCKED_BY_INPUT, since such a write
+// does not say whether the issue keeps that link.
 func normalizeNeedsChange(add, remove *[]string) (adds, removes []string, err error) {
 	if add != nil {
-		if adds, err = normalizeIssueBlockers("needs_add", *add); err != nil {
+		if adds, err = boundedIssueKeys(apicode.BlockedByInput, "needs_add", *add); err != nil {
 			return nil, nil, err
 		}
 	}
 	if remove != nil {
-		if removes, err = normalizeIssueBlockers("needs_remove", *remove); err != nil {
+		if removes, err = boundedIssueKeys(apicode.BlockedByInput, "needs_remove", *remove); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -180,9 +169,11 @@ func needsAddWaits(adds []string) issueWaitsInput {
 // lock. The two-key namespace is separate from Dispatch's one-key rank, document and event locks.
 // It is the one statement of a project's dependency lock: lockIssueDependencyWrite takes each
 // project's lock through it, and its id is hashtext of the project key, so a caller holding
-// several takes them in docs.ProjectsInLockOrder's order.
+// several takes them in docs.ProjectsInLockOrder's order. Every dependency lock wait lifts the
+// session's default statement_timeout while keeping any bound the transaction set of its own
+// (store.ExecLockWait), since another dependency write holds it through its walk.
 func lockProjectIssueDependencies(ctx context.Context, tx pgx.Tx, project string) error {
-	if _, err := tx.Exec(ctx, `
+	if err := store.ExecLockWait(ctx, tx, `
 		select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies'), hashtext($1))
 	`, project); err != nil {
 		return fmt.Errorf("lock project issue dependencies: %w", err)
@@ -218,7 +209,7 @@ func lockProjectIssueDependencies(ctx context.Context, tx pgx.Tx, project string
 // The key is its own name rather than lockProjectIssueDependencies' namespace with a literal
 // second key, so a project whose key happens to hash to that literal cannot collide with it.
 func lockDeploymentIssueDependencies(ctx context.Context, tx pgx.Tx) error {
-	if _, err := tx.Exec(ctx, `
+	if err := store.ExecLockWait(ctx, tx, `
 		select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies-deployment'), 0)
 	`); err != nil {
 		return fmt.Errorf("lock deployment issue dependencies: %w", err)

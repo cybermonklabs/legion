@@ -478,17 +478,18 @@ func TestConnRecordsWhatTheDaemonAskedOfTheAgent(t *testing.T) {
 	ctx := context.Background()
 	conn := NewConn()
 
-	if err := conn.Prompt(ctx, "delivery-1", "plan LEGION-208"); err != nil {
+	first := runtime.NewSend("delivery-1")
+	if err := conn.Prompt(ctx, first, "plan LEGION-208"); err != nil {
 		t.Fatalf("prompt: %v", err)
 	}
-	if err := conn.Prompt(ctx, "delivery-1", "plan LEGION-208"); err != nil {
+	if err := conn.Prompt(ctx, runtime.NewSend("delivery-1"), "plan LEGION-208"); err != nil {
 		t.Fatalf("prompt: %v", err)
 	}
 	prompts := conn.Prompts()
 	if len(prompts) != 2 {
 		t.Fatalf("prompts: got %d, want 2 — a repeated delivery is still a frame the daemon sent", len(prompts))
 	}
-	if prompts[0].DeliveryID != "delivery-1" || prompts[0].Message != "plan LEGION-208" {
+	if prompts[0].DeliveryID != "delivery-1" || prompts[0].SendID != first.ID || prompts[0].Message != "plan LEGION-208" {
 		t.Fatalf("prompt recorded %+v", prompts[0])
 	}
 
@@ -521,13 +522,13 @@ func TestConnRecordsWhatTheDaemonAskedOfTheAgent(t *testing.T) {
 	}
 
 	conn.RefusePrompt("the agent is busy")
-	err = conn.Prompt(ctx, "delivery-2", "test LEGION-208")
+	err = conn.Prompt(ctx, runtime.NewSend("delivery-2"), "test LEGION-208")
 	if !errors.Is(err, runtime.ErrPromptRefused) {
 		t.Fatalf("a scripted refusal: got %v, want one wrapping runtime.ErrPromptRefused", err)
 	}
 	lost := errors.New("connection reset")
 	conn.FailPrompt(lost)
-	err = conn.Prompt(ctx, "delivery-2", "test LEGION-208")
+	err = conn.Prompt(ctx, runtime.NewSend("delivery-2"), "test LEGION-208")
 	if !errors.Is(err, lost) || errors.Is(err, runtime.ErrPromptRefused) {
 		t.Fatalf("a scripted transport failure: got %v, want %v and no refusal", err, lost)
 	}

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // benchCommitEnv names the commit the measured build comes from. The Job that runs the two
@@ -207,7 +208,7 @@ func TestStatementTimings(t *testing.T) {
 	applyHeadMigrations(t, ctx, database)
 	fillIssueSessionsTimed(t, ctx, database)
 	started := time.Now()
-	if _, err := database.Pool.Exec(ctx, `analyze events, issue_sessions`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze events, issue_sessions`); err != nil {
 		t.Fatalf("analyze events, issue_sessions: %v", err)
 	}
 	t.Logf("analyze events, issue_sessions: %v wall", time.Since(started).Round(time.Millisecond))

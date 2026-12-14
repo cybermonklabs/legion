@@ -240,9 +240,13 @@ reaches both Dispatch's database and the transcript store.
 
 Use one window for both steps. That run chooses `TO`. Both times are UTC, in the form
 `2026-10-01T00:00:00Z`. Each psql run is one read-only transaction, so a mistake cannot write, and
-`-q` keeps psql's `SET` line out of the CSV. The subcommand's runs are each one read-only
-transaction too, on the database `DATABASE_URL` names, and its output is psql's byte for byte;
-example-org/deployment's runner uses the psql form.
+`-q` keeps psql's `SET` line out of the CSV. Each script opens with
+`set local statement_timeout = 0`, which holds only inside that one transaction
+(`--single-transaction`), and `-q` keeps its `SET` tag out of the output too. The subcommand's runs
+are each one read-only transaction too, on the database `DATABASE_URL` names, and its output is
+psql's byte for byte. A psql runner, example-org/deployment's runner included, must pass `-q`, as
+the commands below do: without it, each script's `set local statement_timeout = 0` writes a
+leading `SET` line into the output.
 
 ```bash
 FROM=2026-10-01T00:00:00Z
