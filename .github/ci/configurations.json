@@ -763,7 +763,8 @@
         "--test_timeout=1800",
         "--test_env=DISPATCH_PREVIOUS_BUILD",
         "--test_env=DISPATCH_FIRST_ROLLOUT_BUILD",
-        "--test_env=DISPATCH_RETRY_ROLLBACK_BUILD"
+        "--test_env=DISPATCH_RETRY_ROLLBACK_BUILD",
+        "--test_env=DISPATCH_TEST_PG_TOOLS"
       ],
       "tag": "twobuild",
       "executor": {
@@ -837,7 +838,7 @@
       "architecture": "x86-64",
       "execution": "bazel",
       "command": "test",
-      "flags": ["--config=twobuild", "--test_timeout=1800", "--test_env=DISPATCH_PREVIOUS_BUILD"],
+      "flags": ["--config=twobuild", "--test_timeout=1800", "--test_env=DISPATCH_PREVIOUS_BUILD", "--test_env=DISPATCH_TEST_PG_TOOLS"],
       "tag": "twobuild",
       "executor": {
         "workflow": ".github/workflows/ci-job-dispatch-two-builds.yaml",

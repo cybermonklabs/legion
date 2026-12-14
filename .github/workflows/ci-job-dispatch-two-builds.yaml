@@ -330,6 +330,8 @@ jobs:
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
           DISPATCH_RETRY_ROLLBACK_BUILD: ${{ steps.previous.outputs.commit == env.RETRY_ROLLBACK_COMMIT && format('{0}/dispatch-previous', runner.temp) || format('{0}/dispatch-retry-rollback', runner.temp) }}
+          # why: docs/testing/a-database-a-go-test-creates.md#a-database-a-go-test-creates
+          DISPATCH_TEST_PG_TOOLS: docker exec -i -e PGPASSWORD ${{ job.services.postgres.id }}
         uses: ./.github/actions/bazel-test
         with:
           workflow: ${{ job.workflow_file_path }}
@@ -568,6 +570,8 @@ jobs:
       - name: Two-build tests of the Dispatch server against its own build
         env:
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-same
+          # why: docs/testing/a-database-a-go-test-creates.md#a-database-a-go-test-creates
+          DISPATCH_TEST_PG_TOOLS: docker exec -i -e PGPASSWORD ${{ job.services.postgres.id }}
         uses: ./.github/actions/bazel-test
         with:
           workflow: ${{ job.workflow_file_path }}

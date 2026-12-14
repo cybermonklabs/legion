@@ -18,7 +18,11 @@ A test that calls `storetest.Restore` (`packages/envoy/internal/dispatch/store/s
 Restore dumps the test's database with `pg_dump` and restores the dump into a new database with `pg_restore`, and it fails the test, never skips it, when either tool does not run or its major is not the server's.
 It runs the tools from `PATH`, or, where `DISPATCH_TEST_PG_TOOLS` (`storetest.PGToolsEnv`) is set, through the command prefix it names, split on spaces.
 Wherever that prefix runs them, the tools dial the host and port of the URL in `DISPATCH_TEST_DATABASE_URL`, with the password in `PGPASSWORD`, so a prefix works only where that host and port reach the server.
-Four CI Bazel steps set `DISPATCH_TEST_PG_TOOLS` to `docker exec -i -e PGPASSWORD <the service container>`; their configurations in `.github/ci/configurations.json` pass `--test_env=DISPATCH_TEST_PG_TOOLS`:
+Six CI Bazel steps set `DISPATCH_TEST_PG_TOOLS` to `docker exec -i -e PGPASSWORD <the service container>`; their configurations in `.github/ci/configurations.json` pass `--test_env=DISPATCH_TEST_PG_TOOLS`:
+
+- `Two-build tests of the Dispatch server` in job `dispatch-two-builds` of `.github/workflows/ci-job-dispatch-two-builds.yaml`, using configuration `dispatch-two-builds-go` (`dispatch-two-builds/dispatch-two-builds-go`).
+
+- `Two-build tests of the Dispatch server against its own build` in job `dispatch-two-builds-same` of `.github/workflows/ci-job-dispatch-two-builds.yaml`, using configuration `dispatch-two-builds-same` (`dispatch-two-builds/same`).
 
 - `Race-test the Dispatch API` in job `envoy-go-race-api-legs` of `.github/workflows/ci-job-envoy-go-race-api.yaml`, using configuration `envoy-go-race-api-legs` (`envoy-go-race-api/legs`).
 
