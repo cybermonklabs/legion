@@ -46,7 +46,8 @@
 // What the proof stands in for lies outside the change. The broker is a native nats-server the
 // script starts and names in LEGION_E2E_NATS_URL. GitHub is the harness's REST stand-in for the
 // issue's pull request (liveGitHub, in live_issue_proof_test.go), which answers the head
-// conflicting from the moment the driver says so, with the base's rules (conflictRulesFor). The
+// conflicting from the moment the driver says so, with the base's rules (conflictRulesFor), behind
+// a front that answers the one read of those rules step 2 asks it to 404 (rulesRefusal). The
 // minute between the two reads is the daemon's own (workflow's conflictConfirmWait); no seam a
 // test may set shortens it, so step 1 waits it out. Dispatch is the board the package's
 // whole-daemon live proofs share (liveDispatch), which keeps every status the daemon writes, and
@@ -93,12 +94,14 @@ const (
 
 // conflictMergerLive is one run of the proof: the booted daemon, its log and the baseline of each
 // role topic (conflictLive), the three roles the driver acts as over the worker stream - the
-// architect, the implementer and the merger - and the watch of the issue's phase over the whole
-// run.
+// architect, the implementer and the merger - the watch of the issue's phase over the whole run,
+// and the front of GitHub's stand-in that answers one read of the base's rules 404 (rulesRefusal),
+// which only conflict-merger.sh's run asks for.
 type conflictMergerLive struct {
 	conflictLive
 	arch, imp, merger *liveClaimant
 	watch             *phaseWatch
+	rules             *rulesRefusal
 }
 
 // TestAConflictPastTheReviewIsTheMergersLive drives a confirmed conflict in accepting through
@@ -119,12 +122,16 @@ func TestAConflictPastTheReviewIsTheMergersLive(t *testing.T) {
 
 // newConflictMergerLive boots the daemon over the script's broker with the issue already recorded
 // in accepting (seed), and its architect's claim as a launch a previous daemon began and never
-// recorded, which this boot relaunches, then starts the watch of the issue's phase.
+// recorded, which this boot relaunches, then starts the watch of the issue's phase. The daemon
+// reaches GitHub's stand-in through the front that can refuse one read of the base's rules
+// (refuseRulesOnce).
 func newConflictMergerLive(t *testing.T) *conflictMergerLive {
 	t.Helper()
 	r := &conflictMergerLive{conflictLive: conflictLive{liveIssueProof: newLiveIssueProof(t, "scripts/e2e/conflict-merger.sh",
 		conflictBase, "the accepted issue whose head starts conflicting with its base")}}
-	r.serveGitHub(&liveGitHub{sha: mergerAcceptedHead, also: conflictRulesFor(conflictBase, false)})
+	github := &liveGitHub{sha: mergerAcceptedHead, also: conflictRulesFor(conflictBase, false)}
+	r.serveGitHub(github)
+	r.rules = refuseRulesOnce(t, github)
 	r.seed()
 	r.bootLogged()
 	r.watch = watchPhase(t, r.d, r.key)
@@ -193,6 +200,10 @@ func (r *conflictMergerLive) seed() {
 // (classify.ConflictNeedsMerge answers none in accepting), logging a confirmed conflict that needs
 // no merge yet. The architect gets one informational message, not a checks-red notice.
 // Its connection receives nothing. The record holds no merge forward and stays in accepting.
+// The confirming read evaluates the conflict rule once, and the daemon writes one line for it: at
+// the merge-state read in accepting, naming the read as its own line names it, the base's rules
+// that require ci and no current head, the checked head and the check run as seeded, ci green,
+// the head held conflicting, and no reason to merge.
 func (r *conflictMergerLive) acceptingRecordsTheConflict() {
 	t := r.t
 	r.arch = r.claimant(claim.RoleArchitect, "ses_architect")
@@ -244,6 +255,17 @@ func (r *conflictMergerLive) acceptingRecordsTheConflict() {
 		t.Fatalf("%s is in %s after the confirmed conflict, want accepting: a conflict moves no issue", r.key, got.Phase)
 	}
 	r.note("read back: %s is still in accepting", r.key)
+	evaluations, _ := r.oneRuleLinePerEvaluation(0)
+	if len(evaluations) != 1 {
+		t.Fatalf("the daemon wrote %d conflict rule lines for %s by the confirming read, want one: the confirming read's", len(evaluations), r.key)
+	}
+	at, _ := r.settledRecord()
+	seeded := []record.AttemptRun{{Name: conflictRequiredCheck, ID: 1, Head: mergerAcceptedHead, Conclusion: record.RunSucceeded}}
+	if at.pr.CheckedHead != mergerAcceptedHead || !slices.Equal(at.pr.CheckRuns, seeded) {
+		t.Fatalf("the record of #%d holds the check runs %+v of %q, want the seed's %+v of %s", r.number, at.pr.CheckRuns, at.pr.CheckedHead, seeded, mergerAcceptedHead)
+	}
+	r.wantReadRule("the conflict rule at the confirming read in accepting", evaluations[0], at,
+		readRuleWant{green: []string{conflictRequiredCheck}, why: "none"})
 }
 
 // Step 2. The architect, in a turn of its own, signs off the issue through its own route, which
@@ -261,6 +283,20 @@ func (r *conflictMergerLive) acceptingRecordsTheConflict() {
 // are the merger's to resolve. The implementer's topic takes nothing, and the architect is told
 // once, in a checks-red notice naming merging and the merger; no role topic refuses a publish. The
 // merger takes its merging task. Nothing repeats.
+// The moves into retro and into merging each write the conflict state at their entry, with the
+// implementer's and the merger's entry the move raised: the conflict as the record held it, and
+// no merge forward, since the one the merger is asked is written after the write that moved the
+// issue. The move into merging evaluates the conflict rule, and the daemon writes its line at the
+// phase entry: the record's head and base, its checks as seeded, the head held conflicting, no
+// read, rules, green contexts or reviewer, and the reason to merge the ask names.
+// The retro's completion is a recorded handoff, which owes a read of the issue's pull request
+// (readHandedOff): that read finds the accepted head still conflicting, now in merging, and
+// evaluates the rule again. Before the completion the stand-in is set to answer the next read of
+// the base's rules 404 (rulesRefusal), which is that read's, so the daemon reads the rules unread
+// there. In merging the rule answers merge-next before it reads any rule
+// (classify.ConflictNeedsMerge), and the ask stands from the move, so the read asks and tells
+// nothing more than with the rules read. Its line names the rules as their unread reason alone,
+// the reason the daemon's line of that read of the rules names (wantReadsInMerging).
 func (r *conflictMergerLive) mergingAsksTheMerger() {
 	t := r.t
 	r.arch.startTurn("")
@@ -272,6 +308,11 @@ func (r *conflictMergerLive) mergingAsksTheMerger() {
 	r.note("drove POST /legion/v1/signoff for %s from the architect's own turn, then its agent_end: 200", r.key)
 	retro := r.waitFor("the issue in retro", func(got api.Issue) bool { return got.Phase == phase.Retro })
 	r.note("read back: %s is in %s, status %s", r.key, retro.Phase, retro.Status)
+	inRetro := r.wantMoveEntry(phase.Accepting, phase.Retro, claim.RoleImplementer)
+	if inRetro.pr.ConflictingHead != mergerAcceptedHead || inRetro.pr.MergeForward != nil {
+		t.Fatalf("the record of #%d holds conflicting head %q and merge forward %+v in retro, want %s conflicting and no merge forward",
+			r.number, inRetro.pr.ConflictingHead, inRetro.pr.MergeForward, mergerAcceptedHead)
+	}
 
 	r.imp = r.claimant(claim.RoleImplementer, "ses_implementer")
 	prompt := r.imp.takeTask("Phase: retro")
@@ -298,6 +339,9 @@ func (r *conflictMergerLive) mergingAsksTheMerger() {
 	// session and credited to no launch, and the ready of launch 1 would ask the merger again.
 	r.notices.holds(string(r.token(claim.RoleMerger)), "ses_merger")
 	r.note("staged: session ses_merger holds the merger's role on the Envoy stand-in, while the merger has no claim")
+	handedOff := r.mark()
+	r.rules.refuseNext()
+	r.note("staged: GitHub's stand-in answers the next read of %s's rules 404, GitHub's answer for a branch it does not know", conflictBase)
 
 	rating, reason := 4, "The plan fit the work."
 	status, failure := r.imp.completeWith(api.HandoffCompleteRequest{Summary: "retro written", Commit: mergerAcceptedHead,
@@ -317,6 +361,18 @@ func (r *conflictMergerLive) mergingAsksTheMerger() {
 			asked.Message, r.key, asked.Attrs, mergerAcceptedHead, record.ConflictMergeNext)
 	}
 	r.note("read back: the daemon logged %q for %s: head %v, phase %v, why %v", asked.Message, r.key, asked.Attrs["head"], asked.Attrs["phase"], asked.Attrs["why"])
+	r.readsSince(handedOff, 1, "the read of "+r.key+"'s merge state the retro's handoff owes")
+	inMerging, _ := r.settledRecord()
+	if m := inMerging.pr.MergeForward; m == nil || m.Asked() != claim.RoleMerger || m.Phase != phase.Merging || m.Head != mergerAcceptedHead {
+		t.Fatalf("the record of #%d holds merge forward %+v in merging, want the merger's ask of %s", r.number, inMerging.pr.MergeForward, mergerAcceptedHead)
+	}
+	// The move's write named the record before the ask its own entry made after the write.
+	atMove := inMerging
+	atMove.pr.MergeForward = inRetro.pr.MergeForward
+	move := r.wantPhaseEntry(phase.Retro, phase.Merging, claim.RoleMerger, atMove)
+	evaluations, atEntry := r.oneRuleLinePerEvaluation(1)
+	r.wantEntryRule("the conflict rule at the move into merging", atEntry[0], move, atMove, fmt.Sprint(asked.Attrs["why"]))
+	r.wantReadsInMerging(evaluations, move, inMerging)
 	launch := r.awaitLaunch(r.token(claim.RoleMerger))
 	r.note("read back: the merger was launched, generation %d", launch.Generation)
 	// The ask waits for the merger's launch to register its session (the daemon's deliverHeld),
@@ -326,8 +382,8 @@ func (r *conflictMergerLive) mergingAsksTheMerger() {
 	ask := record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardAsk, Head: mergerAcceptedHead,
 		Base: conflictBase, Phase: phase.Merging, PullRequest: r.number, Why: record.ConflictMergeNext}
 	told := r.awaitHeard(claim.RoleMerger, 1, bound)
-	if told[0].Message != ask.Message(r.key, liveRepo) || !strings.Contains(told[0].Message, "The merge and its conflict are yours to resolve") {
-		t.Fatalf("the merger was told %q, want the merge forward's ask to the merger %q", told[0].Message, ask.Message(r.key, liveRepo))
+	if told[0].Message != ask.Message(r.key, record.PullRequest{Repo: liveRepo}) || !strings.Contains(told[0].Message, "The merge and its conflict are yours to resolve") {
+		t.Fatalf("the merger was told %q, want the merge forward's ask to the merger %q", told[0].Message, ask.Message(r.key, record.PullRequest{Repo: liveRepo}))
 	}
 	r.note("read back: one message on the merger's role topic — %s", told[0].Message)
 	checksRed := func() ([]record.Notice, []record.Notice) {
@@ -375,6 +431,48 @@ func (r *conflictMergerLive) mergingAsksTheMerger() {
 	r.noMergeForwardTo(claim.RoleImplementer)
 }
 
+// wantReadsInMerging holds the line of each evaluation at a read of evaluations, every one the run
+// has made, that no step has held yet. Each must be a read after move, the move into merging, whose
+// transaction recorded the merger's ask (the entry's evaluation); at, the record read back after
+// those reads, holds that ask as each of them read it, since a read in merging asks nothing twice
+// for one head. Its line names the rules the stand-in serves, but for the read whose rules the
+// stand-in refused (rulesRefusal, refusedRulesRead), whose line names their unread reason alone, as
+// the daemon's line of that read of the rules names it; the check run the seed recorded green; the
+// merger's ask; no reviewer; and merge-next, the answer for an issue that stands in merging,
+// whatever the rules (classify.ConflictNeedsMerge). The read whose rules the stand-in refused must
+// be one of them.
+func (r *conflictMergerLive) wantReadsInMerging(evaluations []readRule, move decisionLine, at issueAt) {
+	t := r.t
+	t.Helper()
+	if refusals := r.rules.refusals(); refusals != 1 {
+		t.Fatalf("GitHub's stand-in answered %d reads of %s's rules 404, want the one it was set to", refusals, conflictBase)
+	}
+	rules, refused := r.refusedRulesRead()
+	held, unread := 0, false
+	for _, eval := range evaluations {
+		if r.rulesHeld[eval.rule.at] {
+			continue
+		}
+		if eval.read.at < move.at {
+			t.Fatalf("the read %s evaluated the conflict rule between the confirming read and the move into merging %s, and the run drives no read there",
+				eval.read.shown(), move.shown())
+		}
+		what := "the conflict rule at a read in merging"
+		want := readRuleWant{green: []string{conflictRequiredCheck}, mergeForward: at.pr.MergeForward, why: string(record.ConflictMergeNext)}
+		if eval.read.at == refused.at {
+			what = "the conflict rule at the read in merging whose read of the base's rules GitHub's stand-in answered 404"
+			want.unread, unread = rules.text(t, "unread"), true
+		}
+		r.wantReadRule(what, eval, at, want)
+		held++
+	}
+	if !unread {
+		t.Fatalf("the read %s, whose read of %s's rules the stand-in answered 404, evaluated no conflict rule, want the read in merging the retro's handoff owes",
+			refused.shown(), conflictBase)
+	}
+	r.note("read back: %d read(s) in merging evaluated the conflict rule, one of them on the rules GitHub's stand-in refused", held)
+}
+
 // Step 3. The merger pushes its merge of the base, a new head, and GitHub's synchronize arrives,
 // sent by the implement App the merger pushes as: the merge forward landed (workflow's
 // mergeForwardLanded). The merger, the worker of merging, is told so on its role topic with the
@@ -392,8 +490,8 @@ func (r *conflictMergerLive) mergerMergeLands() {
 	landed := record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardLanded, Head: mergerAcceptedHead,
 		Landed: mergerMergeHead, Base: conflictBase, Phase: phase.Merging, PullRequest: r.number, Why: record.ConflictMergeNext}
 	told := r.awaitHeard(claim.RoleMerger, 2, bound)
-	if told[1].Message != landed.Message(r.key, liveRepo) {
-		t.Fatalf("the merger was told %q, want the landing %q", told[1].Message, landed.Message(r.key, liveRepo))
+	if told[1].Message != landed.Message(r.key, record.PullRequest{Repo: liveRepo}) {
+		t.Fatalf("the merger was told %q, want the landing %q", told[1].Message, landed.Message(r.key, record.PullRequest{Repo: liveRepo}))
 	}
 	r.note("read back: the merger's role topic took the landing — %s", told[1].Message)
 	logged := r.awaitLogged("workflow: the merge forward landed", r.key, bound)
@@ -475,8 +573,18 @@ func (r *conflictMergerLive) redCheckReachesTheMerger() {
 // state ten times a second, and the driver completes retro at once, so retro can fall between two
 // of its reads (phaseWatch), and so can verifying, which the read after the merge ends. The watch
 // still holds what the route showed.
+// GitHub's merge and the read of the checks after it each move the issue, and each move writes
+// the conflict state at its entry, with no entry raised, the conflict the record still holds of
+// the accepted head, and a tree that does not linger yet: at the move into verifying the merger's
+// merge forward, landed at the merged head and not withdrawn, and at the move into done none, since
+// the merge's entry into verifying drops it after the write that moved the issue. Over the whole
+// run the daemon wrote one conflict rule line for each evaluation: the move into merging, the
+// confirming read in accepting, and each later read that found the accepted head conflicting, the
+// read in merging the retro's handoff owes among them; and step 1 or step 2 held each of those
+// lines to its keys, so no line of the run is only counted.
 func (r *conflictMergerLive) mergeThenTheChecksCloseTheIssue() {
 	t := r.t
+	beforeMerge, _ := r.settledRecord()
 	r.waitProcessed(r.publishMergeOf(r.number, r.key, mergerMergeHead, conflictBase))
 	r.note("drove GitHub's merge of #%d at %s onto %s", r.number, mergerMergeHead, conflictBase)
 	done := r.waitFor("the issue done", func(got api.Issue) bool { return got.Phase == phase.Done })
@@ -513,6 +621,25 @@ func (r *conflictMergerLive) mergeThenTheChecksCloseTheIssue() {
 	r.note("read back: the daemon wrote the statuses %v of %s to Dispatch, none of them in_progress", statuses, r.key)
 	r.noMergeForwardTo(claim.RoleImplementer)
 	r.noMergeForwardTo(claim.RoleReviewer)
+	if m := beforeMerge.pr.MergeForward; m == nil || m.Asked() != claim.RoleMerger || m.Landed != mergerMergeHead || m.Withdrawn {
+		t.Fatalf("the record of #%d holds merge forward %+v before the merge, want the merger's, landed at %s and not withdrawn", r.number, beforeMerge.pr.MergeForward, mergerMergeHead)
+	}
+	closed, _ := r.settledRecord()
+	if closed.pr.MergeForward != nil {
+		t.Fatalf("the record of #%d holds merge forward %+v once done, want none: the merge's entry into verifying drops it", r.number, closed.pr.MergeForward)
+	}
+	// The root's leave arms its tree's linger after its move to done (beginLinger), so neither
+	// move of this step found the tree lingering: each reads the root as it stood before the merge.
+	closed.issue.LingerUntil = beforeMerge.issue.LingerUntil
+	// The merge's entry into verifying drops the merge forward after the write that moved the
+	// issue (clearMergeForward), so that write named the one the record held before the merge.
+	verifying := closed
+	verifying.pr.MergeForward = beforeMerge.pr.MergeForward
+	r.wantPhaseEntry(phase.Merging, phase.Verifying, "", verifying)
+	r.wantPhaseEntry(phase.Verifying, phase.Done, "", closed)
+	r.oneRuleLinePerEvaluation(1)
+	r.everyRuleLineHeld()
+	r.wantOneEntryPerMove()
 }
 
 // noMergeForwardTo holds that no merge-forward message of the issue was addressed to role: the

@@ -1,6 +1,7 @@
 package record
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/rand"
@@ -1422,7 +1423,7 @@ func (s *Postgres) ConsumeNeverMergedConfirmation(ctx context.Context, tx pgx.Tx
 var ErrIssueUnreadable = errors.New("the stored issue record is unreadable")
 
 // phaseColumns is the columns of a phases row as scanPhase reads them, in its order.
-const phaseColumns = `issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, rounds, conflict_rounds, backward_moves, cap_told, verdict, summary, last_handoff, decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, entry_moved_back, coalesce(entry_from, ''), entry_given_task, entry_given_entry, entry_given_generation, reviewed_head, step_task, step_place`
+const phaseColumns = `issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, rounds, conflict_rounds, backward_moves, cap_told, verdict, summary, last_handoff, decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, entry_moved_back, coalesce(entry_from, ''), entry_given_task, entry_given_entry, entry_given_generation, reviewed_head, step_task, step_place, reviewed_heads`
 
 // phaseRowNowOrder is the order that puts first a role's row now among its phases rows, as
 // PhaseRowOf picks it (rowAbove): the highest entry, then the later step, by task and then place.
@@ -1593,6 +1594,14 @@ func (s *Postgres) PutPhase(ctx context.Context, tx pgx.Tx, phase PhaseRow) erro
 			return fmt.Errorf("put %s phase on %s: encode the backward move counts: %w", phase.Role, phase.Issue, err)
 		}
 	}
+	// reviewed_heads uses the same empty-object convention as backward_moves.
+	reviews := []byte("{}")
+	if len(phase.Reviews) > 0 {
+		var err error
+		if reviews, err = json.Marshal(phase.Reviews); err != nil {
+			return fmt.Errorf("put %s phase on %s: encode the agents' reviewed heads: %w", phase.Role, phase.Issue, err)
+		}
+	}
 	// entry_raised_at and entry_from are null on a row no entry has been raised on: such a row has
 	// no moment to record, and the zero time would read as one; an entry no move raised has no
 	// phase it moved from. entry_awaiting is null on every entry no resume raised.
@@ -1611,8 +1620,8 @@ func (s *Postgres) PutPhase(ctx context.Context, tx pgx.Tx, phase PhaseRow) erro
 		}
 	}
 	tag, err := tx.Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, rounds, conflict_rounds, backward_moves, cap_told, verdict, summary, last_handoff,
-		decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, entry_moved_back, entry_from, entry_given_task, entry_given_entry, entry_given_generation, reviewed_head, step_task, step_place)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28)
+		decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, entry_moved_back, entry_from, entry_given_task, entry_given_entry, entry_given_generation, reviewed_head, step_task, step_place, reviewed_heads)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29)
 		on conflict (issue, role, step_task, step_place) do update set claim = excluded.claim,
 		handoff_commit = excluded.handoff_commit, pass = excluded.pass,
 		handoff_record = excluded.handoff_record, handoff_version = excluded.handoff_version,
@@ -1623,11 +1632,11 @@ func (s *Postgres) PutPhase(ctx context.Context, tx pgx.Tx, phase PhaseRow) erro
 		entry = excluded.entry, entry_task = excluded.entry_task, entry_awaiting = excluded.entry_awaiting,
 		entry_raised_at = excluded.entry_raised_at, entry_moved_back = excluded.entry_moved_back, entry_from = excluded.entry_from,
 		entry_given_task = excluded.entry_given_task, entry_given_entry = excluded.entry_given_entry, entry_given_generation = excluded.entry_given_generation,
-		reviewed_head = excluded.reviewed_head`,
+		reviewed_head = excluded.reviewed_head, reviewed_heads = excluded.reviewed_heads`,
 		phase.Issue, string(phase.Role), string(phase.Claim), phase.HandoffCommit, phase.Pass, phase.HandoffRecord, phase.HandoffVersion, phase.Rounds, phase.ConflictRounds,
 		backwardMoves, phase.CapTold, phase.Verdict, phase.Summary, phase.LastHandoff, decision, phase.CompletedAt,
 		phase.Entry, phase.EntryTask, awaiting, raisedAt, phase.EntryMovedBack, from, phase.Given.Task, phase.Given.Entry, int64(phase.Given.Generation),
-		phase.ReviewedHead, phase.StepTask, phase.StepPlace,
+		phase.ReviewedHead, phase.StepTask, phase.StepPlace, reviews,
 	)
 	if err != nil {
 		return fmt.Errorf("put %s phase on %s: %w", phase.Role, phase.Issue, err)
@@ -1654,13 +1663,13 @@ func (s *Postgres) MovePhaseToStep(ctx context.Context, tx pgx.Tx, issue string,
 func scanPhase(row scanner) (PhaseRow, error) {
 	var phase PhaseRow
 	var role, token string
-	var decision, backwardMoves, awaiting []byte
+	var decision, backwardMoves, awaiting, reviews []byte
 	var raisedAt *time.Time
 	var givenGeneration int64
 	if err := row.Scan(&phase.Issue, &role, &token, &phase.HandoffCommit, &phase.Pass, &phase.HandoffRecord, &phase.HandoffVersion, &phase.Rounds, &phase.ConflictRounds,
 		&backwardMoves, &phase.CapTold, &phase.Verdict, &phase.Summary, &phase.LastHandoff, &decision, &phase.CompletedAt,
 		&phase.Entry, &phase.EntryTask, &awaiting, &raisedAt, &phase.EntryMovedBack, &phase.EntryFrom, &phase.Given.Task, &phase.Given.Entry,
-		&givenGeneration, &phase.ReviewedHead, &phase.StepTask, &phase.StepPlace); err != nil {
+		&givenGeneration, &phase.ReviewedHead, &phase.StepTask, &phase.StepPlace, &reviews); err != nil {
 		return PhaseRow{}, err
 	}
 	phase.Given.Generation = uint64(givenGeneration)
@@ -1680,6 +1689,14 @@ func scanPhase(row scanner) (PhaseRow, error) {
 	}
 	if phase.BackwardMoves, err = decodeBackwardMoves(backwardMoves); err != nil {
 		return PhaseRow{}, err
+	}
+	if !bytes.Equal(reviews, []byte("{}")) {
+		if err := json.Unmarshal(reviews, &phase.Reviews); err != nil {
+			return PhaseRow{}, fmt.Errorf("decode the agents' reviewed heads: %w", err)
+		}
+		if len(phase.Reviews) == 0 {
+			phase.Reviews = nil
+		}
 	}
 	phase.Role, phase.Claim = claim.Role(role), claim.Token(token)
 	return phase, nil
@@ -1728,7 +1745,7 @@ func decodeDecision(column []byte) (*ReviewDecision, error) {
 // query that selects them names the table pull_requests with no alias, since pullRequestPlan and
 // pullRequestLinked refer to pull_requests.
 const pullRequestColumns = `issue, ` + pullRequestPlan + `, ` + pullRequestLinked + `, repo, number, branch, base, base_moved, head_sha,
-	head_updated_at, failing, cancelled, check_runs,
+	head_updated_at, draft, draft_at, failing, cancelled, check_runs,
 	generation, snapshot, statuses, pushes, head_moves, head_run, review_seen, review_seen_at, state,
 	checked_head, mergeability, merge_state, reviews_requested, head_checks, null_mergeable_reads, null_mergeable_since,
 	evidence_read_at, state_read_at,
@@ -2526,6 +2543,30 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		return fmt.Errorf("%s: %w", describe, err)
 	}
 	return nil
+}
+
+func (s *Postgres) SetPullRequestDraft(ctx context.Context, tx pgx.Tx, repo string, number int, draft bool, at time.Time) (bool, error) {
+	var observedAt *time.Time
+	if !at.IsZero() {
+		observedAt = &at
+	}
+	var issue string
+	var changed bool
+	err := tx.QueryRow(ctx, `with prior as (
+			select repo, number, draft from pull_requests where lower(repo) = lower($1) and number = $2 for update)
+		update pull_requests p set draft = $3, draft_at = coalesce($4::timestamptz, p.draft_at)
+		from prior where p.repo = prior.repo and p.number = prior.number
+			and ($4::timestamptz is null or p.draft_at is null or $4::timestamptz >= p.draft_at)
+			and (p.draft, p.draft_at) is distinct from ($3::boolean, coalesce($4::timestamptz, p.draft_at))
+		returning p.issue, prior.draft <> p.draft`, repo, number, draft, observedAt).Scan(&issue, &changed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("record GitHub's draft flag of %s#%d: %w", repo, number, err)
+	}
+	noteIssueWrite(ctx, issue)
+	return changed, nil
 }
 
 func (s *Postgres) SetStackedCheckWait(ctx context.Context, tx pgx.Tx, issue, branch, base string, after time.Time) error {
@@ -3670,14 +3711,14 @@ func runStatements(where, phases string) []string {
 		// nothing of the old generation's counting survives it. conflict_read, a first conflicting
 		// read still waiting for its second (PullRequest.ConflictRead), stays for the same reason:
 		// it is GitHub's answer, and the second read that confirms or releases it is still owed.
-		// merge_forward goes (PullRequest.MergeForward): it is the old run's ask that a role
-		// merge the base forward, and the new generation decides afresh, on its own confirmed
-		// conflict, whether to ask again. forward_read goes too (PullRequest.ForwardRead): the
-		// observation and its answer belong to the old generation's work in merging.
-		// What the pull request remembers of its settled heads stays (PullRequest.SettledHeads,
-		// pull_request_settled_heads). Its head run's rows stay too, until the next write of the
-		// pull request deletes them: a record with no run open
-		// reads none of them (loadSettledHeads).
+		// merge_forward goes (PullRequest.MergeForward): it is the old run's ask that a role - the
+		// agent of its task's implementation step, or in merging the merger - merge the base
+		// forward, and the new generation decides afresh, on its own confirmed conflict, whether to
+		// ask again. forward_read goes too (PullRequest.ForwardRead): the observation and its answer
+		// belong to the old generation's work in merging. What the pull request remembers of its
+		// settled heads stays (PullRequest.SettledHeads, pull_request_settled_heads). Its head run's
+		// rows stay too, until the next write of the pull request deletes them: a record with no run
+		// open reads none of them (loadSettledHeads).
 		"update pull_requests set " +
 			"head_run = null, planned_red = false, checked_head = '', failing = '[]'::jsonb, cancelled = '[]'::jsonb, " +
 			"check_runs = '[]'::jsonb, statuses = '[]'::jsonb, merge_forward = null, forward_read = null, review_decision = null where " + where,
@@ -3717,10 +3758,11 @@ func runStatements(where, phases string) []string {
 		// moves back from nothing, and the cap mark goes with them, so the architect is told again
 		// at the new generation's own first crossing of the cap. The commit the daemon recorded for
 		// the reviewer's own review goes with the decision, and so does the commit a review step of a
-		// role the deployment defines read (the workflow's recordStepReview): the new generation's
-		// first review reads the whole change.
+		// role the deployment or the plan defines read (the workflow's recordStepReview), with every
+		// agent's review history (reviewed_heads): the new generation's first review reads the whole
+		// change.
 		"update phases set handoff_commit = '', handoff_record = '', handoff_version = 0, rounds = 0, conflict_rounds = 0, " +
-			"backward_moves = '{}'::jsonb, cap_told = 0, verdict = '', summary = '', decision = null, reviewed_head = '', " +
+			"backward_moves = '{}'::jsonb, cap_told = 0, verdict = '', summary = '', decision = null, reviewed_head = '', reviewed_heads = '{}'::jsonb, " +
 			"entry_task = '', entry_awaiting = null, entry_given_task = '', entry_given_entry = 0, entry_given_generation = 0, step_task = '', step_place = 0 where " + phases,
 	}
 }
@@ -3789,7 +3831,7 @@ func notOpen(where string) string {
 // keeps its positive evidence (MergeHistoryOf).
 func (s *Postgres) clearPullRequests(ctx context.Context, tx pgx.Tx, selects, describe, key string, generation uint64, args ...any) error {
 	rows, err := tx.Query(ctx, `select issue, branch, state, number, head_sha, merge_sha, base, repo, merged_at, head_updated_at,
-		merged_into_issue_base, merged_as_own, `+pullRequestLinked+`,
+		merged_into_issue_base, merged_as_own, draft, draft_at, `+pullRequestLinked+`,
 		(select i.generation from issues i where i.key = pull_requests.issue),
 		(select i.repo from issues i where i.key = pull_requests.issue),
 		(select i.github_repo from issues i where i.key = pull_requests.issue),
@@ -3801,13 +3843,13 @@ func (s *Postgres) clearPullRequests(ctx context.Context, tx pgx.Tx, selects, de
 	var merged [][]clearedRow // each issue's merged rows, the issues in the read's order
 	for rows.Next() {
 		var (
-			row      clearedRow
-			mergedAt *time.Time
-			current  int64
+			row               clearedRow
+			mergedAt, draftAt *time.Time
+			current           int64
 		)
 		pr := &row.pr
 		if err := rows.Scan(&pr.Issue, &pr.Branch, &pr.State, &pr.Number, &pr.HeadSHA, &pr.MergeSHA, &pr.Base, &pr.Repo, &mergedAt,
-			&pr.HeadUpdatedAt, &pr.MergedIntoIssueBase, &pr.MergedAsOwn, &pr.Linked, &current, &row.issueRepo, &row.issueGitHubRepo,
+			&pr.HeadUpdatedAt, &pr.MergedIntoIssueBase, &pr.MergedAsOwn, &pr.Draft, &draftAt, &pr.Linked, &current, &row.issueRepo, &row.issueGitHubRepo,
 			&row.issueDefaultBranch); err != nil {
 			rows.Close()
 			return fmt.Errorf("%s: read the pull requests to delete: %w", describe, err)
@@ -3816,6 +3858,7 @@ func (s *Postgres) clearPullRequests(ctx context.Context, tx pgx.Tx, selects, de
 			continue
 		}
 		pr.MergedAt, row.generation = utcOrZero(mergedAt), uint64(current)
+		pr.DraftAt = utcOrZero(draftAt)
 		if pr.Issue == key {
 			row.generation = generation
 		}
@@ -3984,9 +4027,9 @@ func scanPullRequest(row scanner) (*pullRequestRow, error) {
 	var scanned pullRequestRow
 	pr := &scanned.PullRequest
 	var plan, failing, cancelled, checkRuns, statuses, pushes, moves, run, conflictRead, mergeForward, forwardRead, conflictNotice, reviewDecision []byte
-	var mergedAt *time.Time
+	var mergedAt, draftAt *time.Time
 	if err := row.Scan(&pr.Issue, &plan, &pr.Linked, &pr.Repo, &pr.Number, &pr.Branch, &pr.Base, &pr.BaseMoved, &pr.HeadSHA,
-		&pr.HeadUpdatedAt, &failing, &cancelled, &checkRuns, &pr.Generation, &pr.Snapshot, &statuses,
+		&pr.HeadUpdatedAt, &pr.Draft, &draftAt, &failing, &cancelled, &checkRuns, &pr.Generation, &pr.Snapshot, &statuses,
 		&pushes, &moves, &run, &pr.ReviewSeen.ID, &pr.ReviewSeen.SubmittedAt, &pr.State,
 		&pr.CheckedHead, &pr.Mergeability, &pr.MergeState, &pr.ReviewsRequested, &pr.HeadChecks, &pr.NullMergeableReads,
 		&pr.NullMergeableSince, &pr.EvidenceReadAt,
@@ -3997,6 +4040,7 @@ func scanPullRequest(row scanner) (*pullRequestRow, error) {
 	if mergedAt != nil {
 		pr.MergedAt = *mergedAt
 	}
+	pr.DraftAt = utcOrZero(draftAt)
 	var of struct {
 		GitHubRepo    string `json:"githubRepo"`
 		Repo          string `json:"repo"`
@@ -5045,6 +5089,36 @@ func (s *Postgres) SetCaughtUp(ctx context.Context, tx pgx.Tx, issue string, seq
 		return fmt.Errorf("set the catch-up cursor of %s at %d: %w", issue, seq, err)
 	}
 	noteRowsWritten(ctx, tag)
+	return nil
+}
+
+func (s *Postgres) CheckStatesSeqs(ctx context.Context, tx pgx.Tx, issues []string) (map[string]int64, error) {
+	cursors := make(map[string]int64, len(issues))
+	if len(issues) == 0 {
+		return cursors, nil
+	}
+	rows, err := tx.Query(ctx, `select key, coalesce(check_states_seq, 0) from issues where key = any($1)`, issues)
+	if err != nil {
+		return nil, fmt.Errorf("read the check states cursors of %d issues: %w", len(issues), err)
+	}
+	var key string
+	var seq int64
+	if _, err := pgx.ForEachRow(rows, []any{&key, &seq}, func() error {
+		cursors[key] = seq
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the check states cursors of %d issues: %w", len(issues), err)
+	}
+	return cursors, nil
+}
+
+func (s *Postgres) SetCheckStatesSeq(ctx context.Context, tx pgx.Tx, issue string, seq int64) error {
+	if seq < 0 {
+		return fmt.Errorf("set the check states cursor of %s: sequence %d is negative", issue, seq)
+	}
+	if _, err := tx.Exec(ctx, `update issues set check_states_seq = greatest(coalesce(check_states_seq, 0), $2) where key = $1`, issue, seq); err != nil {
+		return fmt.Errorf("set the check states cursor of %s at %d: %w", issue, seq, err)
+	}
 	return nil
 }
 

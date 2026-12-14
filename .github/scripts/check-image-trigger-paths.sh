@@ -30,20 +30,7 @@
 #     refuses what it always did besides: a local `uses:` into a directory no checkout
 #     of the job creates, and one whose `<rest>` names no action of this tree. That typo is
 #     what the refusal exists to catch. A job-level `uses:` must be a `./.github/workflows/`
-#     call, which triggers_for traces. One call by this repository's own name is read as the
-#     local call it stands for by the two readers that ask called_workflow: the scan of every
-#     job, which refuses a call outside this repository, and calling_jobs, through which
-#     triggers_for and unready_triggers trace a called file's triggers to its callers. To them
-#     .github/workflows/ci-results-push.yaml's job calling exactly
-#     cybermonklabs/legion/.github/workflows/ci-results.yaml@main is a call of
-#     ./.github/workflows/ci-results.yaml: the scan does not refuse it, and that file's
-#     triggers are traced through that caller. local_call, builds_only's reader of a call,
-#     reads the `uses:` text itself, so builds_only does not follow this one. Dispatch takes a
-#     push run only where its referenced workflows name that file at `refs/heads/main`, so the
-#     call names main and not the local path, and rule 19 (p) of check-workflow-files.sh holds it
-#     exactly; this tree's copy of the file stands in for main's, which this check reads on
-#     main. The same text in another file, and another file or another ref in that one, is
-#     refused as any call outside this repository is.
+#     call, which triggers_for traces.
 #   * The build action's `with:` keys are an ALLOWLIST (BUILD_ACTION_INPUTS). A key this check
 #     has not read may name another tree the build receives — `build-contexts`, `secret-files`
 #     — which the trigger would then owe, so an unlisted key is refused. `cache-from` is
@@ -237,6 +224,7 @@ import re
 import shlex
 import sys
 import warnings
+from collections.abc import Sequence
 from pathlib import Path
 
 import bazel_patterns
@@ -997,6 +985,7 @@ NON_BUILDING_ACTIONS = {
     "github/codeql-action/init",
     "github/codeql-action/upload-sarif",
     "oven-sh/setup-bun",
+    "tailscale/github-action",
 }
 # `docker/build-push-action` inputs this check has read and found to add no build input, so a
 # build using only these is fully described by its `context` and `file`. `build-contexts` is
@@ -1061,26 +1050,34 @@ def step_publishes(options: dict) -> bool:
 # context.
 PLAIN_CONTEXT = re.compile(r"[\w.][\w./-]*\Z")
 
-def context_files(context: str, source: str, ignored) -> list[str]:
+@functools.cache
+def context_paths(context: str, ignore_file: str | None) -> tuple[str, ...]:
+    """Repository paths kept by the context's effective .dockerignore, in walk order."""
+    root = "" if context == "." else context.rstrip("/") + "/"
+    ignored = dockerignore_filter(ignore_file)
+    return tuple(
+        path
+        for path in FILES
+        if path.startswith(root) and not ignored(path[len(root) :])
+    )
+
+
+def context_files(context: str, source: str, files: tuple[str, ...]) -> tuple[str, ...]:
     """Repository paths of the files a context source brings in, after the .dockerignore."""
     if "$" in source:
         raise Unreadable(f"{source} names a variable, which this check cannot resolve; write the path literally")
     relative = posixpath.normpath(source.lstrip("/"))
     root = "" if context == "." else context.rstrip("/") + "/"
 
-    def keep(path: str) -> bool:
-        return path.startswith(root) and not ignored(path[len(root) :])
-
     if relative == ".":
-        found = [path for path in FILES if keep(path)]
+        found = files
     else:
         regex = glob_regex(root + relative)
-        found = [
+        found = tuple(
             path
-            for path in FILES
-            if keep(path)
-            and (regex.fullmatch(path) or any(regex.fullmatch(p) for p in parents(path)))
-        ]
+            for path in files
+            if regex.fullmatch(path) or any(regex.fullmatch(p) for p in parents(path))
+        )
     if not found:
         raise Unreadable(f"{source} matches no file in the context; correct the path, or remove the instruction")
     return found
@@ -1553,19 +1550,6 @@ documents = {
 }
 documents = {path: doc for path, doc in documents.items() if isinstance(doc, dict)}
 
-# The one job-level call that names this repository's own workflow by the repository rather
-# than by its local path, as the header says, and the local call it is read as.
-MAIN_CALL_FILE = WORKFLOWS / "ci-results-push.yaml"
-MAIN_CALL = "cybermonklabs/legion/.github/workflows/ci-results.yaml@main"
-MAIN_CALLED = f"./{WORKFLOWS / 'ci-results.yaml'}"
-
-
-def called_workflow(caller: Path, job: dict) -> str:
-    """The workflow a job of `caller` calls, as its `uses:` names it: MAIN_CALLED for the one
-    call of MAIN_CALL from MAIN_CALL_FILE, compared exactly, and the `uses:` text otherwise."""
-    called = str(job.get("uses", ""))
-    return MAIN_CALLED if caller == MAIN_CALL_FILE and called == MAIN_CALL else called
-
 
 def calling_jobs(workflow: Path):
     """(caller, its document, job id) for each job that calls `workflow` through
@@ -1574,7 +1558,7 @@ def calling_jobs(workflow: Path):
         return
     for caller, caller_document in documents.items():
         for job_name, job in (caller_document.get("jobs") or {}).items():
-            if isinstance(job, dict) and called_workflow(caller, job) == f"./{workflow}":
+            if isinstance(job, dict) and job.get("uses") == f"./{workflow}":
                 yield caller, caller_document, job_name
 
 
@@ -1980,7 +1964,7 @@ for workflow, document in documents.items():
     for job_name, job in (document.get("jobs") or {}).items():
         if not isinstance(job, dict):
             continue
-        called = called_workflow(workflow, job)
+        called = str(job.get("uses", ""))
         if called and not called.startswith("./.github/workflows/"):
             problems.append(
                 f"::error file={workflow}::{workflow}: jobs.{job_name} calls {called}, a "
@@ -2023,10 +2007,10 @@ for workflow, job_name, step, context, dockerfile, _, selected_call in builds:
     specific = f"{dockerfile}.dockerignore"
     general = posixpath.normpath(posixpath.join(context, ".dockerignore"))
     ignore_file = next((p for p in (specific, general) if Path(p).is_file()), None)
-    ignored = dockerignore_filter(ignore_file)
+    kept = context_paths(context, ignore_file)
 
     # (what the build reads, the files it stands for)
-    inputs: list[tuple[str, list[str]]] = [
+    inputs: list[tuple[str, Sequence[str]]] = [
         (dockerfile, [dockerfile]),
         (str(workflow), [str(workflow)]),
     ]
@@ -2054,7 +2038,7 @@ for workflow, job_name, step, context, dockerfile, _, selected_call in builds:
                 continue
             for source in sources:
                 inputs.append(
-                    (f"{source} ({dockerfile}:{line})", context_files(context, source, ignored))
+                    (f"{source} ({dockerfile}:{line})", context_files(context, source, kept))
                 )
                 joined = posixpath.normpath(posixpath.join(context, source))
                 if Path(joined).is_dir():

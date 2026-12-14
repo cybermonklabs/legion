@@ -28,13 +28,14 @@ import (
 // route does not read. It cannot admit a key no struct names at all, which is the drift that
 // reaches a client.
 
-// queryKeyExceptions are the two keys read by a handler and named by no parameters struct, each
-// deliberate. session is read by actingPerson on every route that resolves a person, so it
-// belongs to the whole API rather than to one route and openapi.go adds it to every operation.
+// queryKeyExceptions are the two keys handlers read without the route's parameters struct naming
+// them, each deliberate. session is read by actingPerson on every route that resolves a person, so
+// it belongs to the whole API rather than to one route: openapi.go adds it to every operation
+// whose route declares no session list of its own, as deliveryWindowQuery does.
 // cursor is read by parseIssuePage only to refuse it (400 INVALID_QUERY), so naming it would
 // offer a client a parameter that cannot work.
 var queryKeyExceptions = map[string]string{
-	"session": "the global parameter openapi.go adds to every operation (actingPerson)",
+	"session": "the global parameter openapi.go adds where a route declares no session list (actingPerson)",
 	"cursor":  "read only to refuse it, 400 INVALID_QUERY (parseIssuePage)",
 }
 

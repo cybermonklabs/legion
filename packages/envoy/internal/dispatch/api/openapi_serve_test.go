@@ -333,7 +333,7 @@ func servedOpenAPIOperations(t *testing.T, body []byte) map[string]map[string]se
 
 func declaredOpenAPIParameters(t *testing.T, row apiRoute) []string {
 	t.Helper()
-	parameters := []string{"query:session"}
+	var parameters []string
 	for segment := range strings.SplitSeq(row.Pattern, "/") {
 		if name := strings.Trim(segment, "{}"); name != segment {
 			parameters = append(parameters, "path:"+name)
@@ -352,6 +352,9 @@ func declaredOpenAPIParameters(t *testing.T, row apiRoute) []string {
 		for i := range structure.NumField() {
 			parameters = append(parameters, "query:"+structure.Field(i).Tag.Get("query"))
 		}
+	}
+	if !slices.Contains(parameters, "query:session") {
+		parameters = append(parameters, "query:session")
 	}
 	slices.Sort(parameters)
 	return parameters

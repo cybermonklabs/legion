@@ -368,8 +368,11 @@ func TestTheReadersOwnRowsAreNotCutByTheClock(t *testing.T) {
 	if cut.Load() == 0 {
 		t.Fatal("the list read every other person's row whole: its clock for them never ran out, so the test is blind")
 	}
-	if now := fake.Now(); !now.After(fallbackEnd) || !now.Before(ownEnd) {
-		t.Fatalf("every other person's row was read %s into the list; want it past the %s clock for those rows and short of the %s one for the reader's own", now.Sub(start), listFallbackBound, listOwnRowsBound)
+	// A read the first clock cuts ends as that clock's deadline fires, and the move that fired it
+	// still stands at the deadline until it reaches its target, so the fake is read once it has.
+	fake.AwaitArmedWhere(t, "the move that ended the first clock to pass that clock's end", func([]time.Time) bool { return fake.Now().After(fallbackEnd) })
+	if now := fake.Now(); !now.Before(ownEnd) {
+		t.Fatalf("every other person's row was read %s into the list; want it short of the %s clock for the reader's own rows", now.Sub(start), listOwnRowsBound)
 	}
 	select {
 	case read := <-ownRead:
