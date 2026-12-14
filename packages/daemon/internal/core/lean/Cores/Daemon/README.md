@@ -3,7 +3,7 @@
 The composed step (`internal/core/daemon`) holds the one table of obligations that every pure core opens, closes and withdraws through the effects `Open`, `Close` and `Moot` of `internal/core`.
 Its generic part is the table: `StepTable` in `internal/core/daemon/table.go`.
 This directory holds its exact Lean copy, the copy's theorems, their witnesses and their planted faults.
-The routing of each core's events into the composed step is in that core's own files, not here.
+The routing of each core's events into the composed step is in that core's own files; the workflow core's is in "The workflow core's place" below.
 
 ## Files
 
@@ -54,6 +54,41 @@ The Go planted faults: a restart drops an entry; a work point moves the deadline
 - Queues: none. `Table.Entries` keeps the order the entries opened in, `Table.Highest` the order each kind and subject was first opened, and the effects the order the step emits them in, with identities minted from `Table.LastEffect`.
 - Caches: none.
 - Restarts: a `restart` event changes nothing, since no field lives only in memory.
+
+## The workflow core's place
+
+`internal/core/daemon/workflow.go` routes events between the workflow core (`internal/core/workflow`) and the table: `StepWorkflow` over `WorkflowState` (the table, and the state of each issue the runner loaded, sorted by `Issue`), `WorkflowEvent` and `WorkflowEffect`, each naming its `Part`.
+
+- An event of the workflow core goes to `workflow.Step` of its issue; an issue the state does not hold changes nothing. Each `Open`, `Close` and `Moot` the core answers becomes the table's input in the same step, at the event's runner time and in the core's order; every other effect of the core is an effect of the step.
+- The runner gives the table only point events, carried notices and restarts: only a core's effect opens, closes or withdraws an obligation, and only the route checks an owner.
+- At the work point of an obligation the workflow core opened (kind `step` or `notice`, its subject the issue's key and `/`), the core of that issue gets `workflow.NewWorkPoint` first and its answer goes to the table; then the table gets the owner check. Every work point gets its owner check.
+- Each effect keeps the identity its part minted, so an effect of the step is named by its part, its issue and that identity.
+
+Its Lean files:
+
+- `Workflow.lean`: the copy of `workflow.go`, over `Workflow.step` and `stepTable`.
+- `WorkflowLink.lean`: the encoding of the routed step's types, and the exports `cores_daemon_workflow_load`, `cores_daemon_workflow_step`, `cores_daemon_workflow_step_fault_no_owner_check` and `cores_daemon_workflow_roundtrip`, which `internal/core/daemon/leancopy` links. It imports the table's link and the workflow core's link, so `Cores.Daemon.WorkflowLink:archive` is the one archive the daemon package's test binary links.
+- `WorkflowProofs.lean`: the workflow core's instance of the table's theorems, their coverage witnesses, and `workflow_keeps_inv`.
+- `Faults/WorkflowCompare.lean`: the planted comparison fault; `Faults/WorkflowStartBound.lean`, `Faults/WorkflowMootPassed.lean` and `Faults/WorkflowNoOwnerCheck.lean`: the refutations.
+
+| Theorem | What it states | Planted faults that refute it |
+| --- | --- | --- |
+| `workflow_obligation_created` | The routed step never answers `refuse_open`; every Open the core answers reaches the table, whose Highest of its kind and subject is then at or above its episode; and, from a table with `Inv`, every entry a step makes was opened at that step's runner time, owed by the issue's owner, with its work point that time plus the deliver limit for a `step` and the notice limit for a `notice`. | `WorkflowStartBound` |
+| `workflow_obligation_kept` | From a table with `Inv`, an entry that a Close or Moot of the core names is gone after the step: it has no entry, and its episode is at or below its Highest, so no later Open makes it again. Any other entry stays with its fixed fields, unless the step is a carried notice of it. | `WorkflowMootPassed` |
+| `workflow_owner_told_at_check` | At a point event of an entry's work point, at or after it, the owner is told in the same step, after the core's step; no other event tells an owner. | `WorkflowNoOwnerCheck`, over the comparison fault of `Faults/WorkflowCompare.lean` |
+
+`workflow_keeps_inv`: a routed step keeps `Inv`, so it holds for every table the routed step reaches from the empty one.
+The coverage witnesses reach each statement's case: a planner's pass and an auditor's fail that stops its task make their obligations; a tester's fail withdraws the implementer's task it supersedes, and a delivery closes it; a work point tells the owner.
+The theorems rest on the workflow core's part of C5 (`Cores/Workflow/C5.lean`): each Open names its bound, each Moot a withdrawing event, and a work point changes nothing.
+
+With LEGION's workflow core, which answers a work point with nothing, the order of the core's step and the owner check cannot be observed, by the comparison or by a theorem over this core: a route that gives the owner check first answers the same.
+The route keeps the order that a core which ends a wait at its work point needs.
+
+The Go side:
+
+- `internal/core/daemon/workflow_test.go`: `TestStepWorkflow`, each route on a hand-written state.
+- `internal/core/daemon/workflow_lean_test.go`: `TestWorkflowStepAgreesWithLean` compares the bytes of the whole composed state and of every effect after each event, over the planted faults' run and 48 fixed seeds (`LEANCOPY_SEED`, `LEANCOPY_DURATION` and `LEANCOPY_FAILURES` as every core's comparison reads them), naming the first event and field that differ, and fails when the fixed seeds stop reaching a route of `wfRules`. Each seed draws limits, up to three issues whose tasks stand where they climbed with their owed tasks' obligations in the table, and events against the state Go leaves: reports of the steps' workers, deliveries, point events at and around each point, carried notices, restarts of the table and of a core, and events the route refuses or holds no part for. `TestWorkflowStepAgreesWithLean_PlantedFault`: the Lean route with no owner check fails at the work point (event 1, `State.Table.Entries[0].OwnerTold`); a Go step whose delivery's close does not reach the table fails at the delivery (event 2, `State.Table.Entries[0]`); a Go step that answers an empty list for nil passes. `FuzzWorkflowStepAgreesWithLean` runs the table's comparison and then the routed step's for each seed. `TestWorkflowCodecRoundTrip` sends each type's values to the copy and back.
+- `internal/core/daemon/leancopy/workflow_lean_test.go`: `TestLean_<theorem>` for each theorem, witness and refutation.
 
 ## What this copy does not cover
 

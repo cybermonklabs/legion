@@ -6,6 +6,9 @@ go_library(
         "codec.go",
         "link.go",
         "stub.go",
+        "workflow_codec.go",
+        "workflow_link.go",
+        "workflow_stub.go",
     ],
     cgo = True,
     importpath = "github.com/sjawhar/legion/daemon/internal/core/daemon/leancopy",
@@ -15,6 +18,7 @@ go_library(
         "//packages/daemon/internal/core/daemon",
         "//packages/daemon/internal/core/leancodec",
         "//packages/daemon/internal/core/leanlink",
+        "//packages/daemon/internal/core/workflow/leancopy",
     ],
 )
 
@@ -23,6 +27,7 @@ go_test(
     srcs = [
         "codec_test.go",
         "lean_test.go",
+        "workflow_lean_test.go",
     ],
     embed = [":leancopy"],
     deps = [
